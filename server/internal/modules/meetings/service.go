@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -24,7 +25,7 @@ import (
 // ServiceOption customizes optional dependencies on Service.
 type ServiceOption func(*Service)
 
-// WithAudioDeleter attaches a callback invoked by PurgeExpiredRaw to delete stored raw audio blobs.
+// WithAudioDeleter attaches a callback invoked by PurgeExpiredRaw / DeleteMeeting to delete stored audio blobs.
 func WithAudioDeleter(fn AudioDeleter) ServiceOption {
 	return func(s *Service) {
 		s.audioDeleter = fn
@@ -46,8 +47,16 @@ func WithASRClient(c ASRClient) ServiceOption {
 	}
 }
 
-// Service implements mod-meetings business logic: Audio & Context Ingest, Granola black/gray co-writing,
-// template switching, cross-meeting Recipes, compliance burn_24h/burn_7d raw purging, and polymorphic KB indexing.
+// WithASRResolver attaches a dynamic per-organization ASR fallback resolver (e.g., Model Gateway).
+func WithASRResolver(fn ASRResolver) ServiceOption {
+	return func(s *Service) {
+		s.asrResolver = fn
+	}
+}
+
+// Service implements mod-meetings business logic: Audio & Context Ingest, dual-ink co-writing,
+// scene templates, intelligent chapters/keywords, speaker analytics, attachments, cross-meeting Recipes,
+// compliance burn_24h/burn_7d raw purging, and polymorphic KB indexing.
 type Service struct {
 	pool *pgxpool.Pool
 	bus  drivers.EventBus
@@ -56,6 +65,7 @@ type Service struct {
 	enhancer     Enhancer
 	audioDeleter AudioDeleter
 	asrClient    ASRClient
+	asrResolver  ASRResolver
 }
 
 // NewService constructs a mod-meetings Service backed by PG17 pgxpool and optional EventBus.
@@ -72,13 +82,23 @@ func NewService(pool *pgxpool.Pool, bus drivers.EventBus, opts ...ServiceOption)
 	return s
 }
 
-// SetASRClient attaches or replaces the ASRClient used by TranscribeAndIngest / TranscribeAudio.
+// SetASRClient attaches or replaces the static ASRClient used by TranscribeAndIngest / TranscribeAudio.
 func (s *Service) SetASRClient(c ASRClient) {
 	if s == nil {
 		return
 	}
 	s.mu.Lock()
 	s.asrClient = c
+	s.mu.Unlock()
+}
+
+// SetASRResolver attaches or replaces the dynamic per-org ASR fallback resolver.
+func (s *Service) SetASRResolver(fn ASRResolver) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.asrResolver = fn
 	s.mu.Unlock()
 }
 
@@ -102,14 +122,57 @@ func (s *Service) SetAudioDeleter(fn AudioDeleter) {
 	s.mu.Unlock()
 }
 
+// ResolveASR returns the active ASRClient and diagnostic ASRStatus for orgID.
+// Priority: static FDBASE_ASR_URL client -> org Model Gateway OpenAI-compatible provider -> unconfigured.
+func (s *Service) ResolveASR(ctx context.Context, orgID string) (ASRClient, ASRStatus) {
+	if s == nil {
+		return nil, ASRStatus{
+			Configured: false,
+			Source:     "unconfigured",
+			Hint:       "请配置环境变量 FDBASE_ASR_URL（如本地 FunASR / Faster-Whisper / OpenAI Whisper）或在模型网关添加兼容接口；也可直接导入 .srt/.vtt 字幕。",
+		}
+	}
+	s.mu.RLock()
+	staticClient := s.asrClient
+	resolver := s.asrResolver
+	s.mu.RUnlock()
+
+	if staticClient != nil {
+		model := DefaultASRModel
+		if oc, ok := staticClient.(*OpenAICompatibleASRClient); ok && oc.Model() != "" {
+			model = oc.Model()
+		}
+		return staticClient, ASRStatus{
+			Configured:   true,
+			Source:       "env",
+			Model:        model,
+			ProviderName: "FDBASE_ASR_URL",
+		}
+	}
+	if resolver != nil && strings.TrimSpace(orgID) != "" {
+		if c, st, err := resolver(ctx, orgID); err == nil && c != nil {
+			st.Configured = true
+			if st.Source == "" {
+				st.Source = "gateway"
+			}
+			return c, st
+		}
+	}
+	return nil, ASRStatus{
+		Configured: false,
+		Source:     "unconfigured",
+		Hint:       "未检测到语音转写服务（FDBASE_ASR_URL 或兼容模型网关）。录音已安全保存，支持立即播放；您可随时配置 ASR 后重试转写，或直接上传 .srt/.vtt 字幕。",
+	}
+}
+
 // TranscribeAudio is a convenience alias for TranscribeAndIngest.
 func (s *Service) TranscribeAudio(ctx context.Context, in TranscribeInput) (*Meeting, error) {
 	return s.TranscribeAndIngest(ctx, in)
 }
 
 // TranscribeAndIngest enforces recording consent (consent_ack_at), personal-space isolation,
-// and voiceprint compliance guardrails before sending audio/video bytes to the configured ASRClient,
-// then persists the timestamped transcript into `meetings` and indexes polymorphic `ext:meetings` chunks.
+// and voiceprint compliance guardrails before sending audio/video bytes to the resolved ASRClient,
+// then persists the millisecond-timestamped transcript into `meetings` and indexes polymorphic `ext:meetings` chunks.
 func (s *Service) TranscribeAndIngest(ctx context.Context, in TranscribeInput) (*Meeting, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -155,7 +218,6 @@ func (s *Service) TranscribeAndIngest(ctx context.Context, in TranscribeInput) (
 		return nil, fmt.Errorf("%w: unsupported consent_mode %q", ErrInvalidInput, consentMode)
 	}
 
-	// Strong compliance gate: audio transcription MUST carry an explicit consent acknowledgement timestamp.
 	now := time.Now().UTC()
 	if in.Now != nil && !in.Now.IsZero() {
 		now = in.Now.UTC()
@@ -172,7 +234,6 @@ func (s *Service) TranscribeAndIngest(ctx context.Context, in TranscribeInput) (
 		return nil, ErrConsentRequired
 	}
 
-	// Verify target space exists and enforce REQ-16 personal-space isolation BEFORE calling upstream ASR.
 	var dbOrgID, dbSpaceSlug string
 	if err := s.pool.QueryRow(ctx, `
 		SELECT org_id::text, slug FROM spaces WHERE id = $1::uuid
@@ -186,9 +247,16 @@ func (s *Service) TranscribeAndIngest(ctx context.Context, in TranscribeInput) (
 		return nil, err
 	}
 
-	s.mu.RLock()
-	asrClient := s.asrClient
-	s.mu.RUnlock()
+	orgID := strings.TrimSpace(in.OrgID)
+	if orgID == "" {
+		orgID = dbOrgID
+	}
+	spaceSlug := strings.TrimSpace(in.SpaceSlug)
+	if spaceSlug == "" {
+		spaceSlug = dbSpaceSlug
+	}
+
+	asrClient, _ := s.ResolveASR(ctx, orgID)
 	if asrClient == nil {
 		return nil, ErrASRNotConfigured
 	}
@@ -199,6 +267,7 @@ func (s *Service) TranscribeAndIngest(ctx context.Context, in TranscribeInput) (
 		Audio:    in.Audio,
 		Language: in.Language,
 		Prompt:   in.Prompt,
+		Hotwords: in.Hotwords,
 	})
 	if err != nil {
 		return nil, err
@@ -209,35 +278,42 @@ func (s *Service) TranscribeAndIngest(ctx context.Context, in TranscribeInput) (
 
 	structuredPayload, err := json.Marshal(struct {
 		DurationSec int                 `json:"duration_sec"`
+		DurationMS  int64               `json:"duration_ms"`
 		Segments    []TranscriptSegment `json:"segments"`
 	}{
 		DurationSec: asrRes.DurationSec,
+		DurationMS:  asrRes.DurationMS,
 		Segments:    asrRes.Segments,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("meetings: marshal ASR transcript segments: %w", err)
 	}
 
-	orgID := strings.TrimSpace(in.OrgID)
-	if orgID == "" {
-		orgID = dbOrgID
-	}
-	spaceSlug := strings.TrimSpace(in.SpaceSlug)
-	if spaceSlug == "" {
-		spaceSlug = dbSpaceSlug
+	audioFilename := firstNonEmpty(in.AudioFilename, in.Filename)
+	audioMime := firstNonEmpty(in.AudioMimeType, in.MimeType)
+	audioSize := in.AudioSizeBytes
+	if audioSize <= 0 {
+		audioSize = int64(len(in.Audio))
 	}
 
-	return s.IngestTranscript(ctx, IngestInput{
+	mtg, err := s.IngestTranscript(ctx, IngestInput{
 		OrgID:                        orgID,
 		SpaceID:                      spaceID,
 		SpaceSlug:                    spaceSlug,
 		Title:                        title,
 		Source:                       source,
+		Status:                       StatusReady,
+		StageMessage:                 "转写完成",
+		ASRModel:                     asrRes.Model,
 		AudioFileID:                  in.AudioFileID,
+		AudioFilename:                audioFilename,
+		AudioMimeType:                audioMime,
+		AudioSizeBytes:               audioSize,
 		TranscriptMDPath:             in.TranscriptMDPath,
 		TranscriptRaw:                string(structuredPayload),
 		Format:                       FormatJSON,
 		UserNotesMD:                  in.UserNotesMD,
+		TemplateKey:                  in.TemplateKey,
 		ConsentMode:                  consentMode,
 		ConsentAck:                   true,
 		ConsentAckAt:                 consentAckAt,
@@ -249,10 +325,38 @@ func (s *Service) TranscribeAndIngest(ctx context.Context, in TranscribeInput) (
 		EnableCrossMeetingVoiceprint: in.EnableCrossMeetingVoiceprint,
 		Now:                          &now,
 	})
+	if err != nil {
+		return nil, err
+	}
+	if in.AutoEnhance {
+		if enhanced, eErr := s.EnhanceMeetingWithOptions(ctx, mtg.ID, EnhanceOptions{
+			TemplateKey: in.TemplateKey,
+		}); eErr == nil && enhanced != nil {
+			return enhanced, nil
+		}
+	}
+	return mtg, nil
 }
+
+const meetingSelectColumns = `
+	m.id::text, m.org_id::text, m.space_id::text, sp.slug,
+	m.title, m.source,
+	m.status, m.progress_pct, m.stage_message, m.error_message, m.asr_model,
+	m.audio_file_id::text, m.audio_filename, m.audio_mime_type, m.audio_size_bytes,
+	m.transcript_md_path, m.transcript_md, m.user_notes_md, m.enhanced_md,
+	m.summary_json, m.action_items, m.segments_json, m.chapters_json, m.keywords_json,
+	m.template_key, m.project_id::text,
+	m.consent_mode, m.consent_ack_at, m.retention_policy, m.purge_raw_at, m.raw_purged_at,
+	m.duration_sec, m.created_by::text, m.created_at, m.updated_at
+`
 
 // ListMeetings lists meetings belonging to a space ordered newest-first. Always returns a non-nil slice.
 func (s *Service) ListMeetings(ctx context.Context, spaceID string, limit, offset int) ([]Meeting, error) {
+	return s.ListMeetingsFiltered(ctx, spaceID, ListMeetingsFilter{Limit: limit, Offset: offset})
+}
+
+// ListMeetingsFiltered lists meetings in a space with optional search query, status, and speaker filters.
+func (s *Service) ListMeetingsFiltered(ctx context.Context, spaceID string, filter ListMeetingsFilter) ([]Meeting, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -262,30 +366,58 @@ func (s *Service) ListMeetings(ctx context.Context, spaceID string, limit, offse
 	if _, err := uuid.Parse(strings.TrimSpace(spaceID)); err != nil {
 		return nil, fmt.Errorf("%w: invalid space_id %q", ErrInvalidInput, spaceID)
 	}
+	limit := filter.Limit
 	if limit <= 0 {
 		limit = 50
 	}
 	if limit > 200 {
 		limit = 200
 	}
+	offset := filter.Offset
 	if offset < 0 {
 		offset = 0
 	}
 
-	rows, err := s.pool.Query(ctx, `
-		SELECT
-			m.id::text, m.org_id::text, m.space_id::text, sp.slug,
-			m.title, m.source, m.audio_file_id::text,
-			m.transcript_md_path, m.transcript_md, m.user_notes_md, m.enhanced_md,
-			m.summary_json, m.action_items,
-			m.consent_mode, m.consent_ack_at, m.retention_policy, m.purge_raw_at, m.raw_purged_at,
-			m.duration_sec, m.created_by::text, m.created_at, m.updated_at
+	b := db.NewBuilder()
+	b.WriteString(`SELECT ` + meetingSelectColumns + `
 		FROM meetings m
 		JOIN spaces sp ON sp.id = m.space_id
-		WHERE m.space_id = $1::uuid
-		ORDER BY m.created_at DESC, m.id DESC
-		LIMIT $2 OFFSET $3
-	`, spaceID, limit, offset)
+		WHERE m.space_id = `)
+	b.WriteArg(spaceID)
+	b.WriteString(`::uuid`)
+
+	if st := strings.TrimSpace(filter.Status); st != "" {
+		b.WriteString(` AND m.status = `)
+		b.WriteArg(st)
+	}
+	if q := strings.TrimSpace(filter.Query); q != "" {
+		like := "%" + q + "%"
+		b.WriteString(` AND (m.title ILIKE `)
+		b.WriteArg(like)
+		b.WriteString(` OR m.transcript_md ILIKE `)
+		b.WriteArg(like)
+		b.WriteString(` OR m.enhanced_md ILIKE `)
+		b.WriteArg(like)
+		b.WriteString(` OR m.user_notes_md ILIKE `)
+		b.WriteArg(like)
+		b.WriteString(`)`)
+	}
+	if spk := strings.TrimSpace(filter.Speaker); spk != "" {
+		like := "%" + spk + "%"
+		b.WriteString(` AND (m.summary_json::text ILIKE `)
+		b.WriteArg(like)
+		b.WriteString(` OR m.segments_json::text ILIKE `)
+		b.WriteArg(like)
+		b.WriteString(`)`)
+	}
+
+	b.WriteString(` ORDER BY m.created_at DESC, m.id DESC LIMIT `)
+	b.WriteArg(limit)
+	b.WriteString(` OFFSET `)
+	b.WriteArg(offset)
+
+	sqlStr, args := b.Build()
+	rows, err := s.pool.Query(ctx, sqlStr, args...)
 	if err != nil {
 		return nil, fmt.Errorf("meetings: list meetings: %w", err)
 	}
@@ -305,7 +437,7 @@ func (s *Service) ListMeetings(ctx context.Context, spaceID string, limit, offse
 	return out, nil
 }
 
-// GetMeeting fetches a single meeting by ID.
+// GetMeeting fetches a single meeting by ID along with its attachments.
 func (s *Service) GetMeeting(ctx context.Context, id string) (*Meeting, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -318,13 +450,7 @@ func (s *Service) GetMeeting(ctx context.Context, id string) (*Meeting, error) {
 	}
 
 	row := s.pool.QueryRow(ctx, `
-		SELECT
-			m.id::text, m.org_id::text, m.space_id::text, sp.slug,
-			m.title, m.source, m.audio_file_id::text,
-			m.transcript_md_path, m.transcript_md, m.user_notes_md, m.enhanced_md,
-			m.summary_json, m.action_items,
-			m.consent_mode, m.consent_ack_at, m.retention_policy, m.purge_raw_at, m.raw_purged_at,
-			m.duration_sec, m.created_by::text, m.created_at, m.updated_at
+		SELECT `+meetingSelectColumns+`
 		FROM meetings m
 		JOIN spaces sp ON sp.id = m.space_id
 		WHERE m.id = $1::uuid
@@ -336,6 +462,11 @@ func (s *Service) GetMeeting(ctx context.Context, id string) (*Meeting, error) {
 			return nil, fmt.Errorf("%w: meeting %q", ErrNotFound, id)
 		}
 		return nil, fmt.Errorf("meetings: get meeting %s: %w", id, err)
+	}
+	if atts, aErr := s.ListAttachments(ctx, m.ID); aErr == nil {
+		m.Attachments = atts
+	} else {
+		m.Attachments = []Attachment{}
 	}
 	return &m, nil
 }
@@ -376,13 +507,22 @@ func (s *Service) UpdateUserNotes(ctx context.Context, id, userNotesMD string) (
 	return m, nil
 }
 
-// EnhanceMeeting executes Granola-style co-writing enhancement: combines the user's black handwritten
-// anchors (`user_notes_md`), timestamped transcript (`transcript_md`), and optional `meeting_rules(kind='template')`
-// to produce structured gray AI expansion (`enhanced_md` with `<!-- anchor: t=HH:MM:SS -->` backlinks),
-// `summary_json`, and `action_items`.
-//
-// Invariant: switching templates NEVER overwrites or mutates `user_notes_md`.
+// EnhanceMeeting executes structured dual-ink enhancement with an optional custom template rule ID.
 func (s *Service) EnhanceMeeting(ctx context.Context, id, templateID string) (*Meeting, error) {
+	return s.EnhanceMeetingWithOptions(ctx, id, EnhanceOptions{
+		TemplateID: templateID,
+	})
+}
+
+// EnhanceMeetingWithOptions executes dual-ink structured AI enhancement: combines user handwritten
+// anchors (`user_notes_md`), millisecond transcript segments, parsed meeting attachments, and
+// either a built-in scene template (`general`/`sales`/`review`/`interview`/`weekly`) or custom
+// `meeting_rules(kind='template')` to produce `enhanced_md`, `summary_json`, `chapters`,
+// `keywords`, and `action_items`.
+//
+// Invariant: switching templates NEVER overwrites or mutates `user_notes_md`, and preserves
+// completed statuses and push targets on matching action items.
+func (s *Service) EnhanceMeetingWithOptions(ctx context.Context, id string, opts EnhanceOptions) (*Meeting, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -395,48 +535,92 @@ func (s *Service) EnhanceMeeting(ctx context.Context, id, templateID string) (*M
 		return nil, err
 	}
 
+	ruleID := strings.TrimSpace(firstNonEmpty(opts.RuleID, opts.TemplateID))
+	templateKey := strings.ToLower(strings.TrimSpace(opts.TemplateKey))
+
+	// Allow callers to pass a built-in template key in TemplateID for convenience.
+	if ruleID != "" && templateKey == "" && IsValidTemplateKey(ruleID) {
+		templateKey = strings.ToLower(ruleID)
+		ruleID = ""
+	}
+	if templateKey == "" {
+		templateKey = strings.ToLower(strings.TrimSpace(m.TemplateKey))
+	}
+	if templateKey == "" {
+		templateKey = TemplateGeneral
+	}
+	builtinTpl, ok := LookupBuiltinTemplate(templateKey)
+	if !ok {
+		return nil, fmt.Errorf("%w: unsupported template_key %q", ErrInvalidInput, templateKey)
+	}
+
 	var tpl *MeetingRule
-	if tid := strings.TrimSpace(templateID); tid != "" {
-		r, err := s.getRule(ctx, tid)
+	if ruleID != "" {
+		r, err := s.getRule(ctx, ruleID)
 		if err != nil {
 			return nil, err
 		}
 		if r.Kind != RuleKindTemplate {
-			return nil, fmt.Errorf("%w: rule %q has kind %q, expected %q", ErrInvalidInput, tid, r.Kind, RuleKindTemplate)
+			return nil, fmt.Errorf("%w: rule %q has kind %q, expected %q", ErrInvalidInput, ruleID, r.Kind, RuleKindTemplate)
 		}
 		tpl = r
 	}
 
-	baseline := deterministicEnhance(*m, tpl)
+	includeAttachments := true
+	if opts.IncludeAttachments != nil {
+		includeAttachments = *opts.IncludeAttachments
+	}
+	var atts []Attachment
+	if includeAttachments {
+		atts = m.Attachments
+	}
+
+	req := EnhanceRequest{
+		Meeting:            *m,
+		Template:           tpl,
+		BuiltinTemplate:    builtinTpl,
+		TemplateKey:        templateKey,
+		Attachments:        atts,
+		IncludeAttachments: includeAttachments,
+	}
+
+	baseline := deterministicEnhanceReq(req)
 	s.mu.RLock()
 	enhancer := s.enhancer
 	s.mu.RUnlock()
 
 	var out *EnhanceOutput
 	if enhancer != nil {
-		if llmOut, llmErr := enhancer.Enhance(ctx, EnhanceRequest{Meeting: *m, Template: tpl}); llmErr == nil && llmOut != nil && strings.TrimSpace(llmOut.EnhancedMD) != "" {
-			out = mergeEnhanceWithBaseline(*m, tpl, llmOut, baseline)
+		if llmOut, llmErr := enhancer.Enhance(ctx, req); llmErr == nil && llmOut != nil && strings.TrimSpace(llmOut.EnhancedMD) != "" {
+			out = mergeEnhanceWithBaseline(*m, tpl, builtinTpl, llmOut, baseline)
 		}
 	}
 	if out == nil {
 		out = baseline
 	}
 
-	// Preserve existing completed statuses on matching action items across re-enhancements.
+	// Preserve existing completed statuses & push targets on matching action items across re-enhancements.
 	if len(m.ActionItems) > 0 && len(out.ActionItems) > 0 {
-		doneByID := make(map[string]bool, len(m.ActionItems))
-		doneByTitle := make(map[string]bool, len(m.ActionItems))
+		prevByID := make(map[string]ActionItem, len(m.ActionItems))
+		prevByTitle := make(map[string]ActionItem, len(m.ActionItems))
 		for _, prev := range m.ActionItems {
-			if prev.Status == "done" {
-				if prev.ID != "" {
-					doneByID[prev.ID] = true
-				}
-				doneByTitle[strings.ToLower(strings.TrimSpace(prev.Title))] = true
+			if prev.ID != "" {
+				prevByID[prev.ID] = prev
 			}
+			prevByTitle[strings.ToLower(strings.TrimSpace(prev.Title))] = prev
 		}
 		for idx := range out.ActionItems {
-			if doneByID[out.ActionItems[idx].ID] || doneByTitle[strings.ToLower(strings.TrimSpace(out.ActionItems[idx].Title))] {
-				out.ActionItems[idx].Status = "done"
+			prev, found := prevByID[out.ActionItems[idx].ID]
+			if !found {
+				prev, found = prevByTitle[strings.ToLower(strings.TrimSpace(out.ActionItems[idx].Title))]
+			}
+			if found {
+				if prev.Status == "done" {
+					out.ActionItems[idx].Status = "done"
+				}
+				if len(prev.PushedTargets) > 0 && len(out.ActionItems[idx].PushedTargets) == 0 {
+					out.ActionItems[idx].PushedTargets = prev.PushedTargets
+				}
 			}
 		}
 	}
@@ -444,7 +628,14 @@ func (s *Service) EnhanceMeeting(ctx context.Context, id, templateID string) (*M
 	if out.ActionItems == nil {
 		out.ActionItems = []ActionItem{}
 	}
+	if out.Chapters == nil {
+		out.Chapters = []Chapter{}
+	}
+	if out.Keywords == nil {
+		out.Keywords = []Keyword{}
+	}
 	out.Summary = normalizeSummaryData(out.Summary)
+	out.Summary.TemplateKey = templateKey
 
 	summaryBytes, err := json.Marshal(out.Summary)
 	if err != nil {
@@ -454,6 +645,14 @@ func (s *Service) EnhanceMeeting(ctx context.Context, id, templateID string) (*M
 	if err != nil {
 		return nil, fmt.Errorf("meetings: marshal action_items: %w", err)
 	}
+	chaptersBytes, err := json.Marshal(out.Chapters)
+	if err != nil {
+		return nil, fmt.Errorf("meetings: marshal chapters_json: %w", err)
+	}
+	keywordsBytes, err := json.Marshal(out.Keywords)
+	if err != nil {
+		return nil, fmt.Errorf("meetings: marshal keywords_json: %w", err)
+	}
 
 	now := time.Now().UTC()
 	// CRITICAL: user_notes_md is intentionally NOT in the SET clause — template switching never loses handwritten notes.
@@ -462,9 +661,12 @@ func (s *Service) EnhanceMeeting(ctx context.Context, id, templateID string) (*M
 		SET enhanced_md = $2,
 		    summary_json = $3::jsonb,
 		    action_items = $4::jsonb,
-		    updated_at = $5
+		    chapters_json = $5::jsonb,
+		    keywords_json = $6::jsonb,
+		    template_key = $7,
+		    updated_at = $8
 		WHERE id = $1::uuid
-	`, m.ID, out.EnhancedMD, string(summaryBytes), string(actionsBytes), now); err != nil {
+	`, m.ID, out.EnhancedMD, string(summaryBytes), string(actionsBytes), string(chaptersBytes), string(keywordsBytes), templateKey, now); err != nil {
 		return nil, fmt.Errorf("meetings: update enhanced notes: %w", err)
 	}
 
@@ -478,7 +680,10 @@ func (s *Service) EnhanceMeeting(ctx context.Context, id, templateID string) (*M
 
 	s.publishEvent(ctx, "ext.meetings.enhanced", updated.OrgID, updated.SpaceID, updated.SourceURI, map[string]any{
 		"meeting_id":        updated.ID,
-		"template_id":       strings.TrimSpace(templateID),
+		"template_id":       ruleID,
+		"template_key":      templateKey,
+		"chapter_count":     len(updated.Chapters),
+		"keyword_count":     len(updated.Keywords),
 		"action_item_count": len(updated.ActionItems),
 	})
 	return updated, nil
@@ -604,7 +809,6 @@ func (s *Service) RunRecipe(ctx context.Context, recipeID string, meetingIDs []s
 		targetTableID = r.TargetTableID
 	}
 
-	// Deduplicate meetingIDs while preserving order.
 	uniqueIDs := make([]string, 0, len(meetingIDs))
 	seenMID := make(map[string]struct{}, len(meetingIDs))
 	for _, rawID := range meetingIDs {
@@ -637,7 +841,6 @@ func (s *Service) RunRecipe(ctx context.Context, recipeID string, meetingIDs []s
 		}
 		items := m.ActionItems
 		if len(items) == 0 {
-			// Deterministically extract action items on the fly even if EnhanceMeeting was not run yet.
 			out := deterministicEnhance(*m, nil)
 			items = out.ActionItems
 		}
@@ -651,7 +854,11 @@ func (s *Service) RunRecipe(ctx context.Context, recipeID string, meetingIDs []s
 				item.MeetingTitle = m.Title
 			}
 			if item.SourceURI == "" {
-				item.SourceURI = BuildMeetingURI(m.SpaceSlug, m.ID, item.Timestamp)
+				if item.StartMS > 0 {
+					item.SourceURI = BuildMeetingURIWithMS(m.SpaceSlug, m.ID, item.StartMS)
+				} else {
+					item.SourceURI = BuildMeetingURI(m.SpaceSlug, m.ID, item.Timestamp)
+				}
 			}
 			if item.Status == "" {
 				item.Status = "open"
@@ -663,7 +870,6 @@ func (s *Service) RunRecipe(ctx context.Context, recipeID string, meetingIDs []s
 				item.Confidence = 0.88
 			}
 
-			// Optional focus keyword filtering if recipe prompt specifies explicit "filter:" directive.
 			if recipe != nil && !matchesRecipeFilter(recipe.PromptTemplate, item) {
 				continue
 			}
@@ -677,7 +883,9 @@ func (s *Service) RunRecipe(ctx context.Context, recipeID string, meetingIDs []s
 			allItems = append(allItems, item)
 
 			anchor := ""
-			if item.Timestamp != "" {
+			if item.StartMS > 0 {
+				anchor = fmt.Sprintf("t=%d", item.StartMS)
+			} else if item.Timestamp != "" {
 				anchor = "t=" + item.Timestamp
 			}
 			prov := CellProvenance{
@@ -737,9 +945,9 @@ func (s *Service) RunRecipe(ctx context.Context, recipeID string, meetingIDs []s
 
 // PurgeExpiredRaw enforces `burn_24h` and `burn_7d` retention compliance:
 // scans meetings with `purge_raw_at <= now AND raw_purged_at IS NULL`, deletes raw audio files
-// via the optional AudioDeleter callback, hard-clears `transcript_md`/`transcript_md_path`/`audio_file_id`,
+// via the optional AudioDeleter callback, hard-clears `transcript_md`/`segments_json`/`audio_file_id`,
 // sets `raw_purged_at = now`, and re-indexes `document_chunks` so zero raw transcript remains,
-// while preserving `user_notes_md`, `enhanced_md`, `summary_json`, and `action_items`.
+// while preserving `user_notes_md`, `enhanced_md`, `summary_json`, `chapters_json`, and `action_items`.
 func (s *Service) PurgeExpiredRaw(ctx context.Context, now time.Time) (*PurgeResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -804,12 +1012,19 @@ func (s *Service) PurgeExpiredRaw(ctx context.Context, now time.Time) (*PurgeRes
 			res.AudioFilesDeleted++
 		}
 
-		// Hard-clear raw transcript & audio reference; preserve structured summary, action_items, user_notes_md, enhanced_md.
+		// Hard-clear raw transcript, structured segments, verbatim chapters/keywords & audio reference;
+		// preserve structured summary, action_items, user_notes_md, and enhanced_md.
 		tag, err := s.pool.Exec(ctx, `
 			UPDATE meetings
 			SET transcript_md = '',
 			    transcript_md_path = '',
+			    segments_json = '[]'::jsonb,
+			    chapters_json = '[]'::jsonb,
+			    keywords_json = '[]'::jsonb,
 			    audio_file_id = NULL,
+			    audio_filename = '',
+			    audio_mime_type = '',
+			    audio_size_bytes = 0,
 			    raw_purged_at = $2,
 			    updated_at = $2
 			WHERE id = $1::uuid AND raw_purged_at IS NULL
@@ -825,7 +1040,6 @@ func (s *Service) PurgeExpiredRaw(ctx context.Context, now time.Time) (*PurgeRes
 		if err != nil {
 			return nil, err
 		}
-		// Refresh document_chunks so raw transcript chunks are also purged while summary/notes stay searchable.
 		if err := s.indexMeetingChunks(ctx, m); err != nil {
 			return nil, err
 		}
@@ -834,9 +1048,9 @@ func (s *Service) PurgeExpiredRaw(ctx context.Context, now time.Time) (*PurgeRes
 		res.PurgedMeetingIDs = append(res.PurgedMeetingIDs, c.id)
 
 		s.publishEvent(ctx, "ext.meetings.raw_purged", c.orgID, c.spaceID, m.SourceURI, map[string]any{
-			"meeting_id":          c.id,
-			"audio_file_deleted":  c.audioFileID != "",
-			"raw_purged_at":       now.Format(time.RFC3339),
+			"meeting_id":         c.id,
+			"audio_file_deleted": c.audioFileID != "",
+			"raw_purged_at":      now.Format(time.RFC3339),
 		})
 	}
 
@@ -911,7 +1125,6 @@ func (s *Service) CreateRule(ctx context.Context, in CreateRuleInput) (*MeetingR
 }
 
 // ListRules lists `meeting_rules` for a space, optionally filtered by kind (`template` or `recipe`).
-// Always returns a non-nil slice (`[]MeetingRule{}`).
 func (s *Service) ListRules(ctx context.Context, spaceID, kind string) ([]MeetingRule, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -1023,13 +1236,16 @@ type rowScanner interface {
 
 func scanMeetingRow(row rowScanner) (Meeting, error) {
 	var m Meeting
-	var audioPtr, createdByPtr *string
-	var rawSummary, rawActions []byte
+	var audioPtr, projectPtr, createdByPtr *string
+	var rawSummary, rawActions, rawSegments, rawChapters, rawKeywords []byte
 	if err := row.Scan(
 		&m.ID, &m.OrgID, &m.SpaceID, &m.SpaceSlug,
-		&m.Title, &m.Source, &audioPtr,
+		&m.Title, &m.Source,
+		&m.Status, &m.ProgressPct, &m.StageMessage, &m.ErrorMessage, &m.ASRModel,
+		&audioPtr, &m.AudioFilename, &m.AudioMimeType, &m.AudioSizeBytes,
 		&m.TranscriptMDPath, &m.TranscriptMD, &m.UserNotesMD, &m.EnhancedMD,
-		&rawSummary, &rawActions,
+		&rawSummary, &rawActions, &rawSegments, &rawChapters, &rawKeywords,
+		&m.TemplateKey, &projectPtr,
 		&m.ConsentMode, &m.ConsentAckAt, &m.RetentionPolicy, &m.PurgeRawAt, &m.RawPurgedAt,
 		&m.DurationSec, &createdByPtr, &m.CreatedAt, &m.UpdatedAt,
 	); err != nil {
@@ -1038,17 +1254,26 @@ func scanMeetingRow(row rowScanner) (Meeting, error) {
 	if audioPtr != nil {
 		m.AudioFileID = *audioPtr
 	}
+	if projectPtr != nil {
+		m.ProjectID = *projectPtr
+	}
 	if createdByPtr != nil {
 		m.CreatedBy = *createdByPtr
 	}
+	if m.AudioFileID != "" && m.RawPurgedAt == nil {
+		m.AudioURL = fmt.Sprintf("/api/v1/meetings/%s/audio", m.ID)
+	}
+	if m.TemplateKey == "" {
+		m.TemplateKey = TemplateGeneral
+	}
 	m.SourceURI = BuildMeetingURI(m.SpaceSlug, m.ID, "")
-	if err := unmarshalMeetingJSON(&m, rawSummary, rawActions); err != nil {
+	if err := unmarshalMeetingJSON(&m, rawSummary, rawActions, rawSegments, rawChapters, rawKeywords); err != nil {
 		return Meeting{}, err
 	}
 	return m, nil
 }
 
-func unmarshalMeetingJSON(m *Meeting, rawSummary, rawActions []byte) error {
+func unmarshalMeetingJSON(m *Meeting, rawSummary, rawActions, rawSegments, rawChapters, rawKeywords []byte) error {
 	if len(rawSummary) > 0 {
 		if err := json.Unmarshal(rawSummary, &m.SummaryJSON); err != nil {
 			return fmt.Errorf("meetings: unmarshal summary_json: %w", err)
@@ -1064,27 +1289,77 @@ func unmarshalMeetingJSON(m *Meeting, rawSummary, rawActions []byte) error {
 	if m.ActionItems == nil {
 		m.ActionItems = []ActionItem{}
 	}
+
+	if len(rawSegments) > 0 {
+		if err := json.Unmarshal(rawSegments, &m.Segments); err != nil {
+			return fmt.Errorf("meetings: unmarshal segments_json: %w", err)
+		}
+	}
+	if len(m.Segments) == 0 && m.RawPurgedAt == nil && strings.TrimSpace(m.TranscriptMD) != "" {
+		m.Segments = normalizeSegments(parseMarkdownTranscriptSegments(m.TranscriptMD))
+	} else {
+		m.Segments = normalizeSegments(m.Segments)
+	}
+
+	m.Speakers = ComputeSpeakerStats(m.Segments, m.DurationSec)
+
+	if len(rawChapters) > 0 {
+		if err := json.Unmarshal(rawChapters, &m.Chapters); err != nil {
+			return fmt.Errorf("meetings: unmarshal chapters_json: %w", err)
+		}
+	}
+	if m.Chapters == nil {
+		m.Chapters = []Chapter{}
+	}
+
+	if len(rawKeywords) > 0 {
+		if err := json.Unmarshal(rawKeywords, &m.Keywords); err != nil {
+			return fmt.Errorf("meetings: unmarshal keywords_json: %w", err)
+		}
+	}
+	if m.Keywords == nil {
+		m.Keywords = []Keyword{}
+	}
+
+	if m.Attachments == nil {
+		m.Attachments = []Attachment{}
+	}
 	return nil
 }
 
-// --- Built-in zero-API-Key Granola-style deterministic enhancer ---
+// --- Built-in zero-API-Key structured dual-ink enhancer ---
 
 var (
-	reDueDate     = regexp.MustCompile(`(?i)\b(20\d{2}-\d{2}-\d{2}|(?:by|before|due)\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|eod|tomorrow|next\s+week))\b|(下周[一二三四五六日天]?|本周[一二三四五六日天]?|周[一二三四五六日天]前?|明天|后天|\d{1,2}月\d{1,2}日)`)
-	reOwnerHint   = regexp.MustCompile(`(?i)(?:@([A-Za-z0-9_\-\p{Han}]{2,24})|\b(?:owner|assignee)\s*[:：]\s*([A-Za-z0-9_\-\p{Han}]{2,24})|由\s*([\p{Han}A-Za-z0-9_-]{2,16})\s*(?:负责|跟进|处理|确认|完成)|([\p{Han}A-Za-z]{2,12})\s*(?:负责|跟进|安排|起草|发送))`)
-	reFilterHint  = regexp.MustCompile(`(?i)filter\s*[:：]\s*([^\n]+)`)
+	reDueDate    = regexp.MustCompile(`(?i)\b(20\d{2}-\d{2}-\d{2}|(?:by|before|due)\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|eod|tomorrow|next\s+week))\b|(下周[一二三四五六日天]?|本周[一二三四五六日天]?|周[一二三四五六日天]前?|明天|后天|\d{1,2}月\d{1,2}日)`)
+	reOwnerHint  = regexp.MustCompile(`(?i)(?:@([A-Za-z0-9_\-\p{Han}]{2,24})|\b(?:owner|assignee)\s*[:：]\s*([A-Za-z0-9_\-\p{Han}]{2,24})|由\s*([\p{Han}A-Za-z0-9_-]{2,16})\s*(?:负责|跟进|处理|确认|完成)|([\p{Han}A-Za-z]{2,12})\s*(?:负责|跟进|安排|起草|发送))`)
+	reFilterHint = regexp.MustCompile(`(?i)filter\s*[:：]\s*([^\n]+)`)
 )
 
-// DeterministicEnhance exposes the built-in zero-API-Key Granola-style structured enhancer.
+// DeterministicEnhance exposes the built-in zero-API-Key structured enhancer.
 func DeterministicEnhance(m Meeting, tpl *MeetingRule) *EnhanceOutput {
-	return deterministicEnhance(m, tpl)
+	bt, _ := LookupBuiltinTemplate(m.TemplateKey)
+	return deterministicEnhanceReq(EnhanceRequest{
+		Meeting:            m,
+		Template:           tpl,
+		BuiltinTemplate:    bt,
+		TemplateKey:        bt.Key,
+		Attachments:        m.Attachments,
+		IncludeAttachments: true,
+	})
 }
 
-func mergeEnhanceWithBaseline(m Meeting, tpl *MeetingRule, llmOut, baseline *EnhanceOutput) *EnhanceOutput {
+func deterministicEnhance(m Meeting, tpl *MeetingRule) *EnhanceOutput {
+	return DeterministicEnhance(m, tpl)
+}
+
+func mergeEnhanceWithBaseline(m Meeting, tpl *MeetingRule, builtinTpl BuiltinTemplate, llmOut, baseline *EnhanceOutput) *EnhanceOutput {
 	merged := &EnhanceOutput{
 		EnhancedMD:  strings.TrimSpace(llmOut.EnhancedMD),
 		Summary:     normalizeSummaryData(llmOut.Summary),
+		Chapters:    llmOut.Chapters,
+		Keywords:    llmOut.Keywords,
 		ActionItems: llmOut.ActionItems,
+		TemplateKey: firstNonEmpty(llmOut.TemplateKey, builtinTpl.Key),
 	}
 	if merged.Summary.Overview == "" {
 		merged.Summary.Overview = baseline.Summary.Overview
@@ -1101,6 +1376,36 @@ func mergeEnhanceWithBaseline(m Meeting, tpl *MeetingRule, llmOut, baseline *Enh
 	if len(merged.Summary.Speakers) == 0 {
 		merged.Summary.Speakers = baseline.Summary.Speakers
 	}
+	if len(merged.Chapters) == 0 {
+		merged.Chapters = baseline.Chapters
+	} else {
+		for i := range merged.Chapters {
+			if strings.TrimSpace(merged.Chapters[i].ID) == "" {
+				merged.Chapters[i].ID = fmt.Sprintf("chap_%d", i+1)
+			}
+			if merged.Chapters[i].Timestamp == "" {
+				merged.Chapters[i].Timestamp = FormatTimestamp(int(merged.Chapters[i].StartMS / 1000))
+			}
+		}
+	}
+	if len(merged.Keywords) == 0 {
+		merged.Keywords = baseline.Keywords
+	} else {
+		segs := effectiveSegments(m)
+		for i := range merged.Keywords {
+			if len(merged.Keywords[i].SegmentIDs) == 0 && merged.Keywords[i].Term != "" {
+				ids, times := matchKeywordSegments(merged.Keywords[i].Term, segs)
+				merged.Keywords[i].SegmentIDs = ids
+				merged.Keywords[i].TimestampsMS = times
+				if merged.Keywords[i].Count <= 0 {
+					merged.Keywords[i].Count = len(ids)
+					if merged.Keywords[i].Count == 0 {
+						merged.Keywords[i].Count = 1
+					}
+				}
+			}
+		}
+	}
 	if tpl != nil {
 		if merged.Summary.TemplateID == "" {
 			merged.Summary.TemplateID = tpl.ID
@@ -1108,7 +1413,10 @@ func mergeEnhanceWithBaseline(m Meeting, tpl *MeetingRule, llmOut, baseline *Enh
 		if merged.Summary.TemplateName == "" {
 			merged.Summary.TemplateName = tpl.Name
 		}
+	} else if merged.Summary.TemplateName == "" {
+		merged.Summary.TemplateName = baseline.Summary.TemplateName
 	}
+	merged.Summary.TemplateKey = merged.TemplateKey
 	if merged.Summary.EnhancedAt == "" {
 		merged.Summary.EnhancedAt = time.Now().UTC().Format(time.RFC3339)
 	}
@@ -1133,8 +1441,17 @@ func mergeEnhanceWithBaseline(m Meeting, tpl *MeetingRule, llmOut, baseline *Enh
 			if it.MeetingTitle == "" {
 				it.MeetingTitle = m.Title
 			}
+			if it.StartMS == 0 && it.Timestamp != "" {
+				if ms, ok := ParseTimestampMS(it.Timestamp); ok {
+					it.StartMS = ms
+				}
+			}
 			if it.SourceURI == "" {
-				it.SourceURI = BuildMeetingURI(m.SpaceSlug, m.ID, it.Timestamp)
+				if it.StartMS > 0 {
+					it.SourceURI = BuildMeetingURIWithMS(m.SpaceSlug, m.ID, it.StartMS)
+				} else {
+					it.SourceURI = BuildMeetingURI(m.SpaceSlug, m.ID, it.Timestamp)
+				}
 			}
 			if it.Confidence == 0 {
 				it.Confidence = 0.90
@@ -1144,34 +1461,38 @@ func mergeEnhanceWithBaseline(m Meeting, tpl *MeetingRule, llmOut, baseline *Enh
 	return merged
 }
 
-func isChineseMeeting(m Meeting, tpl *MeetingRule) bool {
+func isChineseText(s string) bool {
 	hanCount := 0
-	countHan := func(s string) {
-		for _, r := range s {
-			if unicode.Is(unicode.Han, r) {
-				hanCount++
-				if hanCount >= 2 {
-					return
-				}
+	for _, r := range s {
+		if unicode.Is(unicode.Han, r) {
+			hanCount++
+			if hanCount >= 2 {
+				return true
 			}
 		}
 	}
-	countHan(m.Title)
-	if hanCount < 2 {
-		countHan(m.UserNotesMD)
-	}
-	if hanCount < 2 {
-		countHan(m.TranscriptMD)
-	}
-	if hanCount < 2 && tpl != nil {
-		countHan(tpl.Name)
-		countHan(tpl.PromptTemplate)
-	}
-	return hanCount >= 2
+	return false
 }
 
-func deterministicEnhance(m Meeting, tpl *MeetingRule) *EnhanceOutput {
-	segments := parseMarkdownTranscriptSegments(m.TranscriptMD)
+func isChineseMeeting(m Meeting, tpl *MeetingRule) bool {
+	if isChineseText(m.Title) || isChineseText(m.UserNotesMD) || isChineseText(m.TranscriptMD) {
+		return true
+	}
+	if tpl != nil && (isChineseText(tpl.Name) || isChineseText(tpl.PromptTemplate)) {
+		return true
+	}
+	return false
+}
+
+func deterministicEnhanceReq(req EnhanceRequest) *EnhanceOutput {
+	m := req.Meeting
+	tpl := req.Template
+	builtinTpl := req.BuiltinTemplate
+	if builtinTpl.Key == "" {
+		builtinTpl, _ = LookupBuiltinTemplate(req.TemplateKey)
+	}
+
+	segments := effectiveSegments(m)
 	userAnchors := extractUserNoteAnchors(m.UserNotesMD)
 
 	speakers := collectSpeakers(segments)
@@ -1185,7 +1506,7 @@ func deterministicEnhance(m Meeting, tpl *MeetingRule) *EnhanceOutput {
 	actions := make([]ActionItem, 0)
 	seenActions := make(map[string]struct{})
 
-	addAction := func(title, owner, due, priority, ts string, conf float64) {
+	addAction := func(title, owner, due, priority, ts string, startMS int64, conf float64) {
 		cleanTitle := strings.TrimSpace(title)
 		if cleanTitle == "" {
 			return
@@ -1196,6 +1517,15 @@ func deterministicEnhance(m Meeting, tpl *MeetingRule) *EnhanceOutput {
 		}
 		seenActions[key] = struct{}{}
 		h := sha256.Sum256([]byte(m.ID + "|" + key))
+		if startMS == 0 && ts != "" {
+			if ms, ok := ParseTimestampMS(ts); ok {
+				startMS = ms
+			}
+		}
+		uri := BuildMeetingURI(m.SpaceSlug, m.ID, ts)
+		if startMS > 0 {
+			uri = BuildMeetingURIWithMS(m.SpaceSlug, m.ID, startMS)
+		}
 		actions = append(actions, ActionItem{
 			ID:           "act_" + hex.EncodeToString(h[:])[:10],
 			Title:        cleanTitle,
@@ -1204,16 +1534,17 @@ func deterministicEnhance(m Meeting, tpl *MeetingRule) *EnhanceOutput {
 			Priority:     priority,
 			Status:       "open",
 			Timestamp:    ts,
-			SourceURI:    BuildMeetingURI(m.SpaceSlug, m.ID, ts),
+			StartMS:      startMS,
+			SourceURI:    uri,
 			MeetingID:    m.ID,
 			MeetingTitle: m.Title,
 			Confidence:   conf,
 		})
 	}
 
-	// 1. Scan transcript segments for decisions, risks, bookmarks, and action items.
 	for _, seg := range segments {
 		low := strings.ToLower(seg.Text)
+		spk := firstNonEmpty(seg.SpeakerName, seg.Speaker)
 		if seg.Bookmarked {
 			keyPoints = appendUniqueStr(keyPoints, fmt.Sprintf("[%s] %s", seg.Timestamp, seg.Text))
 		}
@@ -1224,14 +1555,38 @@ func deterministicEnhance(m Meeting, tpl *MeetingRule) *EnhanceOutput {
 			risks = appendUniqueStr(risks, fmt.Sprintf("[%s] %s", seg.Timestamp, seg.Text))
 		}
 		if isActionLine(low, seg.Text) {
-			owner := extractOwner(seg.Text, seg.Speaker)
+			owner := extractOwner(seg.Text, spk)
 			due := extractDueDate(seg.Text)
 			prio := detectPriority(low, seg.Text)
-			addAction(cleanActionTitle(seg.Text), owner, due, prio, seg.Timestamp, 0.90)
+			addAction(cleanActionTitle(seg.Text), owner, due, prio, seg.Timestamp, seg.StartMS, 0.90)
 		}
 	}
 
-	// 2. Scan handwritten black user notes for explicit action items and align each note anchor to transcript segments.
+	// Fuse extracted attachment highlights into decisions/risks/keyPoints/actions when present.
+	attHighlights := make([]string, 0)
+	if req.IncludeAttachments && len(req.Attachments) > 0 {
+		for _, att := range req.Attachments {
+			txt := strings.TrimSpace(att.ExtractedText)
+			if txt == "" {
+				continue
+			}
+			firstSnippet := clipRunesSimple(collapseSpace(txt), 180)
+			attHighlights = append(attHighlights, fmt.Sprintf("**%s**: %s", att.Filename, firstSnippet))
+			for _, rawLine := range nonEmptyTrimmedLines(txt) {
+				if utf8.RuneCountInString(rawLine) < 4 {
+					continue
+				}
+				low := strings.ToLower(rawLine)
+				if isDecisionLine(low, rawLine) && len(decisions) < 12 {
+					decisions = appendUniqueStr(decisions, fmt.Sprintf("[附件:%s] %s", att.Filename, clipRunesSimple(rawLine, 140)))
+				}
+				if isRiskLine(low, rawLine) && len(risks) < 12 {
+					risks = appendUniqueStr(risks, fmt.Sprintf("[附件:%s] %s", att.Filename, clipRunesSimple(rawLine, 140)))
+				}
+			}
+		}
+	}
+
 	type alignedAnchor struct {
 		Note    string
 		Matches []TranscriptSegment
@@ -1245,19 +1600,20 @@ func deterministicEnhance(m Meeting, tpl *MeetingRule) *EnhanceOutput {
 		low := strings.ToLower(note)
 		if isActionLine(low, note) || strings.HasPrefix(note, "[ ]") {
 			ts := "00:00:00"
+			var startMS int64
 			defaultSpeaker := ""
 			if len(matches) > 0 {
 				ts = matches[0].Timestamp
-				defaultSpeaker = matches[0].Speaker
+				startMS = matches[0].StartMS
+				defaultSpeaker = firstNonEmpty(matches[0].SpeakerName, matches[0].Speaker)
 			}
 			owner := extractOwner(note, defaultSpeaker)
 			due := extractDueDate(note)
 			prio := detectPriority(low, note)
-			addAction(cleanActionTitle(note), owner, due, prio, ts, 0.94)
+			addAction(cleanActionTitle(note), owner, due, prio, ts, startMS, 0.94)
 		}
 	}
 
-	// If no explicit key points extracted yet, take up to 3 representative transcript segments.
 	if len(keyPoints) == 0 {
 		for i := 0; i < len(segments) && i < 3; i++ {
 			keyPoints = append(keyPoints, fmt.Sprintf("[%s] %s", segments[i].Timestamp, segments[i].Text))
@@ -1265,9 +1621,9 @@ func deterministicEnhance(m Meeting, tpl *MeetingRule) *EnhanceOutput {
 	}
 
 	isZh := isChineseMeeting(m, tpl)
-	tplName := "Structured Co-Write"
+	tplName := builtinTpl.NameEN
 	if isZh {
-		tplName = "标准结构化纪要"
+		tplName = builtinTpl.NameZH
 	}
 	tplID := ""
 	tplStyle := ""
@@ -1277,19 +1633,18 @@ func deterministicEnhance(m Meeting, tpl *MeetingRule) *EnhanceOutput {
 		tplStyle = strings.TrimSpace(tpl.PromptTemplate)
 	}
 
-	// 3. Render dual-tone AI expansion (`enhanced_md`) with `<!-- anchor: t=HH:MM:SS -->` backlinks.
+	chapters := buildDeterministicChapters(segments, m.Title, isZh)
+	keywords := extractKeywordsFromSegments(segments, 12)
+
 	var md strings.Builder
 	fmt.Fprintf(&md, "# %s\n\n", m.Title)
-	if tpl != nil && strings.TrimSpace(tpl.Name) != "" {
-		if isZh {
-			fmt.Fprintf(&md, "> 纪要模板：%s\n\n", tplName)
-		} else {
-			fmt.Fprintf(&md, "> Template: %s\n\n", tplName)
-		}
+	if isZh {
+		fmt.Fprintf(&md, "> 纪要模板：%s (`%s`)\n\n", tplName, builtinTpl.Key)
+	} else {
+		fmt.Fprintf(&md, "> Template: %s (`%s`)\n\n", tplName, builtinTpl.Key)
 	}
 
 	if tplStyle != "" {
-		// Honor custom template guidance visibly so switching templates produces distinct structured sections.
 		firstLine := strings.TrimSpace(strings.Split(tplStyle, "\n")[0])
 		if firstLine != "" {
 			if isZh {
@@ -1300,7 +1655,26 @@ func deterministicEnhance(m Meeting, tpl *MeetingRule) *EnhanceOutput {
 		}
 	}
 
-	// Section A: Anchored expansions corresponding to the user's black handwritten notes.
+	// Render scene-specific template focus block when non-general template is chosen.
+	if builtinTpl.Key != TemplateGeneral {
+		sections := builtinTpl.SectionsEN
+		if isZh {
+			sections = builtinTpl.SectionsZH
+		}
+		if len(sections) > 0 {
+			if isZh {
+				fmt.Fprintf(&md, "## %s\n\n", sections[0])
+			} else {
+				fmt.Fprintf(&md, "## %s\n\n", sections[0])
+			}
+			for _, kp := range keyPoints {
+				fmt.Fprintf(&md, "- %s\n", kp)
+			}
+			md.WriteString("\n")
+		}
+	}
+
+	// Section A: Anchored expansions corresponding to handwritten notes.
 	if len(aligned) > 0 {
 		if isZh {
 			md.WriteString("## 手写要点扩写\n\n")
@@ -1311,10 +1685,11 @@ func deterministicEnhance(m Meeting, tpl *MeetingRule) *EnhanceOutput {
 			fmt.Fprintf(&md, "### %s\n", a.Note)
 			if len(a.Matches) > 0 {
 				for _, seg := range a.Matches {
-					uri := BuildMeetingURI(m.SpaceSlug, m.ID, seg.Timestamp)
+					uri := BuildMeetingURIWithMS(m.SpaceSlug, m.ID, seg.StartMS)
 					fmt.Fprintf(&md, "<!-- anchor: t=%s -->\n", seg.Timestamp)
-					if seg.Speaker != "" {
-						fmt.Fprintf(&md, "- **[%s](%s)** (%s): %s\n", seg.Timestamp, uri, seg.Speaker, seg.Text)
+					spk := firstNonEmpty(seg.SpeakerName, seg.Speaker)
+					if spk != "" {
+						fmt.Fprintf(&md, "- **[%s](%s)** (%s): %s\n", seg.Timestamp, uri, spk, seg.Text)
 					} else {
 						fmt.Fprintf(&md, "- **[%s](%s)**: %s\n", seg.Timestamp, uri, seg.Text)
 					}
@@ -1341,10 +1716,11 @@ func deterministicEnhance(m Meeting, tpl *MeetingRule) *EnhanceOutput {
 		}
 		for i := 0; i < limit; i++ {
 			seg := segments[i]
-			uri := BuildMeetingURI(m.SpaceSlug, m.ID, seg.Timestamp)
+			uri := BuildMeetingURIWithMS(m.SpaceSlug, m.ID, seg.StartMS)
 			fmt.Fprintf(&md, "<!-- anchor: t=%s -->\n", seg.Timestamp)
-			if seg.Speaker != "" {
-				fmt.Fprintf(&md, "- **[%s](%s)** (%s): %s\n", seg.Timestamp, uri, seg.Speaker, seg.Text)
+			spk := firstNonEmpty(seg.SpeakerName, seg.Speaker)
+			if spk != "" {
+				fmt.Fprintf(&md, "- **[%s](%s)** (%s): %s\n", seg.Timestamp, uri, spk, seg.Text)
 			} else {
 				fmt.Fprintf(&md, "- **[%s](%s)**: %s\n", seg.Timestamp, uri, seg.Text)
 			}
@@ -1352,7 +1728,18 @@ func deterministicEnhance(m Meeting, tpl *MeetingRule) *EnhanceOutput {
 		md.WriteString("\n")
 	}
 
-	// Section B: Decisions
+	if len(attHighlights) > 0 {
+		if isZh {
+			md.WriteString("## 会议附件要点融合\n\n")
+		} else {
+			md.WriteString("## Reference Attachments Context\n\n")
+		}
+		for _, h := range attHighlights {
+			fmt.Fprintf(&md, "- %s\n", h)
+		}
+		md.WriteString("\n")
+	}
+
 	if len(decisions) > 0 {
 		if isZh {
 			md.WriteString("## 关键决策\n\n")
@@ -1365,7 +1752,6 @@ func deterministicEnhance(m Meeting, tpl *MeetingRule) *EnhanceOutput {
 		md.WriteString("\n")
 	}
 
-	// Section C: Risks & Blockers
 	if len(risks) > 0 {
 		if isZh {
 			md.WriteString("## 风险与待确认项\n\n")
@@ -1378,7 +1764,6 @@ func deterministicEnhance(m Meeting, tpl *MeetingRule) *EnhanceOutput {
 		md.WriteString("\n")
 	}
 
-	// Section D: Action Items with timestamp backlinks
 	if isZh {
 		md.WriteString("## 行动项\n\n")
 	} else {
@@ -1417,7 +1802,6 @@ func deterministicEnhance(m Meeting, tpl *MeetingRule) *EnhanceOutput {
 		}
 	}
 
-	// If template defines custom headings (e.g. "## Sales Next Steps" or "## Executive Summary"), append a focused brief.
 	if customSections := extractCustomTemplateHeadings(tplStyle); len(customSections) > 0 {
 		md.WriteString("\n")
 		for _, sec := range customSections {
@@ -1447,11 +1831,11 @@ func deterministicEnhance(m Meeting, tpl *MeetingRule) *EnhanceOutput {
 		}
 	}
 
-	overview := fmt.Sprintf("Meeting %q (%d segments, %d handwritten anchors, %d action items).",
-		m.Title, len(segments), len(userAnchors), len(actions))
+	overview := fmt.Sprintf("Meeting %q (%d segments, %d chapters, %d handwritten anchors, %d action items).",
+		m.Title, len(segments), len(chapters), len(userAnchors), len(actions))
 	if isZh {
-		overview = fmt.Sprintf("会议「%s」（%d 条逐字稿片段，%d 条手写锚点，%d 项行动项）。",
-			m.Title, len(segments), len(userAnchors), len(actions))
+		overview = fmt.Sprintf("会议「%s」（%d 条逐字稿片段，%d 个智能章节，%d 条手写锚点，%d 项行动项）。",
+			m.Title, len(segments), len(chapters), len(userAnchors), len(actions))
 	}
 
 	summary := normalizeSummaryData(SummaryData{
@@ -1461,6 +1845,7 @@ func deterministicEnhance(m Meeting, tpl *MeetingRule) *EnhanceOutput {
 		Risks:        risks,
 		Speakers:     speakers,
 		TemplateID:   tplID,
+		TemplateKey:  builtinTpl.Key,
 		TemplateName: tplName,
 		EnhancedAt:   time.Now().UTC().Format(time.RFC3339),
 	})
@@ -1468,7 +1853,10 @@ func deterministicEnhance(m Meeting, tpl *MeetingRule) *EnhanceOutput {
 	return &EnhanceOutput{
 		EnhancedMD:  strings.TrimSpace(md.String()),
 		Summary:     summary,
+		Chapters:    chapters,
+		Keywords:    keywords,
 		ActionItems: actions,
+		TemplateKey: builtinTpl.Key,
 	}
 }
 
@@ -1505,7 +1893,8 @@ func findMatchingSegments(note string, segments []TranscriptSegment, maxMatches 
 	}
 	candidates := make([]scored, 0, len(segments))
 	for i, seg := range segments {
-		segTokens := tokenSet(seg.Speaker + " " + seg.Text + " " + seg.BookmarkNote)
+		spk := firstNonEmpty(seg.SpeakerName, seg.Speaker)
+		segTokens := tokenSet(spk + " " + seg.Text + " " + seg.BookmarkNote)
 		overlap := 0
 		for tok := range noteTokens {
 			if _, ok := segTokens[tok]; ok {
@@ -1520,7 +1909,6 @@ func findMatchingSegments(note string, segments []TranscriptSegment, maxMatches 
 		}
 	}
 
-	// Deterministic top-K selection (highest overlap, earliest timestamp tie-breaker).
 	for i := 0; i < len(candidates); i++ {
 		for j := i + 1; j < len(candidates); j++ {
 			if candidates[j].score > candidates[i].score ||
@@ -1558,12 +1946,13 @@ func collectSpeakers(segments []TranscriptSegment) []string {
 	seen := make(map[string]struct{})
 	out := make([]string, 0)
 	for _, seg := range segments {
-		if seg.Speaker == "" {
+		spk := firstNonEmpty(seg.SpeakerName, seg.Speaker)
+		if spk == "" {
 			continue
 		}
-		if _, ok := seen[seg.Speaker]; !ok {
-			seen[seg.Speaker] = struct{}{}
-			out = append(out, seg.Speaker)
+		if _, ok := seen[spk]; !ok {
+			seen[spk] = struct{}{}
+			out = append(out, spk)
 		}
 	}
 	return out

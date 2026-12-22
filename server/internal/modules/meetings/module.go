@@ -3,6 +3,7 @@ package meetings
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -54,14 +55,14 @@ func (m *Module) Manifest() *extsdk.Manifest {
 		SchemaVersion: extsdk.SchemaVersionV1,
 		ID:            ModuleID,
 		Slug:          ModuleSlug,
-		Version:       "1.0.0",
+		Version:       "2.0.0",
 		Name: map[string]string{
-			"en":    "Meetings & Audio Ingest",
-			"zh-CN": "会议共写与多设备音频采集",
+			"en":    "AI Meetings Center",
+			"zh-CN": "AI 会议中心与音视频采集",
 		},
 		Description: map[string]string{
-			"en":    "FDBase Audio & Context Ingest, personal-space isolation, BIPA/GDPR/PIPL compliance (consent receipt, zero cross-meeting voiceprints, burn_24h/burn_7d raw purge), Granola-style black/gray co-writing, and cross-meeting action Recipes.",
-			"zh-CN": "FDBase 多设备音频与上下文采集、随身设备个人空间默认隔离、法律合规三件套（告知存证/禁跨会声纹库/阅后即焚）、Granola 式黑灰共写与跨会 Recipes 抽待办。",
+			"en":    "FDBase AI Meetings Center: compliant audio/video recording & transcription, multi-format attachment parsing, dual-ink co-writing, scene templates, intelligent chapters, speaker analytics, and cross-meeting action Recipes.",
+			"zh-CN": "FDBase AI 会议中心：多设备音视频采集转写、合规三件套（告知存证/禁跨会声纹库/阅后即焚）、黑灰双墨共写、多场景智能纪要与章节、多格式附件融合与跨会 Recipes 抽待办。",
 		},
 		License: "Apache-2.0",
 		Runtime: extsdk.RuntimeSpec{
@@ -83,9 +84,9 @@ func (m *Module) Manifest() *extsdk.Manifest {
 			Operators: []extsdk.OperatorContribution{
 				{
 					ID:          "audio_context_ingest",
-					InputKinds:  []string{"srt", "vtt", "json", "markdown"},
+					InputKinds:  []string{"srt", "vtt", "json", "markdown", "wav", "mp3", "webm", "docx", "pdf"},
 					OutputKinds: []string{"meeting_markdown"},
-					Async:       false,
+					Async:       true,
 				},
 			},
 			App: &extsdk.AppContribution{
@@ -268,7 +269,8 @@ func (m *Module) OnEvent(ctx context.Context, evt *extsdk.DomainEvent) error {
 	return m.service.HandleDomainEvent(ctx, evt)
 }
 
-// Sync implements extsdk.SourceExtension, exporting meetings in a space as canonical SourceDocuments.
+// Sync implements extsdk.SourceExtension, exporting meetings in a space as canonical SourceDocuments
+// with both summary and millisecond-anchored transcript chunks.
 func (m *Module) Sync(ctx context.Context, req extsdk.SourceSyncRequest) (*extsdk.SourceSyncResult, error) {
 	if m == nil || m.pool == nil || m.service == nil {
 		return &extsdk.SourceSyncResult{Documents: []extsdk.SourceDocument{}}, nil
@@ -288,30 +290,86 @@ func (m *Module) Sync(ctx context.Context, req extsdk.SourceSyncRequest) (*extsd
 
 	docs := make([]extsdk.SourceDocument, 0, len(list))
 	for _, mtg := range list {
-		content := mtg.EnhancedMD
-		if content == "" {
-			content = mtg.UserNotesMD
+		chunks := make([]extsdk.SourceChunk, 0, 2+len(mtg.Chapters))
+		summaryContent := strings.TrimSpace(mtg.EnhancedMD)
+		if summaryContent == "" {
+			summaryContent = strings.TrimSpace(mtg.UserNotesMD)
 		}
-		if content == "" {
-			content = mtg.TranscriptMD
+		if summaryContent != "" {
+			chunks = append(chunks, extsdk.SourceChunk{
+				ChunkIndex:  len(chunks),
+				HeadingPath: mtg.Title + " / Notes & Summary",
+				Content:     summaryContent,
+				AnchorMeta: map[string]any{
+					"meeting_id": mtg.ID,
+					"t":          "00:00:00",
+					"start_ms":   int64(0),
+				},
+			})
 		}
+		if mtg.RawPurgedAt == nil && len(mtg.Segments) > 0 {
+			var cur strings.Builder
+			var startMS int64 = -1
+			var startTS string
+			for _, seg := range mtg.Segments {
+				line := formatSegmentLine(seg)
+				if cur.Len() > 0 && cur.Len()+len(line) > 1200 {
+					chunks = append(chunks, extsdk.SourceChunk{
+						ChunkIndex:  len(chunks),
+						HeadingPath: fmt.Sprintf("%s / Transcript [%s]", mtg.Title, startTS),
+						Content:     cur.String(),
+						AnchorMeta: map[string]any{
+							"meeting_id": mtg.ID,
+							"t":          startTS,
+							"start_ms":   startMS,
+						},
+					})
+					cur.Reset()
+					startMS = -1
+					startTS = ""
+				}
+				if startMS < 0 {
+					startMS = seg.StartMS
+					startTS = seg.Timestamp
+				}
+				if cur.Len() > 0 {
+					cur.WriteByte('\n')
+				}
+				cur.WriteString(line)
+			}
+			if cur.Len() > 0 {
+				chunks = append(chunks, extsdk.SourceChunk{
+					ChunkIndex:  len(chunks),
+					HeadingPath: fmt.Sprintf("%s / Transcript [%s]", mtg.Title, startTS),
+					Content:     cur.String(),
+					AnchorMeta: map[string]any{
+						"meeting_id": mtg.ID,
+						"t":          startTS,
+						"start_ms":   startMS,
+					},
+				})
+			}
+		}
+		if len(chunks) == 0 {
+			chunks = append(chunks, extsdk.SourceChunk{
+				ChunkIndex:  0,
+				HeadingPath: mtg.Title,
+				Content:     mtg.TranscriptMD,
+				AnchorMeta: map[string]any{
+					"meeting_id": mtg.ID,
+					"t":          "00:00:00",
+					"start_ms":   int64(0),
+				},
+			})
+		}
+
 		docs = append(docs, extsdk.SourceDocument{
 			SourceURI: mtg.SourceURI,
 			Provider:  SourceProvider,
 			Kind:      SourceKind,
 			Rev:       mtg.UpdatedAt.UTC().Format(time.RFC3339Nano),
 			Title:     mtg.Title,
-			Chunks: []extsdk.SourceChunk{
-				{
-					ChunkIndex:  0,
-					HeadingPath: mtg.Title,
-					Content:     content,
-					AnchorMeta: map[string]any{
-						"meeting_id": mtg.ID,
-						"t":          "00:00:00",
-					},
-				},
-			},
+			Chunks:    chunks,
 			UpdatedAt: mtg.UpdatedAt,
 		})
 	}

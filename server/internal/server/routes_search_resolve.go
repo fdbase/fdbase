@@ -22,6 +22,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/core/tables"
 	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
 	"github.com/realchendahuang/fdbase/server/internal/modules/devstudio"
+	"github.com/realchendahuang/fdbase/server/internal/modules/meetings"
 	"github.com/realchendahuang/fdbase/server/internal/modules/projects"
 	"github.com/realchendahuang/fdbase/server/internal/modules/workflows"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
@@ -306,21 +307,48 @@ func registerSearchAndResolveRoutes(api huma.API, deps Dependencies) {
 						if titleKey != "" {
 							seenMeetingTitles[titleKey] = true
 						}
-						// Promote unique meeting chunk hit into meetings group with canonical meeting URI when enabled.
+						// Promote unique meeting chunk hit into meetings group with canonical meeting URI and #t=<ms> anchor when enabled.
 						if enabledTypes["meetings"] && meetingID != "" && counts["meetings"] < perTypeLimit {
+							uri := canonicalURI(sp.Slug, "meetings", "meeting", meetingID)
+							mRouteHint := fmt.Sprintf("/meetings/%s", meetingID)
+							var startMS int64
+							if h.AnchorMeta != nil {
+								switch v := h.AnchorMeta["start_ms"].(type) {
+								case float64:
+									if v > 0 {
+										startMS = int64(v)
+									}
+								case int64:
+									if v > 0 {
+										startMS = v
+									}
+								}
+								if startMS == 0 {
+									if tStr, ok := h.AnchorMeta["t"].(string); ok {
+										if ms, ok2 := meetings.ParseAnchorTimeMS(tStr); ok2 && ms > 0 {
+											startMS = ms
+										}
+									}
+								}
+							}
+							if startMS > 0 {
+								uri = fmt.Sprintf("%s#t=%d", uri, startMS)
+								mRouteHint = fmt.Sprintf("/meetings/%s?t=%d", meetingID, startMS)
+							}
 							addItem("meetings", GlobalSearchItem{
 								Type:      "meeting",
 								ID:        meetingID,
-								URI:       canonicalURI(sp.Slug, "meetings", "meeting", meetingID),
+								URI:       uri,
 								Title:     title,
 								Snippet:   truncateSnippet(h.Snippet, 180),
 								SpaceID:   h.SpaceID,
 								SpaceSlug: sp.Slug,
-								RouteHint: fmt.Sprintf("/meetings/%s", meetingID),
+								RouteHint: mRouteHint,
 								Score:     h.Score,
 								Meta: map[string]any{
 									"source_provider": h.SourceProvider,
 									"source_kind":     h.SourceKind,
+									"start_ms":        startMS,
 								},
 							})
 							continue
@@ -842,7 +870,7 @@ func registerSearchAndResolveRoutes(api huma.API, deps Dependencies) {
 					}
 				}
 			}
-		case parsed.Provider == "meetings" && parsed.Kind == "meeting":
+		case (parsed.Provider == "meetings" || parsed.Provider == "ext:meetings") && parsed.Kind == "meeting":
 			if deps.Meetings != nil {
 				if m, mErr := deps.Meetings.GetMeeting(ctx, parsed.ResourceID); mErr == nil && m.SpaceID == sp.ID {
 					out.Body.Found = true
@@ -851,13 +879,26 @@ func registerSearchAndResolveRoutes(api huma.API, deps Dependencies) {
 					if snip == "" {
 						snip = m.UserNotesMD
 					}
+					if snip == "" {
+						snip = m.TranscriptMD
+					}
 					out.Body.Snippet = truncateSnippet(snip, 220)
-					out.Body.RouteHint = fmt.Sprintf("/meetings/%s", m.ID)
-					out.Body.Metadata = map[string]any{
+					routeHint := fmt.Sprintf("/meetings/%s", m.ID)
+					meta := map[string]any{
 						"meeting_id":   m.ID,
 						"source":       m.Source,
+						"status":       m.Status,
 						"duration_sec": m.DurationSec,
 					}
+					if parsed.Anchor != "" {
+						meta["anchor"] = parsed.Anchor
+						if ms, ok := meetings.ParseAnchorTimeMS(parsed.Anchor); ok {
+							meta["t_ms"] = ms
+							routeHint = fmt.Sprintf("/meetings/%s?t=%d", m.ID, ms)
+						}
+					}
+					out.Body.RouteHint = routeHint
+					out.Body.Metadata = meta
 				}
 			}
 		case (parsed.Provider == "conversations" || parsed.Provider == "chat" || parsed.Provider == "conv") && parsed.Kind == "conversation":

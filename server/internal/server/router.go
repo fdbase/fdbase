@@ -349,6 +349,10 @@ func NewRouter(deps Dependencies) (chi.Router, huma.API) {
 	mountStreamingRoute(http.MethodPost, "/api/v1/spaces/{slug}/sqpkg/export", handleSQPKGExport(deps))
 	mountStreamingRoute(http.MethodPost, "/api/v1/spaces/{slug}/sqpkg/import", handleSQPKGImport(deps))
 	mountStreamingRoute(http.MethodPost, "/api/v1/spaces/{slug}/meetings/transcribe", handleTranscribeMeeting(deps))
+	mountStreamingRoute(http.MethodGet, "/api/v1/meetings/{id}/audio", handleMeetingAudioStream(deps))
+	mountStreamingRoute(http.MethodPost, "/api/v1/meetings/{id}/audio", handleUploadMeetingAudio(deps))
+	mountStreamingRoute(http.MethodPost, "/api/v1/meetings/{id}/attachments", handleUploadMeetingAttachment(deps))
+	mountStreamingRoute(http.MethodGet, "/api/v1/meetings/{id}/export", handleExportMeeting(deps))
 	mountStreamingRoute(http.MethodGet, "/api/v1/apps/{id}/logs", handleAppLogs(deps))
 
 	// Unified Intelligence Fabric: standard MCP Streamable HTTP server (POST/GET/DELETE /api/v1/mcp).
@@ -1225,6 +1229,8 @@ func mapErrStatus(err error) int {
 		return http.StatusBadRequest
 	case errors.Is(err, gitkb.ErrInvalidWebhookSignature):
 		return http.StatusUnauthorized
+	case errors.Is(err, meetings.ErrRawPurged):
+		return http.StatusGone
 	case errors.Is(err, meetings.ErrASRFailed),
 		errors.Is(err, kb.ErrExternalRefineryFailed),
 		errors.Is(err, devstudio.ErrHealthCheckFailed):

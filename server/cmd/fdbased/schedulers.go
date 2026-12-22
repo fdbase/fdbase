@@ -828,18 +828,118 @@ func BuildMeetingsAudioDeleter(pool *pgxpool.Pool, vfs *kb.VFSService) meetings.
 	}
 }
 
+// BuildMeetingsASRResolver builds a dynamic per-organization meetings.ASRResolver backed by the
+// organization's Model Gateway providers (checking explicit "asr"/"whisper" aliases or audio-capable
+// OpenAI-compatible providers) so meetings can transcribe audio even when FDBASE_ASR_URL is unset.
+func BuildMeetingsASRResolver(gwStore *gateway.Store) meetings.ASRResolver {
+	return func(ctx context.Context, orgID string) (meetings.ASRClient, meetings.ASRStatus, error) {
+		if gwStore == nil || strings.TrimSpace(orgID) == "" {
+			return nil, meetings.ASRStatus{Configured: false, Source: "unconfigured"}, nil
+		}
+
+		// 1. Check explicit "asr" or "whisper" model alias first.
+		for _, alias := range []string{"asr", "whisper"} {
+			if resolved, err := gwStore.ResolveModel(ctx, orgID, alias); err == nil && resolved != nil && resolved.Provider.Protocol == "openai" && strings.TrimSpace(resolved.Provider.BaseURL) != "" {
+				model := strings.TrimSpace(resolved.UpstreamModel)
+				if model == "" {
+					model = meetings.DefaultASRModel
+				}
+				client, cErr := meetings.NewOpenAICompatibleASRClient(meetings.ASRConfig{
+					BaseURL: resolved.Provider.BaseURL,
+					APIKey:  resolved.APIKey,
+					Model:   model,
+				})
+				if cErr == nil {
+					return client, meetings.ASRStatus{
+						Configured:   true,
+						Source:       "gateway",
+						Model:        model,
+						ProviderName: resolved.Provider.Name,
+					}, nil
+				}
+			}
+		}
+
+		// 2. Scan enabled OpenAI-compatible providers with explicit audio/whisper capability or known Whisper endpoints.
+		providers, err := gwStore.ListProviders(ctx, orgID)
+		if err != nil {
+			return nil, meetings.ASRStatus{Configured: false, Source: "unconfigured"}, nil
+		}
+		for _, p := range providers {
+			if !p.Enabled || p.Protocol != "openai" || strings.TrimSpace(p.BaseURL) == "" {
+				continue
+			}
+			asrModel := ""
+			if p.Capabilities != nil {
+				if v, ok := p.Capabilities["asr_model"].(string); ok && strings.TrimSpace(v) != "" {
+					asrModel = strings.TrimSpace(v)
+				} else if v, ok := p.Capabilities["whisper_model"].(string); ok && strings.TrimSpace(v) != "" {
+					asrModel = strings.TrimSpace(v)
+				} else if audioFlag, ok := p.Capabilities["audio"].(bool); ok && audioFlag {
+					asrModel = meetings.DefaultASRModel
+				}
+			}
+			lowURL := strings.ToLower(strings.TrimSpace(p.BaseURL))
+			if asrModel == "" {
+				switch {
+				case strings.Contains(lowURL, "api.openai.com"):
+					asrModel = meetings.DefaultASRModel
+				case strings.Contains(lowURL, "api.groq.com"):
+					asrModel = "whisper-large-v3-turbo"
+				}
+			}
+			if asrModel == "" {
+				continue
+			}
+			sec, sErr := gwStore.GetProviderDecrypted(ctx, orgID, p.ID)
+			if sErr != nil {
+				continue
+			}
+			if sec.APIKey == "" && !p.IsLocal {
+				continue
+			}
+			client, cErr := meetings.NewOpenAICompatibleASRClient(meetings.ASRConfig{
+				BaseURL: sec.Provider.BaseURL,
+				APIKey:  sec.APIKey,
+				Model:   asrModel,
+			})
+			if cErr != nil {
+				continue
+			}
+			return client, meetings.ASRStatus{
+				Configured:   true,
+				Source:       "gateway",
+				Model:        asrModel,
+				ProviderName: sec.Provider.Name,
+			}, nil
+		}
+
+		return nil, meetings.ASRStatus{Configured: false, Source: "unconfigured"}, nil
+	}
+}
+
+func clipUTF8Runes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	return string(runes[:maxRunes]) + "\n...[truncated]"
+}
+
 // BuildMeetingsLLMEnhancer builds a meetings.Enhancer backed by the organization's configured
 // Gateway LLM provider. When no provider is configured or the upstream call fails, it returns
 // (nil, nil) so mod-meetings seamlessly falls back to its structured DeterministicEnhance engine.
 func BuildMeetingsLLMEnhancer(gwStore *gateway.Store) meetings.Enhancer {
-	client := &http.Client{Timeout: 30 * time.Second}
+	client := &http.Client{Timeout: 90 * time.Second}
 	return meetings.EnhancerFunc(func(ctx context.Context, req meetings.EnhanceRequest) (*meetings.EnhanceOutput, error) {
 		if gwStore == nil || strings.TrimSpace(req.Meeting.OrgID) == "" {
 			return nil, nil
 		}
 		resolved, err := gwStore.ResolveModel(ctx, req.Meeting.OrgID, "default")
 		if err != nil || resolved == nil || resolved.Provider.BaseURL == "" {
-			// Fallback to any enabled OpenAI-compatible provider with an API key or local endpoint.
 			providers, pErr := gwStore.ListProviders(ctx, req.Meeting.OrgID)
 			if pErr != nil {
 				return nil, nil
@@ -871,25 +971,37 @@ func BuildMeetingsLLMEnhancer(gwStore *gateway.Store) meetings.Enhancer {
 			return nil, nil
 		}
 
-		tplPrompt := "Produce crisp Granola-style structured meeting notes with timestamp anchors (<!-- anchor: t=HH:MM:SS -->), decisions, risks, and concrete action items."
+		tplPrompt := req.BuiltinTemplate.PromptZH
+		if tplPrompt == "" {
+			tplPrompt = "Produce structured meeting notes with timestamp anchors (<!-- anchor: t=HH:MM:SS -->), chapters, keywords, decisions, risks, and concrete action items."
+		}
 		if req.Template != nil && strings.TrimSpace(req.Template.PromptTemplate) != "" {
-			tplPrompt = req.Template.PromptTemplate
+			tplPrompt = tplPrompt + "\nCustom Template:\n" + req.Template.PromptTemplate
 		}
 
-		transcript := req.Meeting.TranscriptMD
-		if len(transcript) > 24000 {
-			transcript = transcript[:24000] + "\n...[truncated]"
+		transcript := clipUTF8Runes(req.Meeting.TranscriptMD, 16000)
+
+		var attBuf strings.Builder
+		if req.IncludeAttachments && len(req.Attachments) > 0 {
+			for _, att := range req.Attachments {
+				txt := strings.TrimSpace(att.ExtractedText)
+				if txt == "" {
+					continue
+				}
+				fmt.Fprintf(&attBuf, "### Attachment: %s\n%s\n\n", att.Filename, clipUTF8Runes(txt, 3000))
+			}
 		}
+
 		userPrompt := fmt.Sprintf(
-			"Meeting Title: %s\n\nTemplate Instructions:\n%s\n\nUser Handwritten Notes (preserve & expand around these):\n%s\n\nTranscript:\n%s\n\n"+
-				"Respond ONLY with valid JSON matching: {\"enhanced_md\":\"...\",\"overview\":\"...\",\"key_points\":[\"...\"],\"decisions\":[\"...\"],\"risks\":[\"...\"],\"action_items\":[{\"title\":\"...\",\"owner\":\"...\",\"due_date\":\"...\",\"priority\":\"high|medium|low\",\"timestamp\":\"HH:MM:SS\"}]}",
-			req.Meeting.Title, tplPrompt, req.Meeting.UserNotesMD, transcript,
+			"Meeting Title: %s\nScene Template Key: %s\n\nTemplate Instructions:\n%s\n\nUser Handwritten Notes (preserve & expand around these):\n%s\n\nReference Attachments:\n%s\n\nTranscript:\n%s\n\n"+
+				"Respond ONLY with valid JSON matching: {\"enhanced_md\":\"...\",\"overview\":\"...\",\"key_points\":[\"...\"],\"decisions\":[\"...\"],\"risks\":[\"...\"],\"chapters\":[{\"id\":\"chap_1\",\"title\":\"...\",\"summary\":\"...\",\"start_ms\":0,\"end_ms\":60000}],\"keywords\":[{\"term\":\"...\",\"count\":2}],\"action_items\":[{\"title\":\"...\",\"owner\":\"...\",\"due_date\":\"...\",\"priority\":\"high|medium|low\",\"timestamp\":\"HH:MM:SS\",\"start_ms\":0}]}",
+			req.Meeting.Title, req.TemplateKey, tplPrompt, req.Meeting.UserNotesMD, attBuf.String(), transcript,
 		)
 
 		payload, _ := json.Marshal(map[string]any{
 			"model": resolved.UpstreamModel,
 			"messages": []map[string]string{
-				{"role": "system", "content": "You are an enterprise meeting note enhancer. Return strict JSON only."},
+				{"role": "system", "content": "You are an enterprise AI meeting analyst. Return strict JSON only."},
 				{"role": "user", "content": userPrompt},
 			},
 			"temperature":     0.2,
@@ -922,7 +1034,7 @@ func BuildMeetingsLLMEnhancer(gwStore *gateway.Store) meetings.Enhancer {
 				} `json:"message"`
 			} `json:"choices"`
 		}
-		if err := json.NewDecoder(io.LimitReader(resp.Body, 512*1024)).Decode(&chatResp); err != nil || len(chatResp.Choices) == 0 {
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&chatResp); err != nil || len(chatResp.Choices) == 0 {
 			return nil, nil
 		}
 
@@ -938,6 +1050,8 @@ func BuildMeetingsLLMEnhancer(gwStore *gateway.Store) meetings.Enhancer {
 			KeyPoints   []string              `json:"key_points"`
 			Decisions   []string              `json:"decisions"`
 			Risks       []string              `json:"risks"`
+			Chapters    []meetings.Chapter    `json:"chapters"`
+			Keywords    []meetings.Keyword    `json:"keywords"`
 			ActionItems []meetings.ActionItem `json:"action_items"`
 		}
 		if err := json.Unmarshal([]byte(content), &parsed); err != nil || strings.TrimSpace(parsed.EnhancedMD) == "" {
@@ -947,13 +1061,17 @@ func BuildMeetingsLLMEnhancer(gwStore *gateway.Store) meetings.Enhancer {
 		return &meetings.EnhanceOutput{
 			EnhancedMD: parsed.EnhancedMD,
 			Summary: meetings.SummaryData{
-				Overview:   parsed.Overview,
-				KeyPoints:  parsed.KeyPoints,
-				Decisions:  parsed.Decisions,
-				Risks:      parsed.Risks,
-				EnhancedAt: time.Now().UTC().Format(time.RFC3339),
+				Overview:    parsed.Overview,
+				KeyPoints:   parsed.KeyPoints,
+				Decisions:   parsed.Decisions,
+				Risks:       parsed.Risks,
+				TemplateKey: req.TemplateKey,
+				EnhancedAt:  time.Now().UTC().Format(time.RFC3339),
 			},
+			Chapters:    parsed.Chapters,
+			Keywords:    parsed.Keywords,
 			ActionItems: parsed.ActionItems,
+			TemplateKey: req.TemplateKey,
 		}, nil
 	})
 }

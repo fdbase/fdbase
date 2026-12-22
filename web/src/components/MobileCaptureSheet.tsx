@@ -1,10 +1,23 @@
-import { Bot, Camera, FolderKanban, Mic, RefreshCw, Square, Upload, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  Bot,
+  Camera,
+  FolderKanban,
+  Mic,
+  Pause,
+  Play,
+  RefreshCw,
+  Square,
+  Upload,
+  X,
+} from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api } from "@/api";
+import { formatMsToTimecode } from "@/components/meetings/meeting-utils";
 import { ToneAlert } from "@/components/ui/alert";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCallout } from "@/components/ui/callout";
+import { ToneCheckbox } from "@/components/ui/checkbox";
 import { ToneField } from "@/components/ui/field";
 import { TONE_ICON_STROKE, ToneStatusIcon } from "@/components/ui/icons";
 import { ToneListCell, ToneListGroup } from "@/components/ui/list-cell";
@@ -12,7 +25,9 @@ import { ToneProgress } from "@/components/ui/progress";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneSheet } from "@/components/ui/sheet";
 import { toneToast } from "@/components/ui/toaster";
+import { useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
+import { toneCn } from "@/lib/tone-cn";
 import type { SpaceSummary } from "@/types";
 
 interface MobileCaptureSheetProps {
@@ -23,11 +38,14 @@ interface MobileCaptureSheetProps {
   onSelectSpace: (slug: string) => void;
   onOpenVault: (spaceSlug: string) => void;
   onOpenHub: (spaceSlug: string) => void;
+  onOpenMeeting?: (spaceSlug: string, meetingId: string) => void;
 }
 
 type SecurityTier = "https" | "tsnet" | "http";
 
 const DEFAULT_PART_SIZE = 5 * 1024 * 1024;
+const LEVEL_BARS = 16;
+const IDLE_BARS = Array.from({ length: LEVEL_BARS }, () => 0.16);
 
 function detectSecurityTier(): { tier: SecurityTier; canLiveRecord: boolean } {
   if (typeof window === "undefined") {
@@ -39,7 +57,6 @@ function detectSecurityTier(): { tier: SecurityTier; canLiveRecord: boolean } {
   const isHttps = window.location.protocol === "https:";
 
   if (!secure) {
-    // Tier 3: LAN HTTP — strictly never invoke getUserMedia; degrade gracefully to native <input capture>
     return { tier: "http", canLiveRecord: false };
   }
 
@@ -54,7 +71,6 @@ function detectSecurityTier(): { tier: SecurityTier; canLiveRecord: boolean } {
   if (isHttps) {
     return { tier: "https", canLiveRecord: hasRecorderApi };
   }
-  // Localhost secure context behaves like tsnet/https secure tier
   return { tier: "https", canLiveRecord: hasRecorderApi };
 }
 
@@ -62,6 +78,12 @@ function buildUploadRelPath(fileName: string): string {
   const safeName = fileName.replace(/[^a-zA-Z0-9._\-\u4e00-\u9fff]+/g, "_");
   const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
   return `uploads/${stamp}-${safeName}`;
+}
+
+function buildCaptureMeetingTitle(): string {
+  const now = new Date();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `Voice Meeting ${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
 }
 
 export function MobileCaptureSheet({
@@ -72,14 +94,18 @@ export function MobileCaptureSheet({
   onSelectSpace,
   onOpenVault,
   onOpenHub,
+  onOpenMeeting,
 }: MobileCaptureSheetProps) {
   const { toneLocale, t } = useI18n();
+  const td = useDataT();
   const activeSpaceSlug = selectedSpaceSlug || spaces[0]?.slug || "org-all";
 
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const audioInputRef = useRef<HTMLInputElement | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const rafRef = useRef<number | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const timerRef = useRef<number | null>(null);
   const discardRecordingRef = useRef(false);
@@ -92,10 +118,15 @@ export function MobileCaptureSheet({
     file: File | Blob;
     fileName: string;
     mimeType: string;
+    asMeeting: boolean;
   } | null>(null);
   const [recentFiles, setRecentFiles] = useState<string[]>([]);
+  const [lastCreatedMeetingId, setLastCreatedMeetingId] = useState<string | null>(null);
+  const [createAsMeeting, setCreateAsMeeting] = useState(true);
   const [recording, setRecording] = useState(false);
-  const [recordSeconds, setRecordSeconds] = useState(0);
+  const [paused, setPaused] = useState(false);
+  const [recordMs, setRecordMs] = useState(0);
+  const [levels, setLevels] = useState<number[]>(IDLE_BARS);
 
   const { tier, canLiveRecord } = useMemo(() => detectSecurityTier(), []);
 
@@ -104,21 +135,117 @@ export function MobileCaptureSheet({
     [spaces],
   );
 
-  useEffect(() => {
-    if (!open && recording) {
-      discardRecordingRef.current = true;
-      recorderRef.current?.stop();
+  const cleanupMedia = useCallback(() => {
+    if (rafRef.current !== null) {
+      window.cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
     }
-  }, [open, recording]);
+    if (timerRef.current !== null) {
+      window.clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+    if (audioCtxRef.current) {
+      void audioCtxRef.current.close().catch(() => {});
+      audioCtxRef.current = null;
+    }
+    if (streamRef.current) {
+      for (const track of streamRef.current.getTracks()) track.stop();
+      streamRef.current = null;
+    }
+    setLevels(IDLE_BARS);
+  }, []);
+
+  // Anti-accidental close protection while recording
+  useEffect(() => {
+    if (!recording) return;
+    const msg = td("meetings.ext.recorderUnloadGuard");
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = msg;
+      return msg;
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [recording, td]);
 
   useEffect(() => {
     return () => {
-      if (timerRef.current !== null) window.clearInterval(timerRef.current);
-      if (streamRef.current) {
-        for (const track of streamRef.current.getTracks()) track.stop();
+      discardRecordingRef.current = true;
+      if (recorderRef.current && recorderRef.current.state !== "inactive") {
+        try {
+          recorderRef.current.stop();
+        } catch {
+          // Ignore stop errors on unmount
+        }
       }
+      cleanupMedia();
     };
-  }, []);
+  }, [cleanupMedia]);
+
+  function startLevelMeter(stream: MediaStream) {
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      audioCtxRef.current = ctx;
+      const source = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 64;
+      analyser.smoothingTimeConstant = 0.72;
+      source.connect(analyser);
+      const data = new Uint8Array(analyser.frequencyBinCount);
+
+      const sample = () => {
+        analyser.getByteFrequencyData(data);
+        const next: number[] = [];
+        for (let i = 0; i < LEVEL_BARS; i += 1) {
+          const bin =
+            data[Math.min(data.length - 1, Math.floor((i / LEVEL_BARS) * data.length))] ?? 0;
+          next.push(Math.max(0.16, Math.min(1, bin / 210)));
+        }
+        setLevels(next);
+        rafRef.current = window.requestAnimationFrame(sample);
+      };
+      rafRef.current = window.requestAnimationFrame(sample);
+    } catch {
+      // Optional meter
+    }
+  }
+
+  async function uploadAudioAsMeeting(file: File | Blob, fileName: string, mimeType: string) {
+    setError(null);
+    setCanRetryUpload(false);
+    lastFailedUploadRef.current = null;
+    setUploadPercent(45);
+    setUploadingLabel(t("capture.uploading", { name: fileName, percent: 45 }));
+    try {
+      const created = await api.transcribeMeetingAudio(activeSpaceSlug, {
+        title: buildCaptureMeetingTitle(),
+        file,
+        filename: fileName,
+        mime_type: mimeType || "audio/webm",
+        source: "audio_ingest",
+        consent_ack: true,
+        retention_policy: "keep",
+        auto_enhance: true,
+        async: true,
+      });
+      setUploadPercent(100);
+      setLastCreatedMeetingId(created.id);
+      setRecentFiles((prev) => [`meeting: ${created.title}`, ...prev].slice(0, 6));
+      toneToast.success(td("capture.ext.meetingCreatedToast"));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      lastFailedUploadRef.current = { file, fileName, mimeType, asMeeting: true };
+      setCanRetryUpload(true);
+      setError(t("capture.uploadFailed", { error: msg }));
+    } finally {
+      setUploadingLabel(null);
+      setUploadPercent(0);
+    }
+  }
 
   async function uploadBlobToSpace(file: File | Blob, fileName: string, mimeType: string) {
     setError(null);
@@ -150,7 +277,7 @@ export function MobileCaptureSheet({
       toneToast.success(t("capture.uploadSuccess", { name: fileName, space: activeSpaceSlug }));
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      lastFailedUploadRef.current = { file, fileName, mimeType };
+      lastFailedUploadRef.current = { file, fileName, mimeType, asMeeting: false };
       setCanRetryUpload(true);
       setError(t("capture.uploadFailed", { error: msg }));
     } finally {
@@ -162,20 +289,31 @@ export function MobileCaptureSheet({
   function handleRetryLastUpload() {
     const failed = lastFailedUploadRef.current;
     if (!failed || uploadingLabel) return;
-    void uploadBlobToSpace(failed.file, failed.fileName, failed.mimeType);
+    if (failed.asMeeting) {
+      void uploadAudioAsMeeting(failed.file, failed.fileName, failed.mimeType);
+    } else {
+      void uploadBlobToSpace(failed.file, failed.fileName, failed.mimeType);
+    }
   }
 
-  async function handleFileInputChange(files: FileList | null, inputEl: HTMLInputElement | null) {
+  async function handleFileInputChange(
+    files: FileList | null,
+    inputEl: HTMLInputElement | null,
+    isAudio: boolean,
+  ) {
     if (!files || files.length === 0) return;
     const list = Array.from(files);
     for (const file of list) {
-      await uploadBlobToSpace(file, file.name || "capture.bin", file.type);
+      if (isAudio && createAsMeeting) {
+        await uploadAudioAsMeeting(file, file.name || "audio.webm", file.type);
+      } else {
+        await uploadBlobToSpace(file, file.name || "capture.bin", file.type);
+      }
     }
     if (inputEl) inputEl.value = "";
   }
 
   async function handleToggleWebRecord() {
-    // Hard guard: strictly refuse getUserMedia outside secure context (Tier 3 HTTP)
     if (!canLiveRecord || tier === "http") return;
 
     if (recording && recorderRef.current) {
@@ -188,7 +326,11 @@ export function MobileCaptureSheet({
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       streamRef.current = stream;
       chunksRef.current = [];
-      const mimeType = MediaRecorder.isTypeSupported("audio/webm") ? "audio/webm" : "audio/mp4";
+      const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+        ? "audio/webm;codecs=opus"
+        : MediaRecorder.isTypeSupported("audio/webm")
+          ? "audio/webm"
+          : "audio/mp4";
       const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
       recorderRef.current = recorder;
       discardRecordingRef.current = false;
@@ -199,32 +341,37 @@ export function MobileCaptureSheet({
 
       recorder.onstop = () => {
         setRecording(false);
-        if (timerRef.current !== null) {
-          window.clearInterval(timerRef.current);
-          timerRef.current = null;
-        }
-        if (streamRef.current) {
-          for (const track of streamRef.current.getTracks()) track.stop();
-          streamRef.current = null;
-        }
+        setPaused(false);
+        cleanupMedia();
         const discarded = discardRecordingRef.current;
         discardRecordingRef.current = false;
         const ext = mimeType.includes("mp4") ? "m4a" : "webm";
         const blob = new Blob(chunksRef.current, { type: mimeType || "audio/webm" });
         chunksRef.current = [];
+        recorderRef.current = null;
         if (!discarded && blob.size > 0) {
-          void uploadBlobToSpace(blob, `voice-note.${ext}`, blob.type);
+          if (createAsMeeting) {
+            void uploadAudioAsMeeting(blob, `voice-meeting.${ext}`, blob.type);
+          } else {
+            void uploadBlobToSpace(blob, `voice-note.${ext}`, blob.type);
+          }
         }
       };
 
-      recorder.start();
-      setRecordSeconds(0);
+      recorder.start(1000);
+      setRecordMs(0);
+      setPaused(false);
       setRecording(true);
+      startLevelMeter(stream);
       timerRef.current = window.setInterval(() => {
-        setRecordSeconds((s) => s + 1);
-      }, 1000);
+        if (recorderRef.current?.state === "recording") {
+          setRecordMs((ms) => ms + 250);
+        }
+      }, 250);
     } catch (err) {
       setRecording(false);
+      setPaused(false);
+      cleanupMedia();
       setCanRetryUpload(false);
       if (
         err instanceof DOMException &&
@@ -234,6 +381,19 @@ export function MobileCaptureSheet({
       } else {
         setError(err instanceof Error ? err.message : t("capture.uploadFailed", { error: "mic" }));
       }
+    }
+  }
+
+  function handlePauseResumeRecord() {
+    const rec = recorderRef.current;
+    if (!rec || !recording) return;
+    if (!paused && rec.state === "recording") {
+      rec.pause();
+      setPaused(true);
+      setLevels(IDLE_BARS);
+    } else if (paused && rec.state === "paused") {
+      rec.resume();
+      setPaused(false);
     }
   }
 
@@ -254,27 +414,37 @@ export function MobileCaptureSheet({
       title={t("capture.title")}
       locale={toneLocale}
     >
-      <div className="space-y-4">
-        {/* Only surface a calm plain-language constraint notice when LAN HTTP degrades live mic */}
+      <div className="tone-scrollbar max-h-[75dvh] space-y-3 overflow-y-auto pb-2">
         {tier === "http" && (
           <ToneCallout tone="warning" title={null}>
             {t("capture.httpNotice")}
           </ToneCallout>
         )}
 
-        {/* Target Space Picker */}
-        {spaceOptions.length > 0 && (
-          <ToneField htmlFor="capture-space" label={t("capture.targetSpace")}>
-            <ToneSelect
-              id="capture-space"
-              size="sm"
-              value={activeSpaceSlug}
-              onValueChange={onSelectSpace}
-              options={spaceOptions}
-              aria-label={t("capture.targetSpace")}
-            />
-          </ToneField>
-        )}
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          {spaceOptions.length > 0 && (
+            <div className="min-w-[160px] flex-1">
+              <ToneField htmlFor="capture-space" label={t("capture.targetSpace")}>
+                <ToneSelect
+                  id="capture-space"
+                  size="sm"
+                  value={activeSpaceSlug}
+                  onValueChange={onSelectSpace}
+                  options={spaceOptions}
+                  aria-label={t("capture.targetSpace")}
+                />
+              </ToneField>
+            </div>
+          )}
+
+          <ToneCheckbox
+            size="sm"
+            checked={createAsMeeting}
+            disabled={recording || Boolean(uploadingLabel)}
+            onCheckedChange={setCreateAsMeeting}
+            label={td("capture.ext.createMeetingToggle")}
+          />
+        </div>
 
         {error && (
           <ToneAlert
@@ -334,14 +504,14 @@ export function MobileCaptureSheet({
           </ToneCallout>
         )}
 
-        {/* Hidden Native Capture Inputs — work reliably in Tier 3 pure LAN HTTP and Tier 1/2 HTTPS */}
+        {/* Hidden Native Capture Inputs */}
         <input
           ref={photoInputRef}
           type="file"
           accept="image/*"
           capture="environment"
           className="hidden"
-          onChange={(e) => void handleFileInputChange(e.target.files, photoInputRef.current)}
+          onChange={(e) => void handleFileInputChange(e.target.files, photoInputRef.current, false)}
         />
         <input
           ref={audioInputRef}
@@ -349,17 +519,17 @@ export function MobileCaptureSheet({
           accept="audio/*"
           capture
           className="hidden"
-          onChange={(e) => void handleFileInputChange(e.target.files, audioInputRef.current)}
+          onChange={(e) => void handleFileInputChange(e.target.files, audioInputRef.current, true)}
         />
 
-        {/* Primary Capture Actions */}
+        {/* Primary Capture Actions (Compact 2-item group so all controls fit cleanly on 390x844) */}
         <ToneListGroup variant="inset">
           <ToneListCell
             title={t("capture.photoBtn")}
             leadingIcon={
               <Camera className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
             }
-            disabled={Boolean(uploadingLabel)}
+            disabled={Boolean(uploadingLabel) || recording}
             onClick={() => photoInputRef.current?.click()}
           />
           <ToneListCell
@@ -367,19 +537,37 @@ export function MobileCaptureSheet({
             leadingIcon={
               <Mic className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
             }
-            disabled={Boolean(uploadingLabel)}
+            disabled={Boolean(uploadingLabel) || recording}
             onClick={() => audioInputRef.current?.click()}
           />
         </ToneListGroup>
 
-        {/* Tier 1/2 ONLY: Optional In-Browser Live Recording (strictly omitted in Tier 3 HTTP) */}
+        {/* Tier 1/2 ONLY: Live In-Browser Recorder with Pause/Resume & Audio Level Meter */}
         {canLiveRecord && tier !== "http" && (
           <div className="space-y-2">
             {recording && (
-              <p className="text-center text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
-                {t("capture.recordingGuard")}
-              </p>
+              <div className="space-y-2 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] px-3 py-2.5">
+                <div className="flex items-center justify-between gap-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
+                  <span>{t("capture.recordingGuard")}</span>
+                  <span className="tone-tabular font-semibold text-[var(--tone-ink)]">
+                    {formatMsToTimecode(recordMs)}
+                  </span>
+                </div>
+                <div className="flex h-7 items-center gap-1" aria-hidden="true">
+                  {levels.map((amp, idx) => (
+                    <span
+                      key={idx}
+                      style={{ height: `${Math.round(amp * 100)}%` }}
+                      className={toneCn(
+                        "flex-1 rounded-[var(--tone-radius-pill)] transition-[height,background-color] duration-[var(--tone-dur-micro)]",
+                        paused ? "bg-[var(--tone-border-strong)]" : "bg-[var(--tone-accent)]",
+                      )}
+                    />
+                  ))}
+                </div>
+              </div>
             )}
+
             <div className="flex items-center gap-2">
               <ToneButton
                 variant={recording ? "destructive" : "secondary"}
@@ -395,7 +583,7 @@ export function MobileCaptureSheet({
                       strokeWidth={TONE_ICON_STROKE}
                       absoluteStrokeWidth
                     />
-                    {t("capture.webRecordStop", { seconds: recordSeconds })}
+                    {t("capture.webRecordStop", { seconds: Math.round(recordMs / 1000) })}
                   </>
                 ) : (
                   <>
@@ -408,24 +596,48 @@ export function MobileCaptureSheet({
                   </>
                 )}
               </ToneButton>
+
               {recording && (
-                <ToneButton
-                  variant="ghost"
-                  size="md"
-                  onClick={handleDiscardWebRecord}
-                  aria-label={t("capture.discardRecord")}
-                >
-                  <X className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-                  {t("capture.discardRecord")}
-                </ToneButton>
+                <>
+                  <ToneButton
+                    variant="secondary"
+                    size="md"
+                    onClick={handlePauseResumeRecord}
+                    aria-label={
+                      paused ? td("capture.ext.resumeRecord") : td("capture.ext.pauseRecord")
+                    }
+                  >
+                    {paused ? (
+                      <Play
+                        className="h-3.5 w-3.5"
+                        strokeWidth={TONE_ICON_STROKE}
+                        absoluteStrokeWidth
+                      />
+                    ) : (
+                      <Pause
+                        className="h-3.5 w-3.5"
+                        strokeWidth={TONE_ICON_STROKE}
+                        absoluteStrokeWidth
+                      />
+                    )}
+                  </ToneButton>
+                  <ToneButton
+                    variant="ghost"
+                    size="md"
+                    onClick={handleDiscardWebRecord}
+                    aria-label={t("capture.discardRecord")}
+                  >
+                    <X className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+                  </ToneButton>
+                </>
               )}
             </div>
           </div>
         )}
 
-        {/* Recent Uploads */}
+        {/* Recent Uploads / Created Meetings */}
         {recentFiles.length > 0 && (
-          <div className="space-y-3">
+          <div className="space-y-2.5">
             <ToneListGroup variant="inset" title={t("capture.recentUploads")}>
               {recentFiles.map((filePath) => (
                 <ToneListCell
@@ -440,6 +652,19 @@ export function MobileCaptureSheet({
               ))}
             </ToneListGroup>
             <div className="flex flex-wrap gap-2">
+              {lastCreatedMeetingId && onOpenMeeting && (
+                <ToneButton
+                  variant="primary"
+                  size="sm"
+                  onClick={() => {
+                    onOpenMeeting(activeSpaceSlug, lastCreatedMeetingId);
+                    onClose();
+                  }}
+                >
+                  <Mic className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+                  {td("capture.ext.openMeeting")}
+                </ToneButton>
+              )}
               <ToneButton
                 variant="secondary"
                 size="sm"
@@ -456,7 +681,7 @@ export function MobileCaptureSheet({
                 {t("capture.openVault")}
               </ToneButton>
               <ToneButton
-                variant="primary"
+                variant={lastCreatedMeetingId && onOpenMeeting ? "secondary" : "primary"}
                 size="sm"
                 onClick={() => {
                   onOpenHub(activeSpaceSlug);

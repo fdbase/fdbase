@@ -15,6 +15,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 	"io"
 	"net/http"
 	"strings"
@@ -973,12 +974,15 @@ func registerProjectRoutes(api huma.API, deps Dependencies) {
 	})
 }
 
-// --- M5: mod-meetings (Audio Ingest, Compliance & Granola Co-Writing) Schemas & Routes ---
+// --- M5: mod-meetings (AI Meetings Center, Audio Ingest & Compliance) Schemas & Routes ---
 
 type ListMeetingsInput struct {
-	Slug   string `path:"slug"`
-	Limit  int    `query:"limit" default:"50"`
-	Offset int    `query:"offset" default:"0"`
+	Slug    string `path:"slug"`
+	Query   string `query:"q"`
+	Status  string `query:"status"`
+	Speaker string `query:"speaker"`
+	Limit   int    `query:"limit" default:"50"`
+	Offset  int    `query:"offset" default:"0"`
 }
 
 type ListMeetingsOutput struct {
@@ -997,6 +1001,8 @@ type CreateMeetingBodyInput struct {
 		TranscriptRaw                string `json:"transcript_raw,omitempty"`
 		Format                       string `json:"format,omitempty"`
 		UserNotesMD                  string `json:"user_notes_md,omitempty"`
+		TemplateKey                  string `json:"template_key,omitempty"`
+		ProjectID                    string `json:"project_id,omitempty"`
 		ConsentMode                  string `json:"consent_mode,omitempty"`
 		ConsentAck                   bool   `json:"consent_ack,omitempty"`
 		RetentionPolicy              string `json:"retention_policy,omitempty"`
@@ -1021,7 +1027,10 @@ type UpdateMeetingNotesBodyInput struct {
 type EnhanceMeetingBodyInput struct {
 	ID   string `path:"id"`
 	Body struct {
-		TemplateID string `json:"template_id,omitempty"`
+		TemplateKey        string `json:"template_key,omitempty"`
+		TemplateID         string `json:"template_id,omitempty"`
+		RuleID             string `json:"rule_id,omitempty"`
+		IncludeAttachments *bool  `json:"include_attachments,omitempty"`
 	}
 }
 
@@ -1081,7 +1090,13 @@ func registerMeetingRoutes(api huma.API, deps Dependencies) {
 		if err := checkSpacePermission(ctx, deps, sp.ID, auth.PermRead); err != nil {
 			return nil, err
 		}
-		items, err := deps.Meetings.ListMeetings(ctx, sp.ID, in.Limit, in.Offset)
+		items, err := deps.Meetings.ListMeetingsFiltered(ctx, sp.ID, meetings.ListMeetingsFilter{
+			Query:   in.Query,
+			Status:  in.Status,
+			Speaker: in.Speaker,
+			Limit:   in.Limit,
+			Offset:  in.Offset,
+		})
 		if err != nil {
 			return nil, mapErr(err)
 		}
@@ -1122,6 +1137,8 @@ func registerMeetingRoutes(api huma.API, deps Dependencies) {
 			TranscriptRaw:                in.Body.TranscriptRaw,
 			Format:                       normalizeMeetingFormat(in.Body.Format),
 			UserNotesMD:                  in.Body.UserNotesMD,
+			TemplateKey:                  in.Body.TemplateKey,
+			ProjectID:                    in.Body.ProjectID,
 			ConsentMode:                  in.Body.ConsentMode,
 			ConsentAck:                   in.Body.ConsentAck,
 			RetentionPolicy:              in.Body.RetentionPolicy,
@@ -1230,7 +1247,7 @@ func registerMeetingRoutes(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, mapErr(err)
 		}
-		if err := checkSpacePermission(ctx, deps, m.SpaceID, auth.PermRead); err != nil {
+		if err := checkMeetingAccess(ctx, deps, m, auth.PermRead); err != nil {
 			return nil, err
 		}
 		return &MeetingOutput{Body: *m}, nil
@@ -1250,7 +1267,7 @@ func registerMeetingRoutes(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, mapErr(err)
 		}
-		if err := checkSpacePermission(ctx, deps, existing.SpaceID, auth.PermWrite); err != nil {
+		if err := checkMeetingAccess(ctx, deps, existing, auth.PermWrite); err != nil {
 			return nil, err
 		}
 		updated, err := deps.Meetings.UpdateUserNotes(ctx, in.ID, in.Body.UserNotesMD)
@@ -1264,7 +1281,7 @@ func registerMeetingRoutes(api huma.API, deps Dependencies) {
 		OperationID: "enhance-meeting",
 		Method:      http.MethodPost,
 		Path:        "/api/v1/meetings/{id}/enhance",
-		Summary:     "Run Granola-style structured enhancement preserving user_notes_md and timestamp anchors",
+		Summary:     "Run structured dual-ink enhancement with scene templates, chapters, keywords, and attachment fusion",
 		Tags:        []string{"Meetings"},
 	}, func(ctx context.Context, in *EnhanceMeetingBodyInput) (*MeetingOutput, error) {
 		if deps.Meetings == nil {
@@ -1274,10 +1291,15 @@ func registerMeetingRoutes(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, mapErr(err)
 		}
-		if err := checkSpacePermission(ctx, deps, existing.SpaceID, auth.PermWrite); err != nil {
+		if err := checkMeetingAccess(ctx, deps, existing, auth.PermWrite); err != nil {
 			return nil, err
 		}
-		enhanced, err := deps.Meetings.EnhanceMeeting(ctx, in.ID, strings.TrimSpace(in.Body.TemplateID))
+		enhanced, err := deps.Meetings.EnhanceMeetingWithOptions(ctx, in.ID, meetings.EnhanceOptions{
+			TemplateKey:        strings.TrimSpace(in.Body.TemplateKey),
+			TemplateID:         strings.TrimSpace(in.Body.TemplateID),
+			RuleID:             strings.TrimSpace(in.Body.RuleID),
+			IncludeAttachments: in.Body.IncludeAttachments,
+		})
 		if err != nil {
 			return nil, mapErr(err)
 		}
@@ -1407,6 +1429,8 @@ func registerMeetingRoutes(api huma.API, deps Dependencies) {
 		}
 		return &MeetingOutput{Body: *updated}, nil
 	})
+
+	registerMeetingV2Routes(api, deps)
 }
 
 type ProjectMemberUserPathInput struct {
@@ -1936,7 +1960,11 @@ type transcribeMeetingJSONPayload struct {
 	AudioBase64                  string     `json:"audio_base64"`
 	Language                     string     `json:"language,omitempty"`
 	Prompt                       string     `json:"prompt,omitempty"`
+	Hotwords                     []string   `json:"hotwords,omitempty"`
 	UserNotesMD                  string     `json:"user_notes_md,omitempty"`
+	TemplateKey                  string     `json:"template_key,omitempty"`
+	AutoEnhance                  bool       `json:"auto_enhance,omitempty"`
+	Async                        bool       `json:"async,omitempty"`
 	ConsentMode                  string     `json:"consent_mode,omitempty"`
 	ConsentAck                   bool       `json:"consent_ack,omitempty"`
 	ConsentAckAt                 *time.Time `json:"consent_ack_at,omitempty"`
@@ -2013,11 +2041,23 @@ func handleTranscribeMeeting(deps Dependencies) http.HandlerFunc {
 			if mimeType == "" && hdr != nil {
 				mimeType = strings.TrimSpace(hdr.Header.Get("Content-Type"))
 			}
+			if mimeType == "" || mimeType == "application/octet-stream" {
+				mimeType = inferAudioMimeType(filename)
+			}
 
 			consentAckAt, tErr := parseOptionalFormTime(r.FormValue("consent_ack_at"))
 			if tErr != nil {
 				writeJSONStatusError(w, http.StatusBadRequest, "invalid consent_ack_at timestamp: "+tErr.Error())
 				return
+			}
+
+			var hotwords []string
+			if rawHW := strings.TrimSpace(r.FormValue("hotwords")); rawHW != "" {
+				for _, part := range strings.Split(rawHW, ",") {
+					if p := strings.TrimSpace(part); p != "" {
+						hotwords = append(hotwords, p)
+					}
+				}
 			}
 
 			input.Title = strings.TrimSpace(r.FormValue("title"))
@@ -2029,7 +2069,11 @@ func handleTranscribeMeeting(deps Dependencies) http.HandlerFunc {
 			input.Audio = audioBytes
 			input.Language = strings.TrimSpace(r.FormValue("language"))
 			input.Prompt = strings.TrimSpace(r.FormValue("prompt"))
+			input.Hotwords = hotwords
 			input.UserNotesMD = r.FormValue("user_notes_md")
+			input.TemplateKey = strings.TrimSpace(r.FormValue("template_key"))
+			input.AutoEnhance = parseOptionalFormBool(r.FormValue("auto_enhance"))
+			input.Async = parseOptionalFormBool(r.FormValue("async"))
 			input.ConsentMode = strings.TrimSpace(r.FormValue("consent_mode"))
 			input.ConsentAck = parseOptionalFormBool(r.FormValue("consent_ack"))
 			input.ConsentAckAt = consentAckAt
@@ -2060,16 +2104,29 @@ func handleTranscribeMeeting(deps Dependencies) http.HandlerFunc {
 				return
 			}
 
+			filename := strings.TrimSpace(payload.Filename)
+			if filename == "" {
+				filename = "recording.wav"
+			}
+			mimeType := strings.TrimSpace(payload.MimeType)
+			if mimeType == "" || mimeType == "application/octet-stream" {
+				mimeType = inferAudioMimeType(filename)
+			}
+
 			input.Title = strings.TrimSpace(payload.Title)
 			input.Source = strings.TrimSpace(payload.Source)
 			input.AudioFileID = strings.TrimSpace(payload.AudioFileID)
 			input.TranscriptMDPath = strings.TrimSpace(payload.TranscriptMDPath)
-			input.Filename = strings.TrimSpace(payload.Filename)
-			input.MimeType = strings.TrimSpace(payload.MimeType)
+			input.Filename = filename
+			input.MimeType = mimeType
 			input.Audio = audioBytes
 			input.Language = strings.TrimSpace(payload.Language)
 			input.Prompt = strings.TrimSpace(payload.Prompt)
+			input.Hotwords = payload.Hotwords
 			input.UserNotesMD = payload.UserNotesMD
+			input.TemplateKey = strings.TrimSpace(payload.TemplateKey)
+			input.AutoEnhance = payload.AutoEnhance
+			input.Async = payload.Async
 			input.ConsentMode = strings.TrimSpace(payload.ConsentMode)
 			input.ConsentAck = payload.ConsentAck
 			input.ConsentAckAt = payload.ConsentAckAt
@@ -2079,6 +2136,159 @@ func handleTranscribeMeeting(deps Dependencies) http.HandlerFunc {
 			input.EnableCrossMeetingVoiceprint = payload.EnableCrossMeetingVoiceprint
 		}
 
+		// Enforce compliance gates BEFORE persisting audio or calling upstream ASR.
+		if input.EnableCrossMeetingVoiceprint {
+			writeRawErr(w, meetings.ErrVoiceprintForbidden)
+			return
+		}
+		if !input.ConsentAck && (input.ConsentAckAt == nil || input.ConsentAckAt.IsZero()) {
+			writeRawErr(w, meetings.ErrConsentRequired)
+			return
+		}
+		src := input.Source
+		if src == "" {
+			src = meetings.SourceUpload
+		}
+		if err := meetings.ValidatePersonalIsolation(src, sp.Slug, input.IsPersonalDevice, input.AllowSharedSpace); err != nil {
+			writeRawErr(w, err)
+			return
+		}
+		if strings.TrimSpace(input.Title) == "" {
+			writeJSONStatusError(w, http.StatusBadRequest, "title is required")
+			return
+		}
+		if len(input.Audio) == 0 {
+			writeJSONStatusError(w, http.StatusBadRequest, "audio bytes are required")
+			return
+		}
+
+		// Persist uploaded raw audio into Space VFS under `.meetings/<batch>/audio/<filename>`
+		// so the browser can stream with HTTP Range (206 Partial Content) immediately.
+		input.AudioFilename = input.Filename
+		input.AudioMimeType = input.MimeType
+		input.AudioSizeBytes = int64(len(input.Audio))
+		if input.AudioFileID == "" && deps.KBVFS != nil {
+			safeName := sanitizeMeetingFilename(input.Filename, "recording.wav")
+			relPath := fmt.Sprintf(".meetings/%s/audio/%s", uuid.NewString(), safeName)
+			sf, wErr := deps.KBVFS.WriteFile(r.Context(), sp.Slug, relPath, input.Audio, input.MimeType, currentUserID(r.Context()))
+			if wErr != nil {
+				writeRawErr(w, wErr)
+				return
+			}
+			input.AudioFileID = sf.ID
+		}
+
+		probedDurSec := int(meetings.ProbeWAVDurationMS(input.Audio) / 1000)
+		asrClient, asrStatus := deps.Meetings.ResolveASR(r.Context(), input.OrgID)
+
+		// Graceful degradation when no ASR is configured: persist audio_only meeting instead of discarding audio with 503.
+		if !asrStatus.Configured || asrClient == nil {
+			progress := 100
+			m, err := deps.Meetings.IngestTranscript(r.Context(), meetings.IngestInput{
+				OrgID:                        input.OrgID,
+				SpaceID:                      input.SpaceID,
+				SpaceSlug:                    input.SpaceSlug,
+				Title:                        input.Title,
+				Source:                       src,
+				Status:                       meetings.StatusAudioOnly,
+				ProgressPct:                  &progress,
+				StageMessage:                 asrStatus.Hint,
+				AudioFileID:                  input.AudioFileID,
+				AudioFilename:                input.AudioFilename,
+				AudioMimeType:                input.AudioMimeType,
+				AudioSizeBytes:               input.AudioSizeBytes,
+				TranscriptMDPath:             input.TranscriptMDPath,
+				TranscriptRaw:                "",
+				UserNotesMD:                  input.UserNotesMD,
+				TemplateKey:                  input.TemplateKey,
+				ConsentMode:                  input.ConsentMode,
+				ConsentAck:                   input.ConsentAck,
+				ConsentAckAt:                 input.ConsentAckAt,
+				RetentionPolicy:              input.RetentionPolicy,
+				DurationSec:                  probedDurSec,
+				CreatedBy:                    input.CreatedBy,
+				IsPersonalDevice:             input.IsPersonalDevice,
+				AllowSharedSpace:             input.AllowSharedSpace,
+				EnableCrossMeetingVoiceprint: input.EnableCrossMeetingVoiceprint,
+			})
+			if err != nil {
+				writeRawErr(w, err)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(m)
+			return
+		}
+
+		// Async mode: immediately return created meeting in status=transcribing and run ASR in background.
+		if input.Async {
+			progress := 25
+			m, err := deps.Meetings.IngestTranscript(r.Context(), meetings.IngestInput{
+				OrgID:                        input.OrgID,
+				SpaceID:                      input.SpaceID,
+				SpaceSlug:                    input.SpaceSlug,
+				Title:                        input.Title,
+				Source:                       src,
+				Status:                       meetings.StatusTranscribing,
+				ProgressPct:                  &progress,
+				StageMessage:                 "正在语音转写中...",
+				AudioFileID:                  input.AudioFileID,
+				AudioFilename:                input.AudioFilename,
+				AudioMimeType:                input.AudioMimeType,
+				AudioSizeBytes:               input.AudioSizeBytes,
+				TranscriptMDPath:             input.TranscriptMDPath,
+				TranscriptRaw:                "",
+				UserNotesMD:                  input.UserNotesMD,
+				TemplateKey:                  input.TemplateKey,
+				ConsentMode:                  input.ConsentMode,
+				ConsentAck:                   input.ConsentAck,
+				ConsentAckAt:                 input.ConsentAckAt,
+				RetentionPolicy:              input.RetentionPolicy,
+				DurationSec:                  probedDurSec,
+				CreatedBy:                    input.CreatedBy,
+				IsPersonalDevice:             input.IsPersonalDevice,
+				AllowSharedSpace:             input.AllowSharedSpace,
+				EnableCrossMeetingVoiceprint: input.EnableCrossMeetingVoiceprint,
+			})
+			if err != nil {
+				writeRawErr(w, err)
+				return
+			}
+			bgCtx := context.WithoutCancel(r.Context())
+			meetingID := m.ID
+			asrReq := meetings.TranscribeRequest{
+				Filename: input.Filename,
+				MimeType: input.MimeType,
+				Audio:    input.Audio,
+				Language: input.Language,
+				Prompt:   input.Prompt,
+				Hotwords: input.Hotwords,
+			}
+			tplKey := input.TemplateKey
+			autoEnhance := input.AutoEnhance
+			go func() {
+				runCtx, cancel := context.WithTimeout(bgCtx, 5*time.Minute)
+				defer cancel()
+				res, tErr := asrClient.Transcribe(runCtx, asrReq)
+				if tErr != nil {
+					_ = deps.Meetings.UpdateTranscriptionState(runCtx, meetingID, meetings.StatusFailed, 0, "语音转写失败，可点击重试", tErr.Error())
+					return
+				}
+				if autoEnhance {
+					_ = deps.Meetings.UpdateTranscriptionState(runCtx, meetingID, meetings.StatusAnalyzing, 80, "正在生成 AI 智能纪要...", "")
+				}
+				if _, aErr := deps.Meetings.ApplyTranscriptionResult(runCtx, meetingID, res, tplKey, autoEnhance); aErr != nil {
+					_ = deps.Meetings.UpdateTranscriptionState(runCtx, meetingID, meetings.StatusFailed, 0, "写入转写结果失败", aErr.Error())
+				}
+			}()
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(m)
+			return
+		}
+
+		// Sync mode: transcribe and persist full meeting immediately.
 		m, err := deps.Meetings.TranscribeAndIngest(r.Context(), input)
 		if err != nil {
 			writeRawErr(w, err)

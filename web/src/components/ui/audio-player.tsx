@@ -1,18 +1,50 @@
 "use client";
 /* @tone-ui-primitive */
 
-import { Pause, Play, Volume2, VolumeX } from "lucide-react";
+import {
+  AlertCircle,
+  FastForward,
+  Pause,
+  Play,
+  RotateCcw,
+  RotateCw,
+  Volume2,
+  VolumeX,
+} from "lucide-react";
 import * as React from "react";
-import { toneCn } from "@/lib/tone-cn";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
+import { toneCn } from "@/lib/tone-cn";
 import { isImeComposing, useToneLocale, useToneMotionMode } from "@/lib/tone-runtime";
 
 export type ToneAudioPlayerSize = "sm" | "md";
 export type ToneAudioPlayerTone = "primary" | "accent";
 
-export interface ToneAudioPlayerProps extends Omit<React.HTMLAttributes<HTMLDivElement>, "title"> {
+export interface ToneAudioChapterMarker {
+  id: string;
+  title?: string;
+  seconds: number;
+}
+
+export interface ToneAudioSilenceRange {
+  startSec: number;
+  endSec: number;
+}
+
+export interface ToneAudioPlayerHandle {
+  seekTo: (seconds: number, opts?: { play?: boolean }) => void;
+  play: () => void;
+  pause: () => void;
+  getCurrentTime: () => number;
+}
+
+export interface ToneAudioPlayerProps extends Omit<
+  React.HTMLAttributes<HTMLDivElement>,
+  "title" | "onTimeUpdate" | "onDurationChange"
+> {
   /** Optional audio source URL. When omitted, runs a deterministic preview clock for waveform demos and TTS placeholders. */
   src?: string;
+  /** Imperative handle for synchronized transcript / chapter seeking and playback control. */
+  playerRef?: React.Ref<ToneAudioPlayerHandle>;
   /** Track title shown in standard (`md`) mode. */
   title?: React.ReactNode;
   /** Secondary metadata (e.g. speaker or recording date). */
@@ -27,11 +59,30 @@ export interface ToneAudioPlayerProps extends Omit<React.HTMLAttributes<HTMLDivE
   size?: ToneAudioPlayerSize;
   /** Active waveform & play button tint. */
   tone?: ToneAudioPlayerTone;
-  /** Show mute toggle in `md` mode. */
+  /** Show mute toggle in `md` mode (or compact when enabled). */
   showMute?: boolean;
+  /** Show -15s / +15s skip buttons for meeting review. */
+  showSkipControls?: boolean;
+  /** Seconds jumped by skip controls (default `15`). */
+  skipSeconds?: number;
+  /** Show `current / total` time in compact (`sm`) mode. */
+  showDurationInCompact?: boolean;
+  /** Optional chapter markers rendered along the scrubber track. */
+  chapterMarkers?: readonly ToneAudioChapterMarker[];
+  /** Optional silence-skip toggle state. */
+  skipSilence?: boolean;
+  /** Toggle callback for silence skipping; when provided, renders a subtle skip-silence pill. */
+  onSkipSilenceChange?: (enabled: boolean) => void;
+  /** Optional silence intervals `[startSec, endSec]` skipped while playing when `skipSilence` is true. */
+  silenceRanges?: readonly ToneAudioSilenceRange[];
+  /** Initial seek position in seconds applied once metadata is ready. */
+  initialSeekSeconds?: number | null;
   locale?: string;
   onPlayChange?: (playing: boolean) => void;
   onSeek?: (seconds: number) => void;
+  onTimeUpdate?: (seconds: number) => void;
+  onDurationChange?: (seconds: number) => void;
+  onAudioError?: (message: string) => void;
 }
 
 const DEFAULT_PEAKS: readonly number[] = [
@@ -39,10 +90,14 @@ const DEFAULT_PEAKS: readonly number[] = [
   0.54, 0.36, 0.74, 0.9, 0.66, 0.48, 0.82, 0.6, 0.38, 0.72, 0.86, 0.5, 0.4, 0.68, 0.56, 0.32,
 ];
 
-function formatAudioTime(seconds: number): string {
+export function formatAudioTime(seconds: number): string {
   const safe = Number.isFinite(seconds) && seconds > 0 ? Math.floor(seconds) : 0;
-  const mins = Math.floor(safe / 60);
+  const hrs = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
   const secs = safe % 60;
+  if (hrs > 0) {
+    return `${hrs}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  }
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 
@@ -50,6 +105,7 @@ export const ToneAudioPlayer = React.forwardRef<HTMLDivElement, ToneAudioPlayerP
   function ToneAudioPlayer(
     {
       src,
+      playerRef,
       title,
       subtitle,
       duration: fallbackDuration = 94,
@@ -58,9 +114,20 @@ export const ToneAudioPlayer = React.forwardRef<HTMLDivElement, ToneAudioPlayerP
       size = "md",
       tone = "primary",
       showMute = true,
+      showSkipControls = false,
+      skipSeconds = 15,
+      showDurationInCompact = false,
+      chapterMarkers,
+      skipSilence = false,
+      onSkipSilenceChange,
+      silenceRanges,
+      initialSeekSeconds = null,
       locale: localeProp,
       onPlayChange,
       onSeek,
+      onTimeUpdate,
+      onDurationChange,
+      onAudioError,
       className = "",
       style,
       ...rest
@@ -72,19 +139,40 @@ export const ToneAudioPlayer = React.forwardRef<HTMLDivElement, ToneAudioPlayerP
     const motionMode = useToneMotionMode();
     const audioRef = React.useRef<HTMLAudioElement | null>(null);
     const trackRef = React.useRef<HTMLDivElement | null>(null);
+    const pendingSeekRef = React.useRef<{ seconds: number; play: boolean } | null>(null);
+    const lastSilenceJumpRef = React.useRef<number>(-1);
+    const currentTimeRef = React.useRef(0);
+
+    const defaultRateIdx = React.useMemo(() => {
+      const idx = playbackRates.indexOf(1);
+      return idx >= 0 ? idx : 0;
+    }, [playbackRates]);
 
     const [playing, setPlaying] = React.useState(false);
     const [muted, setMuted] = React.useState(false);
-    const [rateIndex, setRateIndex] = React.useState(0);
+    const [rateIndex, setRateIndex] = React.useState(defaultRateIdx);
     const [currentTime, setCurrentTime] = React.useState(0);
     const [mediaDuration, setMediaDuration] = React.useState(fallbackDuration);
     const [dragging, setDragging] = React.useState(false);
+    const [buffering, setBuffering] = React.useState(false);
+    const [audioError, setAudioError] = React.useState<string | null>(null);
 
     const effectiveDuration = Math.max(1, mediaDuration || fallbackDuration);
     const progress = Math.min(1, Math.max(0, currentTime / effectiveDuration));
-    const currentRate = playbackRates[rateIndex] ?? 1;
+    const currentRate = playbackRates[rateIndex] ?? playbackRates[0] ?? 1;
 
     React.useEffect(() => {
+      setRateIndex((prev) => (prev < playbackRates.length ? prev : defaultRateIdx));
+    }, [defaultRateIdx, playbackRates.length]);
+
+    React.useEffect(() => {
+      currentTimeRef.current = currentTime;
+    }, [currentTime]);
+
+    React.useEffect(() => {
+      setAudioError(null);
+      setBuffering(false);
+      lastSilenceJumpRef.current = -1;
       if (!src) {
         setMediaDuration(fallbackDuration);
       }
@@ -100,13 +188,15 @@ export const ToneAudioPlayer = React.forwardRef<HTMLDivElement, ToneAudioPlayerP
           if (next >= effectiveDuration) {
             setPlaying(false);
             onPlayChange?.(false);
+            onTimeUpdate?.(0);
             return 0;
           }
+          onTimeUpdate?.(next);
           return next;
         });
       }, tickMs);
       return () => window.clearInterval(id);
-    }, [src, playing, currentRate, effectiveDuration, onPlayChange]);
+    }, [src, playing, currentRate, effectiveDuration, onPlayChange, onTimeUpdate]);
 
     // Sync HTMLAudioElement playback rate & mute
     React.useEffect(() => {
@@ -116,38 +206,106 @@ export const ToneAudioPlayer = React.forwardRef<HTMLDivElement, ToneAudioPlayerP
       el.muted = muted;
     }, [currentRate, muted]);
 
-    const togglePlay = () => {
-      const el = audioRef.current;
-      if (src && el) {
-        if (playing) {
-          el.pause();
-          setPlaying(false);
-          onPlayChange?.(false);
-        } else {
-          void el.play().catch(() => {});
+    const applySeek = React.useCallback(
+      (seconds: number, opts?: { play?: boolean }) => {
+        const clamped = Math.min(effectiveDuration, Math.max(0, seconds));
+        setCurrentTime(clamped);
+        currentTimeRef.current = clamped;
+        onSeek?.(clamped);
+        onTimeUpdate?.(clamped);
+
+        const el = audioRef.current;
+        if (src && el) {
+          if (el.readyState < 1) {
+            pendingSeekRef.current = { seconds: clamped, play: Boolean(opts?.play) };
+            el.load();
+            return;
+          }
+          try {
+            el.currentTime = clamped;
+          } catch {
+            pendingSeekRef.current = { seconds: clamped, play: Boolean(opts?.play) };
+          }
+          if (opts?.play) {
+            setAudioError(null);
+            void el.play().catch(() => {
+              setPlaying(false);
+              onPlayChange?.(false);
+            });
+          }
+        } else if (opts?.play) {
           setPlaying(true);
           onPlayChange?.(true);
         }
+      },
+      [effectiveDuration, onPlayChange, onSeek, onTimeUpdate, src],
+    );
+
+    // Apply initial seek once per change
+    const appliedInitialSeekRef = React.useRef<number | null>(null);
+    React.useEffect(() => {
+      if (
+        initialSeekSeconds === null ||
+        initialSeekSeconds === undefined ||
+        !Number.isFinite(initialSeekSeconds) ||
+        initialSeekSeconds < 0
+      ) {
         return;
       }
-      setPlaying((prev) => {
-        const next = !prev;
-        onPlayChange?.(next);
-        return next;
-      });
+      if (appliedInitialSeekRef.current === initialSeekSeconds) return;
+      appliedInitialSeekRef.current = initialSeekSeconds;
+      applySeek(initialSeekSeconds, { play: false });
+    }, [applySeek, initialSeekSeconds]);
+
+    const playAudio = React.useCallback(() => {
+      const el = audioRef.current;
+      if (src && el) {
+        setAudioError(null);
+        void el.play().catch(() => {
+          setPlaying(false);
+          onPlayChange?.(false);
+        });
+        return;
+      }
+      setPlaying(true);
+      onPlayChange?.(true);
+    }, [onPlayChange, src]);
+
+    const pauseAudio = React.useCallback(() => {
+      const el = audioRef.current;
+      if (src && el) {
+        el.pause();
+        return;
+      }
+      setPlaying(false);
+      onPlayChange?.(false);
+    }, [onPlayChange, src]);
+
+    React.useImperativeHandle(
+      playerRef,
+      () => ({
+        seekTo: applySeek,
+        play: playAudio,
+        pause: pauseAudio,
+        getCurrentTime: () => currentTimeRef.current,
+      }),
+      [applySeek, pauseAudio, playAudio],
+    );
+
+    const togglePlay = () => {
+      if (playing) {
+        pauseAudio();
+      } else {
+        playAudio();
+      }
     };
 
     const seekToFraction = React.useCallback(
       (fraction: number) => {
         const clamped = Math.min(1, Math.max(0, fraction));
-        const nextSeconds = clamped * effectiveDuration;
-        setCurrentTime(nextSeconds);
-        if (src && audioRef.current) {
-          audioRef.current.currentTime = nextSeconds;
-        }
-        onSeek?.(nextSeconds);
+        applySeek(clamped * effectiveDuration);
       },
-      [effectiveDuration, onSeek, src],
+      [applySeek, effectiveDuration],
     );
 
     const handlePointerSeek = React.useCallback(
@@ -172,6 +330,7 @@ export const ToneAudioPlayer = React.forwardRef<HTMLDivElement, ToneAudioPlayerP
 
     const barCount = peaks.length;
     const activeIndex = Math.floor(progress * barCount);
+    const canShowMute = showMute && (size === "md" || showSkipControls);
 
     return (
       <div
@@ -183,7 +342,7 @@ export const ToneAudioPlayer = React.forwardRef<HTMLDivElement, ToneAudioPlayerP
         className={toneCn(
           "tone-card flex w-full min-w-0 flex-col",
           size === "sm"
-            ? "rounded-[var(--tone-radius-lg)] px-3 py-2.5"
+            ? "gap-1.5 rounded-[var(--tone-radius-lg)] px-3 py-2"
             : "gap-3 rounded-[var(--tone-radius-lg)] p-4",
           className,
         )}
@@ -195,15 +354,78 @@ export const ToneAudioPlayer = React.forwardRef<HTMLDivElement, ToneAudioPlayerP
             src={src}
             preload="metadata"
             onLoadedMetadata={(e) => {
-              const d = e.currentTarget.duration;
-              if (Number.isFinite(d) && d > 0) setMediaDuration(d);
+              const el = e.currentTarget;
+              const d = el.duration;
+              if (Number.isFinite(d) && d > 0) {
+                setMediaDuration(d);
+                onDurationChange?.(d);
+              }
+              setAudioError(null);
+              if (pendingSeekRef.current) {
+                const pending = pendingSeekRef.current;
+                pendingSeekRef.current = null;
+                const target =
+                  Number.isFinite(d) && d > 0 ? Math.min(d, pending.seconds) : pending.seconds;
+                try {
+                  el.currentTime = target;
+                  setCurrentTime(target);
+                  currentTimeRef.current = target;
+                } catch {
+                  // Ignore if media cannot seek yet
+                }
+                if (pending.play) {
+                  void el.play().catch(() => {
+                    setPlaying(false);
+                    onPlayChange?.(false);
+                  });
+                }
+              }
             }}
+            onPlay={() => {
+              setPlaying(true);
+              setAudioError(null);
+              onPlayChange?.(true);
+            }}
+            onPause={() => {
+              setPlaying(false);
+              onPlayChange?.(false);
+            }}
+            onWaiting={() => setBuffering(true)}
+            onCanPlay={() => setBuffering(false)}
             onTimeUpdate={(e) => {
-              if (!dragging) setCurrentTime(e.currentTarget.currentTime);
+              if (dragging) return;
+              const el = e.currentTarget;
+              let now = el.currentTime;
+              if (skipSilence && !el.paused && silenceRanges && silenceRanges.length > 0) {
+                for (let i = 0; i < silenceRanges.length; i += 1) {
+                  const range = silenceRanges[i];
+                  if (now >= range.startSec + 0.15 && now < range.endSec - 0.2) {
+                    const target = Math.max(range.startSec, range.endSec - 0.15);
+                    if (Math.abs(lastSilenceJumpRef.current - target) > 0.25) {
+                      lastSilenceJumpRef.current = target;
+                      el.currentTime = target;
+                      now = target;
+                    }
+                    break;
+                  }
+                }
+              }
+              setCurrentTime(now);
+              currentTimeRef.current = now;
+              onTimeUpdate?.(now);
             }}
             onEnded={() => {
               setPlaying(false);
+              setBuffering(false);
               onPlayChange?.(false);
+            }}
+            onError={() => {
+              const msg = isZh ? "音频加载失败，请重试" : "Audio failed to load";
+              setPlaying(false);
+              setBuffering(false);
+              setAudioError(msg);
+              onPlayChange?.(false);
+              onAudioError?.(msg);
             }}
           />
         ) : null}
@@ -228,36 +450,62 @@ export const ToneAudioPlayer = React.forwardRef<HTMLDivElement, ToneAudioPlayerP
           </div>
         ) : null}
 
-        <div className="flex items-center gap-3">
-          <button
-            type="button"
-            onClick={togglePlay}
-            aria-label={
-              playing ? (isZh ? "暂停播放" : "Pause audio") : isZh ? "开始播放" : "Play audio"
-            }
-            className={toneCn(
-              "tone-focus tone-pressable tone-press-icon tone-touch-target inline-flex shrink-0 cursor-pointer items-center justify-center rounded-full",
-              size === "sm" ? "size-8" : "size-9",
-              playBtnClass,
-            )}
-          >
-            {playing ? (
-              <Pause
-                size={size === "sm" ? 13 : 15}
-                strokeWidth={TONE_ICON_STROKE}
-                absoluteStrokeWidth
-              />
-            ) : (
-              <Play
-                size={size === "sm" ? 13 : 15}
-                strokeWidth={TONE_ICON_STROKE}
-                absoluteStrokeWidth
-                className="translate-x-[0.5px]"
-              />
-            )}
-          </button>
+        <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap sm:gap-2.5">
+          <div className="flex shrink-0 items-center gap-1">
+            {showSkipControls ? (
+              <button
+                type="button"
+                onClick={() => applySeek(currentTimeRef.current - skipSeconds)}
+                aria-label={isZh ? `快退 ${skipSeconds} 秒` : `Rewind ${skipSeconds}s`}
+                title={isZh ? `快退 ${skipSeconds} 秒` : `Rewind ${skipSeconds}s`}
+                className="tone-focus tone-pressable tone-press-icon tone-touch-target inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--tone-radius-sm)] text-[var(--tone-ink-secondary)] transition-colors duration-[var(--tone-dur-micro)] ease-[var(--tone-ease-out)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
+              >
+                <RotateCcw size={14} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+              </button>
+            ) : null}
 
-          {/* Interactive Waveform Scrubber */}
+            <button
+              type="button"
+              onClick={togglePlay}
+              aria-label={
+                playing ? (isZh ? "暂停播放" : "Pause audio") : isZh ? "开始播放" : "Play audio"
+              }
+              className={toneCn(
+                "tone-focus tone-pressable tone-press-icon tone-touch-target inline-flex shrink-0 cursor-pointer items-center justify-center rounded-full",
+                size === "sm" ? "size-8" : "size-9",
+                playBtnClass,
+              )}
+            >
+              {playing ? (
+                <Pause
+                  size={size === "sm" ? 13 : 15}
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+              ) : (
+                <Play
+                  size={size === "sm" ? 13 : 15}
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                  className="translate-x-[0.5px]"
+                />
+              )}
+            </button>
+
+            {showSkipControls ? (
+              <button
+                type="button"
+                onClick={() => applySeek(currentTimeRef.current + skipSeconds)}
+                aria-label={isZh ? `快进 ${skipSeconds} 秒` : `Forward ${skipSeconds}s`}
+                title={isZh ? `快进 ${skipSeconds} 秒` : `Forward ${skipSeconds}s`}
+                className="tone-focus tone-pressable tone-press-icon tone-touch-target inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--tone-radius-sm)] text-[var(--tone-ink-secondary)] transition-colors duration-[var(--tone-dur-micro)] ease-[var(--tone-ease-out)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
+              >
+                <RotateCw size={14} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+              </button>
+            ) : null}
+          </div>
+
+          {/* Interactive Waveform Scrubber with Optional Chapter Markers */}
           <div
             ref={trackRef}
             role="slider"
@@ -280,7 +528,7 @@ export const ToneAudioPlayer = React.forwardRef<HTMLDivElement, ToneAudioPlayerP
             onPointerCancel={() => setDragging(false)}
             onKeyDown={(e) => {
               if (isImeComposing(e)) return;
-              const step = e.shiftKey ? 10 : 5;
+              const step = e.shiftKey ? skipSeconds : 5;
               if (e.key === "ArrowRight") {
                 e.preventDefault();
                 seekToFraction((currentTime + step) / effectiveDuration);
@@ -299,7 +547,7 @@ export const ToneAudioPlayer = React.forwardRef<HTMLDivElement, ToneAudioPlayerP
               }
             }}
             className={toneCn(
-              "tone-focus tone-touch-target group relative flex min-w-0 flex-1 cursor-pointer touch-none items-center gap-[3px] rounded-[var(--tone-radius-sm)] px-1 select-none",
+              "tone-focus tone-touch-target group relative flex min-w-[120px] flex-1 cursor-pointer touch-none items-center gap-[3px] rounded-[var(--tone-radius-sm)] px-1 select-none",
               size === "sm" ? "h-7" : "h-9",
             )}
           >
@@ -324,15 +572,50 @@ export const ToneAudioPlayer = React.forwardRef<HTMLDivElement, ToneAudioPlayerP
                 />
               );
             })}
+            {chapterMarkers && chapterMarkers.length > 0
+              ? chapterMarkers.map((marker) => {
+                  const pct = Math.min(99, Math.max(1, (marker.seconds / effectiveDuration) * 100));
+                  return (
+                    <span
+                      key={marker.id}
+                      aria-hidden="true"
+                      title={marker.title}
+                      style={{ left: `${pct}%` }}
+                      className="pointer-events-none absolute top-0.5 bottom-0.5 w-[2px] -translate-x-1/2 rounded-full bg-[var(--tone-accent)] opacity-75"
+                    />
+                  );
+                })
+              : null}
           </div>
 
           {size === "sm" ? (
             <span className="tone-tabular shrink-0 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-              {formatAudioTime(currentTime)}
+              {showDurationInCompact
+                ? `${formatAudioTime(currentTime)} / ${formatAudioTime(effectiveDuration)}`
+                : formatAudioTime(currentTime)}
             </span>
           ) : null}
 
           <div className="flex shrink-0 items-center gap-1">
+            {onSkipSilenceChange ? (
+              <button
+                type="button"
+                aria-pressed={skipSilence}
+                onClick={() => onSkipSilenceChange(!skipSilence)}
+                aria-label={isZh ? "跳过静音" : "Skip silence"}
+                title={isZh ? "跳过静音" : "Skip silence"}
+                className={toneCn(
+                  "tone-focus tone-pressable tone-touch-target inline-flex h-7 cursor-pointer items-center gap-1 rounded-[var(--tone-radius-sm)] px-2 text-[length:var(--tone-text-xs)] font-medium transition-colors duration-[var(--tone-dur-micro)] ease-[var(--tone-ease-out)]",
+                  skipSilence
+                    ? "bg-[var(--tone-bg-selected)] text-[var(--tone-ink)]"
+                    : "text-[var(--tone-ink-muted)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]",
+                )}
+              >
+                <FastForward size={13} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+                <span className="hidden sm:inline">{isZh ? "跳过静音" : "Skip silence"}</span>
+              </button>
+            ) : null}
+
             {playbackRates.length > 1 ? (
               <button
                 type="button"
@@ -344,7 +627,7 @@ export const ToneAudioPlayer = React.forwardRef<HTMLDivElement, ToneAudioPlayerP
               </button>
             ) : null}
 
-            {size === "md" && showMute ? (
+            {canShowMute ? (
               <button
                 type="button"
                 onClick={() => setMuted((prev) => !prev)}
@@ -360,6 +643,29 @@ export const ToneAudioPlayer = React.forwardRef<HTMLDivElement, ToneAudioPlayerP
             ) : null}
           </div>
         </div>
+
+        {audioError ? (
+          <div className="flex items-center justify-between gap-2 rounded-[var(--tone-radius-sm)] bg-[var(--tone-danger-soft)] px-2.5 py-1 text-[length:var(--tone-text-xs)] text-[var(--tone-danger-ink)]">
+            <span className="inline-flex items-center gap-1.5">
+              <AlertCircle size={13} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+              {audioError}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setAudioError(null);
+                audioRef.current?.load();
+              }}
+              className="tone-focus cursor-pointer font-medium underline underline-offset-2"
+            >
+              {isZh ? "重试" : "Retry"}
+            </button>
+          </div>
+        ) : buffering ? (
+          <div className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+            {isZh ? "正在缓冲音频…" : "Buffering audio…"}
+          </div>
+        ) : null}
       </div>
     );
   },

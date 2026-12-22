@@ -819,7 +819,10 @@ func main() {
 		// Mount official optional module #5: mod-meetings via ext/registry
 		var meetingOpts []meetings.ServiceOption
 		if gwStore != nil {
-			meetingOpts = append(meetingOpts, meetings.WithEnhancer(BuildMeetingsLLMEnhancer(gwStore)))
+			meetingOpts = append(meetingOpts,
+				meetings.WithEnhancer(BuildMeetingsLLMEnhancer(gwStore)),
+				meetings.WithASRResolver(BuildMeetingsASRResolver(gwStore)),
+			)
 		}
 		if kbVFS != nil {
 			meetingOpts = append(meetingOpts, meetings.WithAudioDeleter(BuildMeetingsAudioDeleter(dbMgr.Pooled(), kbVFS)))

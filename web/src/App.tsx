@@ -2006,9 +2006,10 @@ export function App() {
                     <MeetingsView
                       spaces={spaces}
                       selectedSpaceSlug={selectedSpaceSlug}
+                      currentUserId={auth?.user?.id}
                       onSelectSpace={setSelectedSpaceSlug}
                       onNavigateUri={handleNavigateUri}
-                      initialTargetId={routeTargetId ?? undefined}
+                      initialTargetId={routeTargetId ?? routeQuery?.id ?? undefined}
                       initialTimestamp={routeQuery?.t ?? routeQuery?.timestamp}
                     />
                   )}
@@ -2156,6 +2157,9 @@ export function App() {
             }}
             onOpenHub={(slug) => {
               navigateTo("hub", { spaceSlug: slug });
+            }}
+            onOpenMeeting={(slug, meetingId) => {
+              navigateTo("meetings", { spaceSlug: slug, target: meetingId });
             }}
           />
         </Suspense>

@@ -225,6 +225,40 @@
         ],
         "type": "object"
       },
+      "ASRStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ASRStatus.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "configured": {
+            "type": "boolean"
+          },
+          "hint": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "provider_name": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "configured",
+          "source"
+        ],
+        "type": "object"
+      },
       "AbortOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -315,8 +349,21 @@
           "priority": {
             "type": "string"
           },
+          "pushed_targets": {
+            "items": {
+              "$ref": "#/components/schemas/ActionItemPushTarget"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "source_uri": {
             "type": "string"
+          },
+          "start_ms": {
+            "format": "int64",
+            "type": "integer"
           },
           "status": {
             "type": "string"
@@ -331,6 +378,34 @@
         "required": [
           "id",
           "title"
+        ],
+        "type": "object"
+      },
+      "ActionItemPushTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "batch_id": {
+            "type": "string"
+          },
+          "link_id": {
+            "type": "string"
+          },
+          "pushed_at": {
+            "type": "string"
+          },
+          "record_id": {
+            "type": "string"
+          },
+          "target_id": {
+            "type": "string"
+          },
+          "target_kind": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "target_kind",
+          "target_id"
         ],
         "type": "object"
       },
@@ -1326,6 +1401,76 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "Attachment": {
+        "additionalProperties": false,
+        "properties": {
+          "char_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_by": {
+            "type": "string"
+          },
+          "extracted_text": {
+            "type": "string"
+          },
+          "file_id": {
+            "type": "string"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "meeting_id": {
+            "type": "string"
+          },
+          "mime_type": {
+            "type": "string"
+          },
+          "org_id": {
+            "type": "string"
+          },
+          "parse_error": {
+            "type": "string"
+          },
+          "parse_status": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "meeting_id",
+          "filename",
+          "mime_type",
+          "size_bytes",
+          "kind",
+          "parse_status",
+          "char_count",
+          "created_at",
+          "updated_at"
+        ],
         "type": "object"
       },
       "AuthMeOutputBody": {
@@ -2893,6 +3038,39 @@
         ],
         "type": "object"
       },
+      "Chapter": {
+        "additionalProperties": false,
+        "properties": {
+          "end_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "start_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "timestamp": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "summary",
+          "start_ms",
+          "end_ms"
+        ],
+        "type": "object"
+      },
       "CheckHolidayOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -4038,6 +4216,43 @@
         ],
         "type": "object"
       },
+      "CreateActionItemInput": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/CreateActionItemInput.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "due_date": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "priority": {
+            "type": "string"
+          },
+          "start_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "timestamp": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "type": "object"
+      },
       "CreateAgentProfileBodyInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -4761,10 +4976,16 @@
           "is_personal_device": {
             "type": "boolean"
           },
+          "project_id": {
+            "type": "string"
+          },
           "retention_policy": {
             "type": "string"
           },
           "source": {
+            "type": "string"
+          },
+          "template_key": {
             "type": "string"
           },
           "title": {
@@ -6682,7 +6903,16 @@
             "readOnly": true,
             "type": "string"
           },
+          "include_attachments": {
+            "type": "boolean"
+          },
+          "rule_id": {
+            "type": "string"
+          },
           "template_id": {
+            "type": "string"
+          },
+          "template_key": {
             "type": "string"
           }
         },
@@ -9244,6 +9474,43 @@
         ],
         "type": "object"
       },
+      "Keyword": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "segment_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "term": {
+            "type": "string"
+          },
+          "timestamps_ms": {
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "term",
+          "count",
+          "segment_ids"
+        ],
+        "type": "object"
+      },
       "KillSwitchResult": {
         "additionalProperties": false,
         "properties": {
@@ -10210,6 +10477,33 @@
         ],
         "type": "object"
       },
+      "ListMeetingAttachmentsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ListMeetingAttachmentsOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Attachment"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
       "ListMeetingRulesOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -10225,6 +10519,33 @@
           "items": {
             "items": {
               "$ref": "#/components/schemas/MeetingRule"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "ListMeetingSpeakersOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ListMeetingSpeakersOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SpeakerStat"
             },
             "type": [
               "array",
@@ -11233,8 +11554,42 @@
               "null"
             ]
           },
+          "asr_model": {
+            "type": "string"
+          },
+          "attachments": {
+            "items": {
+              "$ref": "#/components/schemas/Attachment"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "audio_file_id": {
             "type": "string"
+          },
+          "audio_filename": {
+            "type": "string"
+          },
+          "audio_mime_type": {
+            "type": "string"
+          },
+          "audio_size_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "audio_url": {
+            "type": "string"
+          },
+          "chapters": {
+            "items": {
+              "$ref": "#/components/schemas/Chapter"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "consent_ack_at": {
             "format": "date-time",
@@ -11257,10 +11612,29 @@
           "enhanced_md": {
             "type": "string"
           },
+          "error_message": {
+            "type": "string"
+          },
           "id": {
             "type": "string"
           },
+          "keywords": {
+            "items": {
+              "$ref": "#/components/schemas/Keyword"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "org_id": {
+            "type": "string"
+          },
+          "progress_pct": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "project_id": {
             "type": "string"
           },
           "purge_raw_at": {
@@ -11274,6 +11648,15 @@
           "retention_policy": {
             "type": "string"
           },
+          "segments": {
+            "items": {
+              "$ref": "#/components/schemas/TranscriptSegment"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "source": {
             "type": "string"
           },
@@ -11286,8 +11669,26 @@
           "space_slug": {
             "type": "string"
           },
+          "speakers": {
+            "items": {
+              "$ref": "#/components/schemas/SpeakerStat"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "stage_message": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
           "summary_json": {
             "$ref": "#/components/schemas/SummaryData"
+          },
+          "template_key": {
+            "type": "string"
           },
           "title": {
             "type": "string"
@@ -11312,11 +11713,18 @@
           "space_id",
           "title",
           "source",
+          "status",
+          "progress_pct",
           "transcript_md",
           "user_notes_md",
           "enhanced_md",
           "summary_json",
           "action_items",
+          "segments",
+          "speakers",
+          "chapters",
+          "keywords",
+          "attachments",
           "consent_mode",
           "retention_policy",
           "duration_sec",
@@ -13453,6 +13861,74 @@
         ],
         "type": "object"
       },
+      "PushMeetingActionItemBodyInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/PushMeetingActionItemBodyInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "target_id": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "target_kind": {
+            "enum": [
+              "table",
+              "project"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "target_kind",
+          "target_id"
+        ],
+        "type": "object"
+      },
+      "PushMeetingActionItemOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/PushMeetingActionItemOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "batch_id": {
+            "type": "string"
+          },
+          "link_id": {
+            "type": "string"
+          },
+          "meeting": {
+            "$ref": "#/components/schemas/Meeting"
+          },
+          "record_id": {
+            "type": "string"
+          },
+          "target_id": {
+            "type": "string"
+          },
+          "target_kind": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "meeting",
+          "target_kind",
+          "target_id"
+        ],
+        "type": "object"
+      },
       "QueryERPConnectorBodyInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -14131,6 +14607,40 @@
         ],
         "type": "object"
       },
+      "RenameSpeakerInput": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/RenameSpeakerInput.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "from": {
+            "type": "string"
+          },
+          "segment_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "to": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "to"
+        ],
+        "type": "object"
+      },
       "ReorderTableFieldsInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -14356,6 +14866,45 @@
             "type": "string"
           },
           "version_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "RetryMeetingTranscribeBodyInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/RetryMeetingTranscribeBodyInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "async": {
+            "type": "boolean"
+          },
+          "auto_enhance": {
+            "type": "boolean"
+          },
+          "hotwords": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "language": {
+            "type": "string"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "template_key": {
             "type": "string"
           }
         },
@@ -16411,6 +16960,42 @@
         ],
         "type": "object"
       },
+      "SpeakerStat": {
+        "additionalProperties": false,
+        "properties": {
+          "duration_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "ratio": {
+            "format": "double",
+            "type": "number"
+          },
+          "speaker_id": {
+            "type": "string"
+          },
+          "turns": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "word_count": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "speaker_id",
+          "name",
+          "duration_ms",
+          "ratio",
+          "turns",
+          "word_count"
+        ],
+        "type": "object"
+      },
       "StagedBatchProposalItem": {
         "additionalProperties": false,
         "properties": {
@@ -16596,6 +17181,9 @@
             ]
           },
           "template_id": {
+            "type": "string"
+          },
+          "template_key": {
             "type": "string"
           },
           "template_name": {
@@ -17121,6 +17709,63 @@
         },
         "required": [
           "protocol"
+        ],
+        "type": "object"
+      },
+      "TranscriptSegment": {
+        "additionalProperties": false,
+        "properties": {
+          "bookmark_note": {
+            "type": "string"
+          },
+          "bookmarked": {
+            "type": "boolean"
+          },
+          "edited": {
+            "type": "boolean"
+          },
+          "end_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "end_sec": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "speaker": {
+            "type": "string"
+          },
+          "speaker_id": {
+            "type": "string"
+          },
+          "speaker_name": {
+            "type": "string"
+          },
+          "start_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "start_sec": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "text": {
+            "type": "string"
+          },
+          "timestamp": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "start_ms",
+          "end_ms",
+          "start_sec",
+          "timestamp",
+          "text"
         ],
         "type": "object"
       },
@@ -17788,6 +18433,33 @@
         ],
         "type": "object"
       },
+      "UpdateMeetingInput": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/UpdateMeetingInput.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "retention_policy": {
+            "type": "string"
+          },
+          "template_key": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "UpdateMeetingNotesBodyInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -17957,6 +18629,27 @@
           "weight": {
             "format": "float",
             "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "UpdateSegmentInput": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/UpdateSegmentInput.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "speaker_name": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -24737,6 +25430,37 @@
         ]
       }
     },
+    "/api/v1/meetings/asr/status": {
+      "get": {
+        "operationId": "get-meeting-asr-status",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ASRStatus"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Inspect whether an ASR transcription backend (env or Model Gateway) is configured for the current organization",
+        "tags": [
+          "Meetings"
+        ]
+      }
+    },
     "/api/v1/meetings/recipes/run": {
       "post": {
         "operationId": "run-meeting-recipe",
@@ -24779,6 +25503,45 @@
       }
     },
     "/api/v1/meetings/{id}": {
+      "delete": {
+        "operationId": "delete-meeting",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletedOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Delete a meeting, its search chunks, and stored media",
+        "tags": [
+          "Meetings"
+        ]
+      },
       "get": {
         "operationId": "get-meeting",
         "parameters": [
@@ -24817,9 +25580,156 @@
         "tags": [
           "Meetings"
         ]
+      },
+      "patch": {
+        "operationId": "update-meeting",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateMeetingInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Meeting"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Update mutable meeting metadata (title, retention policy, project_id, template_key)",
+        "tags": [
+          "Meetings"
+        ]
+      }
+    },
+    "/api/v1/meetings/{id}/action-items": {
+      "post": {
+        "operationId": "create-meeting-action-item",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateActionItemInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Meeting"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Create a new action item on a meeting",
+        "tags": [
+          "Meetings"
+        ]
       }
     },
     "/api/v1/meetings/{id}/action-items/{item_id}": {
+      "delete": {
+        "operationId": "delete-meeting-action-item",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Meeting"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Delete an action item from a meeting",
+        "tags": [
+          "Meetings"
+        ]
+      },
       "patch": {
         "operationId": "update-meeting-action-item",
         "parameters": [
@@ -24878,6 +25788,229 @@
         ]
       }
     },
+    "/api/v1/meetings/{id}/action-items/{item_id}/push": {
+      "post": {
+        "operationId": "push-meeting-action-item",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PushMeetingActionItemBodyInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushMeetingActionItemOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Push a meeting action item directly into a business table or link into a project with timestamp provenance",
+        "tags": [
+          "Meetings"
+        ]
+      }
+    },
+    "/api/v1/meetings/{id}/attachments": {
+      "get": {
+        "operationId": "list-meeting-attachments",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListMeetingAttachmentsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List uploaded and parsed reference attachments for a meeting",
+        "tags": [
+          "Meetings"
+        ]
+      },
+      "post": {
+        "operationId": "upload-meeting-attachment",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Created attachment with extracted text"
+          }
+        },
+        "summary": "Upload and parse a meeting attachment (.srt/.vtt/.txt/.md/.docx/.pdf) and fuse into AI analysis \u0026 KB search",
+        "tags": [
+          "Meetings"
+        ]
+      }
+    },
+    "/api/v1/meetings/{id}/attachments/{att_id}": {
+      "delete": {
+        "operationId": "delete-meeting-attachment",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "att_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletedOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Delete a meeting attachment and refresh KB index",
+        "tags": [
+          "Meetings"
+        ]
+      }
+    },
+    "/api/v1/meetings/{id}/audio": {
+      "get": {
+        "operationId": "stream-meeting-audio",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Full audio stream"
+          },
+          "206": {
+            "description": "Partial audio stream (Range)"
+          },
+          "410": {
+            "description": "Raw audio purged by retention policy"
+          }
+        },
+        "summary": "Stream persisted meeting audio/video with full HTTP Range (Accept-Ranges: bytes / 206 Partial Content)",
+        "tags": [
+          "Meetings"
+        ]
+      },
+      "post": {
+        "operationId": "upload-meeting-audio",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Updated meeting with audio_file_id and audio_url"
+          }
+        },
+        "summary": "Upload and persist an audio/video file onto an existing meeting",
+        "tags": [
+          "Meetings"
+        ]
+      }
+    },
     "/api/v1/meetings/{id}/enhance": {
       "post": {
         "operationId": "enhance-meeting",
@@ -24923,7 +26056,43 @@
             "description": "Error"
           }
         },
-        "summary": "Run Granola-style structured enhancement preserving user_notes_md and timestamp anchors",
+        "summary": "Run structured dual-ink enhancement with scene templates, chapters, keywords, and attachment fusion",
+        "tags": [
+          "Meetings"
+        ]
+      }
+    },
+    "/api/v1/meetings/{id}/export": {
+      "get": {
+        "operationId": "export-meeting",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "format",
+            "schema": {
+              "enum": [
+                "md",
+                "srt",
+                "vtt"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Exported meeting document"
+          }
+        },
+        "summary": "Export meeting summary and transcript as Markdown (.md), SubRip (.srt), or WebVTT (.vtt)",
         "tags": [
           "Meetings"
         ]
@@ -24975,6 +26144,208 @@
           }
         },
         "summary": "Update user hand-written anchor notes (black ink) without overwriting AI enhancement",
+        "tags": [
+          "Meetings"
+        ]
+      }
+    },
+    "/api/v1/meetings/{id}/segments/{seg_id}": {
+      "patch": {
+        "operationId": "update-meeting-segment",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "seg_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateSegmentInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Meeting"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Inline-edit a single transcript segment's text or speaker and refresh KB index",
+        "tags": [
+          "Meetings"
+        ]
+      }
+    },
+    "/api/v1/meetings/{id}/speakers": {
+      "get": {
+        "operationId": "list-meeting-speakers",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListMeetingSpeakersOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get per-speaker duration, turn count, word count, and speaking share within one meeting",
+        "tags": [
+          "Meetings"
+        ]
+      }
+    },
+    "/api/v1/meetings/{id}/speakers/rename": {
+      "post": {
+        "operationId": "rename-meeting-speaker",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenameSpeakerInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Meeting"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Batch rename a speaker label across a meeting's transcript, summary, and action items",
+        "tags": [
+          "Meetings"
+        ]
+      }
+    },
+    "/api/v1/meetings/{id}/transcribe": {
+      "post": {
+        "operationId": "retry-meeting-transcribe",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RetryMeetingTranscribeBodyInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Meeting"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Trigger or retry ASR transcription on a meeting's persisted audio file (sync or async)",
         "tags": [
           "Meetings"
         ]
@@ -28425,6 +29796,30 @@
             "in": "path",
             "name": "slug",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "speaker",
             "schema": {
               "type": "string"
             }

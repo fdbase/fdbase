@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"regexp"
 	"sort"
 	"strconv"
@@ -22,9 +23,9 @@ import (
 )
 
 var (
-	reAnchorComment = regexp.MustCompile(`<!--\s*anchor:\s*t=([0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?)\s*-->`)
-	reBracketTime   = regexp.MustCompile(`^\*{0,2}\[([0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?)\]\s*([^:\n*]{0,40}?)\*{0,2}\s*[:：]\s*(.+)$`)
-	reBracketOnly   = regexp.MustCompile(`^\*{0,2}\[([0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?)\]\*{0,2}\s+(.+)$`)
+	reAnchorComment = regexp.MustCompile(`<!--\s*anchor:\s*t=([0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?(?:[.,][0-9]{1,3})?|\d+)\s*-->`)
+	reBracketTime   = regexp.MustCompile(`^\*{0,2}\[([0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?(?:[.,][0-9]{1,3})?)\]\s*([^:\n*]{0,40}?)\*{0,2}\s*[:：]\s*(.+)$`)
+	reBracketOnly   = regexp.MustCompile(`^\*{0,2}\[([0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?(?:[.,][0-9]{1,3})?)\]\*{0,2}\s+(.+)$`)
 	reVTTVoiceTag   = regexp.MustCompile(`(?i)<v(?:\.[^>\s]+)?\s+([^>]+)>(.*?)(?:</v>|$)`)
 	reHTMLTag       = regexp.MustCompile(`<[^>]+>`)
 	reJSONFence     = regexp.MustCompile("(?s)```json\\s*(\\{.*?\\}|\\[.*?\\])\\s*```")
@@ -43,42 +44,85 @@ func FormatTimestamp(sec int) string {
 	return fmt.Sprintf("%02d:%02d:%02d", h, m, s)
 }
 
-// ParseTimestamp parses HH:MM:SS(.mmm|,mmm), MM:SS(.mmm|,mmm), or plain seconds into integer seconds.
-func ParseTimestamp(raw string) (int, bool) {
+// ParseTimestampMS parses HH:MM:SS(.mmm|,mmm), MM:SS(.mmm|,mmm), or plain seconds(.mmm) into milliseconds.
+func ParseTimestampMS(raw string) (int64, bool) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return 0, false
 	}
-	// Strip fractional milliseconds (',' or '.').
+
+	var fracMS int64
 	if idx := strings.IndexAny(s, ",."); idx >= 0 {
+		frac := strings.TrimSpace(s[idx+1:])
 		s = s[:idx]
+		if frac != "" {
+			if len(frac) > 3 {
+				frac = frac[:3]
+			}
+			for len(frac) < 3 {
+				frac += "0"
+			}
+			v, err := strconv.ParseInt(frac, 10, 64)
+			if err != nil || v < 0 {
+				return 0, false
+			}
+			fracMS = v
+		}
 	}
+
 	if !strings.Contains(s, ":") {
-		v, err := strconv.Atoi(s)
+		v, err := strconv.ParseInt(s, 10, 64)
+		if err != nil || v < 0 {
+			return 0, false
+		}
+		return v*1000 + fracMS, true
+	}
+
+	parts := strings.Split(s, ":")
+	if len(parts) == 2 {
+		m, err1 := strconv.ParseInt(parts[0], 10, 64)
+		sec, err2 := strconv.ParseInt(parts[1], 10, 64)
+		if err1 != nil || err2 != nil || m < 0 || sec < 0 || sec >= 60 {
+			return 0, false
+		}
+		return (m*60+sec)*1000 + fracMS, true
+	}
+	if len(parts) == 3 {
+		h, err1 := strconv.ParseInt(parts[0], 10, 64)
+		m, err2 := strconv.ParseInt(parts[1], 10, 64)
+		sec, err3 := strconv.ParseInt(parts[2], 10, 64)
+		if err1 != nil || err2 != nil || err3 != nil || h < 0 || m < 0 || m >= 60 || sec < 0 || sec >= 60 {
+			return 0, false
+		}
+		return (h*3600+m*60+sec)*1000 + fracMS, true
+	}
+	return 0, false
+}
+
+// ParseTimestamp parses HH:MM:SS(.mmm|,mmm), MM:SS(.mmm|,mmm), or plain seconds into integer seconds.
+func ParseTimestamp(raw string) (int, bool) {
+	ms, ok := ParseTimestampMS(raw)
+	if !ok {
+		return 0, false
+	}
+	return int(ms / 1000), true
+}
+
+// ParseAnchorTimeMS parses a URI anchor `t=<value>` where value may be integer milliseconds (e.g. "62000")
+// or HH:MM:SS(.mmm) / MM:SS.
+func ParseAnchorTimeMS(raw string) (int64, bool) {
+	s := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "t="))
+	if s == "" {
+		return 0, false
+	}
+	if !strings.Contains(s, ":") && !strings.ContainsAny(s, ".,") {
+		v, err := strconv.ParseInt(s, 10, 64)
 		if err != nil || v < 0 {
 			return 0, false
 		}
 		return v, true
 	}
-	parts := strings.Split(s, ":")
-	if len(parts) == 2 {
-		m, err1 := strconv.Atoi(parts[0])
-		sec, err2 := strconv.Atoi(parts[1])
-		if err1 != nil || err2 != nil || m < 0 || sec < 0 || sec >= 60 {
-			return 0, false
-		}
-		return m*60 + sec, true
-	}
-	if len(parts) == 3 {
-		h, err1 := strconv.Atoi(parts[0])
-		m, err2 := strconv.Atoi(parts[1])
-		sec, err3 := strconv.Atoi(parts[2])
-		if err1 != nil || err2 != nil || err3 != nil || h < 0 || m < 0 || m >= 60 || sec < 0 || sec >= 60 {
-			return 0, false
-		}
-		return h*3600 + m*60 + sec, true
-	}
-	return 0, false
+	return ParseTimestampMS(s)
 }
 
 // BuildMeetingURI formats the canonical polymorphic fdb:// URI for a meeting and optional time anchor.
@@ -95,7 +139,21 @@ func BuildMeetingURI(spaceSlug, meetingID, timestamp string) string {
 	return u.Format()
 }
 
-// ValidatePersonalIsolation enforces REQ-16 personal space isolation:
+// BuildMeetingURIWithMS formats `fdb://<space>/ext:meetings/meeting/<id>#t=<startMS>` for precise seeking.
+func BuildMeetingURIWithMS(spaceSlug, meetingID string, startMS int64) string {
+	u := extsdk.ResourceURI{
+		Space:      strings.TrimSpace(spaceSlug),
+		Provider:   SourceProvider,
+		Kind:       SourceKind,
+		ResourceID: strings.TrimSpace(meetingID),
+	}
+	if startMS > 0 {
+		u.Anchor = fmt.Sprintf("t=%d", startMS)
+	}
+	return u.Format()
+}
+
+// ValidatePersonalIsolation enforces personal space isolation:
 // personal wearable/companion `audio_ingest` payloads MUST land in a `personal-*` space
 // unless the caller explicitly authorizes sharing into a team/public space.
 func ValidatePersonalIsolation(source, spaceSlug string, isPersonalDevice, allowSharedSpace bool) error {
@@ -127,8 +185,7 @@ func ComputePurgeRawAt(policy string, base time.Time) *time.Time {
 	}
 }
 
-// ParseSRT normalizes SubRip (.srt) subtitles (Tencent Meeting, Feishu, Zoom, Teams, Whisper)
-// into canonical Markdown with `<!-- anchor: t=HH:MM:SS -->` timestamp anchors.
+// ParseSRT normalizes SubRip (.srt) subtitles into canonical Markdown and millisecond segments.
 func ParseSRT(raw string) (*ParsedTranscript, error) {
 	cleaned := normalizeLineEndings(raw)
 	if strings.TrimSpace(cleaned) == "" {
@@ -152,7 +209,7 @@ func ParseSRT(raw string) (*ParsedTranscript, error) {
 		if timeIdx < 0 || timeIdx+1 >= len(lines) {
 			continue
 		}
-		startSec, endSec, ok := parseCueRange(lines[timeIdx])
+		startMS, endMS, ok := parseCueRangeMS(lines[timeIdx])
 		if !ok {
 			continue
 		}
@@ -161,12 +218,17 @@ func ParseSRT(raw string) (*ParsedTranscript, error) {
 		if text == "" {
 			continue
 		}
+		startSec := int(startMS / 1000)
+		endSec := int(math.Round(float64(endMS) / 1000.0))
 		segments = append(segments, TranscriptSegment{
-			StartSec:  startSec,
-			EndSec:    endSec,
-			Timestamp: FormatTimestamp(startSec),
-			Speaker:   speaker,
-			Text:      text,
+			StartMS:     startMS,
+			EndMS:       endMS,
+			StartSec:    startSec,
+			EndSec:      endSec,
+			Timestamp:   FormatTimestamp(startSec),
+			Speaker:     speaker,
+			SpeakerName: speaker,
+			Text:        text,
 		})
 	}
 	if len(segments) == 0 {
@@ -175,8 +237,7 @@ func ParseSRT(raw string) (*ParsedTranscript, error) {
 	return buildParsedTranscript(FormatSRT, segments), nil
 }
 
-// ParseVTT normalizes WebVTT (.vtt) captions (Zoom, Teams, Google Meet, browser recorders)
-// into canonical Markdown with `<!-- anchor: t=HH:MM:SS -->` timestamp anchors.
+// ParseVTT normalizes WebVTT (.vtt) captions into canonical Markdown and millisecond segments.
 func ParseVTT(raw string) (*ParsedTranscript, error) {
 	cleaned := normalizeLineEndings(raw)
 	if strings.TrimSpace(cleaned) == "" {
@@ -207,7 +268,7 @@ func ParseVTT(raw string) (*ParsedTranscript, error) {
 		if timeIdx < 0 || timeIdx+1 >= len(lines) {
 			continue
 		}
-		startSec, endSec, ok := parseCueRange(lines[timeIdx])
+		startMS, endMS, ok := parseCueRangeMS(lines[timeIdx])
 		if !ok {
 			continue
 		}
@@ -216,12 +277,17 @@ func ParseVTT(raw string) (*ParsedTranscript, error) {
 		if text == "" {
 			continue
 		}
+		startSec := int(startMS / 1000)
+		endSec := int(math.Round(float64(endMS) / 1000.0))
 		segments = append(segments, TranscriptSegment{
-			StartSec:  startSec,
-			EndSec:    endSec,
-			Timestamp: FormatTimestamp(startSec),
-			Speaker:   speaker,
-			Text:      text,
+			StartMS:     startMS,
+			EndMS:       endMS,
+			StartSec:    startSec,
+			EndSec:      endSec,
+			Timestamp:   FormatTimestamp(startSec),
+			Speaker:     speaker,
+			SpeakerName: speaker,
+			Text:        text,
 		})
 	}
 	if len(segments) == 0 {
@@ -231,36 +297,43 @@ func ParseVTT(raw string) (*ParsedTranscript, error) {
 }
 
 type rawStructuredPayload struct {
-	Title       string                `json:"title"`
-	DurationSec int                   `json:"duration_sec"`
-	Markdown    string                `json:"markdown"`
-	Segments    []rawStructuredSeg    `json:"segments"`
-	Bookmarks   []rawStructuredBmk    `json:"bookmarks"`
-	Utterances  []rawStructuredSeg    `json:"utterances"`
-	Transcript  []rawStructuredSeg    `json:"transcript"`
-	Anchors     []rawStructuredBmk    `json:"anchors"`
+	Title       string             `json:"title"`
+	DurationSec int                `json:"duration_sec"`
+	DurationMS  int64              `json:"duration_ms"`
+	Markdown    string             `json:"markdown"`
+	Segments    []rawStructuredSeg `json:"segments"`
+	Bookmarks   []rawStructuredBmk `json:"bookmarks"`
+	Utterances  []rawStructuredSeg `json:"utterances"`
+	Transcript  []rawStructuredSeg `json:"transcript"`
+	Anchors     []rawStructuredBmk `json:"anchors"`
 }
 
 type rawStructuredSeg struct {
-	StartSec     *int    `json:"start_sec"`
-	EndSec       *int    `json:"end_sec"`
-	Start        any     `json:"start"`
-	End          any     `json:"end"`
-	Timestamp    string  `json:"timestamp"`
-	Time         string  `json:"time"`
-	T            string  `json:"t"`
-	Speaker      string  `json:"speaker"`
-	SpeakerName  string  `json:"speaker_name"`
-	Role         string  `json:"role"`
-	Text         string  `json:"text"`
-	Content      string  `json:"content"`
-	Bookmarked   bool    `json:"bookmarked"`
-	Bookmark     bool    `json:"bookmark"`
-	BookmarkNote string  `json:"bookmark_note"`
-	Note         string  `json:"note"`
+	ID           string `json:"id"`
+	StartMS      *int64 `json:"start_ms"`
+	EndMS        *int64 `json:"end_ms"`
+	StartSec     *int   `json:"start_sec"`
+	EndSec       *int   `json:"end_sec"`
+	Start        any    `json:"start"`
+	End          any    `json:"end"`
+	Timestamp    string `json:"timestamp"`
+	Time         string `json:"time"`
+	T            string `json:"t"`
+	SpeakerID    string `json:"speaker_id"`
+	Speaker      string `json:"speaker"`
+	SpeakerName  string `json:"speaker_name"`
+	Role         string `json:"role"`
+	Text         string `json:"text"`
+	Content      string `json:"content"`
+	Edited       bool   `json:"edited"`
+	Bookmarked   bool   `json:"bookmarked"`
+	Bookmark     bool   `json:"bookmark"`
+	BookmarkNote string `json:"bookmark_note"`
+	Note         string `json:"note"`
 }
 
 type rawStructuredBmk struct {
+	StartMS   *int64 `json:"start_ms"`
 	StartSec  *int   `json:"start_sec"`
 	Timestamp string `json:"timestamp"`
 	Time      string `json:"time"`
@@ -270,12 +343,7 @@ type rawStructuredBmk struct {
 	Text      string `json:"text"`
 }
 
-// ParseStructuredTranscript normalizes FDBase Audio & Context Ingest payloads:
-//   - Companion-device JSON (`{"segments":[...],"bookmarks":[...]}` or segment array `[...]`)
-//   - Hybrid Markdown + fenced ```json ... ``` payloads (e.g. companion app incremental sync)
-//   - Markdown / plain-text transcripts carrying `<!-- anchor: t=HH:MM:SS -->` or `[HH:MM:SS]` markers
-//
-// All outputs are standardized into Markdown with `<!-- anchor: t=HH:MM:SS -->` timestamps.
+// ParseStructuredTranscript normalizes FDBase Audio & Context Ingest payloads into canonical Markdown & segments.
 func ParseStructuredTranscript(raw string) (*ParsedTranscript, error) {
 	return parseStructuredTranscript(raw, false)
 }
@@ -289,15 +357,12 @@ func parseStructuredTranscript(raw string, strictJSON bool) (*ParsedTranscript, 
 
 	var segments []TranscriptSegment
 	var bookmarks []rawStructuredBmk
-	var declaredDuration int
+	var declaredDurationMS int64
 	var format string
 
-	// Case 1: Pure JSON object or array.
-	// Note: Standard timestamped plain-text transcripts like "[00:00:12] Alice: ..." also begin with '[',
-	// so unless strictJSON is requested, fall back cleanly to Markdown/timestamp/plain parsing on JSON decode error.
 	parsedAsJSON := false
 	if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
-		segs, bmks, dur, extraMD, err := decodeStructuredJSON([]byte(trimmed))
+		segs, bmks, durMS, extraMD, err := decodeStructuredJSON([]byte(trimmed))
 		if err != nil {
 			if strictJSON {
 				return nil, fmt.Errorf("%w: invalid structured JSON transcript: %v", ErrInvalidInput, err)
@@ -305,7 +370,7 @@ func parseStructuredTranscript(raw string, strictJSON bool) (*ParsedTranscript, 
 		} else {
 			segments = append(segments, segs...)
 			bookmarks = append(bookmarks, bmks...)
-			declaredDuration = dur
+			declaredDurationMS = durMS
 			if len(segments) == 0 && strings.TrimSpace(extraMD) != "" {
 				segments = append(segments, parseMarkdownTranscriptSegments(extraMD)...)
 			}
@@ -314,18 +379,17 @@ func parseStructuredTranscript(raw string, strictJSON bool) (*ParsedTranscript, 
 		}
 	}
 	if !parsedAsJSON {
-		// Case 2: Markdown / timestamped text + optional fenced ```json ... ``` payload.
 		format = FormatMarkdown
 		mdWithoutJSON := cleaned
 		if matches := reJSONFence.FindAllStringSubmatch(cleaned, -1); len(matches) > 0 {
 			for _, m := range matches {
 				if len(m) >= 2 {
-					segs, bmks, dur, _, err := decodeStructuredJSON([]byte(m[1]))
+					segs, bmks, durMS, _, err := decodeStructuredJSON([]byte(m[1]))
 					if err == nil {
 						segments = append(segments, segs...)
 						bookmarks = append(bookmarks, bmks...)
-						if dur > declaredDuration {
-							declaredDuration = dur
+						if durMS > declaredDurationMS {
+							declaredDurationMS = durMS
 						}
 					}
 				}
@@ -336,7 +400,6 @@ func parseStructuredTranscript(raw string, strictJSON bool) (*ParsedTranscript, 
 		if len(segments) == 0 {
 			segments = mdSegs
 		} else if len(mdSegs) > 0 {
-			// Merge unique markdown segments not already represented at the same timestamp+text.
 			seen := make(map[string]struct{}, len(segments))
 			for _, s := range segments {
 				seen[s.Timestamp+"|"+strings.TrimSpace(s.Text)] = struct{}{}
@@ -351,20 +414,21 @@ func parseStructuredTranscript(raw string, strictJSON bool) (*ParsedTranscript, 
 		}
 	}
 
-	// Merge standalone bookmarks ("记一下" anchors) onto matching or new segments.
+	// Merge standalone bookmarks onto matching or new segments.
 	for _, b := range bookmarks {
-		sec := resolveBookmarkSec(b)
+		ms := resolveBookmarkMS(b)
+		sec := int(ms / 1000)
 		note := firstNonEmpty(b.Note, b.Label, b.Text)
 		if note == "" {
 			note = "Bookmark"
 		}
 		matched := false
 		for i := range segments {
-			diff := segments[i].StartSec - sec
+			diff := segments[i].StartMS - ms
 			if diff < 0 {
 				diff = -diff
 			}
-			if diff <= 3 {
+			if diff <= 3000 {
 				segments[i].Bookmarked = true
 				if segments[i].BookmarkNote == "" {
 					segments[i].BookmarkNote = note
@@ -375,7 +439,10 @@ func parseStructuredTranscript(raw string, strictJSON bool) (*ParsedTranscript, 
 		}
 		if !matched {
 			segments = append(segments, TranscriptSegment{
+				StartMS:      ms,
+				EndMS:        ms,
 				StartSec:     sec,
+				EndSec:       sec,
 				Timestamp:    FormatTimestamp(sec),
 				Text:         note,
 				Bookmarked:   true,
@@ -385,17 +452,19 @@ func parseStructuredTranscript(raw string, strictJSON bool) (*ParsedTranscript, 
 	}
 
 	if len(segments) == 0 {
-		// Plain text fallback: wrap paragraphs with anchor t=00:00:00.
 		for _, line := range nonEmptyTrimmedLines(cleaned) {
 			speaker, text := extractSpeakerAndText(line)
 			if text == "" {
 				continue
 			}
 			segments = append(segments, TranscriptSegment{
-				StartSec:  0,
-				Timestamp: FormatTimestamp(0),
-				Speaker:   speaker,
-				Text:      text,
+				StartMS:     0,
+				EndMS:       0,
+				StartSec:    0,
+				Timestamp:   FormatTimestamp(0),
+				Speaker:     speaker,
+				SpeakerName: speaker,
+				Text:        text,
 			})
 		}
 		format = FormatPlain
@@ -406,12 +475,13 @@ func parseStructuredTranscript(raw string, strictJSON bool) (*ParsedTranscript, 
 	}
 
 	sort.SliceStable(segments, func(i, j int) bool {
-		return segments[i].StartSec < segments[j].StartSec
+		return segments[i].StartMS < segments[j].StartMS
 	})
 
 	parsed := buildParsedTranscript(format, segments)
-	if declaredDuration > parsed.DurationSec {
-		parsed.DurationSec = declaredDuration
+	if declaredDurationMS > parsed.DurationMS {
+		parsed.DurationMS = declaredDurationMS
+		parsed.DurationSec = int(math.Round(float64(declaredDurationMS) / 1000.0))
 	}
 	return parsed, nil
 }
@@ -450,10 +520,12 @@ func ParseTranscript(raw, format string) (*ParsedTranscript, error) {
 				continue
 			}
 			segs = append(segs, TranscriptSegment{
-				StartSec:  0,
-				Timestamp: FormatTimestamp(0),
-				Speaker:   spk,
-				Text:      txt,
+				StartMS:     0,
+				StartSec:    0,
+				Timestamp:   FormatTimestamp(0),
+				Speaker:     spk,
+				SpeakerName: spk,
+				Text:        txt,
 			})
 		}
 		return buildParsedTranscript(FormatPlain, segs), nil
@@ -475,11 +547,8 @@ func ParseTranscript(raw, format string) (*ParsedTranscript, error) {
 	}
 }
 
-// IngestTranscript implements FDBase Audio & Context Ingest:
-//   - Enforces personal wearable/companion isolation (`personal-*` space required unless explicitly authorized)
-//   - Enforces compliance rules (cross-meeting voiceprint prohibited, `consent_ack_at` recorded, `purge_raw_at` computed)
-//   - Normalizes SRT / VTT / Markdown+JSON / Plain into canonical `<!-- anchor: t=HH:MM:SS -->` Markdown
-//   - Persists the meeting into `meetings` and indexes it polymorphically into microkernel `document_chunks`
+// IngestTranscript implements FDBase Audio & Context Ingest with compliance guardrails,
+// structured millisecond segments, initial chapters/keywords, and polymorphic KB indexing.
 func (s *Service) IngestTranscript(ctx context.Context, in IngestInput) (*Meeting, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -524,6 +593,23 @@ func (s *Service) IngestTranscript(ctx context.Context, in IngestInput) (*Meetin
 		return nil, fmt.Errorf("%w: unsupported consent_mode %q", ErrInvalidInput, consentMode)
 	}
 
+	now := time.Now().UTC()
+	if in.Now != nil && !in.Now.IsZero() {
+		now = in.Now.UTC()
+	}
+
+	var consentAckAt *time.Time
+	if in.ConsentAckAt != nil && !in.ConsentAckAt.IsZero() {
+		t := in.ConsentAckAt.UTC()
+		consentAckAt = &t
+	} else if in.ConsentAck {
+		t := now
+		consentAckAt = &t
+	}
+	if consentAckAt == nil {
+		return nil, ErrConsentRequired
+	}
+
 	// Resolve canonical org_id and space_slug from microkernel spaces table.
 	var dbOrgID, dbSpaceSlug string
 	if err := s.pool.QueryRow(ctx, `
@@ -544,7 +630,6 @@ func (s *Service) IngestTranscript(ctx context.Context, in IngestInput) (*Meetin
 		spaceSlug = dbSpaceSlug
 	}
 
-	// REQ-16 personal wearable/companion device isolation guardrail.
 	if err := ValidatePersonalIsolation(source, dbSpaceSlug, in.IsPersonalDevice, in.AllowSharedSpace); err != nil {
 		return nil, err
 	}
@@ -562,24 +647,37 @@ func (s *Service) IngestTranscript(ctx context.Context, in IngestInput) (*Meetin
 		durationSec = 0
 	}
 
-	now := time.Now().UTC()
-	if in.Now != nil && !in.Now.IsZero() {
-		now = in.Now.UTC()
+	status := strings.TrimSpace(in.Status)
+	if status == "" {
+		status = StatusReady
+	}
+	if !isValidStatus(status) {
+		return nil, fmt.Errorf("%w: unsupported status %q", ErrInvalidInput, status)
+	}
+	progressPct := 100
+	if in.ProgressPct != nil {
+		progressPct = *in.ProgressPct
+	} else if status == StatusUploaded {
+		progressPct = 20
+	} else if status == StatusTranscribing {
+		progressPct = 45
+	} else if status == StatusAnalyzing {
+		progressPct = 80
+	} else if status == StatusAudioOnly {
+		progressPct = 100
+	} else if status == StatusFailed {
+		progressPct = 0
 	}
 
-	var consentAckAt *time.Time
-	if in.ConsentAckAt != nil && !in.ConsentAckAt.IsZero() {
-		t := in.ConsentAckAt.UTC()
-		consentAckAt = &t
-	} else if in.ConsentAck {
-		t := now
-		consentAckAt = &t
+	templateKey := strings.ToLower(strings.TrimSpace(in.TemplateKey))
+	if templateKey == "" {
+		templateKey = TemplateGeneral
+	} else if !IsValidTemplateKey(templateKey) {
+		return nil, fmt.Errorf("%w: unsupported template_key %q", ErrInvalidInput, in.TemplateKey)
 	}
 
 	purgeRawAt := ComputePurgeRawAt(retention, now)
 
-	// Merge any companion device bookmarks into initial user_notes_md if user_notes_md is empty
-	// (never overwrites user-supplied notes).
 	userNotes := in.UserNotesMD
 	if strings.TrimSpace(userNotes) == "" && len(parsed.Bookmarks) > 0 {
 		var sb strings.Builder
@@ -607,65 +705,84 @@ func (s *Service) IngestTranscript(ctx context.Context, in IngestInput) (*Meetin
 		}
 		createdByArg = cb
 	}
+	var projectIDArg any
+	if pid := strings.TrimSpace(in.ProjectID); pid != "" {
+		if _, err := uuid.Parse(pid); err != nil {
+			return nil, fmt.Errorf("%w: invalid project_id %q", ErrInvalidInput, pid)
+		}
+		projectIDArg = pid
+	}
+
+	segments := normalizeSegments(parsed.Segments)
+	chapters := buildDeterministicChapters(segments, title, isChineseText(title+" "+parsed.Markdown))
+	keywords := extractKeywordsFromSegments(segments, 12)
 
 	summary := normalizeSummaryData(SummaryData{
-		Speakers: parsed.Speakers,
+		Speakers:    parsed.Speakers,
+		TemplateKey: templateKey,
 	})
 	summaryJSON, err := json.Marshal(summary)
 	if err != nil {
 		return nil, fmt.Errorf("meetings: marshal summary_json: %w", err)
 	}
+	segmentsJSON, err := json.Marshal(segments)
+	if err != nil {
+		return nil, fmt.Errorf("meetings: marshal segments_json: %w", err)
+	}
+	chaptersJSON, err := json.Marshal(chapters)
+	if err != nil {
+		return nil, fmt.Errorf("meetings: marshal chapters_json: %w", err)
+	}
+	keywordsJSON, err := json.Marshal(keywords)
+	if err != nil {
+		return nil, fmt.Errorf("meetings: marshal keywords_json: %w", err)
+	}
 
-	var meeting Meeting
-	var audioFileIDPtr, createdByPtr *string
-	var rawSummary, rawActions []byte
-	err = s.pool.QueryRow(ctx, `
+	row := s.pool.QueryRow(ctx, `
 		INSERT INTO meetings (
-			org_id, space_id, title, source, audio_file_id,
+			org_id, space_id, title, source,
+			status, progress_pct, stage_message, error_message, asr_model,
+			audio_file_id, audio_filename, audio_mime_type, audio_size_bytes,
 			transcript_md_path, transcript_md, user_notes_md, enhanced_md,
-			summary_json, action_items,
+			summary_json, action_items, segments_json, chapters_json, keywords_json,
+			template_key, project_id,
 			consent_mode, consent_ack_at, retention_policy, purge_raw_at,
 			duration_sec, created_by, created_at, updated_at
 		)
 		VALUES (
-			$1::uuid, $2::uuid, $3, $4, $5::uuid,
-			$6, $7, $8, '',
-			$9::jsonb, '[]'::jsonb,
-			$10, $11, $12, $13,
-			$14, $15::uuid, $16, $16
+			$1::uuid, $2::uuid, $3, $4,
+			$5, $6, $7, $8, $9,
+			$10::uuid, $11, $12, $13,
+			$14, $15, $16, '',
+			$17::jsonb, '[]'::jsonb, $18::jsonb, $19::jsonb, $20::jsonb,
+			$21, $22::uuid,
+			$23, $24, $25, $26,
+			$27, $28::uuid, $29, $29
 		)
 		RETURNING
-			id::text, org_id::text, space_id::text, title, source,
-			audio_file_id::text, transcript_md_path, transcript_md, user_notes_md, enhanced_md,
-			summary_json, action_items,
+			id::text, org_id::text, space_id::text, $30::text,
+			title, source,
+			status, progress_pct, stage_message, error_message, asr_model,
+			audio_file_id::text, audio_filename, audio_mime_type, audio_size_bytes,
+			transcript_md_path, transcript_md, user_notes_md, enhanced_md,
+			summary_json, action_items, segments_json, chapters_json, keywords_json,
+			template_key, project_id::text,
 			consent_mode, consent_ack_at, retention_policy, purge_raw_at, raw_purged_at,
 			duration_sec, created_by::text, created_at, updated_at
 	`,
-		orgID, spaceID, title, source, audioFileIDArg,
+		orgID, spaceID, title, source,
+		status, progressPct, strings.TrimSpace(in.StageMessage), strings.TrimSpace(in.ErrorMessage), strings.TrimSpace(in.ASRModel),
+		audioFileIDArg, strings.TrimSpace(in.AudioFilename), strings.TrimSpace(in.AudioMimeType), in.AudioSizeBytes,
 		strings.TrimSpace(in.TranscriptMDPath), parsed.Markdown, userNotes,
-		string(summaryJSON),
+		string(summaryJSON), string(segmentsJSON), string(chaptersJSON), string(keywordsJSON),
+		templateKey, projectIDArg,
 		consentMode, consentAckAt, retention, purgeRawAt,
-		durationSec, createdByArg, now,
-	).Scan(
-		&meeting.ID, &meeting.OrgID, &meeting.SpaceID, &meeting.Title, &meeting.Source,
-		&audioFileIDPtr, &meeting.TranscriptMDPath, &meeting.TranscriptMD, &meeting.UserNotesMD, &meeting.EnhancedMD,
-		&rawSummary, &rawActions,
-		&meeting.ConsentMode, &meeting.ConsentAckAt, &meeting.RetentionPolicy, &meeting.PurgeRawAt, &meeting.RawPurgedAt,
-		&meeting.DurationSec, &createdByPtr, &meeting.CreatedAt, &meeting.UpdatedAt,
+		durationSec, createdByArg, now, spaceSlug,
 	)
+
+	meeting, err := scanMeetingRow(row)
 	if err != nil {
 		return nil, fmt.Errorf("meetings: insert meeting: %w", err)
-	}
-	if audioFileIDPtr != nil {
-		meeting.AudioFileID = *audioFileIDPtr
-	}
-	if createdByPtr != nil {
-		meeting.CreatedBy = *createdByPtr
-	}
-	meeting.SpaceSlug = spaceSlug
-	meeting.SourceURI = BuildMeetingURI(spaceSlug, meeting.ID, "")
-	if err := unmarshalMeetingJSON(&meeting, rawSummary, rawActions); err != nil {
-		return nil, err
 	}
 
 	if err := s.indexMeetingChunks(ctx, &meeting); err != nil {
@@ -675,15 +792,17 @@ func (s *Service) IngestTranscript(ctx context.Context, in IngestInput) (*Meetin
 	s.publishEvent(ctx, "ext.meetings.ingested", meeting.OrgID, meeting.SpaceID, meeting.SourceURI, map[string]any{
 		"meeting_id":       meeting.ID,
 		"source":           meeting.Source,
+		"status":           meeting.Status,
 		"retention_policy": meeting.RetentionPolicy,
 		"duration_sec":     meeting.DurationSec,
 	})
 	return &meeting, nil
 }
 
-// indexMeetingChunks writes a meeting's notes, enhanced summary, action items, and (if not purged)
-// timestamped transcript into the microkernel polymorphic `document_chunks` table with
-// source_provider='ext:meetings', source_kind='meeting', and dual-track CJK+English tsvector.
+// indexMeetingChunks writes a meeting's notes, enhanced summary, chapters, action items,
+// parsed attachments, and (if not purged) timestamped transcript into the microkernel polymorphic
+// `document_chunks` table with source_provider='ext:meetings', source_kind='meeting',
+// millisecond timestamp anchors (`start_ms`/`end_ms`), and dual-track CJK+English tsvector.
 func (s *Service) indexMeetingChunks(ctx context.Context, m *Meeting) error {
 	if s.pool == nil || m == nil {
 		return nil
@@ -703,14 +822,20 @@ func (s *Service) indexMeetingChunks(ctx context.Context, m *Meeting) error {
 		Content     string
 		AnchorMeta  map[string]any
 	}
-	chunks := make([]chunkPayload, 0, 4)
+	chunks := make([]chunkPayload, 0, 6)
 
-	// Chunk 0: Always indexes title + handwritten user notes + enhanced notes + action items
+	// Chunk 0: Always indexes title + chapters + handwritten user notes + enhanced notes + action items
 	// so structured meeting knowledge stays searchable even after raw transcript burn_24h/burn_7d purge.
 	var overview strings.Builder
 	overview.WriteString("# ")
 	overview.WriteString(m.Title)
 	overview.WriteString("\n")
+	if m.RawPurgedAt == nil && len(m.Chapters) > 0 {
+		overview.WriteString("\n## Chapters\n")
+		for _, ch := range m.Chapters {
+			fmt.Fprintf(&overview, "- [%s] %s: %s\n", firstNonEmpty(ch.Timestamp, FormatTimestamp(int(ch.StartMS/1000))), ch.Title, ch.Summary)
+		}
+	}
 	if strings.TrimSpace(m.UserNotesMD) != "" {
 		overview.WriteString("\n## User Notes\n")
 		overview.WriteString(strings.TrimSpace(m.UserNotesMD))
@@ -728,6 +853,9 @@ func (s *Service) indexMeetingChunks(ctx context.Context, m *Meeting) error {
 			if ai.Owner != "" {
 				fmt.Fprintf(&overview, " (Owner: %s)", ai.Owner)
 			}
+			if ai.DueDate != "" {
+				fmt.Fprintf(&overview, " (Due: %s)", ai.DueDate)
+			}
 			if ai.Timestamp != "" {
 				fmt.Fprintf(&overview, " [%s]", ai.Timestamp)
 			}
@@ -737,39 +865,87 @@ func (s *Service) indexMeetingChunks(ctx context.Context, m *Meeting) error {
 	overviewText := strings.TrimSpace(overview.String())
 	if overviewText != "" {
 		firstTS := firstAnchorTimestamp(m.EnhancedMD)
-		if firstTS == "" {
+		var firstMS int64
+		if firstTS != "" {
+			if parsedMS, ok := ParseTimestampMS(firstTS); ok {
+				firstMS = parsedMS
+			}
+		} else {
 			firstTS = "00:00:00"
 		}
 		chunks = append(chunks, chunkPayload{
 			HeadingPath: m.Title + " / Notes & Summary",
 			Content:     overviewText,
 			AnchorMeta: map[string]any{
-				"meeting_id": m.ID,
-				"title":      m.Title,
-				"section":    "notes_summary",
-				"t":          firstTS,
+				"meeting_id":    m.ID,
+				"title":         m.Title,
+				"meeting_title": m.Title,
+				"section":       "notes_summary",
+				"t":             firstTS,
+				"start_ms":      firstMS,
 			},
 		})
 	}
 
-	// Subsequent chunks: Raw transcript (omitted once raw_purged_at is set or transcript_md is empty).
-	if m.RawPurgedAt == nil && strings.TrimSpace(m.TranscriptMD) != "" {
-		segs := parseMarkdownTranscriptSegments(m.TranscriptMD)
+	// Attachments chunks: extracted text from meeting documents (.docx/.pdf/.md/.txt/.srt/.vtt).
+	attachments := m.Attachments
+	if len(attachments) == 0 {
+		if loaded, err := s.ListAttachments(ctx, m.ID); err == nil {
+			attachments = loaded
+		}
+	}
+	for _, att := range attachments {
+		txt := strings.TrimSpace(att.ExtractedText)
+		if txt == "" {
+			continue
+		}
+		const maxAttChunkRunes = 1000
+		runes := []rune(txt)
+		for pos := 0; pos < len(runes); pos += maxAttChunkRunes {
+			end := pos + maxAttChunkRunes
+			if end > len(runes) {
+				end = len(runes)
+			}
+			chunks = append(chunks, chunkPayload{
+				HeadingPath: fmt.Sprintf("%s / Attachment: %s", m.Title, att.Filename),
+				Content:     strings.TrimSpace(string(runes[pos:end])),
+				AnchorMeta: map[string]any{
+					"meeting_id":    m.ID,
+					"title":         m.Title,
+					"meeting_title": m.Title,
+					"section":       "attachment",
+					"attachment_id": att.ID,
+					"filename":      att.Filename,
+					"t":             "00:00:00",
+					"start_ms":      int64(0),
+				},
+			})
+		}
+	}
+
+	// Subsequent chunks: Raw transcript (omitted once raw_purged_at is set or transcript is empty).
+	if m.RawPurgedAt == nil && (len(m.Segments) > 0 || strings.TrimSpace(m.TranscriptMD) != "") {
+		segs := effectiveSegments(*m)
 		if len(segs) == 0 {
 			chunks = append(chunks, chunkPayload{
 				HeadingPath: m.Title + " / Transcript",
 				Content:     strings.TrimSpace(m.TranscriptMD),
 				AnchorMeta: map[string]any{
-					"meeting_id": m.ID,
-					"title":      m.Title,
-					"section":    "transcript",
-					"t":          "00:00:00",
+					"meeting_id":    m.ID,
+					"title":         m.Title,
+					"meeting_title": m.Title,
+					"section":       "transcript",
+					"t":             "00:00:00",
+					"start_ms":      int64(0),
 				},
 			})
 		} else {
 			const maxChunkRunes = 900
 			var cur strings.Builder
 			curStartTS := ""
+			var curStartMS int64 = -1
+			var curEndMS int64
+			curSegID := ""
 			flush := func() {
 				txt := strings.TrimSpace(cur.String())
 				if txt == "" {
@@ -778,18 +954,28 @@ func (s *Service) indexMeetingChunks(ctx context.Context, m *Meeting) error {
 				if curStartTS == "" {
 					curStartTS = "00:00:00"
 				}
+				if curStartMS < 0 {
+					curStartMS = 0
+				}
 				chunks = append(chunks, chunkPayload{
 					HeadingPath: fmt.Sprintf("%s / Transcript [%s]", m.Title, curStartTS),
 					Content:     txt,
 					AnchorMeta: map[string]any{
-						"meeting_id": m.ID,
-						"title":      m.Title,
-						"section":    "transcript",
-						"t":          curStartTS,
+						"meeting_id":    m.ID,
+						"title":         m.Title,
+						"meeting_title": m.Title,
+						"section":       "transcript",
+						"segment_id":    curSegID,
+						"t":             curStartTS,
+						"start_ms":      curStartMS,
+						"end_ms":        curEndMS,
 					},
 				})
 				cur.Reset()
 				curStartTS = ""
+				curStartMS = -1
+				curEndMS = 0
+				curSegID = ""
 			}
 			for _, seg := range segs {
 				line := formatSegmentLine(seg)
@@ -798,6 +984,11 @@ func (s *Service) indexMeetingChunks(ctx context.Context, m *Meeting) error {
 				}
 				if curStartTS == "" {
 					curStartTS = seg.Timestamp
+					curStartMS = seg.StartMS
+					curSegID = seg.ID
+				}
+				if seg.EndMS > curEndMS {
+					curEndMS = seg.EndMS
 				}
 				if cur.Len() > 0 {
 					cur.WriteString("\n")
@@ -879,7 +1070,164 @@ func (s *Service) indexMeetingChunks(ctx context.Context, m *Meeting) error {
 	return nil
 }
 
-// --- Parsing helpers ---
+// --- Parsing & normalization helpers ---
+
+func normalizeSegments(in []TranscriptSegment) []TranscriptSegment {
+	if len(in) == 0 {
+		return []TranscriptSegment{}
+	}
+	out := make([]TranscriptSegment, 0, len(in))
+	speakerIDByName := make(map[string]string)
+	nextSpeakerIdx := 1
+
+	for i, seg := range in {
+		txt := strings.TrimSpace(seg.Text)
+		if txt == "" {
+			continue
+		}
+		startMS := seg.StartMS
+		if startMS <= 0 && seg.StartSec > 0 {
+			startMS = int64(seg.StartSec) * 1000
+		}
+		if startMS < 0 {
+			startMS = 0
+		}
+		endMS := seg.EndMS
+		if endMS <= 0 && seg.EndSec > 0 {
+			endMS = int64(seg.EndSec) * 1000
+		}
+		if endMS < startMS {
+			endMS = startMS
+		}
+		startSec := int(startMS / 1000)
+		endSec := int(math.Round(float64(endMS) / 1000.0))
+
+		spkName := strings.TrimSpace(firstNonEmpty(seg.SpeakerName, seg.Speaker))
+		spkID := strings.TrimSpace(seg.SpeakerID)
+		if spkName != "" {
+			if spkID == "" {
+				key := strings.ToLower(spkName)
+				if existing, ok := speakerIDByName[key]; ok {
+					spkID = existing
+				} else {
+					spkID = fmt.Sprintf("spk_%d", nextSpeakerIdx)
+					nextSpeakerIdx++
+					speakerIDByName[key] = spkID
+				}
+			}
+		}
+
+		id := strings.TrimSpace(seg.ID)
+		if id == "" {
+			id = fmt.Sprintf("seg_%d", i+1)
+		}
+
+		out = append(out, TranscriptSegment{
+			ID:           id,
+			SpeakerID:    spkID,
+			SpeakerName:  spkName,
+			Speaker:      spkName,
+			StartMS:      startMS,
+			EndMS:        endMS,
+			StartSec:     startSec,
+			EndSec:       endSec,
+			Timestamp:    FormatTimestamp(startSec),
+			Text:         txt,
+			Edited:       seg.Edited,
+			Bookmarked:   seg.Bookmarked,
+			BookmarkNote: strings.TrimSpace(seg.BookmarkNote),
+		})
+	}
+	return out
+}
+
+// ComputeSpeakerStats aggregates per-speaker talk duration, turn count, word count, and ratio
+// strictly within a single meeting (zero cross-meeting voiceprint state).
+func ComputeSpeakerStats(segments []TranscriptSegment, totalDurationSec int) []SpeakerStat {
+	if len(segments) == 0 {
+		return []SpeakerStat{}
+	}
+	type acc struct {
+		stat  SpeakerStat
+		order int
+	}
+	byKey := make(map[string]*acc)
+	var totalDurMS int64
+	orderIdx := 0
+
+	for i, seg := range segments {
+		name := strings.TrimSpace(firstNonEmpty(seg.SpeakerName, seg.Speaker))
+		if name == "" {
+			name = "Speaker 1"
+		}
+		spkID := strings.TrimSpace(seg.SpeakerID)
+		key := strings.ToLower(name)
+		entry, exists := byKey[key]
+		if !exists {
+			if spkID == "" {
+				spkID = fmt.Sprintf("spk_%d", orderIdx+1)
+			}
+			entry = &acc{
+				stat: SpeakerStat{
+					SpeakerID: spkID,
+					Name:      name,
+				},
+				order: orderIdx,
+			}
+			orderIdx++
+			byKey[key] = entry
+		}
+
+		durMS := seg.EndMS - seg.StartMS
+		if durMS <= 0 {
+			if i+1 < len(segments) && segments[i+1].StartMS > seg.StartMS {
+				durMS = segments[i+1].StartMS - seg.StartMS
+			} else {
+				// Fallback estimate based on text length (~4 chars/sec)
+				runes := utf8.RuneCountInString(seg.Text)
+				durMS = int64(runes) * 250
+				if durMS < 1000 {
+					durMS = 1000
+				}
+			}
+		}
+		entry.stat.DurationMS += durMS
+		entry.stat.Turns++
+		entry.stat.WordCount += utf8.RuneCountInString(strings.TrimSpace(seg.Text))
+		totalDurMS += durMS
+	}
+
+	if totalDurMS <= 0 && totalDurationSec > 0 {
+		totalDurMS = int64(totalDurationSec) * 1000
+	}
+
+	out := make([]SpeakerStat, 0, len(byKey))
+	for _, e := range byKey {
+		if totalDurMS > 0 {
+			e.stat.Ratio = math.Round((float64(e.stat.DurationMS)/float64(totalDurMS))*1000) / 1000
+		}
+		out = append(out, e.stat)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].DurationMS != out[j].DurationMS {
+			return out[i].DurationMS > out[j].DurationMS
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out
+}
+
+func renderSegmentsMarkdown(segments []TranscriptSegment) string {
+	var sb strings.Builder
+	for i, seg := range segments {
+		if i > 0 {
+			sb.WriteString("\n\n")
+		}
+		fmt.Fprintf(&sb, "<!-- anchor: t=%s -->\n", seg.Timestamp)
+		sb.WriteString(formatSegmentLine(seg))
+	}
+	return sb.String()
+}
 
 func normalizeLineEndings(s string) string {
 	s = strings.TrimPrefix(s, "\ufeff")
@@ -920,7 +1268,7 @@ func nonEmptyTrimmedLines(s string) []string {
 	return out
 }
 
-func parseCueRange(line string) (startSec int, endSec int, ok bool) {
+func parseCueRangeMS(line string) (startMS int64, endMS int64, ok bool) {
 	parts := strings.SplitN(line, "-->", 2)
 	if len(parts) != 2 {
 		return 0, 0, false
@@ -930,15 +1278,15 @@ func parseCueRange(line string) (startSec int, endSec int, ok bool) {
 	if len(startStr) == 0 || len(endStr) == 0 {
 		return 0, 0, false
 	}
-	sSec, ok1 := ParseTimestamp(startStr[0])
-	eSec, ok2 := ParseTimestamp(endStr[0])
+	sMS, ok1 := ParseTimestampMS(startStr[0])
+	eMS, ok2 := ParseTimestampMS(endStr[0])
 	if !ok1 {
 		return 0, 0, false
 	}
-	if !ok2 || eSec < sSec {
-		eSec = sSec
+	if !ok2 || eMS < sMS {
+		eMS = sMS
 	}
-	return sSec, eSec, true
+	return sMS, eMS, true
 }
 
 func extractSpeakerAndText(raw string) (speaker string, text string) {
@@ -946,7 +1294,6 @@ func extractSpeakerAndText(raw string) (speaker string, text string) {
 	if s == "" {
 		return "", ""
 	}
-	// WebVTT voice tag: <v Alice>Hello world</v>
 	if m := reVTTVoiceTag.FindStringSubmatch(s); len(m) == 3 {
 		speaker = strings.TrimSpace(m[1])
 		text = strings.TrimSpace(reHTMLTag.ReplaceAllString(m[2], ""))
@@ -970,7 +1317,7 @@ func extractSpeakerAndText(raw string) (speaker string, text string) {
 	return "", s
 }
 
-func decodeStructuredJSON(data []byte) ([]TranscriptSegment, []rawStructuredBmk, int, string, error) {
+func decodeStructuredJSON(data []byte) ([]TranscriptSegment, []rawStructuredBmk, int64, string, error) {
 	trimmed := strings.TrimSpace(string(data))
 	if strings.HasPrefix(trimmed, "[") {
 		var arr []rawStructuredSeg
@@ -993,7 +1340,11 @@ func decodeStructuredJSON(data []byte) ([]TranscriptSegment, []rawStructuredBmk,
 	bmks := make([]rawStructuredBmk, 0, len(payload.Bookmarks)+len(payload.Anchors))
 	bmks = append(bmks, payload.Bookmarks...)
 	bmks = append(bmks, payload.Anchors...)
-	return convertRawSegments(rawSegs), bmks, payload.DurationSec, payload.Markdown, nil
+	durMS := payload.DurationMS
+	if durMS <= 0 && payload.DurationSec > 0 {
+		durMS = int64(payload.DurationSec) * 1000
+	}
+	return convertRawSegments(rawSegs), bmks, durMS, payload.Markdown, nil
 }
 
 func convertRawSegments(rawSegs []rawStructuredSeg) []TranscriptSegment {
@@ -1003,9 +1354,12 @@ func convertRawSegments(rawSegs []rawStructuredSeg) []TranscriptSegment {
 		if text == "" {
 			continue
 		}
-		startSec := resolveSegmentTime(rs.StartSec, rs.Start, rs.Timestamp, rs.Time, rs.T)
-		endSec := resolveSegmentEnd(rs.EndSec, rs.End, startSec)
-		speaker := strings.TrimSpace(firstNonEmpty(rs.Speaker, rs.SpeakerName, rs.Role))
+		startMS := resolveSegmentTimeMS(rs.StartMS, rs.StartSec, rs.Start, rs.Timestamp, rs.Time, rs.T)
+		endMS := resolveSegmentEndMS(rs.EndMS, rs.EndSec, rs.End, startMS)
+		startSec := int(startMS / 1000)
+		endSec := int(math.Round(float64(endMS) / 1000.0))
+
+		speaker := strings.TrimSpace(firstNonEmpty(rs.SpeakerName, rs.Speaker, rs.Role))
 		if speaker == "" {
 			spk, stripped := extractSpeakerAndText(text)
 			if spk != "" {
@@ -1016,11 +1370,17 @@ func convertRawSegments(rawSegs []rawStructuredSeg) []TranscriptSegment {
 		note := strings.TrimSpace(firstNonEmpty(rs.BookmarkNote, rs.Note))
 		bookmarked := rs.Bookmarked || rs.Bookmark || note != ""
 		out = append(out, TranscriptSegment{
+			ID:           strings.TrimSpace(rs.ID),
+			SpeakerID:    strings.TrimSpace(rs.SpeakerID),
+			SpeakerName:  speaker,
+			Speaker:      speaker,
+			StartMS:      startMS,
+			EndMS:        endMS,
 			StartSec:     startSec,
 			EndSec:       endSec,
 			Timestamp:    FormatTimestamp(startSec),
-			Speaker:      speaker,
 			Text:         text,
+			Edited:       rs.Edited,
 			Bookmarked:   bookmarked,
 			BookmarkNote: note,
 		})
@@ -1028,52 +1388,62 @@ func convertRawSegments(rawSegs []rawStructuredSeg) []TranscriptSegment {
 	return out
 }
 
-func resolveSegmentTime(secPtr *int, anyVal any, fallbacks ...string) int {
+func resolveSegmentTimeMS(msPtr *int64, secPtr *int, anyVal any, fallbacks ...string) int64 {
+	if msPtr != nil && *msPtr >= 0 {
+		return *msPtr
+	}
 	if secPtr != nil && *secPtr >= 0 {
-		return *secPtr
+		return int64(*secPtr) * 1000
 	}
 	switch v := anyVal.(type) {
 	case float64:
 		if v >= 0 {
-			return int(v)
+			return int64(math.Round(v * 1000.0))
 		}
 	case string:
-		if sec, ok := ParseTimestamp(v); ok {
-			return sec
+		if ms, ok := ParseTimestampMS(v); ok {
+			return ms
 		}
 	}
 	for _, f := range fallbacks {
-		if sec, ok := ParseTimestamp(f); ok {
-			return sec
+		if ms, ok := ParseTimestampMS(f); ok {
+			return ms
 		}
 	}
 	return 0
 }
 
-func resolveSegmentEnd(endPtr *int, anyVal any, startSec int) int {
-	if endPtr != nil && *endPtr >= startSec {
-		return *endPtr
+func resolveSegmentEndMS(msPtr *int64, endPtr *int, anyVal any, startMS int64) int64 {
+	if msPtr != nil && *msPtr >= startMS {
+		return *msPtr
+	}
+	if endPtr != nil && int64(*endPtr)*1000 >= startMS {
+		return int64(*endPtr) * 1000
 	}
 	switch v := anyVal.(type) {
 	case float64:
-		if int(v) >= startSec {
-			return int(v)
+		cand := int64(math.Round(v * 1000.0))
+		if cand >= startMS {
+			return cand
 		}
 	case string:
-		if sec, ok := ParseTimestamp(v); ok && sec >= startSec {
-			return sec
+		if ms, ok := ParseTimestampMS(v); ok && ms >= startMS {
+			return ms
 		}
 	}
-	return startSec
+	return startMS
 }
 
-func resolveBookmarkSec(b rawStructuredBmk) int {
+func resolveBookmarkMS(b rawStructuredBmk) int64 {
+	if b.StartMS != nil && *b.StartMS >= 0 {
+		return *b.StartMS
+	}
 	if b.StartSec != nil && *b.StartSec >= 0 {
-		return *b.StartSec
+		return int64(*b.StartSec) * 1000
 	}
 	for _, f := range []string{b.Timestamp, b.Time, b.T} {
-		if sec, ok := ParseTimestamp(f); ok {
-			return sec
+		if ms, ok := ParseTimestampMS(f); ok {
+			return ms
 		}
 	}
 	return 0
@@ -1082,15 +1452,15 @@ func resolveBookmarkSec(b rawStructuredBmk) int {
 func parseMarkdownTranscriptSegments(md string) []TranscriptSegment {
 	lines := strings.Split(normalizeLineEndings(md), "\n")
 	segments := make([]TranscriptSegment, 0, len(lines))
-	pendingTS := -1
+	var pendingMS int64 = -1
 	for _, rawLine := range lines {
 		line := strings.TrimSpace(rawLine)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
 		if m := reAnchorComment.FindStringSubmatch(line); len(m) == 2 {
-			if sec, ok := ParseTimestamp(m[1]); ok {
-				pendingTS = sec
+			if ms, ok := ParseAnchorTimeMS(m[1]); ok {
+				pendingMS = ms
 			}
 			continue
 		}
@@ -1100,88 +1470,97 @@ func parseMarkdownTranscriptSegments(md string) []TranscriptSegment {
 		cleanLine = strings.TrimSpace(strings.TrimPrefix(cleanLine, "* "))
 
 		if m := reBracketTime.FindStringSubmatch(cleanLine); len(m) == 4 {
-			sec, _ := ParseTimestamp(m[1])
+			ms, _ := ParseTimestampMS(m[1])
+			sec := int(ms / 1000)
 			spk := strings.TrimSpace(strings.Trim(m[2], "* "))
 			txt := strings.TrimSpace(m[3])
 			segments = append(segments, TranscriptSegment{
-				StartSec:   sec,
-				Timestamp:  FormatTimestamp(sec),
-				Speaker:    spk,
-				Text:       txt,
-				Bookmarked: bookmarked,
+				StartMS:     ms,
+				EndMS:       ms,
+				StartSec:    sec,
+				EndSec:      sec,
+				Timestamp:   FormatTimestamp(sec),
+				Speaker:     spk,
+				SpeakerName: spk,
+				Text:        txt,
+				Bookmarked:  bookmarked,
 			})
-			pendingTS = -1
+			pendingMS = -1
 			continue
 		}
 		if m := reBracketOnly.FindStringSubmatch(cleanLine); len(m) == 3 {
-			sec, _ := ParseTimestamp(m[1])
+			ms, _ := ParseTimestampMS(m[1])
+			sec := int(ms / 1000)
 			spk, txt := extractSpeakerAndText(m[2])
 			segments = append(segments, TranscriptSegment{
-				StartSec:   sec,
-				Timestamp:  FormatTimestamp(sec),
-				Speaker:    spk,
-				Text:       txt,
-				Bookmarked: bookmarked,
+				StartMS:     ms,
+				EndMS:       ms,
+				StartSec:    sec,
+				EndSec:      sec,
+				Timestamp:   FormatTimestamp(sec),
+				Speaker:     spk,
+				SpeakerName: spk,
+				Text:        txt,
+				Bookmarked:  bookmarked,
 			})
-			pendingTS = -1
+			pendingMS = -1
 			continue
 		}
 
-		if pendingTS >= 0 {
+		if pendingMS >= 0 {
 			spk, txt := extractSpeakerAndText(cleanLine)
 			if txt != "" {
+				sec := int(pendingMS / 1000)
 				segments = append(segments, TranscriptSegment{
-					StartSec:   pendingTS,
-					Timestamp:  FormatTimestamp(pendingTS),
-					Speaker:    spk,
-					Text:       txt,
-					Bookmarked: bookmarked,
+					StartMS:     pendingMS,
+					EndMS:       pendingMS,
+					StartSec:    sec,
+					EndSec:      sec,
+					Timestamp:   FormatTimestamp(sec),
+					Speaker:     spk,
+					SpeakerName: spk,
+					Text:        txt,
+					Bookmarked:  bookmarked,
 				})
 			}
-			pendingTS = -1
+			pendingMS = -1
 		}
 	}
 	return segments
 }
 
 func buildParsedTranscript(format string, segments []TranscriptSegment) *ParsedTranscript {
-	if segments == nil {
-		segments = []TranscriptSegment{}
-	}
+	segments = normalizeSegments(segments)
 	speakers := make([]string, 0)
 	seenSpk := make(map[string]struct{})
 	bookmarks := make([]TranscriptSegment, 0)
-	duration := 0
+	var durationMS int64
 
-	var sb strings.Builder
-	for i, seg := range segments {
-		if seg.EndSec > duration {
-			duration = seg.EndSec
+	for _, seg := range segments {
+		if seg.EndMS > durationMS {
+			durationMS = seg.EndMS
 		}
-		if seg.StartSec > duration {
-			duration = seg.StartSec
+		if seg.StartMS > durationMS {
+			durationMS = seg.StartMS
 		}
-		if seg.Speaker != "" {
-			if _, ok := seenSpk[seg.Speaker]; !ok {
-				seenSpk[seg.Speaker] = struct{}{}
-				speakers = append(speakers, seg.Speaker)
+		spk := firstNonEmpty(seg.SpeakerName, seg.Speaker)
+		if spk != "" {
+			if _, ok := seenSpk[spk]; !ok {
+				seenSpk[spk] = struct{}{}
+				speakers = append(speakers, spk)
 			}
 		}
 		if seg.Bookmarked {
 			bookmarks = append(bookmarks, seg)
 		}
-		if i > 0 {
-			sb.WriteString("\n\n")
-		}
-		fmt.Fprintf(&sb, "<!-- anchor: t=%s -->\n", seg.Timestamp)
-		sb.WriteString(formatSegmentLine(seg))
 	}
 
 	return &ParsedTranscript{
 		Format:      format,
-		Markdown:    sb.String(),
+		Markdown:    renderSegmentsMarkdown(segments),
 		Segments:    segments,
-		DurationSec: duration,
+		DurationMS:  durationMS,
+		DurationSec: int(math.Round(float64(durationMS) / 1000.0)),
 		Speakers:    speakers,
 		Bookmarks:   bookmarks,
 	}
@@ -1189,8 +1568,9 @@ func buildParsedTranscript(format string, segments []TranscriptSegment) *ParsedT
 
 func formatSegmentLine(seg TranscriptSegment) string {
 	var b strings.Builder
-	if seg.Speaker != "" {
-		fmt.Fprintf(&b, "**[%s] %s**: %s", seg.Timestamp, seg.Speaker, seg.Text)
+	spk := firstNonEmpty(seg.SpeakerName, seg.Speaker)
+	if spk != "" {
+		fmt.Fprintf(&b, "**[%s] %s**: %s", seg.Timestamp, spk, seg.Text)
 	} else {
 		fmt.Fprintf(&b, "**[%s]** %s", seg.Timestamp, seg.Text)
 	}
@@ -1206,8 +1586,8 @@ func formatSegmentLine(seg TranscriptSegment) string {
 
 func firstAnchorTimestamp(md string) string {
 	if m := reAnchorComment.FindStringSubmatch(md); len(m) == 2 {
-		if sec, ok := ParseTimestamp(m[1]); ok {
-			return FormatTimestamp(sec)
+		if ms, ok := ParseAnchorTimeMS(m[1]); ok {
+			return FormatTimestamp(int(ms / 1000))
 		}
 	}
 	return ""

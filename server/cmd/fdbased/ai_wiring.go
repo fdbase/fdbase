@@ -1142,11 +1142,18 @@ func (r *fdbaseToolRegistry) ListTools(ctx context.Context, req conversations.Ru
 		})
 	}
 	if meetingsSvc != nil {
-		defs = append(defs, conversations.ToolDef{
-			Name:        "meeting_list",
-			Description: "列出当前空间近期会议纪要、摘要与待办行动项。",
-			Parameters:  json.RawMessage(`{"type":"object","properties":{"limit":{"type":"integer","description":"最多返回条数，默认 10"}},"required":[]}`),
-		})
+		defs = append(defs,
+			conversations.ToolDef{
+				Name:        "meeting_list",
+				Description: "列出当前空间近期会议纪要、摘要与待办行动项。",
+				Parameters:  json.RawMessage(`{"type":"object","properties":{"limit":{"type":"integer","description":"最多返回条数，默认 10"}},"required":[]}`),
+			},
+			conversations.ToolDef{
+				Name:        "meeting_get",
+				Description: "读取单场会议的完整结构化纪要、智能章节、行动项、附件摘要与带毫秒时间戳的逐字稿。",
+				Parameters:  json.RawMessage(`{"type":"object","properties":{"meeting_id":{"type":"string","description":"会议 UUID"}},"required":["meeting_id"]}`),
+			},
+		)
 	}
 	if r.deps.ApprovalsSvc != nil {
 		defs = append(defs, conversations.ToolDef{
@@ -1258,6 +1265,8 @@ func (r *fdbaseToolRegistry) ExecuteTool(ctx context.Context, inv conversations.
 		return r.execProjectContextPack(ctx, inv)
 	case "meeting_list":
 		return r.execMeetingList(ctx, inv)
+	case "meeting_get":
+		return r.execMeetingGet(ctx, inv)
 	case "approval_request":
 		return r.execApprovalRequest(ctx, inv)
 	case "workflow_trigger":
@@ -2005,6 +2014,81 @@ func (r *fdbaseToolRegistry) execMeetingList(ctx context.Context, inv conversati
 		Content:   strings.TrimSpace(sb.String()),
 		Citations: citations,
 		Data:      conversations.FormatJSON(map[string]any{"meetings": items}),
+	}, nil
+}
+
+func (r *fdbaseToolRegistry) execMeetingGet(ctx context.Context, inv conversations.ToolInvocation) (conversations.ToolResult, error) {
+	_, meetingsSvc, _, _, _ := r.deps.snapshotModules()
+	if meetingsSvc == nil {
+		return conversations.ToolResult{IsError: true, Content: "meetings module not enabled"}, nil
+	}
+	var args struct {
+		MeetingID string `json:"meeting_id"`
+	}
+	_ = json.Unmarshal(inv.Arguments, &args)
+	mid := strings.TrimSpace(args.MeetingID)
+	if mid == "" {
+		return conversations.ToolResult{IsError: true, Content: "meeting_id is required"}, nil
+	}
+	m, err := meetingsSvc.GetMeeting(ctx, mid)
+	if err != nil {
+		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+	}
+	if inv.SpaceID != "" && m.SpaceID != inv.SpaceID {
+		return conversations.ToolResult{IsError: true, Content: "meeting does not belong to current space"}, nil
+	}
+
+	spaceSlug := m.SpaceSlug
+	if spaceSlug == "" {
+		spaceSlug = r.resolveSpaceSlug(ctx, inv)
+	}
+	uri := fmt.Sprintf("fdb://%s/meetings/meeting/%s", spaceSlug, m.ID)
+
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "# %s (`%s`)\n", m.Title, uri)
+	if m.SummaryJSON.Overview != "" {
+		fmt.Fprintf(&sb, "概览：%s\n\n", m.SummaryJSON.Overview)
+	}
+	if len(m.Chapters) > 0 {
+		sb.WriteString("## 智能章节\n")
+		for _, ch := range m.Chapters {
+			fmt.Fprintf(&sb, "- [%s] %s：%s (`%s#t=%d`)\n", ch.Timestamp, ch.Title, ch.Summary, uri, ch.StartMS)
+		}
+		sb.WriteString("\n")
+	}
+	if len(m.ActionItems) > 0 {
+		sb.WriteString("## 行动项\n")
+		for _, ai := range m.ActionItems {
+			fmt.Fprintf(&sb, "- [%s] %s (负责人: %s, 截止: %s)\n", ai.Status, ai.Title, ai.Owner, ai.DueDate)
+		}
+		sb.WriteString("\n")
+	}
+	if strings.TrimSpace(m.EnhancedMD) != "" {
+		sb.WriteString("## 纪要详情\n")
+		sb.WriteString(clipRunes(m.EnhancedMD, 2400))
+		sb.WriteString("\n\n")
+	}
+	if len(m.Segments) > 0 {
+		sb.WriteString("## 逐字稿节选\n")
+		for i, seg := range m.Segments {
+			if i >= 20 {
+				break
+			}
+			fmt.Fprintf(&sb, "- [%s] %s: %s (`%s#t=%d`)\n", seg.Timestamp, seg.SpeakerName, seg.Text, uri, seg.StartMS)
+		}
+	}
+
+	return conversations.ToolResult{
+		Content: strings.TrimSpace(sb.String()),
+		Citations: []conversations.CitationRef{
+			{
+				URI:     uri,
+				Title:   m.Title,
+				Kind:    "meeting",
+				Snippet: clipRunes(m.SummaryJSON.Overview, 160),
+			},
+		},
+		Data: conversations.FormatJSON(map[string]any{"meeting": m}),
 	}, nil
 }
 
