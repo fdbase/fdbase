@@ -1,0 +1,699 @@
+import { Check, Copy, ExternalLink, Link2, Mail, Search, X } from "lucide-react";
+import { useMemo, useState } from "react";
+
+import { ToneBadge } from "@/components/ui/badge";
+import { ToneButton } from "@/components/ui/button";
+import { TONE_ICON_STROKE } from "@/components/ui/icons";
+import { ToneInput } from "@/components/ui/input";
+import { TonePopover } from "@/components/ui/popover";
+import { toneToast } from "@/components/ui/toaster";
+import { ToneTooltip } from "@/components/ui/tooltip";
+import { useDataT } from "@/lib/api-data";
+import { useI18n } from "@/lib/i18n";
+import { toneCn } from "@/lib/tone-cn";
+import type { TableField, TableRecord } from "@/types";
+import {
+  extractNumericValue,
+  formatCellValue,
+  formatCurrencyAmount,
+  formatDateValue,
+  getFormulaExpr,
+  getSelectToneStyle,
+  isBareUuid,
+  isEmailField,
+  isFormulaField,
+  isMultiSelectField,
+  isRelationField,
+  isSingleSelectField,
+  isUrlField,
+  localizeBilingualLabel,
+  normalizeMultiSelectValues,
+  normalizePercentDisplayNumber,
+  normalizeSelectChoices,
+  resolveFieldCurrencyCode,
+  resolveSelectChoice,
+  sanitizeExternalUrl,
+  type SelectToneColor,
+} from "./table-format";
+
+interface SelectChoicePillProps {
+  label: string;
+  color?: SelectToneColor | string;
+  fallbackKey?: string;
+  compact?: boolean;
+  onRemove?: () => void;
+  className?: string;
+}
+
+export function SelectChoicePill({
+  label,
+  color,
+  fallbackKey,
+  compact = false,
+  onRemove,
+  className,
+}: SelectChoicePillProps) {
+  const style = getSelectToneStyle(color, fallbackKey ?? label);
+  return (
+    <span
+      style={{
+        backgroundColor: style.bg,
+        borderColor: style.border,
+        color: style.text,
+      }}
+      className={toneCn(
+        "inline-flex max-w-full items-center gap-1 rounded-[var(--tone-radius-sm)] border font-medium whitespace-nowrap",
+        compact
+          ? "px-1.5 py-0 text-[length:var(--tone-text-xs)] leading-5"
+          : "px-2 py-0.5 text-[length:var(--tone-text-xs)] leading-4",
+        className,
+      )}
+    >
+      <span
+        aria-hidden="true"
+        style={{ backgroundColor: style.dot }}
+        className="h-1.5 w-1.5 shrink-0 rounded-full"
+      />
+      <span className="truncate">{label}</span>
+      {onRemove && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onRemove();
+          }}
+          aria-label={`Remove ${label}`}
+          className="ml-0.5 inline-flex h-3.5 w-3.5 shrink-0 cursor-pointer items-center justify-center rounded-sm opacity-70 hover:opacity-100"
+        >
+          <X className="h-2.5 w-2.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+        </button>
+      )}
+    </span>
+  );
+}
+
+interface TableCellDisplayProps {
+  field: TableField;
+  value: unknown;
+  record: TableRecord;
+  locale: string;
+  isCritical?: boolean;
+  isWarning?: boolean;
+  compact?: boolean;
+  wrapLines?: boolean;
+  relationLabels?: ReadonlyMap<string, string>;
+}
+
+export function TableCellDisplay({
+  field,
+  value,
+  record,
+  locale,
+  isCritical = false,
+  isWarning = false,
+  compact = false,
+  wrapLines = false,
+  relationLabels,
+}: TableCellDisplayProps) {
+  const td = useDataT();
+  const isEmpty = value === null || value === undefined || value === "";
+
+  if (isEmpty) {
+    return <span className="text-[var(--tone-ink-faint)]">—</span>;
+  }
+
+  // Single Select -> restrained Tone pill
+  if (isSingleSelectField(field)) {
+    const resolved = resolveSelectChoice(field, value, locale);
+    if (!resolved) return <span className="text-[var(--tone-ink-faint)]">—</span>;
+    return (
+      <SelectChoicePill
+        label={resolved.displayLabel}
+        color={resolved.color}
+        fallbackKey={resolved.value}
+        compact={compact}
+      />
+    );
+  }
+
+  // Multi Select -> compact pills with +N overflow
+  if (isMultiSelectField(field)) {
+    const rawItems = normalizeMultiSelectValues(value);
+    if (rawItems.length === 0) return <span className="text-[var(--tone-ink-faint)]">—</span>;
+    const maxVisible = compact ? 2 : 3;
+    const shown = rawItems.slice(0, maxVisible);
+    const hidden = rawItems.slice(maxVisible);
+    return (
+      <span className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1">
+        {shown.map((item) => {
+          const resolved = resolveSelectChoice(field, item, locale);
+          return (
+            <SelectChoicePill
+              key={item}
+              label={resolved?.displayLabel ?? item}
+              color={resolved?.color}
+              fallbackKey={item}
+              compact
+            />
+          );
+        })}
+        {hidden.length > 0 && (
+          <ToneTooltip
+            content={hidden
+              .map((h) => resolveSelectChoice(field, h, locale)?.displayLabel ?? h)
+              .join(", ")}
+          >
+            <span className="tone-tabular inline-flex items-center rounded-[var(--tone-radius-sm)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] px-1.5 text-[length:var(--tone-text-xs)] leading-5 text-[var(--tone-ink-muted)]">
+              +{hidden.length}
+            </span>
+          </ToneTooltip>
+        )}
+      </span>
+    );
+  }
+
+  // Percent -> micro progress bar + tabular percentage
+  if (field.type === "percent") {
+    const pct = normalizePercentDisplayNumber(value);
+    if (pct === null) {
+      return <span className="truncate">{String(value)}</span>;
+    }
+    const clampedPct = Math.max(0, Math.min(100, pct));
+    return (
+      <span className="flex w-full min-w-0 items-center justify-end gap-2">
+        <span
+          aria-hidden="true"
+          className="hidden h-1.5 w-12 shrink-0 overflow-hidden rounded-full bg-[var(--tone-bg-muted)] sm:inline-block"
+        >
+          <span
+            style={{ width: `${clampedPct}%` }}
+            className={toneCn(
+              "block h-full rounded-full",
+              isCritical
+                ? "bg-[var(--tone-danger-solid)]"
+                : isWarning
+                  ? "bg-[var(--tone-warning-solid)]"
+                  : "bg-[var(--tone-ink-secondary)]",
+            )}
+          />
+        </span>
+        <span
+          className={toneCn(
+            "tone-tabular shrink-0 text-right",
+            isCritical
+              ? "font-semibold text-[var(--tone-danger-ink)]"
+              : isWarning
+                ? "font-semibold text-[var(--tone-warning-ink)]"
+                : "text-[var(--tone-ink)]",
+          )}
+        >
+          {pct.toFixed(1)}%
+        </span>
+      </span>
+    );
+  }
+
+  // Currency -> right-aligned tabular-nums
+  if (field.type === "currency") {
+    const amount = extractNumericValue(value);
+    const currency =
+      typeof value === "object" &&
+      value !== null &&
+      "currency" in value &&
+      typeof (value as { currency?: unknown }).currency === "string"
+        ? String((value as { currency?: unknown }).currency)
+        : resolveFieldCurrencyCode(field, record);
+    if (amount === null) {
+      return <span className="truncate">{String(value)}</span>;
+    }
+    return (
+      <span
+        className={toneCn(
+          "tone-tabular block w-full truncate text-right",
+          isCritical
+            ? "font-semibold text-[var(--tone-danger-ink)]"
+            : isWarning
+              ? "font-semibold text-[var(--tone-warning-ink)]"
+              : "text-[var(--tone-ink)]",
+        )}
+      >
+        {formatCurrencyAmount(amount, currency, locale)}
+      </span>
+    );
+  }
+
+  // Number -> right-aligned tabular-nums
+  if (field.type === "number") {
+    const num = extractNumericValue(value);
+    if (num === null) return <span className="truncate">{String(value)}</span>;
+    return (
+      <span
+        className={toneCn(
+          "tone-tabular block w-full truncate text-right",
+          isCritical
+            ? "font-semibold text-[var(--tone-danger-ink)]"
+            : isWarning
+              ? "font-semibold text-[var(--tone-warning-ink)]"
+              : "text-[var(--tone-ink)]",
+        )}
+      >
+        {new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }).format(num)}
+      </span>
+    );
+  }
+
+  // URL -> quick open + quick copy
+  if (isUrlField(field)) {
+    const raw = String(value).trim();
+    const href = sanitizeExternalUrl(raw);
+    const displayHost = raw.replace(/^https?:\/\//i, "").replace(/\/$/, "");
+    return (
+      <span className="group/url flex min-w-0 w-full items-center gap-1">
+        <ExternalLink
+          className="h-3 w-3 shrink-0 text-[var(--tone-ink-muted)]"
+          strokeWidth={TONE_ICON_STROKE}
+          absoluteStrokeWidth
+        />
+        {href ? (
+          <a
+            href={href}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(e) => e.stopPropagation()}
+            className="min-w-0 flex-1 truncate text-[var(--tone-ink)] underline decoration-[var(--tone-border-strong)] underline-offset-2 hover:decoration-[var(--tone-ink)]"
+          >
+            {displayHost}
+          </a>
+        ) : (
+          <span className="min-w-0 flex-1 truncate">{raw}</span>
+        )}
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+              void navigator.clipboard.writeText(raw).then(() => {
+                toneToast.success(td("tables.ext.copiedValue"));
+              });
+            }
+          }}
+          aria-label={td("tables.ext.copyCell")}
+          className="inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-[var(--tone-radius-sm)] text-[var(--tone-ink-muted)] opacity-0 hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)] group-hover/url:opacity-100 focus-visible:opacity-100"
+        >
+          <Copy className="h-3 w-3" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+        </button>
+      </span>
+    );
+  }
+
+  // Email -> quick mailto + quick copy
+  if (isEmailField(field)) {
+    const raw = String(value).trim();
+    return (
+      <span className="group/mail flex min-w-0 w-full items-center gap-1">
+        <Mail
+          className="h-3 w-3 shrink-0 text-[var(--tone-ink-muted)]"
+          strokeWidth={TONE_ICON_STROKE}
+          absoluteStrokeWidth
+        />
+        <a
+          href={`mailto:${encodeURIComponent(raw)}`}
+          onClick={(e) => e.stopPropagation()}
+          className="min-w-0 flex-1 truncate text-[var(--tone-ink)] hover:underline"
+        >
+          {raw}
+        </a>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+              void navigator.clipboard.writeText(raw).then(() => {
+                toneToast.success(td("tables.ext.copiedValue"));
+              });
+            }
+          }}
+          aria-label={td("tables.ext.copyCell")}
+          className="inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-[var(--tone-radius-sm)] text-[var(--tone-ink-muted)] opacity-0 hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)] group-hover/mail:opacity-100 focus-visible:opacity-100"
+        >
+          <Copy className="h-3 w-3" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+        </button>
+      </span>
+    );
+  }
+
+  // Date / Datetime -> crisp tabular date
+  if (field.type === "date" || field.type === "datetime") {
+    return (
+      <span className="tone-tabular truncate text-[var(--tone-ink-secondary)]">
+        {formatDateValue(value, field.type === "datetime")}
+      </span>
+    );
+  }
+
+  // Relation / Link -> readable chips with Link2 icon (never raw 36-char UUIDs)
+  if (isRelationField(field)) {
+    const rawList = Array.isArray(value) ? value : [value];
+    const items = rawList
+      .map((item) => {
+        if (item && typeof item === "object") {
+          const obj = item as {
+            id?: unknown;
+            display_title?: unknown;
+            title?: unknown;
+            auto_number?: unknown;
+          };
+          const id = typeof obj.id === "string" ? obj.id : "";
+          const label =
+            (typeof obj.display_title === "string" && obj.display_title) ||
+            (typeof obj.title === "string" && obj.title) ||
+            (id && relationLabels?.get(id)) ||
+            (typeof obj.auto_number === "number" ? `#${obj.auto_number}` : id.slice(0, 6));
+          return { key: id || label, label };
+        }
+        const id = String(item ?? "").trim();
+        if (!id) return null;
+        const resolvedLabel =
+          relationLabels?.get(id) ?? (isBareUuid(id) ? `#${id.slice(0, 6)}` : id);
+        return { key: id, label: resolvedLabel };
+      })
+      .filter((x): x is { key: string; label: string } => Boolean(x));
+
+    if (items.length === 0) return <span className="text-[var(--tone-ink-faint)]">—</span>;
+    const shown = items.slice(0, compact ? 2 : 3);
+    const restCount = items.length - shown.length;
+    return (
+      <span className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1">
+        {shown.map((chip) => (
+          <span
+            key={chip.key}
+            className="inline-flex max-w-[160px] items-center gap-1 rounded-[var(--tone-radius-sm)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] px-1.5 text-[length:var(--tone-text-xs)] leading-5 text-[var(--tone-ink)]"
+          >
+            <Link2
+              className="h-3 w-3 shrink-0 text-[var(--tone-ink-muted)]"
+              strokeWidth={TONE_ICON_STROKE}
+              absoluteStrokeWidth
+            />
+            <span className="truncate">{chip.label}</span>
+          </span>
+        ))}
+        {restCount > 0 && (
+          <span className="tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+            +{restCount}
+          </span>
+        )}
+      </span>
+    );
+  }
+
+  // Formula / Rollup / Lookup
+  if (isFormulaField(field)) {
+    const formatted = formatCellValue(field, value, record, locale);
+    const isNum = typeof value === "number" && Number.isFinite(value);
+    const isMargin =
+      field.field_key.toLowerCase().includes("margin") ||
+      field.name.includes("毛利") ||
+      field.options?.format === "percent";
+    const expr = getFormulaExpr(field);
+
+    if (isNum && isMargin) {
+      const pct = normalizePercentDisplayNumber(value) ?? 0;
+      const clamped = Math.max(0, Math.min(100, pct));
+      return (
+        <span
+          title={expr ? `FX: ${expr}` : undefined}
+          className="flex w-full min-w-0 items-center justify-end gap-2"
+        >
+          <span
+            aria-hidden="true"
+            className="hidden h-1.5 w-10 shrink-0 overflow-hidden rounded-full bg-[var(--tone-bg-muted)] sm:inline-block"
+          >
+            <span
+              style={{ width: `${clamped}%` }}
+              className={toneCn(
+                "block h-full rounded-full",
+                isCritical
+                  ? "bg-[var(--tone-danger-solid)]"
+                  : isWarning
+                    ? "bg-[var(--tone-warning-solid)]"
+                    : "bg-[var(--tone-ink-secondary)]",
+              )}
+            />
+          </span>
+          <span
+            className={toneCn(
+              "tone-tabular shrink-0 text-right",
+              isCritical
+                ? "font-semibold text-[var(--tone-danger-ink)]"
+                : isWarning
+                  ? "font-semibold text-[var(--tone-warning-ink)]"
+                  : "text-[var(--tone-ink)]",
+            )}
+          >
+            {formatted}
+          </span>
+        </span>
+      );
+    }
+
+    return (
+      <span
+        title={expr ? `FX: ${expr}` : undefined}
+        className={toneCn(
+          "block w-full truncate",
+          isNum && "tone-tabular text-right",
+          isCritical
+            ? "font-semibold text-[var(--tone-danger-ink)]"
+            : isWarning
+              ? "font-semibold text-[var(--tone-warning-ink)]"
+              : "text-[var(--tone-ink)]",
+        )}
+      >
+        {formatted}
+      </span>
+    );
+  }
+
+  // Default text / long_text / auto_number
+  const text = formatCellValue(field, value, record, locale);
+  return (
+    <span
+      className={toneCn(
+        "block min-w-0",
+        wrapLines ? "line-clamp-3 whitespace-normal break-words" : "truncate",
+        isCritical
+          ? "font-semibold text-[var(--tone-danger-ink)]"
+          : isWarning
+            ? "font-semibold text-[var(--tone-warning-ink)]"
+            : "text-[var(--tone-ink-secondary)]",
+      )}
+    >
+      {text}
+    </span>
+  );
+}
+
+interface InlineSelectCellPopoverProps {
+  field: TableField;
+  mode: "single" | "multi";
+  value: unknown;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onCommitSingle?: (nextValue: string) => void;
+  onCommitMulti?: (nextValues: string[]) => void;
+  trigger: React.ReactNode;
+}
+
+/**
+ * Rich searchable single-select & multi-select popover for inline grid editing.
+ * Uses TonePopover (@base-ui/react) with zero Radix dependencies.
+ */
+export function InlineSelectCellPopover({
+  field,
+  mode,
+  value,
+  open,
+  onOpenChange,
+  onCommitSingle,
+  onCommitMulti,
+  trigger,
+}: InlineSelectCellPopoverProps) {
+  const { locale, toneLocale } = useI18n();
+  const td = useDataT();
+  const [query, setQuery] = useState("");
+
+  const choices = useMemo(() => normalizeSelectChoices(field), [field]);
+  const selectedSet = useMemo(() => {
+    if (mode === "multi") {
+      return new Set(normalizeMultiSelectValues(value));
+    }
+    const resolved = resolveSelectChoice(field, value, locale);
+    return new Set(resolved ? [resolved.value] : []);
+  }, [field, locale, mode, value]);
+
+  const filteredChoices = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return choices;
+    return choices.filter(
+      (c) =>
+        c.value.toLowerCase().includes(q) ||
+        c.label.toLowerCase().includes(q) ||
+        localizeBilingualLabel(c.label, locale).toLowerCase().includes(q),
+    );
+  }, [choices, locale, query]);
+
+  const exactMatchExists = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return true;
+    return choices.some(
+      (c) =>
+        c.value.toLowerCase() === q ||
+        c.label.toLowerCase() === q ||
+        localizeBilingualLabel(c.label, locale).toLowerCase() === q,
+    );
+  }, [choices, locale, query]);
+
+  function toggleValue(val: string) {
+    if (mode === "single") {
+      onCommitSingle?.(val);
+      onOpenChange(false);
+      return;
+    }
+    const next = new Set(selectedSet);
+    if (next.has(val)) next.delete(val);
+    else next.add(val);
+    onCommitMulti?.(Array.from(next));
+  }
+
+  return (
+    <TonePopover
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) setQuery("");
+        onOpenChange(next);
+      }}
+      locale={toneLocale}
+      align="start"
+      sideOffset={4}
+      ariaLabel={field.name}
+      className="w-64 p-2.5"
+      trigger={trigger}
+    >
+      <div className="space-y-2">
+        {mode === "multi" && selectedSet.size > 0 && (
+          <div className="flex flex-wrap gap-1 border-b border-[var(--tone-border-subtle)] pb-2">
+            {Array.from(selectedSet).map((val) => {
+              const resolved = resolveSelectChoice(field, val, locale);
+              return (
+                <SelectChoicePill
+                  key={val}
+                  label={resolved?.displayLabel ?? val}
+                  color={resolved?.color}
+                  fallbackKey={val}
+                  compact
+                  onRemove={() => toggleValue(val)}
+                />
+              );
+            })}
+          </div>
+        )}
+
+        <div className="relative">
+          <Search
+            className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--tone-ink-muted)]"
+            strokeWidth={TONE_ICON_STROKE}
+            absoluteStrokeWidth
+          />
+          <ToneInput
+            size="sm"
+            autoFocus
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={td("tables.ext.searchOrTypeOption")}
+            className="pl-8"
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                onOpenChange(false);
+              } else if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                if (filteredChoices.length > 0 && query.trim()) {
+                  toggleValue(filteredChoices[0]!.value);
+                  setQuery("");
+                } else if (query.trim() && !exactMatchExists) {
+                  toggleValue(query.trim());
+                  setQuery("");
+                }
+              }
+            }}
+          />
+        </div>
+
+        <div className="tone-scrollbar max-h-52 space-y-0.5 overflow-y-auto">
+          {filteredChoices.map((choice) => {
+            const checked = selectedSet.has(choice.value);
+            const display = localizeBilingualLabel(choice.label, locale);
+            return (
+              <button
+                key={choice.value}
+                type="button"
+                onClick={() => toggleValue(choice.value)}
+                className={toneCn(
+                  "tone-focus flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--tone-radius-sm)] px-2 py-1.5 text-left hover:bg-[var(--tone-bg-hover)]",
+                  checked && "bg-[var(--tone-bg-selected)]/60",
+                )}
+              >
+                <SelectChoicePill
+                  label={display}
+                  color={choice.color}
+                  fallbackKey={choice.value}
+                  compact
+                />
+                {checked && (
+                  <Check
+                    className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink)]"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                )}
+              </button>
+            );
+          })}
+
+          {query.trim() && !exactMatchExists && (
+            <button
+              type="button"
+              onClick={() => {
+                toggleValue(query.trim());
+                setQuery("");
+              }}
+              className="tone-focus flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--tone-radius-sm)] px-2 py-1.5 text-left text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-hover)]"
+            >
+              <span className="truncate">
+                {td("tables.ext.useCustomOption", { value: query.trim() })}
+              </span>
+              <ToneBadge tone="neutral">+</ToneBadge>
+            </button>
+          )}
+        </div>
+
+        {mode === "single" && selectedSet.size > 0 && (
+          <div className="border-t border-[var(--tone-border-subtle)] pt-1.5">
+            <ToneButton
+              variant="ghost"
+              size="xs"
+              className="w-full justify-start text-[var(--tone-ink-muted)]"
+              onClick={() => {
+                onCommitSingle?.("");
+                onOpenChange(false);
+              }}
+            >
+              <X className="h-3 w-3" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+              {td("tables.ext.clearSelection")}
+            </ToneButton>
+          </div>
+        )}
+      </div>
+    </TonePopover>
+  );
+}

@@ -421,16 +421,31 @@ export function resolveSourceRelPath(source?: CellSource | null): string | null 
   return null;
 }
 
+const BARE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export function extractSourceTitle(source?: CellSource | null): string {
   if (!source) return "";
-  if (source.title && source.title.trim()) return source.title.trim();
+  const explicitTitle =
+    source.title ?? ((source as Record<string, unknown>).source_title as string | undefined);
+  if (explicitTitle && explicitTitle.trim() && !BARE_UUID_RE.test(explicitTitle.trim())) {
+    return explicitTitle.trim();
+  }
   const rel = resolveSourceRelPath(source);
   if (rel) {
     const parts = rel.split("/");
-    return parts[parts.length - 1] || rel;
+    const base = parts[parts.length - 1] || rel;
+    if (!BARE_UUID_RE.test(base)) return base;
   }
-  if (source.source_uri && source.source_uri.trim()) return source.source_uri.trim();
-  if (source.file_id && source.file_id.trim()) return source.file_id.trim();
+  if (
+    source.source_uri &&
+    source.source_uri.trim() &&
+    !BARE_UUID_RE.test(source.source_uri.trim())
+  ) {
+    return source.source_uri.trim();
+  }
+  if (source.file_id && source.file_id.trim() && !BARE_UUID_RE.test(source.file_id.trim())) {
+    return source.file_id.trim();
+  }
   return "";
 }
 
@@ -446,4 +461,520 @@ export function hasSourceAnchor(source?: CellSource | null): boolean {
     source.excerpt ||
     (source.bbox && source.bbox.length >= 4),
   );
+}
+
+// --- 100x Multi-dimensional Grid / View Config / Clipboard / Summary Helpers ---
+
+export type TableRowDensity = "compact" | "default" | "spacious";
+
+export const TABLE_ROW_HEIGHT_BY_DENSITY: Record<TableRowDensity, number> = {
+  compact: 38,
+  default: 48,
+  spacious: 72,
+};
+
+export type ColumnSummaryFn =
+  | "none"
+  | "count"
+  | "non_empty"
+  | "empty"
+  | "percent_filled"
+  | "sum"
+  | "avg"
+  | "min"
+  | "max";
+
+export type FilterOperator =
+  | "eq"
+  | "neq"
+  | "contains"
+  | "not_contains"
+  | "starts_with"
+  | "gt"
+  | "gte"
+  | "lt"
+  | "lte"
+  | "is_empty"
+  | "is_not_empty";
+
+export interface TableFilterRule {
+  id: string;
+  field: string;
+  op: FilterOperator;
+  value: string;
+}
+
+export interface TableSortRule {
+  field: string;
+  dir: "asc" | "desc";
+}
+
+export interface KanbanViewConfig {
+  group_field?: string;
+  title_field?: string;
+  card_fields?: string[];
+  summary_field?: string;
+  summary_fn?: "sum" | "avg" | "count" | "none";
+  hide_empty?: boolean;
+  collapsed_lanes?: string[];
+}
+
+export interface NormalizedTableViewConfig {
+  filters: TableFilterRule[];
+  filter_conjunction: "and" | "or";
+  sorts: TableSortRule[];
+  group_by?: string;
+  anomaly_filter: AnomalyFilterMode;
+  hidden_fields: string[];
+  field_order: string[];
+  column_widths: Record<string, number>;
+  row_density: TableRowDensity;
+  freeze_primary: boolean;
+  summaries: Record<string, ColumnSummaryFn>;
+  kanban: KanbanViewConfig;
+  form?: Record<string, unknown>;
+}
+
+export function createDefaultViewConfig(): NormalizedTableViewConfig {
+  return {
+    filters: [],
+    filter_conjunction: "and",
+    sorts: [],
+    anomaly_filter: "all",
+    hidden_fields: [],
+    field_order: [],
+    column_widths: {},
+    row_density: "default",
+    freeze_primary: true,
+    summaries: {},
+    kanban: {},
+  };
+}
+
+export function parseTableViewConfig(
+  raw?: Record<string, unknown> | null,
+): NormalizedTableViewConfig {
+  const base = createDefaultViewConfig();
+  if (!raw || typeof raw !== "object") return base;
+
+  const filterConj = raw.filter_conjunction === "or" ? "or" : "and";
+  const rawFilters = Array.isArray(raw.filters) ? raw.filters : [];
+  const filters: TableFilterRule[] = [];
+  rawFilters.forEach((item, idx) => {
+    if (!item || typeof item !== "object") return;
+    const obj = item as { id?: unknown; field?: unknown; op?: unknown; value?: unknown };
+    const field = typeof obj.field === "string" ? obj.field.trim() : "";
+    const op = typeof obj.op === "string" ? obj.op.trim() : "contains";
+    if (!field) return;
+    const normalizedOp = (op === "not_empty" ? "is_not_empty" : op) as FilterOperator;
+    filters.push({
+      id: typeof obj.id === "string" && obj.id ? obj.id : `flt-${idx}-${field}`,
+      field,
+      op: normalizedOp,
+      value: obj.value === null || obj.value === undefined ? "" : String(obj.value),
+    });
+  });
+
+  const sorts: TableSortRule[] = [];
+  if (Array.isArray(raw.sorts)) {
+    for (const s of raw.sorts) {
+      if (!s || typeof s !== "object") continue;
+      const obj = s as { field?: unknown; fieldKey?: unknown; dir?: unknown; desc?: unknown };
+      const field =
+        typeof obj.field === "string"
+          ? obj.field
+          : typeof obj.fieldKey === "string"
+            ? obj.fieldKey
+            : "";
+      if (!field) continue;
+      const dir: "asc" | "desc" = obj.dir === "desc" || obj.desc === true ? "desc" : "asc";
+      sorts.push({ field, dir });
+    }
+  } else if (raw.sort && typeof raw.sort === "object" && !Array.isArray(raw.sort)) {
+    const obj = raw.sort as { field?: unknown; fieldKey?: unknown; dir?: unknown; desc?: unknown };
+    const field =
+      typeof obj.fieldKey === "string"
+        ? obj.fieldKey
+        : typeof obj.field === "string"
+          ? obj.field
+          : "";
+    if (field) {
+      sorts.push({
+        field,
+        dir: obj.dir === "desc" || obj.desc === true ? "desc" : "asc",
+      });
+    }
+  }
+
+  const anomalyFilter: AnomalyFilterMode =
+    raw.anomaly_filter === "anomalies" ||
+    raw.anomaly_filter === "critical" ||
+    raw.anomaly_filter === "warning"
+      ? raw.anomaly_filter
+      : "all";
+
+  const hidden_fields = Array.isArray(raw.hidden_fields)
+    ? raw.hidden_fields.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+    : [];
+
+  const field_order = Array.isArray(raw.field_order)
+    ? raw.field_order.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+    : [];
+
+  const column_widths: Record<string, number> = {};
+  if (
+    raw.column_widths &&
+    typeof raw.column_widths === "object" &&
+    !Array.isArray(raw.column_widths)
+  ) {
+    for (const [k, v] of Object.entries(raw.column_widths as Record<string, unknown>)) {
+      const n = Number(v);
+      if (Number.isFinite(n) && n >= 80 && n <= 800) {
+        column_widths[k] = Math.round(n);
+      }
+    }
+  }
+
+  const row_density: TableRowDensity =
+    raw.row_density === "compact" || raw.row_density === "spacious" ? raw.row_density : "default";
+
+  const freeze_primary = raw.freeze_primary === false ? false : true;
+
+  const summaries: Record<string, ColumnSummaryFn> = {};
+  if (raw.summaries && typeof raw.summaries === "object" && !Array.isArray(raw.summaries)) {
+    for (const [k, v] of Object.entries(raw.summaries as Record<string, unknown>)) {
+      if (typeof v === "string") {
+        summaries[k] = v as ColumnSummaryFn;
+      }
+    }
+  }
+
+  const rawKanban =
+    raw.kanban && typeof raw.kanban === "object" && !Array.isArray(raw.kanban)
+      ? (raw.kanban as Record<string, unknown>)
+      : {};
+  const kanbanCardFields = Array.isArray(rawKanban.card_fields)
+    ? rawKanban.card_fields.filter((x): x is string => typeof x === "string")
+    : Array.isArray(raw.kanban_card_fields)
+      ? raw.kanban_card_fields.filter((x): x is string => typeof x === "string")
+      : undefined;
+  const kanbanSummaryField =
+    typeof rawKanban.summary_field === "string"
+      ? rawKanban.summary_field
+      : typeof raw.kanban_summary_field === "string"
+        ? raw.kanban_summary_field
+        : undefined;
+  const kanbanGroupField =
+    typeof rawKanban.group_field === "string"
+      ? rawKanban.group_field
+      : typeof raw.group_by === "string"
+        ? raw.group_by
+        : undefined;
+
+  const kanban: KanbanViewConfig = {
+    ...(kanbanGroupField ? { group_field: kanbanGroupField } : {}),
+    ...(typeof rawKanban.title_field === "string" && rawKanban.title_field
+      ? { title_field: rawKanban.title_field }
+      : {}),
+    ...(kanbanCardFields ? { card_fields: kanbanCardFields } : {}),
+    ...(kanbanSummaryField !== undefined ? { summary_field: kanbanSummaryField } : {}),
+    ...(rawKanban.summary_fn === "sum" ||
+    rawKanban.summary_fn === "avg" ||
+    rawKanban.summary_fn === "count" ||
+    rawKanban.summary_fn === "none"
+      ? { summary_fn: rawKanban.summary_fn }
+      : {}),
+    ...(typeof rawKanban.hide_empty === "boolean" ? { hide_empty: rawKanban.hide_empty } : {}),
+    ...(Array.isArray(rawKanban.collapsed_lanes)
+      ? {
+          collapsed_lanes: rawKanban.collapsed_lanes.filter(
+            (x): x is string => typeof x === "string",
+          ),
+        }
+      : {}),
+  };
+
+  return {
+    filters,
+    filter_conjunction: filterConj,
+    sorts,
+    group_by: typeof raw.group_by === "string" && raw.group_by ? raw.group_by : undefined,
+    anomaly_filter: anomalyFilter,
+    hidden_fields,
+    field_order,
+    column_widths,
+    row_density,
+    freeze_primary,
+    summaries,
+    kanban,
+    ...(raw.form && typeof raw.form === "object" && !Array.isArray(raw.form)
+      ? { form: raw.form as Record<string, unknown> }
+      : {}),
+  };
+}
+
+export function serializeTableViewConfig(cfg: NormalizedTableViewConfig): Record<string, unknown> {
+  return {
+    filters: cfg.filters.map(({ field, op, value }) => ({ field, op, value })),
+    filter_conjunction: cfg.filter_conjunction,
+    sorts: cfg.sorts,
+    ...(cfg.group_by ? { group_by: cfg.group_by } : {}),
+    anomaly_filter: cfg.anomaly_filter,
+    hidden_fields: cfg.hidden_fields,
+    field_order: cfg.field_order,
+    column_widths: cfg.column_widths,
+    row_density: cfg.row_density,
+    freeze_primary: cfg.freeze_primary,
+    summaries: cfg.summaries,
+    kanban: cfg.kanban,
+    ...(cfg.kanban.card_fields ? { kanban_card_fields: cfg.kanban.card_fields } : {}),
+    ...(cfg.kanban.summary_field ? { kanban_summary_field: cfg.kanban.summary_field } : {}),
+    ...(cfg.form ? { form: cfg.form } : {}),
+  };
+}
+
+export function isViewConfigDirty(
+  savedRaw: Record<string, unknown> | undefined,
+  current: NormalizedTableViewConfig,
+): boolean {
+  const a = serializeTableViewConfig(parseTableViewConfig(savedRaw));
+  const b = serializeTableViewConfig(current);
+  return JSON.stringify(a) !== JSON.stringify(b);
+}
+
+export function applyFieldVisibilityAndOrder(
+  fields: ReadonlyArray<TableField>,
+  fieldOrder: ReadonlyArray<string>,
+  hiddenFields: ReadonlyArray<string>,
+): { orderedAll: TableField[]; visible: TableField[] } {
+  const orderIdx = new Map<string, number>();
+  fieldOrder.forEach((key, idx) => orderIdx.set(key, idx));
+  const orderedAll = [...fields].sort((a, b) => {
+    const ia = orderIdx.has(a.field_key) ? orderIdx.get(a.field_key)! : Number.MAX_SAFE_INTEGER;
+    const ib = orderIdx.has(b.field_key) ? orderIdx.get(b.field_key)! : Number.MAX_SAFE_INTEGER;
+    if (ia !== ib) return ia - ib;
+    const pa = typeof a.position === "number" ? a.position : Number.MAX_SAFE_INTEGER;
+    const pb = typeof b.position === "number" ? b.position : Number.MAX_SAFE_INTEGER;
+    return pa - pb;
+  });
+  const hiddenSet = new Set(hiddenFields);
+  const visible = orderedAll.filter((f) => !hiddenSet.has(f.field_key));
+  return {
+    orderedAll,
+    visible: visible.length > 0 ? visible : orderedAll.slice(0, 1),
+  };
+}
+
+export function filterOpNeedsValue(op: string): boolean {
+  return op !== "is_empty" && op !== "is_not_empty" && op !== "not_empty";
+}
+
+export function getFilterOperatorsForField(field: TableField): FilterOperator[] {
+  const t = field.type;
+  if (t === "number" || t === "currency" || t === "percent" || t === "auto_number") {
+    return ["eq", "neq", "gt", "gte", "lt", "lte", "is_empty", "is_not_empty"];
+  }
+  if (t === "date" || t === "datetime") {
+    return ["eq", "gt", "gte", "lt", "lte", "is_empty", "is_not_empty"];
+  }
+  if (t === "checkbox") {
+    return ["eq", "neq"];
+  }
+  if (t === "single_select" || t === "select") {
+    return ["eq", "neq", "is_empty", "is_not_empty"];
+  }
+  if (t === "multi_select" || t === "link" || t === "relation") {
+    return ["contains", "not_contains", "is_empty", "is_not_empty"];
+  }
+  return ["contains", "not_contains", "eq", "neq", "starts_with", "is_empty", "is_not_empty"];
+}
+
+export function toServerQueryFilters(
+  rules: ReadonlyArray<TableFilterRule>,
+  fieldMap: ReadonlyMap<string, TableField>,
+): Array<{ field: string; op: string; value?: unknown }> {
+  const out: Array<{ field: string; op: string; value?: unknown }> = [];
+  for (const rule of rules) {
+    if (!rule.field || !fieldMap.has(rule.field)) continue;
+    const field = fieldMap.get(rule.field)!;
+    if (!filterOpNeedsValue(rule.op)) {
+      out.push({ field: rule.field, op: rule.op });
+      continue;
+    }
+    const trimmed = rule.value.trim();
+    if (!trimmed) continue;
+    let parsedVal: unknown = trimmed;
+    if (
+      field.type === "number" ||
+      field.type === "currency" ||
+      field.type === "percent" ||
+      field.type === "auto_number"
+    ) {
+      const n = Number(trimmed.replace(/[,%$¥€£]/g, ""));
+      if (!Number.isFinite(n)) continue;
+      parsedVal = n;
+    } else if (field.type === "checkbox") {
+      parsedVal = trimmed === "true" || trimmed === "1";
+    }
+    out.push({ field: rule.field, op: rule.op, value: parsedVal });
+  }
+  return out;
+}
+
+export interface LocalColumnSummary {
+  field_key: string;
+  field_type: string;
+  count: number;
+  non_empty_count: number;
+  empty_count: number;
+  percent_filled: number;
+  checked_count?: number;
+  sum?: number;
+  avg?: number;
+  min?: number;
+  max?: number;
+}
+
+export function computeLocalColumnSummary(
+  field: TableField,
+  records: ReadonlyArray<TableRecord>,
+): LocalColumnSummary {
+  const count = records.length;
+  let nonEmpty = 0;
+  let checked = 0;
+  let numCount = 0;
+  let sum = 0;
+  let min = Number.POSITIVE_INFINITY;
+  let max = Number.NEGATIVE_INFINITY;
+
+  for (const rec of records) {
+    const val = getRecordFieldValue(rec, field);
+    const empty =
+      val === null || val === undefined || val === "" || (Array.isArray(val) && val.length === 0);
+    if (!empty) nonEmpty += 1;
+    if (field.type === "checkbox" && Boolean(val)) checked += 1;
+
+    let n: number | null = null;
+    if (typeof val === "number" && Number.isFinite(val)) {
+      n = val;
+    } else if (val && typeof val === "object" && "amount" in (val as Record<string, unknown>)) {
+      const amt = Number((val as { amount?: unknown }).amount);
+      if (Number.isFinite(amt)) n = amt;
+    }
+    if (n !== null) {
+      numCount += 1;
+      sum += n;
+      if (n < min) min = n;
+      if (n > max) max = n;
+    }
+  }
+
+  const emptyCount = count - nonEmpty;
+  const percentFilled = count > 0 ? Number(((nonEmpty / count) * 100).toFixed(1)) : 0;
+
+  return {
+    field_key: field.field_key,
+    field_type: field.type,
+    count,
+    non_empty_count: nonEmpty,
+    empty_count: emptyCount,
+    percent_filled: percentFilled,
+    ...(field.type === "checkbox" ? { checked_count: checked } : {}),
+    ...(numCount > 0
+      ? {
+          sum,
+          avg: sum / numCount,
+          min,
+          max,
+        }
+      : {}),
+  };
+}
+
+/**
+ * Parses spreadsheet TSV (Excel / Google Sheets / Feishu) clipboard text into a 2D matrix,
+ * handling RFC-style double-quoted cells with embedded newlines or tabs.
+ */
+export function parseSpreadsheetClipboard(raw: string): string[][] {
+  if (!raw) return [];
+  const normalized = raw.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = "";
+  let inQuotes = false;
+
+  for (let i = 0; i < normalized.length; i += 1) {
+    const ch = normalized[i]!;
+    if (inQuotes) {
+      if (ch === '"') {
+        if (normalized[i + 1] === '"') {
+          cell += '"';
+          i += 1;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        cell += ch;
+      }
+    } else if (ch === '"' && cell.length === 0) {
+      inQuotes = true;
+    } else if (ch === "\t") {
+      row.push(cell);
+      cell = "";
+    } else if (ch === "\n") {
+      row.push(cell);
+      rows.push(row);
+      row = [];
+      cell = "";
+    } else {
+      cell += ch;
+    }
+  }
+  row.push(cell);
+  rows.push(row);
+
+  // Strip a single trailing empty line commonly added by Excel/Sheets on copy
+  if (rows.length > 1) {
+    const last = rows[rows.length - 1]!;
+    if (last.length === 1 && last[0] === "") {
+      rows.pop();
+    }
+  }
+  return rows;
+}
+
+export function serializeCellsToTsv(matrix: ReadonlyArray<ReadonlyArray<string>>): string {
+  return matrix
+    .map((row) =>
+      row
+        .map((cell) => {
+          if (/[\t\r\n"]/.test(cell)) {
+            return `"${cell.replace(/"/g, '""')}"`;
+          }
+          return cell;
+        })
+        .join("\t"),
+    )
+    .join("\n");
+}
+
+export interface GridSelectionRange {
+  startRow: number;
+  startCol: number;
+  endRow: number;
+  endCol: number;
+}
+
+export function normalizeGridSelection(range: GridSelectionRange): {
+  minRow: number;
+  maxRow: number;
+  minCol: number;
+  maxCol: number;
+} {
+  return {
+    minRow: Math.min(range.startRow, range.endRow),
+    maxRow: Math.max(range.startRow, range.endRow),
+    minCol: Math.min(range.startCol, range.endCol),
+    maxCol: Math.max(range.startCol, range.endCol),
+  };
 }

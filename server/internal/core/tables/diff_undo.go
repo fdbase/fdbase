@@ -6,7 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/mail"
+	"net/url"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -105,7 +108,10 @@ func (s *Store) ProposeUpsertBatch(
 			proposal.Summary.InsertCount++
 		}
 
-		sources := cloneCellSources(row.CellSources)
+		sources := make(map[string]CellSource, len(row.CellSources))
+		for k, src := range row.CellSources {
+			sources[k] = NormalizeCellSource(src)
+		}
 		exceptions := make([]CellException, 0)
 
 		// 1. Validate cell sizes and field types.
@@ -173,14 +179,15 @@ func (s *Store) ProposeUpsertBatch(
 			}
 		}
 
-		// 4. Dry-run computed formulas and inspect margin / threshold anomalies.
+		// 4. Dry-run computed formulas (with live lookup/rollup values resolved from target tables) and inspect anomalies.
+		rowLookups := s.loadProposalLookupValues(ctx, schema.Fields, afterData)
 		previewComputed, evalErrs := s.formula.EvaluateRecordComputed(
 			schema.Fields,
 			sortedComputed,
 			programs,
 			autoNum,
 			afterData,
-			nil,
+			rowLookups,
 		)
 		for fKey, evalErr := range evalErrs {
 			exceptions = append(exceptions, CellException{
@@ -306,6 +313,9 @@ func (s *Store) CommitBatch(
 		if _, err := s.RecalculateRecords(ctx, schema.Table.ID, result.RecordIDs); err != nil {
 			return BatchCommitResult{}, err
 		}
+	}
+	if len(result.RecordIDs) > 0 {
+		s.recalculateReverseLinkedTables(ctx, schema.Table.ID, result.RecordIDs)
 	}
 
 	return result, nil
@@ -501,14 +511,144 @@ func (s *Store) UndoBatch(
 			return BatchUndoResult{}, err
 		}
 	}
+	touchedIDs := make([]string, 0, len(revs))
+	for _, r := range revs {
+		touchedIDs = append(touchedIDs, r.recordID)
+	}
+	if len(touchedIDs) > 0 {
+		s.recalculateReverseLinkedTables(ctx, schema.Table.ID, touchedIDs)
+	}
 
 	return res, nil
+}
+
+// loadProposalLookupValues resolves target record values for lookup/rollup fields based on
+// link IDs inside a proposed row's afterData, enabling accurate preview_computed dry-runs.
+func (s *Store) loadProposalLookupValues(
+	ctx context.Context,
+	fields []Field,
+	afterData map[string]any,
+) map[string][]any {
+	if s.pooled == nil || len(afterData) == 0 {
+		return nil
+	}
+	fieldByKey := make(map[string]Field, len(fields))
+	var lookupFields []Field
+	for _, f := range fields {
+		fieldByKey[f.FieldKey] = f
+		if f.Type == FieldTypeLookup || f.Type == FieldTypeRollup {
+			lookupFields = append(lookupFields, f)
+		}
+	}
+	if len(lookupFields) == 0 {
+		return nil
+	}
+
+	out := make(map[string][]any)
+	for _, lf := range lookupFields {
+		if lf.Options == nil {
+			continue
+		}
+		linkFieldKey, _ := lf.Options["link_field_key"].(string)
+		targetFieldKey, _ := lf.Options["target_field_key"].(string)
+		if linkFieldKey == "" || targetFieldKey == "" {
+			continue
+		}
+		linkField, ok := fieldByKey[linkFieldKey]
+		if !ok {
+			continue
+		}
+		targetTableID, _ := linkField.Options["target_table_id"].(string)
+		if _, err := uuid.Parse(strings.TrimSpace(targetTableID)); err != nil {
+			continue
+		}
+		rawIDs := extractStringSlice(afterData[linkFieldKey])
+		validIDs := make([]string, 0, len(rawIDs))
+		for _, id := range rawIDs {
+			if _, err := uuid.Parse(id); err == nil {
+				validIDs = append(validIDs, id)
+			}
+		}
+		if len(validIDs) == 0 {
+			continue
+		}
+		rows, err := s.pooled.Query(ctx, `
+			SELECT id::text, data, computed
+			FROM table_records
+			WHERE table_id = $1::uuid AND id = ANY($2::uuid[]) AND deleted_at IS NULL
+		`, targetTableID, validIDs)
+		if err != nil {
+			continue
+		}
+		byID := make(map[string]any, len(validIDs))
+		for rows.Next() {
+			var rid string
+			var dRaw, cRaw []byte
+			if rows.Scan(&rid, &dRaw, &cRaw) == nil {
+				d := decodeJSONMap(dRaw)
+				c := decodeJSONMap(cRaw)
+				val, exists := d[targetFieldKey]
+				if !exists {
+					val = c[targetFieldKey]
+				}
+				byID[rid] = val
+			}
+		}
+		rows.Close()
+		vals := make([]any, 0, len(validIDs))
+		for _, id := range validIDs {
+			if v, ok := byID[id]; ok {
+				vals = append(vals, v)
+			}
+		}
+		out[lf.FieldKey] = vals
+	}
+	return out
+}
+
+// StripSensitiveProposal removes all sensitive=true field entries from a BatchProposal in place.
+func StripSensitiveProposal(fields []Field, prop *BatchProposal, canViewSensitive bool) {
+	if prop == nil || canViewSensitive {
+		return
+	}
+	sensitiveKeys := collectSensitiveKeys(fields)
+	if len(sensitiveKeys) == 0 {
+		return
+	}
+	for i := range prop.Rows {
+		row := &prop.Rows[i]
+		row.BeforeData = stripMapKeys(row.BeforeData, sensitiveKeys)
+		row.AfterData = stripMapKeys(row.AfterData, sensitiveKeys)
+		row.PreviewComputed = stripMapKeys(row.PreviewComputed, sensitiveKeys)
+		row.CellSources = stripCellSourceKeys(row.CellSources, sensitiveKeys)
+		if len(row.Exceptions) > 0 {
+			filtered := make([]CellException, 0, len(row.Exceptions))
+			for _, exc := range row.Exceptions {
+				if _, blocked := sensitiveKeys[exc.FieldKey]; blocked {
+					continue
+				}
+				filtered = append(filtered, exc)
+			}
+			row.Exceptions = filtered
+			row.HasException = len(filtered) > 0
+		}
+	}
+	var excRows, excCells int
+	for _, r := range prop.Rows {
+		if r.HasException {
+			excRows++
+			excCells += len(r.Exceptions)
+		}
+	}
+	prop.Summary.ExceptionRows = excRows
+	prop.Summary.ExceptionCells = excCells
+	prop.ExceptionCount = excCells
 }
 
 // --- Proposal Validation & Exception Detection Helpers ---
 
 func validateCellType(f Field, val any) string {
-	switch f.Type {
+	switch NormalizeFieldType(f.Type) {
 	case FieldTypeNumber, FieldTypeCurrency, FieldTypePercent:
 		if _, ok := toFloat64(val); !ok {
 			return fmt.Sprintf("field %q (%s) expects a numeric value", f.Name, f.Type)
@@ -517,29 +657,80 @@ func validateCellType(f Field, val any) string {
 		if _, ok := val.(bool); !ok {
 			return fmt.Sprintf("field %q (checkbox) expects a boolean value", f.Name)
 		}
-	case FieldTypeDate:
+	case FieldTypeDate, FieldTypeDateTime:
 		s, ok := val.(string)
-		if !ok || len(strings.TrimSpace(s)) < 10 {
-			return fmt.Sprintf("field %q (date) expects an ISO date string (YYYY-MM-DD)", f.Name)
+		if !ok || !isValidDateOrDateTime(s) {
+			return fmt.Sprintf("field %q (%s) expects a valid ISO date string (YYYY-MM-DD)", f.Name, f.Type)
+		}
+	case FieldTypeURL:
+		s, ok := val.(string)
+		if !ok {
+			return fmt.Sprintf("field %q (url) expects a URL string", f.Name)
+		}
+		trimmed := strings.TrimSpace(s)
+		if trimmed != "" {
+			u, err := url.Parse(trimmed)
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "fdb") || u.Host == "" {
+				return fmt.Sprintf("field %q (url) expects an http(s):// or fdb:// URL", f.Name)
+			}
+		}
+	case FieldTypeEmail:
+		s, ok := val.(string)
+		if !ok {
+			return fmt.Sprintf("field %q (email) expects an email address", f.Name)
+		}
+		trimmed := strings.TrimSpace(s)
+		if trimmed != "" {
+			if _, err := mail.ParseAddress(trimmed); err != nil || !strings.Contains(trimmed, "@") {
+				return fmt.Sprintf("field %q (email) value %q is not a valid email", f.Name, trimmed)
+			}
 		}
 	case FieldTypeSingleSelect:
 		s, ok := val.(string)
 		if !ok {
 			return fmt.Sprintf("field %q (single_select) expects a string option", f.Name)
 		}
-		if choices := extractChoices(f.Options); len(choices) > 0 {
+		if choices := extractChoices(f.Options); len(choices) > 0 && strings.TrimSpace(s) != "" {
 			if _, valid := choices[s]; !valid {
 				return fmt.Sprintf("field %q value %q is not in allowed choices", f.Name, s)
 			}
 		}
 	case FieldTypeMultiSelect:
+		items := extractStringSlice(val)
 		switch val.(type) {
 		case []any, []string:
 		default:
 			return fmt.Sprintf("field %q (multi_select) expects a string array", f.Name)
 		}
+		if choices := extractChoices(f.Options); len(choices) > 0 {
+			for _, item := range items {
+				if _, valid := choices[item]; !valid {
+					return fmt.Sprintf("field %q value %q is not in allowed choices", f.Name, item)
+				}
+			}
+		}
 	}
 	return ""
+}
+
+func isValidDateOrDateTime(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return true
+	}
+	for _, layout := range []string{
+		time.RFC3339Nano,
+		time.RFC3339,
+		"2006-01-02 15:04:05",
+		"2006-01-02 15:04",
+		"2006-01-02T15:04",
+		"2006-01-02",
+	} {
+		if _, err := time.Parse(layout, s); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 func extractChoices(opts map[string]any) map[string]struct{} {

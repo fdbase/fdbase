@@ -1120,8 +1120,18 @@ func (r *fdbaseToolRegistry) ListTools(ctx context.Context, req conversations.Ru
 		})
 		defs = append(defs, conversations.ToolDef{
 			Name:        "table_query",
-			Description: "查询指定数据表（支持 table_id 或 table_slug）的记录内容，可按关键词筛选。",
-			Parameters:  json.RawMessage(`{"type":"object","properties":{"table_id":{"type":"string","description":"数据表 UUID 或 slug"},"query":{"type":"string","description":"可选关键词过滤"},"limit":{"type":"integer","description":"返回记录条数，默认 10，最大 50"}},"required":["table_id"]}`),
+			Description: "服务端查询指定数据表（支持 table_id 或 table_slug），支持跨页关键词搜索、结构化多条件筛选（AND/OR）与排序。",
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"table_id":{"type":"string","description":"数据表 UUID 或 slug"},"query":{"type":"string","description":"可选服务端跨列关键词搜索"},"filter_conjunction":{"type":"string","enum":["and","or"],"description":"多筛选条件组合逻辑，默认 and"},"filters":{"type":"array","description":"可选结构化筛选条件 [{field, op, value}]","items":{"type":"object","properties":{"field":{"type":"string"},"op":{"type":"string"},"value":{}},"required":["field","op"]}},"limit":{"type":"integer","description":"返回记录条数，默认 10，最大 50"}},"required":["table_id"]}`),
+		})
+		defs = append(defs, conversations.ToolDef{
+			Name:        "table_aggregate",
+			Description: "对数据表执行服务端分组统计与多列汇总（sum/avg/min/max/count/empty_count），支持结合筛选条件与关键词搜索。",
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"table_id":{"type":"string","description":"数据表 UUID 或 slug"},"group_by":{"type":"string","description":"可选分组 field_key"},"metric":{"type":"string","enum":["count","sum","avg","min","max"],"description":"分组指标函数"},"metric_field":{"type":"string","description":"指标字段 field_key"},"query":{"type":"string","description":"可选搜索关键词"},"include_column_summaries":{"type":"boolean","description":"是否返回全表各数值/非敏感列底栏汇总，默认 true"}},"required":["table_id"]}`),
+		})
+		defs = append(defs, conversations.ToolDef{
+			Name:        "table_propose_upsert",
+			Description: "向指定数据表提交结构化 AI Diff 暂存提案（不直接覆盖正式数据），自动执行公式试算与异常检测，供用户在表格 Diff 审阅面板一键核对入库。",
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"table_id":{"type":"string","description":"数据表 UUID 或 slug"},"summary":{"type":"string","description":"本次提案变更摘要"},"rows":{"type":"array","description":"待写入行数组 [{record_id?, data: {field_key: value}, cell_sources?: {field_key: {uri, anchor, confidence}}}]","items":{"type":"object","properties":{"record_id":{"type":"string"},"data":{"type":"object"},"cell_sources":{"type":"object"}},"required":["data"]}}},"required":["table_id","rows"]}`),
 		})
 	}
 	if projectsSvc != nil {
@@ -1240,6 +1250,10 @@ func (r *fdbaseToolRegistry) ExecuteTool(ctx context.Context, inv conversations.
 		return r.execTableList(ctx, inv)
 	case "table_query":
 		return r.execTableQuery(ctx, inv)
+	case "table_aggregate":
+		return r.execTableAggregate(ctx, inv)
+	case "table_propose_upsert":
+		return r.execTableProposeUpsert(ctx, inv)
 	case "project_context_pack":
 		return r.execProjectContextPack(ctx, inv)
 	case "meeting_list":
@@ -1560,9 +1574,11 @@ func (r *fdbaseToolRegistry) execTableQuery(ctx context.Context, inv conversatio
 		return conversations.ToolResult{IsError: true, Content: "tables store not configured"}, nil
 	}
 	var args struct {
-		TableID string `json:"table_id"`
-		Query   string `json:"query"`
-		Limit   int    `json:"limit"`
+		TableID           string               `json:"table_id"`
+		Query             string               `json:"query"`
+		FilterConjunction string               `json:"filter_conjunction"`
+		Filters           []tables.QueryFilter `json:"filters"`
+		Limit             int                  `json:"limit"`
 	}
 	_ = json.Unmarshal(inv.Arguments, &args)
 	target := strings.TrimSpace(args.TableID)
@@ -1585,37 +1601,25 @@ func (r *fdbaseToolRegistry) execTableQuery(ctx context.Context, inv conversatio
 			return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
 		}
 	}
-
-	// Fetch a slightly wider window when client-side keyword filtering is requested.
-	fetchLimit := limit
-	kw := strings.ToLower(strings.TrimSpace(args.Query))
-	if kw != "" && fetchLimit < 50 {
-		fetchLimit = 50
+	if strings.TrimSpace(inv.SpaceID) != "" && tblSchema.Table.SpaceID != strings.TrimSpace(inv.SpaceID) {
+		return conversations.ToolResult{IsError: true, Content: "table does not belong to the active space"}, nil
 	}
+
+	// Execute real server-side filtering & cross-page keyword search (strictly omitting sensitive columns).
 	res, err := r.deps.TablesStore.QueryRecords(ctx, tblSchema.Table.ID, tables.QueryRecordsInput{
-		Limit: fetchLimit,
+		Limit:             limit,
+		Search:            strings.TrimSpace(args.Query),
+		FilterConjunction: strings.TrimSpace(args.FilterConjunction),
+		Filters:           args.Filters,
+		CanViewSensitive:  false,
 	})
 	if err != nil {
 		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
 
-	matched := make([]tables.Record, 0, len(res.Items))
-	if kw == "" {
-		matched = res.Items
-	} else {
-		for _, rec := range res.Items {
-			raw, _ := json.Marshal(rec.Data)
-			if strings.Contains(strings.ToLower(string(raw)), kw) {
-				matched = append(matched, rec)
-			}
-		}
-		if len(matched) == 0 {
-			// Fall back to returning top rows so caller still sees schema & sample data.
-			matched = res.Items
-		}
-	}
-	if len(matched) > limit {
-		matched = matched[:limit]
+	matched := res.Items
+	if matched == nil {
+		matched = []tables.Record{}
 	}
 
 	tableURI := fmt.Sprintf("fdb://%s/tables/table/%s", spaceSlug, tblSchema.Table.ID)
@@ -1629,7 +1633,7 @@ func (r *fdbaseToolRegistry) execTableQuery(ctx context.Context, inv conversatio
 	}
 
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "数据表 **%s** (`%s`，共 %d 条记录，展示 %d 条)：\n", tblSchema.Table.Name, tableURI, res.Total, len(matched))
+	fmt.Fprintf(&sb, "数据表 **%s** (`%s`，命中 %d 条记录，展示 %d 条)：\n", tblSchema.Table.Name, tableURI, res.Total, len(matched))
 	for _, rec := range matched {
 		recURI := fmt.Sprintf("fdb://%s/tables/record/%s/%s", spaceSlug, tblSchema.Table.ID, rec.ID)
 		summary := formatRecordSummary(rec.Data, rec.Computed, fields)
@@ -1645,6 +1649,181 @@ func (r *fdbaseToolRegistry) execTableQuery(ctx context.Context, inv conversatio
 		Content:   strings.TrimSpace(sb.String()),
 		Citations: citations,
 		Data:      conversations.FormatJSON(map[string]any{"table": tblSchema.Table, "total": res.Total, "items": matched}),
+	}, nil
+}
+
+func (r *fdbaseToolRegistry) execTableAggregate(ctx context.Context, inv conversations.ToolInvocation) (conversations.ToolResult, error) {
+	if r.deps.TablesStore == nil {
+		return conversations.ToolResult{IsError: true, Content: "tables store not configured"}, nil
+	}
+	var args struct {
+		TableID                string               `json:"table_id"`
+		GroupBy                string               `json:"group_by"`
+		Metric                 string               `json:"metric"`
+		MetricField            string               `json:"metric_field"`
+		Query                  string               `json:"query"`
+		Filters                []tables.QueryFilter `json:"filters"`
+		IncludeColumnSummaries *bool                `json:"include_column_summaries"`
+	}
+	_ = json.Unmarshal(inv.Arguments, &args)
+	target := strings.TrimSpace(args.TableID)
+	if target == "" {
+		return conversations.ToolResult{IsError: true, Content: "table_id is required"}, nil
+	}
+	spaceSlug := r.resolveSpaceSlug(ctx, inv)
+	tblSchema, err := r.deps.TablesStore.GetTableWithSchema(ctx, target)
+	if err != nil {
+		tblSchema, err = r.deps.TablesStore.GetTableBySlug(ctx, spaceSlug, target)
+		if err != nil {
+			return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+		}
+	}
+	if strings.TrimSpace(inv.SpaceID) != "" && tblSchema.Table.SpaceID != strings.TrimSpace(inv.SpaceID) {
+		return conversations.ToolResult{IsError: true, Content: "table does not belong to the active space"}, nil
+	}
+
+	includeSummaries := true
+	if args.IncludeColumnSummaries != nil {
+		includeSummaries = *args.IncludeColumnSummaries
+	}
+	res, err := r.deps.TablesStore.AggregateRecords(ctx, tblSchema.Table.ID, tables.AggregateInput{
+		GroupBy:                strings.TrimSpace(args.GroupBy),
+		Metric:                 strings.TrimSpace(args.Metric),
+		MetricField:            strings.TrimSpace(args.MetricField),
+		Search:                 strings.TrimSpace(args.Query),
+		Filters:                args.Filters,
+		IncludeColumnSummaries: includeSummaries,
+		CanViewSensitive:       false,
+	})
+	if err != nil {
+		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+	}
+
+	tableURI := fmt.Sprintf("fdb://%s/tables/table/%s", spaceSlug, tblSchema.Table.ID)
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "数据表 **%s** 汇总统计（共 %d 条记录）：\n", tblSchema.Table.Name, res.TotalCount)
+	if res.GroupBy != "" && len(res.Buckets) > 0 {
+		fmt.Fprintf(&sb, "- 按 `%s` 分组（%s）：\n", res.GroupBy, res.Metric)
+		for _, b := range res.Buckets {
+			if b.Sum != nil {
+				fmt.Fprintf(&sb, "  - %s: %d 条（sum=%.2f, avg=%.2f）\n", b.Key, b.Count, *b.Sum, *b.Avg)
+			} else {
+				fmt.Fprintf(&sb, "  - %s: %d 条\n", b.Key, b.Count)
+			}
+		}
+	}
+	if len(res.ColumnSummaries) > 0 {
+		sb.WriteString("- 数值列汇总：\n")
+		for _, f := range tblSchema.Fields {
+			if cs, ok := res.ColumnSummaries[f.FieldKey]; ok && cs.Sum != nil {
+				fmt.Fprintf(&sb, "  - %s (`%s`): sum=%.2f, avg=%.2f, min=%.2f, max=%.2f（非空 %d/%d）\n",
+					f.Name, f.FieldKey, *cs.Sum, *cs.Avg, *cs.Min, *cs.Max, cs.NonEmptyCount, cs.Count)
+			}
+		}
+	}
+	return conversations.ToolResult{
+		Content: strings.TrimSpace(sb.String()),
+		Citations: []conversations.CitationRef{
+			{URI: tableURI, Title: tblSchema.Table.Name, Kind: "table"},
+		},
+		Data: conversations.FormatJSON(res),
+	}, nil
+}
+
+func (r *fdbaseToolRegistry) execTableProposeUpsert(ctx context.Context, inv conversations.ToolInvocation) (conversations.ToolResult, error) {
+	if r.deps.TablesStore == nil {
+		return conversations.ToolResult{IsError: true, Content: "tables store not configured"}, nil
+	}
+	var args struct {
+		TableID string                 `json:"table_id"`
+		Summary string                 `json:"summary"`
+		Rows    []tables.BatchRowInput `json:"rows"`
+	}
+	if err := json.Unmarshal(inv.Arguments, &args); err != nil {
+		return conversations.ToolResult{IsError: true, Content: "invalid arguments: " + err.Error()}, nil
+	}
+	target := strings.TrimSpace(args.TableID)
+	if target == "" || len(args.Rows) == 0 {
+		return conversations.ToolResult{IsError: true, Content: "table_id and non-empty rows are required"}, nil
+	}
+
+	spaceSlug := r.resolveSpaceSlug(ctx, inv)
+	tblSchema, err := r.deps.TablesStore.GetTableWithSchema(ctx, target)
+	if err != nil {
+		tblSchema, err = r.deps.TablesStore.GetTableBySlug(ctx, spaceSlug, target)
+		if err != nil {
+			return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+		}
+	}
+	if strings.TrimSpace(inv.SpaceID) != "" && tblSchema.Table.SpaceID != strings.TrimSpace(inv.SpaceID) {
+		return conversations.ToolResult{IsError: true, Content: "table does not belong to the active space"}, nil
+	}
+
+	// Filter out sensitive columns from agent-proposed rows for defense in depth.
+	sensitiveKeys := make(map[string]struct{})
+	for _, f := range tblSchema.Fields {
+		if f.Sensitive {
+			sensitiveKeys[f.FieldKey] = struct{}{}
+		}
+	}
+	cleanRows := make([]tables.BatchRowInput, 0, len(args.Rows))
+	for _, row := range args.Rows {
+		cleanData := make(map[string]any, len(row.Data))
+		for k, v := range row.Data {
+			if _, blocked := sensitiveKeys[k]; blocked {
+				continue
+			}
+			cleanData[k] = v
+		}
+		if len(cleanData) == 0 {
+			continue
+		}
+		cleanRows = append(cleanRows, tables.BatchRowInput{
+			RecordID:            row.RecordID,
+			ExpectedDataVersion: row.ExpectedDataVersion,
+			Data:                cleanData,
+			CellSources:         row.CellSources,
+		})
+	}
+	if len(cleanRows) == 0 {
+		return conversations.ToolResult{IsError: true, Content: "no writable non-sensitive fields in proposed rows"}, nil
+	}
+
+	actor := tables.Actor{
+		Type:  tables.ActorAgent,
+		ID:    "ai-hub",
+		RunID: inv.RunID,
+	}
+	prop, err := r.deps.TablesStore.ProposeUpsertBatch(ctx, tblSchema.Table.ID, actor, cleanRows)
+	if err != nil {
+		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+	}
+
+	summaryText := strings.TrimSpace(args.Summary)
+	if summaryText == "" {
+		summaryText = fmt.Sprintf("AI Hub 暂存 %d 条变更提案", len(cleanRows))
+	}
+	_ = r.deps.TablesStore.SaveStagedBatch(ctx, tables.StagedBatchRecord{
+		ID:          prop.ProposalID,
+		TableID:     tblSchema.Table.ID,
+		SpaceID:     tblSchema.Table.SpaceID,
+		SummaryText: summaryText,
+		ExtractMode: "llm",
+		Rows:        cleanRows,
+		Proposal:    prop,
+		CreatedAt:   time.Now().UTC(),
+		ExpiresAt:   time.Now().UTC().Add(24 * time.Hour),
+	})
+
+	tableURI := fmt.Sprintf("fdb://%s/tables/table/%s", spaceSlug, tblSchema.Table.ID)
+	msg := fmt.Sprintf("已为数据表 **%s** 创建暂存 Diff 提案（`proposal_id=%s`）：共 %d 行（新增 %d / 更新 %d，异常格 %d 个）。请前往数据表审阅并一键落库。",
+		tblSchema.Table.Name, prop.ProposalID, prop.Summary.TotalRows, prop.Summary.InsertCount, prop.Summary.UpdateCount, prop.ExceptionCount)
+	return conversations.ToolResult{
+		Content: msg,
+		Citations: []conversations.CitationRef{
+			{URI: tableURI, Title: tblSchema.Table.Name, Kind: "table"},
+		},
+		Data: conversations.FormatJSON(prop),
 	}, nil
 }
 

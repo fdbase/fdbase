@@ -1,6 +1,175 @@
 {
   "components": {
     "schemas": {
+      "AIExtractSourceDoc": {
+        "additionalProperties": false,
+        "properties": {
+          "file_id": {
+            "type": "string"
+          },
+          "pages": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "rel_path": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "uri": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "AIExtractTableInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/AIExtractTableInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "file_paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "instructions": {
+            "type": "string"
+          },
+          "match_field_key": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "model_alias": {
+            "type": "string"
+          },
+          "query": {
+            "type": "string"
+          },
+          "raw_text": {
+            "type": "string"
+          },
+          "space_slug": {
+            "type": "string"
+          },
+          "target_fields": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "AIExtractTableOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/AIExtractTableOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "batch_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "exception_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "extract_mode": {
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ProposedRow"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "proposal_id": {
+            "type": "string"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/ProposedRow"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "source_documents": {
+            "items": {
+              "$ref": "#/components/schemas/AIExtractSourceDoc"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "summary": {
+            "$ref": "#/components/schemas/BatchProposalSummary"
+          },
+          "summary_text": {
+            "type": "string"
+          },
+          "table_id": {
+            "type": "string"
+          },
+          "total_changes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "batch_id",
+          "proposal_id",
+          "table_id",
+          "summary",
+          "rows",
+          "items",
+          "exception_count",
+          "total_changes",
+          "extract_mode",
+          "created_at"
+        ],
+        "type": "object"
+      },
       "APIToken": {
         "additionalProperties": false,
         "properties": {
@@ -593,6 +762,12 @@
               "null"
             ]
           },
+          "column_summaries": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ColumnSummary"
+            },
+            "type": "object"
+          },
           "group_by": {
             "type": "string"
           },
@@ -621,6 +796,51 @@
           "total_count",
           "buckets"
         ],
+        "type": "object"
+      },
+      "AggregateTablePostInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/AggregateTablePostInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "agg_fn": {
+            "type": "string"
+          },
+          "filter_conjunction": {
+            "type": "string"
+          },
+          "filters": {
+            "items": {
+              "$ref": "#/components/schemas/QueryFilter"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "group_by": {
+            "type": "string"
+          },
+          "include_column_summaries": {
+            "type": "boolean"
+          },
+          "metric": {
+            "type": "string"
+          },
+          "metric_field": {
+            "type": "string"
+          },
+          "search": {
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "AppContribution": {
@@ -1650,6 +1870,41 @@
         ],
         "type": "object"
       },
+      "BatchProposal": {
+        "additionalProperties": false,
+        "properties": {
+          "exception_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "proposal_id": {
+            "type": "string"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/ProposedRow"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "summary": {
+            "$ref": "#/components/schemas/BatchProposalSummary"
+          },
+          "table_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "proposal_id",
+          "table_id",
+          "summary",
+          "rows",
+          "exception_count"
+        ],
+        "type": "object"
+      },
       "BatchProposalSummary": {
         "additionalProperties": false,
         "properties": {
@@ -1989,6 +2244,133 @@
         },
         "type": "object"
       },
+      "BulkRecordsInput": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/BulkRecordsInput.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "patch": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "record_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "values_list": {
+            "items": {
+              "$ref": "#/components/schemas/BulkRowValue"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "type": "object"
+      },
+      "BulkRecordsResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/BulkRecordsResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "affected": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "batch_id": {
+            "type": "string"
+          },
+          "deleted": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "inserted": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "record_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "records": {
+            "items": {
+              "$ref": "#/components/schemas/Record"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "updated": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "batch_id",
+          "action",
+          "affected",
+          "inserted",
+          "updated",
+          "deleted",
+          "record_ids"
+        ],
+        "type": "object"
+      },
+      "BulkRowValue": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "expected_data_version": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "record_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "type": "object"
+      },
       "CapabilitiesOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -2278,6 +2660,15 @@
           "page": {
             "format": "int64",
             "type": "integer"
+          },
+          "snippet": {
+            "type": "string"
+          },
+          "source_title": {
+            "type": "string"
+          },
+          "source_uri": {
+            "type": "string"
           },
           "uri": {
             "type": "string"
@@ -2599,6 +2990,62 @@
           "node_id",
           "bus_connected",
           "nodes"
+        ],
+        "type": "object"
+      },
+      "ColumnSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "avg": {
+            "format": "double",
+            "type": "number"
+          },
+          "checked_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "empty_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "field_key": {
+            "type": "string"
+          },
+          "field_type": {
+            "type": "string"
+          },
+          "max": {
+            "format": "double",
+            "type": "number"
+          },
+          "min": {
+            "format": "double",
+            "type": "number"
+          },
+          "non_empty_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "percent_filled": {
+            "format": "double",
+            "type": "number"
+          },
+          "sum": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "field_key",
+          "field_type",
+          "count",
+          "non_empty_count",
+          "empty_count",
+          "percent_filled"
         ],
         "type": "object"
       },
@@ -4655,9 +5102,6 @@
             "type": "object"
           }
         },
-        "required": [
-          "data"
-        ],
         "type": "object"
       },
       "CreateTableViewInputBody": {
@@ -7092,6 +7536,118 @@
         ],
         "type": "object"
       },
+      "FormulaFunctionInfo": {
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "signature": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "signature",
+          "description"
+        ],
+        "type": "object"
+      },
+      "FormulaPreviewResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/FormulaPreviewResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "ast_nodes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "dependencies": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "error": {
+            "type": "string"
+          },
+          "functions": {
+            "items": {
+              "$ref": "#/components/schemas/FormulaFunctionInfo"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "max_ast_nodes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "samples": {
+            "items": {
+              "$ref": "#/components/schemas/FormulaSampleResult"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "valid": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "valid",
+          "max_ast_nodes",
+          "dependencies",
+          "functions",
+          "samples"
+        ],
+        "type": "object"
+      },
+      "FormulaSampleResult": {
+        "additionalProperties": false,
+        "properties": {
+          "auto_number": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "error": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "record_id": {
+            "type": "string"
+          },
+          "value": {}
+        },
+        "required": [
+          "record_id",
+          "auto_number",
+          "label",
+          "value"
+        ],
+        "type": "object"
+      },
       "GitIssueView": {
         "additionalProperties": false,
         "properties": {
@@ -8074,9 +8630,21 @@
               "null"
             ]
           },
+          "row_errors": {
+            "items": {
+              "$ref": "#/components/schemas/ImportRowError"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "skipped": {
             "format": "int64",
             "type": "integer"
+          },
+          "staged_proposal": {
+            "$ref": "#/components/schemas/BatchProposal"
           },
           "unmatched_columns": {
             "items": {
@@ -8278,6 +8846,32 @@
         "required": [
           "country_code",
           "imported"
+        ],
+        "type": "object"
+      },
+      "ImportRowError": {
+        "additionalProperties": false,
+        "properties": {
+          "column": {
+            "type": "string"
+          },
+          "field_key": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "raw_value": {
+            "type": "string"
+          },
+          "row": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "row",
+          "message"
         ],
         "type": "object"
       },
@@ -8841,6 +9435,65 @@
           "health_status",
           "rolled_back",
           "deployed_at"
+        ],
+        "type": "object"
+      },
+      "LinkCandidate": {
+        "additionalProperties": false,
+        "properties": {
+          "auto_number": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "display_title": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "subtitle": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "auto_number",
+          "display_title"
+        ],
+        "type": "object"
+      },
+      "LinkCandidatesResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/LinkCandidatesResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/LinkCandidate"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "target_table_id": {
+            "type": "string"
+          },
+          "target_table_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "target_table_id",
+          "target_table_name",
+          "items"
         ],
         "type": "object"
       },
@@ -11834,6 +12487,34 @@
         },
         "type": "object"
       },
+      "PreviewTableFormulaInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/PreviewTableFormulaInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "expression": {
+            "type": "string"
+          },
+          "field_key": {
+            "type": "string"
+          },
+          "sample_limit": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "expression"
+        ],
+        "type": "object"
+      },
       "ProbeDraftInput": {
         "additionalProperties": false,
         "properties": {
@@ -12890,6 +13571,9 @@
             "additionalProperties": {},
             "type": "object"
           },
+          "filter_conjunction": {
+            "type": "string"
+          },
           "filters": {
             "items": {
               "$ref": "#/components/schemas/QueryFilter"
@@ -12908,6 +13592,18 @@
             "default": 0,
             "format": "int64",
             "type": "integer"
+          },
+          "record_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "search": {
+            "type": "string"
           },
           "sort": {
             "items": {
@@ -13157,6 +13853,9 @@
         "additionalProperties": false,
         "properties": {
           "actor_id": {
+            "type": "string"
+          },
+          "actor_name": {
             "type": "string"
           },
           "actor_type": {
@@ -13429,6 +14128,61 @@
           "engine",
           "status",
           "models"
+        ],
+        "type": "object"
+      },
+      "ReorderTableFieldsInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ReorderTableFieldsInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "field_ids": {
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "field_ids"
+        ],
+        "type": "object"
+      },
+      "ReorderTableFieldsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ReorderTableFieldsOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Field"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
         ],
         "type": "object"
       },
@@ -16105,6 +16859,15 @@
       "Table": {
         "additionalProperties": false,
         "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/Table.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
           "approval_lock_fields": {
             "items": {
               "type": "string"
@@ -16831,6 +17594,9 @@
           "force": {
             "type": "boolean"
           },
+          "merge_options": {
+            "type": "boolean"
+          },
           "name": {
             "type": "string"
           },
@@ -17263,6 +18029,39 @@
         },
         "type": "object"
       },
+      "UpdateTableInput": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/UpdateTableInput.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "approval_lock_fields": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "description": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "primary_field_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "UpdateTableRecordInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -17303,6 +18102,35 @@
         "required": [
           "data"
         ],
+        "type": "object"
+      },
+      "UpdateViewInput": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/UpdateViewInput.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "config": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "position": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
         "type": "object"
       },
       "UpdateWorkflowInput": {
@@ -28560,6 +29388,55 @@
         "tags": [
           "Tables"
         ]
+      },
+      "patch": {
+        "operationId": "update-table",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateTableInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Table"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Update table name, description, primary field, or approval lock fields",
+        "tags": [
+          "Tables"
+        ]
       }
     },
     "/api/v1/tables/{id}/aggregate": {
@@ -28598,6 +29475,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "include_column_summaries",
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -28623,6 +29509,106 @@
           }
         },
         "summary": "Compute server-side group-by counts and numeric metrics (sum/avg/min/max) for Kanban, KPI, and charts",
+        "tags": [
+          "Tables"
+        ]
+      },
+      "post": {
+        "operationId": "aggregate-table-records-advanced",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AggregateTablePostInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AggregateResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Compute filtered group-by buckets and multi-column footer summaries in one pass",
+        "tags": [
+          "Tables"
+        ]
+      }
+    },
+    "/api/v1/tables/{id}/ai-extract": {
+      "post": {
+        "operationId": "ai-extract-table",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AIExtractTableInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIExtractTableOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Extract structured records from space documents or pasted text into a reviewable Staging Diff proposal",
         "tags": [
           "Tables"
         ]
@@ -28920,6 +29906,108 @@
         ]
       }
     },
+    "/api/v1/tables/{id}/fields/preview-formula": {
+      "post": {
+        "operationId": "preview-table-formula",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewTableFormulaInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FormulaPreviewResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Validate a formula expression in the sandbox and dry-run against real sample records",
+        "tags": [
+          "Tables"
+        ]
+      }
+    },
+    "/api/v1/tables/{id}/fields/reorder": {
+      "post": {
+        "operationId": "reorder-table-fields",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReorderTableFieldsInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReorderTableFieldsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Atomically reorder field column positions on a table",
+        "tags": [
+          "Tables"
+        ]
+      }
+    },
     "/api/v1/tables/{id}/fields/{field_id}": {
       "delete": {
         "operationId": "delete-table-field",
@@ -29194,6 +30282,73 @@
         ]
       }
     },
+    "/api/v1/tables/{id}/link-candidates": {
+      "get": {
+        "operationId": "search-table-link-candidates",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "field_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 25,
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkCandidatesResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Search human-readable candidate target records for a link/relation column",
+        "tags": [
+          "Tables"
+        ]
+      }
+    },
     "/api/v1/tables/{id}/records": {
       "get": {
         "operationId": "list-table-records",
@@ -29299,6 +30454,57 @@
           }
         },
         "summary": "Create a new record with atomic auto_number and formula recalculation",
+        "tags": [
+          "Tables"
+        ]
+      }
+    },
+    "/api/v1/tables/{id}/records/bulk": {
+      "post": {
+        "operationId": "bulk-table-records",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkRecordsInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkRecordsResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Atomically update, soft-delete, or duplicate multiple records under one undoable batch_id",
         "tags": [
           "Tables"
         ]
@@ -29508,6 +30714,55 @@
         ]
       }
     },
+    "/api/v1/tables/{id}/records/{record_id}/duplicate": {
+      "post": {
+        "operationId": "duplicate-table-record",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "record_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Record"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Duplicate an active table record with a fresh auto_number and recalculated formulas",
+        "tags": [
+          "Tables"
+        ]
+      }
+    },
     "/api/v1/tables/{id}/revisions": {
       "get": {
         "operationId": "list-table-revisions",
@@ -29561,7 +30816,7 @@
             "description": "Error"
           }
         },
-        "summary": "List record change revisions for a table or specific record",
+        "summary": "List record change revisions with actor display names and server-side sensitive stripping",
         "tags": [
           "Tables"
         ]
@@ -29612,7 +30867,113 @@
             "description": "Error"
           }
         },
-        "summary": "Create a saved view (grid, kanban, calendar, form) on a table",
+        "summary": "Create a saved view (grid, kanban, calendar, gallery, form) on a table",
+        "tags": [
+          "Tables"
+        ]
+      }
+    },
+    "/api/v1/tables/{id}/views/{view_id}": {
+      "delete": {
+        "operationId": "delete-table-view",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "view_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletedOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Delete a saved view (protected when it is the last remaining view)",
+        "tags": [
+          "Tables"
+        ]
+      },
+      "patch": {
+        "operationId": "update-table-view",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "view_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateViewInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/View"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Update a saved view's name, kind, configuration, or position",
         "tags": [
           "Tables"
         ]

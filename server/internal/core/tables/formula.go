@@ -6,8 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sort"
 	"strconv"
 	"strings"
+	"time"
+	"unicode/utf8"
 
 	"github.com/expr-lang/expr"
 	"github.com/expr-lang/expr/ast"
@@ -52,13 +55,67 @@ var allowedFormulaFunctions = map[string]struct{}{
 	"FX":       {},
 	"ROUND":    {},
 	"ABS":      {},
+	"CEIL":     {},
+	"FLOOR":    {},
 	"MIN":      {},
 	"MAX":      {},
 	"IF":       {},
 	"COALESCE": {},
 	"SUM":      {},
 	"AVG":      {},
+	"COUNT":    {},
+	"EMPTY":    {},
 	"CONCAT":   {},
+	"LEN":      {},
+	"UPPER":    {},
+	"LOWER":    {},
+	"TRIM":     {},
+	"CONTAINS": {},
+	"REPLACE":  {},
+	"LEFT":     {},
+	"RIGHT":    {},
+	"TODAY":    {},
+	"NOW":      {},
+	"DATEDIFF": {},
+	"DATEADD":  {},
+	"YEAR":     {},
+	"MONTH":    {},
+	"DAY":      {},
+}
+
+// FormulaFunctionsCatalog returns metadata for all whitelisted formula sandbox functions.
+func FormulaFunctionsCatalog() []FormulaFunctionInfo {
+	return []FormulaFunctionInfo{
+		{Name: "FX", Signature: "FX(amount, from, to[, lockDate])", Description: "Convert currency using spot or lock-date FX rate", Category: "finance"},
+		{Name: "ROUND", Signature: "ROUND(num[, places])", Description: "Round number to decimal places", Category: "math"},
+		{Name: "ABS", Signature: "ABS(num)", Description: "Absolute value", Category: "math"},
+		{Name: "CEIL", Signature: "CEIL(num)", Description: "Round up to nearest integer", Category: "math"},
+		{Name: "FLOOR", Signature: "FLOOR(num)", Description: "Round down to nearest integer", Category: "math"},
+		{Name: "MIN", Signature: "MIN(a, b, ...)", Description: "Minimum numeric value", Category: "math"},
+		{Name: "MAX", Signature: "MAX(a, b, ...)", Description: "Maximum numeric value", Category: "math"},
+		{Name: "SUM", Signature: "SUM(a, b, ...)", Description: "Sum of numbers or numeric array", Category: "math"},
+		{Name: "AVG", Signature: "AVG(a, b, ...)", Description: "Average of numbers or numeric array", Category: "math"},
+		{Name: "COUNT", Signature: "COUNT(a, ...)", Description: "Count of non-empty values or array items", Category: "logic"},
+		{Name: "IF", Signature: "IF(cond, thenVal, elseVal)", Description: "Conditional branch", Category: "logic"},
+		{Name: "COALESCE", Signature: "COALESCE(a, b, ...)", Description: "First non-empty value", Category: "logic"},
+		{Name: "EMPTY", Signature: "EMPTY(val)", Description: "True if value is nil, empty string, or empty array", Category: "logic"},
+		{Name: "CONCAT", Signature: "CONCAT(a, b, ...)", Description: "Concatenate values into a string", Category: "text"},
+		{Name: "LEN", Signature: "LEN(val)", Description: "Character length of string or element count of array", Category: "text"},
+		{Name: "UPPER", Signature: "UPPER(str)", Description: "Convert string to uppercase", Category: "text"},
+		{Name: "LOWER", Signature: "LOWER(str)", Description: "Convert string to lowercase", Category: "text"},
+		{Name: "TRIM", Signature: "TRIM(str)", Description: "Trim surrounding whitespace", Category: "text"},
+		{Name: "CONTAINS", Signature: "CONTAINS(haystack, needle)", Description: "Case-insensitive substring or array membership check", Category: "text"},
+		{Name: "REPLACE", Signature: "REPLACE(str, old, new)", Description: "Replace all occurrences of old with new", Category: "text"},
+		{Name: "LEFT", Signature: "LEFT(str, n)", Description: "First n characters of string", Category: "text"},
+		{Name: "RIGHT", Signature: "RIGHT(str, n)", Description: "Last n characters of string", Category: "text"},
+		{Name: "TODAY", Signature: "TODAY()", Description: "Current UTC date (YYYY-MM-DD)", Category: "date"},
+		{Name: "NOW", Signature: "NOW()", Description: "Current UTC timestamp (RFC3339)", Category: "date"},
+		{Name: "DATEDIFF", Signature: "DATEDIFF(start, end[, unit])", Description: "Date difference (days/hours/months/years)", Category: "date"},
+		{Name: "DATEADD", Signature: "DATEADD(date, amount[, unit])", Description: "Add days/months/years to a date", Category: "date"},
+		{Name: "YEAR", Signature: "YEAR(date)", Description: "Extract 4-digit year", Category: "date"},
+		{Name: "MONTH", Signature: "MONTH(date)", Description: "Extract month (1-12)", Category: "date"},
+		{Name: "DAY", Signature: "DAY(date)", Description: "Extract day of month (1-31)", Category: "date"},
+	}
 }
 
 // astNodeCounter counts AST nodes and enforces strict formula sandbox rules:
@@ -113,35 +170,54 @@ var formulaBuiltinNames = map[string]struct{}{
 	"FX":       {},
 	"ROUND":    {},
 	"ABS":      {},
+	"CEIL":     {},
+	"FLOOR":    {},
 	"MIN":      {},
 	"MAX":      {},
 	"IF":       {},
 	"COALESCE": {},
 	"SUM":      {},
 	"AVG":      {},
+	"COUNT":    {},
+	"EMPTY":    {},
 	"CONCAT":   {},
+	"LEN":      {},
+	"UPPER":    {},
+	"LOWER":    {},
+	"TRIM":     {},
+	"CONTAINS": {},
+	"REPLACE":  {},
+	"LEFT":     {},
+	"RIGHT":    {},
+	"TODAY":    {},
+	"NOW":      {},
+	"DATEDIFF": {},
+	"DATEADD":  {},
+	"YEAR":     {},
+	"MONTH":    {},
+	"DAY":      {},
 	"true":     {},
 	"false":    {},
 	"nil":      {},
 }
 
-// ExtractExpressionIdentifiers parses an expression and returns all non-builtin identifier names.
-func ExtractExpressionIdentifiers(expression string) ([]string, error) {
+// InspectExpression parses an expression, enforces sandbox rules, and returns AST node count and referenced identifiers.
+func InspectExpression(expression string) (int, []string, error) {
 	trimmed := strings.TrimSpace(expression)
 	if trimmed == "" {
-		return []string{}, nil
+		return 0, []string{}, fmt.Errorf("%w: empty expression", ErrFormulaInvalid)
 	}
 	tree, err := parser.Parse(trimmed)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrFormulaInvalid, err)
+		return 0, nil, fmt.Errorf("%w: %v", ErrFormulaInvalid, err)
 	}
 	counter := &astNodeCounter{}
 	ast.Walk(&tree.Node, counter)
 	if counter.forbidden != "" {
-		return nil, fmt.Errorf("%w: %s is forbidden in formula sandbox", ErrFormulaInvalid, counter.forbidden)
+		return counter.count, nil, fmt.Errorf("%w: %s is forbidden in formula sandbox", ErrFormulaInvalid, counter.forbidden)
 	}
 	if counter.count > MaxFormulaASTNodes {
-		return nil, fmt.Errorf("%w: %d nodes > max %d", ErrFormulaTooComplex, counter.count, MaxFormulaASTNodes)
+		return counter.count, nil, fmt.Errorf("%w: %d nodes > max %d", ErrFormulaTooComplex, counter.count, MaxFormulaASTNodes)
 	}
 
 	collector := &astIdentCollector{idents: make(map[string]struct{})}
@@ -153,7 +229,18 @@ func ExtractExpressionIdentifiers(expression string) ([]string, error) {
 		}
 		out = append(out, ident)
 	}
-	return out, nil
+	sort.Strings(out)
+	return counter.count, out, nil
+}
+
+// ExtractExpressionIdentifiers parses an expression and returns all non-builtin identifier names.
+func ExtractExpressionIdentifiers(expression string) ([]string, error) {
+	trimmed := strings.TrimSpace(expression)
+	if trimmed == "" {
+		return []string{}, nil
+	}
+	_, idents, err := InspectExpression(trimmed)
+	return idents, err
 }
 
 // Compile compiles a formula expression with all default builtins disabled, AST node cap <= 200,
@@ -556,7 +643,306 @@ func (e *FormulaEngine) functionOptions() []expr.Option {
 			}
 			return sb.String(), nil
 		}),
+		expr.Function("CEIL", func(params ...any) (any, error) {
+			if len(params) != 1 {
+				return nil, fmt.Errorf("CEIL expects 1 argument")
+			}
+			if params[0] == nil {
+				return 0.0, nil
+			}
+			val, ok := toFloat64(params[0])
+			if !ok {
+				return nil, fmt.Errorf("CEIL value must be numeric")
+			}
+			return math.Ceil(val), nil
+		}),
+		expr.Function("FLOOR", func(params ...any) (any, error) {
+			if len(params) != 1 {
+				return nil, fmt.Errorf("FLOOR expects 1 argument")
+			}
+			if params[0] == nil {
+				return 0.0, nil
+			}
+			val, ok := toFloat64(params[0])
+			if !ok {
+				return nil, fmt.Errorf("FLOOR value must be numeric")
+			}
+			return math.Floor(val), nil
+		}),
+		expr.Function("COUNT", func(params ...any) (any, error) {
+			var count int
+			for _, p := range params {
+				if p == nil {
+					continue
+				}
+				switch v := p.(type) {
+				case []any:
+					for _, elem := range v {
+						if !isCellValueEmpty(elem) {
+							count++
+						}
+					}
+				case []string:
+					for _, elem := range v {
+						if strings.TrimSpace(elem) != "" {
+							count++
+						}
+					}
+				default:
+					if !isCellValueEmpty(v) {
+						count++
+					}
+				}
+			}
+			return count, nil
+		}),
+		expr.Function("EMPTY", func(params ...any) (any, error) {
+			if len(params) != 1 {
+				return nil, fmt.Errorf("EMPTY expects 1 argument")
+			}
+			return isCellValueEmpty(params[0]), nil
+		}),
+		expr.Function("LEN", func(params ...any) (any, error) {
+			if len(params) != 1 {
+				return nil, fmt.Errorf("LEN expects 1 argument")
+			}
+			if params[0] == nil {
+				return 0, nil
+			}
+			switch v := params[0].(type) {
+			case string:
+				return utf8.RuneCountInString(v), nil
+			case []any:
+				return len(v), nil
+			case []string:
+				return len(v), nil
+			default:
+				return utf8.RuneCountInString(toStringVal(v)), nil
+			}
+		}),
+		expr.Function("UPPER", func(params ...any) (any, error) {
+			if len(params) != 1 {
+				return nil, fmt.Errorf("UPPER expects 1 argument")
+			}
+			return strings.ToUpper(toStringVal(params[0])), nil
+		}),
+		expr.Function("LOWER", func(params ...any) (any, error) {
+			if len(params) != 1 {
+				return nil, fmt.Errorf("LOWER expects 1 argument")
+			}
+			return strings.ToLower(toStringVal(params[0])), nil
+		}),
+		expr.Function("TRIM", func(params ...any) (any, error) {
+			if len(params) != 1 {
+				return nil, fmt.Errorf("TRIM expects 1 argument")
+			}
+			return strings.TrimSpace(toStringVal(params[0])), nil
+		}),
+		expr.Function("CONTAINS", func(params ...any) (any, error) {
+			if len(params) != 2 {
+				return nil, fmt.Errorf("CONTAINS expects 2 arguments (haystack, needle)")
+			}
+			needle := strings.ToLower(strings.TrimSpace(toStringVal(params[1])))
+			if needle == "" {
+				return true, nil
+			}
+			switch h := params[0].(type) {
+			case nil:
+				return false, nil
+			case []any:
+				for _, elem := range h {
+					if strings.Contains(strings.ToLower(toStringVal(elem)), needle) {
+						return true, nil
+					}
+				}
+				return false, nil
+			case []string:
+				for _, elem := range h {
+					if strings.Contains(strings.ToLower(elem), needle) {
+						return true, nil
+					}
+				}
+				return false, nil
+			default:
+				return strings.Contains(strings.ToLower(toStringVal(h)), needle), nil
+			}
+		}),
+		expr.Function("REPLACE", func(params ...any) (any, error) {
+			if len(params) != 3 {
+				return nil, fmt.Errorf("REPLACE expects 3 arguments (str, old, new)")
+			}
+			return strings.ReplaceAll(toStringVal(params[0]), toStringVal(params[1]), toStringVal(params[2])), nil
+		}),
+		expr.Function("LEFT", func(params ...any) (any, error) {
+			if len(params) != 2 {
+				return nil, fmt.Errorf("LEFT expects 2 arguments (str, n)")
+			}
+			n, ok := toFloat64(params[1])
+			if !ok {
+				return nil, fmt.Errorf("LEFT count must be numeric")
+			}
+			count := int(n)
+			if count <= 0 {
+				return "", nil
+			}
+			runes := []rune(toStringVal(params[0]))
+			if count >= len(runes) {
+				return string(runes), nil
+			}
+			return string(runes[:count]), nil
+		}),
+		expr.Function("RIGHT", func(params ...any) (any, error) {
+			if len(params) != 2 {
+				return nil, fmt.Errorf("RIGHT expects 2 arguments (str, n)")
+			}
+			n, ok := toFloat64(params[1])
+			if !ok {
+				return nil, fmt.Errorf("RIGHT count must be numeric")
+			}
+			count := int(n)
+			if count <= 0 {
+				return "", nil
+			}
+			runes := []rune(toStringVal(params[0]))
+			if count >= len(runes) {
+				return string(runes), nil
+			}
+			return string(runes[len(runes)-count:]), nil
+		}),
+		expr.Function("TODAY", func(params ...any) (any, error) {
+			if len(params) != 0 {
+				return nil, fmt.Errorf("TODAY expects 0 arguments")
+			}
+			return time.Now().UTC().Format("2006-01-02"), nil
+		}),
+		expr.Function("NOW", func(params ...any) (any, error) {
+			if len(params) != 0 {
+				return nil, fmt.Errorf("NOW expects 0 arguments")
+			}
+			return time.Now().UTC().Format(time.RFC3339), nil
+		}),
+		expr.Function("DATEDIFF", func(params ...any) (any, error) {
+			if len(params) < 2 || len(params) > 3 {
+				return nil, fmt.Errorf("DATEDIFF expects 2 or 3 arguments (start, end[, unit])")
+			}
+			if params[0] == nil || params[1] == nil {
+				return nil, nil
+			}
+			t1, ok1 := parseFormulaTime(params[0])
+			t2, ok2 := parseFormulaTime(params[1])
+			if !ok1 || !ok2 {
+				return nil, fmt.Errorf("DATEDIFF requires valid ISO date strings")
+			}
+			unit := "days"
+			if len(params) == 3 && params[2] != nil {
+				unit = strings.ToLower(strings.TrimSpace(toStringVal(params[2])))
+			}
+			diff := t2.Sub(t1)
+			switch unit {
+			case "hours", "hour", "h":
+				return math.Round(diff.Hours()*100) / 100, nil
+			case "months", "month", "m":
+				return float64((t2.Year()-t1.Year())*12 + int(t2.Month()-t1.Month())), nil
+			case "years", "year", "y":
+				return float64(t2.Year() - t1.Year()), nil
+			default:
+				return math.Round((diff.Hours()/24.0)*100) / 100, nil
+			}
+		}),
+		expr.Function("DATEADD", func(params ...any) (any, error) {
+			if len(params) < 2 || len(params) > 3 {
+				return nil, fmt.Errorf("DATEADD expects 2 or 3 arguments (date, amount[, unit])")
+			}
+			if params[0] == nil {
+				return nil, nil
+			}
+			t, ok := parseFormulaTime(params[0])
+			if !ok {
+				return nil, fmt.Errorf("DATEADD requires a valid ISO date string")
+			}
+			amt, ok := toFloat64(params[1])
+			if !ok {
+				return nil, fmt.Errorf("DATEADD amount must be numeric")
+			}
+			unit := "days"
+			if len(params) == 3 && params[2] != nil {
+				unit = strings.ToLower(strings.TrimSpace(toStringVal(params[2])))
+			}
+			var out time.Time
+			switch unit {
+			case "months", "month", "m":
+				out = t.AddDate(0, int(amt), 0)
+			case "years", "year", "y":
+				out = t.AddDate(int(amt), 0, 0)
+			case "hours", "hour", "h":
+				out = t.Add(time.Duration(amt) * time.Hour)
+			default:
+				out = t.AddDate(0, 0, int(amt))
+			}
+			if len(strings.TrimSpace(toStringVal(params[0]))) <= 10 && unit != "hours" && unit != "hour" && unit != "h" {
+				return out.UTC().Format("2006-01-02"), nil
+			}
+			return out.UTC().Format(time.RFC3339), nil
+		}),
+		expr.Function("YEAR", func(params ...any) (any, error) {
+			if len(params) != 1 {
+				return nil, fmt.Errorf("YEAR expects 1 argument")
+			}
+			if params[0] == nil {
+				return nil, nil
+			}
+			t, ok := parseFormulaTime(params[0])
+			if !ok {
+				return nil, fmt.Errorf("YEAR requires a valid ISO date string")
+			}
+			return t.Year(), nil
+		}),
+		expr.Function("MONTH", func(params ...any) (any, error) {
+			if len(params) != 1 {
+				return nil, fmt.Errorf("MONTH expects 1 argument")
+			}
+			if params[0] == nil {
+				return nil, nil
+			}
+			t, ok := parseFormulaTime(params[0])
+			if !ok {
+				return nil, fmt.Errorf("MONTH requires a valid ISO date string")
+			}
+			return int(t.Month()), nil
+		}),
+		expr.Function("DAY", func(params ...any) (any, error) {
+			if len(params) != 1 {
+				return nil, fmt.Errorf("DAY expects 1 argument")
+			}
+			if params[0] == nil {
+				return nil, nil
+			}
+			t, ok := parseFormulaTime(params[0])
+			if !ok {
+				return nil, fmt.Errorf("DAY requires a valid ISO date string")
+			}
+			return t.Day(), nil
+		}),
 	}
+}
+
+func parseFormulaTime(raw any) (time.Time, bool) {
+	s := strings.TrimSpace(toStringVal(raw))
+	if s == "" {
+		return time.Time{}, false
+	}
+	for _, layout := range []string{
+		time.RFC3339Nano,
+		time.RFC3339,
+		"2006-01-02 15:04:05",
+		"2006-01-02 15:04",
+		"2006-01-02",
+	} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.UTC(), true
+		}
+	}
+	return time.Time{}, false
 }
 
 func flattenNumericArgs(params []any) []float64 {
@@ -989,4 +1375,179 @@ func (s *Store) loadLookupValues(
 		}
 	}
 	return result, nil
+}
+
+// PreviewFormula validates a formula expression against the table's schema (syntax, AST cap, cycle check,
+// sensitive-field guard) and dry-runs it against up to sampleLimit real active records.
+func (s *Store) PreviewFormula(
+	ctx context.Context,
+	tableID, expression, fieldKey string,
+	sampleLimit int,
+	canViewSensitive bool,
+) (FormulaPreviewResult, error) {
+	res := FormulaPreviewResult{
+		Valid:        false,
+		MaxASTNodes:  MaxFormulaASTNodes,
+		Dependencies: []string{},
+		Functions:    FormulaFunctionsCatalog(),
+		Samples:      []FormulaSampleResult{},
+	}
+	if s.pooled == nil {
+		return res, fmt.Errorf("%w: database pool is nil", ErrInvalid)
+	}
+	schema, err := s.GetTableWithSchema(ctx, tableID)
+	if err != nil {
+		return res, err
+	}
+
+	exprStr := strings.TrimSpace(expression)
+	astNodes, idents, inspectErr := InspectExpression(exprStr)
+	res.ASTNodes = astNodes
+	if inspectErr != nil {
+		res.Error = inspectErr.Error()
+		return res, nil
+	}
+
+	byKey := make(map[string]Field, len(schema.Fields))
+	byName := make(map[string]Field, len(schema.Fields))
+	for _, f := range schema.Fields {
+		byKey[f.FieldKey] = f
+		if f.Name != "" {
+			if _, exists := byName[f.Name]; !exists {
+				byName[f.Name] = f
+			}
+		}
+	}
+
+	resolvedDeps := make([]string, 0, len(idents))
+	depSeen := make(map[string]struct{})
+	for _, ident := range idents {
+		if ident == "auto_number" {
+			continue
+		}
+		var matched *Field
+		if f, ok := byKey[ident]; ok {
+			fc := f
+			matched = &fc
+		} else if f, ok := byName[ident]; ok {
+			fc := f
+			matched = &fc
+		} else if strings.HasSuffix(ident, "_currency") {
+			base := strings.TrimSuffix(ident, "_currency")
+			if f, ok := byKey[base]; ok && f.Type == FieldTypeCurrency {
+				fc := f
+				matched = &fc
+			}
+		}
+		if matched != nil {
+			if matched.Sensitive && !canViewSensitive {
+				res.Error = fmt.Sprintf("cannot reference sensitive field %q", matched.FieldKey)
+				return res, nil
+			}
+			if _, dup := depSeen[matched.FieldKey]; !dup {
+				depSeen[matched.FieldKey] = struct{}{}
+				resolvedDeps = append(resolvedDeps, matched.FieldKey)
+			}
+		}
+	}
+	res.Dependencies = resolvedDeps
+
+	prog, compileErr := s.formula.Compile(exprStr)
+	if compileErr != nil {
+		res.Error = compileErr.Error()
+		return res, nil
+	}
+
+	// Simulate schema with this candidate formula to catch direct/indirect cycles.
+	candidateKey := strings.TrimSpace(fieldKey)
+	if candidateKey == "" {
+		candidateKey = "__preview_formula__"
+	}
+	simFields := make([]Field, 0, len(schema.Fields)+1)
+	replaced := false
+	for _, f := range schema.Fields {
+		if f.FieldKey == candidateKey {
+			fc := f
+			fc.Type = FieldTypeFormula
+			opts := cloneMap(f.Options)
+			opts["expression"] = exprStr
+			fc.Options = opts
+			simFields = append(simFields, fc)
+			replaced = true
+		} else {
+			simFields = append(simFields, f)
+		}
+	}
+	if !replaced {
+		simFields = append(simFields, Field{
+			FieldKey: candidateKey,
+			Name:     candidateKey,
+			Type:     FieldTypeFormula,
+			Options:  map[string]any{"expression": exprStr},
+		})
+	}
+	if _, _, cycleErr := s.formula.ValidateAndSortComputedFields(simFields); cycleErr != nil {
+		res.Error = cycleErr.Error()
+		return res, nil
+	}
+
+	res.Valid = true
+
+	if sampleLimit <= 0 {
+		sampleLimit = 5
+	}
+	if sampleLimit > 10 {
+		sampleLimit = 10
+	}
+
+	qRes, err := s.QueryRecords(ctx, schema.Table.ID, QueryRecordsInput{
+		Limit:            sampleLimit,
+		Offset:           0,
+		CanViewSensitive: canViewSensitive,
+		Sorts:            []QuerySort{{Field: "auto_number", Desc: false}},
+	})
+	if err != nil {
+		return res, err
+	}
+
+	primaryKey := primaryDisplayFieldKey(schema.Table, schema.Fields)
+	samples := make([]FormulaSampleResult, 0, len(qRes.Items))
+	for _, rec := range qRes.Items {
+		label := fmt.Sprintf("#%d", rec.AutoNumber)
+		if primaryKey != "" {
+			if raw, ok := rec.Data[primaryKey]; ok && !isCellValueEmpty(raw) {
+				label = fmt.Sprintf("#%d · %s", rec.AutoNumber, toStringVal(raw))
+			}
+		}
+		env := BuildEvalEnv(schema.Fields, rec.AutoNumber, rec.Data, rec.Computed)
+		val, runErr := s.formula.RunProgram(prog, env)
+		sample := FormulaSampleResult{
+			RecordID:   rec.ID,
+			AutoNumber: rec.AutoNumber,
+			Label:      label,
+			Value:      val,
+		}
+		if runErr != nil {
+			sample.Error = runErr.Error()
+		}
+		samples = append(samples, sample)
+	}
+	res.Samples = samples
+	return res, nil
+}
+
+func primaryDisplayFieldKey(tbl Table, fields []Field) string {
+	if tbl.PrimaryFieldID != "" {
+		for _, f := range fields {
+			if f.ID == tbl.PrimaryFieldID && !f.Sensitive {
+				return f.FieldKey
+			}
+		}
+	}
+	for _, f := range fields {
+		if !f.Sensitive && f.Type != FieldTypeAutoNumber && !IsComputedFieldType(f.Type) {
+			return f.FieldKey
+		}
+	}
+	return ""
 }

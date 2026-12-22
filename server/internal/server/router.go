@@ -343,6 +343,8 @@ func NewRouter(deps Dependencies) (chi.Router, huma.API) {
 	mountStreamingRoute(http.MethodGet, "/api/v1/spaces/{slug}/download", handleSpaceDownload(deps))
 	mountStreamingRoute(http.MethodGet, "/api/v1/tables/{id}/export.xlsx", handleTableExportXLSX(deps))
 	mountStreamingRoute(http.MethodGet, "/api/v1/tables/{id}/export/csv", handleTableExportCSV(deps))
+	mountStreamingRoute(http.MethodPost, "/api/v1/tables/{id}/import/preview", handleTableImportPreview(deps))
+	mountStreamingRoute(http.MethodPost, "/api/v1/tables/{id}/import/commit", handleTableImportCommit(deps, proposals))
 	mountStreamingRoute(http.MethodGet, "/api/v1/ops/support-bundle", handleSupportBundleDownload(deps))
 	mountStreamingRoute(http.MethodPost, "/api/v1/spaces/{slug}/sqpkg/export", handleSQPKGExport(deps))
 	mountStreamingRoute(http.MethodPost, "/api/v1/spaces/{slug}/sqpkg/import", handleSQPKGImport(deps))

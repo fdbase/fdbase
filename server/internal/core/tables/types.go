@@ -10,16 +10,20 @@ import (
 	"time"
 )
 
-// Supported field types (14 core business types + attachment).
+// Supported field types (core business types + rich display & relation types).
 const (
 	FieldTypeText         = "text"
+	FieldTypeLongText     = "long_text"
 	FieldTypeNumber       = "number"
 	FieldTypeCurrency     = "currency"
 	FieldTypePercent      = "percent"
 	FieldTypeDate         = "date"
+	FieldTypeDateTime     = "datetime"
 	FieldTypeCheckbox     = "checkbox"
 	FieldTypeSingleSelect = "single_select"
 	FieldTypeMultiSelect  = "multi_select"
+	FieldTypeURL          = "url"
+	FieldTypeEmail        = "email"
 	FieldTypeUser         = "user"
 	FieldTypeAttachment   = "attachment"
 	FieldTypeAutoNumber   = "auto_number"
@@ -30,11 +34,12 @@ const (
 	FieldTypeAI           = "ai"
 )
 
-// Supported table view kinds (matches 0004_kernel_tables.sql CHECK constraint).
+// Supported table view kinds (matches 0008_tables_100x_views_and_staging.sql CHECK constraint).
 const (
 	ViewKindGrid     = "grid"
 	ViewKindKanban   = "kanban"
 	ViewKindCalendar = "calendar"
+	ViewKindGallery  = "gallery"
 	ViewKindForm     = "form"
 )
 
@@ -95,13 +100,17 @@ var (
 	tableSlugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
 	validFieldTypes  = map[string]struct{}{
 		FieldTypeText:         {},
+		FieldTypeLongText:     {},
 		FieldTypeNumber:       {},
 		FieldTypeCurrency:     {},
 		FieldTypePercent:      {},
 		FieldTypeDate:         {},
+		FieldTypeDateTime:     {},
 		FieldTypeCheckbox:     {},
 		FieldTypeSingleSelect: {},
 		FieldTypeMultiSelect:  {},
+		FieldTypeURL:          {},
+		FieldTypeEmail:        {},
 		FieldTypeUser:         {},
 		FieldTypeAttachment:   {},
 		FieldTypeAutoNumber:   {},
@@ -115,13 +124,27 @@ var (
 		ViewKindGrid:     {},
 		ViewKindKanban:   {},
 		ViewKindCalendar: {},
+		ViewKindGallery:  {},
 		ViewKindForm:     {},
 	}
 )
 
-// IsValidFieldType reports whether t is one of the supported table field types.
+// NormalizeFieldType canonicalizes friendly client aliases (e.g. "relation" -> "link", "select" -> "single_select").
+func NormalizeFieldType(t string) string {
+	n := strings.ToLower(strings.TrimSpace(t))
+	switch n {
+	case "relation":
+		return FieldTypeLink
+	case "select":
+		return FieldTypeSingleSelect
+	default:
+		return n
+	}
+}
+
+// IsValidFieldType reports whether t is one of the supported table field types (including canonicalized aliases).
 func IsValidFieldType(t string) bool {
-	_, ok := validFieldTypes[t]
+	_, ok := validFieldTypes[NormalizeFieldType(t)]
 	return ok
 }
 
@@ -220,12 +243,38 @@ type TableWithSchema struct {
 
 // CellSource captures cell-level provenance for AI extraction and cross-language verification.
 type CellSource struct {
-	URI        string    `json:"uri,omitempty"`
-	FileID     string    `json:"file_id,omitempty"`
-	Page       int       `json:"page,omitempty"`
-	BBox       []float64 `json:"bbox,omitempty"`
-	Confidence float64   `json:"confidence,omitempty"`
-	Anchor     string    `json:"anchor,omitempty"`
+	URI         string    `json:"uri,omitempty"`
+	SourceURI   string    `json:"source_uri,omitempty"`
+	FileID      string    `json:"file_id,omitempty"`
+	SourceTitle string    `json:"source_title,omitempty"`
+	Page        int       `json:"page,omitempty"`
+	BBox        []float64 `json:"bbox,omitempty"`
+	Confidence  float64   `json:"confidence,omitempty"`
+	Anchor      string    `json:"anchor,omitempty"`
+	Snippet     string    `json:"snippet,omitempty"`
+}
+
+// NormalizeCellSource harmonizes canonical uri/anchor with friendly source_uri/snippet aliases.
+func NormalizeCellSource(src CellSource) CellSource {
+	uri := strings.TrimSpace(src.URI)
+	if uri == "" {
+		uri = strings.TrimSpace(src.SourceURI)
+	}
+	if uri != "" {
+		src.URI = uri
+		src.SourceURI = uri
+	}
+	anchor := strings.TrimSpace(src.Anchor)
+	if anchor == "" {
+		anchor = strings.TrimSpace(src.Snippet)
+	}
+	if anchor != "" {
+		src.Anchor = anchor
+		src.Snippet = anchor
+	}
+	src.FileID = strings.TrimSpace(src.FileID)
+	src.SourceTitle = strings.TrimSpace(src.SourceTitle)
+	return src
 }
 
 // Record maps to the `table_records` kernel table.
@@ -260,6 +309,7 @@ type RecordRevision struct {
 	AfterDiff   map[string]any `json:"after_diff"`
 	ActorType   string         `json:"actor_type"`
 	ActorID     string         `json:"actor_id"`
+	ActorName   string         `json:"actor_name,omitempty"`
 	CreatedAt   time.Time      `json:"created_at"`
 }
 
@@ -353,9 +403,26 @@ type UpdateFieldInput struct {
 	Type          *string        `json:"type,omitempty"`
 	AIBlockPreset *string        `json:"ai_block_preset,omitempty"`
 	Options       map[string]any `json:"options,omitempty"`
+	MergeOptions  bool           `json:"merge_options,omitempty"`
 	Position      *int           `json:"position,omitempty"`
 	Sensitive     *bool          `json:"sensitive,omitempty"`
 	Force         bool           `json:"force,omitempty"`
+}
+
+// UpdateTableInput configures UpdateTable.
+type UpdateTableInput struct {
+	Name               *string  `json:"name,omitempty"`
+	Description        *string  `json:"description,omitempty"`
+	PrimaryFieldID     *string  `json:"primary_field_id,omitempty"`
+	ApprovalLockFields []string `json:"approval_lock_fields,omitempty"`
+}
+
+// UpdateViewInput configures UpdateView.
+type UpdateViewInput struct {
+	Name     *string        `json:"name,omitempty"`
+	Kind     *string        `json:"kind,omitempty"`
+	Config   map[string]any `json:"config,omitempty"`
+	Position *int           `json:"position,omitempty"`
 }
 
 // UpsertRecordInput configures UpsertRecord (insert when RecordID is empty, update otherwise).
@@ -373,7 +440,7 @@ type UpsertRecordInput struct {
 // QueryFilter specifies a single whitelisted filter predicate on a field.
 type QueryFilter struct {
 	Field string `json:"field"` // field_key
-	Op    string `json:"op"`    // eq | neq | gt | gte | lt | lte | contains | is_empty | not_empty
+	Op    string `json:"op"`    // eq | neq | gt | gte | lt | lte | contains | not_contains | starts_with | is_empty | is_not_empty | not_empty | in | not_in
 	Value any    `json:"value,omitempty"`
 }
 
@@ -385,13 +452,115 @@ type QuerySort struct {
 
 // QueryRecordsInput configures paginated record queries.
 type QueryRecordsInput struct {
-	Limit            int           `json:"limit,omitempty"`
-	Offset           int           `json:"offset,omitempty"`
-	Cursor           string        `json:"cursor,omitempty"` // opaque auto_number cursor
-	Filters          []QueryFilter `json:"filters,omitempty"`
-	Sorts            []QuerySort   `json:"sorts,omitempty"`
-	CanViewSensitive bool          `json:"can_view_sensitive,omitempty"`
-	IncludeDeleted   bool          `json:"include_deleted,omitempty"`
+	Limit             int           `json:"limit,omitempty"`
+	Offset            int           `json:"offset,omitempty"`
+	Cursor            string        `json:"cursor,omitempty"`             // opaque auto_number cursor
+	Search            string        `json:"search,omitempty"`             // cross-page keyword search across non-sensitive columns
+	FilterConjunction string        `json:"filter_conjunction,omitempty"` // and (default) | or
+	Filters           []QueryFilter `json:"filters,omitempty"`
+	Sorts             []QuerySort   `json:"sorts,omitempty"`
+	RecordIDs         []string      `json:"record_ids,omitempty"` // optional filter to specific record UUIDs
+	CanViewSensitive  bool          `json:"can_view_sensitive,omitempty"`
+	IncludeDeleted    bool          `json:"include_deleted,omitempty"`
+}
+
+// BulkRowValue describes a single row mutation in BulkRecordsInput.ValuesList (e.g. multi-cell paste).
+type BulkRowValue struct {
+	RecordID            string         `json:"record_id,omitempty"`
+	ExpectedDataVersion int            `json:"expected_data_version,omitempty"`
+	Data                map[string]any `json:"data"`
+}
+
+// BulkRecordsInput configures atomic multi-row update, soft-delete, or duplicate operations.
+type BulkRecordsInput struct {
+	Action     string         `json:"action"` // update | delete | duplicate
+	RecordIDs  []string       `json:"record_ids,omitempty"`
+	Patch      map[string]any `json:"patch,omitempty"`
+	ValuesList []BulkRowValue `json:"values_list,omitempty"`
+}
+
+// BulkRecordsResult summarizes an atomic bulk operation with a shared batch_id for 1-click Undo.
+type BulkRecordsResult struct {
+	BatchID   string   `json:"batch_id"`
+	Action    string   `json:"action"`
+	Affected  int      `json:"affected"`
+	Inserted  int      `json:"inserted"`
+	Updated   int      `json:"updated"`
+	Deleted   int      `json:"deleted"`
+	RecordIDs []string `json:"record_ids"`
+	Records   []Record `json:"records,omitempty"`
+}
+
+// ColumnSummary reports real-time footer aggregation stats for a single column across matching rows.
+type ColumnSummary struct {
+	FieldKey      string   `json:"field_key"`
+	FieldType     string   `json:"field_type"`
+	Count         int64    `json:"count"`
+	NonEmptyCount int64    `json:"non_empty_count"`
+	EmptyCount    int64    `json:"empty_count"`
+	PercentFilled float64  `json:"percent_filled"`
+	CheckedCount  *int64   `json:"checked_count,omitempty"`
+	Sum           *float64 `json:"sum,omitempty"`
+	Avg           *float64 `json:"avg,omitempty"`
+	Min           *float64 `json:"min,omitempty"`
+	Max           *float64 `json:"max,omitempty"`
+}
+
+// FormulaFunctionInfo documents a single whitelisted function in the formula sandbox.
+type FormulaFunctionInfo struct {
+	Name        string `json:"name"`
+	Signature   string `json:"signature"`
+	Description string `json:"description"`
+	Category    string `json:"category,omitempty"`
+}
+
+// FormulaSampleResult holds the evaluated result of a preview formula against one real row.
+type FormulaSampleResult struct {
+	RecordID   string `json:"record_id"`
+	AutoNumber int64  `json:"auto_number"`
+	Label      string `json:"label"`
+	Value      any    `json:"value"`
+	Error      string `json:"error,omitempty"`
+}
+
+// FormulaPreviewResult is returned by PreviewFormula.
+type FormulaPreviewResult struct {
+	Valid        bool                  `json:"valid"`
+	Error        string                `json:"error,omitempty"`
+	ASTNodes     int                   `json:"ast_nodes,omitempty"`
+	MaxASTNodes  int                   `json:"max_ast_nodes"`
+	Dependencies []string              `json:"dependencies"`
+	Functions    []FormulaFunctionInfo `json:"functions"`
+	Samples      []FormulaSampleResult `json:"samples"`
+}
+
+// LinkCandidate represents one selectable target record for a link/relation column.
+type LinkCandidate struct {
+	ID           string `json:"id"`
+	AutoNumber   int64  `json:"auto_number"`
+	DisplayTitle string `json:"display_title"`
+	Subtitle     string `json:"subtitle,omitempty"`
+}
+
+// LinkCandidatesResult is returned by SearchLinkCandidates.
+type LinkCandidatesResult struct {
+	TargetTableID   string          `json:"target_table_id"`
+	TargetTableName string          `json:"target_table_name"`
+	Items           []LinkCandidate `json:"items"`
+}
+
+// StagedBatchRecord represents a persisted pending AI/bulk diff proposal in table_staged_batches.
+type StagedBatchRecord struct {
+	ID          string          `json:"id"`
+	TableID     string          `json:"table_id"`
+	SpaceID     string          `json:"space_id"`
+	SummaryText string          `json:"summary_text"`
+	ExtractMode string          `json:"extract_mode,omitempty"`
+	Rows        []BatchRowInput `json:"rows"`
+	Proposal    BatchProposal   `json:"proposal"`
+	CreatedBy   string          `json:"created_by,omitempty"`
+	CreatedAt   time.Time       `json:"created_at"`
+	ExpiresAt   time.Time       `json:"expires_at"`
 }
 
 // QueryRecordsResult is returned by QueryRecords.

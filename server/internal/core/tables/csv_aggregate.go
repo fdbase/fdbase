@@ -1,6 +1,7 @@
 package tables
 
 import (
+	"bytes"
 	"context"
 	"encoding/csv"
 	"errors"
@@ -10,11 +11,15 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/xuri/excelize/v2"
 )
 
 const (
-	maxCSVImportBytes = 10 << 20 // 10 MiB
-	maxCSVImportRows  = 5000
+	maxCSVImportBytes    = 10 << 20 // 10 MiB
+	maxCSVImportRows     = 5000
+	xlsxUnzipSizeLimit   = 256 << 20 // 256 MiB ZIP bomb guard
+	xlsxUnzipXMLMaxBytes = 16 << 20  // 16 MiB XML bomb guard
 )
 
 // ExportCSV streams a table's active records to w as RFC 4180 CSV.
@@ -105,16 +110,50 @@ func formatCellForCSV(f Field, raw any) string {
 	return fmt.Sprintf("%v", val)
 }
 
-// ImportCSVResult summarizes the result of importing CSV rows into a table.
+// ImportRowError describes a structured cell-level validation or parse error during import.
+type ImportRowError struct {
+	Row      int    `json:"row"`
+	Column   string `json:"column,omitempty"`
+	FieldKey string `json:"field_key,omitempty"`
+	RawValue string `json:"raw_value,omitempty"`
+	Message  string `json:"message"`
+}
+
+// ImportPreviewResult is returned by PreviewImport for the 2-step CSV/TSV/XLSX import wizard.
+type ImportPreviewResult struct {
+	Format           string              `json:"format"`
+	SheetNames       []string            `json:"sheet_names,omitempty"`
+	SelectedSheet    string              `json:"selected_sheet,omitempty"`
+	Headers          []string            `json:"headers"`
+	TotalRows        int                 `json:"total_rows"`
+	SuggestedMapping map[string]string   `json:"suggested_mapping"`
+	SampleRows       []map[string]string `json:"sample_rows"`
+	Warnings         []ImportRowError    `json:"warnings"`
+}
+
+// ImportCommitInput configures CommitImport for CSV, TSV, or XLSX files with custom mapping.
+type ImportCommitInput struct {
+	Format          string            // csv | xlsx
+	RawBytes        []byte            // raw CSV/TSV or XLSX bytes
+	SheetName       string            // optional XLSX worksheet name
+	ColumnMapping   map[string]string // source header -> target field_key (empty value skips column)
+	UpsertKeyField  string            // optional field_key to match existing records for upsert
+	SkipInvalidRows bool              // skip rows with cell coercion errors instead of partially filling
+	StageOnly       bool              // when true, return a BatchProposal without committing
+}
+
+// ImportCSVResult summarizes the result of importing CSV/XLSX rows into a table.
 type ImportCSVResult struct {
-	BatchID          string   `json:"batch_id"`
-	Inserted         int      `json:"inserted"`
-	Updated          int      `json:"updated"`
-	Skipped          int      `json:"skipped"`
-	MatchedColumns   []string `json:"matched_columns"`
-	UnmatchedColumns []string `json:"unmatched_columns"`
-	RecordIDs        []string `json:"record_ids"`
-	Errors           []string `json:"errors,omitempty"`
+	BatchID          string           `json:"batch_id"`
+	Inserted         int              `json:"inserted"`
+	Updated          int              `json:"updated"`
+	Skipped          int              `json:"skipped"`
+	MatchedColumns   []string         `json:"matched_columns"`
+	UnmatchedColumns []string         `json:"unmatched_columns"`
+	RecordIDs        []string         `json:"record_ids"`
+	Errors           []string         `json:"errors,omitempty"`
+	RowErrors        []ImportRowError `json:"row_errors,omitempty"`
+	StagedProposal   *BatchProposal   `json:"staged_proposal,omitempty"`
 }
 
 // ImportCSV parses CSV data from r, maps headers to table fields by field_key or field name,
@@ -126,102 +165,247 @@ func (s *Store) ImportCSV(ctx context.Context, tableID string, actor Actor, r io
 	if r == nil {
 		return ImportCSVResult{}, fmt.Errorf("%w: csv reader is nil", ErrInvalid)
 	}
+	rawBytes, err := io.ReadAll(io.LimitReader(r, maxCSVImportBytes+1))
+	if err != nil {
+		return ImportCSVResult{}, fmt.Errorf("%w: read csv: %v", ErrInvalid, err)
+	}
+	if len(rawBytes) > maxCSVImportBytes {
+		return ImportCSVResult{}, fmt.Errorf("%w: csv exceeds max %d bytes", ErrInvalid, maxCSVImportBytes)
+	}
+	return s.CommitImport(ctx, tableID, actor, ImportCommitInput{
+		Format:   "csv",
+		RawBytes: rawBytes,
+	})
+}
+
+// PreviewImport parses CSV/TSV or XLSX bytes, suggests header-to-field mappings, previews the first 5 rows,
+// and runs cell coercion checks to surface structured warnings before committing.
+func (s *Store) PreviewImport(
+	ctx context.Context,
+	tableID string,
+	format string,
+	rawBytes []byte,
+	sheetName string,
+) (ImportPreviewResult, error) {
+	if s.pooled == nil {
+		return ImportPreviewResult{}, fmt.Errorf("%w: database pool is nil", ErrInvalid)
+	}
+	if len(rawBytes) == 0 {
+		return ImportPreviewResult{}, fmt.Errorf("%w: empty import payload", ErrInvalid)
+	}
+	if len(rawBytes) > maxCSVImportBytes {
+		return ImportPreviewResult{}, fmt.Errorf("%w: import file exceeds 10 MiB limit", ErrInvalid)
+	}
+
+	schema, err := s.GetTableWithSchema(ctx, tableID)
+	if err != nil {
+		return ImportPreviewResult{}, err
+	}
+
+	parsed, err := parseTabularImport(format, rawBytes, sheetName)
+	if err != nil {
+		return ImportPreviewResult{}, err
+	}
+
+	suggested := suggestHeaderMapping(parsed.headers, schema.Fields)
+	fieldByKey := make(map[string]Field, len(schema.Fields))
+	for _, f := range schema.Fields {
+		fieldByKey[f.FieldKey] = f
+	}
+
+	sampleLimit := 5
+	if len(parsed.rows) < sampleLimit {
+		sampleLimit = len(parsed.rows)
+	}
+	sampleRows := make([]map[string]string, 0, sampleLimit)
+	for i := 0; i < sampleLimit; i++ {
+		rec := parsed.rows[i]
+		rowMap := make(map[string]string, len(parsed.headers))
+		for colIdx, hdr := range parsed.headers {
+			if colIdx < len(rec) {
+				rowMap[hdr] = strings.TrimSpace(rec[colIdx])
+			} else {
+				rowMap[hdr] = ""
+			}
+		}
+		sampleRows = append(sampleRows, rowMap)
+	}
+
+	warnings := make([]ImportRowError, 0)
+	const maxPreviewWarnings = 50
+	for rowIdx, rec := range parsed.rows {
+		if len(warnings) >= maxPreviewWarnings {
+			break
+		}
+		for colIdx, hdr := range parsed.headers {
+			if colIdx >= len(rec) {
+				continue
+			}
+			val := strings.TrimSpace(rec[colIdx])
+			if val == "" {
+				continue
+			}
+			targetKey := suggested[hdr]
+			if targetKey == "" {
+				continue
+			}
+			fld, ok := fieldByKey[targetKey]
+			if !ok {
+				continue
+			}
+			if _, cErr := coerceCSVCell(fld, val); cErr != nil {
+				warnings = append(warnings, ImportRowError{
+					Row:      rowIdx + 2,
+					Column:   hdr,
+					FieldKey: fld.FieldKey,
+					RawValue: val,
+					Message:  cErr.Error(),
+				})
+				if len(warnings) >= maxPreviewWarnings {
+					break
+				}
+			}
+		}
+	}
+
+	return ImportPreviewResult{
+		Format:           parsed.format,
+		SheetNames:       parsed.sheetNames,
+		SelectedSheet:    parsed.selectedSheet,
+		Headers:          parsed.headers,
+		TotalRows:        len(parsed.rows),
+		SuggestedMapping: suggested,
+		SampleRows:       sampleRows,
+		Warnings:         warnings,
+	}, nil
+}
+
+// CommitImport imports CSV/TSV/XLSX rows using either caller-provided ColumnMapping or automatic
+// header-to-field matching, with optional upsert_key_field matching and stage_only proposal mode.
+func (s *Store) CommitImport(
+	ctx context.Context,
+	tableID string,
+	actor Actor,
+	in ImportCommitInput,
+) (ImportCSVResult, error) {
+	if s.pooled == nil {
+		return ImportCSVResult{}, fmt.Errorf("%w: database pool is nil", ErrInvalid)
+	}
+	if len(in.RawBytes) == 0 {
+		return ImportCSVResult{}, fmt.Errorf("%w: empty import payload", ErrInvalid)
+	}
+	if len(in.RawBytes) > maxCSVImportBytes {
+		return ImportCSVResult{}, fmt.Errorf("%w: import file exceeds 10 MiB limit", ErrInvalid)
+	}
 
 	schema, err := s.GetTableWithSchema(ctx, tableID)
 	if err != nil {
 		return ImportCSVResult{}, err
 	}
 
-	byKey := make(map[string]Field, len(schema.Fields))
-	byName := make(map[string]Field, len(schema.Fields))
+	parsed, err := parseTabularImport(in.Format, in.RawBytes, in.SheetName)
+	if err != nil {
+		return ImportCSVResult{}, err
+	}
+	if len(parsed.rows) > maxCSVImportRows {
+		return ImportCSVResult{}, fmt.Errorf("%w: import exceeds max %d rows per batch", ErrInvalid, maxCSVImportRows)
+	}
+
+	writableByKey := make(map[string]Field, len(schema.Fields))
 	for _, f := range schema.Fields {
 		if f.Type == FieldTypeAutoNumber || IsComputedFieldType(f.Type) {
 			continue
 		}
-		byKey[strings.ToLower(strings.TrimSpace(f.FieldKey))] = f
-		byName[strings.ToLower(strings.TrimSpace(f.Name))] = f
+		writableByKey[f.FieldKey] = f
 	}
 
-	limited := io.LimitReader(r, maxCSVImportBytes+1)
-	cr := csv.NewReader(limited)
-	cr.FieldsPerRecord = -1
-	cr.TrimLeadingSpace = true
-
-	headers, err := cr.Read()
-	if err != nil {
-		if errors.Is(err, io.EOF) {
-			return ImportCSVResult{}, fmt.Errorf("%w: empty csv input", ErrInvalid)
-		}
-		return ImportCSVResult{}, fmt.Errorf("%w: read csv header: %v", ErrInvalid, err)
-	}
-	if len(headers) > 0 {
-		headers[0] = strings.TrimPrefix(headers[0], "\ufeff")
+	mapping := in.ColumnMapping
+	if len(mapping) == 0 {
+		mapping = suggestHeaderMapping(parsed.headers, schema.Fields)
 	}
 
-	colField := make([]*Field, len(headers))
+	colField := make([]*Field, len(parsed.headers))
 	recordIDCol := -1
 	matchedSet := make(map[string]struct{})
-	matchedCols := make([]string, 0, len(headers))
+	matchedCols := make([]string, 0, len(parsed.headers))
 	unmatchedCols := make([]string, 0)
 
-	for i, rawH := range headers {
+	for i, rawH := range parsed.headers {
 		h := strings.TrimSpace(rawH)
 		hl := strings.ToLower(h)
 		if hl == "" || hl == "#" {
 			continue
 		}
 		if hl == "record_id" || hl == "id" {
-			recordIDCol = i
-			continue
+			if mappedKey, hasExplicit := mapping[h]; !hasExplicit || mappedKey == "" {
+				recordIDCol = i
+				continue
+			}
 		}
-		if f, ok := byKey[hl]; ok {
-			fc := f
-			colField[i] = &fc
-			if _, seen := matchedSet[f.FieldKey]; !seen {
-				matchedSet[f.FieldKey] = struct{}{}
-				matchedCols = append(matchedCols, f.FieldKey)
+		targetKey := strings.TrimSpace(mapping[h])
+		if targetKey == "" {
+			if len(in.ColumnMapping) == 0 {
+				unmatchedCols = append(unmatchedCols, h)
 			}
 			continue
 		}
-		if f, ok := byName[hl]; ok {
-			fc := f
-			colField[i] = &fc
-			if _, seen := matchedSet[f.FieldKey]; !seen {
-				matchedSet[f.FieldKey] = struct{}{}
-				matchedCols = append(matchedCols, f.FieldKey)
-			}
+		fld, ok := writableByKey[targetKey]
+		if !ok {
+			unmatchedCols = append(unmatchedCols, h)
 			continue
 		}
-		unmatchedCols = append(unmatchedCols, h)
+		fc := fld
+		colField[i] = &fc
+		if _, seen := matchedSet[fld.FieldKey]; !seen {
+			matchedSet[fld.FieldKey] = struct{}{}
+			matchedCols = append(matchedCols, fld.FieldKey)
+		}
 	}
 
 	if len(matchedCols) == 0 {
-		return ImportCSVResult{}, fmt.Errorf("%w: no CSV headers matched any writable field on table %q", ErrInvalid, schema.Table.Slug)
+		return ImportCSVResult{}, fmt.Errorf("%w: no headers matched any writable field on table %q", ErrInvalid, schema.Table.Slug)
+	}
+
+	// Optional upsert key index: preload existing value -> record_id map when UpsertKeyField is set.
+	existingByUpsertKey := make(map[string]string)
+	upsertKey := strings.TrimSpace(in.UpsertKeyField)
+	if upsertKey != "" {
+		if _, ok := writableByKey[upsertKey]; !ok {
+			return ImportCSVResult{}, fmt.Errorf("%w: unknown upsert_key_field %q", ErrInvalid, upsertKey)
+		}
+		qRows, qErr := s.pooled.Query(ctx, `
+			SELECT id::text, fdbase_jsonb_text(data -> $2)
+			FROM table_records
+			WHERE table_id = $1::uuid AND deleted_at IS NULL
+		`, schema.Table.ID, upsertKey)
+		if qErr == nil {
+			for qRows.Next() {
+				var rid string
+				var keyVal *string
+				if qRows.Scan(&rid, &keyVal) == nil && keyVal != nil {
+					if norm := strings.ToLower(strings.TrimSpace(*keyVal)); norm != "" {
+						existingByUpsertKey[norm] = rid
+					}
+				}
+			}
+			qRows.Close()
+		}
 	}
 
 	var rows []BatchRowInput
-	var rowErrors []string
+	var errMsgs []string
+	var rowErrors []ImportRowError
 	skipped := 0
-	rowNum := 1
 
-	for {
-		rec, err := cr.Read()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return ImportCSVResult{}, fmt.Errorf("%w: parse csv row %d: %v", ErrInvalid, rowNum+1, err)
-		}
-		rowNum++
-		if len(rows) >= maxCSVImportRows {
-			return ImportCSVResult{}, fmt.Errorf("%w: csv exceeds max %d rows per import", ErrInvalid, maxCSVImportRows)
-		}
-
+	for rowIdx, rec := range parsed.rows {
+		rowNum := rowIdx + 2
 		data := make(map[string]any, len(matchedCols))
 		var recID string
 		nonEmpty := false
+		rowHadErr := false
+
 		for i, cell := range rec {
-			if i >= len(headers) {
+			if i >= len(parsed.headers) {
 				break
 			}
 			trimmed := strings.TrimSpace(cell)
@@ -236,14 +420,32 @@ func (s *Store) ImportCSV(ctx context.Context, tableID string, actor Actor, r io
 			nonEmpty = true
 			coerced, cErr := coerceCSVCell(*fld, trimmed)
 			if cErr != nil {
-				rowErrors = append(rowErrors, fmt.Sprintf("row %d column %s: %v", rowNum, fld.FieldKey, cErr))
+				rowHadErr = true
+				msg := fmt.Sprintf("row %d column %s: %v", rowNum, fld.FieldKey, cErr)
+				errMsgs = append(errMsgs, msg)
+				rowErrors = append(rowErrors, ImportRowError{
+					Row:      rowNum,
+					Column:   parsed.headers[i],
+					FieldKey: fld.FieldKey,
+					RawValue: trimmed,
+					Message:  cErr.Error(),
+				})
 				continue
 			}
 			data[fld.FieldKey] = coerced
 		}
-		if !nonEmpty {
+		if !nonEmpty || (in.SkipInvalidRows && rowHadErr) {
 			skipped++
 			continue
+		}
+		if recID == "" && upsertKey != "" {
+			if rawVal, exists := data[upsertKey]; exists {
+				if norm := strings.ToLower(strings.TrimSpace(toStringVal(rawVal))); norm != "" {
+					if matchedID, found := existingByUpsertKey[norm]; found {
+						recID = matchedID
+					}
+				}
+			}
 		}
 		rows = append(rows, BatchRowInput{
 			RecordID: recID,
@@ -257,12 +459,32 @@ func (s *Store) ImportCSV(ctx context.Context, tableID string, actor Actor, r io
 			MatchedColumns:   matchedCols,
 			UnmatchedColumns: unmatchedCols,
 			RecordIDs:        []string{},
-			Errors:           rowErrors,
+			Errors:           errMsgs,
+			RowErrors:        rowErrors,
 		}, nil
 	}
 
 	if strings.TrimSpace(actor.Type) == "" {
 		actor.Type = ActorImport
+	}
+
+	if in.StageOnly {
+		prop, err := s.ProposeUpsertBatch(ctx, schema.Table.ID, actor, rows)
+		if err != nil {
+			return ImportCSVResult{}, err
+		}
+		return ImportCSVResult{
+			BatchID:          prop.ProposalID,
+			Inserted:         prop.Summary.InsertCount,
+			Updated:          prop.Summary.UpdateCount,
+			Skipped:          skipped,
+			MatchedColumns:   matchedCols,
+			UnmatchedColumns: unmatchedCols,
+			RecordIDs:        []string{},
+			Errors:           errMsgs,
+			RowErrors:        rowErrors,
+			StagedProposal:   &prop,
+		}, nil
 	}
 
 	commitRes, err := s.CommitBatch(ctx, schema.Table.ID, actor, "", rows)
@@ -277,15 +499,215 @@ func (s *Store) ImportCSV(ctx context.Context, tableID string, actor Actor, r io
 		MatchedColumns:   matchedCols,
 		UnmatchedColumns: unmatchedCols,
 		RecordIDs:        commitRes.RecordIDs,
-		Errors:           rowErrors,
+		Errors:           errMsgs,
+		RowErrors:        rowErrors,
 	}, nil
+}
+
+type parsedTabularData struct {
+	format        string
+	sheetNames    []string
+	selectedSheet string
+	headers       []string
+	rows          [][]string
+}
+
+func parseTabularImport(format string, rawBytes []byte, sheetName string) (parsedTabularData, error) {
+	fmtNorm := strings.ToLower(strings.TrimSpace(format))
+	// Auto-detect XLSX by ZIP magic header PK\x03\x04 when format omitted.
+	if fmtNorm == "" {
+		if len(rawBytes) >= 4 && rawBytes[0] == 'P' && rawBytes[1] == 'K' && rawBytes[2] == 0x03 && rawBytes[3] == 0x04 {
+			fmtNorm = "xlsx"
+		} else {
+			fmtNorm = "csv"
+		}
+	}
+
+	if fmtNorm == "xlsx" {
+		f, err := excelize.OpenReader(bytes.NewReader(rawBytes), excelize.Options{
+			UnzipSizeLimit:    xlsxUnzipSizeLimit,
+			UnzipXMLSizeLimit: xlsxUnzipXMLMaxBytes,
+		})
+		if err != nil {
+			return parsedTabularData{}, fmt.Errorf("%w: open xlsx: %v", ErrInvalid, err)
+		}
+		defer func() { _ = f.Close() }()
+
+		sheets := f.GetSheetList()
+		if len(sheets) == 0 {
+			return parsedTabularData{}, fmt.Errorf("%w: xlsx workbook has no sheets", ErrInvalid)
+		}
+		selected := strings.TrimSpace(sheetName)
+		if selected == "" {
+			selected = sheets[0]
+		} else {
+			found := false
+			for _, sn := range sheets {
+				if sn == selected {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return parsedTabularData{}, fmt.Errorf("%w: sheet %q not found", ErrInvalid, selected)
+			}
+		}
+
+		allRows, err := f.GetRows(selected)
+		if err != nil {
+			return parsedTabularData{}, fmt.Errorf("%w: read xlsx sheet %q: %v", ErrInvalid, selected, err)
+		}
+		if len(allRows) == 0 {
+			return parsedTabularData{}, fmt.Errorf("%w: empty xlsx sheet %q", ErrInvalid, selected)
+		}
+		headers := cleanImportHeaders(allRows[0])
+		dataRows := make([][]string, 0, len(allRows)-1)
+		for _, r := range allRows[1:] {
+			if len(dataRows) >= maxCSVImportRows {
+				break
+			}
+			dataRows = append(dataRows, r)
+		}
+		return parsedTabularData{
+			format:        "xlsx",
+			sheetNames:    sheets,
+			selectedSheet: selected,
+			headers:       headers,
+			rows:          dataRows,
+		}, nil
+	}
+
+	// CSV / TSV parsing with automatic tab delimiter detection on first line.
+	cr := csv.NewReader(bytes.NewReader(rawBytes))
+	cr.FieldsPerRecord = -1
+	cr.TrimLeadingSpace = true
+	cr.LazyQuotes = true
+
+	firstLineEnd := bytes.IndexByte(rawBytes, '\n')
+	firstLine := rawBytes
+	if firstLineEnd > 0 {
+		firstLine = rawBytes[:firstLineEnd]
+	}
+	if bytes.Count(firstLine, []byte{'\t'}) > bytes.Count(firstLine, []byte{','}) {
+		cr.Comma = '\t'
+	}
+
+	rawHeaders, err := cr.Read()
+	if err != nil {
+		if errors.Is(err, io.EOF) {
+			return parsedTabularData{}, fmt.Errorf("%w: empty csv input", ErrInvalid)
+		}
+		return parsedTabularData{}, fmt.Errorf("%w: read csv header: %v", ErrInvalid, err)
+	}
+	headers := cleanImportHeaders(rawHeaders)
+	var dataRows [][]string
+	rowNum := 1
+	for {
+		rec, err := cr.Read()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return parsedTabularData{}, fmt.Errorf("%w: parse csv row %d: %v", ErrInvalid, rowNum+1, err)
+		}
+		rowNum++
+		if len(dataRows) >= maxCSVImportRows {
+			return parsedTabularData{}, fmt.Errorf("%w: csv exceeds max %d rows per import", ErrInvalid, maxCSVImportRows)
+		}
+		dataRows = append(dataRows, rec)
+	}
+	return parsedTabularData{
+		format:  "csv",
+		headers: headers,
+		rows:    dataRows,
+	}, nil
+}
+
+func cleanImportHeaders(raw []string) []string {
+	out := make([]string, len(raw))
+	for i, h := range raw {
+		if i == 0 {
+			h = strings.TrimPrefix(h, "\ufeff")
+		}
+		out[i] = strings.TrimSpace(h)
+	}
+	return out
+}
+
+func normalizeMatchToken(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	replacer := strings.NewReplacer("_", "", "-", "", " ", "", "/", "", "(", "", ")", "", "（", "", "）", "")
+	return replacer.Replace(s)
+}
+
+func suggestHeaderMapping(headers []string, fields []Field) map[string]string {
+	writable := make([]Field, 0, len(fields))
+	byExactKey := make(map[string]Field)
+	byExactName := make(map[string]Field)
+	byNorm := make(map[string]Field)
+
+	for _, f := range fields {
+		if f.Type == FieldTypeAutoNumber || IsComputedFieldType(f.Type) {
+			continue
+		}
+		writable = append(writable, f)
+		byExactKey[strings.ToLower(strings.TrimSpace(f.FieldKey))] = f
+		byExactName[strings.ToLower(strings.TrimSpace(f.Name))] = f
+		byNorm[normalizeMatchToken(f.FieldKey)] = f
+		if normName := normalizeMatchToken(f.Name); normName != "" {
+			byNorm[normName] = f
+		}
+	}
+
+	out := make(map[string]string, len(headers))
+	usedTargets := make(map[string]struct{})
+	for _, h := range headers {
+		trimmed := strings.TrimSpace(h)
+		hl := strings.ToLower(trimmed)
+		if hl == "" || hl == "#" || hl == "record_id" || hl == "id" {
+			continue
+		}
+		if f, ok := byExactKey[hl]; ok {
+			out[trimmed] = f.FieldKey
+			usedTargets[f.FieldKey] = struct{}{}
+			continue
+		}
+		if f, ok := byExactName[hl]; ok {
+			out[trimmed] = f.FieldKey
+			usedTargets[f.FieldKey] = struct{}{}
+			continue
+		}
+		norm := normalizeMatchToken(trimmed)
+		if f, ok := byNorm[norm]; ok {
+			if _, used := usedTargets[f.FieldKey]; !used {
+				out[trimmed] = f.FieldKey
+				usedTargets[f.FieldKey] = struct{}{}
+				continue
+			}
+		}
+		// Partial substring match fallback for friendly Chinese/English headers (e.g. "客户名称" -> "客户").
+		if len([]rune(norm)) >= 2 {
+			for _, f := range writable {
+				if _, used := usedTargets[f.FieldKey]; used {
+					continue
+				}
+				fn := normalizeMatchToken(f.Name)
+				if len([]rune(fn)) >= 2 && (strings.Contains(norm, fn) || strings.Contains(fn, norm)) {
+					out[trimmed] = f.FieldKey
+					usedTargets[f.FieldKey] = struct{}{}
+					break
+				}
+			}
+		}
+	}
+	return out
 }
 
 func coerceCSVCell(f Field, raw string) (any, error) {
 	switch f.Type {
 	case FieldTypeNumber, FieldTypeCurrency, FieldTypePercent:
 		cleaned := strings.TrimSpace(raw)
-		cleaned = strings.TrimLeft(cleaned, "$€£¥")
+		cleaned = strings.TrimLeft(cleaned, "$€£¥￥")
 		cleaned = strings.ReplaceAll(cleaned, ",", "")
 		cleaned = strings.TrimSuffix(cleaned, "%")
 		cleaned = strings.TrimSpace(cleaned)
@@ -302,9 +724,9 @@ func coerceCSVCell(f Field, raw string) (any, error) {
 		return v, nil
 	case FieldTypeCheckbox:
 		switch strings.ToLower(strings.TrimSpace(raw)) {
-		case "true", "1", "yes", "y", "on":
+		case "true", "1", "yes", "y", "on", "是", "✓":
 			return true, nil
-		case "false", "0", "no", "n", "off":
+		case "false", "0", "no", "n", "off", "否":
 			return false, nil
 		default:
 			return nil, fmt.Errorf("invalid boolean %q", raw)
@@ -318,18 +740,26 @@ func coerceCSVCell(f Field, raw string) (any, error) {
 			}
 		}
 		return out, nil
+	case FieldTypeDate, FieldTypeDateTime:
+		if !isValidDateOrDateTime(raw) {
+			return nil, fmt.Errorf("invalid date %q", raw)
+		}
+		return strings.TrimSpace(raw), nil
 	default:
 		return raw, nil
 	}
 }
 
-// AggregateInput configures server-side group-by aggregation on a table.
+// AggregateInput configures server-side group-by and multi-column footer aggregation on a table.
 type AggregateInput struct {
-	GroupBy          string        `json:"group_by"`
-	Metric           string        `json:"metric,omitempty"`       // count | sum | avg | min | max
-	MetricField      string        `json:"metric_field,omitempty"` // optional numeric/currency/formula field_key
-	Filters          []QueryFilter `json:"filters,omitempty"`
-	CanViewSensitive bool          `json:"can_view_sensitive,omitempty"`
+	GroupBy                string        `json:"group_by"`
+	Metric                 string        `json:"metric,omitempty"`       // count | sum | avg | min | max
+	MetricField            string        `json:"metric_field,omitempty"` // optional numeric/currency/formula field_key
+	Filters                []QueryFilter `json:"filters,omitempty"`
+	FilterConjunction      string        `json:"filter_conjunction,omitempty"`
+	Search                 string        `json:"search,omitempty"`
+	IncludeColumnSummaries bool          `json:"include_column_summaries,omitempty"`
+	CanViewSensitive       bool          `json:"can_view_sensitive,omitempty"`
 }
 
 // AggregateBucket represents one grouped aggregation bucket.
@@ -345,17 +775,18 @@ type AggregateBucket struct {
 
 // AggregateResult is returned by AggregateRecords.
 type AggregateResult struct {
-	TableID     string            `json:"table_id"`
-	GroupBy     string            `json:"group_by"`
-	Metric      string            `json:"metric"`
-	MetricField string            `json:"metric_field,omitempty"`
-	TotalCount  int64             `json:"total_count"`
-	TotalSum    *float64          `json:"total_sum,omitempty"`
-	Buckets     []AggregateBucket `json:"buckets"`
+	TableID         string                   `json:"table_id"`
+	GroupBy         string                   `json:"group_by"`
+	Metric          string                   `json:"metric"`
+	MetricField     string                   `json:"metric_field,omitempty"`
+	TotalCount      int64                    `json:"total_count"`
+	TotalSum        *float64                 `json:"total_sum,omitempty"`
+	Buckets         []AggregateBucket        `json:"buckets"`
+	ColumnSummaries map[string]ColumnSummary `json:"column_summaries,omitempty"`
 }
 
-// AggregateRecords computes server-side group-by counts and numeric metrics (sum/avg/min/max)
-// across active table records while enforcing sensitive column access controls.
+// AggregateRecords computes server-side group-by counts, numeric metrics, and optional per-column
+// footer summaries in a single streaming SQL scan while enforcing sensitive column access controls.
 func (s *Store) AggregateRecords(ctx context.Context, tableID string, in AggregateInput) (AggregateResult, error) {
 	if s.pooled == nil {
 		return AggregateResult{}, fmt.Errorf("%w: database pool is nil", ErrInvalid)
@@ -366,8 +797,12 @@ func (s *Store) AggregateRecords(ctx context.Context, tableID string, in Aggrega
 	}
 
 	fieldMap := make(map[string]Field, len(schema.Fields))
+	visibleFields := make([]Field, 0, len(schema.Fields))
 	for _, f := range schema.Fields {
 		fieldMap[f.FieldKey] = f
+		if !f.Sensitive || in.CanViewSensitive {
+			visibleFields = append(visibleFields, f)
+		}
 	}
 
 	groupBy := strings.TrimSpace(in.GroupBy)
@@ -412,6 +847,27 @@ func (s *Store) AggregateRecords(ctx context.Context, tableID string, in Aggrega
 		return AggregateResult{}, fmt.Errorf("%w: metric_field is required for metric %q", ErrInvalid, metric)
 	}
 
+	// Build unified WHERE clause reusing QueryRecords filtering, conjunction, search, and sensitive guards.
+	whereB, err := buildRecordWhereSQL(schema.Table.ID, schema.Fields, QueryRecordsInput{
+		Filters:           in.Filters,
+		FilterConjunction: in.FilterConjunction,
+		Search:            in.Search,
+		CanViewSensitive:  in.CanViewSensitive,
+	})
+	if err != nil {
+		return AggregateResult{}, err
+	}
+	whereSQL, whereArgs := whereB.Build()
+
+	rows, err := s.pooled.Query(ctx, `
+		SELECT auto_number, data, computed
+		FROM table_records
+	`+whereSQL, whereArgs...)
+	if err != nil {
+		return AggregateResult{}, mapPGError(err)
+	}
+	defer rows.Close()
+
 	type accum struct {
 		count    int64
 		numCount int64
@@ -419,81 +875,101 @@ func (s *Store) AggregateRecords(ctx context.Context, tableID string, in Aggrega
 		min      float64
 		max      float64
 	}
+	type colAccum struct {
+		field         Field
+		nonEmptyCount int64
+		checkedCount  int64
+		numCount      int64
+		sum           float64
+		min           float64
+		max           float64
+	}
+
 	bucketsMap := make(map[string]*accum)
+	var colAccums []*colAccum
+	if in.IncludeColumnSummaries {
+		colAccums = make([]*colAccum, 0, len(visibleFields))
+		for _, f := range visibleFields {
+			colAccums = append(colAccums, &colAccum{field: f})
+		}
+	}
+
 	var totalCount int64
 	var totalSum float64
 	var totalNumCount int64
 
-	offset := 0
-	for {
-		res, err := s.QueryRecords(ctx, schema.Table.ID, QueryRecordsInput{
-			Limit:            MaxQueryLimit,
-			Offset:           offset,
-			Filters:          in.Filters,
-			CanViewSensitive: in.CanViewSensitive,
-			Sorts:            []QuerySort{{Field: "auto_number", Desc: false}},
-		})
-		if err != nil {
+	for rows.Next() {
+		var autoNum int64
+		var dataRaw, compRaw []byte
+		if err := rows.Scan(&autoNum, &dataRaw, &compRaw); err != nil {
 			return AggregateResult{}, err
 		}
-		if len(res.Items) == 0 {
-			break
+		data := decodeJSONMap(dataRaw)
+		comp := decodeJSONMap(compRaw)
+
+		totalCount++
+		key := "_all"
+		if groupField != nil {
+			key = formatGroupKey(readFieldValue(*groupField, autoNum, data, comp))
 		}
+		acc := bucketsMap[key]
+		if acc == nil {
+			acc = &accum{}
+			bucketsMap[key] = acc
+		}
+		acc.count++
 
-		for _, rec := range res.Items {
-			totalCount++
-			key := "_all"
-			if groupField != nil {
-				var raw any
-				if groupField.Type == FieldTypeAutoNumber {
-					raw = rec.AutoNumber
-				} else if IsComputedFieldType(groupField.Type) {
-					raw = rec.Computed[groupField.FieldKey]
+		if metricField != nil {
+			raw := readFieldValue(*metricField, autoNum, data, comp)
+			if num, ok := extractNumericValue(raw); ok && !math.IsNaN(num) && !math.IsInf(num, 0) {
+				if acc.numCount == 0 {
+					acc.min = num
+					acc.max = num
 				} else {
-					raw = rec.Data[groupField.FieldKey]
-				}
-				key = formatGroupKey(raw)
-			}
-			acc := bucketsMap[key]
-			if acc == nil {
-				acc = &accum{}
-				bucketsMap[key] = acc
-			}
-			acc.count++
-
-			if metricField != nil {
-				var raw any
-				if metricField.Type == FieldTypeAutoNumber {
-					raw = rec.AutoNumber
-				} else if IsComputedFieldType(metricField.Type) {
-					raw = rec.Computed[metricField.FieldKey]
-				} else {
-					raw = rec.Data[metricField.FieldKey]
-				}
-				if num, ok := extractNumericValue(raw); ok && !math.IsNaN(num) && !math.IsInf(num, 0) {
-					if acc.numCount == 0 {
+					if num < acc.min {
 						acc.min = num
-						acc.max = num
-					} else {
-						if num < acc.min {
-							acc.min = num
-						}
-						if num > acc.max {
-							acc.max = num
-						}
 					}
-					acc.sum += num
-					acc.numCount++
-					totalSum += num
-					totalNumCount++
+					if num > acc.max {
+						acc.max = num
+					}
 				}
+				acc.sum += num
+				acc.numCount++
+				totalSum += num
+				totalNumCount++
 			}
 		}
 
-		offset += len(res.Items)
-		if int64(offset) >= res.Total || len(res.Items) < MaxQueryLimit {
-			break
+		for _, ca := range colAccums {
+			raw := readFieldValue(ca.field, autoNum, data, comp)
+			if !isCellValueEmpty(raw) {
+				ca.nonEmptyCount++
+			}
+			if ca.field.Type == FieldTypeCheckbox {
+				if b, ok := raw.(bool); ok && b {
+					ca.checkedCount++
+				}
+				continue
+			}
+			if num, ok := extractNumericValue(raw); ok && !math.IsNaN(num) && !math.IsInf(num, 0) {
+				if ca.numCount == 0 {
+					ca.min = num
+					ca.max = num
+				} else {
+					if num < ca.min {
+						ca.min = num
+					}
+					if num > ca.max {
+						ca.max = num
+					}
+				}
+				ca.sum += num
+				ca.numCount++
+			}
 		}
+	}
+	if err := rows.Err(); err != nil {
+		return AggregateResult{}, err
 	}
 
 	keys := make([]string, 0, len(bucketsMap))
@@ -547,7 +1023,61 @@ func (s *Store) AggregateRecords(ctx context.Context, tableID string, in Aggrega
 		ts := math.Round(totalSum*10000) / 10000
 		out.TotalSum = &ts
 	}
+
+	if in.IncludeColumnSummaries {
+		summaries := make(map[string]ColumnSummary, len(colAccums))
+		for _, ca := range colAccums {
+			emptyCount := totalCount - ca.nonEmptyCount
+			pctFilled := 0.0
+			if totalCount > 0 {
+				pctFilled = math.Round((float64(ca.nonEmptyCount)/float64(totalCount))*10000) / 100
+			}
+			cs := ColumnSummary{
+				FieldKey:      ca.field.FieldKey,
+				FieldType:     ca.field.Type,
+				Count:         totalCount,
+				NonEmptyCount: ca.nonEmptyCount,
+				EmptyCount:    emptyCount,
+				PercentFilled: pctFilled,
+			}
+			if ca.field.Type == FieldTypeCheckbox {
+				cc := ca.checkedCount
+				cs.CheckedCount = &cc
+			} else if ca.numCount > 0 && isSummarizableNumericField(ca.field) {
+				sumVal := math.Round(ca.sum*10000) / 10000
+				avgVal := math.Round((ca.sum/float64(ca.numCount))*10000) / 10000
+				minVal := ca.min
+				maxVal := ca.max
+				cs.Sum = &sumVal
+				cs.Avg = &avgVal
+				cs.Min = &minVal
+				cs.Max = &maxVal
+			}
+			summaries[ca.field.FieldKey] = cs
+		}
+		out.ColumnSummaries = summaries
+	}
+
 	return out, nil
+}
+
+func readFieldValue(f Field, autoNum int64, data, comp map[string]any) any {
+	if f.Type == FieldTypeAutoNumber {
+		return autoNum
+	}
+	if IsComputedFieldType(f.Type) {
+		return comp[f.FieldKey]
+	}
+	return data[f.FieldKey]
+}
+
+func isSummarizableNumericField(f Field) bool {
+	switch f.Type {
+	case FieldTypeNumber, FieldTypeCurrency, FieldTypePercent, FieldTypeFormula, FieldTypeRollup:
+		return true
+	default:
+		return false
+	}
 }
 
 func formatGroupKey(raw any) string {
@@ -595,8 +1125,9 @@ func extractNumericValue(raw any) (float64, bool) {
 	case int32:
 		return float64(v), true
 	case string:
-		cleaned := strings.TrimSpace(strings.ReplaceAll(strings.TrimLeft(v, "$€£¥"), ",", ""))
-		f, err := strconv.ParseFloat(cleaned, 64)
+		cleaned := strings.TrimSpace(strings.ReplaceAll(strings.TrimLeft(v, "$€£¥￥"), ",", ""))
+		cleaned = strings.TrimSuffix(cleaned, "%")
+		f, err := strconv.ParseFloat(strings.TrimSpace(cleaned), 64)
 		return f, err == nil
 	case map[string]any:
 		if amt, ok := v["amount"]; ok {

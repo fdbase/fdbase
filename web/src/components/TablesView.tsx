@@ -1,17 +1,17 @@
 import {
+  AlertTriangle,
   BookmarkPlus,
-  Columns3,
+  Copy,
+  Cpu,
   Download,
-  FileInput,
   GitCompareArrows,
-  LayoutGrid,
   MoreHorizontal,
   PackagePlus,
+  Pencil,
   Plus,
   RefreshCw,
   RotateCcw,
   Search,
-  SlidersHorizontal,
   Table2,
   Trash2,
   Upload,
@@ -30,43 +30,55 @@ import { ToneDialog } from "@/components/ui/dialog";
 import { ToneDropdownMenu, type ToneDropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { ToneEmptyState } from "@/components/ui/empty-state";
 import { ToneFloatingBar } from "@/components/ui/floating-bar";
-import { TONE_ICON_STROKE, ToneStatusIcon } from "@/components/ui/icons";
+import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { ToneInputGroup, ToneInputGroupAddon } from "@/components/ui/input-group";
 import { ToneLabel } from "@/components/ui/label";
 import { TonePagination } from "@/components/ui/pagination";
-import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/segmented-control";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneSkeleton } from "@/components/ui/skeleton";
-import { ToneSwitch } from "@/components/ui/switch";
 import { ToneTabs, type ToneTabItem } from "@/components/ui/tabs";
 import { toneToast } from "@/components/ui/toaster";
 import { ToneTooltip } from "@/components/ui/tooltip";
 import {
   apiData,
   sanitizeBatchOperationForServer,
-  type TableAggregateResponse,
+  type TableAiExtractResponse,
+  type TableColumnSummary,
   useDataT,
 } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import { type FdbNavigateHandler, buildFdbUri } from "@/lib/navigation";
 import {
-  type AnomalyFilterMode,
   type AnomalyLevel,
+  type ColumnSummaryFn,
+  type GridSelectionRange,
+  type KanbanViewConfig,
+  type NormalizedTableViewConfig,
+  type TableFilterRule,
+  type TableRowDensity,
+  type TableSortRule,
+  applyFieldVisibilityAndOrder,
   buildCsvFromRecords,
   classifyCellAnomaly,
   countRecordAnomalies,
+  createDefaultViewConfig,
   deriveIdentifierFromName,
   filterDiffRowsForReview,
   filterRecordsForReview,
   getRecordFieldValue,
   isValidTableSlug,
+  isViewConfigDirty,
+  normalizeGridSelection,
+  parseTableViewConfig,
+  serializeTableViewConfig,
   shouldIgnoreEnterForIME,
+  toServerQueryFilters,
 } from "@/lib/tables-ux";
+import { toneCn } from "@/lib/tone-cn";
 import type {
   BatchDiffItem,
   BatchOperation,
-  BatchProposeResponse,
   CellSource,
   SampleKitInfo,
   SpaceSummary,
@@ -78,27 +90,52 @@ import type {
 } from "@/types";
 import {
   coerceInputValue,
-  compareRecordValues,
   extractSelectChoices,
   formatCellValue,
   isFormulaField,
   isSingleSelectField,
   normalizeCellSource,
 } from "./tables/table-format";
-import {
-  type LiveSourceCellItem,
-  type NormalizedDiffRow,
-  TablesDiffSheet,
+import type {
+  LiveSourceCellItem,
+  NormalizedDiffRow,
+  StagedBatchWithMeta,
 } from "./tables/TablesDiffSheet";
+import type { TableFormConfig } from "./tables/TablesFormView";
 import { type TableSortState, TablesGrid } from "./tables/TablesGrid";
-import { TablesKanban } from "./tables/TablesKanban";
 import {
-  DeleteFieldImpactModal,
-  TableCsvImportModal,
-  TableFieldModal,
-} from "./tables/TablesModals";
-import { TablesRecordDrawer } from "./tables/TablesRecordDrawer";
+  DensityPopover,
+  FieldsVisibilityPopover,
+  FilterBuilderPopover,
+  KanbanConfigPopover,
+  SortBuilderPopover,
+} from "./tables/TableToolbarPopovers";
+import { type ActiveTableViewMode, TableViewBar } from "./tables/TableViewBar";
 
+const TablesKanban = lazy(() =>
+  import("./tables/TablesKanban").then((m) => ({ default: m.TablesKanban })),
+);
+const TablesFormView = lazy(() =>
+  import("./tables/TablesFormView").then((m) => ({ default: m.TablesFormView })),
+);
+const TablesDiffSheet = lazy(() =>
+  import("./tables/TablesDiffSheet").then((m) => ({ default: m.TablesDiffSheet })),
+);
+const TablesAiExtractSheet = lazy(() =>
+  import("./tables/TablesAiExtractSheet").then((m) => ({ default: m.TablesAiExtractSheet })),
+);
+const TablesRecordDrawer = lazy(() =>
+  import("./tables/TablesRecordDrawer").then((m) => ({ default: m.TablesRecordDrawer })),
+);
+const TableImportWizardModal = lazy(() =>
+  import("./tables/TableImportWizardModal").then((m) => ({ default: m.TableImportWizardModal })),
+);
+const TableFieldModal = lazy(() =>
+  import("./tables/TablesModals").then((m) => ({ default: m.TableFieldModal })),
+);
+const DeleteFieldImpactModal = lazy(() =>
+  import("./tables/TablesModals").then((m) => ({ default: m.DeleteFieldImpactModal })),
+);
 const SourceBboxViewer = lazy(() =>
   import("./SourceBboxViewer").then((m) => ({ default: m.SourceBboxViewer })),
 );
@@ -107,6 +144,7 @@ const CollabDrawer = lazy(() =>
 );
 
 const TABLE_PAGE_SIZE = 50;
+const DEFAULT_SAMPLE_KIT = "trade-quote-bilingual";
 
 interface TablesViewProps {
   spaces: SpaceSummary[];
@@ -120,9 +158,31 @@ interface TablesViewProps {
   initialRecordId?: string;
 }
 
-type ActiveViewMode = "grid" | "kanban" | "form";
+function loadLocalColumnWidths(tableId: string): Record<string, number> {
+  if (typeof window === "undefined" || !tableId) return {};
+  try {
+    const raw = window.localStorage.getItem(`fdbase:table:widths:${tableId}`);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      const n = Number(v);
+      if (Number.isFinite(n) && n >= 80 && n <= 800) out[k] = Math.round(n);
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
 
-const DEFAULT_SAMPLE_KIT = "trade-quote-bilingual";
+function saveLocalColumnWidths(tableId: string, widths: Record<string, number>) {
+  if (typeof window === "undefined" || !tableId) return;
+  try {
+    window.localStorage.setItem(`fdbase:table:widths:${tableId}`, JSON.stringify(widths));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 export function TablesView({
   spaces,
@@ -151,65 +211,78 @@ export function TablesView({
   const [records, setRecords] = useState<TableRecord[]>([]);
   const [deepLinkedRecord, setDeepLinkedRecord] = useState<TableRecord | null>(null);
   const [totalRecords, setTotalRecords] = useState(0);
+  const [serverColumnSummaries, setServerColumnSummaries] = useState<
+    Record<string, TableColumnSummary> | undefined
+  >(undefined);
 
-  // Live group/aggregate summary bar (Grid) & Kanban column grouping (decoupled)
-  const [groupByFieldKey, setGroupByFieldKey] = useState<string>("__none__");
-  const [kanbanGroupFieldKey, setKanbanGroupFieldKey] = useState<string>("__auto__");
-  const [aggregateResult, setAggregateResult] = useState<TableAggregateResponse | null>(null);
-  const imeComposingRef = useRef(false);
-  const imeLastEndAtRef = useRef(0);
+  // Unified view configuration (persisted to saved views)
+  const [viewMode, setViewMode] = useState<ActiveTableViewMode>("grid");
+  const [viewConfig, setViewConfig] = useState<NormalizedTableViewConfig>(() =>
+    createDefaultViewConfig(),
+  );
 
-  // Save custom view modal
-  const [saveViewOpen, setSaveViewOpen] = useState(false);
-  const [newViewName, setNewViewName] = useState("");
-  const [savingView, setSavingView] = useState(false);
+  // Search (debounced -> real cross-page server search)
+  const [rowSearch, setRowSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(rowSearch.trim());
+    }, 220);
+    return () => window.clearTimeout(timer);
+  }, [rowSearch]);
+
+  const [page, setPage] = useState(1);
   const [loadedSpaceKey, setLoadedSpaceKey] = useState<string | null>(null);
   const [loadedTableKey, setLoadedTableKey] = useState<string | null>(null);
   const [spaceRefreshTick, setSpaceRefreshTick] = useState(0);
   const [schemaRefreshTick, setSchemaRefreshTick] = useState(0);
   const [tableRefreshTick, setTableRefreshTick] = useState(0);
   const [error, setError] = useState<string | null>(null);
+
   const preferTableIdRef = useRef<string | null>(null);
   const selectedTableIdRef = useRef<string>(selectedTableId);
   useEffect(() => {
     selectedTableIdRef.current = selectedTableId;
   }, [selectedTableId]);
+  const activeSavedViewIdRef = useRef<string | null>(activeSavedViewId);
+  useEffect(() => {
+    activeSavedViewIdRef.current = activeSavedViewId;
+  }, [activeSavedViewId]);
   const lastBatchesFetchedRef = useRef<{ tableId: string; ts: number } | null>(null);
   const recordVersionsRef = useRef<Map<string, number>>(new Map());
   const recordPatchQueueRef = useRef<Map<string, Promise<unknown>>>(new Map());
-  const [collabTarget, setCollabTarget] = useState<{ uri: string; title: string } | null>(null);
+  const imeComposingRef = useRef(false);
+  const imeLastEndAtRef = useRef(0);
 
-  const [viewMode, setViewMode] = useState<ActiveViewMode>("grid");
-  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
-  const [page, setPage] = useState(1);
-  const [rowSearch, setRowSearch] = useState("");
-  const [anomalyFilter, setAnomalyFilter] = useState<AnomalyFilterMode>("all");
-  const [sortState, setSortState] = useState<TableSortState | null>(null);
+  // Save/Delete view & rename table modals
+  const [saveViewOpen, setSaveViewOpen] = useState(false);
+  const [newViewName, setNewViewName] = useState("");
+  const [savingView, setSavingView] = useState(false);
+  const [pendingDeleteView, setPendingDeleteView] = useState<TableView | null>(null);
+  const [deletingView, setDeletingView] = useState(false);
 
-  const effectiveLimit = viewMode === "kanban" ? 500 : TABLE_PAGE_SIZE;
-  const effectiveOffset = viewMode === "kanban" ? 0 : (page - 1) * TABLE_PAGE_SIZE;
-  const loadingTables = loadedSpaceKey !== `${selectedSpaceSlug}\0${spaceRefreshTick}`;
-  const tableLoadKey = `${selectedTableId}\0${effectiveLimit}\0${effectiveOffset}\0${sortState?.fieldKey ?? ""}\0${sortState?.dir ?? ""}\0${tableRefreshTick}`;
-  const loadingData = Boolean(selectedTableId) && loadedTableKey !== tableLoadKey;
+  const [renameTableOpen, setRenameTableOpen] = useState(false);
+  const [renameTableDraft, setRenameTableDraft] = useState("");
+  const [renamingTable, setRenamingTable] = useState(false);
+
+  // Selection, inline saving, record detail & collab
   const [selectedRowIds, setSelectedRowIds] = useState<Set<string>>(() => new Set());
   const [savingCellKey, setSavingCellKey] = useState<string | null>(null);
-
-  // Record detail side-drawer
   const [detailRecordId, setDetailRecordId] = useState<string | null>(initialRecordId ?? null);
   const [dismissedRecordId, setDismissedRecordId] = useState<string | null>(null);
   const [savingDetail, setSavingDetail] = useState(false);
   const [deletingDetail, setDeletingDetail] = useState(false);
+  const [duplicatingDetail, setDuplicatingDetail] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [pendingDeleteRecord, setPendingDeleteRecord] = useState<TableRecord | null>(null);
-
-  // Right-side Source BBox Viewer state
+  const [collabTarget, setCollabTarget] = useState<{ uri: string; title: string } | null>(null);
   const [sourceTarget, setSourceTarget] = useState<SourceBboxTarget | null>(null);
 
-  // Sample kit install
+  // Sample kits
   const [samples, setSamples] = useState<SampleKitInfo[]>([]);
   const [installingSampleKit, setInstallingSampleKit] = useState<string | null>(null);
 
-  // New table modal & delete table confirm
+  // Table create/delete dialogs
   const [createTableOpen, setCreateTableOpen] = useState(false);
   const [newTableSlug, setNewTableSlug] = useState("");
   const [newTableName, setNewTableName] = useState("");
@@ -219,7 +292,7 @@ export function TablesView({
   const [deleteTableOpen, setDeleteTableOpen] = useState(false);
   const [deletingTable, setDeletingTable] = useState(false);
 
-  // Field create/edit & delete impact modal
+  // Field modals
   const [fieldModalOpen, setFieldModalOpen] = useState(false);
   const [editingField, setEditingField] = useState<TableField | null>(null);
   const [savingField, setSavingField] = useState(false);
@@ -227,22 +300,17 @@ export function TablesView({
   const [pendingDeleteField, setPendingDeleteField] = useState<TableField | null>(null);
   const [deletingField, setDeletingField] = useState(false);
 
-  // Bulk delete confirm & CSV import modal
+  // Bulk delete & Import wizard
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
   const [bulkDeleting, setBulkDeleting] = useState(false);
-  const [csvImportOpen, setCsvImportOpen] = useState(false);
-  const [importingCsv, setImportingCsv] = useState(false);
-  const [csvImportErr, setCsvImportErr] = useState<string | null>(null);
+  const [importWizardOpen, setImportWizardOpen] = useState(false);
 
-  // Form view state
-  const [formValues, setFormValues] = useState<Record<string, string>>({});
-  const [submittingForm, setSubmittingForm] = useState(false);
-
-  // AI Staging Diff Sheet & Batch Undo banner
+  // AI Extract & Diff sheets + Undo banner
+  const [aiExtractOpen, setAiExtractOpen] = useState(false);
   const [diffSheetOpen, setDiffSheetOpen] = useState(false);
   const [diffError, setDiffError] = useState<string | null>(null);
   const [exceptionOnly, setExceptionOnly] = useState(false);
-  const [pendingBatches, setPendingBatches] = useState<BatchProposeResponse[]>([]);
+  const [pendingBatches, setPendingBatches] = useState<StagedBatchWithMeta[]>([]);
   const [selectedBatchId, setSelectedBatchId] = useState<string | null>(null);
   const [committingBatch, setCommittingBatch] = useState(false);
   const [lastCommittedBatch, setLastCommittedBatch] = useState<{
@@ -255,6 +323,54 @@ export function TablesView({
     () => pendingBatches.find((b) => b.batch_id === selectedBatchId) ?? pendingBatches[0] ?? null,
     [pendingBatches, selectedBatchId],
   );
+
+  const activeSavedView = useMemo(
+    () => savedViews.find((v) => v.id === activeSavedViewId) ?? null,
+    [activeSavedViewId, savedViews],
+  );
+
+  const isViewDirty = useMemo(
+    () => Boolean(activeSavedView && isViewConfigDirty(activeSavedView.config, viewConfig)),
+    [activeSavedView, viewConfig],
+  );
+
+  const fieldMap = useMemo(() => {
+    const map = new Map<string, TableField>();
+    for (const f of fields) map.set(f.field_key, f);
+    return map;
+  }, [fields]);
+
+  const { orderedAll: orderedFields, visible: visibleFields } = useMemo(
+    () => applyFieldVisibilityAndOrder(fields, viewConfig.field_order, viewConfig.hidden_fields),
+    [fields, viewConfig.field_order, viewConfig.hidden_fields],
+  );
+
+  const primarySortState = useMemo<TableSortState | null>(() => {
+    const first = viewConfig.sorts[0];
+    return first ? { fieldKey: first.field, dir: first.dir } : null;
+  }, [viewConfig.sorts]);
+
+  const serverQueryFilters = useMemo(
+    () => toServerQueryFilters(viewConfig.filters, fieldMap),
+    [fieldMap, viewConfig.filters],
+  );
+
+  const serverQuerySorts = useMemo(
+    () => viewConfig.sorts.map((s) => ({ field: s.field, dir: s.dir, desc: s.dir === "desc" })),
+    [viewConfig.sorts],
+  );
+
+  const filterKey = useMemo(
+    () => JSON.stringify({ c: viewConfig.filter_conjunction, f: serverQueryFilters }),
+    [serverQueryFilters, viewConfig.filter_conjunction],
+  );
+  const sortKey = useMemo(() => JSON.stringify(serverQuerySorts), [serverQuerySorts]);
+
+  const effectiveLimit = viewMode === "kanban" ? 500 : TABLE_PAGE_SIZE;
+  const effectiveOffset = viewMode === "kanban" ? 0 : (page - 1) * TABLE_PAGE_SIZE;
+  const loadingTables = loadedSpaceKey !== `${selectedSpaceSlug}\0${spaceRefreshTick}`;
+  const tableLoadKey = `${selectedTableId}\0${effectiveLimit}\0${effectiveOffset}\0${debouncedSearch}\0${filterKey}\0${sortKey}\0${tableRefreshTick}`;
+  const loadingData = Boolean(selectedTableId) && loadedTableKey !== tableLoadKey;
 
   const spaceOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
     () => spaces.map((sp) => ({ value: sp.slug, label: sp.name })),
@@ -277,15 +393,54 @@ export function TablesView({
     [tables],
   );
 
+  const fieldTypeOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
+    () => [
+      { value: "text", label: t("tables.fieldType.text") },
+      { value: "long_text", label: td("tables.ext.fieldType.long_text") },
+      { value: "number", label: t("tables.fieldType.number") },
+      { value: "currency", label: t("tables.fieldType.currency") },
+      { value: "percent", label: t("tables.fieldType.percent") },
+      { value: "single_select", label: t("tables.fieldType.select") },
+      { value: "multi_select", label: td("tables.ext.fieldType.multi_select") },
+      { value: "checkbox", label: t("tables.fieldType.checkbox") },
+      { value: "date", label: t("tables.fieldType.date") },
+      { value: "datetime", label: td("tables.ext.fieldType.datetime") },
+      { value: "url", label: td("tables.ext.fieldType.url") },
+      { value: "email", label: td("tables.ext.fieldType.email") },
+      { value: "link", label: td("tables.ext.fieldType.link") },
+      { value: "lookup", label: td("tables.ext.fieldType.lookup") },
+      { value: "rollup", label: td("tables.ext.fieldType.rollup") },
+      { value: "formula", label: t("tables.fieldType.formula") },
+    ],
+    [t, td],
+  );
+
+  const applySavedView = useCallback((view: TableView, tableIdForWidths?: string) => {
+    setActiveSavedViewId(view.id);
+    setPage(1);
+    const nextKind: ActiveTableViewMode =
+      view.kind === "kanban" || view.kind === "form" ? view.kind : "grid";
+    setViewMode(nextKind);
+    const parsed = parseTableViewConfig(view.config);
+    const localWidths = loadLocalColumnWidths(tableIdForWidths ?? selectedTableIdRef.current);
+    if (Object.keys(parsed.column_widths).length === 0 && Object.keys(localWidths).length > 0) {
+      parsed.column_widths = localWidths;
+    }
+    setViewConfig(parsed);
+  }, []);
+
   function handleSelectTableTab(tableId: string) {
     setSelectedTableId(tableId);
     setPage(1);
-    setAnomalyFilter("all");
-    setSortState(null);
-    setGroupByFieldKey("__none__");
-    setKanbanGroupFieldKey("__auto__");
-    setAggregateResult(null);
+    setRowSearch("");
+    setDebouncedSearch("");
     setActiveSavedViewId(null);
+    setViewMode("grid");
+    setViewConfig({
+      ...createDefaultViewConfig(),
+      column_widths: loadLocalColumnWidths(tableId),
+    });
+    setServerColumnSummaries(undefined);
     setSelectedRowIds(new Set());
     setSourceTarget(null);
     setPendingBatches([]);
@@ -294,20 +449,6 @@ export function TablesView({
     setDetailError(null);
     setDiffError(null);
   }
-
-  const fieldTypeOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
-    () => [
-      { value: "text", label: t("tables.fieldType.text") },
-      { value: "number", label: t("tables.fieldType.number") },
-      { value: "currency", label: t("tables.fieldType.currency") },
-      { value: "percent", label: t("tables.fieldType.percent") },
-      { value: "single_select", label: t("tables.fieldType.select") },
-      { value: "checkbox", label: t("tables.fieldType.checkbox") },
-      { value: "date", label: t("tables.fieldType.date") },
-      { value: "formula", label: t("tables.fieldType.formula") },
-    ],
-    [t],
-  );
 
   useEffect(() => {
     let active = true;
@@ -367,6 +508,12 @@ export function TablesView({
           setPendingBatches([]);
           setSelectedBatchId(null);
           setLastCommittedBatch(null);
+          setActiveSavedViewId(null);
+          setViewMode("grid");
+          setViewConfig({
+            ...createDefaultViewConfig(),
+            column_widths: loadLocalColumnWidths(nextId),
+          });
         }
         setSelectedTableId(nextId);
         setError(null);
@@ -386,7 +533,7 @@ export function TablesView({
     };
   }, [initialTargetId, selectedSpaceSlug, spaceRefreshTick]);
 
-  function loadSelectedTableData(tableId: string, opts?: { recordsOnly?: boolean }) {
+  const loadSelectedTableData = useCallback((tableId: string, opts?: { recordsOnly?: boolean }) => {
     if (!tableId) {
       setTableDetail(null);
       setFields([]);
@@ -401,9 +548,9 @@ export function TablesView({
       setSchemaRefreshTick((tick) => tick + 1);
     }
     setTableRefreshTick((tick) => tick + 1);
-  }
+  }, []);
 
-  // Effect A: Table schema, views & pending AI batches (decoupled from pagination/sort)
+  // Effect A: Table schema, views & pending AI batches
   useEffect(() => {
     if (!selectedTableId) return;
     let active = true;
@@ -415,7 +562,8 @@ export function TablesView({
       .then(([detail, batchList]) => {
         if (!active) return;
         setTableDetail(detail.table);
-        setSavedViews(detail.views ?? []);
+        const viewsList = detail.views ?? [];
+        setSavedViews(viewsList);
         setFields(detail.fields ?? []);
         setPendingBatches(batchList);
         lastBatchesFetchedRef.current = { tableId: selectedTableId, ts: Date.now() };
@@ -424,6 +572,11 @@ export function TablesView({
             ? prev
             : (batchList[0]?.batch_id ?? null),
         );
+        // Bind to first saved view automatically if none selected yet
+        if (!activeSavedViewIdRef.current && viewsList.length > 0) {
+          const defaultGrid = viewsList.find((v) => v.kind === "grid") ?? viewsList[0]!;
+          applySavedView(defaultGrid, selectedTableId);
+        }
       })
       .catch((err: unknown) => {
         if (!active || isAbortError(err)) return;
@@ -433,21 +586,28 @@ export function TablesView({
       active = false;
       controller.abort();
     };
-  }, [schemaRefreshTick, selectedTableId]);
+  }, [applySavedView, schemaRefreshTick, selectedTableId]);
 
-  // Effect B: Paginated & sorted records query only (no redundant getTable/listTableBatches)
+  // Effect B: Server-side cross-page records query (search + filters + sorts)
   useEffect(() => {
     if (!selectedTableId) return;
     let active = true;
     const controller = new AbortController();
     const key = tableLoadKey;
-    api
+    apiData
       .queryTableRecords(
         selectedTableId,
         {
           limit: effectiveLimit,
           offset: effectiveOffset,
-          sort: sortState ? [{ field: sortState.fieldKey, dir: sortState.dir }] : undefined,
+          ...(debouncedSearch ? { search: debouncedSearch } : {}),
+          ...(serverQueryFilters.length > 0
+            ? {
+                filters: serverQueryFilters,
+                filter_conjunction: viewConfig.filter_conjunction,
+              }
+            : {}),
+          ...(serverQuerySorts.length > 0 ? { sorts: serverQuerySorts } : {}),
         },
         { signal: controller.signal },
       )
@@ -456,7 +616,7 @@ export function TablesView({
         if (queryRes.fields && queryRes.fields.length > 0) {
           setFields(queryRes.fields);
         }
-        const normalizedRecords = queryRes.items.map((rec) => {
+        const normalizedRecords = (queryRes.items ?? []).map((rec) => {
           if (typeof rec.data_version === "number") {
             recordVersionsRef.current.set(rec.id, rec.data_version);
           }
@@ -469,7 +629,7 @@ export function TablesView({
           return { ...rec, cell_sources: nextSources };
         });
         setRecords(normalizedRecords);
-        setTotalRecords(queryRes.total);
+        setTotalRecords(queryRes.total ?? normalizedRecords.length);
         setSelectedRowIds(new Set());
         setError(null);
       })
@@ -484,9 +644,59 @@ export function TablesView({
       active = false;
       controller.abort();
     };
-  }, [effectiveLimit, effectiveOffset, selectedTableId, sortState, tableLoadKey]);
+  }, [
+    debouncedSearch,
+    effectiveLimit,
+    effectiveOffset,
+    selectedTableId,
+    serverQueryFilters,
+    serverQuerySorts,
+    tableLoadKey,
+    viewConfig.filter_conjunction,
+  ]);
 
-  // Refresh server-staged pending proposals when opening the AI Diff drawer (skip if freshly loaded)
+  // Effect C: Full-table column summaries for sticky footer (POST /aggregate)
+  useEffect(() => {
+    if (!selectedTableId || viewMode !== "grid") return;
+    let active = true;
+    const controller = new AbortController();
+    apiData
+      .aggregateTableAdvanced(
+        selectedTableId,
+        {
+          ...(debouncedSearch ? { search: debouncedSearch } : {}),
+          ...(serverQueryFilters.length > 0
+            ? {
+                filters: serverQueryFilters,
+                filter_conjunction: viewConfig.filter_conjunction,
+              }
+            : {}),
+          include_column_summaries: true,
+        },
+        { signal: controller.signal },
+      )
+      .then((res) => {
+        if (active && res?.column_summaries) {
+          setServerColumnSummaries(res.column_summaries);
+        }
+      })
+      .catch(() => {
+        if (active) setServerColumnSummaries(undefined);
+      });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [
+    debouncedSearch,
+    selectedTableId,
+    serverQueryFilters,
+    tableRefreshTick,
+    viewConfig.filter_conjunction,
+    viewMode,
+  ]);
+
+  // Refresh pending AI proposals when opening Diff drawer
   useEffect(() => {
     if (!diffSheetOpen || !selectedTableId) return;
     const recent = lastBatchesFetchedRef.current;
@@ -514,36 +724,7 @@ export function TablesView({
     };
   }, [diffSheetOpen, selectedTableId]);
 
-  const fieldMap = useMemo(() => {
-    const map = new Map<string, TableField>();
-    for (const f of fields) map.set(f.field_key, f);
-    return map;
-  }, [fields]);
-
-  const filteredAndSortedRecords = useMemo(() => {
-    const filtered = filterRecordsForReview(records, fields, {
-      searchQuery: rowSearch,
-      anomalyFilter,
-    });
-    if (!sortState) return filtered;
-    const sortField = fieldMap.get(sortState.fieldKey);
-    if (!sortField) return filtered;
-    return [...filtered].sort((a, b) =>
-      compareRecordValues(
-        getRecordFieldValue(a, sortField),
-        getRecordFieldValue(b, sortField),
-        sortState.dir,
-      ),
-    );
-  }, [anomalyFilter, fieldMap, fields, records, rowSearch, sortState]);
-
-  const recordAnomalyStats = useMemo(
-    () => countRecordAnomalies(records, fields),
-    [fields, records],
-  );
-  const recordExceptionsCount = recordAnomalyStats.anomalyCells;
-
-  // Fetch deep-linked record if not present in the first loaded page
+  // Deep-linked record fallback
   useEffect(() => {
     if (!selectedTableId || !initialRecordId) return;
     if (records.some((r) => r.id === initialRecordId)) return;
@@ -559,22 +740,18 @@ export function TablesView({
     };
   }, [initialRecordId, records, selectedTableId]);
 
-  // Fetch live group/aggregate buckets only in Grid mode when a group_by field is selected
-  useEffect(() => {
-    if (!selectedTableId || viewMode !== "grid" || groupByFieldKey === "__none__") return;
-    let active = true;
-    apiData
-      .aggregateTable(selectedTableId, { group_by: groupByFieldKey, metric: "count" })
-      .then((res) => {
-        if (active) setAggregateResult(res);
-      })
-      .catch(() => {
-        if (active) setAggregateResult(null);
-      });
-    return () => {
-      active = false;
-    };
-  }, [groupByFieldKey, selectedTableId, tableRefreshTick, viewMode]);
+  // Only apply client anomalyFilter (search & sort are authoritative on server!)
+  const displayRecords = useMemo(() => {
+    if (viewConfig.anomaly_filter === "all") return records;
+    return filterRecordsForReview(records, fields, {
+      anomalyFilter: viewConfig.anomaly_filter,
+    });
+  }, [fields, records, viewConfig.anomaly_filter]);
+
+  const recordAnomalyStats = useMemo(
+    () => countRecordAnomalies(records, fields),
+    [fields, records],
+  );
 
   const detailRecord = useMemo(() => {
     const activeInitial =
@@ -587,15 +764,10 @@ export function TablesView({
     return null;
   }, [deepLinkedRecord, detailRecordId, dismissedRecordId, initialRecordId, records]);
 
-  const groupableFieldOptions = useMemo<ReadonlyArray<ToneSelectOption>>(() => {
-    const candidates = fields.filter(
-      (f) => isSingleSelectField(f) || f.type === "text" || f.type === "checkbox",
-    );
-    return [
-      { value: "__none__", label: td("tables.ext.groupSummaryNone") },
-      ...candidates.map((f) => ({ value: f.field_key, label: f.name })),
-    ];
-  }, [fields, td]);
+  const detailRecordIdx = useMemo(
+    () => (detailRecord ? displayRecords.findIndex((r) => r.id === detailRecord.id) : -1),
+    [detailRecord, displayRecords],
+  );
 
   const kanbanGroupFieldOptions = useMemo<ReadonlyArray<ToneSelectOption>>(() => {
     const candidates = fields.filter(
@@ -611,15 +783,12 @@ export function TablesView({
 
   const recordNumberMap = useMemo(() => {
     const map = new Map<string, number>();
-    for (const rec of records) {
-      map.set(rec.id, rec.auto_number);
-    }
-    if (deepLinkedRecord) {
-      map.set(deepLinkedRecord.id, deepLinkedRecord.auto_number);
-    }
+    for (const rec of records) map.set(rec.id, rec.auto_number);
+    if (deepLinkedRecord) map.set(deepLinkedRecord.id, deepLinkedRecord.auto_number);
     return map;
   }, [deepLinkedRecord, records]);
 
+  // Normalized Diff rows for AI Diff Sheet
   const normalizedDiffRows = useMemo<NormalizedDiffRow[]>(() => {
     if (!stagedBatch) return [];
     const rawItems: BatchDiffItem[] =
@@ -810,124 +979,6 @@ export function TablesView({
     return items;
   }, [fields, locale, records]);
 
-  const editableFields = useMemo(
-    () => fields.filter((f) => !isFormulaField(f) && f.type !== "auto_number"),
-    [fields],
-  );
-
-  const viewModeOptions = useMemo<ReadonlyArray<ToneSegmentedOption<ActiveViewMode>>>(
-    () => [
-      {
-        value: "grid",
-        label: t("tables.view.grid"),
-        icon: (
-          <LayoutGrid className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-        ),
-      },
-      {
-        value: "kanban",
-        label: t("tables.view.kanban"),
-        icon: (
-          <Columns3 className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-        ),
-      },
-      {
-        value: "form",
-        label: t("tables.view.form"),
-        icon: (
-          <FileInput className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-        ),
-      },
-    ],
-    [t],
-  );
-
-  const anomalyFilterOptions = useMemo<ReadonlyArray<ToneSegmentedOption<AnomalyFilterMode>>>(
-    () => [
-      { value: "all", label: t("tables.anomalyFilter.all") },
-      {
-        value: "anomalies",
-        label: (
-          <span className="inline-flex items-center gap-1.5">
-            <ToneStatusIcon tone="destructive" size={12} />
-            <span className="tone-tabular">
-              {t("tables.anomalyFilter.anomalies", { count: recordAnomalyStats.anomalyRows })}
-            </span>
-          </span>
-        ),
-      },
-      {
-        value: "critical",
-        label: (
-          <span className="inline-flex items-center gap-1.5">
-            <ToneStatusIcon tone="destructive" size={12} />
-            <span className="tone-tabular">
-              {t("tables.anomalyFilter.critical", { count: recordAnomalyStats.criticalRows })}
-            </span>
-          </span>
-        ),
-      },
-      {
-        value: "warning",
-        label: (
-          <span className="inline-flex items-center gap-1.5">
-            <ToneStatusIcon tone="warning" size={12} />
-            <span className="tone-tabular">
-              {t("tables.anomalyFilter.warning", { count: recordAnomalyStats.warningRows })}
-            </span>
-          </span>
-        ),
-      },
-    ],
-    [
-      recordAnomalyStats.anomalyRows,
-      recordAnomalyStats.criticalRows,
-      recordAnomalyStats.warningRows,
-      t,
-    ],
-  );
-
-  const mobileAnomalySelectOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
-    () => [
-      { value: "all", label: t("tables.anomalyFilter.all") },
-      {
-        value: "anomalies",
-        label: t("tables.anomalyFilter.anomalies", { count: recordAnomalyStats.anomalyRows }),
-      },
-      {
-        value: "critical",
-        label: t("tables.anomalyFilter.critical", { count: recordAnomalyStats.criticalRows }),
-      },
-      {
-        value: "warning",
-        label: t("tables.anomalyFilter.warning", { count: recordAnomalyStats.warningRows }),
-      },
-    ],
-    [
-      recordAnomalyStats.anomalyRows,
-      recordAnomalyStats.criticalRows,
-      recordAnomalyStats.warningRows,
-      t,
-    ],
-  );
-
-  const activeMobileFilterCount =
-    (anomalyFilter !== "all" ? 1 : 0) +
-    (viewMode === "grid" && groupByFieldKey !== "__none__" ? 1 : 0) +
-    (viewMode === "kanban" && kanbanGroupFieldKey !== "__auto__" ? 1 : 0) +
-    (activeSavedViewId ? 1 : 0);
-
-  function formatSampleKitLabel(rawName?: string): string {
-    if (!rawName?.trim()) return td("tables.ext.installSampleShort");
-    const parts = rawName.split(/\s*\/\s*/);
-    if (parts.length === 2) {
-      return (
-        (toneLocale === "zh" ? parts[0] : parts[1])?.trim() || td("tables.ext.installSampleShort")
-      );
-    }
-    return rawName.trim();
-  }
-
   function openSourceInspector(params: {
     rowLabel: string;
     fieldName: string;
@@ -947,6 +998,17 @@ export function TablesView({
     });
   }
 
+  function formatSampleKitLabel(rawName?: string): string {
+    if (!rawName?.trim()) return td("tables.ext.installSampleShort");
+    const parts = rawName.split(/\s*\/\s*/);
+    if (parts.length === 2) {
+      return (
+        (toneLocale === "zh" ? parts[0] : parts[1])?.trim() || td("tables.ext.installSampleShort")
+      );
+    }
+    return rawName.trim();
+  }
+
   const handleInstallSampleKit = useCallback(
     async (kitId?: string) => {
       const resolvedKit = kitId || primarySampleKitId;
@@ -962,7 +1024,7 @@ export function TablesView({
             approvals: res.approvals_created,
           }),
         );
-        await loadTablesForSpace(selectedSpaceSlug);
+        loadTablesForSpace(selectedSpaceSlug);
         onSampleInstalled?.();
       } catch (err) {
         setError(err instanceof Error ? err.message : t("tables.sampleInstallFailed"));
@@ -980,29 +1042,53 @@ export function TablesView({
     ],
   );
 
-  async function handleSaveCustomView() {
+  // --- View CRUD ---
+  async function handleCreateView(input: { name: string; kind: ActiveTableViewMode }) {
+    if (!selectedTableId) return;
+    setError(null);
+    const created = await apiData.createTableView(selectedTableId, {
+      name: input.name,
+      kind: input.kind,
+      config: serializeTableViewConfig(
+        input.kind === viewMode ? viewConfig : createDefaultViewConfig(),
+      ),
+    });
+    setSavedViews((prev) => [...prev, created]);
+    applySavedView(created, selectedTableId);
+    toneToast.success(td("tables.ext.viewSavedToast"));
+  }
+
+  async function handleSaveCurrentView() {
+    if (!selectedTableId || !activeSavedView || savingView) return;
+    setSavingView(true);
+    setError(null);
+    try {
+      const updated = await apiData.updateTableView(selectedTableId, activeSavedView.id, {
+        kind: viewMode,
+        config: serializeTableViewConfig(viewConfig),
+      });
+      setSavedViews((prev) => prev.map((v) => (v.id === updated.id ? updated : v)));
+      toneToast.success(td("tables.ext.viewUpdatedToast"));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : t("tables.loadFailed");
+      setError(msg);
+      toneToast.error(msg);
+    } finally {
+      setSavingView(false);
+    }
+  }
+
+  async function handleSaveAsNewView() {
     if (!selectedTableId || savingView) return;
     const trimmed = newViewName.trim();
     if (!trimmed) return;
     setSavingView(true);
     setError(null);
     try {
-      const savedGroupBy =
-        viewMode === "kanban"
-          ? kanbanGroupFieldKey !== "__auto__"
-            ? kanbanGroupFieldKey
-            : undefined
-          : groupByFieldKey !== "__none__"
-            ? groupByFieldKey
-            : undefined;
       const created = await apiData.createTableView(selectedTableId, {
         name: trimmed,
         kind: viewMode,
-        config: {
-          sort: sortState,
-          anomaly_filter: anomalyFilter,
-          group_by: savedGroupBy,
-        },
+        config: serializeTableViewConfig(viewConfig),
       });
       setSavedViews((prev) => [...prev, created]);
       setActiveSavedViewId(created.id);
@@ -1016,53 +1102,82 @@ export function TablesView({
     }
   }
 
-  function applySavedView(view: TableView) {
-    setActiveSavedViewId(view.id);
-    setPage(1);
-    const nextKind: ActiveViewMode =
-      view.kind === "grid" || view.kind === "kanban" || view.kind === "form" ? view.kind : viewMode;
-    setViewMode(nextKind);
-    const cfg = view.config ?? {};
-    if (nextKind === "kanban") {
-      setKanbanGroupFieldKey(
-        typeof cfg.group_by === "string" && cfg.group_by ? cfg.group_by : "__auto__",
-      );
-      setGroupByFieldKey("__none__");
-      setAggregateResult(null);
-    } else if (typeof cfg.group_by === "string" && cfg.group_by) {
-      setGroupByFieldKey(cfg.group_by);
-    } else {
-      setGroupByFieldKey("__none__");
-      setAggregateResult(null);
-    }
-    if (
-      cfg.anomaly_filter === "all" ||
-      cfg.anomaly_filter === "anomalies" ||
-      cfg.anomaly_filter === "critical" ||
-      cfg.anomaly_filter === "warning"
-    ) {
-      setAnomalyFilter(cfg.anomaly_filter);
-    } else {
-      setAnomalyFilter("all");
-    }
-    const rawSort = cfg.sort as
-      | { fieldKey?: unknown; field?: unknown; dir?: unknown }
-      | null
-      | undefined;
-    if (rawSort && typeof rawSort === "object") {
-      const fk =
-        typeof rawSort.fieldKey === "string"
-          ? rawSort.fieldKey
-          : typeof rawSort.field === "string"
-            ? rawSort.field
-            : "";
-      const dir = rawSort.dir === "desc" ? "desc" : rawSort.dir === "asc" ? "asc" : null;
-      setSortState(fk && dir ? { fieldKey: fk, dir } : null);
-    } else {
-      setSortState(null);
+  async function handleRenameView(view: TableView, nextName: string) {
+    if (!selectedTableId) return;
+    try {
+      const updated = await apiData.updateTableView(selectedTableId, view.id, { name: nextName });
+      setSavedViews((prev) => prev.map((v) => (v.id === updated.id ? updated : v)));
+      toneToast.success(td("tables.ext.viewUpdatedToast"));
+    } catch (err) {
+      toneToast.error(err instanceof Error ? err.message : t("tables.loadFailed"));
     }
   }
 
+  async function handleDuplicateView(view: TableView) {
+    if (!selectedTableId) return;
+    try {
+      const created = await apiData.createTableView(selectedTableId, {
+        name: `${view.name} (2)`,
+        kind: view.kind,
+        config: view.config ?? {},
+      });
+      setSavedViews((prev) => [...prev, created]);
+      applySavedView(created, selectedTableId);
+      toneToast.success(td("tables.ext.viewSavedToast"));
+    } catch (err) {
+      toneToast.error(err instanceof Error ? err.message : t("tables.loadFailed"));
+    }
+  }
+
+  async function handleConfirmDeleteView() {
+    if (!selectedTableId || !pendingDeleteView || deletingView) return;
+    setDeletingView(true);
+    try {
+      await apiData.deleteTableView(selectedTableId, pendingDeleteView.id);
+      const remaining = savedViews.filter((v) => v.id !== pendingDeleteView.id);
+      setSavedViews(remaining);
+      if (activeSavedViewId === pendingDeleteView.id) {
+        if (remaining[0]) applySavedView(remaining[0], selectedTableId);
+        else setActiveSavedViewId(null);
+      }
+      setPendingDeleteView(null);
+      toneToast.success(td("tables.ext.viewDeletedToast"));
+    } catch (err) {
+      toneToast.error(err instanceof Error ? err.message : t("tables.loadFailed"));
+    } finally {
+      setDeletingView(false);
+    }
+  }
+
+  async function handleSaveFormConfig(nextFormConfig: TableFormConfig) {
+    if (!selectedTableId) return;
+    const nextCfg: NormalizedTableViewConfig = {
+      ...viewConfig,
+      form: nextFormConfig as unknown as Record<string, unknown>,
+    };
+    setViewConfig(nextCfg);
+    const payloadConfig = {
+      ...serializeTableViewConfig(nextCfg),
+      form_settings: nextFormConfig,
+      form: nextFormConfig,
+    };
+    if (activeSavedView && activeSavedView.kind === "form") {
+      const updated = await apiData.updateTableView(selectedTableId, activeSavedView.id, {
+        config: payloadConfig,
+      });
+      setSavedViews((prev) => prev.map((v) => (v.id === updated.id ? updated : v)));
+    } else {
+      const created = await apiData.createTableView(selectedTableId, {
+        name: t("tables.view.form"),
+        kind: "form",
+        config: payloadConfig,
+      });
+      setSavedViews((prev) => [...prev, created]);
+      setActiveSavedViewId(created.id);
+    }
+  }
+
+  // --- Table CRUD ---
   async function handleCreateTable() {
     const name = newTableName.trim();
     const rawSlug = newTableSlug.trim();
@@ -1088,11 +1203,31 @@ export function TablesView({
       setNewTableName("");
       setNewTableDesc("");
       toneToast.success(t("tables.tableCreatedToast", { name: created.name || name }));
-      await loadTablesForSpace(selectedSpaceSlug, created.id);
+      loadTablesForSpace(selectedSpaceSlug, created.id);
     } catch (err) {
       setCreateTableErr(err instanceof Error ? err.message : t("tables.tableCreateFailed"));
     } finally {
       setCreatingTable(false);
+    }
+  }
+
+  async function handleRenameTable() {
+    if (!selectedTableId || renamingTable) return;
+    const trimmed = renameTableDraft.trim();
+    if (!trimmed) return;
+    setRenamingTable(true);
+    try {
+      const updated = await apiData.updateTable(selectedTableId, { name: trimmed });
+      setTableDetail(updated);
+      setTables((prev) =>
+        prev.map((tb) => (tb.id === updated.id ? { ...tb, name: updated.name } : tb)),
+      );
+      setRenameTableOpen(false);
+      toneToast.success(td("tables.ext.tableRenamedToast"));
+    } catch (err) {
+      toneToast.error(err instanceof Error ? err.message : t("tables.loadFailed"));
+    } finally {
+      setRenamingTable(false);
     }
   }
 
@@ -1104,7 +1239,7 @@ export function TablesView({
       await apiData.deleteTable(selectedTableId);
       setDeleteTableOpen(false);
       toneToast.success(td("tables.ext.tableDeletedToast"));
-      await loadTablesForSpace(selectedSpaceSlug);
+      loadTablesForSpace(selectedSpaceSlug);
     } catch (err) {
       setError(err instanceof Error ? err.message : t("tables.loadFailed"));
     } finally {
@@ -1112,6 +1247,7 @@ export function TablesView({
     }
   }
 
+  // --- Field CRUD & Reorder ---
   async function handleCreateField(payload: {
     field_key: string;
     name: string;
@@ -1126,9 +1262,10 @@ export function TablesView({
       await api.createTableField(selectedTableId, payload);
       setFieldModalOpen(false);
       toneToast.success(t("tables.fieldCreatedToast", { name: payload.name }));
-      await loadSelectedTableData(selectedTableId);
+      loadSelectedTableData(selectedTableId);
     } catch (err) {
       setFieldModalErr(err instanceof Error ? err.message : t("tables.fieldCreateFailed"));
+      throw err;
     } finally {
       setSavingField(false);
     }
@@ -1136,7 +1273,13 @@ export function TablesView({
 
   async function handleUpdateField(
     fieldId: string,
-    payload: { name: string; options: Record<string, unknown>; sensitive: boolean },
+    payload: {
+      name: string;
+      type?: TableFieldType;
+      options: Record<string, unknown>;
+      merge_options?: boolean;
+      sensitive: boolean;
+    },
   ) {
     if (!selectedTableId) return;
     setSavingField(true);
@@ -1146,7 +1289,7 @@ export function TablesView({
       setFieldModalOpen(false);
       setEditingField(null);
       toneToast.success(td("tables.ext.fieldUpdatedToast"));
-      await loadSelectedTableData(selectedTableId);
+      loadSelectedTableData(selectedTableId);
     } catch (err) {
       setFieldModalErr(err instanceof Error ? err.message : t("tables.fieldCreateFailed"));
     } finally {
@@ -1162,7 +1305,7 @@ export function TablesView({
       await apiData.deleteTableField(selectedTableId, field.id, force);
       setPendingDeleteField(null);
       toneToast.success(td("tables.ext.fieldDeletedToast"));
-      await loadSelectedTableData(selectedTableId);
+      loadSelectedTableData(selectedTableId);
     } catch (err) {
       setError(err instanceof Error ? err.message : t("tables.loadFailed"));
     } finally {
@@ -1187,6 +1330,40 @@ export function TablesView({
     }
   }
 
+  function handleMoveField(fieldKey: string, delta: -1 | 1) {
+    const keys = orderedFields.map((f) => f.field_key);
+    const idx = keys.indexOf(fieldKey);
+    const nextIdx = idx + delta;
+    if (idx < 0 || nextIdx < 0 || nextIdx >= keys.length) return;
+    const swapped = [...keys];
+    [swapped[idx], swapped[nextIdx]] = [swapped[nextIdx]!, swapped[idx]!];
+    setViewConfig((prev) => ({ ...prev, field_order: swapped }));
+    // Persist canonical order to backend as well when no custom order divergence
+    if (selectedTableId) {
+      const idByKey = new Map(fields.map((f) => [f.field_key, f.id]));
+      const fieldIds = swapped.map((k) => idByKey.get(k)).filter((id): id is string => Boolean(id));
+      if (fieldIds.length === fields.length) {
+        void apiData.reorderTableFields(selectedTableId, fieldIds).catch(() => {});
+      }
+    }
+  }
+
+  function handleChangeColumnWidth(fieldKey: string, width: number) {
+    setViewConfig((prev) => {
+      const nextWidths = { ...prev.column_widths, [fieldKey]: width };
+      saveLocalColumnWidths(selectedTableId, nextWidths);
+      return { ...prev, column_widths: nextWidths };
+    });
+  }
+
+  function handleChangeColumnSummary(fieldKey: string, fn: ColumnSummaryFn) {
+    setViewConfig((prev) => ({
+      ...prev,
+      summaries: { ...prev.summaries, [fieldKey]: fn },
+    }));
+  }
+
+  // --- Record CRUD, Inline Editing, Paste & Bulk Ops ---
   async function handleQuickAddRow(preset?: Record<string, unknown>) {
     if (!selectedTableId) return;
     setError(null);
@@ -1302,6 +1479,157 @@ export function TablesView({
     }
   }
 
+  async function commitInlineMultiSelect(
+    record: TableRecord,
+    field: TableField,
+    nextValues: string[],
+  ): Promise<boolean> {
+    if (!selectedTableId) return false;
+    const cellId = `${record.id}:${field.field_key}`;
+    setSavingCellKey(cellId);
+    try {
+      const updated = await runSerializedRecordPatch(record, { [field.field_key]: nextValues });
+      setRecords((prev) =>
+        prev.map((r) =>
+          r.id === record.id
+            ? {
+                ...r,
+                ...updated,
+                data: { ...r.data, ...(updated.data ?? { [field.field_key]: nextValues }) },
+              }
+            : r,
+        ),
+      );
+      return true;
+    } catch (err) {
+      if (!handleVersionConflict(err)) {
+        toneToast.error(err instanceof Error ? err.message : t("tables.saveCellFailed"));
+      }
+      return false;
+    } finally {
+      setSavingCellKey(null);
+    }
+  }
+
+  async function handlePasteMatrix(startRow: number, startCol: number, matrix: string[][]) {
+    if (!selectedTableId || matrix.length === 0) return;
+    // Fast path for single cell
+    if (matrix.length === 1 && matrix[0]!.length === 1) {
+      const rec = displayRecords[startRow];
+      const field = visibleFields[startCol];
+      if (!rec || !field) return;
+      if (isFormulaField(field) || field.type === "auto_number" || rec.locked) return;
+      await commitInlineCell(rec, field, matrix[0]![0]!);
+      return;
+    }
+
+    const valuesList: Array<{
+      record_id?: string;
+      expected_data_version?: number;
+      data: Record<string, unknown>;
+    }> = [];
+    let writtenCells = 0;
+    let skippedReadOnly = 0;
+
+    for (let rOff = 0; rOff < matrix.length; rOff += 1) {
+      const rowVals = matrix[rOff]!;
+      const targetRec = displayRecords[startRow + rOff];
+      if (targetRec?.locked) {
+        skippedReadOnly += rowVals.length;
+        continue;
+      }
+      const patch: Record<string, unknown> = {};
+      for (let cOff = 0; cOff < rowVals.length; cOff += 1) {
+        const field = visibleFields[startCol + cOff];
+        if (!field) continue;
+        if (isFormulaField(field) || field.type === "auto_number") {
+          skippedReadOnly += 1;
+          continue;
+        }
+        const prevVal = targetRec?.data?.[field.field_key];
+        patch[field.field_key] = coerceInputValue(field, rowVals[cOff]!, prevVal);
+        writtenCells += 1;
+      }
+      if (Object.keys(patch).length > 0) {
+        valuesList.push({
+          ...(targetRec
+            ? {
+                record_id: targetRec.id,
+                expected_data_version:
+                  recordVersionsRef.current.get(targetRec.id) ?? targetRec.data_version,
+              }
+            : {}),
+          data: patch,
+        });
+      }
+    }
+
+    if (valuesList.length === 0) return;
+
+    try {
+      const res = await apiData.bulkTableRecords(selectedTableId, {
+        action: "update",
+        values_list: valuesList,
+      });
+      if (res.batch_id) {
+        setLastCommittedBatch({ batchId: res.batch_id, count: res.affected || valuesList.length });
+      }
+      toneToast.success(
+        skippedReadOnly > 0
+          ? td("tables.ext.pastePartialSkipped", { cells: writtenCells, skipped: skippedReadOnly })
+          : td("tables.ext.pasteSuccess", { cells: writtenCells }),
+      );
+      loadSelectedTableData(selectedTableId, { recordsOnly: true });
+    } catch (err) {
+      toneToast.error(err instanceof Error ? err.message : t("tables.saveCellFailed"));
+    }
+  }
+
+  async function handleClearRange(range: GridSelectionRange) {
+    if (!selectedTableId) return;
+    const { minRow, maxRow, minCol, maxCol } = normalizeGridSelection(range);
+    const valuesList: Array<{
+      record_id: string;
+      expected_data_version?: number;
+      data: Record<string, unknown>;
+    }> = [];
+    let clearedCells = 0;
+
+    for (let r = minRow; r <= maxRow; r += 1) {
+      const rec = displayRecords[r];
+      if (!rec || rec.locked) continue;
+      const patch: Record<string, unknown> = {};
+      for (let c = minCol; c <= maxCol; c += 1) {
+        const field = visibleFields[c];
+        if (!field || isFormulaField(field) || field.type === "auto_number") continue;
+        patch[field.field_key] =
+          field.type === "multi_select" ? [] : field.type === "checkbox" ? false : null;
+        clearedCells += 1;
+      }
+      if (Object.keys(patch).length > 0) {
+        valuesList.push({
+          record_id: rec.id,
+          expected_data_version: recordVersionsRef.current.get(rec.id) ?? rec.data_version,
+          data: patch,
+        });
+      }
+    }
+    if (valuesList.length === 0) return;
+    try {
+      const res = await apiData.bulkTableRecords(selectedTableId, {
+        action: "update",
+        values_list: valuesList,
+      });
+      if (res.batch_id) {
+        setLastCommittedBatch({ batchId: res.batch_id, count: res.affected || valuesList.length });
+      }
+      toneToast.success(td("tables.ext.clearedCells", { cells: clearedCells }));
+      loadSelectedTableData(selectedTableId, { recordsOnly: true });
+    } catch (err) {
+      toneToast.error(err instanceof Error ? err.message : t("tables.saveCellFailed"));
+    }
+  }
+
   async function handleToggleCheckbox(record: TableRecord, field: TableField, next: boolean) {
     if (!selectedTableId || record.locked) return;
     const cellId = `${record.id}:${field.field_key}`;
@@ -1358,6 +1686,20 @@ export function TablesView({
     }
   }
 
+  async function handleDuplicateRecord(record: TableRecord) {
+    if (!selectedTableId || duplicatingDetail) return;
+    setDuplicatingDetail(true);
+    try {
+      await apiData.duplicateTableRecord(selectedTableId, record.id);
+      toneToast.success(td("tables.ext.rowDuplicatedToast"));
+      loadSelectedTableData(selectedTableId, { recordsOnly: true });
+    } catch (err) {
+      toneToast.error(err instanceof Error ? err.message : t("tables.recordCreateFailed"));
+    } finally {
+      setDuplicatingDetail(false);
+    }
+  }
+
   async function handleDeleteSingleRecord(record: TableRecord) {
     if (!selectedTableId || deletingDetail) return;
     setDeletingDetail(true);
@@ -1381,49 +1723,46 @@ export function TablesView({
     }
   }
 
+  async function handleBulkDuplicateSelected() {
+    if (!selectedTableId || selectedRowIds.size === 0) return;
+    try {
+      const ids = Array.from(selectedRowIds);
+      const res = await apiData.bulkTableRecords(selectedTableId, {
+        action: "duplicate",
+        record_ids: ids,
+      });
+      if (res.batch_id) {
+        setLastCommittedBatch({ batchId: res.batch_id, count: res.affected || ids.length });
+      }
+      setSelectedRowIds(new Set());
+      toneToast.success(
+        td("tables.ext.bulkDuplicatedToast", { count: res.affected || ids.length }),
+      );
+      loadSelectedTableData(selectedTableId, { recordsOnly: true });
+    } catch (err) {
+      toneToast.error(err instanceof Error ? err.message : t("tables.loadFailed"));
+    }
+  }
+
   async function handleBulkDeleteSelected() {
     if (!selectedTableId || selectedRowIds.size === 0 || bulkDeleting) return;
     setBulkDeleting(true);
     setError(null);
     const ids = Array.from(selectedRowIds);
     try {
-      const results = await Promise.allSettled(
-        ids.map((id) => apiData.deleteTableRecord(selectedTableId, id)),
-      );
-      const succeededIds = new Set<string>();
-      const rejectedReasons: string[] = [];
-      results.forEach((res, idx) => {
-        if (res.status === "fulfilled") {
-          succeededIds.add(ids[idx]!);
-        } else {
-          rejectedReasons.push(
-            res.reason instanceof Error ? res.reason.message : t("tables.loadFailed"),
-          );
-        }
+      const res = await apiData.bulkTableRecords(selectedTableId, {
+        action: "delete",
+        record_ids: ids,
       });
-
-      if (rejectedReasons.length > 0) {
-        const reason = rejectedReasons[0] ?? t("tables.loadFailed");
-        const msg =
-          succeededIds.size > 0
-            ? td("tables.ext.bulkDeletePartial", {
-                deleted: succeededIds.size,
-                failed: rejectedReasons.length,
-                reason,
-              })
-            : reason;
-        setError(msg);
-        toneToast.error(msg);
-        setSelectedRowIds(new Set());
-        setBulkDeleteOpen(false);
-        loadSelectedTableData(selectedTableId, { recordsOnly: true });
-        return;
+      if (res.batch_id) {
+        setLastCommittedBatch({ batchId: res.batch_id, count: res.deleted || ids.length });
       }
-      setRecords((prev) => prev.filter((r) => !succeededIds.has(r.id)));
-      setTotalRecords((n) => Math.max(0, n - succeededIds.size));
+      const idSet = new Set(ids);
+      setRecords((prev) => prev.filter((r) => !idSet.has(r.id)));
+      setTotalRecords((n) => Math.max(0, n - ids.length));
       setSelectedRowIds(new Set());
       setBulkDeleteOpen(false);
-      toneToast.success(td("tables.ext.bulkDeletedToast", { count: succeededIds.size }));
+      toneToast.success(td("tables.ext.bulkDeletedToast", { count: res.deleted || ids.length }));
     } catch (err) {
       const msg = err instanceof Error ? err.message : t("tables.loadFailed");
       setError(msg);
@@ -1447,41 +1786,20 @@ export function TablesView({
   }
 
   function handleExportSelectedCsv() {
-    const selectedRecords = filteredAndSortedRecords.filter((r) => selectedRowIds.has(r.id));
+    const selectedRecords = displayRecords.filter((r) => selectedRowIds.has(r.id));
     if (selectedRecords.length === 0) return;
-    const csv = buildCsvFromRecords(fields, selectedRecords);
+    const csv = buildCsvFromRecords(visibleFields, selectedRecords);
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     triggerUrlDownload(url, `${tableDetail?.slug || "table"}-selected.csv`);
     window.setTimeout(() => URL.revokeObjectURL(url), 5000);
   }
 
-  async function handleImportCsv(csvText: string) {
-    if (!selectedTableId || importingCsv) return;
-    setImportingCsv(true);
-    setCsvImportErr(null);
-    try {
-      const res = await apiData.importTableCsv(selectedTableId, csvText);
-      const count = (res.inserted ?? 0) + (res.updated ?? 0);
-      setCsvImportOpen(false);
-      toneToast.success(td("tables.ext.importCsvSuccess", { count }));
-      if (res.unmatched_columns && res.unmatched_columns.length > 0) {
-        toneToast.info(
-          td("tables.ext.importCsvUnmatched", { cols: res.unmatched_columns.join(", ") }),
-        );
-      }
-      if (res.errors && res.errors.length > 0) {
-        setError(res.errors.slice(0, 3).join("; "));
-      }
-      await loadSelectedTableData(selectedTableId);
-    } catch (err) {
-      setCsvImportErr(err instanceof Error ? err.message : t("tables.loadFailed"));
-    } finally {
-      setImportingCsv(false);
-    }
-  }
-
-  async function handleCommitSelectedDiffs(acceptedRowKeys: ReadonlySet<string>) {
+  // --- AI Diff Commit / Discard / Undo ---
+  async function handleCommitSelectedDiffs(
+    acceptedRowKeys: ReadonlySet<string>,
+    cellOverrides?: ReadonlyMap<string, Record<string, unknown>>,
+  ) {
     if (!selectedTableId || !stagedBatch || committingBatch) return;
     if (acceptedRowKeys.size === 0) {
       const msg = td("tables.ext.diffNoneSelected");
@@ -1498,14 +1816,16 @@ export function TablesView({
       const acceptedOps: BatchOperation[] = rawItems
         .map((item, idx) => ({ item, key: item.record_id ?? `diff-${idx}` }))
         .filter(({ key }) => acceptedRowKeys.has(key))
-        .map(({ item }) =>
-          sanitizeBatchOperationForServer({
+        .map(({ item, key }) => {
+          const baseData = item.after_data ?? item.after ?? item.data ?? {};
+          const overrides = cellOverrides?.get(key);
+          return sanitizeBatchOperationForServer({
             record_id: item.record_id,
             expected_data_version: item.data_version,
-            data: item.after_data ?? item.after ?? item.data ?? {},
+            data: overrides ? { ...baseData, ...overrides } : baseData,
             cell_sources: item.cell_sources,
-          }),
-        );
+          });
+        });
       const summaryText =
         stagedBatch.summary_text ||
         (typeof stagedBatch.summary === "string" ? stagedBatch.summary : undefined);
@@ -1580,29 +1900,21 @@ export function TablesView({
     }
   }
 
-  async function handleFormSubmit() {
-    if (!selectedTableId || submittingForm) return;
-    setSubmittingForm(true);
-    setError(null);
-    try {
-      const payload: Record<string, unknown> = {};
-      for (const f of fields) {
-        if (isFormulaField(f) || f.type === "auto_number") continue;
-        const raw = formValues[f.field_key];
-        if (raw !== undefined && raw !== "") {
-          payload[f.field_key] = coerceInputValue(f, raw, undefined);
-        }
-      }
-      await api.createTableRecord(selectedTableId, payload);
-      setFormValues({});
-      toneToast.success(t("tables.recordCreatedToast"));
-      await loadSelectedTableData(selectedTableId);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t("tables.recordCreateFailed"));
-    } finally {
-      setSubmittingForm(false);
-    }
-  }
+  const handleAskAiAboutTable = useCallback(() => {
+    if (!onNavigateUri || !selectedTableId) return;
+    const uri = buildFdbUri({
+      spaceSlug: selectedSpaceSlug,
+      kind: "table",
+      target: selectedTableId,
+    });
+    const prompt = td("tables.ext.askAiTablePrompt", {
+      uri,
+      name: tableDetail?.name || t("tables.title"),
+    });
+    onNavigateUri(
+      `fdb://${encodeURIComponent(selectedSpaceSlug)}/conversation?prompt=${encodeURIComponent(prompt)}`,
+    );
+  }, [onNavigateUri, selectedSpaceSlug, selectedTableId, t, tableDetail?.name, td]);
 
   const tableMenuItems = useMemo<ReadonlyArray<ToneDropdownMenuItem>>(
     () =>
@@ -1620,8 +1932,39 @@ export function TablesView({
               },
             },
             {
-              id: "save-view",
-              label: td("tables.ext.saveView"),
+              id: "rename-table-menu",
+              label: td("tables.ext.renameTable"),
+              icon: (
+                <Pencil
+                  className="h-3.5 w-3.5"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+              ),
+              onSelect: () => {
+                setRenameTableDraft(tableDetail?.name ?? "");
+                setRenameTableOpen(true);
+              },
+            },
+            ...(onNavigateUri
+              ? [
+                  {
+                    id: "ask-ai-table",
+                    label: td("tables.ext.askAiTableBtn"),
+                    icon: (
+                      <Cpu
+                        className="h-3.5 w-3.5"
+                        strokeWidth={TONE_ICON_STROKE}
+                        absoluteStrokeWidth
+                      />
+                    ),
+                    onSelect: handleAskAiAboutTable,
+                  },
+                ]
+              : []),
+            {
+              id: "save-view-menu",
+              label: td("tables.ext.saveViewAs"),
               icon: (
                 <BookmarkPlus
                   className="h-3.5 w-3.5"
@@ -1634,9 +1977,10 @@ export function TablesView({
                 setSaveViewOpen(true);
               },
             },
+            { type: "separator" },
             {
-              id: "import-csv",
-              label: td("tables.ext.importCsv"),
+              id: "import-data",
+              label: td("tables.ext.importData"),
               icon: (
                 <Upload
                   className="h-3.5 w-3.5"
@@ -1644,10 +1988,7 @@ export function TablesView({
                   absoluteStrokeWidth
                 />
               ),
-              onSelect: () => {
-                setCsvImportErr(null);
-                setCsvImportOpen(true);
-              },
+              onSelect: () => setImportWizardOpen(true),
             },
             {
               id: "export-csv",
@@ -1724,11 +2065,52 @@ export function TablesView({
             },
           ]
         : [],
-    [handleInstallSampleKit, samples, selectedTableId, t, tableDetail?.slug, td],
+    [
+      handleAskAiAboutTable,
+      handleInstallSampleKit,
+      onNavigateUri,
+      samples,
+      selectedTableId,
+      t,
+      tableDetail?.name,
+      tableDetail?.slug,
+      td,
+    ],
+  );
+
+  const anomalyMenuItems = useMemo<ReadonlyArray<ToneDropdownMenuItem>>(
+    () => [
+      {
+        id: "anom-all",
+        label: t("tables.anomalyFilter.all"),
+        onSelect: () => setViewConfig((prev) => ({ ...prev, anomaly_filter: "all" })),
+      },
+      {
+        id: "anom-any",
+        label: t("tables.anomalyFilter.anomalies", { count: recordAnomalyStats.anomalyRows }),
+        onSelect: () => setViewConfig((prev) => ({ ...prev, anomaly_filter: "anomalies" })),
+      },
+      {
+        id: "anom-critical",
+        label: t("tables.anomalyFilter.critical", { count: recordAnomalyStats.criticalRows }),
+        onSelect: () => setViewConfig((prev) => ({ ...prev, anomaly_filter: "critical" })),
+      },
+      {
+        id: "anom-warning",
+        label: t("tables.anomalyFilter.warning", { count: recordAnomalyStats.warningRows }),
+        onSelect: () => setViewConfig((prev) => ({ ...prev, anomaly_filter: "warning" })),
+      },
+    ],
+    [
+      recordAnomalyStats.anomalyRows,
+      recordAnomalyStats.criticalRows,
+      recordAnomalyStats.warningRows,
+      t,
+    ],
   );
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3">
       <TonePageHeader
         title={tableDetail?.name || t("tables.title")}
         status={
@@ -1740,9 +2122,9 @@ export function TablesView({
         }
         bordered={tables.length <= 1}
         actions={
-          <>
+          <div className="flex flex-nowrap items-center gap-1.5">
             {spaceOptions.length > 1 && (
-              <div className="w-32 sm:w-40 lg:hidden">
+              <div className="w-28 sm:w-36 lg:hidden">
                 <ToneSelect
                   size="sm"
                   locale={toneLocale}
@@ -1754,47 +2136,35 @@ export function TablesView({
               </div>
             )}
 
-            {tables.length > 0 && (
-              <ToneButton
-                variant="secondary"
-                size="sm"
-                className="hidden sm:inline-flex"
-                onClick={() => {
-                  setCreateTableErr(null);
-                  setCreateTableOpen(true);
-                }}
-              >
-                <Plus className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-                {t("tables.newTable")}
-              </ToneButton>
-            )}
-
             {selectedTableId && (
               <>
+                <ToneButton
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setAiExtractOpen(true)}
+                  className="shrink-0"
+                >
+                  <Cpu className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+                  <span className="hidden sm:inline">{td("tables.ext.aiExtractBtn")}</span>
+                </ToneButton>
+
+                {/* Primary CTA ONLY when real staged AI batch awaits review (no misleading red anomaly count!) */}
                 <ToneButton
                   variant={stagedBatch ? "primary" : "secondary"}
                   size="sm"
                   aria-pressed={diffSheetOpen}
                   onClick={() => setDiffSheetOpen((prev) => !prev)}
+                  className="shrink-0"
                 >
                   <GitCompareArrows
                     className="h-3.5 w-3.5"
                     strokeWidth={TONE_ICON_STROKE}
                     absoluteStrokeWidth
                   />
-                  {t("tables.aiDiffBtn")}
-                  {stagedBatch
-                    ? stagedBatchCount > 0 && (
-                        <span className="tone-tabular">({stagedBatchCount})</span>
-                      )
-                    : (diffStats.exceptions > 0 || recordExceptionsCount > 0) && (
-                        <ToneBadge
-                          tone={recordAnomalyStats.criticalRows > 0 ? "destructive" : "warning"}
-                          className="ml-0.5 tone-tabular"
-                        >
-                          {recordExceptionsCount}
-                        </ToneBadge>
-                      )}
+                  <span className="hidden sm:inline">{t("tables.aiDiffBtn")}</span>
+                  {stagedBatch && stagedBatchCount > 0 && (
+                    <span className="tone-tabular">({stagedBatchCount})</span>
+                  )}
                 </ToneButton>
 
                 <ToneDropdownMenu
@@ -1806,7 +2176,7 @@ export function TablesView({
                       variant="secondary"
                       size="icon-sm"
                       aria-label={td("vault.ext.moreActions")}
-                      className="tone-touch-target"
+                      className="tone-touch-target shrink-0"
                     >
                       <MoreHorizontal
                         className="h-3.5 w-3.5"
@@ -1823,7 +2193,7 @@ export function TablesView({
                     size="icon-sm"
                     loading={loadingData}
                     aria-label={t("common.refresh")}
-                    className="tone-touch-target"
+                    className="tone-touch-target shrink-0"
                     onClick={() => loadSelectedTableData(selectedTableId)}
                   >
                     <RefreshCw
@@ -1835,12 +2205,12 @@ export function TablesView({
                 </ToneTooltip>
               </>
             )}
-          </>
+          </div>
         }
       />
 
       {tables.length > 1 && (
-        <div className="border-b border-[var(--tone-border)] pb-2">
+        <div className="border-b border-[var(--tone-border)] pb-1.5">
           <ToneTabs
             size="sm"
             aria-label={t("tables.title")}
@@ -1891,8 +2261,8 @@ export function TablesView({
               size="xs"
               onClick={() =>
                 selectedTableId
-                  ? void loadSelectedTableData(selectedTableId)
-                  : void loadTablesForSpace(selectedSpaceSlug)
+                  ? loadSelectedTableData(selectedTableId)
+                  : loadTablesForSpace(selectedSpaceSlug)
               }
             >
               {t("common.refresh")}
@@ -1966,279 +2336,219 @@ export function TablesView({
           />
         </div>
       ) : (
-        <div className="space-y-3">
-          {/* Compact Toolbar: Mobile folds secondary controls into toggleable strip so < sm stays uncluttered */}
-          <div className="space-y-2">
+        <div className="space-y-2.5">
+          {/* First-Class View Tab Bar (Airtable / Feishu style) */}
+          <TableViewBar
+            savedViews={savedViews}
+            activeSavedViewId={activeSavedViewId}
+            viewMode={viewMode}
+            isDirty={isViewDirty}
+            savingView={savingView}
+            onSelectSavedView={(view) => applySavedView(view, selectedTableId)}
+            onSelectBuiltInMode={(mode) => {
+              setActiveSavedViewId(null);
+              setViewMode(mode);
+              setPage(1);
+            }}
+            onCreateView={handleCreateView}
+            onSaveCurrentView={handleSaveCurrentView}
+            onOpenSaveAsDialog={() => {
+              setNewViewName("");
+              setSaveViewOpen(true);
+            }}
+            onRenameView={handleRenameView}
+            onDuplicateView={handleDuplicateView}
+            onDeleteView={(view) => setPendingDeleteView(view)}
+          />
+
+          {/* Minimal Action Strip (<= 5 visual anchors, hidden in Form mode) */}
+          {viewMode !== "form" && (
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <ToneSegmentedControl
-                  size="sm"
-                  options={viewModeOptions}
-                  value={viewMode}
-                  onChange={(next) => {
-                    setViewMode(next);
-                    setActiveSavedViewId(null);
+              <div className="flex flex-wrap items-center gap-1">
+                <FilterBuilderPopover
+                  fields={fields}
+                  filters={viewConfig.filters}
+                  conjunction={viewConfig.filter_conjunction}
+                  onChangeFilters={(next: TableFilterRule[]) => {
+                    setViewConfig((prev) => ({ ...prev, filters: next }));
                     setPage(1);
                   }}
-                  locale={toneLocale}
-                  aria-label={t("tables.title")}
+                  onChangeConjunction={(next) => {
+                    setViewConfig((prev) => ({ ...prev, filter_conjunction: next }));
+                    setPage(1);
+                  }}
                 />
 
-                {savedViews.length > 1 && (
-                  <div className="hidden w-40 sm:block">
-                    <ToneSelect
-                      size="sm"
-                      locale={toneLocale}
-                      value={activeSavedViewId ?? "__custom__"}
-                      options={[
-                        { value: "__custom__", label: td("tables.ext.currentView") },
-                        ...savedViews.map((v) => ({ value: v.id, label: v.name })),
-                      ]}
-                      aria-label={td("tables.ext.currentView")}
-                      onValueChange={(val) => {
-                        if (val === "__custom__") {
-                          setActiveSavedViewId(null);
-                          return;
-                        }
-                        const matched = savedViews.find((v) => v.id === val);
-                        if (matched) applySavedView(matched);
-                      }}
+                <SortBuilderPopover
+                  fields={fields}
+                  sorts={viewConfig.sorts}
+                  onChangeSorts={(next: TableSortRule[]) => {
+                    setViewConfig((prev) => ({ ...prev, sorts: next }));
+                    setPage(1);
+                  }}
+                />
+
+                {viewMode === "grid" && (
+                  <>
+                    <FieldsVisibilityPopover
+                      orderedFields={orderedFields}
+                      hiddenFields={viewConfig.hidden_fields}
+                      freezePrimary={viewConfig.freeze_primary}
+                      onChangeHiddenFields={(next) =>
+                        setViewConfig((prev) => ({ ...prev, hidden_fields: next }))
+                      }
+                      onMoveField={handleMoveField}
+                      onChangeFreezePrimary={(next) =>
+                        setViewConfig((prev) => ({ ...prev, freeze_primary: next }))
+                      }
                     />
-                  </div>
+                    <DensityPopover
+                      density={viewConfig.row_density}
+                      onChangeDensity={(next: TableRowDensity) =>
+                        setViewConfig((prev) => ({ ...prev, row_density: next }))
+                      }
+                    />
+                  </>
                 )}
 
-                {viewMode !== "form" &&
-                  (recordAnomalyStats.anomalyRows > 0 || anomalyFilter !== "all") && (
-                    <div className="hidden max-w-full overflow-x-auto sm:block">
-                      <ToneSegmentedControl
-                        size="sm"
-                        options={anomalyFilterOptions}
-                        value={anomalyFilter}
-                        onChange={setAnomalyFilter}
-                        locale={toneLocale}
-                        aria-label={t("tables.onlyAnomaliesBtn")}
-                      />
-                    </div>
-                  )}
-              </div>
+                {viewMode === "kanban" && (
+                  <>
+                    {kanbanGroupFieldOptions.length > 1 && (
+                      <div className="w-36">
+                        <ToneSelect
+                          size="sm"
+                          locale={toneLocale}
+                          value={viewConfig.kanban.group_field ?? "__auto__"}
+                          options={kanbanGroupFieldOptions}
+                          aria-label={td("tables.ext.kanbanGroupBy")}
+                          onValueChange={(val) =>
+                            setViewConfig((prev) => ({
+                              ...prev,
+                              kanban: {
+                                ...prev.kanban,
+                                group_field: val === "__auto__" ? undefined : val,
+                              },
+                            }))
+                          }
+                        />
+                      </div>
+                    )}
+                    <KanbanConfigPopover
+                      fields={fields}
+                      kanbanConfig={viewConfig.kanban}
+                      activeGroupFieldKey={viewConfig.kanban.group_field}
+                      onChangeKanbanConfig={(patch: Partial<KanbanViewConfig>) =>
+                        setViewConfig((prev) => ({
+                          ...prev,
+                          kanban: { ...prev.kanban, ...patch },
+                        }))
+                      }
+                    />
+                  </>
+                )}
 
-              <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
-                {viewMode !== "form" && (
-                  <div className="min-w-[140px] flex-1 sm:w-44 sm:flex-none">
-                    <ToneInputGroup size="sm">
-                      <ToneInputGroupAddon align="inline-start">
-                        <Search
+                {/* Compact Anomaly Pill (only when anomalies exist or filter active) */}
+                {(recordAnomalyStats.anomalyRows > 0 || viewConfig.anomaly_filter !== "all") && (
+                  <ToneDropdownMenu
+                    items={anomalyMenuItems}
+                    locale={toneLocale}
+                    align="start"
+                    trigger={
+                      <ToneButton
+                        variant={viewConfig.anomaly_filter !== "all" ? "secondary" : "ghost"}
+                        size="sm"
+                        className={toneCn(
+                          "h-8 gap-1.5 px-2.5 text-[length:var(--tone-text-xs)]",
+                          recordAnomalyStats.criticalRows > 0
+                            ? "text-[var(--tone-danger-ink)]"
+                            : "text-[var(--tone-warning-ink)]",
+                        )}
+                      >
+                        <AlertTriangle
                           className="h-3.5 w-3.5"
                           strokeWidth={TONE_ICON_STROKE}
                           absoluteStrokeWidth
                         />
-                      </ToneInputGroupAddon>
-                      <ToneInput
-                        size="sm"
-                        value={rowSearch}
-                        onChange={(e) => setRowSearch(e.target.value)}
-                        placeholder={td("tables.ext.searchPlaceholder")}
-                        aria-label={t("tables.searchRows")}
-                      />
-                      {rowSearch && (
-                        <ToneInputGroupAddon align="inline-end" className="bg-transparent px-1">
-                          <ToneButton
-                            variant="ghost"
-                            size="icon-sm"
-                            onClick={() => setRowSearch("")}
-                            aria-label={t("common.close")}
-                            className="h-6 w-6"
-                          >
-                            <X
-                              className="h-3.5 w-3.5"
-                              strokeWidth={TONE_ICON_STROKE}
-                              absoluteStrokeWidth
-                            />
-                          </ToneButton>
-                        </ToneInputGroupAddon>
-                      )}
-                    </ToneInputGroup>
-                  </div>
-                )}
-
-                {viewMode !== "form" && (
-                  <ToneButton
-                    variant={
-                      mobileFiltersOpen || activeMobileFilterCount > 0 ? "secondary" : "ghost"
+                        <span className="tone-tabular">
+                          {viewConfig.anomaly_filter === "all"
+                            ? td("tables.ext.anomalyPill", {
+                                count: recordAnomalyStats.anomalyRows,
+                              })
+                            : viewConfig.anomaly_filter === "critical"
+                              ? t("tables.anomalyFilter.critical", {
+                                  count: recordAnomalyStats.criticalRows,
+                                })
+                              : viewConfig.anomaly_filter === "warning"
+                                ? t("tables.anomalyFilter.warning", {
+                                    count: recordAnomalyStats.warningRows,
+                                  })
+                                : t("tables.anomalyFilter.anomalies", {
+                                    count: recordAnomalyStats.anomalyRows,
+                                  })}
+                        </span>
+                      </ToneButton>
                     }
-                    size="sm"
-                    aria-expanded={mobileFiltersOpen}
-                    className="sm:hidden"
-                    onClick={() => setMobileFiltersOpen((v) => !v)}
-                  >
-                    <SlidersHorizontal
-                      className="h-3.5 w-3.5"
-                      strokeWidth={TONE_ICON_STROKE}
-                      absoluteStrokeWidth
-                    />
-                    <span>{td("tables.ext.mobileFilters")}</span>
-                    {activeMobileFilterCount > 0 && (
-                      <ToneBadge tone="neutral" className="tone-tabular">
-                        {activeMobileFilterCount}
-                      </ToneBadge>
-                    )}
-                  </ToneButton>
+                  />
                 )}
+              </div>
 
-                {viewMode === "grid" && groupableFieldOptions.length > 1 && (
-                  <div className="hidden w-36 sm:block">
-                    <ToneSelect
+              <div className="flex w-full items-center gap-2 sm:w-auto">
+                <div className="min-w-[140px] flex-1 sm:w-48 sm:flex-none">
+                  <ToneInputGroup size="sm">
+                    <ToneInputGroupAddon align="inline-start">
+                      <Search
+                        className="h-3.5 w-3.5"
+                        strokeWidth={TONE_ICON_STROKE}
+                        absoluteStrokeWidth
+                      />
+                    </ToneInputGroupAddon>
+                    <ToneInput
                       size="sm"
-                      locale={toneLocale}
-                      value={groupByFieldKey}
-                      options={groupableFieldOptions}
-                      aria-label={td("tables.ext.groupSummary")}
-                      onValueChange={(val) => {
-                        setGroupByFieldKey(val);
-                        if (val === "__none__") setAggregateResult(null);
+                      value={rowSearch}
+                      onChange={(e) => {
+                        setRowSearch(e.target.value);
+                        setPage(1);
                       }}
+                      placeholder={td("tables.ext.searchPlaceholder")}
+                      aria-label={t("tables.searchRows")}
                     />
-                  </div>
-                )}
-
-                {viewMode === "kanban" && kanbanGroupFieldOptions.length > 1 && (
-                  <div className="hidden w-40 sm:block">
-                    <ToneSelect
-                      size="sm"
-                      locale={toneLocale}
-                      value={kanbanGroupFieldKey}
-                      options={kanbanGroupFieldOptions}
-                      aria-label={td("tables.ext.kanbanGroupBy")}
-                      onValueChange={setKanbanGroupFieldKey}
-                    />
-                  </div>
-                )}
+                    {rowSearch && (
+                      <ToneInputGroupAddon align="inline-end" className="bg-transparent px-1">
+                        <ToneButton
+                          variant="ghost"
+                          size="icon-sm"
+                          onClick={() => {
+                            setRowSearch("");
+                            setPage(1);
+                          }}
+                          aria-label={t("common.close")}
+                          className="h-6 w-6"
+                        >
+                          <X
+                            className="h-3.5 w-3.5"
+                            strokeWidth={TONE_ICON_STROKE}
+                            absoluteStrokeWidth
+                          />
+                        </ToneButton>
+                      </ToneInputGroupAddon>
+                    )}
+                  </ToneInputGroup>
+                </div>
 
                 <ToneButton
-                  variant="secondary"
+                  variant={stagedBatch ? "secondary" : "primary"}
                   size="sm"
-                  className={viewMode !== "form" ? "hidden sm:inline-flex" : undefined}
-                  onClick={() => {
-                    setEditingField(null);
-                    setFieldModalErr(null);
-                    setFieldModalOpen(true);
-                  }}
+                  onClick={() => void handleQuickAddRow()}
+                  className="shrink-0"
                 >
                   <Plus
                     className="h-3.5 w-3.5"
                     strokeWidth={TONE_ICON_STROKE}
                     absoluteStrokeWidth
                   />
-                  {t("tables.newField")}
-                </ToneButton>
-
-                {viewMode !== "form" && (
-                  <ToneButton
-                    variant={stagedBatch ? "secondary" : "primary"}
-                    size="sm"
-                    onClick={() => void handleQuickAddRow()}
-                  >
-                    <Plus
-                      className="h-3.5 w-3.5"
-                      strokeWidth={TONE_ICON_STROKE}
-                      absoluteStrokeWidth
-                    />
-                    {t("tables.newRow")}
-                  </ToneButton>
-                )}
-              </div>
-            </div>
-
-            {viewMode !== "form" && mobileFiltersOpen && (
-              <div className="grid grid-cols-2 gap-2 rounded-[var(--tone-radius-md)] border border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)]/50 p-2.5 sm:hidden">
-                {(recordAnomalyStats.anomalyRows > 0 || anomalyFilter !== "all") && (
-                  <ToneSelect
-                    size="sm"
-                    locale={toneLocale}
-                    value={anomalyFilter}
-                    options={mobileAnomalySelectOptions}
-                    aria-label={t("tables.onlyAnomaliesBtn")}
-                    onValueChange={(val) => setAnomalyFilter(val as AnomalyFilterMode)}
-                  />
-                )}
-
-                {viewMode === "grid" && groupableFieldOptions.length > 1 && (
-                  <ToneSelect
-                    size="sm"
-                    locale={toneLocale}
-                    value={groupByFieldKey}
-                    options={groupableFieldOptions}
-                    aria-label={td("tables.ext.groupSummary")}
-                    onValueChange={(val) => {
-                      setGroupByFieldKey(val);
-                      if (val === "__none__") setAggregateResult(null);
-                    }}
-                  />
-                )}
-
-                {viewMode === "kanban" && kanbanGroupFieldOptions.length > 1 && (
-                  <ToneSelect
-                    size="sm"
-                    locale={toneLocale}
-                    value={kanbanGroupFieldKey}
-                    options={kanbanGroupFieldOptions}
-                    aria-label={td("tables.ext.kanbanGroupBy")}
-                    onValueChange={setKanbanGroupFieldKey}
-                  />
-                )}
-
-                {savedViews.length > 1 && (
-                  <ToneSelect
-                    size="sm"
-                    locale={toneLocale}
-                    value={activeSavedViewId ?? "__custom__"}
-                    options={[
-                      { value: "__custom__", label: td("tables.ext.currentView") },
-                      ...savedViews.map((v) => ({ value: v.id, label: v.name })),
-                    ]}
-                    aria-label={td("tables.ext.currentView")}
-                    onValueChange={(val) => {
-                      if (val === "__custom__") {
-                        setActiveSavedViewId(null);
-                        return;
-                      }
-                      const matched = savedViews.find((v) => v.id === val);
-                      if (matched) applySavedView(matched);
-                    }}
-                  />
-                )}
-
-                <ToneButton
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => {
-                    setEditingField(null);
-                    setFieldModalErr(null);
-                    setFieldModalOpen(true);
-                  }}
-                >
-                  <Plus
-                    className="h-3.5 w-3.5"
-                    strokeWidth={TONE_ICON_STROKE}
-                    absoluteStrokeWidth
-                  />
-                  {t("tables.newField")}
+                  {t("tables.newRow")}
                 </ToneButton>
               </div>
-            )}
-          </div>
-
-          {/* Group Summary Strip (Only shown in Grid mode when actively grouping by a field) */}
-          {viewMode === "grid" && groupByFieldKey !== "__none__" && aggregateResult && (
-            <div className="flex flex-wrap items-center gap-1.5 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)]/60 px-3 py-1.5 text-[length:var(--tone-text-xs)]">
-              <span className="tone-tabular text-[var(--tone-ink-muted)]">
-                {td("tables.ext.groupTotal", { count: aggregateResult.total_count })}
-              </span>
-              {aggregateResult.buckets.slice(0, 8).map((bucket) => (
-                <ToneBadge key={bucket.key || "__empty__"} tone="neutral" className="tone-tabular">
-                  {bucket.key || "—"}: {bucket.count}
-                </ToneBadge>
-              ))}
             </div>
           )}
 
@@ -2251,18 +2561,36 @@ export function TablesView({
             <div className={selectedRowIds.size > 0 ? "space-y-3 pb-16" : "space-y-3"}>
               <div className="overflow-hidden rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)]">
                 <TablesGrid
-                  fields={fields}
-                  records={filteredAndSortedRecords}
-                  hasSearchQuery={Boolean(rowSearch.trim())}
-                  resetScrollKey={`${selectedTableId}:${page}:${anomalyFilter}:${rowSearch}`}
-                  anomalyFilter={anomalyFilter}
-                  sortState={sortState}
+                  fields={visibleFields}
+                  records={displayRecords}
+                  hasSearchQuery={Boolean(debouncedSearch)}
+                  hasActiveFilters={serverQueryFilters.length > 0}
+                  resetScrollKey={`${selectedTableId}:${page}:${viewConfig.anomaly_filter}:${debouncedSearch}:${filterKey}`}
+                  anomalyFilter={viewConfig.anomaly_filter}
+                  sortState={primarySortState}
                   selectedRowIds={selectedRowIds}
                   savingCellKey={savingCellKey}
+                  rowDensity={viewConfig.row_density}
+                  freezePrimary={viewConfig.freeze_primary}
+                  columnWidths={viewConfig.column_widths}
+                  summaries={viewConfig.summaries}
+                  serverColumnSummaries={serverColumnSummaries}
+                  totalRecords={totalRecords}
                   onChangeSort={(next) => {
-                    setSortState(next);
+                    setViewConfig((prev) => ({
+                      ...prev,
+                      sorts: next ? [{ field: next.fieldKey, dir: next.dir }] : [],
+                    }));
                     setPage(1);
                   }}
+                  onChangeColumnWidth={handleChangeColumnWidth}
+                  onChangeColumnSummary={handleChangeColumnSummary}
+                  onHideField={(fieldKey) =>
+                    setViewConfig((prev) => ({
+                      ...prev,
+                      hidden_fields: Array.from(new Set([...prev.hidden_fields, fieldKey])),
+                    }))
+                  }
                   onToggleSelectRow={(id, checked) =>
                     setSelectedRowIds((prev) => {
                       const next = new Set(prev);
@@ -2273,15 +2601,19 @@ export function TablesView({
                   }
                   onToggleSelectAll={(checked) =>
                     setSelectedRowIds(
-                      checked ? new Set(filteredAndSortedRecords.map((r) => r.id)) : new Set(),
+                      checked ? new Set(displayRecords.map((r) => r.id)) : new Set(),
                     )
                   }
                   onCommitCell={commitInlineCell}
+                  onCommitMultiSelect={commitInlineMultiSelect}
+                  onPasteMatrix={handlePasteMatrix}
+                  onClearRange={handleClearRange}
                   onToggleCheckbox={handleToggleCheckbox}
                   onOpenRecordDetail={(rec) => {
                     setDetailError(null);
                     setDetailRecordId(rec.id);
                   }}
+                  onDuplicateRecord={(rec) => void handleDuplicateRecord(rec)}
                   onCopyRecordRef={(rec) => {
                     const uri = buildFdbUri({
                       spaceSlug: selectedSpaceSlug,
@@ -2307,25 +2639,42 @@ export function TablesView({
                     setFieldModalOpen(true);
                   }}
                   onDeleteField={(field) => setPendingDeleteField(field)}
-                  onResetAnomalyFilter={() => setAnomalyFilter("all")}
-                  onClearSearch={() => setRowSearch("")}
-                  onQuickAddRow={() => void handleQuickAddRow()}
+                  onQuickCreateField={handleCreateField}
+                  onOpenAdvancedAddField={() => {
+                    setEditingField(null);
+                    setFieldModalErr(null);
+                    setFieldModalOpen(true);
+                  }}
+                  onResetAnomalyFilter={() =>
+                    setViewConfig((prev) => ({ ...prev, anomaly_filter: "all" }))
+                  }
+                  onClearSearch={() => {
+                    setRowSearch("");
+                    setDebouncedSearch("");
+                  }}
+                  onClearFilters={() => {
+                    setViewConfig((prev) => ({ ...prev, filters: [] }));
+                    setPage(1);
+                  }}
+                  onQuickAddRow={() => handleQuickAddRow()}
                 />
               </div>
 
               {(totalRecords > TABLE_PAGE_SIZE ||
-                Boolean(rowSearch.trim()) ||
-                anomalyFilter !== "all") && (
+                Boolean(debouncedSearch) ||
+                serverQueryFilters.length > 0 ||
+                viewConfig.anomaly_filter !== "all") && (
                 <div className="flex flex-wrap items-center justify-between gap-2 px-1">
                   <span className="tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                    {rowSearch.trim() || anomalyFilter !== "all"
+                    {viewConfig.anomaly_filter !== "all"
                       ? td("tables.ext.filteredRange", {
-                          visible: filteredAndSortedRecords.length,
+                          visible: displayRecords.length,
                           pageCount: records.length,
                           total: totalRecords,
                         })
                       : td("tables.ext.pageRange", {
-                          start: Math.min(totalRecords, effectiveOffset + 1),
+                          start:
+                            totalRecords === 0 ? 0 : Math.min(totalRecords, effectiveOffset + 1),
                           end: Math.min(totalRecords, effectiveOffset + records.length),
                           total: totalRecords,
                         })}
@@ -2343,182 +2692,106 @@ export function TablesView({
               )}
             </div>
           ) : viewMode === "kanban" ? (
-            <TablesKanban
-              fields={fields}
-              records={filteredAndSortedRecords}
-              totalRecords={totalRecords}
-              maxLimit={500}
-              hasActiveFilters={Boolean(rowSearch.trim()) || anomalyFilter !== "all"}
-              preferredGroupFieldKey={
-                kanbanGroupFieldKey !== "__auto__" ? kanbanGroupFieldKey : undefined
-              }
-              onMoveCard={async (rec, groupField, nextLane) => {
-                const ok = await commitInlineCell(rec, groupField, nextLane, { silentToast: true });
-                if (!ok) return false;
-                if (nextLane) {
-                  toneToast.success(td("tables.ext.cardMovedToast", { lane: nextLane }));
-                } else {
-                  toneToast.success(t("tables.cellSavedToast"));
-                }
-                return true;
-              }}
-              onAddCardInLane={async (groupField, lane) => {
-                await handleQuickAddRow({ [groupField.field_key]: lane });
-              }}
-              onOpenRecordDetail={(rec) => {
-                setDetailError(null);
-                setDetailRecordId(rec.id);
-              }}
-              onCopyRecordRef={(rec) => {
-                const uri = buildFdbUri({
-                  spaceSlug: selectedSpaceSlug,
-                  kind: "record",
-                  target: selectedTableId,
-                  subTarget: rec.id,
-                });
-                if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-                  void navigator.clipboard.writeText(uri).then(() => {
-                    toneToast.success(td("vault.ext.copiedUri"));
-                  });
-                }
-              }}
-              onDeleteRecord={(rec) => setPendingDeleteRecord(rec)}
-              onResetFilters={() => {
-                setRowSearch("");
-                setAnomalyFilter("all");
-              }}
-              onQuickAddRow={() => void handleQuickAddRow()}
-            />
-          ) : (
-            /* Form Intake View */
-            <div className="mx-auto max-w-xl py-2 sm:py-4">
-              <div className="space-y-4">
-                {editableFields.map((field) => {
-                  const val = formValues[field.field_key] ?? "";
-                  const choices = isSingleSelectField(field) ? extractSelectChoices(field) : [];
-                  return (
-                    <div key={field.id} className="space-y-1.5">
-                      <ToneLabel htmlFor={`form-field-${field.field_key}`}>
-                        {field.name}
-                        {field.sensitive && (
-                          <span className="ml-1.5 text-[var(--tone-warning-ink)]">
-                            ({td("tables.ext.sensitiveTag")})
-                          </span>
-                        )}
-                      </ToneLabel>
-
-                      {isSingleSelectField(field) && choices.length > 0 ? (
-                        <ToneSelect
-                          id={`form-field-${field.field_key}`}
-                          locale={toneLocale}
-                          value={val}
-                          options={choices.map((c) => ({ value: c, label: c }))}
-                          onValueChange={(next) =>
-                            setFormValues((prev) => ({ ...prev, [field.field_key]: next }))
-                          }
-                        />
-                      ) : field.type === "checkbox" ? (
-                        <div className="py-0.5">
-                          <ToneSwitch
-                            id={`form-field-${field.field_key}`}
-                            checked={val === "true"}
-                            aria-label={field.name}
-                            onCheckedChange={(checked) =>
-                              setFormValues((prev) => ({
-                                ...prev,
-                                [field.field_key]: checked ? "true" : "false",
-                              }))
-                            }
-                          />
-                        </div>
-                      ) : (
-                        <ToneInput
-                          id={`form-field-${field.field_key}`}
-                          type={
-                            field.type === "date"
-                              ? "date"
-                              : field.type === "number" ||
-                                  field.type === "currency" ||
-                                  field.type === "percent"
-                                ? "number"
-                                : "text"
-                          }
-                          inputMode={
-                            field.type === "number" ||
-                            field.type === "currency" ||
-                            field.type === "percent"
-                              ? "decimal"
-                              : undefined
-                          }
-                          className={
-                            field.type === "number" ||
-                            field.type === "currency" ||
-                            field.type === "percent"
-                              ? "tone-tabular"
-                              : undefined
-                          }
-                          value={val}
-                          onCompositionStart={() => {
-                            imeComposingRef.current = true;
-                          }}
-                          onCompositionEnd={() => {
-                            imeComposingRef.current = false;
-                            imeLastEndAtRef.current = Date.now();
-                          }}
-                          onChange={(e) =>
-                            setFormValues((prev) => ({
-                              ...prev,
-                              [field.field_key]: e.target.value,
-                            }))
-                          }
-                          onKeyDown={(e) => {
-                            if (
-                              e.nativeEvent.isComposing ||
-                              e.keyCode === 229 ||
-                              shouldIgnoreEnterForIME(
-                                e,
-                                imeComposingRef.current,
-                                imeLastEndAtRef.current,
-                              )
-                            ) {
-                              return;
-                            }
-                            if (e.key === "Enter") {
-                              e.preventDefault();
-                              void handleFormSubmit();
-                            }
-                          }}
-                          placeholder={
-                            field.type === "currency"
-                              ? String(field.options?.currency ?? "USD")
-                              : field.name
-                          }
-                        />
-                      )}
-                    </div>
-                  );
-                })}
-
-                <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
-                  <ToneButton
-                    variant="secondary"
-                    size="sm"
-                    disabled={submittingForm}
-                    onClick={() => setFormValues({})}
-                  >
-                    {t("tables.formReset")}
-                  </ToneButton>
-                  <ToneButton
-                    variant={stagedBatch ? "secondary" : "primary"}
-                    size="sm"
-                    loading={submittingForm}
-                    onClick={() => void handleFormSubmit()}
-                  >
-                    {t("tables.formSubmit")}
-                  </ToneButton>
+            <Suspense
+              fallback={
+                <div className="space-y-3 py-6">
+                  <ToneSkeleton className="h-48 w-full" />
                 </div>
-              </div>
-            </div>
+              }
+            >
+              <TablesKanban
+                fields={orderedFields}
+                records={displayRecords}
+                totalRecords={totalRecords}
+                maxLimit={500}
+                hasActiveFilters={
+                  Boolean(debouncedSearch) ||
+                  serverQueryFilters.length > 0 ||
+                  viewConfig.anomaly_filter !== "all"
+                }
+                preferredGroupFieldKey={viewConfig.kanban.group_field}
+                kanbanConfig={viewConfig.kanban}
+                onChangeKanbanConfig={(patch) =>
+                  setViewConfig((prev) => ({
+                    ...prev,
+                    kanban: { ...prev.kanban, ...patch },
+                  }))
+                }
+                onMoveCard={async (rec, groupField, nextLaneValue, nextLaneLabel) => {
+                  const ok = await commitInlineCell(rec, groupField, nextLaneValue, {
+                    silentToast: true,
+                  });
+                  if (!ok) return false;
+                  if (nextLaneLabel) {
+                    toneToast.success(td("tables.ext.cardMovedToast", { lane: nextLaneLabel }));
+                  } else {
+                    toneToast.success(t("tables.cellSavedToast"));
+                  }
+                  return true;
+                }}
+                onAddCardInLane={async (groupField, laneValue, titleField, titleText) => {
+                  const preset: Record<string, unknown> = { [groupField.field_key]: laneValue };
+                  if (titleField && titleText?.trim()) {
+                    preset[titleField.field_key] = titleText.trim();
+                  }
+                  await handleQuickAddRow(preset);
+                }}
+                onOpenRecordDetail={(rec) => {
+                  setDetailError(null);
+                  setDetailRecordId(rec.id);
+                }}
+                onDuplicateRecord={(rec) => void handleDuplicateRecord(rec)}
+                onCopyRecordRef={(rec) => {
+                  const uri = buildFdbUri({
+                    spaceSlug: selectedSpaceSlug,
+                    kind: "record",
+                    target: selectedTableId,
+                    subTarget: rec.id,
+                  });
+                  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+                    void navigator.clipboard.writeText(uri).then(() => {
+                      toneToast.success(td("vault.ext.copiedUri"));
+                    });
+                  }
+                }}
+                onDeleteRecord={(rec) => setPendingDeleteRecord(rec)}
+                onResetFilters={() => {
+                  setRowSearch("");
+                  setDebouncedSearch("");
+                  setViewConfig((prev) => ({
+                    ...prev,
+                    filters: [],
+                    anomaly_filter: "all",
+                  }));
+                }}
+                onQuickAddRow={() => void handleQuickAddRow()}
+              />
+            </Suspense>
+          ) : (
+            <Suspense
+              fallback={
+                <div className="space-y-3 py-6">
+                  <ToneSkeleton className="h-48 w-full" />
+                </div>
+              }
+            >
+              <TablesFormView
+                spaceSlug={selectedSpaceSlug}
+                tableId={selectedTableId}
+                tableName={tableDetail?.name || t("tables.title")}
+                tableDescription={tableDetail?.description}
+                fields={orderedFields}
+                activeView={activeSavedView}
+                onSubmitted={() => {
+                  loadSelectedTableData(selectedTableId, { recordsOnly: true });
+                }}
+                onOpenRecord={(rec) => {
+                  setViewMode("grid");
+                  setDetailRecordId(rec.id);
+                }}
+                onSaveFormConfig={handleSaveFormConfig}
+              />
+            </Suspense>
           )}
 
           {/* Floating Bulk Selection Bar */}
@@ -2531,6 +2804,14 @@ export function TablesView({
             <span className="tone-tabular pr-1 font-medium text-[var(--tone-ink)]">
               {td("tables.ext.selectedCount", { count: selectedRowIds.size })}
             </span>
+            <ToneButton
+              variant="secondary"
+              size="xs"
+              onClick={() => void handleBulkDuplicateSelected()}
+            >
+              <Copy className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+              {td("tables.ext.bulkDuplicate")}
+            </ToneButton>
             <ToneButton variant="secondary" size="xs" onClick={handleExportSelectedCsv}>
               <Download
                 className="h-3.5 w-3.5"
@@ -2547,85 +2828,140 @@ export function TablesView({
         </div>
       )}
 
-      {/* AI Diff & Revisions Sheet */}
-      <TablesDiffSheet
-        open={diffSheetOpen}
-        tableId={selectedTableId}
-        onClose={() => {
-          setDiffSheetOpen(false);
-          setDiffError(null);
-        }}
-        exceptionOnly={exceptionOnly}
-        onChangeExceptionOnly={setExceptionOnly}
-        stagedBatch={stagedBatch}
-        pendingBatches={pendingBatches}
-        onSelectBatch={setSelectedBatchId}
-        allDiffRows={normalizedDiffRows}
-        visibleDiffRows={visibleDiffRows}
-        diffStats={diffStats}
-        liveSourceCells={liveSourceCells}
-        fieldMap={fieldMap}
-        recordNumberMap={recordNumberMap}
-        committingBatch={committingBatch}
-        lastCommittedBatch={lastCommittedBatch}
-        undoingBatch={undoingBatch}
-        error={diffError}
-        onDismissError={() => setDiffError(null)}
-        onDiscardBatch={() => void handleDiscardStagedBatch()}
-        onCommitSelected={handleCommitSelectedDiffs}
-        onUndoBatch={handleUndoBatch}
-        onOpenSourceInspector={openSourceInspector}
-      />
+      {/* Lazy-Loaded AI Extract Sheet */}
+      {aiExtractOpen && selectedTableId && (
+        <Suspense fallback={null}>
+          <TablesAiExtractSheet
+            open={aiExtractOpen}
+            spaceSlug={selectedSpaceSlug}
+            tableId={selectedTableId}
+            tableName={tableDetail?.name || t("tables.title")}
+            fields={orderedFields}
+            onClose={() => setAiExtractOpen(false)}
+            onProposalCreated={(proposal: TableAiExtractResponse) => {
+              setPendingBatches((prev) => [
+                proposal,
+                ...prev.filter((b) => b.batch_id !== proposal.batch_id),
+              ]);
+              setSelectedBatchId(proposal.batch_id);
+              setAiExtractOpen(false);
+              setExceptionOnly(false);
+              setDiffSheetOpen(true);
+            }}
+          />
+        </Suspense>
+      )}
 
-      {/* Record Detail Side-Drawer */}
-      <TablesRecordDrawer
-        open={Boolean(detailRecord)}
-        record={detailRecord}
-        fields={fields}
-        saving={savingDetail}
-        deleting={deletingDetail}
-        error={detailError}
-        onDismissError={() => setDetailError(null)}
-        onClose={() => {
-          setDetailRecordId(null);
-          setDetailError(null);
-          if (initialRecordId) setDismissedRecordId(initialRecordId);
-        }}
-        onSavePatch={handleSaveRecordPatch}
-        onDeleteRecord={(rec) => setPendingDeleteRecord(rec)}
-        onAskAiRecord={
-          onNavigateUri
-            ? (rec) => {
-                const uri = buildFdbUri({
-                  spaceSlug: selectedSpaceSlug,
-                  kind: "record",
-                  target: selectedTableId,
-                  subTarget: rec.id,
-                });
-                const prompt = td("tables.ext.askAiRecordPrompt", { uri });
-                setDetailRecordId(null);
-                onNavigateUri(
-                  `fdb://${encodeURIComponent(selectedSpaceSlug)}/conversation?prompt=${encodeURIComponent(prompt)}`,
-                );
+      {/* Lazy-Loaded AI Diff & Revisions Sheet */}
+      {diffSheetOpen && selectedTableId && (
+        <Suspense fallback={null}>
+          <TablesDiffSheet
+            open={diffSheetOpen}
+            tableId={selectedTableId}
+            onClose={() => {
+              setDiffSheetOpen(false);
+              setDiffError(null);
+            }}
+            exceptionOnly={exceptionOnly}
+            onChangeExceptionOnly={setExceptionOnly}
+            stagedBatch={stagedBatch}
+            pendingBatches={pendingBatches}
+            onSelectBatch={setSelectedBatchId}
+            allDiffRows={normalizedDiffRows}
+            visibleDiffRows={visibleDiffRows}
+            diffStats={diffStats}
+            liveSourceCells={liveSourceCells}
+            fieldMap={fieldMap}
+            recordNumberMap={recordNumberMap}
+            committingBatch={committingBatch}
+            lastCommittedBatch={lastCommittedBatch}
+            undoingBatch={undoingBatch}
+            error={diffError}
+            onDismissError={() => setDiffError(null)}
+            onOpenAiExtract={() => {
+              setDiffSheetOpen(false);
+              setAiExtractOpen(true);
+            }}
+            onDiscardBatch={() => void handleDiscardStagedBatch()}
+            onCommitSelected={handleCommitSelectedDiffs}
+            onUndoBatch={handleUndoBatch}
+            onOpenSourceInspector={openSourceInspector}
+          />
+        </Suspense>
+      )}
+
+      {/* Lazy-Loaded Record Detail Side-Drawer */}
+      {detailRecord && selectedTableId && (
+        <Suspense fallback={null}>
+          <TablesRecordDrawer
+            open={Boolean(detailRecord)}
+            tableId={selectedTableId}
+            spaceSlug={selectedSpaceSlug}
+            tableName={tableDetail?.name || t("tables.title")}
+            record={detailRecord}
+            fields={orderedFields}
+            saving={savingDetail}
+            deleting={deletingDetail}
+            duplicating={duplicatingDetail}
+            error={detailError}
+            hasPrev={detailRecordIdx > 0}
+            hasNext={detailRecordIdx >= 0 && detailRecordIdx < displayRecords.length - 1}
+            onPrevRecord={() => {
+              if (detailRecordIdx > 0) {
+                setDetailRecordId(displayRecords[detailRecordIdx - 1]!.id);
               }
-            : undefined
-        }
-        onOpenCollabRecord={(rec) => {
-          const uri = buildFdbUri({
-            spaceSlug: selectedSpaceSlug,
-            kind: "record",
-            target: selectedTableId,
-            subTarget: rec.id,
-          });
-          setCollabTarget({
-            uri,
-            title: `${tableDetail?.name || t("tables.title")} #${rec.auto_number}`,
-          });
-        }}
-        onOpenSourceInspector={openSourceInspector}
-      />
+            }}
+            onNextRecord={() => {
+              if (detailRecordIdx >= 0 && detailRecordIdx < displayRecords.length - 1) {
+                setDetailRecordId(displayRecords[detailRecordIdx + 1]!.id);
+              }
+            }}
+            onDismissError={() => setDetailError(null)}
+            onClose={() => {
+              setDetailRecordId(null);
+              setDetailError(null);
+              if (initialRecordId) setDismissedRecordId(initialRecordId);
+            }}
+            onSavePatch={handleSaveRecordPatch}
+            onDeleteRecord={(rec) => setPendingDeleteRecord(rec)}
+            onDuplicateRecord={(rec) => void handleDuplicateRecord(rec)}
+            onUndoBatch={handleUndoBatch}
+            onNavigateUri={onNavigateUri}
+            onAskAiRecord={
+              onNavigateUri
+                ? (rec) => {
+                    const uri = buildFdbUri({
+                      spaceSlug: selectedSpaceSlug,
+                      kind: "record",
+                      target: selectedTableId,
+                      subTarget: rec.id,
+                    });
+                    const prompt = td("tables.ext.askAiRecordPrompt", { uri });
+                    setDetailRecordId(null);
+                    onNavigateUri(
+                      `fdb://${encodeURIComponent(selectedSpaceSlug)}/conversation?prompt=${encodeURIComponent(prompt)}`,
+                    );
+                  }
+                : undefined
+            }
+            onOpenCollabRecord={(rec) => {
+              const uri = buildFdbUri({
+                spaceSlug: selectedSpaceSlug,
+                kind: "record",
+                target: selectedTableId,
+                subTarget: rec.id,
+              });
+              setCollabTarget({
+                uri,
+                title: `${tableDetail?.name || t("tables.title")} #${rec.auto_number}`,
+              });
+            }}
+            onOpenSourceInspector={openSourceInspector}
+          />
+        </Suspense>
+      )}
 
-      {/* Universal fdb:// Collab Drawer for Table Records */}
+      {/* Universal fdb:// Collab Drawer */}
       {collabTarget && (
         <Suspense fallback={null}>
           <CollabDrawer
@@ -2653,6 +2989,66 @@ export function TablesView({
             onClose={() => setSourceTarget(null)}
             onOpenFullFile={onOpenSourceFile}
             onNavigateUri={onNavigateUri}
+          />
+        </Suspense>
+      )}
+
+      {/* Lazy-Loaded Create / Edit Field Dialog */}
+      {fieldModalOpen && (
+        <Suspense fallback={null}>
+          <TableFieldModal
+            open={fieldModalOpen}
+            tableId={selectedTableId}
+            fields={orderedFields}
+            tables={tables}
+            editingField={editingField}
+            fieldTypeOptions={fieldTypeOptions}
+            submitting={savingField}
+            error={fieldModalErr}
+            onClose={() => {
+              setFieldModalOpen(false);
+              setEditingField(null);
+            }}
+            onSubmitCreate={handleCreateField}
+            onSubmitEdit={handleUpdateField}
+            onToggleFieldIndex={handleToggleFieldIndex}
+          />
+        </Suspense>
+      )}
+
+      {/* Lazy-Loaded Delete Field Impact Confirmation */}
+      {pendingDeleteField && (
+        <Suspense fallback={null}>
+          <DeleteFieldImpactModal
+            open={pendingDeleteField !== null}
+            tableId={selectedTableId}
+            field={pendingDeleteField}
+            deleting={deletingField}
+            onClose={() => setPendingDeleteField(null)}
+            onConfirmDelete={handleConfirmDeleteField}
+          />
+        </Suspense>
+      )}
+
+      {/* Lazy-Loaded 2-Step CSV/XLSX Import Wizard */}
+      {importWizardOpen && selectedTableId && (
+        <Suspense fallback={null}>
+          <TableImportWizardModal
+            open={importWizardOpen}
+            tableId={selectedTableId}
+            tableName={tableDetail?.name}
+            fields={orderedFields}
+            onClose={() => setImportWizardOpen(false)}
+            onImported={(res) => {
+              if (res.batchId) {
+                setLastCommittedBatch({
+                  batchId: res.batchId,
+                  count: res.inserted + res.updated,
+                });
+              }
+              loadSelectedTableData(selectedTableId);
+            }}
+            onUndoBatch={handleUndoBatch}
           />
         </Suspense>
       )}
@@ -2797,23 +3193,71 @@ export function TablesView({
         </div>
       </ToneDialog>
 
-      {/* Create / Edit Field Dialog */}
-      <TableFieldModal
-        open={fieldModalOpen}
-        editingField={editingField}
-        fieldTypeOptions={fieldTypeOptions}
-        submitting={savingField}
-        error={fieldModalErr}
+      {/* Rename Table Dialog */}
+      <ToneDialog
+        open={renameTableOpen}
         onClose={() => {
-          setFieldModalOpen(false);
-          setEditingField(null);
+          if (!renamingTable) setRenameTableOpen(false);
         }}
-        onSubmitCreate={handleCreateField}
-        onSubmitEdit={handleUpdateField}
-        onToggleFieldIndex={handleToggleFieldIndex}
-      />
+        closeDisabled={renamingTable}
+        title={td("tables.ext.renameTable")}
+        maxWidth="sm"
+        footer={
+          <>
+            <ToneButton
+              variant="secondary"
+              size="sm"
+              disabled={renamingTable}
+              onClick={() => setRenameTableOpen(false)}
+            >
+              {t("common.cancel")}
+            </ToneButton>
+            <ToneButton
+              variant="primary"
+              size="sm"
+              loading={renamingTable}
+              disabled={!renameTableDraft.trim()}
+              onClick={() => void handleRenameTable()}
+            >
+              {t("common.save")}
+            </ToneButton>
+          </>
+        }
+      >
+        <div className="space-y-1.5">
+          <ToneLabel htmlFor="rename-table-input" required>
+            {t("tables.tableName")}
+          </ToneLabel>
+          <ToneInput
+            id="rename-table-input"
+            autoFocus
+            value={renameTableDraft}
+            onCompositionStart={() => {
+              imeComposingRef.current = true;
+            }}
+            onCompositionEnd={() => {
+              imeComposingRef.current = false;
+              imeLastEndAtRef.current = Date.now();
+            }}
+            onChange={(e) => setRenameTableDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (
+                e.nativeEvent.isComposing ||
+                e.keyCode === 229 ||
+                shouldIgnoreEnterForIME(e, imeComposingRef.current, imeLastEndAtRef.current)
+              ) {
+                return;
+              }
+              if (e.key === "Enter") {
+                e.preventDefault();
+                void handleRenameTable();
+              }
+            }}
+          />
+        </div>
+      </ToneDialog>
 
-      {/* Save Custom View Dialog */}
+      {/* Save As Custom View Dialog */}
       <ToneDialog
         open={saveViewOpen}
         onClose={() => {
@@ -2837,7 +3281,7 @@ export function TablesView({
               size="sm"
               loading={savingView}
               disabled={!newViewName.trim()}
-              onClick={() => void handleSaveCustomView()}
+              onClick={() => void handleSaveAsNewView()}
             >
               {t("common.save")}
             </ToneButton>
@@ -2850,6 +3294,7 @@ export function TablesView({
           </ToneLabel>
           <ToneInput
             id="save-view-name"
+            autoFocus
             value={newViewName}
             onCompositionStart={() => {
               imeComposingRef.current = true;
@@ -2869,7 +3314,7 @@ export function TablesView({
               }
               if (e.key === "Enter") {
                 e.preventDefault();
-                void handleSaveCustomView();
+                void handleSaveAsNewView();
               }
             }}
             placeholder={td("tables.ext.viewNamePlaceholder")}
@@ -2877,23 +3322,24 @@ export function TablesView({
         </div>
       </ToneDialog>
 
-      {/* Delete Field Impact Confirmation */}
-      <DeleteFieldImpactModal
-        open={pendingDeleteField !== null}
-        tableId={selectedTableId}
-        field={pendingDeleteField}
-        deleting={deletingField}
-        onClose={() => setPendingDeleteField(null)}
-        onConfirmDelete={handleConfirmDeleteField}
-      />
-
-      {/* CSV Import Modal */}
-      <TableCsvImportModal
-        open={csvImportOpen}
-        importing={importingCsv}
-        error={csvImportErr}
-        onClose={() => setCsvImportOpen(false)}
-        onImport={handleImportCsv}
+      {/* Delete View Confirm */}
+      <ToneConfirmDialog
+        open={pendingDeleteView !== null}
+        onClose={() => {
+          if (!deletingView) setPendingDeleteView(null);
+        }}
+        onConfirm={() => void handleConfirmDeleteView()}
+        title={td("tables.ext.deleteView")}
+        message={
+          pendingDeleteView
+            ? td("tables.ext.deleteViewConfirm", { name: pendingDeleteView.name })
+            : undefined
+        }
+        confirmLabel={t("common.delete")}
+        cancelLabel={t("common.cancel")}
+        destructive
+        loading={deletingView}
+        locale={toneLocale}
       />
 
       {/* Bulk Delete Rows Confirm */}

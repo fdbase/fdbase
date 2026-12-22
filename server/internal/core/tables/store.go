@@ -346,6 +346,60 @@ func (s *Store) GetTableBySlug(ctx context.Context, spaceIDOrSlug, tableSlug str
 	return s.GetTableWithSchema(ctx, tableID)
 }
 
+// UpdateTable updates mutable table metadata (name, description, primary_field_id, approval_lock_fields).
+func (s *Store) UpdateTable(ctx context.Context, tableID string, in UpdateTableInput) (Table, error) {
+	if s.pooled == nil {
+		return Table{}, fmt.Errorf("%w: database pool is nil", ErrInvalid)
+	}
+	schema, err := s.GetTableWithSchema(ctx, tableID)
+	if err != nil {
+		return Table{}, err
+	}
+	curr := schema.Table
+	if in.Name != nil {
+		n := strings.TrimSpace(*in.Name)
+		if n == "" {
+			return Table{}, fmt.Errorf("%w: table name cannot be empty", ErrInvalid)
+		}
+		curr.Name = n
+	}
+	if in.Description != nil {
+		curr.Description = strings.TrimSpace(*in.Description)
+	}
+	if in.PrimaryFieldID != nil {
+		pfID := strings.TrimSpace(*in.PrimaryFieldID)
+		if pfID != "" {
+			found := false
+			for _, f := range schema.Fields {
+				if f.ID == pfID {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return Table{}, fmt.Errorf("%w: primary_field_id %s not found on table", ErrInvalid, pfID)
+			}
+		}
+		curr.PrimaryFieldID = pfID
+	}
+	if in.ApprovalLockFields != nil {
+		curr.ApprovalLockFields = in.ApprovalLockFields
+	}
+
+	tbl, err := scanTable(s.pooled.QueryRow(ctx, `
+		UPDATE tables
+		SET name = $1, description = $2, primary_field_id = NULLIF($3, '')::uuid,
+		    approval_lock_fields = $4, updated_at = now()
+		WHERE id = $5::uuid
+		RETURNING id::text, org_id::text, space_id::text, slug, name, description,
+		          primary_field_id::text, approval_lock_fields, created_by::text, created_at, updated_at
+	`, curr.Name, curr.Description, curr.PrimaryFieldID, curr.ApprovalLockFields, curr.ID))
+	if err != nil {
+		return Table{}, mapPGError(err)
+	}
+	return tbl, nil
+}
+
 // DeleteTable permanently deletes a table and cascades fields, views, records, revisions, links, and sequences.
 func (s *Store) DeleteTable(ctx context.Context, tableID string) error {
 	if s.pooled == nil {
@@ -387,6 +441,173 @@ func (s *Store) CreateView(ctx context.Context, tableID, name, kind string, conf
 		return View{}, err
 	}
 	return v, nil
+}
+
+// UpdateView updates a saved view's name, kind, config, or position.
+func (s *Store) UpdateView(ctx context.Context, tableID, viewID string, in UpdateViewInput) (View, error) {
+	if s.pooled == nil {
+		return View{}, fmt.Errorf("%w: database pool is nil", ErrInvalid)
+	}
+	if _, err := uuid.Parse(strings.TrimSpace(viewID)); err != nil {
+		return View{}, fmt.Errorf("%w: invalid view_id", ErrInvalid)
+	}
+
+	var curr View
+	var rawCfg []byte
+	err := s.pooled.QueryRow(ctx, `
+		SELECT id::text, table_id::text, name, kind, config, position, created_at, updated_at
+		FROM table_views
+		WHERE id = $1::uuid AND table_id = $2::uuid
+	`, viewID, tableID).Scan(
+		&curr.ID, &curr.TableID, &curr.Name, &curr.Kind, &rawCfg, &curr.Position, &curr.CreatedAt, &curr.UpdatedAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return View{}, fmt.Errorf("%w: view %s", ErrNotFound, viewID)
+	}
+	if err != nil {
+		return View{}, mapPGError(err)
+	}
+	curr.Config = decodeJSONMap(rawCfg)
+
+	if in.Name != nil {
+		n := strings.TrimSpace(*in.Name)
+		if n == "" {
+			return View{}, fmt.Errorf("%w: view name cannot be empty", ErrInvalid)
+		}
+		curr.Name = n
+	}
+	if in.Kind != nil {
+		k := strings.ToLower(strings.TrimSpace(*in.Kind))
+		if !IsValidViewKind(k) {
+			return View{}, fmt.Errorf("%w: unsupported view kind %q", ErrInvalid, k)
+		}
+		curr.Kind = k
+	}
+	if in.Config != nil {
+		curr.Config = in.Config
+	}
+	if in.Position != nil {
+		curr.Position = *in.Position
+	}
+
+	cfgJSON, err := json.Marshal(curr.Config)
+	if err != nil {
+		return View{}, err
+	}
+
+	var out View
+	var outCfg []byte
+	err = s.pooled.QueryRow(ctx, `
+		UPDATE table_views
+		SET name = $1, kind = $2, config = $3::jsonb, position = $4, updated_at = now()
+		WHERE id = $5::uuid AND table_id = $6::uuid
+		RETURNING id::text, table_id::text, name, kind, config, position, created_at, updated_at
+	`, curr.Name, curr.Kind, cfgJSON, curr.Position, viewID, tableID).Scan(
+		&out.ID, &out.TableID, &out.Name, &out.Kind, &outCfg, &out.Position, &out.CreatedAt, &out.UpdatedAt,
+	)
+	if err != nil {
+		return View{}, mapPGError(err)
+	}
+	out.Config = decodeJSONMap(outCfg)
+	return out, nil
+}
+
+// DeleteView deletes a saved view while protecting the last remaining view on the table.
+func (s *Store) DeleteView(ctx context.Context, tableID, viewID string) error {
+	if s.pooled == nil {
+		return fmt.Errorf("%w: database pool is nil", ErrInvalid)
+	}
+	if _, err := uuid.Parse(strings.TrimSpace(viewID)); err != nil {
+		return fmt.Errorf("%w: invalid view_id", ErrInvalid)
+	}
+	tx, err := s.pooled.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var count int
+	if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM table_views WHERE table_id = $1::uuid`, tableID).Scan(&count); err != nil {
+		return mapPGError(err)
+	}
+	if count <= 1 {
+		return fmt.Errorf("%w: cannot delete the last remaining view on a table", ErrInvalid)
+	}
+
+	tag, err := tx.Exec(ctx, `DELETE FROM table_views WHERE id = $1::uuid AND table_id = $2::uuid`, viewID, tableID)
+	if err != nil {
+		return mapPGError(err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%w: view %s", ErrNotFound, viewID)
+	}
+	return tx.Commit(ctx)
+}
+
+// ReorderFields atomically updates field positions according to fieldIDs order.
+func (s *Store) ReorderFields(ctx context.Context, tableID string, fieldIDs []string) ([]Field, error) {
+	if s.pooled == nil {
+		return nil, fmt.Errorf("%w: database pool is nil", ErrInvalid)
+	}
+	if len(fieldIDs) == 0 {
+		return nil, fmt.Errorf("%w: field_ids cannot be empty", ErrInvalid)
+	}
+
+	tx, err := s.pooled.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	existing, err := s.listFields(ctx, tx, tableID)
+	if err != nil {
+		return nil, err
+	}
+	if len(existing) == 0 {
+		return nil, fmt.Errorf("%w: table %s has no fields", ErrNotFound, tableID)
+	}
+	byID := make(map[string]Field, len(existing))
+	for _, f := range existing {
+		byID[f.ID] = f
+	}
+
+	seen := make(map[string]struct{}, len(fieldIDs))
+	ordered := make([]string, 0, len(existing))
+	for _, rawID := range fieldIDs {
+		id := strings.TrimSpace(rawID)
+		if _, ok := byID[id]; !ok {
+			return nil, fmt.Errorf("%w: unknown field_id %q", ErrInvalid, id)
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		ordered = append(ordered, id)
+	}
+	// Preserve any omitted fields at the tail in their existing relative order.
+	for _, f := range existing {
+		if _, ok := seen[f.ID]; !ok {
+			ordered = append(ordered, f.ID)
+		}
+	}
+
+	for pos, fid := range ordered {
+		if _, err := tx.Exec(ctx, `
+			UPDATE table_fields SET position = $1, updated_at = now()
+			WHERE id = $2::uuid AND table_id = $3::uuid
+		`, pos, fid, tableID); err != nil {
+			return nil, mapPGError(err)
+		}
+	}
+
+	reordered, err := s.listFields(ctx, tx, tableID)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return reordered, nil
 }
 
 // AddField appends a new field to tableID, auto-generating an immutable fld_xxx field_key when omitted.
@@ -432,6 +653,9 @@ func (s *Store) AddField(ctx context.Context, tableID string, in AddFieldInput) 
 
 	if err := tx.Commit(ctx); err != nil {
 		return Field{}, fmt.Errorf("commit add field tx: %w", err)
+	}
+	if IsComputedFieldType(newField.Type) {
+		_, _ = s.RecalculateTable(ctx, tableID)
 	}
 	return newField, nil
 }
@@ -638,7 +862,7 @@ func (s *Store) UpdateField(ctx context.Context, tableID, fieldID string, in Upd
 		updated.Name = n
 	}
 	if in.Type != nil {
-		nt := strings.TrimSpace(*in.Type)
+		nt := NormalizeFieldType(*in.Type)
 		if !IsValidFieldType(nt) {
 			return Field{}, fmt.Errorf("%w: unsupported field type %q", ErrInvalid, nt)
 		}
@@ -657,7 +881,13 @@ func (s *Store) UpdateField(ctx context.Context, tableID, fieldID string, in Upd
 		updated.AIBlockPreset = strings.TrimSpace(*in.AIBlockPreset)
 	}
 	if in.Options != nil {
-		updated.Options = in.Options
+		if in.MergeOptions {
+			mergedOpts := cloneMap(curr.Options)
+			maps.Copy(mergedOpts, in.Options)
+			updated.Options = mergedOpts
+		} else {
+			updated.Options = in.Options
+		}
 	}
 	if in.Position != nil {
 		updated.Position = *in.Position
@@ -705,6 +935,9 @@ func (s *Store) UpdateField(ctx context.Context, tableID, fieldID string, in Upd
 
 	if err := tx.Commit(ctx); err != nil {
 		return Field{}, fmt.Errorf("commit update field tx: %w", err)
+	}
+	if IsComputedFieldType(out.Type) || IsComputedFieldType(curr.Type) {
+		_, _ = s.RecalculateTable(ctx, tableID)
 	}
 	return out, nil
 }
@@ -822,6 +1055,10 @@ func (s *Store) UpsertRecord(ctx context.Context, tableID string, actor Actor, i
 		}
 	}
 
+	if !in.SkipRecalc {
+		s.recalculateReverseLinkedTables(ctx, schema.Table.ID, []string{rec.ID})
+	}
+
 	s.publishRecordEvent(ctx, schema.Table, rec)
 	return rec, nil
 }
@@ -863,9 +1100,9 @@ func (s *Store) upsertRecordTx(
 			return Record{}, err
 		}
 
-		sources := in.CellSources
-		if sources == nil {
-			sources = map[string]CellSource{}
+		sources := make(map[string]CellSource, len(in.CellSources))
+		for k, v := range in.CellSources {
+			sources[k] = NormalizeCellSource(v)
 		}
 		dataJSON, err := json.Marshal(data)
 		if err != nil {
@@ -964,7 +1201,7 @@ func (s *Store) upsertRecordTx(
 
 	mergedSources := cloneCellSources(existing.CellSources)
 	for k, v := range in.CellSources {
-		mergedSources[k] = v
+		mergedSources[k] = NormalizeCellSource(v)
 	}
 
 	newVersion := existing.DataVersion
@@ -1106,7 +1343,11 @@ func (s *Store) SoftDeleteRecord(ctx context.Context, tableID, recordID string, 
 		return mapPGError(err)
 	}
 
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	s.recalculateReverseLinkedTables(ctx, tableID, []string{recordID})
+	return nil
 }
 
 // QueryRecords executes paginated server-side filtering and sorting over table_records.data and computed,
@@ -1138,30 +1379,10 @@ func (s *Store) QueryRecords(ctx context.Context, tableID string, in QueryRecord
 		offset = 0
 	}
 
-	whereB := db.NewBuilder()
-	whereB.WriteString(` WHERE table_id = `)
-	whereB.WriteArg(schema.Table.ID)
-	whereB.WriteString(`::uuid `)
-	if !in.IncludeDeleted {
-		whereB.WriteString(` AND deleted_at IS NULL `)
+	whereB, err := buildRecordWhereSQL(schema.Table.ID, schema.Fields, in)
+	if err != nil {
+		return QueryRecordsResult{}, err
 	}
-
-	if cur := strings.TrimSpace(in.Cursor); cur != "" {
-		curNum, err := strconv.ParseInt(cur, 10, 64)
-		if err != nil || curNum < 0 {
-			return QueryRecordsResult{}, fmt.Errorf("%w: invalid cursor %q", ErrInvalid, cur)
-		}
-		whereB.WriteString(` AND auto_number < `)
-		whereB.WriteArg(curNum)
-		whereB.WriteString(` `)
-	}
-
-	for _, flt := range in.Filters {
-		if err := appendFilterSQL(whereB, flt, fieldByKey, in.CanViewSensitive); err != nil {
-			return QueryRecordsResult{}, err
-		}
-	}
-
 	whereSQL, whereArgs := whereB.Build()
 
 	var total int64
@@ -1235,34 +1456,53 @@ func (s *Store) QueryRecords(ctx context.Context, tableID string, in QueryRecord
 }
 
 // ListRevisions returns revisions for a table (when recordID is empty) or a specific record, ordered newest-first.
+// Internal callers receive all fields; HTTP/MCP handlers MUST call ListRevisionsFiltered with canViewSensitive.
 func (s *Store) ListRevisions(ctx context.Context, tableID, recordID string, limit int) ([]RecordRevision, error) {
+	return s.ListRevisionsFiltered(ctx, tableID, recordID, limit, true)
+}
+
+// ListRevisionsFiltered returns revisions joined with users.display_name/username for actor_name,
+// and strictly strips all sensitive=true field diffs when canViewSensitive is false.
+func (s *Store) ListRevisionsFiltered(
+	ctx context.Context,
+	tableID, recordID string,
+	limit int,
+	canViewSensitive bool,
+) ([]RecordRevision, error) {
 	if s.pooled == nil {
 		return nil, fmt.Errorf("%w: database pool is nil", ErrInvalid)
+	}
+	schema, err := s.GetTableWithSchema(ctx, tableID)
+	if err != nil {
+		return nil, err
 	}
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
 	recordID = strings.TrimSpace(recordID)
-	var (
-		rows pgx.Rows
-		err  error
-	)
+	var rows pgx.Rows
 	if recordID == "" {
 		rows, err = s.pooled.Query(ctx, `
-			SELECT id, table_id::text, record_id::text, batch_id::text, run_id::text,
-			       data_version, before_diff, after_diff, actor_type, actor_id, created_at
-			FROM table_record_revisions
-			WHERE table_id = $1::uuid
-			ORDER BY id DESC
+			SELECT r.id, r.table_id::text, r.record_id::text, r.batch_id::text, r.run_id::text,
+			       r.data_version, r.before_diff, r.after_diff, r.actor_type, r.actor_id,
+			       COALESCE(NULLIF(u.display_name, ''), NULLIF(u.username, ''), '') AS actor_name,
+			       r.created_at
+			FROM table_record_revisions r
+			LEFT JOIN users u ON u.id::text = r.actor_id
+			WHERE r.table_id = $1::uuid
+			ORDER BY r.id DESC
 			LIMIT $2
 		`, tableID, limit)
 	} else {
 		rows, err = s.pooled.Query(ctx, `
-			SELECT id, table_id::text, record_id::text, batch_id::text, run_id::text,
-			       data_version, before_diff, after_diff, actor_type, actor_id, created_at
-			FROM table_record_revisions
-			WHERE table_id = $1::uuid AND record_id = $2::uuid
-			ORDER BY id DESC
+			SELECT r.id, r.table_id::text, r.record_id::text, r.batch_id::text, r.run_id::text,
+			       r.data_version, r.before_diff, r.after_diff, r.actor_type, r.actor_id,
+			       COALESCE(NULLIF(u.display_name, ''), NULLIF(u.username, ''), '') AS actor_name,
+			       r.created_at
+			FROM table_record_revisions r
+			LEFT JOIN users u ON u.id::text = r.actor_id
+			WHERE r.table_id = $1::uuid AND r.record_id = $2::uuid
+			ORDER BY r.id DESC
 			LIMIT $3
 		`, tableID, recordID, limit)
 	}
@@ -1278,7 +1518,8 @@ func (s *Store) ListRevisions(ctx context.Context, tableID, recordID string, lim
 		var beforeRaw, afterRaw []byte
 		if err := rows.Scan(
 			&rev.ID, &rev.TableID, &rev.RecordID, &batchID, &runID,
-			&rev.DataVersion, &beforeRaw, &afterRaw, &rev.ActorType, &rev.ActorID, &rev.CreatedAt,
+			&rev.DataVersion, &beforeRaw, &afterRaw, &rev.ActorType, &rev.ActorID,
+			&rev.ActorName, &rev.CreatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1295,7 +1536,29 @@ func (s *Store) ListRevisions(ctx context.Context, tableID, recordID string, lim
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return out, nil
+	return StripSensitiveRevisions(schema.Fields, out, canViewSensitive), nil
+}
+
+// StripSensitiveRevisions strictly strips all sensitive=true keys from revision BeforeDiff/AfterDiff.
+func StripSensitiveRevisions(fields []Field, revs []RecordRevision, canViewSensitive bool) []RecordRevision {
+	if revs == nil {
+		return []RecordRevision{}
+	}
+	if canViewSensitive {
+		return revs
+	}
+	sensitiveKeys := collectSensitiveKeys(fields)
+	if len(sensitiveKeys) == 0 {
+		return revs
+	}
+	out := make([]RecordRevision, len(revs))
+	for i := range revs {
+		rev := revs[i]
+		rev.BeforeDiff = stripMapKeys(rev.BeforeDiff, sensitiveKeys)
+		rev.AfterDiff = stripMapKeys(rev.AfterDiff, sensitiveKeys)
+		out[i] = rev
+	}
+	return out
 }
 
 // StripSensitive strictly removes all keys belonging to sensitive=true fields from each record's
@@ -1571,7 +1834,111 @@ func buildIndexExpression(f Field) string {
 
 // --- Filter & Sort SQL Builders (strictly whitelisted against table schema) ---
 
-func appendFilterSQL(b *db.Builder, flt QueryFilter, fieldByKey map[string]Field, canViewSensitive bool) error {
+func buildRecordWhereSQL(tableID string, fields []Field, in QueryRecordsInput) (*db.Builder, error) {
+	fieldByKey := make(map[string]Field, len(fields))
+	for _, f := range fields {
+		fieldByKey[f.FieldKey] = f
+	}
+
+	whereB := db.NewBuilder()
+	whereB.WriteString(` WHERE table_id = `)
+	whereB.WriteArg(tableID)
+	whereB.WriteString(`::uuid `)
+	if !in.IncludeDeleted {
+		whereB.WriteString(` AND deleted_at IS NULL `)
+	}
+
+	if len(in.RecordIDs) > 0 {
+		validIDs := make([]string, 0, len(in.RecordIDs))
+		for _, rid := range in.RecordIDs {
+			trimmed := strings.TrimSpace(rid)
+			if trimmed == "" {
+				continue
+			}
+			if _, err := uuid.Parse(trimmed); err != nil {
+				return nil, fmt.Errorf("%w: invalid record_id %q", ErrInvalid, trimmed)
+			}
+			validIDs = append(validIDs, trimmed)
+		}
+		if len(validIDs) > 0 {
+			whereB.WriteString(` AND id = ANY(`)
+			whereB.WriteArg(validIDs)
+			whereB.WriteString(`::uuid[]) `)
+		}
+	}
+
+	if cur := strings.TrimSpace(in.Cursor); cur != "" {
+		curNum, err := strconv.ParseInt(cur, 10, 64)
+		if err != nil || curNum < 0 {
+			return nil, fmt.Errorf("%w: invalid cursor %q", ErrInvalid, cur)
+		}
+		whereB.WriteString(` AND auto_number < `)
+		whereB.WriteArg(curNum)
+		whereB.WriteString(` `)
+	}
+
+	if len(in.Filters) > 0 {
+		conj := "AND"
+		if strings.EqualFold(strings.TrimSpace(in.FilterConjunction), "or") {
+			conj = "OR"
+		}
+		whereB.WriteString(` AND (`)
+		for i, flt := range in.Filters {
+			if i > 0 {
+				whereB.WriteString(" " + conj + " ")
+			}
+			whereB.WriteString("(")
+			if err := appendFilterPredicateSQL(whereB, flt, fieldByKey, in.CanViewSensitive); err != nil {
+				return nil, err
+			}
+			whereB.WriteString(")")
+		}
+		whereB.WriteString(`) `)
+	}
+
+	if kw := strings.TrimSpace(in.Search); kw != "" {
+		likePattern := "%" + escapeLike(kw) + "%"
+		whereB.WriteString(` AND (auto_number::text ILIKE `)
+		whereB.WriteArg(likePattern)
+		for _, f := range fields {
+			if f.Sensitive && !in.CanViewSensitive {
+				continue
+			}
+			if !IsValidFieldKey(f.FieldKey) {
+				continue
+			}
+			col := "data"
+			if IsComputedFieldType(f.Type) {
+				col = "computed"
+			}
+			jsonExpr := fmt.Sprintf("%s -> '%s'", col, f.FieldKey)
+			switch f.Type {
+			case FieldTypeMultiSelect, FieldTypeLink, FieldTypeLookup:
+				whereB.WriteString(fmt.Sprintf(
+					` OR (jsonb_typeof(%s) = 'array' AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(%s) elem WHERE elem ILIKE `,
+					jsonExpr, jsonExpr,
+				))
+				whereB.WriteArg(likePattern)
+				whereB.WriteString(`)) OR fdbase_jsonb_text(` + jsonExpr + `) ILIKE `)
+				whereB.WriteArg(likePattern)
+			case FieldTypeCurrency:
+				whereB.WriteString(fmt.Sprintf(
+					` OR COALESCE(fdbase_jsonb_text(%s), fdbase_jsonb_text((%s) -> 'amount')) ILIKE `,
+					jsonExpr, jsonExpr,
+				))
+				whereB.WriteArg(likePattern)
+			default:
+				whereB.WriteString(fmt.Sprintf(` OR fdbase_jsonb_text(%s) ILIKE `, jsonExpr))
+				whereB.WriteArg(likePattern)
+			}
+		}
+		whereB.WriteString(`) `)
+	}
+
+	return whereB, nil
+}
+
+func appendFilterPredicateSQL(b *db.Builder, flt QueryFilter, fieldByKey map[string]Field, canViewSensitive bool) error {
 	key := strings.TrimSpace(flt.Field)
 	op := strings.ToLower(strings.TrimSpace(flt.Op))
 	if key == "" {
@@ -1580,23 +1947,52 @@ func appendFilterSQL(b *db.Builder, flt QueryFilter, fieldByKey map[string]Field
 
 	// Support system column auto_number directly.
 	if key == "auto_number" {
+		if op == "in" || op == "not_in" {
+			vals := extractFilterStringList(flt.Value)
+			nums := make([]int64, 0, len(vals))
+			for _, v := range vals {
+				n, ok := toFloat64(v)
+				if !ok {
+					return fmt.Errorf("%w: auto_number filter requires numeric values", ErrInvalid)
+				}
+				nums = append(nums, int64(n))
+			}
+			if len(nums) == 0 {
+				if op == "in" {
+					b.WriteString(` FALSE `)
+				} else {
+					b.WriteString(` TRUE `)
+				}
+				return nil
+			}
+			if op == "in" {
+				b.WriteString(` auto_number = ANY(`).WriteArg(nums).WriteString(`::bigint[]) `)
+			} else {
+				b.WriteString(` NOT (auto_number = ANY(`).WriteArg(nums).WriteString(`::bigint[])) `)
+			}
+			return nil
+		}
 		num, ok := toFloat64(flt.Value)
-		if !ok && op != "is_empty" && op != "not_empty" {
+		if !ok && op != "is_empty" && op != "not_empty" && op != "is_not_empty" {
 			return fmt.Errorf("%w: auto_number filter requires numeric value", ErrInvalid)
 		}
 		switch op {
 		case "eq", "=":
-			b.WriteString(` AND auto_number = `).WriteArg(int64(num))
+			b.WriteString(` auto_number = `).WriteArg(int64(num))
 		case "neq", "!=":
-			b.WriteString(` AND auto_number <> `).WriteArg(int64(num))
+			b.WriteString(` auto_number <> `).WriteArg(int64(num))
 		case "gt", ">":
-			b.WriteString(` AND auto_number > `).WriteArg(int64(num))
+			b.WriteString(` auto_number > `).WriteArg(int64(num))
 		case "gte", ">=":
-			b.WriteString(` AND auto_number >= `).WriteArg(int64(num))
+			b.WriteString(` auto_number >= `).WriteArg(int64(num))
 		case "lt", "<":
-			b.WriteString(` AND auto_number < `).WriteArg(int64(num))
+			b.WriteString(` auto_number < `).WriteArg(int64(num))
 		case "lte", "<=":
-			b.WriteString(` AND auto_number <= `).WriteArg(int64(num))
+			b.WriteString(` auto_number <= `).WriteArg(int64(num))
+		case "is_empty":
+			b.WriteString(` FALSE `)
+		case "not_empty", "is_not_empty":
+			b.WriteString(` TRUE `)
 		default:
 			return fmt.Errorf("%w: unsupported operator %q for auto_number", ErrInvalid, flt.Op)
 		}
@@ -1619,20 +2015,112 @@ func appendFilterSQL(b *db.Builder, flt QueryFilter, fieldByKey map[string]Field
 		col = "computed"
 	}
 	jsonExpr := fmt.Sprintf("%s -> '%s'", col, f.FieldKey)
+	isArrayField := f.Type == FieldTypeMultiSelect || f.Type == FieldTypeLink || f.Type == FieldTypeLookup
 
 	switch op {
 	case "is_empty":
-		b.WriteString(fmt.Sprintf(` AND (%s IS NULL OR %s = 'null'::jsonb OR fdbase_jsonb_text(%s) = '') `, jsonExpr, jsonExpr, jsonExpr))
+		if isArrayField {
+			b.WriteString(fmt.Sprintf(
+				` (%s IS NULL OR %s = 'null'::jsonb OR (jsonb_typeof(%s) = 'array' AND jsonb_array_length(%s) = 0) OR (jsonb_typeof(%s) <> 'array' AND COALESCE(fdbase_jsonb_text(%s), '') = '')) `,
+				jsonExpr, jsonExpr, jsonExpr, jsonExpr, jsonExpr, jsonExpr,
+			))
+		} else {
+			b.WriteString(fmt.Sprintf(` (%s IS NULL OR %s = 'null'::jsonb OR fdbase_jsonb_text(%s) = '') `, jsonExpr, jsonExpr, jsonExpr))
+		}
 		return nil
-	case "not_empty":
-		b.WriteString(fmt.Sprintf(` AND (%s IS NOT NULL AND %s <> 'null'::jsonb AND COALESCE(fdbase_jsonb_text(%s), 'x') <> '') `, jsonExpr, jsonExpr, jsonExpr))
+	case "not_empty", "is_not_empty":
+		if isArrayField {
+			b.WriteString(fmt.Sprintf(
+				` (%s IS NOT NULL AND %s <> 'null'::jsonb AND ((jsonb_typeof(%s) = 'array' AND jsonb_array_length(%s) > 0) OR (jsonb_typeof(%s) <> 'array' AND COALESCE(fdbase_jsonb_text(%s), '') <> ''))) `,
+				jsonExpr, jsonExpr, jsonExpr, jsonExpr, jsonExpr, jsonExpr,
+			))
+		} else {
+			b.WriteString(fmt.Sprintf(` (%s IS NOT NULL AND %s <> 'null'::jsonb AND COALESCE(fdbase_jsonb_text(%s), 'x') <> '') `, jsonExpr, jsonExpr, jsonExpr))
+		}
 		return nil
 	}
 
-	isNumeric := isNumericFilterField(f, flt.Value)
-	isDate := f.Type == FieldTypeDate
+	// JSONB array fields (multi_select, link, lookup).
+	if isArrayField {
+		switch op {
+		case "eq", "=", "contains":
+			valStr := strings.TrimSpace(toStringVal(flt.Value))
+			if op == "contains" {
+				pat := "%" + escapeLike(valStr) + "%"
+				b.WriteString(fmt.Sprintf(
+					` ((jsonb_typeof(%s) = 'array' AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(%s) elem WHERE elem ILIKE `,
+					jsonExpr, jsonExpr,
+				))
+				b.WriteArg(pat)
+				b.WriteString(fmt.Sprintf(`)) OR fdbase_jsonb_text(%s) ILIKE `, jsonExpr))
+				b.WriteArg(pat)
+				b.WriteString(`) `)
+			} else {
+				b.WriteString(fmt.Sprintf(
+					` ((jsonb_typeof(%s) = 'array' AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(%s) elem WHERE elem = `,
+					jsonExpr, jsonExpr,
+				))
+				b.WriteArg(valStr)
+				b.WriteString(fmt.Sprintf(`)) OR fdbase_jsonb_text(%s) = `, jsonExpr))
+				b.WriteArg(valStr)
+				b.WriteString(`) `)
+			}
+			return nil
+		case "neq", "!=", "not_contains":
+			valStr := strings.TrimSpace(toStringVal(flt.Value))
+			if op == "not_contains" {
+				pat := "%" + escapeLike(valStr) + "%"
+				b.WriteString(fmt.Sprintf(
+					` NOT ((jsonb_typeof(%s) = 'array' AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(%s) elem WHERE elem ILIKE `,
+					jsonExpr, jsonExpr,
+				))
+				b.WriteArg(pat)
+				b.WriteString(fmt.Sprintf(`)) OR COALESCE(fdbase_jsonb_text(%s), '') ILIKE `, jsonExpr))
+				b.WriteArg(pat)
+				b.WriteString(`) `)
+			} else {
+				b.WriteString(fmt.Sprintf(
+					` NOT ((jsonb_typeof(%s) = 'array' AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(%s) elem WHERE elem = `,
+					jsonExpr, jsonExpr,
+				))
+				b.WriteArg(valStr)
+				b.WriteString(fmt.Sprintf(`)) OR COALESCE(fdbase_jsonb_text(%s), '') = `, jsonExpr))
+				b.WriteArg(valStr)
+				b.WriteString(`) `)
+			}
+			return nil
+		case "in", "not_in":
+			vals := extractFilterStringList(flt.Value)
+			if len(vals) == 0 {
+				if op == "in" {
+					b.WriteString(` FALSE `)
+				} else {
+					b.WriteString(` TRUE `)
+				}
+				return nil
+			}
+			prefix := ""
+			if op == "not_in" {
+				prefix = "NOT "
+			}
+			b.WriteString(fmt.Sprintf(
+				` %s((jsonb_typeof(%s) = 'array' AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(%s) elem WHERE elem = ANY(`,
+				prefix, jsonExpr, jsonExpr,
+			))
+			b.WriteArg(vals)
+			b.WriteString(fmt.Sprintf(`::text[]))) OR COALESCE(fdbase_jsonb_text(%s), '') = ANY(`, jsonExpr))
+			b.WriteArg(vals)
+			b.WriteString(`::text[])) `)
+			return nil
+		default:
+			return fmt.Errorf("%w: unsupported filter operator %q for array field %q", ErrInvalid, flt.Op, f.FieldKey)
+		}
+	}
 
-	if isNumeric {
+	isNumeric := isNumericFilterField(f, flt.Value)
+	isDate := f.Type == FieldTypeDate || f.Type == FieldTypeDateTime
+
+	if isNumeric && op != "in" && op != "not_in" {
 		num, ok := toFloat64(flt.Value)
 		if !ok {
 			return fmt.Errorf("%w: numeric value required for field %q", ErrInvalid, f.FieldKey)
@@ -1641,41 +2129,108 @@ func appendFilterSQL(b *db.Builder, flt QueryFilter, fieldByKey map[string]Field
 		if f.Type == FieldTypeCurrency {
 			numExpr = fmt.Sprintf("COALESCE(fdbase_jsonb_num(%s), fdbase_jsonb_num((%s) -> 'amount'))", jsonExpr, jsonExpr)
 		}
+		if op == "neq" || op == "!=" {
+			b.WriteString(fmt.Sprintf(" (%s IS NULL OR %s <> ", numExpr, numExpr)).WriteArg(num).WriteString(") ")
+			return nil
+		}
 		sqlOp, err := mapComparisonOp(op)
 		if err != nil {
 			return err
 		}
-		b.WriteString(fmt.Sprintf(" AND %s %s ", numExpr, sqlOp)).WriteArg(num).WriteString(" ")
+		b.WriteString(fmt.Sprintf(" %s %s ", numExpr, sqlOp)).WriteArg(num).WriteString(" ")
 		return nil
 	}
 
-	if isDate {
+	if isDate && op != "contains" && op != "not_contains" && op != "starts_with" && op != "in" && op != "not_in" {
 		dateStr := strings.TrimSpace(toStringVal(flt.Value))
-		dateExpr := fmt.Sprintf("fdbase_jsonb_iso_utc(%s)", jsonExpr)
+		dateExpr := fmt.Sprintf("COALESCE(fdbase_jsonb_iso_utc(%s), fdbase_jsonb_text(%s))", jsonExpr, jsonExpr)
+		if op == "neq" || op == "!=" {
+			b.WriteString(fmt.Sprintf(" (%s IS NULL OR %s <> ", dateExpr, dateExpr)).WriteArg(dateStr).WriteString(") ")
+			return nil
+		}
 		sqlOp, err := mapComparisonOp(op)
 		if err != nil {
 			return err
 		}
-		b.WriteString(fmt.Sprintf(" AND %s %s ", dateExpr, sqlOp)).WriteArg(dateStr).WriteString(" ")
+		b.WriteString(fmt.Sprintf(" %s %s ", dateExpr, sqlOp)).WriteArg(dateStr).WriteString(" ")
 		return nil
 	}
 
 	textExpr := fmt.Sprintf("fdbase_jsonb_text(%s)", jsonExpr)
+	if f.Type == FieldTypeCurrency {
+		textExpr = fmt.Sprintf("COALESCE(fdbase_jsonb_text(%s), fdbase_jsonb_text((%s) -> 'amount'))", jsonExpr, jsonExpr)
+	}
 	valStr := toStringVal(flt.Value)
 	switch op {
 	case "eq", "=":
-		b.WriteString(fmt.Sprintf(" AND %s = ", textExpr)).WriteArg(valStr).WriteString(" ")
+		b.WriteString(fmt.Sprintf(" %s = ", textExpr)).WriteArg(valStr).WriteString(" ")
 	case "neq", "!=":
-		b.WriteString(fmt.Sprintf(" AND %s <> ", textExpr)).WriteArg(valStr).WriteString(" ")
+		b.WriteString(fmt.Sprintf(" (%s IS NULL OR %s <> ", textExpr, textExpr)).WriteArg(valStr).WriteString(") ")
 	case "contains":
-		b.WriteString(fmt.Sprintf(" AND %s ILIKE ", textExpr)).WriteArg("%" + escapeLike(valStr) + "%").WriteString(" ")
+		b.WriteString(fmt.Sprintf(" %s ILIKE ", textExpr)).WriteArg("%" + escapeLike(valStr) + "%").WriteString(" ")
+	case "not_contains":
+		b.WriteString(fmt.Sprintf(" (%s IS NULL OR %s NOT ILIKE ", textExpr, textExpr)).WriteArg("%" + escapeLike(valStr) + "%").WriteString(") ")
+	case "starts_with":
+		b.WriteString(fmt.Sprintf(" %s ILIKE ", textExpr)).WriteArg(escapeLike(valStr) + "%").WriteString(" ")
+	case "in":
+		vals := extractFilterStringList(flt.Value)
+		if len(vals) == 0 {
+			b.WriteString(` FALSE `)
+			return nil
+		}
+		b.WriteString(fmt.Sprintf(" %s = ANY(", textExpr)).WriteArg(vals).WriteString("::text[]) ")
+	case "not_in":
+		vals := extractFilterStringList(flt.Value)
+		if len(vals) == 0 {
+			b.WriteString(` TRUE `)
+			return nil
+		}
+		b.WriteString(fmt.Sprintf(" (%s IS NULL OR NOT (%s = ANY(", textExpr, textExpr)).WriteArg(vals).WriteString("::text[]))) ")
 	case "gt", ">", "gte", ">=", "lt", "<", "lte", "<=":
 		sqlOp, _ := mapComparisonOp(op)
-		b.WriteString(fmt.Sprintf(" AND %s %s ", textExpr, sqlOp)).WriteArg(valStr).WriteString(" ")
+		b.WriteString(fmt.Sprintf(" %s %s ", textExpr, sqlOp)).WriteArg(valStr).WriteString(" ")
 	default:
 		return fmt.Errorf("%w: unsupported filter operator %q", ErrInvalid, flt.Op)
 	}
 	return nil
+}
+
+func extractFilterStringList(raw any) []string {
+	if raw == nil {
+		return nil
+	}
+	switch v := raw.(type) {
+	case []string:
+		out := make([]string, 0, len(v))
+		for _, s := range v {
+			if t := strings.TrimSpace(s); t != "" {
+				out = append(out, t)
+			}
+		}
+		return out
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, elem := range v {
+			if t := strings.TrimSpace(toStringVal(elem)); t != "" {
+				out = append(out, t)
+			}
+		}
+		return out
+	case string:
+		parts := strings.Split(v, ",")
+		out := make([]string, 0, len(parts))
+		for _, p := range parts {
+			if t := strings.TrimSpace(p); t != "" {
+				out = append(out, t)
+			}
+		}
+		return out
+	default:
+		if t := strings.TrimSpace(toStringVal(v)); t != "" {
+			return []string{t}
+		}
+		return nil
+	}
 }
 
 func buildSortClause(srt QuerySort, fieldByKey map[string]Field, canViewSensitive bool) (string, error) {
@@ -1815,7 +2370,7 @@ func insertFieldTx(ctx context.Context, tx pgx.Tx, tableID string, in AddFieldIn
 	if name == "" {
 		return Field{}, fmt.Errorf("%w: field name is required", ErrInvalid)
 	}
-	ft := strings.TrimSpace(in.Type)
+	ft := NormalizeFieldType(in.Type)
 	if !IsValidFieldType(ft) {
 		return Field{}, fmt.Errorf("%w: unsupported field type %q", ErrInvalid, ft)
 	}
@@ -1959,13 +2514,27 @@ func syncRecordLinksTx(ctx context.Context, tx pgx.Tx, schema TableWithSchema, f
 			continue
 		}
 		targetTableID, _ := f.Options["target_table_id"].(string)
-		if _, err := uuid.Parse(strings.TrimSpace(targetTableID)); err != nil {
+		targetTableID = strings.TrimSpace(targetTableID)
+		if _, err := uuid.Parse(targetTableID); err != nil {
 			continue
 		}
 		rawVal, exists := data[f.FieldKey]
 		if !exists {
 			continue
 		}
+
+		// Verify target table exists in the same space to prevent cross-space IDOR links.
+		var targetSpaceID string
+		if err := tx.QueryRow(ctx, `SELECT space_id::text FROM tables WHERE id = $1::uuid`, targetTableID).Scan(&targetSpaceID); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				continue
+			}
+			return mapPGError(err)
+		}
+		if targetSpaceID != schema.Table.SpaceID {
+			return fmt.Errorf("%w: linked target table %s does not belong to space %s", ErrForbidden, targetTableID, schema.Table.SpaceID)
+		}
+
 		if _, err := tx.Exec(ctx, `
 			DELETE FROM table_record_links WHERE field_id = $1::uuid AND from_record_id = $2::uuid
 		`, f.ID, fromRecordID); err != nil {
@@ -1973,8 +2542,37 @@ func syncRecordLinksTx(ctx context.Context, tx pgx.Tx, schema TableWithSchema, f
 		}
 
 		targetIDs := extractStringSlice(rawVal)
-		for pos, toID := range targetIDs {
-			if _, err := uuid.Parse(toID); err != nil {
+		validUUIDs := make([]string, 0, len(targetIDs))
+		for _, toID := range targetIDs {
+			if _, err := uuid.Parse(toID); err == nil {
+				validUUIDs = append(validUUIDs, toID)
+			}
+		}
+		if len(validUUIDs) == 0 {
+			continue
+		}
+
+		// Verify every target record actually belongs to targetTableID and is active.
+		checkRows, err := tx.Query(ctx, `
+			SELECT id::text
+			FROM table_records
+			WHERE table_id = $1::uuid AND id = ANY($2::uuid[]) AND deleted_at IS NULL
+		`, targetTableID, validUUIDs)
+		if err != nil {
+			return mapPGError(err)
+		}
+		allowedTargets := make(map[string]struct{}, len(validUUIDs))
+		for checkRows.Next() {
+			var tid string
+			if checkRows.Scan(&tid) == nil {
+				allowedTargets[tid] = struct{}{}
+			}
+		}
+		checkRows.Close()
+
+		pos := 0
+		for _, toID := range validUUIDs {
+			if _, ok := allowedTargets[toID]; !ok {
 				continue
 			}
 			if _, err := tx.Exec(ctx, `
@@ -1984,6 +2582,7 @@ func syncRecordLinksTx(ctx context.Context, tx pgx.Tx, schema TableWithSchema, f
 			`, f.ID, fromRecordID, toID, schema.Table.ID, targetTableID, pos); err != nil {
 				return mapPGError(err)
 			}
+			pos++
 		}
 	}
 	return nil
@@ -2079,6 +2678,9 @@ func decodeCellSources(raw []byte) map[string]CellSource {
 	_ = json.Unmarshal(raw, &out)
 	if out == nil {
 		out = make(map[string]CellSource)
+	}
+	for k, v := range out {
+		out[k] = NormalizeCellSource(v)
 	}
 	return out
 }

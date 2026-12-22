@@ -1,59 +1,81 @@
 import {
   AlertTriangle,
+  ArrowDownLeft,
+  ArrowRight,
+  ArrowUpRight,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  History,
   Link2,
   LocateFixed,
   Lock,
   MessageSquarePlus,
+  RotateCcw,
   Save,
+  Send,
   Trash2,
 } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { api, isAbortError } from "@/api";
 import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneConfirmDialog } from "@/components/ui/confirm-dialog";
-import { ToneDescriptions, type ToneDescriptionItem } from "@/components/ui/descriptions";
+import { ToneEmptyState } from "@/components/ui/empty-state";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
-import { ToneInput } from "@/components/ui/input";
 import { ToneLabel } from "@/components/ui/label";
-import { ToneSelect } from "@/components/ui/select";
 import { ToneSheet } from "@/components/ui/sheet";
-import { ToneSwitch } from "@/components/ui/switch";
+import { ToneSkeleton } from "@/components/ui/skeleton";
+import { ToneTabs } from "@/components/ui/tabs";
+import { ToneTextarea } from "@/components/ui/textarea";
+import { ToneTimeline, type ToneTimelineItem } from "@/components/ui/timeline";
+import { toneToast } from "@/components/ui/toaster";
+import { apiData, type TableRevisionItem, useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
-import { useDataT } from "@/lib/api-data";
+import { type FdbNavigateHandler, buildFdbUri, formatFdbUriLabel } from "@/lib/navigation";
 import {
   type AnomalyLevel,
   classifyCellAnomaly,
   getRecordFieldValue,
   hasSourceAnchor,
-  resolveSourceRelPath,
-  shouldIgnoreEnterForIME,
 } from "@/lib/tables-ux";
-import type { CellSource, TableField, TableRecord } from "@/types";
+import { isImeComposing } from "@/lib/tone-runtime";
+import type { BacklinkItem, CellSource, CommentItem, TableField, TableRecord } from "@/types";
 import {
-  coerceInputValue,
-  extractSelectChoices,
+  extractFriendlySourceName,
   formatCellValue,
   isFormulaField,
-  isSingleSelectField,
   normalizeCellSource,
-  rawEditValue,
 } from "./table-format";
+import { TableFieldEditor } from "./TableFieldEditor";
 
-interface TablesRecordDrawerProps {
+export interface TablesRecordDrawerProps {
   open: boolean;
+  tableId?: string;
+  spaceSlug?: string;
+  tableName?: string;
   record: TableRecord | null;
   fields: TableField[];
   saving: boolean;
   deleting: boolean;
+  duplicating?: boolean;
   error?: string | null;
+  hasPrev?: boolean;
+  hasNext?: boolean;
+  onPrevRecord?: () => void;
+  onNextRecord?: () => void;
   onDismissError?: () => void;
   onClose: () => void;
   onSavePatch: (record: TableRecord, patch: Record<string, unknown>) => Promise<void>;
   onDeleteRecord: (record: TableRecord) => void | Promise<void>;
+  onDuplicateRecord?: (record: TableRecord) => void | Promise<void>;
+  onUndoBatch?: (batchId: string) => Promise<boolean | void>;
   onAskAiRecord?: (record: TableRecord) => void;
   onOpenCollabRecord?: (record: TableRecord) => void;
+  onNavigateUri?: FdbNavigateHandler;
   onOpenSourceInspector: (params: {
     rowLabel: string;
     fieldName: string;
@@ -64,50 +86,181 @@ interface TablesRecordDrawerProps {
   }) => void;
 }
 
+type DrawerTab = "details" | "revisions" | "collab";
+
+const EMPTY_RECORD_STUB = {
+  id: "",
+  auto_number: 0,
+  data: {},
+  data_version: 0,
+} as TableRecord;
+
 export function TablesRecordDrawer({
   open,
+  tableId = "",
+  spaceSlug = "",
+  tableName,
   record,
   fields,
   saving,
   deleting,
+  duplicating = false,
   error,
+  hasPrev = false,
+  hasNext = false,
+  onPrevRecord,
+  onNextRecord,
   onDismissError,
   onClose,
   onSavePatch,
   onDeleteRecord,
+  onDuplicateRecord,
+  onUndoBatch,
   onAskAiRecord,
   onOpenCollabRecord,
+  onNavigateUri,
   onOpenSourceInspector,
 }: TablesRecordDrawerProps) {
   const { locale, toneLocale, t } = useI18n();
   const td = useDataT();
   const recordKey = record ? `${record.id}:${record.data_version ?? 0}` : "";
-  const baseDraft = useMemo(() => {
-    const init: Record<string, string> = {};
-    if (!record) return init;
-    for (const f of fields) {
-      init[f.field_key] = rawEditValue(f, getRecordFieldValue(record, f));
-    }
-    return init;
-  }, [fields, record]);
 
+  const [activeTab, setActiveTab] = useState<DrawerTab>("details");
   const [overrideState, setOverrideState] = useState<{
     key: string;
-    values: Record<string, string>;
+    values: Record<string, unknown>;
   }>({ key: "", values: {} });
   const [discardConfirmOpen, setDiscardConfirmOpen] = useState(false);
-  const isComposingRef = useRef(false);
-  const lastCompositionEndAtRef = useRef(0);
 
-  const draft = useMemo(
-    () => (overrideState.key === recordKey ? { ...baseDraft, ...overrideState.values } : baseDraft),
-    [baseDraft, overrideState, recordKey],
+  // Per-record revisions state
+  const [revisions, setRevisions] = useState<TableRevisionItem[]>([]);
+  const [revLoadedKey, setRevLoadedKey] = useState<string | null>(null);
+  const [revError, setRevError] = useState<string | null>(null);
+  const [revTick, setRevTick] = useState(0);
+  const [undoingBatchId, setUndoingBatchId] = useState<string | null>(null);
+
+  // Embedded collab state (backlinks & comments for this record)
+  const [inbound, setInbound] = useState<BacklinkItem[]>([]);
+  const [outbound, setOutbound] = useState<BacklinkItem[]>([]);
+  const [comments, setComments] = useState<CommentItem[]>([]);
+  const [collabLoadedKey, setCollabLoadedKey] = useState<string | null>(null);
+  const [collabError, setCollabError] = useState<string | null>(null);
+  const [commentBody, setCommentBody] = useState("");
+  const [postingComment, setPostingComment] = useState(false);
+  const [resolvingId, setResolvingId] = useState<string | null>(null);
+
+  const recordUri = useMemo(() => {
+    if (!record || !spaceSlug || !tableId) return "";
+    return buildFdbUri({
+      spaceSlug,
+      kind: "record",
+      target: tableId,
+      subTarget: record.id,
+    });
+  }, [record, spaceSlug, tableId]);
+
+  const fieldMap = useMemo(() => {
+    const map = new Map<string, TableField>();
+    for (const f of fields) map.set(f.field_key, f);
+    return map;
+  }, [fields]);
+
+  const baseValues = useMemo(() => {
+    const out: Record<string, unknown> = {};
+    if (!record) return out;
+    for (const f of fields) {
+      out[f.field_key] = getRecordFieldValue(record, f);
+    }
+    return out;
+  }, [fields, record]);
+
+  const draftValues = useMemo(
+    () =>
+      overrideState.key === recordKey ? { ...baseValues, ...overrideState.values } : baseValues,
+    [baseValues, overrideState, recordKey],
   );
 
   const isDirty = useMemo(() => {
     if (!record || record.locked || overrideState.key !== recordKey) return false;
-    return Object.entries(overrideState.values).some(([k, val]) => (baseDraft[k] ?? "") !== val);
-  }, [baseDraft, overrideState, record, recordKey]);
+    return Object.entries(overrideState.values).some(
+      ([k, val]) => JSON.stringify(baseValues[k] ?? null) !== JSON.stringify(val ?? null),
+    );
+  }, [baseValues, overrideState, record, recordKey]);
+
+  const revFetchKey =
+    open && record && tableId && activeTab === "revisions"
+      ? `${tableId}:${record.id}:${record.data_version}:${revTick}`
+      : null;
+  const loadingRevisions = revFetchKey !== null && revLoadedKey !== revFetchKey;
+
+  const collabFetchKey =
+    open && record && spaceSlug && recordUri ? `${spaceSlug}:${recordUri}` : null;
+  const loadingCollab =
+    activeTab === "collab" && collabFetchKey !== null && collabLoadedKey !== collabFetchKey;
+
+  const tRef = useRef(t);
+  useEffect(() => {
+    tRef.current = t;
+  }, [t]);
+
+  useEffect(() => {
+    if (!revFetchKey || !record || !tableId) return;
+    let active = true;
+    const controller = new AbortController();
+    apiData
+      .listTableRevisions(tableId, { recordId: record.id, limit: 50, signal: controller.signal })
+      .then((list) => {
+        if (active) {
+          setRevisions(list);
+          setRevError(null);
+        }
+      })
+      .catch((err: unknown) => {
+        if (active && !isAbortError(err)) {
+          setRevisions([]);
+          setRevError(err instanceof Error ? err.message : tRef.current("tables.loadFailed"));
+        }
+      })
+      .finally(() => {
+        if (active) setRevLoadedKey(revFetchKey);
+      });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [record, revFetchKey, tableId]);
+
+  useEffect(() => {
+    if (!collabFetchKey || !spaceSlug || !recordUri) return;
+    let active = true;
+    const controller = new AbortController();
+    Promise.all([
+      api.listBacklinks(spaceSlug, recordUri, { signal: controller.signal }).catch(() => ({
+        inbound: [],
+        outbound: [],
+      })),
+      api.listComments(spaceSlug, recordUri, { signal: controller.signal }).catch(() => []),
+    ])
+      .then(([linksRes, commentsRes]) => {
+        if (!active) return;
+        setInbound(linksRes.inbound ?? []);
+        setOutbound(linksRes.outbound ?? []);
+        setComments(commentsRes ?? []);
+        setCollabError(null);
+      })
+      .catch((err: unknown) => {
+        if (active && !isAbortError(err)) {
+          setCollabError(err instanceof Error ? err.message : tRef.current("collab.loadFailed"));
+        }
+      })
+      .finally(() => {
+        if (active) setCollabLoadedKey(collabFetchKey);
+      });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [collabFetchKey, recordUri, spaceSlug]);
 
   function handleRequestClose() {
     if (saving || deleting) return;
@@ -124,7 +277,7 @@ export function TablesRecordDrawer({
     onClose();
   }
 
-  function updateFieldDraft(fieldKey: string, nextVal: string) {
+  function updateFieldDraft(fieldKey: string, nextVal: unknown) {
     setOverrideState((prev) => ({
       key: recordKey,
       values:
@@ -137,11 +290,15 @@ export function TablesRecordDrawer({
     const patch: Record<string, unknown> = {};
     for (const f of fields) {
       if (isFormulaField(f) || f.type === "auto_number") continue;
-      const prevVal = record.data?.[f.field_key];
-      const nextRaw = draft[f.field_key] ?? "";
-      const coerced = coerceInputValue(f, nextRaw, prevVal);
-      if (String(coerced ?? "") !== String(prevVal ?? "")) {
-        patch[f.field_key] = coerced;
+      if (
+        overrideState.key === recordKey &&
+        Object.prototype.hasOwnProperty.call(overrideState.values, f.field_key)
+      ) {
+        const nextVal = overrideState.values[f.field_key];
+        const prevVal = record.data?.[f.field_key];
+        if (JSON.stringify(nextVal ?? null) !== JSON.stringify(prevVal ?? null)) {
+          patch[f.field_key] = nextVal;
+        }
       }
     }
     if (Object.keys(patch).length === 0) {
@@ -151,6 +308,164 @@ export function TablesRecordDrawer({
     void onSavePatch(record, patch);
   }
 
+  async function handlePostComment() {
+    if (!spaceSlug || !recordUri || postingComment) return;
+    const body = commentBody.trim();
+    if (!body) return;
+    setPostingComment(true);
+    setCollabError(null);
+    try {
+      const created = await api.createComment(spaceSlug, {
+        target_uri: recordUri,
+        body,
+      });
+      setComments((prev) => [created, ...prev]);
+      setCommentBody("");
+      toneToast.success(t("collab.commentPostedToast"));
+    } catch (err) {
+      setCollabError(err instanceof Error ? err.message : t("collab.loadFailed"));
+    } finally {
+      setPostingComment(false);
+    }
+  }
+
+  async function handleResolveComment(commentId: string) {
+    if (resolvingId) return;
+    setResolvingId(commentId);
+    try {
+      const updated = await api.resolveComment(commentId);
+      setComments((prev) =>
+        prev.map((c) =>
+          c.id === commentId
+            ? { ...c, ...updated, resolved_at: updated.resolved_at || new Date().toISOString() }
+            : c,
+        ),
+      );
+      toneToast.success(t("collab.resolvedToast"));
+    } catch (err) {
+      setCollabError(err instanceof Error ? err.message : t("collab.loadFailed"));
+    } finally {
+      setResolvingId(null);
+    }
+  }
+
+  const recordTitle = useMemo(() => {
+    if (!record) return "";
+    const primary = fields.find((f) => f.type === "text" && !f.sensitive && !isFormulaField(f));
+    const primaryVal = primary
+      ? formatCellValue(primary, getRecordFieldValue(record, primary), record, locale)
+      : "";
+    if (primaryVal && primaryVal !== "—") {
+      return `${primaryVal} · #${record.auto_number}`;
+    }
+    return td("tables.ext.recordDetailTitle", { num: record.auto_number });
+  }, [fields, locale, record, td]);
+
+  const actorLabelFor = useCallback(
+    (actorType?: string) => {
+      switch (actorType) {
+        case "agent":
+          return td("tables.ext.actorAgent");
+        case "workflow":
+          return td("tables.ext.actorWorkflow");
+        case "import":
+          return td("tables.ext.actorImport");
+        case "system":
+          return td("tables.ext.actorSystem");
+        default:
+          return td("tables.ext.actorUser");
+      }
+    },
+    [td],
+  );
+
+  const revisionTimelineItems = useMemo<ToneTimelineItem[]>(() => {
+    return revisions.map((rev) => {
+      const changedKeys = Array.from(
+        new Set([...Object.keys(rev.before_diff ?? {}), ...Object.keys(rev.after_diff ?? {})]),
+      );
+      const actorTitle = rev.actor_name?.trim() || actorLabelFor(rev.actor_type);
+      const bId = rev.batch_id ? String(rev.batch_id).trim() : "";
+
+      return {
+        id: String(rev.id),
+        title: `${actorTitle} · v${rev.data_version}`,
+        time: rev.created_at
+          ? new Date(rev.created_at).toLocaleString(toneLocale === "zh" ? "zh-CN" : "en-US")
+          : "",
+        icon: <History size={12} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />,
+        badge: (
+          <ToneBadge tone={rev.actor_type === "agent" ? "ai" : "neutral"}>
+            {actorLabelFor(rev.actor_type)}
+          </ToneBadge>
+        ),
+        meta: (
+          <div className="space-y-1.5">
+            {changedKeys.length > 0 && (
+              <div className="space-y-1 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)]/50 p-2 text-[length:var(--tone-text-xs)]">
+                {changedKeys.map((fk) => {
+                  const field = fieldMap.get(fk);
+                  const beforeStr = field
+                    ? formatCellValue(field, rev.before_diff?.[fk], EMPTY_RECORD_STUB, locale)
+                    : String(rev.before_diff?.[fk] ?? "—");
+                  const afterStr = field
+                    ? formatCellValue(field, rev.after_diff?.[fk], EMPTY_RECORD_STUB, locale)
+                    : String(rev.after_diff?.[fk] ?? "—");
+                  return (
+                    <div
+                      key={`${rev.id}:${fk}`}
+                      className="flex flex-wrap items-baseline justify-between gap-2"
+                    >
+                      <span className="text-[var(--tone-ink-muted)]">{field?.name || fk}</span>
+                      <span className="tone-tabular inline-flex flex-wrap items-center gap-1.5">
+                        {beforeStr !== "—" && (
+                          <>
+                            <span className="text-[var(--tone-ink-faint)] line-through">
+                              {beforeStr}
+                            </span>
+                            <ArrowRight
+                              className="h-3 w-3 text-[var(--tone-ink-faint)]"
+                              strokeWidth={TONE_ICON_STROKE}
+                              absoluteStrokeWidth
+                            />
+                          </>
+                        )}
+                        <span className="font-medium text-[var(--tone-ink)]">{afterStr}</span>
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            {bId && onUndoBatch && (
+              <ToneButton
+                variant="secondary"
+                size="xs"
+                loading={undoingBatchId === bId}
+                disabled={Boolean(undoingBatchId)}
+                onClick={async () => {
+                  setUndoingBatchId(bId);
+                  try {
+                    const ok = await onUndoBatch(bId);
+                    if (ok !== false) setRevTick((n) => n + 1);
+                  } finally {
+                    setUndoingBatchId(null);
+                  }
+                }}
+              >
+                <RotateCcw className="h-3 w-3" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+                {t("tables.diff.undoBatch")}
+              </ToneButton>
+            )}
+          </div>
+        ),
+      };
+    });
+  }, [actorLabelFor, fieldMap, locale, onUndoBatch, revisions, t, toneLocale, undoingBatchId]);
+
+  const collabCount = inbound.length + outbound.length + comments.length;
+  const openCommentsCount = comments.filter((c) => !c.resolved_at).length;
+
   return (
     <>
       <ToneSheet
@@ -158,10 +473,11 @@ export function TablesRecordDrawer({
         onClose={handleRequestClose}
         closeDisabled={saving || deleting}
         side="right"
-        title={record ? td("tables.ext.recordDetailTitle", { num: record.auto_number }) : ""}
+        title={recordTitle}
         locale={toneLocale}
+        className="max-w-xl"
         footer={
-          record ? (
+          record && activeTab === "details" ? (
             <>
               {!record.locked && (
                 <ToneButton
@@ -220,6 +536,81 @@ export function TablesRecordDrawer({
               </ToneAlert>
             )}
 
+            {/* Compact Top Action & Record Meta Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--tone-border-subtle)] pb-3">
+              <div className="flex items-center gap-1">
+                {(onPrevRecord || onNextRecord) && (
+                  <>
+                    <ToneButton
+                      variant="ghost"
+                      size="icon-sm"
+                      disabled={!hasPrev || saving || isDirty}
+                      aria-label={t("tables.record.prev")}
+                      onClick={onPrevRecord}
+                      className="tone-touch-target h-7 w-7"
+                    >
+                      <ChevronUp
+                        className="h-3.5 w-3.5"
+                        strokeWidth={TONE_ICON_STROKE}
+                        absoluteStrokeWidth
+                      />
+                    </ToneButton>
+                    <ToneButton
+                      variant="ghost"
+                      size="icon-sm"
+                      disabled={!hasNext || saving || isDirty}
+                      aria-label={t("tables.record.next")}
+                      onClick={onNextRecord}
+                      className="tone-touch-target h-7 w-7"
+                    >
+                      <ChevronDown
+                        className="h-3.5 w-3.5"
+                        strokeWidth={TONE_ICON_STROKE}
+                        absoluteStrokeWidth
+                      />
+                    </ToneButton>
+                  </>
+                )}
+                <span className="tone-tabular font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                  #{record.auto_number} · v{record.data_version ?? 1}
+                </span>
+                {record.updated_by_type && (
+                  <ToneBadge tone={record.updated_by_type === "agent" ? "ai" : "neutral"}>
+                    {actorLabelFor(record.updated_by_type)}
+                  </ToneBadge>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {onDuplicateRecord && !record.locked && (
+                  <ToneButton
+                    variant="secondary"
+                    size="xs"
+                    loading={duplicating}
+                    disabled={saving || deleting}
+                    onClick={() => void onDuplicateRecord(record)}
+                  >
+                    <Copy
+                      className="h-3.5 w-3.5"
+                      strokeWidth={TONE_ICON_STROKE}
+                      absoluteStrokeWidth
+                    />
+                    {t("tables.record.duplicate")}
+                  </ToneButton>
+                )}
+                {onAskAiRecord && (
+                  <ToneButton variant="secondary" size="xs" onClick={() => onAskAiRecord(record)}>
+                    <MessageSquarePlus
+                      className="h-3.5 w-3.5"
+                      strokeWidth={TONE_ICON_STROKE}
+                      absoluteStrokeWidth
+                    />
+                    {td("tables.ext.askAiRecord")}
+                  </ToneButton>
+                )}
+              </div>
+            </div>
+
             {record.locked && (
               <ToneAlert tone="warning">
                 <span className="inline-flex items-center gap-1.5">
@@ -233,217 +624,382 @@ export function TablesRecordDrawer({
               </ToneAlert>
             )}
 
-            {(onAskAiRecord || onOpenCollabRecord) && (
-              <div className="flex flex-wrap items-center gap-2 border-b border-[var(--tone-border-subtle)] pb-3">
-                {onAskAiRecord && (
-                  <ToneButton variant="secondary" size="xs" onClick={() => onAskAiRecord(record)}>
-                    <MessageSquarePlus
-                      className="h-3.5 w-3.5"
-                      strokeWidth={TONE_ICON_STROKE}
-                      absoluteStrokeWidth
-                    />
-                    {td("tables.ext.askAiRecord")}
-                  </ToneButton>
-                )}
-                {onOpenCollabRecord && (
-                  <ToneButton
-                    variant="secondary"
-                    size="xs"
-                    onClick={() => onOpenCollabRecord(record)}
+            {/* 3-Tab Navigation: Details / Revisions / Collab */}
+            <ToneTabs<DrawerTab>
+              size="sm"
+              aria-label={tableName || t("tables.title")}
+              value={activeTab}
+              onChange={setActiveTab}
+              locale={toneLocale}
+              items={[
+                { value: "details", label: t("tables.record.tabDetails") },
+                { value: "revisions", label: t("tables.record.tabRevisions") },
+                {
+                  value: "collab",
+                  label: t("tables.record.tabCollab"),
+                  badge:
+                    openCommentsCount > 0
+                      ? openCommentsCount
+                      : collabCount > 0
+                        ? collabCount
+                        : undefined,
+                },
+              ]}
+            />
+
+            {/* Tab 1: Details */}
+            {activeTab === "details" && (
+              <div className="space-y-4">
+                {fields.map((field) => {
+                  const isFx = isFormulaField(field);
+                  const isReadOnly = isFx || field.type === "auto_number" || Boolean(record.locked);
+                  const value = draftValues[field.field_key];
+                  const savedValue = getRecordFieldValue(record, field);
+                  const displayValue = formatCellValue(field, savedValue, record, locale);
+                  const source = normalizeCellSource(record.cell_sources?.[field.field_key]);
+                  const hasSrc = hasSourceAnchor(source);
+                  const friendlySource = extractFriendlySourceName(source, locale);
+                  const anomaly = classifyCellAnomaly(field, savedValue, source, locale);
+                  const helpDesc =
+                    typeof field.options?.description === "string"
+                      ? field.options.description.trim()
+                      : "";
+
+                  return (
+                    <div key={field.id} className="space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <ToneLabel
+                          htmlFor={`rec-detail-${field.field_key}`}
+                          required={Boolean(field.options?.required)}
+                        >
+                          {field.name}
+                          {field.sensitive && (
+                            <span className="ml-1.5 text-[var(--tone-warning-ink)]">
+                              ({td("tables.ext.sensitiveTag")})
+                            </span>
+                          )}
+                        </ToneLabel>
+
+                        <div className="flex items-center gap-1.5">
+                          {isFx && <ToneBadge tone="ai">FX()</ToneBadge>}
+                          {anomaly.isAnomaly && (
+                            <ToneBadge
+                              tone={anomaly.level === "critical" ? "destructive" : "warning"}
+                            >
+                              {anomaly.level === "critical"
+                                ? t("tables.anomalyCriticalFlag")
+                                : t("tables.anomalyWarningFlag")}
+                            </ToneBadge>
+                          )}
+                          {hasSrc && source && (
+                            <ToneButton
+                              variant="ghost"
+                              size="xs"
+                              onClick={() =>
+                                onOpenSourceInspector({
+                                  rowLabel: `#${record.auto_number}`,
+                                  fieldName: field.name,
+                                  displayValue,
+                                  source,
+                                  anomalyLevel: anomaly.level,
+                                  anomalyReason: anomaly.reason,
+                                })
+                              }
+                              aria-label={`${field.name}: ${friendlySource}`}
+                              className="tone-touch-target h-6 px-1.5 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
+                            >
+                              <LocateFixed
+                                className="h-3 w-3 shrink-0"
+                                strokeWidth={TONE_ICON_STROKE}
+                                absoluteStrokeWidth
+                              />
+                              <span className="max-w-[160px] truncate">
+                                {friendlySource}
+                                {source.page ? ` · p.${source.page}` : ""}
+                              </span>
+                            </ToneButton>
+                          )}
+                        </div>
+                      </div>
+
+                      <TableFieldEditor
+                        id={`rec-detail-${field.field_key}`}
+                        tableId={tableId}
+                        field={field}
+                        value={value}
+                        record={record}
+                        readOnly={isReadOnly}
+                        disabled={saving || deleting}
+                        size="sm"
+                        onChange={(next) => updateFieldDraft(field.field_key, next)}
+                        onEnterSubmit={handleSave}
+                        onNavigateRecord={
+                          onNavigateUri && spaceSlug
+                            ? (targetTblId, targetRecId) =>
+                                onNavigateUri(
+                                  buildFdbUri({
+                                    spaceSlug,
+                                    kind: "record",
+                                    target: targetTblId,
+                                    subTarget: targetRecId,
+                                  }),
+                                )
+                            : undefined
+                        }
+                      />
+
+                      {helpDesc && (
+                        <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
+                          {helpDesc}
+                        </p>
+                      )}
+
+                      {anomaly.isAnomaly && anomaly.reason && (
+                        <p
+                          className={`flex items-center gap-1 text-[length:var(--tone-text-caption)] ${
+                            anomaly.level === "critical"
+                              ? "text-[var(--tone-danger-ink)]"
+                              : "text-[var(--tone-warning-ink)]"
+                          }`}
+                        >
+                          <AlertTriangle
+                            className="h-3 w-3 shrink-0"
+                            strokeWidth={TONE_ICON_STROKE}
+                            absoluteStrokeWidth
+                          />
+                          <span>{anomaly.reason}</span>
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Tab 2: Single-Record Revision History */}
+            {activeTab === "revisions" && (
+              <div>
+                {loadingRevisions ? (
+                  <div className="py-3">
+                    <ToneSkeleton variant="text" lines={5} />
+                  </div>
+                ) : revError ? (
+                  <ToneAlert
+                    tone="destructive"
+                    action={
+                      <ToneButton
+                        variant="secondary"
+                        size="xs"
+                        onClick={() => setRevTick((n) => n + 1)}
+                      >
+                        {t("common.refresh")}
+                      </ToneButton>
+                    }
                   >
-                    <Link2
-                      className="h-3.5 w-3.5"
-                      strokeWidth={TONE_ICON_STROKE}
-                      absoluteStrokeWidth
-                    />
-                    {td("tables.ext.collabRecord")}
-                  </ToneButton>
+                    {revError}
+                  </ToneAlert>
+                ) : revisions.length === 0 ? (
+                  <ToneEmptyState
+                    compact
+                    illustration="empty"
+                    title={t("tables.record.revisionsEmpty")}
+                  />
+                ) : (
+                  <ToneTimeline items={revisionTimelineItems} className="tone-tabular" />
                 )}
               </div>
             )}
 
-            <ToneDescriptions
-              bordered={false}
-              columns={2}
-              items={
-                [
-                  {
-                    id: "auto-number",
-                    label: td("tables.ext.recordNumberLabel"),
-                    value: `#${record.auto_number}`,
-                  },
-                  ...(record.data_version !== undefined
-                    ? [
-                        {
-                          id: "version",
-                          label: td("tables.ext.recordVersionLabel"),
-                          value: `v${record.data_version}`,
-                          mono: true,
-                        },
-                      ]
-                    : []),
-                ] satisfies ToneDescriptionItem[]
-              }
-              className="tone-tabular border-b border-[var(--tone-border-subtle)] pb-3"
-            />
-            {fields.map((field) => {
-              const isFx = isFormulaField(field);
-              const isReadOnly = isFx || field.type === "auto_number" || Boolean(record.locked);
-              const value = getRecordFieldValue(record, field);
-              const displayValue = formatCellValue(field, value, record, locale);
-              const source = normalizeCellSource(record.cell_sources?.[field.field_key]);
-              const hasSrc = hasSourceAnchor(source);
-              const sourcePath = resolveSourceRelPath(source);
-              const anomaly = classifyCellAnomaly(field, value, source, locale);
-              const choices = isSingleSelectField(field) ? extractSelectChoices(field) : [];
+            {/* Tab 3: Embedded Collab (Backlinks & Comments — no stacked sheet!) */}
+            {activeTab === "collab" && (
+              <div className="space-y-4">
+                {collabError && (
+                  <ToneAlert tone="destructive" dismissible onDismiss={() => setCollabError(null)}>
+                    {collabError}
+                  </ToneAlert>
+                )}
 
-              return (
-                <div key={field.id} className="space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <ToneLabel htmlFor={`rec-detail-${field.field_key}`}>
-                      {field.name}
-                      {field.sensitive && (
-                        <span className="ml-1.5 text-[var(--tone-warning-ink)]">
-                          ({td("tables.ext.sensitiveTag")})
+                {loadingCollab ? (
+                  <div className="py-3">
+                    <ToneSkeleton variant="text" lines={4} />
+                  </div>
+                ) : (
+                  <>
+                    {/* Backlinks summary + link to full CollabDrawer */}
+                    <div className="space-y-2 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] p-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink)]">
+                          <Link2
+                            className="h-3.5 w-3.5 text-[var(--tone-ink-muted)]"
+                            strokeWidth={TONE_ICON_STROKE}
+                            absoluteStrokeWidth
+                          />
+                          {t("collab.tab.backlinks")} ({inbound.length + outbound.length})
                         </span>
+                        {onOpenCollabRecord && (
+                          <ToneButton
+                            variant="ghost"
+                            size="xs"
+                            onClick={() => onOpenCollabRecord(record)}
+                          >
+                            {t("tables.record.openFullCollab")}
+                          </ToneButton>
+                        )}
+                      </div>
+
+                      {inbound.length + outbound.length === 0 ? (
+                        <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
+                          {t("collab.noOutbound")}
+                        </p>
+                      ) : (
+                        <div className="divide-y divide-[var(--tone-border-subtle)]">
+                          {[
+                            ...inbound.map((l) => ({ link: l, dir: "in" as const })),
+                            ...outbound.map((l) => ({ link: l, dir: "out" as const })),
+                          ].map(({ link, dir }) => {
+                            const peerUri = dir === "in" ? link.from_uri : link.to_uri;
+                            return (
+                              <div
+                                key={link.id || `${dir}-${peerUri}`}
+                                className="flex items-center justify-between gap-2 py-1.5 text-[length:var(--tone-text-xs)]"
+                              >
+                                <span className="flex min-w-0 items-center gap-1.5">
+                                  {dir === "in" ? (
+                                    <ArrowDownLeft
+                                      className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
+                                      strokeWidth={TONE_ICON_STROKE}
+                                      absoluteStrokeWidth
+                                    />
+                                  ) : (
+                                    <ArrowUpRight
+                                      className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
+                                      strokeWidth={TONE_ICON_STROKE}
+                                      absoluteStrokeWidth
+                                    />
+                                  )}
+                                  {onNavigateUri && peerUri.startsWith("fdb://") ? (
+                                    <ToneButton
+                                      variant="link"
+                                      size="xs"
+                                      onClick={() => {
+                                        onNavigateUri(peerUri);
+                                        onClose();
+                                      }}
+                                      className="h-auto min-w-0 truncate px-0 py-0 text-[length:var(--tone-text-xs)]"
+                                    >
+                                      {formatFdbUriLabel(peerUri)}
+                                    </ToneButton>
+                                  ) : (
+                                    <span className="truncate font-mono">
+                                      {formatFdbUriLabel(peerUri)}
+                                    </span>
+                                  )}
+                                </span>
+                                <span className="shrink-0 text-[var(--tone-ink-faint)]">
+                                  {link.relation || "references"}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
                       )}
-                    </ToneLabel>
-                    <div className="flex items-center gap-1.5">
-                      {isFx && <ToneBadge tone="ai">FX()</ToneBadge>}
-                      {anomaly.isAnomaly && (
-                        <ToneBadge tone={anomaly.level === "critical" ? "destructive" : "warning"}>
-                          {anomaly.level === "critical"
-                            ? t("tables.anomalyCriticalFlag")
-                            : t("tables.anomalyWarningFlag")}
-                        </ToneBadge>
-                      )}
-                      {hasSrc && source && (
-                        <ToneButton
-                          variant="ghost"
-                          size="xs"
-                          onClick={() =>
-                            onOpenSourceInspector({
-                              rowLabel: `#${record.auto_number}`,
-                              fieldName: field.name,
-                              displayValue,
-                              source,
-                              anomalyLevel: anomaly.level,
-                              anomalyReason: anomaly.reason,
-                            })
+                    </div>
+
+                    {/* Inline Comment Composer */}
+                    <div className="space-y-2">
+                      <ToneTextarea
+                        rows={2}
+                        value={commentBody}
+                        onChange={(e) => setCommentBody(e.target.value)}
+                        placeholder={t("collab.commentPlaceholder")}
+                        onKeyDown={(e) => {
+                          if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !isImeComposing(e)) {
+                            e.preventDefault();
+                            void handlePostComment();
                           }
-                          aria-label={`${field.name}: ${sourcePath || t("tables.sourceBadge")}`}
-                          className={`tone-touch-target h-6 px-1.5 text-[length:var(--tone-text-xs)] ${sourcePath ? "font-mono" : "font-sans"}`}
+                        }}
+                      />
+                      <div className="flex justify-end">
+                        <ToneButton
+                          variant="primary"
+                          size="xs"
+                          loading={postingComment}
+                          disabled={!commentBody.trim()}
+                          onClick={() => void handlePostComment()}
                         >
-                          <LocateFixed
+                          <Send
                             className="h-3 w-3"
                             strokeWidth={TONE_ICON_STROKE}
                             absoluteStrokeWidth
                           />
-                          {sourcePath || t("tables.sourceBadge")}
+                          {t("collab.postCommentBtn")}
                         </ToneButton>
-                      )}
+                      </div>
                     </div>
-                  </div>
 
-                  {isReadOnly ? (
-                    <div className="tone-tabular rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] px-3 py-2 font-sans text-[length:var(--tone-text-sm)] text-[var(--tone-ink-secondary)]">
-                      {displayValue}
-                    </div>
-                  ) : isSingleSelectField(field) && choices.length > 0 ? (
-                    <ToneSelect
-                      id={`rec-detail-${field.field_key}`}
-                      size="sm"
-                      locale={toneLocale}
-                      value={draft[field.field_key] ?? ""}
-                      options={choices.map((c) => ({ value: c, label: c }))}
-                      onValueChange={(next) => updateFieldDraft(field.field_key, next)}
-                    />
-                  ) : field.type === "checkbox" ? (
-                    <div className="py-0.5">
-                      <ToneSwitch
-                        id={`rec-detail-${field.field_key}`}
-                        checked={draft[field.field_key] === "true"}
-                        aria-label={field.name}
-                        onCheckedChange={(checked) =>
-                          updateFieldDraft(field.field_key, checked ? "true" : "false")
-                        }
+                    {/* Comment Thread */}
+                    {comments.length === 0 ? (
+                      <ToneEmptyState
+                        compact
+                        illustration="empty"
+                        title={t("collab.commentsEmpty")}
                       />
-                    </div>
-                  ) : (
-                    <ToneInput
-                      id={`rec-detail-${field.field_key}`}
-                      size="sm"
-                      type={
-                        field.type === "date"
-                          ? "date"
-                          : field.type === "number" ||
-                              field.type === "currency" ||
-                              field.type === "percent"
-                            ? "number"
-                            : "text"
-                      }
-                      inputMode={
-                        field.type === "number" ||
-                        field.type === "currency" ||
-                        field.type === "percent"
-                          ? "decimal"
-                          : undefined
-                      }
-                      className={
-                        field.type === "number" ||
-                        field.type === "currency" ||
-                        field.type === "percent"
-                          ? "tone-tabular"
-                          : undefined
-                      }
-                      value={draft[field.field_key] ?? ""}
-                      onCompositionStart={() => {
-                        isComposingRef.current = true;
-                      }}
-                      onCompositionEnd={() => {
-                        isComposingRef.current = false;
-                        lastCompositionEndAtRef.current = Date.now();
-                      }}
-                      onChange={(e) => updateFieldDraft(field.field_key, e.target.value)}
-                      onKeyDown={(e) => {
-                        if (
-                          e.nativeEvent.isComposing ||
-                          e.keyCode === 229 ||
-                          shouldIgnoreEnterForIME(
-                            e,
-                            isComposingRef.current,
-                            lastCompositionEndAtRef.current,
-                          )
-                        ) {
-                          return;
-                        }
-                        if (e.key === "Enter") {
-                          e.preventDefault();
-                          handleSave();
-                        }
-                      }}
-                    />
-                  )}
-
-                  {anomaly.isAnomaly && anomaly.reason && (
-                    <p
-                      className={`flex items-center gap-1 text-[length:var(--tone-text-caption)] ${
-                        anomaly.level === "critical"
-                          ? "text-[var(--tone-danger-ink)]"
-                          : "text-[var(--tone-warning-ink)]"
-                      }`}
-                    >
-                      <AlertTriangle
-                        className="h-3 w-3 shrink-0"
-                        strokeWidth={TONE_ICON_STROKE}
-                        absoluteStrokeWidth
-                      />
-                      <span>{anomaly.reason}</span>
-                    </p>
-                  )}
-                </div>
-              );
-            })}
+                    ) : (
+                      <div className="divide-y divide-[var(--tone-border-subtle)] rounded-[var(--tone-radius-md)] border border-[var(--tone-border)]">
+                        {comments.map((c) => (
+                          <div
+                            key={c.id}
+                            className="space-y-1.5 p-3 text-[length:var(--tone-text-sm)]"
+                          >
+                            <div className="flex items-center justify-between gap-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                              <span className="font-medium text-[var(--tone-ink-secondary)]">
+                                {c.author_name || c.author_id || t("collab.defaultMember")}
+                              </span>
+                              <div className="flex items-center gap-1.5">
+                                {c.created_at && (
+                                  <span className="tone-tabular">
+                                    {new Date(c.created_at).toLocaleString(
+                                      toneLocale === "zh" ? "zh-CN" : "en-US",
+                                      {
+                                        month: "short",
+                                        day: "numeric",
+                                        hour: "2-digit",
+                                        minute: "2-digit",
+                                      },
+                                    )}
+                                  </span>
+                                )}
+                                {c.resolved_at ? (
+                                  <ToneBadge tone="success">{t("collab.resolvedBadge")}</ToneBadge>
+                                ) : (
+                                  <ToneButton
+                                    variant="ghost"
+                                    size="xs"
+                                    loading={resolvingId === c.id}
+                                    onClick={() => void handleResolveComment(c.id)}
+                                    className="h-6 px-1.5"
+                                  >
+                                    <CheckCircle2
+                                      className="h-3 w-3"
+                                      strokeWidth={TONE_ICON_STROKE}
+                                      absoluteStrokeWidth
+                                    />
+                                    {t("collab.resolveBtn")}
+                                  </ToneButton>
+                                )}
+                              </div>
+                            </div>
+                            <p className="tn-prose-cjk whitespace-pre-wrap break-words text-[var(--tone-ink)]">
+                              {c.body}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
           </div>
         )}
       </ToneSheet>

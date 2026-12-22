@@ -2,8 +2,11 @@ import {
   AlertTriangle,
   ArrowDown,
   ArrowUp,
+  Calculator,
+  Copy,
   ExternalLink,
   Eye,
+  EyeOff,
   FunctionSquare,
   Link2,
   LocateFixed,
@@ -13,7 +16,14 @@ import {
   Plus,
   Trash2,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import {
+  type PointerEvent as ReactPointerEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
@@ -23,41 +33,56 @@ import { ToneDropdownMenu, type ToneDropdownMenuItem } from "@/components/ui/dro
 import { ToneEmptyState } from "@/components/ui/empty-state";
 import { TONE_ICON_STROKE, ToneStatusIcon } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
-import { ToneSelect } from "@/components/ui/select";
 import { ToneSpinner } from "@/components/ui/spinner";
 import { ToneSwitch } from "@/components/ui/switch";
 import {
   ToneTable,
   ToneTableBody,
   ToneTableCell,
+  ToneTableFooter,
   ToneTableHead,
   ToneTableHeader,
   ToneTableRow,
 } from "@/components/ui/table";
+import { toneToast } from "@/components/ui/toaster";
 import { ToneTooltip } from "@/components/ui/tooltip";
+import { type TableColumnSummary, useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
-import { useDataT } from "@/lib/api-data";
 import {
   type AnomalyFilterMode,
   type AnomalyLevel,
+  type ColumnSummaryFn,
+  type GridSelectionRange,
+  TABLE_ROW_HEIGHT_BY_DENSITY,
+  type TableRowDensity,
   classifyCellAnomaly,
+  computeLocalColumnSummary,
   getRecordFieldValue,
   getRowAnomalyLevel,
   hasSourceAnchor,
+  normalizeGridSelection,
+  parseSpreadsheetClipboard,
   resolveInlineEditKeyAction,
-  resolveSourceRelPath,
+  serializeCellsToTsv,
 } from "@/lib/tables-ux";
 import { toneCn } from "@/lib/tone-cn";
-import type { CellSource, TableField, TableRecord } from "@/types";
+import type { CellSource, TableField, TableFieldType, TableRecord } from "@/types";
+import { InlineSelectCellPopover, TableCellDisplay } from "./table-cells";
 import {
-  extractSelectChoices,
+  extractFriendlySourceName,
   formatCellValue,
+  formatCurrencyAmount,
   getFormulaExpr,
   isFormulaField,
+  isMultiSelectField,
+  isNumericFieldType,
   isSingleSelectField,
   normalizeCellSource,
+  normalizePercentDisplayNumber,
   rawEditValue,
+  resolveFieldCurrencyCode,
 } from "./table-format";
+import { QuickAddFieldPopover } from "./TableToolbarPopovers";
 
 export interface TableSortState {
   fieldKey: string;
@@ -74,12 +99,23 @@ interface TablesGridProps {
   fields: TableField[];
   records: TableRecord[];
   hasSearchQuery?: boolean;
+  hasActiveFilters?: boolean;
   resetScrollKey?: string;
   anomalyFilter: AnomalyFilterMode;
   sortState: TableSortState | null;
   selectedRowIds: ReadonlySet<string>;
   savingCellKey: string | null;
+  rowDensity?: TableRowDensity;
+  freezePrimary?: boolean;
+  columnWidths?: Readonly<Record<string, number>>;
+  summaries?: Readonly<Record<string, ColumnSummaryFn>>;
+  serverColumnSummaries?: Readonly<Record<string, TableColumnSummary>>;
+  totalRecords?: number;
+  relationLabels?: ReadonlyMap<string, string>;
   onChangeSort: (next: TableSortState | null) => void;
+  onChangeColumnWidth?: (fieldKey: string, width: number) => void;
+  onChangeColumnSummary?: (fieldKey: string, fn: ColumnSummaryFn) => void;
+  onHideField?: (fieldKey: string) => void;
   onToggleSelectRow: (recordId: string, checked: boolean) => void;
   onToggleSelectAll: (checked: boolean) => void;
   onCommitCell: (
@@ -87,8 +123,16 @@ interface TablesGridProps {
     field: TableField,
     nextRaw: string,
   ) => Promise<boolean | void>;
+  onCommitMultiSelect?: (
+    record: TableRecord,
+    field: TableField,
+    nextValues: string[],
+  ) => Promise<boolean | void>;
+  onPasteMatrix?: (startRow: number, startCol: number, matrix: string[][]) => Promise<void>;
+  onClearRange?: (range: GridSelectionRange) => Promise<void>;
   onToggleCheckbox: (record: TableRecord, field: TableField, next: boolean) => Promise<void>;
   onOpenRecordDetail: (record: TableRecord) => void;
+  onDuplicateRecord?: (record: TableRecord) => void;
   onCopyRecordRef?: (record: TableRecord) => void;
   onDeleteRecord?: (record: TableRecord) => void;
   onOpenSourceInspector: (params: {
@@ -102,37 +146,108 @@ interface TablesGridProps {
   onOpenDiffSheetForException: () => void;
   onEditField: (field: TableField) => void;
   onDeleteField: (field: TableField) => void;
+  onQuickCreateField?: (payload: {
+    field_key: string;
+    name: string;
+    type: TableFieldType;
+    options: Record<string, unknown>;
+    sensitive: boolean;
+  }) => Promise<void>;
+  onOpenAdvancedAddField?: () => void;
   onResetAnomalyFilter: () => void;
   onClearSearch?: () => void;
-  onQuickAddRow: () => void;
+  onClearFilters?: () => void;
+  onQuickAddRow: () => Promise<void> | void;
 }
 
-const VIRTUAL_ROW_HEIGHT = 46;
 const VIRTUAL_OVERSCAN = 8;
+const INDEX_COL_WIDTH = 80;
+const ADD_COL_WIDTH = 44;
+
+function getDefaultColumnWidth(field: TableField): number {
+  switch (field.type) {
+    case "checkbox":
+      return 96;
+    case "auto_number":
+      return 92;
+    case "percent":
+      return 144;
+    case "number":
+      return 132;
+    case "currency":
+      return 152;
+    case "date":
+      return 136;
+    case "datetime":
+      return 168;
+    case "single_select":
+    case "select":
+      return 156;
+    case "multi_select":
+    case "url":
+    case "email":
+    case "link":
+    case "relation":
+      return 204;
+    case "long_text":
+      return 240;
+    default:
+      return 184;
+  }
+}
+
+function getDefaultSummaryFn(field: TableField, idx: number): ColumnSummaryFn {
+  if (idx === 0) return "count";
+  if (field.type === "currency" || field.type === "number") return "sum";
+  if (field.type === "percent") return "avg";
+  return "none";
+}
+
+function isNumericSummaryCapable(field: TableField): boolean {
+  return isNumericFieldType(field) || field.type === "formula" || field.type === "rollup";
+}
 
 export function TablesGrid({
   fields,
   records,
   hasSearchQuery = false,
+  hasActiveFilters = false,
   resetScrollKey,
   anomalyFilter,
   sortState,
   selectedRowIds,
   savingCellKey,
+  rowDensity = "default",
+  freezePrimary = true,
+  columnWidths = {},
+  summaries = {},
+  serverColumnSummaries,
+  totalRecords,
+  relationLabels,
   onChangeSort,
+  onChangeColumnWidth,
+  onChangeColumnSummary,
+  onHideField,
   onToggleSelectRow,
   onToggleSelectAll,
   onCommitCell,
+  onCommitMultiSelect,
+  onPasteMatrix,
+  onClearRange,
   onToggleCheckbox,
   onOpenRecordDetail,
+  onDuplicateRecord,
   onCopyRecordRef,
   onDeleteRecord,
   onOpenSourceInspector,
   onOpenDiffSheetForException,
   onEditField,
   onDeleteField,
+  onQuickCreateField,
+  onOpenAdvancedAddField,
   onResetAnomalyFilter,
   onClearSearch,
+  onClearFilters,
   onQuickAddRow,
 }: TablesGridProps) {
   const { locale, toneLocale, t } = useI18n();
@@ -143,16 +258,23 @@ export function TablesGrid({
     key: resetScrollKey,
     top: 0,
   });
-  const [viewportHeight, setViewportHeight] = useState(500);
+  const [viewportHeight, setViewportHeight] = useState(520);
   const [editingState, setEditingState] = useState<{
     key?: string;
     cell: EditingCellState | null;
   }>({ key: resetScrollKey, cell: null });
   const [focusedCell, setFocusedCell] = useState<{ row: number; col: number } | null>(null);
+  const [selectionRange, setSelectionRange] = useState<GridSelectionRange | null>(null);
+  const [liveWidths, setLiveWidths] = useState<Record<string, number>>({});
+  const [resizingKey, setResizingKey] = useState<string | null>(null);
+  const [addingRow, setAddingRow] = useState(false);
+
   const isComposingRef = useRef(false);
   const lastCompositionEndAtRef = useRef(0);
   const skipNextBlurCommitRef = useRef(false);
+  const pendingFocusNewRowRef = useRef(false);
 
+  const rowHeight = TABLE_ROW_HEIGHT_BY_DENSITY[rowDensity] ?? 48;
   const scrollTop = scrollState.key === resetScrollKey ? scrollState.top : 0;
   const setScrollTop = (top: number) => setScrollState({ key: resetScrollKey, top });
   const editingCell = editingState.key === resetScrollKey ? editingState.cell : null;
@@ -177,7 +299,7 @@ export function TablesGrid({
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
-    const updateSize = () => setViewportHeight(el.clientHeight || 500);
+    const updateSize = () => setViewportHeight(el.clientHeight || 520);
     updateSize();
     if (typeof ResizeObserver !== "undefined") {
       const ro = new ResizeObserver(updateSize);
@@ -187,59 +309,120 @@ export function TablesGrid({
     return undefined;
   }, []);
 
-  const totalVirtualHeight = records.length * VIRTUAL_ROW_HEIGHT;
-  const startIndex = Math.max(0, Math.floor(scrollTop / VIRTUAL_ROW_HEIGHT) - VIRTUAL_OVERSCAN);
-  const visibleCount = Math.ceil(viewportHeight / VIRTUAL_ROW_HEIGHT) + VIRTUAL_OVERSCAN * 2;
+  const getColWidth = useCallback(
+    (field: TableField) =>
+      liveWidths[field.field_key] ?? columnWidths[field.field_key] ?? getDefaultColumnWidth(field),
+    [columnWidths, liveWidths],
+  );
+
+  const totalTableWidth = useMemo(() => {
+    const dataCols = fields.reduce((acc, f) => acc + getColWidth(f), 0);
+    return INDEX_COL_WIDTH + dataCols + (onQuickCreateField ? ADD_COL_WIDTH : 0);
+  }, [fields, getColWidth, onQuickCreateField]);
+
+  const totalVirtualHeight = records.length * rowHeight;
+  const startIndex = Math.max(0, Math.floor(scrollTop / rowHeight) - VIRTUAL_OVERSCAN);
+  const visibleCount = Math.ceil(viewportHeight / rowHeight) + VIRTUAL_OVERSCAN * 2;
   const endIndex = Math.min(records.length, startIndex + visibleCount);
   const visibleRows = records.slice(startIndex, endIndex);
-  const topSpacerHeight = startIndex * VIRTUAL_ROW_HEIGHT;
-  const bottomSpacerHeight = Math.max(0, (records.length - endIndex) * VIRTUAL_ROW_HEIGHT);
+  const topSpacerHeight = startIndex * rowHeight;
+  const bottomSpacerHeight = Math.max(0, (records.length - endIndex) * rowHeight);
 
   const allSelected = records.length > 0 && records.every((r) => selectedRowIds.has(r.id));
 
-  function focusGridButton(rowIdx: number, colIdx: number) {
-    if (records.length === 0 || fields.length === 0) return;
-    const clampedRow = Math.max(0, Math.min(records.length - 1, rowIdx));
-    const clampedCol = Math.max(0, Math.min(fields.length - 1, colIdx));
-    setFocusedCell({ row: clampedRow, col: clampedCol });
+  const normalizedRange = useMemo(
+    () => (selectionRange ? normalizeGridSelection(selectionRange) : null),
+    [selectionRange],
+  );
 
-    const container = containerRef.current;
-    if (container) {
-      const headerHeight = 40;
-      const rowTop = clampedRow * VIRTUAL_ROW_HEIGHT;
-      const rowBottom = rowTop + VIRTUAL_ROW_HEIGHT;
-      const visibleTop = container.scrollTop;
-      const visibleBottom =
-        visibleTop + Math.max(VIRTUAL_ROW_HEIGHT, container.clientHeight - headerHeight);
-      if (rowTop < visibleTop) {
-        container.scrollTop = rowTop;
-        setScrollTop(rowTop);
-      } else if (rowBottom > visibleBottom) {
-        const nextTop = Math.max(
-          0,
-          rowBottom - Math.max(VIRTUAL_ROW_HEIGHT, container.clientHeight - headerHeight),
+  const isCellInSelection = useCallback(
+    (rowIdx: number, colIdx: number) => {
+      if (!normalizedRange) return false;
+      return (
+        rowIdx >= normalizedRange.minRow &&
+        rowIdx <= normalizedRange.maxRow &&
+        colIdx >= normalizedRange.minCol &&
+        colIdx <= normalizedRange.maxCol
+      );
+    },
+    [normalizedRange],
+  );
+
+  const focusGridCell = useCallback(
+    (rowIdx: number, colIdx: number, extendSelection = false) => {
+      if (records.length === 0 || fields.length === 0) return;
+      const clampedRow = Math.max(0, Math.min(records.length - 1, rowIdx));
+      const clampedCol = Math.max(0, Math.min(fields.length - 1, colIdx));
+      setFocusedCell({ row: clampedRow, col: clampedCol });
+      if (extendSelection && selectionRange) {
+        setSelectionRange((prev) =>
+          prev
+            ? { ...prev, endRow: clampedRow, endCol: clampedCol }
+            : {
+                startRow: clampedRow,
+                startCol: clampedCol,
+                endRow: clampedRow,
+                endCol: clampedCol,
+              },
         );
-        container.scrollTop = nextTop;
-        setScrollTop(nextTop);
+      } else {
+        setSelectionRange({
+          startRow: clampedRow,
+          startCol: clampedCol,
+          endRow: clampedRow,
+          endCol: clampedCol,
+        });
       }
-    }
 
-    const tryFocus = (retriesLeft: number) => {
-      window.requestAnimationFrame(() => {
-        const el = containerRef.current?.querySelector<HTMLElement>(
-          `[data-grid-cell="${clampedRow}:${clampedCol}"]`,
-        );
-        if (el) {
-          el.focus();
-        } else if (retriesLeft > 0) {
-          tryFocus(retriesLeft - 1);
+      const container = containerRef.current;
+      if (container) {
+        const headerHeight = 40;
+        const footerHeight = 36;
+        const rowTop = clampedRow * rowHeight;
+        const rowBottom = rowTop + rowHeight;
+        const visibleTop = container.scrollTop;
+        const viewInner = Math.max(rowHeight, container.clientHeight - headerHeight - footerHeight);
+        const visibleBottom = visibleTop + viewInner;
+        if (rowTop < visibleTop) {
+          container.scrollTop = rowTop;
+          setScrollState({ key: resetScrollKey, top: rowTop });
+        } else if (rowBottom > visibleBottom) {
+          const nextTop = Math.max(0, rowBottom - viewInner);
+          container.scrollTop = nextTop;
+          setScrollState({ key: resetScrollKey, top: nextTop });
         }
-      });
-    };
-    tryFocus(2);
-  }
+      }
 
-  function startEditing(rowIdx: number, colIdx: number) {
+      const tryFocus = (retriesLeft: number) => {
+        window.requestAnimationFrame(() => {
+          const el = containerRef.current?.querySelector<HTMLElement>(
+            `[data-grid-cell="${clampedRow}:${clampedCol}"]`,
+          );
+          if (el) {
+            el.focus({ preventScroll: true });
+          } else if (retriesLeft > 0) {
+            tryFocus(retriesLeft - 1);
+          }
+        });
+      };
+      tryFocus(2);
+    },
+    [fields.length, records.length, resetScrollKey, rowHeight, selectionRange],
+  );
+
+  // Focus newly added row automatically when inline "+ Add row" completes
+  useEffect(() => {
+    if (!pendingFocusNewRowRef.current || records.length === 0) return;
+    pendingFocusNewRowRef.current = false;
+    const firstEditableIdx = fields.findIndex(
+      (f) => !isFormulaField(f) && f.type !== "auto_number" && f.type !== "checkbox",
+    );
+    const colIdx = firstEditableIdx >= 0 ? firstEditableIdx : 0;
+    const targetRow = records.length - 1;
+    focusGridCell(targetRow, colIdx);
+  }, [fields, focusGridCell, records.length]);
+
+  function startEditing(rowIdx: number, colIdx: number, initialDraftOverride?: string) {
     const record = records[rowIdx];
     const field = fields[colIdx];
     if (!record || !field) return;
@@ -251,7 +434,10 @@ export function TablesGrid({
     setEditingCell({
       recordId: record.id,
       fieldKey: field.field_key,
-      draft: rawEditValue(field, getRecordFieldValue(record, field)),
+      draft:
+        initialDraftOverride !== undefined
+          ? initialDraftOverride
+          : rawEditValue(field, getRecordFieldValue(record, field)),
     });
   }
 
@@ -266,26 +452,248 @@ export function TablesGrid({
       nextRow -= 1;
     }
     if (nextRow >= 0 && nextRow < records.length && nextCol >= 0 && nextCol < fields.length) {
-      focusGridButton(nextRow, nextCol);
+      focusGridCell(nextRow, nextCol);
     }
   }
+
+  // Column resize via Pointer Events (zero third-party DnD/table dependency)
+  function startColumnResize(e: ReactPointerEvent<HTMLDivElement>, field: TableField) {
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX;
+    const startWidth = getColWidth(field);
+    setResizingKey(field.field_key);
+    let latestWidth = startWidth;
+
+    const onMove = (ev: PointerEvent) => {
+      const next = Math.max(88, Math.min(640, Math.round(startWidth + (ev.clientX - startX))));
+      latestWidth = next;
+      setLiveWidths((prev) => ({ ...prev, [field.field_key]: next }));
+    };
+
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      setResizingKey(null);
+      setLiveWidths((prev) => {
+        const next = { ...prev };
+        delete next[field.field_key];
+        return next;
+      });
+      if (latestWidth !== startWidth) {
+        onChangeColumnWidth?.(field.field_key, latestWidth);
+      }
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  }
+
+  function autoFitColumn(field: TableField) {
+    let maxChars = field.name.length + 4;
+    for (const rec of visibleRows) {
+      const text = formatCellValue(field, getRecordFieldValue(rec, field), rec, locale);
+      if (text.length > maxChars) maxChars = text.length;
+    }
+    const fitted = Math.max(108, Math.min(420, Math.round(maxChars * 8.5 + 40)));
+    onChangeColumnWidth?.(field.field_key, fitted);
+  }
+
+  // Copy & Paste handlers on grid container when NOT inside an active text input
+  function handleGridCopy(e: React.ClipboardEvent<HTMLDivElement>) {
+    if (editingCell) return;
+    const activeEl = document.activeElement;
+    if (
+      activeEl instanceof HTMLInputElement ||
+      activeEl instanceof HTMLTextAreaElement ||
+      (activeEl instanceof HTMLElement && activeEl.isContentEditable)
+    ) {
+      return;
+    }
+    const range =
+      normalizedRange ??
+      (focusedCell
+        ? {
+            minRow: focusedCell.row,
+            maxRow: focusedCell.row,
+            minCol: focusedCell.col,
+            maxCol: focusedCell.col,
+          }
+        : null);
+    if (!range) return;
+
+    const matrix: string[][] = [];
+    let count = 0;
+    for (let r = range.minRow; r <= range.maxRow; r += 1) {
+      const rec = records[r];
+      if (!rec) continue;
+      const line: string[] = [];
+      for (let c = range.minCol; c <= range.maxCol; c += 1) {
+        const field = fields[c];
+        if (!field) continue;
+        const raw = rawEditValue(field, getRecordFieldValue(rec, field));
+        line.push(raw);
+        count += 1;
+      }
+      matrix.push(line);
+    }
+    if (count === 0) return;
+    e.preventDefault();
+    const tsv = serializeCellsToTsv(matrix);
+    e.clipboardData.setData("text/plain", tsv);
+    toneToast.success(td("tables.ext.copiedSelection", { cells: count }));
+  }
+
+  function handleGridPaste(e: React.ClipboardEvent<HTMLDivElement>) {
+    if (editingCell || !focusedCell || !onPasteMatrix) return;
+    const activeEl = document.activeElement;
+    if (
+      activeEl instanceof HTMLInputElement ||
+      activeEl instanceof HTMLTextAreaElement ||
+      (activeEl instanceof HTMLElement && activeEl.isContentEditable)
+    ) {
+      return;
+    }
+    const raw = e.clipboardData.getData("text/plain");
+    if (!raw) return;
+    const matrix = parseSpreadsheetClipboard(raw);
+    if (matrix.length === 0) return;
+    e.preventDefault();
+    const startRow = normalizedRange ? normalizedRange.minRow : focusedCell.row;
+    const startCol = normalizedRange ? normalizedRange.minCol : focusedCell.col;
+    void onPasteMatrix(startRow, startCol, matrix);
+  }
+
+  // Column summaries (prefer server full-table summary, fallback to local computation)
+  const effectiveSummaries = useMemo(() => {
+    const map = new Map<string, TableColumnSummary>();
+    for (const f of fields) {
+      const srv = serverColumnSummaries?.[f.field_key];
+      if (srv) {
+        map.set(f.field_key, srv);
+      } else {
+        map.set(f.field_key, computeLocalColumnSummary(f, records));
+      }
+    }
+    return map;
+  }, [fields, records, serverColumnSummaries]);
+
+  function formatSummaryDisplay(
+    field: TableField,
+    fn: ColumnSummaryFn,
+    summary?: TableColumnSummary,
+  ): { prefix: string; value: string } | null {
+    if (fn === "none" || !summary) return null;
+    if (fn === "count") {
+      return {
+        prefix: td("tables.ext.summaryCount"),
+        value: new Intl.NumberFormat(locale).format(summary.count),
+      };
+    }
+    if (fn === "non_empty") {
+      return {
+        prefix: td("tables.ext.summaryNonEmpty"),
+        value: new Intl.NumberFormat(locale).format(summary.non_empty_count),
+      };
+    }
+    if (fn === "empty") {
+      return {
+        prefix: td("tables.ext.summaryEmpty"),
+        value: new Intl.NumberFormat(locale).format(summary.empty_count),
+      };
+    }
+    if (fn === "percent_filled") {
+      return {
+        prefix: td("tables.ext.summaryFilledPct"),
+        value: `${summary.percent_filled.toFixed(0)}%`,
+      };
+    }
+    const rawNum =
+      fn === "sum"
+        ? summary.sum
+        : fn === "avg"
+          ? summary.avg
+          : fn === "min"
+            ? summary.min
+            : summary.max;
+    const prefix =
+      fn === "sum"
+        ? td("tables.ext.summarySum")
+        : fn === "avg"
+          ? td("tables.ext.summaryAvg")
+          : fn === "min"
+            ? td("tables.ext.summaryMin")
+            : td("tables.ext.summaryMax");
+
+    if (typeof rawNum !== "number" || !Number.isFinite(rawNum)) {
+      return { prefix, value: "—" };
+    }
+    if (field.type === "currency" || typeof field.options?.currency === "string") {
+      const cur = resolveFieldCurrencyCode(field, records[0]);
+      return { prefix, value: formatCurrencyAmount(rawNum, cur, locale) };
+    }
+    if (
+      field.type === "percent" ||
+      field.field_key.toLowerCase().includes("margin") ||
+      field.name.includes("毛利")
+    ) {
+      const pct = normalizePercentDisplayNumber(rawNum) ?? rawNum;
+      return { prefix, value: `${pct.toFixed(1)}%` };
+    }
+    return {
+      prefix,
+      value: new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }).format(rawNum),
+    };
+  }
+
+  const isServerSummaryScope =
+    Boolean(serverColumnSummaries) && (totalRecords ?? records.length) > records.length;
+
+  async function handleInlineQuickAddRow() {
+    if (addingRow) return;
+    setAddingRow(true);
+    pendingFocusNewRowRef.current = true;
+    try {
+      await onQuickAddRow();
+    } finally {
+      setAddingRow(false);
+    }
+  }
+
+  const totalColSpan = fields.length + 1 + (onQuickCreateField ? 1 : 0);
 
   return (
     <div
       ref={containerRef}
       onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
-      className="tone-scrollbar relative min-h-[320px] max-h-[calc(100dvh-290px)] overflow-auto"
+      onCopy={handleGridCopy}
+      onPaste={handleGridPaste}
+      className={toneCn(
+        "tone-scrollbar relative min-h-[320px] max-h-[calc(100dvh-260px)] overflow-auto",
+        resizingKey && "select-none",
+      )}
     >
       <ToneTable
         bordered={false}
-        density="compact"
+        density={rowDensity}
         stickyHeader
         wrapperClassName="overflow-visible"
-        className="min-w-[680px] text-[length:var(--tone-text-sm)]"
+        style={{ width: `${totalTableWidth}px`, tableLayout: "fixed" }}
+        className="text-[length:var(--tone-text-sm)]"
       >
-        <ToneTableHeader>
+        <colgroup>
+          <col style={{ width: `${INDEX_COL_WIDTH}px` }} />
+          {fields.map((field) => (
+            <col key={field.id} style={{ width: `${getColWidth(field)}px` }} />
+          ))}
+          {onQuickCreateField && <col style={{ width: `${ADD_COL_WIDTH}px` }} />}
+        </colgroup>
+
+        <ToneTableHeader className="z-30">
           <ToneTableRow className="hover:bg-transparent">
-            <ToneTableHead className="sticky left-0 z-20 w-24 border-r border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)] px-3 py-2 font-sans text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-muted)]">
+            <ToneTableHead className="sticky left-0 z-30 w-[80px] min-w-[80px] max-w-[80px] border-r border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] px-2.5 py-2 font-sans text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-muted)]">
               <div className="flex items-center gap-2">
                 <ToneCheckbox
                   size="sm"
@@ -297,11 +705,13 @@ export function TablesGrid({
               </div>
             </ToneTableHead>
 
-            {fields.map((field) => {
+            {fields.map((field, colIdx) => {
               const isFx = isFormulaField(field);
               const expr = getFormulaExpr(field);
               const isSorted = sortState?.fieldKey === field.field_key;
               const sortDir = isSorted ? sortState.dir : null;
+              const isFrozenCol = freezePrimary && colIdx === 0;
+              const isRightAligned = isNumericFieldType(field);
 
               const menuItems: ToneDropdownMenuItem[] = [
                 {
@@ -350,6 +760,22 @@ export function TablesGrid({
                   ),
                   onSelect: () => onEditField(field),
                 },
+                ...(onHideField && fields.length > 1
+                  ? [
+                      {
+                        id: "hide-field",
+                        label: td("tables.ext.hideField"),
+                        icon: (
+                          <EyeOff
+                            className="h-3.5 w-3.5"
+                            strokeWidth={TONE_ICON_STROKE}
+                            absoluteStrokeWidth
+                          />
+                        ),
+                        onSelect: () => onHideField(field.field_key),
+                      },
+                    ]
+                  : []),
                 {
                   id: "delete-field",
                   label: td("tables.ext.deleteField"),
@@ -368,7 +794,11 @@ export function TablesGrid({
               return (
                 <ToneTableHead
                   key={field.id}
-                  className="min-w-[140px] max-w-[220px] whitespace-nowrap border-r border-[var(--tone-border-subtle)] px-2.5 py-2 font-medium text-[var(--tone-ink)] last:border-r-0 last:pr-4"
+                  className={toneCn(
+                    "relative whitespace-nowrap border-r border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)] px-2.5 py-2 font-medium text-[var(--tone-ink)]",
+                    isFrozenCol &&
+                      "md:sticky md:left-[80px] md:z-30 md:border-r-[var(--tone-border)] md:shadow-[2px_0_6px_-3px_rgba(0,0,0,0.12)]",
+                  )}
                 >
                   <div className="flex items-center justify-between gap-1">
                     <button
@@ -380,7 +810,10 @@ export function TablesGrid({
                           onChangeSort({ fieldKey: field.field_key, dir: "desc" });
                         else onChangeSort(null);
                       }}
-                      className="tone-focus flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-[var(--tone-radius-sm)] px-1 py-0.5 text-left hover:bg-[var(--tone-bg-hover)]"
+                      className={toneCn(
+                        "tone-focus flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-[var(--tone-radius-sm)] px-1 py-0.5 hover:bg-[var(--tone-bg-hover)]",
+                        isRightAligned ? "justify-end text-right" : "text-left",
+                      )}
                     >
                       <span className="truncate">{field.name}</span>
                       {sortDir === "asc" && (
@@ -441,19 +874,52 @@ export function TablesGrid({
                       }
                     />
                   </div>
+
+                  {/* Pointer-capture column resize handle */}
+                  {onChangeColumnWidth && (
+                    <div
+                      role="separator"
+                      aria-orientation="vertical"
+                      aria-label={td("tables.ext.resizeColumn", { name: field.name })}
+                      onPointerDown={(e) => startColumnResize(e, field)}
+                      onDoubleClick={(e) => {
+                        e.stopPropagation();
+                        autoFitColumn(field);
+                      }}
+                      className={toneCn(
+                        "group/resize absolute top-0 right-0 z-10 h-full w-2 cursor-col-resize",
+                        resizingKey === field.field_key && "bg-[var(--tone-accent-soft)]",
+                      )}
+                    >
+                      <span
+                        className={toneCn(
+                          "pointer-events-none absolute top-1.5 right-0 bottom-1.5 w-0.5 rounded-full bg-transparent group-hover/resize:bg-[var(--tone-border-strong)]",
+                          resizingKey === field.field_key && "bg-[var(--tone-ink)]",
+                        )}
+                      />
+                    </div>
+                  )}
                 </ToneTableHead>
               );
             })}
+
+            {onQuickCreateField && (
+              <ToneTableHead className="bg-[var(--tone-bg-subtle)] p-0">
+                <div className="h-9 w-full">
+                  <QuickAddFieldPopover
+                    onQuickCreateField={onQuickCreateField}
+                    onOpenAdvancedModal={() => onOpenAdvancedAddField?.()}
+                  />
+                </div>
+              </ToneTableHead>
+            )}
           </ToneTableRow>
         </ToneTableHeader>
 
         <ToneTableBody>
           {topSpacerHeight > 0 && (
             <tr aria-hidden="true">
-              <td
-                colSpan={fields.length + 1}
-                style={{ height: `${topSpacerHeight}px`, padding: 0 }}
-              />
+              <td colSpan={totalColSpan} style={{ height: `${topSpacerHeight}px`, padding: 0 }} />
             </tr>
           )}
 
@@ -471,6 +937,22 @@ export function TablesGrid({
                 ),
                 onSelect: () => onOpenRecordDetail(record),
               },
+              ...(onDuplicateRecord
+                ? [
+                    {
+                      id: "duplicate-row",
+                      label: td("tables.ext.duplicateRow"),
+                      icon: (
+                        <Copy
+                          className="h-3.5 w-3.5"
+                          strokeWidth={TONE_ICON_STROKE}
+                          absoluteStrokeWidth
+                        />
+                      ),
+                      onSelect: () => onDuplicateRecord(record),
+                    },
+                  ]
+                : []),
               ...(onCopyRecordRef
                 ? [
                     {
@@ -512,11 +994,16 @@ export function TablesGrid({
               <ToneTableRow
                 key={record.id}
                 data-state={isSelected ? "selected" : undefined}
-                style={{ height: `${VIRTUAL_ROW_HEIGHT}px` }}
+                style={{ height: `${rowHeight}px` }}
+                className="group/row"
               >
+                {/* Opaque sticky index column (fixes P0 horizontal scroll bleed-through bug) */}
                 <ToneTableCell
                   className={toneCn(
-                    "tone-tabular sticky left-0 z-10 border-r border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)] px-3 py-1.5 font-sans text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]",
+                    "tone-tabular sticky left-0 z-20 w-[80px] min-w-[80px] max-w-[80px] border-r border-[var(--tone-border)] px-2.5 py-1 font-sans text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]",
+                    isSelected
+                      ? "bg-[var(--tone-bg-selected)]"
+                      : "bg-[var(--tone-bg-surface)] group-hover/row:bg-[var(--tone-bg-hover)]",
                     rowLevel === "critical" && "border-l-2 border-l-[var(--tone-danger-solid)]",
                     rowLevel === "warning" && "border-l-2 border-l-[var(--tone-warning-solid)]",
                   )}
@@ -539,7 +1026,7 @@ export function TablesGrid({
                         onClick={() => onOpenRecordDetail(record)}
                         title={td("tables.ext.openDetails")}
                         aria-label={`${td("tables.ext.openDetails")} #${record.auto_number}`}
-                        className="tone-focus tone-touch-target inline-flex cursor-pointer items-center gap-1 rounded-[var(--tone-radius-sm)] px-1 py-0.5 hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
+                        className="tone-focus tone-touch-target inline-flex cursor-pointer items-center gap-1 rounded-[var(--tone-radius-sm)] px-1 py-0.5 hover:bg-[var(--tone-bg-subtle)] hover:text-[var(--tone-ink)]"
                       >
                         {rowLevel !== "none" && (
                           <ToneStatusIcon
@@ -566,129 +1053,149 @@ export function TablesGrid({
                     editingCell?.fieldKey === field.field_key;
                   const isSaving = savingCellKey === cellId;
                   const isFocused = focusedCell?.row === rowIdx && focusedCell?.col === colIdx;
+                  const inSelection = isCellInSelection(rowIdx, colIdx);
+                  const isFrozenCol = freezePrimary && colIdx === 0;
                   const source = normalizeCellSource(record.cell_sources?.[field.field_key]);
-                  const sourcePath = resolveSourceRelPath(source);
+                  const sourceFriendlyName = extractFriendlySourceName(source, locale);
                   const hasSource = hasSourceAnchor(source);
                   const anomalyInfo = classifyCellAnomaly(field, value, source, locale);
                   const anomaly = anomalyInfo.isAnomaly;
                   const isCritical = anomalyInfo.level === "critical";
                   const isWarning = anomalyInfo.level === "warning";
                   const displayValue = formatCellValue(field, value, record, locale);
-                  const selectChoices = isSingleSelectField(field)
-                    ? extractSelectChoices(field)
-                    : [];
-                  const isNumericField =
-                    field.type === "currency" ||
-                    field.type === "number" ||
-                    field.type === "percent";
+                  const isNumericField = isNumericFieldType(field);
 
                   return (
                     <ToneTableCell
                       key={field.id}
                       className={toneCn(
-                        "max-w-[240px] border-r border-[var(--tone-border-subtle)] px-2.5 py-1 last:border-r-0 last:pr-4",
-                        isFocused && "ring-1 ring-inset ring-[var(--tone-border-strong)]",
+                        "relative overflow-hidden border-r border-[var(--tone-border-subtle)] px-2 py-1",
+                        isFx && !isSelected && "bg-[var(--tone-bg-subtle)]/40",
+                        isFrozenCol &&
+                          "md:sticky md:left-[80px] md:z-20 md:border-r-[var(--tone-border)] md:shadow-[2px_0_6px_-3px_rgba(0,0,0,0.12)]",
+                        isFrozenCol &&
+                          (isSelected
+                            ? "md:bg-[var(--tone-bg-selected)]"
+                            : "md:bg-[var(--tone-bg-surface)] md:group-hover/row:bg-[var(--tone-bg-hover)]"),
+                        inSelection && !isFocused && "bg-[var(--tone-bg-selected)]/45",
+                        isFocused && "ring-2 ring-inset ring-[var(--tone-ink)]",
                       )}
                     >
-                      {isEditing ? (
-                        isSingleSelectField(field) && selectChoices.length > 0 ? (
-                          <div
-                            onKeyDown={(e) => {
-                              if (e.key === "Escape") {
-                                e.preventDefault();
-                                setEditingCell(null);
-                                focusGridButton(rowIdx, colIdx);
-                              }
-                            }}
-                          >
-                            <ToneSelect
-                              size="sm"
-                              defaultOpen
-                              locale={toneLocale}
-                              value={editingCell.draft}
-                              options={selectChoices.map((c) => ({ value: c, label: c }))}
-                              onOpenChange={(isOpen) => {
-                                if (!isOpen) {
-                                  setEditingCell(null);
-                                  focusGridButton(rowIdx, colIdx);
-                                }
-                              }}
-                              onValueChange={(val) => {
-                                setEditingCell(null);
-                                void onCommitCell(record, field, val);
-                                focusGridButton(rowIdx, colIdx);
-                              }}
-                            />
-                          </div>
-                        ) : (
-                          <ToneInput
-                            size="sm"
-                            autoFocus
-                            type={field.type === "date" ? "date" : "text"}
-                            inputMode={isNumericField ? "decimal" : undefined}
-                            className={isNumericField ? "tone-tabular" : undefined}
-                            value={editingCell.draft}
-                            onCompositionStart={() => {
-                              isComposingRef.current = true;
-                            }}
-                            onCompositionEnd={(e) => {
-                              isComposingRef.current = false;
-                              lastCompositionEndAtRef.current = Date.now();
-                              const committed = e.currentTarget.value;
-                              setEditingCell((prev) =>
-                                prev ? { ...prev, draft: committed } : prev,
-                              );
-                            }}
-                            onChange={(e) =>
-                              setEditingCell({ ...editingCell, draft: e.target.value })
+                      {isEditing && (isSingleSelectField(field) || isMultiSelectField(field)) ? (
+                        <InlineSelectCellPopover
+                          field={field}
+                          mode={isMultiSelectField(field) ? "multi" : "single"}
+                          value={value}
+                          open
+                          onOpenChange={(isOpen) => {
+                            if (!isOpen) {
+                              setEditingCell(null);
+                              focusGridCell(rowIdx, colIdx);
                             }
-                            onBlur={(e) => {
-                              if (skipNextBlurCommitRef.current) {
-                                skipNextBlurCommitRef.current = false;
-                                return;
-                              }
+                          }}
+                          onCommitSingle={(nextVal) => {
+                            setEditingCell(null);
+                            void onCommitCell(record, field, nextVal);
+                            focusGridCell(rowIdx, colIdx);
+                          }}
+                          onCommitMulti={(nextVals) => {
+                            if (onCommitMultiSelect) {
+                              void onCommitMultiSelect(record, field, nextVals);
+                            } else {
+                              void onCommitCell(record, field, nextVals.join(", "));
+                            }
+                          }}
+                          trigger={
+                            <div className="flex min-h-[28px] w-full items-center px-1">
+                              <TableCellDisplay
+                                field={field}
+                                value={value}
+                                record={record}
+                                locale={locale}
+                                isCritical={isCritical}
+                                isWarning={isWarning}
+                                compact={rowDensity === "compact"}
+                                relationLabels={relationLabels}
+                              />
+                            </div>
+                          }
+                        />
+                      ) : isEditing ? (
+                        <ToneInput
+                          size="sm"
+                          autoFocus
+                          type={
+                            field.type === "date"
+                              ? "date"
+                              : field.type === "datetime"
+                                ? "datetime-local"
+                                : "text"
+                          }
+                          inputMode={isNumericField ? "decimal" : undefined}
+                          className={toneCn(
+                            "h-7 px-1.5",
+                            isNumericField && "tone-tabular text-right",
+                          )}
+                          value={editingCell.draft}
+                          onCompositionStart={() => {
+                            isComposingRef.current = true;
+                          }}
+                          onCompositionEnd={(e) => {
+                            isComposingRef.current = false;
+                            lastCompositionEndAtRef.current = Date.now();
+                            const committed = e.currentTarget.value;
+                            setEditingCell((prev) => (prev ? { ...prev, draft: committed } : prev));
+                          }}
+                          onChange={(e) =>
+                            setEditingCell({ ...editingCell, draft: e.target.value })
+                          }
+                          onBlur={(e) => {
+                            if (skipNextBlurCommitRef.current) {
+                              skipNextBlurCommitRef.current = false;
+                              return;
+                            }
+                            const val = e.currentTarget.value;
+                            isComposingRef.current = false;
+                            setEditingCell(null);
+                            void onCommitCell(record, field, val);
+                          }}
+                          onKeyDown={(e) => {
+                            if (
+                              e.key === "Tab" &&
+                              !isComposingRef.current &&
+                              !e.nativeEvent.isComposing &&
+                              e.keyCode !== 229
+                            ) {
+                              e.preventDefault();
+                              skipNextBlurCommitRef.current = true;
                               const val = e.currentTarget.value;
-                              isComposingRef.current = false;
                               setEditingCell(null);
                               void onCommitCell(record, field, val);
-                            }}
-                            onKeyDown={(e) => {
-                              if (
-                                e.key === "Tab" &&
-                                !isComposingRef.current &&
-                                !e.nativeEvent.isComposing &&
-                                e.keyCode !== 229
-                              ) {
-                                e.preventDefault();
-                                skipNextBlurCommitRef.current = true;
-                                const val = e.currentTarget.value;
-                                setEditingCell(null);
-                                void onCommitCell(record, field, val);
-                                moveNextAfterCommit(rowIdx, colIdx, e.shiftKey ? -1 : 1, 0);
-                                return;
-                              }
-                              const action = resolveInlineEditKeyAction(
-                                e,
-                                isComposingRef.current,
-                                lastCompositionEndAtRef.current,
-                              );
-                              if (action === "commit") {
-                                e.preventDefault();
-                                skipNextBlurCommitRef.current = true;
-                                const val = e.currentTarget.value;
-                                setEditingCell(null);
-                                void onCommitCell(record, field, val);
-                                moveNextAfterCommit(rowIdx, colIdx, 0, 1);
-                              } else if (action === "cancel") {
-                                e.preventDefault();
-                                skipNextBlurCommitRef.current = true;
-                                isComposingRef.current = false;
-                                setEditingCell(null);
-                                focusGridButton(rowIdx, colIdx);
-                              }
-                            }}
-                          />
-                        )
+                              moveNextAfterCommit(rowIdx, colIdx, e.shiftKey ? -1 : 1, 0);
+                              return;
+                            }
+                            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                            const action = resolveInlineEditKeyAction(
+                              e,
+                              isComposingRef.current,
+                              lastCompositionEndAtRef.current,
+                            );
+                            if (action === "commit") {
+                              e.preventDefault();
+                              skipNextBlurCommitRef.current = true;
+                              const val = e.currentTarget.value;
+                              setEditingCell(null);
+                              void onCommitCell(record, field, val);
+                              moveNextAfterCommit(rowIdx, colIdx, 0, 1);
+                            } else if (action === "cancel") {
+                              e.preventDefault();
+                              skipNextBlurCommitRef.current = true;
+                              isComposingRef.current = false;
+                              setEditingCell(null);
+                              focusGridCell(rowIdx, colIdx);
+                            }
+                          }}
+                        />
                       ) : field.type === "checkbox" ? (
                         <ToneContextMenu
                           items={rowContextItems}
@@ -699,20 +1206,23 @@ export function TablesGrid({
                           <div
                             data-grid-cell={`${rowIdx}:${colIdx}`}
                             tabIndex={0}
+                            onClick={(e) => {
+                              focusGridCell(rowIdx, colIdx, e.shiftKey);
+                            }}
                             onFocus={() => setFocusedCell({ row: rowIdx, col: colIdx })}
                             onKeyDown={(e) => {
                               if (e.key === "ArrowRight") {
                                 e.preventDefault();
-                                focusGridButton(rowIdx, colIdx + 1);
+                                focusGridCell(rowIdx, colIdx + 1, e.shiftKey);
                               } else if (e.key === "ArrowLeft") {
                                 e.preventDefault();
-                                focusGridButton(rowIdx, colIdx - 1);
+                                focusGridCell(rowIdx, colIdx - 1, e.shiftKey);
                               } else if (e.key === "ArrowDown") {
                                 e.preventDefault();
-                                focusGridButton(rowIdx + 1, colIdx);
+                                focusGridCell(rowIdx + 1, colIdx, e.shiftKey);
                               } else if (e.key === "ArrowUp") {
                                 e.preventDefault();
-                                focusGridButton(rowIdx - 1, colIdx);
+                                focusGridCell(rowIdx - 1, colIdx, e.shiftKey);
                               } else if (e.key === "Tab") {
                                 e.preventDefault();
                                 moveNextAfterCommit(rowIdx, colIdx, e.shiftKey ? -1 : 1, 0);
@@ -726,7 +1236,7 @@ export function TablesGrid({
                                 void onToggleCheckbox(record, field, !value);
                               }
                             }}
-                            className="tone-focus flex items-center rounded-[var(--tone-radius-sm)] px-1 py-0.5"
+                            className="tone-focus flex items-center justify-center rounded-[var(--tone-radius-sm)] px-1 py-0.5"
                           >
                             <ToneSwitch
                               checked={Boolean(value)}
@@ -745,44 +1255,93 @@ export function TablesGrid({
                           locale={toneLocale}
                           className="min-w-0 w-full"
                         >
-                          <div className="flex items-center justify-between gap-1.5">
-                            <button
-                              type="button"
+                          <div className="flex min-w-0 items-center justify-between gap-1">
+                            <div
+                              role="gridcell"
+                              tabIndex={0}
                               data-grid-cell={`${rowIdx}:${colIdx}`}
                               onFocus={() => setFocusedCell({ row: rowIdx, col: colIdx })}
-                              onClick={() => startEditing(rowIdx, colIdx)}
+                              onClick={(e) => {
+                                if (e.shiftKey) {
+                                  focusGridCell(rowIdx, colIdx, true);
+                                  return;
+                                }
+                                if (isFocused && !isReadOnly) {
+                                  startEditing(rowIdx, colIdx);
+                                } else {
+                                  focusGridCell(rowIdx, colIdx, false);
+                                }
+                              }}
+                              onDoubleClick={() => {
+                                if (!isReadOnly) startEditing(rowIdx, colIdx);
+                              }}
                               onKeyDown={(e) => {
                                 if (e.key === "ArrowRight") {
                                   e.preventDefault();
-                                  focusGridButton(rowIdx, colIdx + 1);
+                                  focusGridCell(rowIdx, colIdx + 1, e.shiftKey);
                                 } else if (e.key === "ArrowLeft") {
                                   e.preventDefault();
-                                  focusGridButton(rowIdx, colIdx - 1);
+                                  focusGridCell(rowIdx, colIdx - 1, e.shiftKey);
                                 } else if (e.key === "ArrowDown") {
                                   e.preventDefault();
-                                  focusGridButton(rowIdx + 1, colIdx);
+                                  focusGridCell(rowIdx + 1, colIdx, e.shiftKey);
                                 } else if (e.key === "ArrowUp") {
                                   e.preventDefault();
-                                  focusGridButton(rowIdx - 1, colIdx);
+                                  focusGridCell(rowIdx - 1, colIdx, e.shiftKey);
                                 } else if (e.key === "Tab") {
                                   e.preventDefault();
                                   moveNextAfterCommit(rowIdx, colIdx, e.shiftKey ? -1 : 1, 0);
-                                } else if (e.key === "Enter" && !isReadOnly) {
+                                } else if ((e.key === "Enter" || e.key === "F2") && !isReadOnly) {
                                   e.preventDefault();
                                   startEditing(rowIdx, colIdx);
+                                } else if (
+                                  e.key === " " &&
+                                  !isReadOnly &&
+                                  (isSingleSelectField(field) || isMultiSelectField(field))
+                                ) {
+                                  e.preventDefault();
+                                  startEditing(rowIdx, colIdx);
+                                } else if (
+                                  (e.key === "Delete" || e.key === "Backspace") &&
+                                  !isReadOnly
+                                ) {
+                                  e.preventDefault();
+                                  if (
+                                    selectionRange &&
+                                    (selectionRange.startRow !== selectionRange.endRow ||
+                                      selectionRange.startCol !== selectionRange.endCol) &&
+                                    onClearRange
+                                  ) {
+                                    void onClearRange(selectionRange);
+                                  } else if (isMultiSelectField(field) && onCommitMultiSelect) {
+                                    void onCommitMultiSelect(record, field, []);
+                                  } else {
+                                    void onCommitCell(record, field, "");
+                                  }
+                                } else if (
+                                  !isReadOnly &&
+                                  !e.metaKey &&
+                                  !e.ctrlKey &&
+                                  !e.altKey &&
+                                  !isSingleSelectField(field) &&
+                                  !isMultiSelectField(field) &&
+                                  field.type !== "date" &&
+                                  field.type !== "datetime"
+                                ) {
+                                  // Type-to-edit (Excel / Airtable feel, CJK IME safe)
+                                  if (e.key === "Process" || e.keyCode === 229) {
+                                    startEditing(rowIdx, colIdx, "");
+                                  } else if (e.key.length === 1) {
+                                    e.preventDefault();
+                                    startEditing(rowIdx, colIdx, e.key);
+                                  }
                                 }
                               }}
-                              title={isReadOnly ? undefined : td("tables.ext.clickToEdit")}
                               aria-label={`${field.name}: ${displayValue}`}
                               className={toneCn(
-                                "tone-focus tone-touch-target flex min-h-[32px] min-w-0 flex-1 items-center gap-1.5 rounded-[var(--tone-radius-sm)] px-1 py-0.5 text-left sm:min-h-0",
-                                !isReadOnly && "cursor-text hover:text-[var(--tone-ink)]",
-                                (isNumericField || isFx) && "font-sans tone-tabular",
-                                isCritical
-                                  ? "font-semibold text-[var(--tone-danger-ink)]"
-                                  : isWarning
-                                    ? "font-semibold text-[var(--tone-warning-ink)]"
-                                    : "text-[var(--tone-ink-secondary)]",
+                                "tone-focus flex min-h-[28px] min-w-0 flex-1 items-center rounded-[var(--tone-radius-sm)] px-1 py-0.5 outline-none",
+                                !isReadOnly ? "cursor-cell" : "cursor-default",
+                                isNumericField && "justify-end text-right",
                               )}
                             >
                               {isFx && isCalculating ? (
@@ -790,15 +1349,25 @@ export function TablesGrid({
                               ) : isSaving ? (
                                 <ToneSpinner size="xs" />
                               ) : (
-                                <span className="truncate">{displayValue}</span>
+                                <TableCellDisplay
+                                  field={field}
+                                  value={value}
+                                  record={record}
+                                  locale={locale}
+                                  isCritical={isCritical}
+                                  isWarning={isWarning}
+                                  compact={rowDensity === "compact"}
+                                  wrapLines={rowDensity === "spacious"}
+                                  relationLabels={relationLabels}
+                                />
                               )}
-                            </button>
+                            </div>
 
                             {(hasSource || anomaly) && (
                               <ToneTooltip
                                 content={
                                   hasSource
-                                    ? `${t("tables.openBboxPreview")}: ${sourcePath || source?.source_uri || source?.file_id || ""}${source?.page ? ` (p.${source.page})` : ""}`
+                                    ? `${t("tables.openBboxPreview")}: ${sourceFriendlyName}${source?.page ? ` (p.${source.page})` : ""}`
                                     : anomalyInfo.reason || t("tables.exceptionFlag")
                                 }
                               >
@@ -808,10 +1377,11 @@ export function TablesGrid({
                                   size="xs"
                                   aria-label={
                                     hasSource
-                                      ? `${field.name}: ${sourcePath || t("tables.sourceBadge")}`
+                                      ? `${field.name}: ${sourceFriendlyName}`
                                       : `${field.name}: ${anomalyInfo.reason || t("tables.exceptionFlag")}`
                                   }
-                                  onClick={() => {
+                                  onClick={(e) => {
+                                    e.stopPropagation();
                                     if (hasSource && source) {
                                       onOpenSourceInspector({
                                         rowLabel: `#${record.auto_number}`,
@@ -826,7 +1396,7 @@ export function TablesGrid({
                                     }
                                   }}
                                   className={toneCn(
-                                    "tone-tabular tone-touch-target h-6 shrink-0 gap-1 px-1.5 font-sans text-[length:var(--tone-text-xs)]",
+                                    "tone-tabular h-6 shrink-0 gap-1 px-1 font-sans text-[length:var(--tone-text-xs)]",
                                     isCritical
                                       ? "text-[var(--tone-danger-ink)]"
                                       : isWarning
@@ -869,6 +1439,10 @@ export function TablesGrid({
                     </ToneTableCell>
                   );
                 })}
+
+                {onQuickCreateField && (
+                  <ToneTableCell className="border-r-0 p-0" aria-hidden="true" />
+                )}
               </ToneTableRow>
             );
           })}
@@ -876,12 +1450,166 @@ export function TablesGrid({
           {bottomSpacerHeight > 0 && (
             <tr aria-hidden="true">
               <td
-                colSpan={fields.length + 1}
+                colSpan={totalColSpan}
                 style={{ height: `${bottomSpacerHeight}px`, padding: 0 }}
               />
             </tr>
           )}
+
+          {/* In-canvas "+ Add row" ghost row (Airtable / Feishu feel) */}
+          {records.length > 0 && (
+            <ToneTableRow className="hover:bg-[var(--tone-bg-hover)]/70">
+              <ToneTableCell colSpan={totalColSpan} className="p-0">
+                <button
+                  type="button"
+                  disabled={addingRow}
+                  onClick={() => void handleInlineQuickAddRow()}
+                  className="tone-focus sticky left-0 flex h-9 w-full cursor-pointer items-center gap-2 px-3 text-left text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)] disabled:cursor-wait"
+                >
+                  {addingRow ? (
+                    <ToneSpinner size="xs" />
+                  ) : (
+                    <Plus
+                      className="h-3.5 w-3.5 shrink-0"
+                      strokeWidth={TONE_ICON_STROKE}
+                      absoluteStrokeWidth
+                    />
+                  )}
+                  <span>{td("tables.ext.quickAddRow")}</span>
+                </button>
+              </ToneTableCell>
+            </ToneTableRow>
+          )}
         </ToneTableBody>
+
+        {/* Sticky Live Column Summary Footer */}
+        {records.length > 0 && (
+          <ToneTableFooter className="sticky bottom-0 z-20 shadow-[inset_0_1px_0_var(--tone-border)]">
+            <ToneTableRow className="hover:bg-transparent">
+              <ToneTableCell className="sticky left-0 z-30 w-[80px] min-w-[80px] max-w-[80px] border-r border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] px-2.5 py-1.5 text-[length:var(--tone-text-xs)] font-normal text-[var(--tone-ink-muted)]">
+                <span className="inline-flex items-center gap-1">
+                  <Calculator
+                    className="h-3 w-3 shrink-0"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                  <span className="truncate">
+                    {isServerSummaryScope
+                      ? td("tables.ext.summaryScopeAll")
+                      : td("tables.ext.summaryScopePage")}
+                  </span>
+                </span>
+              </ToneTableCell>
+
+              {fields.map((field, colIdx) => {
+                const isFrozenCol = freezePrimary && colIdx === 0;
+                const activeFn = summaries[field.field_key] ?? getDefaultSummaryFn(field, colIdx);
+                const summaryData = effectiveSummaries.get(field.field_key);
+                const formatted = formatSummaryDisplay(field, activeFn, summaryData);
+                const numericCapable = isNumericSummaryCapable(field);
+
+                const summaryMenuItems: ToneDropdownMenuItem[] = [
+                  {
+                    id: "sum-none",
+                    label: td("tables.ext.summaryNone"),
+                    onSelect: () => onChangeColumnSummary?.(field.field_key, "none"),
+                  },
+                  {
+                    id: "sum-count",
+                    label: td("tables.ext.summaryCount"),
+                    onSelect: () => onChangeColumnSummary?.(field.field_key, "count"),
+                  },
+                  {
+                    id: "sum-non-empty",
+                    label: td("tables.ext.summaryNonEmpty"),
+                    onSelect: () => onChangeColumnSummary?.(field.field_key, "non_empty"),
+                  },
+                  {
+                    id: "sum-empty",
+                    label: td("tables.ext.summaryEmpty"),
+                    onSelect: () => onChangeColumnSummary?.(field.field_key, "empty"),
+                  },
+                  {
+                    id: "sum-filled-pct",
+                    label: td("tables.ext.summaryFilledPct"),
+                    onSelect: () => onChangeColumnSummary?.(field.field_key, "percent_filled"),
+                  },
+                  ...(numericCapable
+                    ? [
+                        { type: "separator" as const },
+                        {
+                          id: "sum-sum",
+                          label: td("tables.ext.summarySum"),
+                          onSelect: () => onChangeColumnSummary?.(field.field_key, "sum"),
+                        },
+                        {
+                          id: "sum-avg",
+                          label: td("tables.ext.summaryAvg"),
+                          onSelect: () => onChangeColumnSummary?.(field.field_key, "avg"),
+                        },
+                        {
+                          id: "sum-min",
+                          label: td("tables.ext.summaryMin"),
+                          onSelect: () => onChangeColumnSummary?.(field.field_key, "min"),
+                        },
+                        {
+                          id: "sum-max",
+                          label: td("tables.ext.summaryMax"),
+                          onSelect: () => onChangeColumnSummary?.(field.field_key, "max"),
+                        },
+                      ]
+                    : []),
+                ];
+
+                return (
+                  <ToneTableCell
+                    key={field.id}
+                    className={toneCn(
+                      "border-r border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)] p-0",
+                      isFrozenCol &&
+                        "md:sticky md:left-[80px] md:z-30 md:border-r-[var(--tone-border)] md:shadow-[2px_0_6px_-3px_rgba(0,0,0,0.12)]",
+                    )}
+                  >
+                    <ToneDropdownMenu
+                      items={summaryMenuItems}
+                      locale={toneLocale}
+                      align="end"
+                      trigger={
+                        <button
+                          type="button"
+                          aria-label={`${field.name} ${td("tables.ext.summaryClickHint")}`}
+                          className={toneCn(
+                            "tone-focus group/sum flex h-8 w-full cursor-pointer items-center gap-1.5 px-2.5 text-[length:var(--tone-text-xs)] hover:bg-[var(--tone-bg-hover)]",
+                            numericCapable ? "justify-end text-right" : "justify-between text-left",
+                          )}
+                        >
+                          {formatted ? (
+                            <>
+                              <span className="shrink-0 font-normal text-[var(--tone-ink-muted)]">
+                                {formatted.prefix}
+                              </span>
+                              <span className="tone-tabular truncate font-medium text-[var(--tone-ink)]">
+                                {formatted.value}
+                              </span>
+                            </>
+                          ) : (
+                            <span className="invisible text-[var(--tone-ink-muted)] group-hover/sum:visible">
+                              {td("tables.ext.summaryClickHint")}
+                            </span>
+                          )}
+                        </button>
+                      }
+                    />
+                  </ToneTableCell>
+                );
+              })}
+
+              {onQuickCreateField && (
+                <ToneTableCell className="bg-[var(--tone-bg-subtle)] p-0" aria-hidden="true" />
+              )}
+            </ToneTableRow>
+          </ToneTableFooter>
+        )}
       </ToneTable>
 
       {records.length === 0 && (
@@ -890,18 +1618,25 @@ export function TablesGrid({
             compact
             illustration="empty"
             title={
-              hasSearchQuery
+              hasSearchQuery || hasActiveFilters
                 ? td("tables.ext.noSearchMatches")
                 : anomalyFilter !== "all"
                   ? t("tables.noMatchingAnomalies")
                   : t("vault.sheetEmpty")
             }
             action={
-              hasSearchQuery && onClearSearch ? (
+              hasSearchQuery || hasActiveFilters ? (
                 <div className="flex flex-wrap items-center justify-center gap-2">
-                  <ToneButton variant="secondary" size="sm" onClick={onClearSearch}>
-                    {td("tables.ext.clearSearch")}
-                  </ToneButton>
+                  {hasSearchQuery && onClearSearch && (
+                    <ToneButton variant="secondary" size="sm" onClick={onClearSearch}>
+                      {td("tables.ext.clearSearch")}
+                    </ToneButton>
+                  )}
+                  {hasActiveFilters && onClearFilters && (
+                    <ToneButton variant="secondary" size="sm" onClick={onClearFilters}>
+                      {td("tables.ext.filterClearAll")}
+                    </ToneButton>
+                  )}
                   {anomalyFilter !== "all" && (
                     <ToneButton variant="ghost" size="sm" onClick={onResetAnomalyFilter}>
                       {t("tables.showAllRows")}
@@ -913,7 +1648,11 @@ export function TablesGrid({
                   {t("tables.showAllRows")}
                 </ToneButton>
               ) : (
-                <ToneButton variant="secondary" size="sm" onClick={onQuickAddRow}>
+                <ToneButton
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => void handleInlineQuickAddRow()}
+                >
                   <Plus
                     className="h-3.5 w-3.5"
                     strokeWidth={TONE_ICON_STROKE}

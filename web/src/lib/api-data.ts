@@ -13,7 +13,10 @@ import type {
   MeetingActionItem,
   MeetingItem,
   TableField,
+  TableFieldType,
+  TableQueryResponse,
   TableRecord,
+  TableSummary,
   TableView,
   TableViewKind,
 } from "@/types";
@@ -136,6 +139,223 @@ export interface TableFieldImpact {
   dependent_views: Array<string | TableViewDependency>;
 }
 
+export type TableViewKindExtended = TableViewKind | "gallery";
+
+export interface TableUpdateInput {
+  name?: string;
+  description?: string;
+  primary_field_id?: string;
+  approval_lock_fields?: string[];
+}
+
+export interface TableViewUpdateInput {
+  name?: string;
+  kind?: TableViewKindExtended;
+  config?: Record<string, unknown>;
+  position?: number;
+}
+
+export interface TableFieldUpdateInput {
+  name?: string;
+  type?: TableFieldType;
+  ai_block_preset?: string;
+  options?: Record<string, unknown>;
+  merge_options?: boolean;
+  position?: number;
+  sensitive?: boolean;
+  force?: boolean;
+}
+
+export interface TableQueryFilter {
+  field: string;
+  op:
+    | "eq"
+    | "neq"
+    | "gt"
+    | "gte"
+    | "lt"
+    | "lte"
+    | "contains"
+    | "not_contains"
+    | "starts_with"
+    | "is_empty"
+    | "is_not_empty"
+    | "not_empty"
+    | "in"
+    | "not_in"
+    | string;
+  value?: unknown;
+}
+
+export interface TableQuerySort {
+  field: string;
+  desc?: boolean;
+  dir?: "asc" | "desc";
+}
+
+export interface TableQueryAdvancedInput {
+  limit?: number;
+  offset?: number;
+  cursor?: string;
+  search?: string;
+  filter_conjunction?: "and" | "or";
+  filters?: TableQueryFilter[];
+  filter?: Record<string, unknown>;
+  sorts?: TableQuerySort[];
+  sort?: Array<{ field: string; dir?: "asc" | "desc"; desc?: boolean }>;
+  record_ids?: string[];
+}
+
+export interface TableColumnSummary {
+  field_key: string;
+  field_type: string;
+  count: number;
+  non_empty_count: number;
+  empty_count: number;
+  percent_filled: number;
+  checked_count?: number;
+  sum?: number;
+  avg?: number;
+  min?: number;
+  max?: number;
+}
+
+export interface TableAggregateAdvancedInput {
+  filters?: TableQueryFilter[];
+  filter_conjunction?: "and" | "or";
+  search?: string;
+  group_by?: string;
+  metric?: string;
+  agg_fn?: string;
+  metric_field?: string;
+  include_column_summaries?: boolean;
+}
+
+export interface TableFormulaFunctionInfo {
+  name: string;
+  signature: string;
+  description: string;
+  category?: string;
+}
+
+export interface TableFormulaSampleResult {
+  record_id: string;
+  auto_number: number;
+  label: string;
+  value: unknown;
+  error?: string;
+}
+
+export interface TableFormulaPreviewResponse {
+  valid: boolean;
+  error?: string;
+  ast_nodes?: number;
+  max_ast_nodes?: number;
+  dependencies?: string[];
+  functions?: TableFormulaFunctionInfo[];
+  samples: TableFormulaSampleResult[];
+}
+
+export interface TableBulkRowValue {
+  record_id?: string;
+  expected_data_version?: number;
+  data: Record<string, unknown>;
+}
+
+export interface TableBulkRecordsInput {
+  action: "update" | "delete" | "duplicate";
+  record_ids?: string[];
+  patch?: Record<string, unknown>;
+  values_list?: TableBulkRowValue[];
+}
+
+export interface TableBulkRecordsResponse {
+  batch_id: string;
+  action: string;
+  affected: number;
+  inserted: number;
+  updated: number;
+  deleted: number;
+  record_ids: string[];
+  records?: TableRecord[];
+}
+
+export interface TableAiExtractSourceDoc {
+  file_id?: string;
+  rel_path?: string;
+  title?: string;
+  uri?: string;
+  pages?: number;
+}
+
+export interface TableAiExtractInput {
+  space_slug?: string;
+  file_paths?: string[];
+  raw_text?: string;
+  query?: string;
+  instructions?: string;
+  target_fields?: string[];
+  mode?: "insert" | "upsert";
+  match_field_key?: string;
+  model_alias?: string;
+}
+
+export interface TableAiExtractResponse extends BatchProposeResponse {
+  extract_mode: "llm" | "heuristic_fallback" | string;
+  source_documents?: TableAiExtractSourceDoc[];
+  warnings?: string[];
+}
+
+export type TableDiffProposeResponse = TableAiExtractResponse;
+
+export interface TableImportRowError {
+  row: number;
+  column?: string;
+  field_key?: string;
+  raw_value?: string;
+  message: string;
+}
+
+export interface TableImportPreviewResponse {
+  format: "csv" | "xlsx" | string;
+  sheet_names?: string[];
+  selected_sheet?: string;
+  headers: string[];
+  total_rows: number;
+  suggested_mapping: Record<string, string>;
+  sample_rows: Array<Record<string, string>>;
+  warnings: TableImportRowError[];
+}
+
+export interface TableImportCommitInput {
+  csv?: string;
+  file?: File;
+  format?: "csv" | "xlsx";
+  sheet_name?: string;
+  column_mapping?: Record<string, string>;
+  upsert_key_field?: string;
+  skip_invalid_rows?: boolean;
+  stage_only?: boolean;
+}
+
+export interface TableImportCommitResponse extends TableCsvImportResponse {
+  row_errors?: TableImportRowError[];
+  staged_proposal?: BatchProposeResponse;
+}
+
+export interface TableLinkCandidate {
+  id: string;
+  auto_number: number;
+  display_title: string;
+  subtitle?: string;
+}
+
+export interface TableLinkCandidatesResponse {
+  target_table_id: string;
+  target_table_name: string;
+  items: TableLinkCandidate[];
+}
+
 export interface TableRevisionItem {
   id: number;
   table_id?: string;
@@ -147,6 +367,7 @@ export interface TableRevisionItem {
   after_diff: Record<string, unknown>;
   actor_type: string;
   actor_id?: string;
+  actor_name?: string;
   created_at: string;
 }
 
@@ -179,7 +400,10 @@ export interface TableAggregateResponse {
   total_count: number;
   total_sum?: number;
   buckets: TableAggregateBucket[];
+  column_summaries?: Record<string, TableColumnSummary>;
 }
+
+export type TableAggregateAdvancedResponse = TableAggregateResponse;
 
 export interface MeetingRecipeRunResult {
   recipe_id?: string;
@@ -310,6 +534,13 @@ export const apiData = {
   },
 
   // --- Tables Extended ---
+  updateTable(tableId: string, patch: TableUpdateInput): Promise<TableSummary> {
+    return requestDataJSON<TableSummary>(`/api/v1/tables/${encodeURIComponent(tableId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    });
+  },
+
   deleteTable(tableId: string): Promise<void> {
     return requestDataJSON<void>(`/api/v1/tables/${encodeURIComponent(tableId)}`, {
       method: "DELETE",
@@ -318,12 +549,33 @@ export const apiData = {
 
   createTableView(
     tableId: string,
-    input: { name: string; kind: TableViewKind; config?: Record<string, unknown> },
+    input: { name: string; kind: TableViewKindExtended; config?: Record<string, unknown> },
   ): Promise<TableView> {
     return requestDataJSON<TableView>(`/api/v1/tables/${encodeURIComponent(tableId)}/views`, {
       method: "POST",
       body: JSON.stringify(input),
     });
+  },
+
+  updateTableView(
+    tableId: string,
+    viewId: string,
+    patch: TableViewUpdateInput,
+  ): Promise<TableView> {
+    return requestDataJSON<TableView>(
+      `/api/v1/tables/${encodeURIComponent(tableId)}/views/${encodeURIComponent(viewId)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(patch),
+      },
+    );
+  },
+
+  deleteTableView(tableId: string, viewId: string): Promise<{ deleted?: string }> {
+    return requestDataJSON<{ deleted?: string }>(
+      `/api/v1/tables/${encodeURIComponent(tableId)}/views/${encodeURIComponent(viewId)}`,
+      { method: "DELETE" },
+    );
   },
 
   getFieldImpact(
@@ -340,17 +592,39 @@ export const apiData = {
   updateTableField(
     tableId: string,
     fieldId: string,
-    input: {
-      name?: string;
-      options?: Record<string, unknown>;
-      sensitive?: boolean;
-    },
+    input: TableFieldUpdateInput,
   ): Promise<TableField> {
     return requestDataJSON<TableField>(
       `/api/v1/tables/${encodeURIComponent(tableId)}/fields/${encodeURIComponent(fieldId)}`,
       {
         method: "PATCH",
         body: JSON.stringify(input),
+      },
+    );
+  },
+
+  async reorderTableFields(tableId: string, fieldIds: string[]): Promise<TableField[]> {
+    const res = await requestDataJSON<{ items?: TableField[] | null } | TableField[]>(
+      `/api/v1/tables/${encodeURIComponent(tableId)}/fields/reorder`,
+      {
+        method: "POST",
+        body: JSON.stringify({ field_ids: fieldIds }),
+      },
+    );
+    return unwrapItems(res);
+  },
+
+  previewTableFormula(
+    tableId: string,
+    input: { expression: string; field_key?: string; sample_limit?: number },
+    options?: ApiRequestOptions,
+  ): Promise<TableFormulaPreviewResponse> {
+    return requestDataJSON<TableFormulaPreviewResponse>(
+      `/api/v1/tables/${encodeURIComponent(tableId)}/fields/preview-formula`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+        ...(options?.signal ? { signal: options.signal } : {}),
       },
     );
   },
@@ -378,6 +652,41 @@ export const apiData = {
         method: "POST",
         body: JSON.stringify({ enable }),
       },
+    );
+  },
+
+  queryTableRecords(
+    tableId: string,
+    input: TableQueryAdvancedInput = {},
+    options?: ApiRequestOptions,
+  ): Promise<TableQueryResponse & { next_cursor?: string }> {
+    return requestDataJSON<TableQueryResponse & { next_cursor?: string }>(
+      `/api/v1/tables/${encodeURIComponent(tableId)}/records/query`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+        ...(options?.signal ? { signal: options.signal } : {}),
+      },
+    );
+  },
+
+  bulkTableRecords(
+    tableId: string,
+    input: TableBulkRecordsInput,
+  ): Promise<TableBulkRecordsResponse> {
+    return requestDataJSON<TableBulkRecordsResponse>(
+      `/api/v1/tables/${encodeURIComponent(tableId)}/records/bulk`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+    );
+  },
+
+  duplicateTableRecord(tableId: string, recordId: string): Promise<TableRecord> {
+    return requestDataJSON<TableRecord>(
+      `/api/v1/tables/${encodeURIComponent(tableId)}/records/${encodeURIComponent(recordId)}/duplicate`,
+      { method: "POST" },
     );
   },
 
@@ -423,6 +732,95 @@ export const apiData = {
     );
   },
 
+  previewTableImport(
+    tableId: string,
+    input: FormData | { csv?: string; file?: File; sheet_name?: string },
+  ): Promise<TableImportPreviewResponse> {
+    const url = `/api/v1/tables/${encodeURIComponent(tableId)}/import/preview`;
+    if (input instanceof FormData) {
+      return requestDataJSON<TableImportPreviewResponse>(url, {
+        method: "POST",
+        body: input,
+      });
+    }
+    if (input.file) {
+      const form = new FormData();
+      form.append("file", input.file);
+      if (input.sheet_name) form.append("sheet_name", input.sheet_name);
+      return requestDataJSON<TableImportPreviewResponse>(url, {
+        method: "POST",
+        body: form,
+      });
+    }
+    return requestDataJSON<TableImportPreviewResponse>(url, {
+      method: "POST",
+      body: JSON.stringify({
+        csv: input.csv ?? "",
+        ...(input.sheet_name ? { sheet_name: input.sheet_name } : {}),
+      }),
+    });
+  },
+
+  commitTableImport(
+    tableId: string,
+    payload: FormData | TableImportCommitInput,
+  ): Promise<TableImportCommitResponse> {
+    const url = `/api/v1/tables/${encodeURIComponent(tableId)}/import/commit`;
+    if (payload instanceof FormData) {
+      return requestDataJSON<TableImportCommitResponse>(url, {
+        method: "POST",
+        body: payload,
+      });
+    }
+    if (payload.file) {
+      const form = new FormData();
+      form.append("file", payload.file);
+      if (payload.sheet_name) form.append("sheet_name", payload.sheet_name);
+      if (payload.column_mapping) {
+        form.append("column_mapping", JSON.stringify(payload.column_mapping));
+      }
+      if (payload.upsert_key_field) form.append("upsert_key_field", payload.upsert_key_field);
+      if (payload.skip_invalid_rows !== undefined) {
+        form.append("skip_invalid_rows", String(payload.skip_invalid_rows));
+      }
+      if (payload.stage_only !== undefined) {
+        form.append("stage_only", String(payload.stage_only));
+      }
+      return requestDataJSON<TableImportCommitResponse>(url, {
+        method: "POST",
+        body: form,
+      });
+    }
+    return requestDataJSON<TableImportCommitResponse>(url, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  aiExtractToTable(tableId: string, input: TableAiExtractInput): Promise<TableAiExtractResponse> {
+    return requestDataJSON<TableAiExtractResponse>(
+      `/api/v1/tables/${encodeURIComponent(tableId)}/ai-extract`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+    );
+  },
+
+  searchLinkCandidates(
+    tableId: string,
+    fieldId: string,
+    q?: string,
+    options?: ApiRequestOptions,
+  ): Promise<TableLinkCandidatesResponse> {
+    const qs = new URLSearchParams({ field_id: fieldId });
+    if (q?.trim()) qs.set("q", q.trim());
+    return requestDataJSON<TableLinkCandidatesResponse>(
+      `/api/v1/tables/${encodeURIComponent(tableId)}/link-candidates?${qs.toString()}`,
+      options?.signal ? { signal: options.signal } : undefined,
+    );
+  },
+
   aggregateTable(
     tableId: string,
     params: { group_by: string; metric?: string; metric_field?: string },
@@ -432,6 +830,21 @@ export const apiData = {
     if (params.metric_field) qs.set("metric_field", params.metric_field);
     return requestDataJSON<TableAggregateResponse>(
       `/api/v1/tables/${encodeURIComponent(tableId)}/aggregate?${qs.toString()}`,
+    );
+  },
+
+  aggregateTableAdvanced(
+    tableId: string,
+    input: TableAggregateAdvancedInput,
+    options?: ApiRequestOptions,
+  ): Promise<TableAggregateAdvancedResponse> {
+    return requestDataJSON<TableAggregateAdvancedResponse>(
+      `/api/v1/tables/${encodeURIComponent(tableId)}/aggregate`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+        ...(options?.signal ? { signal: options.signal } : {}),
+      },
     );
   },
 
@@ -547,8 +960,12 @@ export const apiData = {
   },
 };
 
-export function sanitizeCellSourceForServer(src: CellSource): CellSource {
-  const out: CellSource = {};
+export type CellSourceWithTitle = CellSource & {
+  source_title?: string;
+};
+
+export function sanitizeCellSourceForServer(src: CellSourceWithTitle): CellSourceWithTitle {
+  const out: CellSourceWithTitle = {};
   const uri = src.uri ?? src.source_uri;
   if (uri && uri.trim()) out.uri = uri.trim();
   if (src.file_id && src.file_id.trim()) out.file_id = src.file_id.trim();
@@ -563,6 +980,8 @@ export function sanitizeCellSourceForServer(src: CellSource): CellSource {
   }
   const anchor = src.anchor ?? src.snippet ?? src.excerpt;
   if (anchor && anchor.trim()) out.anchor = anchor.trim();
+  const title = src.source_title ?? src.title;
+  if (title && title.trim()) out.source_title = title.trim();
   return out;
 }
 

@@ -2,11 +2,13 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
 	"github.com/realchendahuang/fdbase/server/internal/core/tables"
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/go-chi/chi/v5"
+	"io"
 	"net/http"
 	"sort"
 	"strings"
@@ -25,6 +27,7 @@ type stagedProposalEntry struct {
 	rows        []tables.BatchRowInput
 	proposal    *tables.BatchProposal
 	summaryText string
+	extractMode string
 	createdAt   time.Time
 }
 
@@ -124,6 +127,34 @@ func (c *stagedProposalCache) deleteForTable(proposalID, tableID string) bool {
 	return true
 }
 
+func persistStagedProposal(
+	ctx context.Context,
+	deps Dependencies,
+	proposals *stagedProposalCache,
+	tbl tables.Table,
+	prop tables.BatchProposal,
+	rows []tables.BatchRowInput,
+	summaryText, extractMode, createdBy string,
+) {
+	if proposals != nil {
+		proposals.putProposal(prop, rows, summaryText)
+	}
+	if deps.Tables != nil && deps.Tables.Pool() != nil {
+		_ = deps.Tables.SaveStagedBatch(ctx, tables.StagedBatchRecord{
+			ID:          prop.ProposalID,
+			TableID:     tbl.ID,
+			SpaceID:     tbl.SpaceID,
+			SummaryText: strings.TrimSpace(summaryText),
+			ExtractMode: strings.TrimSpace(extractMode),
+			Rows:        rows,
+			Proposal:    prop,
+			CreatedBy:   createdBy,
+			CreatedAt:   time.Now().UTC(),
+			ExpiresAt:   time.Now().UTC().Add(24 * time.Hour),
+		})
+	}
+}
+
 // --- M3: Multi-Dimensional Tables Schemas ---
 
 type ListTablesQueryInput struct {
@@ -192,13 +223,16 @@ type TableSortSpec struct {
 type QueryTableRecordsInput struct {
 	ID   string `path:"id"`
 	Body struct {
-		Limit   int                  `json:"limit,omitempty" default:"100"`
-		Offset  int                  `json:"offset,omitempty" default:"0"`
-		Cursor  string               `json:"cursor,omitempty"`
-		Filters []tables.QueryFilter `json:"filters,omitempty"`
-		Filter  map[string]any       `json:"filter,omitempty"`
-		Sorts   []tables.QuerySort   `json:"sorts,omitempty"`
-		Sort    []TableSortSpec      `json:"sort,omitempty"`
+		Limit             int                  `json:"limit,omitempty" default:"100"`
+		Offset            int                  `json:"offset,omitempty" default:"0"`
+		Cursor            string               `json:"cursor,omitempty"`
+		Search            string               `json:"search,omitempty"`
+		FilterConjunction string               `json:"filter_conjunction,omitempty"`
+		Filters           []tables.QueryFilter `json:"filters,omitempty"`
+		Filter            map[string]any       `json:"filter,omitempty"`
+		Sorts             []tables.QuerySort   `json:"sorts,omitempty"`
+		Sort              []TableSortSpec      `json:"sort,omitempty"`
+		RecordIDs         []string             `json:"record_ids,omitempty"`
 	}
 }
 
@@ -215,7 +249,7 @@ type QueryTableRecordsOutput struct {
 type CreateTableRecordInput struct {
 	ID   string `path:"id"`
 	Body struct {
-		Data        map[string]any               `json:"data"`
+		Data        map[string]any               `json:"data,omitempty"`
 		CellSources map[string]tables.CellSource `json:"cell_sources,omitempty"`
 	}
 }
@@ -563,12 +597,15 @@ func registerTableRoutes(api huma.API, deps Dependencies, proposals *stagedPropo
 		}
 
 		res, err := deps.Tables.QueryRecords(ctx, in.ID, tables.QueryRecordsInput{
-			Limit:            in.Body.Limit,
-			Offset:           in.Body.Offset,
-			Cursor:           in.Body.Cursor,
-			Filters:          filters,
-			Sorts:            sorts,
-			CanViewSensitive: canViewSensitiveColumns(ctx, deps),
+			Limit:             in.Body.Limit,
+			Offset:            in.Body.Offset,
+			Cursor:            in.Body.Cursor,
+			Search:            in.Body.Search,
+			FilterConjunction: in.Body.FilterConjunction,
+			Filters:           filters,
+			Sorts:             sorts,
+			RecordIDs:         in.Body.RecordIDs,
+			CanViewSensitive:  canViewSensitiveColumns(ctx, deps),
 		})
 		if err != nil {
 			return nil, mapErr(err)
@@ -703,7 +740,8 @@ func registerTableRoutes(api huma.API, deps Dependencies, proposals *stagedPropo
 		if err != nil {
 			return nil, mapErr(err)
 		}
-		proposals.putProposal(prop, rows, in.Body.Summary)
+		persistStagedProposal(ctx, deps, proposals, tws.Table, prop, rows, in.Body.Summary, "", currentUserID(ctx))
+		tables.StripSensitiveProposal(tws.Fields, &prop, canViewSensitiveColumns(ctx, deps))
 
 		out := &BatchProposeOutput{}
 		out.Body.BatchID = prop.ProposalID
@@ -737,12 +775,54 @@ func registerTableRoutes(api huma.API, deps Dependencies, proposals *stagedPropo
 		if err := checkSpacePermission(ctx, deps, tws.Table.SpaceID, auth.PermRead); err != nil {
 			return nil, err
 		}
+		canSensitive := canViewSensitiveColumns(ctx, deps)
+		items := make([]StagedBatchProposalItem, 0)
+		seenIDs := make(map[string]struct{})
+
+		// 1. Load durable staged proposals from PostgreSQL (survives restarts & HA).
+		if dbBatches, dbErr := deps.Tables.ListStagedBatches(ctx, in.ID); dbErr == nil {
+			for _, rec := range dbBatches {
+				prop := rec.Proposal
+				if len(prop.Rows) == 0 && len(rec.Rows) > 0 {
+					if rebuilt, pErr := deps.Tables.ProposeUpsertBatch(ctx, in.ID, currentTableActor(ctx), rec.Rows); pErr == nil {
+						rebuilt.ProposalID = rec.ID
+						prop = rebuilt
+					}
+				}
+				tables.StripSensitiveProposal(tws.Fields, &prop, canSensitive)
+				rowsOut := prop.Rows
+				if rowsOut == nil {
+					rowsOut = []tables.ProposedRow{}
+				}
+				seenIDs[rec.ID] = struct{}{}
+				items = append(items, StagedBatchProposalItem{
+					BatchID:        rec.ID,
+					ProposalID:     rec.ID,
+					TableID:        rec.TableID,
+					SummaryText:    rec.SummaryText,
+					Summary:        prop.Summary,
+					Rows:           rowsOut,
+					Items:          rowsOut,
+					ExceptionCount: prop.ExceptionCount,
+					TotalChanges:   len(rowsOut),
+					CreatedAt:      rec.CreatedAt,
+				})
+			}
+		}
+
+		// 2. Merge any in-memory-only proposals (e.g., MCP or unit-test staged entries).
 		entries := proposals.listForTable(in.ID)
-		items := make([]StagedBatchProposalItem, 0, len(entries))
 		for _, entry := range entries {
+			if _, exists := seenIDs[entry.proposalID]; exists {
+				continue
+			}
 			var prop tables.BatchProposal
 			if entry.proposal != nil {
 				prop = *entry.proposal
+				if entry.proposal.Rows != nil {
+					prop.Rows = make([]tables.ProposedRow, len(entry.proposal.Rows))
+					copy(prop.Rows, entry.proposal.Rows)
+				}
 			} else if len(entry.rows) > 0 {
 				rebuilt, pErr := deps.Tables.ProposeUpsertBatch(ctx, in.ID, currentTableActor(ctx), entry.rows)
 				if pErr != nil {
@@ -753,6 +833,7 @@ func registerTableRoutes(api huma.API, deps Dependencies, proposals *stagedPropo
 			} else {
 				continue
 			}
+			tables.StripSensitiveProposal(tws.Fields, &prop, canSensitive)
 			rowsOut := prop.Rows
 			if rowsOut == nil {
 				rowsOut = []tables.ProposedRow{}
@@ -770,6 +851,12 @@ func registerTableRoutes(api huma.API, deps Dependencies, proposals *stagedPropo
 				CreatedAt:      entry.createdAt,
 			})
 		}
+		sort.Slice(items, func(i, j int) bool {
+			if items[i].CreatedAt.Equal(items[j].CreatedAt) {
+				return items[i].ProposalID > items[j].ProposalID
+			}
+			return items[i].CreatedAt.After(items[j].CreatedAt)
+		})
 		out := &ListTableBatchesOutput{}
 		out.Body.Items = items
 		return out, nil
@@ -792,7 +879,9 @@ func registerTableRoutes(api huma.API, deps Dependencies, proposals *stagedPropo
 		if err := checkSpacePermission(ctx, deps, tws.Table.SpaceID, auth.PermWrite); err != nil {
 			return nil, err
 		}
-		proposals.deleteForTable(strings.TrimSpace(in.BatchID), in.ID)
+		bid := strings.TrimSpace(in.BatchID)
+		_, _ = deps.Tables.DeleteStagedBatch(ctx, in.ID, bid)
+		proposals.deleteForTable(bid, in.ID)
 		out := &DeletedOutput{}
 		out.Body.Deleted = in.BatchID
 		return out, nil
@@ -824,7 +913,9 @@ func registerTableRoutes(api huma.API, deps Dependencies, proposals *stagedPropo
 			rows = in.Body.Operations
 		}
 		if len(rows) == 0 && batchID != "" {
-			if cached, ok := proposals.get(batchID, in.ID); ok {
+			if dbRec, found, dbErr := deps.Tables.GetStagedBatch(ctx, in.ID, batchID); dbErr == nil && found && len(dbRec.Rows) > 0 {
+				rows = dbRec.Rows
+			} else if cached, ok := proposals.get(batchID, in.ID); ok {
 				rows = cached
 			}
 		}
@@ -833,6 +924,7 @@ func registerTableRoutes(api huma.API, deps Dependencies, proposals *stagedPropo
 			return nil, mapErr(err)
 		}
 		if batchID != "" {
+			_, _ = deps.Tables.DeleteStagedBatch(ctx, in.ID, batchID)
 			proposals.delete(batchID)
 		}
 		if res.RecordIDs == nil {
@@ -884,6 +976,30 @@ func registerTableRoutes(api huma.API, deps Dependencies, proposals *stagedPropo
 	})
 
 	huma.Register(api, huma.Operation{
+		OperationID: "update-table",
+		Method:      http.MethodPatch,
+		Path:        "/api/v1/tables/{id}",
+		Summary:     "Update table name, description, primary field, or approval lock fields",
+		Tags:        []string{"Tables"},
+	}, func(ctx context.Context, in *UpdateTableRouteInput) (*TableOutput, error) {
+		if deps.Tables == nil {
+			return nil, huma.NewError(http.StatusServiceUnavailable, "tables service requires PostgreSQL backend")
+		}
+		tws, err := deps.Tables.GetTableWithSchema(ctx, in.ID)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		if err := checkSpacePermission(ctx, deps, tws.Table.SpaceID, auth.PermWrite); err != nil {
+			return nil, err
+		}
+		tbl, err := deps.Tables.UpdateTable(ctx, in.ID, in.Body)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		return &TableOutput{Body: tbl}, nil
+	})
+
+	huma.Register(api, huma.Operation{
 		OperationID: "delete-table",
 		Method:      http.MethodDelete,
 		Path:        "/api/v1/tables/{id}",
@@ -912,7 +1028,7 @@ func registerTableRoutes(api huma.API, deps Dependencies, proposals *stagedPropo
 		OperationID:   "create-table-view",
 		Method:        http.MethodPost,
 		Path:          "/api/v1/tables/{id}/views",
-		Summary:       "Create a saved view (grid, kanban, calendar, form) on a table",
+		Summary:       "Create a saved view (grid, kanban, calendar, gallery, form) on a table",
 		Tags:          []string{"Tables"},
 		DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, in *CreateTableViewInput) (*TableViewOutput, error) {
@@ -931,6 +1047,105 @@ func registerTableRoutes(api huma.API, deps Dependencies, proposals *stagedPropo
 			return nil, mapErr(err)
 		}
 		return &TableViewOutput{Body: view}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "update-table-view",
+		Method:      http.MethodPatch,
+		Path:        "/api/v1/tables/{id}/views/{view_id}",
+		Summary:     "Update a saved view's name, kind, configuration, or position",
+		Tags:        []string{"Tables"},
+	}, func(ctx context.Context, in *UpdateTableViewRouteInput) (*TableViewOutput, error) {
+		if deps.Tables == nil {
+			return nil, huma.NewError(http.StatusServiceUnavailable, "tables service requires PostgreSQL backend")
+		}
+		tws, err := deps.Tables.GetTableWithSchema(ctx, in.ID)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		if err := checkSpacePermission(ctx, deps, tws.Table.SpaceID, auth.PermWrite); err != nil {
+			return nil, err
+		}
+		view, err := deps.Tables.UpdateView(ctx, in.ID, in.ViewID, in.Body)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		return &TableViewOutput{Body: view}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "delete-table-view",
+		Method:      http.MethodDelete,
+		Path:        "/api/v1/tables/{id}/views/{view_id}",
+		Summary:     "Delete a saved view (protected when it is the last remaining view)",
+		Tags:        []string{"Tables"},
+	}, func(ctx context.Context, in *TableViewPathInput) (*DeletedOutput, error) {
+		if deps.Tables == nil {
+			return nil, huma.NewError(http.StatusServiceUnavailable, "tables service requires PostgreSQL backend")
+		}
+		tws, err := deps.Tables.GetTableWithSchema(ctx, in.ID)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		if err := checkSpacePermission(ctx, deps, tws.Table.SpaceID, auth.PermWrite); err != nil {
+			return nil, err
+		}
+		if err := deps.Tables.DeleteView(ctx, in.ID, in.ViewID); err != nil {
+			return nil, mapErr(err)
+		}
+		out := &DeletedOutput{}
+		out.Body.Deleted = in.ViewID
+		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "reorder-table-fields",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/tables/{id}/fields/reorder",
+		Summary:     "Atomically reorder field column positions on a table",
+		Tags:        []string{"Tables"},
+	}, func(ctx context.Context, in *ReorderTableFieldsInput) (*ReorderTableFieldsOutput, error) {
+		if deps.Tables == nil {
+			return nil, huma.NewError(http.StatusServiceUnavailable, "tables service requires PostgreSQL backend")
+		}
+		tws, err := deps.Tables.GetTableWithSchema(ctx, in.ID)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		if err := checkSpacePermission(ctx, deps, tws.Table.SpaceID, auth.PermWrite); err != nil {
+			return nil, err
+		}
+		fields, err := deps.Tables.ReorderFields(ctx, in.ID, in.Body.FieldIDs)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		out := &ReorderTableFieldsOutput{}
+		out.Body.Items = fields
+		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "preview-table-formula",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/tables/{id}/fields/preview-formula",
+		Summary:     "Validate a formula expression in the sandbox and dry-run against real sample records",
+		Tags:        []string{"Tables"},
+	}, func(ctx context.Context, in *PreviewTableFormulaInput) (*PreviewTableFormulaOutput, error) {
+		if deps.Tables == nil {
+			return nil, huma.NewError(http.StatusServiceUnavailable, "tables service requires PostgreSQL backend")
+		}
+		tws, err := deps.Tables.GetTableWithSchema(ctx, in.ID)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		if err := checkSpacePermission(ctx, deps, tws.Table.SpaceID, auth.PermRead); err != nil {
+			return nil, err
+		}
+		res, err := deps.Tables.PreviewFormula(ctx, in.ID, in.Body.Expression, in.Body.FieldKey, in.Body.SampleLimit, canViewSensitiveColumns(ctx, deps))
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		return &PreviewTableFormulaOutput{Body: res}, nil
 	})
 
 	huma.Register(api, huma.Operation{
@@ -1031,10 +1246,85 @@ func registerTableRoutes(api huma.API, deps Dependencies, proposals *stagedPropo
 	})
 
 	huma.Register(api, huma.Operation{
+		OperationID: "bulk-table-records",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/tables/{id}/records/bulk",
+		Summary:     "Atomically update, soft-delete, or duplicate multiple records under one undoable batch_id",
+		Tags:        []string{"Tables"},
+	}, func(ctx context.Context, in *BulkTableRecordsRouteInput) (*BulkTableRecordsOutput, error) {
+		if deps.Tables == nil {
+			return nil, huma.NewError(http.StatusServiceUnavailable, "tables service requires PostgreSQL backend")
+		}
+		tws, err := deps.Tables.GetTableWithSchema(ctx, in.ID)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		if err := checkSpacePermission(ctx, deps, tws.Table.SpaceID, auth.PermWrite); err != nil {
+			return nil, err
+		}
+		res, err := deps.Tables.BulkRecords(ctx, in.ID, currentTableActor(ctx), in.Body)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		res.Records = tables.StripSensitive(tws.Fields, res.Records, canViewSensitiveColumns(ctx, deps))
+		return &BulkTableRecordsOutput{Body: res}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "duplicate-table-record",
+		Method:        http.MethodPost,
+		Path:          "/api/v1/tables/{id}/records/{record_id}/duplicate",
+		Summary:       "Duplicate an active table record with a fresh auto_number and recalculated formulas",
+		Tags:          []string{"Tables"},
+		DefaultStatus: http.StatusCreated,
+	}, func(ctx context.Context, in *TableRecordPathInput) (*TableRecordOutput, error) {
+		if deps.Tables == nil {
+			return nil, huma.NewError(http.StatusServiceUnavailable, "tables service requires PostgreSQL backend")
+		}
+		tws, err := deps.Tables.GetTableWithSchema(ctx, in.ID)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		if err := checkSpacePermission(ctx, deps, tws.Table.SpaceID, auth.PermWrite); err != nil {
+			return nil, err
+		}
+		rec, err := deps.Tables.DuplicateRecord(ctx, in.ID, in.RecordID, currentTableActor(ctx))
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		tables.StripSensitiveRecord(tws.Fields, &rec, canViewSensitiveColumns(ctx, deps))
+		return &TableRecordOutput{Body: rec}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "search-table-link-candidates",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/tables/{id}/link-candidates",
+		Summary:     "Search human-readable candidate target records for a link/relation column",
+		Tags:        []string{"Tables"},
+	}, func(ctx context.Context, in *SearchLinkCandidatesInput) (*SearchLinkCandidatesOutput, error) {
+		if deps.Tables == nil {
+			return nil, huma.NewError(http.StatusServiceUnavailable, "tables service requires PostgreSQL backend")
+		}
+		tws, err := deps.Tables.GetTableWithSchema(ctx, in.ID)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		if err := checkSpacePermission(ctx, deps, tws.Table.SpaceID, auth.PermRead); err != nil {
+			return nil, err
+		}
+		res, err := deps.Tables.SearchLinkCandidates(ctx, in.ID, in.FieldID, in.Q, in.Limit, canViewSensitiveColumns(ctx, deps))
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		return &SearchLinkCandidatesOutput{Body: res}, nil
+	})
+
+	huma.Register(api, huma.Operation{
 		OperationID: "list-table-revisions",
 		Method:      http.MethodGet,
 		Path:        "/api/v1/tables/{id}/revisions",
-		Summary:     "List record change revisions for a table or specific record",
+		Summary:     "List record change revisions with actor display names and server-side sensitive stripping",
 		Tags:        []string{"Tables"},
 	}, func(ctx context.Context, in *ListTableRevisionsInput) (*ListTableRevisionsOutput, error) {
 		if deps.Tables == nil {
@@ -1049,7 +1339,7 @@ func registerTableRoutes(api huma.API, deps Dependencies, proposals *stagedPropo
 		if err := checkSpacePermission(ctx, deps, tws.Table.SpaceID, auth.PermRead); err != nil {
 			return nil, err
 		}
-		items, err := deps.Tables.ListRevisions(ctx, in.ID, strings.TrimSpace(in.RecordID), in.Limit)
+		items, err := deps.Tables.ListRevisionsFiltered(ctx, in.ID, strings.TrimSpace(in.RecordID), in.Limit, canViewSensitiveColumns(ctx, deps))
 		if err != nil {
 			return nil, mapErr(err)
 		}
@@ -1106,16 +1396,56 @@ func registerTableRoutes(api huma.API, deps Dependencies, proposals *stagedPropo
 			return nil, err
 		}
 		res, err := deps.Tables.AggregateRecords(ctx, in.ID, tables.AggregateInput{
-			GroupBy:          strings.TrimSpace(in.GroupBy),
-			Metric:           strings.TrimSpace(in.Metric),
-			MetricField:      strings.TrimSpace(in.MetricField),
-			CanViewSensitive: canViewSensitiveColumns(ctx, deps),
+			GroupBy:                strings.TrimSpace(in.GroupBy),
+			Metric:                 strings.TrimSpace(in.Metric),
+			MetricField:            strings.TrimSpace(in.MetricField),
+			IncludeColumnSummaries: in.IncludeColumnSummaries,
+			CanViewSensitive:       canViewSensitiveColumns(ctx, deps),
 		})
 		if err != nil {
 			return nil, mapErr(err)
 		}
 		return &AggregateTableOutput{Body: res}, nil
 	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "aggregate-table-records-advanced",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/tables/{id}/aggregate",
+		Summary:     "Compute filtered group-by buckets and multi-column footer summaries in one pass",
+		Tags:        []string{"Tables"},
+	}, func(ctx context.Context, in *AggregateTablePostInput) (*AggregateTableOutput, error) {
+		if deps.Tables == nil {
+			return nil, huma.NewError(http.StatusServiceUnavailable, "tables service requires PostgreSQL backend")
+		}
+		tws, err := deps.Tables.GetTableWithSchema(ctx, in.ID)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		if err := checkSpacePermission(ctx, deps, tws.Table.SpaceID, auth.PermRead); err != nil {
+			return nil, err
+		}
+		metric := strings.TrimSpace(in.Body.Metric)
+		if metric == "" {
+			metric = strings.TrimSpace(in.Body.AggFn)
+		}
+		res, err := deps.Tables.AggregateRecords(ctx, in.ID, tables.AggregateInput{
+			GroupBy:                strings.TrimSpace(in.Body.GroupBy),
+			Metric:                 metric,
+			MetricField:            strings.TrimSpace(in.Body.MetricField),
+			Filters:                in.Body.Filters,
+			FilterConjunction:      in.Body.FilterConjunction,
+			Search:                 in.Body.Search,
+			IncludeColumnSummaries: in.Body.IncludeColumnSummaries,
+			CanViewSensitive:       canViewSensitiveColumns(ctx, deps),
+		})
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		return &AggregateTableOutput{Body: res}, nil
+	})
+
+	registerTableAIRoutes(api, deps, proposals)
 }
 
 type CreateTableViewInput struct {
@@ -1174,11 +1504,92 @@ type ImportTableCSVOutput struct {
 	Body tables.ImportCSVResult
 }
 
+type UpdateTableRouteInput struct {
+	ID   string `path:"id"`
+	Body tables.UpdateTableInput
+}
+
+type TableOutput struct {
+	Body tables.Table
+}
+
+type TableViewPathInput struct {
+	ID     string `path:"id"`
+	ViewID string `path:"view_id"`
+}
+
+type UpdateTableViewRouteInput struct {
+	ID     string `path:"id"`
+	ViewID string `path:"view_id"`
+	Body   tables.UpdateViewInput
+}
+
+type ReorderTableFieldsInput struct {
+	ID   string `path:"id"`
+	Body struct {
+		FieldIDs []string `json:"field_ids" minItems:"1"`
+	}
+}
+
+type ReorderTableFieldsOutput struct {
+	Body struct {
+		Items []tables.Field `json:"items"`
+	}
+}
+
+type PreviewTableFormulaInput struct {
+	ID   string `path:"id"`
+	Body struct {
+		Expression  string `json:"expression"`
+		FieldKey    string `json:"field_key,omitempty"`
+		SampleLimit int    `json:"sample_limit,omitempty"`
+	}
+}
+
+type PreviewTableFormulaOutput struct {
+	Body tables.FormulaPreviewResult
+}
+
+type BulkTableRecordsRouteInput struct {
+	ID   string `path:"id"`
+	Body tables.BulkRecordsInput
+}
+
+type BulkTableRecordsOutput struct {
+	Body tables.BulkRecordsResult
+}
+
+type SearchLinkCandidatesInput struct {
+	ID      string `path:"id"`
+	FieldID string `query:"field_id"`
+	Q       string `query:"q"`
+	Limit   int    `query:"limit" default:"25"`
+}
+
+type SearchLinkCandidatesOutput struct {
+	Body tables.LinkCandidatesResult
+}
+
 type AggregateTableInput struct {
-	ID          string `path:"id"`
-	GroupBy     string `query:"group_by"`
-	Metric      string `query:"metric" default:"count"`
-	MetricField string `query:"metric_field"`
+	ID                     string `path:"id"`
+	GroupBy                string `query:"group_by"`
+	Metric                 string `query:"metric" default:"count"`
+	MetricField            string `query:"metric_field"`
+	IncludeColumnSummaries bool   `query:"include_column_summaries" default:"false"`
+}
+
+type AggregateTablePostInput struct {
+	ID   string `path:"id"`
+	Body struct {
+		Filters                []tables.QueryFilter `json:"filters,omitempty"`
+		FilterConjunction      string               `json:"filter_conjunction,omitempty"`
+		Search                 string               `json:"search,omitempty"`
+		GroupBy                string               `json:"group_by,omitempty"`
+		Metric                 string               `json:"metric,omitempty"`
+		AggFn                  string               `json:"agg_fn,omitempty"`
+		MetricField            string               `json:"metric_field,omitempty"`
+		IncludeColumnSummaries bool                 `json:"include_column_summaries,omitempty"`
+	}
 }
 
 type AggregateTableOutput struct {
@@ -1241,4 +1652,199 @@ func handleTableExportXLSX(deps Dependencies) http.HandlerFunc {
 			writeRawErr(w, err)
 		}
 	}
+}
+
+func handleTableImportPreview(deps Dependencies) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if deps.Tables == nil {
+			http.Error(w, "tables service unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		tableID := chi.URLParam(r, "id")
+		tws, err := deps.Tables.GetTableWithSchema(r.Context(), tableID)
+		if err != nil {
+			writeRawErr(w, err)
+			return
+		}
+		if permErr := checkSpacePermission(r.Context(), deps, tws.Table.SpaceID, auth.PermWrite); permErr != nil {
+			writeHumaOrPlainErr(w, permErr)
+			return
+		}
+
+		format, rawBytes, sheetName, parseErr := readImportPayloadFromRequest(r)
+		if parseErr != nil {
+			http.Error(w, parseErr.Error(), http.StatusBadRequest)
+			return
+		}
+
+		res, err := deps.Tables.PreviewImport(r.Context(), tableID, format, rawBytes, sheetName)
+		if err != nil {
+			writeRawErr(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(res)
+	}
+}
+
+func handleTableImportCommit(deps Dependencies, proposals *stagedProposalCache) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if deps.Tables == nil {
+			http.Error(w, "tables service unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		tableID := chi.URLParam(r, "id")
+		tws, err := deps.Tables.GetTableWithSchema(r.Context(), tableID)
+		if err != nil {
+			writeRawErr(w, err)
+			return
+		}
+		if permErr := checkSpacePermission(r.Context(), deps, tws.Table.SpaceID, auth.PermWrite); permErr != nil {
+			writeHumaOrPlainErr(w, permErr)
+			return
+		}
+
+		commitIn, parseErr := readImportCommitFromRequest(r)
+		if parseErr != nil {
+			http.Error(w, parseErr.Error(), http.StatusBadRequest)
+			return
+		}
+
+		actor := currentTableActor(r.Context())
+		actor.Type = tables.ActorImport
+		res, err := deps.Tables.CommitImport(r.Context(), tableID, actor, commitIn)
+		if err != nil {
+			writeRawErr(w, err)
+			return
+		}
+
+		if commitIn.StageOnly && res.StagedProposal != nil {
+			prop := *res.StagedProposal
+			stagedRows := make([]tables.BatchRowInput, 0, len(prop.Rows))
+			for _, pr := range prop.Rows {
+				stagedRows = append(stagedRows, tables.BatchRowInput{
+					RecordID:    pr.RecordID,
+					Data:        pr.AfterData,
+					CellSources: pr.CellSources,
+				})
+			}
+			persistStagedProposal(r.Context(), deps, proposals, tws.Table, prop, stagedRows, "智能导入预审批次", "import_wizard", currentUserID(r.Context()))
+			tables.StripSensitiveProposal(tws.Fields, res.StagedProposal, canViewSensitiveColumns(r.Context(), deps))
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(res)
+	}
+}
+
+func readImportPayloadFromRequest(r *http.Request) (format string, rawBytes []byte, sheetName string, err error) {
+	ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+	if strings.HasPrefix(ct, "multipart/form-data") {
+		if err := r.ParseMultipartForm(12 << 20); err != nil {
+			return "", nil, "", fmt.Errorf("parse multipart form: %w", err)
+		}
+		sheetName = strings.TrimSpace(r.FormValue("sheet_name"))
+		format = strings.TrimSpace(r.FormValue("format"))
+		if file, hdr, fErr := r.FormFile("file"); fErr == nil {
+			defer func() { _ = file.Close() }()
+			if format == "" && strings.HasSuffix(strings.ToLower(hdr.Filename), ".xlsx") {
+				format = "xlsx"
+			}
+			rawBytes, err = io.ReadAll(io.LimitReader(file, (10<<20)+1))
+			if err != nil {
+				return "", nil, "", fmt.Errorf("read uploaded file: %w", err)
+			}
+			return format, rawBytes, sheetName, nil
+		}
+		if csvStr := r.FormValue("csv"); strings.TrimSpace(csvStr) != "" {
+			return "csv", []byte(csvStr), sheetName, nil
+		}
+		return "", nil, "", fmt.Errorf("missing file or csv field in multipart payload")
+	}
+
+	var body struct {
+		CSV       string `json:"csv"`
+		Format    string `json:"format"`
+		SheetName string `json:"sheet_name"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 11<<20)).Decode(&body); err != nil {
+		return "", nil, "", fmt.Errorf("invalid json payload: %w", err)
+	}
+	if strings.TrimSpace(body.CSV) == "" {
+		return "", nil, "", fmt.Errorf("csv content is required")
+	}
+	if body.Format == "" {
+		body.Format = "csv"
+	}
+	return body.Format, []byte(body.CSV), strings.TrimSpace(body.SheetName), nil
+}
+
+func readImportCommitFromRequest(r *http.Request) (tables.ImportCommitInput, error) {
+	ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+	if strings.HasPrefix(ct, "multipart/form-data") {
+		if err := r.ParseMultipartForm(12 << 20); err != nil {
+			return tables.ImportCommitInput{}, fmt.Errorf("parse multipart form: %w", err)
+		}
+		in := tables.ImportCommitInput{
+			Format:          strings.TrimSpace(r.FormValue("format")),
+			SheetName:       strings.TrimSpace(r.FormValue("sheet_name")),
+			UpsertKeyField:  strings.TrimSpace(r.FormValue("upsert_key_field")),
+			SkipInvalidRows: strings.EqualFold(strings.TrimSpace(r.FormValue("skip_invalid_rows")), "true"),
+			StageOnly:       strings.EqualFold(strings.TrimSpace(r.FormValue("stage_only")), "true"),
+		}
+		if rawMap := strings.TrimSpace(r.FormValue("column_mapping")); rawMap != "" {
+			var cm map[string]string
+			if err := json.Unmarshal([]byte(rawMap), &cm); err != nil {
+				return tables.ImportCommitInput{}, fmt.Errorf("invalid column_mapping json: %w", err)
+			}
+			in.ColumnMapping = cm
+		}
+		if file, hdr, fErr := r.FormFile("file"); fErr == nil {
+			defer func() { _ = file.Close() }()
+			if in.Format == "" && strings.HasSuffix(strings.ToLower(hdr.Filename), ".xlsx") {
+				in.Format = "xlsx"
+			}
+			data, err := io.ReadAll(io.LimitReader(file, (10<<20)+1))
+			if err != nil {
+				return tables.ImportCommitInput{}, fmt.Errorf("read uploaded file: %w", err)
+			}
+			in.RawBytes = data
+			return in, nil
+		}
+		if csvStr := r.FormValue("csv"); strings.TrimSpace(csvStr) != "" {
+			in.Format = "csv"
+			in.RawBytes = []byte(csvStr)
+			return in, nil
+		}
+		return tables.ImportCommitInput{}, fmt.Errorf("missing file or csv in multipart payload")
+	}
+
+	var body struct {
+		CSV             string            `json:"csv"`
+		Format          string            `json:"format"`
+		SheetName       string            `json:"sheet_name"`
+		ColumnMapping   map[string]string `json:"column_mapping"`
+		UpsertKeyField  string            `json:"upsert_key_field"`
+		SkipInvalidRows bool              `json:"skip_invalid_rows"`
+		StageOnly       bool              `json:"stage_only"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 11<<20)).Decode(&body); err != nil {
+		return tables.ImportCommitInput{}, fmt.Errorf("invalid json payload: %w", err)
+	}
+	if strings.TrimSpace(body.CSV) == "" {
+		return tables.ImportCommitInput{}, fmt.Errorf("csv content is required")
+	}
+	if body.Format == "" {
+		body.Format = "csv"
+	}
+	return tables.ImportCommitInput{
+		Format:          body.Format,
+		RawBytes:        []byte(body.CSV),
+		SheetName:       strings.TrimSpace(body.SheetName),
+		ColumnMapping:   body.ColumnMapping,
+		UpsertKeyField:  strings.TrimSpace(body.UpsertKeyField),
+		SkipInvalidRows: body.SkipInvalidRows,
+		StageOnly:       body.StageOnly,
+	}, nil
 }

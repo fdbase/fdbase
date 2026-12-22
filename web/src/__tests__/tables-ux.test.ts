@@ -2,14 +2,17 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+  applyFieldVisibilityAndOrder,
   buildCsvFromRecords,
   clamp01,
   classifyCellAnomaly,
+  computeLocalColumnSummary,
   countRecordAnomalies,
   deriveIdentifierFromName,
   extractSourceTitle,
   filterDiffRowsForReview,
   filterRecordsForReview,
+  getFilterOperatorsForField,
   getRecordFieldValue,
   getRowAnomalyLevel,
   hasSourceAnchor,
@@ -17,11 +20,24 @@ import {
   isLowMarginValue,
   isValidFieldKey,
   isValidTableSlug,
+  isViewConfigDirty,
   normalizeBBox,
+  normalizeGridSelection,
+  parseSpreadsheetClipboard,
+  parseTableViewConfig,
   resolveInlineEditKeyAction,
   resolveSourceRelPath,
+  serializeCellsToTsv,
+  serializeTableViewConfig,
   shouldIgnoreEnterForIME,
+  toServerQueryFilters,
 } from "../lib/tables-ux.ts";
+import {
+  extractFriendlySourceName,
+  localizeBilingualLabel,
+  normalizeSelectChoices,
+  resolveSelectChoice,
+} from "../components/tables/table-format.ts";
 import type { TableField, TableRecord } from "../types.ts";
 
 const sampleFields: TableField[] = [
@@ -368,5 +384,130 @@ describe("tables-ux: Chinese IME composition guard", () => {
       "cancel",
     );
     assert.equal(resolveInlineEditKeyAction({ key: "a", isComposing: false }, false), "ignore");
+  });
+});
+
+describe("tables-ux: 100x select value/label, clipboard TSV, view config, filters & summaries", () => {
+  it("resolves object choices by value or bilingual label and preserves Tone colors (P0 Kanban fix)", () => {
+    const statusField: TableField = {
+      id: "f-status",
+      field_key: "status",
+      name: "Status / 审批状态",
+      type: "single_select",
+      options: {
+        choices: [
+          { value: "draft", label: "Draft / 草稿", color: "sand" },
+          { value: "pending_approval", label: "Pending Approval / 待特批", color: "amber" },
+          { value: "approved", label: "Approved / 已批准", color: "green" },
+        ],
+      },
+    };
+    const choices = normalizeSelectChoices(statusField);
+    assert.equal(choices.length, 3);
+    assert.equal(choices[0]?.value, "draft");
+    assert.equal(choices[0]?.color, "sand");
+
+    const zhDraft = resolveSelectChoice(statusField, "draft", "zh-CN");
+    assert.equal(zhDraft?.value, "draft");
+    assert.equal(zhDraft?.displayLabel, "草稿");
+    assert.equal(zhDraft?.color, "sand");
+
+    const enPending = resolveSelectChoice(statusField, "pending_approval", "en");
+    assert.equal(enPending?.displayLabel, "Pending Approval");
+    assert.equal(enPending?.color, "amber");
+
+    // Legacy label stored in record still maps cleanly back to canonical value
+    const byLabel = resolveSelectChoice(statusField, "Draft / 草稿", "zh-CN");
+    assert.equal(byLabel?.value, "draft");
+    assert.equal(localizeBilingualLabel("USD/CNY", "zh-CN"), "USD/CNY");
+  });
+
+  it("never exposes bare 36-char UUIDs in friendly source names", () => {
+    const uuid = "8924acb4-6048-4260-9270-34a1602f70c6";
+    assert.equal(extractSourceTitle({ file_id: uuid }), "");
+    assert.equal(extractFriendlySourceName({ file_id: uuid }, "zh-CN"), "溯源文档");
+    assert.equal(
+      extractFriendlySourceName(
+        { file_id: uuid, source_uri: "fdb://trade/file/quotes/eu-rfq-2026.pdf" },
+        "zh-CN",
+      ),
+      "eu-rfq-2026.pdf",
+    );
+  });
+
+  it("parses and serializes Excel/Feishu multi-cell TSV clipboards safely", () => {
+    const parsed = parseSpreadsheetClipboard('SKU-1\t120\n"ACME\nCorp"\t"88\t99"\n');
+    assert.deepEqual(parsed, [
+      ["SKU-1", "120"],
+      ["ACME\nCorp", "88\t99"],
+    ]);
+    const tsv = serializeCellsToTsv(parsed);
+    assert.deepEqual(parseSpreadsheetClipboard(tsv), parsed);
+    assert.deepEqual(normalizeGridSelection({ startRow: 3, startCol: 4, endRow: 1, endCol: 2 }), {
+      minRow: 1,
+      maxRow: 3,
+      minCol: 2,
+      maxCol: 4,
+    });
+  });
+
+  it("roundtrips view config, detects dirty state, orders/hides fields, and builds server filters", () => {
+    const raw = {
+      filters: [{ field: "quote_usd", op: "gte", value: "100" }],
+      filter_conjunction: "or",
+      sorts: [{ field: "quote_usd", dir: "desc" }],
+      hidden_fields: ["sku"],
+      field_order: ["gross_margin", "quote_usd", "sku"],
+      column_widths: { quote_usd: 210 },
+      row_density: "compact",
+      freeze_primary: false,
+      summaries: { quote_usd: "sum" },
+      kanban: { group_field: "status", summary_field: "quote_usd", hide_empty: true },
+    };
+    const parsed = parseTableViewConfig(raw);
+    assert.equal(isViewConfigDirty(raw, parsed), false);
+    assert.equal(isViewConfigDirty(raw, { ...parsed, row_density: "spacious" }), true);
+    const serialized = serializeTableViewConfig(parsed);
+    assert.equal(serialized.row_density, "compact");
+
+    const { orderedAll, visible } = applyFieldVisibilityAndOrder(
+      sampleFields,
+      parsed.field_order,
+      parsed.hidden_fields,
+    );
+    assert.deepEqual(
+      orderedAll.map((f) => f.field_key),
+      ["gross_margin", "quote_usd", "sku"],
+    );
+    assert.deepEqual(
+      visible.map((f) => f.field_key),
+      ["gross_margin", "quote_usd"],
+    );
+
+    const fieldMap = new Map(sampleFields.map((f) => [f.field_key, f]));
+    assert.equal(getFilterOperatorsForField(sampleFields[1]!).includes("gte"), true);
+    const srvFilters = toServerQueryFilters(
+      [
+        { id: "1", field: "quote_usd", op: "gte", value: "$100" },
+        { id: "2", field: "sku", op: "is_not_empty", value: "" },
+        { id: "3", field: "sku", op: "contains", value: "   " }, // skipped incomplete
+      ],
+      fieldMap,
+    );
+    assert.deepEqual(srvFilters, [
+      { field: "quote_usd", op: "gte", value: 100 },
+      { field: "sku", op: "is_not_empty" },
+    ]);
+  });
+
+  it("computes accurate local column summaries for numeric and currency fields", () => {
+    const sum = computeLocalColumnSummary(sampleFields[1]!, sampleRecords);
+    assert.equal(sum.count, 3);
+    assert.equal(sum.non_empty_count, 3);
+    assert.equal(sum.empty_count, 0);
+    assert.equal(sum.percent_filled, 100);
+    assert.equal(sum.sum, 120 + 88 + 95);
+    assert.equal(sum.min, 88);
+    assert.equal(sum.max, 120);
   });
 });

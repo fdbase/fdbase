@@ -1,16 +1,11 @@
-import { History, LocateFixed, RotateCcw } from "lucide-react";
+import { ArrowRight, Check, Cpu, History, LocateFixed, Pencil, RotateCcw } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { isAbortError } from "@/api";
-
-import {
-  ToneDiffViewer,
-  type ToneDiffHunk,
-  type ToneDiffLine,
-} from "@/components/tone/diff-viewer";
 import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
+import { ToneCheckbox } from "@/components/ui/checkbox";
 import { ToneCollapsible } from "@/components/ui/collapsible";
 import { ToneConfirmDialog } from "@/components/ui/confirm-dialog";
 import { ToneEmptyState } from "@/components/ui/empty-state";
@@ -21,12 +16,20 @@ import { ToneSkeleton } from "@/components/ui/skeleton";
 import { ToneSwitch } from "@/components/ui/switch";
 import { ToneTabs } from "@/components/ui/tabs";
 import { ToneTimeline, type ToneTimelineItem } from "@/components/ui/timeline";
-import { apiData, type TableRevisionItem } from "@/lib/api-data";
+import { apiData, type TableRevisionItem, useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
-import { useDataT } from "@/lib/api-data";
-import { type AnomalyLevel, hasSourceAnchor, resolveSourceRelPath } from "@/lib/tables-ux";
+import { type AnomalyLevel, hasSourceAnchor } from "@/lib/tables-ux";
 import { toneCn } from "@/lib/tone-cn";
-import type { BatchDiffCell, BatchProposeResponse, CellSource, TableField } from "@/types";
+import type {
+  BatchDiffCell,
+  BatchProposeResponse,
+  CellSource,
+  TableField,
+  TableRecord,
+} from "@/types";
+import { TableCellDisplay } from "./table-cells";
+import { extractFriendlySourceName, formatCellValue, isFormulaField } from "./table-format";
+import { TableFieldEditor } from "./TableFieldEditor";
 
 export interface NormalizedDiffRow {
   key: string;
@@ -48,14 +51,18 @@ export interface LiveSourceCellItem {
   anomalyReason?: string;
 }
 
-interface TablesDiffSheetProps {
+export type StagedBatchWithMeta = BatchProposeResponse & {
+  extract_mode?: string;
+};
+
+export interface TablesDiffSheetProps {
   open: boolean;
   tableId: string;
   onClose: () => void;
   exceptionOnly: boolean;
   onChangeExceptionOnly: (next: boolean) => void;
-  stagedBatch: BatchProposeResponse | null;
-  pendingBatches?: BatchProposeResponse[];
+  stagedBatch: StagedBatchWithMeta | null;
+  pendingBatches?: StagedBatchWithMeta[];
   onSelectBatch?: (batchId: string) => void;
   allDiffRows: NormalizedDiffRow[];
   visibleDiffRows: NormalizedDiffRow[];
@@ -68,8 +75,12 @@ interface TablesDiffSheetProps {
   undoingBatch: boolean;
   error?: string | null;
   onDismissError?: () => void;
+  onOpenAiExtract?: () => void;
   onDiscardBatch: () => void | Promise<void>;
-  onCommitSelected: (acceptedRowKeys: ReadonlySet<string>) => Promise<void>;
+  onCommitSelected: (
+    acceptedRowKeys: ReadonlySet<string>,
+    cellOverrides?: ReadonlyMap<string, Record<string, unknown>>,
+  ) => Promise<void>;
   onUndoBatch: (batchId: string) => Promise<boolean | void>;
   onOpenSourceInspector: (params: {
     rowLabel: string;
@@ -79,6 +90,29 @@ interface TablesDiffSheetProps {
     anomalyLevel: AnomalyLevel;
     anomalyReason?: string;
   }) => void;
+}
+
+const EMPTY_RECORD_STUB = {
+  id: "",
+  auto_number: 0,
+  data: {},
+  data_version: 0,
+} as TableRecord;
+
+function formatCompactValue(field: TableField | undefined, val: unknown, locale: string): string {
+  if (val === undefined || val === null || val === "") return "—";
+  if (field) return formatCellValue(field, val, EMPTY_RECORD_STUB, locale);
+  if (Array.isArray(val)) return val.map((v) => String(v ?? "")).join(", ") || "—";
+  return typeof val === "object" ? JSON.stringify(val) : String(val);
+}
+
+interface GroupedRevisionBatch {
+  id: string;
+  batchId?: string;
+  actorType: string;
+  actorName?: string;
+  createdAt: string;
+  items: TableRevisionItem[];
 }
 
 export function TablesDiffSheet({
@@ -101,12 +135,13 @@ export function TablesDiffSheet({
   undoingBatch,
   error,
   onDismissError,
+  onOpenAiExtract,
   onDiscardBatch,
   onCommitSelected,
   onUndoBatch,
   onOpenSourceInspector,
 }: TablesDiffSheetProps) {
-  const { toneLocale, t } = useI18n();
+  const { locale, toneLocale, t } = useI18n();
   const td = useDataT();
 
   const batchId = stagedBatch?.batch_id ?? "";
@@ -115,10 +150,11 @@ export function TablesDiffSheet({
     batchId: "",
     keys: new Set(),
   });
-  const [pendingState, setPendingState] = useState<{ batchId: string; keys: Set<string> }>({
-    batchId: "",
-    keys: new Set(),
-  });
+  const [overrideState, setOverrideState] = useState<{
+    batchId: string;
+    map: Map<string, Record<string, unknown>>;
+  }>({ batchId: "", map: new Map() });
+  const [editingCellId, setEditingCellId] = useState<string | null>(null);
   const [discardConfirmOpen, setDiscardConfirmOpen] = useState(false);
   const [pendingUndoBatchId, setPendingUndoBatchId] = useState<string | null>(null);
   const [activeUndoingBatchId, setActiveUndoingBatchId] = useState<string | null>(null);
@@ -127,9 +163,13 @@ export function TablesDiffSheet({
     () => (rejectedState.batchId === batchId ? rejectedState.keys : new Set<string>()),
     [batchId, rejectedState],
   );
-  const pendingDecisionKeys = useMemo(
-    () => (pendingState.batchId === batchId ? pendingState.keys : new Set<string>()),
-    [batchId, pendingState],
+
+  const cellOverrides = useMemo(
+    () =>
+      overrideState.batchId === batchId
+        ? overrideState.map
+        : new Map<string, Record<string, unknown>>(),
+    [batchId, overrideState],
   );
 
   const [revisions, setRevisions] = useState<TableRevisionItem[]>([]);
@@ -172,7 +212,6 @@ export function TablesDiffSheet({
     };
   }, [activeRevKey, tableId]);
 
-  // Compute accepted rows across the FULL staged batch so exception-only view never silently drops clean rows.
   const acceptedKeys = useMemo(() => {
     const out = new Set<string>();
     for (const row of allDiffRows) {
@@ -180,6 +219,7 @@ export function TablesDiffSheet({
     }
     return out;
   }, [allDiffRows, rejectedKeys]);
+
   const selectedCount = acceptedKeys.size;
   const visibleRowKeys = useMemo(
     () => new Set(visibleDiffRows.map((row) => row.key)),
@@ -193,27 +233,48 @@ export function TablesDiffSheet({
     return count;
   }, [acceptedKeys, visibleRowKeys]);
 
-  function handleHunkDecision(hunkId: string, decision: "accepted" | "rejected" | "pending") {
+  const allVisibleAccepted =
+    visibleDiffRows.length > 0 && visibleDiffRows.every((r) => !rejectedKeys.has(r.key));
+
+  const rowActionCounts = useMemo(() => {
+    let inserts = 0;
+    let updates = 0;
+    for (const row of allDiffRows) {
+      if (row.action === "insert" || row.action === "create") inserts += 1;
+      else updates += 1;
+    }
+    return { inserts, updates };
+  }, [allDiffRows]);
+
+  function toggleRowAccepted(rowKey: string, checked: boolean) {
     setRejectedState((prev) => {
       const base = prev.batchId === batchId ? prev.keys : new Set<string>();
       const next = new Set(base);
-      if (decision === "rejected") next.add(hunkId);
-      else next.delete(hunkId);
-      return { batchId, keys: next };
-    });
-    setPendingState((prev) => {
-      const base = prev.batchId === batchId ? prev.keys : new Set<string>();
-      const next = new Set(base);
-      if (decision === "pending") next.add(hunkId);
-      else next.delete(hunkId);
+      if (checked) next.delete(rowKey);
+      else next.add(rowKey);
       return { batchId, keys: next };
     });
   }
 
-  function formatRawDiffValue(val: unknown): string {
-    if (val === undefined || val === null) return "—";
-    if (Array.isArray(val)) return val.map((v) => String(v ?? "")).join(", ") || "—";
-    return typeof val === "object" ? JSON.stringify(val) : String(val);
+  function toggleAllVisible(checked: boolean) {
+    setRejectedState((prev) => {
+      const base = prev.batchId === batchId ? prev.keys : new Set<string>();
+      const next = new Set(base);
+      for (const row of visibleDiffRows) {
+        if (checked) next.delete(row.key);
+        else next.add(row.key);
+      }
+      return { batchId, keys: next };
+    });
+  }
+
+  function updateCellOverride(rowKey: string, fieldKey: string, nextVal: unknown) {
+    setOverrideState((prev) => {
+      const nextMap = new Map(prev.batchId === batchId ? prev.map : []);
+      const rowPatch = { ...nextMap.get(rowKey), [fieldKey]: nextVal };
+      nextMap.set(rowKey, rowPatch);
+      return { batchId, map: nextMap };
+    });
   }
 
   async function runUndoConfirmed(targetBatchId: string) {
@@ -229,45 +290,7 @@ export function TablesDiffSheet({
     }
   }
 
-  const stagedDiffHunks = useMemo<ToneDiffHunk[]>(() => {
-    return visibleDiffRows.map((row) => {
-      const lines: ToneDiffLine[] = [];
-      const isInsert = row.action === "insert" || row.action === "create";
-      const actionLabel = isInsert
-        ? td("tables.ext.diffActionInsert")
-        : td("tables.ext.diffActionUpdate");
-      let lineNum = 1;
-      for (const cell of row.cells) {
-        const field = fieldMap.get(cell.field_key);
-        const label = field?.name || cell.field_key;
-        if (!isInsert) {
-          lines.push({
-            kind: "del",
-            oldLine: lineNum,
-            content: `${label}: ${formatRawDiffValue(cell.before)}`,
-          });
-        }
-        lines.push({
-          kind: "add",
-          newLine: lineNum,
-          content: `${label}: ${formatRawDiffValue(cell.after)}`,
-        });
-        lineNum += 1;
-      }
-      const decision: ToneDiffHunk["decision"] = rejectedKeys.has(row.key)
-        ? "rejected"
-        : pendingDecisionKeys.has(row.key)
-          ? "pending"
-          : "accepted";
-      return {
-        id: row.key,
-        header: `${row.rowLabel} · ${actionLabel}`,
-        lines,
-        decision,
-      };
-    });
-  }, [fieldMap, pendingDecisionKeys, rejectedKeys, td, visibleDiffRows]);
-
+  // Group revisions by batch_id so a multi-row AI/import batch renders as one clean entry with a single Undo button
   const revisionTimelineItems = useMemo<ToneTimelineItem[]>(() => {
     const actorLabelFor = (actorType?: string) => {
       switch (actorType) {
@@ -283,93 +306,178 @@ export function TablesDiffSheet({
           return td("tables.ext.actorUser");
       }
     };
-    return revisions.map((rev) => {
-      const revKey = String(rev.id);
-      const batchIdStr = rev.batch_id ? String(rev.batch_id) : "";
-      const changedKeys = Array.from(
-        new Set([...Object.keys(rev.before_diff ?? {}), ...Object.keys(rev.after_diff ?? {})]),
-      );
-      const oldCode = changedKeys
-        .map((k) => {
-          const field = fieldMap.get(k);
-          return `${field?.name || k}: ${formatRawDiffValue(rev.before_diff?.[k])}`;
-        })
-        .join("\n");
-      const newCode = changedKeys
-        .map((k) => {
-          const field = fieldMap.get(k);
-          return `${field?.name || k}: ${formatRawDiffValue(rev.after_diff?.[k])}`;
-        })
-        .join("\n");
 
-      const recNum = recordNumberMap?.get(String(rev.record_id));
-      const recLabel =
-        recNum !== undefined ? `#${recNum}` : `rec:${String(rev.record_id).slice(0, 8)}`;
+    const grouped: GroupedRevisionBatch[] = [];
+    const batchGroupMap = new Map<string, GroupedRevisionBatch>();
+
+    for (const rev of revisions) {
+      const bId = rev.batch_id ? String(rev.batch_id).trim() : "";
+      if (bId) {
+        const existing = batchGroupMap.get(bId);
+        if (existing) {
+          existing.items.push(rev);
+          continue;
+        }
+        const entry: GroupedRevisionBatch = {
+          id: `batch-${bId}`,
+          batchId: bId,
+          actorType: rev.actor_type,
+          actorName: rev.actor_name,
+          createdAt: rev.created_at,
+          items: [rev],
+        };
+        batchGroupMap.set(bId, entry);
+        grouped.push(entry);
+      } else {
+        grouped.push({
+          id: `rev-${rev.id}`,
+          actorType: rev.actor_type,
+          actorName: rev.actor_name,
+          createdAt: rev.created_at,
+          items: [rev],
+        });
+      }
+    }
+
+    return grouped.map((group) => {
+      const first = group.items[0]!;
+      const actorBadgeTone = group.actorType === "agent" ? "ai" : "neutral";
+      const actorTitle = group.actorName?.trim() || actorLabelFor(group.actorType);
+      const recordIds = Array.from(new Set(group.items.map((i) => String(i.record_id))));
+      const recSummary =
+        recordIds.length === 1
+          ? (() => {
+              const num = recordNumberMap?.get(recordIds[0]!);
+              return num !== undefined
+                ? `#${num} · v${first.data_version}`
+                : `v${first.data_version}`;
+            })()
+          : t("tables.diff.batchRecordsCount", { count: recordIds.length });
 
       return {
-        id: revKey,
-        title: `#${revKey} · v${rev.data_version}`,
-        time: rev.created_at
-          ? new Date(rev.created_at).toLocaleString(toneLocale === "zh" ? "zh-CN" : "en-US")
+        id: group.id,
+        title: `${actorTitle} · ${recSummary}`,
+        time: group.createdAt
+          ? new Date(group.createdAt).toLocaleString(toneLocale === "zh" ? "zh-CN" : "en-US")
           : "",
         icon: <History size={12} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />,
-        badge: <ToneBadge tone="neutral">{actorLabelFor(rev.actor_type)}</ToneBadge>,
-        detail: `${recLabel}${batchIdStr ? ` · ${batchIdStr.slice(0, 10)}` : ""}`,
+        badge: <ToneBadge tone={actorBadgeTone}>{actorLabelFor(group.actorType)}</ToneBadge>,
         meta: (
           <div className="space-y-2">
-            {batchIdStr && (
+            {group.batchId && (
               <div>
                 <ToneButton
                   variant="secondary"
                   size="xs"
-                  loading={undoingBatch && activeUndoingBatchId === batchIdStr}
+                  loading={undoingBatch && activeUndoingBatchId === group.batchId}
                   disabled={undoingBatch}
-                  onClick={() => setPendingUndoBatchId(batchIdStr)}
+                  onClick={() => setPendingUndoBatchId(group.batchId!)}
                 >
                   <RotateCcw
                     className="h-3 w-3"
                     strokeWidth={TONE_ICON_STROKE}
                     absoluteStrokeWidth
                   />
-                  {t("tables.undoAction")}
+                  {t("tables.diff.undoBatch")}
                 </ToneButton>
               </div>
             )}
-            {changedKeys.length > 0 && (
-              <ToneCollapsible
-                trigger={
-                  <span className="font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
-                    {changedKeys
-                      .slice(0, 3)
-                      .map((k) => fieldMap.get(k)?.name || k)
-                      .join(", ")}
-                    {changedKeys.length > 3 ? ` +${changedKeys.length - 3}` : ""}
-                  </span>
-                }
-              >
-                <ToneDiffViewer
-                  filename={`#${revKey}`}
-                  oldCode={oldCode}
-                  newCode={newCode}
-                  collapseThreshold={0}
-                  locale={toneLocale}
-                  className="mt-1.5"
-                />
-              </ToneCollapsible>
-            )}
+            <ToneCollapsible
+              defaultOpen={
+                group.items.length === 1 && Object.keys(first.after_diff ?? {}).length <= 3
+              }
+              trigger={
+                <span className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
+                  {group.items
+                    .flatMap((rev) =>
+                      Array.from(
+                        new Set([
+                          ...Object.keys(rev.before_diff ?? {}),
+                          ...Object.keys(rev.after_diff ?? {}),
+                        ]),
+                      ),
+                    )
+                    .filter((k, idx, arr) => arr.indexOf(k) === idx)
+                    .slice(0, 4)
+                    .map((k) => fieldMap.get(k)?.name || k)
+                    .join("、")}
+                </span>
+              }
+            >
+              <div className="mt-1.5 space-y-2 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)]/50 p-2.5 text-[length:var(--tone-text-xs)]">
+                {group.items.map((rev) => {
+                  const recNum = recordNumberMap?.get(String(rev.record_id));
+                  const changedKeys = Array.from(
+                    new Set([
+                      ...Object.keys(rev.before_diff ?? {}),
+                      ...Object.keys(rev.after_diff ?? {}),
+                    ]),
+                  );
+                  return (
+                    <div key={rev.id} className="space-y-1">
+                      {group.items.length > 1 && (
+                        <div className="tone-tabular font-mono font-medium text-[var(--tone-ink-muted)]">
+                          {recNum !== undefined ? `#${recNum}` : `v${rev.data_version}`}
+                        </div>
+                      )}
+                      {changedKeys.map((fk) => {
+                        const field = fieldMap.get(fk);
+                        const beforeTxt = formatCompactValue(field, rev.before_diff?.[fk], locale);
+                        const afterTxt = formatCompactValue(field, rev.after_diff?.[fk], locale);
+                        return (
+                          <div
+                            key={`${rev.id}:${fk}`}
+                            className="flex flex-wrap items-baseline justify-between gap-2"
+                          >
+                            <span className="text-[var(--tone-ink-muted)]">
+                              {field?.name || fk}
+                            </span>
+                            <span className="tone-tabular inline-flex flex-wrap items-center gap-1.5">
+                              {beforeTxt !== "—" && (
+                                <>
+                                  <span className="text-[var(--tone-ink-faint)] line-through">
+                                    {beforeTxt}
+                                  </span>
+                                  <ArrowRight
+                                    className="h-3 w-3 text-[var(--tone-ink-faint)]"
+                                    strokeWidth={TONE_ICON_STROKE}
+                                    absoluteStrokeWidth
+                                  />
+                                </>
+                              )}
+                              <span className="font-medium text-[var(--tone-ink)]">{afterTxt}</span>
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })}
+              </div>
+            </ToneCollapsible>
           </div>
         ),
       };
     });
-  }, [activeUndoingBatchId, fieldMap, recordNumberMap, revisions, t, td, toneLocale, undoingBatch]);
+  }, [
+    activeUndoingBatchId,
+    fieldMap,
+    locale,
+    recordNumberMap,
+    revisions,
+    t,
+    td,
+    toneLocale,
+    undoingBatch,
+  ]);
 
   const batchOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
     () =>
       pendingBatches.map((b, idx) => ({
         value: b.batch_id,
-        label: b.summary_text || `#${idx + 1} · ${b.batch_id.slice(0, 10)}`,
+        label: b.summary_text || `${t("tables.aiDiffBtn")} #${idx + 1}`,
       })),
-    [pendingBatches],
+    [pendingBatches, t],
   );
 
   const summaryText =
@@ -381,6 +489,8 @@ export function TablesDiffSheet({
     [exceptionOnly, liveSourceCells],
   );
 
+  const isFallbackExtract = stagedBatch?.extract_mode === "heuristic_fallback";
+
   return (
     <>
       <ToneSheet
@@ -390,7 +500,7 @@ export function TablesDiffSheet({
         side="right"
         title={t("tables.diffSheetTitle")}
         locale={toneLocale}
-        className="max-w-xl"
+        className="max-w-2xl"
         footer={
           <>
             {lastCommittedBatch && (
@@ -409,6 +519,7 @@ export function TablesDiffSheet({
                 {undoingBatch ? t("tables.undoing") : t("tables.undoAction")}
               </ToneButton>
             )}
+            <div className="flex-1" />
             {stagedBatch && activeTab === "diff" && (
               <>
                 <ToneButton
@@ -424,7 +535,12 @@ export function TablesDiffSheet({
                   size="sm"
                   loading={committingBatch}
                   disabled={selectedCount === 0}
-                  onClick={() => void onCommitSelected(acceptedKeys)}
+                  onClick={() =>
+                    void onCommitSelected(
+                      acceptedKeys,
+                      cellOverrides.size > 0 ? cellOverrides : undefined,
+                    )
+                  }
                   className="tone-tabular"
                 >
                   {committingBatch
@@ -460,13 +576,21 @@ export function TablesDiffSheet({
               ]}
             />
 
-            {activeTab === "diff" && (
-              <ToneSwitch
-                checked={exceptionOnly}
-                onCheckedChange={onChangeExceptionOnly}
-                label={t("tables.exceptionOnly")}
-              />
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {activeTab === "diff" && onOpenAiExtract && stagedBatch && (
+                <ToneButton variant="secondary" size="xs" onClick={onOpenAiExtract}>
+                  <Cpu className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+                  {t("tables.diff.newExtract")}
+                </ToneButton>
+              )}
+              {activeTab === "diff" && (
+                <ToneSwitch
+                  checked={exceptionOnly}
+                  onCheckedChange={onChangeExceptionOnly}
+                  label={t("tables.exceptionOnly")}
+                />
+              )}
+            </div>
           </div>
 
           {activeTab === "revisions" ? (
@@ -511,6 +635,10 @@ export function TablesDiffSheet({
                 />
               )}
 
+              {isFallbackExtract && (
+                <ToneAlert tone="warning">{t("tables.extract.fallbackNotice")}</ToneAlert>
+              )}
+
               {exceptionOnly && hiddenAcceptedCount > 0 && (
                 <ToneAlert tone="info">
                   <span className="tone-tabular">
@@ -522,16 +650,28 @@ export function TablesDiffSheet({
                 </ToneAlert>
               )}
 
-              {summaryText && (
-                <p className="tn-prose-cjk text-[length:var(--tone-text-sm)] text-[var(--tone-ink-secondary)]">
-                  {summaryText}
-                </p>
-              )}
+              {/* Business-friendly proposal summary bar (no raw UUID / no git +12 -4) */}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)]/60 px-3 py-2 text-[length:var(--tone-text-xs)]">
+                <div className="flex flex-wrap items-center gap-2">
+                  {rowActionCounts.inserts > 0 && (
+                    <ToneBadge tone="success" className="tone-tabular">
+                      {t("tables.diff.summaryInsert", { count: rowActionCounts.inserts })}
+                    </ToneBadge>
+                  )}
+                  {rowActionCounts.updates > 0 && (
+                    <ToneBadge tone="info" className="tone-tabular">
+                      {t("tables.diff.summaryUpdate", { count: rowActionCounts.updates })}
+                    </ToneBadge>
+                  )}
+                  {stagedBatch.extract_mode && (
+                    <ToneBadge tone={isFallbackExtract ? "warning" : "ai"}>
+                      {isFallbackExtract
+                        ? t("tables.extract.modeFallback")
+                        : t("tables.extract.modeLlm")}
+                    </ToneBadge>
+                  )}
+                </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                <span className="tone-tabular font-mono">
-                  {t("tables.diffBatchId", { id: stagedBatch.batch_id.slice(0, 12) })}
-                </span>
                 <ToneBadge
                   tone={
                     diffStats.critical > 0
@@ -554,195 +694,434 @@ export function TablesDiffSheet({
                 </ToneBadge>
               </div>
 
-              {stagedDiffHunks.length > 0 && (
-                <ToneDiffViewer
-                  filename={stagedBatch.batch_id.slice(0, 12)}
-                  hunks={stagedDiffHunks}
-                  collapseThreshold={0}
-                  onDecision={handleHunkDecision}
-                  onApplyAll={() => {
-                    setRejectedState({ batchId, keys: new Set() });
-                    setPendingState({ batchId, keys: new Set() });
-                  }}
-                  locale={toneLocale}
-                />
+              {summaryText && (
+                <p className="tn-prose-cjk text-[length:var(--tone-text-sm)] text-[var(--tone-ink-secondary)]">
+                  {summaryText}
+                </p>
               )}
 
-              {visibleDiffRows.some((row) =>
-                row.cells.some((c) => c.isException || hasSourceAnchor(c.source)),
-              ) && (
-                <div className="divide-y divide-[var(--tone-border-subtle)] border-t border-[var(--tone-border-subtle)] pt-1">
-                  {visibleDiffRows.flatMap((row) =>
-                    row.cells
-                      .filter((cell) => cell.isException || hasSourceAnchor(cell.source))
-                      .map((cell) => {
-                        const field = fieldMap.get(cell.field_key);
-                        const sourcePath = resolveSourceRelPath(cell.source);
-                        const hasSrc = hasSourceAnchor(cell.source);
-                        const isCrit = cell.anomalyLevel === "critical";
-                        const isWarn = cell.anomalyLevel === "warning";
-                        const afterText = formatRawDiffValue(cell.after);
-
-                        return (
-                          <div
-                            key={`${row.key}:${cell.field_key}`}
-                            className={toneCn(
-                              "space-y-1 border-l-2 py-2.5 pl-3 text-[length:var(--tone-text-sm)]",
-                              isCrit
-                                ? "border-l-[var(--tone-danger)]"
-                                : isWarn
-                                  ? "border-l-[var(--tone-warning)]"
-                                  : "border-l-[var(--tone-border)]",
-                            )}
-                          >
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <span className="font-medium text-[var(--tone-ink)]">
-                                {row.rowLabel} · {field?.name || cell.field_key}
-                              </span>
-                              <div className="flex items-center gap-1.5">
-                                {typeof cell.confidence === "number" && (
-                                  <span className="tone-tabular font-sans text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                                    {Math.round(cell.confidence * 100)}%
-                                  </span>
-                                )}
-                                {cell.isException && (
-                                  <ToneBadge tone={isCrit ? "destructive" : "warning"}>
-                                    {isCrit
-                                      ? t("tables.anomalyCriticalFlag")
-                                      : t("tables.anomalyWarningFlag")}
-                                  </ToneBadge>
-                                )}
-                              </div>
-                            </div>
-                            {cell.reason && (
-                              <p
-                                className={toneCn(
-                                  "text-[length:var(--tone-text-caption)]",
-                                  isCrit
-                                    ? "text-[var(--tone-danger-ink)]"
-                                    : "text-[var(--tone-warning-ink)]",
-                                )}
-                              >
-                                {cell.reason}
-                              </p>
-                            )}
-                            {hasSrc && cell.source && (
-                              <ToneButton
-                                variant="ghost"
-                                size="xs"
-                                onClick={() => {
-                                  onClose();
-                                  onOpenSourceInspector({
-                                    rowLabel: row.rowLabel,
-                                    fieldName: field?.name || cell.field_key,
-                                    displayValue: afterText,
-                                    source: cell.source!,
-                                    anomalyLevel: cell.anomalyLevel,
-                                    anomalyReason: cell.reason,
-                                  });
-                                }}
-                                className="px-0 text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
-                              >
-                                <LocateFixed
-                                  className="h-3 w-3"
-                                  strokeWidth={TONE_ICON_STROKE}
-                                  absoluteStrokeWidth
-                                />
-                                {sourcePath ||
-                                  cell.source.source_uri ||
-                                  t("tables.openBboxPreview")}
-                                {cell.source.page ? ` · p.${cell.source.page}` : ""}
-                              </ToneButton>
-                            )}
-                          </div>
-                        );
-                      }),
-                  )}
+              {/* Select-all header */}
+              {visibleDiffRows.length > 0 && (
+                <div className="flex items-center justify-between gap-2 px-0.5 text-[length:var(--tone-text-xs)]">
+                  <ToneCheckbox
+                    size="sm"
+                    checked={allVisibleAccepted}
+                    onCheckedChange={(checked) => toggleAllVisible(checked)}
+                    label={t("tables.diff.selectAll")}
+                  />
+                  <span className="tone-tabular text-[var(--tone-ink-muted)]">
+                    {t("tables.diff.selectedRows", {
+                      selected: selectedCount,
+                      total: allDiffRows.length,
+                    })}
+                  </span>
                 </div>
               )}
+
+              {/* Business-Grade Record Review Cards */}
+              <div className="space-y-3">
+                {visibleDiffRows.map((row) => {
+                  const isAccepted = !rejectedKeys.has(row.key);
+                  const isInsert = row.action === "insert" || row.action === "create";
+                  const rowHasCritical = row.cells.some((c) => c.anomalyLevel === "critical");
+                  const rowHasWarning = row.cells.some((c) => c.anomalyLevel === "warning");
+
+                  const dataCells = row.cells.filter((cell) => {
+                    const fld = fieldMap.get(cell.field_key);
+                    return !fld || !isFormulaField(fld);
+                  });
+                  const computedCells = row.cells.filter((cell) => {
+                    const fld = fieldMap.get(cell.field_key);
+                    return Boolean(fld && isFormulaField(fld));
+                  });
+
+                  return (
+                    <div
+                      key={row.key}
+                      className={toneCn(
+                        "rounded-[var(--tone-radius-md)] border bg-[var(--tone-bg-surface)] transition-colors duration-[var(--tone-dur-micro)] ease-[var(--tone-ease-out)]",
+                        !isAccepted
+                          ? "border-[var(--tone-border-subtle)] opacity-60"
+                          : rowHasCritical
+                            ? "border-[var(--tone-danger-border)]"
+                            : rowHasWarning
+                              ? "border-[var(--tone-warning-border)]"
+                              : "border-[var(--tone-border)]",
+                      )}
+                    >
+                      {/* Card Header */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--tone-border-subtle)] px-3 py-2">
+                        <div className="flex items-center gap-2">
+                          <ToneCheckbox
+                            size="sm"
+                            checked={isAccepted}
+                            onCheckedChange={(checked) => toggleRowAccepted(row.key, checked)}
+                            aria-label={`${row.rowLabel} ${isInsert ? t("tables.diff.actionInsert") : t("tables.diff.actionUpdate")}`}
+                          />
+                          <span className="tone-tabular text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)]">
+                            {row.rowLabel}
+                          </span>
+                          <ToneBadge tone={isInsert ? "success" : "info"}>
+                            {isInsert
+                              ? t("tables.diff.actionInsert")
+                              : t("tables.diff.actionUpdate")}
+                          </ToneBadge>
+                        </div>
+                        {(rowHasCritical || rowHasWarning) && (
+                          <ToneBadge tone={rowHasCritical ? "destructive" : "warning"}>
+                            {rowHasCritical
+                              ? t("tables.anomalyCriticalFlag")
+                              : t("tables.anomalyWarningFlag")}
+                          </ToneBadge>
+                        )}
+                      </div>
+
+                      {/* Extracted / Modified Data Fields */}
+                      <div className="divide-y divide-[var(--tone-border-subtle)] px-3">
+                        {dataCells.map((cell) => {
+                          const field = fieldMap.get(cell.field_key);
+                          const cellUniqueId = `${row.key}:${cell.field_key}`;
+                          const isEditingThis = editingCellId === cellUniqueId;
+                          const rowOverrides = cellOverrides.get(row.key);
+                          const hasOverride = Boolean(
+                            rowOverrides &&
+                            Object.prototype.hasOwnProperty.call(rowOverrides, cell.field_key),
+                          );
+                          const effectiveAfter = hasOverride
+                            ? rowOverrides![cell.field_key]
+                            : cell.after;
+                          const hasSrc = hasSourceAnchor(cell.source);
+                          const friendlyDoc = extractFriendlySourceName(cell.source, locale);
+                          const isCrit = cell.anomalyLevel === "critical";
+                          const isWarn = cell.anomalyLevel === "warning";
+
+                          return (
+                            <div key={cellUniqueId} className="space-y-1.5 py-2.5">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex min-w-0 items-center gap-1.5">
+                                  <span className="truncate text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-secondary)]">
+                                    {field?.name || cell.field_key}
+                                  </span>
+                                  {hasOverride && (
+                                    <ToneBadge tone="neutral">
+                                      {t("tables.diff.tweakedBadge")}
+                                    </ToneBadge>
+                                  )}
+                                  {cell.isException && (
+                                    <ToneBadge tone={isCrit ? "destructive" : "warning"}>
+                                      {isCrit
+                                        ? t("tables.anomalyCriticalFlag")
+                                        : t("tables.anomalyWarningFlag")}
+                                    </ToneBadge>
+                                  )}
+                                </div>
+
+                                <div className="flex items-center gap-1.5">
+                                  {typeof cell.confidence === "number" && (
+                                    <span
+                                      className={toneCn(
+                                        "tone-tabular text-[length:var(--tone-text-xs)]",
+                                        cell.confidence < 0.75
+                                          ? "text-[var(--tone-danger-ink)]"
+                                          : cell.confidence < 0.85
+                                            ? "text-[var(--tone-warning-ink)]"
+                                            : "text-[var(--tone-ink-muted)]",
+                                      )}
+                                    >
+                                      {Math.round(cell.confidence * 100)}%
+                                    </span>
+                                  )}
+                                  {hasSrc && cell.source && (
+                                    <ToneButton
+                                      type="button"
+                                      variant="ghost"
+                                      size="xs"
+                                      onClick={() =>
+                                        onOpenSourceInspector({
+                                          rowLabel: row.rowLabel,
+                                          fieldName: field?.name || cell.field_key,
+                                          displayValue: formatCompactValue(
+                                            field,
+                                            effectiveAfter,
+                                            locale,
+                                          ),
+                                          source: cell.source!,
+                                          anomalyLevel: cell.anomalyLevel,
+                                          anomalyReason: cell.reason,
+                                        })
+                                      }
+                                      className="h-6 px-1.5 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
+                                    >
+                                      <LocateFixed
+                                        className="h-3 w-3 shrink-0"
+                                        strokeWidth={TONE_ICON_STROKE}
+                                        absoluteStrokeWidth
+                                      />
+                                      <span className="max-w-[140px] truncate">
+                                        {friendlyDoc}
+                                        {cell.source.page ? ` · p.${cell.source.page}` : ""}
+                                      </span>
+                                    </ToneButton>
+                                  )}
+                                  {field &&
+                                    !isFormulaField(field) &&
+                                    field.type !== "auto_number" && (
+                                      <ToneButton
+                                        type="button"
+                                        variant="ghost"
+                                        size="xs"
+                                        aria-label={
+                                          isEditingThis
+                                            ? t("tables.diff.doneTweak")
+                                            : t("tables.diff.tweakCell")
+                                        }
+                                        onClick={() =>
+                                          setEditingCellId(isEditingThis ? null : cellUniqueId)
+                                        }
+                                        className="h-6 px-1.5 text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
+                                      >
+                                        {isEditingThis ? (
+                                          <Check
+                                            className="h-3 w-3"
+                                            strokeWidth={TONE_ICON_STROKE}
+                                            absoluteStrokeWidth
+                                          />
+                                        ) : (
+                                          <Pencil
+                                            className="h-3 w-3"
+                                            strokeWidth={TONE_ICON_STROKE}
+                                            absoluteStrokeWidth
+                                          />
+                                        )}
+                                      </ToneButton>
+                                    )}
+                                </div>
+                              </div>
+
+                              {isEditingThis && field ? (
+                                <div className="pt-0.5">
+                                  <TableFieldEditor
+                                    tableId={tableId}
+                                    field={field}
+                                    value={effectiveAfter}
+                                    size="sm"
+                                    onChange={(nextVal) =>
+                                      updateCellOverride(row.key, cell.field_key, nextVal)
+                                    }
+                                    onEnterSubmit={() => setEditingCellId(null)}
+                                  />
+                                </div>
+                              ) : (
+                                <div className="flex flex-wrap items-center gap-2 text-[length:var(--tone-text-sm)]">
+                                  {!isInsert &&
+                                    cell.before !== undefined &&
+                                    cell.before !== null &&
+                                    cell.before !== "" && (
+                                      <>
+                                        <span className="tone-tabular text-[var(--tone-ink-faint)] line-through">
+                                          {formatCompactValue(field, cell.before, locale)}
+                                        </span>
+                                        <ArrowRight
+                                          className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-faint)]"
+                                          strokeWidth={TONE_ICON_STROKE}
+                                          absoluteStrokeWidth
+                                        />
+                                      </>
+                                    )}
+                                  <div className="min-w-0 font-medium text-[var(--tone-ink)]">
+                                    {field ? (
+                                      <TableCellDisplay
+                                        field={field}
+                                        value={effectiveAfter}
+                                        record={EMPTY_RECORD_STUB}
+                                        locale={locale}
+                                        isCritical={isCrit}
+                                        isWarning={isWarn}
+                                        wrapLines
+                                      />
+                                    ) : (
+                                      <span className="tone-tabular break-words">
+                                        {formatCompactValue(undefined, effectiveAfter, locale)}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              )}
+
+                              {cell.reason && (
+                                <p
+                                  className={toneCn(
+                                    "text-[length:var(--tone-text-caption)]",
+                                    isCrit
+                                      ? "text-[var(--tone-danger-ink)]"
+                                      : "text-[var(--tone-warning-ink)]",
+                                  )}
+                                >
+                                  {cell.reason}
+                                </p>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {/* Formula Dry-Run Preview Section (clearly separated with FX badge) */}
+                      {computedCells.length > 0 && (
+                        <div className="space-y-1.5 rounded-b-[var(--tone-radius-md)] border-t border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)]/60 px-3 py-2.5">
+                          <div className="flex items-center gap-1.5">
+                            <ToneBadge tone="ai">FX</ToneBadge>
+                            <span className="text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-secondary)]">
+                              {t("tables.diff.computedSection")}
+                            </span>
+                          </div>
+                          <div className="space-y-1">
+                            {computedCells.map((cell) => {
+                              const field = fieldMap.get(cell.field_key)!;
+                              const isCrit = cell.anomalyLevel === "critical";
+                              const isWarn = cell.anomalyLevel === "warning";
+                              return (
+                                <div
+                                  key={`${row.key}:fx:${cell.field_key}`}
+                                  className="flex flex-wrap items-center justify-between gap-2 text-[length:var(--tone-text-xs)]"
+                                >
+                                  <span className="text-[var(--tone-ink-muted)]">{field.name}</span>
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    {!isInsert &&
+                                      cell.before !== undefined &&
+                                      cell.before !== null && (
+                                        <>
+                                          <span className="tone-tabular text-[var(--tone-ink-faint)] line-through">
+                                            {formatCompactValue(field, cell.before, locale)}
+                                          </span>
+                                          <ArrowRight
+                                            className="h-3 w-3 text-[var(--tone-ink-faint)]"
+                                            strokeWidth={TONE_ICON_STROKE}
+                                            absoluteStrokeWidth
+                                          />
+                                        </>
+                                      )}
+                                    <TableCellDisplay
+                                      field={field}
+                                      value={cell.after}
+                                      record={EMPTY_RECORD_STUB}
+                                      locale={locale}
+                                      isCritical={isCrit}
+                                      isWarning={isWarn}
+                                      compact
+                                    />
+                                    {cell.reason && (
+                                      <span
+                                        className={
+                                          isCrit
+                                            ? "text-[var(--tone-danger-ink)]"
+                                            : "text-[var(--tone-warning-ink)]"
+                                        }
+                                      >
+                                        ({cell.reason})
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
 
               {exceptionOnly && diffStats.exceptions === 0 && (
                 <ToneAlert tone="success">{t("tables.diffNoExceptions")}</ToneAlert>
               )}
             </div>
-          ) : liveSourceCells.length === 0 ? (
-            <ToneEmptyState
-              compact
-              illustration="empty"
-              title={t("tables.diffNoChanges")}
-              description={td("tables.ext.diffNoChangesGuide")}
-            />
           ) : (
+            /* No active staged batch -> Direct CTA to launch AI Extract + optional live source cells */
             <div className="space-y-4">
-              <p className="text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
-                {td("tables.ext.diffNoChangesGuide")}
-              </p>
+              <ToneEmptyState
+                compact
+                illustration="empty"
+                title={t("tables.diffNoChanges")}
+                description={td("tables.ext.diffNoChangesGuide")}
+                action={
+                  onOpenAiExtract ? (
+                    <ToneButton variant="primary" size="sm" onClick={onOpenAiExtract}>
+                      <Cpu
+                        className="h-3.5 w-3.5"
+                        strokeWidth={TONE_ICON_STROKE}
+                        absoluteStrokeWidth
+                      />
+                      {t("tables.diff.emptyAction")}
+                    </ToneButton>
+                  ) : undefined
+                }
+              />
 
-              {filteredLiveSourceCells.length === 0 ? (
-                <ToneEmptyState
-                  compact
-                  illustration="empty"
-                  title={td("tables.ext.diffNoMatchingLiveCells")}
-                />
-              ) : (
-                <div className="divide-y divide-[var(--tone-border-subtle)] border-t border-[var(--tone-border-subtle)]">
-                  {filteredLiveSourceCells.map((item) => {
-                    const sourcePath = resolveSourceRelPath(item.source);
-                    const hasSrc = hasSourceAnchor(item.source);
-                    const isCrit = item.anomalyLevel === "critical";
-                    const isWarn = item.anomalyLevel === "warning";
-                    return (
-                      <div
-                        key={item.key}
-                        className={toneCn(
-                          "space-y-1 py-3 pl-3 text-[length:var(--tone-text-sm)]",
-                          isCrit && "border-l-2 border-l-[var(--tone-danger)]",
-                          isWarn && "border-l-2 border-l-[var(--tone-warning)]",
-                        )}
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="tone-tabular font-medium text-[var(--tone-ink)]">
-                            {item.rowLabel} · {item.field.name}
-                          </span>
-                          {item.isException && (
-                            <ToneBadge tone={isCrit ? "destructive" : "warning"}>
-                              {isCrit
-                                ? t("tables.anomalyCriticalFlag")
-                                : t("tables.anomalyWarningFlag")}
-                            </ToneBadge>
+              {filteredLiveSourceCells.length > 0 && (
+                <div className="space-y-2">
+                  <h4 className="text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-muted)]">
+                    {t("tables.diffRowCellsReview")}
+                  </h4>
+                  <div className="divide-y divide-[var(--tone-border-subtle)] rounded-[var(--tone-radius-md)] border border-[var(--tone-border)]">
+                    {filteredLiveSourceCells.map((item) => {
+                      const friendlyName = extractFriendlySourceName(item.source, locale);
+                      const hasSrc = hasSourceAnchor(item.source);
+                      const isCrit = item.anomalyLevel === "critical";
+                      const isWarn = item.anomalyLevel === "warning";
+                      return (
+                        <div
+                          key={item.key}
+                          className={toneCn(
+                            "space-y-1 px-3 py-2.5 text-[length:var(--tone-text-sm)]",
+                            isCrit && "border-l-2 border-l-[var(--tone-danger)]",
+                            isWarn && "border-l-2 border-l-[var(--tone-warning)]",
+                          )}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="tone-tabular font-medium text-[var(--tone-ink)]">
+                              {item.rowLabel} · {item.field.name}
+                            </span>
+                            {item.isException && (
+                              <ToneBadge tone={isCrit ? "destructive" : "warning"}>
+                                {isCrit
+                                  ? t("tables.anomalyCriticalFlag")
+                                  : t("tables.anomalyWarningFlag")}
+                              </ToneBadge>
+                            )}
+                          </div>
+                          <div className="tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
+                            {item.displayValue}
+                          </div>
+                          {hasSrc && item.source && (
+                            <ToneButton
+                              variant="ghost"
+                              size="xs"
+                              className="h-6 px-0 text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
+                              onClick={() =>
+                                onOpenSourceInspector({
+                                  rowLabel: item.rowLabel,
+                                  fieldName: item.field.name,
+                                  displayValue: item.displayValue,
+                                  source: item.source!,
+                                  anomalyLevel: item.anomalyLevel,
+                                  anomalyReason: item.anomalyReason,
+                                })
+                              }
+                            >
+                              <LocateFixed
+                                className="h-3 w-3"
+                                strokeWidth={TONE_ICON_STROKE}
+                                absoluteStrokeWidth
+                              />
+                              {friendlyName}
+                              {item.source.page ? ` · p.${item.source.page}` : ""}
+                            </ToneButton>
                           )}
                         </div>
-                        <div className="tone-tabular font-sans text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
-                          {item.displayValue}
-                        </div>
-                        {hasSrc && item.source && (
-                          <ToneButton
-                            variant="ghost"
-                            size="xs"
-                            className="px-0 text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
-                            onClick={() => {
-                              onClose();
-                              onOpenSourceInspector({
-                                rowLabel: item.rowLabel,
-                                fieldName: item.field.name,
-                                displayValue: item.displayValue,
-                                source: item.source!,
-                                anomalyLevel: item.anomalyLevel,
-                                anomalyReason: item.anomalyReason,
-                              });
-                            }}
-                          >
-                            <LocateFixed
-                              className="h-3 w-3"
-                              strokeWidth={TONE_ICON_STROKE}
-                              absoluteStrokeWidth
-                            />
-                            {sourcePath || t("tables.openBboxPreview")}
-                          </ToneButton>
-                        )}
-                      </div>
-                    );
-                  })}
+                      );
+                    })}
+                  </div>
                 </div>
               )}
             </div>
@@ -776,7 +1155,7 @@ export function TablesDiffSheet({
         title={td("tables.ext.undoBatchConfirmTitle")}
         message={
           pendingUndoBatchId
-            ? td("tables.ext.undoBatchConfirmMsg", { id: pendingUndoBatchId.slice(0, 12) })
+            ? td("tables.ext.undoBatchConfirmMsg", { id: pendingUndoBatchId.slice(0, 8) })
             : undefined
         }
         confirmLabel={t("tables.undoAction")}
