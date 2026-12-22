@@ -1887,7 +1887,7 @@ export function App() {
                     <HubView
                       spaces={spaces}
                       selectedSpaceSlug={selectedSpaceSlug}
-                      onSelectSpace={setSelectedSpaceSlug}
+                      onSelectSpace={(slug) => navigateTo("hub", { spaceSlug: slug })}
                       sysInfo={sysInfo}
                       demoMode={demoMode}
                       onOpenSettings={() => navigateTo("settings")}
@@ -1984,9 +1984,21 @@ export function App() {
                     <ProjectsView
                       spaces={spaces}
                       selectedSpaceSlug={selectedSpaceSlug}
-                      onSelectSpace={setSelectedSpaceSlug}
+                      currentUserId={auth?.user?.id}
+                      onSelectSpace={(slug) => navigateTo("projects", { spaceSlug: slug })}
                       onNavigateUri={handleNavigateUri}
                       initialTargetId={routeTargetId ?? undefined}
+                      onInitialTargetHandled={() => setRouteTargetId(null)}
+                      onSelectedProjectChange={(projectId) => {
+                        syncHash(
+                          {
+                            nav: "projects",
+                            spaceSlug: selectedSpaceSlug,
+                            target: projectId ?? undefined,
+                          },
+                          { replace: true },
+                        );
+                      }}
                     />
                   )}
 

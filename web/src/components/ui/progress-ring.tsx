@@ -12,7 +12,6 @@ import {
   TONE_INSTANT_TRANSITION,
 } from "@/lib/tone-motion";
 import { useToneLocale, useToneMotionMode } from "@/lib/tone-runtime";
-import { ToneRollingNumber } from "@/components/ui/rolling-number";
 
 export type ToneProgressRingSize = "xs" | "sm" | "md" | "lg";
 
@@ -154,7 +153,7 @@ export const ToneProgressRing = React.forwardRef<HTMLDivElement, ToneProgressRin
         formatValue ? (
           formatValue(pct, clampedValue, safeMax)
         ) : (
-          <ToneRollingNumber value={roundedPct} suffix="%" decimals={0} locale={localeProp} />
+          <span aria-hidden="true">{roundedPct}%</span>
         )
       ) : null;
 

@@ -1,4 +1,5 @@
 import {
+  Briefcase,
   Download,
   ExternalLink,
   FileAudio,
@@ -36,8 +37,10 @@ import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { ToneLabel } from "@/components/ui/label";
 import { ToneProgressRing } from "@/components/ui/progress-ring";
+import { ToneSelect } from "@/components/ui/select";
 import { ToneSheet } from "@/components/ui/sheet";
 import { ToneSkeleton } from "@/components/ui/skeleton";
+import { ToneSwitch } from "@/components/ui/switch";
 import { ToneTabs, type ToneTabItem } from "@/components/ui/tabs";
 import { ToneTimeline, type ToneTimelineItem } from "@/components/ui/timeline";
 import { toneToast } from "@/components/ui/toaster";
@@ -47,7 +50,7 @@ import { useI18n } from "@/lib/i18n";
 import type { FdbNavigateHandler } from "@/lib/navigation";
 import { shouldIgnoreEnterForIME } from "@/lib/tables-ux";
 import { toneCn } from "@/lib/tone-cn";
-import type { FileEntry, SpaceSummary } from "@/types";
+import type { FileEntry, ProjectItem, SpaceSummary } from "@/types";
 import {
   buildFileFdbUri,
   classifyFileKind,
@@ -195,6 +198,69 @@ export function SpacesView({
   const [collabTarget, setCollabTarget] = useState<{ uri: string; title: string } | null>(null);
   const [autoEditPath, setAutoEditPath] = useState<string | null>(null);
   const [pendingNavAction, setPendingNavAction] = useState<(() => void) | null>(null);
+
+  // Mount file to project dialog state
+  const [mountFileTarget, setMountFileTarget] = useState<FileEntry | null>(null);
+  const [spaceProjects, setSpaceProjects] = useState<ProjectItem[]>([]);
+  const [loadingSpaceProjects, setLoadingSpaceProjects] = useState(false);
+  const [mountProjectId, setMountProjectId] = useState("");
+  const [mountRelation, setMountRelation] = useState("source");
+  const [mountPinned, setMountPinned] = useState(false);
+  const [mountNote, setMountNote] = useState("");
+  const [mountingToProject, setMountingToProject] = useState(false);
+  const [mountError, setMountError] = useState<string | null>(null);
+
+  const openMountToProjectDialog = useCallback(
+    (entry: FileEntry) => {
+      setMountFileTarget(entry);
+      setMountRelation("source");
+      setMountPinned(false);
+      setMountNote("");
+      setMountError(null);
+      setLoadingSpaceProjects(true);
+      api
+        .listProjects(space.slug)
+        .then((list) => {
+          const activeList = list.filter((p) => p.status !== "archived");
+          const usable = activeList.length > 0 ? activeList : list;
+          setSpaceProjects(usable);
+          setMountProjectId(usable[0]?.id ?? "");
+        })
+        .catch((err: unknown) => {
+          setMountError(err instanceof Error ? err.message : tRef.current("projects.loadFailed"));
+          setSpaceProjects([]);
+          setMountProjectId("");
+        })
+        .finally(() => {
+          setLoadingSpaceProjects(false);
+        });
+    },
+    [space.slug],
+  );
+
+  async function handleMountFileToProject() {
+    if (!mountFileTarget || !mountProjectId || mountingToProject) return;
+    setMountingToProject(true);
+    setMountError(null);
+    try {
+      const targetUri = buildFileFdbUri(space.slug, mountFileTarget.rel_path);
+      await api.addProjectLink(mountProjectId, {
+        target_uri: targetUri,
+        relation: mountRelation,
+        pinned: mountPinned,
+        note: mountNote.trim() || undefined,
+      });
+      const proj = spaceProjects.find((p) => p.id === mountProjectId);
+      setMountFileTarget(null);
+      toneToast.success(
+        td("projects.ext.mountToProjectSuccess", { name: proj?.name ?? mountProjectId }),
+      );
+    } catch (err) {
+      setMountError(err instanceof Error ? err.message : t("projects.linkRequiredError"));
+    } finally {
+      setMountingToProject(false);
+    }
+  }
 
   useEffect(() => {
     return () => {
@@ -995,6 +1061,18 @@ export function SpacesView({
                         onSelect: () => handleDownloadFile(entry),
                       },
                       {
+                        id: "mount-project",
+                        label: td("projects.ext.mountToProject"),
+                        icon: (
+                          <Briefcase
+                            className="h-3.5 w-3.5"
+                            strokeWidth={TONE_ICON_STROKE}
+                            absoluteStrokeWidth
+                          />
+                        ),
+                        onSelect: () => openMountToProjectDialog(entry),
+                      },
+                      {
                         id: "copy-uri",
                         label: td("vault.ext.copyUri"),
                         icon: (
@@ -1113,6 +1191,21 @@ export function SpacesView({
                       <span className="font-sans tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
                         {entry.is_dir ? t("vault.dirLabel") : formatBytes(entry.size_bytes)}
                       </span>
+                      {!entry.is_dir && (
+                        <ToneButton
+                          variant="ghost"
+                          size="icon-sm"
+                          onClick={() => openMountToProjectDialog(entry)}
+                          aria-label={td("projects.ext.mountToProject")}
+                          className="tone-hover-reveal tone-touch-target text-[var(--tone-ink-muted)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
+                        >
+                          <Briefcase
+                            className="h-3.5 w-3.5"
+                            strokeWidth={TONE_ICON_STROKE}
+                            absoluteStrokeWidth
+                          />
+                        </ToneButton>
+                      )}
                       <ToneButton
                         variant="ghost"
                         size="icon-sm"
@@ -1437,7 +1530,6 @@ export function SpacesView({
           onFilesSelected={(files) => void handleFileSelect(files)}
           onRemoveFile={(id) => setUploadQueue((prev) => prev.filter((item) => item.id !== id))}
           onRetryFile={handleRetryUploadItem}
-          hint={td("vault.ext.dropHint")}
           locale={toneLocale}
         />
       </ToneDialog>
@@ -1474,6 +1566,107 @@ export function SpacesView({
           />
         </Suspense>
       )}
+
+      {/* Mount File to Project Dialog */}
+      <ToneDialog
+        open={mountFileTarget !== null}
+        onClose={() => {
+          if (!mountingToProject) setMountFileTarget(null);
+        }}
+        closeDisabled={mountingToProject}
+        title={td("projects.ext.mountToProjectTitle")}
+        maxWidth="sm"
+        locale={toneLocale}
+        footer={
+          <>
+            <ToneButton
+              variant="secondary"
+              size="sm"
+              disabled={mountingToProject}
+              onClick={() => setMountFileTarget(null)}
+            >
+              {t("common.cancel")}
+            </ToneButton>
+            <ToneButton
+              variant="primary"
+              size="sm"
+              loading={mountingToProject}
+              disabled={!mountProjectId || spaceProjects.length === 0}
+              onClick={() => void handleMountFileToProject()}
+            >
+              {t("projects.linkAdd")}
+            </ToneButton>
+          </>
+        }
+      >
+        <div className="space-y-4">
+          {mountError && <ToneAlert tone="destructive">{mountError}</ToneAlert>}
+          {mountFileTarget && (
+            <div className="truncate rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3 py-2 font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
+              {mountFileTarget.rel_path}
+            </div>
+          )}
+          {loadingSpaceProjects ? (
+            <ToneSkeleton variant="text" lines={2} />
+          ) : spaceProjects.length === 0 ? (
+            <p className="text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
+              {td("projects.ext.mountToProjectEmpty")}
+            </p>
+          ) : (
+            <>
+              <div className="space-y-1.5">
+                <ToneLabel htmlFor="vault-mount-project">{t("nav.projects")}</ToneLabel>
+                <ToneSelect
+                  id="vault-mount-project"
+                  value={mountProjectId}
+                  onValueChange={setMountProjectId}
+                  placeholder={td("projects.ext.mountToProjectSelect")}
+                  aria-label={t("nav.projects")}
+                  options={spaceProjects.map((p) => ({
+                    value: p.id,
+                    label: p.name,
+                    description: p.slug,
+                  }))}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <ToneLabel htmlFor="vault-mount-relation">{t("collab.relationLabel")}</ToneLabel>
+                <ToneSelect
+                  id="vault-mount-relation"
+                  value={mountRelation}
+                  onValueChange={setMountRelation}
+                  aria-label={t("collab.relationLabel")}
+                  options={[
+                    { value: "source", label: td("projects.ext.relation.source") },
+                    { value: "deliverable", label: td("projects.ext.relation.deliverable") },
+                    { value: "decision", label: td("projects.ext.relation.decision") },
+                    { value: "reference", label: td("projects.ext.relation.reference") },
+                    { value: "task", label: td("projects.ext.relation.task") },
+                    { value: "stakeholder", label: td("projects.ext.relation.stakeholder") },
+                  ]}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <ToneLabel htmlFor="vault-mount-note" optionalLabel={t("common.optional")}>
+                  {t("projects.linkNotePlaceholder")}
+                </ToneLabel>
+                <ToneInput
+                  id="vault-mount-note"
+                  size="sm"
+                  value={mountNote}
+                  onChange={(e) => setMountNote(e.target.value)}
+                  placeholder={t("projects.linkNotePlaceholder")}
+                />
+              </div>
+              <ToneSwitch
+                checked={mountPinned}
+                onCheckedChange={setMountPinned}
+                label={t("projects.linkPinned")}
+              />
+            </>
+          )}
+        </div>
+      </ToneDialog>
 
       {/* Rename / Move File Dialog */}
       <ToneDialog

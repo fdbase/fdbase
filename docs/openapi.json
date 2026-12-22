@@ -12096,6 +12096,9 @@
           "relation": {
             "type": "string"
           },
+          "resolved_title": {
+            "type": "string"
+          },
           "space_id": {
             "type": "string"
           },
@@ -12140,6 +12143,12 @@
             "format": "date-time",
             "type": "string"
           },
+          "display_name": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
           "project_id": {
             "type": "string"
           },
@@ -12151,6 +12160,9 @@
             "type": "string"
           },
           "user_id": {
+            "type": "string"
+          },
+          "username": {
             "type": "string"
           }
         },
@@ -15350,6 +15362,59 @@
         ],
         "type": "object"
       },
+      "SpaceDetailView": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/SpaceDetailView.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "allow_cross_ref": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "model_policy": {
+            "type": "string"
+          },
+          "mount_path": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "slug",
+          "name",
+          "kind",
+          "description",
+          "mount_path",
+          "allow_cross_ref",
+          "created_at"
+        ],
+        "type": "object"
+      },
       "SpaceFile": {
         "additionalProperties": false,
         "properties": {
@@ -17102,6 +17167,34 @@
         },
         "type": "object"
       },
+      "UpdateProjectLinkBodyInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/UpdateProjectLinkBodyInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "pinned": {
+            "type": "boolean"
+          },
+          "relation": {
+            "type": "string"
+          },
+          "weight": {
+            "format": "float",
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
       "UpdateSkillInput": {
         "additionalProperties": false,
         "properties": {
@@ -17133,6 +17226,38 @@
             "type": "string"
           },
           "version": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "UpdateSpaceInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/UpdateSpaceInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "allow_cross_ref": {
+            "type": "boolean"
+          },
+          "description": {
+            "type": "string"
+          },
+          "model_policy": {
+            "enum": [
+              "",
+              "any",
+              "local_only"
+            ],
+            "type": "string"
+          },
+          "name": {
             "type": "string"
           }
         },
@@ -20980,6 +21105,14 @@
           {
             "explode": false,
             "in": "query",
+            "name": "project_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
             "name": "kind",
             "schema": {
               "type": "string"
@@ -24664,6 +24797,63 @@
         "tags": [
           "Projects"
         ]
+      },
+      "patch": {
+        "operationId": "update-project-link",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "link_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateProjectLinkBodyInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectLink"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Update relation, pinned, weight, or note on a mounted project link",
+        "tags": [
+          "Projects"
+        ]
       }
     },
     "/api/v1/projects/{id}/members": {
@@ -24971,6 +25161,55 @@
           }
         },
         "summary": "Approve a proposed project memory, supersede prior entry if linked, and bump memory_version",
+        "tags": [
+          "Projects"
+        ]
+      }
+    },
+    "/api/v1/projects/{id}/memories/{memory_id}/archive": {
+      "post": {
+        "operationId": "archive-project-memory",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "memory_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectMemory"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Archive an active or proposed project memory and invalidate Context Pack cache",
         "tags": [
           "Projects"
         ]
@@ -25799,6 +26038,135 @@
           }
         },
         "summary": "Create a workspace space",
+        "tags": [
+          "Spaces"
+        ]
+      }
+    },
+    "/api/v1/spaces/{slug}": {
+      "delete": {
+        "operationId": "delete-space",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletedOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Delete a non-default workspace space (owner or admin only)",
+        "tags": [
+          "Spaces"
+        ]
+      },
+      "get": {
+        "operationId": "get-space",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpaceDetailView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get workspace space metadata including model_policy and allow_cross_ref",
+        "tags": [
+          "Spaces"
+        ]
+      },
+      "patch": {
+        "operationId": "update-space",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateSpaceInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpaceDetailView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Update workspace space name, description, model_policy, or allow_cross_ref",
         "tags": [
           "Spaces"
         ]
@@ -26921,6 +27289,68 @@
       }
     },
     "/api/v1/spaces/{slug}/grants": {
+      "delete": {
+        "operationId": "delete-space-grant",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "subject_type",
+            "schema": {
+              "default": "user",
+              "enum": [
+                "org",
+                "department",
+                "user"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "subject_id",
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletedOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Revoke an RBAC grant on a space",
+        "tags": [
+          "Spaces"
+        ]
+      },
       "get": {
         "operationId": "list-space-grants",
         "parameters": [
@@ -27514,6 +27944,30 @@
             "in": "path",
             "name": "slug",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "visibility",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "q",
             "schema": {
               "type": "string"
             }

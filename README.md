@@ -25,7 +25,7 @@ FDBase V1 已完成从微核数据面、统一扩展平面、8 大官方独立�
 | 维度 | V1 已落地实测指标与交付物 | 源码 / 产物真源 |
 | :--- | :--- | :--- |
 | **PG17 单库分层 Schema** | **29 张微核表 + 8 大官方独立模块 26 表 = 55 张标准业务表**（按月分区 `llm_usage_logs` / `audit_logs`；多态 `document_chunks` 0 改表扩展新数据源；Pooled + Direct 双 DSN 支持单机与 Pigsty HA） | [`server/internal/storage/migrations/`](server/internal/storage/migrations/) · [`server/internal/modules/`](server/internal/modules/) |
-| **HTTP / OpenAPI 契约** | **OpenAPI 3.1.0 · 110 Paths / 144 Operations**（自动由 Go Huma + Chi 路由导出，含认证、网关、空间检索、14 类多维表、统一会话、0 内存 HITL、8 大模块与 HA 集群接口） | [`docs/openapi.json`](docs/openapi.json) · [`server/internal/server/router.go`](server/internal/server/router.go) |
+| **HTTP / OpenAPI 契约** | **OpenAPI 3.1.0 · 196 Paths / 253 Operations**（自动由 Go Huma + Chi 路由导出，含认证、网关、空间检索、14 类多维表、统一会话、0 内存 HITL、8 大模块与 HA 集群接口） | [`docs/openapi.json`](docs/openapi.json) · [`server/internal/server/router.go`](server/internal/server/router.go) |
 | **4 个独立 Go 二进制** | `fdbased`（控制面守护进程）、`fdbase`（纯 HTTP 零 DB 静态 CLI，12 KB 自动落盘 + 退出码 `10` HITL）、`fdbase-conformance`（开放标准一致性认证 CLI，零 `internal/*` 与 DB 依赖）、`fdbase-channel-plugin`（Tier C 多通道 JSON-RPC 2.0 Sidecar 运行时） | [`server/cmd/`](server/cmd/) · [`plugins/cmd/fdbase-channel-plugin/`](plugins/cmd/fdbase-channel-plugin/) |
 | **统一扩展平面与边界守卫** | **8 大官方独立模块**全部经 [`server/internal/ext/`](server/internal/ext/) 注册，由 [`server/internal/arch_boundary_test.go`](server/internal/arch_boundary_test.go) Go AST 守卫强制 7 条单向依赖红线；公开 [`server/pkg/extsdk/`](server/pkg/extsdk/) 零 `internal/*` 依赖 | [`server/internal/ext/`](server/internal/ext/) · [`server/internal/arch_boundary_test.go`](server/internal/arch_boundary_test.go) |
 | **多机高可用（Multi-Node HA）** | PG17 `LISTEN/NOTIFY`（Direct DSN）低频控制信令总线（硬限 ≤8 KB 载荷并拦截高频 Token 流）+ HMAC 集群节点鉴权 + `owner_node` SSE 内网直连反代与防环机制，已完成 PG17 实库双节点联通实测 | [`server/internal/platform/ha/`](server/internal/platform/ha/) · [`deploy/compose/Caddyfile.ha`](deploy/compose/Caddyfile.ha) |
@@ -39,7 +39,7 @@ FDBase V1 已完成从微核数据面、统一扩展平面、8 大官方独立�
 不卖封闭白标授权，而是用 **100% 全免费 Apache-2.0 + `FDBase Extension Architecture v1.0`（1 份统一清单 `fdbase-extension.json` × 8 大正交扩展槽 × 4 档渐进运行态 × `fdb://` 全局资源 URI × CloudEvents 域事件总线）** 联合全生态共建企业私有 AI 工作站事实标准，旗下收敛 6 套子域契约：
 
 1. **`brand.json` 双端双语全免费白标规范**：支持多语种 `locales` 映射、服务端 HTML 直注零闪烁（Zero-FOUC）换标 + 桌面端零驱动特权多 OEM 自助出包；
-2. **`.fdbase/` 空间目录、白盒记忆与多设备采集规范**：透明宿主机文件树、人工采纳的 `.fdbase/MEMORY.md`、精炼位置锚点，以及 **`FDBase Audio & Context Ingest`** 多设备开放音频与上下文采集协议；
+2. **`.fdbase/` 空间目录、白盒记忆与多设备采集规范**：透明宿主机文件树、人工采纳的白盒记忆（优先读取 `.fdbase/MEMORY.md`，向后兼容空间根目录 `MEMORY.md`）、精炼位置锚点，以及 **`FDBase Audio & Context Ingest`** 多设备开放音频与上下文采集协议；
 3. **`fdbase` CLI / MCP 工具契约**：纯 HTTP 零 DB 静态 CLI（12 KB 自动落盘 + 退出码 `10` HITL，覆盖 `space`/`kb`/`table`/`approve`/`ext`/`cluster`/`node`/`workflow`/`app`/`sqpkg` 全域命令）+ Streamable HTTP MCP 契约；
 4. **`FDBase Channel Plugin Protocol v1.0` 开放消息通道契约**：遵循 **「3 大核心内置 + 7 大官方独立插件 + 非官方全外置」** 三层架构——内核内置高频的 **飞书（`larkws`）、企业微信（`openws`/应用）、全球企业邮箱（IMAP/SMTP + Gmail/M365 XOAUTH2）**；其余 **7 大官方合规通道**（Slack、Telegram、钉钉、微信 ClawBot 1v1、Discord、WhatsApp Business Cloud、Microsoft Teams）与非官方/社区 IM 统一走 **v1.0 Reverse WebSocket / JSON-RPC Sidecar / HMAC Webhook** 独立进程插件，既保持微核轻量与 dogfooding 开放协议，又将非官方风控 100% 物理隔离；
 5. **`Tone Blocks IR` & 全栈热插拔 `fdbase-extension.json` 契约**：三级全栈造物——L1 多维表声明式 `tone.blocks/v1` JSON 积木（直驱 Tone UI 改列不崩）+ L2 独立受限 PG Role（`ROLE fdbase_app_<slug>`）与微前端 + L3 开发容器与蓝绿部署/回滚；
@@ -64,7 +64,7 @@ FDBase V1 已完成从微核数据面、统一扩展平面、8 大官方独立�
 |  Tone UI (React 19 + en/zh-CN i18n) · 三栏工作台 + 移动 4 Tab 老板审批看板  |
 |  核心脊椎: 脏表/PDF溯源 ⇄ 14类多币种表(bbox/锁汇率/套打) ⇄ 满血AI + HITL    |
 +------------------------------------+----------------------------------------+
-                                     | HTTP(S) / OpenAPI 3.1 (110 paths) / Leader Tab SSE
+                                     | HTTP(S) / OpenAPI 3.1 (196 paths) / Leader Tab SSE
 +------------------------------------v----------------------------------------+
 |  L1 · Go 原生微核控制面 (fdbased · 6大驱动 · PG17 NOTIFY 多机 HA · AST 守卫) |
 |  platform/ (db·crypto·drivers·ha·memory) → ext/ (registry·policy·bridge)   |

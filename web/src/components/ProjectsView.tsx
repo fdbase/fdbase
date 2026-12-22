@@ -1,11 +1,16 @@
 import {
+  Archive,
   Check,
+  Edit3,
+  ExternalLink,
   Eye,
   FileText,
   FolderGit2,
+  GitBranch,
   Layers,
   Link2,
   Lock,
+  MessageSquare,
   MessageSquarePlus,
   Mic,
   Pin,
@@ -20,7 +25,7 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api, isAbortError } from "@/api";
 import { ToneDiffViewer } from "@/components/tone/diff-viewer";
@@ -36,6 +41,7 @@ import { ToneConfirmDialog } from "@/components/ui/confirm-dialog";
 import { ToneDescriptions, type ToneDescriptionItem } from "@/components/ui/descriptions";
 import { ToneDialog } from "@/components/ui/dialog";
 import { ToneEmptyState } from "@/components/ui/empty-state";
+import { ToneField } from "@/components/ui/field";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInlineEdit } from "@/components/ui/inline-edit";
 import { ToneInput } from "@/components/ui/input";
@@ -53,41 +59,71 @@ import { ToneSwitch } from "@/components/ui/switch";
 import { ToneTabs, type ToneTabItem } from "@/components/ui/tabs";
 import { ToneTextarea } from "@/components/ui/textarea";
 import { toneToast } from "@/components/ui/toaster";
-import { apiData, type OrgUserSummary, type ProjectMemberItem, useDataT } from "@/lib/api-data";
+import { apiData, type OrgUserSummary, useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
+import type { ExtraDataKey } from "@/lib/locales/extra-data";
 import type { TranslationKey } from "@/lib/locales/zh-CN";
 import { SafeMarkdown } from "@/lib/markdown";
-import { type FdbNavigateHandler, buildFdbUri, formatFdbUriLabel } from "@/lib/navigation";
-import { shouldIgnoreEnterForIME } from "@/lib/tables-ux";
+import {
+  type FdbNavigateHandler,
+  buildFdbUri,
+  formatFdbUriLabel,
+  parseFdbUri,
+} from "@/lib/navigation";
 import { isImeComposing } from "@/lib/tone-runtime";
 import type {
   ContextAuthority,
   ContextFreshness,
   ContextPackResponse,
+  FileContent,
   ProjectItem,
   ProjectLink,
+  ProjectMember,
   ProjectMemory,
   ProjectMemoryKind,
+  ProjectStatus,
   ProjectVisibility,
+  SheetPreviewResponse,
   SpaceSummary,
+  TableSummary,
 } from "@/types";
+
+const LazyCollabDrawer = lazy(() =>
+  import("./CollabDrawer").then((m) => ({ default: m.CollabDrawer })),
+);
 
 interface ProjectsViewProps {
   spaces: SpaceSummary[];
   selectedSpaceSlug: string;
+  currentUserId?: string;
   onSelectSpace: (slug: string) => void;
   onNavigateUri?: FdbNavigateHandler;
   initialTargetId?: string;
+  onInitialTargetHandled?: () => void;
+  onSelectedProjectChange?: (projectId: string | null) => void;
 }
 
 type ProjectDetailTab = "overview" | "sources" | "memory";
 type MemoryFilter = "all" | "proposed" | "active" | "stale" | "rejected";
+type StatusFilter = "all" | ProjectStatus;
+type LinkRelation = "source" | "deliverable" | "decision" | "reference" | "task" | "stakeholder";
 
 interface PickableSource {
   uri: string;
   title: string;
   kind: "file" | "table" | "meeting";
 }
+
+type InlineSourcePreviewState =
+  | { kind: "loading"; uri: string; title: string }
+  | { kind: "markdown"; uri: string; title: string; file: FileContent }
+  | { kind: "text"; uri: string; title: string; file: FileContent }
+  | { kind: "sheet"; uri: string; title: string; sheet: SheetPreviewResponse }
+  | { kind: "table"; uri: string; title: string; table: TableSummary }
+  | { kind: "unsupported"; uri: string; title: string }
+  | { kind: "error"; uri: string; title: string; message: string };
+
+const PROJECT_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
 const CANONICAL_PACK_SECTIONS = [
   "brief",
@@ -99,6 +135,15 @@ const CANONICAL_PACK_SECTIONS = [
   "tasks",
 ] as const;
 
+const LINK_RELATIONS: ReadonlyArray<LinkRelation> = [
+  "source",
+  "deliverable",
+  "decision",
+  "reference",
+  "task",
+  "stakeholder",
+];
+
 const MEMORY_KINDS: ReadonlyArray<ProjectMemoryKind> = [
   "decision",
   "constraint",
@@ -108,6 +153,130 @@ const MEMORY_KINDS: ReadonlyArray<ProjectMemoryKind> = [
   "lesson",
   "open_question",
 ];
+
+function slugifyNameClient(name: string): string {
+  const lower = name.trim().toLowerCase();
+  let out = "";
+  let lastDash = false;
+  for (const ch of lower) {
+    if ((ch >= "a" && ch <= "z") || (ch >= "0" && ch <= "9")) {
+      out += ch;
+      lastDash = false;
+    } else if (ch === "-" || ch === "_" || ch === " " || ch === "/" || ch === ".") {
+      if (out.length > 0 && !lastDash) {
+        out += "-";
+        lastDash = true;
+      }
+    }
+    if (out.length >= 48) break;
+  }
+  return out.replace(/^[-_]+|[-_]+$/g, "");
+}
+
+function normalizeProjectTargetUri(raw: string, fallbackSpaceSlug: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  if (trimmed.toLowerCase().startsWith("https://")) {
+    try {
+      const u = new URL(trimmed);
+      if (u.protocol !== "https:" || !u.host || u.username || u.password) return null;
+      return trimmed;
+    } catch {
+      return null;
+    }
+  }
+
+  if (trimmed.toLowerCase().startsWith("fdb://")) {
+    const parsed = parseFdbUri(trimmed);
+    if (!parsed || parsed.kind === "unknown" || !parsed.target) return null;
+    const canonical = buildFdbUri({
+      spaceSlug: parsed.spaceSlug || fallbackSpaceSlug,
+      kind: parsed.kind,
+      target: parsed.target,
+      subTarget: parsed.subTarget,
+      fragment: parsed.fragment,
+      provider: parsed.provider,
+    });
+    const rest = canonical.slice("fdb://".length).split("#")[0] ?? "";
+    const parts = rest.split("/").filter(Boolean);
+    if (parts.length < 4) return null;
+    return canonical;
+  }
+
+  return null;
+}
+
+async function listSpaceFilesRecursive(
+  spaceSlug: string,
+  signal?: AbortSignal,
+): Promise<Array<{ rel_path: string; name: string }>> {
+  const out: Array<{ rel_path: string; name: string }> = [];
+  const queue: Array<{ dir: string; depth: number }> = [{ dir: "", depth: 0 }];
+  const visited = new Set<string>([""]);
+  const maxDirs = 24;
+  const maxDepth = 3;
+
+  while (queue.length > 0 && visited.size <= maxDirs) {
+    const current = queue.shift()!;
+    const res = await api
+      .listSpaceFiles(spaceSlug, current.dir, signal ? { signal } : undefined)
+      .catch(() => ({ items: [] }));
+    for (const entry of res.items ?? []) {
+      if (entry.is_dir) {
+        if (current.depth < maxDepth && !visited.has(entry.rel_path) && visited.size < maxDirs) {
+          visited.add(entry.rel_path);
+          queue.push({ dir: entry.rel_path, depth: current.depth + 1 });
+        }
+      } else {
+        out.push({ rel_path: entry.rel_path, name: entry.name });
+      }
+    }
+  }
+  return out;
+}
+
+function projectStatusTone(status: string): ToneBadgeTone {
+  if (status === "paused") return "warning";
+  if (status === "archived") return "neutral";
+  return "success";
+}
+
+function getProjectStatusKey(status: string): TranslationKey {
+  if (status === "paused") return "projects.status.paused";
+  if (status === "archived" || status === "completed") return "projects.status.archived";
+  return "projects.status.active";
+}
+
+function getRelationKey(relation?: string): ExtraDataKey {
+  switch (relation) {
+    case "source":
+      return "projects.ext.relation.source";
+    case "deliverable":
+      return "projects.ext.relation.deliverable";
+    case "decision":
+      return "projects.ext.relation.decision";
+    case "task":
+      return "projects.ext.relation.task";
+    case "stakeholder":
+      return "projects.ext.relation.stakeholder";
+    default:
+      return "projects.ext.relation.reference";
+  }
+}
+
+function getMemberRoleKey(role: string): ExtraDataKey | null {
+  if (role === "owner") return "projects.ext.roleOwner";
+  if (role === "editor") return "projects.ext.roleEditor";
+  if (role === "viewer") return "projects.ext.roleViewer";
+  return null;
+}
+
+function getSourceKindKey(kind: PickableSource["kind"]): ExtraDataKey {
+  if (kind === "table") return "projects.ext.sourceKind.table";
+  if (kind === "meeting") return "projects.ext.sourceKind.meeting";
+  return "projects.ext.sourceKind.file";
+}
 
 function memoryStatusTone(status: string): ToneBadgeTone {
   if (status === "active") return "success";
@@ -190,22 +359,24 @@ function getSectionLabelKey(name: string): TranslationKey | null {
 export function ProjectsView({
   spaces,
   selectedSpaceSlug,
+  currentUserId,
   onSelectSpace,
   onNavigateUri,
   initialTargetId,
+  onInitialTargetHandled,
+  onSelectedProjectChange,
 }: ProjectsViewProps) {
   const { toneLocale, t } = useI18n();
   const tRef = useRef(t);
   useEffect(() => {
     tRef.current = t;
   }, [t]);
-  const appliedInitialTargetRef = useRef<string | undefined>(undefined);
-  const loadedSourcesSpaceRef = useRef<string | null>(null);
   const td = useDataT();
   const activeSpaceSlug = selectedSpaceSlug || spaces[0]?.slug || "org-all";
 
   const [projects, setProjects] = useState<ProjectItem[]>([]);
   const [projectSearch, setProjectSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [loadedSpaceKey, setLoadedSpaceKey] = useState<string | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -216,37 +387,60 @@ export function ProjectsView({
   const [briefDraft, setBriefDraft] = useState("");
   const [briefMode, setBriefMode] = useState<"preview" | "edit">("preview");
   const [savingBrief, setSavingBrief] = useState(false);
+  const [updatingMeta, setUpdatingMeta] = useState(false);
   const [links, setLinks] = useState<ProjectLink[]>([]);
   const [memories, setMemories] = useState<ProjectMemory[]>([]);
-  const [members, setMembers] = useState<ProjectMemberItem[]>([]);
+  const [members, setMembers] = useState<ProjectMember[]>([]);
   const [orgUsers, setOrgUsers] = useState<OrgUserSummary[]>([]);
+  const [orgUsersUnavailable, setOrgUsersUnavailable] = useState(false);
   const [newMemberUserId, setNewMemberUserId] = useState("");
   const [newMemberRole, setNewMemberRole] = useState("editor");
   const [addingMember, setAddingMember] = useState(false);
+  const [updatingMemberId, setUpdatingMemberId] = useState<string | null>(null);
   const [removingMemberId, setRemovingMemberId] = useState<string | null>(null);
   const [loadedDetailId, setLoadedDetailId] = useState<string | null>(null);
   const [detailTick, setDetailTick] = useState(0);
   const [detailError, setDetailError] = useState<string | null>(null);
 
-  // Searchable source picker state
+  // Collab drawer for the active project
+  const [collabOpen, setCollabOpen] = useState(false);
+
+  // Searchable source picker & link editing state
   const [sourceCandidatesState, setSourceCandidatesState] = useState<{
-    spaceSlug: string;
+    key: string;
     items: PickableSource[];
-  }>({ spaceSlug: "", items: [] });
+  }>({ key: "", items: [] });
   const sourceCandidates = useMemo(
-    () => (sourceCandidatesState.spaceSlug === activeSpaceSlug ? sourceCandidatesState.items : []),
+    () =>
+      sourceCandidatesState.key.startsWith(`${activeSpaceSlug}:`)
+        ? sourceCandidatesState.items
+        : [],
     [activeSpaceSlug, sourceCandidatesState],
   );
   const [sourcePickerOpen, setSourcePickerOpen] = useState(false);
   const [sourcePickerQuery, setSourcePickerQuery] = useState("");
   const [newLinkUri, setNewLinkUri] = useState("");
+  const [newLinkRelation, setNewLinkRelation] = useState<LinkRelation>("source");
   const [newLinkNote, setNewLinkNote] = useState("");
   const [newLinkPinned, setNewLinkPinned] = useState(false);
   const [addingLink, setAddingLink] = useState(false);
+  const [updatingLinkId, setUpdatingLinkId] = useState<string | null>(null);
   const [removingLinkId, setRemovingLinkId] = useState<string | null>(null);
 
-  // Memory review state
+  // Edit link dialog
+  const [editingLink, setEditingLink] = useState<ProjectLink | null>(null);
+  const [editLinkRelation, setEditLinkRelation] = useState<LinkRelation>("source");
+  const [editLinkNote, setEditLinkNote] = useState("");
+  const [editLinkPinned, setEditLinkPinned] = useState(false);
+  const [savingLinkEdit, setSavingLinkEdit] = useState(false);
+
+  // Inline source preview sheet
+  const [previewState, setPreviewState] = useState<InlineSourcePreviewState | null>(null);
+
+  // Memory review & filtering state
   const [memoryFilter, setMemoryFilter] = useState<MemoryFilter>("all");
+  const [memoryKindFilter, setMemoryKindFilter] = useState<string>("all");
+  const [memorySearch, setMemorySearch] = useState("");
   const [actingMemoryId, setActingMemoryId] = useState<string | null>(null);
 
   // Delete project confirmation
@@ -257,12 +451,13 @@ export function ProjectsView({
   const [createOpen, setCreateOpen] = useState(false);
   const [creatingProject, setCreatingProject] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
-  const [newSlug, setNewSlug] = useState("");
   const [newName, setNewName] = useState("");
+  const [newSlug, setNewSlug] = useState("");
+  const [slugTouched, setSlugTouched] = useState(false);
   const [newVisibility, setNewVisibility] = useState<ProjectVisibility>("space");
   const [newBrief, setNewBrief] = useState("");
 
-  // Propose memory dialog state
+  // Propose / revise memory dialog state
   const [proposeOpen, setProposeOpen] = useState(false);
   const [proposingMemory, setProposingMemory] = useState(false);
   const [proposeError, setProposeError] = useState<string | null>(null);
@@ -270,6 +465,7 @@ export function ProjectsView({
   const [memTitle, setMemTitle] = useState("");
   const [memContent, setMemContent] = useState("");
   const [memSourceLinks, setMemSourceLinks] = useState("");
+  const [memSupersedesId, setMemSupersedesId] = useState<string | null>(null);
 
   // Context Pack preview sheet
   const [packOpen, setPackOpen] = useState(false);
@@ -300,12 +496,44 @@ export function ProjectsView({
     [spaces],
   );
 
+  const statusFilterOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
+    () => [
+      { value: "all", label: td("projects.ext.statusFilterAll") },
+      { value: "active", label: t("projects.status.active") },
+      { value: "paused", label: t("projects.status.paused") },
+      { value: "archived", label: t("projects.status.archived") },
+    ],
+    [t, td],
+  );
+
+  const projectStatusOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
+    () => [
+      { value: "active", label: t("projects.status.active") },
+      { value: "paused", label: t("projects.status.paused") },
+      { value: "archived", label: t("projects.status.archived") },
+    ],
+    [t],
+  );
+
   const visibilityOptions = useMemo<ReadonlyArray<ToneSegmentedOption<ProjectVisibility>>>(
     () => [
       { value: "space", label: t("projects.visibility.space") },
       { value: "private", label: t("projects.visibility.private") },
     ],
     [t],
+  );
+
+  const visibilitySelectOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
+    () => [
+      { value: "space", label: t("projects.visibility.space") },
+      { value: "private", label: t("projects.visibility.private") },
+    ],
+    [t],
+  );
+
+  const relationOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
+    () => LINK_RELATIONS.map((rel) => ({ value: rel, label: td(getRelationKey(rel)) })),
+    [td],
   );
 
   const memoryKindOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
@@ -317,6 +545,11 @@ export function ProjectsView({
     [t],
   );
 
+  const memoryKindFilterOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
+    () => [{ value: "all", label: td("projects.ext.memoryKindAll") }, ...memoryKindOptions],
+    [memoryKindOptions, td],
+  );
+
   const memoryFilterOptions = useMemo<ReadonlyArray<ToneSegmentedOption<MemoryFilter>>>(
     () => [
       { value: "all", label: t("projects.memoriesFilter.all") },
@@ -326,6 +559,15 @@ export function ProjectsView({
       { value: "rejected", label: t("projects.memoriesFilter.rejected") },
     ],
     [t],
+  );
+
+  const memberRoleOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
+    () => [
+      { value: "owner", label: td("projects.ext.roleOwner") },
+      { value: "editor", label: td("projects.ext.roleEditor") },
+      { value: "viewer", label: td("projects.ext.roleViewer") },
+    ],
+    [td],
   );
 
   const loadingList = loadedSpaceKey !== `${activeSpaceSlug}:${refreshTick}`;
@@ -347,21 +589,18 @@ export function ProjectsView({
         setProjects(list);
         setError(null);
         setSelectedId((prev) => {
-          if (
-            initialTargetId &&
-            appliedInitialTargetRef.current !== initialTargetId &&
-            list.some((p) => p.id === initialTargetId || p.slug === initialTargetId)
-          ) {
+          if (initialTargetId) {
             const matched = list.find(
               (p) => p.id === initialTargetId || p.slug === initialTargetId,
             );
             if (matched) {
-              appliedInitialTargetRef.current = initialTargetId;
+              onInitialTargetHandled?.();
               return matched.id;
             }
           }
           if (prev && list.some((p) => p.id === prev)) return prev;
-          return list[0]?.id ?? null;
+          const firstActive = list.find((p) => p.status !== "archived");
+          return firstActive?.id ?? list[0]?.id ?? null;
         });
       })
       .catch((err: unknown) => {
@@ -376,28 +615,32 @@ export function ProjectsView({
       active = false;
       controller.abort();
     };
-  }, [activeSpaceSlug, initialTargetId, refreshTick]);
+  }, [activeSpaceSlug, initialTargetId, onInitialTargetHandled, refreshTick]);
 
-  // Lazy-load pickable vault files, tables, and meetings ONLY when Sources tab is open
+  // Sync selected project to URL hash cleanly
   useEffect(() => {
-    if (detailTab !== "sources" || !activeSpaceSlug) return;
-    if (loadedSourcesSpaceRef.current === activeSpaceSlug) return;
+    if (!loadedSpaceKey || !loadedSpaceKey.startsWith(`${activeSpaceSlug}:`)) return;
+    onSelectedProjectChange?.(selectedId);
+  }, [activeSpaceSlug, loadedSpaceKey, onSelectedProjectChange, selectedId]);
+
+  // Load pickable nested vault files, tables, and meetings (reloads on space change or manual refresh)
+  useEffect(() => {
+    if (!activeSpaceSlug) return;
+    const key = `${activeSpaceSlug}:${refreshTick}`;
+    if (sourceCandidatesState.key === key) return;
     let active = true;
     const controller = new AbortController();
     Promise.all([
-      api
-        .listSpaceFiles(activeSpaceSlug, "", { signal: controller.signal })
-        .catch(() => ({ items: [] })),
+      listSpaceFilesRecursive(activeSpaceSlug, controller.signal),
       api.listTables(activeSpaceSlug, { signal: controller.signal }).catch(() => []),
       api.listMeetings(activeSpaceSlug, { signal: controller.signal }).catch(() => []),
-    ]).then(([filesRes, tableList, meetingList]) => {
+    ]).then(([fileList, tableList, meetingList]) => {
       if (!active) return;
       const list: PickableSource[] = [];
-      for (const f of filesRes.items ?? []) {
-        if (f.is_dir) continue;
+      for (const f of fileList) {
         list.push({
           uri: buildFdbUri({ spaceSlug: activeSpaceSlug, kind: "file", target: f.rel_path }),
-          title: f.name,
+          title: f.rel_path || f.name,
           kind: "file",
         });
       }
@@ -415,22 +658,40 @@ export function ProjectsView({
           kind: "meeting",
         });
       }
-      loadedSourcesSpaceRef.current = activeSpaceSlug;
-      setSourceCandidatesState({ spaceSlug: activeSpaceSlug, items: list });
+      setSourceCandidatesState({ key, items: list });
     });
     return () => {
       active = false;
       controller.abort();
     };
-  }, [activeSpaceSlug, detailTab]);
+  }, [activeSpaceSlug, refreshTick, sourceCandidatesState.key]);
+
+  const sourceTitleByUri = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const item of sourceCandidates) {
+      map.set(item.uri, item.title);
+    }
+    return map;
+  }, [sourceCandidates]);
+
+  const resolveUriDisplayLabel = useCallback(
+    (uri: string, resolvedTitle?: string) => {
+      if (resolvedTitle?.trim()) return resolvedTitle.trim();
+      const fromCandidates = sourceTitleByUri.get(uri);
+      if (fromCandidates) return fromCandidates;
+      return uri.startsWith("fdb://") ? formatFdbUriLabel(uri) : uri;
+    },
+    [sourceTitleByUri],
+  );
 
   const filteredProjects = useMemo(() => {
     const q = projectSearch.trim().toLowerCase();
-    if (!q) return projects;
-    return projects.filter(
-      (p) => p.name.toLowerCase().includes(q) || p.slug.toLowerCase().includes(q),
-    );
-  }, [projectSearch, projects]);
+    return projects.filter((p) => {
+      if (statusFilter !== "all" && p.status !== statusFilter) return false;
+      if (!q) return true;
+      return p.name.toLowerCase().includes(q) || p.slug.toLowerCase().includes(q);
+    });
+  }, [projectSearch, projects, statusFilter]);
 
   const selectedProject = useMemo(
     () => projects.find((p) => p.id === selectedId) ?? null,
@@ -446,9 +707,14 @@ export function ProjectsView({
     apiData
       .listOrgUsers()
       .then((list) => {
-        if (active) setOrgUsers(list);
+        if (active) {
+          setOrgUsers(list);
+          setOrgUsersUnavailable(false);
+        }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (active) setOrgUsersUnavailable(true);
+      });
     return () => {
       active = false;
     };
@@ -462,8 +728,8 @@ export function ProjectsView({
     Promise.all([
       api.getProject(selectedId, { signal: controller.signal }),
       api.listProjectLinks(selectedId, { signal: controller.signal }),
-      api.listProjectMemories(selectedId),
-      apiData.listProjectMembers(selectedId).catch(() => []),
+      api.listProjectMemories(selectedId, { signal: controller.signal }),
+      api.listProjectMembers(selectedId, { signal: controller.signal }).catch(() => []),
     ])
       .then(([detail, linkList, memList, memberList]) => {
         if (!active) return;
@@ -472,6 +738,12 @@ export function ProjectsView({
           setBriefDraft(detail.brief_md ?? "");
           setBriefMode(detail.brief_md?.trim() ? "preview" : "edit");
           setProjects((prev) => prev.map((p) => (p.id === detail.id ? { ...p, ...detail } : p)));
+          const policyBudget =
+            typeof detail.context_policy?.budget_tokens === "number" &&
+            detail.context_policy.budget_tokens >= 512
+              ? String(detail.context_policy.budget_tokens)
+              : "32000";
+          setPackBudget(policyBudget);
         }
         setLinks(linkList);
         setMemories(memList);
@@ -491,14 +763,21 @@ export function ProjectsView({
   }, [selectedId, detailTick]);
 
   const [pendingLeaveAction, setPendingLeaveAction] = useState<
-    { kind: "switch"; project: ProjectItem } | { kind: "openHub" } | null
+    { kind: "switch"; project: ProjectItem } | { kind: "openHub"; prompt?: string } | null
   >(null);
 
   function commitSelectProject(proj: ProjectItem) {
     setSelectedId(proj.id);
     setBriefDraft(proj.brief_md ?? "");
     setBriefMode(proj.brief_md?.trim() ? "preview" : "edit");
+    setDetailError(null);
+    setLinks([]);
+    setMemories([]);
+    setMembers([]);
     setPackResult(null);
+    setPackQuery("");
+    setPreviewState(null);
+    setEditingLink(null);
   }
 
   function handleSelectProject(proj: ProjectItem) {
@@ -517,10 +796,23 @@ export function ProjectsView({
   }, [memories]);
 
   const filteredMemories = useMemo(() => {
-    if (memoryFilter === "all") return memories;
-    if (memoryFilter === "stale") return memories.filter((m) => m.stale);
-    return memories.filter((m) => m.status === memoryFilter);
-  }, [memories, memoryFilter]);
+    const q = memorySearch.trim().toLowerCase();
+    return memories.filter((m) => {
+      if (memoryFilter === "stale") {
+        if (!m.stale) return false;
+      } else if (memoryFilter !== "all" && m.status !== memoryFilter) {
+        return false;
+      }
+      if (memoryKindFilter !== "all" && m.kind !== memoryKindFilter) {
+        return false;
+      }
+      if (q) {
+        const hay = `${m.title}\n${m.content_md}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [memories, memoryFilter, memoryKindFilter, memorySearch]);
 
   const staleCount = useMemo(() => memories.filter((m) => m.stale).length, [memories]);
   const proposedCount = useMemo(
@@ -549,36 +841,45 @@ export function ProjectsView({
     const existingUris = new Set(links.map((l) => l.target_uri));
     const q = sourcePickerQuery.trim().toLowerCase();
     const available = sourceCandidates.filter((c) => !existingUris.has(c.uri));
-    if (!q) return available.slice(0, 6);
+    if (!q) return available.slice(0, 8);
     return available
       .filter((c) => c.title.toLowerCase().includes(q) || c.uri.toLowerCase().includes(q))
-      .slice(0, 8);
+      .slice(0, 12);
   }, [links, sourceCandidates, sourcePickerQuery]);
 
+  function openCreateDialog() {
+    setCreateError(null);
+    setNewName("");
+    setNewSlug("");
+    setSlugTouched(false);
+    setNewVisibility("space");
+    setNewBrief("");
+    setCreateOpen(true);
+  }
+
   async function handleCreateProject() {
-    const slug = newSlug.trim();
     const name = newName.trim();
-    if (!slug || !name) {
+    const slug = newSlug.trim();
+    if (!name) {
       setCreateError(t("projects.dialog.requiredError"));
+      return;
+    }
+    if (slug && !PROJECT_SLUG_RE.test(slug)) {
+      setCreateError(td("projects.ext.slugInvalidError"));
       return;
     }
     setCreatingProject(true);
     setCreateError(null);
     try {
       const created = await api.createProject(activeSpaceSlug, {
-        slug,
+        ...(slug ? { slug } : {}),
         name,
         visibility: newVisibility,
         brief_md: newBrief.trim(),
       });
       setProjects((prev) => [created, ...prev]);
-      setSelectedId(created.id);
-      setBriefDraft(created.brief_md ?? "");
+      commitSelectProject(created);
       setCreateOpen(false);
-      setNewSlug("");
-      setNewName("");
-      setNewBrief("");
-      setNewVisibility("space");
       toneToast.success(t("projects.dialog.createdToast", { name: created.name }));
     } catch (err) {
       setCreateError(err instanceof Error ? err.message : t("projects.loadFailed"));
@@ -591,31 +892,75 @@ export function ProjectsView({
     if (!pendingDeleteProject || deletingProject) return;
     const target = pendingDeleteProject;
     setDeletingProject(true);
-    setError(null);
+    setDetailError(null);
     try {
-      await apiData.deleteProject(target.id);
+      await api.deleteProject(target.id);
       setProjects((prev) => {
         const next = prev.filter((p) => p.id !== target.id);
         if (selectedId === target.id) {
-          setSelectedId(next[0]?.id ?? null);
+          const fallback = next.find((p) => p.status !== "archived") ?? next[0] ?? null;
+          setSelectedId(fallback?.id ?? null);
+          if (!fallback) {
+            setLinks([]);
+            setMemories([]);
+            setMembers([]);
+            setPackResult(null);
+          }
         }
         return next;
       });
       setPendingDeleteProject(null);
       toneToast.success(td("projects.ext.projectDeletedToast"));
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("projects.loadFailed"));
+      const msg = err instanceof Error ? err.message : t("projects.loadFailed");
+      setDetailError(msg);
+      toneToast.error(msg);
     } finally {
       setDeletingProject(false);
+    }
+  }
+
+  async function handleChangeProjectStatus(nextStatus: ProjectStatus) {
+    if (!selectedProject || updatingMeta || nextStatus === selectedProject.status) return;
+    setUpdatingMeta(true);
+    setDetailError(null);
+    try {
+      const updated = await api.updateProject(selectedProject.id, { status: nextStatus });
+      setProjects((prev) => prev.map((p) => (p.id === updated.id ? { ...p, ...updated } : p)));
+      toneToast.success(td("projects.ext.statusUpdatedToast"));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : t("projects.loadFailed");
+      setDetailError(msg);
+      toneToast.error(msg);
+    } finally {
+      setUpdatingMeta(false);
+    }
+  }
+
+  async function handleChangeProjectVisibility(nextVis: ProjectVisibility) {
+    if (!selectedProject || updatingMeta || nextVis === selectedProject.visibility) return;
+    setUpdatingMeta(true);
+    setDetailError(null);
+    try {
+      const updated = await api.updateProject(selectedProject.id, { visibility: nextVis });
+      setProjects((prev) => prev.map((p) => (p.id === updated.id ? { ...p, ...updated } : p)));
+      toneToast.success(td("projects.ext.visibilityUpdatedToast"));
+      loadProjectDetail();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : t("projects.loadFailed");
+      setDetailError(msg);
+      toneToast.error(msg);
+    } finally {
+      setUpdatingMeta(false);
     }
   }
 
   async function handleAddMember() {
     if (!selectedProject || !newMemberUserId || addingMember) return;
     setAddingMember(true);
-    setError(null);
+    setDetailError(null);
     try {
-      const added = await apiData.addProjectMember(selectedProject.id, {
+      const added = await api.upsertProjectMember(selectedProject.id, {
         user_id: newMemberUserId,
         role: newMemberRole,
       });
@@ -626,26 +971,50 @@ export function ProjectsView({
       setNewMemberUserId("");
       toneToast.success(td("projects.ext.memberAddedToast"));
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("projects.loadFailed"));
+      const msg = err instanceof Error ? err.message : t("projects.loadFailed");
+      setDetailError(msg);
+      toneToast.error(msg);
     } finally {
       setAddingMember(false);
     }
   }
 
-  async function handleRemoveMember(member: ProjectMemberItem) {
+  async function handleChangeMemberRole(member: ProjectMember, nextRole: string) {
+    if (!selectedProject || updatingMemberId || nextRole === member.role) return;
+    setUpdatingMemberId(member.user_id);
+    setDetailError(null);
+    try {
+      const updated = await api.upsertProjectMember(selectedProject.id, {
+        user_id: member.user_id,
+        role: nextRole,
+      });
+      setMembers((prev) =>
+        prev.map((m) => (m.user_id === member.user_id ? { ...m, ...updated } : m)),
+      );
+      toneToast.success(td("projects.ext.memberRoleUpdatedToast"));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : t("projects.loadFailed");
+      setDetailError(msg);
+      toneToast.error(msg);
+    } finally {
+      setUpdatingMemberId(null);
+    }
+  }
+
+  async function handleRemoveMember(member: ProjectMember) {
     if (!selectedProject || removingMemberId) return;
     const projectId = selectedProject.id;
     setRemovingMemberId(member.user_id);
-    setError(null);
+    setDetailError(null);
     try {
-      await apiData.removeProjectMember(projectId, member.user_id);
+      await api.removeProjectMember(projectId, member.user_id);
       setMembers((prev) => prev.filter((m) => m.user_id !== member.user_id));
       toneToast.success(td("projects.ext.memberRemovedToast"), {
         action: {
           label: t("common.undo"),
           onClick: () => {
-            void apiData
-              .addProjectMember(projectId, { user_id: member.user_id, role: member.role })
+            void api
+              .upsertProjectMember(projectId, { user_id: member.user_id, role: member.role })
               .then((restored) => {
                 setMembers((prev) => [
                   ...prev.filter((m) => m.user_id !== restored.user_id),
@@ -653,13 +1022,17 @@ export function ProjectsView({
                 ]);
               })
               .catch((err: unknown) => {
-                setError(err instanceof Error ? err.message : t("projects.loadFailed"));
+                const msg = err instanceof Error ? err.message : t("projects.loadFailed");
+                setDetailError(msg);
+                toneToast.error(msg);
               });
           },
         },
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("projects.loadFailed"));
+      const msg = err instanceof Error ? err.message : t("projects.loadFailed");
+      setDetailError(msg);
+      toneToast.error(msg);
     } finally {
       setRemovingMemberId(null);
     }
@@ -669,13 +1042,20 @@ export function ProjectsView({
     if (!selectedProject) return;
     const trimmed = nextName.trim();
     if (!trimmed || trimmed === selectedProject.name) return;
-    const updated = await api.updateProject(selectedProject.id, { name: trimmed });
-    setProjects((prev) =>
-      prev.map((p) =>
-        p.id === updated.id ? { ...p, ...updated, name: updated.name || trimmed } : p,
-      ),
-    );
-    toneToast.success(t("projects.renamedToast"));
+    try {
+      const updated = await api.updateProject(selectedProject.id, { name: trimmed });
+      setProjects((prev) =>
+        prev.map((p) =>
+          p.id === updated.id ? { ...p, ...updated, name: updated.name || trimmed } : p,
+        ),
+      );
+      toneToast.success(t("projects.renamedToast"));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : t("projects.loadFailed");
+      setDetailError(msg);
+      toneToast.error(msg);
+      throw err;
+    }
   }
 
   function handleOpenCitationUrl(url?: string) {
@@ -687,21 +1067,78 @@ export function ProjectsView({
     }
   }
 
+  async function handlePreviewSource(link: ProjectLink) {
+    const uri = link.target_uri;
+    const title = resolveUriDisplayLabel(uri, link.resolved_title);
+    if (!uri.startsWith("fdb://")) {
+      setPreviewState({ kind: "unsupported", uri, title });
+      return;
+    }
+    const parsed = parseFdbUri(uri);
+    if (!parsed) {
+      setPreviewState({ kind: "unsupported", uri, title });
+      return;
+    }
+    const targetSpace = parsed.spaceSlug || activeSpaceSlug;
+    setPreviewState({ kind: "loading", uri, title });
+    try {
+      if (parsed.kind === "file" && parsed.target) {
+        const lower = parsed.target.toLowerCase();
+        if (lower.endsWith(".csv") || lower.endsWith(".xlsx") || lower.endsWith(".xls")) {
+          const sheet = await api.previewSheet(targetSpace, parsed.target, { limit: 30 });
+          setPreviewState({ kind: "sheet", uri, title, sheet });
+          return;
+        }
+        const file = await api.readFile(targetSpace, parsed.target);
+        const isMd =
+          lower.endsWith(".md") ||
+          lower.endsWith(".markdown") ||
+          (file.mime_type || "").includes("markdown");
+        setPreviewState({
+          kind: isMd ? "markdown" : "text",
+          uri,
+          title: file.name || title,
+          file,
+        });
+        return;
+      }
+      if (parsed.kind === "table" && parsed.target) {
+        const tableList = await api.listTables(targetSpace);
+        const found = tableList.find((tb) => tb.id === parsed.target || tb.slug === parsed.target);
+        if (found) {
+          setPreviewState({ kind: "table", uri, title: found.name, table: found });
+          return;
+        }
+      }
+      setPreviewState({ kind: "unsupported", uri, title });
+    } catch (err) {
+      setPreviewState({
+        kind: "error",
+        uri,
+        title,
+        message: err instanceof Error ? err.message : t("projects.loadFailed"),
+      });
+    }
+  }
+
   const briefDirty = Boolean(selectedProject && briefDraft !== (selectedProject.brief_md ?? ""));
 
   const handleSaveBrief = useCallback(async () => {
     if (!selectedProject || savingBrief) return;
     setSavingBrief(true);
-    setError(null);
+    setDetailError(null);
     try {
       const updated = await api.updateProject(selectedProject.id, {
         brief_md: briefDraft,
       });
       setProjects((prev) => prev.map((p) => (p.id === updated.id ? { ...p, ...updated } : p)));
+      setPackResult(null);
       setBriefMode("preview");
       toneToast.success(t("projects.briefSaved"));
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("projects.briefSaveFailed"));
+      const msg = err instanceof Error ? err.message : t("projects.briefSaveFailed");
+      setDetailError(msg);
+      toneToast.error(msg);
     } finally {
       setSavingBrief(false);
     }
@@ -710,7 +1147,7 @@ export function ProjectsView({
   useEffect(() => {
     if (detailTab !== "overview" || briefMode !== "edit") return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.isComposing || e.keyCode === 229) return;
+      if (isImeComposing(e)) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
         e.preventDefault();
         if (briefDirty && !savingBrief) {
@@ -724,33 +1161,86 @@ export function ProjectsView({
 
   async function handleAddLink(overrideUri?: string) {
     if (!selectedProject || addingLink) return;
-    const uri = (overrideUri ?? newLinkUri).trim() || sourcePickerQuery.trim();
-    if (
-      !uri ||
-      (!uri.startsWith("fdb://") && !uri.startsWith("https://") && !uri.startsWith("http://"))
-    ) {
-      setError(t("projects.linkRequiredError"));
+    const raw = (overrideUri ?? newLinkUri).trim() || sourcePickerQuery.trim();
+    const normalized = normalizeProjectTargetUri(raw, activeSpaceSlug);
+    if (!normalized) {
+      const msg = td("projects.ext.uriHttpsOnlyError");
+      setDetailError(msg);
+      toneToast.error(msg);
       return;
     }
     setAddingLink(true);
-    setError(null);
+    setDetailError(null);
     try {
       const created = await api.addProjectLink(selectedProject.id, {
-        target_uri: uri,
-        relation: "reference",
+        target_uri: normalized,
+        relation: newLinkRelation,
         pinned: newLinkPinned,
         note: newLinkNote.trim() || undefined,
       });
       setLinks((prev) => [...prev, created]);
+      setPackResult(null);
       setNewLinkUri("");
       setSourcePickerQuery("");
       setNewLinkNote("");
       setNewLinkPinned(false);
       toneToast.success(t("projects.linkAddedToast"));
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("projects.linkRequiredError"));
+      const msg = err instanceof Error ? err.message : td("projects.ext.uriHttpsOnlyError");
+      setDetailError(msg);
+      toneToast.error(msg);
     } finally {
       setAddingLink(false);
+    }
+  }
+
+  async function handleToggleLinkPinned(link: ProjectLink) {
+    if (!selectedProject || updatingLinkId) return;
+    setUpdatingLinkId(link.id);
+    setDetailError(null);
+    try {
+      const updated = await api.updateProjectLink(selectedProject.id, link.id, {
+        pinned: !link.pinned,
+      });
+      setLinks((prev) => prev.map((l) => (l.id === link.id ? { ...l, ...updated } : l)));
+      setPackResult(null);
+      toneToast.success(td("projects.ext.linkUpdatedToast"));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : t("projects.loadFailed");
+      setDetailError(msg);
+      toneToast.error(msg);
+    } finally {
+      setUpdatingLinkId(null);
+    }
+  }
+
+  function openEditLinkDialog(link: ProjectLink) {
+    setEditingLink(link);
+    setEditLinkRelation((link.relation as LinkRelation) || "reference");
+    setEditLinkNote(link.note ?? "");
+    setEditLinkPinned(Boolean(link.pinned));
+  }
+
+  async function handleSaveLinkEdit() {
+    if (!selectedProject || !editingLink || savingLinkEdit) return;
+    setSavingLinkEdit(true);
+    setDetailError(null);
+    try {
+      const updated = await api.updateProjectLink(selectedProject.id, editingLink.id, {
+        relation: editLinkRelation,
+        pinned: editLinkPinned,
+        note: editLinkNote.trim(),
+      });
+      setLinks((prev) => prev.map((l) => (l.id === editingLink.id ? { ...l, ...updated } : l)));
+      setPackResult(null);
+      setEditingLink(null);
+      toneToast.success(td("projects.ext.linkUpdatedToast"));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : t("projects.loadFailed");
+      setDetailError(msg);
+      toneToast.error(msg);
+    } finally {
+      setSavingLinkEdit(false);
     }
   }
 
@@ -758,10 +1248,11 @@ export function ProjectsView({
     if (!selectedProject || removingLinkId) return;
     const projectId = selectedProject.id;
     setRemovingLinkId(link.id);
-    setError(null);
+    setDetailError(null);
     try {
       await api.deleteProjectLink(projectId, link.id);
       setLinks((prev) => prev.filter((l) => l.id !== link.id));
+      setPackResult(null);
       toneToast.success(t("projects.linkRemovedToast"), {
         action: {
           label: t("common.undo"),
@@ -769,23 +1260,58 @@ export function ProjectsView({
             void api
               .addProjectLink(projectId, {
                 target_uri: link.target_uri,
-                relation: link.relation || "reference",
+                relation: link.relation || "source",
                 pinned: Boolean(link.pinned),
                 note: link.note || undefined,
               })
               .then((restored) => {
                 setLinks((prev) => [...prev, restored]);
+                setPackResult(null);
               })
               .catch((err: unknown) => {
-                setError(err instanceof Error ? err.message : t("projects.loadFailed"));
+                const msg = err instanceof Error ? err.message : t("projects.loadFailed");
+                setDetailError(msg);
+                toneToast.error(msg);
               });
           },
         },
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("projects.loadFailed"));
+      const msg = err instanceof Error ? err.message : t("projects.loadFailed");
+      setDetailError(msg);
+      toneToast.error(msg);
     } finally {
       setRemovingLinkId(null);
+    }
+  }
+
+  function openProposeMemoryDialog(reviseFrom?: ProjectMemory) {
+    setProposeError(null);
+    if (reviseFrom) {
+      setMemSupersedesId(reviseFrom.id);
+      setMemKind(reviseFrom.kind);
+      setMemTitle(reviseFrom.title);
+      setMemContent(reviseFrom.content_md);
+      setMemSourceLinks((reviseFrom.source_links ?? []).join("\n"));
+    } else {
+      setMemSupersedesId(null);
+      setMemKind("decision");
+      setMemTitle("");
+      setMemContent("");
+      setMemSourceLinks("");
+    }
+    setProposeOpen(true);
+  }
+
+  function toggleMountedSourceInMemory(uri: string) {
+    const lines = memSourceLinks
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (lines.includes(uri)) {
+      setMemSourceLinks(lines.filter((l) => l !== uri).join("\n"));
+    } else {
+      setMemSourceLinks([...lines, uri].join("\n"));
     }
   }
 
@@ -797,10 +1323,19 @@ export function ProjectsView({
       setProposeError(t("projects.memoryDialog.requiredError"));
       return;
     }
-    const sourceLinks = memSourceLinks
+    const rawLinks = memSourceLinks
       .split("\n")
       .map((line) => line.trim())
       .filter(Boolean);
+    const sourceLinks: string[] = [];
+    for (const raw of rawLinks) {
+      const norm = normalizeProjectTargetUri(raw, activeSpaceSlug);
+      if (!norm) {
+        setProposeError(td("projects.ext.uriHttpsOnlyError"));
+        return;
+      }
+      sourceLinks.push(norm);
+    }
 
     setProposingMemory(true);
     setProposeError(null);
@@ -811,9 +1346,11 @@ export function ProjectsView({
         content_md: content,
         authority: "human",
         source_links: sourceLinks,
+        ...(memSupersedesId ? { supersedes_id: memSupersedesId } : {}),
       });
       setMemories((prev) => [created, ...prev]);
       setProposeOpen(false);
+      setMemSupersedesId(null);
       setMemTitle("");
       setMemContent("");
       setMemSourceLinks("");
@@ -828,22 +1365,29 @@ export function ProjectsView({
   async function handleApproveMemory(memoryId: string) {
     if (!selectedProject || actingMemoryId) return;
     setActingMemoryId(memoryId);
-    setError(null);
+    setDetailError(null);
     try {
       const updated = await api.approveProjectMemory(selectedProject.id, memoryId);
       setMemories((prev) =>
-        prev.map((m) =>
-          m.id === memoryId ? { ...m, ...updated, status: updated.status || "active" } : m,
-        ),
+        prev.map((m) => {
+          if (m.id === memoryId) return { ...m, ...updated, status: updated.status || "active" };
+          if (updated.supersedes_id && m.id === updated.supersedes_id) {
+            return { ...m, status: "superseded" };
+          }
+          return m;
+        }),
       );
       setProjects((prev) =>
         prev.map((p) =>
           p.id === selectedProject.id ? { ...p, memory_version: (p.memory_version ?? 0) + 1 } : p,
         ),
       );
+      setPackResult(null);
       toneToast.success(t("projects.memoryApprovedToast"));
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("projects.loadFailed"));
+      const msg = err instanceof Error ? err.message : t("projects.loadFailed");
+      setDetailError(msg);
+      toneToast.error(msg);
     } finally {
       setActingMemoryId(null);
     }
@@ -852,7 +1396,7 @@ export function ProjectsView({
   async function handleRejectMemory(memoryId: string) {
     if (!selectedProject || actingMemoryId) return;
     setActingMemoryId(memoryId);
-    setError(null);
+    setDetailError(null);
     try {
       const updated = await api.rejectProjectMemory(selectedProject.id, memoryId);
       setMemories((prev) =>
@@ -862,7 +1406,31 @@ export function ProjectsView({
       );
       toneToast.success(t("projects.memoryRejectedToast"));
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("projects.loadFailed"));
+      const msg = err instanceof Error ? err.message : t("projects.loadFailed");
+      setDetailError(msg);
+      toneToast.error(msg);
+    } finally {
+      setActingMemoryId(null);
+    }
+  }
+
+  async function handleArchiveMemory(memoryId: string) {
+    if (!selectedProject || actingMemoryId) return;
+    setActingMemoryId(memoryId);
+    setDetailError(null);
+    try {
+      const updated = await api.archiveProjectMemory(selectedProject.id, memoryId);
+      setMemories((prev) =>
+        prev.map((m) =>
+          m.id === memoryId ? { ...m, ...updated, status: updated.status || "archived" } : m,
+        ),
+      );
+      setPackResult(null);
+      toneToast.success(td("projects.ext.memoryArchivedToast"));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : t("projects.loadFailed");
+      setDetailError(msg);
+      toneToast.error(msg);
     } finally {
       setActingMemoryId(null);
     }
@@ -892,19 +1460,21 @@ export function ProjectsView({
     void handleRunContextPack();
   }
 
-  function commitOpenInHub() {
+  function commitOpenInHub(optionalPrompt?: string) {
     if (!selectedProject || !onNavigateUri) return;
-    const hubUri = `fdb://${encodeURIComponent(activeSpaceSlug)}/conversation?project=${encodeURIComponent(selectedProject.id)}`;
+    const qs = new URLSearchParams({ project: selectedProject.id });
+    if (optionalPrompt?.trim()) qs.set("prompt", optionalPrompt.trim());
+    const hubUri = `fdb://${encodeURIComponent(activeSpaceSlug)}/conversation?${qs.toString()}`;
     onNavigateUri(hubUri);
   }
 
-  function handleOpenInHub() {
+  function handleOpenInHub(optionalPrompt?: string) {
     if (!selectedProject || !onNavigateUri) return;
     if (briefDirty) {
-      setPendingLeaveAction({ kind: "openHub" });
+      setPendingLeaveAction({ kind: "openHub", prompt: optionalPrompt });
       return;
     }
-    commitOpenInHub();
+    commitOpenInHub(optionalPrompt);
   }
 
   const orderedPackSections = useMemo(() => {
@@ -940,26 +1510,38 @@ export function ProjectsView({
   const linkCitationSources = useMemo<ReadonlyArray<ToneCitationSource>>(
     () =>
       links.map((link, idx) => {
-        const isFdb = link.target_uri.startsWith("fdb://");
+        const label = resolveUriDisplayLabel(link.target_uri, link.resolved_title);
+        const relLabel = td(getRelationKey(link.relation));
         return {
           id: link.id,
           index: idx + 1,
-          title: isFdb ? formatFdbUriLabel(link.target_uri) : link.target_uri,
-          domain: link.pinned ? t("projects.linkPinned") : link.relation || "reference",
+          title: label,
+          domain: label,
           url: link.target_uri,
-          excerpt: link.note || link.target_uri,
+          excerpt: link.note ? `${relLabel} · ${link.note}` : `${relLabel} · ${link.target_uri}`,
         };
       }),
-    [links, t],
+    [links, resolveUriDisplayLabel, td],
   );
 
-  const effectiveSourceUri =
+  const effectiveSourceRaw = newLinkUri.trim() || sourcePickerQuery.trim();
+  const hasCandidateSourceInput = Boolean(
     newLinkUri.trim() ||
-    (sourcePickerQuery.trim().startsWith("fdb://") ||
-    sourcePickerQuery.trim().startsWith("http://") ||
-    sourcePickerQuery.trim().startsWith("https://")
-      ? sourcePickerQuery.trim()
-      : "");
+    effectiveSourceRaw.toLowerCase().startsWith("fdb://") ||
+    effectiveSourceRaw.toLowerCase().startsWith("https://") ||
+    effectiveSourceRaw.toLowerCase().startsWith("http://"),
+  );
+
+  const selectedMemLinksSet = useMemo(
+    () =>
+      new Set(
+        memSourceLinks
+          .split("\n")
+          .map((l) => l.trim())
+          .filter(Boolean),
+      ),
+    [memSourceLinks],
+  );
 
   const projectListPane = (
     <div
@@ -975,14 +1557,21 @@ export function ProjectsView({
         </div>
       ) : filteredProjects.length === 0 ? (
         <div className="p-4">
-          {projectSearch.trim() ? (
+          {projectSearch.trim() || statusFilter !== "all" ? (
             <ToneEmptyState
               compact
               illustration="search"
               title={t("projects.searchEmptyTitle")}
               description={t("projects.searchEmptyDesc")}
               action={
-                <ToneButton variant="secondary" size="sm" onClick={() => setProjectSearch("")}>
+                <ToneButton
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    setProjectSearch("");
+                    setStatusFilter("all");
+                  }}
+                >
                   {t("common.clearSearch")}
                 </ToneButton>
               }
@@ -994,14 +1583,7 @@ export function ProjectsView({
               title={t("projects.emptyTitle")}
               description={t("projects.emptyDesc")}
               action={
-                <ToneButton
-                  variant="primary"
-                  size="sm"
-                  onClick={() => {
-                    setCreateError(null);
-                    setCreateOpen(true);
-                  }}
-                >
+                <ToneButton variant="primary" size="sm" onClick={openCreateDialog}>
                   <Plus
                     className="h-3.5 w-3.5"
                     strokeWidth={TONE_ICON_STROKE}
@@ -1023,13 +1605,20 @@ export function ProjectsView({
                 title={proj.name}
                 description={`${proj.slug} · ${t("projects.memoryVersion", { version: proj.memory_version })}`}
                 trailing={
-                  proj.visibility === "private" ? (
-                    <Lock
-                      className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
-                      strokeWidth={TONE_ICON_STROKE}
-                      absoluteStrokeWidth
-                    />
-                  ) : undefined
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {proj.status !== "active" && (
+                      <ToneBadge tone={projectStatusTone(proj.status)}>
+                        {t(getProjectStatusKey(proj.status))}
+                      </ToneBadge>
+                    )}
+                    {proj.visibility === "private" && (
+                      <Lock
+                        className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
+                        strokeWidth={TONE_ICON_STROKE}
+                        absoluteStrokeWidth
+                      />
+                    )}
+                  </div>
                 }
                 showChevron={false}
                 onClick={() => handleSelectProject(proj)}
@@ -1047,27 +1636,80 @@ export function ProjectsView({
       <ToneEmptyState compact illustration="inbox" title={t("projects.selectHint")} />
     </div>
   ) : (
-    <div className="flex h-full flex-col">
+    <div className="flex h-full min-h-0 flex-col">
       {/* Workspace Header */}
-      <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2.5 border-b border-[var(--tone-border)] px-5 py-4">
-        <div className="min-w-[220px] flex-1 space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <ToneInlineEdit
-              key={selectedProject.id}
-              value={selectedProject.name}
-              onSave={handleRenameProject}
-              allowEmpty={false}
-              size="lg"
-              locale={toneLocale}
-              aria-label={t("projects.dialog.name")}
-              displayClassName="-ml-2 whitespace-nowrap"
-            />
+      <div className="shrink-0 space-y-2.5 border-b border-[var(--tone-border)] px-5 py-4">
+        <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+          <div className="flex min-w-[200px] flex-1 flex-wrap items-center gap-2">
+            <div className="min-w-0 max-w-full">
+              <ToneInlineEdit
+                key={selectedProject.id}
+                value={selectedProject.name}
+                onSave={handleRenameProject}
+                allowEmpty={false}
+                size="lg"
+                locale={toneLocale}
+                aria-label={t("projects.dialog.name")}
+                displayClassName="-ml-2 max-w-full truncate"
+              />
+            </div>
+            {selectedProject.status !== "active" && (
+              <ToneBadge tone={projectStatusTone(selectedProject.status)} className="shrink-0">
+                {t(getProjectStatusKey(selectedProject.status))}
+              </ToneBadge>
+            )}
             {staleCount > 0 && (
               <ToneBadge tone="destructive" className="shrink-0 whitespace-nowrap tone-tabular">
                 {t("projects.memoryStaleBadge")} ({staleCount})
               </ToneBadge>
             )}
           </div>
+
+          <div className="flex max-w-full flex-wrap items-center gap-1.5">
+            {onNavigateUri && (
+              <ToneButton
+                variant={detailTab === "overview" && briefMode === "edit" ? "secondary" : "primary"}
+                size="xs"
+                onClick={() => handleOpenInHub()}
+              >
+                <MessageSquarePlus
+                  className="h-3.5 w-3.5"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+                {td("projects.ext.openInHub")}
+              </ToneButton>
+            )}
+            <ToneButton variant="secondary" size="xs" onClick={openPackDrawer}>
+              <Eye className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+              {t("projects.previewPackBtn")}
+            </ToneButton>
+            <ToneButton
+              variant="ghost"
+              size="icon-sm"
+              aria-label={td("projects.ext.collabBtn")}
+              onClick={() => setCollabOpen(true)}
+              className="tone-touch-target text-[var(--tone-ink-muted)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
+            >
+              <MessageSquare
+                className="h-3.5 w-3.5"
+                strokeWidth={TONE_ICON_STROKE}
+                absoluteStrokeWidth
+              />
+            </ToneButton>
+            <ToneButton
+              variant="ghost"
+              size="icon-sm"
+              aria-label={td("projects.ext.deleteProject")}
+              onClick={() => setPendingDeleteProject(selectedProject)}
+              className="tone-touch-target text-[var(--tone-ink-muted)] hover:bg-[var(--tone-danger-soft)] hover:text-[var(--tone-danger-ink)]"
+            >
+              <Trash2 className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+            </ToneButton>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
           <div className="flex flex-wrap items-center gap-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
             <span className="font-mono">{selectedProject.slug}</span>
             <span>·</span>
@@ -1083,41 +1725,34 @@ export function ProjectsView({
               </>
             )}
           </div>
-        </div>
 
-        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-          {onNavigateUri && (
-            <ToneButton
-              variant={detailTab === "overview" && briefMode === "edit" ? "secondary" : "primary"}
-              size="xs"
-              onClick={handleOpenInHub}
-            >
-              <MessageSquarePlus
-                className="h-3.5 w-3.5"
-                strokeWidth={TONE_ICON_STROKE}
-                absoluteStrokeWidth
+          <div className="flex max-w-full flex-wrap items-center gap-1.5">
+            <div className="w-24">
+              <ToneSelect
+                size="sm"
+                value={selectedProject.status}
+                onValueChange={(v) => void handleChangeProjectStatus(v as ProjectStatus)}
+                options={projectStatusOptions}
+                disabled={updatingMeta}
+                aria-label={t(getProjectStatusKey(selectedProject.status))}
               />
-              {td("projects.ext.openInHub")}
-            </ToneButton>
-          )}
-          <ToneButton variant="secondary" size="xs" onClick={openPackDrawer}>
-            <Eye className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-            {t("projects.previewPackBtn")}
-          </ToneButton>
-          <ToneButton
-            variant="ghost"
-            size="icon-sm"
-            aria-label={td("projects.ext.deleteProject")}
-            onClick={() => setPendingDeleteProject(selectedProject)}
-            className="tone-touch-target text-[var(--tone-ink-muted)] hover:bg-[var(--tone-danger-soft)] hover:text-[var(--tone-danger-ink)]"
-          >
-            <Trash2 className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-          </ToneButton>
+            </div>
+            <div className="w-28">
+              <ToneSelect
+                size="sm"
+                value={selectedProject.visibility}
+                onValueChange={(v) => void handleChangeProjectVisibility(v as ProjectVisibility)}
+                options={visibilitySelectOptions}
+                disabled={updatingMeta}
+                aria-label={t("projects.dialog.visibility")}
+              />
+            </div>
+          </div>
         </div>
       </div>
 
       {/* Sub-tab Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--tone-border-subtle)] px-5 py-2.5">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--tone-border-subtle)] px-5 py-2.5">
         <ToneTabs
           aria-label={selectedProject.name}
           size="sm"
@@ -1155,14 +1790,7 @@ export function ProjectsView({
         )}
 
         {detailTab === "memory" && (
-          <ToneButton
-            variant="secondary"
-            size="sm"
-            onClick={() => {
-              setProposeError(null);
-              setProposeOpen(true);
-            }}
-          >
+          <ToneButton variant="secondary" size="sm" onClick={() => openProposeMemoryDialog()}>
             <Plus className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
             {t("projects.memoryProposeBtn")}
           </ToneButton>
@@ -1170,7 +1798,7 @@ export function ProjectsView({
       </div>
 
       {/* Tab Body */}
-      <div className="flex-1 p-5">
+      <div className="tone-scrollbar min-h-0 flex-1 overflow-y-auto p-5">
         {detailError && (
           <div className="mb-4">
             <ToneAlert
@@ -1241,7 +1869,7 @@ export function ProjectsView({
                 </span>
               </div>
 
-              {orgUsers.length > 0 && (
+              {orgUsers.length > 0 ? (
                 <div className="flex flex-wrap items-center gap-2">
                   <div className="min-w-[180px] flex-1">
                     <ToneSelect
@@ -1265,11 +1893,7 @@ export function ProjectsView({
                       value={newMemberRole}
                       onValueChange={setNewMemberRole}
                       aria-label={td("projects.ext.membersTitle")}
-                      options={[
-                        { value: "owner", label: td("projects.ext.roleOwner") },
-                        { value: "editor", label: td("projects.ext.roleEditor") },
-                        { value: "viewer", label: td("projects.ext.roleViewer") },
-                      ]}
+                      options={memberRoleOptions}
                     />
                   </div>
                   <ToneButton
@@ -1287,6 +1911,12 @@ export function ProjectsView({
                     {td("projects.ext.addMember")}
                   </ToneButton>
                 </div>
+              ) : (
+                orgUsersUnavailable && (
+                  <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
+                    {td("projects.ext.membersDirectoryUnavailable")}
+                  </p>
+                )
               )}
 
               {members.length === 0 ? (
@@ -1297,23 +1927,42 @@ export function ProjectsView({
                 <div className="divide-y divide-[var(--tone-border-subtle)] border-t border-[var(--tone-border-subtle)]">
                   {members.map((member) => {
                     const user = orgUsers.find((u) => u.id === member.user_id);
+                    const displayName =
+                      member.display_name ||
+                      user?.display_name ||
+                      member.username ||
+                      user?.username ||
+                      member.user_id;
+                    const username = member.username || user?.username;
+                    const roleKey = getMemberRoleKey(member.role);
                     return (
                       <div
                         key={member.user_id}
                         className="flex items-center justify-between gap-2 py-2"
                       >
-                        <div className="min-w-0">
+                        <div className="min-w-0 truncate">
                           <span className="text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)]">
-                            {user?.display_name || user?.username || member.user_id}
+                            {displayName}
                           </span>
-                          {user?.username && (
+                          {username && (
                             <span className="ml-2 font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                              @{user.username}
+                              @{username}
                             </span>
                           )}
                         </div>
                         <div className="flex shrink-0 items-center gap-2">
-                          <ToneBadge tone="neutral">{member.role}</ToneBadge>
+                          <div className="w-24">
+                            <ToneSelect
+                              size="sm"
+                              value={member.role}
+                              disabled={updatingMemberId === member.user_id}
+                              onValueChange={(nextRole) =>
+                                void handleChangeMemberRole(member, nextRole)
+                              }
+                              aria-label={roleKey ? td(roleKey) : member.role}
+                              options={memberRoleOptions}
+                            />
+                          </div>
                           <ToneButton
                             variant="ghost"
                             size="icon-sm"
@@ -1338,10 +1987,10 @@ export function ProjectsView({
           </div>
         ) : detailTab === "sources" ? (
           <div className="space-y-4">
-            {/* Searchable Resource Picker */}
+            {/* Searchable Resource Picker (Desktop horizontal / Mobile stacked without height squash) */}
             <div className="space-y-2.5 border-b border-[var(--tone-border-subtle)] pb-4">
               <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-                <ToneInputGroup size="sm" className="min-w-0 flex-1">
+                <ToneInputGroup size="sm" className="min-w-0 sm:flex-1">
                   <ToneInputGroupAddon align="inline-start">
                     <Link2
                       className="h-3.5 w-3.5"
@@ -1357,47 +2006,59 @@ export function ProjectsView({
                       setSourcePickerQuery(e.target.value);
                     }}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter" && !shouldIgnoreEnterForIME(e, false)) {
+                      if (e.key === "Enter" && !isImeComposing(e)) {
                         e.preventDefault();
-                        if (effectiveSourceUri) void handleAddLink(effectiveSourceUri);
+                        if (hasCandidateSourceInput) void handleAddLink(effectiveSourceRaw);
                       }
                     }}
                     placeholder={td("projects.ext.pickSourcePlaceholder")}
                     aria-label={t("projects.linksTitle")}
                   />
                 </ToneInputGroup>
+                <div className="w-full sm:w-28 sm:shrink-0">
+                  <ToneSelect
+                    size="sm"
+                    value={newLinkRelation}
+                    onValueChange={(v) => setNewLinkRelation(v as LinkRelation)}
+                    options={relationOptions}
+                    aria-label={t("collab.relationLabel")}
+                  />
+                </div>
                 <ToneInput
                   size="sm"
                   value={newLinkNote}
                   onChange={(e) => setNewLinkNote(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" && !shouldIgnoreEnterForIME(e, false)) {
+                    if (e.key === "Enter" && !isImeComposing(e)) {
                       e.preventDefault();
-                      if (effectiveSourceUri) void handleAddLink(effectiveSourceUri);
+                      if (hasCandidateSourceInput) void handleAddLink(effectiveSourceRaw);
                     }
                   }}
                   placeholder={t("projects.linkNotePlaceholder")}
                   aria-label={t("projects.linkNotePlaceholder")}
-                  className="sm:w-40"
+                  wrapperClassName="sm:w-36 sm:shrink-0"
                 />
-                <div className="flex shrink-0 items-center gap-2.5">
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
                   <TonePopover
                     open={sourcePickerOpen}
                     onOpenChange={setSourcePickerOpen}
-                    align="end"
+                    align="start"
                     locale={toneLocale}
                     trigger={
                       <ToneButton
                         variant="secondary"
-                        size="icon-sm"
+                        size="sm"
                         aria-label={td("projects.ext.pickSourcePlaceholder")}
-                        className="tone-touch-target"
                       >
                         <Search
                           className="h-3.5 w-3.5"
                           strokeWidth={TONE_ICON_STROKE}
                           absoluteStrokeWidth
                         />
+                        {td("projects.ext.pickSourcePlaceholder").replace(/\.\.\.$/, "")}
                       </ToneButton>
                     }
                   >
@@ -1410,7 +2071,7 @@ export function ProjectsView({
                           setSourcePickerQuery(e.target.value);
                         }}
                         onKeyDown={(e) => {
-                          if (e.key === "Enter" && !shouldIgnoreEnterForIME(e, false)) {
+                          if (e.key === "Enter" && !isImeComposing(e)) {
                             e.preventDefault();
                             const first = filteredSourceCandidates[0];
                             if (first) {
@@ -1428,7 +2089,7 @@ export function ProjectsView({
                           {td("projects.ext.pickSourceEmpty")}
                         </p>
                       ) : (
-                        <div className="tone-scrollbar max-h-52 space-y-0.5 overflow-y-auto">
+                        <div className="tone-scrollbar max-h-56 space-y-0.5 overflow-y-auto">
                           {filteredSourceCandidates.map((item) => (
                             <ToneButton
                               key={item.uri}
@@ -1465,8 +2126,8 @@ export function ProjectsView({
                                   {item.title}
                                 </span>
                               </span>
-                              <span className="shrink-0 font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-faint)]">
-                                {item.kind}
+                              <span className="shrink-0 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-faint)]">
+                                {td(getSourceKindKey(item.kind))}
                               </span>
                             </ToneButton>
                           ))}
@@ -1479,21 +2140,21 @@ export function ProjectsView({
                     onCheckedChange={setNewLinkPinned}
                     label={t("projects.linkPinned")}
                   />
-                  <ToneButton
-                    variant="secondary"
-                    size="sm"
-                    loading={addingLink}
-                    disabled={!effectiveSourceUri}
-                    onClick={() => void handleAddLink(effectiveSourceUri)}
-                  >
-                    <Plus
-                      className="h-3.5 w-3.5"
-                      strokeWidth={TONE_ICON_STROKE}
-                      absoluteStrokeWidth
-                    />
-                    {t("projects.linkAdd")}
-                  </ToneButton>
                 </div>
+                <ToneButton
+                  variant="secondary"
+                  size="sm"
+                  loading={addingLink}
+                  disabled={!hasCandidateSourceInput}
+                  onClick={() => void handleAddLink(effectiveSourceRaw)}
+                >
+                  <Plus
+                    className="h-3.5 w-3.5"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                  {t("projects.linkAdd")}
+                </ToneButton>
               </div>
             </div>
 
@@ -1518,11 +2179,11 @@ export function ProjectsView({
               <div className="divide-y divide-[var(--tone-border-subtle)]">
                 {links.map((link) => {
                   const isFdb = link.target_uri.startsWith("fdb://");
-                  const label = isFdb ? formatFdbUriLabel(link.target_uri) : link.target_uri;
+                  const label = resolveUriDisplayLabel(link.target_uri, link.resolved_title);
                   return (
                     <div key={link.id} className="flex items-center justify-between gap-3 py-2.5">
                       <div className="min-w-0 flex-1 space-y-0.5">
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <Link2
                             className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
                             strokeWidth={TONE_ICON_STROKE}
@@ -1539,13 +2200,17 @@ export function ProjectsView({
                               <span className="truncate">{label}</span>
                             </ToneButton>
                           ) : (
-                            <span
-                              className="truncate font-mono text-[length:var(--tone-text-sm)] text-[var(--tone-ink)]"
+                            <a
+                              href={link.target_uri}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="truncate text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)] underline-offset-2 hover:underline"
                               title={link.target_uri}
                             >
                               {label}
-                            </span>
+                            </a>
                           )}
+                          <ToneBadge tone="neutral">{td(getRelationKey(link.relation))}</ToneBadge>
                           {link.pinned && (
                             <Pin
                               className="h-3 w-3 shrink-0 text-[var(--tone-info-ink)]"
@@ -1560,20 +2225,68 @@ export function ProjectsView({
                           </p>
                         )}
                       </div>
-                      <ToneButton
-                        variant="ghost"
-                        size="icon-sm"
-                        loading={removingLinkId === link.id}
-                        aria-label={t("projects.removeSourceAria")}
-                        onClick={() => void handleRemoveLink(link)}
-                        className="tone-touch-target text-[var(--tone-ink-muted)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
-                      >
-                        <Unlink
-                          className="h-3.5 w-3.5"
-                          strokeWidth={TONE_ICON_STROKE}
-                          absoluteStrokeWidth
-                        />
-                      </ToneButton>
+                      <div className="flex shrink-0 items-center gap-0.5">
+                        {isFdb && (
+                          <ToneButton
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label={td("projects.ext.previewSource")}
+                            onClick={() => void handlePreviewSource(link)}
+                            className="tone-touch-target text-[var(--tone-ink-muted)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
+                          >
+                            <Eye
+                              className="h-3.5 w-3.5"
+                              strokeWidth={TONE_ICON_STROKE}
+                              absoluteStrokeWidth
+                            />
+                          </ToneButton>
+                        )}
+                        <ToneButton
+                          variant="ghost"
+                          size="icon-sm"
+                          loading={updatingLinkId === link.id}
+                          aria-label={t("projects.linkPinned")}
+                          onClick={() => void handleToggleLinkPinned(link)}
+                          className={
+                            link.pinned
+                              ? "tone-touch-target text-[var(--tone-info-ink)] hover:bg-[var(--tone-bg-hover)]"
+                              : "tone-touch-target text-[var(--tone-ink-muted)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
+                          }
+                        >
+                          <Pin
+                            className="h-3.5 w-3.5"
+                            strokeWidth={TONE_ICON_STROKE}
+                            absoluteStrokeWidth
+                          />
+                        </ToneButton>
+                        <ToneButton
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label={td("projects.ext.editLink")}
+                          onClick={() => openEditLinkDialog(link)}
+                          className="tone-touch-target text-[var(--tone-ink-muted)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
+                        >
+                          <Edit3
+                            className="h-3.5 w-3.5"
+                            strokeWidth={TONE_ICON_STROKE}
+                            absoluteStrokeWidth
+                          />
+                        </ToneButton>
+                        <ToneButton
+                          variant="ghost"
+                          size="icon-sm"
+                          loading={removingLinkId === link.id}
+                          aria-label={t("projects.removeSourceAria")}
+                          onClick={() => void handleRemoveLink(link)}
+                          className="tone-touch-target text-[var(--tone-ink-muted)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
+                        >
+                          <Unlink
+                            className="h-3.5 w-3.5"
+                            strokeWidth={TONE_ICON_STROKE}
+                            absoluteStrokeWidth
+                          />
+                        </ToneButton>
+                      </div>
                     </div>
                   );
                 })}
@@ -1582,13 +2295,61 @@ export function ProjectsView({
           </div>
         ) : (
           <div className="space-y-4">
-            <ToneSegmentedControl
-              aria-label={t("projects.memoriesTitle")}
-              size="sm"
-              options={memoryFilterOptions}
-              value={memoryFilter}
-              onChange={setMemoryFilter}
-            />
+            <div className="flex flex-col gap-2.5">
+              <div className="tone-no-scrollbar max-w-full overflow-x-auto pb-0.5">
+                <ToneSegmentedControl
+                  aria-label={t("projects.memoriesTitle")}
+                  size="sm"
+                  options={memoryFilterOptions}
+                  value={memoryFilter}
+                  onChange={setMemoryFilter}
+                />
+              </div>
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                <ToneInputGroup size="sm" className="min-w-0 sm:flex-1">
+                  <ToneInputGroupAddon align="inline-start">
+                    <Search
+                      className="h-3.5 w-3.5"
+                      strokeWidth={TONE_ICON_STROKE}
+                      absoluteStrokeWidth
+                    />
+                  </ToneInputGroupAddon>
+                  <ToneInput
+                    size="sm"
+                    value={memorySearch}
+                    onChange={(e) => setMemorySearch(e.target.value)}
+                    placeholder={td("projects.ext.memorySearchPlaceholder")}
+                    aria-label={td("projects.ext.memorySearchPlaceholder")}
+                  />
+                  {memorySearch && (
+                    <ToneInputGroupAddon align="inline-end" className="bg-transparent px-1">
+                      <ToneButton
+                        variant="ghost"
+                        size="icon-sm"
+                        onClick={() => setMemorySearch("")}
+                        aria-label={t("common.close")}
+                        className="h-6 w-6"
+                      >
+                        <X
+                          className="h-3.5 w-3.5"
+                          strokeWidth={TONE_ICON_STROKE}
+                          absoluteStrokeWidth
+                        />
+                      </ToneButton>
+                    </ToneInputGroupAddon>
+                  )}
+                </ToneInputGroup>
+                <div className="w-full sm:w-36 sm:shrink-0">
+                  <ToneSelect
+                    size="sm"
+                    value={memoryKindFilter}
+                    onValueChange={setMemoryKindFilter}
+                    options={memoryKindFilterOptions}
+                    aria-label={t("projects.memoryDialog.kind")}
+                  />
+                </div>
+              </div>
+            </div>
 
             {filteredMemories.length === 0 ? (
               <p className="py-6 text-center text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
@@ -1602,15 +2363,22 @@ export function ProjectsView({
                   const isBusy = actingMemoryId === mem.id;
                   const prevMem = mem.supersedes_id ? memoryById.get(mem.supersedes_id) : undefined;
                   const showStatusBadge =
-                    mem.status === "proposed" || mem.status === "rejected" || mem.stale;
-                  const memSources: ToneCitationSource[] = mem.source_links.map((uri, sIdx) => ({
-                    id: `${mem.id}-src-${sIdx}`,
-                    index: sIdx + 1,
-                    title: uri.startsWith("fdb://") ? formatFdbUriLabel(uri) : uri,
-                    domain: uri.startsWith("fdb://") ? "fdb://" : "link",
-                    url: uri,
-                    excerpt: uri,
-                  }));
+                    mem.status === "proposed" ||
+                    mem.status === "rejected" ||
+                    mem.status === "archived" ||
+                    mem.status === "superseded" ||
+                    mem.stale;
+                  const memSources: ToneCitationSource[] = mem.source_links.map((uri, sIdx) => {
+                    const label = resolveUriDisplayLabel(uri);
+                    return {
+                      id: `${mem.id}-src-${sIdx}`,
+                      index: sIdx + 1,
+                      title: label,
+                      domain: label,
+                      url: uri,
+                      excerpt: uri,
+                    };
+                  });
 
                   return (
                     <div key={mem.id} className="space-y-2.5 py-4 first:pt-0">
@@ -1653,7 +2421,7 @@ export function ProjectsView({
                           </div>
                         </div>
 
-                        {mem.status === "proposed" && (
+                        {mem.status === "proposed" ? (
                           <div className="flex shrink-0 items-center gap-1.5">
                             <ToneButton
                               variant="ghost"
@@ -1682,11 +2450,53 @@ export function ProjectsView({
                               {t("projects.memoryApprove")}
                             </ToneButton>
                           </div>
+                        ) : (
+                          mem.status === "active" && (
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              <ToneButton
+                                variant="ghost"
+                                size="xs"
+                                disabled={isBusy}
+                                onClick={() => openProposeMemoryDialog(mem)}
+                              >
+                                <GitBranch
+                                  className="h-3.5 w-3.5"
+                                  strokeWidth={TONE_ICON_STROKE}
+                                  absoluteStrokeWidth
+                                />
+                                {td("projects.ext.memoryRevise")}
+                              </ToneButton>
+                              <ToneButton
+                                variant="ghost"
+                                size="xs"
+                                loading={isBusy}
+                                onClick={() => void handleArchiveMemory(mem.id)}
+                              >
+                                <Archive
+                                  className="h-3.5 w-3.5"
+                                  strokeWidth={TONE_ICON_STROKE}
+                                  absoluteStrokeWidth
+                                />
+                                {td("projects.ext.memoryArchive")}
+                              </ToneButton>
+                            </div>
+                          )
                         )}
                       </div>
 
                       {mem.stale && (
-                        <ToneAlert tone="destructive">
+                        <ToneAlert
+                          tone="destructive"
+                          action={
+                            <ToneButton
+                              variant="secondary"
+                              size="xs"
+                              onClick={() => openProposeMemoryDialog(mem)}
+                            >
+                              {td("projects.ext.memoryRevise")}
+                            </ToneButton>
+                          }
+                        >
                           {t("projects.memoryStaleNotice", {
                             reason: mem.stale_reason || "source revision updated",
                           })}
@@ -1744,7 +2554,14 @@ export function ProjectsView({
     () =>
       orderedPackSections.map((section) => {
         const labelKey = getSectionLabelKey(section.name);
-        const secTitle = section.title || (labelKey ? t(labelKey) : section.name);
+        const secTitle = labelKey ? t(labelKey) : section.title || section.name;
+        const trimNotes: string[] = [];
+        if (section.compressed_count && section.compressed_count > 0) {
+          trimNotes.push(td("projects.ext.packCompressed", { count: section.compressed_count }));
+        }
+        if (section.dropped_count && section.dropped_count > 0) {
+          trimNotes.push(td("projects.ext.packDropped", { count: section.dropped_count }));
+        }
         return {
           id: section.name,
           title: secTitle,
@@ -1766,17 +2583,29 @@ export function ProjectsView({
                 {t("projects.pack.emptySection")}
               </p>
             ) : (
-              <div className="space-y-2.5">
+              <div className="min-w-0 space-y-2.5">
+                {trimNotes.length > 0 && (
+                  <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
+                    {trimNotes.join(" · ")}
+                  </p>
+                )}
                 {section.items.map((item, idx) => (
                   <div
                     key={item.id ?? `${section.name}-${idx}`}
-                    className="space-y-1 border-l-2 border-[var(--tone-border)] pl-2"
+                    className="min-w-0 space-y-1 border-l-2 border-[var(--tone-border)] pl-2"
                   >
                     <div className="flex flex-wrap items-center gap-1.5">
                       {item.title && (
-                        <span className="text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)]">
+                        <span className="min-w-0 break-words text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)]">
                           {item.title}
                         </span>
+                      )}
+                      {item.pinned && (
+                        <Pin
+                          className="h-3 w-3 shrink-0 text-[var(--tone-info-ink)]"
+                          strokeWidth={TONE_ICON_STROKE}
+                          absoluteStrokeWidth
+                        />
                       )}
                       {item.authority && (
                         <ToneBadge tone={authorityTone(item.authority)}>
@@ -1806,7 +2635,12 @@ export function ProjectsView({
                         </span>
                       )}
                     </div>
-                    <p className="tn-prose-cjk whitespace-pre-wrap text-[length:var(--tone-text-caption)] text-[var(--tone-ink-secondary)]">
+                    {item.stale_reason && (
+                      <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-danger-ink)]">
+                        {item.stale_reason}
+                      </p>
+                    )}
+                    <p className="tn-prose-cjk break-words whitespace-pre-wrap text-[length:var(--tone-text-caption)] text-[var(--tone-ink-secondary)]">
                       {item.content}
                     </p>
                     {item.citation &&
@@ -1818,12 +2652,12 @@ export function ProjectsView({
                             setPackOpen(false);
                             onNavigateUri(item.citation!);
                           }}
-                          className="h-auto px-0 py-0 font-mono text-[length:var(--tone-text-xs)]"
+                          className="h-auto max-w-full justify-start px-0 py-0 text-left font-mono text-[length:var(--tone-text-xs)]"
                         >
-                          {formatFdbUriLabel(item.citation)}
+                          <span className="break-all">{resolveUriDisplayLabel(item.citation)}</span>
                         </ToneButton>
                       ) : (
-                        <span className="font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                        <span className="block break-all font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
                           {item.citation}
                         </span>
                       ))}
@@ -1833,7 +2667,7 @@ export function ProjectsView({
             ),
         };
       }),
-    [onNavigateUri, orderedPackSections, t],
+    [onNavigateUri, orderedPackSections, resolveUriDisplayLabel, t, td],
   );
 
   return (
@@ -1849,7 +2683,7 @@ export function ProjectsView({
         }
         actions={
           <>
-            <div className="w-44 max-w-full lg:hidden">
+            <div className="w-40 max-w-full lg:hidden">
               <ToneSelect
                 size="sm"
                 value={activeSpaceSlug}
@@ -1859,7 +2693,16 @@ export function ProjectsView({
                 disabled={spaceOptions.length === 0}
               />
             </div>
-            <div className="w-52 max-w-full">
+            <div className="w-28 max-w-full">
+              <ToneSelect
+                size="sm"
+                value={statusFilter}
+                onValueChange={(v) => setStatusFilter(v as StatusFilter)}
+                options={statusFilterOptions}
+                aria-label={td("projects.ext.statusFilterAll")}
+              />
+            </div>
+            <div className="w-48 max-w-full">
               <ToneInputGroup size="sm">
                 <ToneInputGroupAddon align="inline-start">
                   <Search
@@ -1897,10 +2740,7 @@ export function ProjectsView({
             <ToneButton
               variant={projects.length > 0 && !selectedProject ? "primary" : "secondary"}
               size="sm"
-              onClick={() => {
-                setCreateError(null);
-                setCreateOpen(true);
-              }}
+              onClick={openCreateDialog}
             >
               <Plus className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
               {t("projects.newProject")}
@@ -1959,6 +2799,7 @@ export function ProjectsView({
           secondLabel={selectedProject?.name}
           locale={toneLocale}
           firstClassName="overflow-hidden"
+          secondClassName="overflow-hidden"
           first={projectListPane}
           second={projectWorkspacePane}
         />
@@ -1967,11 +2808,128 @@ export function ProjectsView({
           <div className="overflow-hidden rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)]">
             {projectListPane}
           </div>
-          <div className="min-h-[380px] rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)]">
+          <div className="min-h-[380px] overflow-hidden rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)]">
             {projectWorkspacePane}
           </div>
         </div>
       )}
+
+      {/* Universal fdb:// Collab Drawer for the active project */}
+      {collabOpen && selectedProject && (
+        <Suspense fallback={null}>
+          <LazyCollabDrawer
+            open={collabOpen}
+            onClose={() => setCollabOpen(false)}
+            spaceSlug={activeSpaceSlug}
+            targetUri={buildFdbUri({
+              spaceSlug: activeSpaceSlug,
+              kind: "project",
+              target: selectedProject.id,
+            })}
+            targetTitle={selectedProject.name}
+            currentUserId={currentUserId}
+            onNavigateUri={onNavigateUri}
+          />
+        </Suspense>
+      )}
+
+      {/* Inline Source Preview Drawer */}
+      <ToneSheet
+        open={previewState !== null}
+        onClose={() => setPreviewState(null)}
+        side="right"
+        title={previewState?.title ?? td("projects.ext.previewSource")}
+        locale={toneLocale}
+        footer={
+          previewState && onNavigateUri ? (
+            <ToneButton
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                const uri = previewState.uri;
+                setPreviewState(null);
+                handleOpenCitationUrl(uri);
+              }}
+            >
+              <ExternalLink
+                className="h-3.5 w-3.5"
+                strokeWidth={TONE_ICON_STROKE}
+                absoluteStrokeWidth
+              />
+              {td("projects.ext.openOriginal")}
+            </ToneButton>
+          ) : undefined
+        }
+      >
+        {previewState && (
+          <div className="min-w-0 space-y-4">
+            <div className="break-all font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+              {previewState.uri}
+            </div>
+            {previewState.kind === "loading" ? (
+              <ToneSkeleton variant="text" lines={6} />
+            ) : previewState.kind === "error" ? (
+              <ToneAlert tone="destructive">{previewState.message}</ToneAlert>
+            ) : previewState.kind === "markdown" ? (
+              <SafeMarkdown
+                content={previewState.file.content}
+                onNavigateUri={onNavigateUri}
+                compact
+              />
+            ) : previewState.kind === "text" ? (
+              <pre className="tone-scrollbar max-h-[65dvh] overflow-auto rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] p-3 font-mono text-[length:var(--tone-text-xs)] whitespace-pre-wrap text-[var(--tone-ink)]">
+                {previewState.file.content}
+              </pre>
+            ) : previewState.kind === "sheet" ? (
+              <div className="tone-scrollbar max-h-[65dvh] overflow-auto rounded-[var(--tone-radius-md)] border border-[var(--tone-border)]">
+                <table className="w-full border-collapse text-left text-[length:var(--tone-text-xs)]">
+                  <thead className="bg-[var(--tone-bg-subtle)]">
+                    <tr>
+                      {previewState.sheet.headers.map((h, i) => (
+                        <th
+                          key={i}
+                          className="border-b border-[var(--tone-border)] px-2.5 py-1.5 font-medium text-[var(--tone-ink)]"
+                        >
+                          {h}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--tone-border-subtle)]">
+                    {previewState.sheet.rows.slice(0, 30).map((row, rIdx) => (
+                      <tr key={rIdx}>
+                        {row.map((cell, cIdx) => (
+                          <td key={cIdx} className="px-2.5 py-1.5 text-[var(--tone-ink-secondary)]">
+                            {cell === null || cell === undefined ? "" : String(cell)}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : previewState.kind === "table" ? (
+              <div className="space-y-2 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] p-3.5">
+                <p className="text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
+                  {previewState.table.name}
+                </p>
+                {previewState.table.description && (
+                  <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-secondary)]">
+                    {previewState.table.description}
+                  </p>
+                )}
+                <div className="font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                  {previewState.table.slug}
+                </div>
+              </div>
+            ) : (
+              <p className="text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
+                {td("projects.ext.previewUnsupported")}
+              </p>
+            )}
+          </div>
+        )}
+      </ToneSheet>
 
       {/* Context Pack Preview Drawer */}
       <ToneSheet
@@ -1980,13 +2938,32 @@ export function ProjectsView({
         side="right"
         title={t("projects.pack.title")}
         locale={toneLocale}
+        footer={
+          selectedProject && onNavigateUri ? (
+            <ToneButton
+              variant="primary"
+              size="sm"
+              onClick={() => {
+                setPackOpen(false);
+                handleOpenInHub(packQuery.trim() || undefined);
+              }}
+            >
+              <MessageSquarePlus
+                className="h-3.5 w-3.5"
+                strokeWidth={TONE_ICON_STROKE}
+                absoluteStrokeWidth
+              />
+              {td("projects.ext.packOpenInHub")}
+            </ToneButton>
+          ) : undefined
+        }
       >
-        <div className="space-y-4">
+        <div className="min-w-0 space-y-4">
           <div className="space-y-3 border-b border-[var(--tone-border)] pb-4">
             <div className="space-y-1.5">
               <ToneLabel htmlFor="pack-query">{t("projects.pack.queryLabel")}</ToneLabel>
               <div className="flex flex-wrap items-center gap-2">
-                <ToneInputGroup size="sm" className="min-w-0 flex-1">
+                <ToneInputGroup size="sm" className="min-w-[160px] flex-1">
                   <ToneInputGroupAddon align="inline-start">
                     <Search
                       className="h-3.5 w-3.5"
@@ -2000,7 +2977,7 @@ export function ProjectsView({
                     value={packQuery}
                     onChange={(e) => setPackQuery(e.target.value)}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter" && !shouldIgnoreEnterForIME(e, false)) {
+                      if (e.key === "Enter" && !isImeComposing(e)) {
                         e.preventDefault();
                         void handleRunContextPack();
                       }
@@ -2026,7 +3003,7 @@ export function ProjectsView({
                   )}
                 </ToneInputGroup>
                 <ToneButton
-                  variant="primary"
+                  variant="secondary"
                   size="sm"
                   loading={packing}
                   onClick={() => void handleRunContextPack()}
@@ -2043,8 +3020,8 @@ export function ProjectsView({
 
             <ToneCollapsible
               trigger={
-                <span className="flex items-center justify-between gap-2 text-[var(--tone-ink-secondary)]">
-                  <span>{t("setup.provider.advanced")}</span>
+                <span className="flex w-full items-center justify-between gap-2 text-[var(--tone-ink-secondary)]">
+                  <span>{td("projects.ext.packAdvanced")}</span>
                   <span className="font-sans tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
                     {packBudget || "32000"} tok
                   </span>
@@ -2062,7 +3039,7 @@ export function ProjectsView({
                   value={packBudget}
                   onChange={(e) => setPackBudget(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" && !shouldIgnoreEnterForIME(e, false)) {
+                    if (e.key === "Enter" && !isImeComposing(e)) {
                       e.preventDefault();
                       void handleRunContextPack();
                     }
@@ -2092,8 +3069,8 @@ export function ProjectsView({
           )}
 
           {packResult && (
-            <div className="space-y-4">
-              <div className="flex items-center gap-3.5">
+            <div className="min-w-0 space-y-4">
+              <div className="flex min-w-0 items-center gap-3.5">
                 <ToneProgressRing
                   value={budgetPercent}
                   max={100}
@@ -2106,7 +3083,7 @@ export function ProjectsView({
                 <div className="min-w-0 flex-1">
                   <ToneDescriptions
                     bordered={false}
-                    columns={packResult.manifest.pack_hash ? 2 : 1}
+                    columns={1}
                     className="tone-tabular"
                     items={
                       [
@@ -2119,21 +3096,39 @@ export function ProjectsView({
                             percent: budgetPercent,
                           }),
                         },
-                        ...(packResult.manifest.pack_hash
-                          ? [
-                              {
-                                id: "hash",
-                                label: "Hash",
-                                value: packResult.manifest.pack_hash.slice(0, 10),
-                                mono: true,
-                              },
-                            ]
-                          : []),
+                        {
+                          id: "snapshot",
+                          label: t("projects.memoryVersion", {
+                            version: packResult.manifest.memory_version ?? 0,
+                          }),
+                          value: packResult.manifest.pack_hash
+                            ? packResult.manifest.pack_hash.slice(0, 12)
+                            : "—",
+                          mono: true,
+                        },
                       ] satisfies ToneDescriptionItem[]
                     }
                   />
                 </div>
               </div>
+
+              {packResult.l1_invariants && packResult.l1_invariants.length > 0 && (
+                <div className="space-y-1.5 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] p-3">
+                  <div className="flex items-center justify-between text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink)]">
+                    <span>{td("projects.ext.packL1Invariants")}</span>
+                    <span className="tone-tabular text-[var(--tone-ink-muted)]">
+                      {packResult.l1_invariants.length}
+                    </span>
+                  </div>
+                  <ul className="list-disc space-y-1 pl-4 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
+                    {packResult.l1_invariants.map((inv, idx) => (
+                      <li key={idx} className="break-words">
+                        {inv}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
 
               <ToneAccordion
                 key={packResult.manifest.pack_hash || String(packResult.manifest.used_tokens)}
@@ -2147,6 +3142,78 @@ export function ProjectsView({
           )}
         </div>
       </ToneSheet>
+
+      {/* Edit Link Dialog */}
+      <ToneDialog
+        open={editingLink !== null}
+        onClose={() => {
+          if (!savingLinkEdit) setEditingLink(null);
+        }}
+        closeDisabled={savingLinkEdit}
+        title={td("projects.ext.editLink")}
+        maxWidth="sm"
+        locale={toneLocale}
+        footer={
+          <>
+            <ToneButton
+              variant="secondary"
+              size="sm"
+              disabled={savingLinkEdit}
+              onClick={() => setEditingLink(null)}
+            >
+              {t("common.cancel")}
+            </ToneButton>
+            <ToneButton
+              variant="primary"
+              size="sm"
+              loading={savingLinkEdit}
+              onClick={() => void handleSaveLinkEdit()}
+            >
+              {t("common.save")}
+            </ToneButton>
+          </>
+        }
+      >
+        {editingLink && (
+          <div className="space-y-4">
+            <div className="break-all rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3 py-2 font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
+              {editingLink.target_uri}
+            </div>
+            <div className="space-y-1.5">
+              <ToneLabel htmlFor="edit-link-relation">{t("collab.relationLabel")}</ToneLabel>
+              <ToneSelect
+                id="edit-link-relation"
+                value={editLinkRelation}
+                onValueChange={(v) => setEditLinkRelation(v as LinkRelation)}
+                options={relationOptions}
+                aria-label={t("collab.relationLabel")}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <ToneLabel htmlFor="edit-link-note" optionalLabel={t("common.optional")}>
+                {t("projects.linkNotePlaceholder")}
+              </ToneLabel>
+              <ToneInput
+                id="edit-link-note"
+                value={editLinkNote}
+                onChange={(e) => setEditLinkNote(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !isImeComposing(e)) {
+                    e.preventDefault();
+                    void handleSaveLinkEdit();
+                  }
+                }}
+                placeholder={t("projects.linkNotePlaceholder")}
+              />
+            </div>
+            <ToneSwitch
+              checked={editLinkPinned}
+              onCheckedChange={setEditLinkPinned}
+              label={t("projects.linkPinned")}
+            />
+          </div>
+        )}
+      </ToneDialog>
 
       {/* Delete Project Confirmation */}
       <ToneConfirmDialog
@@ -2203,48 +3270,60 @@ export function ProjectsView({
           {createError && <ToneAlert tone="destructive">{createError}</ToneAlert>}
 
           <div className="grid gap-4 sm:grid-cols-2">
-            <div className="space-y-1.5">
-              <ToneLabel htmlFor="proj-slug" required>
-                {t("projects.dialog.slug")}
-              </ToneLabel>
+            <ToneField
+              htmlFor="proj-name"
+              label={t("projects.dialog.name")}
+              required
+              invalid={Boolean(createError && !newName.trim())}
+            >
+              <ToneInput
+                id="proj-name"
+                value={newName}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setNewName(val);
+                  if (!slugTouched) {
+                    setNewSlug(slugifyNameClient(val));
+                  }
+                  if (createError) setCreateError(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !isImeComposing(e)) {
+                    e.preventDefault();
+                    void handleCreateProject();
+                  }
+                }}
+                placeholder={t("projects.dialog.namePlaceholder")}
+                error={Boolean(createError && !newName.trim())}
+              />
+            </ToneField>
+
+            <ToneField
+              htmlFor="proj-slug"
+              label={t("projects.dialog.slug")}
+              optionalLabel={t("common.optional")}
+              description={td("projects.ext.slugAutoHint")}
+              invalid={Boolean(newSlug.trim() && !PROJECT_SLUG_RE.test(newSlug.trim()))}
+            >
               <ToneInput
                 id="proj-slug"
                 value={newSlug}
                 onChange={(e) => {
+                  setSlugTouched(true);
                   setNewSlug(e.target.value);
                   if (createError) setCreateError(null);
                 }}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter" && !shouldIgnoreEnterForIME(e, false)) {
+                  if (e.key === "Enter" && !isImeComposing(e)) {
                     e.preventDefault();
                     void handleCreateProject();
                   }
                 }}
                 placeholder={t("projects.dialog.slugPlaceholder")}
                 className="font-mono"
+                error={Boolean(newSlug.trim() && !PROJECT_SLUG_RE.test(newSlug.trim()))}
               />
-            </div>
-
-            <div className="space-y-1.5">
-              <ToneLabel htmlFor="proj-name" required>
-                {t("projects.dialog.name")}
-              </ToneLabel>
-              <ToneInput
-                id="proj-name"
-                value={newName}
-                onChange={(e) => {
-                  setNewName(e.target.value);
-                  if (createError) setCreateError(null);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !shouldIgnoreEnterForIME(e, false)) {
-                    e.preventDefault();
-                    void handleCreateProject();
-                  }
-                }}
-                placeholder={t("projects.dialog.namePlaceholder")}
-              />
-            </div>
+            </ToneField>
           </div>
 
           <div className="space-y-1.5">
@@ -2275,14 +3354,16 @@ export function ProjectsView({
         </div>
       </ToneDialog>
 
-      {/* Propose Memory Dialog */}
+      {/* Propose / Revise Memory Dialog */}
       <ToneDialog
         open={proposeOpen}
         onClose={() => {
           if (!proposingMemory) setProposeOpen(false);
         }}
         closeDisabled={proposingMemory}
-        title={t("projects.memoryDialog.title")}
+        title={
+          memSupersedesId ? td("projects.ext.memoryReviseTitle") : t("projects.memoryDialog.title")
+        }
         maxWidth="md"
         locale={toneLocale}
         footer={
@@ -2309,6 +3390,17 @@ export function ProjectsView({
         <div className="space-y-4">
           {proposeError && <ToneAlert tone="destructive">{proposeError}</ToneAlert>}
 
+          {memSupersedesId && (
+            <div className="flex items-center gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3 py-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
+              <GitBranch
+                className="h-3.5 w-3.5 shrink-0"
+                strokeWidth={TONE_ICON_STROKE}
+                absoluteStrokeWidth
+              />
+              <span>{t("projects.memorySupersedes", { id: memSupersedesId.slice(0, 8) })}</span>
+            </div>
+          )}
+
           <div className="space-y-1.5">
             <ToneLabel htmlFor="mem-kind">{t("projects.memoryDialog.kind")}</ToneLabel>
             <ToneSelect
@@ -2332,7 +3424,7 @@ export function ProjectsView({
                 if (proposeError) setProposeError(null);
               }}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && !shouldIgnoreEnterForIME(e, false)) {
+                if (e.key === "Enter" && !isImeComposing(e)) {
                   e.preventDefault();
                   if (memTitle.trim() && memContent.trim()) void handleProposeMemory();
                 }
@@ -2357,16 +3449,58 @@ export function ProjectsView({
             />
           </div>
 
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             <ToneLabel htmlFor="mem-sources" optionalLabel={t("common.optional")}>
               {t("projects.memoryDialog.sourceLinks")}
             </ToneLabel>
+            {links.length > 0 && (
+              <div className="space-y-1">
+                <span className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                  {td("projects.ext.memoryPickMounted")}
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {links.map((link) => {
+                    const selected = selectedMemLinksSet.has(link.target_uri);
+                    const label = resolveUriDisplayLabel(link.target_uri, link.resolved_title);
+                    return (
+                      <ToneButton
+                        key={link.id}
+                        variant="secondary"
+                        size="xs"
+                        aria-pressed={selected}
+                        onClick={() => toggleMountedSourceInMemory(link.target_uri)}
+                        className={
+                          selected
+                            ? "border-[var(--tone-accent)] bg-[var(--tone-accent-soft)] text-[var(--tone-ink)]"
+                            : undefined
+                        }
+                      >
+                        {selected ? (
+                          <Check
+                            className="h-3 w-3 shrink-0 text-[var(--tone-accent)]"
+                            strokeWidth={TONE_ICON_STROKE}
+                            absoluteStrokeWidth
+                          />
+                        ) : (
+                          <Link2
+                            className="h-3 w-3 shrink-0"
+                            strokeWidth={TONE_ICON_STROKE}
+                            absoluteStrokeWidth
+                          />
+                        )}
+                        <span className="max-w-[180px] truncate">{label}</span>
+                      </ToneButton>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
             <ToneTextarea
               id="mem-sources"
               rows={2}
               value={memSourceLinks}
               onChange={(e) => setMemSourceLinks(e.target.value)}
-              placeholder="fdb://org-all/file/sop/quote.md"
+              placeholder="fdb://org-all/vfs/file/sop/quote.md"
               className="font-mono"
             />
           </div>
@@ -2384,12 +3518,16 @@ export function ProjectsView({
           if (action.kind === "switch") {
             commitSelectProject(action.project);
           } else {
-            commitOpenInHub();
+            commitOpenInHub(action.prompt);
           }
         }}
         title={td("projects.ext.unsavedBriefTitle")}
-        message={td("projects.ext.unsavedBriefMessage")}
-        confirmLabel={td("meetings.ext.discardAndSwitch")}
+        message={
+          pendingLeaveAction?.kind === "openHub"
+            ? td("projects.ext.unsavedBriefHubMessage")
+            : td("projects.ext.unsavedBriefMessage")
+        }
+        confirmLabel={td("projects.ext.discardAndContinue")}
         cancelLabel={t("common.cancel")}
         destructive
         locale={toneLocale}

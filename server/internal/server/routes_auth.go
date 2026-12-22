@@ -193,6 +193,12 @@ type SpaceGrantOutput struct {
 	Body auth.SpaceGrant
 }
 
+type DeleteSpaceGrantInput struct {
+	Slug        string `path:"slug"`
+	SubjectType string `query:"subject_type" default:"user" enum:"org,department,user"`
+	SubjectID   string `query:"subject_id" minLength:"1"`
+}
+
 // --- Gateway Schemas ---
 
 type ListGatewayPresetsOutput struct {
@@ -887,6 +893,36 @@ func registerAuthAndSetupRoutes(api huma.API, deps Dependencies) {
 			return nil, mapErr(err)
 		}
 		return &SpaceGrantOutput{Body: grant}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "delete-space-grant",
+		Method:      http.MethodDelete,
+		Path:        "/api/v1/spaces/{slug}/grants",
+		Summary:     "Revoke an RBAC grant on a space",
+		Tags:        []string{"Spaces"},
+	}, func(ctx context.Context, in *DeleteSpaceGrantInput) (*DeletedOutput, error) {
+		if deps.Auth == nil {
+			return nil, huma.NewError(http.StatusServiceUnavailable, "auth service unavailable")
+		}
+		p, ok := auth.PrincipalFromContext(ctx)
+		if !ok {
+			return nil, huma.Error401Unauthorized("authentication required")
+		}
+		sp, err := deps.Store.GetSpaceBySlug(ctx, in.Slug)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		subjectType := strings.TrimSpace(in.SubjectType)
+		if subjectType == "" {
+			subjectType = "user"
+		}
+		if err := deps.Auth.DeleteSpaceGrant(ctx, p.User, sp.ID, subjectType, strings.TrimSpace(in.SubjectID)); err != nil {
+			return nil, mapErr(err)
+		}
+		out := &DeletedOutput{}
+		out.Body.Deleted = strings.TrimSpace(in.SubjectID)
+		return out, nil
 	})
 
 	registerAuthLifecycleRoutes(api, deps)

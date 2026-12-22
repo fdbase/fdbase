@@ -235,6 +235,12 @@ func (s *PGStore) ListConversations(ctx context.Context, filter ListConversation
 	if v := strings.TrimSpace(filter.SpaceSlug); v != "" {
 		addCond("sp.slug = $%d", v)
 	}
+	if v := strings.TrimSpace(filter.ProjectID); v != "" {
+		if _, err := uuid.Parse(v); err != nil {
+			return nil, fmt.Errorf("%w: invalid project_id", ErrInvalid)
+		}
+		addCond("c.project_id = $%d::uuid", v)
+	}
 	if v := strings.TrimSpace(filter.Kind); v != "" {
 		addCond("c.kind = $%d", v)
 	}

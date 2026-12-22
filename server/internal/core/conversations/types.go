@@ -343,6 +343,7 @@ type ListConversationsFilter struct {
 	OrgID     string
 	SpaceID   string
 	SpaceSlug string
+	ProjectID string
 	Kind      string
 	Origin    string
 	OwnerID   string

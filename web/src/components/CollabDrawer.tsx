@@ -1,6 +1,7 @@
 import {
   ArrowDownLeft,
   ArrowUpRight,
+  Briefcase,
   CheckCircle2,
   FileText,
   Link2,
@@ -36,9 +37,14 @@ import { ToneSheet } from "@/components/ui/sheet";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { ToneTextarea } from "@/components/ui/textarea";
 import { toneToast } from "@/components/ui/toaster";
-import { apiData, useDataT } from "@/lib/api-data";
+import { apiData, type OrgUserSummary, useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
-import { type FdbNavigateHandler, buildFdbUri, formatFdbUriLabel } from "@/lib/navigation";
+import {
+  type FdbNavigateHandler,
+  buildFdbUri,
+  formatFdbUriLabel,
+  parseFdbUri,
+} from "@/lib/navigation";
 import { isImeComposing } from "@/lib/tone-runtime";
 import type { BacklinkItem, CommentItem } from "@/types";
 
@@ -58,8 +64,10 @@ type CollabTab = "backlinks" | "comments";
 interface PickableEntity {
   uri: string;
   title: string;
-  kind: "file" | "table" | "meeting" | "resource";
+  kind: "file" | "table" | "meeting" | "project" | "resource";
 }
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function extractMentions(text: string): string[] {
   const matches = text.match(/@([a-zA-Z0-9._-]+)/g) ?? [];
@@ -69,6 +77,50 @@ function extractMentions(text: string): string[] {
     if (handle) unique.add(handle);
   }
   return Array.from(unique);
+}
+
+function normalizeCollabTargetUri(raw: string, fallbackSpaceSlug: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed.toLowerCase().startsWith("fdb://")) return trimmed;
+  const parsed = parseFdbUri(trimmed);
+  if (!parsed || parsed.kind === "unknown") return trimmed;
+  return buildFdbUri({
+    spaceSlug: parsed.spaceSlug || fallbackSpaceSlug,
+    kind: parsed.kind,
+    target: parsed.target,
+    subTarget: parsed.subTarget,
+    fragment: parsed.fragment,
+    provider: parsed.provider,
+  });
+}
+
+async function listSpaceFilesRecursive(
+  spaceSlug: string,
+  signal?: AbortSignal,
+): Promise<Array<{ rel_path: string; name: string }>> {
+  const out: Array<{ rel_path: string; name: string }> = [];
+  const queue: Array<{ dir: string; depth: number }> = [{ dir: "", depth: 0 }];
+  const visited = new Set<string>([""]);
+  const maxDirs = 24;
+  const maxDepth = 3;
+
+  while (queue.length > 0 && visited.size <= maxDirs) {
+    const current = queue.shift()!;
+    const res = await api
+      .listSpaceFiles(spaceSlug, current.dir, signal ? { signal } : undefined)
+      .catch(() => ({ items: [] }));
+    for (const entry of res.items ?? []) {
+      if (entry.is_dir) {
+        if (current.depth < maxDepth && !visited.has(entry.rel_path) && visited.size < maxDirs) {
+          visited.add(entry.rel_path);
+          queue.push({ dir: entry.rel_path, depth: current.depth + 1 });
+        }
+      } else {
+        out.push({ rel_path: entry.rel_path, name: entry.name });
+      }
+    }
+  }
+  return out;
 }
 
 function formatAnchorLabel(anchor: Record<string, unknown> | null | undefined): string | null {
@@ -117,6 +169,7 @@ export function CollabDrawer({
   // Searchable entity picker for backlinks
   const [entityQuery, setEntityQuery] = useState("");
   const [spaceEntities, setSpaceEntities] = useState<PickableEntity[]>([]);
+  const [orgUsers, setOrgUsers] = useState<OrgUserSummary[]>([]);
   const [selectedEntity, setSelectedEntity] = useState<PickableEntity | null>(null);
   const [relation, setRelation] = useState("references");
   const [addingLink, setAddingLink] = useState(false);
@@ -193,22 +246,40 @@ export function CollabDrawer({
     };
   }, [currentKey, spaceSlug, targetIdentity, targetUri]);
 
-  // Preload pickable entities from the current space (files, tables, meetings)
+  // Preload organization users for resolving @username mentions to user UUIDs
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    apiData
+      .listOrgUsers()
+      .then((list) => {
+        if (active) setOrgUsers(list);
+      })
+      .catch(() => {
+        // Non-admin users may not have org directory access; mentions gracefully degrade.
+      });
+    return () => {
+      active = false;
+    };
+  }, [open]);
+
+  // Preload pickable entities from the current space (nested files, tables, meetings, projects)
   useEffect(() => {
     if (!open || !spaceSlug) return;
     let active = true;
+    const controller = new AbortController();
     Promise.all([
-      api.listSpaceFiles(spaceSlug, "").catch(() => ({ items: [] })),
-      api.listTables(spaceSlug).catch(() => []),
-      api.listMeetings(spaceSlug).catch(() => []),
-    ]).then(([filesRes, tableList, meetingList]) => {
+      listSpaceFilesRecursive(spaceSlug, controller.signal),
+      api.listTables(spaceSlug, { signal: controller.signal }).catch(() => []),
+      api.listMeetings(spaceSlug, { signal: controller.signal }).catch(() => []),
+      api.listProjects(spaceSlug, { signal: controller.signal }).catch(() => []),
+    ]).then(([fileList, tableList, meetingList, projectList]) => {
       if (!active) return;
       const items: PickableEntity[] = [];
-      for (const f of filesRes.items ?? []) {
-        if (f.is_dir) continue;
+      for (const f of fileList) {
         items.push({
           uri: buildFdbUri({ spaceSlug, kind: "file", target: f.rel_path }),
-          title: f.name,
+          title: f.rel_path || f.name,
           kind: "file",
         });
       }
@@ -226,12 +297,20 @@ export function CollabDrawer({
           kind: "meeting",
         });
       }
+      for (const prj of projectList) {
+        items.push({
+          uri: buildFdbUri({ spaceSlug, kind: "project", target: prj.id }),
+          title: prj.name,
+          kind: "project",
+        });
+      }
       setSpaceEntities(items);
     });
     return () => {
       active = false;
+      controller.abort();
     };
-  }, [open, spaceSlug]);
+  }, [open, spaceSlug, refreshTick]);
 
   const matchingEntities = useMemo(() => {
     const q = entityQuery.trim().toLowerCase();
@@ -273,12 +352,13 @@ export function CollabDrawer({
       setError(t("collab.backlinkRequiredError"));
       return;
     }
+    const normalizedUri = normalizeCollabTargetUri(raw, spaceSlug);
     setAddingLink(true);
     setError(null);
     try {
       const created = await api.createBacklink(spaceSlug, {
         from_uri: targetUri,
-        to_uri: raw,
+        to_uri: normalizedUri,
         relation,
       });
       setOutbound((prev) => [created, ...prev]);
@@ -317,6 +397,8 @@ export function CollabDrawer({
         return t("collab.kind.table");
       case "meeting":
         return t("collab.kind.meeting");
+      case "project":
+        return td("projects.ext.sourceKind.project");
       default:
         return t("collab.kind.resource");
     }
@@ -371,12 +453,34 @@ export function CollabDrawer({
     setPostingComment(true);
     setError(null);
     try {
-      const mentions = extractMentions(body);
+      const rawHandles = extractMentions(body);
+      const mentionUuids: string[] = [];
+      const seenUuids = new Set<string>();
+      for (const handle of rawHandles) {
+        if (UUID_RE.test(handle)) {
+          if (!seenUuids.has(handle)) {
+            seenUuids.add(handle);
+            mentionUuids.push(handle);
+          }
+          continue;
+        }
+        const lower = handle.toLowerCase();
+        const matched = orgUsers.find(
+          (u) =>
+            u.username?.toLowerCase() === lower ||
+            u.display_name?.toLowerCase() === lower ||
+            u.email?.split("@")[0]?.toLowerCase() === lower,
+        );
+        if (matched?.id && UUID_RE.test(matched.id) && !seenUuids.has(matched.id)) {
+          seenUuids.add(matched.id);
+          mentionUuids.push(matched.id);
+        }
+      }
       const anchor = anchorText.trim();
       const created = await api.createComment(spaceSlug, {
         target_uri: targetUri,
         body,
-        mentions,
+        mentions: mentionUuids,
         anchor_json: anchor ? { label: anchor } : undefined,
       });
       setComments((prev) => [created, ...prev]);
@@ -449,9 +553,15 @@ export function CollabDrawer({
     }
   }
 
+  const entityTitleByUri = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const e of spaceEntities) map.set(e.uri, e.title);
+    return map;
+  }, [spaceEntities]);
+
   function renderLinkRow(link: BacklinkItem, direction: "in" | "out") {
     const peerUri = direction === "in" ? link.from_uri : link.to_uri;
-    const label = formatFdbUriLabel(peerUri);
+    const label = entityTitleByUri.get(peerUri) || formatFdbUriLabel(peerUri);
     const isClickable = Boolean(navigateHandler && peerUri.startsWith("fdb://"));
     return (
       <div
@@ -676,6 +786,12 @@ export function CollabDrawer({
                           />
                         ) : entity.kind === "meeting" ? (
                           <Mic
+                            className="h-3.5 w-3.5"
+                            strokeWidth={TONE_ICON_STROKE}
+                            absoluteStrokeWidth
+                          />
+                        ) : entity.kind === "project" ? (
+                          <Briefcase
                             className="h-3.5 w-3.5"
                             strokeWidth={TONE_ICON_STROKE}
                             absoluteStrokeWidth

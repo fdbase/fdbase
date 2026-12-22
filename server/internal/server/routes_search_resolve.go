@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -516,9 +517,17 @@ func registerSearchAndResolveRoutes(api huma.API, deps Dependencies) {
 			}
 		}
 
-		// 4. Projects
+		// 4. Projects (strictly enforce space_grants ∩ project_members for private projects)
 		if enabledTypes["projects"] && deps.Projects != nil {
-			if projs, err := deps.Projects.ListProjects(ctx, projects.ListProjectsFilter{OrgID: orgID}); err == nil {
+			projFilter := projects.ListProjectsFilter{OrgID: orgID}
+			if deps.Auth != nil {
+				if p, ok := auth.PrincipalFromContext(ctx); ok {
+					projFilter.UserID = p.User.ID
+					projFilter.UserRole = p.User.Role
+					projFilter.SpacePerm = auth.PermRead
+				}
+			}
+			if projs, err := deps.Projects.ListProjects(ctx, projFilter); err == nil {
 				n := 0
 				for _, p := range projs {
 					sp, ok := spaceByID[p.SpaceID]
@@ -540,7 +549,7 @@ func registerSearchAndResolveRoutes(api huma.API, deps Dependencies) {
 						SpaceSlug: sp.Slug,
 						RouteHint: fmt.Sprintf("/projects/%s", p.ID),
 						UpdatedAt: &ts,
-						Meta:      map[string]any{"slug": p.Slug, "status": p.Status},
+						Meta:      map[string]any{"slug": p.Slug, "status": p.Status, "visibility": p.Visibility},
 					})
 					n++
 					if n >= perTypeLimit {
@@ -793,9 +802,12 @@ func registerSearchAndResolveRoutes(api huma.API, deps Dependencies) {
 					}
 				}
 			}
-		case parsed.Provider == "projects" && parsed.Kind == "project":
+		case (parsed.Provider == "projects" || parsed.Provider == "ext:projects") && parsed.Kind == "project":
 			if deps.Projects != nil {
 				if proj, pErr := deps.Projects.GetProject(ctx, parsed.ResourceID); pErr == nil && proj.SpaceID == sp.ID {
+					if err := checkProjectAccess(ctx, deps, proj, false); err != nil {
+						return nil, err
+					}
 					out.Body.Found = true
 					out.Body.Title = proj.Name
 					out.Body.Snippet = truncateSnippet(proj.BriefMD, 220)
@@ -804,6 +816,29 @@ func registerSearchAndResolveRoutes(api huma.API, deps Dependencies) {
 						"project_id": proj.ID,
 						"slug":       proj.Slug,
 						"status":     proj.Status,
+						"visibility": proj.Visibility,
+					}
+				}
+			}
+		case (parsed.Provider == "projects" || parsed.Provider == "ext:projects") && parsed.Kind == "memory":
+			if deps.Projects != nil {
+				if mem, mErr := deps.Projects.GetMemoryByID(ctx, parsed.ResourceID); mErr == nil {
+					if proj, pErr := deps.Projects.GetProject(ctx, mem.ProjectID); pErr == nil && proj.SpaceID == sp.ID {
+						if err := checkProjectAccess(ctx, deps, proj, false); err != nil {
+							return nil, err
+						}
+						out.Body.Found = true
+						out.Body.Title = mem.Title
+						out.Body.Snippet = truncateSnippet(mem.ContentMD, 220)
+						out.Body.RouteHint = fmt.Sprintf("/projects/%s?tab=memories&memory=%s", proj.ID, mem.ID)
+						out.Body.Metadata = map[string]any{
+							"project_id": proj.ID,
+							"memory_id":  mem.ID,
+							"kind":       mem.Kind,
+							"status":     mem.Status,
+							"stale":      mem.Stale,
+							"version":    mem.Version,
+						}
 					}
 				}
 			}
@@ -825,15 +860,23 @@ func registerSearchAndResolveRoutes(api huma.API, deps Dependencies) {
 					}
 				}
 			}
-		case (parsed.Provider == "conversations" || parsed.Provider == "chat") && parsed.Kind == "conversation":
+		case (parsed.Provider == "conversations" || parsed.Provider == "chat" || parsed.Provider == "conv") && parsed.Kind == "conversation":
 			if deps.Conversations != nil {
 				if c, cErr := deps.Conversations.GetConversation(ctx, parsed.ResourceID); cErr == nil && c.SpaceID == sp.ID {
+					if c.ProjectID != "" && deps.Projects != nil {
+						if proj, pErr := deps.Projects.GetProject(ctx, c.ProjectID); pErr == nil {
+							if err := checkProjectAccess(ctx, deps, proj, false); err != nil {
+								return nil, err
+							}
+						}
+					}
 					out.Body.Found = true
 					out.Body.Title = c.Title
 					out.Body.Snippet = truncateSnippet(c.SummaryText, 220)
 					out.Body.RouteHint = fmt.Sprintf("/chat/%s", c.ID)
 					out.Body.Metadata = map[string]any{
 						"conversation_id": c.ID,
+						"project_id":      c.ProjectID,
 						"kind":            c.Kind,
 						"mode":            c.Mode,
 					}
@@ -853,7 +896,7 @@ func registerSearchAndResolveRoutes(api huma.API, deps Dependencies) {
 					}
 				}
 			}
-		case parsed.Provider == "approvals" && parsed.Kind == "approval":
+		case parsed.Provider == "approvals" && (parsed.Kind == "approval" || parsed.Kind == "request"):
 			if deps.Approvals != nil {
 				if apv, aErr := deps.Approvals.Get(ctx, parsed.ResourceID); aErr == nil && apv.OrgID == orgID && (apv.SpaceID == "" || apv.SpaceID == sp.ID) {
 					apvTitle, apvSnippet, _ := extractApprovalSearchText(apv)
@@ -963,19 +1006,30 @@ func resolveVFSFile(ctx context.Context, deps Dependencies, pool *pgxpool.Pool, 
 				found = true
 			}
 		} else {
-			err = pool.QueryRow(ctx, `
-				SELECT id::text, rel_path, COALESCE(mime_type, ''), size_bytes, COALESCE(sha256, ''), COALESCE(refinery_status, '')
-				FROM space_files
-				WHERE space_id = $1::uuid AND rel_path = $2 AND deleted_at IS NULL
-			`, sp.ID, parsed.ResourceID).Scan(&fileID, &relPath, &mimeType, &sizeBytes, &sha, &refStatus)
-			if err == nil {
-				found = true
+			pathCandidates := []string{parsed.ResourceID}
+			if unesc, uErr := url.PathUnescape(parsed.ResourceID); uErr == nil && unesc != "" && unesc != parsed.ResourceID {
+				pathCandidates = append(pathCandidates, unesc)
+			}
+			for _, candidate := range pathCandidates {
+				err = pool.QueryRow(ctx, `
+					SELECT id::text, rel_path, COALESCE(mime_type, ''), size_bytes, COALESCE(sha256, ''), COALESCE(refinery_status, '')
+					FROM space_files
+					WHERE space_id = $1::uuid AND rel_path = $2 AND deleted_at IS NULL
+				`, sp.ID, candidate).Scan(&fileID, &relPath, &mimeType, &sizeBytes, &sha, &refStatus)
+				if err == nil {
+					found = true
+					break
+				}
 			}
 		}
 	}
 
 	if !found && deps.VFS != nil {
-		if fc, err := deps.VFS.ReadFile(sp.Slug, parsed.ResourceID); err == nil {
+		vfsTarget := parsed.ResourceID
+		if unesc, uErr := url.PathUnescape(vfsTarget); uErr == nil && unesc != "" {
+			vfsTarget = unesc
+		}
+		if fc, err := deps.VFS.ReadFile(sp.Slug, vfsTarget); err == nil {
 			found = true
 			relPath = fc.RelPath
 			mimeType = fc.MimeType

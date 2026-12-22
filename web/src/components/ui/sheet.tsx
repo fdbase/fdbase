@@ -350,8 +350,8 @@ export function ToneSheet({
         ? "max-h-[calc(96dvh-var(--tone-keyboard-inset))] w-full max-w-2xl rounded-t-[var(--tone-radius-xl)] border-t"
         : "max-h-[calc(85dvh-var(--tone-keyboard-inset))] w-full max-w-2xl rounded-t-[var(--tone-radius-xl)] border-t"
     : side === "left"
-      ? "h-full w-full max-w-md border-r pl-[var(--tone-safe-left)]"
-      : "h-full w-full max-w-md border-l pr-[var(--tone-safe-right)]";
+      ? "h-full w-full min-w-0 max-w-[min(28rem,100vw)] border-r pl-[var(--tone-safe-left)]"
+      : "h-full w-full min-w-0 max-w-[min(28rem,100vw)] border-l pr-[var(--tone-safe-right)]";
 
   const hasHeader = Boolean(title || resolvedSubtitle);
 
@@ -484,7 +484,7 @@ export function ToneSheet({
         )}
         <div
           className={toneCn(
-            "tone-scrollbar tone-overscroll-contain min-h-0 flex-1 overflow-y-auto px-5 py-4",
+            "tone-scrollbar tone-overscroll-contain min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-5 py-4",
             isBottom &&
               !footer &&
               "pb-[max(16px,calc(var(--tone-safe-bottom)+var(--tone-keyboard-inset)))]",
@@ -558,7 +558,7 @@ export function ToneSheet({
                   fontFamily: "var(--tone-font-sans)",
                   zIndex,
                 }}
-                className={`pointer-events-none fixed inset-0 flex ${layoutClass}`}
+                className={`pointer-events-none fixed inset-0 flex max-w-full overflow-hidden ${layoutClass}`}
               >
                 <BaseDrawer.Popup
                   ref={panelRef}
@@ -589,12 +589,12 @@ export function ToneSheet({
                     } as React.CSSProperties
                   }
                   className={toneCn(
-                    "tone-glass-floating tone-drawer-motion pointer-events-auto relative flex flex-col overflow-visible text-[var(--tone-ink)] outline-none focus-visible:shadow-[var(--tone-shadow-focus)]",
+                    "tone-glass-floating tone-drawer-motion pointer-events-auto relative flex flex-col overflow-hidden text-[var(--tone-ink)] outline-none focus-visible:shadow-[var(--tone-shadow-focus)]",
                     panelShapeClass,
                     className,
                   )}
                 >
-                  <BaseDrawer.Content className="flex min-h-0 flex-1 flex-col">
+                  <BaseDrawer.Content className="flex min-h-0 min-w-0 w-full flex-1 flex-col overflow-hidden">
                     {renderInnerContent(true)}
                   </BaseDrawer.Content>
                 </BaseDrawer.Popup>

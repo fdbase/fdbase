@@ -95,11 +95,15 @@ func (m *Module) Manifest() *extsdk.Manifest {
 			Subscribes: []string{
 				extsdk.EventVFSFileUpserted,
 				extsdk.EventKBSourceIndexed,
+				"vfs.file.moved",
+				"vfs.file.deleted",
+				"vfs.entry.moved",
 			},
 			Emits: []string{
 				"ext.projects.project.created",
 				"ext.projects.memory.proposed",
 				"ext.projects.memory.approved",
+				"ext.projects.memory.archived",
 				"ext.projects.memory.stale",
 			},
 		},

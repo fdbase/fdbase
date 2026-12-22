@@ -12,6 +12,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/modules/collab"
 	"github.com/realchendahuang/fdbase/server/internal/modules/meetings"
 	"github.com/realchendahuang/fdbase/server/internal/modules/projects"
+	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/go-chi/chi/v5"
 	"io"
@@ -21,6 +22,13 @@ import (
 )
 
 // --- M5: mod-projects (Project Context & Context Pack IR) Schemas & Routes ---
+
+type ListSpaceProjectsInput struct {
+	Slug       string `path:"slug"`
+	Status     string `query:"status"`
+	Visibility string `query:"visibility"`
+	Query      string `query:"q"`
+}
 
 type ListProjectsOutput struct {
 	Body struct {
@@ -96,6 +104,17 @@ type ProjectLinkOutput struct {
 type DeleteProjectLinkInput struct {
 	ID     string `path:"id"`
 	LinkID string `path:"link_id"`
+}
+
+type UpdateProjectLinkBodyInput struct {
+	ID     string `path:"id"`
+	LinkID string `path:"link_id"`
+	Body   struct {
+		Relation *string  `json:"relation,omitempty"`
+		Pinned   *bool    `json:"pinned,omitempty"`
+		Weight   *float32 `json:"weight,omitempty"`
+		Note     *string  `json:"note,omitempty"`
+	}
 }
 
 type PackProjectContextBodyInput struct {
@@ -223,6 +242,87 @@ func checkProjectAccess(ctx context.Context, deps Dependencies, proj *projects.P
 	return nil
 }
 
+func checkProjectManageAccess(ctx context.Context, deps Dependencies, proj *projects.Project) error {
+	if proj == nil {
+		return huma.Error404NotFound("project not found")
+	}
+	userID, userRole, spacePerm, err := resolveCallerSpacePerm(ctx, deps, proj.SpaceID)
+	if err != nil {
+		return err
+	}
+	if deps.Auth == nil {
+		return nil
+	}
+	allowed, err := deps.Projects.CanManageProject(ctx, userID, userRole, spacePerm, proj.ID)
+	if err != nil {
+		return mapErr(err)
+	}
+	if !allowed {
+		return huma.Error403Forbidden("project owner or admin permission required")
+	}
+	return nil
+}
+
+// requireHumanProjectReviewer enforces that approving/rejecting project memories is performed
+// by a human interactive session (cookie) rather than an autonomous agent RunToken or Bearer PAT.
+func requireHumanProjectReviewer(ctx context.Context, deps Dependencies) error {
+	if deps.Auth == nil {
+		return nil
+	}
+	p, ok := auth.PrincipalFromContext(ctx)
+	if !ok {
+		return huma.Error401Unauthorized("authentication required")
+	}
+	if p.AuthMethod != auth.AuthMethodCookie {
+		return huma.Error403Forbidden("human interactive review required to approve or reject project memories")
+	}
+	return nil
+}
+
+// checkCollabURIProjectAccess enforces private project ACL intersection whenever a collab
+// backlink or comment targets a project or project-memory fdb:// URI.
+func checkCollabURIProjectAccess(ctx context.Context, deps Dependencies, rawURI string, write bool) error {
+	if deps.Projects == nil || strings.TrimSpace(rawURI) == "" {
+		return nil
+	}
+	parsed, err := extsdk.ParseURI(strings.TrimSpace(rawURI))
+	if err != nil {
+		return nil
+	}
+	if parsed.Provider != "projects" && parsed.Provider != "ext:projects" {
+		return nil
+	}
+	switch parsed.Kind {
+	case "project":
+		proj, pErr := deps.Projects.GetProject(ctx, parsed.ResourceID)
+		if pErr != nil {
+			if errors.Is(pErr, projects.ErrNotFound) {
+				return nil
+			}
+			return mapErr(pErr)
+		}
+		return checkProjectAccess(ctx, deps, proj, write)
+	case "memory":
+		mem, mErr := deps.Projects.GetMemoryByID(ctx, parsed.ResourceID)
+		if mErr != nil {
+			if errors.Is(mErr, projects.ErrNotFound) {
+				return nil
+			}
+			return mapErr(mErr)
+		}
+		proj, pErr := deps.Projects.GetProject(ctx, mem.ProjectID)
+		if pErr != nil {
+			if errors.Is(pErr, projects.ErrNotFound) {
+				return nil
+			}
+			return mapErr(pErr)
+		}
+		return checkProjectAccess(ctx, deps, proj, write)
+	default:
+		return nil
+	}
+}
+
 func registerProjectRoutes(api huma.API, deps Dependencies) {
 	huma.Register(api, huma.Operation{
 		OperationID: "list-space-projects",
@@ -230,7 +330,7 @@ func registerProjectRoutes(api huma.API, deps Dependencies) {
 		Path:        "/api/v1/spaces/{slug}/projects",
 		Summary:     "List projects inside a space enforcing space_grants ∩ project_members visibility",
 		Tags:        []string{"Projects"},
-	}, func(ctx context.Context, in *SpaceSlugPathInput) (*ListProjectsOutput, error) {
+	}, func(ctx context.Context, in *ListSpaceProjectsInput) (*ListProjectsOutput, error) {
 		if deps.Projects == nil {
 			out := &ListProjectsOutput{}
 			out.Body.Items = []projects.Project{}
@@ -245,11 +345,14 @@ func registerProjectRoutes(api huma.API, deps Dependencies) {
 			return nil, err
 		}
 		items, err := deps.Projects.ListProjects(ctx, projects.ListProjectsFilter{
-			OrgID:     currentOrgID(ctx),
-			SpaceID:   sp.ID,
-			UserID:    userID,
-			UserRole:  userRole,
-			SpacePerm: spacePerm,
+			OrgID:      currentOrgID(ctx),
+			SpaceID:    sp.ID,
+			Status:     strings.TrimSpace(in.Status),
+			Visibility: strings.TrimSpace(in.Visibility),
+			Query:      strings.TrimSpace(in.Query),
+			UserID:     userID,
+			UserRole:   userRole,
+			SpacePerm:  spacePerm,
 		})
 		if err != nil {
 			return nil, mapErr(err)
@@ -331,8 +434,14 @@ func registerProjectRoutes(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, mapErr(err)
 		}
-		if err := checkProjectAccess(ctx, deps, proj, true); err != nil {
-			return nil, err
+		if in.Body.Visibility != nil && !strings.EqualFold(strings.TrimSpace(*in.Body.Visibility), proj.Visibility) {
+			if err := checkProjectManageAccess(ctx, deps, proj); err != nil {
+				return nil, err
+			}
+		} else {
+			if err := checkProjectAccess(ctx, deps, proj, true); err != nil {
+				return nil, err
+			}
 		}
 		status := in.Body.Status
 		if status != nil && strings.EqualFold(strings.TrimSpace(*status), "completed") {
@@ -345,6 +454,7 @@ func registerProjectRoutes(api huma.API, deps Dependencies) {
 			Status:        status,
 			Visibility:    in.Body.Visibility,
 			ContextPolicy: in.Body.ContextPolicy,
+			ActorID:       currentUserID(ctx),
 		})
 		if err != nil {
 			return nil, mapErr(err)
@@ -422,7 +532,7 @@ func registerProjectRoutes(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, mapErr(err)
 		}
-		if err := checkProjectAccess(ctx, deps, proj, true); err != nil {
+		if err := checkProjectManageAccess(ctx, deps, proj); err != nil {
 			return nil, err
 		}
 		member, err := deps.Projects.UpsertMember(ctx, projects.UpsertMemberInput{
@@ -451,7 +561,7 @@ func registerProjectRoutes(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, mapErr(err)
 		}
-		if err := checkProjectAccess(ctx, deps, proj, true); err != nil {
+		if err := checkProjectManageAccess(ctx, deps, proj); err != nil {
 			return nil, err
 		}
 		if err := deps.Projects.RemoveMemberInOrg(ctx, currentOrgID(ctx), in.ID, in.UserID); err != nil {
@@ -527,6 +637,37 @@ func registerProjectRoutes(api huma.API, deps Dependencies) {
 	})
 
 	huma.Register(api, huma.Operation{
+		OperationID: "update-project-link",
+		Method:      http.MethodPatch,
+		Path:        "/api/v1/projects/{id}/links/{link_id}",
+		Summary:     "Update relation, pinned, weight, or note on a mounted project link",
+		Tags:        []string{"Projects"},
+	}, func(ctx context.Context, in *UpdateProjectLinkBodyInput) (*ProjectLinkOutput, error) {
+		if deps.Projects == nil {
+			return nil, huma.NewError(http.StatusServiceUnavailable, "projects module unavailable")
+		}
+		proj, err := deps.Projects.GetProject(ctx, in.ID)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		if err := checkProjectAccess(ctx, deps, proj, true); err != nil {
+			return nil, err
+		}
+		updated, err := deps.Projects.UpdateLink(ctx, projects.UpdateLinkInput{
+			ProjectID: in.ID,
+			LinkID:    in.LinkID,
+			Relation:  in.Body.Relation,
+			Pinned:    in.Body.Pinned,
+			Weight:    in.Body.Weight,
+			Note:      in.Body.Note,
+		})
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		return &ProjectLinkOutput{Body: *updated}, nil
+	})
+
+	huma.Register(api, huma.Operation{
 		OperationID: "delete-project-link",
 		Method:      http.MethodDelete,
 		Path:        "/api/v1/projects/{id}/links/{link_id}",
@@ -571,11 +712,19 @@ func registerProjectRoutes(api huma.API, deps Dependencies) {
 		var fetcher projects.EvidenceFetcher
 		if deps.KBSearch != nil && strings.TrimSpace(in.Body.Query) != "" {
 			fetcher = func(fCtx context.Context, p *projects.Project, _ []projects.ProjectLink, query string) ([]projects.ContextItem, error) {
-				hits, sErr := deps.KBSearch.Search(fCtx, kb.SearchInput{
+				searchIn := kb.SearchInput{
 					AllowedSpaceIDs: []string{p.SpaceID},
 					Query:           query,
 					TopK:            6,
-				})
+				}
+				if deps.KBEmbedder != nil {
+					if vec, model, dim, ok := deps.KBEmbedder.EmbedQuery(fCtx, p.OrgID, p.SpaceID, query); ok {
+						searchIn.QueryEmbedding = vec
+						searchIn.EmbeddingModel = model
+						searchIn.EmbeddingDim = dim
+					}
+				}
+				hits, sErr := deps.KBSearch.Search(fCtx, searchIn)
 				if sErr != nil || len(hits) == 0 {
 					return nil, nil
 				}
@@ -755,6 +904,9 @@ func registerProjectRoutes(api huma.API, deps Dependencies) {
 		if deps.Projects == nil {
 			return nil, huma.NewError(http.StatusServiceUnavailable, "projects module unavailable")
 		}
+		if err := requireHumanProjectReviewer(ctx, deps); err != nil {
+			return nil, err
+		}
 		proj, err := deps.Projects.GetProject(ctx, in.ID)
 		if err != nil {
 			return nil, mapErr(err)
@@ -779,6 +931,9 @@ func registerProjectRoutes(api huma.API, deps Dependencies) {
 		if deps.Projects == nil {
 			return nil, huma.NewError(http.StatusServiceUnavailable, "projects module unavailable")
 		}
+		if err := requireHumanProjectReviewer(ctx, deps); err != nil {
+			return nil, err
+		}
 		proj, err := deps.Projects.GetProject(ctx, in.ID)
 		if err != nil {
 			return nil, mapErr(err)
@@ -787,6 +942,30 @@ func registerProjectRoutes(api huma.API, deps Dependencies) {
 			return nil, err
 		}
 		mem, err := deps.Projects.RejectMemory(ctx, in.ID, in.MemoryID, currentUserID(ctx))
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		return &ProjectMemoryOutput{Body: *mem}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "archive-project-memory",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/projects/{id}/memories/{memory_id}/archive",
+		Summary:     "Archive an active or proposed project memory and invalidate Context Pack cache",
+		Tags:        []string{"Projects"},
+	}, func(ctx context.Context, in *ProjectMemoryActionPathInput) (*ProjectMemoryOutput, error) {
+		if deps.Projects == nil {
+			return nil, huma.NewError(http.StatusServiceUnavailable, "projects module unavailable")
+		}
+		proj, err := deps.Projects.GetProject(ctx, in.ID)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		if err := checkProjectAccess(ctx, deps, proj, true); err != nil {
+			return nil, err
+		}
+		mem, err := deps.Projects.ArchiveMemory(ctx, in.ID, in.MemoryID, currentUserID(ctx))
 		if err != nil {
 			return nil, mapErr(err)
 		}
@@ -1395,9 +1574,47 @@ func registerCollabRoutes(api huma.API, deps Dependencies) {
 		if err := checkSpacePermission(ctx, deps, sp.ID, auth.PermRead); err != nil {
 			return nil, err
 		}
+		if err := checkCollabURIProjectAccess(ctx, deps, in.URI, false); err != nil {
+			return nil, err
+		}
 		graph, err := deps.Collab.ListBacklinks(ctx, sp.ID, strings.TrimSpace(in.URI))
 		if err != nil {
 			return nil, mapErr(err)
+		}
+		// Filter out edges pointing to private projects the caller cannot read.
+		if deps.Projects != nil && deps.Auth != nil {
+			filterBacklinks := func(list []collab.Backlink) []collab.Backlink {
+				res := make([]collab.Backlink, 0, len(list))
+				for _, bl := range list {
+					if checkCollabURIProjectAccess(ctx, deps, bl.FromURI, false) != nil {
+						continue
+					}
+					if checkCollabURIProjectAccess(ctx, deps, bl.ToURI, false) != nil {
+						continue
+					}
+					res = append(res, bl)
+				}
+				return res
+			}
+			graph.Inbound = filterBacklinks(graph.Inbound)
+			graph.Outbound = filterBacklinks(graph.Outbound)
+			filteredEdges := make([]collab.GraphEdge, 0, len(graph.Edges))
+			for _, e := range graph.Edges {
+				if checkCollabURIProjectAccess(ctx, deps, e.FromURI, false) != nil ||
+					checkCollabURIProjectAccess(ctx, deps, e.ToURI, false) != nil {
+					continue
+				}
+				filteredEdges = append(filteredEdges, e)
+			}
+			graph.Edges = filteredEdges
+			filteredNodes := make([]collab.GraphNode, 0, len(graph.Nodes))
+			for _, n := range graph.Nodes {
+				if checkCollabURIProjectAccess(ctx, deps, n.URI, false) != nil {
+					continue
+				}
+				filteredNodes = append(filteredNodes, n)
+			}
+			graph.Nodes = filteredNodes
 		}
 		out.Body.URI = graph.TargetURI
 		out.Body.TargetURI = graph.TargetURI
@@ -1424,6 +1641,12 @@ func registerCollabRoutes(api huma.API, deps Dependencies) {
 			return nil, mapErr(err)
 		}
 		if err := checkSpacePermission(ctx, deps, sp.ID, auth.PermWrite); err != nil {
+			return nil, err
+		}
+		if err := checkCollabURIProjectAccess(ctx, deps, in.Body.FromURI, true); err != nil {
+			return nil, err
+		}
+		if err := checkCollabURIProjectAccess(ctx, deps, in.Body.ToURI, false); err != nil {
 			return nil, err
 		}
 		bl, err := deps.Collab.AddBacklink(ctx, collab.AddBacklinkInput{
@@ -1483,9 +1706,21 @@ func registerCollabRoutes(api huma.API, deps Dependencies) {
 		if err := checkSpacePermission(ctx, deps, sp.ID, auth.PermRead); err != nil {
 			return nil, err
 		}
+		if err := checkCollabURIProjectAccess(ctx, deps, in.URI, false); err != nil {
+			return nil, err
+		}
 		items, err := deps.Collab.ListComments(ctx, sp.ID, strings.TrimSpace(in.URI))
 		if err != nil {
 			return nil, mapErr(err)
+		}
+		if deps.Projects != nil && deps.Auth != nil && strings.TrimSpace(in.URI) == "" {
+			filtered := make([]collab.Comment, 0, len(items))
+			for _, cm := range items {
+				if checkCollabURIProjectAccess(ctx, deps, cm.TargetURI, false) == nil {
+					filtered = append(filtered, cm)
+				}
+			}
+			items = filtered
 		}
 		if items == nil {
 			items = []collab.Comment{}
@@ -1511,6 +1746,9 @@ func registerCollabRoutes(api huma.API, deps Dependencies) {
 			return nil, mapErr(err)
 		}
 		if err := checkSpacePermission(ctx, deps, sp.ID, auth.PermWrite); err != nil {
+			return nil, err
+		}
+		if err := checkCollabURIProjectAccess(ctx, deps, in.Body.TargetURI, true); err != nil {
 			return nil, err
 		}
 		comment, err := deps.Collab.CreateComment(ctx, collab.CreateCommentInput{
@@ -1545,6 +1783,9 @@ func registerCollabRoutes(api huma.API, deps Dependencies) {
 		if err := checkSpacePermission(ctx, deps, existing.SpaceID, auth.PermWrite); err != nil {
 			return nil, err
 		}
+		if err := checkCollabURIProjectAccess(ctx, deps, existing.TargetURI, true); err != nil {
+			return nil, err
+		}
 		resolved, err := deps.Collab.ResolveComment(ctx, in.ID)
 		if err != nil {
 			return nil, mapErr(err)
@@ -1567,6 +1808,9 @@ func registerCollabRoutes(api huma.API, deps Dependencies) {
 			return nil, mapErr(err)
 		}
 		if err := checkSpacePermission(ctx, deps, existing.SpaceID, auth.PermWrite); err != nil {
+			return nil, err
+		}
+		if err := checkCollabURIProjectAccess(ctx, deps, existing.TargetURI, true); err != nil {
 			return nil, err
 		}
 		isAdmin := false
@@ -1597,6 +1841,9 @@ func registerCollabRoutes(api huma.API, deps Dependencies) {
 			return nil, mapErr(err)
 		}
 		if err := checkSpacePermission(ctx, deps, existing.SpaceID, auth.PermWrite); err != nil {
+			return nil, err
+		}
+		if err := checkCollabURIProjectAccess(ctx, deps, existing.TargetURI, true); err != nil {
 			return nil, err
 		}
 		isAdmin := false

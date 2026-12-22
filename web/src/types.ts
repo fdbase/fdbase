@@ -551,7 +551,15 @@ export interface SpaceSummary {
   description: string;
   mount_path: string;
   model_policy?: "any" | "local_only" | string;
+  allow_cross_ref?: boolean;
   created_at?: string;
+}
+
+export interface UpdateSpaceRequest {
+  name?: string;
+  description?: string;
+  model_policy?: "any" | "local_only" | string;
+  allow_cross_ref?: boolean;
 }
 
 export interface FileEntry {
@@ -1425,7 +1433,8 @@ export interface ChannelTestResult {
 // --- M5: Projects & Context Pack IR (mod-projects) ---
 
 export type ProjectVisibility = "space" | "private";
-export type ProjectStatus = "active" | "archived" | "completed" | string;
+export type ProjectStatus = "active" | "paused" | "archived";
+export type ProjectMemberRole = "owner" | "editor" | "viewer";
 export type ProjectMemoryKind =
   | "decision"
   | "constraint"
@@ -1456,11 +1465,23 @@ export interface ProjectItem {
   updated_at?: string;
 }
 
+export interface ProjectMember {
+  project_id: string;
+  user_id: string;
+  role: ProjectMemberRole | string;
+  display_name?: string;
+  username?: string;
+  email?: string;
+  added_by?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
 export interface CreateProjectRequest {
-  slug: string;
+  slug?: string;
   name: string;
   brief_md?: string;
-  visibility: ProjectVisibility;
+  visibility?: ProjectVisibility;
   context_policy?: Record<string, unknown>;
 }
 
@@ -1480,11 +1501,19 @@ export interface ProjectLink {
   pinned?: boolean;
   weight?: number;
   note?: string;
+  resolved_title?: string;
   created_at?: string;
 }
 
 export interface CreateProjectLinkRequest {
   target_uri: string;
+  relation?: string;
+  pinned?: boolean;
+  weight?: number;
+  note?: string;
+}
+
+export interface UpdateProjectLinkRequest {
   relation?: string;
   pinned?: boolean;
   weight?: number;
@@ -1525,11 +1554,15 @@ export interface ProposeProjectMemoryRequest {
 
 export interface ContextPackItem {
   id?: string;
+  kind?: string;
   title?: string;
   content: string;
   citation?: string;
   authority?: ContextAuthority;
   freshness?: ContextFreshness;
+  source_rev?: string;
+  pinned?: boolean;
+  compressed?: boolean;
   tokens?: number;
   truncated?: boolean;
   stale_reason?: string;
@@ -1539,27 +1572,35 @@ export interface ContextPackSection {
   name: string;
   key?: string;
   title?: string;
+  weight?: number;
   budget_tokens?: number;
   allocated_tokens?: number;
   used_tokens?: number;
   tokens?: number;
+  compressed_count?: number;
+  dropped_count?: number;
   items: ContextPackItem[];
 }
 
 export interface ContextManifest {
   project_id?: string;
+  space_id?: string;
+  space_slug?: string;
   memory_version?: number;
   query_hash?: string;
   pack_hash?: string;
   budget_tokens: number;
   used_tokens: number;
+  l1_tokens?: number;
   source_revisions?: Record<string, string>;
   generated_at?: string;
 }
 
 export interface ContextPackResponse {
   manifest: ContextManifest;
+  l1_invariants?: string[];
   sections: ContextPackSection[];
+  total_tokens?: number;
 }
 
 // --- M5: Multi-AI Agent Rooms & Omnichannel Inbox (mod-agent-rooms) ---

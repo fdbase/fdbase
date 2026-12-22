@@ -94,6 +94,7 @@ import type {
   ProbeModelResult,
   ProjectItem,
   ProjectLink,
+  ProjectMember,
   ProjectMemory,
   PromoteConversationKBResponse,
   ProposeProjectMemoryRequest,
@@ -137,8 +138,10 @@ import type {
   UpdateConversationRequest,
   UpdateMeRequest,
   UpdateMeResponse,
+  UpdateProjectLinkRequest,
   UpdateProjectRequest,
   UpdateProviderRequest,
+  UpdateSpaceRequest,
   UploadCompleteResponse,
   UploadInitRequest,
   UploadInitResponse,
@@ -392,10 +395,45 @@ export const api = {
     name: string;
     kind: SpaceKind;
     description: string;
+    model_policy?: "any" | "local_only" | string;
   }): Promise<SpaceSummary> {
     return requestJSON<SpaceSummary>("/api/v1/spaces", {
       method: "POST",
       body: JSON.stringify(input),
+    });
+  },
+
+  getSpace(slug: string, options?: ApiRequestOptions): Promise<SpaceSummary> {
+    return requestJSON<SpaceSummary>(
+      `/api/v1/spaces/${encodeURIComponent(slug)}`,
+      signalInit(options),
+    );
+  },
+
+  updateSpace(slug: string, patch: UpdateSpaceRequest): Promise<SpaceSummary> {
+    return requestJSON<SpaceSummary>(`/api/v1/spaces/${encodeURIComponent(slug)}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    });
+  },
+
+  deleteSpace(slug: string): Promise<void> {
+    return requestJSON<void>(`/api/v1/spaces/${encodeURIComponent(slug)}`, {
+      method: "DELETE",
+    });
+  },
+
+  deleteSpaceGrant(
+    slug: string,
+    subjectId: string,
+    subjectType: "user" | "department" | "org" = "user",
+  ): Promise<void> {
+    const qs = new URLSearchParams({
+      subject_type: subjectType,
+      subject_id: subjectId,
+    });
+    return requestJSON<void>(`/api/v1/spaces/${encodeURIComponent(slug)}/grants?${qs.toString()}`, {
+      method: "DELETE",
     });
   },
 
@@ -617,11 +655,13 @@ export const api = {
   async listConversations(params?: {
     spaceId?: string;
     spaceSlug?: string;
+    projectId?: string;
     signal?: AbortSignal;
   }): Promise<ConversationRecord[]> {
     const qs = new URLSearchParams();
     if (params?.spaceId) qs.set("space_id", params.spaceId);
     if (params?.spaceSlug) qs.set("space_slug", params.spaceSlug);
+    if (params?.projectId) qs.set("project_id", params.projectId);
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
     const data = await requestJSON<{ items?: ConversationRecord[] } | ConversationRecord[]>(
       `/api/v1/conversations${suffix}`,
@@ -1436,9 +1476,21 @@ export const api = {
 
   // --- M5: Projects & Context Pack IR (mod-projects) ---
 
-  async listProjects(slug: string, options?: ApiRequestOptions): Promise<ProjectItem[]> {
+  async listProjects(
+    slug: string,
+    options?: ApiRequestOptions & {
+      status?: string;
+      visibility?: string;
+      q?: string;
+    },
+  ): Promise<ProjectItem[]> {
+    const qs = new URLSearchParams();
+    if (options?.status?.trim()) qs.set("status", options.status.trim());
+    if (options?.visibility?.trim()) qs.set("visibility", options.visibility.trim());
+    if (options?.q?.trim()) qs.set("q", options.q.trim());
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
     const data = await requestJSON<{ items?: ProjectItem[] } | ProjectItem[]>(
-      `/api/v1/spaces/${encodeURIComponent(slug)}/projects`,
+      `/api/v1/spaces/${encodeURIComponent(slug)}/projects${suffix}`,
       signalInit(options),
     );
     return unwrapItems(data).map((p) => ({
@@ -1501,6 +1553,40 @@ export const api = {
     };
   },
 
+  deleteProject(id: string): Promise<void> {
+    return requestJSON<void>(`/api/v1/projects/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+  },
+
+  async listProjectMembers(
+    projectId: string,
+    options?: ApiRequestOptions,
+  ): Promise<ProjectMember[]> {
+    const data = await requestJSON<{ items?: ProjectMember[] } | ProjectMember[]>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/members`,
+      signalInit(options),
+    );
+    return unwrapItems(data);
+  },
+
+  upsertProjectMember(
+    projectId: string,
+    input: { user_id: string; role: "owner" | "editor" | "viewer" | string },
+  ): Promise<ProjectMember> {
+    return requestJSON<ProjectMember>(`/api/v1/projects/${encodeURIComponent(projectId)}/members`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  },
+
+  removeProjectMember(projectId: string, userId: string): Promise<void> {
+    return requestJSON<void>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/members/${encodeURIComponent(userId)}`,
+      { method: "DELETE" },
+    );
+  },
+
   async listProjectLinks(projectId: string, options?: ApiRequestOptions): Promise<ProjectLink[]> {
     const data = await requestJSON<{ items?: ProjectLink[] } | ProjectLink[]>(
       `/api/v1/projects/${encodeURIComponent(projectId)}/links`,
@@ -1520,6 +1606,21 @@ export const api = {
     return (data.link ?? data) as ProjectLink;
   },
 
+  async updateProjectLink(
+    projectId: string,
+    linkId: string,
+    patch: UpdateProjectLinkRequest,
+  ): Promise<ProjectLink> {
+    const data = await requestJSON<{ link?: ProjectLink } & Partial<ProjectLink>>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/links/${encodeURIComponent(linkId)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(patch),
+      },
+    );
+    return (data.link ?? data) as ProjectLink;
+  },
+
   deleteProjectLink(projectId: string, linkId: string): Promise<void> {
     return requestJSON<void>(
       `/api/v1/projects/${encodeURIComponent(projectId)}/links/${encodeURIComponent(linkId)}`,
@@ -1529,7 +1630,7 @@ export const api = {
 
   async packProjectContext(
     projectId: string,
-    input: { query: string; budget_tokens?: number },
+    input: { query: string; budget_tokens?: number; l1_invariants?: string[] },
   ): Promise<ContextPackResponse> {
     const data = await requestJSON<Partial<ContextPackResponse>>(
       `/api/v1/projects/${encodeURIComponent(projectId)}/context/pack`,
@@ -1538,20 +1639,26 @@ export const api = {
         body: JSON.stringify({
           query: input.query,
           budget_tokens: input.budget_tokens ?? 32000,
+          ...(input.l1_invariants ? { l1_invariants: input.l1_invariants } : {}),
         }),
       },
     );
     return {
       manifest: {
         project_id: data.manifest?.project_id ?? projectId,
+        space_id: data.manifest?.space_id,
+        space_slug: data.manifest?.space_slug,
         memory_version: data.manifest?.memory_version ?? 0,
         query_hash: data.manifest?.query_hash ?? "",
         pack_hash: data.manifest?.pack_hash ?? "",
         budget_tokens: data.manifest?.budget_tokens ?? input.budget_tokens ?? 32000,
         used_tokens: data.manifest?.used_tokens ?? 0,
+        l1_tokens: data.manifest?.l1_tokens ?? 0,
         source_revisions: data.manifest?.source_revisions ?? {},
         generated_at: data.manifest?.generated_at,
       },
+      l1_invariants: data.l1_invariants ?? [],
+      total_tokens: data.total_tokens ?? data.manifest?.used_tokens ?? 0,
       sections: (data.sections ?? []).map((s) => ({
         ...s,
         name: s.name || s.key || "",
@@ -1562,9 +1669,24 @@ export const api = {
     };
   },
 
-  async listProjectMemories(projectId: string): Promise<ProjectMemory[]> {
+  async listProjectMemories(
+    projectId: string,
+    options?: ApiRequestOptions & {
+      status?: string;
+      kind?: string;
+      staleOnly?: boolean;
+      q?: string;
+    },
+  ): Promise<ProjectMemory[]> {
+    const qs = new URLSearchParams();
+    if (options?.status?.trim()) qs.set("status", options.status.trim());
+    if (options?.kind?.trim()) qs.set("kind", options.kind.trim());
+    if (options?.staleOnly) qs.set("stale_only", "true");
+    if (options?.q?.trim()) qs.set("q", options.q.trim());
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
     const data = await requestJSON<{ items?: ProjectMemory[] } | ProjectMemory[]>(
-      `/api/v1/projects/${encodeURIComponent(projectId)}/memories`,
+      `/api/v1/projects/${encodeURIComponent(projectId)}/memories${suffix}`,
+      signalInit(options),
     );
     return unwrapItems(data).map((m) => ({
       ...m,
@@ -1614,6 +1736,23 @@ export const api = {
   async rejectProjectMemory(projectId: string, memoryId: string): Promise<ProjectMemory> {
     const data = await requestJSON<{ memory?: ProjectMemory } & Partial<ProjectMemory>>(
       `/api/v1/projects/${encodeURIComponent(projectId)}/memories/${encodeURIComponent(memoryId)}/reject`,
+      {
+        method: "POST",
+        body: JSON.stringify({}),
+      },
+    );
+    const m = (data.memory ?? data) as ProjectMemory;
+    return {
+      ...m,
+      source_links: m.source_links ?? [],
+      stale: Boolean(m.stale),
+      version: m.version ?? 1,
+    };
+  },
+
+  async archiveProjectMemory(projectId: string, memoryId: string): Promise<ProjectMemory> {
+    const data = await requestJSON<{ memory?: ProjectMemory } & Partial<ProjectMemory>>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/memories/${encodeURIComponent(memoryId)}/archive`,
       {
         method: "POST",
         body: JSON.stringify({}),

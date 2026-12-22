@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -341,6 +342,16 @@ func (s *Service) ListProjects(ctx context.Context, filter ListProjectsFilter) (
 		b.WriteString(` AND p.visibility = `)
 		b.WriteArg(vis)
 	}
+	if q := strings.TrimSpace(filter.Query); q != "" {
+		pat := "%" + q + "%"
+		b.WriteString(` AND (p.name ILIKE `)
+		b.WriteArg(pat)
+		b.WriteString(` OR p.slug ILIKE `)
+		b.WriteArg(pat)
+		b.WriteString(` OR p.brief_md ILIKE `)
+		b.WriteArg(pat)
+		b.WriteString(`)`)
+	}
 	if uid := strings.TrimSpace(filter.UserID); uid != "" {
 		if filter.UserRole != "" && !isRecognizedUserRole(filter.UserRole) {
 			return []Project{}, nil
@@ -425,7 +436,13 @@ func (s *Service) UpdateProject(ctx context.Context, projectID string, in Update
 		return nil, fmt.Errorf("projects: marshal context_policy: %w", err)
 	}
 
-	updated, err := scanProject(s.pool.QueryRow(ctx, `
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("projects: begin update project tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	updated, err := scanProject(tx.QueryRow(ctx, `
 		UPDATE projects
 		SET name = $2,
 		    brief_md = $3,
@@ -443,6 +460,39 @@ func (s *Service) UpdateProject(ctx context.Context, projectID string, in Update
 			return nil, ErrNotFound
 		}
 		return nil, mapPGError("update project", err)
+	}
+
+	// Guard against locking everyone out when switching a project to private:
+	// ensure at least one owner exists in project_members (preferring actor/owner_id).
+	if visibility == VisibilityPrivate {
+		var ownerCount int
+		if err := tx.QueryRow(ctx, `
+			SELECT COUNT(*) FROM project_members
+			WHERE project_id = $1::uuid AND role = 'owner'
+		`, projectID).Scan(&ownerCount); err != nil {
+			return nil, fmt.Errorf("projects: check private project owners: %w", err)
+		}
+		if ownerCount == 0 {
+			seedOwner := strings.TrimSpace(in.ActorID)
+			if _, parseErr := uuid.Parse(seedOwner); parseErr != nil {
+				seedOwner = strings.TrimSpace(cur.OwnerID)
+			}
+			if _, parseErr := uuid.Parse(seedOwner); parseErr == nil {
+				if _, err := tx.Exec(ctx, `
+					INSERT INTO project_members (project_id, user_id, role, added_by)
+					VALUES ($1::uuid, $2::uuid, 'owner', $2::uuid)
+					ON CONFLICT (project_id, user_id) DO UPDATE SET
+						role = 'owner',
+						updated_at = now()
+				`, projectID, seedOwner); err != nil {
+					return nil, mapPGError("ensure private project owner", err)
+				}
+			}
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("projects: commit update project: %w", err)
 	}
 	return updated, nil
 }
@@ -494,6 +544,7 @@ func (s *Service) DeleteProject(ctx context.Context, orgID, projectID string) er
 }
 
 // UpsertMember inserts or updates a user's project membership role.
+// Enforces same-org membership and prevents demoting the last owner of a private project.
 func (s *Service) UpsertMember(ctx context.Context, in UpsertMemberInput) (*ProjectMember, error) {
 	if err := s.requirePool(); err != nil {
 		return nil, err
@@ -520,8 +571,61 @@ func (s *Service) UpsertMember(ctx context.Context, in UpsertMemberInput) (*Proj
 		addedByArg = addedBy
 	}
 
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("projects: begin upsert member tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var projOrgID, projVis string
+	if err := tx.QueryRow(ctx, `
+		SELECT org_id::text, visibility
+		FROM projects
+		WHERE id = $1::uuid
+		FOR UPDATE
+	`, in.ProjectID).Scan(&projOrgID, &projVis); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("projects: lock project for upsert member: %w", err)
+	}
+
+	var userOrgID, displayName, username, email string
+	if err := tx.QueryRow(ctx, `
+		SELECT org_id::text, COALESCE(display_name, ''), COALESCE(username, ''), COALESCE(email, '')
+		FROM users
+		WHERE id = $1::uuid
+	`, in.UserID).Scan(&userOrgID, &displayName, &username, &email); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("%w: user not found", ErrNotFound)
+		}
+		return nil, fmt.Errorf("projects: lookup target user: %w", err)
+	}
+	if userOrgID != projOrgID {
+		return nil, fmt.Errorf("%w: user does not belong to project organization", ErrForbidden)
+	}
+
+	if projVis == VisibilityPrivate && role != MemberRoleOwner {
+		var curRole string
+		if err := tx.QueryRow(ctx, `
+			SELECT role FROM project_members
+			WHERE project_id = $1::uuid AND user_id = $2::uuid
+		`, in.ProjectID, in.UserID).Scan(&curRole); err == nil && curRole == MemberRoleOwner {
+			var otherOwners int
+			if err := tx.QueryRow(ctx, `
+				SELECT COUNT(*) FROM project_members
+				WHERE project_id = $1::uuid AND role = 'owner' AND user_id <> $2::uuid
+			`, in.ProjectID, in.UserID).Scan(&otherOwners); err != nil {
+				return nil, fmt.Errorf("projects: count remaining owners: %w", err)
+			}
+			if otherOwners == 0 {
+				return nil, fmt.Errorf("%w: cannot demote the last owner of a private project", ErrInvalidState)
+			}
+		}
+	}
+
 	var m ProjectMember
-	err := s.pool.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		INSERT INTO project_members (project_id, user_id, role, added_by)
 		VALUES ($1::uuid, $2::uuid, $3, $4::uuid)
 		ON CONFLICT (project_id, user_id) DO UPDATE SET
@@ -535,12 +639,19 @@ func (s *Service) UpsertMember(ctx context.Context, in UpsertMemberInput) (*Proj
 	if err != nil {
 		return nil, mapPGError("upsert project member", err)
 	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("projects: commit upsert member: %w", err)
+	}
+	m.DisplayName = displayName
+	m.Username = username
+	m.Email = email
 	m.CreatedAt = m.CreatedAt.UTC()
 	m.UpdatedAt = m.UpdatedAt.UTC()
 	return &m, nil
 }
 
-// RemoveMember removes a user from project_members.
+// RemoveMember removes a user from project_members while protecting the last owner of a private project.
 func (s *Service) RemoveMember(ctx context.Context, projectID, userID string) error {
 	if err := s.requirePool(); err != nil {
 		return err
@@ -552,7 +663,48 @@ func (s *Service) RemoveMember(ctx context.Context, projectID, userID string) er
 		return fmt.Errorf("%w: invalid user_id", ErrInvalidInput)
 	}
 
-	tag, err := s.pool.Exec(ctx, `
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("projects: begin remove member tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var projVis string
+	if err := tx.QueryRow(ctx, `
+		SELECT visibility FROM projects WHERE id = $1::uuid FOR UPDATE
+	`, projectID).Scan(&projVis); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		return fmt.Errorf("projects: lock project for remove member: %w", err)
+	}
+
+	var targetRole string
+	if err := tx.QueryRow(ctx, `
+		SELECT role FROM project_members
+		WHERE project_id = $1::uuid AND user_id = $2::uuid
+		FOR UPDATE
+	`, projectID, userID).Scan(&targetRole); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		return fmt.Errorf("projects: lookup member for remove: %w", err)
+	}
+
+	if projVis == VisibilityPrivate && targetRole == MemberRoleOwner {
+		var otherOwners int
+		if err := tx.QueryRow(ctx, `
+			SELECT COUNT(*) FROM project_members
+			WHERE project_id = $1::uuid AND role = 'owner' AND user_id <> $2::uuid
+		`, projectID, userID).Scan(&otherOwners); err != nil {
+			return fmt.Errorf("projects: count remaining owners: %w", err)
+		}
+		if otherOwners == 0 {
+			return fmt.Errorf("%w: cannot remove the last owner of a private project", ErrInvalidState)
+		}
+	}
+
+	tag, err := tx.Exec(ctx, `
 		DELETE FROM project_members
 		WHERE project_id = $1::uuid AND user_id = $2::uuid
 	`, projectID, userID)
@@ -561,6 +713,9 @@ func (s *Service) RemoveMember(ctx context.Context, projectID, userID string) er
 	}
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("projects: commit remove member: %w", err)
 	}
 	return nil
 }
@@ -584,7 +739,7 @@ func (s *Service) RemoveMemberInOrg(ctx context.Context, orgID, projectID, userI
 	return s.RemoveMember(ctx, projectID, userID)
 }
 
-// ListMembers lists all members of a project. Always returns a non-nil slice.
+// ListMembers lists all members of a project enriched with user display metadata. Always returns a non-nil slice.
 func (s *Service) ListMembers(ctx context.Context, projectID string) ([]ProjectMember, error) {
 	if err := s.requirePool(); err != nil {
 		return nil, err
@@ -594,10 +749,13 @@ func (s *Service) ListMembers(ctx context.Context, projectID string) ([]ProjectM
 	}
 
 	rows, err := s.pool.Query(ctx, `
-		SELECT project_id::text, user_id::text, role, COALESCE(added_by::text, ''), created_at, updated_at
-		FROM project_members
-		WHERE project_id = $1::uuid
-		ORDER BY created_at ASC, user_id ASC
+		SELECT pm.project_id::text, pm.user_id::text, pm.role,
+		       COALESCE(u.display_name, ''), COALESCE(u.username, ''), COALESCE(u.email, ''),
+		       COALESCE(pm.added_by::text, ''), pm.created_at, pm.updated_at
+		FROM project_members pm
+		LEFT JOIN users u ON u.id = pm.user_id
+		WHERE pm.project_id = $1::uuid
+		ORDER BY pm.created_at ASC, pm.user_id ASC
 	`, projectID)
 	if err != nil {
 		return nil, fmt.Errorf("projects: list members: %w", err)
@@ -607,7 +765,11 @@ func (s *Service) ListMembers(ctx context.Context, projectID string) ([]ProjectM
 	out := make([]ProjectMember, 0)
 	for rows.Next() {
 		var m ProjectMember
-		if err := rows.Scan(&m.ProjectID, &m.UserID, &m.Role, &m.AddedBy, &m.CreatedAt, &m.UpdatedAt); err != nil {
+		if err := rows.Scan(
+			&m.ProjectID, &m.UserID, &m.Role,
+			&m.DisplayName, &m.Username, &m.Email,
+			&m.AddedBy, &m.CreatedAt, &m.UpdatedAt,
+		); err != nil {
 			return nil, fmt.Errorf("projects: scan member: %w", err)
 		}
 		m.CreatedAt = m.CreatedAt.UTC()
@@ -716,6 +878,61 @@ func (s *Service) CanWriteProject(ctx context.Context, userID, userRole, spacePe
 	return canEdit, nil
 }
 
+// CanManageProject evaluates whether caller may manage project membership or visibility:
+//   - Requires spacePerm in {write, admin} and a recognized userRole.
+//   - For private projects: strictly requires project_members.role = 'owner'.
+//   - For space projects: requires project_members.role = 'owner', projects.owner_id == userID,
+//     spacePerm == 'admin', or org role in {'owner', 'admin'}.
+func (s *Service) CanManageProject(ctx context.Context, userID, userRole, spacePerm, projectID string) (bool, error) {
+	if err := s.requirePool(); err != nil {
+		return false, err
+	}
+	if _, err := uuid.Parse(strings.TrimSpace(projectID)); err != nil {
+		return false, fmt.Errorf("%w: invalid project_id", ErrInvalidInput)
+	}
+
+	var visibility, ownerID string
+	if err := s.pool.QueryRow(ctx, `
+		SELECT visibility, COALESCE(owner_id::text, '') FROM projects WHERE id = $1::uuid
+	`, projectID).Scan(&visibility, &ownerID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, ErrNotFound
+		}
+		return false, fmt.Errorf("projects: check project manage permission: %w", err)
+	}
+
+	if !isRecognizedUserRole(userRole) || !hasSpaceWritePerm(spacePerm) {
+		return false, nil
+	}
+
+	uid := strings.TrimSpace(userID)
+	isMemberOwner := false
+	if _, err := uuid.Parse(uid); err == nil {
+		if err := s.pool.QueryRow(ctx, `
+			SELECT EXISTS(
+				SELECT 1 FROM project_members
+				WHERE project_id = $1::uuid
+				  AND user_id = $2::uuid
+				  AND role = 'owner'
+			)
+		`, projectID, uid).Scan(&isMemberOwner); err != nil {
+			return false, fmt.Errorf("projects: check project owner membership: %w", err)
+		}
+	}
+
+	if visibility == VisibilityPrivate {
+		return isMemberOwner, nil
+	}
+	if isMemberOwner || (uid != "" && ownerID == uid) {
+		return true, nil
+	}
+	roleLower := strings.ToLower(strings.TrimSpace(userRole))
+	if strings.EqualFold(strings.TrimSpace(spacePerm), "admin") || roleLower == "owner" || roleLower == "admin" {
+		return true, nil
+	}
+	return false, nil
+}
+
 // AddLink mounts a validated fdb:// or https:// resource onto a project.
 // Cross-space fdb:// references are blocked unless the project's space sets allow_cross_ref=true.
 func (s *Service) AddLink(ctx context.Context, in AddLinkInput) (*ProjectLink, error) {
@@ -794,6 +1011,82 @@ func (s *Service) AddLink(ctx context.Context, in AddLinkInput) (*ProjectLink, e
 	}
 	link.CreatedAt = link.CreatedAt.UTC()
 	return &link, nil
+}
+
+// UpdateLink patches relation, pinned, weight, or note on an existing project link.
+func (s *Service) UpdateLink(ctx context.Context, in UpdateLinkInput) (*ProjectLink, error) {
+	if err := s.requirePool(); err != nil {
+		return nil, err
+	}
+	if _, err := uuid.Parse(strings.TrimSpace(in.ProjectID)); err != nil {
+		return nil, fmt.Errorf("%w: invalid project_id", ErrInvalidInput)
+	}
+	if _, err := uuid.Parse(strings.TrimSpace(in.LinkID)); err != nil {
+		return nil, fmt.Errorf("%w: invalid link_id", ErrInvalidInput)
+	}
+
+	var cur ProjectLink
+	err := s.pool.QueryRow(ctx, `
+		SELECT id::text, org_id::text, space_id::text, project_id::text,
+		       target_uri, relation, pinned, weight, note, COALESCE(added_by::text, ''), created_at
+		FROM project_links
+		WHERE id = $1::uuid AND project_id = $2::uuid
+	`, in.LinkID, in.ProjectID).Scan(
+		&cur.ID, &cur.OrgID, &cur.SpaceID, &cur.ProjectID,
+		&cur.TargetURI, &cur.Relation, &cur.Pinned, &cur.Weight, &cur.Note, &cur.AddedBy, &cur.CreatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("projects: lookup link for update: %w", err)
+	}
+
+	relation := cur.Relation
+	if in.Relation != nil {
+		relation = strings.ToLower(strings.TrimSpace(*in.Relation))
+		if !IsValidLinkRelation(relation) {
+			return nil, fmt.Errorf("%w: invalid link relation %q", ErrInvalidInput, *in.Relation)
+		}
+	}
+	pinned := cur.Pinned
+	if in.Pinned != nil {
+		pinned = *in.Pinned
+	}
+	weight := cur.Weight
+	if in.Weight != nil {
+		if *in.Weight < 0 {
+			return nil, fmt.Errorf("%w: link weight must be >= 0", ErrInvalidInput)
+		}
+		weight = *in.Weight
+	}
+	note := cur.Note
+	if in.Note != nil {
+		note = strings.TrimSpace(*in.Note)
+	}
+
+	var updated ProjectLink
+	err = s.pool.QueryRow(ctx, `
+		UPDATE project_links
+		SET relation = $3,
+		    pinned = $4,
+		    weight = $5,
+		    note = $6
+		WHERE id = $1::uuid AND project_id = $2::uuid
+		RETURNING id::text, org_id::text, space_id::text, project_id::text,
+		          target_uri, relation, pinned, weight, note, COALESCE(added_by::text, ''), created_at
+	`, in.LinkID, in.ProjectID, relation, pinned, weight, note).Scan(
+		&updated.ID, &updated.OrgID, &updated.SpaceID, &updated.ProjectID,
+		&updated.TargetURI, &updated.Relation, &updated.Pinned, &updated.Weight, &updated.Note, &updated.AddedBy, &updated.CreatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, mapPGError("update project link", err)
+	}
+	updated.CreatedAt = updated.CreatedAt.UTC()
+	return &updated, nil
 }
 
 // RemoveLink removes a mounted link by linkID scoped to projectID.
@@ -925,16 +1218,29 @@ func (s *Service) ProposeMemory(ctx context.Context, in ProposeMemoryInput) (*Pr
 	}
 
 	var orgID, spaceID, spaceSlug string
+	var allowCrossRef bool
 	if err := s.pool.QueryRow(ctx, `
-		SELECT p.org_id::text, p.space_id::text, sp.slug
+		SELECT p.org_id::text, p.space_id::text, sp.slug, sp.allow_cross_ref
 		FROM projects p
 		JOIN spaces sp ON sp.id = p.space_id
 		WHERE p.id = $1::uuid
-	`, in.ProjectID).Scan(&orgID, &spaceID, &spaceSlug); err != nil {
+	`, in.ProjectID).Scan(&orgID, &spaceID, &spaceSlug, &allowCrossRef); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
 		}
 		return nil, fmt.Errorf("projects: lookup project for propose memory: %w", err)
+	}
+
+	for _, uri := range cleanSources {
+		if strings.HasPrefix(uri, extsdk.URIScheme) {
+			parsed, parseErr := extsdk.ParseURI(uri)
+			if parseErr != nil {
+				return nil, fmt.Errorf("%w: invalid source_links URI %q: %v", ErrInvalidInput, uri, parseErr)
+			}
+			if parsed.Space != spaceSlug && !allowCrossRef {
+				return nil, fmt.Errorf("%w: cross-space source link from space %q to %q is disallowed", ErrForbidden, spaceSlug, parsed.Space)
+			}
+		}
 	}
 
 	version := 1
@@ -1194,6 +1500,103 @@ func (s *Service) RejectMemory(ctx context.Context, projectID, memoryID, reviewe
 	return rejected, nil
 }
 
+// ArchiveMemory transitions an active or proposed memory to 'archived'.
+// If an active memory is archived, projects.memory_version is incremented atomically so Context Packs invalidate cleanly.
+func (s *Service) ArchiveMemory(ctx context.Context, projectID, memoryID, actorID string) (*ProjectMemory, error) {
+	if err := s.requirePool(); err != nil {
+		return nil, err
+	}
+	if _, err := uuid.Parse(strings.TrimSpace(projectID)); err != nil {
+		return nil, fmt.Errorf("%w: invalid project_id", ErrInvalidInput)
+	}
+	if _, err := uuid.Parse(strings.TrimSpace(memoryID)); err != nil {
+		return nil, fmt.Errorf("%w: invalid memory_id", ErrInvalidInput)
+	}
+	if aid := strings.TrimSpace(actorID); aid != "" {
+		if _, err := uuid.Parse(aid); err != nil {
+			return nil, fmt.Errorf("%w: invalid actor_id", ErrInvalidInput)
+		}
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("projects: begin archive memory tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var orgID, spaceID, spaceSlug string
+	var memVersion int
+	if err := tx.QueryRow(ctx, `
+		SELECT p.org_id::text, p.space_id::text, sp.slug, p.memory_version
+		FROM projects p
+		JOIN spaces sp ON sp.id = p.space_id
+		WHERE p.id = $1::uuid
+		FOR UPDATE OF p
+	`, projectID).Scan(&orgID, &spaceID, &spaceSlug, &memVersion); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("projects: lock project for archive: %w", err)
+	}
+
+	var curStatus string
+	if err := tx.QueryRow(ctx, `
+		SELECT status
+		FROM project_memory
+		WHERE id = $1::uuid AND project_id = $2::uuid
+		FOR UPDATE
+	`, memoryID, projectID).Scan(&curStatus); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("projects: lock memory for archive: %w", err)
+	}
+	if curStatus != MemoryStatusActive && curStatus != MemoryStatusProposed {
+		return nil, fmt.Errorf("%w: memory %q in status %q cannot be archived", ErrInvalidState, memoryID, curStatus)
+	}
+
+	now := time.Now().UTC()
+	archived, err := scanMemory(tx.QueryRow(ctx, `
+		UPDATE project_memory
+		SET status = 'archived',
+		    updated_at = $3
+		WHERE id = $1::uuid AND project_id = $2::uuid
+		RETURNING id::text, org_id::text, project_id::text, kind, title, content_md,
+		          status, authority, confidence, source_links, COALESCE(supersedes_id::text, ''),
+		          version, stale, stale_reason, COALESCE(proposed_by::text, ''),
+		          COALESCE(approved_by::text, ''), approved_at, expires_at, created_at, updated_at
+	`, memoryID, projectID, now))
+	if err != nil {
+		return nil, fmt.Errorf("projects: archive memory: %w", err)
+	}
+
+	nextVersion := memVersion
+	if curStatus == MemoryStatusActive {
+		nextVersion = memVersion + 1
+		if _, err := tx.Exec(ctx, `
+			UPDATE projects
+			SET memory_version = $2,
+			    updated_at = $3
+			WHERE id = $1::uuid
+		`, projectID, nextVersion, now); err != nil {
+			return nil, fmt.Errorf("projects: increment memory_version on archive: %w", err)
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("projects: commit archive memory: %w", err)
+	}
+
+	s.publishEvent(ctx, "ext.projects.memory.archived", orgID, spaceID,
+		memoryResourceURI(spaceSlug, archived.ID), map[string]any{
+			"project_id":     projectID,
+			"memory_id":      archived.ID,
+			"memory_version": nextVersion,
+		})
+
+	return archived, nil
+}
+
 // GetMemory fetches a single memory entry scoped to projectID.
 func (s *Service) GetMemory(ctx context.Context, projectID, memoryID string) (*ProjectMemory, error) {
 	if err := s.requirePool(); err != nil {
@@ -1219,6 +1622,32 @@ func (s *Service) GetMemory(ctx context.Context, projectID, memoryID string) (*P
 			return nil, ErrNotFound
 		}
 		return nil, fmt.Errorf("projects: get memory: %w", err)
+	}
+	return mem, nil
+}
+
+// GetMemoryByID fetches a single memory entry by UUID without requiring projectID upfront.
+func (s *Service) GetMemoryByID(ctx context.Context, memoryID string) (*ProjectMemory, error) {
+	if err := s.requirePool(); err != nil {
+		return nil, err
+	}
+	if _, err := uuid.Parse(strings.TrimSpace(memoryID)); err != nil {
+		return nil, fmt.Errorf("%w: invalid memory_id", ErrInvalidInput)
+	}
+
+	mem, err := scanMemory(s.pool.QueryRow(ctx, `
+		SELECT id::text, org_id::text, project_id::text, kind, title, content_md,
+		       status, authority, confidence, source_links, COALESCE(supersedes_id::text, ''),
+		       version, stale, stale_reason, COALESCE(proposed_by::text, ''),
+		       COALESCE(approved_by::text, ''), approved_at, expires_at, created_at, updated_at
+		FROM project_memory
+		WHERE id = $1::uuid
+	`, memoryID))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("projects: get memory by id: %w", err)
 	}
 	return mem, nil
 }
@@ -1357,48 +1786,265 @@ func (s *Service) MarkStaleBySourceURI(ctx context.Context, sourceURI, reason st
 	return affected, nil
 }
 
-// HandleDomainEvent processes subscribed CloudEvents (vfs.file.upserted, kb.source.indexed)
-// and automatically marks referencing active project memories as stale without rewriting content.
+// HandleDomainEvent processes subscribed CloudEvents (vfs.file.upserted, kb.source.indexed,
+// vfs.file.deleted, vfs.file.moved, vfs.entry.moved):
+//   - On upsert/index/delete: marks all active project memories citing either UUID-based or path-based
+//     URIs for that resource as stale without rewriting content.
+//   - On move/rename: rewrites matching path-based URIs in project_links and project_memory.source_links
+//     when old_path/from_path is present, and otherwise marks affected memories stale.
 func (s *Service) HandleDomainEvent(ctx context.Context, evt *extsdk.DomainEvent) error {
 	if evt == nil || s == nil || s.pool == nil {
 		return nil
 	}
 	switch evt.Type {
-	case extsdk.EventVFSFileUpserted, extsdk.EventKBSourceIndexed:
-		sourceURI := extractEventSourceURI(evt)
-		if sourceURI == "" {
+	case extsdk.EventVFSFileUpserted, extsdk.EventKBSourceIndexed, "vfs.file.deleted":
+		uris := s.extractEventCandidateURIs(ctx, evt)
+		if len(uris) == 0 {
 			return nil
 		}
-		reason := buildStaleReason(evt, sourceURI)
-		_, err := s.MarkStaleBySourceURI(ctx, sourceURI, reason)
-		return err
+		primaryURI := uris[0]
+		reason := buildStaleReason(evt, primaryURI)
+		for _, u := range uris {
+			if _, err := s.MarkStaleBySourceURI(ctx, u, reason); err != nil {
+				return err
+			}
+		}
+		return nil
+	case "vfs.file.moved", "vfs.entry.moved":
+		rewritten, err := s.rewriteMovedPathURIs(ctx, evt)
+		if err != nil {
+			return err
+		}
+		if !rewritten {
+			// Fallback when event does not include old_path: mark referencing active memories stale.
+			uris := s.extractEventCandidateURIs(ctx, evt)
+			if len(uris) > 0 {
+				reason := buildStaleReason(evt, uris[0])
+				for _, u := range uris {
+					_, _ = s.MarkStaleBySourceURI(ctx, u, reason)
+				}
+			}
+		}
+		return nil
 	default:
 		return nil
 	}
 }
 
-func extractEventSourceURI(evt *extsdk.DomainEvent) string {
-	if u := strings.TrimSpace(evt.SubjectURI); u != "" {
-		return u
+func encodeVFSRelPathForURI(relPath string) string {
+	clean := strings.TrimPrefix(strings.TrimSpace(relPath), "/")
+	if clean == "" {
+		return ""
 	}
-	if u := strings.TrimSpace(evt.Subject); u != "" {
-		return u
+	segs := strings.Split(clean, "/")
+	for i, seg := range segs {
+		segs[i] = url.PathEscape(seg)
 	}
+	return strings.Join(segs, "/")
+}
+
+func buildPathFileURIs(spaceSlug, relPath string) []string {
+	spaceSlug = strings.TrimSpace(spaceSlug)
+	clean := strings.TrimPrefix(strings.TrimSpace(relPath), "/")
+	if spaceSlug == "" || clean == "" {
+		return nil
+	}
+	rawURI := fmt.Sprintf("fdb://%s/vfs/file/%s", spaceSlug, clean)
+	encPath := encodeVFSRelPathForURI(clean)
+	encURI := fmt.Sprintf("fdb://%s/vfs/file/%s", spaceSlug, encPath)
+	if encURI == rawURI {
+		return []string{rawURI}
+	}
+	return []string{rawURI, encURI}
+}
+
+func (s *Service) extractEventCandidateURIs(ctx context.Context, evt *extsdk.DomainEvent) []string {
+	seen := make(map[string]struct{})
+	out := make([]string, 0, 4)
+	add := func(u string) {
+		u = strings.TrimSpace(u)
+		if u == "" {
+			return
+		}
+		if _, ok := seen[u]; ok {
+			return
+		}
+		seen[u] = struct{}{}
+		out = append(out, u)
+	}
+
+	add(evt.SubjectURI)
+	add(evt.Subject)
+
+	var spaceSlug, fileID, relPath string
 	if len(evt.Data) > 0 {
 		var payload struct {
 			SourceURI string `json:"source_uri"`
 			TargetURI string `json:"target_uri"`
 			URI       string `json:"uri"`
+			SpaceSlug string `json:"space_slug"`
+			FileID    string `json:"file_id"`
+			RelPath   string `json:"rel_path"`
+			Path      string `json:"path"`
 		}
 		if json.Unmarshal(evt.Data, &payload) == nil {
-			for _, candidate := range []string{payload.SourceURI, payload.TargetURI, payload.URI} {
-				if u := strings.TrimSpace(candidate); u != "" {
-					return u
-				}
+			add(payload.SourceURI)
+			add(payload.TargetURI)
+			add(payload.URI)
+			spaceSlug = strings.TrimSpace(payload.SpaceSlug)
+			fileID = strings.TrimSpace(payload.FileID)
+			relPath = strings.TrimSpace(payload.RelPath)
+			if relPath == "" {
+				relPath = strings.TrimSpace(payload.Path)
 			}
 		}
 	}
-	return ""
+
+	// Derive spaceSlug / fileID from SubjectURI if not in Data.
+	for _, candidate := range out {
+		if parsed, err := extsdk.ParseURI(candidate); err == nil && parsed.Provider == "vfs" && parsed.Kind == "file" {
+			if spaceSlug == "" {
+				spaceSlug = parsed.Space
+			}
+			if fileID == "" {
+				if _, err := uuid.Parse(parsed.ResourceID); err == nil {
+					fileID = parsed.ResourceID
+				}
+			}
+			break
+		}
+	}
+
+	// Best-effort lookup of rel_path from space_files when only UUID SubjectURI was emitted.
+	if relPath == "" && fileID != "" && s.pool != nil {
+		var dbRelPath, dbSlug string
+		if err := s.pool.QueryRow(ctx, `
+			SELECT sf.rel_path, sp.slug
+			FROM space_files sf
+			JOIN spaces sp ON sp.id = sf.space_id
+			WHERE sf.id = $1::uuid
+			LIMIT 1
+		`, fileID).Scan(&dbRelPath, &dbSlug); err == nil {
+			relPath = strings.TrimSpace(dbRelPath)
+			if spaceSlug == "" {
+				spaceSlug = strings.TrimSpace(dbSlug)
+			}
+		}
+	}
+
+	if spaceSlug != "" && fileID != "" {
+		add(fmt.Sprintf("fdb://%s/vfs/file/%s", spaceSlug, fileID))
+	}
+	if spaceSlug != "" && relPath != "" {
+		for _, u := range buildPathFileURIs(spaceSlug, relPath) {
+			add(u)
+		}
+	}
+	return out
+}
+
+func (s *Service) rewriteMovedPathURIs(ctx context.Context, evt *extsdk.DomainEvent) (bool, error) {
+	if len(evt.Data) == 0 || s.pool == nil {
+		return false, nil
+	}
+	var payload struct {
+		SpaceSlug string `json:"space_slug"`
+		OldPath   string `json:"old_path"`
+		FromPath  string `json:"from_path"`
+		NewPath   string `json:"new_path"`
+		ToPath    string `json:"to_path"`
+		RelPath   string `json:"rel_path"`
+	}
+	if json.Unmarshal(evt.Data, &payload) != nil {
+		return false, nil
+	}
+	spaceSlug := strings.TrimSpace(payload.SpaceSlug)
+	if spaceSlug == "" {
+		if parsed, err := extsdk.ParseURI(strings.TrimSpace(evt.SubjectURI)); err == nil {
+			spaceSlug = parsed.Space
+		}
+	}
+	oldPath := strings.TrimPrefix(strings.TrimSpace(payload.OldPath), "/")
+	if oldPath == "" {
+		oldPath = strings.TrimPrefix(strings.TrimSpace(payload.FromPath), "/")
+	}
+	newPath := strings.TrimPrefix(strings.TrimSpace(payload.NewPath), "/")
+	if newPath == "" {
+		newPath = strings.TrimPrefix(strings.TrimSpace(payload.ToPath), "/")
+	}
+	if newPath == "" {
+		newPath = strings.TrimPrefix(strings.TrimSpace(payload.RelPath), "/")
+	}
+	if spaceSlug == "" || oldPath == "" || newPath == "" || oldPath == newPath {
+		return false, nil
+	}
+
+	oldRaw := fmt.Sprintf("fdb://%s/vfs/file/%s", spaceSlug, oldPath)
+	oldEnc := fmt.Sprintf("fdb://%s/vfs/file/%s", spaceSlug, encodeVFSRelPathForURI(oldPath))
+	newRaw := fmt.Sprintf("fdb://%s/vfs/file/%s", spaceSlug, newPath)
+	newEnc := fmt.Sprintf("fdb://%s/vfs/file/%s", spaceSlug, encodeVFSRelPathForURI(newPath))
+
+	pairs := [][2]string{{oldRaw, newRaw}}
+	if oldEnc != oldRaw || newEnc != newRaw {
+		pairs = append(pairs, [2]string{oldEnc, newEnc})
+	}
+
+	var totalUpdated int64
+	for _, pair := range pairs {
+		oldBase, newBase := pair[0], pair[1]
+		if oldBase == newBase {
+			continue
+		}
+		// 1. Rewrite exact & anchored project_links.target_uri (skip rows that would violate UNIQUE).
+		tag, err := s.pool.Exec(ctx, `
+			UPDATE project_links pl
+			SET target_uri = CASE
+				WHEN pl.target_uri = $1 THEN $2
+				ELSE $2 || substr(pl.target_uri, length($1) + 1)
+			END
+			WHERE (pl.target_uri = $1 OR pl.target_uri LIKE ($1 || '#%') OR pl.target_uri LIKE ($1 || '/%'))
+			  AND NOT EXISTS (
+				SELECT 1 FROM project_links dup
+				WHERE dup.project_id = pl.project_id
+				  AND dup.id <> pl.id
+				  AND dup.target_uri = CASE
+					WHEN pl.target_uri = $1 THEN $2
+					ELSE $2 || substr(pl.target_uri, length($1) + 1)
+				  END
+			  )
+		`, oldBase, newBase)
+		if err != nil {
+			return false, fmt.Errorf("projects: rewrite moved project_links: %w", err)
+		}
+		totalUpdated += tag.RowsAffected()
+
+		// 2. Rewrite matching elements inside project_memory.source_links JSONB arrays.
+		tagMem, err := s.pool.Exec(ctx, `
+			UPDATE project_memory pm
+			SET source_links = (
+				SELECT COALESCE(jsonb_agg(
+					CASE
+						WHEN elem = $1 THEN $2
+						WHEN elem LIKE ($1 || '#%') OR elem LIKE ($1 || '/%') THEN $2 || substr(elem, length($1) + 1)
+						ELSE elem
+					END
+				), '[]'::jsonb)
+				FROM jsonb_array_elements_text(pm.source_links) AS elem
+			),
+			updated_at = now()
+			WHERE EXISTS (
+				SELECT 1
+				FROM jsonb_array_elements_text(pm.source_links) AS elem
+				WHERE elem = $1 OR elem LIKE ($1 || '#%') OR elem LIKE ($1 || '/%')
+			)
+		`, oldBase, newBase)
+		if err != nil {
+			return false, fmt.Errorf("projects: rewrite moved project_memory source_links: %w", err)
+		}
+		totalUpdated += tagMem.RowsAffected()
+	}
+
+	return totalUpdated > 0, nil
 }
 
 func buildStaleReason(evt *extsdk.DomainEvent, sourceURI string) string {

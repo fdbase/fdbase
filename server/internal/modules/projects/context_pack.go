@@ -7,11 +7,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"net/url"
 	"sort"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
 
 // EvidenceFetcher optionally resolves live source evidence items for a project's linked URIs
@@ -317,8 +319,8 @@ func (s *Service) AssembleContextPack(ctx context.Context, in AssembleInput) (*C
 	}
 	sectionMap[SectionSources].Items = append(sectionMap[SectionSources].Items, sourceItems...)
 
-	// Section 6: sessions (read-only conversations.summary_text only, never raw messages).
-	sessionItems, err := s.loadProjectSessionSummaries(ctx, project, sourceRevisions)
+	// Section 6: sessions (read-only conversations.summary_text only, never raw messages, bounded by recency_days).
+	sessionItems, err := s.loadProjectSessionSummaries(ctx, project, policy.RecencyDays, sourceRevisions)
 	if err != nil {
 		return nil, err
 	}
@@ -458,18 +460,67 @@ func (s *Service) buildSourceItems(
 	}
 
 	// 2. Read-only lookup of indexed document_chunks for linked fdb:// URIs in the same space.
-	linkURIs := make([]string, 0, len(links))
-	linkByBase := make(map[string]ProjectLink, len(links))
+	// Bridges both UUID-based (fdb://<space>/vfs/file/<uuid>) and path-based (fdb://<space>/vfs/file/<rel_path>)
+	// links against space_files so mounted vault documents always resolve their indexed chunks and source_rev.
+	linkURIs := make([]string, 0, len(links)*2)
+	uriAliasToBase := make(map[string]string, len(links)*2)
+	relPathToBases := make(map[string][]string)
 	for _, l := range links {
 		if l.Relation == RelationTask {
 			continue
 		}
 		base := stripURIAnchor(l.TargetURI)
 		linkURIs = append(linkURIs, l.TargetURI)
+		uriAliasToBase[l.TargetURI] = base
 		if base != l.TargetURI {
 			linkURIs = append(linkURIs, base)
 		}
-		linkByBase[base] = l
+		uriAliasToBase[base] = base
+
+		if parsed, parseErr := extsdk.ParseURI(base); parseErr == nil &&
+			(parsed.Provider == "vfs" || parsed.Provider == "kb") &&
+			parsed.Kind == "file" &&
+			parsed.Space == project.SpaceSlug {
+			if _, uuidErr := uuid.Parse(parsed.ResourceID); uuidErr != nil {
+				rawRel := strings.TrimPrefix(parsed.ResourceID, "/")
+				if rawRel != "" {
+					relPathToBases[rawRel] = append(relPathToBases[rawRel], base)
+				}
+				if unesc, uErr := url.PathUnescape(rawRel); uErr == nil {
+					unesc = strings.TrimPrefix(strings.TrimSpace(unesc), "/")
+					if unesc != "" && unesc != rawRel {
+						relPathToBases[unesc] = append(relPathToBases[unesc], base)
+					}
+				}
+			}
+		}
+	}
+
+	if len(relPathToBases) > 0 {
+		relPaths := make([]string, 0, len(relPathToBases))
+		for rp := range relPathToBases {
+			relPaths = append(relPaths, rp)
+		}
+		fRows, fErr := s.pool.Query(ctx, `
+			SELECT id::text, rel_path
+			FROM space_files
+			WHERE space_id = $1::uuid
+			  AND deleted_at IS NULL
+			  AND rel_path = ANY($2::text[])
+		`, project.SpaceID, relPaths)
+		if fErr == nil {
+			for fRows.Next() {
+				var fid, rp string
+				if fRows.Scan(&fid, &rp) == nil && fid != "" {
+					canonicalUUIDURI := fmt.Sprintf("fdb://%s/vfs/file/%s", project.SpaceSlug, fid)
+					linkURIs = append(linkURIs, canonicalUUIDURI)
+					for _, origBase := range relPathToBases[rp] {
+						uriAliasToBase[canonicalUUIDURI] = origBase
+					}
+				}
+			}
+			fRows.Close()
+		}
 	}
 
 	chunkRevs := make(map[string]string)
@@ -481,7 +532,7 @@ func (s *Service) buildSourceItems(
 			WHERE space_id = $1::uuid
 			  AND source_uri = ANY($2::text[])
 			ORDER BY source_uri ASC, chunk_index ASC
-			LIMIT 24
+			LIMIT 48
 		`, project.SpaceID, linkURIs)
 		if err == nil {
 			defer rows.Close()
@@ -490,15 +541,21 @@ func (s *Service) buildSourceItems(
 				if scanErr := rows.Scan(&uri, &rev, &heading, &content); scanErr != nil {
 					continue
 				}
-				base := stripURIAnchor(uri)
-				if rev != "" {
-					chunkRevs[base] = rev
+				rawBase := stripURIAnchor(uri)
+				mappedBase, ok := uriAliasToBase[rawBase]
+				if !ok {
+					mappedBase = rawBase
 				}
-				if _, exists := chunkContents[base]; !exists {
-					if heading != "" {
-						chunkContents[base] = heading + ": " + content
-					} else {
-						chunkContents[base] = content
+				snippet := content
+				if heading != "" {
+					snippet = heading + ": " + content
+				}
+				for _, key := range []string{rawBase, mappedBase} {
+					if rev != "" {
+						chunkRevs[key] = rev
+					}
+					if _, exists := chunkContents[key]; !exists {
+						chunkContents[key] = snippet
 					}
 				}
 			}
@@ -554,8 +611,12 @@ func (s *Service) buildSourceItems(
 func (s *Service) loadProjectSessionSummaries(
 	ctx context.Context,
 	project *Project,
+	recencyDays int,
 	sourceRevisions map[string]string,
 ) ([]ContextItem, error) {
+	if recencyDays <= 0 {
+		recencyDays = DefaultRecencyDays
+	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT id::text, title, COALESCE(summary_text, ''), memory_version
 		FROM conversations
@@ -563,9 +624,10 @@ func (s *Service) loadProjectSessionSummaries(
 		  AND space_id = $2::uuid
 		  AND status <> 'archived'
 		  AND COALESCE(summary_text, '') <> ''
+		  AND COALESCE(last_message_at, updated_at, created_at) >= now() - make_interval(days => $3)
 		ORDER BY last_message_at DESC NULLS LAST, id ASC
 		LIMIT 10
-	`, project.ID, project.SpaceID)
+	`, project.ID, project.SpaceID, recencyDays)
 	if err != nil {
 		// Read-only graceful fallback if conversations table is unavailable in minimal schemas.
 		return []ContextItem{}, nil
@@ -579,7 +641,7 @@ func (s *Service) loadProjectSessionSummaries(
 		if scanErr := rows.Scan(&convID, &title, &summary, &memVer); scanErr != nil {
 			continue
 		}
-		citation := fmt.Sprintf("fdb://%s/conv/conversation/%s", project.SpaceSlug, convID)
+		citation := fmt.Sprintf("fdb://%s/conversations/conversation/%s", project.SpaceSlug, convID)
 		rev := fmt.Sprintf("conv-v%d", memVer)
 		sourceRevisions[citation] = rev
 		item := ContextItem{
@@ -609,7 +671,7 @@ func (s *Service) loadProjectApprovals(
 		LEFT JOIN conversations c ON c.id = a.conversation_id
 		WHERE a.space_id = $1::uuid
 		  AND a.status = 'pending'
-		  AND (c.project_id = $2::uuid OR a.conversation_id IS NULL)
+		  AND (c.project_id = $2::uuid OR a.payload->>'project_id' = $2::text)
 		ORDER BY a.created_at DESC, a.id ASC
 		LIMIT 10
 	`, project.SpaceID, project.ID)
@@ -625,7 +687,7 @@ func (s *Service) loadProjectApprovals(
 		if scanErr := rows.Scan(&id, &kind, &status, &summaryRaw); scanErr != nil {
 			continue
 		}
-		citation := fmt.Sprintf("fdb://%s/approvals/request/%s", project.SpaceSlug, id)
+		citation := fmt.Sprintf("fdb://%s/approvals/approval/%s", project.SpaceSlug, id)
 		sourceRevisions[citation] = status
 		content := strings.TrimSpace(string(summaryRaw))
 		if content == "" || content == "{}" {
@@ -801,8 +863,75 @@ func enforceBudget(sections []ContextSection, budget, l1Tokens int) {
 		return refs
 	}
 
-	// Phase 1: Soft-compress verbose low-priority items down to compact excerpts.
+	// Phase 0: Per-section soft-compression pass respecting AllocatedTokens weights so one verbose
+	// section cannot starve sibling sections before global compression/eviction kicks in.
 	const minCompactContentTokens = 24
+	for si := range sections {
+		alloc := sections[si].AllocatedTokens
+		if alloc <= 0 || len(sections[si].Items) == 0 {
+			continue
+		}
+		secTok := 0
+		for _, it := range sections[si].Items {
+			secTok += it.Tokens
+		}
+		if secTok <= alloc {
+			continue
+		}
+		// Order items within this section from lowest keepScore (compress first) to highest.
+		secRefs := make([]itemRef, 0, len(sections[si].Items))
+		for ii := range sections[si].Items {
+			secRefs = append(secRefs, itemRef{
+				secIdx:  si,
+				itemIdx: ii,
+				score:   itemKeepScore(sections[si].Key, sections[si].Items[ii]),
+			})
+		}
+		sort.SliceStable(secRefs, func(i, j int) bool {
+			if secRefs[i].score != secRefs[j].score {
+				return secRefs[i].score < secRefs[j].score
+			}
+			return sections[si].Items[secRefs[i].itemIdx].Tokens > sections[si].Items[secRefs[j].itemIdx].Tokens
+		})
+		for _, ref := range secRefs {
+			secExcess := secTok - alloc
+			globalExcess := totalSectionTokens(sections) - remainingBudget
+			if secExcess <= 0 || globalExcess <= 0 {
+				break
+			}
+			trimNeed := secExcess
+			if globalExcess < trimNeed {
+				trimNeed = globalExcess
+			}
+			item := &sections[si].Items[ref.itemIdx]
+			titleTokens := EstimateTokens(item.Title)
+			contentTokens := EstimateTokens(item.Content)
+			if contentTokens <= minCompactContentTokens {
+				continue
+			}
+			targetContentTokens := contentTokens - trimNeed
+			if targetContentTokens < minCompactContentTokens {
+				targetContentTokens = minCompactContentTokens
+			}
+			if targetContentTokens < contentTokens {
+				newContent := TruncateToTokens(item.Content, targetContentTokens)
+				if newContent != item.Content && utf8.ValidString(newContent) {
+					oldTok := item.Tokens
+					item.Content = newContent
+					item.Compressed = true
+					item.Tokens = titleTokens + EstimateTokens(item.Content)
+					secTok -= (oldTok - item.Tokens)
+					sections[si].CompressedCount++
+				}
+			}
+		}
+	}
+
+	if totalSectionTokens(sections) <= remainingBudget {
+		return
+	}
+
+	// Phase 1: Soft-compress verbose low-priority items down to compact excerpts.
 	for _, ref := range buildRefs() {
 		excess := totalSectionTokens(sections) - remainingBudget
 		if excess <= 0 {

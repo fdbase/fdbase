@@ -82,6 +82,7 @@ import { ToneTextarea } from "@/components/ui/textarea";
 import { ToneThinkingShimmer } from "@/components/ui/thinking-shimmer";
 import { toneToast } from "@/components/ui/toaster";
 import { ToneToolbar, ToneToolbarButton, ToneToolbarSeparator } from "@/components/ui/toolbar";
+import { useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import {
   type DesktopDiscoveredCliAgent,
@@ -116,6 +117,7 @@ import type {
   MessageView,
   ModelAlias,
   ModelProvider,
+  ProjectItem,
   RoomOrchestrationMode,
   RunContextManifest,
   SessionRecord,
@@ -189,6 +191,7 @@ interface ActiveChat {
   id: string;
   backend: BackendKind;
   spaceSlug: string;
+  projectId?: string;
   title: string;
   mode: TaskMode;
   status: string;
@@ -219,6 +222,7 @@ interface ChatListItem {
   id: string;
   backend: BackendKind;
   spaceSlug: string;
+  projectId?: string;
   title: string;
   mode: TaskMode;
   status: string;
@@ -919,7 +923,20 @@ const AssistantMessageBody = memo(function AssistantMessageBody({
         />
       )}
       {!isStreaming && contextManifest && (
-        <RunManifestChip manifest={contextManifest} locale={locale} />
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <RunManifestChip manifest={contextManifest} locale={locale} />
+          {contextManifest.project_pack_injected && (
+            <ToneBadge tone="info" className="gap-1">
+              <Briefcase
+                aria-hidden="true"
+                className="h-3 w-3 shrink-0"
+                strokeWidth={TONE_ICON_STROKE}
+                absoluteStrokeWidth
+              />
+              <span>{locale === "zh" ? "已注入项目上下文包" : "Project Pack injected"}</span>
+            </ToneBadge>
+          )}
+        </div>
       )}
     </div>
   );
@@ -973,6 +990,7 @@ function conversationToListItem(conv: ConversationRecord, fallbackSpaceSlug: str
     id: conv.id,
     backend: "conversations",
     spaceSlug: conv.space_slug || fallbackSpaceSlug,
+    projectId: conv.project_id || undefined,
     title: conv.title,
     mode: normalizeTaskMode(conv.mode),
     status: conv.status || "active",
@@ -1002,6 +1020,7 @@ export function HubView({
   newChatTrigger,
 }: HubViewProps) {
   const { toneLocale, t } = useI18n();
+  const td = useDataT();
   const tRef = useRef(t);
   useEffect(() => {
     tRef.current = t;
@@ -1013,9 +1032,24 @@ export function HubView({
   const [activeProjectId, setActiveProjectId] = useState<string | null>(
     () => initialProjectId ?? null,
   );
+  const [spaceProjectsState, setSpaceProjectsState] = useState<{
+    spaceSlug: string;
+    items: ProjectItem[];
+  }>({ spaceSlug: "", items: [] });
+  const spaceProjects = useMemo(
+    () =>
+      selectedSpaceSlug && spaceProjectsState.spaceSlug === selectedSpaceSlug
+        ? spaceProjectsState.items
+        : [],
+    [selectedSpaceSlug, spaceProjectsState],
+  );
   const [resolvedProject, setResolvedProject] = useState<{ id: string; name: string } | null>(null);
-  const activeProjectName =
-    activeProjectId && resolvedProject?.id === activeProjectId ? resolvedProject.name : null;
+  const activeProjectName = useMemo(() => {
+    if (!activeProjectId) return null;
+    const fromSpace = spaceProjects.find((p) => p.id === activeProjectId);
+    if (fromSpace?.name) return fromSpace.name;
+    return resolvedProject?.id === activeProjectId ? resolvedProject.name : null;
+  }, [activeProjectId, resolvedProject, spaceProjects]);
   const lastNewChatTriggerRef = useRef(newChatTrigger ?? 0);
   const [consumedInitialPrompt, setConsumedInitialPrompt] = useState<string | null>(
     () => initialPrompt ?? null,
@@ -1285,9 +1319,33 @@ export function HubView({
     };
   }, []);
 
-  // Resolve real project name for activeProjectId badge
+  // Load projects in the active space so users can directly link a project in Hub
+  useEffect(() => {
+    if (!selectedSpaceSlug) return;
+    let active = true;
+    const controller = new AbortController();
+    api
+      .listProjects(selectedSpaceSlug, { signal: controller.signal })
+      .then((list) => {
+        if (!active) return;
+        setSpaceProjectsState({
+          spaceSlug: selectedSpaceSlug,
+          items: list.filter((p) => p.status !== "archived"),
+        });
+      })
+      .catch(() => {
+        if (active) setSpaceProjectsState({ spaceSlug: selectedSpaceSlug, items: [] });
+      });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [selectedSpaceSlug]);
+
+  // Resolve real project name for activeProjectId badge (fallback for archived/cross-space projects)
   useEffect(() => {
     if (!activeProjectId) return;
+    if (spaceProjects.some((p) => p.id === activeProjectId)) return;
     let active = true;
     const projectId = activeProjectId;
     api
@@ -1303,7 +1361,7 @@ export function HubView({
     return () => {
       active = false;
     };
-  }, [activeProjectId]);
+  }, [activeProjectId, spaceProjects]);
 
   // Reset active conversation when triggered from ⌘K "New AI Chat"
   useEffect(() => {
@@ -2303,6 +2361,7 @@ export function HubView({
             id: item.id,
             backend: "conversations",
             spaceSlug: item.spaceSlug,
+            projectId: item.projectId,
             title: item.title,
             mode: item.mode,
             status: item.status,
@@ -2313,6 +2372,7 @@ export function HubView({
             latestManifest: latestRunManifest,
           };
           setActiveChat(chat);
+          setActiveProjectId(item.projectId ?? null);
           setThreadSearchQuery("");
           onActiveConversationChange?.(chat.id);
           attachEventStream(chat.id, "conversations", chat.lastSeq);
@@ -2320,6 +2380,7 @@ export function HubView({
           const full = await api.getSession(item.id);
           const chat = sessionToActiveChat(full);
           setActiveChat(chat);
+          setActiveProjectId(null);
           onActiveConversationChange?.(chat.id);
           attachEventStream(chat.id, "sessions", chat.lastSeq);
         }
@@ -2357,9 +2418,8 @@ export function HubView({
             onSelectSpace(convMeta.space_slug);
           }
           const convWithProject = convMeta as (ConversationRecord & { project_id?: string }) | null;
-          if (convWithProject?.project_id) {
-            setActiveProjectId(convWithProject.project_id);
-          }
+          const resolvedProjectId = convWithProject?.project_id || match?.projectId || null;
+          setActiveProjectId(resolvedProjectId);
           const normalized = msgs.map(normalizeConversationMessage);
           const maxSeq = normalized.reduce(
             (acc, m) => Math.max(acc, m.seq ?? 0),
@@ -2373,6 +2433,7 @@ export function HubView({
             id: initialConversationId,
             backend: "conversations",
             spaceSlug: resolvedSpaceSlug,
+            projectId: resolvedProjectId ?? undefined,
             title: resolvedTitle,
             mode: normalizeTaskMode(convMeta?.mode ?? match?.mode),
             status: convMeta?.status || match?.status || "active",
@@ -2889,6 +2950,7 @@ export function HubView({
                 id: created.id,
                 backend: "conversations",
                 spaceSlug: created.space_slug || selectedSpaceSlug,
+                projectId: created.project_id || activeProjectId || undefined,
                 title: created.title || text.slice(0, 48),
                 mode: taskMode,
                 status: created.status || "active",
@@ -4460,8 +4522,8 @@ export function HubView({
                 </div>
               )}
 
-              {activeProjectId && (
-                <div className="inline-flex items-center gap-1">
+              {activeProjectId ? (
+                <div className="inline-flex min-w-0 items-center gap-1">
                   {onNavigateUri ? (
                     <ToneButton
                       variant="secondary"
@@ -4499,21 +4561,49 @@ export function HubView({
                       <span>{activeProjectName || t("hub.projectContextBadge")}</span>
                     </ToneBadge>
                   )}
-                  <ToneButton
-                    variant="ghost"
-                    size="icon-sm"
-                    className="tone-touch-target"
-                    onClick={() => setActiveProjectId(null)}
-                    aria-label={t("hub.removeProjectContext")}
-                  >
-                    <X
-                      aria-hidden="true"
-                      className="h-3.5 w-3.5"
-                      strokeWidth={TONE_ICON_STROKE}
-                      absoluteStrokeWidth
-                    />
-                  </ToneButton>
+                  {activeChat?.latestManifest?.project_pack_injected && (
+                    <ToneBadge tone="info" className="hidden sm:inline-flex">
+                      {td("projects.ext.hubPackInjected")}
+                    </ToneBadge>
+                  )}
+                  {!activeChat && (
+                    <ToneButton
+                      variant="ghost"
+                      size="icon-sm"
+                      className="tone-touch-target"
+                      onClick={() => setActiveProjectId(null)}
+                      aria-label={t("hub.removeProjectContext")}
+                    >
+                      <X
+                        aria-hidden="true"
+                        className="h-3.5 w-3.5"
+                        strokeWidth={TONE_ICON_STROKE}
+                        absoluteStrokeWidth
+                      />
+                    </ToneButton>
+                  )}
                 </div>
+              ) : (
+                !activeChat &&
+                spaceProjects.length > 0 && (
+                  <div className="w-36 max-w-full sm:w-44">
+                    <ToneSelect
+                      size="sm"
+                      value={activeProjectId ?? "__none__"}
+                      onValueChange={(val) => setActiveProjectId(val === "__none__" ? null : val)}
+                      placeholder={td("projects.ext.hubSelectProject")}
+                      aria-label={td("projects.ext.hubSelectProject")}
+                      options={[
+                        { value: "__none__", label: td("projects.ext.hubNoProject") },
+                        ...spaceProjects.map((p) => ({
+                          value: p.id,
+                          label: p.name,
+                          description: p.slug,
+                        })),
+                      ]}
+                    />
+                  </div>
+                )
               )}
             </div>
 

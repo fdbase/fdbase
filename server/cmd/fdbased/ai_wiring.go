@@ -868,21 +868,40 @@ func (p *fdbaseContextProvider) BuildContext(ctx context.Context, req conversati
 		out.PersonaMD = strings.TrimSpace(req.AgentPolicy.PersonaMD)
 	}
 
-	// 1b. Space-level MEMORY.md (read-only best-effort from VFS).
+	// 1b. Space-level MEMORY.md (read-only best-effort from VFS: .fdbase/MEMORY.md preferred, root MEMORY.md fallback).
 	if p.deps.KBVFS != nil && strings.TrimSpace(req.Conversation.SpaceSlug) != "" {
-		if rawMem, _, err := p.deps.KBVFS.ReadFile(ctx, req.Conversation.SpaceSlug, "MEMORY.md"); err == nil && len(rawMem) > 0 {
-			out.SpaceMemoryMD = clipRunes(strings.TrimSpace(string(rawMem)), 3000)
+		for _, memPath := range []string{".fdbase/MEMORY.md", "MEMORY.md"} {
+			if rawMem, _, err := p.deps.KBVFS.ReadFile(ctx, req.Conversation.SpaceSlug, memPath); err == nil && len(rawMem) > 0 {
+				out.SpaceMemoryMD = clipRunes(strings.TrimSpace(string(rawMem)), 3000)
+				break
+			}
 		}
 	}
 
-	// 2. Project Context Pack when conversation is linked to a project.
+	// 2. Project Context Pack when conversation is linked to a project (enforcing space & private project ACL).
 	if projectsSvc != nil && strings.TrimSpace(req.Conversation.ProjectID) != "" {
-		if pack, err := projectsSvc.AssembleContextPack(ctx, projects.AssembleInput{
-			ProjectID:    req.Conversation.ProjectID,
-			Query:        req.UserMessage.ContentMD,
-			BudgetTokens: 4000,
-		}); err == nil && pack != nil {
-			out.ProjectContextMD = renderContextPackMarkdown(pack)
+		if proj, pErr := projectsSvc.GetProject(ctx, req.Conversation.ProjectID); pErr == nil && proj != nil &&
+			(req.SpaceID == "" || proj.SpaceID == req.SpaceID) {
+			allowed := true
+			if proj.Visibility == projects.VisibilityPrivate && strings.TrimSpace(req.Actor.UserID) != "" {
+				role := strings.TrimSpace(req.Actor.Role)
+				if role == "" {
+					role = "member"
+				}
+				if ok, cErr := projectsSvc.CanReadProject(ctx, req.Actor.UserID, role, "read", proj.ID); cErr != nil || !ok {
+					allowed = false
+				}
+			}
+			if allowed {
+				if pack, err := projectsSvc.AssembleContextPack(ctx, projects.AssembleInput{
+					ProjectID:       proj.ID,
+					Query:           req.UserMessage.ContentMD,
+					BudgetTokens:    4000,
+					EvidenceFetcher: p.deps.buildProjectEvidenceFetcher(),
+				}); err == nil && pack != nil {
+					out.ProjectContextMD = renderContextPackMarkdown(pack)
+				}
+			}
 		}
 	}
 
@@ -1629,6 +1648,81 @@ func (r *fdbaseToolRegistry) execTableQuery(ctx context.Context, inv conversatio
 	}, nil
 }
 
+func (d *AIWiringDeps) buildProjectEvidenceFetcher() projects.EvidenceFetcher {
+	if d == nil || d.KBSearch == nil {
+		return nil
+	}
+	return func(fCtx context.Context, proj *projects.Project, _ []projects.ProjectLink, query string) ([]projects.ContextItem, error) {
+		q := strings.TrimSpace(query)
+		if q == "" || proj == nil {
+			return nil, nil
+		}
+		searchIn := kb.SearchInput{
+			AllowedSpaceIDs: []string{proj.SpaceID},
+			Query:           q,
+			TopK:            6,
+		}
+		_, _, _, _, embedder := d.snapshotModules()
+		if embedder != nil {
+			if vec, model, dim, ok := embedder.EmbedQuery(fCtx, proj.OrgID, proj.SpaceID, q); ok {
+				searchIn.QueryEmbedding = vec
+				searchIn.EmbeddingModel = model
+				searchIn.EmbeddingDim = dim
+			}
+		}
+		hits, sErr := d.KBSearch.Search(fCtx, searchIn)
+		if sErr != nil || len(hits) == 0 {
+			return nil, nil
+		}
+		items := make([]projects.ContextItem, 0, len(hits))
+		for _, h := range hits {
+			citeURI := normalizeVFSFileCitationURI(fCtx, d.Pool, h.SourceURI, h.AnchorMeta)
+			title := h.HeadingPath
+			if title == "" {
+				title = citeURI
+			}
+			items = append(items, projects.ContextItem{
+				ID:        h.ChunkID,
+				Kind:      h.SourceKind,
+				Title:     title,
+				Content:   h.Snippet,
+				Citation:  citeURI,
+				Authority: projects.AuthorityInferred,
+				Freshness: projects.FreshnessFresh,
+				SourceRev: h.SourceRev,
+			})
+		}
+		return items, nil
+	}
+}
+
+func (r *fdbaseToolRegistry) checkToolProjectReadAccess(ctx context.Context, projectsSvc *projects.Service, inv conversations.ToolInvocation, proj *projects.Project) error {
+	if proj == nil {
+		return projects.ErrNotFound
+	}
+	if strings.TrimSpace(inv.SpaceID) != "" && proj.SpaceID != strings.TrimSpace(inv.SpaceID) {
+		return fmt.Errorf("project does not belong to current space")
+	}
+	if proj.Visibility == projects.VisibilityPrivate {
+		uid := strings.TrimSpace(inv.UserID)
+		if uid == "" {
+			return fmt.Errorf("private project access denied: user context required")
+		}
+		role := strings.TrimSpace(inv.UserRole)
+		if role == "" {
+			role = "member"
+		}
+		allowed, err := projectsSvc.CanReadProject(ctx, uid, role, "read", proj.ID)
+		if err != nil {
+			return err
+		}
+		if !allowed {
+			return fmt.Errorf("insufficient permission for private project")
+		}
+	}
+	return nil
+}
+
 func (r *fdbaseToolRegistry) execProjectContextPack(ctx context.Context, inv conversations.ToolInvocation) (conversations.ToolResult, error) {
 	projectsSvc, _, _, _, _ := r.deps.snapshotModules()
 	if projectsSvc == nil {
@@ -1647,10 +1741,19 @@ func (r *fdbaseToolRegistry) execProjectContextPack(ctx context.Context, inv con
 		return conversations.ToolResult{IsError: true, Content: "project_id is required"}, nil
 	}
 
+	proj, err := projectsSvc.GetProject(ctx, pid)
+	if err != nil {
+		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+	}
+	if err := r.checkToolProjectReadAccess(ctx, projectsSvc, inv, proj); err != nil {
+		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+	}
+
 	pack, err := projectsSvc.AssembleContextPack(ctx, projects.AssembleInput{
-		ProjectID:    pid,
-		Query:        args.Query,
-		BudgetTokens: 4000,
+		ProjectID:       pid,
+		Query:           args.Query,
+		BudgetTokens:    4000,
+		EvidenceFetcher: r.deps.buildProjectEvidenceFetcher(),
 	})
 	if err != nil {
 		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
@@ -1661,7 +1764,7 @@ func (r *fdbaseToolRegistry) execProjectContextPack(ctx context.Context, inv con
 		spaceSlug = r.resolveSpaceSlug(ctx, inv)
 	}
 	projURI := fmt.Sprintf("fdb://%s/projects/project/%s", spaceSlug, pid)
-	citations := []conversations.CitationRef{{URI: projURI, Title: "Project Context Pack", Kind: "project"}}
+	citations := []conversations.CitationRef{{URI: projURI, Title: proj.Name, Kind: "project"}}
 	for _, sec := range pack.Sections {
 		for _, it := range sec.Items {
 			if strings.HasPrefix(it.Citation, "fdb://") {
@@ -1908,8 +2011,24 @@ func (r *fdbaseToolRegistry) execResourceResolve(ctx context.Context, inv conver
 	case "project":
 		if projectsSvc != nil {
 			if proj, err := projectsSvc.GetProject(ctx, target); err == nil && proj != nil {
+				if permErr := r.checkToolProjectReadAccess(ctx, projectsSvc, inv, proj); permErr != nil {
+					return conversations.ToolResult{IsError: true, Content: permErr.Error()}, nil
+				}
 				summary = fmt.Sprintf("项目 **%s** (状态=%s)", proj.Name, proj.Status)
 				meta["project"] = proj
+			}
+		}
+	case "memory":
+		if projectsSvc != nil {
+			if mem, err := projectsSvc.GetMemoryByID(ctx, target); err == nil && mem != nil {
+				if proj, pErr := projectsSvc.GetProject(ctx, mem.ProjectID); pErr == nil && proj != nil {
+					if permErr := r.checkToolProjectReadAccess(ctx, projectsSvc, inv, proj); permErr != nil {
+						return conversations.ToolResult{IsError: true, Content: permErr.Error()}, nil
+					}
+					summary = fmt.Sprintf("项目记忆 **%s** (kind=%s, status=%s, v%d)", mem.Title, mem.Kind, mem.Status, mem.Version)
+					meta["memory"] = mem
+					meta["project_id"] = proj.ID
+				}
 			}
 		}
 	case "meeting":
@@ -1926,7 +2045,7 @@ func (r *fdbaseToolRegistry) execResourceResolve(ctx context.Context, inv conver
 				meta["workflow"] = wf
 			}
 		}
-	case "approval":
+	case "approval", "request":
 		if r.deps.ApprovalsSvc != nil {
 			if ap, err := r.deps.ApprovalsSvc.Get(ctx, target); err == nil {
 				summary = fmt.Sprintf("审批单 `%s` (kind=%s, status=%s)", ap.ID, ap.Kind, ap.Status)

@@ -28,6 +28,7 @@ import (
 type ListConversationsInput struct {
 	SpaceID   string `query:"space_id"`
 	SpaceSlug string `query:"space_slug"`
+	ProjectID string `query:"project_id"`
 	Kind      string `query:"kind"`
 	Origin    string `query:"origin"`
 	Status    string `query:"status"`
@@ -192,6 +193,21 @@ type SendMessageInput struct {
 	}
 }
 
+func checkConversationProjectAccess(ctx context.Context, deps Dependencies, projectID, spaceID string) error {
+	pid := strings.TrimSpace(projectID)
+	if pid == "" || deps.Projects == nil {
+		return nil
+	}
+	proj, err := deps.Projects.GetProject(ctx, pid)
+	if err != nil {
+		return mapErr(err)
+	}
+	if spaceID != "" && proj.SpaceID != spaceID {
+		return huma.Error403Forbidden("project does not belong to target space")
+	}
+	return checkProjectAccess(ctx, deps, proj, false)
+}
+
 func registerConversationRoutes(api huma.API, deps Dependencies) {
 	huma.Register(api, huma.Operation{
 		OperationID: "list-conversations",
@@ -205,10 +221,17 @@ func registerConversationRoutes(api huma.API, deps Dependencies) {
 			out.Body.Items = []conversations.Conversation{}
 			return out, nil
 		}
+		projectID := strings.TrimSpace(in.ProjectID)
+		if projectID != "" {
+			if err := checkConversationProjectAccess(ctx, deps, projectID, strings.TrimSpace(in.SpaceID)); err != nil {
+				return nil, err
+			}
+		}
 		filter := conversations.ListConversationsFilter{
 			OrgID:     currentOrgID(ctx),
 			SpaceID:   strings.TrimSpace(in.SpaceID),
 			SpaceSlug: strings.TrimSpace(in.SpaceSlug),
+			ProjectID: projectID,
 			Kind:      strings.TrimSpace(in.Kind),
 			Origin:    strings.TrimSpace(in.Origin),
 			Status:    strings.TrimSpace(in.Status),
@@ -221,6 +244,26 @@ func registerConversationRoutes(api huma.API, deps Dependencies) {
 		}
 		if items == nil {
 			items = []conversations.Conversation{}
+		}
+		// Enforce private project read ACL on returned project-bound conversations.
+		if deps.Auth != nil && deps.Projects != nil && len(items) > 0 {
+			checked := make(map[string]bool)
+			filtered := make([]conversations.Conversation, 0, len(items))
+			for _, c := range items {
+				if c.ProjectID == "" {
+					filtered = append(filtered, c)
+					continue
+				}
+				allowed, seen := checked[c.ProjectID]
+				if !seen {
+					allowed = checkConversationProjectAccess(ctx, deps, c.ProjectID, c.SpaceID) == nil
+					checked[c.ProjectID] = allowed
+				}
+				if allowed {
+					filtered = append(filtered, c)
+				}
+			}
+			items = filtered
 		}
 		out := &ListConversationsOutput{}
 		out.Body.Items = items
@@ -253,6 +296,12 @@ func registerConversationRoutes(api huma.API, deps Dependencies) {
 				return nil, err
 			}
 		}
+		projectID := strings.TrimSpace(in.Body.ProjectID)
+		if projectID != "" {
+			if err := checkConversationProjectAccess(ctx, deps, projectID, spaceID); err != nil {
+				return nil, err
+			}
+		}
 
 		var ownerID, ownerName string
 		if p, ok := auth.PrincipalFromContext(ctx); ok {
@@ -265,7 +314,7 @@ func registerConversationRoutes(api huma.API, deps Dependencies) {
 			OrgID:            currentOrgID(ctx),
 			SpaceID:          spaceID,
 			SpaceSlug:        spaceSlug,
-			ProjectID:        strings.TrimSpace(in.Body.ProjectID),
+			ProjectID:        projectID,
 			Title:            strings.TrimSpace(in.Body.Title),
 			Kind:             strings.TrimSpace(in.Body.Kind),
 			Mode:             convMode,
@@ -294,6 +343,9 @@ func registerConversationRoutes(api huma.API, deps Dependencies) {
 			return nil, mapErr(err)
 		}
 		if err := checkSpacePermission(ctx, deps, conv.SpaceID, auth.PermRead); err != nil {
+			return nil, err
+		}
+		if err := checkConversationProjectAccess(ctx, deps, conv.ProjectID, conv.SpaceID); err != nil {
 			return nil, err
 		}
 		return &ConversationOutput{Body: conv}, nil
@@ -472,6 +524,9 @@ func registerConversationRoutes(api huma.API, deps Dependencies) {
 		if err := checkSpacePermission(ctx, deps, conv.SpaceID, auth.PermRead); err != nil {
 			return nil, err
 		}
+		if err := checkConversationProjectAccess(ctx, deps, conv.ProjectID, conv.SpaceID); err != nil {
+			return nil, err
+		}
 		items, err := deps.Conversations.ListMessages(ctx, in.ID, in.AfterSeq, in.Limit)
 		if err != nil {
 			return nil, mapErr(err)
@@ -500,6 +555,9 @@ func registerConversationRoutes(api huma.API, deps Dependencies) {
 			return nil, mapErr(err)
 		}
 		if err := checkSpacePermission(ctx, deps, conv.SpaceID, auth.PermWrite); err != nil {
+			return nil, err
+		}
+		if err := checkConversationProjectAccess(ctx, deps, conv.ProjectID, conv.SpaceID); err != nil {
 			return nil, err
 		}
 

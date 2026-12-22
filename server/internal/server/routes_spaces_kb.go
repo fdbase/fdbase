@@ -169,6 +169,32 @@ type SpaceOutput struct {
 	Body storage.Space
 }
 
+type SpaceDetailView struct {
+	ID            string    `json:"id"`
+	Slug          string    `json:"slug"`
+	Name          string    `json:"name"`
+	Kind          string    `json:"kind"`
+	Description   string    `json:"description"`
+	MountPath     string    `json:"mount_path"`
+	ModelPolicy   string    `json:"model_policy,omitempty"`
+	AllowCrossRef bool      `json:"allow_cross_ref"`
+	CreatedAt     time.Time `json:"created_at"`
+}
+
+type SpaceDetailOutput struct {
+	Body SpaceDetailView
+}
+
+type UpdateSpaceInput struct {
+	Slug string `path:"slug"`
+	Body struct {
+		Name          *string `json:"name,omitempty"`
+		Description   *string `json:"description,omitempty"`
+		ModelPolicy   *string `json:"model_policy,omitempty" enum:",any,local_only"`
+		AllowCrossRef *bool   `json:"allow_cross_ref,omitempty"`
+	}
+}
+
 type ListSpaceFilesInput struct {
 	Slug string `path:"slug"`
 	Path string `query:"path"`
@@ -675,6 +701,151 @@ func registerSpaceRoutes(api huma.API, deps Dependencies) {
 			}
 		}
 		return &SpaceOutput{Body: sp}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "get-space",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/spaces/{slug}",
+		Summary:     "Get workspace space metadata including model_policy and allow_cross_ref",
+		Tags:        []string{"Spaces"},
+	}, func(ctx context.Context, in *SpaceSlugPathInput) (*SpaceDetailOutput, error) {
+		sp, err := deps.Store.GetSpaceBySlug(ctx, in.Slug)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		if err := checkSpacePermission(ctx, deps, sp.ID, auth.PermRead); err != nil {
+			return nil, err
+		}
+		view := SpaceDetailView{
+			ID:          sp.ID,
+			Slug:        sp.Slug,
+			Name:        sp.Name,
+			Kind:        sp.Kind,
+			Description: sp.Description,
+			MountPath:   sp.MountPath,
+			ModelPolicy: "any",
+			CreatedAt:   sp.CreatedAt,
+		}
+		if pool := pgPoolFromDeps(deps); pool != nil {
+			var mp string
+			var crossRef bool
+			if err := pool.QueryRow(ctx, `
+				SELECT COALESCE(model_policy, 'any'), COALESCE(allow_cross_ref, false)
+				FROM spaces WHERE id = $1::uuid
+			`, sp.ID).Scan(&mp, &crossRef); err == nil {
+				view.ModelPolicy = mp
+				view.AllowCrossRef = crossRef
+			}
+		}
+		return &SpaceDetailOutput{Body: view}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "update-space",
+		Method:      http.MethodPatch,
+		Path:        "/api/v1/spaces/{slug}",
+		Summary:     "Update workspace space name, description, model_policy, or allow_cross_ref",
+		Tags:        []string{"Spaces"},
+	}, func(ctx context.Context, in *UpdateSpaceInput) (*SpaceDetailOutput, error) {
+		sp, err := deps.Store.GetSpaceBySlug(ctx, in.Slug)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		if err := checkSpacePermission(ctx, deps, sp.ID, auth.PermAdmin); err != nil {
+			return nil, err
+		}
+		pool := pgPoolFromDeps(deps)
+		if pool == nil {
+			return nil, huma.NewError(http.StatusServiceUnavailable, "space updates require PostgreSQL backend")
+		}
+
+		var curName, curDesc, curModelPolicy string
+		var curAllowCrossRef bool
+		if err := pool.QueryRow(ctx, `
+			SELECT name, COALESCE(description, ''), COALESCE(model_policy, 'any'), COALESCE(allow_cross_ref, false)
+			FROM spaces WHERE id = $1::uuid
+		`, sp.ID).Scan(&curName, &curDesc, &curModelPolicy, &curAllowCrossRef); err != nil {
+			return nil, mapErr(err)
+		}
+
+		newName := curName
+		if in.Body.Name != nil {
+			trimmed := strings.TrimSpace(*in.Body.Name)
+			if trimmed == "" || len(trimmed) > 100 {
+				return nil, huma.Error400BadRequest("space name must be 1-100 characters")
+			}
+			newName = trimmed
+		}
+		newDesc := curDesc
+		if in.Body.Description != nil {
+			newDesc = strings.TrimSpace(*in.Body.Description)
+		}
+		newModelPolicy := curModelPolicy
+		if in.Body.ModelPolicy != nil && strings.TrimSpace(*in.Body.ModelPolicy) != "" {
+			mp := strings.ToLower(strings.TrimSpace(*in.Body.ModelPolicy))
+			if mp != "any" && mp != "local_only" {
+				return nil, huma.Error400BadRequest("model_policy must be 'any' or 'local_only'")
+			}
+			newModelPolicy = mp
+		}
+		newAllowCrossRef := curAllowCrossRef
+		if in.Body.AllowCrossRef != nil {
+			newAllowCrossRef = *in.Body.AllowCrossRef
+		}
+
+		var view SpaceDetailView
+		if err := pool.QueryRow(ctx, `
+			UPDATE spaces
+			SET name = $2,
+			    description = $3,
+			    model_policy = $4,
+			    allow_cross_ref = $5,
+			    updated_at = now()
+			WHERE id = $1::uuid
+			RETURNING id::text, slug, name, kind, COALESCE(description, ''), COALESCE(mount_path, ''),
+			          COALESCE(model_policy, 'any'), COALESCE(allow_cross_ref, false), created_at
+		`, sp.ID, newName, newDesc, newModelPolicy, newAllowCrossRef).Scan(
+			&view.ID, &view.Slug, &view.Name, &view.Kind, &view.Description, &view.MountPath,
+			&view.ModelPolicy, &view.AllowCrossRef, &view.CreatedAt,
+		); err != nil {
+			return nil, mapErr(err)
+		}
+		return &SpaceDetailOutput{Body: view}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "delete-space",
+		Method:      http.MethodDelete,
+		Path:        "/api/v1/spaces/{slug}",
+		Summary:     "Delete a non-default workspace space (owner or admin only)",
+		Tags:        []string{"Spaces"},
+	}, func(ctx context.Context, in *SpaceSlugPathInput) (*DeletedOutput, error) {
+		if _, err := requireAdminOrOwner(ctx, deps); err != nil {
+			return nil, err
+		}
+		slug := strings.TrimSpace(in.Slug)
+		if slug == "org-all" {
+			return nil, huma.Error400BadRequest("cannot delete the default org-all space")
+		}
+		sp, err := deps.Store.GetSpaceBySlug(ctx, slug)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		pool := pgPoolFromDeps(deps)
+		if pool == nil {
+			return nil, huma.NewError(http.StatusServiceUnavailable, "space deletion requires PostgreSQL backend")
+		}
+		tag, err := pool.Exec(ctx, `DELETE FROM spaces WHERE id = $1::uuid AND org_id = $2::uuid`, sp.ID, currentOrgID(ctx))
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		if tag.RowsAffected() == 0 {
+			return nil, huma.Error404NotFound("space not found")
+		}
+		out := &DeletedOutput{}
+		out.Body.Deleted = sp.Slug
+		return out, nil
 	})
 
 	huma.Register(api, huma.Operation{

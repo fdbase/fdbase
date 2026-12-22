@@ -168,27 +168,31 @@ type Project struct {
 
 // ProjectMember grants project-level membership intersected with space_grants for private projects.
 type ProjectMember struct {
-	ProjectID string    `json:"project_id"`
-	UserID    string    `json:"user_id"`
-	Role      string    `json:"role"`
-	AddedBy   string    `json:"added_by,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ProjectID   string    `json:"project_id"`
+	UserID      string    `json:"user_id"`
+	Role        string    `json:"role"`
+	DisplayName string    `json:"display_name,omitempty"`
+	Username    string    `json:"username,omitempty"`
+	Email       string    `json:"email,omitempty"`
+	AddedBy     string    `json:"added_by,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
 }
 
 // ProjectLink mounts an fdb:// or https:// resource into a project's Context Pack.
 type ProjectLink struct {
-	ID        string    `json:"id"`
-	OrgID     string    `json:"org_id"`
-	SpaceID   string    `json:"space_id"`
-	ProjectID string    `json:"project_id"`
-	TargetURI string    `json:"target_uri"`
-	Relation  string    `json:"relation"`
-	Pinned    bool      `json:"pinned"`
-	Weight    float32   `json:"weight"`
-	Note      string    `json:"note"`
-	AddedBy   string    `json:"added_by,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
+	ID            string    `json:"id"`
+	OrgID         string    `json:"org_id"`
+	SpaceID       string    `json:"space_id"`
+	ProjectID     string    `json:"project_id"`
+	TargetURI     string    `json:"target_uri"`
+	Relation      string    `json:"relation"`
+	Pinned        bool      `json:"pinned"`
+	Weight        float32   `json:"weight"`
+	Note          string    `json:"note"`
+	ResolvedTitle string    `json:"resolved_title,omitempty"`
+	AddedBy       string    `json:"added_by,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
 }
 
 // ProjectMemory is a governed structured memory entry (propose -> approve -> supersede).
@@ -235,6 +239,7 @@ type ListProjectsFilter struct {
 	SpaceSlug  string
 	Status     string
 	Visibility string
+	Query      string
 	// Optional caller context to automatically enforce space_grants ∩ project_members visibility.
 	UserID    string
 	UserRole  string
@@ -248,6 +253,7 @@ type UpdateProjectInput struct {
 	Status        *string        `json:"status,omitempty"`
 	Visibility    *string        `json:"visibility,omitempty"`
 	ContextPolicy *ContextPolicy `json:"context_policy,omitempty"`
+	ActorID       string         `json:"-"`
 }
 
 // UpsertMemberInput adds or updates a project member.
@@ -267,6 +273,16 @@ type AddLinkInput struct {
 	Weight    *float32 `json:"weight,omitempty"` // default: 1.0
 	Note      string   `json:"note,omitempty"`
 	AddedBy   string   `json:"added_by,omitempty"`
+}
+
+// UpdateLinkInput patches mutable attributes on a mounted project link.
+type UpdateLinkInput struct {
+	ProjectID string   `json:"project_id"`
+	LinkID    string   `json:"link_id"`
+	Relation  *string  `json:"relation,omitempty"`
+	Pinned    *bool    `json:"pinned,omitempty"`
+	Weight    *float32 `json:"weight,omitempty"`
+	Note      *string  `json:"note,omitempty"`
 }
 
 // ProposeMemoryInput proposes a new memory entry (always created with status='proposed').

@@ -380,10 +380,11 @@ export function renderToneBaseMenuItems(
                 style={{ zIndex: "var(--tone-z-popover, 60)" }}
               >
                 <Menu.Popup
-                  data-tone-glass-host=""
-                  data-tone-glass-surface="true"
-                  style={{ fontFamily: "var(--tone-font-sans)" }}
-                  className="tone-glass-floating tone-popup-motion relative max-w-[calc(100vw-16px)] min-w-[184px] overflow-visible rounded-[var(--tone-radius-lg)] border p-1.5 outline-none focus-visible:shadow-[var(--tone-shadow-focus)]"
+                  style={{
+                    fontFamily: "var(--tone-font-sans)",
+                    backgroundColor: "var(--tone-bg-popover)",
+                  }}
+                  className="tone-popup-motion relative max-w-[calc(100vw-16px)] min-w-[184px] overflow-visible rounded-[var(--tone-radius-lg)] border border-[var(--tone-border-strong)] bg-[var(--tone-bg-popover)] p-1.5 text-[var(--tone-ink)] shadow-[var(--tone-shadow-popover)] outline-none focus-visible:shadow-[var(--tone-shadow-focus)]"
                 >
                   <div className="relative z-10">
                     <ToneGlassSurfaceContext.Provider value={true}>
@@ -549,10 +550,11 @@ export function ToneDropdownMenu({
               style={{ zIndex: "var(--tone-z-popover, 60)" }}
             >
               <Menu.Popup
-                data-tone-glass-host=""
-                data-tone-glass-surface="true"
-                style={{ fontFamily: "var(--tone-font-sans)" }}
-                className="tone-glass-floating tone-popup-motion relative max-w-[calc(100vw-16px)] min-w-[192px] overflow-visible rounded-[var(--tone-radius-lg)] border p-1.5 outline-none focus-visible:shadow-[var(--tone-shadow-focus)]"
+                style={{
+                  fontFamily: "var(--tone-font-sans)",
+                  backgroundColor: "var(--tone-bg-popover)",
+                }}
+                className="tone-popup-motion relative max-w-[calc(100vw-16px)] min-w-[192px] overflow-visible rounded-[var(--tone-radius-lg)] border border-[var(--tone-border-strong)] bg-[var(--tone-bg-popover)] p-1.5 text-[var(--tone-ink)] shadow-[var(--tone-shadow-popover)] outline-none focus-visible:shadow-[var(--tone-shadow-focus)]"
               >
                 <div className="relative z-10">
                   <ToneGlassSurfaceContext.Provider value={true}>
