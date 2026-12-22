@@ -32,8 +32,17 @@ export function ProviderLogo({
       <span
         aria-hidden="true"
         style={{ width: size, height: size }}
-        className={toneCn("inline-flex shrink-0 items-center justify-center", className)}
+        className={toneCn("relative inline-flex shrink-0 items-center justify-center", className)}
       >
+        <img
+          src={normalizedPath}
+          alt=""
+          width={1}
+          height={1}
+          aria-hidden="true"
+          onError={() => setFailedPath(normalizedPath)}
+          className="pointer-events-none absolute h-0 w-0 opacity-0"
+        />
         <span
           className="block h-full w-full bg-[var(--tone-ink)]"
           style={{
@@ -79,6 +88,31 @@ export function ProviderLogo({
           onError={() => setFailedPath(normalizedPath)}
           className="h-full w-full object-contain select-none"
         />
+      </span>
+    );
+  }
+
+  // Built-in vector mark for Google Gemini when no external icon asset is bundled
+  if (/gemini/i.test(name)) {
+    return (
+      <span
+        aria-hidden="true"
+        style={{ width: size, height: size }}
+        className={toneCn("inline-flex shrink-0 items-center justify-center", className)}
+      >
+        <svg
+          width={size}
+          height={size}
+          viewBox="0 0 24 24"
+          fill="none"
+          aria-hidden="true"
+          className="h-full w-full"
+        >
+          <path
+            d="M12 2.25C12.75 7.45 16.55 11.25 21.75 12C16.55 12.75 12.75 16.55 12 21.75C11.25 16.55 7.45 12.75 2.25 12C7.45 11.25 11.25 7.45 12 2.25Z"
+            fill="var(--tone-ink)"
+          />
+        </svg>
       </span>
     );
   }

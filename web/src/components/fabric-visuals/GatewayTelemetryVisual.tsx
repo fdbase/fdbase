@@ -182,7 +182,7 @@ export function LatencySparkline({
 }
 
 /**
- * Fanito-inspired 2xN precision model matrix strip + live latency oscilloscope trace.
+ * Precision 2xN model matrix strip + live latency oscilloscope trace.
  * Each model is rendered as an 8x8px rounded micro-cell with hover telemetry title.
  */
 export function ModelMatrixStrip({ models, maxCells = 28, className }: ModelMatrixStripProps) {
@@ -213,7 +213,7 @@ export function ModelMatrixStrip({ models, maxCells = 28, className }: ModelMatr
         className,
       )}
     >
-      {/* 2xN Fanito Precision Cell Matrix */}
+      {/* 2xN Precision Cell Matrix */}
       <div
         className="grid auto-cols-[8px] grid-flow-col grid-rows-2 gap-[3px]"
         role="img"

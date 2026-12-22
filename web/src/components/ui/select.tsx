@@ -30,6 +30,8 @@ export interface ToneSelectProps {
   value?: string;
   defaultValue?: string;
   onValueChange?: (val: string) => void;
+  defaultOpen?: boolean;
+  onOpenChange?: (open: boolean) => void;
   options: ReadonlyArray<ToneSelectOption>;
   placeholder?: string;
   disabled?: boolean;
@@ -56,6 +58,8 @@ export const ToneSelect = React.forwardRef<HTMLButtonElement, ToneSelectProps>(f
     value: controlledValue,
     defaultValue = "",
     onValueChange,
+    defaultOpen = false,
+    onOpenChange,
     options,
     placeholder,
     disabled: disabledProp,
@@ -106,7 +110,19 @@ export const ToneSelect = React.forwardRef<HTMLButtonElement, ToneSelectProps>(f
     [isControlled, onValueChange],
   );
 
-  const [open, setOpen] = React.useState(false);
+  const [open, setOpenState] = React.useState(Boolean(defaultOpen));
+  const openRef = React.useRef(open);
+  openRef.current = open;
+  const setOpen = React.useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      const resolved = typeof next === "function" ? next(openRef.current) : next;
+      if (resolved === openRef.current) return;
+      openRef.current = resolved;
+      setOpenState(resolved);
+      onOpenChange?.(resolved);
+    },
+    [onOpenChange],
+  );
   const triggerRef = React.useRef<HTMLButtonElement | null>(null);
   const listboxId = React.useId();
   const errorId = React.useId();
@@ -138,7 +154,7 @@ export const ToneSelect = React.forwardRef<HTMLButtonElement, ToneSelectProps>(f
       .filter(Boolean)
       .join(" ") || undefined;
 
-  const closeMenu = React.useCallback(() => setOpen(false), []);
+  const closeMenu = React.useCallback(() => setOpen(false), [setOpen]);
   const selected = options.find((o) => o.value === value);
 
   const groups = React.useMemo(() => {

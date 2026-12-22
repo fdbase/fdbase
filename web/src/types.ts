@@ -444,6 +444,7 @@ export interface CreateProviderRequest {
   capabilities?: Record<string, unknown>;
   compat_flags?: Record<string, unknown>;
   request_options?: Record<string, unknown>;
+  discovered_models?: DiscoveredModel[];
   enabled?: boolean;
 }
 
@@ -455,11 +456,14 @@ export interface UpdateProviderRequest {
   base_url?: string;
   api_key?: string;
   extra_headers?: Record<string, string>;
+  clear_extra_headers?: boolean;
+  remove_extra_header_keys?: string[];
   is_local?: boolean;
   gateway_rewrite_profile?: string;
   capabilities?: Record<string, unknown>;
   compat_flags?: Record<string, unknown>;
   request_options?: Record<string, unknown>;
+  discovered_models?: DiscoveredModel[];
   expected_revision?: number;
   revision?: number;
   enabled?: boolean;
@@ -575,6 +579,8 @@ export interface ToolCallView {
   tool_name: string;
   args?: unknown;
   result?: unknown;
+  logs?: string;
+  error?: string;
   status: "running" | "done" | "error";
   duration_ms?: number;
 }
@@ -587,6 +593,8 @@ export interface MessageView {
   content: string;
   thinking?: string;
   tool_calls?: ToolCallView[];
+  citations?: unknown[];
+  messageKind?: string;
   status: "streaming" | "done" | "error" | "aborted";
   error?: string;
   created_at: string;
@@ -642,6 +650,8 @@ export interface ConversationMessage {
   content_json?: Record<string, unknown> | null;
   thinking?: string;
   tool_calls?: ToolCallView[];
+  tool_meta?: Record<string, unknown>;
+  citations?: unknown[];
   status?: "streaming" | "done" | "error" | "aborted";
   error?: string;
   sent_at?: string;
@@ -1246,11 +1256,14 @@ export interface ChannelItem {
   slug: string;
   name: string;
   plugin_endpoint_url?: string;
+  manifest_json?: Record<string, unknown>;
   risk_level: ChannelRiskLevel;
   enabled: boolean;
   risk_ack_at?: string | null;
   has_credentials?: boolean;
+  credentials_masked?: string;
   has_webhook_secret?: boolean;
+  webhook_secret_masked?: string;
   connected?: boolean;
   created_at?: string;
   updated_at?: string;
@@ -1263,11 +1276,34 @@ export interface CreateChannelRequest {
   slug: string;
   name: string;
   plugin_endpoint_url?: string;
+  manifest_json?: Record<string, unknown>;
   credentials?: Record<string, string>;
   webhook_secret?: string;
   risk_level: ChannelRiskLevel;
   risk_ack?: boolean;
   enabled?: boolean;
+}
+
+export interface UpdateChannelRequest {
+  name?: string;
+  plugin_endpoint_url?: string;
+  manifest_json?: Record<string, unknown>;
+  credentials?: Record<string, string>;
+  clear_credentials?: boolean;
+  webhook_secret?: string;
+  risk_level?: ChannelRiskLevel;
+  risk_ack?: boolean;
+  enabled?: boolean;
+}
+
+export interface ChannelTestResult {
+  ok: boolean;
+  status: string;
+  connected?: boolean;
+  latency_ms?: number;
+  detail?: string;
+  driver?: string;
+  transport?: string;
 }
 
 // --- M5: Projects & Context Pack IR (mod-projects) ---
@@ -2115,6 +2151,7 @@ export interface UpsertOIDCProviderRequest {
   issuer_url: string;
   client_id: string;
   client_secret?: string;
+  clear_client_secret?: boolean;
   scopes?: string[];
   auto_provision?: boolean;
   default_role?: UserRole | string;

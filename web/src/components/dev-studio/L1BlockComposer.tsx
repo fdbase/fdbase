@@ -347,7 +347,7 @@ export function L1BlockComposer({
     try {
       const parsed = JSON.parse(value) as Partial<ToneBlocksDocument>;
       if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.blocks)) {
-        setJsonError(toneLocale === "zh" ? "JSON 必须包含 blocks 数组" : "blocks array required");
+        setJsonError(t("devStudio.l1.jsonBlocksRequired"));
         return;
       }
       setCustomDoc({
@@ -427,7 +427,7 @@ export function L1BlockComposer({
   return (
     <section id="l1-block-composer" className="space-y-4 border-t border-[var(--tone-border)] pt-5">
       <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-start gap-2.5">
           <h2 className="flex items-center gap-2 text-[length:var(--tone-text-base)] font-semibold tracking-[var(--tone-tracking-heading)] text-[var(--tone-ink)]">
             <LayoutGrid
               className="h-4 w-4 text-[var(--tone-ink-secondary)]"
@@ -552,15 +552,13 @@ export function L1BlockComposer({
                         strokeWidth={TONE_ICON_STROKE}
                         absoluteStrokeWidth
                       />
-                      {toneLocale === "zh" ? "撤销移出" : "Undo"}
+                      {t("devStudio.l1.undoRemove")}
                     </ToneButton>
                   }
                   locale={toneLocale}
                 >
                   <span className="text-[length:var(--tone-text-xs)]">
-                    {toneLocale === "zh"
-                      ? `已移出积木「${removedBlock.block.type}」`
-                      : `Removed block "${removedBlock.block.type}"`}
+                    {t("devStudio.l1.removedBlock", { type: removedBlock.block.type })}
                   </span>
                 </ToneCallout>
               )}

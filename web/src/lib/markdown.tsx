@@ -19,12 +19,13 @@ import { useToneLocale } from "@/lib/tone-runtime";
 export interface SafeMarkdownProps {
   content: string;
   onNavigateUri?: FdbNavigateHandler;
+  locale?: "zh" | "en";
   className?: string;
   compact?: boolean;
 }
 
 type BlockNode =
-  | { type: "heading"; level: 1 | 2 | 3 | 4; text: string }
+  | { type: "heading"; level: 1 | 2 | 3 | 4 | 5 | 6; text: string }
   | { type: "code"; lang: string; code: string }
   | { type: "hr" }
   | { type: "blockquote"; lines: string[] }
@@ -112,13 +113,17 @@ function parseBlocks(markdown: string): BlockNode[] {
       continue;
     }
 
-    // Fenced code block
-    const fenceMatch = rawLine.match(/^\s*```([^\s`]*)\s*$/);
+    // Fenced code block (supports 3+ backticks or 3+ tildes with matching fence length)
+    const fenceMatch = rawLine.match(/^\s*(`{3,}|~{3,})([^\s`~]*)\s*$/);
     if (fenceMatch) {
-      const lang = fenceMatch[1] ?? "";
+      const fenceSeq = fenceMatch[1];
+      const fenceChar = fenceSeq[0];
+      const fenceLen = fenceSeq.length;
+      const lang = fenceMatch[2] ?? "";
+      const closeRe = new RegExp(`^\\s*${fenceChar}{${fenceLen},}\\s*$`);
       const codeLines: string[] = [];
       i += 1;
-      while (i < lines.length && !/^\s*```\s*$/.test(lines[i])) {
+      while (i < lines.length && !closeRe.test(lines[i])) {
         codeLines.push(lines[i]);
         i += 1;
       }
@@ -127,12 +132,12 @@ function parseBlocks(markdown: string): BlockNode[] {
       continue;
     }
 
-    // Heading
-    const headingMatch = rawLine.match(/^\s*(#{1,4})\s+(.+?)\s*#*\s*$/);
+    // Heading (h1-h6)
+    const headingMatch = rawLine.match(/^\s*(#{1,6})\s+(.+?)\s*#*\s*$/);
     if (headingMatch) {
       blocks.push({
         type: "heading",
-        level: headingMatch[1].length as 1 | 2 | 3 | 4,
+        level: headingMatch[1].length as 1 | 2 | 3 | 4 | 5 | 6,
         text: headingMatch[2],
       });
       i += 1;
@@ -208,8 +213,8 @@ function parseBlocks(markdown: string): BlockNode[] {
       const cur = lines[i];
       if (!cur.trim()) break;
       if (
-        /^\s*```/.test(cur) ||
-        /^\s*#{1,4}\s+/.test(cur) ||
+        /^\s*(?:`{3,}|~{3,})/.test(cur) ||
+        /^\s*#{1,6}\s+/.test(cur) ||
         /^\s*(?:---+|\*\*\*+|___+)\s*$/.test(cur) ||
         /^\s*>\s?/.test(cur) ||
         /^\s*[-*+]\s+/.test(cur) ||
@@ -271,8 +276,9 @@ function FdbUriPill({
 }
 
 // Inline token pattern source (ALWAYS allocate a fresh local RegExp per renderInline call — NEVER share a stateful /g RegExp across recursion!)
+// Underscore bold/italic enforces non-word ASCII boundaries so snake_case identifiers like `user_id_list` are never italicized.
 const INLINE_TOKEN_SOURCE =
-  "(`[^`\\n]+`)|(\\[([^\\]]+)\\]\\(([^)\\s]+)\\))|(fdb:\\/\\/[^\\s<>\"'`\\)\\],;]+)|(https?:\\/\\/[^\\s<>\"'`\\)\\]]+)|(\\*\\*([^*\\n]+)\\*\\*|__([^_\\n]+)__)|(~~([^~\\n]+)~~)|(\\*([^*\\n]+)\\*|_([^_\\n]+)_)";
+  "(`[^`\\n]+`)|(\\[([^\\]]+)\\]\\(([^)\\s]+)\\))|(fdb:\\/\\/[^\\s<>\"'`\\)\\],;]+)|(https?:\\/\\/[^\\s<>\"'`\\)\\]]+)|(\\*\\*([^*\\n]+)\\*\\*|(?<![a-zA-Z0-9_])__([^_\\n]+)__(?![a-zA-Z0-9_]))|(~~([^~\\n]+)~~)|(\\*([^*\\n]+)\\*|(?<![a-zA-Z0-9_])_([^_\\n]+)_(?![a-zA-Z0-9_]))";
 
 const MAX_INLINE_DEPTH = 6;
 
@@ -418,8 +424,8 @@ function renderMultilineInline(
   ));
 }
 
-function CodeBlock({ lang, code }: { lang: string; code: string }) {
-  const isZh = useToneLocale() === "zh";
+function CodeBlock({ lang, code, locale }: { lang: string; code: string; locale?: "zh" | "en" }) {
+  const isZh = useToneLocale(locale) === "zh";
   const [wrapped, setWrapped] = useState(false);
   const lineCount = code.length === 0 ? 0 : code.split("\n").length;
 
@@ -480,6 +486,7 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
 export const SafeMarkdown = memo(function SafeMarkdown({
   content,
   onNavigateUri,
+  locale,
   className,
   compact = false,
 }: SafeMarkdownProps) {
@@ -525,15 +532,29 @@ export const SafeMarkdown = memo(function SafeMarkdown({
                 </h3>
               );
             }
+            if (block.level === 4) {
+              return (
+                <h4 key={key} className={headingClass}>
+                  {renderInline(block.text, onNavigateUri, key)}
+                </h4>
+              );
+            }
+            if (block.level === 5) {
+              return (
+                <h5 key={key} className={headingClass}>
+                  {renderInline(block.text, onNavigateUri, key)}
+                </h5>
+              );
+            }
             return (
-              <h4 key={key} className={headingClass}>
+              <h6 key={key} className={headingClass}>
                 {renderInline(block.text, onNavigateUri, key)}
-              </h4>
+              </h6>
             );
           }
 
           case "code":
-            return <CodeBlock key={key} lang={block.lang} code={block.code} />;
+            return <CodeBlock key={key} lang={block.lang} code={block.code} locale={locale} />;
 
           case "hr":
             return <hr key={key} className="my-3 border-0 border-t border-[var(--tone-border)]" />;

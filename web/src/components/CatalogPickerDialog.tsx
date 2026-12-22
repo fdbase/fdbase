@@ -77,7 +77,7 @@ export function CatalogPickerDialog({
     };
   }, [open]);
 
-  const loading = open && !catalogLoaded && items.length <= FALLBACK_GATEWAY_PRESETS.length;
+  const loading = open && !catalogLoaded && items.length === 0;
 
   // Debounced server search when query is non-empty (falls back to client filter if offline)
   const [remoteSearch, setRemoteSearch] = useState<{

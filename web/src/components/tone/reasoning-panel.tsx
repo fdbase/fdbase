@@ -49,8 +49,10 @@ export function ToneReasoningPanel({
   };
 
   React.useEffect(() => {
-    setElapsed(durationSec);
-  }, [durationSec, status]);
+    if (durationSec > 0) {
+      setElapsed(durationSec);
+    }
+  }, [durationSec]);
 
   React.useEffect(() => {
     if (status !== "thinking") return;
@@ -79,9 +81,13 @@ export function ToneReasoningPanel({
       ? isZh
         ? `深度推理中 · ${elapsed.toFixed(1)}s`
         : `Reasoning · ${elapsed.toFixed(1)}s`
-      : isZh
-        ? `已思考 ${elapsed.toFixed(1)} 秒`
-        : `Thought for ${elapsed.toFixed(1)}s`);
+      : elapsed > 0
+        ? isZh
+          ? `已思考 ${elapsed.toFixed(1)} 秒`
+          : `Thought for ${elapsed.toFixed(1)}s`
+        : isZh
+          ? "思考过程"
+          : "Thought process");
 
   return (
     <div

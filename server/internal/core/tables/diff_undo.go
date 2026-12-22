@@ -509,7 +509,7 @@ func (s *Store) UndoBatch(
 
 func validateCellType(f Field, val any) string {
 	switch f.Type {
-	case FieldTypeNumber, FieldTypeCurrency:
+	case FieldTypeNumber, FieldTypeCurrency, FieldTypePercent:
 		if _, ok := toFloat64(val); !ok {
 			return fmt.Sprintf("field %q (%s) expects a numeric value", f.Name, f.Type)
 		}

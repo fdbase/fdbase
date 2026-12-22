@@ -2,15 +2,21 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+  buildCsvFromRecords,
   clamp01,
   classifyCellAnomaly,
   countRecordAnomalies,
+  deriveIdentifierFromName,
   extractSourceTitle,
   filterDiffRowsForReview,
   filterRecordsForReview,
+  getRecordFieldValue,
   getRowAnomalyLevel,
   hasSourceAnchor,
+  IME_COMPOSITION_END_GUARD_MS,
   isLowMarginValue,
+  isValidFieldKey,
+  isValidTableSlug,
   normalizeBBox,
   resolveInlineEditKeyAction,
   resolveSourceRelPath,
@@ -257,6 +263,101 @@ describe("tables-ux: Chinese IME composition guard", () => {
       resolveInlineEditKeyAction({ key: "Enter", nativeEvent: { keyCode: 229 } }, false),
       "ignore",
     );
+  });
+
+  it("does not flag generic percent fields without margin naming or explicit min_threshold", () => {
+    const progressField: TableField = {
+      id: "f-progress",
+      field_key: "progress",
+      name: "完成率",
+      type: "percent",
+    };
+    assert.equal(isLowMarginValue(progressField, 0.05), false);
+    assert.equal(classifyCellAnomaly(progressField, 5, undefined, "zh-CN").level, "none");
+
+    const thresholdField: TableField = {
+      id: "f-sla",
+      field_key: "sla_rate",
+      name: "SLA",
+      type: "percent",
+      options: { min_threshold: 95 },
+    };
+    assert.equal(isLowMarginValue(thresholdField, 90), true);
+    assert.equal(isLowMarginValue(thresholdField, 98), false);
+    assert.equal(
+      classifyCellAnomaly(sampleFields[2], 0.1, undefined, "zh-CN").reason,
+      "毛利率低于 15% 安全阈值",
+    );
+  });
+
+  it("reads computed values for lookup fields via getRecordFieldValue", () => {
+    const lookupField: TableField = {
+      id: "f-lookup",
+      field_key: "supplier_name",
+      name: "Supplier",
+      type: "lookup",
+    };
+    const rec: TableRecord = {
+      id: "rec-l1",
+      auto_number: 9,
+      data_version: 1,
+      data: {},
+      computed: { supplier_name: "Acme Factory" },
+    };
+    assert.equal(getRecordFieldValue(rec, lookupField), "Acme Factory");
+  });
+
+  it("blocks Enter inside Safari post-compositionend guard window and unlocks after", () => {
+    const endAt = 1000;
+    assert.equal(
+      shouldIgnoreEnterForIME({ key: "Enter", isComposing: false }, false, endAt, endAt + 10),
+      true,
+    );
+    assert.equal(
+      resolveInlineEditKeyAction(
+        { key: "Enter", isComposing: false },
+        false,
+        endAt,
+        endAt + IME_COMPOSITION_END_GUARD_MS - 1,
+      ),
+      "ignore",
+    );
+    assert.equal(
+      resolveInlineEditKeyAction(
+        { key: "Enter", isComposing: false },
+        false,
+        endAt,
+        endAt + IME_COMPOSITION_END_GUARD_MS + 5,
+      ),
+      "commit",
+    );
+  });
+
+  it("derives & validates table slugs and field keys and builds RFC4180 CSV", () => {
+    assert.equal(deriveIdentifierFromName("Target Quote USD", "field_key"), "target_quote_usd");
+    assert.equal(deriveIdentifierFromName("2026 Deals", "field_key"), "f_2026_deals");
+    assert.equal(deriveIdentifierFromName("Trade Quotes 2026", "slug"), "trade-quotes-2026");
+    assert.equal(isValidFieldKey("quote_usd"), true);
+    assert.equal(isValidFieldKey("123bad"), false);
+    assert.equal(isValidTableSlug("trade_quotes-1"), true);
+    assert.equal(isValidTableSlug("Bad Slug"), false);
+
+    const csv = buildCsvFromRecords(
+      [
+        { id: "f1", field_key: "name", name: "Name", type: "text" },
+        { id: "f2", field_key: "tags", name: "Tags", type: "multi_select" },
+      ],
+      [
+        {
+          id: "r1",
+          auto_number: 1,
+          data_version: 1,
+          data: { name: 'Motor, "Pro"', tags: ["EU", "Fast"] },
+        },
+      ],
+    );
+    assert.equal(csv.startsWith("\ufeff#,name,tags\r\n"), true);
+    assert.equal(csv.includes('1,"Motor, ""Pro""","EU, Fast"'), true);
   });
 
   it("commits on normal Enter and cancels on Escape once IME composition ends", () => {

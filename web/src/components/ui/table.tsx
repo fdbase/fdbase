@@ -52,9 +52,9 @@ export const ToneTable = React.forwardRef<HTMLTableElement, ToneTableProps>(func
       <div
         data-slot={bordered ? "card" : undefined}
         className={toneCn(
-          "tone-scrollbar relative w-full min-w-0 overflow-x-auto",
-          stickyHeader && "overflow-y-auto",
-          bordered ? "tone-card overflow-hidden" : "bg-[var(--tone-bg-surface)]",
+          "tone-scrollbar relative w-full min-w-0",
+          stickyHeader ? "overflow-auto" : "overflow-x-auto overflow-y-hidden",
+          bordered ? "tone-card" : "bg-[var(--tone-bg-surface)]",
           wrapperClassName,
         )}
       >

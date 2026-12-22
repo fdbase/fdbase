@@ -642,7 +642,7 @@ export function ProjectsView({
       setMembers((prev) => prev.filter((m) => m.user_id !== member.user_id));
       toneToast.success(td("projects.ext.memberRemovedToast"), {
         action: {
-          label: toneLocale === "zh" ? "撤销" : "Undo",
+          label: t("common.undo"),
           onClick: () => {
             void apiData
               .addProjectMember(projectId, { user_id: member.user_id, role: member.role })
@@ -675,7 +675,7 @@ export function ProjectsView({
         p.id === updated.id ? { ...p, ...updated, name: updated.name || trimmed } : p,
       ),
     );
-    toneToast.success(toneLocale === "zh" ? "项目名称已更新" : "Project name updated");
+    toneToast.success(t("projects.renamedToast"));
   }
 
   function handleOpenCitationUrl(url?: string) {
@@ -764,7 +764,7 @@ export function ProjectsView({
       setLinks((prev) => prev.filter((l) => l.id !== link.id));
       toneToast.success(t("projects.linkRemovedToast"), {
         action: {
-          label: toneLocale === "zh" ? "撤销" : "Undo",
+          label: t("common.undo"),
           onClick: () => {
             void api
               .addProjectLink(projectId, {
@@ -833,7 +833,7 @@ export function ProjectsView({
       const updated = await api.approveProjectMemory(selectedProject.id, memoryId);
       setMemories((prev) =>
         prev.map((m) =>
-          m.id === memoryId ? { ...m, ...updated, status: updated.status || "approved" } : m,
+          m.id === memoryId ? { ...m, ...updated, status: updated.status || "active" } : m,
         ),
       );
       setProjects((prev) =>
@@ -979,10 +979,11 @@ export function ProjectsView({
             <ToneEmptyState
               compact
               illustration="search"
-              title={t("projects.emptyTitle")}
+              title={t("projects.searchEmptyTitle")}
+              description={t("projects.searchEmptyDesc")}
               action={
                 <ToneButton variant="secondary" size="sm" onClick={() => setProjectSearch("")}>
-                  {t("common.close")}
+                  {t("common.clearSearch")}
                 </ToneButton>
               }
             />
@@ -1317,7 +1318,7 @@ export function ProjectsView({
                             variant="ghost"
                             size="icon-sm"
                             loading={removingMemberId === member.user_id}
-                            aria-label={toneLocale === "zh" ? "移出成员" : "Remove member"}
+                            aria-label={t("projects.removeMemberAria")}
                             onClick={() => void handleRemoveMember(member)}
                             className="tone-touch-target text-[var(--tone-ink-muted)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
                           >
@@ -1563,7 +1564,7 @@ export function ProjectsView({
                         variant="ghost"
                         size="icon-sm"
                         loading={removingLinkId === link.id}
-                        aria-label={toneLocale === "zh" ? "移出来源" : "Remove source"}
+                        aria-label={t("projects.removeSourceAria")}
                         onClick={() => void handleRemoveLink(link)}
                         className="tone-touch-target text-[var(--tone-ink-muted)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
                       >
@@ -1848,7 +1849,7 @@ export function ProjectsView({
         }
         actions={
           <>
-            <div className="w-44 max-w-full">
+            <div className="w-44 max-w-full lg:hidden">
               <ToneSelect
                 size="sm"
                 value={activeSpaceSlug}
@@ -1947,7 +1948,7 @@ export function ProjectsView({
       {/* Split Layout: Desktop Draggable Split Pane / Mobile Vertical Stack */}
       {isDesktopLg ? (
         <ToneSplitPane
-          className="h-[calc(100dvh-16rem)] min-h-[420px]"
+          className="h-[calc(100dvh-11rem)] min-h-[420px]"
           defaultRatio={0.32}
           minFirstPx={240}
           minSecondPx={420}
@@ -2176,6 +2177,7 @@ export function ProjectsView({
         closeDisabled={creatingProject}
         title={t("projects.dialog.createTitle")}
         maxWidth="md"
+        locale={toneLocale}
         footer={
           <>
             <ToneButton
@@ -2282,6 +2284,7 @@ export function ProjectsView({
         closeDisabled={proposingMemory}
         title={t("projects.memoryDialog.title")}
         maxWidth="md"
+        locale={toneLocale}
         footer={
           <>
             <ToneButton

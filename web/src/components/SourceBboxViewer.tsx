@@ -22,6 +22,7 @@ import { ToneEmptyState } from "@/components/ui/empty-state";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneProgressRing } from "@/components/ui/progress-ring";
 import { ToneSheet } from "@/components/ui/sheet";
+import { ToneSkeleton } from "@/components/ui/skeleton";
 import { ToneSlider } from "@/components/ui/slider";
 import {
   ToneToolbar,
@@ -209,6 +210,7 @@ export function SourceBboxViewer({
   const isImage = useMemo(() => isImagePath(relPath), [relPath]);
   const isPdf = useMemo(() => isPdfPath(relPath), [relPath]);
   const isText = useMemo(() => isPlainTextPath(relPath), [relPath]);
+  const loadingText = isText && Boolean(relPath) && !textFailed && previewState.key !== targetKey;
   const downloadUrl = useMemo(
     () => (target && relPath ? api.getDownloadUrl(target.spaceSlug, relPath) : null),
     [relPath, target],
@@ -591,7 +593,7 @@ export function SourceBboxViewer({
                     variant="ghost"
                     size="icon-sm"
                     disabled={imageZoom <= 50}
-                    aria-label={toneLocale === "zh" ? "缩小图片" : "Zoom out"}
+                    aria-label={t("tables.sourceViewer.zoomOut")}
                     onClick={() => setImageZoom(imageZoom - 25)}
                     className="tone-touch-target shrink-0"
                   >
@@ -610,7 +612,7 @@ export function SourceBboxViewer({
                       step={5}
                       showValue={false}
                       formatValue={(v) => `${v}%`}
-                      aria-label={toneLocale === "zh" ? "图片缩放比例" : "Image zoom"}
+                      aria-label={t("tables.sourceViewer.zoomLabel")}
                       locale={toneLocale}
                     />
                   </div>
@@ -618,7 +620,7 @@ export function SourceBboxViewer({
                     variant="ghost"
                     size="icon-sm"
                     disabled={imageZoom >= 250}
-                    aria-label={toneLocale === "zh" ? "放大图片" : "Zoom in"}
+                    aria-label={t("tables.sourceViewer.zoomIn")}
                     onClick={() => setImageZoom(imageZoom + 25)}
                     className="tone-touch-target shrink-0"
                   >
@@ -636,7 +638,7 @@ export function SourceBboxViewer({
                   </span>
                   {imageZoom !== 100 && (
                     <ToneButton variant="ghost" size="xs" onClick={() => setImageZoom(100)}>
-                      {toneLocale === "zh" ? "重置" : "Reset"}
+                      {t("tables.sourceViewer.zoomReset")}
                     </ToneButton>
                   )}
                 </div>
@@ -664,7 +666,8 @@ export function SourceBboxViewer({
                     >
                       <div
                         className={toneCn(
-                          "tone-tabular absolute -top-6 left-0 inline-flex max-w-[240px] items-center gap-1 truncate rounded-[var(--tone-radius-sm)] px-1.5 py-0.5 font-sans text-[length:var(--tone-text-xs)] font-semibold",
+                          "tone-tabular absolute left-0 inline-flex max-w-[240px] items-center gap-1 truncate rounded-[var(--tone-radius-sm)] px-1.5 py-0.5 font-sans text-[length:var(--tone-text-xs)] font-semibold",
+                          bbox.topPct < 8 ? "top-1 left-1" : "-top-6",
                           isCritical
                             ? "bg-[var(--tone-danger-solid)] text-[var(--tone-ink-on-danger)]"
                             : "bg-[var(--tone-warning-solid)] text-[var(--tone-ink-on-warning)]",
@@ -703,6 +706,14 @@ export function SourceBboxViewer({
                 </ToneButton>
               }
             />
+          ) : loadingText ? (
+            <div
+              role="status"
+              aria-busy="true"
+              className="rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] p-3"
+            >
+              <ToneSkeleton variant="text" lines={6} />
+            </div>
           ) : isText && textWindow ? (
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">

@@ -73,6 +73,8 @@ interface EditingCellState {
 interface TablesGridProps {
   fields: TableField[];
   records: TableRecord[];
+  hasSearchQuery?: boolean;
+  resetScrollKey?: string;
   anomalyFilter: AnomalyFilterMode;
   sortState: TableSortState | null;
   selectedRowIds: ReadonlySet<string>;
@@ -101,6 +103,7 @@ interface TablesGridProps {
   onEditField: (field: TableField) => void;
   onDeleteField: (field: TableField) => void;
   onResetAnomalyFilter: () => void;
+  onClearSearch?: () => void;
   onQuickAddRow: () => void;
 }
 
@@ -110,6 +113,8 @@ const VIRTUAL_OVERSCAN = 8;
 export function TablesGrid({
   fields,
   records,
+  hasSearchQuery = false,
+  resetScrollKey,
   anomalyFilter,
   sortState,
   selectedRowIds,
@@ -127,18 +132,47 @@ export function TablesGrid({
   onEditField,
   onDeleteField,
   onResetAnomalyFilter,
+  onClearSearch,
   onQuickAddRow,
 }: TablesGridProps) {
   const { locale, toneLocale, t } = useI18n();
   const td = useDataT();
 
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const [scrollTop, setScrollTop] = useState(0);
+  const [scrollState, setScrollState] = useState<{ key?: string; top: number }>({
+    key: resetScrollKey,
+    top: 0,
+  });
   const [viewportHeight, setViewportHeight] = useState(500);
-  const [editingCell, setEditingCell] = useState<EditingCellState | null>(null);
+  const [editingState, setEditingState] = useState<{
+    key?: string;
+    cell: EditingCellState | null;
+  }>({ key: resetScrollKey, cell: null });
   const [focusedCell, setFocusedCell] = useState<{ row: number; col: number } | null>(null);
   const isComposingRef = useRef(false);
+  const lastCompositionEndAtRef = useRef(0);
   const skipNextBlurCommitRef = useRef(false);
+
+  const scrollTop = scrollState.key === resetScrollKey ? scrollState.top : 0;
+  const setScrollTop = (top: number) => setScrollState({ key: resetScrollKey, top });
+  const editingCell = editingState.key === resetScrollKey ? editingState.cell : null;
+  const setEditingCell = (
+    next: EditingCellState | null | ((prev: EditingCellState | null) => EditingCellState | null),
+  ) =>
+    setEditingState((prev) => {
+      const current = prev.key === resetScrollKey ? prev.cell : null;
+      return {
+        key: resetScrollKey,
+        cell: typeof next === "function" ? next(current) : next,
+      };
+    });
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (el) {
+      el.scrollTop = 0;
+    }
+  }, [resetScrollKey]);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -164,15 +198,45 @@ export function TablesGrid({
   const allSelected = records.length > 0 && records.every((r) => selectedRowIds.has(r.id));
 
   function focusGridButton(rowIdx: number, colIdx: number) {
+    if (records.length === 0 || fields.length === 0) return;
     const clampedRow = Math.max(0, Math.min(records.length - 1, rowIdx));
     const clampedCol = Math.max(0, Math.min(fields.length - 1, colIdx));
     setFocusedCell({ row: clampedRow, col: clampedCol });
-    window.requestAnimationFrame(() => {
-      const el = containerRef.current?.querySelector<HTMLElement>(
-        `[data-grid-cell="${clampedRow}:${clampedCol}"]`,
-      );
-      el?.focus();
-    });
+
+    const container = containerRef.current;
+    if (container) {
+      const headerHeight = 40;
+      const rowTop = clampedRow * VIRTUAL_ROW_HEIGHT;
+      const rowBottom = rowTop + VIRTUAL_ROW_HEIGHT;
+      const visibleTop = container.scrollTop;
+      const visibleBottom =
+        visibleTop + Math.max(VIRTUAL_ROW_HEIGHT, container.clientHeight - headerHeight);
+      if (rowTop < visibleTop) {
+        container.scrollTop = rowTop;
+        setScrollTop(rowTop);
+      } else if (rowBottom > visibleBottom) {
+        const nextTop = Math.max(
+          0,
+          rowBottom - Math.max(VIRTUAL_ROW_HEIGHT, container.clientHeight - headerHeight),
+        );
+        container.scrollTop = nextTop;
+        setScrollTop(nextTop);
+      }
+    }
+
+    const tryFocus = (retriesLeft: number) => {
+      window.requestAnimationFrame(() => {
+        const el = containerRef.current?.querySelector<HTMLElement>(
+          `[data-grid-cell="${clampedRow}:${clampedCol}"]`,
+        );
+        if (el) {
+          el.focus();
+        } else if (retriesLeft > 0) {
+          tryFocus(retriesLeft - 1);
+        }
+      });
+    };
+    tryFocus(2);
   }
 
   function startEditing(rowIdx: number, colIdx: number) {
@@ -210,7 +274,7 @@ export function TablesGrid({
     <div
       ref={containerRef}
       onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
-      className="tone-scrollbar relative max-h-[580px] overflow-auto"
+      className="tone-scrollbar relative min-h-[320px] max-h-[calc(100dvh-290px)] overflow-auto"
     >
       <ToneTable
         bordered={false}
@@ -221,7 +285,7 @@ export function TablesGrid({
       >
         <ToneTableHeader>
           <ToneTableRow className="hover:bg-transparent">
-            <ToneTableHead className="w-24 border-r border-[var(--tone-border-subtle)] px-3 py-2 font-sans text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-muted)]">
+            <ToneTableHead className="sticky left-0 z-20 w-24 border-r border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)] px-3 py-2 font-sans text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-muted)]">
               <div className="flex items-center gap-2">
                 <ToneCheckbox
                   size="sm"
@@ -304,11 +368,12 @@ export function TablesGrid({
               return (
                 <ToneTableHead
                   key={field.id}
-                  className="min-w-[152px] whitespace-nowrap border-r border-[var(--tone-border-subtle)] px-2.5 py-2 font-medium text-[var(--tone-ink)] last:border-r-0"
+                  className="min-w-[140px] max-w-[220px] whitespace-nowrap border-r border-[var(--tone-border-subtle)] px-2.5 py-2 font-medium text-[var(--tone-ink)] last:border-r-0 last:pr-4"
                 >
                   <div className="flex items-center justify-between gap-1">
                     <button
                       type="button"
+                      title={field.name}
                       onClick={() => {
                         if (!isSorted) onChangeSort({ fieldKey: field.field_key, dir: "asc" });
                         else if (sortDir === "asc")
@@ -451,7 +516,7 @@ export function TablesGrid({
               >
                 <ToneTableCell
                   className={toneCn(
-                    "tone-tabular border-r border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)]/35 px-3 py-1.5 font-sans text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]",
+                    "tone-tabular sticky left-0 z-10 border-r border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)] px-3 py-1.5 font-sans text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]",
                     rowLevel === "critical" && "border-l-2 border-l-[var(--tone-danger-solid)]",
                     rowLevel === "warning" && "border-l-2 border-l-[var(--tone-warning-solid)]",
                   )}
@@ -504,7 +569,7 @@ export function TablesGrid({
                   const source = normalizeCellSource(record.cell_sources?.[field.field_key]);
                   const sourcePath = resolveSourceRelPath(source);
                   const hasSource = hasSourceAnchor(source);
-                  const anomalyInfo = classifyCellAnomaly(field, value, source);
+                  const anomalyInfo = classifyCellAnomaly(field, value, source, locale);
                   const anomaly = anomalyInfo.isAnomaly;
                   const isCritical = anomalyInfo.level === "critical";
                   const isWarning = anomalyInfo.level === "warning";
@@ -512,36 +577,63 @@ export function TablesGrid({
                   const selectChoices = isSingleSelectField(field)
                     ? extractSelectChoices(field)
                     : [];
+                  const isNumericField =
+                    field.type === "currency" ||
+                    field.type === "number" ||
+                    field.type === "percent";
 
                   return (
                     <ToneTableCell
                       key={field.id}
                       className={toneCn(
-                        "max-w-[260px] border-r border-[var(--tone-border-subtle)] px-2.5 py-1 last:border-r-0",
+                        "max-w-[240px] border-r border-[var(--tone-border-subtle)] px-2.5 py-1 last:border-r-0 last:pr-4",
                         isFocused && "ring-1 ring-inset ring-[var(--tone-border-strong)]",
                       )}
                     >
                       {isEditing ? (
                         isSingleSelectField(field) && selectChoices.length > 0 ? (
-                          <ToneSelect
-                            size="sm"
-                            value={editingCell.draft}
-                            options={selectChoices.map((c) => ({ value: c, label: c }))}
-                            onValueChange={(val) => {
-                              setEditingCell(null);
-                              void onCommitCell(record, field, val);
+                          <div
+                            onKeyDown={(e) => {
+                              if (e.key === "Escape") {
+                                e.preventDefault();
+                                setEditingCell(null);
+                                focusGridButton(rowIdx, colIdx);
+                              }
                             }}
-                          />
+                          >
+                            <ToneSelect
+                              size="sm"
+                              defaultOpen
+                              locale={toneLocale}
+                              value={editingCell.draft}
+                              options={selectChoices.map((c) => ({ value: c, label: c }))}
+                              onOpenChange={(isOpen) => {
+                                if (!isOpen) {
+                                  setEditingCell(null);
+                                  focusGridButton(rowIdx, colIdx);
+                                }
+                              }}
+                              onValueChange={(val) => {
+                                setEditingCell(null);
+                                void onCommitCell(record, field, val);
+                                focusGridButton(rowIdx, colIdx);
+                              }}
+                            />
+                          </div>
                         ) : (
                           <ToneInput
                             size="sm"
                             autoFocus
+                            type={field.type === "date" ? "date" : "text"}
+                            inputMode={isNumericField ? "decimal" : undefined}
+                            className={isNumericField ? "tone-tabular" : undefined}
                             value={editingCell.draft}
                             onCompositionStart={() => {
                               isComposingRef.current = true;
                             }}
                             onCompositionEnd={(e) => {
                               isComposingRef.current = false;
+                              lastCompositionEndAtRef.current = Date.now();
                               const committed = e.currentTarget.value;
                               setEditingCell((prev) =>
                                 prev ? { ...prev, draft: committed } : prev,
@@ -555,8 +647,8 @@ export function TablesGrid({
                                 skipNextBlurCommitRef.current = false;
                                 return;
                               }
-                              if (isComposingRef.current) return;
                               const val = e.currentTarget.value;
+                              isComposingRef.current = false;
                               setEditingCell(null);
                               void onCommitCell(record, field, val);
                             }}
@@ -575,7 +667,11 @@ export function TablesGrid({
                                 moveNextAfterCommit(rowIdx, colIdx, e.shiftKey ? -1 : 1, 0);
                                 return;
                               }
-                              const action = resolveInlineEditKeyAction(e, isComposingRef.current);
+                              const action = resolveInlineEditKeyAction(
+                                e,
+                                isComposingRef.current,
+                                lastCompositionEndAtRef.current,
+                              );
                               if (action === "commit") {
                                 e.preventDefault();
                                 skipNextBlurCommitRef.current = true;
@@ -600,7 +696,38 @@ export function TablesGrid({
                           locale={toneLocale}
                           className="w-full"
                         >
-                          <div className="flex items-center px-1">
+                          <div
+                            data-grid-cell={`${rowIdx}:${colIdx}`}
+                            tabIndex={0}
+                            onFocus={() => setFocusedCell({ row: rowIdx, col: colIdx })}
+                            onKeyDown={(e) => {
+                              if (e.key === "ArrowRight") {
+                                e.preventDefault();
+                                focusGridButton(rowIdx, colIdx + 1);
+                              } else if (e.key === "ArrowLeft") {
+                                e.preventDefault();
+                                focusGridButton(rowIdx, colIdx - 1);
+                              } else if (e.key === "ArrowDown") {
+                                e.preventDefault();
+                                focusGridButton(rowIdx + 1, colIdx);
+                              } else if (e.key === "ArrowUp") {
+                                e.preventDefault();
+                                focusGridButton(rowIdx - 1, colIdx);
+                              } else if (e.key === "Tab") {
+                                e.preventDefault();
+                                moveNextAfterCommit(rowIdx, colIdx, e.shiftKey ? -1 : 1, 0);
+                              } else if (
+                                (e.key === " " || e.key === "Enter") &&
+                                e.target === e.currentTarget &&
+                                !isReadOnly &&
+                                !isSaving
+                              ) {
+                                e.preventDefault();
+                                void onToggleCheckbox(record, field, !value);
+                              }
+                            }}
+                            className="tone-focus flex items-center rounded-[var(--tone-radius-sm)] px-1 py-0.5"
+                          >
                             <ToneSwitch
                               checked={Boolean(value)}
                               disabled={isReadOnly || isSaving}
@@ -645,16 +772,12 @@ export function TablesGrid({
                                   startEditing(rowIdx, colIdx);
                                 }
                               }}
-                              title={isReadOnly ? undefined : t("tables.clickToEdit")}
+                              title={isReadOnly ? undefined : td("tables.ext.clickToEdit")}
                               aria-label={`${field.name}: ${displayValue}`}
                               className={toneCn(
-                                "tone-focus flex min-w-0 flex-1 items-center gap-1.5 rounded-[var(--tone-radius-sm)] px-1 py-0.5 text-left",
+                                "tone-focus tone-touch-target flex min-h-[32px] min-w-0 flex-1 items-center gap-1.5 rounded-[var(--tone-radius-sm)] px-1 py-0.5 text-left sm:min-h-0",
                                 !isReadOnly && "cursor-text hover:text-[var(--tone-ink)]",
-                                (field.type === "currency" ||
-                                  field.type === "number" ||
-                                  field.type === "percent" ||
-                                  isFx) &&
-                                  "font-sans tone-tabular",
+                                (isNumericField || isFx) && "font-sans tone-tabular",
                                 isCritical
                                   ? "font-semibold text-[var(--tone-danger-ink)]"
                                   : isWarning
@@ -767,10 +890,25 @@ export function TablesGrid({
             compact
             illustration="empty"
             title={
-              anomalyFilter !== "all" ? t("tables.noMatchingAnomalies") : t("vault.sheetEmpty")
+              hasSearchQuery
+                ? td("tables.ext.noSearchMatches")
+                : anomalyFilter !== "all"
+                  ? t("tables.noMatchingAnomalies")
+                  : t("vault.sheetEmpty")
             }
             action={
-              anomalyFilter !== "all" ? (
+              hasSearchQuery && onClearSearch ? (
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <ToneButton variant="secondary" size="sm" onClick={onClearSearch}>
+                    {td("tables.ext.clearSearch")}
+                  </ToneButton>
+                  {anomalyFilter !== "all" && (
+                    <ToneButton variant="ghost" size="sm" onClick={onResetAnomalyFilter}>
+                      {t("tables.showAllRows")}
+                    </ToneButton>
+                  )}
+                </div>
+              ) : anomalyFilter !== "all" ? (
                 <ToneButton variant="secondary" size="sm" onClick={onResetAnomalyFilter}>
                   {t("tables.showAllRows")}
                 </ToneButton>

@@ -212,9 +212,7 @@ export function SqpkgTab({
           tone="destructive"
           title={
             sqpkgErrorKind === "export"
-              ? toneLocale === "zh"
-                ? "导出套件失败"
-                : "Export Failed"
+              ? t("devStudio.sqpkg.exportFailedTitle")
               : t("devStudio.sqpkg.importBlocked")
           }
           dismissible
@@ -235,7 +233,7 @@ export function SqpkgTab({
                   }
                 }}
               >
-                {toneLocale === "zh" ? "重试" : "Retry"}
+                {t("common.retry")}
               </ToneButton>
             ) : undefined
           }
@@ -260,7 +258,7 @@ export function SqpkgTab({
                     ? [
                         {
                           id: "pkg",
-                          label: toneLocale === "zh" ? "套件包" : "Package",
+                          label: t("devStudio.sqpkg.pkgLabel"),
                           value: `${sqpkgResult.package_name}${sqpkgResult.version ? `@${sqpkgResult.version}` : ""}`,
                           mono: true,
                         },
@@ -270,7 +268,7 @@ export function SqpkgTab({
                     ? [
                         {
                           id: "summary",
-                          label: toneLocale === "zh" ? "摘要" : "Summary",
+                          label: t("devStudio.sqpkg.summaryLabel"),
                           value: sqpkgResult.summary,
                         },
                       ]

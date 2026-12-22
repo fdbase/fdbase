@@ -45,6 +45,7 @@ import {
 import { type ToneTabItem, ToneTabs } from "@/components/ui/tabs";
 import { ToneTextarea } from "@/components/ui/textarea";
 import { toneToast } from "@/components/ui/toaster";
+import { ToneTooltip } from "@/components/ui/tooltip";
 import { useOpsT } from "@/lib/api-ops";
 import { useI18n } from "@/lib/i18n";
 import type { TranslationKey } from "@/lib/locales/zh-CN";
@@ -499,7 +500,7 @@ export function DevStudioView({
           onDismiss={() => setError(null)}
           action={
             <ToneButton variant="ghost" size="xs" onClick={triggerReload}>
-              {toneLocale === "zh" ? "重试" : "Retry"}
+              {t("common.retry")}
             </ToneButton>
           }
         >
@@ -548,6 +549,8 @@ export function DevStudioView({
                       ? app.current_version || app.version || "v1.0.0"
                       : plannedVer || "v1.0.0";
                     const isRollingBack = rollingBackId === app.id;
+                    const canRollback =
+                      Boolean(app.previous_version) || (app.releases?.length ?? 0) >= 2;
                     const metaParts = [
                       app.slug,
                       app.previous_version
@@ -583,7 +586,7 @@ export function DevStudioView({
                           </span>
                         }
                         trailing={
-                          <span className="inline-flex flex-wrap items-center gap-1.5">
+                          <span className="inline-flex flex-wrap items-center justify-end gap-1.5">
                             {app.kind === "view_app" ? (
                               <ToneButton
                                 variant="secondary"
@@ -641,20 +644,30 @@ export function DevStudioView({
                               />
                               {t("devStudio.apps.publishBtn")}
                             </ToneButton>
-                            <ToneButton
-                              variant="ghost"
-                              size="xs"
-                              loading={isRollingBack}
-                              disabled={Boolean(rollingBackId)}
-                              onClick={() => setRollbackTarget(app)}
+                            <ToneTooltip
+                              content={
+                                canRollback
+                                  ? t("devStudio.apps.rollbackBtn")
+                                  : t("devStudio.apps.rollbackNoHistory")
+                              }
                             >
-                              <RotateCcw
-                                className="h-3.5 w-3.5"
-                                strokeWidth={TONE_ICON_STROKE}
-                                absoluteStrokeWidth
-                              />
-                              {t("devStudio.apps.rollbackBtn")}
-                            </ToneButton>
+                              <span className="inline-flex">
+                                <ToneButton
+                                  variant="ghost"
+                                  size="xs"
+                                  loading={isRollingBack}
+                                  disabled={!canRollback || Boolean(rollingBackId)}
+                                  onClick={() => setRollbackTarget(app)}
+                                >
+                                  <RotateCcw
+                                    className="h-3.5 w-3.5"
+                                    strokeWidth={TONE_ICON_STROKE}
+                                    absoluteStrokeWidth
+                                  />
+                                  {t("devStudio.apps.rollbackBtn")}
+                                </ToneButton>
+                              </span>
+                            </ToneTooltip>
                           </span>
                         }
                       />
@@ -723,11 +736,11 @@ export function DevStudioView({
               <ToneTable density="compact">
                 <ToneTableHeader>
                   <ToneTableRow>
-                    <ToneTableHead>{toneLocale === "zh" ? "标识" : "Slug"}</ToneTableHead>
+                    <ToneTableHead>{t("devStudio.extensions.colSlug")}</ToneTableHead>
                     <ToneTableHead>{t("devStudio.apps.dialog.version")}</ToneTableHead>
-                    <ToneTableHead>{toneLocale === "zh" ? "挂载槽位" : "Slots"}</ToneTableHead>
+                    <ToneTableHead>{t("devStudio.extensions.colSlots")}</ToneTableHead>
                     <ToneTableHead className="text-right">
-                      {toneLocale === "zh" ? "状态" : "Status"}
+                      {t("devStudio.extensions.colStatus")}
                     </ToneTableHead>
                   </ToneTableRow>
                 </ToneTableHeader>
@@ -826,6 +839,7 @@ export function DevStudioView({
         closeDisabled={creatingApp}
         title={t("devStudio.apps.dialog.title")}
         maxWidth="md"
+        locale={toneLocale}
         footer={
           <>
             <ToneButton
@@ -918,6 +932,7 @@ export function DevStudioView({
           publishTarget ? t("devStudio.apps.publishDialog.title", { name: publishTarget.name }) : ""
         }
         maxWidth="sm"
+        locale={toneLocale}
         footer={
           <>
             <ToneButton
@@ -995,9 +1010,11 @@ export function DevStudioView({
         <div className="space-y-4">
           {rollbackTarget && (
             <p className="text-[length:var(--tone-text-caption)] leading-relaxed text-[var(--tone-ink-secondary)]">
-              {toneLocale === "zh"
-                ? `确认将应用「${rollbackTarget.name}」从当前版本（${rollbackTarget.current_version || rollbackTarget.version || "v1.0.0"}）回滚至${rollbackTarget.previous_version ? `上一版本（${rollbackTarget.previous_version}）` : "上一版本"}？线上流量将立即切换。`
-                : `Roll back "${rollbackTarget.name}" from ${rollbackTarget.current_version || rollbackTarget.version || "v1.0.0"} to ${rollbackTarget.previous_version || "the previous version"}? Live traffic will switch immediately.`}
+              {t("devStudio.apps.rollbackConfirm", {
+                name: rollbackTarget.name,
+                current: rollbackTarget.current_version || rollbackTarget.version || "v1.0.0",
+                target: rollbackTarget.previous_version || t("devStudio.apps.rollbackPrevFallback"),
+              })}
             </p>
           )}
           <ToneSlideToConfirm
@@ -1005,7 +1022,7 @@ export function DevStudioView({
             disabled={rollingBackId !== null}
             locale={toneLocale}
             ariaLabel={t("devStudio.apps.rollbackBtn")}
-            label={toneLocale === "zh" ? "向右滑动立即回滚版本" : "Slide to roll back version"}
+            label={t("devStudio.apps.rollbackSlideLabel")}
             onConfirm={handleRollbackApp}
           />
         </div>

@@ -392,7 +392,7 @@ export function DashboardView({
       setWidgets((prev) => prev.filter((w) => w.id !== widget.id));
       toneToast.success(tOps("ops.dashboard.widgetRemovedToast"), {
         action: {
-          label: toneLocale === "zh" ? "撤销" : "Undo",
+          label: t("common.undo"),
           onClick: () => {
             void apiOps
               .upsertDashboardWidget({
@@ -633,8 +633,8 @@ export function DashboardView({
     ],
   );
 
-  const retryLabel = toneLocale === "zh" ? "重试" : "Retry";
-  const periodAriaLabel = toneLocale === "zh" ? "统计周期" : "Time period";
+  const retryLabel = t("common.retry");
+  const periodAriaLabel = t("dashboard.periodAria");
   const showErrorEmptyState = Boolean(error && !data && !loading);
 
   return (
@@ -922,11 +922,7 @@ export function DashboardView({
                 rows={spaceBarRows}
                 valueFormatter={formatSpaceMetric}
                 emptyTitle={t("dashboard.cost.emptySpace", { days: Number(period) })}
-                emptyDescription={
-                  toneLocale === "zh"
-                    ? "发起 AI 任务或运行自动流程后，将按资料库汇总用量。"
-                    : "Usage appears here once AI tasks or workflows run in a vault."
-                }
+                emptyDescription={t("dashboard.cost.emptySpaceDesc")}
                 emptyAction={
                   period === "7" ? (
                     <ToneButton variant="secondary" size="xs" onClick={() => setPeriod("30")}>
@@ -943,11 +939,7 @@ export function DashboardView({
                 rows={modelBarRows}
                 valueFormatter={formatModelMetric}
                 emptyTitle={t("dashboard.cost.emptyModel", { days: Number(period) })}
-                emptyDescription={
-                  toneLocale === "zh"
-                    ? "产生模型调用后，将按模型统计 Token 与估算费用。"
-                    : "Token volume and estimated cost appear once model calls occur."
-                }
+                emptyDescription={t("dashboard.cost.emptyModelDesc")}
                 emptyAction={
                   period === "7" ? (
                     <ToneButton variant="secondary" size="xs" onClick={() => setPeriod("30")}>
@@ -1011,7 +1003,7 @@ export function DashboardView({
                     description={note || undefined}
                     showChevron={false}
                     trailing={
-                      <div className="flex items-center gap-2">
+                      <div className="flex max-w-full flex-wrap items-center justify-end gap-1.5 sm:flex-nowrap sm:gap-2">
                         {isApprovalWatch && (
                           <ToneBadge
                             tone={impact.pending_approvals > 0 ? "warning" : "neutral"}
@@ -1052,7 +1044,9 @@ export function DashboardView({
                               }
                             }}
                           >
-                            <span className="max-w-[160px] truncate">{linkButtonLabel}</span>
+                            <span className="max-w-[112px] truncate sm:max-w-[160px]">
+                              {linkButtonLabel}
+                            </span>
                             <ArrowUpRight
                               aria-hidden="true"
                               className="h-3 w-3 shrink-0"
@@ -1164,7 +1158,7 @@ export function DashboardView({
                   void handlePinWidget();
                 }
               }}
-              placeholder={toneLocale === "zh" ? "例如：Q4 毛利监控" : "e.g. Q4 Margin Watch"}
+              placeholder={t("dashboard.widget.titlePlaceholder")}
             />
           </ToneField>
           {pinKind === "quick_link" && (

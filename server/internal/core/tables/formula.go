@@ -409,7 +409,7 @@ func unwrapFieldValueForFormula(f Field, raw any) any {
 		if n, ok := toFloat64(raw); ok {
 			return n
 		}
-	case FieldTypeNumber:
+	case FieldTypeNumber, FieldTypePercent:
 		if n, ok := toFloat64(raw); ok {
 			return n
 		}

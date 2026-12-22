@@ -68,6 +68,7 @@ export function LoginView({
   const passwordInputRef = useRef<HTMLInputElement>(null);
   const composingRef = useRef(false);
   const imeGuardAtRef = useRef(0);
+  const completingOidcRef = useRef(false);
 
   useEffect(() => {
     const bridge = getDesktopBridge();
@@ -123,11 +124,17 @@ export function LoginView({
   }
 
   async function completeDesktopAuthReload() {
-    const auth = await api.getMe();
-    toneToast.success(
-      t("login.welcomeToast", { name: auth.user.display_name || auth.user.username }),
-    );
-    onSuccess(auth);
+    if (completingOidcRef.current) return;
+    completingOidcRef.current = true;
+    try {
+      const auth = await api.getMe();
+      toneToast.success(
+        t("login.welcomeToast", { name: auth.user.display_name || auth.user.username }),
+      );
+      onSuccess(auth);
+    } finally {
+      completingOidcRef.current = false;
+    }
   }
 
   async function handleDesktopOidcLogin(providerSlug: string) {
@@ -291,9 +298,9 @@ export function LoginView({
 
             <ToneCard>
               <ToneCardContent className="space-y-5 p-6 sm:p-7">
-                <h2 className="text-[length:var(--tone-text-lg)] font-semibold tracking-[var(--tone-tracking-heading)] text-[var(--tone-ink)]">
+                <h1 className="text-[length:var(--tone-text-lg)] font-semibold tracking-[var(--tone-tracking-heading)] text-[var(--tone-ink)]">
                   {t("login.title")}
-                </h2>
+                </h1>
 
                 {revokedNotice && (
                   <ToneAlert
@@ -479,6 +486,7 @@ export function LoginView({
                             value={manualOidcCode}
                             onChange={(e) => setManualOidcCode(e.target.value)}
                             placeholder={t("login.oidcManualPlaceholder")}
+                            aria-label={t("login.oidcManualPlaceholder")}
                             className="font-mono"
                             onKeyDown={(e) => {
                               if (e.key === "Enter" && !isImeComposing(e)) {

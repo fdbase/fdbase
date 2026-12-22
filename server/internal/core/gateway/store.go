@@ -168,6 +168,7 @@ type CreateProviderInput struct {
 	Capabilities          map[string]any    `json:"capabilities,omitempty"`
 	CompatFlags           map[string]any    `json:"compat_flags,omitempty"`
 	RequestOptions        map[string]any    `json:"request_options,omitempty"`
+	DiscoveredModels      []DiscoveredModel `json:"discovered_models,omitempty"`
 	Enabled               *bool             `json:"enabled,omitempty"`
 }
 
@@ -184,11 +185,14 @@ type UpdateProviderInput struct {
 	BaseURL               *string           `json:"base_url,omitempty"`
 	APIKey                *string           `json:"api_key,omitempty"`
 	ExtraHeaders          map[string]string `json:"extra_headers,omitempty"`
+	ClearExtraHeaders     bool              `json:"clear_extra_headers,omitempty"`
+	RemoveExtraHeaderKeys []string          `json:"remove_extra_header_keys,omitempty"`
 	IsLocal               *bool             `json:"is_local,omitempty"`
 	GatewayRewriteProfile *string           `json:"gateway_rewrite_profile,omitempty"`
 	Capabilities          map[string]any    `json:"capabilities,omitempty"`
 	CompatFlags           map[string]any    `json:"compat_flags,omitempty"`
 	RequestOptions        map[string]any    `json:"request_options,omitempty"`
+	DiscoveredModels      []DiscoveredModel `json:"discovered_models,omitempty"`
 	ExpectedRevision      *int64            `json:"revision,omitempty"`
 	Enabled               *bool             `json:"enabled,omitempty"`
 }
@@ -596,16 +600,25 @@ func (s *Store) CreateProvider(ctx context.Context, in CreateProviderInput) (Pro
 		return Provider{}, err
 	}
 
+	discoveredModels := in.DiscoveredModels
+	if discoveredModels == nil {
+		discoveredModels = []DiscoveredModel{}
+	}
+	discoveredJSON, err := json.Marshal(discoveredModels)
+	if err != nil {
+		return Provider{}, fmt.Errorf("%w: invalid discovered_models json", ErrInvalid)
+	}
+
 	row := s.pool.QueryRow(ctx, `
 		INSERT INTO model_providers (
 			id, org_id, slug, name, provider_preset, protocol, auth_mode, pricing_currency,
 			base_url, api_key_enc, extra_headers_enc, is_local, gateway_rewrite_profile,
-			capabilities, compat_flags, request_options, enabled
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+			capabilities, compat_flags, request_options, discovered_models, enabled
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
 		RETURNING `+providerSelectCols,
 		id, in.OrgID, slug, name, presetSlug, protocol, authMode, currency,
 		baseURL, apiKeyEnc, extraHeadersEnc, isLocal, rewriteProfile,
-		capsJSON, compatJSON, reqOptsJSON, enabled)
+		capsJSON, compatJSON, reqOptsJSON, discoveredJSON, enabled)
 
 	p, _, _, err := s.scanProviderRow(row, false)
 	if err != nil {
@@ -639,17 +652,18 @@ func (s *Store) UpdateProvider(ctx context.Context, in UpdateProviderInput) (Pro
 		capsRaw         []byte
 		compatRaw       []byte
 		reqOptsRaw      []byte
+		discoveredRaw   []byte
 		currentRevision int64
 		enabled         bool
 	)
 	err := s.pool.QueryRow(ctx, `
 		SELECT name, protocol, auth_mode, pricing_currency, base_url, api_key_enc, extra_headers_enc,
-		       is_local, gateway_rewrite_profile, capabilities, compat_flags, request_options, revision, enabled
+		       is_local, gateway_rewrite_profile, capabilities, compat_flags, request_options, discovered_models, revision, enabled
 		FROM model_providers
 		WHERE org_id = $1 AND id = $2
 	`, in.OrgID, in.ID).Scan(
 		&name, &protocol, &authMode, &pricingCurrency, &baseURL, &apiKeyEnc, &extraHeadersEnc,
-		&isLocal, &rewriteProfile, &capsRaw, &compatRaw, &reqOptsRaw, &currentRevision, &enabled,
+		&isLocal, &rewriteProfile, &capsRaw, &compatRaw, &reqOptsRaw, &discoveredRaw, &currentRevision, &enabled,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -717,15 +731,53 @@ func (s *Store) UpdateProvider(ctx context.Context, in UpdateProviderInput) (Pro
 			apiKeyEnc = &enc
 		}
 	}
-	if in.ExtraHeaders != nil {
-		if err := validateExtraHeaders(in.ExtraHeaders); err != nil {
-			return Provider{}, err
+	if in.ClearExtraHeaders {
+		extraHeadersEnc = nil
+	} else if in.ExtraHeaders != nil || len(in.RemoveExtraHeaderKeys) > 0 {
+		// An explicit empty ExtraHeaders map with no remove keys clears all headers (backward-compatible).
+		if in.ExtraHeaders != nil && len(in.ExtraHeaders) == 0 && len(in.RemoveExtraHeaderKeys) == 0 {
+			extraHeadersEnc = nil
+		} else {
+			merged := map[string]string{}
+			if extraHeadersEnc != nil && strings.TrimSpace(*extraHeadersEnc) != "" {
+				aad := platformcrypto.RowAAD("model_providers", in.ID, "extra_headers_enc")
+				dec, decErr := s.vault.DecryptSecret(*extraHeadersEnc, aad)
+				if decErr != nil {
+					return Provider{}, fmt.Errorf("gateway: decrypt existing extra_headers: %w", decErr)
+				}
+				_ = json.Unmarshal(dec, &merged)
+				for i := range dec {
+					dec[i] = 0
+				}
+			}
+			for _, rmKey := range in.RemoveExtraHeaderKeys {
+				delete(merged, strings.TrimSpace(rmKey))
+			}
+			for k, v := range in.ExtraHeaders {
+				tk := strings.TrimSpace(k)
+				tv := strings.TrimSpace(v)
+				if tk == "" {
+					continue
+				}
+				if tv == "" {
+					delete(merged, tk)
+				} else {
+					merged[tk] = tv
+				}
+			}
+			if len(merged) == 0 {
+				extraHeadersEnc = nil
+			} else {
+				if err := validateExtraHeaders(merged); err != nil {
+					return Provider{}, err
+				}
+				enc, err := s.encryptExtraHeaders(in.ID, merged)
+				if err != nil {
+					return Provider{}, err
+				}
+				extraHeadersEnc = enc
+			}
 		}
-		enc, err := s.encryptExtraHeaders(in.ID, in.ExtraHeaders)
-		if err != nil {
-			return Provider{}, err
-		}
-		extraHeadersEnc = enc
 	}
 	if in.IsLocal != nil {
 		isLocal = *in.IsLocal
@@ -762,6 +814,16 @@ func (s *Store) UpdateProvider(ctx context.Context, in UpdateProviderInput) (Pro
 		}
 		reqOptsRaw = b
 	}
+	if in.DiscoveredModels != nil {
+		b, err := json.Marshal(in.DiscoveredModels)
+		if err != nil {
+			return Provider{}, fmt.Errorf("%w: invalid discovered_models json", ErrInvalid)
+		}
+		discoveredRaw = b
+	}
+	if len(discoveredRaw) == 0 {
+		discoveredRaw = []byte("[]")
+	}
 	if in.Enabled != nil {
 		enabled = *in.Enabled
 	}
@@ -782,13 +844,14 @@ func (s *Store) UpdateProvider(ctx context.Context, in UpdateProviderInput) (Pro
 			    capabilities = $12,
 			    compat_flags = $13,
 			    request_options = $14,
-			    enabled = $15,
+			    discovered_models = $15,
+			    enabled = $16,
 			    revision = revision + 1,
 			    updated_at = now()
-			WHERE org_id = $1 AND id = $2 AND revision = $16
+			WHERE org_id = $1 AND id = $2 AND revision = $17
 			RETURNING `+providerSelectCols,
 			in.OrgID, in.ID, name, protocol, authMode, pricingCurrency, baseURL,
-			apiKeyEnc, extraHeadersEnc, isLocal, rewriteProfile, capsRaw, compatRaw, reqOptsRaw, enabled, *in.ExpectedRevision)
+			apiKeyEnc, extraHeadersEnc, isLocal, rewriteProfile, capsRaw, compatRaw, reqOptsRaw, discoveredRaw, enabled, *in.ExpectedRevision)
 	} else {
 		row = s.pool.QueryRow(ctx, `
 			UPDATE model_providers
@@ -804,13 +867,14 @@ func (s *Store) UpdateProvider(ctx context.Context, in UpdateProviderInput) (Pro
 			    capabilities = $12,
 			    compat_flags = $13,
 			    request_options = $14,
-			    enabled = $15,
+			    discovered_models = $15,
+			    enabled = $16,
 			    revision = revision + 1,
 			    updated_at = now()
 			WHERE org_id = $1 AND id = $2
 			RETURNING `+providerSelectCols,
 			in.OrgID, in.ID, name, protocol, authMode, pricingCurrency, baseURL,
-			apiKeyEnc, extraHeadersEnc, isLocal, rewriteProfile, capsRaw, compatRaw, reqOptsRaw, enabled)
+			apiKeyEnc, extraHeadersEnc, isLocal, rewriteProfile, capsRaw, compatRaw, reqOptsRaw, discoveredRaw, enabled)
 	}
 
 	p, _, _, err := s.scanProviderRow(row, false)

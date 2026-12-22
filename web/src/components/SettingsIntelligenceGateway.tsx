@@ -21,6 +21,7 @@ import {
 } from "@/components/fabric-visuals/GatewayTelemetryVisual";
 import { ToneAlert } from "@/components/ui/alert";
 import { ToneButton } from "@/components/ui/button";
+import { ToneCallout } from "@/components/ui/callout";
 import { ToneCheckbox } from "@/components/ui/checkbox";
 import { ToneCollapsible } from "@/components/ui/collapsible";
 import { ToneConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -50,6 +51,7 @@ import {
   sanitizeCompatFlags,
   shouldCallParsePaste,
 } from "@/lib/gateway-presets";
+import { useOpsT } from "@/lib/api-ops";
 import { useI18n } from "@/lib/i18n";
 import { toneCn } from "@/lib/tone-cn";
 import type {
@@ -146,6 +148,7 @@ export function SettingsIntelligenceGateway({
   onProvidersChanged,
 }: SettingsIntelligenceGatewayProps) {
   const { toneLocale, t } = useI18n();
+  const tOps = useOpsT();
 
   const [catalogMap, setCatalogMap] = useState<Map<string, CatalogEntry>>(() => {
     const map = new Map<string, CatalogEntry>();
@@ -196,9 +199,19 @@ export function SettingsIntelligenceGateway({
   } | null>(null);
   const [catalogOpen, setCatalogOpen] = useState(false);
 
-  // Delete confirmation
+  // Delete confirmation & unsaved-changes guard
   const [pendingDelete, setPendingDelete] = useState<ModelProvider | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [editorDirty, setEditorDirty] = useState(false);
+  const [pendingSwitchAction, setPendingSwitchAction] = useState<(() => void) | null>(null);
+
+  function requestGuardedAction(action: () => void) {
+    if (editorDirty) {
+      setPendingSwitchAction(() => action);
+      return;
+    }
+    action();
+  }
 
   const effectiveSelectedId = useMemo(() => {
     if (newDraft !== null) return null;
@@ -280,8 +293,8 @@ export function SettingsIntelligenceGateway({
                     size="sm"
                     value={providerFilter}
                     onChange={(e) => setProviderFilter(e.target.value)}
-                    placeholder={toneLocale === "zh" ? "筛选服务商…" : "Filter providers…"}
-                    aria-label={toneLocale === "zh" ? "筛选服务商" : "Filter providers"}
+                    placeholder={tOps("ops.settings.providers.filterPlaceholder")}
+                    aria-label={tOps("ops.settings.providers.filterPlaceholder")}
                   />
                   {providerFilter.trim() && (
                     <ToneInputGroupAddon align="inline-end" className="px-1.5">
@@ -292,7 +305,7 @@ export function SettingsIntelligenceGateway({
                         variant="ghost"
                         size="icon-sm"
                         className="h-6 w-6"
-                        aria-label={toneLocale === "zh" ? "清除筛选" : "Clear filter"}
+                        aria-label={tOps("ops.settings.providers.clearFilter")}
                         onClick={() => setProviderFilter("")}
                       >
                         <X
@@ -307,56 +320,75 @@ export function SettingsIntelligenceGateway({
               </div>
             )}
             <div className="divide-y divide-[var(--tone-border-subtle)] overflow-hidden rounded-t-[var(--tone-radius-lg)]">
-              {visibleProviders.map((provider) => {
-                const selected = newDraft === null && provider.id === effectiveSelectedId;
-                const meta = lookupLogoMeta(provider);
-                const displayName = provider.name || provider.slug;
-                const healthLabel = t(healthLabelKey(provider.health_status));
-                return (
-                  <ToneListCell
-                    key={provider.id}
-                    showChevron={false}
-                    onClick={() => {
-                      setNewDraft(null);
-                      setSelectedId(provider.id);
-                    }}
-                    leadingIcon={
-                      <ProviderLogo
-                        name={displayName}
-                        iconPath={meta?.icon_path}
-                        iconTone={meta?.icon_tone}
-                        iconFrame={meta?.icon_frame}
-                        size={20}
-                      />
-                    }
-                    title={
-                      <span
-                        className={toneCn(
-                          "text-[length:var(--tone-text-caption)] font-medium",
-                          provider.enabled
-                            ? "text-[var(--tone-ink)]"
-                            : "text-[var(--tone-ink-muted)]",
-                        )}
-                      >
-                        {displayName}
-                      </span>
-                    }
-                    trailing={
-                      <span
-                        title={healthLabel}
-                        aria-label={healthLabel}
-                        className="inline-flex shrink-0 items-center"
-                      >
-                        <ToneStatusIcon tone={healthStatusTone(provider.health_status)} size={13} />
-                      </span>
-                    }
-                    className={toneCn(
-                      "min-h-[46px] px-3 py-2",
-                      selected && "bg-[var(--tone-bg-selected)]",
-                    )}
-                  />
-                );
-              })}
+              {visibleProviders.length === 0 ? (
+                <div className="space-y-2 px-3 py-6 text-center">
+                  <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
+                    {tOps("ops.settings.providers.filterEmpty")}
+                  </p>
+                  {providerFilter.trim() && (
+                    <ToneButton variant="ghost" size="xs" onClick={() => setProviderFilter("")}>
+                      {tOps("ops.settings.providers.clearFilter")}
+                    </ToneButton>
+                  )}
+                </div>
+              ) : (
+                visibleProviders.map((provider) => {
+                  const selected = newDraft === null && provider.id === effectiveSelectedId;
+                  const meta = lookupLogoMeta(provider);
+                  const displayName = provider.name || provider.slug;
+                  const healthLabel = t(healthLabelKey(provider.health_status));
+                  return (
+                    <ToneListCell
+                      key={provider.id}
+                      showChevron={false}
+                      onClick={() => {
+                        if (selected) return;
+                        requestGuardedAction(() => {
+                          setNewDraft(null);
+                          setSelectedId(provider.id);
+                        });
+                      }}
+                      leadingIcon={
+                        <ProviderLogo
+                          name={displayName}
+                          iconPath={meta?.icon_path}
+                          iconTone={meta?.icon_tone}
+                          iconFrame={meta?.icon_frame}
+                          size={20}
+                        />
+                      }
+                      title={
+                        <span
+                          className={toneCn(
+                            "text-[length:var(--tone-text-caption)] font-medium",
+                            provider.enabled
+                              ? "text-[var(--tone-ink)]"
+                              : "text-[var(--tone-ink-muted)]",
+                          )}
+                        >
+                          {displayName}
+                        </span>
+                      }
+                      trailing={
+                        <span
+                          title={healthLabel}
+                          aria-label={healthLabel}
+                          className="inline-flex shrink-0 items-center"
+                        >
+                          <ToneStatusIcon
+                            tone={healthStatusTone(provider.health_status)}
+                            size={13}
+                          />
+                        </span>
+                      }
+                      className={toneCn(
+                        "min-h-[46px] px-3 py-2",
+                        selected && "bg-[var(--tone-bg-selected)]",
+                      )}
+                    />
+                  );
+                })
+              )}
             </div>
 
             <div className="mt-auto border-t border-[var(--tone-border-subtle)] p-2.5">
@@ -364,7 +396,7 @@ export function SettingsIntelligenceGateway({
                 variant="secondary"
                 size="sm"
                 className="w-full"
-                onClick={() => setCatalogOpen(true)}
+                onClick={() => requestGuardedAction(() => setCatalogOpen(true))}
               >
                 <Plus className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
                 {t("fabric.gw.addProvider")}
@@ -387,9 +419,11 @@ export function SettingsIntelligenceGateway({
                 catalogMap={catalogMap}
                 defaultCurrency={defaultCurrency}
                 onCreated={(created) => {
+                  setEditorDirty(false);
                   setNewDraft(null);
                   setSelectedId(created.id);
                 }}
+                onDirtyChange={setEditorDirty}
                 onProvidersChanged={onProvidersChanged}
                 onRequestDelete={(p) => setPendingDelete(p)}
               />
@@ -402,8 +436,32 @@ export function SettingsIntelligenceGateway({
       <CatalogPickerDialog
         open={catalogOpen}
         onClose={() => setCatalogOpen(false)}
-        onSelect={(entry) => setNewDraft({ nonce: Date.now(), entry })}
-        onSelectCustom={() => setNewDraft({ nonce: Date.now(), entry: null })}
+        onSelect={(entry) => {
+          setEditorDirty(false);
+          setNewDraft({ nonce: Date.now(), entry });
+        }}
+        onSelectCustom={() => {
+          setEditorDirty(false);
+          setNewDraft({ nonce: Date.now(), entry: null });
+        }}
+      />
+
+      {/* Unsaved Changes Confirm */}
+      <ToneConfirmDialog
+        open={pendingSwitchAction !== null}
+        onClose={() => setPendingSwitchAction(null)}
+        onConfirm={() => {
+          const action = pendingSwitchAction;
+          setPendingSwitchAction(null);
+          setEditorDirty(false);
+          action?.();
+        }}
+        title={tOps("ops.settings.providers.unsavedTitle")}
+        message={tOps("ops.settings.providers.unsavedMessage")}
+        confirmLabel={tOps("ops.settings.providers.discardBtn")}
+        cancelLabel={t("common.cancel")}
+        destructive
+        locale={toneLocale}
       />
 
       {/* Delete Provider Confirm */}
@@ -438,6 +496,7 @@ interface ProviderDetailEditorProps {
   catalogMap: Map<string, CatalogEntry>;
   defaultCurrency: string;
   onCreated: (created: ModelProvider) => void;
+  onDirtyChange: (dirty: boolean) => void;
   onProvidersChanged: () => Promise<void>;
   onRequestDelete: (provider: ModelProvider) => void;
 }
@@ -449,10 +508,12 @@ function ProviderDetailEditor({
   catalogMap,
   defaultCurrency,
   onCreated,
+  onDirtyChange,
   onProvidersChanged,
   onRequestDelete,
 }: ProviderDetailEditorProps) {
   const { locale, toneLocale, t } = useI18n();
+  const tOps = useOpsT();
   const creatingNew = provider === null;
 
   const [draftPresetSlug] = useState(() =>
@@ -500,6 +561,13 @@ function ProviderDetailEditor({
       return Array.isArray(provider.discovered_models) ? provider.discovered_models : [];
     return (catalogEntry?.sample_models ?? []).map((id) => ({ id }));
   });
+  const initialHeaderKeys = useMemo(
+    () =>
+      provider
+        ? (provider.extra_header_keys ?? Object.keys(provider.extra_headers_masked ?? {}))
+        : [],
+    [provider],
+  );
   const [draftHeaders, setDraftHeaders] = useState<HeaderDraftRow[]>(() => {
     if (!provider) return [];
     const maskedHeaders = provider.extra_headers_masked ?? {};
@@ -511,6 +579,7 @@ function ProviderDetailEditor({
       masked: true,
     }));
   });
+  const [removedHeaderKeys, setRemovedHeaderKeys] = useState<string[]>([]);
   const [draftTimeoutMs, setDraftTimeoutMs] = useState(() => {
     const reqOpts = (provider?.request_options ?? {}) as Record<string, unknown>;
     return typeof reqOpts.timeout_ms === "number" && reqOpts.timeout_ms > 0
@@ -546,6 +615,90 @@ function ProviderDetailEditor({
   const [batchProbing, setBatchProbing] = useState<{ done: number; total: number } | null>(null);
 
   const activeProvider = provider;
+
+  const isDirty = useMemo(() => {
+    if (creatingNew || !activeProvider) {
+      return Boolean(draftName.trim() || draftApiKey.trim() || draftModels.length > 0);
+    }
+    const baseReqOpts = (activeProvider.request_options ?? {}) as Record<string, unknown>;
+    const baseTimeout =
+      typeof baseReqOpts.timeout_ms === "number" && baseReqOpts.timeout_ms > 0
+        ? String(baseReqOpts.timeout_ms)
+        : "";
+    const baseRetries =
+      typeof baseReqOpts.max_retries === "number" && baseReqOpts.max_retries >= 0
+        ? String(baseReqOpts.max_retries)
+        : "";
+    const baseModels = (activeProvider.discovered_models ?? []).map((m) => m.id).join("\0");
+    const curModels = draftModels.map((m) => m.id).join("\0");
+    const baseCompat = JSON.stringify(
+      sanitizeCompatFlags(activeProvider.protocol, activeProvider.compat_flags),
+    );
+    const curCompat = JSON.stringify(sanitizeCompatFlags(draftProtocol, draftCompatFlags));
+    return (
+      draftName.trim() !== (activeProvider.name || activeProvider.slug) ||
+      draftProtocol !== normalizeProto(activeProvider.protocol) ||
+      draftAuthMode !==
+        (activeProvider.auth_mode || (activeProvider.is_local ? "none" : "api_key")) ||
+      draftCurrency !== (activeProvider.pricing_currency || defaultCurrency || "USD") ||
+      draftBaseUrl.trim() !== (activeProvider.base_url || "") ||
+      draftApiKey.trim().length > 0 ||
+      clearApiKey ||
+      draftIsLocal !== Boolean(activeProvider.is_local) ||
+      draftEnabled !== Boolean(activeProvider.enabled) ||
+      draftTimeoutMs.trim() !== baseTimeout ||
+      draftMaxRetries.trim() !== baseRetries ||
+      curModels !== baseModels ||
+      curCompat !== baseCompat ||
+      removedHeaderKeys.length > 0 ||
+      draftHeaders.some((h) => !h.masked && (h.key.trim() || h.value.trim()))
+    );
+  }, [
+    activeProvider,
+    clearApiKey,
+    creatingNew,
+    defaultCurrency,
+    draftApiKey,
+    draftAuthMode,
+    draftBaseUrl,
+    draftCompatFlags,
+    draftCurrency,
+    draftEnabled,
+    draftHeaders,
+    draftIsLocal,
+    draftMaxRetries,
+    draftModels,
+    draftName,
+    draftProtocol,
+    draftTimeoutMs,
+    removedHeaderKeys,
+  ]);
+
+  useEffect(() => {
+    onDirtyChange(isDirty);
+  }, [isDirty, onDirtyChange]);
+
+  const hasUnsavedConnectionEdits = useMemo(() => {
+    if (!activeProvider || creatingNew) return true;
+    return (
+      draftBaseUrl.trim() !== (activeProvider.base_url || "") ||
+      draftProtocol !== normalizeProto(activeProvider.protocol) ||
+      draftAuthMode !==
+        (activeProvider.auth_mode || (activeProvider.is_local ? "none" : "api_key")) ||
+      draftIsLocal !== Boolean(activeProvider.is_local) ||
+      draftApiKey.trim().length > 0 ||
+      clearApiKey
+    );
+  }, [
+    activeProvider,
+    clearApiKey,
+    creatingNew,
+    draftApiKey,
+    draftAuthMode,
+    draftBaseUrl,
+    draftIsLocal,
+    draftProtocol,
+  ]);
 
   const endpointPreview = useMemo(
     () => buildGatewayEndpointPreview(draftProtocol, draftBaseUrl, draftModels[0]?.id),
@@ -592,7 +745,11 @@ function ProviderDetailEditor({
     if (!shouldCallParsePaste(raw)) return;
     try {
       const parsed = await api.parseGatewayPaste(raw);
-      if (parsed.base_url && !draftBaseUrl.trim()) setDraftBaseUrl(parsed.base_url);
+      const isDefaultTemplateUrl =
+        creatingNew && !catalogEntry && draftBaseUrl.trim() === "https://api.openai.com/v1";
+      if (parsed.base_url && (!draftBaseUrl.trim() || isDefaultTemplateUrl)) {
+        setDraftBaseUrl(parsed.base_url);
+      }
       if (parsed.protocol) handleProtocolChange(normalizeProto(parsed.protocol));
       if (parsed.model && !draftModels.some((m) => m.id === parsed.model)) {
         setDraftModels((prev) => [{ id: parsed.model as string }, ...prev]);
@@ -606,7 +763,14 @@ function ProviderDetailEditor({
     }
   }
 
-  function buildExtraHeadersPayload(): Record<string, string> | undefined {
+  function buildExtraHeadersMutation(): {
+    extra_headers?: Record<string, string>;
+    clear_extra_headers?: boolean;
+    remove_extra_header_keys?: string[];
+  } {
+    const remainingKeys = new Set(
+      draftHeaders.map((r) => r.key.trim()).filter((k) => k.length > 0),
+    );
     const out: Record<string, string> = {};
     let hasUnmaskedChange = false;
     for (const row of draftHeaders) {
@@ -618,7 +782,21 @@ function ProviderDetailEditor({
         hasUnmaskedChange = true;
       }
     }
-    return hasUnmaskedChange ? out : undefined;
+    if (creatingNew) {
+      return hasUnmaskedChange ? { extra_headers: out } : {};
+    }
+    if (initialHeaderKeys.length > 0 && remainingKeys.size === 0) {
+      return { clear_extra_headers: true };
+    }
+    const removedSet = new Set<string>(removedHeaderKeys);
+    for (const origKey of initialHeaderKeys) {
+      if (!remainingKeys.has(origKey)) removedSet.add(origKey);
+    }
+    const removeList = [...removedSet].filter((k) => !(k in out));
+    return {
+      ...(hasUnmaskedChange ? { extra_headers: out } : {}),
+      ...(removeList.length > 0 ? { remove_extra_header_keys: removeList } : {}),
+    };
   }
 
   function buildRequestOptionsPayload(): Record<string, unknown> {
@@ -648,7 +826,7 @@ function ProviderDetailEditor({
 
     const sanitizedCompat = sanitizeCompatFlags(draftProtocol, draftCompatFlags);
     const reqOpts = buildRequestOptionsPayload();
-    const extraHeaders = buildExtraHeadersPayload();
+    const headersMutation = buildExtraHeadersMutation();
 
     try {
       if (creatingNew || !activeProvider) {
@@ -662,11 +840,14 @@ function ProviderDetailEditor({
           pricing_currency: draftCurrency,
           base_url: baseUrl,
           ...(draftApiKey.trim() ? { api_key: draftApiKey.trim() } : {}),
-          ...(extraHeaders ? { extra_headers: extraHeaders } : {}),
+          ...(headersMutation.extra_headers
+            ? { extra_headers: headersMutation.extra_headers }
+            : {}),
           is_local: draftIsLocal,
           ...(draftRewriteProfile ? { gateway_rewrite_profile: draftRewriteProfile } : {}),
           compat_flags: sanitizedCompat,
           request_options: reqOpts,
+          discovered_models: draftModels,
           enabled: draftEnabled,
         });
         onCreated(created);
@@ -686,14 +867,17 @@ function ProviderDetailEditor({
             : draftApiKey.trim()
               ? { api_key: draftApiKey.trim() }
               : {}),
-          ...(extraHeaders ? { extra_headers: extraHeaders } : {}),
+          ...headersMutation,
           is_local: draftIsLocal,
           gateway_rewrite_profile: draftRewriteProfile,
           compat_flags: sanitizedCompat,
           request_options: reqOpts,
+          discovered_models: draftModels,
           expected_revision: activeProvider.revision,
           enabled: draftEnabled,
         });
+        setRemovedHeaderKeys([]);
+        onDirtyChange(false);
         toneToast.success(t("fabric.gw.savedToast", { name: updated.name || updated.slug }));
         await onProvidersChanged();
       }
@@ -717,17 +901,21 @@ function ProviderDetailEditor({
     setSaveError(null);
     setLastFailedAction(null);
     try {
-      const res =
-        activeProvider && !creatingNew
-          ? await api.discoverGatewayProvider(activeProvider.id)
-          : await api.discoverGatewayDraft({
-              preset_slug: draftPresetSlug === "custom" ? undefined : draftPresetSlug,
-              protocol: draftProtocol,
-              base_url: draftBaseUrl.trim(),
-              api_key: draftAuthMode === "none" ? undefined : draftApiKey.trim() || undefined,
-              auth_mode: draftAuthMode,
-              is_local: draftIsLocal,
-            });
+      const canUseDraft =
+        creatingNew ||
+        !activeProvider ||
+        (hasUnsavedConnectionEdits &&
+          (draftAuthMode === "none" || Boolean(draftApiKey.trim()) || clearApiKey));
+      const res = !canUseDraft
+        ? await api.discoverGatewayProvider(activeProvider.id, { persist: false })
+        : await api.discoverGatewayDraft({
+            preset_slug: draftPresetSlug === "custom" ? undefined : draftPresetSlug,
+            protocol: draftProtocol,
+            base_url: draftBaseUrl.trim(),
+            api_key: draftAuthMode === "none" ? undefined : draftApiKey.trim() || undefined,
+            auth_mode: draftAuthMode,
+            is_local: draftIsLocal,
+          });
       setDiscoveredCandidates(res.models);
       const existingIds = new Set(draftModels.map((m) => m.id));
       const initialSelected = new Set(
@@ -739,9 +927,6 @@ function ProviderDetailEditor({
       setSelectedCandidateIds(initialSelected);
       setDiscoverFilter("");
       setDiscoverDialogOpen(true);
-      if (activeProvider && !creatingNew) {
-        await onProvidersChanged();
-      }
     } catch (err) {
       setLastFailedAction("discover");
       setSaveError(
@@ -777,17 +962,21 @@ function ProviderDetailEditor({
     async (modelId: string) => {
       setModelProbes((prev) => ({ ...prev, [modelId]: { status: "testing" } }));
       try {
-        const res =
-          activeProvider && !creatingNew
-            ? await api.probeGatewayProvider(activeProvider.id, modelId)
-            : await api.probeGatewayDraft({
-                protocol: draftProtocol,
-                base_url: draftBaseUrl.trim(),
-                api_key: draftAuthMode === "none" ? undefined : draftApiKey.trim() || undefined,
-                auth_mode: draftAuthMode,
-                model: modelId,
-                is_local: draftIsLocal,
-              });
+        const canUseDraft =
+          creatingNew ||
+          !activeProvider ||
+          (hasUnsavedConnectionEdits &&
+            (draftAuthMode === "none" || Boolean(draftApiKey.trim()) || clearApiKey));
+        const res = !canUseDraft
+          ? await api.probeGatewayProvider(activeProvider.id, modelId)
+          : await api.probeGatewayDraft({
+              protocol: draftProtocol,
+              base_url: draftBaseUrl.trim(),
+              api_key: draftAuthMode === "none" ? undefined : draftApiKey.trim() || undefined,
+              auth_mode: draftAuthMode,
+              model: modelId,
+              is_local: draftIsLocal,
+            });
         if (res.ok) {
           setModelProbes((prev) => ({
             ...prev,
@@ -812,12 +1001,14 @@ function ProviderDetailEditor({
     },
     [
       activeProvider,
+      clearApiKey,
       creatingNew,
       draftApiKey,
       draftAuthMode,
       draftBaseUrl,
       draftIsLocal,
       draftProtocol,
+      hasUnsavedConnectionEdits,
       t,
     ],
   );
@@ -934,9 +1125,20 @@ function ProviderDetailEditor({
           <h2 className="min-w-0 truncate text-[length:var(--tone-text-base)] font-semibold text-[var(--tone-ink)]">
             {draftName || t("fabric.catalog.custom")}
           </h2>
-          {providerLatencyMs !== null && (
-            <ProbePulseIndicator status="ok" latencyMs={providerLatencyMs} className="shrink-0" />
+          {isDirty && (
+            <span className="inline-flex shrink-0 items-center gap-1.5 text-[length:var(--tone-text-xs)] text-[var(--tone-warning)]">
+              <span
+                className="h-1.5 w-1.5 rounded-full bg-[var(--tone-warning)]"
+                aria-hidden="true"
+              />
+              {tOps("ops.settings.providers.unsavedBadge")}
+            </span>
           )}
+          {activeProvider?.health_status === "unhealthy" ? (
+            <ProbePulseIndicator status="error" className="shrink-0" />
+          ) : providerLatencyMs !== null ? (
+            <ProbePulseIndicator status="ok" latencyMs={providerLatencyMs} className="shrink-0" />
+          ) : null}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -962,6 +1164,14 @@ function ProviderDetailEditor({
           )}
         </div>
       </div>
+
+      {activeProvider?.health_status === "unhealthy" && activeProvider.last_probe_error && (
+        <ToneCallout tone="warning" title={null} locale={toneLocale}>
+          {tOps("ops.settings.providers.lastProbeError", {
+            error: activeProvider.last_probe_error,
+          })}
+        </ToneCallout>
+      )}
 
       {saveError && (
         <ToneAlert
@@ -1042,14 +1252,28 @@ function ProviderDetailEditor({
         </ToneField>
       </div>
 
-      {/* Base URL (conditional Anthropic /v1 guard only) */}
+      {/* Base URL + live computed endpoint preview & conditional Anthropic /v1 guard */}
       <ToneField
         controlId="gw-base-url"
         label={t("settings.providers.baseUrl")}
         required
         description={
-          endpointPreview.anthropicTrailingV1Warning ? (
-            <span className="text-[var(--tone-warning)]">{t("fabric.setup.anthropicV1Hint")}</span>
+          endpointPreview.url || endpointPreview.anthropicTrailingV1Warning ? (
+            <span className="flex flex-col gap-0.5">
+              {endpointPreview.url && (
+                <span className="truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                  {t("fabric.setup.endpointPreview", {
+                    method: endpointPreview.method,
+                    url: endpointPreview.url,
+                  })}
+                </span>
+              )}
+              {endpointPreview.anthropicTrailingV1Warning && (
+                <span className="text-[var(--tone-warning)]">
+                  {t("fabric.setup.anthropicV1Hint")}
+                </span>
+              )}
+            </span>
           ) : undefined
         }
       >
@@ -1106,6 +1330,9 @@ function ProviderDetailEditor({
             size="sm"
             type="password"
             togglePassword
+            autoComplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
             value={draftApiKey}
             onChange={(e) => {
               setDraftApiKey(e.target.value);
@@ -1114,10 +1341,16 @@ function ProviderDetailEditor({
             onKeyDown={handleCoreInputKeyDown}
             onPaste={(e) => {
               const raw = e.clipboardData?.getData("text") ?? "";
-              if (raw.includes("\n") || /^curl\s+/i.test(raw.trim())) {
+              const trimmed = raw.trim();
+              const isStructured =
+                raw.includes("\n") ||
+                /^curl\s+/i.test(trimmed) ||
+                (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
+                /^(export\s+)?[A-Z0-9_]{3,}\s*=/m.test(trimmed);
+              if (isStructured && shouldCallParsePaste(raw)) {
                 e.preventDefault();
                 const extracted = extractLocalApiKeyFromPaste(raw);
-                setDraftApiKey(extracted ?? raw.trim());
+                setDraftApiKey(extracted ?? trimmed);
                 void handleSmartPasteKey(raw);
               }
             }}
@@ -1352,6 +1585,12 @@ function ProviderDetailEditor({
               </ToneButton>
             </div>
 
+            {initialHeaderKeys.length > 0 && (
+              <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
+                {tOps("ops.settings.providers.maskedHeaderHint")}
+              </p>
+            )}
+
             {draftHeaders.map((row) => (
               <div key={row.id} className="grid grid-cols-12 items-center gap-2">
                 <div className="col-span-5">
@@ -1390,7 +1629,14 @@ function ProviderDetailEditor({
                     size="icon-sm"
                     className="tone-touch-target"
                     aria-label={`${toneLocale === "zh" ? "移出请求头" : "Remove header"} ${row.key || ""}`.trim()}
-                    onClick={() => setDraftHeaders((prev) => prev.filter((r) => r.id !== row.id))}
+                    onClick={() => {
+                      if (row.key.trim() && initialHeaderKeys.includes(row.key.trim())) {
+                        setRemovedHeaderKeys((prev) =>
+                          prev.includes(row.key.trim()) ? prev : [...prev, row.key.trim()],
+                        );
+                      }
+                      setDraftHeaders((prev) => prev.filter((r) => r.id !== row.id));
+                    }}
                   >
                     <X className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
                   </ToneButton>

@@ -66,6 +66,7 @@ export function TonePromptComposer({
   attachments = [],
   onAddAttachment,
   onRemoveAttachment,
+  onPasteFiles,
   slashCommands = [],
   mentionCandidates = [],
   onSelectSlashCommand,
@@ -76,6 +77,8 @@ export function TonePromptComposer({
   modelParams,
   onModelParamsChange,
   contextPercent = 34,
+  contextLabel,
+  showContext = true,
   stickyKeyboard = true,
   locale: localeProp,
   className = "",
@@ -91,6 +94,7 @@ export function TonePromptComposer({
   attachments?: ReadonlyArray<TonePromptAttachment>;
   onAddAttachment?: () => void;
   onRemoveAttachment?: (id: string) => void;
+  onPasteFiles?: (files: File[]) => void;
   slashCommands?: ReadonlyArray<ToneSlashCommand>;
   mentionCandidates?: ReadonlyArray<ToneMentionChip>;
   onSelectSlashCommand?: (command: ToneSlashCommand) => void;
@@ -101,6 +105,8 @@ export function TonePromptComposer({
   modelParams?: ToneModelParams;
   onModelParamsChange?: (next: ToneModelParams) => void;
   contextPercent?: number;
+  contextLabel?: string;
+  showContext?: boolean;
   stickyKeyboard?: boolean;
   locale?: ToneLocale;
   className?: string;
@@ -212,7 +218,8 @@ export function TonePromptComposer({
   useModalStack(Boolean(activeTrigger), dismissActiveTrigger, "floating");
 
   const activeOptionId = activeTrigger ? `${listboxId}-opt-${activeMenuIdx}` : undefined;
-  const canSend = streaming ? Boolean(onStop) : value.trim().length > 0 || attachments.length > 0;
+  const hasPayload = value.trim().length > 0 || attachments.length > 0 || mentions.length > 0;
+  const canSend = streaming ? Boolean(onStop) : hasPayload;
 
   return (
     <div
@@ -467,6 +474,14 @@ export function TonePromptComposer({
         onSelect={(e) => {
           setCaretPos(e.currentTarget.selectionStart ?? e.currentTarget.value.length);
         }}
+        onPaste={(e) => {
+          if (!onPasteFiles) return;
+          const items = Array.from(e.clipboardData?.files ?? []);
+          if (items.length > 0) {
+            e.preventDefault();
+            onPasteFiles(items);
+          }
+        }}
         onKeyDown={(e) => {
           if (isImeComposing(e)) return;
           if (activeTrigger) {
@@ -495,7 +510,7 @@ export function TonePromptComposer({
           }
           if (e.key === "Enter" && !e.shiftKey) {
             e.preventDefault();
-            if (!streaming && (value.trim() || attachments.length > 0)) onSubmit();
+            if (!streaming && hasPayload) onSubmit();
           }
         }}
         placeholder={resolvedPlaceholder}
@@ -503,8 +518,8 @@ export function TonePromptComposer({
         className="tone-input-focus tone-scrollbar tone-field-autosize max-h-[200px] min-h-[44px] w-full resize-none overflow-y-auto bg-transparent text-[16px] leading-relaxed text-[var(--tone-ink)] outline-none placeholder:text-[var(--tone-ink-faint)] sm:text-[length:var(--tone-text-base)]"
       />
 
-      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 pt-1">
-        <div className="flex items-center gap-2">
+      <div className="mt-2 flex items-center justify-between gap-2 pt-1">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
           {onAddAttachment && (
             <ToneButton
               variant="ghost"
@@ -512,36 +527,56 @@ export function TonePromptComposer({
               onClick={onAddAttachment}
               aria-label={isZh ? "添加附件" : "Add attachment"}
               title={isZh ? "添加附件" : "Add attachment"}
+              className="shrink-0"
             >
               <Paperclip size={14} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
             </ToneButton>
           )}
           {models && model && onModelChange && (
-            <ToneModelSwitcher
-              size="sm"
-              side="top"
-              models={models}
-              value={model}
-              onValueChange={onModelChange}
-              params={modelParams}
-              onParamsChange={onModelParamsChange}
-              locale={locale}
-              ariaLabel={isZh ? "选择模型" : "Select model"}
-            />
+            <div className="min-w-0 max-w-[180px] sm:max-w-[260px]">
+              <ToneModelSwitcher
+                size="sm"
+                side="top"
+                models={models}
+                value={model}
+                onValueChange={onModelChange}
+                params={modelParams}
+                onParamsChange={onModelParamsChange}
+                locale={locale}
+                ariaLabel={isZh ? "选择模型" : "Select model"}
+              />
+            </div>
           )}
-          <span
-            title={isZh ? `上下文 ${clampedCtx}%` : `Context ${clampedCtx}%`}
-            className="tone-tabular inline-flex items-center gap-1.5 rounded-[var(--tone-radius-sm)] px-2 py-1 text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink-muted)]"
-          >
-            <ToneProgressRing
-              value={clampedCtx}
-              size="xs"
-              tone={clampedCtx > 80 ? "warning" : "accent"}
-              label={isZh ? `上下文 ${clampedCtx}%` : `Context ${clampedCtx}%`}
-              locale={locale}
-            />
-            <span>{clampedCtx}%</span>
-          </span>
+          {showContext && (
+            <span
+              title={
+                contextLabel
+                  ? `${contextLabel} ${clampedCtx}%`
+                  : isZh
+                    ? `上下文 ${clampedCtx}%`
+                    : `Context ${clampedCtx}%`
+              }
+              className="tone-tabular inline-flex shrink-0 items-center gap-1.5 rounded-[var(--tone-radius-sm)] px-1.5 py-1 text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink-muted)] sm:px-2"
+            >
+              <ToneProgressRing
+                value={clampedCtx}
+                size="xs"
+                tone={clampedCtx > 80 ? "warning" : "accent"}
+                label={
+                  contextLabel
+                    ? `${contextLabel} ${clampedCtx}%`
+                    : isZh
+                      ? `上下文 ${clampedCtx}%`
+                      : `Context ${clampedCtx}%`
+                }
+                locale={locale}
+              />
+              <span className="hidden sm:inline">
+                {contextLabel ? `${contextLabel} ${clampedCtx}%` : `${clampedCtx}%`}
+              </span>
+              <span className="sm:hidden">{clampedCtx}%</span>
+            </span>
+          )}
         </div>
 
         <ToneButton
@@ -550,6 +585,7 @@ export function TonePromptComposer({
           onClick={streaming ? onStop : onSubmit}
           disabled={!canSend}
           aria-label={streaming ? (isZh ? "停止" : "Stop") : isZh ? "发送" : "Send"}
+          className="shrink-0"
         >
           <AnimatePresence mode="popLayout" initial={false}>
             {streaming ? (

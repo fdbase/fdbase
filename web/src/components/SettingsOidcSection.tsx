@@ -1,17 +1,21 @@
-import { Plus, Trash2 } from "lucide-react";
-import { type KeyboardEvent, useEffect, useState } from "react";
+import { Pencil, Plus, Trash2 } from "lucide-react";
+import { type KeyboardEvent, useEffect, useMemo, useState } from "react";
 
 import { api } from "@/api";
 import { ToneSettingsSection } from "@/components/tone/settings-section";
 import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
+import { ToneCheckbox } from "@/components/ui/checkbox";
 import { ToneConfirmDialog } from "@/components/ui/confirm-dialog";
+import { ToneCopyButton } from "@/components/ui/copy-button";
 import { ToneDialog } from "@/components/ui/dialog";
 import { ToneField } from "@/components/ui/field";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { ToneListCell } from "@/components/ui/list-cell";
+import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
+import { ToneSpinner } from "@/components/ui/spinner";
 import { ToneSwitch } from "@/components/ui/switch";
 import { toneToast } from "@/components/ui/toaster";
 import { useOpsT } from "@/lib/api-ops";
@@ -22,13 +26,35 @@ export interface SettingsOidcSectionProps {
   refreshTick?: number;
 }
 
+const SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,62}$/;
+
+function buildOidcCallbackUrl(slug: string): string {
+  const safeSlug = encodeURIComponent(slug.trim() || "<slug>");
+  if (typeof window === "undefined") {
+    return `http://127.0.0.1:8080/api/v1/auth/oidc/${safeSlug}/callback`;
+  }
+  return `${window.location.origin}/api/v1/auth/oidc/${safeSlug}/callback`;
+}
+
+function isValidHttpUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    return (parsed.protocol === "https:" || parsed.protocol === "http:") && Boolean(parsed.host);
+  } catch {
+    return false;
+  }
+}
+
 export function SettingsOidcSection({ refreshTick = 0 }: SettingsOidcSectionProps) {
   const { toneLocale, t } = useI18n();
   const tOps = useOpsT();
 
   const [oidcProviders, setOidcProviders] = useState<OIDCProviderItem[]>([]);
+  const [loadedTick, setLoadedTick] = useState(-1);
+  const loading = loadedTick !== refreshTick;
   const [error, setError] = useState<string | null>(null);
   const [oidcDialogOpen, setOidcDialogOpen] = useState(false);
+  const [editingProvider, setEditingProvider] = useState<OIDCProviderItem | null>(null);
   const [savingOidc, setSavingOidc] = useState(false);
   const [oidcFormError, setOidcFormError] = useState<string | null>(null);
   const [oidcSlug, setOidcSlug] = useState("");
@@ -36,14 +62,27 @@ export function SettingsOidcSection({ refreshTick = 0 }: SettingsOidcSectionProp
   const [oidcIssuerUrl, setOidcIssuerUrl] = useState("");
   const [oidcClientId, setOidcClientId] = useState("");
   const [oidcClientSecret, setOidcClientSecret] = useState("");
+  const [oidcClearSecret, setOidcClearSecret] = useState(false);
+  const [oidcScopes, setOidcScopes] = useState("openid profile email");
+  const [oidcDefaultRole, setOidcDefaultRole] = useState("member");
   const [oidcAutoProvision, setOidcAutoProvision] = useState(true);
   const [oidcEnabled, setOidcEnabled] = useState(true);
   const [togglingOidcSlug, setTogglingOidcSlug] = useState<string | null>(null);
   const [deleteOidcTarget, setDeleteOidcTarget] = useState<OIDCProviderItem | null>(null);
   const [deletingOidc, setDeletingOidc] = useState(false);
 
+  const defaultRoleOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
+    () => [
+      { value: "member", label: tOps("ops.settings.team.role.member") },
+      { value: "fde", label: tOps("ops.settings.team.role.fde") },
+      { value: "admin", label: tOps("ops.settings.team.role.admin") },
+    ],
+    [tOps],
+  );
+
   useEffect(() => {
     let active = true;
+    const tick = refreshTick;
     api
       .listPublicOIDCProviders(true)
       .then((list) => {
@@ -56,6 +95,9 @@ export function SettingsOidcSection({ refreshTick = 0 }: SettingsOidcSectionProp
         if (active) {
           setError(err instanceof Error ? err.message : String(err));
         }
+      })
+      .finally(() => {
+        if (active) setLoadedTick(tick);
       });
     return () => {
       active = false;
@@ -63,20 +105,44 @@ export function SettingsOidcSection({ refreshTick = 0 }: SettingsOidcSectionProp
   }, [refreshTick]);
 
   function openNewOidcDialog() {
+    setEditingProvider(null);
     setOidcFormError(null);
     setOidcSlug("");
     setOidcDisplayName("");
     setOidcIssuerUrl("");
     setOidcClientId("");
     setOidcClientSecret("");
+    setOidcClearSecret(false);
+    setOidcScopes("openid profile email");
+    setOidcDefaultRole("member");
     setOidcAutoProvision(true);
     setOidcEnabled(true);
     setOidcDialogOpen(true);
   }
 
+  function openEditOidcDialog(provider: OIDCProviderItem) {
+    setEditingProvider(provider);
+    setOidcFormError(null);
+    setOidcSlug(provider.slug);
+    setOidcDisplayName(provider.display_name || provider.slug);
+    setOidcIssuerUrl(provider.issuer_url || "");
+    setOidcClientId(provider.client_id || "");
+    setOidcClientSecret("");
+    setOidcClearSecret(false);
+    setOidcScopes(
+      provider.scopes && provider.scopes.length > 0
+        ? provider.scopes.join(" ")
+        : "openid profile email",
+    );
+    setOidcDefaultRole(provider.default_role || "member");
+    setOidcAutoProvision(Boolean(provider.auto_provision));
+    setOidcEnabled(provider.enabled);
+    setOidcDialogOpen(true);
+  }
+
   async function handleSaveOidc() {
     if (savingOidc) return;
-    const slug = oidcSlug.trim();
+    const slug = oidcSlug.trim().toLowerCase();
     const displayName = oidcDisplayName.trim();
     const issuerUrl = oidcIssuerUrl.trim();
     const clientId = oidcClientId.trim();
@@ -84,6 +150,19 @@ export function SettingsOidcSection({ refreshTick = 0 }: SettingsOidcSectionProp
       setOidcFormError(t("settings.ops.oidc.requiredError"));
       return;
     }
+    if (!SLUG_RE.test(slug)) {
+      setOidcFormError(tOps("ops.settings.oidc.invalidSlug"));
+      return;
+    }
+    if (!isValidHttpUrl(issuerUrl)) {
+      setOidcFormError(tOps("ops.settings.oidc.invalidIssuer"));
+      return;
+    }
+
+    const parsedScopes = oidcScopes
+      .split(/[\s,]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
 
     setSavingOidc(true);
     setOidcFormError(null);
@@ -93,7 +172,13 @@ export function SettingsOidcSection({ refreshTick = 0 }: SettingsOidcSectionProp
         display_name: displayName,
         issuer_url: issuerUrl,
         client_id: clientId,
-        ...(oidcClientSecret.trim() ? { client_secret: oidcClientSecret.trim() } : {}),
+        ...(oidcClearSecret
+          ? { clear_client_secret: true }
+          : oidcClientSecret.trim()
+            ? { client_secret: oidcClientSecret.trim() }
+            : {}),
+        ...(parsedScopes.length > 0 ? { scopes: parsedScopes } : {}),
+        default_role: oidcDefaultRole,
         auto_provision: oidcAutoProvision,
         enabled: oidcEnabled,
       });
@@ -102,6 +187,7 @@ export function SettingsOidcSection({ refreshTick = 0 }: SettingsOidcSectionProp
         return exists ? prev.map((p) => (p.slug === saved.slug ? saved : p)) : [saved, ...prev];
       });
       setOidcClientSecret("");
+      setOidcClearSecret(false);
       setOidcDialogOpen(false);
       toneToast.success(t("settings.ops.oidc.savedToast", { name: saved.display_name }));
     } catch (err) {
@@ -121,6 +207,7 @@ export function SettingsOidcSection({ refreshTick = 0 }: SettingsOidcSectionProp
         display_name: provider.display_name,
         issuer_url: provider.issuer_url || "",
         client_id: provider.client_id || "",
+        scopes: provider.scopes && provider.scopes.length > 0 ? provider.scopes : undefined,
         auto_provision: provider.auto_provision ?? false,
         default_role: provider.default_role,
         enabled: !provider.enabled,
@@ -162,6 +249,8 @@ export function SettingsOidcSection({ refreshTick = 0 }: SettingsOidcSectionProp
     }
   }
 
+  const dialogCallbackUrl = useMemo(() => buildOidcCallbackUrl(oidcSlug), [oidcSlug]);
+
   return (
     <>
       <ToneSettingsSection
@@ -184,71 +273,110 @@ export function SettingsOidcSection({ refreshTick = 0 }: SettingsOidcSectionProp
             </ToneAlert>
           </div>
         )}
-        {oidcProviders.length === 0 ? (
+        {loading && oidcProviders.length === 0 ? (
+          <div className="flex min-h-[100px] items-center justify-center">
+            <ToneSpinner size="sm" label={t("common.loading")} />
+          </div>
+        ) : oidcProviders.length === 0 ? (
           <p className="px-5 py-5 text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
             {t("settings.ops.oidc.empty")}
           </p>
         ) : (
           <div className="divide-y divide-[var(--tone-border-subtle)]">
-            {oidcProviders.map((provider) => (
-              <ToneListCell
-                key={provider.slug}
-                showChevron={false}
-                title={
-                  <span className="inline-flex flex-wrap items-center gap-2">
-                    <span className="text-[length:var(--tone-text-caption)] font-semibold text-[var(--tone-ink)]">
-                      {provider.display_name}
-                    </span>
-                    <ToneBadge tone={provider.enabled ? "success" : "neutral"}>
-                      {provider.enabled ? t("common.enabled") : t("common.disabled")}
-                    </ToneBadge>
-                    <span className="font-mono text-[length:var(--tone-text-xs)] font-normal text-[var(--tone-ink-muted)]">
-                      {provider.slug}
-                      {provider.auto_provision
-                        ? ` · ${t("settings.ops.oidc.autoProvisionBadge")}`
-                        : ""}
-                    </span>
-                  </span>
-                }
-                description={
-                  provider.issuer_url || provider.client_id ? (
-                    <span className="font-mono text-[length:var(--tone-text-xs)]">
-                      {provider.issuer_url}
-                      {provider.client_id ? ` · client_id: ${provider.client_id}` : ""}
-                    </span>
-                  ) : undefined
-                }
-                trailing={
-                  <span className="inline-flex items-center gap-2">
-                    <ToneSwitch
-                      tone="primary"
-                      checked={provider.enabled}
-                      disabled={togglingOidcSlug === provider.slug}
-                      aria-label={
-                        provider.enabled
-                          ? tOps("ops.settings.ops.disableBtn")
-                          : tOps("ops.settings.ops.enableBtn")
-                      }
-                      onCheckedChange={() => void handleToggleOidc(provider)}
+            {oidcProviders.map((provider) => {
+              const callbackUrl = buildOidcCallbackUrl(provider.slug);
+              return (
+                <div key={provider.slug} className="space-y-2 px-5 py-3">
+                  <ToneListCell
+                    showChevron={false}
+                    className="px-0 py-0"
+                    title={
+                      <span className="inline-flex flex-wrap items-center gap-2">
+                        <span className="text-[length:var(--tone-text-caption)] font-semibold text-[var(--tone-ink)]">
+                          {provider.display_name}
+                        </span>
+                        <ToneBadge tone={provider.enabled ? "success" : "neutral"}>
+                          {provider.enabled ? t("common.enabled") : t("common.disabled")}
+                        </ToneBadge>
+                        {provider.has_client_secret && (
+                          <ToneBadge tone="neutral">
+                            {t("settings.ops.oidc.secretConfigured")}
+                          </ToneBadge>
+                        )}
+                        <span className="font-mono text-[length:var(--tone-text-xs)] font-normal text-[var(--tone-ink-muted)]">
+                          {provider.slug}
+                          {provider.auto_provision
+                            ? ` · ${t("settings.ops.oidc.autoProvisionBadge")}`
+                            : ""}
+                        </span>
+                      </span>
+                    }
+                    description={
+                      provider.issuer_url || provider.client_id ? (
+                        <span className="font-mono text-[length:var(--tone-text-xs)]">
+                          {provider.issuer_url}
+                          {provider.client_id ? ` · client_id: ${provider.client_id}` : ""}
+                        </span>
+                      ) : undefined
+                    }
+                    trailing={
+                      <span className="inline-flex items-center gap-1.5">
+                        <ToneSwitch
+                          tone="primary"
+                          checked={provider.enabled}
+                          disabled={togglingOidcSlug === provider.slug}
+                          aria-label={
+                            provider.enabled
+                              ? tOps("ops.settings.ops.disableBtn")
+                              : tOps("ops.settings.ops.enableBtn")
+                          }
+                          onCheckedChange={() => void handleToggleOidc(provider)}
+                          locale={toneLocale}
+                        />
+                        <ToneButton
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label={`${tOps("ops.settings.oidc.editBtn")} ${provider.display_name}`}
+                          className="tone-touch-target text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
+                          onClick={() => openEditOidcDialog(provider)}
+                        >
+                          <Pencil
+                            className="h-3.5 w-3.5"
+                            strokeWidth={TONE_ICON_STROKE}
+                            absoluteStrokeWidth
+                          />
+                        </ToneButton>
+                        <ToneButton
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label={`${t("common.delete")} ${provider.display_name}`}
+                          className="tone-touch-target text-[var(--tone-ink-muted)] hover:bg-[var(--tone-danger-soft)] hover:text-[var(--tone-danger-ink)]"
+                          onClick={() => setDeleteOidcTarget(provider)}
+                        >
+                          <Trash2
+                            className="h-3.5 w-3.5"
+                            strokeWidth={TONE_ICON_STROKE}
+                            absoluteStrokeWidth
+                          />
+                        </ToneButton>
+                      </span>
+                    }
+                  />
+                  <div className="flex items-center justify-between gap-2 rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] px-3 py-1.5">
+                    <code className="min-w-0 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
+                      {callbackUrl}
+                    </code>
+                    <ToneCopyButton
+                      value={callbackUrl}
+                      label={tOps("ops.settings.oidc.callbackUrl")}
+                      copiedLabel={t("settings.ops.copied")}
+                      size="sm"
                       locale={toneLocale}
                     />
-                    <ToneButton
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label={`${t("common.delete")} ${provider.display_name}`}
-                      className="tone-touch-target text-[var(--tone-ink-muted)] hover:bg-[var(--tone-danger-soft)] hover:text-[var(--tone-danger-ink)]"
-                      onClick={() => setDeleteOidcTarget(provider)}
-                    >
-                      <Trash2
-                        className="h-3.5 w-3.5"
-                        strokeWidth={TONE_ICON_STROKE}
-                        absoluteStrokeWidth
-                      />
-                    </ToneButton>
-                  </span>
-                }
-              />
-            ))}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
       </ToneSettingsSection>
@@ -259,8 +387,11 @@ export function SettingsOidcSection({ refreshTick = 0 }: SettingsOidcSectionProp
           if (!savingOidc) setOidcDialogOpen(false);
         }}
         closeDisabled={savingOidc}
-        title={t("settings.ops.oidc.addBtn")}
+        title={
+          editingProvider ? tOps("ops.settings.oidc.editTitle") : t("settings.ops.oidc.addBtn")
+        }
         maxWidth="md"
+        locale={toneLocale}
         footer={
           <>
             <ToneButton
@@ -289,6 +420,7 @@ export function SettingsOidcSection({ refreshTick = 0 }: SettingsOidcSectionProp
               <ToneInput
                 id="oidc-slug"
                 value={oidcSlug}
+                disabled={editingProvider !== null}
                 onChange={(e) => {
                   setOidcSlug(e.target.value);
                   if (oidcFormError) setOidcFormError(null);
@@ -315,6 +447,24 @@ export function SettingsOidcSection({ refreshTick = 0 }: SettingsOidcSectionProp
               />
             </ToneField>
           </div>
+
+          <ToneField
+            label={tOps("ops.settings.oidc.callbackUrl")}
+            description={tOps("ops.settings.oidc.callbackHint")}
+          >
+            <div className="flex items-center justify-between gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3 py-2">
+              <code className="min-w-0 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink)]">
+                {dialogCallbackUrl}
+              </code>
+              <ToneCopyButton
+                value={dialogCallbackUrl}
+                label={t("settings.ops.copy")}
+                copiedLabel={t("settings.ops.copied")}
+                size="sm"
+                locale={toneLocale}
+              />
+            </div>
+          </ToneField>
 
           <ToneField controlId="oidc-issuer" label={t("settings.ops.oidc.issuerUrl")} required>
             <ToneInput
@@ -352,11 +502,51 @@ export function SettingsOidcSection({ refreshTick = 0 }: SettingsOidcSectionProp
                 id="oidc-client-secret"
                 type="password"
                 togglePassword
+                autoComplete="off"
+                disabled={oidcClearSecret}
                 value={oidcClientSecret}
                 onChange={(e) => setOidcClientSecret(e.target.value)}
                 onKeyDown={handleOidcKeyDown}
                 placeholder={t("settings.ops.oidc.clientSecretPlaceholder")}
                 className="font-mono"
+              />
+            </ToneField>
+          </div>
+
+          {editingProvider?.has_client_secret && (
+            <ToneCheckbox
+              checked={oidcClearSecret}
+              onCheckedChange={(checked) => {
+                setOidcClearSecret(checked);
+                if (checked) setOidcClientSecret("");
+              }}
+              label={tOps("ops.settings.oidc.clearSecret")}
+              locale={toneLocale}
+            />
+          )}
+
+          <div className="grid gap-4 sm:grid-cols-2">
+            <ToneField
+              controlId="oidc-scopes"
+              label={tOps("ops.settings.oidc.scopes")}
+              optionalLabel={t("common.optional")}
+            >
+              <ToneInput
+                id="oidc-scopes"
+                value={oidcScopes}
+                onChange={(e) => setOidcScopes(e.target.value)}
+                onKeyDown={handleOidcKeyDown}
+                placeholder={tOps("ops.settings.oidc.scopesPlaceholder")}
+                className="font-mono"
+              />
+            </ToneField>
+            <ToneField controlId="oidc-default-role" label={tOps("ops.settings.oidc.defaultRole")}>
+              <ToneSelect
+                id="oidc-default-role"
+                value={oidcDefaultRole}
+                onValueChange={setOidcDefaultRole}
+                options={defaultRoleOptions}
+                aria-label={tOps("ops.settings.oidc.defaultRole")}
               />
             </ToneField>
           </div>

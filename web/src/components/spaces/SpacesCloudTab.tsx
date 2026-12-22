@@ -774,6 +774,7 @@ export function SpacesCloudTab({
         closeDisabled={mounting}
         title={t("vault.cloud.dialog.title")}
         maxWidth="md"
+        locale={toneLocale}
         footer={
           <>
             <ToneButton
@@ -808,7 +809,11 @@ export function SpacesCloudTab({
               <ToneInput
                 id="cloud-store-name"
                 value={storeName}
-                onChange={(e) => setStoreName(e.target.value)}
+                error={Boolean(mountError && !storeName.trim())}
+                onChange={(e) => {
+                  setStoreName(e.target.value);
+                  if (mountError) setMountError(null);
+                }}
                 onKeyDown={handleMountInputKeyDown}
                 placeholder={t("vault.cloud.dialog.namePlaceholder")}
               />
@@ -830,12 +835,16 @@ export function SpacesCloudTab({
           {storeProvider === "s3" ? (
             <div className="space-y-1.5">
               <ToneLabel htmlFor="cloud-s3-bucket" required>
-                Bucket
+                {t("vault.cloud.dialog.s3Bucket")}
               </ToneLabel>
               <ToneInput
                 id="cloud-s3-bucket"
                 value={s3Bucket}
-                onChange={(e) => setS3Bucket(e.target.value)}
+                error={Boolean(mountError && !s3Bucket.trim() && !storeRootRef.trim())}
+                onChange={(e) => {
+                  setS3Bucket(e.target.value);
+                  if (mountError) setMountError(null);
+                }}
                 onKeyDown={handleMountInputKeyDown}
                 placeholder="bucket"
                 className="font-mono"
@@ -844,12 +853,16 @@ export function SpacesCloudTab({
           ) : storeProvider === "webdav" ? (
             <div className="space-y-1.5">
               <ToneLabel htmlFor="cloud-webdav-url" required>
-                WebDAV URL
+                {t("vault.cloud.dialog.webdavUrl")}
               </ToneLabel>
               <ToneInput
                 id="cloud-webdav-url"
                 value={webdavBaseUrl}
-                onChange={(e) => setWebdavBaseUrl(e.target.value)}
+                error={Boolean(mountError && !webdavBaseUrl.trim() && !storeRootRef.trim())}
+                onChange={(e) => {
+                  setWebdavBaseUrl(e.target.value);
+                  if (mountError) setMountError(null);
+                }}
                 onKeyDown={handleMountInputKeyDown}
                 placeholder="https://nas.internal/dav"
                 className="font-mono"
@@ -863,7 +876,11 @@ export function SpacesCloudTab({
               <ToneInput
                 id="cloud-store-root"
                 value={storeRootRef}
-                onChange={(e) => setStoreRootRef(e.target.value)}
+                error={Boolean(mountError && !storeRootRef.trim() && !oauthRootFolderId.trim())}
+                onChange={(e) => {
+                  setStoreRootRef(e.target.value);
+                  if (mountError) setMountError(null);
+                }}
                 onKeyDown={handleMountInputKeyDown}
                 placeholder={t("vault.cloud.dialog.rootRefPlaceholder")}
                 className="font-mono"
@@ -919,7 +936,7 @@ export function SpacesCloudTab({
                       onChange={(e) => setS3Endpoint(e.target.value)}
                       onKeyDown={handleMountInputKeyDown}
                       placeholder="https://s3.us-east-1.amazonaws.com"
-                      aria-label="S3 Endpoint"
+                      aria-label={t("vault.cloud.dialog.s3Endpoint")}
                       className="font-mono"
                     />
                     <ToneInput
@@ -927,7 +944,7 @@ export function SpacesCloudTab({
                       onChange={(e) => setS3Region(e.target.value)}
                       onKeyDown={handleMountInputKeyDown}
                       placeholder="us-east-1"
-                      aria-label="S3 Region"
+                      aria-label={t("vault.cloud.dialog.s3Region")}
                       className="font-mono"
                     />
                   </div>
@@ -936,17 +953,18 @@ export function SpacesCloudTab({
                       value={s3AccessKey}
                       onChange={(e) => setS3AccessKey(e.target.value)}
                       onKeyDown={handleMountInputKeyDown}
-                      placeholder="Access Key"
-                      aria-label="Access Key"
+                      placeholder={t("vault.cloud.dialog.s3AccessKey")}
+                      aria-label={t("vault.cloud.dialog.s3AccessKey")}
                       className="font-mono"
                     />
                     <ToneInput
                       type="password"
+                      togglePassword
                       value={s3SecretKey}
                       onChange={(e) => setS3SecretKey(e.target.value)}
                       onKeyDown={handleMountInputKeyDown}
-                      placeholder="Secret Key"
-                      aria-label="Secret Key"
+                      placeholder={t("vault.cloud.dialog.s3SecretKey")}
+                      aria-label={t("vault.cloud.dialog.s3SecretKey")}
                       className="font-mono"
                     />
                   </div>
@@ -957,17 +975,18 @@ export function SpacesCloudTab({
                     value={webdavUsername}
                     onChange={(e) => setWebdavUsername(e.target.value)}
                     onKeyDown={handleMountInputKeyDown}
-                    placeholder="Username"
-                    aria-label="Username"
+                    placeholder={t("vault.cloud.dialog.webdavUser")}
+                    aria-label={t("vault.cloud.dialog.webdavUser")}
                     className="font-mono"
                   />
                   <ToneInput
                     type="password"
+                    togglePassword
                     value={webdavPassword}
                     onChange={(e) => setWebdavPassword(e.target.value)}
                     onKeyDown={handleMountInputKeyDown}
-                    placeholder="Password"
-                    aria-label="Password"
+                    placeholder={t("vault.cloud.dialog.webdavPassword")}
+                    aria-label={t("vault.cloud.dialog.webdavPassword")}
                     className="font-mono"
                   />
                 </div>
@@ -984,6 +1003,7 @@ export function SpacesCloudTab({
                     />
                     <ToneInput
                       type="password"
+                      togglePassword
                       value={oauthClientSecret}
                       onChange={(e) => setOauthClientSecret(e.target.value)}
                       onKeyDown={handleMountInputKeyDown}
@@ -995,6 +1015,7 @@ export function SpacesCloudTab({
                   <div className="grid gap-3 sm:grid-cols-2">
                     <ToneInput
                       type="password"
+                      togglePassword
                       value={oauthRefreshToken}
                       onChange={(e) => setOauthRefreshToken(e.target.value)}
                       onKeyDown={handleMountInputKeyDown}
@@ -1084,10 +1105,10 @@ export function SpacesCloudTab({
           <ToneTimeline
             items={syncRuns.map((run, idx): ToneTimelineItem => ({
               id: run.id ?? `cloud-run-${idx}`,
-              title:
-                toneLocale === "zh"
-                  ? `已同步 ${run.files_synced ?? 0} 个 · 冲突 ${run.conflicts_created ?? 0} 个`
-                  : `${run.files_synced ?? 0} synced · ${run.conflicts_created ?? 0} conflicts`,
+              title: t("vault.cloud.syncRunSummary", {
+                synced: run.files_synced ?? 0,
+                conflicts: run.conflicts_created ?? 0,
+              }),
               time: "",
               badge: (
                 <ToneBadge tone={cloudStatusTone(run.status)}>

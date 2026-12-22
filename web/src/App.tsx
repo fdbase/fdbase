@@ -227,6 +227,8 @@ function useDesktopShell() {
   };
 }
 
+let explicitSignOutInFlight = false;
+
 export function App() {
   const { preference: colorMode, setPreference: setColorMode } = useToneColorMode();
   const {
@@ -325,6 +327,15 @@ export function App() {
       return false;
     }
   });
+  const [lastVaultNav, setLastVaultNav] = useState<"spaces" | "tables">(
+    initialRoute.nav === "tables" ? "tables" : "spaces",
+  );
+  const isApplePlatform = useMemo(() => {
+    if (macDesktop) return true;
+    if (desktopAppInfo?.platform) return desktopAppInfo.platform === "darwin";
+    if (typeof navigator === "undefined") return false;
+    return /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || "");
+  }, [desktopAppInfo?.platform, macDesktop]);
 
   const toggleSidebarCollapsed = useCallback(() => {
     setSidebarCollapsed((prev) => {
@@ -347,11 +358,15 @@ export function App() {
   const [newDesc, setNewDesc] = useState("");
 
   // Sync route state -> URL hash
-  const syncHash = useCallback((route: HashRoute) => {
+  const syncHash = useCallback((route: HashRoute, opts?: { replace?: boolean }) => {
     if (typeof window === "undefined") return;
     const nextHash = serializeHashRoute(route);
     if (window.location.hash !== nextHash) {
-      window.history.pushState(null, "", nextHash);
+      if (opts?.replace) {
+        window.history.replaceState(null, "", nextHash);
+      } else {
+        window.history.pushState(null, "", nextHash);
+      }
     }
   }, []);
 
@@ -368,6 +383,9 @@ export function App() {
       const nextSpace = opts?.spaceSlug ?? selectedSpaceSlug;
       if (opts?.spaceSlug) setSelectedSpaceSlug(opts.spaceSlug);
       setActiveNav(nav);
+      if (nav === "spaces" || nav === "tables") {
+        setLastVaultNav(nav);
+      }
       if (nav === "spaces") {
         setVaultTargetFile(opts?.target ?? null);
         setRouteTargetId(null);
@@ -556,13 +574,20 @@ export function App() {
         items: spaces.map((space) => ({
           id: space.slug,
           label: space.name,
-          icon: (
+          icon: sidebarCollapsed ? (
+            <span
+              aria-hidden="true"
+              className="inline-flex h-5 w-5 items-center justify-center rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink)]"
+            >
+              {(space.name || space.slug).trim().slice(0, 1).toUpperCase()}
+            </span>
+          ) : (
             <FolderKanban className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
           ),
         })),
       },
     ],
-    [spaces],
+    [sidebarCollapsed, spaces],
   );
 
   const mobileBottomTabItems = useMemo<ReadonlyArray<ToneBottomTabItem>>(
@@ -631,6 +656,8 @@ export function App() {
 
   const handleAuthRevoked = useCallback(() => {
     if (authDisabled) return;
+    toneToast.dismiss();
+    if (explicitSignOutInFlight) return;
     setAuth(null);
     setRevokedNotice(true);
     setGate("login");
@@ -904,6 +931,8 @@ export function App() {
   }, [apiError, gate, refreshWorkspace]);
 
   const handleSignOut = useCallback(async () => {
+    explicitSignOutInFlight = true;
+    toneToast.dismiss();
     try {
       await api.logout();
     } catch {
@@ -914,6 +943,9 @@ export function App() {
     setRevokedNotice(false);
     setGate("login");
     broadcastAuthRevoked();
+    window.setTimeout(() => {
+      explicitSignOutInFlight = false;
+    }, 500);
   }, []);
 
   const handleSettingsSignOut = useCallback(() => {
@@ -975,11 +1007,10 @@ export function App() {
   }
 
   const globalShortcuts = useMemo(() => {
-    const isZh = toneLocale === "zh";
-    const generalGroup = isZh ? "全局" : "Global";
+    const generalGroup = t("shortcuts.group.global");
     const hubGroup = t("nav.hub");
     const approvalsGroup = t("nav.approvals");
-    const editorGroup = isZh ? "编辑与协作" : "Editing & Collab";
+    const editorGroup = t("shortcuts.group.editing");
     return [
       {
         id: "global-command-palette",
@@ -990,83 +1021,83 @@ export function App() {
       {
         id: "tone-sheet-toggle",
         keys: "shift+?",
-        label: isZh ? "打开快捷键速查表" : "Open keyboard shortcuts",
+        label: t("shortcuts.openSheet"),
         group: generalGroup,
       },
       {
         id: "global-shortcuts-slash",
         keys: "mod+/",
-        label: isZh ? "切换快捷键速查表" : "Toggle keyboard shortcuts",
+        label: t("shortcuts.toggleSheet"),
         group: generalGroup,
       },
       {
         id: "global-escape",
         keys: "esc",
-        label: isZh ? "关闭当前弹窗或抽屉" : "Close active dialog or drawer",
+        label: t("shortcuts.closeDialog"),
         group: generalGroup,
       },
       {
         id: "hub-send",
         keys: "enter",
-        label: isZh ? "发送对话消息" : "Send message",
+        label: t("shortcuts.hubSend"),
         group: hubGroup,
       },
       {
         id: "hub-newline",
         keys: "shift+enter",
-        label: isZh ? "输入换行" : "Insert newline",
+        label: t("shortcuts.hubNewline"),
         group: hubGroup,
       },
       {
         id: "hub-slash-mode",
         keys: "/",
-        label: isZh ? "唤起执行模式命令" : "Open execution mode commands",
+        label: t("shortcuts.hubSlash"),
         group: hubGroup,
       },
       {
         id: "hub-at-file",
         keys: "@",
-        label: isZh ? "引用当前空间文件" : "Mention file in current space",
+        label: t("shortcuts.hubAt"),
         group: hubGroup,
       },
       {
         id: "approvals-next",
         keys: "j",
-        label: isZh ? "下一条待审批项" : "Next approval item",
+        label: t("shortcuts.approvalsNext"),
         group: approvalsGroup,
       },
       {
         id: "approvals-prev",
         keys: "k",
-        label: isZh ? "上一条待审批项" : "Previous approval item",
+        label: t("shortcuts.approvalsPrev"),
         group: approvalsGroup,
       },
       {
         id: "approvals-approve",
         keys: "a",
-        label: isZh ? "批准当前审批" : "Approve selected item",
+        label: t("shortcuts.approvalsApprove"),
         group: approvalsGroup,
       },
       {
         id: "approvals-reject",
         keys: "r",
-        label: isZh ? "拒绝当前审批" : "Reject selected item",
+        label: t("shortcuts.approvalsReject"),
         group: approvalsGroup,
       },
       {
         id: "editor-submit",
         keys: "mod+enter",
-        label: isZh ? "提交评论或表单" : "Submit comment or form",
+        label: t("shortcuts.editorSubmit"),
         group: editorGroup,
       },
       {
         id: "editor-save",
         keys: "mod+s",
-        label: isZh ? "保存当前笔记或文件" : "Save current note or file",
+        label: t("shortcuts.editorSave"),
         group: editorGroup,
       },
     ];
-  }, [t, toneLocale]);
+  }, [t]);
 
   const spaceSwitchMenuItems = useMemo<ReadonlyArray<ToneDropdownMenuItem>>(
     () => [
@@ -1162,7 +1193,7 @@ export function App() {
       },
       {
         id: "shortcuts",
-        label: toneLocale === "zh" ? "键盘快捷键" : "Keyboard shortcuts",
+        label: t("nav.shortcuts"),
         shortcut: "?",
         icon: (
           <Keyboard className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
@@ -1194,7 +1225,14 @@ export function App() {
           />
         ),
         onSelect: () => {
-          window.open("/docs", "_blank", "noopener,noreferrer");
+          const docsUrl =
+            typeof window !== "undefined" ? new URL("/docs", window.location.origin).href : "/docs";
+          const bridge = getDesktopBridge();
+          if (bridge && typeof bridge.openExternal === "function") {
+            void bridge.openExternal(docsUrl);
+            return;
+          }
+          window.open(docsUrl, "_blank", "noopener,noreferrer");
         },
       },
     ];
@@ -1226,7 +1264,6 @@ export function App() {
     setColorMode,
     setLocale,
     t,
-    toneLocale,
   ]);
 
   const desktopServerMenuItems = useMemo<ReadonlyArray<ToneDropdownMenuItem>>(
@@ -1356,6 +1393,7 @@ export function App() {
           revokedNotice={revokedNotice}
           onDismissRevokedNotice={() => setRevokedNotice(false)}
           onSuccess={(me) => {
+            explicitSignOutInFlight = false;
             setAuth(me);
             setRevokedNotice(false);
             const userLocale = normalizeAppLocale(me.user.locale || me.org.default_locale);
@@ -1456,7 +1494,25 @@ export function App() {
           <ToneSeparator className="my-3.5" />
 
           <div>
-            {!compact && (
+            {compact ? (
+              <div className="mb-1.5 flex justify-center">
+                <ToneTooltip content={t("nav.newSpace")} side="right">
+                  <ToneButton
+                    variant="ghost"
+                    size="icon-sm"
+                    className="tone-touch-target"
+                    onClick={openCreateDialog}
+                    aria-label={t("nav.newSpace")}
+                  >
+                    <Plus
+                      className="h-3.5 w-3.5"
+                      strokeWidth={TONE_ICON_STROKE}
+                      absoluteStrokeWidth
+                    />
+                  </ToneButton>
+                </ToneTooltip>
+              </div>
+            ) : (
               <div className="mb-1.5 flex items-center justify-between px-2">
                 <span className="text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-muted)]">
                   {t("nav.vault")}
@@ -1757,7 +1813,7 @@ export function App() {
                 />
                 <span className="truncate">{t("nav.searchShortcut")}</span>
               </span>
-              <ToneKbd>⌘K</ToneKbd>
+              <ToneKbd>{isApplePlatform ? "⌘K" : "Ctrl+K"}</ToneKbd>
             </ToneButton>
           </div>
         </header>
@@ -1844,11 +1900,14 @@ export function App() {
                       onInitialRouteQueryHandled={() => setRouteQuery(null)}
                       newChatTrigger={newChatCounter}
                       onActiveConversationChange={(convId) => {
-                        syncHash({
-                          nav: "hub",
-                          spaceSlug: selectedSpaceSlug,
-                          target: convId ?? undefined,
-                        });
+                        syncHash(
+                          {
+                            nav: "hub",
+                            spaceSlug: selectedSpaceSlug,
+                            target: convId ?? undefined,
+                          },
+                          { replace: true },
+                        );
                       }}
                     />
                   )}
@@ -1869,7 +1928,9 @@ export function App() {
                         space={currentSpace}
                         currentUserId={auth?.user?.id}
                         initialFilePath={vaultTargetFile}
+                        initialTab={routeQuery?.tab ?? null}
                         onInitialFileHandled={() => setVaultTargetFile(null)}
+                        onInitialTabHandled={() => setRouteQuery(null)}
                         onStartAgentInSpace={(slug) => {
                           navigateTo("hub", { spaceSlug: slug });
                         }}
@@ -2023,7 +2084,9 @@ export function App() {
             if (id === "capture") {
               openMobileCapture();
             } else if (id === "vault") {
-              navigateTo(activeNav === "spaces" ? "tables" : "spaces");
+              if (activeNav !== "spaces" && activeNav !== "tables") {
+                navigateTo(lastVaultNav);
+              }
             } else {
               navigateTo(id as NavKey);
             }

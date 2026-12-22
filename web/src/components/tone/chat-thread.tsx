@@ -22,6 +22,7 @@ import {
   ArrowDown,
   ChevronLeft,
   ChevronRight,
+  Pencil,
   RotateCcw,
   Square,
   ThumbsDown,
@@ -52,14 +53,19 @@ export interface ToneChatThreadMessage {
   error?: string;
   branch?: ToneMessageBranch;
   feedback?: ToneChatFeedback;
+  showFeedback?: boolean;
   onFeedback?: (value: ToneChatFeedback) => void;
   onRegenerate?: () => void;
+  onEdit?: () => void;
+  editLabel?: string;
   actions?: React.ReactNode;
   meta?: React.ReactNode;
 }
 
 export interface ToneChatThreadProps {
   messages: ReadonlyArray<ToneChatThreadMessage>;
+  /** Stable identifier for the active conversation; changing it resets scroll stickiness to bottom. */
+  threadKey?: string | null;
   streaming?: boolean;
   /** Optional handler to stop/abort an active streaming generation */
   onStop?: () => void;
@@ -77,6 +83,7 @@ export interface ToneChatThreadProps {
 
 export function ToneChatThread({
   messages,
+  threadKey,
   streaming = false,
   onStop,
   stopLabel,
@@ -201,6 +208,17 @@ export function ToneChatThread({
     [unpinImmediately],
   );
 
+  // Reset auto-stick pin whenever switching conversations
+  React.useEffect(() => {
+    pinnedRef.current = true;
+    setIsPinned(true);
+    programmaticScrollUntilRef.current = 0;
+    const raf = window.requestAnimationFrame(() => {
+      scrollToBottom(false);
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [threadKey, scrollToBottom]);
+
   // Stick to bottom on new messages or streaming resize while pinned
   React.useEffect(() => {
     if (pinnedRef.current) {
@@ -285,12 +303,15 @@ export function ToneChatThread({
                 const fb =
                   msg.feedback !== undefined ? msg.feedback : (internalFeedback[msg.id] ?? null);
                 const canRegenerate = Boolean(msg.onRegenerate || onRegenerate);
+                const isErrorMsg = msg.status === "error" || Boolean(msg.error);
+                const allowFeedback = !isUser && (msg.showFeedback ?? !isErrorMsg);
                 const showFooter =
                   !isSystem &&
                   !isMsgStreaming &&
                   (Boolean(msg.branch) ||
-                    (!isUser &&
-                      (Boolean(msg.copyText) || canRegenerate || Boolean(msg.actions) || true)));
+                    (isUser
+                      ? Boolean(msg.copyText || msg.onEdit || msg.actions)
+                      : Boolean(msg.copyText || allowFeedback || canRegenerate || msg.actions)));
 
                 if (isSystem) {
                   return (
@@ -479,6 +500,42 @@ export function ToneChatThread({
                             </div>
                           )}
 
+                          {isUser && !isMsgStreaming && (
+                            <>
+                              {msg.copyText && (
+                                <ToneCopyButton
+                                  value={msg.copyText}
+                                  label={isZh ? "复制" : "Copy"}
+                                  copiedLabel={isZh ? "已复制" : "Copied"}
+                                  variant="ghost"
+                                  size="sm"
+                                />
+                              )}
+                              {msg.onEdit && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    triggerToneHaptic("selection");
+                                    triggerToneSound("tick");
+                                    msg.onEdit?.();
+                                  }}
+                                  style={{ fontSize: "var(--tone-text-sm)" }}
+                                  className="tone-focus inline-flex h-7 cursor-pointer items-center gap-1 rounded-[var(--tone-radius-md)] px-2 text-[var(--tone-ink-muted)] transition-colors duration-[var(--tone-dur-micro)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
+                                >
+                                  <Pencil
+                                    size={12}
+                                    strokeWidth={TONE_ICON_STROKE}
+                                    absoluteStrokeWidth
+                                  />
+                                  <span>
+                                    {msg.editLabel ?? (isZh ? "编辑重发" : "Edit & resend")}
+                                  </span>
+                                </button>
+                              )}
+                              {msg.actions}
+                            </>
+                          )}
+
                           {!isUser && !isMsgStreaming && (
                             <>
                               {msg.copyText && (
@@ -491,43 +548,47 @@ export function ToneChatThread({
                                 />
                               )}
 
-                              <button
-                                type="button"
-                                aria-pressed={fb === "up"}
-                                aria-label={isZh ? "有帮助" : "Helpful"}
-                                onClick={() => handleFeedbackToggle(msg, "up")}
-                                className={toneCn(
-                                  "tone-focus inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[var(--tone-radius-md)] transition-colors duration-[var(--tone-dur-micro)]",
-                                  fb === "up"
-                                    ? "bg-[var(--tone-success-soft)] text-[var(--tone-success-ink)]"
-                                    : "text-[var(--tone-ink-muted)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]",
-                                )}
-                              >
-                                <ThumbsUp
-                                  size={13}
-                                  strokeWidth={TONE_ICON_STROKE}
-                                  absoluteStrokeWidth
-                                />
-                              </button>
+                              {allowFeedback && (
+                                <>
+                                  <button
+                                    type="button"
+                                    aria-pressed={fb === "up"}
+                                    aria-label={isZh ? "有帮助" : "Helpful"}
+                                    onClick={() => handleFeedbackToggle(msg, "up")}
+                                    className={toneCn(
+                                      "tone-focus inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[var(--tone-radius-md)] transition-colors duration-[var(--tone-dur-micro)]",
+                                      fb === "up"
+                                        ? "bg-[var(--tone-success-soft)] text-[var(--tone-success-ink)]"
+                                        : "text-[var(--tone-ink-muted)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]",
+                                    )}
+                                  >
+                                    <ThumbsUp
+                                      size={13}
+                                      strokeWidth={TONE_ICON_STROKE}
+                                      absoluteStrokeWidth
+                                    />
+                                  </button>
 
-                              <button
-                                type="button"
-                                aria-pressed={fb === "down"}
-                                aria-label={isZh ? "无帮助" : "Not helpful"}
-                                onClick={() => handleFeedbackToggle(msg, "down")}
-                                className={toneCn(
-                                  "tone-focus inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[var(--tone-radius-md)] transition-colors duration-[var(--tone-dur-micro)]",
-                                  fb === "down"
-                                    ? "bg-[var(--tone-danger-soft)] text-[var(--tone-danger-ink)]"
-                                    : "text-[var(--tone-ink-muted)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]",
-                                )}
-                              >
-                                <ThumbsDown
-                                  size={13}
-                                  strokeWidth={TONE_ICON_STROKE}
-                                  absoluteStrokeWidth
-                                />
-                              </button>
+                                  <button
+                                    type="button"
+                                    aria-pressed={fb === "down"}
+                                    aria-label={isZh ? "无帮助" : "Not helpful"}
+                                    onClick={() => handleFeedbackToggle(msg, "down")}
+                                    className={toneCn(
+                                      "tone-focus inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[var(--tone-radius-md)] transition-colors duration-[var(--tone-dur-micro)]",
+                                      fb === "down"
+                                        ? "bg-[var(--tone-danger-soft)] text-[var(--tone-danger-ink)]"
+                                        : "text-[var(--tone-ink-muted)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]",
+                                    )}
+                                  >
+                                    <ThumbsDown
+                                      size={13}
+                                      strokeWidth={TONE_ICON_STROKE}
+                                      absoluteStrokeWidth
+                                    />
+                                  </button>
+                                </>
+                              )}
 
                               {canRegenerate && (
                                 <button

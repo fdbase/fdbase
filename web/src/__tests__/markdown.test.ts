@@ -80,6 +80,29 @@ describe("SafeMarkdown regression & termination safety", () => {
     const html = renderToStaticMarkup(createElement("span", null, tokens.join("")));
     assert.ok(html.includes("Bold"));
   });
+
+  it("does not italicize snake_case identifiers while preserving standalone underscore emphasis", () => {
+    const match = MARKDOWN_SRC.match(/const INLINE_TOKEN_SOURCE\s*=\s*\n?\s*(".*?");/);
+    assert.ok(match, "Expected INLINE_TOKEN_SOURCE string literal in markdown.tsx");
+    const source: string = JSON.parse(match[1]);
+    const re = new RegExp(source, "g");
+
+    const snakeMatches = Array.from("Check user_id_list and api_key_secret now".matchAll(re));
+    assert.equal(snakeMatches.length, 0, "snake_case words must not trigger italic/bold tokens");
+
+    const validMatches = Array.from("Use _italic_ and __bold__ here".matchAll(re));
+    assert.equal(validMatches.length, 2);
+    assert.equal(validMatches[0]?.[14], "italic");
+    assert.equal(validMatches[1]?.[9], "bold");
+  });
+
+  it("supports h1-h6 headings and 3+ backtick or tilde fenced code blocks", () => {
+    assert.ok(MARKDOWN_SRC.includes("#{1,6}"), "parseBlocks should support headings h1 through h6");
+    assert.ok(
+      MARKDOWN_SRC.includes("(`{3,}|~{3,})"),
+      "parseBlocks should support 3+ backtick and tilde fences",
+    );
+  });
 });
 
 describe("Canonical 4-part & legacy 3-part fdb:// URI navigation", () => {

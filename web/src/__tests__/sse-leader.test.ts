@@ -3,6 +3,7 @@ import { after, afterEach, describe, it } from "node:test";
 
 import {
   broadcastAuthRevoked,
+  type LeaderStreamState,
   openLeaderEventStream,
   subscribeAuthRevoked,
 } from "../lib/sse-leader.ts";
@@ -10,10 +11,14 @@ import {
 type Listener = (evt: unknown) => void;
 
 class FakeEventSource {
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSED = 2;
   static instances: FakeEventSource[] = [];
 
   readonly url: string;
   readonly options?: EventSourceInit;
+  readyState = FakeEventSource.OPEN;
   closed = false;
   onerror: ((this: EventSource, ev: Event) => unknown) | null = null;
   private readonly listeners = new Map<string, Set<Listener>>();
@@ -33,20 +38,29 @@ class FakeEventSource {
     set.add(listener);
   }
 
-  emit(type: string, data = ""): void {
+  emit(type: string, data = "", lastEventId?: string): void {
     const set = this.listeners.get(type);
     if (!set) return;
     for (const listener of set) {
-      listener({ data });
+      listener({ data, lastEventId });
     }
   }
 
-  triggerError(): void {
+  triggerOpen(): void {
+    this.readyState = FakeEventSource.OPEN;
+    this.emit("open", "");
+  }
+
+  triggerError(markClosed = false): void {
+    if (markClosed) {
+      this.readyState = FakeEventSource.CLOSED;
+    }
     this.onerror?.call(this as unknown as EventSource, {} as Event);
   }
 
   close(): void {
     this.closed = true;
+    this.readyState = FakeEventSource.CLOSED;
   }
 }
 
@@ -347,6 +361,67 @@ describe("sse-leader.ts cross-tab leader election, fallback & auth revocation", 
     assert.equal(globalListenerCalls, 2);
 
     stopLeader();
+    stopFollower();
+  });
+
+  it("resumes promoted follower with latest broadcasted seq and reconnects with backoff when CLOSED", async () => {
+    globalThis.EventSource = FakeEventSource as unknown as typeof EventSource;
+    globalThis.BroadcastChannel = FakeBroadcastChannel as unknown as typeof BroadcastChannel;
+    const locks = new FakeLockManager();
+    setFakeNavigatorLocks(locks);
+
+    const states: LeaderStreamState[] = [];
+    const reconnectSeqs: number[] = [];
+
+    const stopLeader = openLeaderEventStream({
+      channelKey: "conv:seq-resume",
+      url: "/api/v1/conversations/seq-resume/events?after_seq=10",
+      initialSeq: 10,
+      getUrl: (seq) => `/api/v1/conversations/seq-resume/events?after_seq=${seq}`,
+      events: ["text_delta"],
+      onEvent: () => {},
+    });
+
+    const stopFollower = openLeaderEventStream({
+      channelKey: "conv:seq-resume",
+      url: "/api/v1/conversations/seq-resume/events?after_seq=10",
+      initialSeq: 10,
+      getUrl: (seq) => `/api/v1/conversations/seq-resume/events?after_seq=${seq}`,
+      events: ["text_delta"],
+      onEvent: () => {},
+      onStateChange: (st) => states.push(st),
+      onReconnect: (seq) => reconnectSeqs.push(seq),
+      reconnectBaseDelayMs: 50,
+    });
+
+    await flushMicrotasks();
+    const leaderEs = FakeEventSource.instances[0];
+    assert.equal(leaderEs.url, "/api/v1/conversations/seq-resume/events?after_seq=10");
+    leaderEs.triggerOpen();
+    leaderEs.emit("text_delta", '{"seq":42,"delta":"hi"}', "42");
+
+    // Promote follower -> must connect with after_seq=42 instead of stale 10!
+    stopLeader();
+    await flushMicrotasks();
+
+    assert.equal(FakeEventSource.instances.length, 2);
+    const promotedEs = FakeEventSource.instances[1];
+    assert.equal(promotedEs.url, "/api/v1/conversations/seq-resume/events?after_seq=42");
+    promotedEs.triggerOpen();
+    promotedEs.emit("text_delta", '{"seq":45,"delta":"!"}', "45");
+
+    // Simulate CLOSED error -> triggers backoff reconnect with after_seq=45
+    promotedEs.triggerError(true);
+    await new Promise((resolve) => setTimeout(resolve, 90));
+
+    assert.equal(FakeEventSource.instances.length, 3);
+    const reconnectedEs = FakeEventSource.instances[2];
+    assert.equal(reconnectedEs.url, "/api/v1/conversations/seq-resume/events?after_seq=45");
+    reconnectedEs.triggerOpen();
+
+    assert.ok(states.includes("reconnecting"));
+    assert.ok(reconnectSeqs.includes(45));
+
     stopFollower();
   });
 });

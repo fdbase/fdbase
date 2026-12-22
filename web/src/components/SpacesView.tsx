@@ -71,7 +71,9 @@ interface SpacesViewProps {
   space: SpaceSummary;
   currentUserId?: string;
   initialFilePath?: string | null;
+  initialTab?: string | null;
   onInitialFileHandled?: () => void;
+  onInitialTabHandled?: () => void;
   onStartAgentInSpace: (spaceSlug: string) => void;
   onNavigateUri?: FdbNavigateHandler;
 }
@@ -96,7 +98,9 @@ export function SpacesView({
   space,
   currentUserId,
   initialFilePath,
+  initialTab,
   onInitialFileHandled,
+  onInitialTabHandled,
   onStartAgentInSpace,
   onNavigateUri,
 }: SpacesViewProps) {
@@ -110,7 +114,21 @@ export function SpacesView({
   const previewAbortRef = useRef<AbortController | null>(null);
   const td = useDataT();
 
-  const [subTab, setSubTab] = useState<VaultSubTab>("files");
+  const normalizedInitialTab: VaultSubTab | null =
+    initialTab === "git" || initialTab === "cloud" || initialTab === "files" ? initialTab : null;
+  const [subTab, setSubTab] = useState<VaultSubTab>(normalizedInitialTab ?? "files");
+  const [prevInitialTab, setPrevInitialTab] = useState<VaultSubTab | null>(normalizedInitialTab);
+  if (normalizedInitialTab !== prevInitialTab) {
+    setPrevInitialTab(normalizedInitialTab);
+    if (normalizedInitialTab) {
+      setSubTab(normalizedInitialTab);
+    }
+  }
+
+  useEffect(() => {
+    if (!normalizedInitialTab) return;
+    onInitialTabHandled?.();
+  }, [normalizedInitialTab, onInitialTabHandled]);
   const [gitCount, setGitCount] = useState<number>(0);
   const [cloudCount, setCloudCount] = useState<number>(0);
 
@@ -375,6 +393,10 @@ export function SpacesView({
 
   useEffect(() => {
     if (!initialFilePath) return;
+    if (normalizedInitialTab === "git") {
+      onInitialFileHandled?.();
+      return;
+    }
     const normalized = initialFilePath.replace(/^\/+/, "");
     if (!normalized) return;
     let active = true;
@@ -444,7 +466,7 @@ export function SpacesView({
       active = false;
       controller.abort();
     };
-  }, [initialFilePath, onInitialFileHandled, space.slug]);
+  }, [initialFilePath, normalizedInitialTab, onInitialFileHandled, space.slug]);
 
   async function handleFileSelect(files: FileList | File[] | null, retryIds?: Map<File, string>) {
     if (!files || files.length === 0) return;
@@ -556,10 +578,46 @@ export function SpacesView({
 
   function handleCopyFileUri(relPath: string) {
     const uri = buildFileFdbUri(space.slug, relPath);
+    const fallbackCopy = (): boolean => {
+      if (typeof document === "undefined") return false;
+      const textarea = document.createElement("textarea");
+      textarea.value = uri;
+      textarea.setAttribute("readonly", "");
+      textarea.style.position = "fixed";
+      textarea.style.opacity = "0";
+      textarea.style.pointerEvents = "none";
+      document.body.appendChild(textarea);
+      textarea.select();
+      let copied = false;
+      try {
+        copied = document.execCommand("copy");
+      } catch {
+        copied = false;
+      }
+      textarea.remove();
+      return copied;
+    };
+
     if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(uri).then(() => {
-        toneToast.success(td("vault.ext.copiedUri"));
-      });
+      void navigator.clipboard
+        .writeText(uri)
+        .then(() => {
+          toneToast.success(td("vault.ext.copiedUri"));
+        })
+        .catch(() => {
+          if (fallbackCopy()) {
+            toneToast.success(td("vault.ext.copiedUri"));
+          } else {
+            toneToast.error(t("vault.copyFailed"));
+          }
+        });
+      return;
+    }
+
+    if (fallbackCopy()) {
+      toneToast.success(td("vault.ext.copiedUri"));
+    } else {
+      toneToast.error(t("vault.copyFailed"));
     }
   }
 
@@ -912,11 +970,7 @@ export function SpacesView({
               const rowMenuItems: ToneDropdownMenuItem[] = [
                 {
                   id: "open",
-                  label: entry.is_dir
-                    ? toneLocale === "zh"
-                      ? "打开文件夹"
-                      : "Open folder"
-                    : td("vault.ext.previewMode"),
+                  label: entry.is_dir ? t("vault.openFolder") : td("vault.ext.previewMode"),
                   icon: (
                     <ExternalLink
                       className="h-3.5 w-3.5"
@@ -1280,7 +1334,7 @@ export function SpacesView({
                 loading={Boolean(uploadProgress)}
                 onClick={() => void handleFileSelect(lastFailedUpload)}
               >
-                {toneLocale === "zh" ? "重试上传" : "Retry upload"}
+                {t("vault.retryUpload")}
               </ToneButton>
             ) : (
               <ToneButton variant="secondary" size="xs" onClick={refreshCurrentDir}>
@@ -1329,7 +1383,7 @@ export function SpacesView({
       ) : isDesktopLg ? (
         /* Desktop Draggable Split Pane: File Tree & Inline Rich File Preview */
         <ToneSplitPane
-          className="h-[calc(100dvh-16rem)] min-h-[420px]"
+          className="h-[calc(100dvh-13.5rem)] min-h-[420px]"
           defaultRatio={0.38}
           minFirstPx={240}
           minSecondPx={340}
@@ -1365,6 +1419,7 @@ export function SpacesView({
         closeDisabled={Boolean(uploadProgress)}
         title={t("vault.uploadFile")}
         maxWidth="md"
+        locale={toneLocale}
         footer={
           <ToneButton
             variant="secondary"
@@ -1429,6 +1484,7 @@ export function SpacesView({
         closeDisabled={moving}
         title={td("vault.ext.renameMoveTitle")}
         maxWidth="sm"
+        locale={toneLocale}
         footer={
           <>
             <ToneButton
@@ -1613,6 +1669,7 @@ export function SpacesView({
         }}
         title={creatingMode === "folder" ? t("vault.newFolder") : t("vault.newDoc")}
         maxWidth="sm"
+        locale={toneLocale}
         footer={
           <>
             <ToneButton

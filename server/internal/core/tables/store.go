@@ -579,9 +579,11 @@ func isDestructiveTypeChange(oldType, newType string) bool {
 	// Non-destructive promotions: number <-> currency, single_select -> text/multi_select.
 	switch oldType {
 	case FieldTypeNumber:
-		return newType != FieldTypeCurrency && newType != FieldTypeText
+		return newType != FieldTypeCurrency && newType != FieldTypePercent && newType != FieldTypeText
 	case FieldTypeCurrency:
 		return newType != FieldTypeNumber
+	case FieldTypePercent:
+		return newType != FieldTypeNumber && newType != FieldTypeText
 	case FieldTypeSingleSelect:
 		return newType != FieldTypeMultiSelect && newType != FieldTypeText
 	default:
@@ -1546,7 +1548,7 @@ func buildIndexExpression(f Field) string {
 	// FieldKey is strictly validated against ^[a-zA-Z_][a-zA-Z0-9_]{0,62}$.
 	jsonAccess := fmt.Sprintf("%s -> '%s'", col, f.FieldKey)
 	switch f.Type {
-	case FieldTypeNumber, FieldTypeCurrency, FieldTypeAutoNumber:
+	case FieldTypeNumber, FieldTypeCurrency, FieldTypePercent, FieldTypeAutoNumber:
 		return fmt.Sprintf("(fdbase_jsonb_num(%s))", jsonAccess)
 	case FieldTypeDate:
 		return fmt.Sprintf("(fdbase_jsonb_iso_utc(%s)) COLLATE \"C\"", jsonAccess)
@@ -1554,7 +1556,7 @@ func buildIndexExpression(f Field) string {
 		if f.Options != nil {
 			if rt, ok := f.Options["return_type"].(string); ok {
 				switch rt {
-				case FieldTypeNumber, FieldTypeCurrency:
+				case FieldTypeNumber, FieldTypeCurrency, FieldTypePercent:
 					return fmt.Sprintf("(fdbase_jsonb_num(%s))", jsonAccess)
 				case FieldTypeDate:
 					return fmt.Sprintf("(fdbase_jsonb_iso_utc(%s)) COLLATE \"C\"", jsonAccess)
@@ -1710,7 +1712,7 @@ func buildSortClause(srt QuerySort, fieldByKey map[string]Field, canViewSensitiv
 	jsonExpr := fmt.Sprintf("%s -> '%s'", col, f.FieldKey)
 
 	switch f.Type {
-	case FieldTypeNumber, FieldTypeAutoNumber:
+	case FieldTypeNumber, FieldTypePercent, FieldTypeAutoNumber:
 		return fmt.Sprintf("fdbase_jsonb_num(%s) %s NULLS LAST", jsonExpr, dir), nil
 	case FieldTypeCurrency:
 		return fmt.Sprintf("COALESCE(fdbase_jsonb_num(%s), fdbase_jsonb_num((%s) -> 'amount')) %s NULLS LAST", jsonExpr, jsonExpr, dir), nil
@@ -1730,7 +1732,7 @@ func buildSortClause(srt QuerySort, fieldByKey map[string]Field, canViewSensitiv
 
 func isNumericFilterField(f Field, val any) bool {
 	switch f.Type {
-	case FieldTypeNumber, FieldTypeCurrency, FieldTypeAutoNumber:
+	case FieldTypeNumber, FieldTypeCurrency, FieldTypePercent, FieldTypeAutoNumber:
 		return true
 	case FieldTypeFormula, FieldTypeRollup:
 		_, ok := toFloat64(val)

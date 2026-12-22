@@ -52,7 +52,7 @@ const OK_FLAGS = new Set(["ok", "verified", "clean", "passed"]);
 
 export function getRecordFieldValue(record: TableRecord, field: TableField): unknown {
   if (field.type === "auto_number") return record.auto_number;
-  if (field.type === "formula" || field.type === "rollup") {
+  if (field.type === "formula" || field.type === "rollup" || field.type === "lookup") {
     if (record.computed && field.field_key in record.computed) {
       return record.computed[field.field_key];
     }
@@ -60,22 +60,37 @@ export function getRecordFieldValue(record: TableRecord, field: TableField): unk
   return record.data?.[field.field_key];
 }
 
+function getConfiguredMinThreshold(field: TableField): number | null {
+  const opts = field.options;
+  if (!opts) return null;
+  const raw = opts.min_threshold ?? opts.min_margin_pct;
+  if (raw === null || raw === undefined || raw === "") return null;
+  const n = typeof raw === "number" ? raw : Number(raw);
+  return Number.isFinite(n) ? n : null;
+}
+
+function isMarginNamedField(field: TableField): boolean {
+  const keyLower = field.field_key.toLowerCase();
+  return keyLower.includes("margin") || field.name.includes("毛利");
+}
+
 export function isLowMarginValue(field: TableField, value: unknown): boolean {
   if (value === null || value === undefined || value === "") return false;
-  const keyLower = field.field_key.toLowerCase();
-  const isMargin =
-    field.type === "percent" || keyLower.includes("margin") || field.name.includes("毛利");
-  if (!isMargin) return false;
+  const customMin = getConfiguredMinThreshold(field);
+  const isMargin = isMarginNamedField(field);
+  if (customMin === null && !isMargin) return false;
   const num = typeof value === "number" ? value : Number(value);
   if (!Number.isFinite(num)) return false;
-  // Handle both decimal (0.12 = 12%) and whole-number (12 = 12%) representations
-  const pct = num > -1 && num < 1 && num !== 0 ? num * 100 : num;
-  return pct < 15;
+  // Handle both decimal (0.12 = 12%) and whole-number (12 = 12%) representations for margin/percent fields
+  const usePctScale = field.type === "percent" || isMargin;
+  const comparable = usePctScale && num > -1 && num < 1 && num !== 0 ? num * 100 : num;
+  const threshold = customMin ?? 15;
+  return comparable < threshold;
 }
 
 /**
  * Classifies a table cell into traffic-light anomaly tiers:
- * - "critical" (red): explicit anomaly flag, critical flag, low margin (<15%), or confidence < 0.75
+ * - "critical" (red): explicit anomaly flag, critical flag, low margin (<15% or configured min_threshold), or confidence < 0.75
  * - "warning" (amber): non-ok flag, 0.75 <= confidence < 0.85, or attached warning reason
  * - "none": clean
  */
@@ -83,6 +98,7 @@ export function classifyCellAnomaly(
   field: TableField,
   value: unknown,
   source?: CellSource,
+  locale?: "zh-CN" | "en",
 ): CellAnomalyInfo {
   const flagLower = source?.flag?.trim().toLowerCase();
 
@@ -93,10 +109,19 @@ export function classifyCellAnomaly(
     return { level: "critical", isAnomaly: true, reason: source?.reason || source?.flag };
   }
   if (isLowMarginValue(field, value)) {
+    const customMin = getConfiguredMinThreshold(field);
+    const defaultReason =
+      customMin !== null
+        ? locale === "zh-CN"
+          ? `数值低于 ${customMin} 阈值`
+          : `Value below ${customMin} threshold`
+        : locale === "zh-CN"
+          ? "毛利率低于 15% 安全阈值"
+          : "Margin below 15% threshold";
     return {
       level: "critical",
       isAnomaly: true,
-      reason: source?.reason || "Margin below 15% threshold",
+      reason: source?.reason || defaultReason,
     };
   }
   if (typeof source?.confidence === "number" && Number.isFinite(source.confidence)) {
@@ -271,32 +296,110 @@ export function normalizeBBox(raw?: ReadonlyArray<number> | null): NormalizedBBo
   };
 }
 
+export const IME_COMPOSITION_END_GUARD_MS = 50;
+
 /**
  * Native Chinese/CJK IME composition guard.
- * Returns true whenever an active composition session is in progress so pressing Enter
- * to confirm candidate characters never commits or swallows text.
+ * Returns true whenever an active composition session is in progress (or ended within
+ * Safari's same-tick post-compositionend window) so pressing Enter to confirm candidate
+ * characters never commits or swallows text.
  */
 export function shouldIgnoreEnterForIME(
   event: IMEKeyDownLike,
   isComposingRefValue: boolean,
+  lastCompositionEndAt = 0,
+  now = Date.now(),
 ): boolean {
   if (isComposingRefValue) return true;
   if (event.isComposing === true) return true;
   if (event.nativeEvent?.isComposing === true) return true;
   if (event.keyCode === 229 || event.nativeEvent?.keyCode === 229) return true;
+  if (lastCompositionEndAt > 0 && now - lastCompositionEndAt < IME_COMPOSITION_END_GUARD_MS) {
+    return true;
+  }
   return false;
 }
 
 export function resolveInlineEditKeyAction(
   event: IMEKeyDownLike,
   isComposingRefValue: boolean,
+  lastCompositionEndAt = 0,
+  now = Date.now(),
 ): "commit" | "cancel" | "ignore" {
-  if (shouldIgnoreEnterForIME(event, isComposingRefValue)) {
+  if (shouldIgnoreEnterForIME(event, isComposingRefValue, lastCompositionEndAt, now)) {
     return "ignore";
   }
   if (event.key === "Enter") return "commit";
   if (event.key === "Escape") return "cancel";
   return "ignore";
+}
+
+const FIELD_KEY_RE = /^[a-zA-Z_][a-zA-Z0-9_]{0,62}$/;
+const TABLE_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,62}$/;
+
+export function isValidFieldKey(key: string): boolean {
+  return FIELD_KEY_RE.test(key.trim());
+}
+
+export function isValidTableSlug(slug: string): boolean {
+  return TABLE_SLUG_RE.test(slug.trim());
+}
+
+export function deriveIdentifierFromName(name: string, kind: "slug" | "field_key"): string {
+  const sep = kind === "slug" ? "-" : "_";
+  const cleaned = name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, sep)
+    .replace(new RegExp(`^${sep}+|${sep}+$`, "g"), "");
+  if (!cleaned) return "";
+  if (kind === "field_key") {
+    const prefixed = /^[0-9]/.test(cleaned) ? `f_${cleaned}` : cleaned;
+    return prefixed.slice(0, 63);
+  }
+  return cleaned.slice(0, 63);
+}
+
+function escapeCsvCell(raw: string): string {
+  if (/[",\r\n]/.test(raw)) {
+    return `"${raw.replace(/"/g, '""')}"`;
+  }
+  return raw;
+}
+
+/**
+ * Serializes a subset of table records into RFC 4180 CSV with UTF-8 BOM.
+ */
+export function buildCsvFromRecords(
+  fields: ReadonlyArray<TableField>,
+  records: ReadonlyArray<TableRecord>,
+): string {
+  const headerRow = ["#", ...fields.map((f) => escapeCsvCell(f.field_key))].join(",");
+  const lines = [headerRow];
+  for (const rec of records) {
+    const cols = [String(rec.auto_number)];
+    for (const f of fields) {
+      const val = getRecordFieldValue(rec, f);
+      let text = "";
+      if (val === null || val === undefined) {
+        text = "";
+      } else if (Array.isArray(val)) {
+        text = val.map((item) => String(item ?? "")).join(", ");
+      } else if (typeof val === "object" && "amount" in (val as Record<string, unknown>)) {
+        const obj = val as { amount?: unknown; currency?: unknown };
+        const cur =
+          typeof obj.currency === "string" && obj.currency ? `${obj.currency.toUpperCase()} ` : "";
+        text = `${cur}${obj.amount ?? ""}`.trim();
+      } else if (typeof val === "object") {
+        text = JSON.stringify(val);
+      } else {
+        text = String(val);
+      }
+      cols.push(escapeCsvCell(text));
+    }
+    lines.push(cols.join(","));
+  }
+  return `\ufeff${lines.join("\r\n")}`;
 }
 
 export function resolveSourceRelPath(source?: CellSource | null): string | null {

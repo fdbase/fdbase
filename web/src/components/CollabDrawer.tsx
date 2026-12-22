@@ -12,6 +12,7 @@ import {
   Table2,
   Trash2,
   Unlink,
+  X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -116,12 +117,13 @@ export function CollabDrawer({
   // Searchable entity picker for backlinks
   const [entityQuery, setEntityQuery] = useState("");
   const [spaceEntities, setSpaceEntities] = useState<PickableEntity[]>([]);
-  const [toUri, setToUri] = useState("");
+  const [selectedEntity, setSelectedEntity] = useState<PickableEntity | null>(null);
   const [relation, setRelation] = useState("references");
   const [addingLink, setAddingLink] = useState(false);
   const [deletingLinkId, setDeletingLinkId] = useState<string | null>(null);
 
-  // Comment composer + inline edit/delete
+  // Comment composer + inline edit/delete + resolved filter
+  const [commentFilter, setCommentFilter] = useState<"all" | "open">("all");
   const [commentBody, setCommentBody] = useState("");
   const [anchorText, setAnchorText] = useState("");
   const [postingComment, setPostingComment] = useState(false);
@@ -130,9 +132,27 @@ export function CollabDrawer({
   const [pendingDeleteComment, setPendingDeleteComment] = useState<CommentItem | null>(null);
   const commentInputRef = useRef<HTMLTextAreaElement>(null);
 
-  const currentKey =
-    open && spaceSlug && targetUri ? `${spaceSlug}\0${targetUri}\0${refreshTick}` : null;
+  const targetIdentity = `${spaceSlug}\0${targetUri}`;
+  const currentKey = open && spaceSlug && targetUri ? `${targetIdentity}\0${refreshTick}` : null;
   const loading = currentKey !== null && loadedKey !== currentKey;
+  const [dataOwnerKey, setDataOwnerKey] = useState<string | null>(null);
+  const [prevTargetIdentity, setPrevTargetIdentity] = useState(targetIdentity);
+  const isStaleTargetData = dataOwnerKey !== targetIdentity;
+
+  // Reset drafts & stale list state when switching target resource while drawer is open
+  if (prevTargetIdentity !== targetIdentity) {
+    setPrevTargetIdentity(targetIdentity);
+    setError(null);
+    setSelectedEntity(null);
+    setEntityQuery("");
+    setCommentBody("");
+    setAnchorText("");
+    setPendingDeleteComment(null);
+    setInbound([]);
+    setOutbound([]);
+    setComments([]);
+    setDataOwnerKey(null);
+  }
 
   const triggerReload = useCallback(() => {
     setError(null);
@@ -157,6 +177,7 @@ export function CollabDrawer({
         setInbound(linksRes.inbound ?? []);
         setOutbound(linksRes.outbound ?? []);
         setComments(commentsRes ?? []);
+        setDataOwnerKey(targetIdentity);
         setError(null);
       })
       .catch((err: unknown) => {
@@ -170,7 +191,7 @@ export function CollabDrawer({
       active = false;
       controller.abort();
     };
-  }, [currentKey, spaceSlug, targetUri]);
+  }, [currentKey, spaceSlug, targetIdentity, targetUri]);
 
   // Preload pickable entities from the current space (files, tables, meetings)
   useEffect(() => {
@@ -247,7 +268,7 @@ export function CollabDrawer({
 
   async function handleAddBacklink(overrideUri?: string) {
     if (addingLink) return;
-    const raw = (overrideUri ?? toUri).trim() || entityQuery.trim();
+    const raw = (overrideUri ?? selectedEntity?.uri ?? "").trim() || entityQuery.trim();
     if (!raw) {
       setError(t("collab.backlinkRequiredError"));
       return;
@@ -261,7 +282,7 @@ export function CollabDrawer({
         relation,
       });
       setOutbound((prev) => [created, ...prev]);
-      setToUri("");
+      setSelectedEntity(null);
       setEntityQuery("");
       toneToast.success(t("collab.backlinkCreatedToast"));
     } catch (err) {
@@ -495,7 +516,21 @@ export function CollabDrawer({
   }
 
   const effectiveTarget =
-    toUri.trim() || (entityQuery.trim().startsWith("fdb://") ? entityQuery.trim() : "");
+    selectedEntity?.uri.trim() ||
+    (entityQuery.trim().startsWith("fdb://") ? entityQuery.trim() : "");
+
+  const commentFilterOptions = useMemo<ReadonlyArray<ToneSegmentedOption<"all" | "open">>>(
+    () => [
+      { value: "all", label: t("collab.filterAll") },
+      { value: "open", label: t("collab.filterOpen") },
+    ],
+    [t],
+  );
+
+  const visibleComments = useMemo(
+    () => (commentFilter === "open" ? comments.filter((c) => !c.resolved_at) : comments),
+    [commentFilter, comments],
+  );
 
   return (
     <ToneSheet
@@ -551,7 +586,9 @@ export function CollabDrawer({
           </ToneAlert>
         )}
 
-        {loading && inbound.length === 0 && outbound.length === 0 && comments.length === 0 ? (
+        {loading &&
+        (isStaleTargetData ||
+          (inbound.length === 0 && outbound.length === 0 && comments.length === 0)) ? (
           <div role="status" aria-busy="true" className="py-4">
             <ToneSkeleton variant="text" lines={4} />
           </div>
@@ -559,14 +596,43 @@ export function CollabDrawer({
           <div className="space-y-5">
             {/* Searchable Entity Picker to Add Backlink */}
             <div className="space-y-2.5 border-b border-[var(--tone-border)] pb-4">
+              {selectedEntity && (
+                <div className="flex items-center justify-between gap-2 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] px-2.5 py-1.5">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <Link2
+                      className="h-3.5 w-3.5 shrink-0 text-[var(--tone-accent)]"
+                      strokeWidth={TONE_ICON_STROKE}
+                      absoluteStrokeWidth
+                    />
+                    <span className="truncate text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)]">
+                      {selectedEntity.title}
+                    </span>
+                    <ToneBadge tone="neutral">{formatEntityKind(selectedEntity.kind)}</ToneBadge>
+                  </div>
+                  <ToneButton
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={t("collab.clearSelectedTarget")}
+                    onClick={() => setSelectedEntity(null)}
+                    className="tone-touch-target h-6 w-6 shrink-0"
+                  >
+                    <X className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+                  </ToneButton>
+                </div>
+              )}
               <div className="flex items-center gap-2">
                 <div className="relative min-w-0 flex-1">
                   <ToneInput
                     size="sm"
-                    value={toUri || entityQuery}
+                    clearable
+                    value={entityQuery}
                     onChange={(e) => {
-                      setToUri("");
+                      if (selectedEntity) setSelectedEntity(null);
                       setEntityQuery(e.target.value);
+                    }}
+                    onClear={() => {
+                      setSelectedEntity(null);
+                      setEntityQuery("");
                     }}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" && !isImeComposing(e)) {
@@ -590,7 +656,7 @@ export function CollabDrawer({
               </div>
 
               {/* Filtered entity suggestions */}
-              {!toUri && matchingEntities.length > 0 && (
+              {!selectedEntity && matchingEntities.length > 0 && (
                 <ToneListGroup variant="inset" className="tone-scrollbar max-h-48 overflow-y-auto">
                   {matchingEntities.map((entity) => (
                     <ToneListCell
@@ -625,15 +691,15 @@ export function CollabDrawer({
                       showChevron={false}
                       className="min-h-10 py-1.5"
                       onClick={() => {
-                        setToUri(entity.uri);
-                        setEntityQuery(entity.title);
+                        setSelectedEntity(entity);
+                        setEntityQuery("");
                       }}
                     />
                   ))}
                 </ToneListGroup>
               )}
 
-              {!toUri &&
+              {!selectedEntity &&
                 entityQuery.trim() &&
                 !entityQuery.trim().startsWith("fdb://") &&
                 matchingEntities.length === 0 && (
@@ -785,27 +851,38 @@ export function CollabDrawer({
               </div>
             </div>
 
-            {/* Comments List */}
-            {comments.length === 0 ? (
+            {/* Comments Filter & List */}
+            {comments.some((c) => Boolean(c.resolved_at)) && (
+              <div className="flex items-center justify-end">
+                <ToneSegmentedControl
+                  aria-label={t("collab.tab.comments")}
+                  size="sm"
+                  options={commentFilterOptions}
+                  value={commentFilter}
+                  onChange={setCommentFilter}
+                />
+              </div>
+            )}
+            {visibleComments.length === 0 ? (
               <ToneEmptyState compact illustration="inbox" title={t("collab.commentsEmpty")} />
             ) : (
               <ToneAnimatedList className="divide-y divide-[var(--tone-border-subtle)]">
-                {comments.map((comment) => {
+                {visibleComments.map((comment) => {
                   const isResolved = Boolean(comment.resolved_at);
                   const anchorLabel = formatAnchorLabel(comment.anchor_json);
                   const tsLabel = formatTimestamp(comment.created_at, toneLocale);
                   const authorName =
-                    comment.author_name ||
-                    comment.author_id ||
-                    (toneLocale === "zh" ? "成员" : "Member");
-                  const canModify =
-                    !currentUserId || !comment.author_id || comment.author_id === currentUserId;
+                    comment.author_name || comment.author_id || t("collab.defaultMember");
+                  const canModify = currentUserId
+                    ? Boolean(comment.author_id && comment.author_id === currentUserId)
+                    : !comment.author_id;
 
                   return (
                     <ToneAnimatedItem key={comment.id} className="py-3">
                       <ToneChatMessage
                         role="assistant"
                         timestamp={tsLabel ?? undefined}
+                        copyText={comment.body}
                         actions={
                           <>
                             {!isResolved && (

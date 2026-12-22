@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 
 	"github.com/xuri/excelize/v2"
@@ -123,7 +124,18 @@ func formatCellForXLSX(f Field, raw any) any {
 		return ""
 	}
 	switch v := raw.(type) {
-	case string, bool, int, int64, float64:
+	case int, int64, float64:
+		if f.Type == FieldTypePercent {
+			if n, ok := toFloat64(v); ok {
+				pct := n
+				if n > -1 && n < 1 && n != 0 {
+					pct = n * 100
+				}
+				return strconv.FormatFloat(pct, 'f', -1, 64) + "%"
+			}
+		}
+		return v
+	case string, bool:
 		return v
 	case map[string]any:
 		if f.Type == FieldTypeCurrency {

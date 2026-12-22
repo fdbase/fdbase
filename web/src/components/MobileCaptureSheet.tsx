@@ -1,4 +1,4 @@
-import { Bot, Camera, FolderKanban, Mic, RefreshCw, Square, Upload } from "lucide-react";
+import { Bot, Camera, FolderKanban, Mic, RefreshCw, Square, Upload, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { api } from "@/api";
@@ -82,6 +82,7 @@ export function MobileCaptureSheet({
   const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const timerRef = useRef<number | null>(null);
+  const discardRecordingRef = useRef(false);
 
   const [uploadingLabel, setUploadingLabel] = useState<string | null>(null);
   const [uploadPercent, setUploadPercent] = useState(0);
@@ -105,6 +106,7 @@ export function MobileCaptureSheet({
 
   useEffect(() => {
     if (!open && recording) {
+      discardRecordingRef.current = true;
       recorderRef.current?.stop();
     }
   }, [open, recording]);
@@ -189,6 +191,7 @@ export function MobileCaptureSheet({
       const mimeType = MediaRecorder.isTypeSupported("audio/webm") ? "audio/webm" : "audio/mp4";
       const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
       recorderRef.current = recorder;
+      discardRecordingRef.current = false;
 
       recorder.ondataavailable = (ev) => {
         if (ev.data.size > 0) chunksRef.current.push(ev.data);
@@ -204,10 +207,12 @@ export function MobileCaptureSheet({
           for (const track of streamRef.current.getTracks()) track.stop();
           streamRef.current = null;
         }
+        const discarded = discardRecordingRef.current;
+        discardRecordingRef.current = false;
         const ext = mimeType.includes("mp4") ? "m4a" : "webm";
         const blob = new Blob(chunksRef.current, { type: mimeType || "audio/webm" });
         chunksRef.current = [];
-        if (blob.size > 0) {
+        if (!discarded && blob.size > 0) {
           void uploadBlobToSpace(blob, `voice-note.${ext}`, blob.type);
         }
       };
@@ -232,10 +237,19 @@ export function MobileCaptureSheet({
     }
   }
 
+  function handleDiscardWebRecord() {
+    if (!recording || !recorderRef.current) return;
+    discardRecordingRef.current = true;
+    recorderRef.current.stop();
+  }
+
   return (
     <ToneSheet
       open={open}
-      onClose={onClose}
+      onClose={() => {
+        if (recording || uploadingLabel) return;
+        onClose();
+      }}
       side="bottom"
       title={t("capture.title")}
       locale={toneLocale}
@@ -360,29 +374,53 @@ export function MobileCaptureSheet({
 
         {/* Tier 1/2 ONLY: Optional In-Browser Live Recording (strictly omitted in Tier 3 HTTP) */}
         {canLiveRecord && tier !== "http" && (
-          <ToneButton
-            variant={recording ? "destructive" : "secondary"}
-            size="md"
-            className="tone-tabular w-full justify-center"
-            disabled={Boolean(uploadingLabel)}
-            onClick={() => void handleToggleWebRecord()}
-          >
-            {recording ? (
-              <>
-                <Square
-                  className="h-3.5 w-3.5"
-                  strokeWidth={TONE_ICON_STROKE}
-                  absoluteStrokeWidth
-                />
-                {t("capture.webRecordStop", { seconds: recordSeconds })}
-              </>
-            ) : (
-              <>
-                <Mic className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-                {t("capture.webRecordStart")}
-              </>
+          <div className="space-y-2">
+            {recording && (
+              <p className="text-center text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
+                {t("capture.recordingGuard")}
+              </p>
             )}
-          </ToneButton>
+            <div className="flex items-center gap-2">
+              <ToneButton
+                variant={recording ? "destructive" : "secondary"}
+                size="md"
+                className="tone-tabular flex-1 justify-center"
+                disabled={Boolean(uploadingLabel)}
+                onClick={() => void handleToggleWebRecord()}
+              >
+                {recording ? (
+                  <>
+                    <Square
+                      className="h-3.5 w-3.5"
+                      strokeWidth={TONE_ICON_STROKE}
+                      absoluteStrokeWidth
+                    />
+                    {t("capture.webRecordStop", { seconds: recordSeconds })}
+                  </>
+                ) : (
+                  <>
+                    <Mic
+                      className="h-3.5 w-3.5"
+                      strokeWidth={TONE_ICON_STROKE}
+                      absoluteStrokeWidth
+                    />
+                    {t("capture.webRecordStart")}
+                  </>
+                )}
+              </ToneButton>
+              {recording && (
+                <ToneButton
+                  variant="ghost"
+                  size="md"
+                  onClick={handleDiscardWebRecord}
+                  aria-label={t("capture.discardRecord")}
+                >
+                  <X className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+                  {t("capture.discardRecord")}
+                </ToneButton>
+              )}
+            </div>
+          </div>
         )}
 
         {/* Recent Uploads */}

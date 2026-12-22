@@ -1,4 +1,13 @@
-import { ArrowUpRight, Laptop, Link2, Plus, RefreshCw, Server, Terminal } from "lucide-react";
+import {
+  ArrowUpRight,
+  Laptop,
+  Link2,
+  Plus,
+  RefreshCw,
+  Server,
+  Terminal,
+  Trash2,
+} from "lucide-react";
 import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api, isAbortError } from "@/api";
@@ -13,8 +22,8 @@ import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCallout } from "@/components/ui/callout";
 import { ToneCollapsible } from "@/components/ui/collapsible";
+import { ToneConfirmDialog } from "@/components/ui/confirm-dialog";
 import { ToneCopyButton } from "@/components/ui/copy-button";
-import { ToneDescriptions } from "@/components/ui/descriptions";
 import { ToneDialog } from "@/components/ui/dialog";
 import { ToneField } from "@/components/ui/field";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
@@ -23,12 +32,14 @@ import { ToneListCell } from "@/components/ui/list-cell";
 import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/segmented-control";
 import { ToneSeparator } from "@/components/ui/separator";
 import { ToneSpinner } from "@/components/ui/spinner";
+import { ToneSwitch } from "@/components/ui/switch";
 import { toneToast } from "@/components/ui/toaster";
-import { apiOps } from "@/lib/api-ops";
+import { apiOps, useOpsT } from "@/lib/api-ops";
 import {
   type DesktopAllowedRootsSnapshot,
   type DesktopAppInfo,
   type DesktopCompanionStatus,
+  type DesktopComputeNodeSnapshot,
   type DesktopLocalIntelligenceDiscoveryResult,
   type DesktopLocalCapabilities,
   type DesktopNodeBindingStatus,
@@ -39,7 +50,12 @@ import {
 } from "@/lib/desktop-bridge";
 import { resolveGatewayErrorMessage } from "@/lib/gateway-presets";
 import { useI18n } from "@/lib/i18n";
-import type { ComputeNodeEnrollResponse, LocalModelServer, RuntimeInfo } from "@/types";
+import type {
+  ComputeNodeEnrollResponse,
+  ComputeNodeItem,
+  LocalModelServer,
+  RuntimeInfo,
+} from "@/types";
 
 export interface SettingsIntelligenceRuntimesProps {
   canEnrollOrgNode: boolean;
@@ -57,9 +73,13 @@ export function SettingsIntelligenceRuntimes({
   refreshTick = 0,
 }: SettingsIntelligenceRuntimesProps) {
   const { toneLocale, t } = useI18n();
+  const tOps = useOpsT();
 
   const [runtimes, setRuntimes] = useState<RuntimeInfo[]>([]);
   const [localModels, setLocalModels] = useState<LocalModelServer[]>([]);
+  const [pairedNodes, setPairedNodes] = useState<ComputeNodeItem[]>([]);
+  const [pendingRevokeNode, setPendingRevokeNode] = useState<ComputeNodeItem | null>(null);
+  const [revokingNode, setRevokingNode] = useState(false);
   const [localRefreshTick, setLocalRefreshTick] = useState(0);
   const [loadedTick, setLoadedTick] = useState(-1);
   const [error, setError] = useState<string | null>(null);
@@ -82,6 +102,10 @@ export function SettingsIntelligenceRuntimes({
   const [desktopAppInfo, setDesktopAppInfo] = useState<DesktopAppInfo | null>(null);
   const [desktopServer, setDesktopServer] = useState<DesktopServerSummary | null>(null);
   const [nodeBinding, setNodeBinding] = useState<DesktopNodeBindingStatus | null>(null);
+  const [desktopComputeState, setDesktopComputeState] = useState<DesktopComputeNodeSnapshot | null>(
+    null,
+  );
+  const [togglingDesktopCompute, setTogglingDesktopCompute] = useState(false);
   const [bindingNode, setBindingNode] = useState(false);
   const [localDiscovery, setLocalDiscovery] =
     useState<DesktopLocalIntelligenceDiscoveryResult | null>(null);
@@ -164,7 +188,7 @@ export function SettingsIntelligenceRuntimes({
     let active = true;
 
     const loadDesktopState = async () => {
-      const [infoRes, srvRes, bindRes, discRes, toolsRes, rootsRes, compRes] =
+      const [infoRes, srvRes, bindRes, discRes, toolsRes, rootsRes, compRes, computeRes] =
         await Promise.allSettled([
           typeof bridge.getAppInfo === "function" ? bridge.getAppInfo() : Promise.resolve(null),
           typeof bridge.getActiveServer === "function"
@@ -185,6 +209,9 @@ export function SettingsIntelligenceRuntimes({
           typeof bridge.getCompanionStatus === "function"
             ? bridge.getCompanionStatus()
             : Promise.resolve(null),
+          typeof bridge.getComputeNodeStatus === "function"
+            ? bridge.getComputeNodeStatus()
+            : Promise.resolve(null),
         ]);
       if (!active) return;
 
@@ -198,13 +225,43 @@ export function SettingsIntelligenceRuntimes({
       if (toolsRes.status === "fulfilled" && toolsRes.value) setToolGroups(toolsRes.value);
       if (rootsRes.status === "fulfilled" && rootsRes.value) setAllowedRoots(rootsRes.value);
       if (compRes.status === "fulfilled" && compRes.value) setCompanionStatus(compRes.value);
+      if (computeRes.status === "fulfilled" && computeRes.value) {
+        setDesktopComputeState(computeRes.value);
+      }
     };
 
     void loadDesktopState();
+    const unsubCompute =
+      typeof bridge.onComputeNodeState === "function"
+        ? bridge.onComputeNodeState((snapshot) => {
+            if (active) setDesktopComputeState(snapshot);
+          })
+        : undefined;
     return () => {
       active = false;
+      unsubCompute?.();
     };
   }, [effectiveRefreshTick]);
+
+  async function handleToggleDesktopCompute(nextEnabled: boolean) {
+    const bridge = getDesktopBridge();
+    if (!bridge || typeof bridge.setComputeNodeEnabled !== "function" || togglingDesktopCompute) {
+      return;
+    }
+    setTogglingDesktopCompute(true);
+    setError(null);
+    try {
+      const snap = await bridge.setComputeNodeEnabled(nextEnabled);
+      if (snap) setDesktopComputeState(snap);
+      loadRuntimes();
+    } catch (err) {
+      setError(
+        resolveGatewayErrorMessage(err, t as (k: string) => string, t("settings.saveFailed")),
+      );
+    } finally {
+      setTogglingDesktopCompute(false);
+    }
+  }
 
   function handleOpenDesktopPreferences() {
     const bridge = getDesktopBridge();
@@ -223,6 +280,7 @@ export function SettingsIntelligenceRuntimes({
     setError(null);
     try {
       let patToken: string | undefined;
+      let tokenId: string | undefined;
       const alreadySynced = (companionStatus?.targets ?? []).some(
         (item) => item.detected !== false && item.synced,
       );
@@ -234,11 +292,14 @@ export function SettingsIntelligenceRuntimes({
             expires_in_days: 90,
           });
           if (created?.raw_token) patToken = created.raw_token;
+          if (created?.token?.id) tokenId = created.token.id;
         } catch {
           // Proceed without minting a PAT (e.g. auth disabled or existing keychain token).
         }
       }
-      const result = await bridge.syncCompanion(patToken ? { patToken } : {});
+      const result = await bridge.syncCompanion(
+        patToken ? { patToken, ...(tokenId ? { tokenId } : {}) } : {},
+      );
       if (result?.targets) {
         setCompanionStatus((prev) => ({
           activeServerUrl: prev?.activeServerUrl ?? desktopServer?.url ?? null,
@@ -290,23 +351,28 @@ export function SettingsIntelligenceRuntimes({
     let active = true;
     const controller = new AbortController();
     const tick = effectiveRefreshTick;
-    api
-      .listRuntimes({ signal: controller.signal })
-      .then((res) => {
+    void Promise.allSettled([
+      api.listRuntimes({ signal: controller.signal }),
+      api.listComputeNodes(),
+    ])
+      .then(([rtRes, nodesRes]) => {
         if (!active) return;
-        setRuntimes(res.items);
-        setLocalModels(res.local_models);
-        setError(null);
-      })
-      .catch((err) => {
-        if (!active || isAbortError(err)) return;
-        setError(
-          resolveGatewayErrorMessage(
-            err,
-            tRef.current as (k: string) => string,
-            tRef.current("settings.loadFailed"),
-          ),
-        );
+        if (rtRes.status === "fulfilled") {
+          setRuntimes(rtRes.value.items);
+          setLocalModels(rtRes.value.local_models);
+          setError(null);
+        } else if (!isAbortError(rtRes.reason)) {
+          setError(
+            resolveGatewayErrorMessage(
+              rtRes.reason,
+              tRef.current as (k: string) => string,
+              tRef.current("settings.loadFailed"),
+            ),
+          );
+        }
+        if (nodesRes.status === "fulfilled") {
+          setPairedNodes(nodesRes.value);
+        }
       })
       .finally(() => {
         if (active) setLoadedTick(tick);
@@ -316,6 +382,33 @@ export function SettingsIntelligenceRuntimes({
       controller.abort();
     };
   }, [effectiveRefreshTick]);
+
+  async function handleConfirmRevokeNode() {
+    if (!pendingRevokeNode || revokingNode) return;
+    const target = pendingRevokeNode;
+    setRevokingNode(true);
+    setError(null);
+    try {
+      await api.deleteComputeNode(target.slug);
+      setPairedNodes((prev) => prev.filter((n) => n.slug !== target.slug));
+      setPendingRevokeNode(null);
+      toneToast.success(
+        tOps("ops.settings.runtimes.nodeRevokedToast", { name: target.name || target.slug }),
+      );
+      loadRuntimes();
+    } catch (err) {
+      const msg = resolveGatewayErrorMessage(
+        err,
+        t as (k: string) => string,
+        t("settings.deleteFailed"),
+      );
+      setError(msg);
+      toneToast.error(msg);
+      setPendingRevokeNode(null);
+    } finally {
+      setRevokingNode(false);
+    }
+  }
 
   const builtinPi = useMemo(() => runtimes.find((rt) => rt.engine === "pi") ?? null, [runtimes]);
 
@@ -432,7 +525,7 @@ export function SettingsIntelligenceRuntimes({
                   <span>{t("desktop.node.binding")}</span>
                 </span>
               ) : nodeBinding?.bound ? (
-                <span className="inline-flex items-center gap-1.5 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
+                <span className="inline-flex flex-wrap items-center gap-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
                   <Laptop
                     className="h-3.5 w-3.5 text-[var(--tone-ink-muted)]"
                     strokeWidth={TONE_ICON_STROKE}
@@ -444,6 +537,16 @@ export function SettingsIntelligenceRuntimes({
                     <code className="font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
                       @{nodeBinding.nodeSlug || nodeBinding.slug}
                     </code>
+                  )}
+                  {desktopComputeState && (
+                    <ToneSwitch
+                      tone="primary"
+                      checked={Boolean(desktopComputeState.enabled)}
+                      disabled={togglingDesktopCompute}
+                      label={tOps("ops.settings.runtimes.desktopComputeToggle")}
+                      onCheckedChange={(checked) => void handleToggleDesktopCompute(checked)}
+                      locale={toneLocale}
+                    />
                   )}
                 </span>
               ) : (
@@ -487,7 +590,7 @@ export function SettingsIntelligenceRuntimes({
           onDismiss={() => setError(null)}
           action={
             <ToneButton variant="ghost" size="xs" onClick={loadRuntimes}>
-              {toneLocale === "zh" ? "重试" : "Retry"}
+              {tOps("ops.settings.ops.retryBtn")}
             </ToneButton>
           }
         >
@@ -505,7 +608,7 @@ export function SettingsIntelligenceRuntimes({
           <div className="divide-y divide-[var(--tone-border-subtle)]">
             <ToneListCell
               showChevron={false}
-              leadingIcon={<EngineTurbineIcon state="running" size={20} />}
+              leadingIcon={<EngineTurbineIcon state="idle" size={20} />}
               title={
                 <span className="inline-flex items-center gap-2 text-[length:var(--tone-text-caption)] font-semibold text-[var(--tone-ink)]">
                   <span>{t("fabric.engines.builtinPi")}</span>
@@ -516,7 +619,7 @@ export function SettingsIntelligenceRuntimes({
                   )}
                 </span>
               }
-              trailing={<ToneBadge tone="neutral">{t("fabric.engines.alwaysReady")}</ToneBadge>}
+              trailing={<ToneBadge tone="success">{t("fabric.engines.alwaysReady")}</ToneBadge>}
               className="min-h-[46px] px-0 py-2 first:pt-0"
             />
 
@@ -552,7 +655,7 @@ export function SettingsIntelligenceRuntimes({
                   trailing={
                     <span className="inline-flex items-center gap-2">
                       <SignalBarsIcon state={signalState} />
-                      <ToneBadge tone={ready ? "neutral" : rt.available ? "warning" : "neutral"}>
+                      <ToneBadge tone={ready ? "success" : rt.available ? "warning" : "neutral"}>
                         {ready
                           ? t("fabric.engines.status.ready")
                           : rt.available
@@ -618,7 +721,7 @@ export function SettingsIntelligenceRuntimes({
                           <span className="inline-flex items-center gap-2">
                             <SignalBarsIcon state={signalState} />
                             <ToneBadge
-                              tone={ready ? "neutral" : rt.available ? "warning" : "neutral"}
+                              tone={ready ? "success" : rt.available ? "warning" : "neutral"}
                             >
                               {ready
                                 ? t("fabric.engines.status.ready")
@@ -629,6 +732,73 @@ export function SettingsIntelligenceRuntimes({
                           </span>
                         }
                         className="min-h-[46px] px-0 py-2 first:pt-0 last:pb-0"
+                      />
+                    );
+                  })}
+                </div>
+              </div>
+            </>
+          )}
+
+          {/* Enrolled Compute Nodes (Online + Offline + Revoke) */}
+          {pairedNodes.length > 0 && (
+            <>
+              <ToneSeparator />
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-muted)]">
+                    {tOps("ops.settings.runtimes.pairedNodesTitle")}
+                  </span>
+                  <span className="tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                    {pairedNodes.length}
+                  </span>
+                </div>
+                <div className="divide-y divide-[var(--tone-border-subtle)]">
+                  {pairedNodes.map((node) => {
+                    const online = node.status === "online";
+                    return (
+                      <ToneListCell
+                        key={node.id || node.slug}
+                        showChevron={false}
+                        leadingIcon={
+                          <Laptop
+                            className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
+                            strokeWidth={TONE_ICON_STROKE}
+                            absoluteStrokeWidth
+                          />
+                        }
+                        title={
+                          <span className="inline-flex flex-wrap items-center gap-2 text-[length:var(--tone-text-caption)] font-medium text-[var(--tone-ink)]">
+                            <span>{node.name || node.slug}</span>
+                            <span className="font-mono text-[length:var(--tone-text-xs)] font-normal text-[var(--tone-ink-muted)]">
+                              @{node.slug}
+                            </span>
+                            {node.scope && <ToneBadge tone="neutral">{node.scope}</ToneBadge>}
+                          </span>
+                        }
+                        trailing={
+                          <span className="inline-flex items-center gap-2">
+                            <ToneBadge tone={online ? "success" : "neutral"}>
+                              {online
+                                ? tOps("ops.settings.runtimes.nodeOnline")
+                                : tOps("ops.settings.runtimes.nodeOffline")}
+                            </ToneBadge>
+                            <ToneButton
+                              variant="ghost"
+                              size="icon-sm"
+                              aria-label={`${tOps("ops.settings.runtimes.revokeNodeBtn")} ${node.name || node.slug}`}
+                              className="tone-touch-target text-[var(--tone-ink-muted)] hover:bg-[var(--tone-danger-soft)] hover:text-[var(--tone-danger-ink)]"
+                              onClick={() => setPendingRevokeNode(node)}
+                            >
+                              <Trash2
+                                className="h-3.5 w-3.5"
+                                strokeWidth={TONE_ICON_STROKE}
+                                absoluteStrokeWidth
+                              />
+                            </ToneButton>
+                          </span>
+                        }
+                        className="min-h-[44px] px-0 py-1.5 first:pt-0 last:pb-0"
                       />
                     );
                   })}
@@ -769,7 +939,7 @@ export function SettingsIntelligenceRuntimes({
                           trailing={
                             <span className="inline-flex items-center gap-2">
                               <SignalBarsIcon state={signalState} />
-                              <ToneBadge tone={agent.auth_ready ? "neutral" : "warning"}>
+                              <ToneBadge tone={agent.auth_ready ? "success" : "warning"}>
                                 {agent.auth_ready
                                   ? t("fabric.engines.status.ready")
                                   : t("fabric.engines.status.authRequired")}
@@ -928,7 +1098,7 @@ export function SettingsIntelligenceRuntimes({
               {t("fabric.engines.enrollTokenNotice")}
             </ToneCallout>
 
-            <ToneField label={toneLocale === "zh" ? "节点令牌 (node_token)" : "Node Token"}>
+            <ToneField label={tOps("ops.settings.runtimes.nodeTokenLabel")}>
               <div className="flex items-center justify-between gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3 py-2">
                 <code className="min-w-0 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink)]">
                   {enrollResult.node_token}
@@ -943,18 +1113,49 @@ export function SettingsIntelligenceRuntimes({
               </div>
             </ToneField>
 
-            <ToneDescriptions
-              bordered={false}
-              columns={1}
-              items={[
-                {
-                  id: "ws-path",
-                  label: t("fabric.engines.enrollWsPath"),
-                  value: enrollResult.ws_path,
-                  mono: true,
-                },
-              ]}
-            />
+            {(() => {
+              const wsProto =
+                typeof window !== "undefined" && window.location.protocol === "https:"
+                  ? "wss:"
+                  : "ws:";
+              const wsHost =
+                typeof window !== "undefined" ? window.location.host : "127.0.0.1:8080";
+              const fullWsUrl = `${wsProto}//${wsHost}${enrollResult.ws_path}`;
+              const cliCmd = `fdbase-node --ws-url "${fullWsUrl}" --token "${enrollResult.node_token}"`;
+              return (
+                <>
+                  <ToneField label={tOps("ops.settings.runtimes.fullWsUrlLabel")}>
+                    <div className="flex items-center justify-between gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3 py-2">
+                      <code className="min-w-0 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink)]">
+                        {fullWsUrl}
+                      </code>
+                      <ToneCopyButton
+                        value={fullWsUrl}
+                        label={t("settings.ops.copy")}
+                        copiedLabel={t("settings.ops.copied")}
+                        size="sm"
+                        locale={toneLocale}
+                      />
+                    </div>
+                  </ToneField>
+
+                  <ToneField label={tOps("ops.settings.runtimes.cliCommandLabel")}>
+                    <div className="flex items-center justify-between gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3 py-2">
+                      <code className="min-w-0 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
+                        {cliCmd}
+                      </code>
+                      <ToneCopyButton
+                        value={cliCmd}
+                        label={t("settings.ops.copy")}
+                        copiedLabel={t("settings.ops.copied")}
+                        size="sm"
+                        locale={toneLocale}
+                      />
+                    </div>
+                  </ToneField>
+                </>
+              );
+            })()}
           </div>
         ) : (
           <div className="space-y-3.5">
@@ -997,6 +1198,27 @@ export function SettingsIntelligenceRuntimes({
           </div>
         )}
       </ToneDialog>
+
+      <ToneConfirmDialog
+        open={pendingRevokeNode !== null}
+        onClose={() => {
+          if (!revokingNode) setPendingRevokeNode(null);
+        }}
+        onConfirm={() => void handleConfirmRevokeNode()}
+        title={tOps("ops.settings.runtimes.revokeNodeTitle")}
+        message={
+          pendingRevokeNode
+            ? tOps("ops.settings.runtimes.revokeNodeConfirm", {
+                name: pendingRevokeNode.name || pendingRevokeNode.slug,
+              })
+            : undefined
+        }
+        confirmLabel={tOps("ops.settings.runtimes.revokeNodeBtn")}
+        cancelLabel={t("common.cancel")}
+        destructive
+        loading={revokingNode}
+        locale={toneLocale}
+      />
     </div>
   );
 }

@@ -491,8 +491,27 @@ type CreateChannelBodyInput struct {
 	}
 }
 
+type UpdateChannelBodyInput struct {
+	ID   string `path:"id"`
+	Body struct {
+		Name              *string          `json:"name,omitempty"`
+		PluginEndpointURL *string          `json:"plugin_endpoint_url,omitempty"`
+		ManifestJSON      *json.RawMessage `json:"manifest_json,omitempty"`
+		Credentials       map[string]any   `json:"credentials,omitempty"`
+		ClearCredentials  bool             `json:"clear_credentials,omitempty"`
+		WebhookSecret     *string          `json:"webhook_secret,omitempty"`
+		RiskLevel         *string          `json:"risk_level,omitempty"`
+		RiskAck           *bool            `json:"risk_ack,omitempty"`
+		Enabled           *bool            `json:"enabled,omitempty"`
+	}
+}
+
 type ChannelOutput struct {
 	Body channels.Channel
+}
+
+type ChannelTestOutput struct {
+	Body channels.ChannelTestResult
 }
 
 func registerChannelRoutes(api huma.API, deps Dependencies) {
@@ -558,6 +577,61 @@ func registerChannelRoutes(api huma.API, deps Dependencies) {
 			return nil, mapErr(err)
 		}
 		return &ChannelOutput{Body: ch}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "update-channel",
+		Method:      http.MethodPatch,
+		Path:        "/api/v1/channels/{id}",
+		Summary:     "Update an existing messaging channel (enable/disable, rename, rotate credentials or webhook secret)",
+		Tags:        []string{"Channels"},
+	}, func(ctx context.Context, in *UpdateChannelBodyInput) (*ChannelOutput, error) {
+		if deps.Channels == nil {
+			return nil, huma.NewError(http.StatusServiceUnavailable, "channels service requires PostgreSQL backend")
+		}
+		if _, err := requireAdminOrOwner(ctx, deps); err != nil {
+			return nil, err
+		}
+		ch, err := deps.Channels.Store().Update(ctx, channels.UpdateChannelInput{
+			OrgID:             currentOrgID(ctx),
+			ID:                in.ID,
+			Name:              in.Body.Name,
+			PluginEndpointURL: in.Body.PluginEndpointURL,
+			ManifestJSON:      in.Body.ManifestJSON,
+			Credentials:       in.Body.Credentials,
+			ClearCredentials:  in.Body.ClearCredentials,
+			WebhookSecret:     in.Body.WebhookSecret,
+			RiskLevel:         in.Body.RiskLevel,
+			RiskAck:           in.Body.RiskAck,
+			Enabled:           in.Body.Enabled,
+		})
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		if hub := deps.Channels.Hub(); hub != nil {
+			ch.Connected = hub.IsConnected(ch.Slug)
+		}
+		return &ChannelOutput{Body: ch}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "test-channel",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/channels/{id}/test",
+		Summary:     "Run a non-destructive connectivity and configuration self-check for a configured channel",
+		Tags:        []string{"Channels"},
+	}, func(ctx context.Context, in *IDPathInput) (*ChannelTestOutput, error) {
+		if deps.Channels == nil {
+			return nil, huma.NewError(http.StatusServiceUnavailable, "channels service requires PostgreSQL backend")
+		}
+		if _, err := requireAdminOrOwner(ctx, deps); err != nil {
+			return nil, err
+		}
+		res, err := deps.Channels.TestChannel(ctx, currentOrgID(ctx), in.ID)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		return &ChannelTestOutput{Body: res}, nil
 	})
 
 	huma.Register(api, huma.Operation{

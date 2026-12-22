@@ -534,6 +534,7 @@ export function WorkflowsView({
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [formName, setFormName] = useState("");
+  const [formEnabled, setFormEnabled] = useState(true);
   const [formServicePrincipal, setFormServicePrincipal] = useState(true);
   const [formTriggerChoice, setFormTriggerChoice] = useState<TriggerUiChoice>("schedule");
   const [formCron, setFormCron] = useState("0 17 * * 1-5");
@@ -768,6 +769,7 @@ export function WorkflowsView({
     setEditingWorkflowId(null);
     setFormError(null);
     setFormName("");
+    setFormEnabled(true);
     setFormServicePrincipal(true);
     setFormTriggerChoice("schedule");
     setFormCron("0 17 * * 1-5");
@@ -786,6 +788,7 @@ export function WorkflowsView({
     setEditingWorkflowId(wf.id);
     setFormError(null);
     setFormName(wf.name);
+    setFormEnabled(Boolean(wf.enabled));
     setFormServicePrincipal(Boolean(wf.run_as_service_principal));
     setFormTriggerChoice(inferTriggerChoice(wf));
     const sched = wf.schedule;
@@ -948,7 +951,7 @@ export function WorkflowsView({
       trigger_type: backendTriggerType,
       trigger_config: triggerConfig,
       steps: stepsPayload,
-      enabled: true,
+      enabled: editingWorkflowId ? formEnabled : true,
       ...(formTriggerChoice === "schedule"
         ? {
             schedule: {
@@ -996,7 +999,7 @@ export function WorkflowsView({
       );
       toneToast.success(t("workflows.toggledToast"), {
         action: {
-          label: toneLocale === "zh" ? "撤销" : "Undo",
+          label: t("common.undo"),
           onClick: () => {
             void api
               .toggleWorkflow(wf.id, prevEnabled)
@@ -1133,7 +1136,7 @@ export function WorkflowsView({
         actions={
           <>
             {spaceOptions.length > 0 && (
-              <div className="w-48">
+              <div className="w-48 lg:hidden">
                 <ToneSelect
                   size="sm"
                   value={activeSpaceSlug}
@@ -1431,6 +1434,7 @@ export function WorkflowsView({
         closeDisabled={saving}
         title={editingWorkflowId ? tOps("ops.workflows.editTitle") : t("workflows.dialog.title")}
         maxWidth="lg"
+        locale={toneLocale}
         footer={
           <>
             <ToneButton
@@ -1953,8 +1957,11 @@ export function WorkflowsView({
                           {(step.bodyMode ?? "kv") === "kv" ? (
                             <div className="space-y-1.5">
                               {(step.kvRows ?? [createKvRow()]).map((row) => (
-                                <div key={row.uid} className="grid grid-cols-12 items-center gap-2">
-                                  <div className="col-span-4">
+                                <div
+                                  key={row.uid}
+                                  className="grid grid-cols-1 items-center gap-2 sm:grid-cols-12"
+                                >
+                                  <div className="sm:col-span-4">
                                     <ToneInput
                                       size="sm"
                                       value={row.key}
@@ -1971,7 +1978,7 @@ export function WorkflowsView({
                                       className="font-mono"
                                     />
                                   </div>
-                                  <div className="col-span-7">
+                                  <div className="sm:col-span-7">
                                     <ToneInput
                                       size="sm"
                                       value={row.value}
@@ -1987,7 +1994,7 @@ export function WorkflowsView({
                                       aria-label={tOps("ops.workflows.stepConfig.fieldValue")}
                                     />
                                   </div>
-                                  <div className="col-span-1 flex justify-end">
+                                  <div className="flex justify-end sm:col-span-1">
                                     <ToneButton
                                       variant="ghost"
                                       size="icon-sm"
@@ -2098,8 +2105,11 @@ export function WorkflowsView({
                                 {tOps("ops.workflows.stepConfig.tableFields")}
                               </div>
                               {dataRows.map((row) => (
-                                <div key={row.uid} className="grid grid-cols-12 items-center gap-2">
-                                  <div className="col-span-4">
+                                <div
+                                  key={row.uid}
+                                  className="grid grid-cols-1 items-center gap-2 sm:grid-cols-12"
+                                >
+                                  <div className="sm:col-span-4">
                                     <ToneInput
                                       size="sm"
                                       value={row.key}
@@ -2122,7 +2132,7 @@ export function WorkflowsView({
                                       className="font-mono"
                                     />
                                   </div>
-                                  <div className="col-span-7">
+                                  <div className="sm:col-span-7">
                                     <ToneInput
                                       size="sm"
                                       value={row.value}
@@ -2146,7 +2156,7 @@ export function WorkflowsView({
                                       aria-label={tOps("ops.workflows.stepConfig.fieldValue")}
                                     />
                                   </div>
-                                  <div className="col-span-1 flex justify-end">
+                                  <div className="flex justify-end sm:col-span-1">
                                     <ToneButton
                                       variant="ghost"
                                       size="icon-sm"

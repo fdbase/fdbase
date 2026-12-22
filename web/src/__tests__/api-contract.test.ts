@@ -1129,4 +1129,59 @@ describe("api.ts client contract & M6 endpoints", () => {
 
     assert.equal(calls.length, 11);
   });
+
+  it("handles channel update/test, non-persisting gateway discover, and space-scoped agent profiles", async () => {
+    const calls = mockFetch((url, init) => {
+      if (url === "/api/v1/channels/ch-1" && init?.method === "PATCH") {
+        return jsonResponse({
+          id: "ch-1",
+          kind: "official_plugin",
+          driver: "plugin",
+          transport: "reverse_ws",
+          slug: "channel-slack",
+          name: "Slack Ops",
+          risk_level: "official_api",
+          enabled: false,
+          credentials_masked: "xoxb-***1234",
+        });
+      }
+      if (url === "/api/v1/channels/ch-1/test" && init?.method === "POST") {
+        return jsonResponse({
+          ok: true,
+          status: "connected",
+          connected: true,
+          latency_ms: 12,
+          detail: "Reverse WebSocket sidecar connected",
+        });
+      }
+      if (
+        url === "/api/v1/gateway/providers/prov-1/discover?persist=0" &&
+        init?.method === "POST"
+      ) {
+        return jsonResponse({
+          ok: true,
+          models: [{ id: "gpt-5.4" }],
+        });
+      }
+      if (url === "/api/v1/agent-profiles?space_id=sp-1") {
+        return jsonResponse({ items: [{ id: "ag-1", name: "Analyst" }] });
+      }
+      return jsonResponse({});
+    });
+
+    const updated = await api.updateChannel("ch-1", { enabled: false, name: "Slack Ops" });
+    assert.equal(updated.enabled, false);
+    assert.equal(updated.credentials_masked, "xoxb-***1234");
+
+    const check = await api.testChannel("ch-1");
+    assert.equal(check.ok, true);
+    assert.equal(check.connected, true);
+
+    const disc = await api.discoverGatewayProvider("prov-1", { persist: false });
+    assert.equal(disc.models.length, 1);
+
+    const profiles = await api.listAgentProfiles("sp-1");
+    assert.equal(profiles.length, 1);
+    assert.equal(calls.length, 4);
+  });
 });

@@ -97,6 +97,16 @@ export interface DesktopNodeBindingStatus {
   readonly wsState?: "disconnected" | "connecting" | "connected" | "backoff" | "closing" | string;
 }
 
+export interface DesktopComputeNodeSnapshot {
+  readonly state: "stopped" | "starting" | "running" | "backoff" | "stopping" | string;
+  readonly enabled: boolean;
+  readonly slug?: string;
+  readonly status?: "online" | "draining" | "offline" | string;
+  readonly maxSlots?: number;
+  readonly activeSlots?: number;
+  readonly lastError?: string;
+}
+
 export interface DesktopLocalRunStartInput {
   readonly runId: string;
   readonly conversationId?: string;
@@ -197,6 +207,7 @@ export interface DesktopCompanionStatus {
 export interface DesktopCompanionSyncInput {
   readonly targets?: readonly string[];
   readonly patToken?: string;
+  readonly tokenId?: string;
 }
 
 export interface DesktopCompanionSyncResult {
@@ -232,6 +243,11 @@ export interface FDBaseDesktopBridge {
     input: DesktopNodeCredentialsInput,
   ) => Promise<DesktopNodeBindingStatus>;
   readonly getNodeBindingStatus: () => Promise<DesktopNodeBindingStatus>;
+  readonly getComputeNodeStatus?: () => Promise<DesktopComputeNodeSnapshot>;
+  readonly setComputeNodeEnabled?: (enabled: boolean) => Promise<DesktopComputeNodeSnapshot>;
+  readonly onComputeNodeState?: (
+    listener: (snapshot: DesktopComputeNodeSnapshot) => void,
+  ) => () => void;
   readonly startLocalRun: (input: DesktopLocalRunStartInput) => Promise<DesktopLocalRunStartResult>;
   readonly steerLocalRun: (runId: string, prompt: string) => Promise<boolean | void>;
   readonly cancelLocalRun: (runId: string, reason?: string) => Promise<boolean | void>;

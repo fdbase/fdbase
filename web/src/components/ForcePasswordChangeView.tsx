@@ -1,5 +1,5 @@
 import { Check, KeyRound, Lock, LogOut } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { api } from "@/api";
 import { ToneAlert } from "@/components/ui/alert";
@@ -46,26 +46,46 @@ export function ForcePasswordChangeView({
   const [confirmPassword, setConfirmPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [invalidField, setInvalidField] = useState<"current" | "new" | "confirm" | null>(null);
+
+  const curPwInputRef = useRef<HTMLInputElement>(null);
+  const newPwInputRef = useRef<HTMLInputElement>(null);
+  const confirmPwInputRef = useRef<HTMLInputElement>(null);
+  const composingRef = useRef(false);
+  const imeGuardAtRef = useRef(0);
 
   const passwordMet = newPassword.length >= MIN_PASSWORD_LENGTH;
 
   async function handleSubmit() {
     if (submitting) return;
-    if (!currentPassword || !newPassword) {
+    if (!currentPassword) {
       setError(t("login.requiredError"));
+      setInvalidField("current");
+      curPwInputRef.current?.focus();
+      return;
+    }
+    if (!newPassword) {
+      setError(t("login.requiredError"));
+      setInvalidField("new");
+      newPwInputRef.current?.focus();
       return;
     }
     if (!passwordMet) {
       setError(t("setup.error.passwordLength"));
+      setInvalidField("new");
+      newPwInputRef.current?.focus();
       return;
     }
     if (newPassword !== confirmPassword) {
       setError(t("auth.passwordMismatch"));
+      setInvalidField("confirm");
+      confirmPwInputRef.current?.focus();
       return;
     }
 
     setSubmitting(true);
     setError(null);
+    setInvalidField(null);
     try {
       await api.changePassword({
         current_password: currentPassword,
@@ -154,18 +174,41 @@ export function ForcePasswordChangeView({
 
               <form
                 className="space-y-4"
+                onCompositionStart={() => {
+                  composingRef.current = true;
+                }}
+                onCompositionEnd={() => {
+                  composingRef.current = false;
+                  imeGuardAtRef.current = performance.now();
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && isImeComposing(e)) {
+                    e.preventDefault();
+                    imeGuardAtRef.current = performance.now();
+                  }
+                }}
                 onSubmit={(e) => {
                   e.preventDefault();
+                  if (composingRef.current || performance.now() - imeGuardAtRef.current < 80) {
+                    return;
+                  }
                   void handleSubmit();
                 }}
               >
-                <ToneField controlId="force-cur-pw" label={t("auth.currentPassword")} required>
+                <ToneField
+                  controlId="force-cur-pw"
+                  label={t("auth.currentPassword")}
+                  required
+                  invalid={invalidField === "current"}
+                >
                   <ToneInput
+                    ref={curPwInputRef}
                     id="force-cur-pw"
                     type="password"
                     togglePassword
                     autoComplete="current-password"
                     autoFocus
+                    error={invalidField === "current"}
                     leadingIcon={
                       <Lock
                         className="h-4 w-4"
@@ -177,20 +220,25 @@ export function ForcePasswordChangeView({
                     onChange={(e) => {
                       setCurrentPassword(e.target.value);
                       if (error) setError(null);
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" && isImeComposing(e)) e.preventDefault();
+                      if (invalidField === "current") setInvalidField(null);
                     }}
                   />
                 </ToneField>
 
                 <div className="space-y-1.5">
-                  <ToneField controlId="force-new-pw" label={t("auth.newPassword")} required>
+                  <ToneField
+                    controlId="force-new-pw"
+                    label={t("auth.newPassword")}
+                    required
+                    invalid={invalidField === "new"}
+                  >
                     <ToneInput
+                      ref={newPwInputRef}
                       id="force-new-pw"
                       type="password"
                       togglePassword
                       autoComplete="new-password"
+                      error={invalidField === "new"}
                       leadingIcon={
                         <KeyRound
                           className="h-4 w-4"
@@ -202,6 +250,7 @@ export function ForcePasswordChangeView({
                       onChange={(e) => {
                         setNewPassword(e.target.value);
                         if (error) setError(null);
+                        if (invalidField === "new") setInvalidField(null);
                       }}
                     />
                   </ToneField>
@@ -230,16 +279,24 @@ export function ForcePasswordChangeView({
                   </div>
                 </div>
 
-                <ToneField controlId="force-confirm-pw" label={t("auth.confirmPassword")} required>
+                <ToneField
+                  controlId="force-confirm-pw"
+                  label={t("auth.confirmPassword")}
+                  required
+                  invalid={invalidField === "confirm"}
+                >
                   <ToneInput
+                    ref={confirmPwInputRef}
                     id="force-confirm-pw"
                     type="password"
                     togglePassword
                     autoComplete="new-password"
+                    error={invalidField === "confirm"}
                     value={confirmPassword}
                     onChange={(e) => {
                       setConfirmPassword(e.target.value);
                       if (error) setError(null);
+                      if (invalidField === "confirm") setInvalidField(null);
                     }}
                   />
                 </ToneField>

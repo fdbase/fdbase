@@ -2461,6 +2461,47 @@
         ],
         "type": "object"
       },
+      "ChannelTestResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ChannelTestResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "connected": {
+            "type": "boolean"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "driver": {
+            "type": "string"
+          },
+          "latency_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "string"
+          },
+          "transport": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok",
+          "status"
+        ],
+        "type": "object"
+      },
       "CheckHolidayOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -4073,6 +4114,15 @@
           "compat_flags": {
             "additionalProperties": {},
             "type": "object"
+          },
+          "discovered_models": {
+            "items": {
+              "$ref": "#/components/schemas/DiscoveredModel"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "enabled": {
             "type": "boolean"
@@ -15914,6 +15964,47 @@
         },
         "type": "object"
       },
+      "UpdateChannelBodyInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/UpdateChannelBodyInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "clear_credentials": {
+            "type": "boolean"
+          },
+          "credentials": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "manifest_json": {},
+          "name": {
+            "type": "string"
+          },
+          "plugin_endpoint_url": {
+            "type": "string"
+          },
+          "risk_ack": {
+            "type": "boolean"
+          },
+          "risk_level": {
+            "type": "string"
+          },
+          "webhook_secret": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "UpdateCommentInput": {
         "additionalProperties": false,
         "properties": {
@@ -16023,9 +16114,21 @@
             "additionalProperties": {},
             "type": "object"
           },
+          "clear_extra_headers": {
+            "type": "boolean"
+          },
           "compat_flags": {
             "additionalProperties": {},
             "type": "object"
+          },
+          "discovered_models": {
+            "items": {
+              "$ref": "#/components/schemas/DiscoveredModel"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "enabled": {
             "type": "boolean"
@@ -16054,6 +16157,15 @@
           },
           "protocol": {
             "type": "string"
+          },
+          "remove_extra_header_keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "request_options": {
             "additionalProperties": {},
@@ -19655,6 +19767,96 @@
         "tags": [
           "Channels"
         ]
+      },
+      "patch": {
+        "operationId": "update-channel",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateChannelBodyInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Channel"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Update an existing messaging channel (enable/disable, rename, rotate credentials or webhook secret)",
+        "tags": [
+          "Channels"
+        ]
+      }
+    },
+    "/api/v1/channels/{id}/test": {
+      "post": {
+        "operationId": "test-channel",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChannelTestResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Run a non-destructive connectivity and configuration self-check for a configured channel",
+        "tags": [
+          "Channels"
+        ]
       }
     },
     "/api/v1/comments/{id}": {
@@ -21477,6 +21679,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "persist",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -21501,7 +21711,7 @@
             "description": "Error"
           }
         },
-        "summary": "Discover upstream models for a saved provider and cache results in discovered_models",
+        "summary": "Discover upstream models for a saved provider and optionally cache results in discovered_models",
         "tags": [
           "Gateway"
         ]

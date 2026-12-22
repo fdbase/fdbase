@@ -292,7 +292,14 @@ export function ErpComputeTab({
                       {runningSql ? t("devStudio.erp.running") : t("devStudio.erp.runQuery")}
                     </ToneButton>
                     <span className="hidden items-center gap-1 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)] sm:inline-flex">
-                      <ToneKbd>⌘↵</ToneKbd>
+                      <ToneKbd>
+                        {typeof navigator !== "undefined" &&
+                        /Mac|iPhone|iPad|iPod/i.test(
+                          navigator.platform || navigator.userAgent || "",
+                        )
+                          ? "⌘↵"
+                          : "Ctrl+↵"}
+                      </ToneKbd>
                     </span>
                   </div>
 
@@ -327,7 +334,7 @@ export function ErpComputeTab({
                   onDismiss={() => setSqlError(null)}
                   action={
                     <ToneButton variant="ghost" size="xs" onClick={() => void handleRunErpQuery()}>
-                      {toneLocale === "zh" ? "重试" : "Retry"}
+                      {t("common.retry")}
                     </ToneButton>
                   }
                 >
@@ -467,6 +474,7 @@ export function ErpComputeTab({
         closeDisabled={creatingErp}
         title={t("devStudio.erp.dialog.title")}
         maxWidth="md"
+        locale={toneLocale}
         footer={
           <>
             <ToneButton
@@ -536,9 +544,10 @@ export function ErpComputeTab({
           <ToneCollapsible
             trigger={
               <span className="tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
-                {toneLocale === "zh"
-                  ? `安全限额与超时（${erpRowLimit || 200} 行 · ${erpTimeoutMs || 5000}ms）`
-                  : `Safety Limits (${erpRowLimit || 200} rows · ${erpTimeoutMs || 5000}ms)`}
+                {t("devStudio.erp.safetyLimits", {
+                  rows: erpRowLimit || 200,
+                  timeout: erpTimeoutMs || 5000,
+                })}
               </span>
             }
           >

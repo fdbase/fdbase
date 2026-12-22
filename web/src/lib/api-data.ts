@@ -113,12 +113,27 @@ export interface GitFileBlob {
   source_uri: string;
 }
 
+export interface TableFieldDependency {
+  field_id?: string;
+  field_key?: string;
+  name?: string;
+  type?: string;
+  reason?: string;
+}
+
+export interface TableViewDependency {
+  view_id?: string;
+  name?: string;
+  kind?: string;
+  reason?: string;
+}
+
 export interface TableFieldImpact {
   field_id: string;
   field_key: string;
   has_impact: boolean;
-  dependent_fields: string[];
-  dependent_views: string[];
+  dependent_fields: Array<string | TableFieldDependency>;
+  dependent_views: Array<string | TableViewDependency>;
 }
 
 export interface TableRevisionItem {

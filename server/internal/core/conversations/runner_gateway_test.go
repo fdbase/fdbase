@@ -167,6 +167,15 @@ func TestGatewayRunner_MultiStepToolsAndContextInjection(t *testing.T) {
 	if !strings.Contains(string(res.Citations), "fdb://org-all/file/docs/pricing.md") {
 		t.Fatalf("expected fdb:// citation in result, got %s", string(res.Citations))
 	}
+
+	// Verify thinking content is persisted into ContentJSON so history reload preserves reasoning.
+	var parsedContent map[string]any
+	if err := json.Unmarshal(res.ContentJSON, &parsedContent); err != nil {
+		t.Fatalf("expected valid ContentJSON with thinking, got %q: %v", string(res.ContentJSON), err)
+	}
+	if got, _ := parsedContent["thinking"].(string); !strings.Contains(got, "Need KB info") {
+		t.Fatalf("expected thinking in ContentJSON, got %q", string(res.ContentJSON))
+	}
 }
 
 func TestGatewayRunner_GroundedZeroKeyLocalAssistant(t *testing.T) {

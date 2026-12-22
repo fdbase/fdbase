@@ -275,32 +275,41 @@ type CreateGatewayProviderInput struct {
 		ExtraHeaders          map[string]string `json:"extra_headers,omitempty"`
 		IsLocal               *bool             `json:"is_local,omitempty"`
 		GatewayRewriteProfile *string           `json:"gateway_rewrite_profile,omitempty"`
-		Capabilities          map[string]any    `json:"capabilities,omitempty"`
-		CompatFlags           map[string]any    `json:"compat_flags,omitempty"`
-		RequestOptions        map[string]any    `json:"request_options,omitempty"`
-		Enabled               *bool             `json:"enabled,omitempty"`
+		Capabilities          map[string]any            `json:"capabilities,omitempty"`
+		CompatFlags           map[string]any            `json:"compat_flags,omitempty"`
+		RequestOptions        map[string]any            `json:"request_options,omitempty"`
+		DiscoveredModels      []gateway.DiscoveredModel `json:"discovered_models,omitempty"`
+		Enabled               *bool                     `json:"enabled,omitempty"`
 	}
 }
 
 type UpdateGatewayProviderInput struct {
 	ID   string `path:"id"`
 	Body struct {
-		Name                  *string           `json:"name,omitempty"`
-		Protocol              *string           `json:"protocol,omitempty"`
-		AuthMode              *string           `json:"auth_mode,omitempty"`
-		PricingCurrency       *string           `json:"pricing_currency,omitempty"`
-		BaseURL               *string           `json:"base_url,omitempty"`
-		APIKey                *string           `json:"api_key,omitempty"`
-		ExtraHeaders          map[string]string `json:"extra_headers,omitempty"`
-		IsLocal               *bool             `json:"is_local,omitempty"`
-		GatewayRewriteProfile *string           `json:"gateway_rewrite_profile,omitempty"`
-		Capabilities          map[string]any    `json:"capabilities,omitempty"`
-		CompatFlags           map[string]any    `json:"compat_flags,omitempty"`
-		RequestOptions        map[string]any    `json:"request_options,omitempty"`
-		ExpectedRevision      *int64            `json:"expected_revision,omitempty"`
-		Revision              *int64            `json:"revision,omitempty"`
-		Enabled               *bool             `json:"enabled,omitempty"`
+		Name                  *string                   `json:"name,omitempty"`
+		Protocol              *string                   `json:"protocol,omitempty"`
+		AuthMode              *string                   `json:"auth_mode,omitempty"`
+		PricingCurrency       *string                   `json:"pricing_currency,omitempty"`
+		BaseURL               *string                   `json:"base_url,omitempty"`
+		APIKey                *string                   `json:"api_key,omitempty"`
+		ExtraHeaders          map[string]string         `json:"extra_headers,omitempty"`
+		ClearExtraHeaders     bool                      `json:"clear_extra_headers,omitempty"`
+		RemoveExtraHeaderKeys []string                  `json:"remove_extra_header_keys,omitempty"`
+		IsLocal               *bool                     `json:"is_local,omitempty"`
+		GatewayRewriteProfile *string                   `json:"gateway_rewrite_profile,omitempty"`
+		Capabilities          map[string]any            `json:"capabilities,omitempty"`
+		CompatFlags           map[string]any            `json:"compat_flags,omitempty"`
+		RequestOptions        map[string]any            `json:"request_options,omitempty"`
+		DiscoveredModels      []gateway.DiscoveredModel `json:"discovered_models,omitempty"`
+		ExpectedRevision      *int64                    `json:"expected_revision,omitempty"`
+		Revision              *int64                    `json:"revision,omitempty"`
+		Enabled               *bool                     `json:"enabled,omitempty"`
 	}
+}
+
+type DiscoverGatewayProviderInput struct {
+	ID      string `path:"id"`
+	Persist string `query:"persist"`
 }
 
 type GatewayProviderOutput struct {
@@ -1046,9 +1055,9 @@ func registerGatewayRoutes(api huma.API, deps Dependencies) {
 		OperationID: "discover-gateway-provider",
 		Method:      http.MethodPost,
 		Path:        "/api/v1/gateway/providers/{id}/discover",
-		Summary:     "Discover upstream models for a saved provider and cache results in discovered_models",
+		Summary:     "Discover upstream models for a saved provider and optionally cache results in discovered_models",
 		Tags:        []string{"Gateway"},
-	}, func(ctx context.Context, in *IDPathInput) (*DiscoverGatewayModelsOutput, error) {
+	}, func(ctx context.Context, in *DiscoverGatewayProviderInput) (*DiscoverGatewayModelsOutput, error) {
 		if deps.Gateway == nil {
 			return nil, huma.NewError(http.StatusServiceUnavailable, "model gateway requires PostgreSQL backend")
 		}
@@ -1056,7 +1065,9 @@ func registerGatewayRoutes(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, err
 		}
-		res, err := deps.Gateway.DiscoverModels(ctx, p.Org.ID, in.ID)
+		persistFlag := strings.ToLower(strings.TrimSpace(in.Persist))
+		persist := persistFlag != "0" && persistFlag != "false"
+		res, err := deps.Gateway.DiscoverModelsWithOptions(ctx, p.Org.ID, in.ID, persist)
 		if err != nil {
 			return nil, mapGatewayErr(err)
 		}
@@ -1124,6 +1135,7 @@ func registerGatewayRoutes(api huma.API, deps Dependencies) {
 			Capabilities:          in.Body.Capabilities,
 			CompatFlags:           in.Body.CompatFlags,
 			RequestOptions:        in.Body.RequestOptions,
+			DiscoveredModels:      in.Body.DiscoveredModels,
 			Enabled:               in.Body.Enabled,
 		})
 		if err != nil {
@@ -1159,11 +1171,14 @@ func registerGatewayRoutes(api huma.API, deps Dependencies) {
 			BaseURL:               in.Body.BaseURL,
 			APIKey:                in.Body.APIKey,
 			ExtraHeaders:          in.Body.ExtraHeaders,
+			ClearExtraHeaders:     in.Body.ClearExtraHeaders,
+			RemoveExtraHeaderKeys: in.Body.RemoveExtraHeaderKeys,
 			IsLocal:               in.Body.IsLocal,
 			GatewayRewriteProfile: in.Body.GatewayRewriteProfile,
 			Capabilities:          in.Body.Capabilities,
 			CompatFlags:           in.Body.CompatFlags,
 			RequestOptions:        in.Body.RequestOptions,
+			DiscoveredModels:      in.Body.DiscoveredModels,
 			ExpectedRevision:      expectedRev,
 			Enabled:               in.Body.Enabled,
 		})

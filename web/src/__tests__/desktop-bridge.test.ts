@@ -91,6 +91,21 @@ function makeMockDesktopBridge(): FDBaseDesktopBridge {
       serverId: "srv-1",
       wsState: "disconnected",
     }),
+    getComputeNodeStatus: async () => ({
+      state: "stopped",
+      enabled: false,
+      status: "offline",
+      maxSlots: 4,
+      activeSlots: 0,
+    }),
+    setComputeNodeEnabled: async (enabled) => ({
+      state: enabled ? "running" : "stopped",
+      enabled,
+      status: enabled ? "online" : "offline",
+      maxSlots: 4,
+      activeSlots: 0,
+    }),
+    onComputeNodeState: () => () => {},
     startLocalRun: async (input) => ({
       runId: input.runId,
       engine: input.engine,
@@ -191,6 +206,10 @@ describe("desktop-bridge browser degradation & desktop detection", () => {
     assert.match(src, /\bredeemManualOidcCode\b/);
     assert.match(src, /\bopenDesktopPreferences\b/);
     assert.match(src, /\bonLocalRunSyncStatus\b/);
+    assert.match(src, /\bgetComputeNodeStatus\b/);
+    assert.match(src, /\bsetComputeNodeEnabled\b/);
+    assert.match(src, /\bonComputeNodeState\b/);
+    assert.match(src, /\btokenId\b/);
   });
 
   it("keeps desktop-bridge.ts strictly <= 3 KB gzip", () => {

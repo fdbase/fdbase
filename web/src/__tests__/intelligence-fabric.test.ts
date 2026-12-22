@@ -342,4 +342,17 @@ describe("Unified Intelligence Fabric — ProviderLogo, Smart Paste, 29 Error Co
       `Expected ${mainEntry.name} gzip (${gz.byteLength} B) to stay <= 130 KiB (CI ceiling 200 KiB)`,
     );
   });
+
+  it("verifies every non-empty FALLBACK_GATEWAY_PRESETS icon_path resolves to a real public asset", () => {
+    for (const preset of FALLBACK_GATEWAY_PRESETS) {
+      if (!preset.icon_path) continue;
+      const rel = preset.icon_path.replace(/^\/+/, "");
+      const fullPath = path.join(WEB_ROOT, "public", rel);
+      assert.equal(
+        fs.existsSync(fullPath),
+        true,
+        `Missing icon asset for preset ${preset.slug}: ${preset.icon_path}`,
+      );
+    }
+  });
 });

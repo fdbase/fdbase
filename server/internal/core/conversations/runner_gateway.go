@@ -224,6 +224,7 @@ func (r *GatewayRunner) Run(ctx context.Context, req RunRequest, emit func(RunEv
 		trackedTools []gatewayTrackedToolCall
 		citations    []CitationRef
 		finalText    strings.Builder
+		thinkingText strings.Builder
 		totalUsage   gateway.ChatUsage
 	)
 
@@ -244,6 +245,7 @@ func (r *GatewayRunner) Run(ctx context.Context, req RunRequest, emit func(RunEv
 		}
 
 		var turnText strings.Builder
+		var turnThinking strings.Builder
 		resp, err := r.cfg.Client.StreamChatCompletion(ctx, gateway.ChatRequest{
 			OrgID:          req.OrgID,
 			SpaceID:        req.SpaceID,
@@ -257,6 +259,7 @@ func (r *GatewayRunner) Run(ctx context.Context, req RunRequest, emit func(RunEv
 			Stream:         true,
 		}, func(d gateway.ChatDelta) {
 			if d.ThinkingDelta != "" {
+				turnThinking.WriteString(d.ThinkingDelta)
 				emit(RunEvent{
 					Type:  RunEventThinkingDelta,
 					Delta: d.ThinkingDelta,
@@ -291,6 +294,17 @@ func (r *GatewayRunner) Run(ctx context.Context, req RunRequest, emit func(RunEv
 		}
 		if resp.Usage.ProviderSlug != "" {
 			totalUsage.ProviderSlug = resp.Usage.ProviderSlug
+		}
+
+		reasoning := strings.TrimSpace(turnThinking.String())
+		if reasoning == "" {
+			reasoning = strings.TrimSpace(resp.ReasoningContent)
+		}
+		if reasoning != "" {
+			if thinkingText.Len() > 0 {
+				thinkingText.WriteString("\n\n")
+			}
+			thinkingText.WriteString(reasoning)
 		}
 
 		content := resp.Content
@@ -419,8 +433,16 @@ func (r *GatewayRunner) Run(ctx context.Context, req RunRequest, emit func(RunEv
 	summaryText := buildDeterministicSummary(req.Conversation.SummaryText, req.UserMessage.ContentMD, finalMD)
 	r.persistSummaryIfStandalone(ctx, req.Conversation.ID, summaryText)
 
+	var contentJSON json.RawMessage
+	if finalThinking := strings.TrimSpace(thinkingText.String()); finalThinking != "" {
+		contentJSON = FormatJSON(map[string]any{
+			"thinking": finalThinking,
+		})
+	}
+
 	return RunResult{
 		ContentMD:   finalMD,
+		ContentJSON: contentJSON,
 		ToolMeta:    encodeToolMeta(trackedTools),
 		Citations:   encodeCitations(mergedCitations),
 		TokenUsage:  FormatJSON(totalUsage),

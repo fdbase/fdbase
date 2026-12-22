@@ -500,13 +500,13 @@ export function ToneDiffViewer({
 
         <div className="flex flex-wrap items-center gap-2">
           <ToneSegmentedControl<"unified" | "split">
-            ariaLabel="Diff view mode"
+            ariaLabel={isZh ? "差异视图模式" : "Diff view mode"}
             size="sm"
             value={mode}
             onChange={setMode}
             options={[
-              { value: "unified", label: "Unified" },
-              { value: "split", label: "Side-by-Side" },
+              { value: "unified", label: isZh ? "合并视图" : "Unified" },
+              { value: "split", label: isZh ? "分栏对比" : "Side-by-Side" },
             ]}
           />
           {pendingCount > 0 && (

@@ -161,6 +161,8 @@ export function SettingsView({
   const [orgTimezoneDraft, setOrgTimezoneDraft] = useState<string | null>(null);
   const [savingOrgPrefs, setSavingOrgPrefs] = useState(false);
   const [orgPrefsError, setOrgPrefsError] = useState<string | null>(null);
+  const [downgradeConfirmOpen, setDowngradeConfirmOpen] = useState(false);
+  const tabsScrollRef = useRef<HTMLDivElement | null>(null);
 
   // Team & Space Access Grants (Admin/Owner, Enterprise mode)
   const [orgUsers, setOrgUsers] = useState<OrgUserItem[]>([]);
@@ -249,10 +251,23 @@ export function SettingsView({
       orgCurrency !== savedOrgCurrency ||
       orgTimezone !== savedOrgTimezone);
 
-  async function handleSaveOrgPrefs(modeOverride?: OrgMode) {
+  useEffect(() => {
+    const container = tabsScrollRef.current;
+    if (!container) return;
+    const activeEl = container.querySelector<HTMLElement>(
+      '[aria-selected="true"], [data-selected="true"], [data-active="true"]',
+    );
+    activeEl?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [activeTab]);
+
+  async function handleSaveOrgPrefs(modeOverride?: OrgMode, confirmedDowngrade = false) {
     const nextMode = modeOverride ?? orgMode;
     if (!auth) return;
     if (!modeOverride && !orgPrefsDirty) return;
+    if (isOwner && savedOrgMode === "enterprise" && nextMode === "opc" && !confirmedDowngrade) {
+      setDowngradeConfirmOpen(true);
+      return;
+    }
     setSavingOrgPrefs(true);
     setOrgPrefsError(null);
     try {
@@ -266,6 +281,7 @@ export function SettingsView({
       setOrgModeDraft(null);
       setOrgCurrencyDraft(null);
       setOrgTimezoneDraft(null);
+      setDowngradeConfirmOpen(false);
       onOrgUpdated?.(updated.org);
       toneToast.success(t("settings.account.prefsSaved"));
     } catch (err) {
@@ -368,7 +384,12 @@ export function SettingsView({
           setFetchedOrgSpaces(spacesList);
         }
         setSelectedGrantSpace((prev) => prev || spacesList[0]?.slug || "");
-        setGrantUserId((prev) => prev || usersList[0]?.id || "");
+        const firstActiveUser = usersList.find((u) => u.status !== "disabled");
+        setGrantUserId((prev) =>
+          prev && usersList.some((u) => u.id === prev && u.status !== "disabled")
+            ? prev
+            : firstActiveUser?.id || "",
+        );
       })
       .finally(() => {
         if (active) setTeamLoadedTick(tick);
@@ -403,6 +424,15 @@ export function SettingsView({
     if (creatingUser) return;
     if (!newUsername.trim() || !newPassword.trim()) {
       setUserFormError(tOps("ops.settings.team.requiredError"));
+      return;
+    }
+    if (newPassword.length < 8) {
+      setUserFormError(t("setup.error.passwordLength"));
+      return;
+    }
+    const trimmedEmail = newEmail.trim();
+    if (trimmedEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      setUserFormError(tOps("ops.settings.team.invalidEmail"));
       return;
     }
     setCreatingUser(true);
@@ -639,14 +669,18 @@ export function SettingsView({
         }
       />
 
-      <ToneTabs
-        aria-label={t("nav.settings")}
-        size="sm"
-        items={tabOptions}
-        value={activeTab}
-        onChange={setActiveTab}
-        locale={toneLocale}
-      />
+      <div ref={tabsScrollRef} className="tone-scrollbar -mx-1 overflow-x-auto px-1 pb-1">
+        <div className="inline-flex min-w-full pr-4">
+          <ToneTabs
+            aria-label={t("nav.settings")}
+            size="sm"
+            items={tabOptions}
+            value={activeTab}
+            onChange={setActiveTab}
+            locale={toneLocale}
+          />
+        </div>
+      </div>
 
       {error && (
         <ToneAlert tone="destructive" dismissible onDismiss={() => setError(null)}>
@@ -714,7 +748,7 @@ export function SettingsView({
             </div>
           }
         >
-          <LazySettingsChannelsTab key={channelsRefreshTick} />
+          <LazySettingsChannelsTab refreshTick={channelsRefreshTick} />
         </Suspense>
       )}
 
@@ -732,7 +766,7 @@ export function SettingsView({
                   size="xs"
                   onClick={() => setTeamRefreshTick((n) => n + 1)}
                 >
-                  {toneLocale === "zh" ? "重试" : "Retry"}
+                  {tOps("ops.settings.ops.retryBtn")}
                 </ToneButton>
               }
             >
@@ -801,11 +835,7 @@ export function SettingsView({
           >
             {orgUsers.length === 0 ? (
               <p className="px-5 py-5 text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
-                {teamLoading
-                  ? t("common.loading")
-                  : toneLocale === "zh"
-                    ? "暂无团队成员记录，点击右下角新增成员。"
-                    : "No team members yet. Add a member below."}
+                {teamLoading ? t("common.loading") : tOps("ops.settings.team.empty")}
               </p>
             ) : (
               <div className="divide-y divide-[var(--tone-border-subtle)]">
@@ -1005,7 +1035,11 @@ export function SettingsView({
             </div>
           }
         >
-          <LazySettingsOpsTab key={opsRefreshTick} auth={auth} />
+          <LazySettingsOpsTab
+            auth={auth}
+            authDisabled={authDisabled}
+            refreshTick={opsRefreshTick}
+          />
         </Suspense>
       )}
 
@@ -1175,6 +1209,7 @@ export function SettingsView({
         closeDisabled={creatingUser}
         title={tOps("ops.settings.team.addUser")}
         maxWidth="sm"
+        locale={toneLocale}
         footer={
           <>
             <ToneButton
@@ -1342,6 +1377,22 @@ export function SettingsView({
         cancelLabel={t("common.cancel")}
         destructive
         loading={disablingUser}
+        locale={toneLocale}
+      />
+
+      {/* Enterprise -> OPC Downgrade Confirm */}
+      <ToneConfirmDialog
+        open={downgradeConfirmOpen}
+        onClose={() => {
+          if (!savingOrgPrefs) setDowngradeConfirmOpen(false);
+        }}
+        onConfirm={() => void handleSaveOrgPrefs(undefined, true)}
+        title={tOps("ops.settings.workspace.downgradeTitle")}
+        message={tOps("ops.settings.workspace.downgradeConfirm")}
+        confirmLabel={tOps("ops.settings.workspace.downgradeBtn")}
+        cancelLabel={t("common.cancel")}
+        destructive
+        loading={savingOrgPrefs}
         locale={toneLocale}
       />
     </div>

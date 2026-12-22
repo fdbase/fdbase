@@ -31,7 +31,7 @@ const TURBINE_BLADE_ANGLES = [0, 51.43, 102.86, 154.29, 205.71, 257.14, 308.57] 
 const BEZEL_TICK_ANGLES = [0, 30, 60, 90, 120, 150, 180, 210, 240, 270, 300, 330] as const;
 
 /**
- * Fanito-inspired 7-blade precision turbine SVG with calibrated horological bezel ticks.
+ * Precision 7-blade turbine SVG with calibrated horological bezel ticks.
  * Spins smoothly at 8s/rev when running, 1.6s/rev when active.
  */
 export function EngineTurbineIcon({

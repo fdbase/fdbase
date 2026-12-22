@@ -204,6 +204,7 @@ function useSetupDesktopContext(step: SetupStep) {
 
 export function SetupView({
   initialLocale,
+  initialCurrency,
   initialMode,
   setupTokenRequired = false,
   onCompleted,
@@ -228,8 +229,10 @@ export function SetupView({
   const [mode, setMode] = useState<OrgMode>(initialMode ?? "opc");
   const [orgName, setOrgName] = useState("");
   const [timezone] = useState<string>(detectBrowserTimezone);
-  const [baseCurrency, setBaseCurrency] = useState<string>(() =>
-    inferBaseCurrency(detectBrowserTimezone(), initialLocale ?? locale),
+  const [baseCurrency, setBaseCurrency] = useState<string>(
+    () =>
+      initialCurrency?.trim() ||
+      inferBaseCurrency(detectBrowserTimezone(), initialLocale ?? locale),
   );
 
   // Step 2: Admin credentials
@@ -974,7 +977,7 @@ export function SetupView({
         />
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[var(--tone-bg-surface)]/75 via-[var(--tone-bg-surface)]/25 to-[var(--tone-bg-surface)]/90"
+          className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[var(--tone-bg-surface)]/80 via-[var(--tone-bg-surface)]/35 to-[var(--tone-bg-surface)]/95"
         />
 
         {/* Top Brand Lockup */}
@@ -999,6 +1002,7 @@ export function SetupView({
             steps={stepperSteps}
             currentIndex={step - 1}
             onStepClick={(idx) => handleStepJump((idx + 1) as SetupStep)}
+            className="[&_button:disabled]:opacity-85 [&_button[disabled]>span:first-child]:border-[var(--tone-ink-muted)] [&_button[disabled]>span:first-child]:text-[var(--tone-ink-secondary)]"
           />
         </nav>
       </aside>
@@ -1105,6 +1109,7 @@ export function SetupView({
                 steps={stepperSteps}
                 currentIndex={step - 1}
                 onStepClick={(idx) => handleStepJump((idx + 1) as SetupStep)}
+                className="[&_button:disabled]:opacity-85"
               />
             </nav>
 
@@ -1494,7 +1499,13 @@ export function SetupView({
                         <ToneInput
                           ref={apiKeyInputRef}
                           id="setup-provider-key"
+                          name="fdbase-provider-api-key"
                           type="password"
+                          autoComplete="off"
+                          data-1p-ignore="true"
+                          data-lpignore="true"
+                          data-bwignore="true"
+                          data-form-type="other"
                           togglePassword
                           leadingIcon={
                             <KeyRound
@@ -1743,34 +1754,6 @@ export function SetupView({
                         {t("setup.finishAndStart")}
                       </ToneButton>
                     </div>
-
-                    {setupTokenRequired && (
-                      <ToneField
-                        htmlFor="setup-token"
-                        label={t("setup.tokenLabel")}
-                        required
-                        invalid={error === t("setup.tokenRequired")}
-                      >
-                        <ToneInput
-                          id="setup-token"
-                          type="password"
-                          togglePassword
-                          value={setupToken}
-                          onChange={(e) => {
-                            setSetupToken(e.target.value);
-                            if (error) setError(null);
-                          }}
-                          onKeyDown={(e) => {
-                            if (isImeEnter(e)) {
-                              e.preventDefault();
-                              handleStep2Next();
-                            }
-                          }}
-                          placeholder={t("setup.tokenPlaceholder")}
-                          className="font-mono"
-                        />
-                      </ToneField>
-                    )}
                   </div>
                 </div>
               )}

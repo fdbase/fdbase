@@ -572,7 +572,7 @@ export function SkillsMcpTab({
                                 loading={probingMcpId === srv.id}
                                 onClick={() => void handleProbeMcp(srv)}
                               >
-                                {toneLocale === "zh" ? "重试" : "Retry"}
+                                {t("common.retry")}
                               </ToneButton>
                             ) : undefined
                           }
@@ -609,11 +609,7 @@ export function SkillsMcpTab({
                             </div>
                           ) : (
                             <span className="text-[length:var(--tone-text-xs)] text-[var(--tone-danger-ink)]">
-                              {probe.error ||
-                                probe.message ||
-                                (toneLocale === "zh"
-                                  ? "服务不可达，请检查端点地址与认证令牌后重试。"
-                                  : "Server unreachable. Check endpoint URL and auth token, then retry.")}
+                              {probe.error || probe.message || t("devStudio.mcp.unreachableHint")}
                             </span>
                           )}
                         </ToneCallout>
@@ -638,6 +634,7 @@ export function SkillsMcpTab({
           editingSkill ? tOps("ops.devStudio.skills.editTitle") : t("devStudio.skills.dialog.title")
         }
         maxWidth="lg"
+        locale={toneLocale}
         footer={
           <>
             <ToneButton
@@ -754,6 +751,7 @@ export function SkillsMcpTab({
         closeDisabled={savingMcp}
         title={editingMcp ? tOps("ops.devStudio.mcp.editTitle") : t("devStudio.mcp.dialog.title")}
         maxWidth="md"
+        locale={toneLocale}
         footer={
           <>
             <ToneButton
@@ -823,9 +821,7 @@ export function SkillsMcpTab({
             defaultOpen={Boolean(editingMcp && editingMcp.exposure !== "deferred")}
             trigger={
               <span className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
-                {toneLocale === "zh"
-                  ? "高阶选项（工具暴露策略与认证令牌）"
-                  : "Advanced Options (Tool Exposure & Auth Token)"}
+                {t("devStudio.mcp.advancedOptions")}
               </span>
             }
           >

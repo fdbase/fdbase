@@ -13,7 +13,7 @@ import {
   TONE_EASE_OUT,
   TONE_SPRING_SNAPPY,
 } from "@/lib/tone-motion";
-import { useToneLocale, useToneMotionMode } from "@/lib/tone-runtime";
+import { isImeComposing, useToneLocale, useToneMotionMode } from "@/lib/tone-runtime";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneInput } from "@/components/ui/input";
@@ -74,6 +74,7 @@ export function ToneModelSwitcher({
   const motionMode = useToneMotionMode();
   const [open, setOpen] = React.useState(false);
   const [query, setQuery] = React.useState("");
+  const [activeIdx, setActiveIdx] = React.useState(0);
 
   const activeModel = models.find((m) => m.value === value) ?? models[0];
   const enableSearch = searchable ?? models.length > 5;
@@ -91,6 +92,16 @@ export function ToneModelSwitcher({
         (m.description ?? "").toLowerCase().includes(q),
     );
   }, [models, query]);
+
+  const selectableItems = React.useMemo(() => filtered.filter((m) => !m.disabled), [filtered]);
+
+  React.useEffect(() => {
+    if (!open) return;
+    const currentIdx = selectableItems.findIndex((m) => m.value === value);
+    setActiveIdx(currentIdx >= 0 ? currentIdx : 0);
+  }, [open, query, selectableItems, value]);
+
+  const activeValue = selectableItems[activeIdx]?.value;
 
   const grouped = React.useMemo(() => {
     const map = new Map<string, ToneModelOption[]>();
@@ -152,6 +163,29 @@ export function ToneModelSwitcher({
             size="sm"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (isImeComposing(e)) return;
+              if (e.key === "ArrowDown" && selectableItems.length > 0) {
+                e.preventDefault();
+                setActiveIdx((prev) => (prev + 1) % selectableItems.length);
+              } else if (e.key === "ArrowUp" && selectableItems.length > 0) {
+                e.preventDefault();
+                setActiveIdx(
+                  (prev) => (prev - 1 + selectableItems.length) % selectableItems.length,
+                );
+              } else if (e.key === "Enter" && selectableItems.length > 0) {
+                e.preventDefault();
+                const picked = selectableItems[activeIdx] ?? selectableItems[0];
+                if (picked) {
+                  onValueChange(picked.value);
+                  setOpen(false);
+                }
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                if (query) setQuery("");
+                else setOpen(false);
+              }
+            }}
             leadingIcon={<Search size={12} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />}
             placeholder={isZh ? "搜索模型..." : "Search models..."}
             clearable
@@ -175,12 +209,17 @@ export function ToneModelSwitcher({
                 )}
                 {groupItems.map((item) => {
                   const selected = item.value === value;
+                  const keyboardFocused = enableSearch && activeValue === item.value;
                   return (
                     <button
                       key={item.value}
                       type="button"
                       data-slot="model-option"
                       disabled={item.disabled}
+                      onMouseEnter={() => {
+                        const idx = selectableItems.findIndex((m) => m.value === item.value);
+                        if (idx >= 0) setActiveIdx(idx);
+                      }}
                       onClick={() => {
                         onValueChange(item.value);
                         setOpen(false);
@@ -189,7 +228,9 @@ export function ToneModelSwitcher({
                         "tone-focus flex w-full cursor-pointer items-start justify-between gap-2 rounded-[var(--tone-radius-md)] px-2 py-1.5 text-start transition-colors disabled:cursor-not-allowed disabled:opacity-45 [@media(hover:none),(pointer:coarse)]:min-h-[44px] [@media(hover:none),(pointer:coarse)]:items-center",
                         selected
                           ? "tone-nav-item-active"
-                          : "text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]",
+                          : keyboardFocused
+                            ? "bg-[var(--tone-bg-hover)] text-[var(--tone-ink)]"
+                            : "text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]",
                       )}
                     >
                       <div className="min-w-0 flex-1">

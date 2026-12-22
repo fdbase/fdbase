@@ -155,6 +155,8 @@ export function AccountSecurityView({
   // Sessions & Devices
   const [sessions, setSessions] = useState<AuthSessionItem[]>([]);
   const [revokingSessionId, setRevokingSessionId] = useState<string | null>(null);
+  const [revokeSessionTarget, setRevokeSessionTarget] = useState<AuthSessionItem | null>(null);
+  const [confirmRevokeOthersOpen, setConfirmRevokeOthersOpen] = useState(false);
   const [revokingOthers, setRevokingOthers] = useState(false);
   const [devices, setDevices] = useState<ComputeNodeItem[]>([]);
   const [disconnectTarget, setDisconnectTarget] = useState<ComputeNodeItem | null>(null);
@@ -318,9 +320,11 @@ export function AccountSecurityView({
     try {
       await api.revokeSession(id);
       setSessions((prev) => prev.filter((s) => s.id !== id));
+      setRevokeSessionTarget(null);
       toneToast.success(t("account.sessionRevokedToast"));
     } catch (err) {
       setSecurityError(err instanceof Error ? err.message : t("settings.deleteFailed"));
+      setRevokeSessionTarget(null);
     } finally {
       setRevokingSessionId(null);
     }
@@ -333,9 +337,11 @@ export function AccountSecurityView({
     try {
       await api.revokeOtherSessions();
       setSessions((prev) => prev.filter((s) => s.is_current || s.current));
+      setConfirmRevokeOthersOpen(false);
       toneToast.success(t("account.otherSessionsRevokedToast"));
     } catch (err) {
       setSecurityError(err instanceof Error ? err.message : t("settings.deleteFailed"));
+      setConfirmRevokeOthersOpen(false);
     } finally {
       setRevokingOthers(false);
     }
@@ -548,6 +554,17 @@ export function AccountSecurityView({
                       setDisplayNameDraft(e.target.value);
                       if (profileError) setProfileError(null);
                     }}
+                    onKeyDown={(e) => {
+                      if (
+                        e.key === "Enter" &&
+                        !isImeComposing(e) &&
+                        profileDirty &&
+                        !savingProfile
+                      ) {
+                        e.preventDefault();
+                        void handleSaveProfile();
+                      }
+                    }}
                     placeholder={auth.user.username}
                   />
                 </ToneField>
@@ -656,7 +673,7 @@ export function AccountSecurityView({
                     size="sm"
                     loading={revokingOthers}
                     className="text-[var(--tone-danger-ink)] hover:bg-[var(--tone-danger-soft)]"
-                    onClick={() => void handleRevokeOtherSessions()}
+                    onClick={() => setConfirmRevokeOthersOpen(true)}
                   >
                     {t("account.revokeOthers")}
                   </ToneButton>
@@ -759,7 +776,7 @@ export function AccountSecurityView({
                           size="xs"
                           loading={revokingSessionId === s.id}
                           className="text-[var(--tone-danger-ink)] hover:bg-[var(--tone-danger-soft)]"
-                          onClick={() => void handleRevokeSession(s.id)}
+                          onClick={() => setRevokeSessionTarget(s)}
                         >
                           {t("account.revokeSession")}
                         </ToneButton>
@@ -847,7 +864,7 @@ export function AccountSecurityView({
                 onDismiss={() => setTokensError(null)}
                 action={
                   <ToneButton variant="ghost" size="xs" onClick={loadAccountData}>
-                    {toneLocale === "zh" ? "重试" : "Retry"}
+                    {t("common.retry")}
                   </ToneButton>
                 }
               >
@@ -1019,6 +1036,44 @@ export function AccountSecurityView({
           />
         </div>
       </ToneDialog>
+
+      {/* Revoke Single Session Confirm */}
+      <ToneConfirmDialog
+        open={revokeSessionTarget !== null}
+        onClose={() => {
+          if (!revokingSessionId) setRevokeSessionTarget(null);
+        }}
+        onConfirm={() => {
+          if (revokeSessionTarget) void handleRevokeSession(revokeSessionTarget.id);
+        }}
+        title={t("account.revokeSessionTitle")}
+        message={
+          revokeSessionTarget
+            ? t("account.revokeSessionConfirm", { name: summarizeUserAgent(revokeSessionTarget) })
+            : undefined
+        }
+        confirmLabel={t("account.revokeSession")}
+        cancelLabel={t("common.cancel")}
+        destructive
+        loading={Boolean(revokingSessionId)}
+        locale={toneLocale}
+      />
+
+      {/* Revoke Other Sessions Confirm */}
+      <ToneConfirmDialog
+        open={confirmRevokeOthersOpen}
+        onClose={() => {
+          if (!revokingOthers) setConfirmRevokeOthersOpen(false);
+        }}
+        onConfirm={() => void handleRevokeOtherSessions()}
+        title={t("account.revokeOthersTitle")}
+        message={t("account.revokeOthersConfirm", { count: otherSessionsCount })}
+        confirmLabel={t("account.revokeOthers")}
+        cancelLabel={t("common.cancel")}
+        destructive
+        loading={revokingOthers}
+        locale={toneLocale}
+      />
 
       {/* Disconnect Compute Node Confirm */}
       <ToneConfirmDialog

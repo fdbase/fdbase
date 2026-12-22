@@ -632,8 +632,10 @@ export function MeetingsView({
     const a = document.createElement("a");
     a.href = url;
     a.download = `${selectedMeeting.title.replace(/[^\w\u4e00-\u9fa5-]+/g, "-") || "meeting"}.md`;
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    document.body.removeChild(a);
+    window.setTimeout(() => URL.revokeObjectURL(url), 5000);
   }
 
   const fullExportText = useMemo(() => {
@@ -896,13 +898,9 @@ export function MeetingsView({
         title: r.name,
         meta: (
           <ToneBadge tone={r.kind === "template" ? "info" : "ai"}>
-            {toneLocale === "zh"
-              ? r.kind === "template"
-                ? "模板"
-                : "配方"
-              : r.kind === "template"
-                ? "Template"
-                : "Recipe"}
+            {r.kind === "template"
+              ? t("meetings.rulesDialog.kind.template")
+              : t("meetings.rulesDialog.kind.recipe")}
           </ToneBadge>
         ),
         content: (
@@ -915,20 +913,20 @@ export function MeetingsView({
                 value={r.prompt_template}
                 variant="ghost"
                 size="xs"
-                label={toneLocale === "zh" ? "复制提示词" : "Copy prompt"}
-                copiedLabel={toneLocale === "zh" ? "已复制" : "Copied"}
+                label={t("meetings.copyPrompt")}
+                copiedLabel={t("meetings.copiedPrompt")}
               />
             </div>
           </div>
         ),
       })),
-    [rules, toneLocale],
+    [rules, t],
   );
 
   const notesDirty = Boolean(
     selectedMeeting && notesDraft !== (selectedMeeting.user_notes_md ?? ""),
   );
-  const retryLabel = toneLocale === "zh" ? "重试" : "Retry";
+  const retryLabel = t("common.retry");
   const hasSearchFilter = meetingSearch.trim().length > 0;
   const showLoadErrorEmpty = Boolean(!loading && error && meetings.length === 0);
   const importAdvancedSummary = `${t(`meetings.source.${impSource}` as TranslationKey)} · ${impFormat.toUpperCase()} · ${t(`meetings.retention.${impRetention}` as TranslationKey)}`;
@@ -1018,7 +1016,7 @@ export function MeetingsView({
 
       {/* Flat Filter Strip */}
       <div className="flex flex-wrap items-center gap-2.5">
-        <div className="w-48 max-w-full">
+        <div className="w-48 max-w-full lg:hidden">
           <ToneSelect
             size="sm"
             value={activeSpaceSlug}
@@ -1068,7 +1066,7 @@ export function MeetingsView({
         </ToneAlert>
       )}
 
-      {/* Split Layout: Top-aligned ToneListGroup Meeting List + Unified Granola Dual-Tone Canvas */}
+      {/* Split Layout: Top-aligned ToneListGroup Meeting List + Unified Dual-Tone Canvas */}
       <div className="grid gap-5 lg:grid-cols-12 lg:items-start">
         <div className="lg:col-span-4">
           <ToneListGroup
@@ -1107,19 +1105,15 @@ export function MeetingsView({
                   <ToneEmptyState
                     compact
                     illustration="search"
-                    title={toneLocale === "zh" ? "未找到匹配的会议" : "No matching meetings"}
-                    description={
-                      toneLocale === "zh"
-                        ? "尝试更换关键词，或清空搜索查看全部会议。"
-                        : "Try a different keyword or clear the search filter."
-                    }
+                    title={t("meetings.searchEmptyTitle")}
+                    description={t("meetings.searchEmptyDesc")}
                     action={
                       <ToneButton
                         variant="secondary"
                         size="sm"
                         onClick={() => setMeetingSearch("")}
                       >
-                        {toneLocale === "zh" ? "清空搜索" : "Clear search"}
+                        {t("common.clearSearch")}
                       </ToneButton>
                     }
                   />
@@ -1197,14 +1191,14 @@ export function MeetingsView({
           </ToneListGroup>
         </div>
 
-        {/* Unified Granola Document Canvas */}
+        {/* Unified Dual-Tone Document Canvas */}
         <div className="min-h-[480px] rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] lg:col-span-8">
           {!selectedMeeting ? (
             <div className="flex min-h-[360px] items-start justify-center p-6 pt-16">
               <ToneEmptyState
                 compact
                 illustration="inbox"
-                title={toneLocale === "zh" ? "未选择会议" : "No meeting selected"}
+                title={t("meetings.noneSelected")}
                 description={t("meetings.selectHint")}
               />
             </div>
@@ -1352,7 +1346,10 @@ export function MeetingsView({
                     onChange={(e) => setNotesDraft(e.target.value)}
                     onKeyDown={(e) => {
                       if (isImeComposing(e)) return;
-                      if ((e.metaKey || e.ctrlKey) && (e.key === "s" || e.key === "Enter")) {
+                      if (
+                        (e.metaKey || e.ctrlKey) &&
+                        (e.key.toLowerCase() === "s" || e.key === "Enter")
+                      ) {
                         e.preventDefault();
                         if (notesDirty && !savingNotes) void handleSaveNotes();
                       }
@@ -1878,9 +1875,7 @@ export function MeetingsView({
             className="rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)]"
             trigger={
               <span className="flex flex-wrap items-center justify-between gap-2">
-                <span>
-                  {toneLocale === "zh" ? "来源、格式与留存策略" : "Source, format & retention"}
-                </span>
+                <span>{t("meetings.importAdvancedTitle")}</span>
                 <span className="text-[length:var(--tone-text-xs)] font-normal text-[var(--tone-ink-muted)]">
                   {importAdvancedSummary}
                 </span>
@@ -2011,13 +2006,7 @@ export function MeetingsView({
               aria-live="polite"
               className="rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3 py-2"
             >
-              <ToneThinkingShimmer
-                text={
-                  toneLocale === "zh"
-                    ? "正在上传并转写音视频，请稍候…"
-                    : "Uploading and transcribing audio…"
-                }
-              />
+              <ToneThinkingShimmer text={t("meetings.asrTranscribingHint")} />
             </div>
           )}
 
@@ -2048,9 +2037,7 @@ export function MeetingsView({
             className="rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)]"
             trigger={
               <span className="flex flex-wrap items-center justify-between gap-2">
-                <span>
-                  {toneLocale === "zh" ? "识别语言与留存选项" : "Language & retention options"}
-                </span>
+                <span>{t("meetings.asrAdvancedTitle")}</span>
                 <span className="text-[length:var(--tone-text-xs)] font-normal text-[var(--tone-ink-muted)]">
                   {asrAdvancedSummary}
                 </span>

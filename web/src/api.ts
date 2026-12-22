@@ -28,6 +28,7 @@ import type {
   ChangePasswordRequest,
   ChangePasswordResponse,
   ChannelItem,
+  ChannelTestResult,
   CommentItem,
   ComputeNodeEnrollRequest,
   ComputeNodeEnrollResponse,
@@ -126,6 +127,7 @@ import type {
   TaskMode,
   TranscribeMeetingAudioRequest,
   UpdateAgentProfileRequest,
+  UpdateChannelRequest,
   UpdateMeRequest,
   UpdateMeResponse,
   UpdateProjectRequest,
@@ -496,9 +498,13 @@ export const api = {
     };
   },
 
-  async discoverGatewayProvider(id: string): Promise<DiscoverModelsResult> {
+  async discoverGatewayProvider(
+    id: string,
+    opts?: { persist?: boolean },
+  ): Promise<DiscoverModelsResult> {
+    const suffix = opts?.persist === false ? "?persist=0" : "";
     const data = await requestJSON<DiscoverModelsResult>(
-      `/api/v1/gateway/providers/${encodeURIComponent(id)}/discover`,
+      `/api/v1/gateway/providers/${encodeURIComponent(id)}/discover${suffix}`,
       {
         method: "POST",
       },
@@ -1341,6 +1347,23 @@ export const api = {
     return (data.channel ?? data) as ChannelItem;
   },
 
+  async updateChannel(id: string, input: UpdateChannelRequest): Promise<ChannelItem> {
+    const data = await requestJSON<{ channel?: ChannelItem } & Partial<ChannelItem>>(
+      `/api/v1/channels/${encodeURIComponent(id)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(input),
+      },
+    );
+    return (data.channel ?? data) as ChannelItem;
+  },
+
+  testChannel(id: string): Promise<ChannelTestResult> {
+    return requestJSON<ChannelTestResult>(`/api/v1/channels/${encodeURIComponent(id)}/test`, {
+      method: "POST",
+    });
+  },
+
   deleteChannel(id: string): Promise<void> {
     return requestJSON<void>(`/api/v1/channels/${encodeURIComponent(id)}`, {
       method: "DELETE",
@@ -1543,9 +1566,10 @@ export const api = {
 
   // --- M5: Multi-AI Agent Rooms & Omnichannel Inbox (mod-agent-rooms) ---
 
-  async listAgentProfiles(): Promise<AgentProfile[]> {
+  async listAgentProfiles(spaceId?: string): Promise<AgentProfile[]> {
+    const suffix = spaceId?.trim() ? `?space_id=${encodeURIComponent(spaceId.trim())}` : "";
     const data = await requestJSON<{ items?: AgentProfile[] } | AgentProfile[]>(
-      "/api/v1/agent-profiles",
+      `/api/v1/agent-profiles${suffix}`,
     );
     return unwrapItems(data);
   },

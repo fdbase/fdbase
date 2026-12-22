@@ -94,44 +94,72 @@ export function ToneSourcesBar({
       <ToneCollapse open={expanded} unmountOnExit>
         <div className="border-t border-[var(--tone-border-subtle)]">
           <div className="grid grid-cols-1 gap-2 p-3 sm:grid-cols-2">
-            {sources.map((src) => (
-              <button
-                key={src.id}
-                type="button"
-                onClick={() => onSelectSource?.(src)}
-                className="group tone-focus flex cursor-pointer flex-col items-start gap-1 rounded-[var(--tone-radius-lg)] bg-[var(--tone-bg-subtle)] p-2.5 text-start transition-colors duration-[var(--tone-dur-micro)] hover:bg-[var(--tone-bg-hover)]"
-              >
-                <div className="flex w-full items-center justify-between gap-2">
+            {sources.map((src) => {
+              const confidencePct =
+                typeof src.confidence === "number" && Number.isFinite(src.confidence)
+                  ? Math.round(src.confidence <= 1 ? src.confidence * 100 : src.confidence)
+                  : null;
+              const interactive = Boolean(onSelectSource);
+              return (
+                <button
+                  key={src.id}
+                  type="button"
+                  disabled={!interactive}
+                  onClick={() => onSelectSource?.(src)}
+                  className={toneCn(
+                    "group tone-focus flex flex-col items-start gap-1 rounded-[var(--tone-radius-lg)] bg-[var(--tone-bg-subtle)] p-2.5 text-start transition-colors duration-[var(--tone-dur-micro)]",
+                    interactive
+                      ? "cursor-pointer hover:bg-[var(--tone-bg-hover)]"
+                      : "cursor-default",
+                  )}
+                >
+                  <div className="flex w-full items-center justify-between gap-2">
+                    <span
+                      style={{ fontSize: "var(--tone-text-caption)" }}
+                      className="tone-tabular truncate font-semibold text-[var(--tone-ink)]"
+                    >
+                      [{src.index}] {src.title}
+                    </span>
+                    <span className="flex shrink-0 items-center gap-1.5">
+                      {confidencePct !== null && (
+                        <span
+                          style={{
+                            fontFamily: "var(--tone-font-mono)",
+                            fontSize: "var(--tone-text-xs)",
+                          }}
+                          className="tone-tabular rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-surface)] px-1.5 py-0.5 text-[var(--tone-ink-secondary)]"
+                        >
+                          {confidencePct}%
+                        </span>
+                      )}
+                      {interactive && (
+                        <ArrowUpRight
+                          size={12}
+                          strokeWidth={TONE_ICON_STROKE}
+                          absoluteStrokeWidth
+                          className="shrink-0 text-[var(--tone-ink-faint)] transition-[color,transform] duration-[var(--tone-dur-micro)] group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-[var(--tone-ink)]"
+                        />
+                      )}
+                    </span>
+                  </div>
                   <span
-                    style={{ fontSize: "var(--tone-text-caption)" }}
-                    className="tone-tabular truncate font-semibold text-[var(--tone-ink)]"
+                    style={{
+                      fontFamily: "var(--tone-font-mono)",
+                      fontSize: "var(--tone-text-sm)",
+                    }}
+                    className="text-[var(--tone-ink-faint)]"
                   >
-                    [{src.index}] {src.title}
+                    {src.domain}
                   </span>
-                  <ArrowUpRight
-                    size={12}
-                    strokeWidth={TONE_ICON_STROKE}
-                    absoluteStrokeWidth
-                    className="shrink-0 text-[var(--tone-ink-faint)] transition-[color,transform] duration-[var(--tone-dur-micro)] group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-[var(--tone-ink)]"
-                  />
-                </div>
-                <span
-                  style={{
-                    fontFamily: "var(--tone-font-mono)",
-                    fontSize: "var(--tone-text-sm)",
-                  }}
-                  className="text-[var(--tone-ink-faint)]"
-                >
-                  {src.domain}
-                </span>
-                <p
-                  style={{ fontSize: "var(--tone-text-caption)" }}
-                  className="line-clamp-2 leading-relaxed text-[var(--tone-ink-muted)]"
-                >
-                  {src.excerpt}
-                </p>
-              </button>
-            ))}
+                  <p
+                    style={{ fontSize: "var(--tone-text-caption)" }}
+                    className="line-clamp-2 leading-relaxed text-[var(--tone-ink-muted)]"
+                  >
+                    {src.excerpt}
+                  </p>
+                </button>
+              );
+            })}
           </div>
         </div>
       </ToneCollapse>

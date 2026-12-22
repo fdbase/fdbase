@@ -35,6 +35,32 @@ func TestCoerceCSVCell(t *testing.T) {
 	if !ok || len(sl) != 3 || sl[1] != "beta" {
 		t.Fatalf("unexpected multi_select result: %#v", v)
 	}
+
+	pctField := Field{FieldKey: "margin", Name: "Margin", Type: FieldTypePercent}
+	if !IsValidFieldType(FieldTypePercent) {
+		t.Fatalf("expected FieldTypePercent to be valid")
+	}
+	if v, err := coerceCSVCell(pctField, "18.5%"); err != nil || v != 18.5 {
+		t.Fatalf("expected 18.5, got %v (err=%v)", v, err)
+	}
+	if v, err := coerceCSVCell(pctField, "0.24"); err != nil || v != 0.24 {
+		t.Fatalf("expected 0.24, got %v (err=%v)", v, err)
+	}
+	if msg := validateCellType(pctField, 18.5); msg != "" {
+		t.Fatalf("expected valid percent number, got %q", msg)
+	}
+	if msg := validateCellType(pctField, "not-a-number"); msg == "" {
+		t.Fatalf("expected invalid percent error for non-numeric string")
+	}
+	if got := formatCellForXLSX(pctField, 0.24); got != "24%" {
+		t.Fatalf("expected 24%% from decimal percent, got %v", got)
+	}
+	if got := formatCellForXLSX(pctField, 18.5); got != "18.5%" {
+		t.Fatalf("expected 18.5%% from whole percent, got %v", got)
+	}
+	if isDestructiveTypeChange(FieldTypePercent, FieldTypeNumber) {
+		t.Fatalf("expected percent -> number to be non-destructive")
+	}
 }
 
 func TestExtractNumericValueAndGroupKey(t *testing.T) {

@@ -348,7 +348,12 @@ export function ApprovalsView({
     () => items.filter((item) => item.status === "pending").length,
     [items],
   );
-  const pendingDisplayCount = statusFilter === "pending" ? items.length : pendingCount;
+  const pendingDisplayCount =
+    statusFilter === "pending"
+      ? pendingCount
+      : typeof impact.pending_approvals === "number"
+        ? impact.pending_approvals
+        : pendingCount;
 
   const resolveCardTitle = useCallback(
     (item: ApprovalItem): string => {
@@ -628,37 +633,34 @@ export function ApprovalsView({
 
   const yesLabel = tOps("ops.approvals.boolYes");
   const noLabel = tOps("ops.approvals.boolNo");
-  const retryLabel = toneLocale === "zh" ? "重试" : "Retry";
+  const retryLabel = t("common.retry");
   const showErrorEmptyState = Boolean(!loading && error && items.length === 0);
   const confirmBusy = Boolean(submittingId || batchBusy);
 
   const confirmDialogProps = useMemo(() => {
     if (!confirmAction) return null;
-    const isZh = toneLocale === "zh";
     if (confirmAction.kind === "single") {
       const isApprove = confirmAction.decision === "approved";
       const isCritical = confirmAction.riskLevel === "critical";
       const noteText = (confirmAction.overrideNote ?? notes[confirmAction.item.id] ?? "").trim();
-      const noteSuffix = noteText
-        ? isZh
-          ? ` 附带意见：「${noteText}」。`
-          : ` Note: "${noteText}".`
-        : "";
+      const noteSuffix = noteText ? t("approvals.confirm.noteSuffix", { note: noteText }) : "";
       return {
         title: isApprove
-          ? isZh
-            ? `确认批准${isCritical ? "高危" : "高风险"}操作`
-            : `Approve ${isCritical ? "critical" : "high-risk"} request`
-          : isZh
-            ? `确认驳回${isCritical ? "高危" : "高风险"}操作`
-            : `Decline ${isCritical ? "critical" : "high-risk"} request`,
+          ? isCritical
+            ? t("approvals.confirm.approveCriticalTitle")
+            : t("approvals.confirm.approveHighTitle")
+          : isCritical
+            ? t("approvals.confirm.rejectCriticalTitle")
+            : t("approvals.confirm.rejectHighTitle"),
         message: isApprove
-          ? isZh
-            ? `批准「${confirmAction.cardTitle}」后将立即放行并执行对应外部或写库操作，此决定记录后无法撤销。${noteSuffix}`
-            : `Approving "${confirmAction.cardTitle}" immediately executes the guarded action and cannot be undone.${noteSuffix}`
-          : isZh
-            ? `驳回「${confirmAction.cardTitle}」后将阻止本次操作执行，并永久记入审批日志。${noteSuffix}`
-            : `Declining "${confirmAction.cardTitle}" blocks this action and records the decision permanently.${noteSuffix}`,
+          ? t("approvals.confirm.approveSingleMsg", {
+              title: confirmAction.cardTitle,
+              note: noteSuffix,
+            })
+          : t("approvals.confirm.rejectSingleMsg", {
+              title: confirmAction.cardTitle,
+              note: noteSuffix,
+            }),
         confirmLabel: isApprove ? t("approvals.approve") : t("approvals.reject"),
         destructive: !isApprove || isCritical,
       };
@@ -667,25 +669,15 @@ export function ApprovalsView({
       const isApprove = confirmAction.decision === "approved";
       const count = confirmAction.ids.length;
       const noteSuffix = batchNote.trim()
-        ? isZh
-          ? ` 批量备注：「${batchNote.trim()}」。`
-          : ` Batch note: "${batchNote.trim()}".`
+        ? t("approvals.confirm.batchNoteSuffix", { note: batchNote.trim() })
         : "";
       return {
         title: isApprove
-          ? isZh
-            ? `批量批准 ${count} 项审批`
-            : `Approve ${count} selected requests`
-          : isZh
-            ? `批量驳回 ${count} 项审批`
-            : `Decline ${count} selected requests`,
+          ? t("approvals.confirm.batchApproveTitle", { count })
+          : t("approvals.confirm.batchRejectTitle", { count }),
         message: isApprove
-          ? isZh
-            ? `将一次性批准已选中的 ${count} 项低/中风险审批单并放行对应操作，执行后无法撤销。${noteSuffix}`
-            : `This approves ${count} selected low/medium-risk requests immediately and cannot be undone.${noteSuffix}`
-          : isZh
-            ? `将一次性驳回已选中的 ${count} 项审批单并阻止对应操作执行。${noteSuffix}`
-            : `This declines ${count} selected requests and blocks their pending actions.${noteSuffix}`,
+          ? t("approvals.confirm.batchApproveMsg", { count, note: noteSuffix })
+          : t("approvals.confirm.batchRejectMsg", { count, note: noteSuffix }),
         confirmLabel: isApprove
           ? tOps("ops.approvals.batchApprove")
           : tOps("ops.approvals.batchReject"),
@@ -693,14 +685,12 @@ export function ApprovalsView({
       };
     }
     return {
-      title: isZh ? "确认撤销审批单" : "Cancel approval request",
-      message: isZh
-        ? `撤销「${confirmAction.cardTitle}」后该审批单将关闭，关联操作不会被执行且无法重新打开。`
-        : `Cancelling "${confirmAction.cardTitle}" closes this request permanently without executing the pending action.`,
+      title: t("approvals.confirm.cancelTitle"),
+      message: t("approvals.confirm.cancelMsg", { title: confirmAction.cardTitle }),
       confirmLabel: tOps("ops.approvals.cancelBtn"),
       destructive: true,
     };
-  }, [batchNote, confirmAction, notes, t, tOps, toneLocale]);
+  }, [batchNote, confirmAction, notes, t, tOps]);
 
   return (
     <div className={toneCn("space-y-5", selectedIds.size > 0 && "pb-20")}>
@@ -857,7 +847,7 @@ export function ApprovalsView({
                       setStatusFilter("pending");
                     }}
                   >
-                    {toneLocale === "zh" ? "查看待我拍板" : "View pending"}
+                    {t("approvals.viewPending")}
                   </ToneButton>
                 )}
                 {onGoToTables && (
@@ -1084,7 +1074,7 @@ export function ApprovalsView({
                   className={toneCn(
                     "space-y-3 p-[var(--tone-card-p)] transition-colors duration-[var(--tone-dur-control)]",
                     isPending ? riskConfig.borderClass : "",
-                    isFocused && !isHighRisk && "border-[var(--tone-border-strong)]",
+                    isFocused && "ring-1 ring-[var(--tone-border-strong)]",
                   )}
                 >
                   {/* Single-line Header: checkbox/icon + truncated H3 + non-wrapping risk/status badges */}
@@ -1334,12 +1324,8 @@ export function ApprovalsView({
                         )}
                         <span>
                           {item.status === "approved"
-                            ? toneLocale === "zh"
-                              ? "已确认并放行该操作"
-                              : "Action approved and recorded"
-                            : toneLocale === "zh"
-                              ? "已暂缓或关闭该操作，未产生变更"
-                              : "Action declined or closed — no changes applied"}
+                            ? t("approvals.decidedApprovedDesc")
+                            : t("approvals.decidedClosedDesc")}
                         </span>
                       </div>
                       {decisionParts.length > 0 && (
@@ -1361,7 +1347,7 @@ export function ApprovalsView({
         open={selectedIds.size > 0}
         position="fixed"
         count={selectedIds.size}
-        label={toneLocale === "zh" ? "已选" : "selected"}
+        label={t("approvals.selectedLabel")}
         onClear={() => {
           if (!batchBusy) setSelectedIds(new Set());
         }}
@@ -1461,9 +1447,7 @@ export function ApprovalsView({
             disabled={confirmBusy}
             locale={toneLocale}
             ariaLabel={confirmDialogProps?.title}
-            label={
-              toneLocale === "zh" ? "向右滑动放行高危操作" : "Slide to approve high-risk action"
-            }
+            label={t("approvals.slideApproveLabel")}
             onConfirm={handleConfirmPendingAction}
           />
         </div>

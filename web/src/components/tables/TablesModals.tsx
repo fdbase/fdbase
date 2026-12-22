@@ -16,7 +16,11 @@ import { ToneSwitch } from "@/components/ui/switch";
 import { ToneTextarea } from "@/components/ui/textarea";
 import { apiData, type TableFieldImpact, useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
-import { shouldIgnoreEnterForIME } from "@/lib/tables-ux";
+import {
+  deriveIdentifierFromName,
+  isValidFieldKey,
+  shouldIgnoreEnterForIME,
+} from "@/lib/tables-ux";
 import type { TableField, TableFieldType } from "@/types";
 import {
   extractSelectChoices,
@@ -57,10 +61,13 @@ export function TableFieldModal({
   onSubmitEdit,
   onToggleFieldIndex,
 }: FieldModalProps) {
-  const { t } = useI18n();
+  const { toneLocale, t } = useI18n();
   const td = useDataT();
   const isEdit = Boolean(editingField);
   const formKey = open ? `${editingField?.id ?? "__new__"}` : "__closed__";
+  const isComposingRef = useRef(false);
+  const lastCompositionEndAtRef = useRef(0);
+  const [localError, setLocalError] = useState<string | null>(null);
 
   const [formState, setFormState] = useState<{
     key: string;
@@ -102,24 +109,58 @@ export function TableFieldModal({
         };
 
   const { fieldKey, name, type, currency, formula, choices, sensitive } = activeForm;
-  const patchForm = (patch: Partial<typeof activeForm>) =>
+  const patchForm = (patch: Partial<typeof activeForm>) => {
+    setLocalError(null);
     setFormState({ ...activeForm, ...patch, key: formKey });
-  const canSubmit = Boolean(name.trim()) && (isEdit || Boolean(fieldKey.trim()));
+  };
+  const trimmedKey = fieldKey.trim();
+  const keyValid = isEdit || trimmedKey === "" || isValidFieldKey(trimmedKey);
+  const canSubmit = Boolean(name.trim()) && keyValid;
+
+  const imeCompositionProps = {
+    onCompositionStart: () => {
+      isComposingRef.current = true;
+    },
+    onCompositionEnd: () => {
+      isComposingRef.current = false;
+      lastCompositionEndAtRef.current = Date.now();
+    },
+  };
 
   function handleFieldInputKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
-    if (e.key !== "Enter" || shouldIgnoreEnterForIME(e, false)) return;
+    if (
+      e.nativeEvent.isComposing ||
+      e.keyCode === 229 ||
+      shouldIgnoreEnterForIME(e, isComposingRef.current, lastCompositionEndAtRef.current)
+    ) {
+      return;
+    }
+    if (e.key !== "Enter") return;
     if (!canSubmit || submitting) return;
     e.preventDefault();
     handleSubmit();
   }
 
   function handleSubmit() {
+    if (!name.trim()) return;
+    const resolvedKey = isEdit
+      ? editingField!.field_key
+      : trimmedKey || deriveIdentifierFromName(name, "field_key");
+    if (!isEdit && resolvedKey && !isValidFieldKey(resolvedKey)) {
+      setLocalError(td("tables.ext.fieldKeyInvalid"));
+      return;
+    }
     const options: Record<string, unknown> = { ...editingField?.options };
     if (type === "currency") {
       options.currency = currency.trim().toUpperCase() || "USD";
-    } else if (type === "formula" && formula.trim()) {
-      options.expression = formula.trim();
-    } else if (isSingleSelectField(type) && choices.trim()) {
+    } else if (type === "formula") {
+      if (formula.trim()) {
+        options.expression = formula.trim();
+      } else {
+        delete options.expression;
+        delete options.formula;
+      }
+    } else if (isSingleSelectField(type)) {
       options.choices = choices
         .split(/[,，]/)
         .map((s) => s.trim())
@@ -129,7 +170,7 @@ export function TableFieldModal({
       void onSubmitEdit(editingField.id, { name: name.trim(), options, sensitive });
     } else {
       void onSubmitCreate({
-        field_key: fieldKey.trim(),
+        field_key: resolvedKey,
         name: name.trim(),
         type: normalizeFieldTypeForSubmit(type),
         options,
@@ -165,24 +206,9 @@ export function TableFieldModal({
       }
     >
       <div className="space-y-4">
-        {error && <ToneAlert tone="destructive">{error}</ToneAlert>}
+        {(localError || error) && <ToneAlert tone="destructive">{localError || error}</ToneAlert>}
 
         <div className="grid gap-4 sm:grid-cols-2">
-          <div className="space-y-1.5">
-            <ToneLabel htmlFor="tbl-field-key" required={!isEdit}>
-              {t("tables.fieldKey")}
-            </ToneLabel>
-            <ToneInput
-              id="tbl-field-key"
-              value={fieldKey}
-              disabled={isEdit}
-              onChange={(e) => patchForm({ fieldKey: e.target.value })}
-              onKeyDown={handleFieldInputKeyDown}
-              placeholder={t("tables.fieldKeyPlaceholder")}
-              className="font-mono"
-            />
-          </div>
-
           <div className="space-y-1.5">
             <ToneLabel htmlFor="tbl-field-name" required>
               {t("tables.fieldName")}
@@ -191,8 +217,39 @@ export function TableFieldModal({
               id="tbl-field-name"
               value={name}
               onChange={(e) => patchForm({ name: e.target.value })}
-              onKeyDown={handleFieldInputKeyDown}
+              {...imeCompositionProps}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                handleFieldInputKeyDown(e);
+              }}
               placeholder={t("tables.fieldNamePlaceholder")}
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <ToneLabel
+              htmlFor="tbl-field-key"
+              optionalLabel={!isEdit ? t("common.optional") : undefined}
+            >
+              {t("tables.fieldKey")}
+            </ToneLabel>
+            <ToneInput
+              id="tbl-field-key"
+              value={fieldKey}
+              disabled={isEdit}
+              error={!keyValid ? td("tables.ext.fieldKeyInvalid") : undefined}
+              onChange={(e) => patchForm({ fieldKey: e.target.value })}
+              {...imeCompositionProps}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                handleFieldInputKeyDown(e);
+              }}
+              placeholder={
+                !isEdit
+                  ? deriveIdentifierFromName(name, "field_key") || td("tables.ext.fieldKeyAutoHint")
+                  : t("tables.fieldKeyPlaceholder")
+              }
+              className="font-mono"
             />
           </div>
         </div>
@@ -204,6 +261,7 @@ export function TableFieldModal({
               id="tbl-field-type"
               value={type}
               options={fieldTypeOptions}
+              locale={toneLocale}
               onValueChange={(val) => patchForm({ type: val as TableFieldType })}
             />
           </div>
@@ -216,7 +274,11 @@ export function TableFieldModal({
               id="tbl-field-currency"
               value={currency}
               onChange={(e) => patchForm({ currency: e.target.value })}
-              onKeyDown={handleFieldInputKeyDown}
+              {...imeCompositionProps}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                handleFieldInputKeyDown(e);
+              }}
               placeholder="USD"
               className="font-mono"
             />
@@ -230,7 +292,11 @@ export function TableFieldModal({
               id="tbl-field-formula"
               value={formula}
               onChange={(e) => patchForm({ formula: e.target.value })}
-              onKeyDown={handleFieldInputKeyDown}
+              {...imeCompositionProps}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                handleFieldInputKeyDown(e);
+              }}
               placeholder={t("tables.fieldFormulaPlaceholder")}
               className="font-mono"
             />
@@ -244,7 +310,11 @@ export function TableFieldModal({
               id="tbl-field-choices"
               value={choices}
               onChange={(e) => patchForm({ choices: e.target.value })}
-              onKeyDown={handleFieldInputKeyDown}
+              {...imeCompositionProps}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                handleFieldInputKeyDown(e);
+              }}
               placeholder={t("tables.fieldOptionsPlaceholder")}
             />
           </div>
@@ -344,7 +414,18 @@ export function DeleteFieldImpactModal({
     };
   }, [field, impactKey, tableId]);
 
-  const deps = [...(impact?.dependent_fields ?? []), ...(impact?.dependent_views ?? [])];
+  const deps = [
+    ...(impact?.dependent_fields ?? []).map((dep) => {
+      if (typeof dep === "string") return dep;
+      const label = dep.name || dep.field_key || dep.field_id || "";
+      return dep.reason ? `${label} (${dep.reason})` : label;
+    }),
+    ...(impact?.dependent_views ?? []).map((dep) => {
+      if (typeof dep === "string") return dep;
+      const label = dep.name || dep.view_id || "";
+      return dep.reason ? `${label} (${dep.reason})` : label;
+    }),
+  ].filter(Boolean);
   const hasImpact = Boolean(impact?.has_impact || deps.length > 0);
 
   return (

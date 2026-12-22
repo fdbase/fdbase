@@ -15,6 +15,7 @@ const (
 	FieldTypeText         = "text"
 	FieldTypeNumber       = "number"
 	FieldTypeCurrency     = "currency"
+	FieldTypePercent      = "percent"
 	FieldTypeDate         = "date"
 	FieldTypeCheckbox     = "checkbox"
 	FieldTypeSingleSelect = "single_select"
@@ -96,6 +97,7 @@ var (
 		FieldTypeText:         {},
 		FieldTypeNumber:       {},
 		FieldTypeCurrency:     {},
+		FieldTypePercent:      {},
 		FieldTypeDate:         {},
 		FieldTypeCheckbox:     {},
 		FieldTypeSingleSelect: {},

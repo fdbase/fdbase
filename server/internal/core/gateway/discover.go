@@ -203,6 +203,11 @@ func DiscoverModels(
 
 // DiscoverModels fetches live models for a saved provider and persists discovered_models to PostgreSQL.
 func (s *Store) DiscoverModels(ctx context.Context, orgID, providerID string) (DiscoverModelsResult, error) {
+	return s.DiscoverModelsWithOptions(ctx, orgID, providerID, true)
+}
+
+// DiscoverModelsWithOptions fetches live models for a saved provider and optionally persists them.
+func (s *Store) DiscoverModelsWithOptions(ctx context.Context, orgID, providerID string, persist bool) (DiscoverModelsResult, error) {
 	if s == nil || s.pool == nil {
 		return DiscoverModelsResult{}, NewGatewayError(ErrCodeInvalidAPI, "gateway store not initialized")
 	}
@@ -232,8 +237,10 @@ func (s *Store) DiscoverModels(ctx context.Context, orgID, providerID string) (D
 	}
 	res.ProviderID = sec.Provider.ID
 
-	if err := s.UpdateProviderDiscoveredModels(ctx, orgID, sec.Provider.ID, res.Models); err != nil {
-		return res, err
+	if persist {
+		if err := s.UpdateProviderDiscoveredModels(ctx, orgID, sec.Provider.ID, res.Models); err != nil {
+			return res, err
+		}
 	}
 	return res, nil
 }

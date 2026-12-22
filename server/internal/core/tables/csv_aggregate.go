@@ -283,7 +283,7 @@ func (s *Store) ImportCSV(ctx context.Context, tableID string, actor Actor, r io
 
 func coerceCSVCell(f Field, raw string) (any, error) {
 	switch f.Type {
-	case FieldTypeNumber, FieldTypeCurrency:
+	case FieldTypeNumber, FieldTypeCurrency, FieldTypePercent:
 		cleaned := strings.TrimSpace(raw)
 		cleaned = strings.TrimLeft(cleaned, "$€£¥")
 		cleaned = strings.ReplaceAll(cleaned, ",", "")

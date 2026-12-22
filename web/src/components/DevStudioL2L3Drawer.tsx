@@ -472,6 +472,8 @@ function DevStudioL2L3WorkbenchBody({
   const loadingLogs = logLoadedTick !== logRefreshTick;
   const [streamEnabled, setStreamEnabled] = useState(true);
   const [streamConnected, setStreamConnected] = useState(false);
+  const [streamDisconnected, setStreamDisconnected] = useState(false);
+  const [streamReconnectTick, setStreamReconnectTick] = useState(0);
   const logEndRef = useRef<HTMLDivElement | null>(null);
 
   const triggerLogReload = useCallback(() => {
@@ -548,7 +550,10 @@ function DevStudioL2L3WorkbenchBody({
 
       es.onopen = () => {
         retryCount = 0;
-        if (!closed) setStreamConnected(true);
+        if (!closed) {
+          setStreamConnected(true);
+          setStreamDisconnected(false);
+        }
       };
 
       es.onmessage = (event) => {
@@ -565,6 +570,7 @@ function DevStudioL2L3WorkbenchBody({
         setStreamConnected(false);
         retryCount += 1;
         if (retryCount > MAX_SSE_RETRIES) {
+          setStreamDisconnected(true);
           return;
         }
         const delayMs = Math.min(1000 * 2 ** (retryCount - 1), 16000);
@@ -584,10 +590,11 @@ function DevStudioL2L3WorkbenchBody({
         retryTimer = null;
       }
       setStreamConnected(false);
+      setStreamDisconnected(false);
       currentEs?.close();
       currentEs = null;
     };
-  }, [appId, shouldStream]);
+  }, [appId, shouldStream, streamReconnectTick]);
 
   useEffect(() => {
     if (logs.length > 0) {
@@ -618,9 +625,7 @@ function DevStudioL2L3WorkbenchBody({
         notes: l2Notes.trim() || undefined,
       });
       if (res.status === "failed" || res.error || !res.version) {
-        setL2Error(
-          res.error || (toneLocale === "zh" ? "L2 构建未成功发布" : "L2 build did not publish"),
-        );
+        setL2Error(res.error || t("devStudio.l2.buildNotPublished"));
         triggerLogReload();
         return;
       }
@@ -698,13 +703,7 @@ function DevStudioL2L3WorkbenchBody({
           }),
         );
       } else {
-        setL3Error(
-          res.error ||
-            res.health_message ||
-            (toneLocale === "zh"
-              ? "L3 健康检查未通过，部署未生效"
-              : "L3 health check failed; deployment did not activate"),
-        );
+        setL3Error(res.error || res.health_message || t("devStudio.l3.healthNotActive"));
       }
       triggerLogReload();
     } catch (err) {
@@ -802,7 +801,7 @@ function DevStudioL2L3WorkbenchBody({
               onDismiss={() => setL2Error(null)}
               action={
                 <ToneButton variant="ghost" size="xs" onClick={() => void handleBuildL2()}>
-                  {toneLocale === "zh" ? "重试" : "Retry"}
+                  {t("common.retry")}
                 </ToneButton>
               }
             >
@@ -873,7 +872,7 @@ function DevStudioL2L3WorkbenchBody({
                 </span>
                 <span aria-hidden="true">·</span>
                 <span className="font-sans tone-tabular">
-                  {toneLocale === "zh" ? `${activeLineCount} 行` : `${activeLineCount} lines`}
+                  {t("devStudio.l2.linesCount", { count: activeLineCount })}
                 </span>
               </div>
               <div className="flex items-center gap-1.5">
@@ -888,7 +887,7 @@ function DevStudioL2L3WorkbenchBody({
                     strokeWidth={TONE_ICON_STROKE}
                     absoluteStrokeWidth
                   />
-                  {toneLocale === "zh" ? "折行" : "Wrap"}
+                  {t("devStudio.l2.wrapToggle")}
                 </ToneButton>
                 <ToneCopyButton
                   value={activeFileValue}
@@ -929,7 +928,7 @@ function DevStudioL2L3WorkbenchBody({
                   },
                   {
                     id: "l2-builder",
-                    label: toneLocale === "zh" ? "构建器" : "Builder",
+                    label: t("devStudio.l2.builderLabel"),
                     value: (
                       <span className="tone-tabular">
                         {t("devStudio.l2.builderBadge", { builder: l2Result.builder })} ·{" "}
@@ -1065,7 +1064,7 @@ function DevStudioL2L3WorkbenchBody({
               onDismiss={() => setL3Error(null)}
               action={
                 <ToneButton variant="ghost" size="xs" onClick={() => void handleDeployL3()}>
-                  {toneLocale === "zh" ? "重试" : "Retry"}
+                  {t("common.retry")}
                 </ToneButton>
               }
             >
@@ -1207,6 +1206,26 @@ function DevStudioL2L3WorkbenchBody({
               </div>
             </div>
 
+            {streamDisconnected && shouldStream && (
+              <ToneAlert
+                tone="warning"
+                action={
+                  <ToneButton
+                    variant="secondary"
+                    size="xs"
+                    onClick={() => {
+                      setStreamDisconnected(false);
+                      setStreamReconnectTick((tick) => tick + 1);
+                    }}
+                  >
+                    {t("devStudio.l3.reconnectStream")}
+                  </ToneButton>
+                }
+              >
+                {t("devStudio.l3.streamDisconnected")}
+              </ToneAlert>
+            )}
+
             {logError && (
               <ToneAlert
                 tone="destructive"
@@ -1214,7 +1233,7 @@ function DevStudioL2L3WorkbenchBody({
                 onDismiss={() => setLogError(null)}
                 action={
                   <ToneButton variant="ghost" size="xs" onClick={triggerLogReload}>
-                    {toneLocale === "zh" ? "重试" : "Retry"}
+                    {t("common.retry")}
                   </ToneButton>
                 }
               >

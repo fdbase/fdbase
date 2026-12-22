@@ -50,11 +50,12 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     const { error } = this.state;
     if (!error) return this.props.children;
 
+    const isZh = this.props.locale === "zh";
     const {
-      title = "Something went wrong",
+      title = isZh ? "当前视图渲染遇到异常" : "Something went wrong",
       description,
-      retryLabel = "Reload view",
-      homeLabel = "Back to AI Assistant",
+      retryLabel = isZh ? "重新加载" : "Reload view",
+      homeLabel = isZh ? "返回 AI 指挥中心" : "Back to AI Hub",
       locale,
       onGoHome,
     } = this.props;
@@ -95,7 +96,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
         {description && errorDetail && (
           <p
             title={errorDetail}
-            className="mt-2 truncate px-4 text-center font-mono text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]"
+            className="mt-2 line-clamp-3 break-words px-4 text-center font-mono text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]"
           >
             {errorDetail}
           </p>

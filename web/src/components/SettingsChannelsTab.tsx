@@ -1,4 +1,4 @@
-import { Mail, MessageSquare, Plug, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { Activity, Mail, MessageSquare, Pencil, Plug, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api } from "@/api";
@@ -19,17 +19,25 @@ import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { ToneListCell, ToneListGroup } from "@/components/ui/list-cell";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
+import { ToneSpinner } from "@/components/ui/spinner";
+import { ToneSwitch } from "@/components/ui/switch";
 import { toneToast } from "@/components/ui/toaster";
 import { useOpsT } from "@/lib/api-ops";
 import { useI18n } from "@/lib/i18n";
+import type { ExtraOpsKey } from "@/lib/locales/extra-ops";
 import type { TranslationKey } from "@/lib/locales/zh-CN";
 import type {
   ChannelDriver,
   ChannelItem,
   ChannelKind,
   ChannelRiskLevel,
+  ChannelTestResult,
   ChannelTransport,
 } from "@/types";
+
+export interface SettingsChannelsTabProps {
+  refreshTick?: number;
+}
 
 interface BuiltinPreset {
   slug: string;
@@ -38,6 +46,25 @@ interface BuiltinPreset {
   descKey: TranslationKey;
   badge: string;
   icon: typeof MessageSquare;
+}
+
+interface PluginSchemaField {
+  key: string;
+  label: string;
+  placeholder?: string;
+  secret?: boolean;
+  required?: boolean;
+}
+
+interface OfficialPluginPreset {
+  id: string;
+  slug: string;
+  provider: string;
+  titleKey: ExtraOpsKey;
+  descKey: ExtraOpsKey;
+  cardTierKey: ExtraOpsKey;
+  badge: string;
+  fields: ReadonlyArray<PluginSchemaField>;
 }
 
 const BUILTIN_PRESETS: ReadonlyArray<BuiltinPreset> = [
@@ -67,6 +94,133 @@ const BUILTIN_PRESETS: ReadonlyArray<BuiltinPreset> = [
   },
 ];
 
+// Mirrors plugins/channel-*/fdbase-extension.json manifests (7/7 official Tier C Sidecars)
+const OFFICIAL_PLUGIN_PRESETS: ReadonlyArray<OfficialPluginPreset> = [
+  {
+    id: "fdbase.channel-dingtalk",
+    slug: "channel-dingtalk",
+    provider: "dingtalk",
+    titleKey: "ops.settings.channels.plugin.dingtalk.name",
+    descKey: "ops.settings.channels.plugin.dingtalk.desc",
+    cardTierKey: "ops.settings.channels.cardTier.native",
+    badge: "ActionCard",
+    fields: [
+      { key: "app_key", label: "AppKey / Client ID", required: true },
+      { key: "app_secret", label: "AppSecret / Client Secret", secret: true, required: true },
+      {
+        key: "robot_webhook_url",
+        label: "Robot Webhook URL",
+        placeholder: "https://oapi.dingtalk.com/robot/send?access_token=...",
+      },
+      { key: "robot_sign_secret", label: "Robot Signing Secret (SEC...)", secret: true },
+    ],
+  },
+  {
+    id: "fdbase.channel-discord",
+    slug: "channel-discord",
+    provider: "discord",
+    titleKey: "ops.settings.channels.plugin.discord.name",
+    descKey: "ops.settings.channels.plugin.discord.desc",
+    cardTierKey: "ops.settings.channels.cardTier.native",
+    badge: "Embed",
+    fields: [
+      { key: "bot_token", label: "Discord Bot Token", secret: true, required: true },
+      {
+        key: "public_key",
+        label: "Application Public Key (Ed25519)",
+        secret: true,
+        required: true,
+      },
+      { key: "application_id", label: "Application ID" },
+      { key: "default_channel_id", label: "Default Channel ID" },
+    ],
+  },
+  {
+    id: "fdbase.channel-slack",
+    slug: "channel-slack",
+    provider: "slack",
+    titleKey: "ops.settings.channels.plugin.slack.name",
+    descKey: "ops.settings.channels.plugin.slack.desc",
+    cardTierKey: "ops.settings.channels.cardTier.native",
+    badge: "Block Kit",
+    fields: [
+      {
+        key: "bot_token",
+        label: "Bot User OAuth Token (xoxb-...)",
+        secret: true,
+        required: true,
+      },
+      { key: "signing_secret", label: "Slack Signing Secret", secret: true, required: true },
+      { key: "app_token", label: "App-Level Token (xapp-..., Socket Mode)", secret: true },
+      { key: "default_channel", label: "Default Channel ID", placeholder: "C01234567" },
+    ],
+  },
+  {
+    id: "fdbase.channel-teams",
+    slug: "channel-teams",
+    provider: "teams",
+    titleKey: "ops.settings.channels.plugin.teams.name",
+    descKey: "ops.settings.channels.plugin.teams.desc",
+    cardTierKey: "ops.settings.channels.cardTier.native",
+    badge: "Adaptive 1.5",
+    fields: [
+      { key: "app_id", label: "Microsoft App ID", required: true },
+      { key: "app_password", label: "Microsoft App Password", secret: true, required: true },
+      { key: "tenant_id", label: "Microsoft Entra Tenant ID", required: true },
+      { key: "default_conversation_id", label: "Default Conversation ID" },
+    ],
+  },
+  {
+    id: "fdbase.channel-telegram",
+    slug: "channel-telegram",
+    provider: "telegram",
+    titleKey: "ops.settings.channels.plugin.telegram.name",
+    descKey: "ops.settings.channels.plugin.telegram.desc",
+    cardTierKey: "ops.settings.channels.cardTier.inline",
+    badge: "InlineBtn",
+    fields: [
+      { key: "bot_token", label: "Telegram Bot Token (@BotFather)", secret: true, required: true },
+      { key: "webhook_secret_token", label: "Webhook Secret Token", secret: true },
+      { key: "default_chat_id", label: "Default Chat ID" },
+    ],
+  },
+  {
+    id: "fdbase.channel-wechat-clawbot",
+    slug: "channel-wechat-clawbot",
+    provider: "wechat_clawbot",
+    titleKey: "ops.settings.channels.plugin.wechat_clawbot.name",
+    descKey: "ops.settings.channels.plugin.wechat_clawbot.desc",
+    cardTierKey: "ops.settings.channels.cardTier.degraded",
+    badge: "1v1 ClawBot",
+    fields: [
+      { key: "clawbot_app_id", label: "Official ClawBot App ID", required: true },
+      { key: "clawbot_api_token", label: "ClawBot API Access Token", secret: true, required: true },
+      {
+        key: "pwa_sign_secret",
+        label: "Mobile PWA Link HMAC Secret",
+        secret: true,
+        required: true,
+      },
+      { key: "webhook_signing_secret", label: "Webhook HMAC Signing Secret", secret: true },
+    ],
+  },
+  {
+    id: "fdbase.channel-whatsapp-cloud",
+    slug: "channel-whatsapp-cloud",
+    provider: "whatsapp_cloud",
+    titleKey: "ops.settings.channels.plugin.whatsapp_cloud.name",
+    descKey: "ops.settings.channels.plugin.whatsapp_cloud.desc",
+    cardTierKey: "ops.settings.channels.cardTier.inline",
+    badge: "Cloud API",
+    fields: [
+      { key: "access_token", label: "Meta Graph API Access Token", secret: true, required: true },
+      { key: "app_secret", label: "Meta App Secret", secret: true, required: true },
+      { key: "verify_token", label: "Webhook Verify Token", secret: true, required: true },
+      { key: "phone_number_id", label: "WhatsApp Phone Number ID", required: true },
+    ],
+  },
+];
+
 function getPluginUrls(slug = "<slug>"): { wsUrl: string; webhookUrl: string } {
   if (typeof window === "undefined") {
     return {
@@ -83,16 +237,34 @@ function getPluginUrls(slug = "<slug>"): { wsUrl: string; webhookUrl: string } {
   };
 }
 
-export function SettingsChannelsTab() {
+function findOfficialPluginPreset(ch: ChannelItem): OfficialPluginPreset | null {
+  const manifestProvider =
+    typeof ch.manifest_json?.provider === "string" ? ch.manifest_json.provider : "";
+  return (
+    OFFICIAL_PLUGIN_PRESETS.find(
+      (p) =>
+        (manifestProvider && p.provider === manifestProvider) ||
+        ch.slug === p.slug ||
+        ch.slug.startsWith(`${p.slug}-`),
+    ) ?? null
+  );
+}
+
+export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProps) {
   const { toneLocale, t } = useI18n();
   const tOps = useOpsT();
 
   const [channels, setChannels] = useState<ChannelItem[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [localRefreshTick, setLocalRefreshTick] = useState(0);
+  const [loadedTick, setLoadedTick] = useState(-1);
+  const effectiveRefreshTick = refreshTick + localRefreshTick;
+  const loading = loadedTick !== effectiveRefreshTick;
   const [error, setError] = useState<string | null>(null);
 
-  // Add channel dialog state
+  // Add / Edit channel dialog state
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [editingChannel, setEditingChannel] = useState<ChannelItem | null>(null);
+  const [activePluginPreset, setActivePluginPreset] = useState<OfficialPluginPreset | null>(null);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [formKind, setFormKind] = useState<ChannelKind>("official_builtin");
@@ -103,12 +275,30 @@ export function SettingsChannelsTab() {
   const [formName, setFormName] = useState("");
   const [formSlug, setFormSlug] = useState("");
   const [formEndpointUrl, setFormEndpointUrl] = useState("");
-  const [formAppId, setFormAppId] = useState("");
-  const [formAppSecret, setFormAppSecret] = useState("");
-  const [formImapHost, setFormImapHost] = useState("");
   const [formWebhookSecret, setFormWebhookSecret] = useState("");
 
-  // Delete confirm state
+  // Builtin driver fields (aligned with server/internal/core/channels/drivers_builtin.go)
+  const [formAppId, setFormAppId] = useState("");
+  const [formAppSecret, setFormAppSecret] = useState("");
+  const [formCorpId, setFormCorpId] = useState("");
+  const [formAgentId, setFormAgentId] = useState("");
+  const [formWecomSecret, setFormWecomSecret] = useState("");
+  const [formEmailPreset, setFormEmailPreset] = useState("generic");
+  const [formEmailUser, setFormEmailUser] = useState("");
+  const [formEmailPass, setFormEmailPass] = useState("");
+  const [formImapHost, setFormImapHost] = useState("");
+  const [formSmtpHost, setFormSmtpHost] = useState("");
+  const [formOauthClientId, setFormOauthClientId] = useState("");
+  const [formOauthClientSecret, setFormOauthClientSecret] = useState("");
+  const [formOauthRefreshToken, setFormOauthRefreshToken] = useState("");
+
+  // Official plugin schema field values
+  const [pluginFields, setPluginFields] = useState<Record<string, string>>({});
+
+  // Per-channel toggle / test / delete state
+  const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [testingId, setTestingId] = useState<string | null>(null);
+  const [testResults, setTestResults] = useState<Record<string, ChannelTestResult>>({});
   const [pendingDelete, setPendingDelete] = useState<ChannelItem | null>(null);
   const [deleting, setDeleting] = useState(false);
 
@@ -118,20 +308,13 @@ export function SettingsChannelsTab() {
   }, [t]);
 
   const loadChannels = useCallback(async () => {
-    setLoading(true);
     setError(null);
-    try {
-      const list = await api.listChannels();
-      setChannels(list);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : tRef.current("settings.loadFailed"));
-    } finally {
-      setLoading(false);
-    }
+    setLocalRefreshTick((n) => n + 1);
   }, []);
 
   useEffect(() => {
     let active = true;
+    const tick = effectiveRefreshTick;
     api
       .listChannels()
       .then((list) => {
@@ -144,29 +327,38 @@ export function SettingsChannelsTab() {
         setError(err instanceof Error ? err.message : tRef.current("settings.loadFailed"));
       })
       .finally(() => {
-        if (active) setLoading(false);
+        if (active) setLoadedTick(tick);
       });
     return () => {
       active = false;
     };
-  }, []);
+  }, [effectiveRefreshTick]);
 
   const driverOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
     () => [
-      { value: "feishu_larkws", label: "Feishu / Lark (feishu_larkws)" },
-      { value: "wecom_openws", label: "WeCom OpenWS (wecom_openws)" },
-      { value: "email_imap_smtp", label: "Email IMAP / SMTP (email_imap_smtp)" },
-      { value: "email_oauth2", label: "Email XOAUTH2 Gmail/M365 (email_oauth2)" },
-      { value: "plugin", label: "Channel Plugin Protocol v1.0 (plugin)" },
+      { value: "feishu_larkws", label: tOps("ops.settings.channels.driver.feishu_larkws") },
+      { value: "wecom_openws", label: tOps("ops.settings.channels.driver.wecom_openws") },
+      { value: "email_imap_smtp", label: tOps("ops.settings.channels.driver.email_imap_smtp") },
+      { value: "email_oauth2", label: tOps("ops.settings.channels.driver.email_oauth2") },
+      { value: "plugin", label: tOps("ops.settings.channels.driver.plugin") },
     ],
-    [],
+    [tOps],
   );
 
   const transportOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
     () => [
-      { value: "builtin", label: "Built-in (in-process)" },
-      { value: "reverse_ws", label: "Reverse WebSocket (Mode A)" },
-      { value: "webhook", label: "Signed HMAC Webhook (Mode B)" },
+      { value: "builtin", label: tOps("ops.settings.channels.transport.builtin") },
+      { value: "reverse_ws", label: tOps("ops.settings.channels.transport.reverse_ws") },
+      { value: "webhook", label: tOps("ops.settings.channels.transport.webhook") },
+    ],
+    [tOps],
+  );
+
+  const emailPresetOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
+    () => [
+      { value: "generic", label: "IMAP / SMTP" },
+      { value: "gmail", label: "Gmail (XOAUTH2)" },
+      { value: "microsoft365", label: "Microsoft 365 (XOAUTH2)" },
     ],
     [],
   );
@@ -227,7 +419,36 @@ export function SettingsChannelsTab() {
     [sampleUrls.webhookUrl, sampleUrls.wsUrl, t, toneLocale],
   );
 
+  function resetAllCredentialFields() {
+    setFormEndpointUrl("");
+    setFormWebhookSecret("");
+    setFormAppId("");
+    setFormAppSecret("");
+    setFormCorpId("");
+    setFormAgentId("");
+    setFormWecomSecret("");
+    setFormEmailPreset("generic");
+    setFormEmailUser("");
+    setFormEmailPass("");
+    setFormImapHost("");
+    setFormSmtpHost("");
+    setFormOauthClientId("");
+    setFormOauthClientSecret("");
+    setFormOauthRefreshToken("");
+    setPluginFields({});
+  }
+
+  function nextAvailableSlug(base: string): string {
+    const existingCount = channels.filter(
+      (c) => c.slug === base || c.slug.startsWith(`${base}-`),
+    ).length;
+    return existingCount === 0 ? base : `${base}-${existingCount + 1}`;
+  }
+
   function openBuiltinDialog(preset: BuiltinPreset) {
+    resetAllCredentialFields();
+    setEditingChannel(null);
+    setActivePluginPreset(null);
     setFormError(null);
     setFormKind("official_builtin");
     setFormDriver(preset.driver);
@@ -235,17 +456,33 @@ export function SettingsChannelsTab() {
     setFormRiskLevel("official_api");
     setFormRiskAck(false);
     setFormName(t(preset.titleKey));
-    const existingCount = channels.filter((c) => c.slug.startsWith(preset.slug)).length;
-    setFormSlug(existingCount === 0 ? preset.slug : `${preset.slug}-${existingCount + 1}`);
-    setFormEndpointUrl("");
-    setFormAppId("");
-    setFormAppSecret("");
-    setFormImapHost(preset.driver.startsWith("email") ? "imap.exmail.qq.com:993" : "");
-    setFormWebhookSecret("");
+    setFormSlug(nextAvailableSlug(preset.slug));
+    if (preset.driver === "email_imap_smtp") {
+      setFormImapHost("imap.exmail.qq.com");
+      setFormSmtpHost("smtp.exmail.qq.com");
+    }
+    setDialogOpen(true);
+  }
+
+  function openOfficialPluginDialog(preset: OfficialPluginPreset) {
+    resetAllCredentialFields();
+    setEditingChannel(null);
+    setActivePluginPreset(preset);
+    setFormError(null);
+    setFormKind("official_plugin");
+    setFormDriver("plugin");
+    setFormTransport("reverse_ws");
+    setFormRiskLevel("official_api");
+    setFormRiskAck(false);
+    setFormName(tOps(preset.titleKey));
+    setFormSlug(nextAvailableSlug(preset.slug));
     setDialogOpen(true);
   }
 
   function openPluginDialog() {
+    resetAllCredentialFields();
+    setEditingChannel(null);
+    setActivePluginPreset(null);
     setFormError(null);
     setFormKind("external_plugin");
     setFormDriver("plugin");
@@ -254,12 +491,59 @@ export function SettingsChannelsTab() {
     setFormRiskAck(false);
     setFormName("");
     setFormSlug("");
-    setFormEndpointUrl("");
-    setFormAppId("");
-    setFormAppSecret("");
-    setFormImapHost("");
-    setFormWebhookSecret("");
     setDialogOpen(true);
+  }
+
+  function openEditDialog(ch: ChannelItem) {
+    resetAllCredentialFields();
+    setEditingChannel(ch);
+    setActivePluginPreset(ch.driver === "plugin" ? findOfficialPluginPreset(ch) : null);
+    setFormError(null);
+    setFormKind(ch.kind);
+    setFormDriver(ch.driver);
+    setFormTransport(ch.transport);
+    setFormRiskLevel(ch.risk_level);
+    setFormRiskAck(Boolean(ch.risk_ack_at));
+    setFormName(ch.name || ch.slug);
+    setFormSlug(ch.slug);
+    setFormEndpointUrl(ch.plugin_endpoint_url || "");
+    setDialogOpen(true);
+  }
+
+  function collectCredentials(): Record<string, string> {
+    const credentials: Record<string, string> = {};
+    if (formDriver === "feishu_larkws") {
+      if (formAppId.trim()) credentials.app_id = formAppId.trim();
+      if (formAppSecret.trim()) credentials.app_secret = formAppSecret.trim();
+    } else if (formDriver === "wecom_openws" || formDriver === "wecom_app") {
+      if (formCorpId.trim()) credentials.corp_id = formCorpId.trim();
+      if (formAgentId.trim()) credentials.agent_id = formAgentId.trim();
+      if (formWecomSecret.trim()) credentials.secret = formWecomSecret.trim();
+    } else if (formDriver === "email_imap_smtp" || formDriver === "email_oauth2") {
+      if (formEmailPreset && formEmailPreset !== "generic") {
+        credentials.provider_preset = formEmailPreset;
+      }
+      if (formEmailUser.trim()) credentials.username = formEmailUser.trim();
+      if (formImapHost.trim()) credentials.imap_host = formImapHost.trim();
+      if (formSmtpHost.trim()) credentials.smtp_host = formSmtpHost.trim();
+      if (formDriver === "email_imap_smtp") {
+        if (formEmailPass.trim()) credentials.password = formEmailPass.trim();
+      } else {
+        if (formOauthClientId.trim()) credentials.oauth_client_id = formOauthClientId.trim();
+        if (formOauthClientSecret.trim()) {
+          credentials.oauth_client_secret = formOauthClientSecret.trim();
+        }
+        if (formOauthRefreshToken.trim()) {
+          credentials.oauth_refresh_token = formOauthRefreshToken.trim();
+        }
+      }
+    } else if (formDriver === "plugin" && activePluginPreset) {
+      for (const field of activePluginPreset.fields) {
+        const val = (pluginFields[field.key] ?? "").trim();
+        if (val) credentials[field.key] = val;
+      }
+    }
+    return credentials;
   }
 
   async function handleSaveChannel() {
@@ -274,41 +558,102 @@ export function SettingsChannelsTab() {
       return;
     }
 
-    const credentials: Record<string, string> = {};
-    if (formAppId.trim()) credentials.app_id = formAppId.trim();
-    if (formAppSecret.trim()) credentials.app_secret = formAppSecret.trim();
-    if (formImapHost.trim()) credentials.imap_host = formImapHost.trim();
-
-    const kind: ChannelKind =
-      formDriver === "plugin"
-        ? formRiskLevel === "unofficial_bridge"
-          ? "external_plugin"
-          : "official_plugin"
-        : "official_builtin";
+    const credentials = collectCredentials();
+    const manifestJson = activePluginPreset
+      ? {
+          plugin_id: activePluginPreset.id,
+          provider: activePluginPreset.provider,
+          badge: activePluginPreset.badge,
+        }
+      : undefined;
 
     setSaving(true);
     setFormError(null);
     try {
-      await api.createChannel({
-        kind,
-        driver: formDriver,
-        transport: formDriver === "plugin" ? formTransport : "builtin",
-        slug,
-        name,
-        ...(formEndpointUrl.trim() ? { plugin_endpoint_url: formEndpointUrl.trim() } : {}),
-        ...(Object.keys(credentials).length > 0 ? { credentials } : {}),
-        ...(formWebhookSecret.trim() ? { webhook_secret: formWebhookSecret.trim() } : {}),
-        risk_level: formRiskLevel,
-        risk_ack: formRiskLevel === "unofficial_bridge" ? formRiskAck : false,
-        enabled: true,
-      });
-      setDialogOpen(false);
-      toneToast.success(t("settings.channels.addedToast", { name }));
-      await loadChannels();
+      if (editingChannel) {
+        await api.updateChannel(editingChannel.id, {
+          name,
+          ...(formDriver === "plugin" ? { plugin_endpoint_url: formEndpointUrl.trim() } : {}),
+          ...(manifestJson ? { manifest_json: manifestJson } : {}),
+          ...(Object.keys(credentials).length > 0 ? { credentials } : {}),
+          ...(formWebhookSecret.trim() ? { webhook_secret: formWebhookSecret.trim() } : {}),
+          risk_level: formRiskLevel,
+          ...(formRiskLevel === "unofficial_bridge" ? { risk_ack: formRiskAck } : {}),
+        });
+        setDialogOpen(false);
+        toneToast.success(tOps("ops.settings.channels.updatedToast", { name }));
+        await loadChannels();
+      } else {
+        const kind: ChannelKind =
+          formDriver === "plugin"
+            ? formRiskLevel === "unofficial_bridge"
+              ? "external_plugin"
+              : "official_plugin"
+            : "official_builtin";
+        await api.createChannel({
+          kind,
+          driver: formDriver,
+          transport: formDriver === "plugin" ? formTransport : "builtin",
+          slug,
+          name,
+          ...(formEndpointUrl.trim() ? { plugin_endpoint_url: formEndpointUrl.trim() } : {}),
+          ...(manifestJson ? { manifest_json: manifestJson } : {}),
+          ...(Object.keys(credentials).length > 0 ? { credentials } : {}),
+          ...(formWebhookSecret.trim() ? { webhook_secret: formWebhookSecret.trim() } : {}),
+          risk_level: formRiskLevel,
+          risk_ack: formRiskLevel === "unofficial_bridge" ? formRiskAck : false,
+          enabled: true,
+        });
+        setDialogOpen(false);
+        toneToast.success(t("settings.channels.addedToast", { name }));
+        await loadChannels();
+      }
     } catch (err) {
       setFormError(err instanceof Error ? err.message : t("settings.saveFailed"));
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function handleToggleChannel(ch: ChannelItem) {
+    if (togglingId) return;
+    setTogglingId(ch.id);
+    setError(null);
+    try {
+      const updated = await api.updateChannel(ch.id, { enabled: !ch.enabled });
+      setChannels((prev) => prev.map((item) => (item.id === ch.id ? updated : item)));
+      toneToast.success(tOps("ops.settings.channels.toggledToast", { name: ch.name || ch.slug }));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : t("settings.saveFailed");
+      setError(msg);
+      toneToast.error(msg);
+    } finally {
+      setTogglingId(null);
+    }
+  }
+
+  async function handleTestChannel(ch: ChannelItem) {
+    if (testingId) return;
+    setTestingId(ch.id);
+    setError(null);
+    try {
+      const res = await api.testChannel(ch.id);
+      setTestResults((prev) => ({ ...prev, [ch.id]: res }));
+      if (res.ok) {
+        toneToast.success(
+          tOps("ops.settings.channels.testOk", { detail: res.detail || res.status }),
+        );
+      } else {
+        toneToast.error(
+          tOps("ops.settings.channels.testFail", { detail: res.detail || res.status }),
+        );
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : t("settings.loadFailed");
+      setError(msg);
+      toneToast.error(msg);
+    } finally {
+      setTestingId(null);
     }
   }
 
@@ -340,8 +685,17 @@ export function SettingsChannelsTab() {
     }
   }
 
-  const isEmailDriver = formDriver === "email_imap_smtp" || formDriver === "email_oauth2";
+  const isEditing = editingChannel !== null;
+  const isFeishuDriver = formDriver === "feishu_larkws";
+  const isWeComDriver = formDriver === "wecom_openws" || formDriver === "wecom_app";
+  const isEmailImapDriver = formDriver === "email_imap_smtp";
+  const isEmailOauthDriver = formDriver === "email_oauth2";
   const isPluginDriver = formDriver === "plugin";
+  const secretKeepPlaceholder = isEditing
+    ? tOps("ops.settings.channels.field.keepSecretPlaceholder")
+    : undefined;
+
+  const dialogUrls = useMemo(() => getPluginUrls(formSlug.trim() || "<slug>"), [formSlug]);
 
   return (
     <div className="space-y-5">
@@ -352,7 +706,7 @@ export function SettingsChannelsTab() {
           onDismiss={() => setError(null)}
           action={
             <ToneButton variant="ghost" size="xs" onClick={() => void loadChannels()}>
-              {toneLocale === "zh" ? "重试" : "Retry"}
+              {tOps("ops.settings.ops.retryBtn")}
             </ToneButton>
           }
         >
@@ -391,73 +745,174 @@ export function SettingsChannelsTab() {
           </div>
         }
       >
-        {channels.length === 0 ? (
+        {loading && channels.length === 0 ? (
+          <div className="flex min-h-[120px] items-center justify-center">
+            <ToneSpinner size="sm" label={t("common.loading")} />
+          </div>
+        ) : channels.length === 0 ? (
           <div className="p-5">
             <ToneEmptyState
               compact
               illustration="empty"
               title={t("settings.channels.empty")}
-              description={t("settings.channels.emptyDesc")}
+              description={tOps("ops.settings.channels.emptyDescBelow")}
             />
           </div>
         ) : (
           <div className="divide-y divide-[var(--tone-border-subtle)]">
             {channels.map((ch) => {
               const urls = getPluginUrls(ch.slug);
+              const testRes = testResults[ch.id];
+              const copyTargetUrl =
+                ch.transport === "reverse_ws"
+                  ? urls.wsUrl
+                  : ch.transport === "webhook"
+                    ? urls.webhookUrl
+                    : null;
+              const copyLabel =
+                ch.transport === "reverse_ws"
+                  ? tOps("ops.settings.channels.copyWsUrl")
+                  : tOps("ops.settings.channels.copyWebhookUrl");
               const metaParts = [
                 ch.driver,
                 ch.transport,
                 ch.slug,
-                ch.transport === "reverse_ws" ? urls.wsUrl : null,
-                ch.plugin_endpoint_url || null,
+                ch.credentials_masked
+                  ? tOps("ops.settings.channels.credMasked", { mask: ch.credentials_masked })
+                  : null,
+                ch.webhook_secret_masked
+                  ? tOps("ops.settings.channels.secretMasked", { mask: ch.webhook_secret_masked })
+                  : null,
               ].filter(Boolean);
               return (
-                <ToneListCell
-                  key={ch.id}
-                  showChevron={false}
-                  title={
-                    <span className="inline-flex flex-wrap items-center gap-2">
-                      <span className="text-[length:var(--tone-text-caption)] font-semibold text-[var(--tone-ink)]">
-                        {ch.name || ch.slug}
-                      </span>
-                      <ToneBadge tone={ch.enabled ? "success" : "neutral"}>
-                        {ch.enabled ? t("common.enabled") : t("common.disabled")}
-                      </ToneBadge>
-                      {ch.risk_level === "unofficial_bridge" && (
-                        <ToneBadge tone="warning">
-                          {t("settings.channels.risk.unofficial_bridge")}
+                <div key={ch.id} className="space-y-2 px-5 py-3">
+                  <ToneListCell
+                    showChevron={false}
+                    className="px-0 py-0"
+                    title={
+                      <span className="inline-flex flex-wrap items-center gap-2">
+                        <span className="text-[length:var(--tone-text-caption)] font-semibold text-[var(--tone-ink)]">
+                          {ch.name || ch.slug}
+                        </span>
+                        <ToneBadge tone={ch.enabled ? "success" : "neutral"}>
+                          {ch.enabled ? t("common.enabled") : t("common.disabled")}
                         </ToneBadge>
-                      )}
-                    </span>
-                  }
-                  description={
-                    <span className="font-mono text-[length:var(--tone-text-xs)]">
-                      {metaParts.join(" · ")}
-                    </span>
-                  }
-                  trailing={
-                    <ToneButton
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label={`${t("common.delete")} ${ch.name || ch.slug}`}
-                      className="tone-touch-target text-[var(--tone-ink-muted)] hover:bg-[var(--tone-danger-soft)] hover:text-[var(--tone-danger-ink)]"
-                      onClick={() => setPendingDelete(ch)}
-                    >
-                      <Trash2
-                        className="h-4 w-4"
-                        strokeWidth={TONE_ICON_STROKE}
-                        absoluteStrokeWidth
+                        {ch.transport === "reverse_ws" && ch.enabled && (
+                          <ToneBadge tone={ch.connected ? "success" : "neutral"}>
+                            {ch.connected
+                              ? tOps("ops.settings.channels.connectedBadge")
+                              : tOps("ops.settings.channels.waitingBadge")}
+                          </ToneBadge>
+                        )}
+                        {ch.risk_level === "unofficial_bridge" && (
+                          <ToneBadge tone="warning">
+                            {t("settings.channels.risk.unofficial_bridge")}
+                          </ToneBadge>
+                        )}
+                      </span>
+                    }
+                    description={
+                      <span className="font-mono text-[length:var(--tone-text-xs)]">
+                        {metaParts.join(" · ")}
+                      </span>
+                    }
+                    trailing={
+                      <span className="inline-flex flex-wrap items-center gap-1.5">
+                        <ToneButton
+                          variant="secondary"
+                          size="xs"
+                          loading={testingId === ch.id}
+                          onClick={() => void handleTestChannel(ch)}
+                        >
+                          <Activity
+                            className="h-3.5 w-3.5"
+                            strokeWidth={TONE_ICON_STROKE}
+                            absoluteStrokeWidth
+                          />
+                          {testingId === ch.id
+                            ? tOps("ops.settings.channels.testing")
+                            : tOps("ops.settings.channels.testBtn")}
+                        </ToneButton>
+                        <ToneSwitch
+                          tone="primary"
+                          checked={ch.enabled}
+                          disabled={togglingId === ch.id}
+                          aria-label={
+                            ch.enabled
+                              ? tOps("ops.settings.ops.disableBtn")
+                              : tOps("ops.settings.ops.enableBtn")
+                          }
+                          onCheckedChange={() => void handleToggleChannel(ch)}
+                          locale={toneLocale}
+                        />
+                        <ToneButton
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label={`${tOps("ops.settings.channels.editBtn")} ${ch.name || ch.slug}`}
+                          className="tone-touch-target text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
+                          onClick={() => openEditDialog(ch)}
+                        >
+                          <Pencil
+                            className="h-3.5 w-3.5"
+                            strokeWidth={TONE_ICON_STROKE}
+                            absoluteStrokeWidth
+                          />
+                        </ToneButton>
+                        <ToneButton
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label={`${t("common.delete")} ${ch.name || ch.slug}`}
+                          className="tone-touch-target text-[var(--tone-ink-muted)] hover:bg-[var(--tone-danger-soft)] hover:text-[var(--tone-danger-ink)]"
+                          onClick={() => setPendingDelete(ch)}
+                        >
+                          <Trash2
+                            className="h-4 w-4"
+                            strokeWidth={TONE_ICON_STROKE}
+                            absoluteStrokeWidth
+                          />
+                        </ToneButton>
+                      </span>
+                    }
+                  />
+
+                  {copyTargetUrl && (
+                    <div className="flex items-center justify-between gap-2 rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] px-3 py-1.5">
+                      <code className="min-w-0 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
+                        {copyTargetUrl}
+                      </code>
+                      <ToneCopyButton
+                        value={copyTargetUrl}
+                        label={copyLabel}
+                        copiedLabel={t("settings.ops.copied")}
+                        size="sm"
+                        locale={toneLocale}
                       />
-                    </ToneButton>
-                  }
-                />
+                    </div>
+                  )}
+
+                  {testRes && (
+                    <ToneCallout
+                      tone={testRes.ok ? "success" : "warning"}
+                      title={null}
+                      locale={toneLocale}
+                    >
+                      {testRes.ok
+                        ? tOps("ops.settings.channels.testOk", {
+                            detail: testRes.detail || testRes.status,
+                          })
+                        : tOps("ops.settings.channels.testFail", {
+                            detail: testRes.detail || testRes.status,
+                          })}
+                    </ToneCallout>
+                  )}
+                </div>
               );
             })}
           </div>
         )}
       </ToneSettingsSection>
 
-      {/* Built-in Official Channels */}
+      {/* Built-in Official Channels (3) */}
       <ToneSettingsSection title={t("settings.channels.builtinTitle")} surface={false} bordered>
         <ToneListGroup>
           {BUILTIN_PRESETS.map((preset) => {
@@ -482,6 +937,36 @@ export function SettingsChannelsTab() {
         </ToneListGroup>
       </ToneSettingsSection>
 
+      {/* 7 Official Standalone Channel Plugins (Tier C Sidecars) */}
+      <ToneSettingsSection
+        title={tOps("ops.settings.channels.officialPluginsTitle")}
+        hint={tOps("ops.settings.channels.officialPluginsHint")}
+        surface={false}
+        bordered
+      >
+        <ToneListGroup>
+          {OFFICIAL_PLUGIN_PRESETS.map((preset) => (
+            <ToneListCell
+              key={preset.id}
+              onClick={() => openOfficialPluginDialog(preset)}
+              leadingIcon={
+                <Plug className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+              }
+              title={
+                <span className="inline-flex flex-wrap items-center gap-2">
+                  <span>{tOps(preset.titleKey)}</span>
+                  <ToneBadge tone="neutral">{tOps(preset.cardTierKey)}</ToneBadge>
+                </span>
+              }
+              description={tOps(preset.descKey)}
+              value={
+                <span className="font-mono text-[length:var(--tone-text-xs)]">{preset.badge}</span>
+              }
+            />
+          ))}
+        </ToneListGroup>
+      </ToneSettingsSection>
+
       {/* Accordion Developer / Custom Plugin Protocol Section */}
       <ToneSettingsSection
         title={tOps("ops.settings.channels.devSectionToggle")}
@@ -491,15 +976,18 @@ export function SettingsChannelsTab() {
         <ToneAccordion type="multiple" items={protocolAccordionItems} />
       </ToneSettingsSection>
 
-      {/* Add Channel Dialog */}
+      {/* Add / Edit Channel Dialog */}
       <ToneDialog
         open={dialogOpen}
         onClose={() => {
           if (!saving) setDialogOpen(false);
         }}
         closeDisabled={saving}
-        title={t("settings.channels.dialog.title")}
+        title={
+          isEditing ? tOps("ops.settings.channels.editTitle") : t("settings.channels.dialog.title")
+        }
         maxWidth="md"
+        locale={toneLocale}
         footer={
           <>
             <ToneButton
@@ -543,12 +1031,13 @@ export function SettingsChannelsTab() {
               <ToneInput
                 id="ch-slug"
                 value={formSlug}
+                disabled={isEditing}
                 onChange={(e) => {
                   setFormSlug(e.target.value);
                   if (formError) setFormError(null);
                 }}
                 onKeyDown={handleDialogKeyDown}
-                placeholder="slack-ops"
+                placeholder="channel-slack"
                 className="font-mono"
               />
             </ToneField>
@@ -559,9 +1048,11 @@ export function SettingsChannelsTab() {
               <ToneSelect
                 id="ch-driver"
                 value={formDriver}
+                disabled={isEditing}
                 onValueChange={(v) => {
                   const next = v as ChannelDriver;
                   setFormDriver(next);
+                  setActivePluginPreset(null);
                   if (next === "plugin") {
                     setFormTransport("reverse_ws");
                     setFormKind("external_plugin");
@@ -582,67 +1073,340 @@ export function SettingsChannelsTab() {
                 <ToneSelect
                   id="ch-transport"
                   value={formTransport}
+                  disabled={isEditing}
                   onValueChange={(v) => setFormTransport(v as ChannelTransport)}
                   options={transportOptions.filter((o) => o.value !== "builtin")}
                   aria-label={t("settings.channels.dialog.transport")}
                 />
               </ToneField>
-            ) : (
-              <ToneField controlId="ch-app-id" label={t("settings.channels.dialog.appId")}>
+            ) : isEmailOauthDriver ? (
+              <ToneField
+                controlId="ch-email-preset"
+                label={tOps("ops.settings.channels.field.emailPreset")}
+              >
+                <ToneSelect
+                  id="ch-email-preset"
+                  value={formEmailPreset}
+                  onValueChange={(val) => {
+                    setFormEmailPreset(val);
+                    if (val === "gmail") {
+                      setFormImapHost("imap.gmail.com");
+                      setFormSmtpHost("smtp.gmail.com");
+                    } else if (val === "microsoft365") {
+                      setFormImapHost("outlook.office365.com");
+                      setFormSmtpHost("smtp.office365.com");
+                    }
+                  }}
+                  options={emailPresetOptions}
+                  aria-label={tOps("ops.settings.channels.field.emailPreset")}
+                />
+              </ToneField>
+            ) : null}
+          </div>
+
+          {/* Feishu Builtin Credentials */}
+          {isFeishuDriver && (
+            <div className="grid gap-4 sm:grid-cols-2">
+              <ToneField controlId="ch-app-id" label="App ID" required={!isEditing}>
                 <ToneInput
                   id="ch-app-id"
                   value={formAppId}
                   onChange={(e) => setFormAppId(e.target.value)}
                   onKeyDown={handleDialogKeyDown}
+                  placeholder={secretKeepPlaceholder || "cli_..."}
                   className="font-mono"
                 />
               </ToneField>
-            )}
-          </div>
-
-          {!isPluginDriver && (
-            <div className="space-y-4">
-              <ToneField controlId="ch-app-secret" label={t("settings.channels.dialog.appSecret")}>
+              <ToneField controlId="ch-app-secret" label="App Secret" required={!isEditing}>
                 <ToneInput
                   id="ch-app-secret"
                   type="password"
                   togglePassword
+                  autoComplete="off"
                   value={formAppSecret}
                   onChange={(e) => setFormAppSecret(e.target.value)}
                   onKeyDown={handleDialogKeyDown}
+                  placeholder={secretKeepPlaceholder}
                   className="font-mono"
                 />
               </ToneField>
-              {isEmailDriver && (
-                <ToneField controlId="ch-imap" label={t("settings.channels.dialog.imapHost")}>
+            </div>
+          )}
+
+          {/* WeCom OpenWS Credentials (corp_id + agent_id + secret) */}
+          {isWeComDriver && (
+            <div className="space-y-4">
+              <div className="grid gap-4 sm:grid-cols-2">
+                <ToneField
+                  controlId="ch-corp-id"
+                  label={tOps("ops.settings.channels.field.corpId")}
+                  required={!isEditing}
+                >
+                  <ToneInput
+                    id="ch-corp-id"
+                    value={formCorpId}
+                    onChange={(e) => setFormCorpId(e.target.value)}
+                    onKeyDown={handleDialogKeyDown}
+                    placeholder={secretKeepPlaceholder || "ww..."}
+                    className="font-mono"
+                  />
+                </ToneField>
+                <ToneField
+                  controlId="ch-agent-id"
+                  label={tOps("ops.settings.channels.field.agentId")}
+                  optionalLabel={t("common.optional")}
+                >
+                  <ToneInput
+                    id="ch-agent-id"
+                    value={formAgentId}
+                    onChange={(e) => setFormAgentId(e.target.value)}
+                    onKeyDown={handleDialogKeyDown}
+                    placeholder="1000002"
+                    className="font-mono"
+                  />
+                </ToneField>
+              </div>
+              <ToneField
+                controlId="ch-wecom-secret"
+                label={tOps("ops.settings.channels.field.wecomSecret")}
+                required={!isEditing}
+              >
+                <ToneInput
+                  id="ch-wecom-secret"
+                  type="password"
+                  togglePassword
+                  autoComplete="off"
+                  value={formWecomSecret}
+                  onChange={(e) => setFormWecomSecret(e.target.value)}
+                  onKeyDown={handleDialogKeyDown}
+                  placeholder={secretKeepPlaceholder}
+                  className="font-mono"
+                />
+              </ToneField>
+            </div>
+          )}
+
+          {/* Email IMAP/SMTP & XOAUTH2 Credentials */}
+          {(isEmailImapDriver || isEmailOauthDriver) && (
+            <div className="space-y-4">
+              <div className="grid gap-4 sm:grid-cols-2">
+                <ToneField
+                  controlId="ch-email-user"
+                  label={tOps("ops.settings.channels.field.emailUsername")}
+                  required={!isEditing}
+                >
+                  <ToneInput
+                    id="ch-email-user"
+                    type="email"
+                    value={formEmailUser}
+                    onChange={(e) => setFormEmailUser(e.target.value)}
+                    onKeyDown={handleDialogKeyDown}
+                    placeholder={secretKeepPlaceholder || "ops@company.com"}
+                    className="font-mono"
+                  />
+                </ToneField>
+                {isEmailImapDriver ? (
+                  <ToneField
+                    controlId="ch-email-pass"
+                    label={tOps("ops.settings.channels.field.emailPassword")}
+                    required={!isEditing}
+                  >
+                    <ToneInput
+                      id="ch-email-pass"
+                      type="password"
+                      togglePassword
+                      autoComplete="off"
+                      value={formEmailPass}
+                      onChange={(e) => setFormEmailPass(e.target.value)}
+                      onKeyDown={handleDialogKeyDown}
+                      placeholder={secretKeepPlaceholder}
+                      className="font-mono"
+                    />
+                  </ToneField>
+                ) : (
+                  <ToneField
+                    controlId="ch-oauth-client-id"
+                    label={tOps("ops.settings.channels.field.oauthClientId")}
+                    required={!isEditing}
+                  >
+                    <ToneInput
+                      id="ch-oauth-client-id"
+                      value={formOauthClientId}
+                      onChange={(e) => setFormOauthClientId(e.target.value)}
+                      onKeyDown={handleDialogKeyDown}
+                      placeholder={secretKeepPlaceholder}
+                      className="font-mono"
+                    />
+                  </ToneField>
+                )}
+              </div>
+
+              {isEmailOauthDriver && (
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <ToneField
+                    controlId="ch-oauth-secret"
+                    label={tOps("ops.settings.channels.field.oauthClientSecret")}
+                    optionalLabel={t("common.optional")}
+                  >
+                    <ToneInput
+                      id="ch-oauth-secret"
+                      type="password"
+                      togglePassword
+                      autoComplete="off"
+                      value={formOauthClientSecret}
+                      onChange={(e) => setFormOauthClientSecret(e.target.value)}
+                      onKeyDown={handleDialogKeyDown}
+                      placeholder={secretKeepPlaceholder}
+                      className="font-mono"
+                    />
+                  </ToneField>
+                  <ToneField
+                    controlId="ch-oauth-refresh"
+                    label={tOps("ops.settings.channels.field.oauthRefreshToken")}
+                    required={!isEditing}
+                  >
+                    <ToneInput
+                      id="ch-oauth-refresh"
+                      type="password"
+                      togglePassword
+                      autoComplete="off"
+                      value={formOauthRefreshToken}
+                      onChange={(e) => setFormOauthRefreshToken(e.target.value)}
+                      onKeyDown={handleDialogKeyDown}
+                      placeholder={secretKeepPlaceholder}
+                      className="font-mono"
+                    />
+                  </ToneField>
+                </div>
+              )}
+
+              <div className="grid gap-4 sm:grid-cols-2">
+                <ToneField
+                  controlId="ch-imap"
+                  label={t("settings.channels.dialog.imapHost")}
+                  required={!isEditing}
+                >
                   <ToneInput
                     id="ch-imap"
                     value={formImapHost}
                     onChange={(e) => setFormImapHost(e.target.value)}
                     onKeyDown={handleDialogKeyDown}
-                    placeholder="imap.gmail.com:993"
+                    placeholder="imap.gmail.com"
                     className="font-mono"
                   />
                 </ToneField>
-              )}
+                <ToneField
+                  controlId="ch-smtp"
+                  label={tOps("ops.settings.channels.field.smtpHost")}
+                  required={!isEditing}
+                >
+                  <ToneInput
+                    id="ch-smtp"
+                    value={formSmtpHost}
+                    onChange={(e) => setFormSmtpHost(e.target.value)}
+                    onKeyDown={handleDialogKeyDown}
+                    placeholder="smtp.gmail.com"
+                    className="font-mono"
+                  />
+                </ToneField>
+              </div>
             </div>
           )}
 
+          {/* Plugin Driver (7 Official Sidecars + Generic Protocol v1.0) */}
           {isPluginDriver && (
             <div className="space-y-4">
-              <ToneField controlId="ch-risk" label={t("settings.channels.dialog.riskLevel")}>
-                <ToneSelect
-                  id="ch-risk"
-                  value={formRiskLevel}
-                  onValueChange={(v) => {
-                    const next = v as ChannelRiskLevel;
-                    setFormRiskLevel(next);
-                    if (next === "official_api") setFormRiskAck(false);
-                  }}
-                  options={riskOptions}
-                  aria-label={t("settings.channels.dialog.riskLevel")}
-                />
+              {activePluginPreset && (
+                <div className="space-y-3 rounded-[var(--tone-radius-md)] border border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)] p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink)]">
+                      {tOps(activePluginPreset.titleKey)}
+                    </span>
+                    <ToneBadge tone="neutral">{tOps(activePluginPreset.cardTierKey)}</ToneBadge>
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    {activePluginPreset.fields.map((field) => (
+                      <ToneField
+                        key={field.key}
+                        controlId={`ch-plugin-${field.key}`}
+                        label={field.label}
+                        required={field.required && !isEditing}
+                        optionalLabel={!field.required ? t("common.optional") : undefined}
+                      >
+                        <ToneInput
+                          id={`ch-plugin-${field.key}`}
+                          size="sm"
+                          type={field.secret ? "password" : "text"}
+                          togglePassword={field.secret}
+                          autoComplete={field.secret ? "off" : undefined}
+                          value={pluginFields[field.key] ?? ""}
+                          onChange={(e) =>
+                            setPluginFields((prev) => ({
+                              ...prev,
+                              [field.key]: e.target.value,
+                            }))
+                          }
+                          onKeyDown={handleDialogKeyDown}
+                          placeholder={secretKeepPlaceholder || field.placeholder}
+                          className="font-mono"
+                        />
+                      </ToneField>
+                    ))}
+                  </div>
+                  <div className="flex items-center justify-between gap-2 rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-surface)] px-2.5 py-1.5">
+                    <code className="min-w-0 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
+                      {`fdbase-channel-plugin --provider ${activePluginPreset.provider}`}
+                    </code>
+                    <ToneCopyButton
+                      value={`fdbase-channel-plugin --provider ${activePluginPreset.provider}`}
+                      label={t("settings.ops.copy")}
+                      copiedLabel={t("settings.ops.copied")}
+                      size="sm"
+                      locale={toneLocale}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Live computed endpoint preview with copy */}
+              <ToneField
+                label={
+                  formTransport === "reverse_ws"
+                    ? t("settings.channels.wsEndpoint")
+                    : t("settings.channels.webhookEndpoint")
+                }
+              >
+                <div className="flex items-center justify-between gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3 py-2">
+                  <code className="min-w-0 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink)]">
+                    {formTransport === "reverse_ws" ? dialogUrls.wsUrl : dialogUrls.webhookUrl}
+                  </code>
+                  <ToneCopyButton
+                    value={
+                      formTransport === "reverse_ws" ? dialogUrls.wsUrl : dialogUrls.webhookUrl
+                    }
+                    label={t("settings.ops.copy")}
+                    copiedLabel={t("settings.ops.copied")}
+                    size="sm"
+                    locale={toneLocale}
+                  />
+                </div>
               </ToneField>
+
+              {!activePluginPreset && (
+                <ToneField controlId="ch-risk" label={t("settings.channels.dialog.riskLevel")}>
+                  <ToneSelect
+                    id="ch-risk"
+                    value={formRiskLevel}
+                    onValueChange={(v) => {
+                      const next = v as ChannelRiskLevel;
+                      setFormRiskLevel(next);
+                      if (next === "official_api") setFormRiskAck(false);
+                    }}
+                    options={riskOptions}
+                    aria-label={t("settings.channels.dialog.riskLevel")}
+                  />
+                </ToneField>
+              )}
 
               {formTransport === "webhook" && (
                 <ToneField
@@ -662,7 +1426,7 @@ export function SettingsChannelsTab() {
               )}
 
               <ToneCollapsible
-                defaultOpen={Boolean(formWebhookSecret)}
+                defaultOpen={Boolean(formWebhookSecret) || formTransport === "webhook"}
                 trigger={
                   <span className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
                     {t("settings.channels.dialog.webhookSecret")}
@@ -679,9 +1443,11 @@ export function SettingsChannelsTab() {
                     id="ch-wh-secret"
                     type="password"
                     togglePassword
+                    autoComplete="off"
                     value={formWebhookSecret}
                     onChange={(e) => setFormWebhookSecret(e.target.value)}
                     onKeyDown={handleDialogKeyDown}
+                    placeholder={secretKeepPlaceholder}
                     className="font-mono"
                   />
                 </ToneField>
@@ -708,7 +1474,7 @@ export function SettingsChannelsTab() {
             </div>
           )}
 
-          {formKind === "official_builtin" && (
+          {(formKind === "official_builtin" || isPluginDriver) && (
             <ToneCallout tone="neutral" title={null} locale={toneLocale}>
               {t("settings.providers.apiKeyHint")}
             </ToneCallout>

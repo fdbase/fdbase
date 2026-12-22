@@ -584,6 +584,7 @@ export function SpacesGitTab({ spaceSlug, onCountChange, onNavigateUri }: Spaces
         closeDisabled={bindingRepo}
         title={t("vault.git.dialog.title")}
         maxWidth="md"
+        locale={toneLocale}
         footer={
           <>
             <ToneButton
@@ -715,6 +716,7 @@ export function SpacesGitTab({ spaceSlug, onCountChange, onNavigateUri }: Spaces
                 <ToneInput
                   id="git-repo-token"
                   type="password"
+                  togglePassword
                   value={repoAuthToken}
                   onChange={(e) => setRepoAuthToken(e.target.value)}
                   onKeyDown={(e) => {
@@ -866,10 +868,10 @@ export function SpacesGitTab({ spaceSlug, onCountChange, onNavigateUri }: Spaces
           <ToneTimeline
             items={syncRuns.map((run, idx): ToneTimelineItem => ({
               id: run.id ?? `git-run-${idx}`,
-              title:
-                toneLocale === "zh"
-                  ? `${run.files_indexed ?? 0} 个文件 · ${run.chunks_written ?? 0} 个片段`
-                  : `${run.files_indexed ?? 0} files · ${run.chunks_written ?? 0} chunks`,
+              title: t("vault.git.syncRunSummary", {
+                files: run.files_indexed ?? 0,
+                chunks: run.chunks_written ?? 0,
+              }),
               time: "",
               badge: (
                 <ToneBadge tone={gitStatusTone(run.status)}>

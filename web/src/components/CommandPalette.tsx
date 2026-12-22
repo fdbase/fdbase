@@ -506,7 +506,7 @@ export function CommandPalette({
         ? [
             {
               id: "action:shortcuts",
-              label: toneLocale === "zh" ? "查看全部快捷键" : "View keyboard shortcuts",
+              label: t("palette.action.shortcuts"),
               icon: Keyboard,
               keywords: "shortcuts hotkeys keys keyboard help ? 快捷键 键盘 帮助",
               shortcut: "?",
@@ -550,7 +550,6 @@ export function CommandPalette({
     resolvingUri,
     spaces,
     t,
-    toneLocale,
   ]);
 
   const emptyMessage = searching ? (

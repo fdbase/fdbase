@@ -45,7 +45,7 @@ export function extractSelectChoices(field: TableField): string[] {
 }
 
 export function isFormulaField(field: TableField): boolean {
-  if (field.type === "formula" || field.type === "rollup") return true;
+  if (field.type === "formula" || field.type === "rollup" || field.type === "lookup") return true;
   const expr = field.options?.expression ?? field.options?.formula;
   return typeof expr === "string" && expr.trim().length > 0;
 }
@@ -130,6 +130,13 @@ export function formatCellValue(
     }
   }
 
+  if (Array.isArray(value)) {
+    const parts = value
+      .map((item) => (item === null || item === undefined ? "" : String(item).trim()))
+      .filter(Boolean);
+    return parts.length > 0 ? parts.join(", ") : "—";
+  }
+
   if (typeof value === "object") {
     return JSON.stringify(value);
   }
@@ -139,6 +146,12 @@ export function formatCellValue(
 
 export function rawEditValue(field: TableField, value: unknown): string {
   if (value === null || value === undefined) return "";
+  if (Array.isArray(value)) {
+    return value
+      .map((item) => (item === null || item === undefined ? "" : String(item).trim()))
+      .filter(Boolean)
+      .join(", ");
+  }
   if (
     field.type === "currency" &&
     typeof value === "object" &&
@@ -152,6 +165,13 @@ export function rawEditValue(field: TableField, value: unknown): string {
 
 export function coerceInputValue(field: TableField, raw: string, prevValue: unknown): unknown {
   const trimmed = raw.trim();
+  if (field.type === "multi_select") {
+    if (trimmed === "") return [];
+    return trimmed
+      .split(/[,，]/)
+      .map((item) => item.trim())
+      .filter(Boolean);
+  }
   if (field.type === "number" || field.type === "percent") {
     if (trimmed === "") return null;
     const parsed = Number(trimmed);

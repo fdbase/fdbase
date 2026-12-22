@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -1042,6 +1043,166 @@ func extractBearerOrPluginToken(r *http.Request) string {
 		return tok
 	}
 	return strings.TrimSpace(r.URL.Query().Get("token"))
+}
+
+// ChannelTestResult summarizes a non-destructive channel connectivity & configuration self-check.
+type ChannelTestResult struct {
+	OK        bool   `json:"ok"`
+	Status    string `json:"status"`
+	Connected bool   `json:"connected,omitempty"`
+	LatencyMS int64  `json:"latency_ms,omitempty"`
+	Detail    string `json:"detail,omitempty"`
+	Driver    string `json:"driver,omitempty"`
+	Transport string `json:"transport,omitempty"`
+}
+
+// TestChannel validates stored channel configuration, live Reverse WS connectivity, or builtin driver health.
+func (s *Service) TestChannel(ctx context.Context, orgID, id string) (ChannelTestResult, error) {
+	if s == nil || s.store == nil {
+		return ChannelTestResult{}, fmt.Errorf("%w: channels store is not configured", ErrInvalidInput)
+	}
+	started := time.Now()
+	sec, err := s.store.GetSecrets(ctx, orgID, id)
+	if err != nil {
+		return ChannelTestResult{}, err
+	}
+	ch := sec.Channel
+	res := ChannelTestResult{
+		Driver:    ch.Driver,
+		Transport: ch.Transport,
+		LatencyMS: time.Since(started).Milliseconds(),
+	}
+	if !ch.Enabled {
+		res.OK = false
+		res.Status = "disabled"
+		res.Detail = "Channel is currently disabled"
+		return res, nil
+	}
+
+	switch ch.Transport {
+	case TransportReverseWS:
+		connected := s.hub != nil && s.hub.IsConnected(ch.Slug)
+		res.Connected = connected
+		res.LatencyMS = time.Since(started).Milliseconds()
+		if connected {
+			res.OK = true
+			res.Status = "connected"
+			res.Detail = "Reverse WebSocket sidecar connected"
+		} else {
+			res.OK = false
+			res.Status = "waiting_connection"
+			res.Detail = fmt.Sprintf("Waiting for sidecar Reverse WS connection on /api/v1/channels/plugins/%s/ws", ch.Slug)
+		}
+		return res, nil
+
+	case TransportWebhook:
+		if strings.TrimSpace(ch.PluginEndpointURL) != "" {
+			parsed, parseErr := url.Parse(strings.TrimSpace(ch.PluginEndpointURL))
+			if parseErr != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || strings.TrimSpace(parsed.Host) == "" {
+				res.OK = false
+				res.Status = "invalid_config"
+				res.Detail = "Invalid plugin_endpoint_url (must be valid http/https URL)"
+				return res, nil
+			}
+		}
+		if !ch.HasWebhookSecret {
+			res.OK = false
+			res.Status = "missing_secret"
+			res.Detail = "HMAC webhook_secret is required to verify inbound events"
+			return res, nil
+		}
+		res.OK = true
+		res.Status = "ready"
+		res.Detail = "Webhook endpoint & HMAC verification configured"
+		return res, nil
+
+	default:
+		// Official builtin drivers: validate decrypted credentials schema + live supervised health
+		if healthMap := s.BuiltinHealth(); len(healthMap) > 0 {
+			if h, ok := healthMap[strings.ToLower(ch.Slug)]; ok {
+				if h.State == "running" {
+					res.OK = true
+					res.Connected = true
+					res.Status = "running"
+					res.Detail = "Builtin driver running"
+					return res, nil
+				}
+				if h.State == "tripped" {
+					res.OK = false
+					res.Status = "tripped"
+					res.Detail = firstNonEmpty(h.LastPanic, "Builtin driver circuit breaker tripped")
+					return res, nil
+				}
+			}
+		}
+
+		raw := sec.CredentialsRaw
+		if len(raw) == 0 {
+			res.OK = false
+			res.Status = "missing_credentials"
+			res.Detail = "No encrypted credentials configured for this builtin channel"
+			return res, nil
+		}
+		var cfgErr error
+		switch ch.Driver {
+		case DriverFeishuLarkWS:
+			var cfg FeishuConfig
+			if err := json.Unmarshal(raw, &cfg); err != nil {
+				cfgErr = err
+			} else {
+				cfgErr = cfg.Validate()
+			}
+		case DriverWeComOpenWS, DriverWeComApp:
+			var cfg WeComConfig
+			if err := json.Unmarshal(raw, &cfg); err != nil {
+				cfgErr = err
+			} else {
+				// Backward compatibility if legacy UI stored app_id/app_secret
+				if strings.TrimSpace(cfg.CorpID) == "" {
+					if v, ok := sec.Credentials["app_id"].(string); ok {
+						cfg.CorpID = strings.TrimSpace(v)
+					}
+				}
+				if strings.TrimSpace(cfg.Secret) == "" {
+					if v, ok := sec.Credentials["app_secret"].(string); ok {
+						cfg.Secret = strings.TrimSpace(v)
+					}
+				}
+				cfgErr = cfg.Validate()
+			}
+		case DriverEmailIMAPSMTP, DriverEmailOAuth2:
+			var cfg EmailConfig
+			if err := json.Unmarshal(raw, &cfg); err != nil {
+				cfgErr = err
+			} else {
+				if cfg.Driver == "" {
+					cfg.Driver = ch.Driver
+				}
+				if strings.TrimSpace(cfg.Username) == "" {
+					if v, ok := sec.Credentials["app_id"].(string); ok {
+						cfg.Username = strings.TrimSpace(v)
+					}
+				}
+				if strings.TrimSpace(cfg.Password) == "" {
+					if v, ok := sec.Credentials["app_secret"].(string); ok {
+						cfg.Password = strings.TrimSpace(v)
+					}
+				}
+				cfgErr = cfg.Validate()
+			}
+		}
+		res.LatencyMS = time.Since(started).Milliseconds()
+		if cfgErr != nil {
+			res.OK = false
+			res.Status = "invalid_config"
+			res.Detail = cfgErr.Error()
+			return res, nil
+		}
+		res.OK = true
+		res.Status = "ready"
+		res.Detail = "Builtin driver credentials validated"
+		return res, nil
+	}
 }
 
 func transportLabel(isBuiltin bool) string {

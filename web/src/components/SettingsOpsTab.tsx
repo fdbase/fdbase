@@ -6,7 +6,6 @@ import {
   FileJson,
   Play,
   Power,
-  RefreshCw,
   RotateCcw,
   Trash2,
 } from "lucide-react";
@@ -19,6 +18,7 @@ import { ToneBadge, type ToneBadgeTone } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCallout } from "@/components/ui/callout";
 import { ToneCollapsible } from "@/components/ui/collapsible";
+import { ToneConfirmDialog } from "@/components/ui/confirm-dialog";
 import { ToneCopyButton } from "@/components/ui/copy-button";
 import { type ToneDescriptionItem, ToneDescriptions } from "@/components/ui/descriptions";
 import { ToneDialog } from "@/components/ui/dialog";
@@ -28,6 +28,7 @@ import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { ToneListCell } from "@/components/ui/list-cell";
 import { ToneMeter } from "@/components/ui/meter";
+import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import {
   ToneTable,
   ToneTableBody,
@@ -38,7 +39,13 @@ import {
 } from "@/components/ui/table";
 import { type ToneTabItem, ToneTabs } from "@/components/ui/tabs";
 import { toneToast } from "@/components/ui/toaster";
-import { apiOps, type ClusterStatusSnapshot, type OpsJobsSnapshot, useOpsT } from "@/lib/api-ops";
+import {
+  apiOps,
+  type ClusterStatusSnapshot,
+  type OpsJobsSnapshot,
+  type OrgUserItem,
+  useOpsT,
+} from "@/lib/api-ops";
 import { useI18n } from "@/lib/i18n";
 import type { TranslationKey } from "@/lib/locales/zh-CN";
 import type {
@@ -53,6 +60,8 @@ import type {
 
 export interface SettingsOpsTabProps {
   auth: AuthMeResponse | null;
+  authDisabled?: boolean;
+  refreshTick?: number;
 }
 
 type OpsSection = "backups" | "netmesh" | "jobs" | "diagnostics";
@@ -101,15 +110,24 @@ function triggerJsonDownload(data: DSARExportResponse) {
   window.setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
 
-export function SettingsOpsTab({ auth }: SettingsOpsTabProps) {
+export function SettingsOpsTab({
+  auth,
+  authDisabled = false,
+  refreshTick = 0,
+}: SettingsOpsTabProps) {
   const { toneLocale, t } = useI18n();
   const tOps = useOpsT();
 
-  const isAdmin = auth?.user.role === "owner" || auth?.user.role === "admin";
+  const isAdmin = Boolean(
+    authDisabled || auth?.user.role === "owner" || auth?.user.role === "admin",
+  );
   const [section, setSection] = useState<OpsSection>(isAdmin ? "backups" : "diagnostics");
 
   const [downloadingBundle, setDownloadingBundle] = useState(false);
-  const [targetUserId, setTargetUserId] = useState(auth?.user.id ?? "");
+  const [targetUserIdDraft, setTargetUserIdDraft] = useState<string | null>(null);
+  const targetUserId = targetUserIdDraft ?? auth?.user.id ?? "";
+  const [gdprUsers, setGdprUsers] = useState<OrgUserItem[]>([]);
+  const [gdprCustomMode, setGdprCustomMode] = useState(false);
   const [exportingDsar, setExportingDsar] = useState(false);
   const [lastExport, setLastExport] = useState<DSARExportResponse | null>(null);
 
@@ -137,6 +155,8 @@ export function SettingsOpsTab({ auth }: SettingsOpsTabProps) {
   const [meshControlUrl, setMeshControlUrl] = useState("");
   const [meshHostname, setMeshHostname] = useState("");
   const [meshAuthKey, setMeshAuthKey] = useState("");
+  const [meshAdvancedOpen, setMeshAdvancedOpen] = useState(false);
+  const [disableMeshConfirmOpen, setDisableMeshConfirmOpen] = useState(false);
   const [savingMesh, setSavingMesh] = useState(false);
 
   // Ops Jobs Queue & HA Cluster
@@ -206,7 +226,8 @@ export function SettingsOpsTab({ auth }: SettingsOpsTabProps) {
   );
   const [opsRefreshTick, setOpsRefreshTick] = useState(0);
   const [opsLoadedTick, setOpsLoadedTick] = useState(-1);
-  const refreshingOps = opsLoadedTick !== opsRefreshTick;
+  const effectiveRefreshTick = refreshTick + opsRefreshTick;
+  const refreshingOps = opsLoadedTick !== effectiveRefreshTick;
 
   const tRef = useRef(t);
   useEffect(() => {
@@ -220,24 +241,31 @@ export function SettingsOpsTab({ auth }: SettingsOpsTabProps) {
 
   useEffect(() => {
     let active = true;
-    const tick = opsRefreshTick;
+    const tick = effectiveRefreshTick;
     void Promise.allSettled([
       isAdmin ? api.listBackups() : Promise.resolve([]),
       isAdmin ? api.getNetMeshStatus() : Promise.resolve(null),
       isAdmin ? apiOps.listOpsJobs() : Promise.resolve(null),
       isAdmin ? apiOps.getClusterStatus() : Promise.resolve(null),
+      isAdmin ? apiOps.listUsers().catch(() => []) : Promise.resolve([]),
     ])
-      .then(([backupRes, meshRes, jobsRes, clusterRes]) => {
+      .then(([backupRes, meshRes, jobsRes, clusterRes, usersRes]) => {
         if (!active) return;
         if (backupRes.status === "fulfilled") setBackups(backupRes.value);
         if (meshRes.status === "fulfilled" && meshRes.value) {
           setNetMesh(meshRes.value);
-          setMeshControlUrl(meshRes.value.control_url ?? "");
-          setMeshHostname(meshRes.value.hostname ?? "");
+          const nextControl = meshRes.value.control_url ?? "";
+          const nextHost = meshRes.value.hostname ?? "";
+          setMeshControlUrl(nextControl);
+          setMeshHostname(nextHost);
+          if (nextControl || nextHost) setMeshAdvancedOpen(true);
         }
         if (jobsRes.status === "fulfilled" && jobsRes.value) setJobsSnapshot(jobsRes.value);
         if (clusterRes.status === "fulfilled" && clusterRes.value) {
           setClusterStatus(clusterRes.value);
+        }
+        if (usersRes.status === "fulfilled") {
+          setGdprUsers(usersRes.value);
         }
         const firstRejected = [backupRes, meshRes, jobsRes, clusterRes].find(
           (r): r is PromiseRejectedResult => r.status === "rejected",
@@ -256,7 +284,7 @@ export function SettingsOpsTab({ auth }: SettingsOpsTabProps) {
     return () => {
       active = false;
     };
-  }, [isAdmin, opsRefreshTick]);
+  }, [isAdmin, effectiveRefreshTick]);
 
   async function handleRetryJob(jobId: string) {
     if (retryingJobId) return;
@@ -401,17 +429,35 @@ export function SettingsOpsTab({ auth }: SettingsOpsTabProps) {
 
   async function handleConfigureNetMesh(nextEnabled: boolean) {
     if (savingMesh) return;
+    const trimmedControl = meshControlUrl.trim();
+    if (trimmedControl) {
+      try {
+        const parsed = new URL(trimmedControl);
+        if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+          setError(tOps("ops.settings.ops.netmeshInvalidUrl"));
+          return;
+        }
+      } catch {
+        setError(tOps("ops.settings.ops.netmeshInvalidUrl"));
+        return;
+      }
+    }
+    if (nextEnabled && !netMesh.has_auth_key && !meshAuthKey.trim()) {
+      setError(tOps("ops.settings.ops.netmeshAuthKeyRequired"));
+      return;
+    }
     setSavingMesh(true);
     setError(null);
     try {
       const status = await api.configureNetMesh({
         enabled: nextEnabled,
-        control_url: meshControlUrl.trim() || undefined,
+        control_url: trimmedControl || undefined,
         hostname: meshHostname.trim() || undefined,
         ...(meshAuthKey.trim() ? { auth_key: meshAuthKey.trim() } : {}),
       });
       setNetMesh(status);
       setMeshAuthKey("");
+      setDisableMeshConfirmOpen(false);
       toneToast.success(
         t("settings.ops.netmesh.savedToast", {
           status: t(netMeshStatusKey(status.status)),
@@ -438,6 +484,28 @@ export function SettingsOpsTab({ auth }: SettingsOpsTabProps) {
     }
   }
 
+  const gdprUserOptions = useMemo<ReadonlyArray<ToneSelectOption>>(() => {
+    const opts: ToneSelectOption[] = gdprUsers.map((u) => ({
+      value: u.id,
+      label: u.display_name
+        ? `${u.display_name} (@${u.username})${u.email ? ` · ${u.email}` : ""}`
+        : `@${u.username}${u.email ? ` · ${u.email}` : ""}`,
+    }));
+    opts.push({ value: "__custom__", label: tOps("ops.settings.ops.gdprCustomUuid") });
+    return opts;
+  }, [gdprUsers, tOps]);
+
+  const resolvedUserDisplay = useMemo(() => {
+    const matched = gdprUsers.find((u) => u.id === resolvedUserId);
+    if (matched) {
+      return `${matched.display_name || matched.username} (@${matched.username}${matched.email ? `, ${matched.email}` : ""}) [${matched.id}]`;
+    }
+    if (auth?.user && auth.user.id === resolvedUserId) {
+      return `${auth.user.display_name || auth.user.username} (@${auth.user.username}) [${auth.user.id}]`;
+    }
+    return resolvedUserId;
+  }, [auth, gdprUsers, resolvedUserId]);
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -449,15 +517,6 @@ export function SettingsOpsTab({ auth }: SettingsOpsTabProps) {
           aria-label={t("settings.tab.ops")}
           locale={toneLocale}
         />
-        <ToneButton
-          variant="ghost"
-          size="icon-sm"
-          loading={refreshingOps}
-          aria-label={t("common.refresh")}
-          onClick={reloadEnterpriseOps}
-        >
-          <RefreshCw className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-        </ToneButton>
       </div>
 
       {error && (
@@ -467,7 +526,7 @@ export function SettingsOpsTab({ auth }: SettingsOpsTabProps) {
           onDismiss={() => setError(null)}
           action={
             <ToneButton variant="ghost" size="xs" onClick={reloadEnterpriseOps}>
-              {toneLocale === "zh" ? "重试" : "Retry"}
+              {tOps("ops.settings.ops.retryBtn")}
             </ToneButton>
           }
         >
@@ -519,7 +578,7 @@ export function SettingsOpsTab({ auth }: SettingsOpsTabProps) {
                   max={Math.max(1024 * 1024 * 1024, totalBackupBytes)}
                   tone="usage"
                   size="sm"
-                  label={toneLocale === "zh" ? "快照存储水位" : "Backup storage watermark"}
+                  label={tOps("ops.settings.ops.backupWatermark")}
                   formatValue={(val) => `${formatBytes(val)} · ${backups.length}`}
                   locale={toneLocale}
                 />
@@ -663,7 +722,7 @@ export function SettingsOpsTab({ auth }: SettingsOpsTabProps) {
                     variant="secondary"
                     size="sm"
                     loading={savingMesh}
-                    onClick={() => void handleConfigureNetMesh(false)}
+                    onClick={() => setDisableMeshConfirmOpen(true)}
                   >
                     <Power
                       className="h-3.5 w-3.5"
@@ -711,12 +770,11 @@ export function SettingsOpsTab({ auth }: SettingsOpsTabProps) {
             </ToneField>
 
             <ToneCollapsible
-              defaultOpen={Boolean(meshControlUrl || meshHostname)}
+              open={meshAdvancedOpen}
+              onOpenChange={setMeshAdvancedOpen}
               trigger={
                 <span className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
-                  {toneLocale === "zh"
-                    ? "高阶节点选项（Control URL / 主机名）"
-                    : "Advanced Node Options (Control URL / Hostname)"}
+                  {tOps("ops.settings.ops.netmeshAdvanced")}
                 </span>
               }
             >
@@ -775,11 +833,7 @@ export function SettingsOpsTab({ auth }: SettingsOpsTabProps) {
           >
             {!clusterStatus ? (
               <p className="px-5 py-4 text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
-                {refreshingOps
-                  ? t("common.loading")
-                  : toneLocale === "zh"
-                    ? "暂未获取到集群节点状态，可点击右上角刷新重试。"
-                    : "Cluster status unavailable. Refresh to retry."}
+                {refreshingOps ? t("common.loading") : tOps("ops.settings.ops.clusterUnavailable")}
               </p>
             ) : (
               <div className="divide-y divide-[var(--tone-border-subtle)]">
@@ -858,7 +912,7 @@ export function SettingsOpsTab({ auth }: SettingsOpsTabProps) {
                   max={Math.max(100, jobsSnapshot.total)}
                   tone="usage"
                   size="sm"
-                  label={toneLocale === "zh" ? "后台队列积压水位" : "Queue backlog level"}
+                  label={tOps("ops.settings.ops.queueBacklog")}
                   formatValue={(val, pct) => `${val} (${pct}%)`}
                   locale={toneLocale}
                 />
@@ -868,7 +922,7 @@ export function SettingsOpsTab({ auth }: SettingsOpsTabProps) {
                   max={Math.max(1, jobsSnapshot.jobs.length)}
                   tone="usage"
                   size="sm"
-                  label={toneLocale === "zh" ? "异常任务占比" : "Failed job ratio"}
+                  label={tOps("ops.settings.ops.failedJobRatio")}
                   formatValue={(val, pct) =>
                     jobsSnapshot.jobs.length > 0
                       ? `${val}/${jobsSnapshot.jobs.length} (${pct}%)`
@@ -887,9 +941,9 @@ export function SettingsOpsTab({ auth }: SettingsOpsTabProps) {
               <ToneTable bordered={false} density="compact">
                 <ToneTableHeader>
                   <ToneTableRow>
-                    <ToneTableHead>{toneLocale === "zh" ? "任务类型" : "Kind"}</ToneTableHead>
-                    <ToneTableHead>{toneLocale === "zh" ? "状态" : "State"}</ToneTableHead>
-                    <ToneTableHead>{toneLocale === "zh" ? "队列" : "Queue"}</ToneTableHead>
+                    <ToneTableHead>{tOps("ops.settings.ops.jobColKind")}</ToneTableHead>
+                    <ToneTableHead>{tOps("ops.settings.ops.jobColState")}</ToneTableHead>
+                    <ToneTableHead>{tOps("ops.settings.ops.jobColQueue")}</ToneTableHead>
                     <ToneTableHead className="text-right" />
                   </ToneTableRow>
                 </ToneTableHeader>
@@ -1008,14 +1062,21 @@ export function SettingsOpsTab({ auth }: SettingsOpsTabProps) {
               <div className="grid gap-3 sm:grid-cols-12 sm:items-end">
                 <ToneField
                   controlId="gdpr-user-id"
-                  label={t("settings.ops.targetUserId")}
+                  label={
+                    isAdmin && gdprUsers.length > 0 && !gdprCustomMode
+                      ? tOps("ops.settings.ops.gdprSelectUser")
+                      : t("settings.ops.targetUserId")
+                  }
                   hint={
                     auth?.user.id && targetUserId !== auth.user.id ? (
                       <ToneButton
                         variant="link"
                         size="xs"
                         className="h-auto px-0 py-0 text-[length:var(--tone-text-xs)]"
-                        onClick={() => setTargetUserId(auth.user.id)}
+                        onClick={() => {
+                          setGdprCustomMode(false);
+                          setTargetUserIdDraft(auth.user.id);
+                        }}
                       >
                         {tOps("ops.settings.ops.useCurrentUser")}
                       </ToneButton>
@@ -1023,14 +1084,35 @@ export function SettingsOpsTab({ auth }: SettingsOpsTabProps) {
                   }
                   className="sm:col-span-6"
                 >
-                  <ToneInput
-                    id="gdpr-user-id"
-                    size="sm"
-                    value={targetUserId}
-                    onChange={(e) => setTargetUserId(e.target.value)}
-                    placeholder={auth?.user.id || "user-uuid"}
-                    className="font-mono"
-                  />
+                  {isAdmin && gdprUsers.length > 0 && !gdprCustomMode ? (
+                    <ToneSelect
+                      id="gdpr-user-id"
+                      size="sm"
+                      value={
+                        gdprUsers.some((u) => u.id === resolvedUserId)
+                          ? resolvedUserId
+                          : "__custom__"
+                      }
+                      onValueChange={(val) => {
+                        if (val === "__custom__") {
+                          setGdprCustomMode(true);
+                        } else {
+                          setTargetUserIdDraft(val);
+                        }
+                      }}
+                      options={gdprUserOptions}
+                      aria-label={tOps("ops.settings.ops.gdprSelectUser")}
+                    />
+                  ) : (
+                    <ToneInput
+                      id="gdpr-user-id"
+                      size="sm"
+                      value={targetUserId}
+                      onChange={(e) => setTargetUserIdDraft(e.target.value)}
+                      placeholder={auth?.user.id || "user-uuid"}
+                      className="font-mono"
+                    />
+                  )}
                 </ToneField>
 
                 <div className="flex flex-wrap items-center gap-2 sm:col-span-6 sm:justify-end">
@@ -1143,22 +1225,40 @@ export function SettingsOpsTab({ auth }: SettingsOpsTabProps) {
       >
         <div className="space-y-4">
           <p className="text-[length:var(--tone-text-caption)] leading-relaxed text-[var(--tone-ink-secondary)]">
-            {resolvedUserId
-              ? `${t("settings.ops.eraseConfirm")} (${t("settings.ops.targetUserId")}: ${resolvedUserId})`
-              : t("settings.ops.eraseConfirm")}
+            {t("settings.ops.eraseConfirm")}
           </p>
+          {resolvedUserDisplay && (
+            <ToneCallout tone="warning" title={null} locale={toneLocale}>
+              <span className="font-mono text-[length:var(--tone-text-xs)]">
+                {tOps("ops.settings.ops.gdprEraseTarget", { target: resolvedUserDisplay })}
+              </span>
+            </ToneCallout>
+          )}
           <ToneSlideToConfirm
             size="md"
             disabled={erasingDsar || !resolvedUserId}
             locale={toneLocale}
             ariaLabel={t("settings.ops.eraseTitle")}
-            label={
-              toneLocale === "zh" ? "向右滑动永久擦除用户数据" : "Slide to permanently erase data"
-            }
+            label={tOps("ops.settings.ops.gdprSlideLabel")}
             onConfirm={handleEraseDsar}
           />
         </div>
       </ToneDialog>
+
+      <ToneConfirmDialog
+        open={disableMeshConfirmOpen}
+        onClose={() => {
+          if (!savingMesh) setDisableMeshConfirmOpen(false);
+        }}
+        onConfirm={() => void handleConfigureNetMesh(false)}
+        title={tOps("ops.settings.ops.netmeshDisableTitle")}
+        message={tOps("ops.settings.ops.netmeshDisableConfirm")}
+        confirmLabel={t("settings.ops.netmesh.disableBtn")}
+        cancelLabel={t("common.cancel")}
+        destructive
+        loading={savingMesh}
+        locale={toneLocale}
+      />
     </div>
   );
 }
