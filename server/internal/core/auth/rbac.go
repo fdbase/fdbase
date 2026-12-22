@@ -163,6 +163,86 @@ func (s *Service) CreateUser(ctx context.Context, actor User, in CreateUserInput
 	return created, nil
 }
 
+// UpdateUserRole updates targetUserID's RBAC role within actor's organization.
+// Enforces: actor must be active owner/admin, cannot change own role, admin cannot modify
+// or promote to owner, and the organization must retain at least one active owner.
+func (s *Service) UpdateUserRole(ctx context.Context, actor User, targetUserID, newRole string) (User, error) {
+	if actor.Status != StatusActive {
+		return User{}, ErrUserDisabled
+	}
+	if actor.Role != RoleOwner && actor.Role != RoleAdmin {
+		return User{}, fmt.Errorf("%w: only owner or admin may update user roles", ErrForbidden)
+	}
+	if _, err := uuid.Parse(targetUserID); err != nil {
+		return User{}, fmt.Errorf("%w: invalid target user_id", ErrInvalidInput)
+	}
+	if actor.ID == targetUserID {
+		return User{}, fmt.Errorf("%w: cannot change own role", ErrForbidden)
+	}
+	role := strings.ToLower(strings.TrimSpace(newRole))
+	if !ValidRole(role) {
+		return User{}, fmt.Errorf("%w: invalid role %q", ErrInvalidInput, newRole)
+	}
+	if role == RoleOwner && actor.Role != RoleOwner {
+		return User{}, fmt.Errorf("%w: only owner may assign owner role", ErrForbidden)
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return User{}, fmt.Errorf("auth: begin update role tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var (
+		targetOrgID string
+		currentRole string
+	)
+	if err := tx.QueryRow(ctx, `
+		SELECT org_id::text, role
+		FROM users
+		WHERE id = $1
+		FOR UPDATE
+	`, targetUserID).Scan(&targetOrgID, &currentRole); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return User{}, ErrNotFound
+		}
+		return User{}, fmt.Errorf("auth: lock target user for role update: %w", err)
+	}
+	if targetOrgID != actor.OrgID {
+		return User{}, ErrForbidden
+	}
+	if currentRole == RoleOwner && actor.Role != RoleOwner {
+		return User{}, fmt.Errorf("%w: admin cannot modify owner role", ErrForbidden)
+	}
+	if currentRole == RoleOwner && role != RoleOwner {
+		var ownerCount int
+		if err := tx.QueryRow(ctx, `
+			SELECT COUNT(*) FROM users
+			WHERE org_id = $1 AND role = 'owner' AND status = 'active'
+		`, targetOrgID).Scan(&ownerCount); err != nil {
+			return User{}, fmt.Errorf("auth: count org owners: %w", err)
+		}
+		if ownerCount <= 1 {
+			return User{}, fmt.Errorf("%w: organization must retain at least one active owner", ErrForbidden)
+		}
+	}
+
+	var updated User
+	if err := scanUser(tx.QueryRow(ctx, `
+		UPDATE users
+		SET role = $2,
+			updated_at = $3
+		WHERE id = $1
+		RETURNING `+userSelectCols+`
+	`, targetUserID, role, s.now()), &updated); err != nil {
+		return User{}, mapPGError("update user role", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return User{}, fmt.Errorf("auth: commit update role tx: %w", err)
+	}
+	return updated, nil
+}
+
 // DisableUser immediately disables targetUserID, bumps auth_version, revokes all active
 // auth_sessions and api_tokens in one transaction, and broadcasts an auth.revoked CloudEvent.
 func (s *Service) DisableUser(ctx context.Context, actor User, targetUserID string) error {

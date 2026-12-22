@@ -1,4 +1,4 @@
-import { Activity, Mail, MessageSquare, Pencil, Plug, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { Activity, Mail, MessageSquare, Pencil, Plug, Plus, Trash2 } from "lucide-react";
 import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api } from "@/api";
@@ -19,10 +19,11 @@ import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { ToneListCell, ToneListGroup } from "@/components/ui/list-cell";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
-import { ToneSpinner } from "@/components/ui/spinner";
+import { ToneSkeleton } from "@/components/ui/skeleton";
 import { ToneSwitch } from "@/components/ui/switch";
 import { toneToast } from "@/components/ui/toaster";
 import { useOpsT } from "@/lib/api-ops";
+import type { ChannelDiagnosticSnapshot } from "@/lib/api-settings-ops";
 import { useI18n } from "@/lib/i18n";
 import type { ExtraOpsKey } from "@/lib/locales/extra-ops";
 import type { TranslationKey } from "@/lib/locales/zh-CN";
@@ -277,10 +278,12 @@ function findOfficialPluginPreset(ch: ChannelItem): OfficialPluginPreset | null 
 }
 
 export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProps) {
-  const { toneLocale, t } = useI18n();
+  const { locale, toneLocale, t } = useI18n();
+  const isZh = locale === "zh-CN";
   const tOps = useOpsT();
 
   const [channels, setChannels] = useState<ChannelItem[]>([]);
+  const [catalogDialogOpen, setCatalogDialogOpen] = useState(false);
   const [localRefreshTick, setLocalRefreshTick] = useState(0);
   const [loadedTick, setLoadedTick] = useState(-1);
   const effectiveRefreshTick = refreshTick + localRefreshTick;
@@ -325,7 +328,9 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
   // Per-channel toggle / test / delete state
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [testingId, setTestingId] = useState<string | null>(null);
-  const [testResults, setTestResults] = useState<Record<string, ChannelTestResult>>({});
+  const [testResults, setTestResults] = useState<
+    Record<string, ChannelTestResult & Partial<ChannelDiagnosticSnapshot>>
+  >({});
   const [pendingDelete, setPendingDelete] = useState<ChannelItem | null>(null);
   const [deleting, setDeleting] = useState(false);
 
@@ -784,19 +789,10 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
         }
         contentClassName="p-0"
         footer={
-          <div className="flex w-full items-center justify-between gap-2">
-            <ToneButton
-              variant="ghost"
-              size="icon-sm"
-              loading={loading}
-              aria-label={t("common.refresh")}
-              onClick={() => void loadChannels()}
-            >
-              <RefreshCw
-                className="h-3.5 w-3.5"
-                strokeWidth={TONE_ICON_STROKE}
-                absoluteStrokeWidth
-              />
+          <div className="flex w-full flex-wrap items-center justify-end gap-2">
+            <ToneButton variant="secondary" size="sm" onClick={() => setCatalogDialogOpen(true)}>
+              <Plug className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+              {isZh ? "从通道目录添加" : "Browse Channel Directory"}
             </ToneButton>
             <ToneButton variant="primary" size="sm" onClick={openPluginDialog}>
               <Plus className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
@@ -806,8 +802,9 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
         }
       >
         {loading && channels.length === 0 ? (
-          <div className="flex min-h-[120px] items-center justify-center">
-            <ToneSpinner size="sm" label={t("common.loading")} />
+          <div className="space-y-2.5 p-5">
+            <ToneSkeleton variant="text" className="h-10 w-full" />
+            <ToneSkeleton variant="text" className="h-10 w-full" />
           </div>
         ) : channels.length === 0 ? (
           <div className="p-5">
@@ -815,14 +812,31 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
               compact
               illustration="empty"
               title={t("settings.channels.empty")}
-              description={tOps("ops.settings.channels.emptyDescBelow")}
+              description={
+                isZh
+                  ? "支持 3 个内置企业通道（飞书 / 企业微信 / 邮箱）与 7 个官方独立通道插件，点击下方按钮即可快速接入。"
+                  : "Supports 3 official built-in channels and 7 standalone channel plugins. Add one from the directory below."
+              }
+              action={
+                <ToneButton variant="primary" size="sm" onClick={() => setCatalogDialogOpen(true)}>
+                  <Plus
+                    className="h-3.5 w-3.5"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                  {isZh ? "选择并接入通道" : "Add Channel"}
+                </ToneButton>
+              }
             />
           </div>
         ) : (
           <div className="divide-y divide-[var(--tone-border-subtle)]">
             {channels.map((ch) => {
               const urls = getPluginUrls(ch.slug);
-              const testRes = testResults[ch.id];
+              const persistedCheck = (
+                ch as ChannelItem & { last_check?: ChannelDiagnosticSnapshot }
+              ).last_check;
+              const testRes = testResults[ch.id] ?? persistedCheck;
               const copyTargetUrl =
                 ch.transport === "reverse_ws"
                   ? urls.wsUrl
@@ -956,13 +970,35 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
                       title={null}
                       locale={toneLocale}
                     >
-                      {testRes.ok
-                        ? tOps("ops.settings.channels.testOk", {
-                            detail: testRes.detail || testRes.status,
-                          })
-                        : tOps("ops.settings.channels.testFail", {
-                            detail: testRes.detail || testRes.status,
-                          })}
+                      <div className="space-y-1.5">
+                        <div>
+                          {testRes.ok
+                            ? tOps("ops.settings.channels.testOk", {
+                                detail: testRes.detail || testRes.status,
+                              })
+                            : tOps("ops.settings.channels.testFail", {
+                                detail: testRes.detail || testRes.status,
+                              })}
+                          {typeof testRes.latency_ms === "number" && (
+                            <span className="tone-tabular ml-2 font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                              {testRes.latency_ms}ms
+                            </span>
+                          )}
+                        </div>
+                        {Array.isArray(testRes.checks) && testRes.checks.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {testRes.checks.map((ck) => (
+                              <ToneBadge
+                                key={ck.key}
+                                tone={ck.ok ? "success" : "warning"}
+                                className="font-mono"
+                              >
+                                {ck.key}: {ck.ok ? "OK" : "ERR"}
+                              </ToneBadge>
+                            ))}
+                          </div>
+                        )}
+                      </div>
                     </ToneCallout>
                   )}
                 </div>
@@ -970,61 +1006,6 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
             })}
           </div>
         )}
-      </ToneSettingsSection>
-
-      {/* Built-in Official Channels (3) */}
-      <ToneSettingsSection title={t("settings.channels.builtinTitle")} surface={false} bordered>
-        <ToneListGroup>
-          {BUILTIN_PRESETS.map((preset) => {
-            const Icon = preset.icon;
-            return (
-              <ToneListCell
-                key={preset.slug}
-                onClick={() => openBuiltinDialog(preset)}
-                leadingIcon={
-                  <Icon className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-                }
-                title={t(preset.titleKey)}
-                description={t(preset.descKey)}
-                value={
-                  <span className="font-mono text-[length:var(--tone-text-xs)]">
-                    {preset.badge}
-                  </span>
-                }
-              />
-            );
-          })}
-        </ToneListGroup>
-      </ToneSettingsSection>
-
-      {/* 7 Official Standalone Channel Plugins (Tier C Sidecars) */}
-      <ToneSettingsSection
-        title={tOps("ops.settings.channels.officialPluginsTitle")}
-        hint={tOps("ops.settings.channels.officialPluginsHint")}
-        surface={false}
-        bordered
-      >
-        <ToneListGroup>
-          {OFFICIAL_PLUGIN_PRESETS.map((preset) => (
-            <ToneListCell
-              key={preset.id}
-              onClick={() => openOfficialPluginDialog(preset)}
-              leadingIcon={
-                <Plug className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-              }
-              title={
-                <span className="inline-flex flex-wrap items-center gap-2">
-                  <span>{tOps(preset.titleKey)}</span>
-                  <ToneBadge tone="neutral">{tOps(preset.cardTierKey)}</ToneBadge>
-                </span>
-              }
-              description={tOps(preset.descKey)}
-              value={
-                <span className="font-mono text-[length:var(--tone-text-xs)]">{preset.badge}</span>
-              }
-            />
-          ))}
-        </ToneListGroup>
       </ToneSettingsSection>
 
       {/* Accordion Developer / Custom Plugin Protocol Section */}
@@ -1035,6 +1016,88 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
       >
         <ToneAccordion type="multiple" items={protocolAccordionItems} />
       </ToneSettingsSection>
+
+      {/* Channel Presets Directory Dialog (keeps main view focused & dense) */}
+      <ToneDialog
+        open={catalogDialogOpen}
+        onClose={() => setCatalogDialogOpen(false)}
+        title={isZh ? "选择消息通道模板" : "Channel Integration Directory"}
+        maxWidth="lg"
+        locale={toneLocale}
+        footer={
+          <ToneButton variant="secondary" size="sm" onClick={() => setCatalogDialogOpen(false)}>
+            {t("common.close")}
+          </ToneButton>
+        }
+      >
+        <div className="tone-scrollbar max-h-[68vh] space-y-5 overflow-y-auto pr-1">
+          <div className="space-y-2">
+            <div className="text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink-muted)]">
+              {t("settings.channels.builtinTitle")}
+            </div>
+            <ToneListGroup>
+              {BUILTIN_PRESETS.map((preset) => {
+                const Icon = preset.icon;
+                return (
+                  <ToneListCell
+                    key={preset.slug}
+                    onClick={() => {
+                      setCatalogDialogOpen(false);
+                      openBuiltinDialog(preset);
+                    }}
+                    leadingIcon={
+                      <Icon
+                        className="h-4 w-4"
+                        strokeWidth={TONE_ICON_STROKE}
+                        absoluteStrokeWidth
+                      />
+                    }
+                    title={t(preset.titleKey)}
+                    description={t(preset.descKey)}
+                    value={
+                      <span className="font-mono text-[length:var(--tone-text-xs)]">
+                        {preset.badge}
+                      </span>
+                    }
+                  />
+                );
+              })}
+            </ToneListGroup>
+          </div>
+
+          <div className="space-y-2">
+            <div className="text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink-muted)]">
+              {tOps("ops.settings.channels.officialPluginsTitle")}
+            </div>
+            <ToneListGroup>
+              {OFFICIAL_PLUGIN_PRESETS.map((preset) => (
+                <ToneListCell
+                  key={preset.id}
+                  onClick={() => {
+                    setCatalogDialogOpen(false);
+                    openOfficialPluginDialog(preset);
+                  }}
+                  leadingIcon={
+                    <Plug className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+                  }
+                  title={
+                    <span className="inline-flex flex-wrap items-center gap-2">
+                      <span>{tOps(preset.titleKey)}</span>
+                      <ToneBadge tone="neutral">{tOps(preset.cardTierKey)}</ToneBadge>
+                    </span>
+                  }
+                  description={tOps(preset.descKey)}
+                  value={
+                    <span className="font-mono text-[length:var(--tone-text-xs)]">
+                      {preset.badge}
+                    </span>
+                  }
+                />
+              ))}
+            </ToneListGroup>
+          </div>
+        </div>
+      </ToneDialog>
 
       {/* Add / Edit Channel Dialog */}
       <ToneDialog

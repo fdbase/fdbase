@@ -11,12 +11,18 @@ const maxBatchDecideItems = 100
 
 // Risk tier constants for approval triage safety.
 const (
-	RiskLow    = "low"
-	RiskMedium = "medium"
-	RiskHigh   = "high"
+	RiskLow      = "low"
+	RiskMedium   = "medium"
+	RiskHigh     = "high"
+	RiskCritical = "critical"
 )
 
-// ClassifyRisk returns the risk tier ("low", "medium", or "high") for an approval request.
+// IsHighRisk returns true for high and critical approval tiers (require individual human review).
+func IsHighRisk(risk string) bool {
+	return risk == RiskHigh || risk == RiskCritical
+}
+
+// ClassifyRisk returns the unified risk tier ("low", "medium", "high", or "critical") for an approval request.
 func ClassifyRisk(req ApprovalRequest) string {
 	var ctxMap map[string]any
 	if len(req.ContextSummary) > 0 {
@@ -25,20 +31,26 @@ func ClassifyRisk(req ApprovalRequest) string {
 	if ctxMap != nil {
 		if raw, ok := ctxMap["risk_level"].(string); ok {
 			switch strings.ToLower(strings.TrimSpace(raw)) {
-			case RiskLow, RiskMedium, RiskHigh:
+			case RiskLow, RiskMedium, RiskHigh, RiskCritical:
 				return strings.ToLower(strings.TrimSpace(raw))
 			}
 		}
 		if raw, ok := ctxMap["risk"].(string); ok {
 			switch strings.ToLower(strings.TrimSpace(raw)) {
-			case RiskLow, RiskMedium, RiskHigh:
+			case RiskLow, RiskMedium, RiskHigh, RiskCritical:
 				return strings.ToLower(strings.TrimSpace(raw))
 			}
 		}
 		if impact, ok := asFloat64(ctxMap["impact_amount_usd"]); ok && impact >= 50000 {
 			return RiskHigh
 		}
+		if impactCny, ok := asFloat64(ctxMap["amount_cny"]); ok && impactCny >= 300000 {
+			return RiskHigh
+		}
 		if margin, ok := asFloat64(ctxMap["current_margin_pct"]); ok && margin < 15.0 {
+			return RiskHigh
+		}
+		if margin, ok := asFloat64(ctxMap["margin_pct"]); ok && margin < 15.0 {
 			return RiskHigh
 		}
 	}
@@ -160,7 +172,7 @@ func (s *Service) BatchDecide(ctx context.Context, in BatchDecideInput) (BatchDe
 		}
 
 		risk := ClassifyRisk(req)
-		if risk == RiskHigh && !in.AllowHighRisk {
+		if IsHighRisk(risk) && !in.AllowHighRisk {
 			out.Failed++
 			out.Results = append(out.Results, BatchDecideItemResult{
 				ID:     id,

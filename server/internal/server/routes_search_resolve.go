@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -153,575 +154,735 @@ func registerSearchAndResolveRoutes(api huma.API, deps Dependencies) {
 		seenConvIDs := make(map[string]bool)
 		seenDocKeys := make(map[string]bool)
 
+		var mu sync.Mutex
 		addItem := func(groupKey string, item GlobalSearchItem) {
+			mu.Lock()
 			groups[groupKey] = append(groups[groupKey], item)
 			counts[groupKey]++
+			mu.Unlock()
 		}
 
-		// Collect canonical Meetings & Conversations first so KB chunks referencing the same
-		// meeting (.meetings/* or ext:meetings) or conversation are deduplicated cleanly.
-
-		// 5. Meetings
-		if enabledTypes["meetings"] && deps.Meetings != nil {
-			n := 0
-			for _, sp := range accessible {
-				if n >= perTypeLimit {
-					break
-				}
-				items, err := deps.Meetings.ListMeetings(ctx, sp.ID, perTypeLimit, 0)
-				if err != nil {
-					continue
-				}
-				for _, m := range items {
-					if qLower != "" && !matchesAny(qLower, m.Title, m.EnhancedMD, m.UserNotesMD, m.TranscriptMD) {
-						continue
-					}
-					snippet := m.EnhancedMD
-					if snippet == "" {
-						snippet = m.UserNotesMD
-					}
-					if snippet == "" {
-						snippet = m.TranscriptMD
-					}
-					uri := canonicalURI(sp.Slug, "meetings", "meeting", m.ID)
-					ts := m.UpdatedAt
-					seenMeetingIDs[m.ID] = true
-					if titleKey := normalizeDedupeKey(sp.ID, m.Title); titleKey != "" {
-						seenMeetingTitles[titleKey] = true
-					}
-					addItem("meetings", GlobalSearchItem{
-						Type:      "meeting",
-						ID:        m.ID,
-						URI:       uri,
-						Title:     m.Title,
-						Snippet:   truncateSnippet(snippet, 180),
-						SpaceID:   sp.ID,
-						SpaceSlug: sp.Slug,
-						RouteHint: fmt.Sprintf("/meetings/%s", m.ID),
-						UpdatedAt: &ts,
-						Meta:      map[string]any{"source": m.Source, "duration_sec": m.DurationSec},
-					})
-					n++
-					if n >= perTypeLimit {
-						break
-					}
-				}
-			}
-		}
-
-		// 6. Conversations
-		if enabledTypes["conversations"] && deps.Conversations != nil {
-			if convs, err := deps.Conversations.ListConversations(ctx, conversations.ListConversationsFilter{
-				OrgID: orgID,
-				Limit: 100,
-			}); err == nil {
+		// Phase A: Collect canonical Meetings & Conversations first (concurrently) so KB chunks
+		// referencing the same meeting (.meetings/* or ext:meetings) or conversation dedupe cleanly.
+		var wgA sync.WaitGroup
+		wgA.Add(2)
+		go func() {
+			defer wgA.Done()
+			if enabledTypes["meetings"] && deps.Meetings != nil {
 				n := 0
-				for _, c := range convs {
-					sp, ok := spaceByID[c.SpaceID]
-					if !ok {
-						continue
-					}
-					if qLower != "" && !matchesAny(qLower, c.Title, c.SummaryText) {
-						continue
-					}
-					uri := canonicalURI(sp.Slug, "conversations", "conversation", c.ID)
-					ts := c.UpdatedAt
-					seenConvIDs[c.ID] = true
-					addItem("conversations", GlobalSearchItem{
-						Type:      "conversation",
-						ID:        c.ID,
-						URI:       uri,
-						Title:     c.Title,
-						Snippet:   truncateSnippet(c.SummaryText, 180),
-						SpaceID:   c.SpaceID,
-						SpaceSlug: sp.Slug,
-						RouteHint: fmt.Sprintf("/chat/%s", c.ID),
-						UpdatedAt: &ts,
-						Meta:      map[string]any{"kind": c.Kind, "mode": c.Mode},
-					})
-					n++
+				for _, sp := range accessible {
 					if n >= perTypeLimit {
 						break
 					}
-				}
-			}
-		}
-
-		// 1. Documents / KB chunks (files, git, meetings, chat chunks) with entity-level deduplication
-		if enabledTypes["documents"] && deps.KBSearch != nil && q != "" {
-			searchIn := kb.SearchInput{
-				AllowedSpaceIDs: allowedIDs,
-				Query:           q,
-				TopK:            perTypeLimit * 2,
-			}
-			if deps.KBEmbedder != nil {
-				scopeSpace := ""
-				if len(allowedIDs) == 1 {
-					scopeSpace = allowedIDs[0]
-				}
-				if vec, model, dim, ok := deps.KBEmbedder.EmbedQuery(ctx, orgID, scopeSpace, q); ok {
-					searchIn.QueryEmbedding = vec
-					searchIn.EmbeddingModel = model
-					searchIn.EmbeddingDim = dim
-				}
-			}
-			if hits, err := deps.KBSearch.Search(ctx, searchIn); err == nil {
-				meetingTitleCache := make(map[string]string)
-				convTitleCache := make(map[string]string)
-				docAdded := 0
-				for _, h := range hits {
-					if docAdded >= perTypeLimit {
-						break
+					items, err := deps.Meetings.ListMeetings(ctx, sp.ID, perTypeLimit, 0)
+					if err != nil {
+						continue
 					}
-					sp := spaceByID[h.SpaceID]
-					relPath := ""
-					metaTitle := ""
-					metaMeetingID := ""
-					if h.AnchorMeta != nil {
-						if rp, ok := h.AnchorMeta["rel_path"].(string); ok {
-							relPath = strings.TrimSpace(rp)
-						}
-						if mt, ok := h.AnchorMeta["title"].(string); ok && strings.TrimSpace(mt) != "" {
-							metaTitle = strings.TrimSpace(mt)
-						} else if mt, ok := h.AnchorMeta["meeting_title"].(string); ok && strings.TrimSpace(mt) != "" {
-							metaTitle = strings.TrimSpace(mt)
-						}
-						if mid, ok := h.AnchorMeta["meeting_id"].(string); ok && strings.TrimSpace(mid) != "" {
-							metaMeetingID = strings.TrimSpace(mid)
-						}
-					}
-					title, routeHint := resolveChunkTitleAndRoute(ctx, deps, sp.Slug, h, relPath, metaTitle, meetingTitleCache, convTitleCache)
-					parsed, parseErr := extsdk.ParseURI(h.SourceURI)
-
-					// Deduplicate meeting chunks (ext:meetings chunks and internal .meetings/* mirrored files)
-					isMeetingChunk := isMeetingChunkHit(h, relPath, parsed, parseErr)
-					if isMeetingChunk {
-						meetingID := extractMeetingIDFromHit(metaMeetingID, relPath, parsed, parseErr)
-						titleKey := normalizeDedupeKey(h.SpaceID, title)
-						if (meetingID != "" && seenMeetingIDs[meetingID]) || (titleKey != "" && seenMeetingTitles[titleKey]) {
+					for _, m := range items {
+						if qLower != "" && !matchesAny(qLower, m.Title, m.EnhancedMD, m.UserNotesMD, m.TranscriptMD) {
 							continue
 						}
-						if meetingID != "" {
-							seenMeetingIDs[meetingID] = true
+						snippet := m.EnhancedMD
+						if snippet == "" {
+							snippet = m.UserNotesMD
 						}
-						if titleKey != "" {
+						if snippet == "" {
+							snippet = m.TranscriptMD
+						}
+						uri := canonicalURI(sp.Slug, "meetings", "meeting", m.ID)
+						ts := m.UpdatedAt
+						mu.Lock()
+						seenMeetingIDs[m.ID] = true
+						if titleKey := normalizeDedupeKey(sp.ID, m.Title); titleKey != "" {
 							seenMeetingTitles[titleKey] = true
 						}
-						// Promote unique meeting chunk hit into meetings group with canonical meeting URI and #t=<ms> anchor when enabled.
-						if enabledTypes["meetings"] && meetingID != "" && counts["meetings"] < perTypeLimit {
-							uri := canonicalURI(sp.Slug, "meetings", "meeting", meetingID)
-							mRouteHint := fmt.Sprintf("/meetings/%s", meetingID)
-							var startMS int64
-							if h.AnchorMeta != nil {
-								switch v := h.AnchorMeta["start_ms"].(type) {
-								case float64:
-									if v > 0 {
-										startMS = int64(v)
-									}
-								case int64:
-									if v > 0 {
-										startMS = v
-									}
-								}
-								if startMS == 0 {
-									if tStr, ok := h.AnchorMeta["t"].(string); ok {
-										if ms, ok2 := meetings.ParseAnchorTimeMS(tStr); ok2 && ms > 0 {
-											startMS = ms
-										}
-									}
-								}
-							}
-							if startMS > 0 {
-								uri = fmt.Sprintf("%s#t=%d", uri, startMS)
-								mRouteHint = fmt.Sprintf("/meetings/%s?t=%d", meetingID, startMS)
-							}
-							addItem("meetings", GlobalSearchItem{
-								Type:      "meeting",
-								ID:        meetingID,
-								URI:       uri,
-								Title:     title,
-								Snippet:   truncateSnippet(h.Snippet, 180),
-								SpaceID:   h.SpaceID,
-								SpaceSlug: sp.Slug,
-								RouteHint: mRouteHint,
-								Score:     h.Score,
-								Meta: map[string]any{
-									"source_provider": h.SourceProvider,
-									"source_kind":     h.SourceKind,
-									"start_ms":        startMS,
-								},
-							})
-							continue
-						}
-						// Never expose internal .meetings/ mirror files as duplicate documents when meetings search is enabled.
-						if isInternalMeetingPath(relPath) && enabledTypes["meetings"] {
-							continue
+						mu.Unlock()
+						addItem("meetings", GlobalSearchItem{
+							Type:      "meeting",
+							ID:        m.ID,
+							URI:       uri,
+							Title:     m.Title,
+							Snippet:   truncateSnippet(snippet, 180),
+							SpaceID:   sp.ID,
+							SpaceSlug: sp.Slug,
+							RouteHint: fmt.Sprintf("/meetings/%s", m.ID),
+							UpdatedAt: &ts,
+							Meta:      map[string]any{"source": m.Source, "duration_sec": m.DurationSec},
+						})
+						n++
+						if n >= perTypeLimit {
+							break
 						}
 					}
+				}
+			}
+		}()
 
-					// Deduplicate conversation chunks already covered by conversations search or earlier chunks.
-					if parseErr == nil && (parsed.Kind == "conversation" || parsed.Kind == "message" || strings.Contains(parsed.Provider, "chat") || strings.Contains(parsed.Provider, "conversation")) {
-						convID := strings.SplitN(parsed.ResourceID, "/", 2)[0]
-						if convID != "" {
-							if seenConvIDs[convID] {
+		go func() {
+			defer wgA.Done()
+			if enabledTypes["conversations"] && deps.Conversations != nil {
+				if convs, err := deps.Conversations.ListConversations(ctx, conversations.ListConversationsFilter{
+					OrgID: orgID,
+					Limit: 100,
+				}); err == nil {
+					n := 0
+					for _, c := range convs {
+						sp, ok := spaceByID[c.SpaceID]
+						if !ok {
+							continue
+						}
+						if qLower != "" && !matchesAny(qLower, c.Title, c.SummaryText) {
+							continue
+						}
+						uri := canonicalURI(sp.Slug, "conversations", "conversation", c.ID)
+						ts := c.UpdatedAt
+						mu.Lock()
+						seenConvIDs[c.ID] = true
+						mu.Unlock()
+						addItem("conversations", GlobalSearchItem{
+							Type:      "conversation",
+							ID:        c.ID,
+							URI:       uri,
+							Title:     c.Title,
+							Snippet:   truncateSnippet(c.SummaryText, 180),
+							SpaceID:   c.SpaceID,
+							SpaceSlug: sp.Slug,
+							RouteHint: fmt.Sprintf("/chat/%s", c.ID),
+							UpdatedAt: &ts,
+							Meta:      map[string]any{"kind": c.Kind, "mode": c.Mode},
+						})
+						n++
+						if n >= perTypeLimit {
+							break
+						}
+					}
+				}
+			}
+		}()
+		wgA.Wait()
+
+		// Phase B: Run all remaining federated search sources concurrently.
+		var wgB sync.WaitGroup
+
+		// 1. Documents / KB chunks (with 400ms bounded embedding timeout so Cmd+K stays snappy)
+		wgB.Add(1)
+		go func() {
+			defer wgB.Done()
+			if enabledTypes["documents"] && deps.KBSearch != nil && q != "" {
+				searchIn := kb.SearchInput{
+					AllowedSpaceIDs: allowedIDs,
+					Query:           q,
+					TopK:            perTypeLimit * 2,
+				}
+				if deps.KBEmbedder != nil {
+					scopeSpace := ""
+					if len(allowedIDs) == 1 {
+						scopeSpace = allowedIDs[0]
+					}
+					embCtx, cancelEmb := context.WithTimeout(ctx, 400*time.Millisecond)
+					vec, model, dim, ok := deps.KBEmbedder.EmbedQuery(embCtx, orgID, scopeSpace, q)
+					cancelEmb()
+					if ok {
+						searchIn.QueryEmbedding = vec
+						searchIn.EmbeddingModel = model
+						searchIn.EmbeddingDim = dim
+					}
+				}
+				if hits, err := deps.KBSearch.Search(ctx, searchIn); err == nil {
+					meetingTitleCache := make(map[string]string)
+					convTitleCache := make(map[string]string)
+					docAdded := 0
+					for _, h := range hits {
+						if docAdded >= perTypeLimit {
+							break
+						}
+						sp := spaceByID[h.SpaceID]
+						relPath := ""
+						metaTitle := ""
+						metaMeetingID := ""
+						if h.AnchorMeta != nil {
+							if rp, ok := h.AnchorMeta["rel_path"].(string); ok {
+								relPath = strings.TrimSpace(rp)
+							}
+							if mt, ok := h.AnchorMeta["title"].(string); ok && strings.TrimSpace(mt) != "" {
+								metaTitle = strings.TrimSpace(mt)
+							} else if mt, ok := h.AnchorMeta["meeting_title"].(string); ok && strings.TrimSpace(mt) != "" {
+								metaTitle = strings.TrimSpace(mt)
+							}
+							if mid, ok := h.AnchorMeta["meeting_id"].(string); ok && strings.TrimSpace(mid) != "" {
+								metaMeetingID = strings.TrimSpace(mid)
+							}
+						}
+						title, routeHint := resolveChunkTitleAndRoute(ctx, deps, sp.Slug, h, relPath, metaTitle, meetingTitleCache, convTitleCache)
+						parsed, parseErr := extsdk.ParseURI(h.SourceURI)
+
+						isMeetingChunk := isMeetingChunkHit(h, relPath, parsed, parseErr)
+						if isMeetingChunk {
+							meetingID := extractMeetingIDFromHit(metaMeetingID, relPath, parsed, parseErr)
+							titleKey := normalizeDedupeKey(h.SpaceID, title)
+							mu.Lock()
+							dupMeeting := (meetingID != "" && seenMeetingIDs[meetingID]) || (titleKey != "" && seenMeetingTitles[titleKey])
+							if !dupMeeting {
+								if meetingID != "" {
+									seenMeetingIDs[meetingID] = true
+								}
+								if titleKey != "" {
+									seenMeetingTitles[titleKey] = true
+								}
+							}
+							mCount := counts["meetings"]
+							mu.Unlock()
+							if dupMeeting {
 								continue
 							}
-							seenConvIDs[convID] = true
-						}
-					}
-
-					// Deduplicate multiple chunks from the same file/source URI.
-					docKey := documentDedupeKey(h.SpaceID, relPath, h.SourceURI)
-					if docKey != "" {
-						if seenDocKeys[docKey] {
-							continue
-						}
-						seenDocKeys[docKey] = true
-					}
-
-					addItem("documents", GlobalSearchItem{
-						Type:      "document",
-						ID:        h.ChunkID,
-						URI:       h.SourceURI,
-						Title:     title,
-						Snippet:   truncateSnippet(h.Snippet, 200),
-						SpaceID:   h.SpaceID,
-						SpaceSlug: sp.Slug,
-						RouteHint: routeHint,
-						Score:     h.Score,
-						Meta: map[string]any{
-							"source_provider": h.SourceProvider,
-							"source_kind":     h.SourceKind,
-							"rel_path":        relPath,
-							"anchor_meta":     h.AnchorMeta,
-						},
-					})
-					docAdded++
-				}
-			}
-		}
-
-		// 2. Tables
-		if enabledTypes["tables"] && deps.Tables != nil {
-			if tbls, err := deps.Tables.ListTables(ctx, tables.ListTablesFilter{OrgID: orgID}); err == nil {
-				n := 0
-				for _, t := range tbls {
-					sp, ok := spaceByID[t.SpaceID]
-					if !ok {
-						continue
-					}
-					if qLower != "" && !matchesAny(qLower, t.Name, t.Slug, t.Description) {
-						continue
-					}
-					uri := canonicalURI(sp.Slug, "tables", "table", t.ID)
-					ts := t.UpdatedAt
-					addItem("tables", GlobalSearchItem{
-						Type:      "table",
-						ID:        t.ID,
-						URI:       uri,
-						Title:     t.Name,
-						Snippet:   truncateSnippet(t.Description, 180),
-						SpaceID:   t.SpaceID,
-						SpaceSlug: sp.Slug,
-						RouteHint: fmt.Sprintf("/tables/%s", t.ID),
-						UpdatedAt: &ts,
-						Meta:      map[string]any{"slug": t.Slug},
-					})
-					n++
-					if n >= perTypeLimit {
-						break
-					}
-				}
-			}
-		}
-
-		// 3. Table records (SQL ILIKE across accessible spaces, batch-prefetching sensitive columns to avoid N+1)
-		if enabledTypes["records"] && q != "" {
-			if pool := pgPoolFromDeps(deps); pool != nil {
-				canSensitive := canViewSensitiveColumns(ctx, deps)
-				rows, err := pool.Query(ctx, `
-					SELECT r.id::text, r.table_id::text, r.space_id::text, t.name, t.slug, r.auto_number, r.data, r.updated_at
-					FROM table_records r
-					JOIN tables t ON t.id = r.table_id
-					WHERE r.space_id = ANY($1::uuid[])
-					  AND r.deleted_at IS NULL
-					  AND (r.data::text ILIKE $2 OR r.computed::text ILIKE $2)
-					ORDER BY r.updated_at DESC
-					LIMIT $3
-				`, allowedIDs, "%"+q+"%", perTypeLimit)
-				if err == nil {
-					type rawRecordHit struct {
-						recID     string
-						tableID   string
-						spaceID   string
-						tableName string
-						tableSlug string
-						autoNum   int64
-						dataRaw   []byte
-						updatedAt time.Time
-					}
-					hits := make([]rawRecordHit, 0, perTypeLimit)
-					tableIDSet := make(map[string]struct{})
-					for rows.Next() {
-						var h rawRecordHit
-						if scanErr := rows.Scan(&h.recID, &h.tableID, &h.spaceID, &h.tableName, &h.tableSlug, &h.autoNum, &h.dataRaw, &h.updatedAt); scanErr != nil {
-							continue
-						}
-						hits = append(hits, h)
-						tableIDSet[h.tableID] = struct{}{}
-					}
-					rows.Close()
-
-					// Batch-prefetch all sensitive field keys for matched tables in a single query.
-					sensitiveByTable := make(map[string]map[string]bool, len(tableIDSet))
-					if !canSensitive && len(tableIDSet) > 0 {
-						tableIDs := make([]string, 0, len(tableIDSet))
-						for tid := range tableIDSet {
-							tableIDs = append(tableIDs, tid)
-						}
-						fRows, fErr := pool.Query(ctx, `
-							SELECT table_id::text, field_key
-							FROM table_fields
-							WHERE table_id = ANY($1::uuid[])
-							  AND sensitive = true
-						`, tableIDs)
-						if fErr == nil {
-							for fRows.Next() {
-								var tid, fkey string
-								if fRows.Scan(&tid, &fkey) == nil {
-									if sensitiveByTable[tid] == nil {
-										sensitiveByTable[tid] = make(map[string]bool)
-									}
-									sensitiveByTable[tid][fkey] = true
-								}
-							}
-							fRows.Close()
-						} else if deps.Tables != nil {
-							// Fallback when table_fields query is unavailable.
-							for _, tid := range tableIDs {
-								if tws, tErr := deps.Tables.GetTableWithSchema(ctx, tid); tErr == nil {
-									sens := make(map[string]bool)
-									for _, f := range tws.Fields {
-										if f.Sensitive {
-											sens[f.FieldKey] = true
+							if enabledTypes["meetings"] && meetingID != "" && mCount < perTypeLimit {
+								uri := canonicalURI(sp.Slug, "meetings", "meeting", meetingID)
+								mRouteHint := fmt.Sprintf("/meetings/%s", meetingID)
+								var startMS int64
+								if h.AnchorMeta != nil {
+									switch v := h.AnchorMeta["start_ms"].(type) {
+									case float64:
+										if v > 0 {
+											startMS = int64(v)
+										}
+									case int64:
+										if v > 0 {
+											startMS = v
 										}
 									}
-									sensitiveByTable[tid] = sens
+									if startMS == 0 {
+										if tStr, ok := h.AnchorMeta["t"].(string); ok {
+											if ms, ok2 := meetings.ParseAnchorTimeMS(tStr); ok2 && ms > 0 {
+												startMS = ms
+											}
+										}
+									}
+								}
+								if startMS > 0 {
+									uri = fmt.Sprintf("%s#t=%d", uri, startMS)
+									mRouteHint = fmt.Sprintf("/meetings/%s?t=%d", meetingID, startMS)
+								}
+								addItem("meetings", GlobalSearchItem{
+									Type:      "meeting",
+									ID:        meetingID,
+									URI:       uri,
+									Title:     title,
+									Snippet:   truncateSnippet(h.Snippet, 180),
+									SpaceID:   h.SpaceID,
+									SpaceSlug: sp.Slug,
+									RouteHint: mRouteHint,
+									Score:     h.Score,
+									Meta: map[string]any{
+										"source_provider": h.SourceProvider,
+										"source_kind":     h.SourceKind,
+										"start_ms":        startMS,
+									},
+								})
+								continue
+							}
+							if isInternalMeetingPath(relPath) && enabledTypes["meetings"] {
+								continue
+							}
+						}
+
+						if parseErr == nil && (parsed.Kind == "conversation" || parsed.Kind == "message" || strings.Contains(parsed.Provider, "chat") || strings.Contains(parsed.Provider, "conversation")) {
+							convID := strings.SplitN(parsed.ResourceID, "/", 2)[0]
+							if convID != "" {
+								mu.Lock()
+								dupConv := seenConvIDs[convID]
+								if !dupConv {
+									seenConvIDs[convID] = true
+								}
+								mu.Unlock()
+								if dupConv {
+									continue
 								}
 							}
 						}
-					}
 
-					for _, h := range hits {
-						sp := spaceByID[h.spaceID]
-						var dataMap map[string]any
-						_ = json.Unmarshal(h.dataRaw, &dataMap)
-						if !canSensitive && dataMap != nil {
-							for k := range sensitiveByTable[h.tableID] {
-								delete(dataMap, k)
+						docKey := documentDedupeKey(h.SpaceID, relPath, h.SourceURI)
+						if docKey != "" {
+							mu.Lock()
+							dupDoc := seenDocKeys[docKey]
+							if !dupDoc {
+								seenDocKeys[docKey] = true
+							}
+							mu.Unlock()
+							if dupDoc {
+								continue
 							}
 						}
-						snippet := summarizeRecordData(dataMap, 180)
-						// Ensure non-sensitive view actually matches q after stripping sensitive columns.
-						if !canSensitive && !strings.Contains(strings.ToLower(snippet), qLower) {
+
+						addItem("documents", GlobalSearchItem{
+							Type:      "document",
+							ID:        h.ChunkID,
+							URI:       h.SourceURI,
+							Title:     title,
+							Snippet:   truncateSnippet(h.Snippet, 200),
+							SpaceID:   h.SpaceID,
+							SpaceSlug: sp.Slug,
+							RouteHint: routeHint,
+							Score:     h.Score,
+							Meta: map[string]any{
+								"source_provider": h.SourceProvider,
+								"source_kind":     h.SourceKind,
+								"rel_path":        relPath,
+								"anchor_meta":     h.AnchorMeta,
+							},
+						})
+						docAdded++
+					}
+				}
+			}
+		}()
+
+		// 2. Tables
+		wgB.Add(1)
+		go func() {
+			defer wgB.Done()
+			if enabledTypes["tables"] && deps.Tables != nil {
+				if tbls, err := deps.Tables.ListTables(ctx, tables.ListTablesFilter{OrgID: orgID}); err == nil {
+					n := 0
+					for _, t := range tbls {
+						sp, ok := spaceByID[t.SpaceID]
+						if !ok {
 							continue
 						}
-						uri := canonicalURI(sp.Slug, "tables", "record", h.tableID+"/"+h.recID)
-						ts := h.updatedAt
-						addItem("records", GlobalSearchItem{
-							Type:      "record",
-							ID:        h.recID,
+						if qLower != "" && !matchesAny(qLower, t.Name, t.Slug, t.Description) {
+							continue
+						}
+						uri := canonicalURI(sp.Slug, "tables", "table", t.ID)
+						ts := t.UpdatedAt
+						addItem("tables", GlobalSearchItem{
+							Type:      "table",
+							ID:        t.ID,
 							URI:       uri,
-							Title:     fmt.Sprintf("%s #%d", h.tableName, h.autoNum),
-							Snippet:   snippet,
-							SpaceID:   h.spaceID,
+							Title:     t.Name,
+							Snippet:   truncateSnippet(t.Description, 180),
+							SpaceID:   t.SpaceID,
 							SpaceSlug: sp.Slug,
-							RouteHint: fmt.Sprintf("/tables/%s?record=%s", h.tableID, h.recID),
+							RouteHint: fmt.Sprintf("/tables/%s", t.ID),
 							UpdatedAt: &ts,
-							Meta:      map[string]any{"table_id": h.tableID, "table_slug": h.tableSlug, "auto_number": h.autoNum},
+							Meta:      map[string]any{"slug": t.Slug},
 						})
+						n++
+						if n >= perTypeLimit {
+							break
+						}
 					}
 				}
 			}
-		}
+		}()
 
-		// 4. Projects (strictly enforce space_grants ∩ project_members for private projects)
-		if enabledTypes["projects"] && deps.Projects != nil {
-			projFilter := projects.ListProjectsFilter{OrgID: orgID}
-			if deps.Auth != nil {
-				if p, ok := auth.PrincipalFromContext(ctx); ok {
-					projFilter.UserID = p.User.ID
-					projFilter.UserRole = p.User.Role
-					projFilter.SpacePerm = auth.PermRead
+		// 3. Table records
+		wgB.Add(1)
+		go func() {
+			defer wgB.Done()
+			if enabledTypes["records"] && q != "" {
+				if pool := pgPoolFromDeps(deps); pool != nil {
+					canSensitive := canViewSensitiveColumns(ctx, deps)
+					rows, err := pool.Query(ctx, `
+						SELECT r.id::text, r.table_id::text, r.space_id::text, t.name, t.slug, r.auto_number, r.data, r.updated_at
+						FROM table_records r
+						JOIN tables t ON t.id = r.table_id
+						WHERE r.space_id = ANY($1::uuid[])
+						  AND r.deleted_at IS NULL
+						  AND (r.data::text ILIKE $2 OR r.computed::text ILIKE $2)
+						ORDER BY r.updated_at DESC
+						LIMIT $3
+					`, allowedIDs, "%"+q+"%", perTypeLimit)
+					if err == nil {
+						type rawRecordHit struct {
+							recID     string
+							tableID   string
+							spaceID   string
+							tableName string
+							tableSlug string
+							autoNum   int64
+							dataRaw   []byte
+							updatedAt time.Time
+						}
+						hits := make([]rawRecordHit, 0, perTypeLimit)
+						tableIDSet := make(map[string]struct{})
+						for rows.Next() {
+							var h rawRecordHit
+							if scanErr := rows.Scan(&h.recID, &h.tableID, &h.spaceID, &h.tableName, &h.tableSlug, &h.autoNum, &h.dataRaw, &h.updatedAt); scanErr != nil {
+								continue
+							}
+							hits = append(hits, h)
+							tableIDSet[h.tableID] = struct{}{}
+						}
+						rows.Close()
+
+						sensitiveByTable := make(map[string]map[string]bool, len(tableIDSet))
+						if !canSensitive && len(tableIDSet) > 0 {
+							tableIDs := make([]string, 0, len(tableIDSet))
+							for tid := range tableIDSet {
+								tableIDs = append(tableIDs, tid)
+							}
+							fRows, fErr := pool.Query(ctx, `
+								SELECT table_id::text, field_key
+								FROM table_fields
+								WHERE table_id = ANY($1::uuid[])
+								  AND sensitive = true
+							`, tableIDs)
+							if fErr == nil {
+								for fRows.Next() {
+									var tid, fkey string
+									if fRows.Scan(&tid, &fkey) == nil {
+										if sensitiveByTable[tid] == nil {
+											sensitiveByTable[tid] = make(map[string]bool)
+										}
+										sensitiveByTable[tid][fkey] = true
+									}
+								}
+								fRows.Close()
+							} else if deps.Tables != nil {
+								for _, tid := range tableIDs {
+									if tws, tErr := deps.Tables.GetTableWithSchema(ctx, tid); tErr == nil {
+										sens := make(map[string]bool)
+										for _, f := range tws.Fields {
+											if f.Sensitive {
+												sens[f.FieldKey] = true
+											}
+										}
+										sensitiveByTable[tid] = sens
+									}
+								}
+							}
+						}
+
+						for _, h := range hits {
+							sp := spaceByID[h.spaceID]
+							var dataMap map[string]any
+							_ = json.Unmarshal(h.dataRaw, &dataMap)
+							if !canSensitive && dataMap != nil {
+								for k := range sensitiveByTable[h.tableID] {
+									delete(dataMap, k)
+								}
+							}
+							snippet := summarizeRecordData(dataMap, 180)
+							if !canSensitive && !strings.Contains(strings.ToLower(snippet), qLower) {
+								continue
+							}
+							uri := canonicalURI(sp.Slug, "tables", "record", h.tableID+"/"+h.recID)
+							ts := h.updatedAt
+							addItem("records", GlobalSearchItem{
+								Type:      "record",
+								ID:        h.recID,
+								URI:       uri,
+								Title:     fmt.Sprintf("%s #%d", h.tableName, h.autoNum),
+								Snippet:   snippet,
+								SpaceID:   h.spaceID,
+								SpaceSlug: sp.Slug,
+								RouteHint: fmt.Sprintf("/tables/%s?record=%s", h.tableID, h.recID),
+								UpdatedAt: &ts,
+								Meta:      map[string]any{"table_id": h.tableID, "table_slug": h.tableSlug, "auto_number": h.autoNum},
+							})
+						}
+					}
 				}
 			}
-			if projs, err := deps.Projects.ListProjects(ctx, projFilter); err == nil {
-				n := 0
-				for _, p := range projs {
-					sp, ok := spaceByID[p.SpaceID]
-					if !ok {
-						continue
+		}()
+
+		// 4. Projects
+		wgB.Add(1)
+		go func() {
+			defer wgB.Done()
+			if enabledTypes["projects"] && deps.Projects != nil {
+				projFilter := projects.ListProjectsFilter{OrgID: orgID}
+				if deps.Auth != nil {
+					if p, ok := auth.PrincipalFromContext(ctx); ok {
+						projFilter.UserID = p.User.ID
+						projFilter.UserRole = p.User.Role
+						projFilter.SpacePerm = auth.PermRead
 					}
-					if qLower != "" && !matchesAny(qLower, p.Name, p.Slug, p.BriefMD) {
-						continue
-					}
-					uri := canonicalURI(sp.Slug, "projects", "project", p.ID)
-					ts := p.UpdatedAt
-					addItem("projects", GlobalSearchItem{
-						Type:      "project",
-						ID:        p.ID,
-						URI:       uri,
-						Title:     p.Name,
-						Snippet:   truncateSnippet(p.BriefMD, 180),
-						SpaceID:   p.SpaceID,
-						SpaceSlug: sp.Slug,
-						RouteHint: fmt.Sprintf("/projects/%s", p.ID),
-						UpdatedAt: &ts,
-						Meta:      map[string]any{"slug": p.Slug, "status": p.Status, "visibility": p.Visibility},
-					})
-					n++
-					if n >= perTypeLimit {
-						break
+				}
+				if projs, err := deps.Projects.ListProjects(ctx, projFilter); err == nil {
+					n := 0
+					for _, p := range projs {
+						sp, ok := spaceByID[p.SpaceID]
+						if !ok {
+							continue
+						}
+						if qLower != "" && !matchesAny(qLower, p.Name, p.Slug, p.BriefMD) {
+							continue
+						}
+						uri := canonicalURI(sp.Slug, "projects", "project", p.ID)
+						ts := p.UpdatedAt
+						addItem("projects", GlobalSearchItem{
+							Type:      "project",
+							ID:        p.ID,
+							URI:       uri,
+							Title:     p.Name,
+							Snippet:   truncateSnippet(p.BriefMD, 180),
+							SpaceID:   p.SpaceID,
+							SpaceSlug: sp.Slug,
+							RouteHint: fmt.Sprintf("/projects/%s", p.ID),
+							UpdatedAt: &ts,
+							Meta:      map[string]any{"slug": p.Slug, "status": p.Status, "visibility": p.Visibility},
+						})
+						n++
+						if n >= perTypeLimit {
+							break
+						}
 					}
 				}
 			}
-		}
+		}()
 
 		// 7. Workflows
-		if enabledTypes["workflows"] && deps.Workflows != nil {
-			if wfs, err := deps.Workflows.ListWorkflows(ctx, workflows.ListWorkflowsFilter{OrgID: orgID}); err == nil {
-				n := 0
-				for _, w := range wfs {
-					spSlug := defaultSpaceSlug
-					if w.SpaceID != "" {
-						sp, ok := spaceByID[w.SpaceID]
-						if !ok {
+		wgB.Add(1)
+		go func() {
+			defer wgB.Done()
+			if enabledTypes["workflows"] && deps.Workflows != nil {
+				if wfs, err := deps.Workflows.ListWorkflows(ctx, workflows.ListWorkflowsFilter{OrgID: orgID}); err == nil {
+					n := 0
+					for _, w := range wfs {
+						spSlug := defaultSpaceSlug
+						if w.SpaceID != "" {
+							sp, ok := spaceByID[w.SpaceID]
+							if !ok {
+								continue
+							}
+							spSlug = sp.Slug
+						}
+						if qLower != "" && !matchesAny(qLower, w.Name, w.Description, w.TriggerType) {
 							continue
 						}
-						spSlug = sp.Slug
-					}
-					if qLower != "" && !matchesAny(qLower, w.Name, w.Description, w.TriggerType) {
-						continue
-					}
-					uri := canonicalURI(spSlug, "workflows", "workflow", w.ID)
-					ts := w.UpdatedAt
-					addItem("workflows", GlobalSearchItem{
-						Type:      "workflow",
-						ID:        w.ID,
-						URI:       uri,
-						Title:     w.Name,
-						Snippet:   truncateSnippet(w.Description, 180),
-						SpaceID:   w.SpaceID,
-						SpaceSlug: spSlug,
-						RouteHint: fmt.Sprintf("/workflows/%s", w.ID),
-						UpdatedAt: &ts,
-						Meta:      map[string]any{"enabled": w.Enabled, "trigger_type": w.TriggerType},
-					})
-					n++
-					if n >= perTypeLimit {
-						break
+						uri := canonicalURI(spSlug, "workflows", "workflow", w.ID)
+						ts := w.UpdatedAt
+						addItem("workflows", GlobalSearchItem{
+							Type:      "workflow",
+							ID:        w.ID,
+							URI:       uri,
+							Title:     w.Name,
+							Snippet:   truncateSnippet(w.Description, 180),
+							SpaceID:   w.SpaceID,
+							SpaceSlug: spSlug,
+							RouteHint: fmt.Sprintf("/workflows/%s", w.ID),
+							UpdatedAt: &ts,
+							Meta:      map[string]any{"enabled": w.Enabled, "trigger_type": w.TriggerType},
+						})
+						n++
+						if n >= perTypeLimit {
+							break
+						}
 					}
 				}
 			}
-		}
+		}()
 
-		// 8. Apps (Dev Studio)
-		if enabledTypes["apps"] && deps.DevStudio != nil {
-			if apps, err := deps.DevStudio.ListApps(ctx, devstudio.ListAppsFilter{OrgID: orgID}); err == nil {
-				n := 0
-				for _, a := range apps {
-					spSlug := defaultSpaceSlug
-					if a.SpaceID != "" {
-						sp, ok := spaceByID[a.SpaceID]
-						if !ok {
+		// 8. Apps, Skills & MCP Servers (Dev Studio)
+		wgB.Add(1)
+		go func() {
+			defer wgB.Done()
+			if deps.DevStudio == nil {
+				return
+			}
+			if enabledTypes["apps"] {
+				if apps, err := deps.DevStudio.ListApps(ctx, devstudio.ListAppsFilter{OrgID: orgID}); err == nil {
+					n := 0
+					for _, a := range apps {
+						spSlug := defaultSpaceSlug
+						if a.SpaceID != "" {
+							sp, ok := spaceByID[a.SpaceID]
+							if !ok {
+								continue
+							}
+							spSlug = sp.Slug
+						}
+						appDesc := ""
+						if a.Manifest != nil {
+							if d, ok := a.Manifest["description"].(string); ok {
+								appDesc = d
+							}
+						}
+						if qLower != "" && !matchesAny(qLower, a.Name, a.Slug, appDesc, a.Kind) {
 							continue
 						}
-						spSlug = sp.Slug
-					}
-					appDesc := ""
-					if a.Manifest != nil {
-						if d, ok := a.Manifest["description"].(string); ok {
-							appDesc = d
+						uri := canonicalURI(spSlug, "devstudio", "app", a.ID)
+						ts := a.UpdatedAt
+						addItem("apps", GlobalSearchItem{
+							Type:      "app",
+							ID:        a.ID,
+							URI:       uri,
+							Title:     a.Name,
+							Snippet:   truncateSnippet(appDesc, 180),
+							SpaceID:   a.SpaceID,
+							SpaceSlug: spSlug,
+							RouteHint: fmt.Sprintf("/dev-studio?app=%s", a.ID),
+							UpdatedAt: &ts,
+							Meta:      map[string]any{"slug": a.Slug, "kind": a.Kind, "enabled": a.Enabled},
+						})
+						n++
+						if n >= perTypeLimit {
+							break
 						}
-					}
-					if qLower != "" && !matchesAny(qLower, a.Name, a.Slug, appDesc, a.Kind) {
-						continue
-					}
-					uri := canonicalURI(spSlug, "devstudio", "app", a.ID)
-					ts := a.UpdatedAt
-					addItem("apps", GlobalSearchItem{
-						Type:      "app",
-						ID:        a.ID,
-						URI:       uri,
-						Title:     a.Name,
-						Snippet:   truncateSnippet(appDesc, 180),
-						SpaceID:   a.SpaceID,
-						SpaceSlug: spSlug,
-						RouteHint: fmt.Sprintf("/dev-studio?app=%s", a.ID),
-						UpdatedAt: &ts,
-						Meta:      map[string]any{"slug": a.Slug, "kind": a.Kind, "enabled": a.Enabled},
-					})
-					n++
-					if n >= perTypeLimit {
-						break
 					}
 				}
 			}
-		}
+			if enabledTypes["skills"] {
+				if skills, err := deps.DevStudio.ListSkills(ctx, devstudio.ListSkillsFilter{OrgID: orgID, Limit: 100}); err == nil {
+					n := 0
+					for _, sk := range skills {
+						if qLower != "" && !matchesAny(qLower, sk.Name, sk.Slug, sk.Description) {
+							continue
+						}
+						uri := canonicalURI(defaultSpaceSlug, "devstudio", "skill", sk.ID)
+						ts := sk.UpdatedAt
+						addItem("skills", GlobalSearchItem{
+							Type:      "skill",
+							ID:        sk.ID,
+							URI:       uri,
+							Title:     sk.Name,
+							Snippet:   truncateSnippet(sk.Description, 180),
+							SpaceSlug: defaultSpaceSlug,
+							RouteHint: fmt.Sprintf("/dev-studio?tab=skills&skill=%s", sk.ID),
+							UpdatedAt: &ts,
+							Meta:      map[string]any{"slug": sk.Slug, "version": sk.Version, "enabled": sk.Enabled},
+						})
+						n++
+						if n >= perTypeLimit {
+							break
+						}
+					}
+				}
+			}
+			if enabledTypes["mcp_servers"] {
+				if srvs, err := deps.DevStudio.ListMCPServers(ctx, devstudio.ListMCPServersFilter{OrgID: orgID, Limit: 100}); err == nil {
+					n := 0
+					for _, srv := range srvs {
+						if qLower != "" && !matchesAny(qLower, srv.Name, srv.Slug, srv.EndpointURL, srv.Transport) {
+							continue
+						}
+						uri := canonicalURI(defaultSpaceSlug, "devstudio", "mcp", srv.ID)
+						ts := srv.UpdatedAt
+						addItem("mcp_servers", GlobalSearchItem{
+							Type:      "mcp_server",
+							ID:        srv.ID,
+							URI:       uri,
+							Title:     srv.Name,
+							Snippet:   truncateSnippet(srv.EndpointURL, 180),
+							SpaceSlug: defaultSpaceSlug,
+							RouteHint: fmt.Sprintf("/dev-studio?tab=skills&mcp=%s", srv.ID),
+							UpdatedAt: &ts,
+							Meta:      map[string]any{"slug": srv.Slug, "transport": srv.Transport, "enabled": srv.Enabled},
+						})
+						n++
+						if n >= perTypeLimit {
+							break
+						}
+					}
+				}
+			}
+		}()
 
-		// 9. Approvals (permission-first: scoped to accessible spaces, org-level items admin/owner only)
-		if enabledTypes["approvals"] && deps.Approvals != nil {
-			isAdminOrOwner := deps.Auth == nil
-			if !isAdminOrOwner {
-				if p, ok := auth.PrincipalFromContext(ctx); ok && (p.User.Role == auth.RoleOwner || p.User.Role == auth.RoleAdmin) {
-					isAdminOrOwner = true
+		// 9. Approvals
+		wgB.Add(1)
+		go func() {
+			defer wgB.Done()
+			if enabledTypes["approvals"] && deps.Approvals != nil {
+				isAdminOrOwner := deps.Auth == nil
+				if !isAdminOrOwner {
+					if p, ok := auth.PrincipalFromContext(ctx); ok && (p.User.Role == auth.RoleOwner || p.User.Role == auth.RoleAdmin) {
+						isAdminOrOwner = true
+					}
 				}
-			}
-			explicitSpace := strings.TrimSpace(in.Space) != ""
-			if apvs, err := deps.Approvals.List(ctx, approvals.ListFilter{
-				OrgID: orgID,
-				Limit: 100,
-			}); err == nil {
-				n := 0
-				for _, apv := range apvs {
-					spSlug := defaultSpaceSlug
-					if apv.SpaceID != "" {
-						sp, ok := spaceByID[apv.SpaceID]
-						if !ok {
+				explicitSpace := strings.TrimSpace(in.Space) != ""
+				if apvs, err := deps.Approvals.List(ctx, approvals.ListFilter{
+					OrgID: orgID,
+					Limit: 100,
+				}); err == nil {
+					n := 0
+					for _, apv := range apvs {
+						spSlug := defaultSpaceSlug
+						if apv.SpaceID != "" {
+							sp, ok := spaceByID[apv.SpaceID]
+							if !ok {
+								continue
+							}
+							spSlug = sp.Slug
+						} else if explicitSpace || !isAdminOrOwner {
 							continue
 						}
-						spSlug = sp.Slug
-					} else if explicitSpace || !isAdminOrOwner {
-						continue
+						title, snippet, searchText := extractApprovalSearchText(apv)
+						if qLower != "" && !matchesAny(qLower, title, apv.Kind, apv.Status, snippet, searchText, apv.DecisionNote) {
+							continue
+						}
+						uri := canonicalURI(spSlug, "approvals", "approval", apv.ID)
+						ts := apv.UpdatedAt
+						if ts.IsZero() {
+							ts = apv.CreatedAt
+						}
+						addItem("approvals", GlobalSearchItem{
+							Type:      "approval",
+							ID:        apv.ID,
+							URI:       uri,
+							Title:     title,
+							Snippet:   snippet,
+							SpaceID:   apv.SpaceID,
+							SpaceSlug: spSlug,
+							RouteHint: fmt.Sprintf("/approvals/%s", apv.ID),
+							UpdatedAt: &ts,
+							Meta:      map[string]any{"kind": apv.Kind, "status": apv.Status, "risk_level": apv.RiskLevel},
+						})
+						n++
+						if n >= perTypeLimit {
+							break
+						}
 					}
-					title, snippet, searchText := extractApprovalSearchText(apv)
-					if qLower != "" && !matchesAny(qLower, title, apv.Kind, apv.Status, snippet, searchText, apv.DecisionNote) {
-						continue
-					}
-					uri := canonicalURI(spSlug, "approvals", "approval", apv.ID)
-					ts := apv.UpdatedAt
-					if ts.IsZero() {
-						ts = apv.CreatedAt
-					}
-					addItem("approvals", GlobalSearchItem{
-						Type:      "approval",
-						ID:        apv.ID,
-						URI:       uri,
-						Title:     title,
-						Snippet:   snippet,
-						SpaceID:   apv.SpaceID,
-						SpaceSlug: spSlug,
-						RouteHint: fmt.Sprintf("/approvals/%s", apv.ID),
-						UpdatedAt: &ts,
-						Meta:      map[string]any{"kind": apv.Kind, "status": apv.Status},
-					})
-					n++
+				}
+			}
+		}()
+
+		// 10. Comments (anchored discussions across accessible spaces)
+		wgB.Add(1)
+		go func() {
+			defer wgB.Done()
+			if enabledTypes["comments"] && deps.Collab != nil && q != "" {
+				n := 0
+				for _, sp := range accessible {
 					if n >= perTypeLimit {
 						break
 					}
+					cms, err := deps.Collab.ListComments(ctx, sp.ID, "")
+					if err != nil {
+						continue
+					}
+					for _, cm := range cms {
+						if !matchesAny(qLower, cm.Body, cm.AuthorName, cm.TargetURI) {
+							continue
+						}
+						if deps.Projects != nil && deps.Auth != nil && checkCollabURIProjectAccess(ctx, deps, cm.TargetURI, false) != nil {
+							continue
+						}
+						ts := cm.CreatedAt
+						authorLabel := cm.AuthorName
+						if authorLabel == "" {
+							authorLabel = "Member"
+						}
+						addItem("comments", GlobalSearchItem{
+							Type:      "comment",
+							ID:        cm.ID,
+							URI:       cm.TargetURI,
+							Title:     fmt.Sprintf("%s: %s", authorLabel, truncateSnippet(cm.Body, 64)),
+							Snippet:   truncateSnippet(cm.Body, 180),
+							SpaceID:   cm.SpaceID,
+							SpaceSlug: sp.Slug,
+							UpdatedAt: &ts,
+							Meta:      map[string]any{"author_name": authorLabel, "resolved": cm.ResolvedAt != nil},
+						})
+						n++
+						if n >= perTypeLimit {
+							break
+						}
+					}
 				}
 			}
-		}
+		}()
+
+		wgB.Wait()
 
 		groupOrder := []string{
 			"documents",
@@ -733,6 +894,9 @@ func registerSearchAndResolveRoutes(api huma.API, deps Dependencies) {
 			"approvals",
 			"workflows",
 			"apps",
+			"skills",
+			"mcp_servers",
+			"comments",
 		}
 		allItems := make([]GlobalSearchItem, 0, limit)
 		for _, gKey := range groupOrder {
@@ -1127,6 +1291,9 @@ func parseSearchTypes(raw string) map[string]bool {
 		"approvals":     true,
 		"workflows":     true,
 		"apps":          true,
+		"skills":        true,
+		"mcp_servers":   true,
+		"comments":      true,
 	}
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || trimmed == "*" || strings.EqualFold(trimmed, "all") {
@@ -1154,6 +1321,12 @@ func parseSearchTypes(raw string) map[string]bool {
 			selected["workflows"] = true
 		case "app", "apps":
 			selected["apps"] = true
+		case "skill", "skills":
+			selected["skills"] = true
+		case "mcp", "mcp_server", "mcp_servers":
+			selected["mcp_servers"] = true
+		case "comment", "comments":
+			selected["comments"] = true
 		}
 	}
 	if len(selected) == 0 {

@@ -1,12 +1,17 @@
 import {
+  Activity,
   CheckCircle2,
+  Copy,
+  Database,
   DatabaseBackup,
   Download,
   ExternalLink,
   FileJson,
+  HardDrive,
   Play,
   Power,
   RotateCcw,
+  ShieldCheck,
   Trash2,
 } from "lucide-react";
 import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -26,8 +31,10 @@ import { ToneField } from "@/components/ui/field";
 import { ToneSlideToConfirm } from "@/components/ui/glass";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
+import { ToneKpiCard } from "@/components/ui/kpi-card";
 import { ToneListCell } from "@/components/ui/list-cell";
 import { ToneMeter } from "@/components/ui/meter";
+import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/segmented-control";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import {
   ToneTable,
@@ -37,15 +44,14 @@ import {
   ToneTableHeader,
   ToneTableRow,
 } from "@/components/ui/table";
-import { type ToneTabItem, ToneTabs } from "@/components/ui/tabs";
 import { toneToast } from "@/components/ui/toaster";
+import { apiOps, type ClusterStatusSnapshot, type OrgUserItem, useOpsT } from "@/lib/api-ops";
 import {
-  apiOps,
-  type ClusterStatusSnapshot,
-  type OpsJobsSnapshot,
-  type OrgUserItem,
-  useOpsT,
-} from "@/lib/api-ops";
+  apiSettingsOps,
+  formatStatusLabel,
+  type NormalizedOpsJobsSnapshot,
+  type OpsHealthOverview,
+} from "@/lib/api-settings-ops";
 import { useI18n } from "@/lib/i18n";
 import type { TranslationKey } from "@/lib/locales/zh-CN";
 import type {
@@ -64,7 +70,7 @@ export interface SettingsOpsTabProps {
   refreshTick?: number;
 }
 
-type OpsSection = "backups" | "netmesh" | "jobs" | "diagnostics";
+type OpsSection = "health" | "backups" | "jobs" | "netmesh" | "diagnostics";
 
 const METRIC_HIGHLIGHTS = [
   "fdbase_http_requests_total",
@@ -78,7 +84,8 @@ function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
 function netMeshStatusTone(status: string): ToneBadgeTone {
@@ -115,13 +122,16 @@ export function SettingsOpsTab({
   authDisabled = false,
   refreshTick = 0,
 }: SettingsOpsTabProps) {
-  const { toneLocale, t } = useI18n();
+  const { locale, toneLocale, t } = useI18n();
+  const isZh = locale === "zh-CN";
   const tOps = useOpsT();
 
   const isAdmin = Boolean(
     authDisabled || auth?.user.role === "owner" || auth?.user.role === "admin",
   );
-  const [section, setSection] = useState<OpsSection>(isAdmin ? "backups" : "diagnostics");
+  const [section, setSection] = useState<OpsSection>(isAdmin ? "health" : "diagnostics");
+  const [healthOverview, setHealthOverview] = useState<OpsHealthOverview | null>(null);
+  const [copyingSnapshot, setCopyingSnapshot] = useState(false);
 
   const [downloadingBundle, setDownloadingBundle] = useState(false);
   const [targetUserIdDraft, setTargetUserIdDraft] = useState<string | null>(null);
@@ -144,6 +154,8 @@ export function SettingsOpsTab({
   const [dryRunningBackupId, setDryRunningBackupId] = useState<string | null>(null);
   const [verifyResults, setVerifyResults] = useState<Record<string, BackupVerifyResult>>({});
   const [dryRunResults, setDryRunResults] = useState<Record<string, BackupDryRunResult>>({});
+  const [deleteBackupTarget, setDeleteBackupTarget] = useState<BackupRecord | null>(null);
+  const [deletingBackup, setDeletingBackup] = useState(false);
 
   // NetMesh
   const [netMesh, setNetMesh] = useState<NetMeshStatus>({
@@ -160,7 +172,8 @@ export function SettingsOpsTab({
   const [savingMesh, setSavingMesh] = useState(false);
 
   // Ops Jobs Queue & HA Cluster
-  const [jobsSnapshot, setJobsSnapshot] = useState<OpsJobsSnapshot | null>(null);
+  const [jobsSnapshot, setJobsSnapshot] = useState<NormalizedOpsJobsSnapshot | null>(null);
+  const [jobStateFilter, setJobStateFilter] = useState("all");
   const [clusterStatus, setClusterStatus] = useState<ClusterStatusSnapshot | null>(null);
   const [retryingJobId, setRetryingJobId] = useState<string | null>(null);
 
@@ -169,18 +182,19 @@ export function SettingsOpsTab({
     return `${window.location.origin}/metrics`;
   }, []);
 
-  const sectionOptions = useMemo<ReadonlyArray<ToneTabItem<OpsSection>>>(() => {
-    const items: Array<ToneTabItem<OpsSection>> = [];
+  const sectionOptions = useMemo<ReadonlyArray<ToneSegmentedOption<OpsSection>>>(() => {
+    const items: Array<ToneSegmentedOption<OpsSection>> = [];
     if (isAdmin) {
       items.push(
+        { value: "health", label: isZh ? "系统体检" : "Health" },
         { value: "backups", label: tOps("ops.settings.ops.navBackups") },
-        { value: "netmesh", label: tOps("ops.settings.ops.navNetmesh") },
         { value: "jobs", label: tOps("ops.settings.ops.navJobs") },
+        { value: "netmesh", label: tOps("ops.settings.ops.navNetmesh") },
       );
     }
     items.push({ value: "diagnostics", label: tOps("ops.settings.ops.navDiagnostics") });
     return items;
-  }, [isAdmin, tOps]);
+  }, [isAdmin, isZh, tOps]);
 
   const netMeshItems = useMemo<ReadonlyArray<ToneDescriptionItem>>(() => {
     const items: ToneDescriptionItem[] = [];
@@ -217,13 +231,31 @@ export function SettingsOpsTab({
       ),
     [backups],
   );
+  const backlogJobsCount = useMemo(
+    () => (jobsSnapshot ? jobsSnapshot.total.pending + jobsSnapshot.total.retryable : 0),
+    [jobsSnapshot],
+  );
   const failedJobsCount = useMemo(
     () =>
       jobsSnapshot
-        ? jobsSnapshot.jobs.filter((job) => job.state === "failed" || job.state === "dead").length
+        ? Math.max(
+            jobsSnapshot.total.discarded,
+            jobsSnapshot.jobs.filter(
+              (job) => job.state === "discarded" || job.state === "failed" || job.state === "dead",
+            ).length,
+          )
         : 0,
     [jobsSnapshot],
   );
+  const totalJobsCount = useMemo(
+    () => (jobsSnapshot ? Math.max(jobsSnapshot.total.total, jobsSnapshot.jobs.length) : 0),
+    [jobsSnapshot],
+  );
+  const filteredJobs = useMemo(() => {
+    if (!jobsSnapshot) return [];
+    if (jobStateFilter === "all") return jobsSnapshot.jobs;
+    return jobsSnapshot.jobs.filter((j) => j.state === jobStateFilter);
+  }, [jobStateFilter, jobsSnapshot]);
   const [opsRefreshTick, setOpsRefreshTick] = useState(0);
   const [opsLoadedTick, setOpsLoadedTick] = useState(-1);
   const effectiveRefreshTick = refreshTick + opsRefreshTick;
@@ -245,11 +277,12 @@ export function SettingsOpsTab({
     void Promise.allSettled([
       isAdmin ? api.listBackups() : Promise.resolve([]),
       isAdmin ? api.getNetMeshStatus() : Promise.resolve(null),
-      isAdmin ? apiOps.listOpsJobs() : Promise.resolve(null),
+      isAdmin ? apiSettingsOps.listOpsJobsNormalized({ limit: 100 }) : Promise.resolve(null),
       isAdmin ? apiOps.getClusterStatus() : Promise.resolve(null),
       isAdmin ? apiOps.listUsers().catch(() => []) : Promise.resolve([]),
+      isAdmin ? apiSettingsOps.getOpsHealthOverview().catch(() => null) : Promise.resolve(null),
     ])
-      .then(([backupRes, meshRes, jobsRes, clusterRes, usersRes]) => {
+      .then(([backupRes, meshRes, jobsRes, clusterRes, usersRes, healthRes]) => {
         if (!active) return;
         if (backupRes.status === "fulfilled") setBackups(backupRes.value);
         if (meshRes.status === "fulfilled" && meshRes.value) {
@@ -266,6 +299,9 @@ export function SettingsOpsTab({
         }
         if (usersRes.status === "fulfilled") {
           setGdprUsers(usersRes.value);
+        }
+        if (healthRes.status === "fulfilled" && healthRes.value) {
+          setHealthOverview(healthRes.value);
         }
         const firstRejected = [backupRes, meshRes, jobsRes, clusterRes].find(
           (r): r is PromiseRejectedResult => r.status === "rejected",
@@ -305,6 +341,60 @@ export function SettingsOpsTab({
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setRetryingJobId(null);
+    }
+  }
+
+  async function handleCopyDiagnosticsSnapshot() {
+    if (copyingSnapshot) return;
+    setCopyingSnapshot(true);
+    setError(null);
+    try {
+      const snap = await apiSettingsOps.getOpsDiagnosticsSnapshot();
+      const text = JSON.stringify(snap, null, 2);
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        toneToast.success(
+          isZh ? "已复制脱敏诊断快照 JSON 到剪贴板" : "Copied redacted diagnostics snapshot JSON",
+        );
+      } else {
+        const blob = new Blob([text], { type: "application/json;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `fdbase-diagnostics-${new Date().toISOString().slice(0, 10)}.json`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+        toneToast.success(
+          isZh ? "已下载脱敏诊断快照 JSON" : "Downloaded diagnostics snapshot JSON",
+        );
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCopyingSnapshot(false);
+    }
+  }
+
+  async function handleConfirmDeleteBackup() {
+    if (!deleteBackupTarget || deletingBackup) return;
+    const target = deleteBackupTarget;
+    setDeletingBackup(true);
+    try {
+      await apiSettingsOps.deleteBackup(target.id);
+      setBackups((prev) => prev.filter((b) => b.id !== target.id));
+      setDeleteBackupTarget(null);
+      toneToast.success(
+        isZh
+          ? `已删除备份快照 ${target.label || target.id}`
+          : `Deleted backup ${target.label || target.id}`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setDeleteBackupTarget(null);
+    } finally {
+      setDeletingBackup(false);
     }
   }
 
@@ -506,16 +596,34 @@ export function SettingsOpsTab({
     return resolvedUserId;
   }, [auth, gdprUsers, resolvedUserId]);
 
+  const jobStateFilterOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
+    () => [
+      { value: "all", label: isZh ? "全部状态" : "All States" },
+      { value: "pending", label: formatStatusLabel("pending", isZh) },
+      { value: "running", label: formatStatusLabel("running", isZh) },
+      { value: "retryable", label: formatStatusLabel("retryable", isZh) },
+      { value: "discarded", label: formatStatusLabel("discarded", isZh) },
+      { value: "completed", label: formatStatusLabel("completed", isZh) },
+    ],
+    [isZh],
+  );
+
+  const realStorageBudgetBytes = useMemo(() => {
+    if (healthOverview && healthOverview.storage.total_bytes > 0) {
+      return healthOverview.storage.total_bytes;
+    }
+    return Math.max(1024 * 1024 * 1024, totalBackupBytes);
+  }, [healthOverview, totalBackupBytes]);
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <ToneTabs
+        <ToneSegmentedControl
           size="sm"
-          items={sectionOptions}
+          options={sectionOptions}
           value={section}
           onChange={setSection}
           aria-label={t("settings.tab.ops")}
-          locale={toneLocale}
         />
       </div>
 
@@ -532,6 +640,182 @@ export function SettingsOpsTab({
         >
           {error}
         </ToneAlert>
+      )}
+
+      {/* SECTION 0: Real-time System Health & Storage Watermark */}
+      {section === "health" && isAdmin && (
+        <div className="space-y-5">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <ToneKpiCard
+              label={isZh ? "PG17 数据库" : "PostgreSQL 17"}
+              value={
+                healthOverview?.database.connected
+                  ? `${healthOverview.database.latency_ms} ms`
+                  : isZh
+                    ? "未连接"
+                    : "Offline"
+              }
+              comparison={
+                healthOverview?.database.pg_version
+                  ? `v${healthOverview.database.pg_version.split(" ")[0]}`
+                  : undefined
+              }
+              icon={
+                <Database className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+              }
+            />
+            <ToneKpiCard
+              label={isZh ? "磁盘使用率" : "Disk Used"}
+              value={
+                healthOverview && healthOverview.storage.total_bytes > 0
+                  ? `${healthOverview.storage.used_percent.toFixed(1)}%`
+                  : "—"
+              }
+              comparison={
+                healthOverview && healthOverview.storage.free_bytes > 0
+                  ? `${isZh ? "剩余" : "Free"} ${formatBytes(healthOverview.storage.free_bytes)}`
+                  : undefined
+              }
+              icon={
+                <HardDrive className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+              }
+            />
+            <ToneKpiCard
+              label={isZh ? "运行时内存" : "Go Heap"}
+              value={healthOverview ? `${healthOverview.runtime.heap_alloc_mb.toFixed(1)} MB` : "—"}
+              comparison={
+                healthOverview ? `${healthOverview.runtime.goroutines} goroutines` : undefined
+              }
+              icon={
+                <Activity className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+              }
+            />
+            <ToneKpiCard
+              label={isZh ? "安全基线" : "Security Posture"}
+              value={
+                healthOverview?.security.master_key_secure
+                  ? isZh
+                    ? "合规"
+                    : "Hardened"
+                  : healthOverview?.security.master_key_present
+                    ? isZh
+                      ? "待收紧"
+                      : "Check perms"
+                    : isZh
+                      ? "环境密钥"
+                      : "Env Key"
+              }
+              comparison={
+                healthOverview
+                  ? `UID ${healthOverview.security.process_uid}${healthOverview.security.master_key_mode ? ` · ${healthOverview.security.master_key_mode}` : ""}`
+                  : undefined
+              }
+              icon={
+                <ShieldCheck
+                  className="h-4 w-4"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+              }
+            />
+          </div>
+
+          {healthOverview && (
+            <ToneSettingsSection
+              title={isZh ? "存储水位与连接池" : "Storage Watermark & Connection Pool"}
+              status={
+                <ToneBadge
+                  tone={
+                    healthOverview.overall_status === "critical"
+                      ? "destructive"
+                      : healthOverview.overall_status === "degraded"
+                        ? "warning"
+                        : "success"
+                  }
+                >
+                  {formatStatusLabel(healthOverview.overall_status, isZh)}
+                </ToneBadge>
+              }
+              footer={
+                <div className="flex w-full flex-wrap items-center justify-end gap-2">
+                  <ToneButton
+                    variant="secondary"
+                    size="sm"
+                    loading={copyingSnapshot}
+                    onClick={() => void handleCopyDiagnosticsSnapshot()}
+                  >
+                    <Copy
+                      className="h-3.5 w-3.5"
+                      strokeWidth={TONE_ICON_STROKE}
+                      absoluteStrokeWidth
+                    />
+                    {isZh ? "一键复制诊断快照" : "Copy Diagnostics Snapshot"}
+                  </ToneButton>
+                </div>
+              }
+            >
+              <div className="space-y-4">
+                {healthOverview.storage.total_bytes > 0 && (
+                  <ToneMeter
+                    value={healthOverview.storage.used_bytes}
+                    min={0}
+                    max={healthOverview.storage.total_bytes}
+                    tone="usage"
+                    size="sm"
+                    label={isZh ? "数据卷存储水位" : "Data Volume Storage"}
+                    formatValue={() =>
+                      `${formatBytes(healthOverview.storage.used_bytes)} / ${formatBytes(healthOverview.storage.total_bytes)} (${healthOverview.storage.used_percent.toFixed(1)}%)`
+                    }
+                    locale={toneLocale}
+                  />
+                )}
+                {healthOverview.database.max_conns > 0 && (
+                  <ToneMeter
+                    value={healthOverview.database.acquired_conns}
+                    min={0}
+                    max={healthOverview.database.max_conns}
+                    tone="usage"
+                    size="sm"
+                    label={isZh ? "PG17 连接池占用" : "PG17 Pool Utilization"}
+                    formatValue={() =>
+                      `${healthOverview.database.acquired_conns} / ${healthOverview.database.max_conns} (${isZh ? "空闲" : "idle"} ${healthOverview.database.idle_conns})`
+                    }
+                    locale={toneLocale}
+                  />
+                )}
+                <ToneDescriptions
+                  bordered={false}
+                  columns={4}
+                  items={[
+                    {
+                      id: "ver",
+                      label: isZh ? "服务版本" : "Version",
+                      value: healthOverview.runtime.version,
+                      mono: true,
+                    },
+                    {
+                      id: "go",
+                      label: "Go Runtime",
+                      value: healthOverview.runtime.go_version,
+                      mono: true,
+                    },
+                    {
+                      id: "bk",
+                      label: isZh ? "备份占用" : "Backups Size",
+                      value: `${formatBytes(healthOverview.storage.backups_bytes)} (${healthOverview.storage.backups_count})`,
+                      mono: true,
+                    },
+                    {
+                      id: "ha",
+                      label: isZh ? "集群节点" : "HA Nodes",
+                      value: `${healthOverview.subsystems.ha_nodes_online} ${isZh ? "在线" : "online"}`,
+                    },
+                  ]}
+                />
+              </div>
+            </ToneSettingsSection>
+          )}
+        </div>
       )}
 
       {/* SECTION 1: PG17 Backups */}
@@ -575,11 +859,13 @@ export function SettingsOpsTab({
                 <ToneMeter
                   value={totalBackupBytes}
                   min={0}
-                  max={Math.max(1024 * 1024 * 1024, totalBackupBytes)}
+                  max={realStorageBudgetBytes}
                   tone="usage"
                   size="sm"
                   label={tOps("ops.settings.ops.backupWatermark")}
-                  formatValue={(val) => `${formatBytes(val)} · ${backups.length}`}
+                  formatValue={(val) =>
+                    `${formatBytes(val)} · ${backups.length} ${isZh ? "份快照" : "snapshots"}`
+                  }
                   locale={toneLocale}
                 />
                 <div className="divide-y divide-[var(--tone-border-subtle)] border-t border-[var(--tone-border-subtle)]">
@@ -643,6 +929,19 @@ export function SettingsOpsTab({
                                 {dryRunningBackupId === b.id
                                   ? t("settings.ops.backup.dryRunning")
                                   : t("settings.ops.backup.dryRunBtn")}
+                              </ToneButton>
+                              <ToneButton
+                                variant="ghost"
+                                size="icon-sm"
+                                aria-label={`${t("common.delete")} ${b.label || b.id}`}
+                                className="tone-touch-target text-[var(--tone-ink-muted)] hover:bg-[var(--tone-danger-soft)] hover:text-[var(--tone-danger-ink)]"
+                                onClick={() => setDeleteBackupTarget(b)}
+                              >
+                                <Trash2
+                                  className="h-3.5 w-3.5"
+                                  strokeWidth={TONE_ICON_STROKE}
+                                  absoluteStrokeWidth
+                                />
                               </ToneButton>
                             </span>
                           }
@@ -872,7 +1171,7 @@ export function SettingsOpsTab({
                     }
                     trailing={
                       <ToneBadge tone={peer.status === "offline" ? "destructive" : "success"}>
-                        {peer.status || "online"}
+                        {formatStatusLabel(peer.status || "online", isZh)}
                       </ToneBadge>
                     }
                   />
@@ -896,8 +1195,11 @@ export function SettingsOpsTab({
               jobsSnapshot ? (
                 <span className="tone-tabular">
                   {Object.entries(jobsSnapshot.queues)
-                    .map(([q, count]) => `${q}: ${count}`)
-                    .join(" · ") || String(jobsSnapshot.total)}
+                    .map(([q, st]) => {
+                      const activeCnt = st.pending + st.running + st.retryable;
+                      return `${q}: ${activeCnt}/${st.total}`;
+                    })
+                    .join(" · ") || `${isZh ? "总计" : "Total"}: ${totalJobsCount}`}
                 </span>
               ) : undefined
             }
@@ -905,97 +1207,128 @@ export function SettingsOpsTab({
             bordered
           >
             {jobsSnapshot && (
-              <div className="grid gap-4 border-b border-[var(--tone-border-subtle)] px-5 py-3.5 sm:grid-cols-2">
-                <ToneMeter
-                  value={jobsSnapshot.total}
-                  min={0}
-                  max={Math.max(100, jobsSnapshot.total)}
-                  tone="usage"
-                  size="sm"
-                  label={tOps("ops.settings.ops.queueBacklog")}
-                  formatValue={(val, pct) => `${val} (${pct}%)`}
-                  locale={toneLocale}
-                />
-                <ToneMeter
-                  value={failedJobsCount}
-                  min={0}
-                  max={Math.max(1, jobsSnapshot.jobs.length)}
-                  tone="usage"
-                  size="sm"
-                  label={tOps("ops.settings.ops.failedJobRatio")}
-                  formatValue={(val, pct) =>
-                    jobsSnapshot.jobs.length > 0
-                      ? `${val}/${jobsSnapshot.jobs.length} (${pct}%)`
-                      : "0%"
-                  }
-                  locale={toneLocale}
-                />
+              <div className="space-y-3 border-b border-[var(--tone-border-subtle)] px-5 py-3.5">
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <ToneMeter
+                    value={backlogJobsCount}
+                    min={0}
+                    max={Math.max(100, backlogJobsCount)}
+                    tone="usage"
+                    size="sm"
+                    label={tOps("ops.settings.ops.queueBacklog")}
+                    formatValue={(val, pct) => `${val} (${pct}%)`}
+                    locale={toneLocale}
+                  />
+                  <ToneMeter
+                    value={failedJobsCount}
+                    min={0}
+                    max={Math.max(1, totalJobsCount)}
+                    tone="usage"
+                    size="sm"
+                    label={tOps("ops.settings.ops.failedJobRatio")}
+                    formatValue={(val, pct) =>
+                      totalJobsCount > 0 ? `${val}/${totalJobsCount} (${pct}%)` : "0%"
+                    }
+                    locale={toneLocale}
+                  />
+                </div>
+                {Object.keys(jobsSnapshot.queues).length > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {Object.entries(jobsSnapshot.queues).map(([qName, st]) => (
+                        <ToneBadge
+                          key={qName}
+                          tone={st.discarded > 0 ? "warning" : "neutral"}
+                          className="tone-tabular font-mono"
+                        >
+                          {qName} · {isZh ? "待" : "P"}:{st.pending} {isZh ? "行" : "R"}:
+                          {st.running} {isZh ? "死" : "D"}:{st.discarded}
+                        </ToneBadge>
+                      ))}
+                    </div>
+                    <div className="w-[140px]">
+                      <ToneSelect
+                        size="sm"
+                        value={jobStateFilter}
+                        onValueChange={setJobStateFilter}
+                        options={jobStateFilterOptions}
+                        aria-label={isZh ? "按状态筛选任务" : "Filter jobs by state"}
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
-            {!jobsSnapshot || jobsSnapshot.jobs.length === 0 ? (
+            {!jobsSnapshot || filteredJobs.length === 0 ? (
               <p className="px-5 py-4 text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
                 {tOps("ops.settings.jobs.empty")}
               </p>
             ) : (
-              <ToneTable bordered={false} density="compact">
-                <ToneTableHeader>
-                  <ToneTableRow>
-                    <ToneTableHead>{tOps("ops.settings.ops.jobColKind")}</ToneTableHead>
-                    <ToneTableHead>{tOps("ops.settings.ops.jobColState")}</ToneTableHead>
-                    <ToneTableHead>{tOps("ops.settings.ops.jobColQueue")}</ToneTableHead>
-                    <ToneTableHead className="text-right" />
-                  </ToneTableRow>
-                </ToneTableHeader>
-                <ToneTableBody>
-                  {jobsSnapshot.jobs.slice(0, 30).map((job) => {
-                    const canRetry = job.state === "failed" || job.state === "dead";
-                    const stateTone: ToneBadgeTone =
-                      job.state === "failed" || job.state === "dead"
+              <div className="overflow-x-auto">
+                <ToneTable bordered={false} density="compact">
+                  <ToneTableHeader>
+                    <ToneTableRow>
+                      <ToneTableHead>{tOps("ops.settings.ops.jobColKind")}</ToneTableHead>
+                      <ToneTableHead>{tOps("ops.settings.ops.jobColState")}</ToneTableHead>
+                      <ToneTableHead>{tOps("ops.settings.ops.jobColQueue")}</ToneTableHead>
+                      <ToneTableHead className="text-right" />
+                    </ToneTableRow>
+                  </ToneTableHeader>
+                  <ToneTableBody>
+                    {filteredJobs.map((job) => {
+                      const canRetry =
+                        job.state === "discarded" || job.state === "failed" || job.state === "dead";
+                      const stateTone: ToneBadgeTone = canRetry
                         ? "destructive"
                         : job.state === "running"
                           ? "info"
-                          : "neutral";
-                    return (
-                      <ToneTableRow key={job.id}>
-                        <ToneTableCell className="max-w-[240px]">
-                          <div className="truncate font-mono font-semibold text-[var(--tone-ink)]">
-                            {job.kind}
-                          </div>
-                          {job.last_error && (
-                            <div className="truncate text-[length:var(--tone-text-xs)] text-[var(--tone-danger-ink)]">
-                              {job.last_error}
+                          : job.state === "completed"
+                            ? "success"
+                            : "neutral";
+                      return (
+                        <ToneTableRow key={job.id}>
+                          <ToneTableCell className="max-w-[240px]">
+                            <div className="truncate font-mono font-semibold text-[var(--tone-ink)]">
+                              {job.kind}
                             </div>
-                          )}
-                        </ToneTableCell>
-                        <ToneTableCell>
-                          <ToneBadge tone={stateTone}>{job.state}</ToneBadge>
-                        </ToneTableCell>
-                        <ToneTableCell className="tone-tabular font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                          {job.queue} · {job.attempt}/{job.max_attempts}
-                        </ToneTableCell>
-                        <ToneTableCell className="text-right">
-                          {canRetry && (
-                            <ToneButton
-                              variant="secondary"
-                              size="xs"
-                              loading={retryingJobId === job.id}
-                              onClick={() => void handleRetryJob(job.id)}
-                            >
-                              <RotateCcw
-                                className="h-3.5 w-3.5"
-                                strokeWidth={TONE_ICON_STROKE}
-                                absoluteStrokeWidth
-                              />
-                              {tOps("ops.settings.jobs.retryBtn")}
-                            </ToneButton>
-                          )}
-                        </ToneTableCell>
-                      </ToneTableRow>
-                    );
-                  })}
-                </ToneTableBody>
-              </ToneTable>
+                            {job.last_error && (
+                              <div className="truncate text-[length:var(--tone-text-xs)] text-[var(--tone-danger-ink)]">
+                                {job.last_error}
+                              </div>
+                            )}
+                          </ToneTableCell>
+                          <ToneTableCell>
+                            <ToneBadge tone={stateTone}>
+                              {formatStatusLabel(job.state, isZh)}
+                            </ToneBadge>
+                          </ToneTableCell>
+                          <ToneTableCell className="tone-tabular font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                            {job.queue} · {job.attempt}/{job.max_attempts}
+                          </ToneTableCell>
+                          <ToneTableCell className="text-right">
+                            {canRetry && (
+                              <ToneButton
+                                variant="secondary"
+                                size="xs"
+                                loading={retryingJobId === job.id}
+                                onClick={() => void handleRetryJob(job.id)}
+                              >
+                                <RotateCcw
+                                  className="h-3.5 w-3.5"
+                                  strokeWidth={TONE_ICON_STROKE}
+                                  absoluteStrokeWidth
+                                />
+                                {tOps("ops.settings.jobs.retryBtn")}
+                              </ToneButton>
+                            )}
+                          </ToneTableCell>
+                        </ToneTableRow>
+                      );
+                    })}
+                  </ToneTableBody>
+                </ToneTable>
+              </div>
             )}
           </ToneSettingsSection>
         </div>
@@ -1020,6 +1353,21 @@ export function SettingsOpsTab({
                     absoluteStrokeWidth
                   />
                 </ToneButton>
+                {isAdmin && (
+                  <ToneButton
+                    variant="secondary"
+                    size="sm"
+                    loading={copyingSnapshot}
+                    onClick={() => void handleCopyDiagnosticsSnapshot()}
+                  >
+                    <Copy
+                      className="h-3.5 w-3.5"
+                      strokeWidth={TONE_ICON_STROKE}
+                      absoluteStrokeWidth
+                    />
+                    {isZh ? "复制诊断快照" : "Copy Diagnostics JSON"}
+                  </ToneButton>
+                )}
                 <ToneButton
                   variant="primary"
                   size="sm"
@@ -1257,6 +1605,27 @@ export function SettingsOpsTab({
         cancelLabel={t("common.cancel")}
         destructive
         loading={savingMesh}
+        locale={toneLocale}
+      />
+
+      <ToneConfirmDialog
+        open={deleteBackupTarget !== null}
+        onClose={() => {
+          if (!deletingBackup) setDeleteBackupTarget(null);
+        }}
+        onConfirm={() => void handleConfirmDeleteBackup()}
+        title={isZh ? "删除备份快照" : "Delete Backup Snapshot"}
+        message={
+          deleteBackupTarget
+            ? isZh
+              ? `确定永久删除备份快照「${deleteBackupTarget.label || deleteBackupTarget.id}」？此操作不可恢复。`
+              : `Permanently delete backup snapshot "${deleteBackupTarget.label || deleteBackupTarget.id}"?`
+            : undefined
+        }
+        confirmLabel={t("common.delete")}
+        cancelLabel={t("common.cancel")}
+        destructive
+        loading={deletingBackup}
         locale={toneLocale}
       />
     </div>

@@ -34,6 +34,7 @@ import { ToneInput } from "@/components/ui/input";
 import { ToneListCell } from "@/components/ui/list-cell";
 import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/segmented-control";
 import { ToneSeparator } from "@/components/ui/separator";
+import { ToneSkeleton } from "@/components/ui/skeleton";
 import { ToneSpinner } from "@/components/ui/spinner";
 import { ToneSwitch } from "@/components/ui/switch";
 import { toneToast } from "@/components/ui/toaster";
@@ -75,7 +76,8 @@ export function SettingsIntelligenceRuntimes({
   canEnrollOrgNode,
   refreshTick = 0,
 }: SettingsIntelligenceRuntimesProps) {
-  const { toneLocale, t } = useI18n();
+  const { locale, toneLocale, t } = useI18n();
+  const isZh = locale === "zh-CN";
   const tOps = useOpsT();
 
   const [runtimes, setRuntimes] = useState<RuntimeInfo[]>([]);
@@ -602,8 +604,10 @@ export function SettingsIntelligenceRuntimes({
       )}
 
       {loading && runtimes.length === 0 ? (
-        <div className="flex min-h-[160px] items-center justify-center">
-          <ToneSpinner size="sm" label={t("common.loading")} />
+        <div className="space-y-3 rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] p-5">
+          <ToneSkeleton variant="text" className="h-10 w-full" />
+          <ToneSkeleton variant="text" className="h-10 w-full" />
+          <ToneSkeleton variant="text" className="h-10 w-3/4" />
         </div>
       ) : (
         <div className="space-y-4 rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] p-5">
@@ -776,7 +780,22 @@ export function SettingsIntelligenceRuntimes({
                             <span className="font-mono text-[length:var(--tone-text-xs)] font-normal text-[var(--tone-ink-muted)]">
                               @{node.slug}
                             </span>
-                            {node.scope && <ToneBadge tone="neutral">{node.scope}</ToneBadge>}
+                            {node.scope && (
+                              <ToneBadge tone="neutral">
+                                {node.scope === "org"
+                                  ? isZh
+                                    ? "组织共享"
+                                    : "Org"
+                                  : isZh
+                                    ? "个人节点"
+                                    : "Personal"}
+                              </ToneBadge>
+                            )}
+                            {typeof node.max_slots === "number" && node.max_slots > 0 && (
+                              <span className="tone-tabular font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                                {node.max_slots} {isZh ? "并发槽" : "slots"}
+                              </span>
+                            )}
                           </span>
                         }
                         trailing={

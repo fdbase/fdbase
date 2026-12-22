@@ -1,7 +1,10 @@
 import {
+  Activity,
+  ArrowUpRight,
   Check,
   Filter,
   KeyRound,
+  Mic,
   Plus,
   Radio,
   RefreshCw,
@@ -42,6 +45,12 @@ import { ToneSeparator } from "@/components/ui/separator";
 import { ToneSlider } from "@/components/ui/slider";
 import { ToneSwitch } from "@/components/ui/switch";
 import { toneToast } from "@/components/ui/toaster";
+import { useOpsT } from "@/lib/api-ops";
+import {
+  apiSettingsOps,
+  type MeetingASRTestResult,
+  type ProviderTestResult,
+} from "@/lib/api-settings-ops";
 import {
   COMPAT_FLAGS_BY_PROTOCOL,
   FALLBACK_GATEWAY_PRESETS,
@@ -51,7 +60,6 @@ import {
   sanitizeCompatFlags,
   shouldCallParsePaste,
 } from "@/lib/gateway-presets";
-import { useOpsT } from "@/lib/api-ops";
 import { useI18n } from "@/lib/i18n";
 import { toneCn } from "@/lib/tone-cn";
 import type {
@@ -59,6 +67,7 @@ import type {
   DiscoveredModel,
   GatewayAuthMode,
   GatewayProtocol,
+  MeetingASRStatus,
   ModelProvider,
 } from "@/types";
 
@@ -69,6 +78,7 @@ export interface SettingsIntelligenceGatewayProps {
   providers: ModelProvider[];
   defaultCurrency: string;
   onProvidersChanged: () => Promise<void>;
+  onNavigateRouting?: () => void;
 }
 
 interface HeaderDraftRow {
@@ -146,9 +156,85 @@ export function SettingsIntelligenceGateway({
   providers,
   defaultCurrency,
   onProvidersChanged,
+  onNavigateRouting,
 }: SettingsIntelligenceGatewayProps) {
-  const { toneLocale, t } = useI18n();
+  const { locale, toneLocale, t } = useI18n();
+  const isZh = locale === "zh-CN";
   const tOps = useOpsT();
+
+  const [asrStatus, setAsrStatus] = useState<MeetingASRStatus | null>(null);
+  const [testingAsr, setTestingAsr] = useState(false);
+  const [asrTestResult, setAsrTestResult] = useState<MeetingASRTestResult | null>(null);
+  const [probingAllProviders, setProbingAllProviders] = useState<{
+    done: number;
+    total: number;
+  } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .getMeetingASRStatus()
+      .then((res) => {
+        if (active) setAsrStatus(res);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [providers.length]);
+
+  async function handleTestAsr() {
+    if (testingAsr) return;
+    setTestingAsr(true);
+    try {
+      const res = await apiSettingsOps.testMeetingASR();
+      setAsrTestResult(res);
+      if (res.ok) {
+        toneToast.success(
+          isZh
+            ? `ASR 语音转写实测通过（${res.latency_ms}ms · ${res.model || res.source}）`
+            : `ASR endpoint reachable (${res.latency_ms}ms · ${res.model || res.source})`,
+        );
+      } else {
+        toneToast.error(res.error || (isZh ? "ASR 实测未通过" : "ASR probe failed"));
+      }
+    } catch (err) {
+      toneToast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setTestingAsr(false);
+    }
+  }
+
+  async function handleProbeAllProviders() {
+    const enabled = providers.filter((p) => p.enabled);
+    if (probingAllProviders || enabled.length === 0) return;
+    const total = enabled.length;
+    let done = 0;
+    let okCount = 0;
+    let cursor = 0;
+    setProbingAllProviders({ done: 0, total });
+    const workers = Array.from({ length: Math.min(3, total) }, async () => {
+      while (cursor < enabled.length) {
+        const idx = cursor++;
+        try {
+          const r = await apiSettingsOps.testGatewayProvider(enabled[idx].id);
+          if (r.ok) okCount += 1;
+        } catch {
+          // Recorded via provider health refresh
+        }
+        done += 1;
+        setProbingAllProviders({ done, total });
+      }
+    });
+    await Promise.all(workers);
+    setProbingAllProviders(null);
+    await onProvidersChanged();
+    toneToast.info(
+      isZh
+        ? `模型网关巡检完成：${okCount}/${total} 个提供商连通正常`
+        : `Gateway check complete: ${okCount}/${total} providers healthy`,
+    );
+  }
 
   const [catalogMap, setCatalogMap] = useState<Map<string, CatalogEntry>>(() => {
     const map = new Map<string, CatalogEntry>();
@@ -391,7 +477,29 @@ export function SettingsIntelligenceGateway({
               )}
             </div>
 
-            <div className="mt-auto border-t border-[var(--tone-border-subtle)] p-2.5">
+            <div className="mt-auto space-y-2 border-t border-[var(--tone-border-subtle)] p-2.5">
+              {sortedProviders.some((p) => p.enabled) && (
+                <ToneButton
+                  variant="ghost"
+                  size="sm"
+                  className="tone-tabular w-full"
+                  loading={probingAllProviders !== null}
+                  onClick={() => void handleProbeAllProviders()}
+                >
+                  <Activity
+                    className="h-3.5 w-3.5"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                  {probingAllProviders
+                    ? isZh
+                      ? `巡检中 ${probingAllProviders.done}/${probingAllProviders.total}`
+                      : `Checking ${probingAllProviders.done}/${probingAllProviders.total}`
+                    : isZh
+                      ? "全部提供商一键巡检"
+                      : "Check All Providers"}
+                </ToneButton>
+              )}
               <ToneButton
                 variant="secondary"
                 size="sm"
@@ -431,6 +539,95 @@ export function SettingsIntelligenceGateway({
           </div>
         </div>
       )}
+
+      {/* Voice ASR Endpoint Diagnostics & Live Probe */}
+      <div className="space-y-3 rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <Mic
+              className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
+              strokeWidth={TONE_ICON_STROKE}
+              absoluteStrokeWidth
+            />
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[length:var(--tone-text-caption)] font-semibold text-[var(--tone-ink)]">
+                  {isZh ? "语音转写（ASR）端点诊断" : "Speech-to-Text (ASR) Endpoint"}
+                </span>
+                <span className="inline-flex items-center gap-1.5 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-secondary)]">
+                  <ToneStatusIcon tone={asrStatus?.configured ? "success" : "neutral"} size={13} />
+                  <span>
+                    {asrStatus?.configured
+                      ? isZh
+                        ? "已就绪"
+                        : "Configured"
+                      : isZh
+                        ? "未配置"
+                        : "Unconfigured"}
+                  </span>
+                </span>
+                {asrStatus?.model && (
+                  <span className="font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                    {asrStatus.model}
+                  </span>
+                )}
+              </div>
+              <p className="mt-0.5 text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
+                {asrStatus?.configured
+                  ? isZh
+                    ? `当前来源：${asrStatus.provider_name || asrStatus.source}（用于会议中心实时录音与音频转写）`
+                    : `Active backend: ${asrStatus.provider_name || asrStatus.source} (powers Meeting Center transcription)`
+                  : asrStatus?.hint ||
+                    (isZh
+                      ? "配置 FDBASE_ASR_URL 或在模型网关添加兼容接口后即可一键实测语音转写。"
+                      : "Configure FDBASE_ASR_URL or an OpenAI-compatible gateway provider to enable voice transcription.")}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {onNavigateRouting && (
+              <ToneButton variant="ghost" size="xs" onClick={onNavigateRouting}>
+                {isZh ? "配置 ASR 槽位" : "Configure ASR Slot"}
+                <ArrowUpRight
+                  className="h-3.5 w-3.5"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+              </ToneButton>
+            )}
+            <ToneButton
+              variant="secondary"
+              size="xs"
+              loading={testingAsr}
+              onClick={() => void handleTestAsr()}
+            >
+              <Activity
+                className="h-3.5 w-3.5"
+                strokeWidth={TONE_ICON_STROKE}
+                absoluteStrokeWidth
+              />
+              {isZh ? "实测 ASR 端点" : "Test ASR Endpoint"}
+            </ToneButton>
+          </div>
+        </div>
+
+        {asrTestResult && (
+          <ToneCallout
+            tone={asrTestResult.ok ? "success" : "warning"}
+            title={null}
+            locale={toneLocale}
+          >
+            {asrTestResult.ok
+              ? isZh
+                ? `实测通过 · 延迟 ${asrTestResult.latency_ms}ms · 来源 ${asrTestResult.provider_name || asrTestResult.source}${asrTestResult.model ? ` (${asrTestResult.model})` : ""}`
+                : `Probe succeeded · ${asrTestResult.latency_ms}ms · ${asrTestResult.provider_name || asrTestResult.source}${asrTestResult.model ? ` (${asrTestResult.model})` : ""}`
+              : asrTestResult.error ||
+                asrTestResult.hint ||
+                (isZh ? "ASR 端点不可达" : "ASR endpoint unreachable")}
+          </ToneCallout>
+        )}
+      </div>
 
       {/* 226+ Provider Catalog Picker */}
       <CatalogPickerDialog
@@ -610,11 +807,50 @@ function ProviderDetailEditor({
   const [discoverFilter, setDiscoverFilter] = useState("");
   const [selectedCandidateIds, setSelectedCandidateIds] = useState<Set<string>>(new Set());
 
-  // Probe states per model
+  // Probe states per model + provider-level quick connectivity test
   const [modelProbes, setModelProbes] = useState<Record<string, ModelProbeStatus>>({});
   const [batchProbing, setBatchProbing] = useState<{ done: number; total: number } | null>(null);
+  const [testingProvider, setTestingProvider] = useState(false);
+  const [providerTestResult, setProviderTestResult] = useState<ProviderTestResult | null>(null);
 
   const activeProvider = provider;
+
+  async function handleTestProviderConnectivity() {
+    if (!activeProvider || testingProvider) return;
+    setTestingProvider(true);
+    setProviderTestResult(null);
+    try {
+      const res = await apiSettingsOps.testGatewayProvider(activeProvider.id);
+      setProviderTestResult(res);
+      await onProvidersChanged();
+      if (res.ok) {
+        toneToast.success(
+          locale === "zh-CN"
+            ? `连接测速通过：${res.latency_ms}ms（HTTP ${res.status_code}）`
+            : `Connectivity OK: ${res.latency_ms}ms (HTTP ${res.status_code})`,
+        );
+      } else {
+        toneToast.error(
+          res.message || (locale === "zh-CN" ? "提供商连通性测速失败" : "Provider test failed"),
+        );
+      }
+    } catch (err) {
+      const msg = resolveGatewayErrorMessage(
+        err,
+        t as (k: string) => string,
+        t("gateway.err.PROBE_FAILED"),
+      );
+      setProviderTestResult({
+        ok: false,
+        latency_ms: 0,
+        status_code: 0,
+        models_sample: [],
+        message: msg,
+      });
+    } finally {
+      setTestingProvider(false);
+    }
+  }
 
   const isDirty = useMemo(() => {
     if (creatingNew || !activeProvider) {
@@ -1142,6 +1378,21 @@ function ProviderDetailEditor({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {activeProvider && !creatingNew && (
+            <ToneButton
+              variant="secondary"
+              size="sm"
+              loading={testingProvider}
+              onClick={() => void handleTestProviderConnectivity()}
+            >
+              <Activity
+                className="h-3.5 w-3.5"
+                strokeWidth={TONE_ICON_STROKE}
+                absoluteStrokeWidth
+              />
+              {locale === "zh-CN" ? "测速 / 测通" : "Test"}
+            </ToneButton>
+          )}
           <ToneButton
             variant="primary"
             size="sm"
@@ -1164,6 +1415,21 @@ function ProviderDetailEditor({
           )}
         </div>
       </div>
+
+      {providerTestResult && (
+        <ToneCallout
+          tone={providerTestResult.ok ? "success" : "warning"}
+          title={null}
+          locale={toneLocale}
+        >
+          {providerTestResult.ok
+            ? locale === "zh-CN"
+              ? `连通正常 · 响应 ${providerTestResult.latency_ms}ms · HTTP ${providerTestResult.status_code}${providerTestResult.models_sample.length > 0 ? ` · 发现 ${providerTestResult.models_sample.length} 个示例模型` : ""}`
+              : `Reachable · ${providerTestResult.latency_ms}ms · HTTP ${providerTestResult.status_code}${providerTestResult.models_sample.length > 0 ? ` · ${providerTestResult.models_sample.length} sample models` : ""}`
+            : providerTestResult.message ||
+              (locale === "zh-CN" ? "连通测试失败" : "Connectivity test failed")}
+        </ToneCallout>
+      )}
 
       {activeProvider?.health_status === "unhealthy" && activeProvider.last_probe_error && (
         <ToneCallout tone="warning" title={null} locale={toneLocale}>

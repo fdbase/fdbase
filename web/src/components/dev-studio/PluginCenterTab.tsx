@@ -25,11 +25,12 @@ import { ToneEmptyState } from "@/components/ui/empty-state";
 import { ToneField } from "@/components/ui/field";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
-import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
+import { ToneSelect } from "@/components/ui/select";
 import { ToneSpinner } from "@/components/ui/spinner";
 import { ToneTextarea } from "@/components/ui/textarea";
 import { toneToast } from "@/components/ui/toaster";
 import { useDataT } from "@/lib/api-data";
+import { apiWorkflowsStudio, type ExtensionScaffoldResponse } from "@/lib/api-workflows-studio";
 import { useI18n } from "@/lib/i18n";
 import type {
   ExtensionCatalogItem,
@@ -53,6 +54,33 @@ export interface PluginCenterTabProps {
   onOpenSkillsMcp: () => void;
   onOpenSqpkg: () => void;
   onWorkspaceChanged?: () => void;
+}
+
+function humanizeTier(tier: string, isZh: boolean): string {
+  switch (tier) {
+    case "in_process":
+      return isZh ? "内核内置模块" : "Core Built-in";
+    case "sidecar":
+      return isZh ? "独立进程 Sidecar" : "Sidecar Plugin";
+    case "declarative":
+      return isZh ? "声明式套件" : "Declarative Pack";
+    default:
+      return tier;
+  }
+}
+
+function humanizeSlot(slot: string, isZh: boolean): string {
+  const map: Record<string, [string, string]> = {
+    app: ["应用页面", "App Page"],
+    nav: ["导航入口", "Navigation"],
+    channel: ["消息通道", "Channel"],
+    tool: ["MCP 工具", "MCP Tool"],
+    skill: ["AI 技能", "AI Skill"],
+    workflow: ["自动流程", "Workflow"],
+  };
+  const pair = map[slot];
+  if (pair) return isZh ? pair[0] : pair[1];
+  return slot;
 }
 
 type CategoryFilter = "all" | "channel" | "skill" | "mcp" | "pack" | "module";
@@ -196,9 +224,7 @@ function getWsEndpoint(slug: string): string {
 }
 
 export function PluginCenterTab({
-  spaces,
   selectedSpaceSlug,
-  onSelectSpace,
   refreshTick,
   onOpenSkillsMcp,
   onOpenSqpkg,
@@ -234,6 +260,32 @@ export function PluginCenterTab({
 
   // Manifest validator & importer dialog
   const [validateOpen, setValidateOpen] = useState(false);
+  const [scaffoldOpen, setScaffoldOpen] = useState(false);
+  const [scaffoldTemplate, setScaffoldTemplate] = useState<
+    "channel_sidecar" | "declarative_pack" | "mcp_bridge"
+  >("channel_sidecar");
+  const [scaffoldSlug, setScaffoldSlug] = useState("custom-ext");
+  const [scaffoldName, setScaffoldName] = useState("Custom Extension");
+  const [scaffoldDesc, setScaffoldDesc] = useState("");
+  const [scaffoldLoading, setScaffoldLoading] = useState(false);
+  const [scaffoldResult, setScaffoldResult] = useState<ExtensionScaffoldResponse | null>(null);
+
+  async function handleGenerateScaffold() {
+    setScaffoldLoading(true);
+    try {
+      const res = await apiWorkflowsStudio.generateExtensionScaffold({
+        template: scaffoldTemplate,
+        slug: scaffoldSlug.trim() || undefined,
+        name: scaffoldName.trim() || undefined,
+        description: scaffoldDesc.trim() || undefined,
+      });
+      setScaffoldResult(res);
+    } catch (err) {
+      toneToast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setScaffoldLoading(false);
+    }
+  }
   const [manifestDraft, setManifestDraft] = useState(SAMPLE_CHANNEL_MANIFEST);
   const [validating, setValidating] = useState(false);
   const [validationRes, setValidationRes] = useState<ValidateExtensionManifestResponse | null>(
@@ -269,11 +321,6 @@ export function PluginCenterTab({
       controller.abort();
     };
   }, [refreshTick, localTick]);
-
-  const spaceOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
-    () => spaces.map((sp) => ({ value: sp.slug, label: `${sp.name} (${sp.slug})` })),
-    [spaces],
-  );
 
   const items = useMemo(() => catalog?.items ?? [], [catalog]);
 
@@ -500,17 +547,17 @@ export function PluginCenterTab({
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-2">
-          {spaceOptions.length > 0 && (
-            <div className="w-48">
-              <ToneSelect
-                size="sm"
-                value={selectedSpaceSlug}
-                onValueChange={onSelectSpace}
-                options={spaceOptions}
-                aria-label={t("devStudio.sqpkg.spaceLabel")}
-              />
-            </div>
-          )}
+          <ToneButton
+            variant="secondary"
+            size="sm"
+            onClick={() => {
+              setScaffoldResult(null);
+              setScaffoldOpen(true);
+            }}
+          >
+            <Package className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+            {toneLocale === "zh" ? "生成插件脚手架" : "Manifest Scaffold"}
+          </ToneButton>
           <ToneButton
             variant="primary"
             size="sm"
@@ -638,13 +685,13 @@ export function PluginCenterTab({
                         </ToneBadge>
                       )}
                       {item.tier && (
-                        <ToneBadge tone="neutral" className="font-mono">
-                          {item.tier}
+                        <ToneBadge tone="neutral">
+                          {humanizeTier(item.tier, toneLocale === "zh")}
                         </ToneBadge>
                       )}
                       {(item.slots ?? []).slice(0, 3).map((slot) => (
-                        <ToneBadge key={slot} tone="neutral" className="font-mono">
-                          slot:{slot}
+                        <ToneBadge key={slot} tone="neutral">
+                          {humanizeSlot(slot, toneLocale === "zh")}
                         </ToneBadge>
                       ))}
                       {secretCount > 0 && (
@@ -1072,6 +1119,132 @@ export function PluginCenterTab({
                     collapseOptional={false}
                     idPrefix="val-preview"
                   />
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </ToneDialog>
+
+      {/* Extension Manifest Scaffold Generator Dialog */}
+      <ToneDialog
+        open={scaffoldOpen}
+        onClose={() => setScaffoldOpen(false)}
+        title={
+          toneLocale === "zh"
+            ? "生成扩展 Manifest 脚手架 (fdbase.ext/v1)"
+            : "Extension Manifest Scaffold Generator"
+        }
+        maxWidth="lg"
+        locale={toneLocale}
+        footer={
+          <>
+            <ToneButton variant="secondary" size="sm" onClick={() => setScaffoldOpen(false)}>
+              {t("common.close")}
+            </ToneButton>
+            <ToneButton
+              variant="primary"
+              size="sm"
+              loading={scaffoldLoading}
+              onClick={() => void handleGenerateScaffold()}
+            >
+              {toneLocale === "zh" ? "生成并校验脚手架" : "Generate & Validate"}
+            </ToneButton>
+          </>
+        }
+      >
+        <div className="space-y-4">
+          <div className="grid gap-3 sm:grid-cols-3">
+            <ToneField
+              controlId="scaffold-tpl"
+              label={toneLocale === "zh" ? "扩展形态模板" : "Extension Template"}
+            >
+              <ToneSelect
+                id="scaffold-tpl"
+                value={scaffoldTemplate}
+                onValueChange={(v) =>
+                  setScaffoldTemplate(v as "channel_sidecar" | "declarative_pack" | "mcp_bridge")
+                }
+                options={[
+                  {
+                    value: "channel_sidecar",
+                    label: toneLocale === "zh" ? "消息通道 Sidecar" : "Channel Sidecar",
+                  },
+                  {
+                    value: "declarative_pack",
+                    label: toneLocale === "zh" ? "纯声明式业务套件" : "Declarative Pack",
+                  },
+                  {
+                    value: "mcp_bridge",
+                    label: toneLocale === "zh" ? "MCP 工具桥接器" : "MCP Bridge",
+                  },
+                ]}
+              />
+            </ToneField>
+            <ToneField controlId="scaffold-slug" label="Slug">
+              <ToneInput
+                id="scaffold-slug"
+                value={scaffoldSlug}
+                onChange={(e) => setScaffoldSlug(e.target.value)}
+                className="font-mono text-xs"
+              />
+            </ToneField>
+            <ToneField
+              controlId="scaffold-name"
+              label={toneLocale === "zh" ? "显示名称" : "Display Name"}
+            >
+              <ToneInput
+                id="scaffold-name"
+                value={scaffoldName}
+                onChange={(e) => setScaffoldName(e.target.value)}
+                className="text-xs"
+              />
+            </ToneField>
+          </div>
+          <ToneField
+            controlId="scaffold-desc"
+            label={toneLocale === "zh" ? "简要说明（可选）" : "Description (Optional)"}
+          >
+            <ToneInput
+              id="scaffold-desc"
+              value={scaffoldDesc}
+              onChange={(e) => setScaffoldDesc(e.target.value)}
+              className="text-xs"
+            />
+          </ToneField>
+
+          {scaffoldResult && (
+            <div className="space-y-3 border-t border-[var(--tone-border-subtle)] pt-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <ToneBadge tone={scaffoldResult.validation.valid ? "success" : "destructive"}>
+                    {scaffoldResult.validation.valid
+                      ? toneLocale === "zh"
+                        ? "校验通过 (fdbase.ext/v1)"
+                        : "Valid fdbase.ext/v1"
+                      : "Invalid"}
+                  </ToneBadge>
+                  <span className="font-mono text-xs text-[var(--tone-ink-muted)]">
+                    {scaffoldResult.template}
+                  </span>
+                </div>
+                <ToneCopyButton value={scaffoldResult.manifest_json} locale={toneLocale} />
+              </div>
+
+              <pre className="max-h-60 overflow-auto rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] p-3 font-mono text-xs leading-relaxed">
+                {scaffoldResult.manifest_json}
+              </pre>
+
+              {scaffoldResult.checklist?.length > 0 && (
+                <div className="rounded-[var(--tone-radius-md)] border border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)] p-3 text-xs">
+                  <p className="mb-1.5 font-semibold text-[var(--tone-ink)]">
+                    {toneLocale === "zh" ? "合规上线检查清单" : "Conformance Checklist"}
+                  </p>
+                  <ul className="list-disc space-y-1 pl-4 text-[var(--tone-ink-secondary)]">
+                    {scaffoldResult.checklist.map((item, idx) => (
+                      <li key={idx}>{item}</li>
+                    ))}
+                  </ul>
                 </div>
               )}
             </div>

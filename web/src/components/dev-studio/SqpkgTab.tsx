@@ -13,6 +13,7 @@ import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { toneToast } from "@/components/ui/toaster";
 import { useDataT } from "@/lib/api-data";
+import { apiWorkflowsStudio, type SQPKGInspectResult } from "@/lib/api-workflows-studio";
 import { useI18n } from "@/lib/i18n";
 import type { SpaceSummary, SqpkgImportResponse } from "@/types";
 
@@ -76,7 +77,64 @@ export function SqpkgTab({
   const [lastImportFile, setLastImportFile] = useState<File | null>(null);
   const [exportingSqpkg, setExportingSqpkg] = useState(false);
   const [importingSqpkg, setImportingSqpkg] = useState(false);
+  const [inspectingSqpkg, setInspectingSqpkg] = useState(false);
+  const [inspectPreview, setInspectPreview] = useState<SQPKGInspectResult | null>(null);
   const [uploadFiles, setUploadFiles] = useState<ToneUploadFile[]>([]);
+
+  async function handleInspectSqpkg(file: File | null) {
+    if (!file || !selectedSpaceSlug) return;
+    setLastImportFile(file);
+    setInspectingSqpkg(true);
+    setInspectPreview(null);
+    setSqpkgError(null);
+    setSqpkgResult(null);
+    const fileId = `${file.name}-${file.lastModified}-${file.size}`;
+    setUploadFiles([
+      {
+        id: fileId,
+        name: file.name,
+        size: formatFileBytes(file.size),
+        progress: 60,
+        status: "uploading",
+      },
+    ]);
+    try {
+      const buf = await file.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      let bin = "";
+      for (let i = 0; i < bytes.length; i += 1) {
+        bin += String.fromCharCode(bytes[i]);
+      }
+      const b64 = btoa(bin);
+      const preview = await apiWorkflowsStudio.inspectSQPKG(selectedSpaceSlug, b64);
+      setInspectPreview(preview);
+      setUploadFiles([
+        {
+          id: fileId,
+          name: file.name,
+          size: formatFileBytes(file.size),
+          progress: 100,
+          status: "done",
+        },
+      ]);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setSqpkgErrorKind("import");
+      setSqpkgError(msg);
+      setUploadFiles([
+        {
+          id: fileId,
+          name: file.name,
+          size: formatFileBytes(file.size),
+          progress: 0,
+          status: "error",
+          error: msg,
+        },
+      ]);
+    } finally {
+      setInspectingSqpkg(false);
+    }
+  }
   const [sqpkgResult, setSqpkgResult] = useState<SqpkgImportResponse | null>(null);
   const [sqpkgError, setSqpkgError] = useState<string | null>(null);
   const [sqpkgErrorKind, setSqpkgErrorKind] = useState<"export" | "import" | null>(null);
@@ -312,23 +370,87 @@ export function SqpkgTab({
             accept=".zip,.sqpkg,.sqpkg.zip,application/zip"
             multiple={false}
             maxFiles={1}
-            disabled={!selectedSpaceSlug || importingSqpkg}
+            disabled={!selectedSpaceSlug || importingSqpkg || inspectingSqpkg}
             hint=".sqpkg / .sqpkg.zip / .zip"
             onFilesSelected={(selected) => {
               const first = selected[0] ?? null;
-              if (first) void handleImportSqpkg(first);
+              if (first) void handleInspectSqpkg(first);
             }}
             onRemoveFile={(id) => {
               setUploadFiles((prev) => prev.filter((item) => item.id !== id));
               setLastImportFile(null);
+              setInspectPreview(null);
             }}
             onRetryFile={() => {
               if (lastImportFile) {
-                void handleImportSqpkg(lastImportFile);
+                void handleInspectSqpkg(lastImportFile);
               }
             }}
             locale={toneLocale}
           />
+          {inspectPreview && lastImportFile && (
+            <div className="space-y-2.5 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] p-3.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <ToneBadge tone="success">
+                    {toneLocale === "zh" ? "安全审计通过 (Dry-Run)" : "Security Audit Passed"}
+                  </ToneBadge>
+                  <span className="font-mono font-semibold text-[var(--tone-ink)]">
+                    {inspectPreview.manifest.name}@{inspectPreview.manifest.version}
+                  </span>
+                </div>
+                <span className="font-mono text-xs text-[var(--tone-ink-muted)] tone-tabular">
+                  {inspectPreview.audit.file_count} files ·{" "}
+                  {formatFileBytes(inspectPreview.audit.total_bytes)}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                <ToneBadge tone="neutral">
+                  Tables: {inspectPreview.tables.length}
+                  {inspectPreview.existing_tables.length > 0
+                    ? ` (${inspectPreview.existing_tables.length} existing)`
+                    : ""}
+                </ToneBadge>
+                <ToneBadge tone="neutral">
+                  Skills: {inspectPreview.skills.length}
+                  {inspectPreview.existing_skills.length > 0
+                    ? ` (${inspectPreview.existing_skills.length} existing)`
+                    : ""}
+                </ToneBadge>
+                <ToneBadge tone="neutral">
+                  Apps: {inspectPreview.apps.length}
+                  {inspectPreview.existing_apps.length > 0
+                    ? ` (${inspectPreview.existing_apps.length} existing)`
+                    : ""}
+                </ToneBadge>
+                <ToneBadge tone="neutral">Workflows: {inspectPreview.workflows.length}</ToneBadge>
+              </div>
+              <div className="flex justify-end gap-2 pt-1">
+                <ToneButton
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => {
+                    setInspectPreview(null);
+                    setLastImportFile(null);
+                    setUploadFiles([]);
+                  }}
+                >
+                  {t("common.cancel")}
+                </ToneButton>
+                <ToneButton
+                  size="xs"
+                  variant="primary"
+                  loading={importingSqpkg}
+                  onClick={() => {
+                    setInspectPreview(null);
+                    void handleImportSqpkg(lastImportFile);
+                  }}
+                >
+                  {toneLocale === "zh" ? "确认导入至空间" : "Confirm Import"}
+                </ToneButton>
+              </div>
+            </div>
+          )}
         </div>
       </div>
 

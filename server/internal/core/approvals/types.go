@@ -97,24 +97,56 @@ func IsValidDecision(decision string) bool {
 
 // ApprovalRequest represents a row in the unified 0-memory `approval_requests` table.
 type ApprovalRequest struct {
-	ID             string          `json:"id"`
-	OrgID          string          `json:"org_id"`
-	SpaceID        string          `json:"space_id"`
-	SpaceSlug      string          `json:"space_slug,omitempty"`
-	ConversationID string          `json:"conversation_id,omitempty"`
-	RunID          string          `json:"run_id,omitempty"`
-	Kind           string          `json:"kind"`
-	Status         string          `json:"status"`
-	ContextSummary json.RawMessage `json:"context_summary"`
-	Payload        json.RawMessage `json:"payload"`
-	IMMessageRef   json.RawMessage `json:"im_message_ref"`
-	RequestedBy    string          `json:"requested_by,omitempty"`
-	DecidedBy      string          `json:"decided_by,omitempty"`
-	DecisionNote   string          `json:"decision_note"`
-	DecidedAt      *time.Time      `json:"decided_at,omitempty"`
-	ExpiresAt      *time.Time      `json:"expires_at,omitempty"`
-	CreatedAt      time.Time       `json:"created_at"`
-	UpdatedAt      time.Time       `json:"updated_at"`
+	ID              string          `json:"id"`
+	OrgID           string          `json:"org_id"`
+	SpaceID         string          `json:"space_id"`
+	SpaceSlug       string          `json:"space_slug,omitempty"`
+	ConversationID  string          `json:"conversation_id,omitempty"`
+	RunID           string          `json:"run_id,omitempty"`
+	Kind            string          `json:"kind"`
+	Status          string          `json:"status"`
+	Title           string          `json:"title,omitempty"`
+	RiskLevel       string          `json:"risk_level,omitempty"`
+	ContextSummary  json.RawMessage `json:"context_summary"`
+	Payload         json.RawMessage `json:"payload"`
+	IMMessageRef    json.RawMessage `json:"im_message_ref"`
+	RequestedBy     string          `json:"requested_by,omitempty"`
+	RequestedByName string          `json:"requested_by_name,omitempty"`
+	DecidedBy       string          `json:"decided_by,omitempty"`
+	DecidedByName   string          `json:"decided_by_name,omitempty"`
+	DecisionNote    string          `json:"decision_note"`
+	DecidedAt       *time.Time      `json:"decided_at,omitempty"`
+	ExpiresAt       *time.Time      `json:"expires_at,omitempty"`
+	SLARemainingSec *int64          `json:"sla_remaining_sec,omitempty"`
+	IsExpiringSoon  bool            `json:"is_expiring_soon,omitempty"`
+	IsOverdue       bool            `json:"is_overdue,omitempty"`
+	CanDecide       bool            `json:"can_decide,omitempty"`
+	CanCancel       bool            `json:"can_cancel,omitempty"`
+	CreatedAt       time.Time       `json:"created_at"`
+	UpdatedAt       time.Time       `json:"updated_at"`
+}
+
+// ApprovalCounts summarizes approval counts by status and SLA urgency.
+type ApprovalCounts struct {
+	Pending      int64 `json:"pending"`
+	Approved     int64 `json:"approved"`
+	Rejected     int64 `json:"rejected"`
+	Expired      int64 `json:"expired"`
+	Cancelled    int64 `json:"cancelled"`
+	Total        int64 `json:"total"`
+	ExpiringSoon int64 `json:"expiring_soon"`
+	Overdue      int64 `json:"overdue"`
+}
+
+// ApprovalTimelineEvent represents a single lifecycle audit entry for an approval request.
+type ApprovalTimelineEvent struct {
+	ID        int64          `json:"id"`
+	Action    string         `json:"action"`
+	ActorType string         `json:"actor_type"`
+	ActorID   string         `json:"actor_id"`
+	ActorName string         `json:"actor_name,omitempty"`
+	Detail    map[string]any `json:"detail,omitempty"`
+	CreatedAt time.Time      `json:"created_at"`
 }
 
 // CreateInput defines parameters for creating a new pending HITL approval request.
@@ -144,6 +176,9 @@ type ListFilter struct {
 	SpaceSlug string
 	Status    string
 	Kind      string
+	Risk      string
+	Query     string
+	Sort      string // created_desc (default) | sla_asc | risk_desc
 	RunID     string
 	Limit     int
 	Offset    int

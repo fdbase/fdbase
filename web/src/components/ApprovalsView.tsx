@@ -1,24 +1,21 @@
 import {
-  ArrowUpRight,
-  Bot,
-  Briefcase,
+  ArrowRight,
   Check,
-  Mic,
+  Clock,
+  Layers,
   RefreshCw,
+  Search,
   ShieldAlert,
   ShieldCheck,
   Table2,
-  Workflow,
+  User,
   X,
-  XCircle,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { ApiError, api, isAbortError } from "@/api";
 import { TonePageHeader } from "@/components/tone/page-header";
 import { ToneAlert } from "@/components/ui/alert";
-import { ToneAnimatedItem, ToneAnimatedList } from "@/components/ui/animated-list";
-import type { ToneApprovalRiskLevel } from "@/components/ui/approval-card";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCard } from "@/components/ui/card";
@@ -32,189 +29,60 @@ import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { ToneKbd } from "@/components/ui/kbd";
 import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/segmented-control";
+import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
+import { ToneSheet } from "@/components/ui/sheet";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { toneToast } from "@/components/ui/toaster";
 import { ToneTooltip } from "@/components/ui/tooltip";
-import { apiOps, useOpsT } from "@/lib/api-ops";
+import {
+  apiGovOps,
+  type ApprovalCountsSummary,
+  type ApprovalRiskTier,
+  type EnrichedApprovalItem,
+  type StagedBatchInboxItem,
+} from "@/lib/api-gov-ops";
+import { apiOps } from "@/lib/api-ops";
 import { useI18n } from "@/lib/i18n";
-import type { TranslationKey } from "@/lib/locales/zh-CN";
-import { buildFdbUri, formatFdbUriLabel, type FdbNavigateHandler } from "@/lib/navigation";
+import type { FdbNavigateHandler } from "@/lib/navigation";
 import { toneCn } from "@/lib/tone-cn";
 import { isImeComposing, isToneEditableTarget } from "@/lib/tone-runtime";
-import type { ApprovalItem, ApprovalStatus, ImpactSummaryResponse, SpaceSummary } from "@/types";
+import type { ImpactSummaryResponse, SpaceSummary } from "@/types";
+
+import { ApprovalDetailPane } from "./approvals/ApprovalDetailPane";
+import {
+  extractApprovalDiffEntries,
+  formatApprovalKind,
+  formatSLACountdown,
+  isBatchSelectable,
+  isHighRiskTier,
+  resolveApprovalRisk,
+} from "./approvals/approval-utils";
+
+const LazyCollabDrawer = lazy(() =>
+  import("./CollabDrawer").then((m) => ({ default: m.CollabDrawer })),
+);
 
 export interface ApprovalsViewProps {
   spaces: SpaceSummary[];
   selectedSpaceSlug?: string;
+  currentUserId?: string;
   onApprovalsChanged?: () => void;
   onGoToTables?: () => void;
   onNavigateUri?: FdbNavigateHandler;
   initialTargetId?: string;
 }
 
-type StatusFilter = "pending" | "approved" | "rejected" | "all";
-
-const KNOWN_CTX_KEYS: Readonly<Record<string, TranslationKey>> = {
-  customer: "approvals.ctx.customer",
-  customer_name: "approvals.ctx.customer_name",
-  margin: "approvals.ctx.margin",
-  gross_margin: "approvals.ctx.gross_margin",
-  margin_pct: "approvals.ctx.margin_pct",
-  floor_price: "approvals.ctx.floor_price",
-  historical_floor_price: "approvals.ctx.historical_floor_price",
-  factory_cost: "approvals.ctx.factory_cost",
-  quote_price: "approvals.ctx.quote_price",
-  amount: "approvals.ctx.amount",
-  affected_rows: "approvals.ctx.affected_rows",
-  rows_count: "approvals.ctx.rows_count",
-  reason: "approvals.ctx.reason",
-  summary: "approvals.ctx.summary",
-  source_uri: "approvals.ctx.source_uri",
-  table_slug: "approvals.ctx.table_slug",
-  sku: "approvals.ctx.sku",
-  currency: "approvals.ctx.currency",
-  risk: "approvals.ctx.risk",
-  risk_level: "approvals.ctx.risk",
-  delta: "approvals.ctx.delta",
-  action: "approvals.ctx.action",
-  evidence_uri: "approvals.ctx.evidence_uri",
-  workflow_id: "approvals.ctx.workflow_id",
-  run_id: "approvals.ctx.run_id",
-  conversation_id: "approvals.ctx.conversation_id",
-  project_id: "approvals.ctx.project_id",
-  meeting_id: "approvals.ctx.meeting_id",
-  step: "approvals.ctx.step",
-  target: "approvals.ctx.target",
-  description: "approvals.ctx.description",
-};
-
-const KNOWN_KIND_KEYS: Readonly<Record<string, TranslationKey>> = {
-  tool_l3: "approvals.kind.tool_l3",
-  workflow_gate: "approvals.kind.workflow_gate",
-  extract_import: "approvals.kind.extract_import",
-  dev_work_publish: "approvals.kind.dev_work_publish",
-  git_write: "approvals.kind.git_write",
-};
-
-function formatHumanValue(key: string, value: unknown, yesLabel: string, noLabel: string): string {
-  if (value === null || value === undefined) return "—";
-  if (typeof value === "number") {
-    const lower = key.toLowerCase();
-    if (lower.includes("margin") || lower.includes("pct") || lower.includes("rate")) {
-      const pct = value > -1 && value < 1 && value !== 0 ? value * 100 : value;
-      return `${pct.toFixed(1)}%`;
-    }
-    return String(value);
-  }
-  if (typeof value === "boolean") return value ? yesLabel : noLabel;
-  if (Array.isArray(value)) {
-    const primitives = value
-      .slice(0, 4)
-      .map((entry) =>
-        entry && typeof entry === "object"
-          ? formatRecordCompact(entry as Record<string, unknown>, yesLabel, noLabel)
-          : String(entry ?? ""),
-      )
-      .filter(Boolean);
-    const suffix = value.length > 4 ? ` (+${value.length - 4})` : "";
-    return primitives.length > 0 ? `${primitives.join(", ")}${suffix}` : "—";
-  }
-  if (typeof value === "object") {
-    return formatRecordCompact(value as Record<string, unknown>, yesLabel, noLabel);
-  }
-  return String(value);
-}
-
-function formatRecordCompact(
-  record: Record<string, unknown>,
-  yesLabel: string,
-  noLabel: string,
-): string {
-  // Handle diff-shaped objects ({ before, after } or { old, new }) cleanly
-  if ("before" in record && "after" in record) {
-    return `${String(record.before ?? "—")} → ${String(record.after ?? "—")}`;
-  }
-  if ("old" in record && "new" in record) {
-    return `${String(record.old ?? "—")} → ${String(record.new ?? "—")}`;
-  }
-  const entries = Object.entries(record).filter(
-    ([, v]) => v !== null && v !== undefined && v !== "",
-  );
-  if (entries.length === 0) return "—";
-  return entries
-    .slice(0, 4)
-    .map(([k, v]) => {
-      const val =
-        typeof v === "boolean"
-          ? v
-            ? yesLabel
-            : noLabel
-          : typeof v === "object"
-            ? Array.isArray(v)
-              ? `${v.length}`
-              : "…"
-            : String(v);
-      return `${k}: ${val}`;
-    })
-    .join(" · ");
-}
-
-function normalizeRiskValue(raw: unknown): ToneApprovalRiskLevel | null {
-  if (typeof raw !== "string") return null;
-  const v = raw.trim().toLowerCase();
-  if (v === "low" || v === "medium" || v === "high" || v === "critical") {
-    return v;
-  }
-  return null;
-}
-
-function inferRiskLevel(item: ApprovalItem): ToneApprovalRiskLevel {
-  const explicit =
-    normalizeRiskValue(item.risk_level) ??
-    normalizeRiskValue(item.context_summary?.risk_level) ??
-    normalizeRiskValue(item.context_summary?.risk);
-  if (explicit) return explicit;
-  if (item.kind === "tool_l3" || item.kind === "dev_work_publish" || item.kind === "git_write") {
-    return "high";
-  }
-  if (item.kind === "extract_import" || item.kind === "workflow_gate") return "medium";
-  return "medium";
-}
-
-function isBatchEligible(item: ApprovalItem): boolean {
-  if (item.status !== "pending") return false;
-  const risk = inferRiskLevel(item);
-  return risk === "low" || risk === "medium";
-}
-
-function isHighRiskLevel(risk: ToneApprovalRiskLevel): boolean {
-  return risk === "high" || risk === "critical";
-}
-
-function getStatusBadgeProps(
-  status: ApprovalStatus,
-  t: (key: TranslationKey) => string,
-): { label: string; tone: "success" | "neutral" | "warning" } {
-  switch (status) {
-    case "approved":
-      return { label: t("approvals.status.approved"), tone: "success" };
-    case "cancelled":
-      return { label: t("approvals.status.cancelled"), tone: "neutral" };
-    case "expired":
-      return { label: t("approvals.status.expired"), tone: "neutral" };
-    default:
-      return { label: t("approvals.status.rejected"), tone: "neutral" };
-  }
-}
+type StatusFilter = "pending" | "approved" | "rejected" | "expired" | "cancelled" | "all";
+type RiskFilter = "all" | "high_plus" | "medium" | "low";
+type SortMode = "sla_asc" | "risk_desc" | "created_desc";
 
 type PendingConfirmAction =
   | {
       kind: "single";
-      item: ApprovalItem;
+      item: EnrichedApprovalItem;
       cardTitle: string;
-      riskLevel: ToneApprovalRiskLevel;
+      riskLevel: ApprovalRiskTier;
       decision: "approved" | "rejected";
-      overrideNote?: string;
     }
   | {
       kind: "batch";
@@ -223,161 +91,189 @@ type PendingConfirmAction =
     }
   | {
       kind: "cancel";
-      item: ApprovalItem;
+      item: EnrichedApprovalItem;
       cardTitle: string;
     };
 
-type RetryIntent =
-  | { kind: "reload" }
-  | {
-      kind: "decide";
-      item: ApprovalItem;
-      decision: "approved" | "rejected";
-      overrideNote?: string;
-    }
-  | { kind: "batch"; decision: "approved" | "rejected"; ids: string[] }
-  | { kind: "cancel"; item: ApprovalItem };
+const EMPTY_COUNTS: ApprovalCountsSummary = {
+  pending: 0,
+  approved: 0,
+  rejected: 0,
+  expired: 0,
+  cancelled: 0,
+  total: 0,
+  expiring_soon: 0,
+  overdue: 0,
+};
 
 export function ApprovalsView({
   spaces,
+  selectedSpaceSlug,
+  currentUserId,
   onApprovalsChanged,
   onGoToTables,
   onNavigateUri,
   initialTargetId,
 }: ApprovalsViewProps) {
   const { locale, toneLocale, t } = useI18n();
-  const tOps = useOpsT();
+  const isZh = locale === "zh-CN";
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>(
     initialTargetId ? "all" : "pending",
   );
+  const [spaceFilter, setSpaceFilter] = useState<string>("all");
+  const [kindFilter, setKindFilter] = useState<string>("all");
+  const [riskFilter, setRiskFilter] = useState<RiskFilter>("all");
+  const [sortMode, setSortMode] = useState<SortMode>("sla_asc");
+  const [searchInput, setSearchInput] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState("");
+  const [limit, setLimit] = useState(50);
 
+  const [items, setItems] = useState<EnrichedApprovalItem[]>([]);
+  const [total, setTotal] = useState(0);
+  const [counts, setCounts] = useState<ApprovalCountsSummary>(EMPTY_COUNTS);
+  const [canDecide, setCanDecide] = useState(true);
+  const [stagedBatches, setStagedBatches] = useState<StagedBatchInboxItem[]>([]);
   const [impact, setImpact] = useState<ImpactSummaryResponse>({
     docs_processed: 0,
     exceptions_blocked: 0,
     approvals_decided: 0,
     estimated_hours_saved: 0,
   });
-  const [items, setItems] = useState<ApprovalItem[]>([]);
+
+  const [activeId, setActiveId] = useState<string | null>(initialTargetId ?? null);
+  const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
+  const [collabTarget, setCollabTarget] = useState<{
+    spaceSlug: string;
+    uri: string;
+    title: string;
+  } | null>(null);
+
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
   const [error, setError] = useState<string | null>(null);
-  const [retryIntent, setRetryIntent] = useState<RetryIntent | null>(null);
 
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [submittingId, setSubmittingId] = useState<string | null>(null);
   const [confirmAction, setConfirmAction] = useState<PendingConfirmAction | null>(null);
 
-  // Batch triage & keyboard focus state
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [batchNote, setBatchNote] = useState("");
   const [batchBusy, setBatchBusy] = useState(false);
-  const [focusedIndex, setFocusedIndex] = useState<number>(0);
+
   const cardRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
-  const queryKey = `${statusFilter}\0${refreshTick}`;
-  const loading = loadedKey !== queryKey;
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedQuery(searchInput.trim()), 200);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
 
-  const statusOptions = useMemo<ReadonlyArray<ToneSegmentedOption<StatusFilter>>>(
-    () => [
-      { value: "pending", label: t("approvals.filter.pending") },
-      { value: "approved", label: t("approvals.filter.approved") },
-      { value: "rejected", label: t("approvals.filter.rejected") },
-      { value: "all", label: t("approvals.filter.all") },
-    ],
-    [t],
-  );
+  const queryKey = `${statusFilter}\0${spaceFilter}\0${kindFilter}\0${riskFilter}\0${sortMode}\0${debouncedQuery}\0${limit}\0${refreshTick}`;
+  const loading = loadedKey !== queryKey;
 
   const triggerReload = useCallback(() => {
     setError(null);
-    setRetryIntent(null);
     setRefreshTick((tick) => tick + 1);
   }, []);
-
-  const tRef = useRef(t);
-  useEffect(() => {
-    tRef.current = t;
-  }, [t]);
 
   useEffect(() => {
     let active = true;
     const controller = new AbortController();
-    const key = `${statusFilter}\0${refreshTick}`;
     Promise.all([
-      api.listApprovals({
-        status: statusFilter === "all" ? "" : statusFilter,
+      apiGovOps.listApprovalsV2({
+        status: statusFilter,
+        spaceSlug: spaceFilter,
+        kind: kindFilter,
+        risk: riskFilter,
+        q: debouncedQuery,
+        sort: sortMode,
+        limit,
         signal: controller.signal,
       }),
-      api.getImpactSummary(7, { signal: controller.signal }).catch(() => ({
-        docs_processed: 0,
-        exceptions_blocked: 0,
-        approvals_decided: 0,
-        estimated_hours_saved: 0,
-      })),
+      apiGovOps.getApprovalInboxSummary(controller.signal).catch(() => null),
+      api.getImpactSummary(7, { signal: controller.signal }).catch(() => null),
     ])
-      .then(([approvalsList, impactData]) => {
+      .then(([listRes, inboxRes, impactRes]) => {
         if (!active) return;
-        setItems(approvalsList);
-        setImpact(impactData);
+        setItems(listRes.items);
+        setTotal(listRes.total);
+        setCounts(listRes.counts);
+        setCanDecide(listRes.can_decide);
+        if (inboxRes) setStagedBatches(inboxRes.staged_batches);
+        if (impactRes) setImpact(impactRes);
         setSelectedIds(new Set());
-        if (initialTargetId) {
-          const idx = approvalsList.findIndex((item) => item.id === initialTargetId);
-          setFocusedIndex(idx >= 0 ? idx : 0);
-        } else {
-          setFocusedIndex(0);
-        }
         setError(null);
-        setRetryIntent(null);
+
+        setActiveId((prev) => {
+          if (initialTargetId && listRes.items.some((x) => x.id === initialTargetId)) {
+            return initialTargetId;
+          }
+          if (prev && listRes.items.some((x) => x.id === prev)) return prev;
+          return listRes.items[0]?.id ?? null;
+        });
       })
       .catch((err: unknown) => {
         if (!active || isAbortError(err)) return;
-        setError(err instanceof Error ? err.message : tRef.current("approvals.loadFailed"));
-        setRetryIntent({ kind: "reload" });
+        setError(
+          err instanceof Error
+            ? err.message
+            : isZh
+              ? "加载审批列表失败"
+              : "Failed to load approvals",
+        );
       })
       .finally(() => {
-        if (active) setLoadedKey(key);
+        if (active) setLoadedKey(queryKey);
       });
     return () => {
       active = false;
       controller.abort();
     };
-  }, [initialTargetId, refreshTick, statusFilter]);
+  }, [
+    debouncedQuery,
+    initialTargetId,
+    isZh,
+    kindFilter,
+    limit,
+    queryKey,
+    riskFilter,
+    sortMode,
+    spaceFilter,
+    statusFilter,
+  ]);
 
-  const eligibleItems = useMemo(() => items.filter(isBatchEligible), [items]);
-  const pendingCount = useMemo(
-    () => items.filter((item) => item.status === "pending").length,
-    [items],
+  const activeItem = useMemo(
+    () => items.find((x) => x.id === activeId) ?? items[0] ?? null,
+    [activeId, items],
   );
-  const pendingDisplayCount =
-    statusFilter === "pending"
-      ? pendingCount
-      : typeof impact.pending_approvals === "number"
-        ? impact.pending_approvals
-        : pendingCount;
+  const activeIndex = useMemo(
+    () => (activeItem ? items.findIndex((x) => x.id === activeItem.id) : -1),
+    [activeItem, items],
+  );
+  const eligibleItems = useMemo(
+    () => items.filter((it) => isBatchSelectable(it, canDecide)),
+    [canDecide, items],
+  );
 
-  const resolveCardTitle = useCallback(
-    (item: ApprovalItem): string => {
+  const resolveTitle = useCallback(
+    (item: EnrichedApprovalItem) => {
       const ctx = item.context_summary ?? {};
-      const kindKey = KNOWN_KIND_KEYS[item.kind];
-      const kindLabel = kindKey ? t(kindKey) : item.kind;
       return (
         item.title ||
         (typeof ctx.title === "string" && ctx.title) ||
         (typeof ctx.summary === "string" && ctx.summary) ||
-        kindLabel
+        formatApprovalKind(item.kind, isZh)
       );
     },
-    [t],
+    [isZh],
   );
 
   const handleDecide = useCallback(
-    async (item: ApprovalItem, decision: "approved" | "rejected", overrideNote?: string) => {
+    async (item: EnrichedApprovalItem, decision: "approved" | "rejected") => {
       if (submittingId || batchBusy) return;
       setSubmittingId(item.id);
       setError(null);
-      setRetryIntent(null);
-      const note = (overrideNote ?? notes[item.id] ?? "").trim();
-
+      const note = (notes[item.id] ?? "").trim();
       try {
         const updated = await api.decideApproval(item.id, { decision, note });
         setItems((prev) =>
@@ -385,10 +281,11 @@ export function ApprovalsView({
             row.id === item.id
               ? {
                   ...row,
-                  ...updated,
-                  status: updated.status || decision,
+                  status: (updated.status as EnrichedApprovalItem["status"]) || decision,
                   decision_note: updated.decision_note ?? note,
                   decided_at: updated.decided_at ?? new Date().toISOString(),
+                  can_decide: false,
+                  can_cancel: false,
                 }
               : row,
           ),
@@ -405,47 +302,58 @@ export function ApprovalsView({
           return next;
         });
         toneToast.success(
-          decision === "approved" ? t("approvals.approvedToast") : t("approvals.rejectedToast"),
+          decision === "approved"
+            ? isZh
+              ? "已批准放行"
+              : "Approval granted"
+            : isZh
+              ? "已拒绝拦截"
+              : "Request rejected",
         );
         onApprovalsChanged?.();
-        api
-          .getImpactSummary(7)
-          .then((nextImpact) => setImpact(nextImpact))
-          .catch(() => {});
+        setRefreshTick((n) => n + 1);
       } catch (err) {
         if (err instanceof ApiError && err.status === 409) {
-          toneToast.warning(t("approvals.conflictToast"));
+          toneToast.warning(
+            isZh
+              ? "该审批已被其他人处理，列表已刷新"
+              : "Already decided by someone else; refreshed",
+          );
           triggerReload();
           onApprovalsChanged?.();
         } else {
-          setError(err instanceof Error ? err.message : t("approvals.decideFailed"));
-          setRetryIntent({ kind: "decide", item, decision, overrideNote });
+          setError(
+            err instanceof Error
+              ? err.message
+              : isZh
+                ? "审批提交失败"
+                : "Failed to submit decision",
+          );
         }
       } finally {
         setSubmittingId(null);
       }
     },
-    [batchBusy, notes, onApprovalsChanged, submittingId, t, triggerReload],
+    [batchBusy, isZh, notes, onApprovalsChanged, submittingId, triggerReload],
   );
 
   const requestDecide = useCallback(
-    (item: ApprovalItem, decision: "approved" | "rejected", overrideNote?: string) => {
+    (item: EnrichedApprovalItem, decision: "approved" | "rejected") => {
       if (submittingId || batchBusy) return;
-      const riskLevel = inferRiskLevel(item);
-      if (isHighRiskLevel(riskLevel)) {
+      const riskLevel = resolveApprovalRisk(item);
+      if (isHighRiskTier(riskLevel)) {
         setConfirmAction({
           kind: "single",
           item,
-          cardTitle: resolveCardTitle(item),
+          cardTitle: resolveTitle(item),
           riskLevel,
           decision,
-          overrideNote,
         });
         return;
       }
-      void handleDecide(item, decision, overrideNote);
+      void handleDecide(item, decision);
     },
-    [batchBusy, handleDecide, resolveCardTitle, submittingId],
+    [batchBusy, handleDecide, resolveTitle, submittingId],
   );
 
   const handleBatchDecide = useCallback(
@@ -454,125 +362,79 @@ export function ApprovalsView({
       if (ids.length === 0 || batchBusy) return;
       setBatchBusy(true);
       setError(null);
-      setRetryIntent(null);
       try {
         const res = await apiOps.batchDecideApprovals({
           ids,
           decision,
           note: batchNote.trim() || undefined,
         });
-        const succeededSet = new Set(res.succeeded);
-        const now = new Date().toISOString();
-        setItems((prev) =>
-          prev.map((row) =>
-            succeededSet.has(row.id)
-              ? {
-                  ...row,
-                  status: decision,
-                  decision_note: batchNote.trim() || row.decision_note,
-                  decided_at: now,
-                }
-              : row,
-          ),
-        );
         if (res.failed.length === 0) {
           setSelectedIds(new Set());
           setBatchNote("");
-          toneToast.success(tOps("ops.approvals.batchDoneToast", { count: res.succeeded.length }));
+          toneToast.success(
+            isZh
+              ? `已批量处理 ${res.succeeded.length} 项审批`
+              : `Processed ${res.succeeded.length} approvals`,
+          );
         } else {
-          const failedIds = res.failed.map((entry) => entry.id);
-          setSelectedIds(new Set(failedIds));
+          setSelectedIds(new Set(res.failed.map((f) => f.id)));
           const firstReason = res.failed[0]?.error;
-          const partialMsg = tOps("ops.approvals.batchPartialToast", {
-            succeeded: res.succeeded.length,
-            failed: res.failed.length,
-          });
-          toneToast.warning(partialMsg);
-          setError(firstReason ? `${partialMsg}：${firstReason}` : partialMsg);
-          setRetryIntent({ kind: "batch", decision, ids: failedIds });
+          const msg = isZh
+            ? `成功 ${res.succeeded.length} 项，失败 ${res.failed.length} 项${firstReason ? `：${firstReason}` : ""}`
+            : `${res.succeeded.length} succeeded, ${res.failed.length} failed${firstReason ? `: ${firstReason}` : ""}`;
+          toneToast.warning(msg);
+          setError(msg);
         }
         onApprovalsChanged?.();
-        api
-          .getImpactSummary(7)
-          .then((nextImpact) => setImpact(nextImpact))
-          .catch(() => {});
+        setRefreshTick((n) => n + 1);
       } catch (err) {
-        setError(err instanceof Error ? err.message : t("approvals.decideFailed"));
-        setRetryIntent({ kind: "batch", decision, ids });
+        setError(
+          err instanceof Error ? err.message : isZh ? "批量处理失败" : "Batch decision failed",
+        );
       } finally {
         setBatchBusy(false);
       }
     },
-    [batchBusy, batchNote, onApprovalsChanged, selectedIds, t, tOps],
+    [batchBusy, batchNote, isZh, onApprovalsChanged, selectedIds],
   );
 
-  const handleCancelApproval = useCallback(
-    async (item: ApprovalItem) => {
+  const handleCancel = useCallback(
+    async (item: EnrichedApprovalItem) => {
       if (submittingId || batchBusy) return;
       setSubmittingId(item.id);
       setError(null);
-      setRetryIntent(null);
       try {
-        const updated = await apiOps.cancelApproval(item.id);
-        setItems((prev) =>
-          prev.map((row) =>
-            row.id === item.id
-              ? {
-                  ...row,
-                  ...updated,
-                  status: updated.status || "cancelled",
-                }
-              : row,
-          ),
-        );
-        setSelectedIds((prev) => {
-          if (!prev.has(item.id)) return prev;
-          const next = new Set(prev);
-          next.delete(item.id);
-          return next;
-        });
-        toneToast.success(tOps("ops.approvals.cancelledToast"));
+        await apiOps.cancelApproval(item.id);
+        toneToast.success(isZh ? "审批申请已撤销" : "Approval request cancelled");
         onApprovalsChanged?.();
+        setRefreshTick((n) => n + 1);
       } catch (err) {
-        setError(err instanceof Error ? err.message : t("approvals.decideFailed"));
-        setRetryIntent({ kind: "cancel", item });
+        setError(
+          err instanceof Error ? err.message : isZh ? "撤销失败" : "Failed to cancel request",
+        );
       } finally {
         setSubmittingId(null);
       }
     },
-    [batchBusy, onApprovalsChanged, submittingId, t, tOps],
+    [batchBusy, isZh, onApprovalsChanged, submittingId],
   );
-
-  const handleExecuteRetry = useCallback(() => {
-    if (!retryIntent) return;
-    if (retryIntent.kind === "reload") {
-      triggerReload();
-    } else if (retryIntent.kind === "decide") {
-      void handleDecide(retryIntent.item, retryIntent.decision, retryIntent.overrideNote);
-    } else if (retryIntent.kind === "batch") {
-      void handleBatchDecide(retryIntent.decision, retryIntent.ids);
-    } else {
-      void handleCancelApproval(retryIntent.item);
-    }
-  }, [handleBatchDecide, handleCancelApproval, handleDecide, retryIntent, triggerReload]);
 
   const handleConfirmPendingAction = useCallback(async () => {
     if (!confirmAction) return;
     const action = confirmAction;
     if (action.kind === "single") {
-      await handleDecide(action.item, action.decision, action.overrideNote);
+      await handleDecide(action.item, action.decision);
     } else if (action.kind === "batch") {
       await handleBatchDecide(action.decision, action.ids);
     } else {
-      await handleCancelApproval(action.item);
+      await handleCancel(action.item);
     }
     setConfirmAction(null);
-  }, [confirmAction, handleBatchDecide, handleCancelApproval, handleDecide]);
+  }, [confirmAction, handleBatchDecide, handleCancel, handleDecide]);
 
-  // Keyboard triage: j/k navigate, a approve, r reject (guarded against inputs, IME, and modals)
+  // Keyboard triage: j/k navigate, a approve, r reject, space toggle batch select
   useEffect(() => {
     if (items.length === 0) return;
-
     function onKeyDown(e: KeyboardEvent) {
       if (e.metaKey || e.ctrlKey || e.altKey || isImeComposing(e)) return;
       if (isToneEditableTarget(e.target)) return;
@@ -581,166 +443,166 @@ export function ApprovalsView({
       const key = e.key.toLowerCase();
       if (key === "j" || e.key === "ArrowDown") {
         e.preventDefault();
-        setFocusedIndex((prev) => {
-          const next = Math.min(items.length - 1, prev + 1);
-          const targetId = items[next]?.id;
-          if (targetId) cardRefs.current[targetId]?.scrollIntoView({ block: "nearest" });
-          return next;
-        });
+        const nextIdx = Math.min(items.length - 1, Math.max(0, activeIndex + 1));
+        const nextItem = items[nextIdx];
+        if (nextItem) {
+          setActiveId(nextItem.id);
+          cardRefs.current[nextItem.id]?.scrollIntoView({ block: "nearest" });
+        }
       } else if (key === "k" || e.key === "ArrowUp") {
         e.preventDefault();
-        setFocusedIndex((prev) => {
-          const next = Math.max(0, prev - 1);
-          const targetId = items[next]?.id;
-          if (targetId) cardRefs.current[targetId]?.scrollIntoView({ block: "nearest" });
+        const prevIdx = Math.max(0, activeIndex - 1);
+        const prevItem = items[prevIdx];
+        if (prevItem) {
+          setActiveId(prevItem.id);
+          cardRefs.current[prevItem.id]?.scrollIntoView({ block: "nearest" });
+        }
+      } else if (key === "a" && activeItem && activeItem.status === "pending" && canDecide) {
+        e.preventDefault();
+        requestDecide(activeItem, "approved");
+      } else if (key === "r" && activeItem && activeItem.status === "pending" && canDecide) {
+        e.preventDefault();
+        requestDecide(activeItem, "rejected");
+      } else if (e.key === " " && activeItem && isBatchSelectable(activeItem, canDecide)) {
+        e.preventDefault();
+        setSelectedIds((prev) => {
+          const next = new Set(prev);
+          if (next.has(activeItem.id)) next.delete(activeItem.id);
+          else next.add(activeItem.id);
           return next;
         });
-      } else if (key === "a") {
-        const current = items[focusedIndex];
-        if (current && current.status === "pending") {
-          e.preventDefault();
-          requestDecide(current, "approved");
-        }
-      } else if (key === "r") {
-        const current = items[focusedIndex];
-        if (current && current.status === "pending") {
-          e.preventDefault();
-          requestDecide(current, "rejected");
-        }
       }
     }
-
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [confirmAction, focusedIndex, items, requestDecide]);
+  }, [activeIndex, activeItem, canDecide, confirmAction, items, requestDecide]);
 
-  function toggleSelectItem(id: string, checked: boolean) {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (checked) next.add(id);
-      else next.delete(id);
-      return next;
-    });
-  }
+  const statusOptions = useMemo<ReadonlyArray<ToneSegmentedOption<StatusFilter>>>(
+    () => [
+      {
+        value: "pending",
+        label: `${isZh ? "待拍板" : "Pending"}${counts.pending > 0 ? ` (${counts.pending})` : ""}`,
+      },
+      { value: "approved", label: isZh ? "已批准" : "Approved" },
+      { value: "rejected", label: isZh ? "已拒绝" : "Rejected" },
+      { value: "expired", label: isZh ? "已过期" : "Expired" },
+      { value: "cancelled", label: isZh ? "已撤销" : "Cancelled" },
+      { value: "all", label: isZh ? "全部" : "All" },
+    ],
+    [counts.pending, isZh],
+  );
 
-  function toggleSelectAllEligible() {
-    if (selectedIds.size === eligibleItems.length && eligibleItems.length > 0) {
-      setSelectedIds(new Set());
-    } else {
-      setSelectedIds(new Set(eligibleItems.map((item) => item.id)));
-    }
-  }
+  const spaceOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
+    () => [
+      { value: "all", label: isZh ? "全部空间" : "All Spaces" },
+      ...spaces.map((sp) => ({ value: sp.slug, label: sp.name })),
+    ],
+    [isZh, spaces],
+  );
 
-  const yesLabel = tOps("ops.approvals.boolYes");
-  const noLabel = tOps("ops.approvals.boolNo");
-  const retryLabel = t("common.retry");
-  const showErrorEmptyState = Boolean(!loading && error && items.length === 0);
+  const kindOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
+    () => [
+      { value: "all", label: isZh ? "全部类型" : "All Types" },
+      { value: "tool_l3", label: isZh ? "高权限工具执行" : "L3 Tool Action" },
+      { value: "workflow_gate", label: isZh ? "自动流程审批门" : "Workflow Gate" },
+      { value: "extract_import", label: isZh ? "AI 提取入表" : "Extract & Import" },
+      { value: "dev_work_publish", label: isZh ? "应用发布上线" : "App Publish" },
+      { value: "git_write", label: isZh ? "代码仓写入" : "Git Write" },
+    ],
+    [isZh],
+  );
+
+  const riskOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
+    () => [
+      { value: "all", label: isZh ? "全部风险" : "All Risk" },
+      { value: "high_plus", label: isZh ? "高危 / 极高" : "High / Critical" },
+      { value: "medium", label: isZh ? "中风险" : "Medium" },
+      { value: "low", label: isZh ? "低风险" : "Low" },
+    ],
+    [isZh],
+  );
+
+  const sortOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
+    () => [
+      { value: "sla_asc", label: isZh ? "按截止时间优先" : "Soonest SLA" },
+      { value: "risk_desc", label: isZh ? "按风险等级优先" : "Highest Risk" },
+      { value: "created_desc", label: isZh ? "按最新发起" : "Newest First" },
+    ],
+    [isZh],
+  );
+
   const confirmBusy = Boolean(submittingId || batchBusy);
+  const slideDiffPreview = useMemo(() => {
+    if (confirmAction?.kind !== "single") return [];
+    return extractApprovalDiffEntries(confirmAction.item, isZh).slice(0, 4);
+  }, [confirmAction, isZh]);
 
-  const confirmDialogProps = useMemo(() => {
-    if (!confirmAction) return null;
-    if (confirmAction.kind === "single") {
-      const isApprove = confirmAction.decision === "approved";
-      const isCritical = confirmAction.riskLevel === "critical";
-      const noteText = (confirmAction.overrideNote ?? notes[confirmAction.item.id] ?? "").trim();
-      const noteSuffix = noteText ? t("approvals.confirm.noteSuffix", { note: noteText }) : "";
-      return {
-        title: isApprove
-          ? isCritical
-            ? t("approvals.confirm.approveCriticalTitle")
-            : t("approvals.confirm.approveHighTitle")
-          : isCritical
-            ? t("approvals.confirm.rejectCriticalTitle")
-            : t("approvals.confirm.rejectHighTitle"),
-        message: isApprove
-          ? t("approvals.confirm.approveSingleMsg", {
-              title: confirmAction.cardTitle,
-              note: noteSuffix,
-            })
-          : t("approvals.confirm.rejectSingleMsg", {
-              title: confirmAction.cardTitle,
-              note: noteSuffix,
-            }),
-        confirmLabel: isApprove ? t("approvals.approve") : t("approvals.reject"),
-        destructive: !isApprove || isCritical,
-      };
-    }
-    if (confirmAction.kind === "batch") {
-      const isApprove = confirmAction.decision === "approved";
-      const count = confirmAction.ids.length;
-      const noteSuffix = batchNote.trim()
-        ? t("approvals.confirm.batchNoteSuffix", { note: batchNote.trim() })
-        : "";
-      return {
-        title: isApprove
-          ? t("approvals.confirm.batchApproveTitle", { count })
-          : t("approvals.confirm.batchRejectTitle", { count }),
-        message: isApprove
-          ? t("approvals.confirm.batchApproveMsg", { count, note: noteSuffix })
-          : t("approvals.confirm.batchRejectMsg", { count, note: noteSuffix }),
-        confirmLabel: isApprove
-          ? tOps("ops.approvals.batchApprove")
-          : tOps("ops.approvals.batchReject"),
-        destructive: !isApprove,
-      };
-    }
-    return {
-      title: t("approvals.confirm.cancelTitle"),
-      message: t("approvals.confirm.cancelMsg", { title: confirmAction.cardTitle }),
-      confirmLabel: tOps("ops.approvals.cancelBtn"),
-      destructive: true,
-    };
-  }, [batchNote, confirmAction, notes, t, tOps]);
+  const urgentCount = counts.expiring_soon + counts.overdue;
 
   return (
-    <div className={toneCn("space-y-5", selectedIds.size > 0 && "pb-20")}>
+    <div className={toneCn("min-w-0 space-y-4 overflow-x-clip", selectedIds.size > 0 && "pb-24")}>
       <TonePageHeader
         title={t("approvals.title")}
         status={
-          pendingDisplayCount > 0 ? (
-            <ToneBadge tone="warning" className="tone-tabular">
-              {pendingDisplayCount}
-            </ToneBadge>
-          ) : undefined
+          <div className="flex flex-wrap items-center gap-1.5">
+            {counts.pending > 0 && (
+              <ToneBadge tone="warning" className="tone-tabular">
+                {counts.pending}
+              </ToneBadge>
+            )}
+            {urgentCount > 0 && (
+              <ToneBadge tone="destructive" className="tone-tabular">
+                {isZh ? `${urgentCount} 项临期` : `${urgentCount} due soon`}
+              </ToneBadge>
+            )}
+          </div>
         }
-        meta={tOps("ops.approvals.summaryLine", {
-          pending: pendingDisplayCount,
-          decided: impact.approvals_decided,
-          days: 7,
-        })}
+        meta={
+          isZh
+            ? `待拍板 ${counts.pending} · 近 7 天已处理 ${impact.approvals_decided} 项${stagedBatches.length > 0 ? ` · 待确认 AI 暂存批次 ${stagedBatches.length}` : ""}`
+            : `${counts.pending} pending · ${impact.approvals_decided} decided (7d)${stagedBatches.length > 0 ? ` · ${stagedBatches.length} staged batches` : ""}`
+        }
         actions={
-          <>
+          <div className="flex flex-wrap items-center gap-2">
             {items.length > 0 && (
-              <div className="hidden items-center gap-1.5 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)] lg:flex">
+              <div className="hidden items-center gap-1.5 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)] xl:flex">
                 <ToneKbd>J</ToneKbd>
                 <ToneKbd>K</ToneKbd>
-                <span>{tOps("ops.approvals.kbdNavigate")}</span>
-                {pendingCount > 0 && (
+                <span>{isZh ? "切换" : "Move"}</span>
+                {canDecide && counts.pending > 0 && (
                   <>
                     <span aria-hidden="true">·</span>
                     <ToneKbd>A</ToneKbd>
-                    <span>{tOps("ops.approvals.kbdApprove")}</span>
+                    <span>{isZh ? "批准" : "Approve"}</span>
                     <span aria-hidden="true">·</span>
                     <ToneKbd>R</ToneKbd>
-                    <span>{tOps("ops.approvals.kbdReject")}</span>
+                    <span>{isZh ? "拒绝" : "Reject"}</span>
                   </>
                 )}
               </div>
             )}
-
             {eligibleItems.length > 1 && (
               <ToneButton
                 variant="secondary"
                 size="sm"
                 className="tone-tabular"
-                onClick={toggleSelectAllEligible}
+                onClick={() => {
+                  if (selectedIds.size === eligibleItems.length) {
+                    setSelectedIds(new Set());
+                  } else {
+                    setSelectedIds(new Set(eligibleItems.map((i) => i.id)));
+                  }
+                }}
               >
                 {selectedIds.size === eligibleItems.length
-                  ? tOps("ops.approvals.clearSelection")
-                  : tOps("ops.approvals.selectEligible", { count: eligibleItems.length })}
+                  ? isZh
+                    ? "取消全选"
+                    : "Clear"
+                  : isZh
+                    ? `批量勾选 (${eligibleItems.length})`
+                    : `Select Eligible (${eligibleItems.length})`}
               </ToneButton>
             )}
-
             <ToneTooltip content={t("common.refresh")}>
               <ToneButton
                 variant="ghost"
@@ -758,102 +620,206 @@ export function ApprovalsView({
                 />
               </ToneButton>
             </ToneTooltip>
-          </>
+          </div>
         }
       />
 
-      {/* Flat Filter Strip */}
-      <div className="flex flex-wrap items-center gap-3">
-        <ToneSegmentedControl
-          size="sm"
-          options={statusOptions}
-          value={statusFilter}
-          onChange={setStatusFilter}
-          aria-label={t("approvals.title")}
-        />
+      {/* Unified Staged Batches Strip (Links 100x Tables AI Diff Staging into Approvals Inbox) */}
+      {stagedBatches.length > 0 && (
+        <div className="rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] p-3">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink-secondary)]">
+              <Layers
+                className="h-3.5 w-3.5 text-[var(--tone-ink-muted)]"
+                strokeWidth={TONE_ICON_STROKE}
+                absoluteStrokeWidth
+              />
+              <span>
+                {isZh
+                  ? `业务表 AI 暂存批次待确认 (${stagedBatches.length})`
+                  : `Pending Table AI Staged Batches (${stagedBatches.length})`}
+              </span>
+            </div>
+          </div>
+          <div className="flex gap-2 overflow-x-auto pb-0.5">
+            {stagedBatches.slice(0, 6).map((batch) => (
+              <ToneButton
+                key={batch.id}
+                variant="secondary"
+                size="xs"
+                className="shrink-0 gap-1.5 font-normal"
+                onClick={() => {
+                  if (onNavigateUri) onNavigateUri(batch.uri);
+                  else onGoToTables?.();
+                }}
+              >
+                <Table2
+                  className="h-3.5 w-3.5 text-[var(--tone-ink-muted)]"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+                <span className="max-w-[140px] truncate font-medium text-[var(--tone-ink)]">
+                  {batch.table_name}
+                </span>
+                <ToneBadge tone="warning" className="tone-tabular">
+                  {isZh ? `${batch.row_count} 行` : `${batch.row_count} rows`}
+                </ToneBadge>
+                <ArrowRight
+                  className="h-3 w-3 text-[var(--tone-ink-muted)]"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+              </ToneButton>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Filter Bar (Horizontally scrollable status strip on mobile + multi-dimensional filters) */}
+      <div className="space-y-2.5">
+        <div className="-mx-1 overflow-x-auto px-1 pb-0.5">
+          <ToneSegmentedControl
+            size="sm"
+            options={statusOptions}
+            value={statusFilter}
+            onChange={(val) => {
+              setStatusFilter(val);
+              setLimit(50);
+            }}
+            aria-label={t("approvals.title")}
+            className="w-max"
+          />
+        </div>
+
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
+          <div className="sm:col-span-2 lg:col-span-2">
+            <ToneInput
+              size="sm"
+              clearable
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              onClear={() => setSearchInput("")}
+              placeholder={
+                isZh
+                  ? "搜索审批标题、原因、发起人或空间…"
+                  : "Search title, reason, requester, or space…"
+              }
+              aria-label={isZh ? "搜索审批" : "Search approvals"}
+              leadingIcon={
+                <Search
+                  className="h-3.5 w-3.5"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+              }
+            />
+          </div>
+          <ToneSelect
+            size="sm"
+            value={spaceFilter}
+            onValueChange={setSpaceFilter}
+            options={spaceOptions}
+            aria-label={isZh ? "按空间筛选" : "Filter by space"}
+          />
+          <ToneSelect
+            size="sm"
+            value={kindFilter}
+            onValueChange={setKindFilter}
+            options={kindOptions}
+            aria-label={isZh ? "按类型筛选" : "Filter by type"}
+          />
+          <div className="grid grid-cols-2 gap-2">
+            <ToneSelect
+              size="sm"
+              value={riskFilter}
+              onValueChange={(v) => setRiskFilter(v as RiskFilter)}
+              options={riskOptions}
+              aria-label={isZh ? "按风险筛选" : "Filter by risk"}
+            />
+            <ToneSelect
+              size="sm"
+              value={sortMode}
+              onValueChange={(v) => setSortMode(v as SortMode)}
+              options={sortOptions}
+              aria-label={isZh ? "排序方式" : "Sort order"}
+            />
+          </div>
+        </div>
       </div>
 
-      {error && !showErrorEmptyState && (
+      {error && (
         <ToneAlert
           tone="destructive"
           dismissible
-          onDismiss={() => {
-            setError(null);
-            setRetryIntent(null);
-          }}
+          onDismiss={() => setError(null)}
           action={
-            retryIntent ? (
-              <ToneButton variant="secondary" size="xs" onClick={handleExecuteRetry}>
-                {retryLabel}
-              </ToneButton>
-            ) : undefined
+            <ToneButton variant="secondary" size="xs" onClick={triggerReload}>
+              {t("common.retry")}
+            </ToneButton>
           }
         >
           {error}
         </ToneAlert>
       )}
 
-      {/* Approvals List */}
-      {loading ? (
-        <div className="grid items-start gap-3 xl:grid-cols-2">
-          {[0, 1, 2, 3].map((idx) => (
-            <ToneCard key={idx} className="space-y-4 p-5">
-              <div className="flex items-center justify-between gap-3">
-                <ToneSkeleton className="h-4 w-48" />
-                <ToneSkeleton className="h-5 w-16" rounded="full" />
-              </div>
-              <ToneSkeleton variant="text" lines={3} />
-              <div className="flex items-center justify-end gap-2 pt-1">
-                <ToneSkeleton className="h-8 w-20" />
-                <ToneSkeleton className="h-8 w-20" />
-              </div>
-            </ToneCard>
-          ))}
-        </div>
-      ) : showErrorEmptyState ? (
-        <div className="pt-8">
-          <ToneEmptyState
-            illustration="error"
-            title={t("approvals.loadFailed")}
-            description={error ?? undefined}
-            action={
-              <ToneButton variant="primary" size="sm" onClick={triggerReload}>
-                <RefreshCw
-                  aria-hidden="true"
-                  className="h-3.5 w-3.5"
-                  strokeWidth={TONE_ICON_STROKE}
-                  absoluteStrokeWidth
-                />
-                {retryLabel}
-              </ToneButton>
-            }
-          />
+      {/* Main Split Triage Workbench (Desktop) + Responsive Single Column + Sheet (Mobile) */}
+      {loading && items.length === 0 ? (
+        <div className="grid gap-4 lg:grid-cols-[360px_minmax(0,1fr)]">
+          <div className="space-y-2.5">
+            {[0, 1, 2, 3].map((i) => (
+              <ToneCard key={i} className="space-y-2.5 p-3.5">
+                <ToneSkeleton className="h-4 w-3/4" />
+                <ToneSkeleton className="h-3 w-1/2" />
+              </ToneCard>
+            ))}
+          </div>
+          <ToneCard className="hidden space-y-4 p-5 lg:block">
+            <ToneSkeleton className="h-5 w-1/2" />
+            <ToneSkeleton variant="text" lines={5} />
+          </ToneCard>
         </div>
       ) : items.length === 0 ? (
-        <div className="pt-8">
+        <div className="pt-6">
           <ToneEmptyState
             illustration="empty"
             title={
-              statusFilter === "pending" ? t("approvals.emptyTitle") : t("approvals.emptyAllTitle")
+              statusFilter === "pending"
+                ? isZh
+                  ? "暂无待你拍板的事项"
+                  : "All caught up — no pending approvals"
+                : isZh
+                  ? "当前筛选条件下没有审批记录"
+                  : "No matching approval requests"
             }
-            description={t("approvals.emptyDesc")}
+            description={
+              isZh
+                ? "AI 员工触发高权限工具、流程审批门或发布上线时，会自动汇总到这里。"
+                : "High-risk AI tool actions, workflow gates, and publish requests will appear here."
+            }
             action={
               <div className="flex flex-wrap items-center justify-center gap-2">
-                {statusFilter !== "pending" && (
+                {(statusFilter !== "pending" ||
+                  spaceFilter !== "all" ||
+                  kindFilter !== "all" ||
+                  riskFilter !== "all" ||
+                  debouncedQuery !== "") && (
                   <ToneButton
                     variant="secondary"
                     size="sm"
                     onClick={() => {
                       setStatusFilter("pending");
+                      setSpaceFilter("all");
+                      setKindFilter("all");
+                      setRiskFilter("all");
+                      setSearchInput("");
                     }}
                   >
-                    {t("approvals.viewPending")}
+                    {isZh ? "重置筛选" : "Reset Filters"}
                   </ToneButton>
                 )}
                 {onGoToTables && (
                   <ToneButton variant="secondary" size="sm" onClick={onGoToTables}>
                     <Table2
-                      aria-hidden="true"
                       className="h-3.5 w-3.5"
                       strokeWidth={TONE_ICON_STROKE}
                       absoluteStrokeWidth
@@ -866,507 +832,288 @@ export function ApprovalsView({
           />
         </div>
       ) : (
-        <ToneAnimatedList className="grid items-start gap-3.5 xl:grid-cols-2">
-          {items.map((item, idx) => {
-            const ctx = item.context_summary ?? {};
-            const kindKey = KNOWN_KIND_KEYS[item.kind];
-            const kindLabel = kindKey ? t(kindKey) : item.kind;
-            const riskLevel = inferRiskLevel(item);
-            const isHighRisk = isHighRiskLevel(riskLevel);
-            const eligible = isBatchEligible(item);
-            const isFocused = idx === focusedIndex && items.length > 1;
-            const isPending = item.status === "pending";
+        <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[360px_minmax(0,1fr)]">
+          {/* Left Queue Column */}
+          <div className="min-w-0 space-y-2.5">
+            {items.map((item) => {
+              const title = resolveTitle(item);
+              const risk = resolveApprovalRisk(item);
+              const isHigh = isHighRiskTier(risk);
+              const eligible = isBatchSelectable(item, canDecide);
+              const selected = activeItem?.id === item.id;
+              const sla = formatSLACountdown(item, isZh);
 
-            const cardTitle =
-              item.title ||
-              (typeof ctx.title === "string" && ctx.title) ||
-              (typeof ctx.summary === "string" && ctx.summary) ||
-              kindLabel;
+              const riskTone =
+                risk === "high" || risk === "critical"
+                  ? "destructive"
+                  : risk === "medium"
+                    ? "warning"
+                    : "neutral";
+              const riskShort = {
+                low: isZh ? "低" : "Low",
+                medium: isZh ? "中" : "Med",
+                high: isZh ? "高" : "High",
+                critical: isZh ? "极高" : "Crit",
+              }[risk];
 
-            const effectiveSpace = item.space_slug || spaces[0]?.slug || "org-all";
-            const pickCtxStr = (key: string): string =>
-              typeof ctx[key] === "string" ? ctx[key].trim() : "";
-
-            const sourceUri = pickCtxStr("source_uri");
-            const evidenceUri = pickCtxStr("evidence_uri");
-            const tableSlug = pickCtxStr("table_slug");
-            const workflowId = pickCtxStr("workflow_id");
-            const conversationId =
-              (typeof item.conversation_id === "string" && item.conversation_id.trim()) ||
-              pickCtxStr("conversation_id");
-            const projectId = pickCtxStr("project_id");
-            const meetingId = pickCtxStr("meeting_id");
-
-            const riskConfig = {
-              low: {
-                label: t("approvals.risk.low"),
-                badgeTone: "neutral" as const,
-                iconColor: "text-[var(--tone-ink-secondary)]",
-                borderClass: "",
-              },
-              medium: {
-                label: t("approvals.risk.medium"),
-                badgeTone: "warning" as const,
-                iconColor: "text-[var(--tone-warning)]",
-                borderClass: "",
-              },
-              high: {
-                label: t("approvals.risk.high"),
-                badgeTone: "destructive" as const,
-                iconColor: "text-[var(--tone-danger)]",
-                borderClass: "border-[var(--tone-danger-border)]",
-              },
-              critical: {
-                label: t("approvals.risk.critical"),
-                badgeTone: "destructive" as const,
-                iconColor: "text-[var(--tone-danger)]",
-                borderClass: "border-[var(--tone-danger-border)]",
-              },
-            }[riskLevel];
-
-            const metaParts: string[] = [];
-            if (kindLabel) metaParts.push(kindLabel);
-            if (item.space_slug) metaParts.push(item.space_slug);
-            if (item.created_at) {
-              try {
-                metaParts.push(
-                  new Intl.DateTimeFormat(locale, {
-                    dateStyle: "medium",
-                    timeStyle: "short",
-                  }).format(new Date(item.created_at)),
-                );
-              } catch {
-                metaParts.push(item.created_at);
-              }
-            }
-
-            // Build clickable cross-module source links (deduplicated by URI)
-            const contextLinks: Array<{
-              key: string;
-              label: string;
-              uri: string;
-              kind: "uri" | "table" | "workflow" | "conversation" | "project" | "meeting";
-            }> = [];
-            const seenLinkUris = new Set<string>();
-            const pushLink = (
-              key: string,
-              label: string,
-              uri: string,
-              kind: "uri" | "table" | "workflow" | "conversation" | "project" | "meeting",
-            ) => {
-              const norm = uri.trim();
-              if (!norm || seenLinkUris.has(norm)) return;
-              seenLinkUris.add(norm);
-              contextLinks.push({ key, label, uri: norm, kind });
-            };
-
-            if (sourceUri && sourceUri.startsWith("fdb://")) {
-              pushLink("source", formatFdbUriLabel(sourceUri), sourceUri, "uri");
-            }
-            if (evidenceUri && evidenceUri.startsWith("fdb://")) {
-              pushLink("evidence", formatFdbUriLabel(evidenceUri), evidenceUri, "uri");
-            }
-            if (tableSlug) {
-              pushLink(
-                "table",
-                tableSlug,
-                buildFdbUri({ spaceSlug: effectiveSpace, kind: "table", target: tableSlug }),
-                "table",
-              );
-            }
-            if (workflowId) {
-              pushLink(
-                "workflow",
-                t("approvals.jump.workflow"),
-                buildFdbUri({ spaceSlug: effectiveSpace, kind: "workflow", target: workflowId }),
-                "workflow",
-              );
-            }
-            if (conversationId) {
-              pushLink(
-                "conversation",
-                t("approvals.jump.conversation"),
-                buildFdbUri({
-                  spaceSlug: effectiveSpace,
-                  kind: "conversation",
-                  target: conversationId,
-                }),
-                "conversation",
-              );
-            }
-            if (projectId) {
-              pushLink(
-                "project",
-                t("approvals.jump.project"),
-                buildFdbUri({ spaceSlug: effectiveSpace, kind: "project", target: projectId }),
-                "project",
-              );
-            }
-            if (meetingId) {
-              pushLink(
-                "meeting",
-                t("approvals.jump.meeting"),
-                buildFdbUri({ spaceSlug: effectiveSpace, kind: "meeting", target: meetingId }),
-                "meeting",
-              );
-            }
-
-            const hiddenKeys = new Set([
-              "title",
-              "risk_level",
-              "risk",
-              "source_uri",
-              "table_slug",
-              "workflow_id",
-              "conversation_id",
-              "project_id",
-              "meeting_id",
-            ]);
-
-            const parameterRows = Object.entries(ctx)
-              .filter(
-                ([k, v]) =>
-                  !hiddenKeys.has(k) &&
-                  v !== null &&
-                  v !== undefined &&
-                  v !== "" &&
-                  !(k === "summary" && typeof v === "string" && v.trim() === cardTitle.trim()),
-              )
-              .map(([k, v]) => {
-                const labelKey = KNOWN_CTX_KEYS[k];
-                const rawStr = typeof v === "string" ? v.trim() : "";
-                const isFdbLink = rawStr.startsWith("fdb://");
-                return {
-                  rawKey: k,
-                  label: labelKey ? t(labelKey) : k.replace(/_/g, " "),
-                  value: formatHumanValue(k, v, yesLabel, noLabel),
-                  uri: isFdbLink ? rawStr : undefined,
-                };
-              });
-
-            const decisionParts: string[] = [];
-            if (item.decision_note) {
-              decisionParts.push(`${t("approvals.decisionNotePrefix")}${item.decision_note}`);
-            }
-            if (item.decided_at) {
-              try {
-                const formatted = new Intl.DateTimeFormat(locale, {
-                  dateStyle: "short",
-                  timeStyle: "short",
-                }).format(new Date(item.decided_at));
-                decisionParts.push(`${t("approvals.decidedAtPrefix")}${formatted}`);
-              } catch {
-                decisionParts.push(`${t("approvals.decidedAtPrefix")}${item.decided_at}`);
-              }
-            }
-
-            const statusBadge = !isPending ? getStatusBadgeProps(item.status, t) : null;
-
-            return (
-              <ToneAnimatedItem
-                key={item.id}
-                ref={(el) => {
-                  cardRefs.current[item.id] = el;
-                }}
-              >
-                <ToneCard
-                  onClick={() => setFocusedIndex(idx)}
-                  className={toneCn(
-                    "space-y-3 p-[var(--tone-card-p)] transition-colors duration-[var(--tone-dur-control)]",
-                    isPending ? riskConfig.borderClass : "",
-                    isFocused && "ring-1 ring-[var(--tone-border-strong)]",
-                  )}
+              return (
+                <div
+                  key={item.id}
+                  ref={(el) => {
+                    cardRefs.current[item.id] = el;
+                  }}
                 >
-                  {/* Single-line Header: checkbox/icon + truncated H3 + non-wrapping risk/status badges */}
-                  <div className="flex items-start justify-between gap-2.5">
-                    <div className="flex min-w-0 flex-1 items-center gap-2">
+                  <ToneCard
+                    onClick={() => {
+                      setActiveId(item.id);
+                      if (window.innerWidth < 1024) {
+                        setMobileSheetOpen(true);
+                      }
+                    }}
+                    className={toneCn(
+                      "min-w-0 cursor-pointer space-y-2 p-3.5 transition-colors duration-[var(--tone-dur-control)]",
+                      selected
+                        ? "border-[var(--tone-border-strong)] bg-[var(--tone-bg-selected)]/60"
+                        : "hover:bg-[var(--tone-bg-hover)]/50",
+                      item.status === "pending" &&
+                        isHigh &&
+                        !selected &&
+                        "border-[var(--tone-danger-border)]",
+                    )}
+                  >
+                    <div className="flex min-w-0 items-start gap-2">
                       {eligible ? (
                         <div
                           onClick={(e) => e.stopPropagation()}
-                          className="inline-flex shrink-0 items-center"
+                          className="mt-0.5 inline-flex shrink-0 items-center"
                         >
                           <ToneCheckbox
                             checked={selectedIds.has(item.id)}
-                            onCheckedChange={(checked) => toggleSelectItem(item.id, checked)}
-                            label={cardTitle}
+                            onCheckedChange={(checked) => {
+                              setSelectedIds((prev) => {
+                                const next = new Set(prev);
+                                if (checked) next.add(item.id);
+                                else next.delete(item.id);
+                                return next;
+                              });
+                            }}
+                            label={title}
                             className="[&>span:last-child]:sr-only"
                             locale={toneLocale}
                           />
                         </div>
-                      ) : isHighRisk ? (
+                      ) : isHigh ? (
                         <ShieldAlert
                           aria-hidden="true"
-                          className={toneCn(
-                            "h-4 w-4 shrink-0",
-                            isPending ? riskConfig.iconColor : "text-[var(--tone-ink-muted)]",
-                          )}
+                          className="mt-0.5 h-4 w-4 shrink-0 text-[var(--tone-danger)]"
                           strokeWidth={TONE_ICON_STROKE}
                           absoluteStrokeWidth
                         />
                       ) : (
                         <ShieldCheck
                           aria-hidden="true"
-                          className={toneCn(
-                            "h-4 w-4 shrink-0",
-                            isPending ? riskConfig.iconColor : "text-[var(--tone-ink-muted)]",
-                          )}
+                          className="mt-0.5 h-4 w-4 shrink-0 text-[var(--tone-ink-muted)]"
                           strokeWidth={TONE_ICON_STROKE}
                           absoluteStrokeWidth
                         />
                       )}
-                      <h3
-                        title={cardTitle}
-                        className="min-w-0 flex-1 truncate text-[length:var(--tone-text-base)] font-semibold text-[var(--tone-ink)]"
-                      >
-                        {cardTitle}
-                      </h3>
-                    </div>
 
-                    <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
-                      <ToneBadge tone={riskConfig.badgeTone} className="shrink-0 whitespace-nowrap">
-                        {riskConfig.label}
-                      </ToneBadge>
-                      {statusBadge && (
-                        <ToneBadge tone={statusBadge.tone} className="shrink-0 whitespace-nowrap">
-                          {statusBadge.label}
-                        </ToneBadge>
-                      )}
-                    </div>
-                  </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex min-w-0 items-start justify-between gap-2">
+                          <h3 className="min-w-0 flex-1 line-clamp-2 text-[length:var(--tone-text-sm)] font-semibold break-words text-[var(--tone-ink)]">
+                            {title}
+                          </h3>
+                          <ToneBadge tone={riskTone} className="shrink-0 whitespace-nowrap">
+                            {riskShort}
+                          </ToneBadge>
+                        </div>
 
-                  {/* Subtle Metadata Line (regular 400 weight for calm visual hierarchy) */}
-                  {(metaParts.length > 0 || (isPending && !eligible)) && (
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[length:var(--tone-text-xs)] font-normal text-[var(--tone-ink-muted)]">
-                      {metaParts.map((part, i) => (
-                        <span key={`${part}-${i}`} className="inline-flex items-center gap-2">
-                          {i > 0 && <span aria-hidden="true">·</span>}
-                          <span className="tone-tabular">{part}</span>
-                        </span>
-                      ))}
-                      {isPending && !eligible && (
-                        <span className="inline-flex items-center gap-2">
-                          {metaParts.length > 0 && <span aria-hidden="true">·</span>}
-                          <span>{tOps("ops.approvals.highRiskManualOnly")}</span>
-                        </span>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Context Parameters Table (regular 400 weight + clickable fdb:// links) */}
-                  {parameterRows.length > 0 && (
-                    <dl className="divide-y divide-[var(--tone-border-subtle)] overflow-hidden rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] text-[length:var(--tone-text-sm)] font-normal">
-                      {parameterRows.map((param) => (
-                        <div
-                          key={param.rawKey}
-                          className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 px-3 py-2"
-                        >
-                          <dt className="shrink-0 text-[var(--tone-ink-muted)]">{param.label}</dt>
-                          <dd className="min-w-0 text-right text-[var(--tone-ink)]">
-                            {param.uri && onNavigateUri ? (
-                              <ToneButton
-                                variant="link"
-                                size="xs"
-                                title={param.uri}
-                                className="h-auto max-w-full justify-end p-0 font-mono text-[length:var(--tone-text-xs)] font-normal"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  onNavigateUri(param.uri!);
-                                }}
-                              >
-                                <span className="truncate">{formatFdbUriLabel(param.uri)}</span>
-                                <ArrowUpRight
-                                  aria-hidden="true"
+                        <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                          <span className="truncate">{formatApprovalKind(item.kind, isZh)}</span>
+                          {item.requested_by_name && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="inline-flex max-w-[110px] items-center gap-0.5 truncate">
+                                <User
                                   className="h-3 w-3 shrink-0"
                                   strokeWidth={TONE_ICON_STROKE}
                                   absoluteStrokeWidth
                                 />
-                              </ToneButton>
-                            ) : (
-                              <span className="tone-tabular break-words">{param.value}</span>
-                            )}
-                          </dd>
+                                <span className="truncate">{item.requested_by_name}</span>
+                              </span>
+                            </>
+                          )}
+                          {sla && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span
+                                className={toneCn(
+                                  "tone-tabular inline-flex items-center gap-0.5",
+                                  sla.tone === "destructive"
+                                    ? "font-medium text-[var(--tone-danger-ink)]"
+                                    : sla.tone === "warning"
+                                      ? "font-medium text-[var(--tone-warning)]"
+                                      : "",
+                                )}
+                              >
+                                <Clock
+                                  className="h-3 w-3 shrink-0"
+                                  strokeWidth={TONE_ICON_STROKE}
+                                  absoluteStrokeWidth
+                                />
+                                {sla.label}
+                              </span>
+                            </>
+                          )}
                         </div>
-                      ))}
-                    </dl>
-                  )}
-
-                  {/* Cross-module Source & Evidence Quick Links */}
-                  {contextLinks.length > 0 && (onNavigateUri || onGoToTables) && (
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {contextLinks.map((lnk) => {
-                        const LinkIcon =
-                          lnk.kind === "table"
-                            ? Table2
-                            : lnk.kind === "workflow"
-                              ? Workflow
-                              : lnk.kind === "conversation"
-                                ? Bot
-                                : lnk.kind === "project"
-                                  ? Briefcase
-                                  : lnk.kind === "meeting"
-                                    ? Mic
-                                    : ArrowUpRight;
-                        return (
-                          <ToneButton
-                            key={lnk.key}
-                            variant="secondary"
-                            size="xs"
-                            title={lnk.uri}
-                            className="max-w-full gap-1 font-normal"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              if (onNavigateUri) {
-                                onNavigateUri(lnk.uri);
-                              } else if (lnk.kind === "table") {
-                                onGoToTables?.();
-                              }
-                            }}
-                          >
-                            <LinkIcon
-                              aria-hidden="true"
-                              className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
-                              strokeWidth={TONE_ICON_STROKE}
-                              absoluteStrokeWidth
-                            />
-                            <span className="truncate">{lnk.label}</span>
-                          </ToneButton>
-                        );
-                      })}
+                      </div>
                     </div>
-                  )}
 
-                  {/* Action Footer (Pending vs Decided) */}
-                  {isPending ? (
-                    <div className="space-y-2.5 pt-1">
-                      <ToneInput
-                        size="sm"
-                        type="text"
-                        value={notes[item.id] ?? ""}
-                        disabled={submittingId === item.id}
+                    {/* Quick inline action row on mobile (< lg) so 390px users can act or open detail cleanly */}
+                    {item.status === "pending" && canDecide && item.can_decide !== false && (
+                      <div
+                        className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--tone-border-subtle)] pt-2 lg:hidden"
                         onClick={(e) => e.stopPropagation()}
-                        onChange={(e) =>
-                          setNotes((prev) => ({
-                            ...prev,
-                            [item.id]: e.target.value,
-                          }))
-                        }
-                        placeholder={t("approvals.notePlaceholder")}
-                        aria-label={t("approvals.noteLabel")}
-                      />
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-2">
+                      >
+                        <div className="flex items-center gap-1.5">
                           <ToneButton
-                            variant={riskLevel === "critical" ? "destructive" : "primary"}
-                            size="sm"
+                            variant="primary"
+                            size="xs"
                             loading={submittingId === item.id}
                             disabled={submittingId === item.id || batchBusy}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              requestDecide(item, "approved");
-                            }}
+                            onClick={() => requestDecide(item, "approved")}
                           >
-                            <Check
-                              aria-hidden="true"
-                              className="h-3.5 w-3.5"
-                              strokeWidth={TONE_ICON_STROKE}
-                              absoluteStrokeWidth
-                            />
-                            <span>{t("approvals.approve")}</span>
+                            {isZh ? "批准" : "Approve"}
                           </ToneButton>
                           <ToneButton
                             variant="secondary"
-                            size="sm"
+                            size="xs"
                             disabled={submittingId === item.id || batchBusy}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              requestDecide(item, "rejected");
-                            }}
+                            onClick={() => requestDecide(item, "rejected")}
                           >
-                            <span>{t("approvals.reject")}</span>
+                            {isZh ? "拒绝" : "Reject"}
                           </ToneButton>
                         </div>
-
                         <ToneButton
                           variant="ghost"
                           size="xs"
-                          className="tone-touch-target text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
-                          disabled={submittingId === item.id || batchBusy}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setConfirmAction({
-                              kind: "cancel",
-                              item,
-                              cardTitle,
-                            });
+                          onClick={() => {
+                            setActiveId(item.id);
+                            setMobileSheetOpen(true);
                           }}
                         >
-                          {tOps("ops.approvals.cancelBtn")}
+                          {isZh ? "详情" : "Details"}
                         </ToneButton>
                       </div>
-                    </div>
-                  ) : (
-                    <div className="space-y-1 border-t border-[var(--tone-border-subtle)] pt-2.5 text-[length:var(--tone-text-sm)] font-normal text-[var(--tone-ink-muted)]">
-                      <div className="flex items-center gap-1.5">
-                        {item.status === "approved" ? (
-                          <Check
-                            aria-hidden="true"
-                            className="h-3.5 w-3.5 shrink-0 text-[var(--tone-success)]"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                          />
-                        ) : (
-                          <XCircle
-                            aria-hidden="true"
-                            className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                          />
-                        )}
-                        <span>
-                          {item.status === "approved"
-                            ? t("approvals.decidedApprovedDesc")
-                            : t("approvals.decidedClosedDesc")}
-                        </span>
-                      </div>
-                      {decisionParts.length > 0 && (
-                        <p className="tn-prose-cjk text-[length:var(--tone-text-sm)] font-normal text-[var(--tone-ink-secondary)]">
-                          {decisionParts.join(" · ")}
-                        </p>
-                      )}
-                    </div>
-                  )}
-                </ToneCard>
-              </ToneAnimatedItem>
-            );
-          })}
-        </ToneAnimatedList>
+                    )}
+                  </ToneCard>
+                </div>
+              );
+            })}
+
+            {items.length < total && (
+              <div className="flex justify-center pt-1">
+                <ToneButton
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setLimit((prev) => Math.min(200, prev + 50))}
+                >
+                  {isZh
+                    ? `加载更多 (${items.length} / ${total})`
+                    : `Load More (${items.length} / ${total})`}
+                </ToneButton>
+              </div>
+            )}
+          </div>
+
+          {/* Right Sticky Detail Workbench (Desktop >= lg) */}
+          <div className="hidden min-w-0 lg:sticky lg:top-4 lg:block">
+            {activeItem && (
+              <ApprovalDetailPane
+                item={activeItem}
+                spaces={spaces}
+                locale={locale}
+                isZh={isZh}
+                canDecide={canDecide}
+                noteValue={notes[activeItem.id] ?? ""}
+                onNoteChange={(val) => setNotes((prev) => ({ ...prev, [activeItem.id]: val }))}
+                submitting={submittingId === activeItem.id}
+                batchBusy={batchBusy}
+                onDecide={requestDecide}
+                onCancel={(it) =>
+                  setConfirmAction({ kind: "cancel", item: it, cardTitle: resolveTitle(it) })
+                }
+                onNavigateUri={onNavigateUri}
+                onGoToTables={onGoToTables}
+                onOpenCollab={(spaceSlug, uri, title) => setCollabTarget({ spaceSlug, uri, title })}
+              />
+            )}
+          </div>
+        </div>
       )}
 
-      {/* Floating Batch Triage Bar */}
+      {/* Mobile Detail Sheet (< lg) */}
+      <ToneSheet
+        open={mobileSheetOpen && Boolean(activeItem)}
+        onClose={() => setMobileSheetOpen(false)}
+        side="right"
+        title={isZh ? "审批详情" : "Approval Details"}
+        locale={toneLocale}
+      >
+        {activeItem && (
+          <ApprovalDetailPane
+            item={activeItem}
+            spaces={spaces}
+            locale={locale}
+            isZh={isZh}
+            canDecide={canDecide}
+            noteValue={notes[activeItem.id] ?? ""}
+            onNoteChange={(val) => setNotes((prev) => ({ ...prev, [activeItem.id]: val }))}
+            submitting={submittingId === activeItem.id}
+            batchBusy={batchBusy}
+            onDecide={(it, dec) => {
+              setMobileSheetOpen(false);
+              requestDecide(it, dec);
+            }}
+            onCancel={(it) => {
+              setMobileSheetOpen(false);
+              setConfirmAction({ kind: "cancel", item: it, cardTitle: resolveTitle(it) });
+            }}
+            onNavigateUri={(uri) => {
+              setMobileSheetOpen(false);
+              onNavigateUri?.(uri);
+            }}
+            onGoToTables={() => {
+              setMobileSheetOpen(false);
+              onGoToTables?.();
+            }}
+            onOpenCollab={(spaceSlug, uri, title) => {
+              setMobileSheetOpen(false);
+              setCollabTarget({ spaceSlug, uri, title });
+            }}
+          />
+        )}
+      </ToneSheet>
+
+      {/* Responsive Floating Batch Triage Bar */}
       <ToneFloatingBar
         open={selectedIds.size > 0}
         position="fixed"
         count={selectedIds.size}
-        label={t("approvals.selectedLabel")}
+        label={isZh ? "已选" : "selected"}
         onClear={() => {
           if (!batchBusy) setSelectedIds(new Set());
         }}
         locale={toneLocale}
-        className="max-w-[calc(100vw-2rem)]"
+        className="max-w-[calc(100vw-1.5rem)] flex-wrap"
       >
-        <span className="sr-only">
-          {tOps("ops.approvals.selectedCount", { count: selectedIds.size })}
-        </span>
-        <div className="w-48 sm:w-56">
+        <div className="hidden w-48 sm:block">
           <ToneInput
             size="sm"
             value={batchNote}
             onChange={(e) => setBatchNote(e.target.value)}
-            onKeyDown={(e) => {
-              if (isImeComposing(e)) return;
-            }}
-            placeholder={tOps("ops.approvals.batchNotePlaceholder")}
-            aria-label={tOps("ops.approvals.batchNotePlaceholder")}
+            placeholder={isZh ? "批量审批备注（可选）" : "Batch note (optional)"}
+            aria-label={isZh ? "批量审批备注" : "Batch note"}
           />
         </div>
         <ToneButton
@@ -1387,7 +1134,7 @@ export function ApprovalsView({
             strokeWidth={TONE_ICON_STROKE}
             absoluteStrokeWidth
           />
-          {tOps("ops.approvals.batchReject")}
+          {isZh ? "批量拒绝" : "Reject"}
         </ToneButton>
         <ToneButton
           variant="primary"
@@ -1407,22 +1154,26 @@ export function ApprovalsView({
             strokeWidth={TONE_ICON_STROKE}
             absoluteStrokeWidth
           />
-          {tOps("ops.approvals.batchApprove")}
+          {isZh ? "批量批准" : "Approve"}
         </ToneButton>
       </ToneFloatingBar>
 
-      {/* High-Risk Approve Slide-to-Confirm Dialog */}
+      {/* High-Risk Approve Slide-to-Confirm Dialog (with Diff Summary) */}
       <ToneDialog
-        open={Boolean(
-          confirmAction?.kind === "single" &&
-          confirmAction.decision === "approved" &&
-          confirmDialogProps,
-        )}
+        open={Boolean(confirmAction?.kind === "single" && confirmAction.decision === "approved")}
         onClose={() => {
           if (!confirmBusy) setConfirmAction(null);
         }}
         closeDisabled={confirmBusy}
-        title={confirmDialogProps?.title ?? ""}
+        title={
+          confirmAction?.kind === "single" && confirmAction.riskLevel === "critical"
+            ? isZh
+              ? "极高风险操作 — 滑动确认放行"
+              : "Critical Action — Slide to Approve"
+            : isZh
+              ? "高风险操作 — 滑动确认放行"
+              : "High-Risk Action — Slide to Approve"
+        }
         maxWidth="sm"
         locale={toneLocale}
         footer={
@@ -1437,27 +1188,39 @@ export function ApprovalsView({
         }
       >
         <div className="space-y-4">
-          {confirmDialogProps?.message && (
+          {confirmAction?.kind === "single" && (
             <p className="text-[length:var(--tone-text-caption)] leading-relaxed text-[var(--tone-ink-secondary)]">
-              {confirmDialogProps.message}
+              {isZh
+                ? `即将放行高风险审批「${confirmAction.cardTitle}」，请确认变更影响无误。`
+                : `You are about to approve high-risk request "${confirmAction.cardTitle}". Verify the impact before proceeding.`}
             </p>
+          )}
+          {slideDiffPreview.length > 0 && (
+            <div className="divide-y divide-[var(--tone-border-subtle)] rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] text-[length:var(--tone-text-xs)]">
+              {slideDiffPreview.map((d) => (
+                <div key={d.field} className="flex items-center justify-between gap-2 px-3 py-1.5">
+                  <span className="font-medium text-[var(--tone-ink-secondary)]">{d.field}</span>
+                  <span className="truncate font-mono text-[var(--tone-ink)]">
+                    {d.before} → {d.after}
+                  </span>
+                </div>
+              ))}
+            </div>
           )}
           <ToneSlideToConfirm
             size="md"
             disabled={confirmBusy}
             locale={toneLocale}
-            ariaLabel={confirmDialogProps?.title}
-            label={t("approvals.slideApproveLabel")}
+            label={isZh ? "向右滑动以批准执行" : "Slide right to approve"}
             onConfirm={handleConfirmPendingAction}
           />
         </div>
       </ToneDialog>
 
-      {/* High-Risk Reject / Batch / Cancel Consequence Confirmation */}
+      {/* High-Risk Reject / Batch / Cancel Confirm Dialog */}
       <ToneConfirmDialog
         open={Boolean(
           confirmAction &&
-          confirmDialogProps &&
           !(confirmAction.kind === "single" && confirmAction.decision === "approved"),
         )}
         onClose={() => {
@@ -1465,13 +1228,77 @@ export function ApprovalsView({
         }}
         onConfirm={() => void handleConfirmPendingAction()}
         loading={confirmBusy}
-        destructive={confirmDialogProps?.destructive}
-        title={confirmDialogProps?.title ?? ""}
-        message={confirmDialogProps?.message}
-        confirmLabel={confirmDialogProps?.confirmLabel}
+        destructive={
+          confirmAction?.kind === "cancel" ||
+          (confirmAction?.kind === "single" && confirmAction.decision === "rejected") ||
+          (confirmAction?.kind === "batch" && confirmAction.decision === "rejected")
+        }
+        title={
+          confirmAction?.kind === "batch"
+            ? confirmAction.decision === "approved"
+              ? isZh
+                ? `确认批量批准 ${confirmAction.ids.length} 项审批？`
+                : `Batch approve ${confirmAction.ids.length} requests?`
+              : isZh
+                ? `确认批量拒绝 ${confirmAction.ids.length} 项审批？`
+                : `Batch reject ${confirmAction.ids.length} requests?`
+            : confirmAction?.kind === "cancel"
+              ? isZh
+                ? "确认撤销审批申请？"
+                : "Cancel approval request?"
+              : isZh
+                ? "确认拒绝该高风险审批？"
+                : "Reject high-risk request?"
+        }
+        message={
+          confirmAction?.kind === "batch"
+            ? isZh
+              ? `将对已选中的 ${confirmAction.ids.length} 项中低风险审批统一执行该决定。`
+              : `This decision will be applied to ${confirmAction.ids.length} selected low/medium-risk approvals.`
+            : confirmAction?.kind === "cancel"
+              ? isZh
+                ? `撤销「${confirmAction.cardTitle}」后，下游流程将不再等待此项审批。`
+                : `Cancelling "${confirmAction.cardTitle}" stops waiting workflows from resuming.`
+              : confirmAction?.kind === "single"
+                ? isZh
+                  ? `拒绝「${confirmAction.cardTitle}」将拦截本次执行并记入安全审计。`
+                  : `Rejecting "${confirmAction.cardTitle}" blocks execution and records an audit entry.`
+                : undefined
+        }
+        confirmLabel={
+          confirmAction?.kind === "cancel"
+            ? isZh
+              ? "确认撤销"
+              : "Cancel Request"
+            : confirmAction?.kind === "batch" && confirmAction.decision === "approved"
+              ? isZh
+                ? "确认批量批准"
+                : "Batch Approve"
+              : isZh
+                ? "确认拒绝"
+                : "Reject"
+        }
         cancelLabel={t("common.cancel")}
         locale={toneLocale}
       />
+
+      {/* Lazy CollabDrawer for Approval Discussion & Backlinks */}
+      {collabTarget && (
+        <Suspense fallback={null}>
+          <LazyCollabDrawer
+            open={Boolean(collabTarget)}
+            onClose={() => setCollabTarget(null)}
+            spaceSlug={collabTarget.spaceSlug || selectedSpaceSlug || spaces[0]?.slug || "org-all"}
+            targetUri={collabTarget.uri}
+            targetTitle={collabTarget.title}
+            currentUserId={currentUserId}
+            onNavigateUri={(uri) => {
+              setCollabTarget(null);
+              onNavigateUri?.(uri);
+            }}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

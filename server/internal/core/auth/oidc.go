@@ -89,11 +89,12 @@ type UpsertOIDCProviderInput struct {
 
 // OIDCDiscoveryDoc models the OpenID Connect Discovery 1.0 metadata subset required by FDBase.
 type OIDCDiscoveryDoc struct {
-	Issuer                string `json:"issuer"`
-	AuthorizationEndpoint string `json:"authorization_endpoint"`
-	TokenEndpoint         string `json:"token_endpoint"`
-	JWKSURI               string `json:"jwks_uri"`
-	UserInfoEndpoint      string `json:"userinfo_endpoint,omitempty"`
+	Issuer                        string   `json:"issuer"`
+	AuthorizationEndpoint         string   `json:"authorization_endpoint"`
+	TokenEndpoint                 string   `json:"token_endpoint"`
+	JWKSURI                       string   `json:"jwks_uri"`
+	UserInfoEndpoint              string   `json:"userinfo_endpoint,omitempty"`
+	CodeChallengeMethodsSupported []string `json:"code_challenge_methods_supported,omitempty"`
 }
 
 // OIDCStartResult contains the authorization redirect URL and CSRF state returned by StartLogin.
@@ -503,16 +504,20 @@ func (s *OIDCService) GetProvider(ctx context.Context, slug string) (OIDCProvide
 	return row.OIDCProvider, nil
 }
 
-// DeleteProvider removes an OIDC provider by slug.
-func (s *OIDCService) DeleteProvider(ctx context.Context, slug string) error {
+// DeleteProvider removes an OIDC provider by orgID and slug, strictly enforcing tenant isolation.
+func (s *OIDCService) DeleteProvider(ctx context.Context, orgID, slug string) error {
 	if s == nil || s.pool == nil {
 		return fmt.Errorf("%w: oidc service not initialized", ErrInvalidInput)
+	}
+	orgID = strings.TrimSpace(orgID)
+	if _, err := uuid.Parse(orgID); err != nil {
+		return fmt.Errorf("%w: invalid org_id", ErrInvalidInput)
 	}
 	normSlug, err := normalizeOIDCSlug(slug)
 	if err != nil {
 		return err
 	}
-	tag, err := s.pool.Exec(ctx, `DELETE FROM oidc_providers WHERE slug = $1`, normSlug)
+	tag, err := s.pool.Exec(ctx, `DELETE FROM oidc_providers WHERE org_id = $1::uuid AND slug = $2`, orgID, normSlug)
 	if err != nil {
 		return fmt.Errorf("auth/oidc: delete provider: %w", err)
 	}
@@ -520,6 +525,58 @@ func (s *OIDCService) DeleteProvider(ctx context.Context, slug string) error {
 		return ErrNotFound
 	}
 	return nil
+}
+
+// TestDiscovery probes an OIDC issuer's /.well-known/openid-configuration and JWKS endpoint
+// without persisting configuration or exposing any secrets.
+func (s *OIDCService) TestDiscovery(ctx context.Context, issuerURL string) OIDCDiscoveryTestResult {
+	started := time.Now()
+	res := OIDCDiscoveryTestResult{}
+	if s == nil {
+		res.Error = "oidc service not initialized"
+		res.LatencyMS = time.Since(started).Milliseconds()
+		return res
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+
+	// Evict cached discovery entry so admin tests always probe live upstream state.
+	if normIssuer, normErr := normalizeOIDCURL(issuerURL, "issuer_url"); normErr == nil {
+		s.mu.Lock()
+		delete(s.discoveryCache, normIssuer)
+		s.mu.Unlock()
+	}
+
+	doc, err := s.Discover(probeCtx, issuerURL)
+	if err != nil {
+		res.LatencyMS = time.Since(started).Milliseconds()
+		res.Error = err.Error()
+		return res
+	}
+	res.Issuer = doc.Issuer
+	res.AuthorizationEndpoint = doc.AuthorizationEndpoint
+	res.TokenEndpoint = doc.TokenEndpoint
+	res.JWKSURI = doc.JWKSURI
+	res.UserInfoEndpoint = doc.UserInfoEndpoint
+	for _, m := range doc.CodeChallengeMethodsSupported {
+		if strings.EqualFold(strings.TrimSpace(m), "S256") {
+			res.PKCES256Supported = true
+			break
+		}
+	}
+
+	keys, jwksErr := s.fetchJWKS(probeCtx, doc.JWKSURI, true)
+	res.LatencyMS = time.Since(started).Milliseconds()
+	if jwksErr != nil {
+		res.Error = jwksErr.Error()
+		return res
+	}
+	res.JWKSKeyCount = len(keys)
+	res.OK = len(keys) > 0
+	if !res.OK {
+		res.Error = "jwks endpoint returned zero usable signing keys"
+	}
+	return res
 }
 
 // Discover fetches and caches the OpenID Connect Discovery document from

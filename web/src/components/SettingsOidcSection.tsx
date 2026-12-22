@@ -1,4 +1,4 @@
-import { Pencil, Plus, Trash2 } from "lucide-react";
+import { Activity, Pencil, Plus, Trash2 } from "lucide-react";
 import { type KeyboardEvent, useEffect, useMemo, useState } from "react";
 
 import { api } from "@/api";
@@ -6,6 +6,7 @@ import { ToneSettingsSection } from "@/components/tone/settings-section";
 import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
+import { ToneCallout } from "@/components/ui/callout";
 import { ToneCheckbox } from "@/components/ui/checkbox";
 import { ToneConfirmDialog } from "@/components/ui/confirm-dialog";
 import { ToneCopyButton } from "@/components/ui/copy-button";
@@ -19,6 +20,7 @@ import { ToneSpinner } from "@/components/ui/spinner";
 import { ToneSwitch } from "@/components/ui/switch";
 import { toneToast } from "@/components/ui/toaster";
 import { useOpsT } from "@/lib/api-ops";
+import { apiSettingsOps, type OIDCDiscoveryTestResult } from "@/lib/api-settings-ops";
 import { useI18n } from "@/lib/i18n";
 import type { OIDCProviderItem } from "@/types";
 
@@ -46,7 +48,8 @@ function isValidHttpUrl(raw: string): boolean {
 }
 
 export function SettingsOidcSection({ refreshTick = 0 }: SettingsOidcSectionProps) {
-  const { toneLocale, t } = useI18n();
+  const { locale, toneLocale, t } = useI18n();
+  const isZh = locale === "zh-CN";
   const tOps = useOpsT();
 
   const [oidcProviders, setOidcProviders] = useState<OIDCProviderItem[]>([]);
@@ -70,6 +73,10 @@ export function SettingsOidcSection({ refreshTick = 0 }: SettingsOidcSectionProp
   const [togglingOidcSlug, setTogglingOidcSlug] = useState<string | null>(null);
   const [deleteOidcTarget, setDeleteOidcTarget] = useState<OIDCProviderItem | null>(null);
   const [deletingOidc, setDeletingOidc] = useState(false);
+  const [testingDialogOidc, setTestingDialogOidc] = useState(false);
+  const [dialogTestResult, setDialogTestResult] = useState<OIDCDiscoveryTestResult | null>(null);
+  const [testingRowSlug, setTestingRowSlug] = useState<string | null>(null);
+  const [rowTestResults, setRowTestResults] = useState<Record<string, OIDCDiscoveryTestResult>>({});
 
   const defaultRoleOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
     () => [
@@ -107,6 +114,7 @@ export function SettingsOidcSection({ refreshTick = 0 }: SettingsOidcSectionProp
   function openNewOidcDialog() {
     setEditingProvider(null);
     setOidcFormError(null);
+    setDialogTestResult(null);
     setOidcSlug("");
     setOidcDisplayName("");
     setOidcIssuerUrl("");
@@ -123,6 +131,7 @@ export function SettingsOidcSection({ refreshTick = 0 }: SettingsOidcSectionProp
   function openEditOidcDialog(provider: OIDCProviderItem) {
     setEditingProvider(provider);
     setOidcFormError(null);
+    setDialogTestResult(null);
     setOidcSlug(provider.slug);
     setOidcDisplayName(provider.display_name || provider.slug);
     setOidcIssuerUrl(provider.issuer_url || "");
@@ -138,6 +147,61 @@ export function SettingsOidcSection({ refreshTick = 0 }: SettingsOidcSectionProp
     setOidcAutoProvision(Boolean(provider.auto_provision));
     setOidcEnabled(provider.enabled);
     setOidcDialogOpen(true);
+  }
+
+  async function handleTestDialogOidc() {
+    const issuer = oidcIssuerUrl.trim();
+    if (!isValidHttpUrl(issuer)) {
+      setOidcFormError(tOps("ops.settings.oidc.invalidIssuer"));
+      return;
+    }
+    setTestingDialogOidc(true);
+    setOidcFormError(null);
+    try {
+      const res = await apiSettingsOps.testOIDCProvider(issuer);
+      setDialogTestResult(res);
+      if (res.ok) {
+        toneToast.success(
+          isZh
+            ? `Discovery 校验通过（${res.jwks_key_count} 个 JWKS 密钥 · ${res.latency_ms}ms）`
+            : `Discovery verified (${res.jwks_key_count} JWKS keys · ${res.latency_ms}ms)`,
+        );
+      } else {
+        toneToast.error(res.error || (isZh ? "OIDC Discovery 校验失败" : "OIDC discovery failed"));
+      }
+    } catch (err) {
+      setDialogTestResult({
+        ok: false,
+        latency_ms: 0,
+        jwks_key_count: 0,
+        pkce_s256_supported: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setTestingDialogOidc(false);
+    }
+  }
+
+  async function handleTestRowOidc(provider: OIDCProviderItem) {
+    if (!provider.issuer_url || testingRowSlug) return;
+    setTestingRowSlug(provider.slug);
+    try {
+      const res = await apiSettingsOps.testOIDCProvider(provider.issuer_url);
+      setRowTestResults((prev) => ({ ...prev, [provider.slug]: res }));
+      if (res.ok) {
+        toneToast.success(
+          isZh
+            ? `${provider.display_name} 连通正常（${res.latency_ms}ms）`
+            : `${provider.display_name} verified (${res.latency_ms}ms)`,
+        );
+      } else {
+        toneToast.error(res.error || (isZh ? "Discovery 探测失败" : "Discovery failed"));
+      }
+    } catch (err) {
+      toneToast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setTestingRowSlug(null);
+    }
   }
 
   async function handleSaveOidc() {
@@ -321,6 +385,21 @@ export function SettingsOidcSection({ refreshTick = 0 }: SettingsOidcSectionProp
                     }
                     trailing={
                       <span className="inline-flex items-center gap-1.5">
+                        {provider.issuer_url && (
+                          <ToneButton
+                            variant="secondary"
+                            size="xs"
+                            loading={testingRowSlug === provider.slug}
+                            onClick={() => void handleTestRowOidc(provider)}
+                          >
+                            <Activity
+                              className="h-3.5 w-3.5"
+                              strokeWidth={TONE_ICON_STROKE}
+                              absoluteStrokeWidth
+                            />
+                            {isZh ? "校验" : "Verify"}
+                          </ToneButton>
+                        )}
                         <ToneSwitch
                           tone="primary"
                           checked={provider.enabled}
@@ -374,6 +453,20 @@ export function SettingsOidcSection({ refreshTick = 0 }: SettingsOidcSectionProp
                       locale={toneLocale}
                     />
                   </div>
+                  {rowTestResults[provider.slug] && (
+                    <ToneCallout
+                      tone={rowTestResults[provider.slug].ok ? "success" : "warning"}
+                      title={null}
+                      locale={toneLocale}
+                    >
+                      {rowTestResults[provider.slug].ok
+                        ? isZh
+                          ? `Discovery 与 JWKS 校验通过 · ${rowTestResults[provider.slug].jwks_key_count} 个签名密钥 · ${rowTestResults[provider.slug].pkce_s256_supported ? "支持 PKCE S256" : "未声明 PKCE S256"} · ${rowTestResults[provider.slug].latency_ms}ms`
+                          : `Discovery & JWKS verified · ${rowTestResults[provider.slug].jwks_key_count} keys · ${rowTestResults[provider.slug].pkce_s256_supported ? "PKCE S256" : "PKCE unspecified"} · ${rowTestResults[provider.slug].latency_ms}ms`
+                        : rowTestResults[provider.slug].error ||
+                          (isZh ? "Discovery 探测失败" : "Discovery failed")}
+                    </ToneCallout>
+                  )}
                 </div>
               );
             })}
@@ -467,18 +560,67 @@ export function SettingsOidcSection({ refreshTick = 0 }: SettingsOidcSectionProp
           </ToneField>
 
           <ToneField controlId="oidc-issuer" label={t("settings.ops.oidc.issuerUrl")} required>
-            <ToneInput
-              id="oidc-issuer"
-              value={oidcIssuerUrl}
-              onChange={(e) => {
-                setOidcIssuerUrl(e.target.value);
-                if (oidcFormError) setOidcFormError(null);
-              }}
-              onKeyDown={handleOidcKeyDown}
-              placeholder={t("settings.ops.oidc.issuerPlaceholder")}
-              className="font-mono"
-            />
+            <div className="flex items-center gap-2">
+              <div className="min-w-0 flex-1">
+                <ToneInput
+                  id="oidc-issuer"
+                  value={oidcIssuerUrl}
+                  onChange={(e) => {
+                    setOidcIssuerUrl(e.target.value);
+                    setDialogTestResult(null);
+                    if (oidcFormError) setOidcFormError(null);
+                  }}
+                  onKeyDown={handleOidcKeyDown}
+                  placeholder={t("settings.ops.oidc.issuerPlaceholder")}
+                  className="font-mono"
+                />
+              </div>
+              <ToneButton
+                variant="secondary"
+                size="sm"
+                loading={testingDialogOidc}
+                disabled={!oidcIssuerUrl.trim()}
+                onClick={() => void handleTestDialogOidc()}
+              >
+                <Activity
+                  className="h-3.5 w-3.5"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+                {isZh ? "校验 Discovery" : "Verify Discovery"}
+              </ToneButton>
+            </div>
           </ToneField>
+
+          {dialogTestResult && (
+            <ToneCallout
+              tone={dialogTestResult.ok ? "success" : "warning"}
+              title={
+                dialogTestResult.ok
+                  ? isZh
+                    ? `Discovery 校验通过 (${dialogTestResult.latency_ms}ms)`
+                    : `Discovery Verified (${dialogTestResult.latency_ms}ms)`
+                  : isZh
+                    ? "Discovery 校验未通过"
+                    : "Discovery Verification Failed"
+              }
+              locale={toneLocale}
+            >
+              {dialogTestResult.ok ? (
+                <div className="space-y-1 font-mono text-[length:var(--tone-text-xs)]">
+                  <div className="truncate">
+                    JWKS: {dialogTestResult.jwks_key_count} keys ·{" "}
+                    {dialogTestResult.pkce_s256_supported ? "PKCE S256 ✓" : "PKCE S256 ?"}
+                  </div>
+                  {dialogTestResult.authorization_endpoint && (
+                    <div className="truncate">Auth: {dialogTestResult.authorization_endpoint}</div>
+                  )}
+                </div>
+              ) : (
+                <span>{dialogTestResult.error}</span>
+              )}
+            </ToneCallout>
+          )}
 
           <div className="grid gap-4 sm:grid-cols-2">
             <ToneField controlId="oidc-client-id" label={t("settings.ops.oidc.clientId")} required>

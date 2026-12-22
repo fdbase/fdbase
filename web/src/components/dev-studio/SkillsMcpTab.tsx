@@ -242,6 +242,7 @@ export interface SkillsMcpTabProps {
   mcpServers: MCPServerItem[];
   onSkillsChange: (updater: (prev: SkillItem[]) => SkillItem[]) => void;
   onMcpServersChange: (updater: (prev: MCPServerItem[]) => MCPServerItem[]) => void;
+  onTestInPlayground?: (serverId: string) => void;
 }
 
 export function SkillsMcpTab({
@@ -249,6 +250,7 @@ export function SkillsMcpTab({
   mcpServers,
   onSkillsChange,
   onMcpServersChange,
+  onTestInPlayground,
 }: SkillsMcpTabProps) {
   const { toneLocale, locale, t } = useI18n();
   const tOps = useOpsT();
@@ -925,7 +927,21 @@ export function SkillsMcpTab({
                           onCheckedChange={() => void handleToggleMcp(srv)}
                           locale={toneLocale}
                         />
-                        <span className="inline-flex items-center gap-1.5">
+                        <span className="inline-flex flex-wrap items-center gap-1.5">
+                          {onTestInPlayground && (
+                            <ToneButton
+                              variant="secondary"
+                              size="xs"
+                              onClick={() => onTestInPlayground(srv.id)}
+                            >
+                              <Plug
+                                className="h-3.5 w-3.5"
+                                strokeWidth={TONE_ICON_STROKE}
+                                absoluteStrokeWidth
+                              />
+                              {toneLocale === "zh" ? "调试台调用" : "Playground"}
+                            </ToneButton>
+                          )}
                           <ToneButton
                             variant="secondary"
                             size="xs"
@@ -1013,11 +1029,19 @@ export function SkillsMcpTab({
                                 )}
                               </div>
                               {probe.tools && probe.tools.length > 0 && (
-                                <div className="truncate font-mono text-[var(--tone-ink-secondary)]">
-                                  {probe.tools
-                                    .slice(0, 6)
-                                    .map((tool) => tool.name)
-                                    .join(", ")}
+                                <div className="mt-1.5 max-h-40 space-y-1 overflow-y-auto rounded border border-border/60 bg-background/80 p-2">
+                                  {probe.tools.map((tool) => (
+                                    <div key={tool.name} className="text-xs">
+                                      <span className="font-mono font-medium text-foreground">
+                                        {tool.name}
+                                      </span>
+                                      {tool.description && (
+                                        <span className="ml-1.5 text-muted-foreground">
+                                          — {tool.description}
+                                        </span>
+                                      )}
+                                    </div>
+                                  ))}
                                 </div>
                               )}
                             </div>

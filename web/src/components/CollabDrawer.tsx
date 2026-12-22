@@ -1,13 +1,18 @@
 import {
   ArrowDownLeft,
   ArrowUpRight,
+  AtSign,
   Briefcase,
   CheckCircle2,
+  CornerDownRight,
   FileText,
+  GitFork,
   Link2,
+  List,
   Mic,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Send,
   Table2,
@@ -19,11 +24,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api, isAbortError } from "@/api";
 import { ToneAlert } from "@/components/ui/alert";
-import { ToneAnimatedItem, ToneAnimatedList } from "@/components/ui/animated-list";
 import { ToneAvatar } from "@/components/ui/avatar";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
-import { ToneChatMessage } from "@/components/ui/chat-message";
 import { ToneConfirmDialog } from "@/components/ui/confirm-dialog";
 import { ToneEmptyState } from "@/components/ui/empty-state";
 import { ToneField } from "@/components/ui/field";
@@ -37,7 +40,14 @@ import { ToneSheet } from "@/components/ui/sheet";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { ToneTextarea } from "@/components/ui/textarea";
 import { toneToast } from "@/components/ui/toaster";
-import { apiData, type OrgUserSummary, useDataT } from "@/lib/api-data";
+import { apiData } from "@/lib/api-data";
+import {
+  apiGovOps,
+  type CollabBacklinkV2,
+  type CollabCommentV2,
+  type CollabGraphNode,
+  type CollabMentionUser,
+} from "@/lib/api-gov-ops";
 import { useI18n } from "@/lib/i18n";
 import {
   type FdbNavigateHandler,
@@ -45,8 +55,8 @@ import {
   formatFdbUriLabel,
   parseFdbUri,
 } from "@/lib/navigation";
+import { toneCn } from "@/lib/tone-cn";
 import { isImeComposing } from "@/lib/tone-runtime";
-import type { BacklinkItem, CommentItem } from "@/types";
 
 export interface CollabDrawerProps {
   open: boolean;
@@ -59,18 +69,19 @@ export interface CollabDrawerProps {
   currentUserId?: string;
 }
 
-type CollabTab = "backlinks" | "comments";
+type CollabTab = "backlinks" | "comments" | "mentions";
 
 interface PickableEntity {
   uri: string;
   title: string;
-  kind: "file" | "table" | "meeting" | "project" | "resource";
+  kind: string;
+  spaceSlug?: string;
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-function extractMentions(text: string): string[] {
-  const matches = text.match(/@([a-zA-Z0-9._-]+)/g) ?? [];
+function extractMentionTokens(text: string): string[] {
+  const matches = text.match(/@([^\s@,，。！？!?:;]+)/g) ?? [];
   const unique = new Set<string>();
   for (const m of matches) {
     const handle = m.slice(1).trim();
@@ -94,35 +105,6 @@ function normalizeCollabTargetUri(raw: string, fallbackSpaceSlug: string): strin
   });
 }
 
-async function listSpaceFilesRecursive(
-  spaceSlug: string,
-  signal?: AbortSignal,
-): Promise<Array<{ rel_path: string; name: string }>> {
-  const out: Array<{ rel_path: string; name: string }> = [];
-  const queue: Array<{ dir: string; depth: number }> = [{ dir: "", depth: 0 }];
-  const visited = new Set<string>([""]);
-  const maxDirs = 24;
-  const maxDepth = 3;
-
-  while (queue.length > 0 && visited.size <= maxDirs) {
-    const current = queue.shift()!;
-    const res = await api
-      .listSpaceFiles(spaceSlug, current.dir, signal ? { signal } : undefined)
-      .catch(() => ({ items: [] }));
-    for (const entry of res.items ?? []) {
-      if (entry.is_dir) {
-        if (current.depth < maxDepth && !visited.has(entry.rel_path) && visited.size < maxDirs) {
-          visited.add(entry.rel_path);
-          queue.push({ dir: entry.rel_path, depth: current.depth + 1 });
-        }
-      } else {
-        out.push({ rel_path: entry.rel_path, name: entry.name });
-      }
-    }
-  }
-  return out;
-}
-
 function formatAnchorLabel(anchor: Record<string, unknown> | null | undefined): string | null {
   if (!anchor) return null;
   const label = anchor.label ?? anchor.range ?? anchor.line ?? anchor.page;
@@ -131,16 +113,127 @@ function formatAnchorLabel(anchor: Record<string, unknown> | null | undefined): 
   return null;
 }
 
-function formatTimestamp(iso: string | undefined, locale: "zh" | "en"): string | null {
+function formatTimestamp(iso: string | undefined | null, locale: string): string | null {
   if (!iso) return null;
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return null;
-  return d.toLocaleString(locale === "zh" ? "zh-CN" : "en-US", {
+  return d.toLocaleString(locale, {
     month: "short",
     day: "numeric",
     hour: "2-digit",
     minute: "2-digit",
   });
+}
+
+function BacklinkMiniGraph({
+  targetUri,
+  targetLabel,
+  nodes,
+  onSelectUri,
+  isZh,
+}: {
+  targetUri: string;
+  targetLabel: string;
+  nodes: CollabGraphNode[];
+  onSelectUri?: (uri: string) => void;
+  isZh: boolean;
+}) {
+  const peers = nodes.filter((n) => n.uri !== targetUri).slice(0, 8);
+  if (peers.length === 0) {
+    return (
+      <ToneEmptyState
+        compact
+        illustration="inbox"
+        title={isZh ? "暂无关联图谱节点" : "No linked graph nodes yet"}
+      />
+    );
+  }
+
+  const cx = 170;
+  const cy = 115;
+  const rx = 118;
+  const ry = 76;
+
+  return (
+    <div className="rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] p-2">
+      <svg
+        viewBox="0 0 340 230"
+        className="h-56 w-full"
+        role="img"
+        aria-label={isZh ? "双链关系图" : "Backlink graph"}
+      >
+        {peers.map((peer, idx) => {
+          const angle = (idx / peers.length) * Math.PI * 2 - Math.PI / 2;
+          const px = cx + Math.cos(angle) * rx;
+          const py = cy + Math.sin(angle) * ry;
+          return (
+            <line
+              key={`edge-${peer.uri}`}
+              x1={cx}
+              y1={cy}
+              x2={px}
+              y2={py}
+              stroke="var(--tone-border-strong)"
+              strokeWidth="1.2"
+              strokeDasharray="3 3"
+            />
+          );
+        })}
+
+        {/* Center node */}
+        <g>
+          <rect
+            x={cx - 56}
+            y={cy - 15}
+            width={112}
+            height={30}
+            rx={15}
+            fill="var(--tone-primary)"
+          />
+          <text
+            x={cx}
+            y={cy + 4}
+            textAnchor="middle"
+            fill="var(--tone-ink-on-primary)"
+            fontSize="12"
+            fontWeight="600"
+          >
+            {targetLabel.length > 14 ? `${targetLabel.slice(0, 13)}…` : targetLabel}
+          </text>
+        </g>
+
+        {/* Peer nodes */}
+        {peers.map((peer, idx) => {
+          const angle = (idx / peers.length) * Math.PI * 2 - Math.PI / 2;
+          const px = cx + Math.cos(angle) * rx;
+          const py = cy + Math.sin(angle) * ry;
+          const label = peer.title || formatFdbUriLabel(peer.uri);
+          const short = label.length > 12 ? `${label.slice(0, 11)}…` : label;
+          return (
+            <g
+              key={peer.uri}
+              className={onSelectUri ? "cursor-pointer" : undefined}
+              onClick={() => onSelectUri?.(peer.uri)}
+            >
+              <rect
+                x={px - 48}
+                y={py - 12}
+                width={96}
+                height={24}
+                rx={12}
+                fill="var(--tone-bg-surface)"
+                stroke="var(--tone-border-strong)"
+                strokeWidth="1"
+              />
+              <text x={px} y={py + 3.5} textAnchor="middle" fill="var(--tone-ink)" fontSize="12">
+                {short}
+              </text>
+            </g>
+          );
+        })}
+      </svg>
+    </div>
+  );
 }
 
 export function CollabDrawer({
@@ -153,46 +246,50 @@ export function CollabDrawer({
   onNavigateUri,
   currentUserId,
 }: CollabDrawerProps) {
-  const { toneLocale, t } = useI18n();
-  const td = useDataT();
+  const { locale, toneLocale, t } = useI18n();
+  const isZh = locale === "zh-CN";
   const navigateHandler = onNavigateUri ?? onOpenUri;
 
   const [tab, setTab] = useState<CollabTab>("backlinks");
+  const [backlinkMode, setBacklinkMode] = useState<"list" | "graph">("list");
   const [refreshTick, setRefreshTick] = useState(0);
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const [inbound, setInbound] = useState<BacklinkItem[]>([]);
-  const [outbound, setOutbound] = useState<BacklinkItem[]>([]);
-  const [comments, setComments] = useState<CommentItem[]>([]);
+  const [inbound, setInbound] = useState<CollabBacklinkV2[]>([]);
+  const [outbound, setOutbound] = useState<CollabBacklinkV2[]>([]);
+  const [graphNodes, setGraphNodes] = useState<CollabGraphNode[]>([]);
+  const [comments, setComments] = useState<CollabCommentV2[]>([]);
+  const [mentionsInbox, setMentionsInbox] = useState<CollabCommentV2[]>([]);
+  const [mentionableUsers, setMentionableUsers] = useState<CollabMentionUser[]>([]);
 
-  // Searchable entity picker for backlinks
+  // Federated entity picker for backlinks (replaces 24-request recursive file crawl!)
   const [entityQuery, setEntityQuery] = useState("");
-  const [spaceEntities, setSpaceEntities] = useState<PickableEntity[]>([]);
-  const [orgUsers, setOrgUsers] = useState<OrgUserSummary[]>([]);
+  const [entitySearchState, setEntitySearchState] = useState<{
+    key: string;
+    hits: PickableEntity[];
+  }>({ key: "", hits: [] });
   const [selectedEntity, setSelectedEntity] = useState<PickableEntity | null>(null);
   const [relation, setRelation] = useState("references");
   const [addingLink, setAddingLink] = useState(false);
   const [deletingLinkId, setDeletingLinkId] = useState<string | null>(null);
 
-  // Comment composer + inline edit/delete + resolved filter
+  // Comment composer + threaded replies + @mention autocomplete
   const [commentFilter, setCommentFilter] = useState<"all" | "open">("all");
   const [commentBody, setCommentBody] = useState("");
   const [anchorText, setAnchorText] = useState("");
+  const [replyTarget, setReplyTarget] = useState<CollabCommentV2 | null>(null);
   const [postingComment, setPostingComment] = useState(false);
   const [resolvingId, setResolvingId] = useState<string | null>(null);
   const [deletingCommentId, setDeletingCommentId] = useState<string | null>(null);
-  const [pendingDeleteComment, setPendingDeleteComment] = useState<CommentItem | null>(null);
+  const [pendingDeleteComment, setPendingDeleteComment] = useState<CollabCommentV2 | null>(null);
   const commentInputRef = useRef<HTMLTextAreaElement>(null);
 
   const targetIdentity = `${spaceSlug}\0${targetUri}`;
   const currentKey = open && spaceSlug && targetUri ? `${targetIdentity}\0${refreshTick}` : null;
   const loading = currentKey !== null && loadedKey !== currentKey;
-  const [dataOwnerKey, setDataOwnerKey] = useState<string | null>(null);
   const [prevTargetIdentity, setPrevTargetIdentity] = useState(targetIdentity);
-  const isStaleTargetData = dataOwnerKey !== targetIdentity;
 
-  // Reset drafts & stale list state when switching target resource while drawer is open
   if (prevTargetIdentity !== targetIdentity) {
     setPrevTargetIdentity(targetIdentity);
     setError(null);
@@ -200,11 +297,12 @@ export function CollabDrawer({
     setEntityQuery("");
     setCommentBody("");
     setAnchorText("");
+    setReplyTarget(null);
     setPendingDeleteComment(null);
     setInbound([]);
     setOutbound([]);
+    setGraphNodes([]);
     setComments([]);
-    setDataOwnerKey(null);
   }
 
   const triggerReload = useCallback(() => {
@@ -212,30 +310,42 @@ export function CollabDrawer({
     setRefreshTick((tick) => tick + 1);
   }, []);
 
-  const tRef = useRef(t);
-  useEffect(() => {
-    tRef.current = t;
-  }, [t]);
+  // Resource-aware terminology (fixes #174: project/meeting/table no longer say "当前文件")
+  const targetKind = useMemo(() => parseFdbUri(targetUri)?.kind ?? "resource", [targetUri]);
+  const targetNoun = useMemo(() => {
+    if (targetKind === "file") return isZh ? "当前文件" : "this file";
+    if (targetKind === "project") return isZh ? "当前项目" : "this project";
+    if (targetKind === "meeting") return isZh ? "当前会议" : "this meeting";
+    if (targetKind === "table" || targetKind === "record")
+      return isZh ? "当前业务表" : "this table";
+    if (targetKind === "approval") return isZh ? "当前审批" : "this approval";
+    return isZh ? "当前条目" : "this item";
+  }, [isZh, targetKind]);
 
+  // Load backlinks, comments, mentionable users, and @me inbox
   useEffect(() => {
     if (!currentKey) return;
     let active = true;
     const controller = new AbortController();
     Promise.all([
-      api.listBacklinks(spaceSlug, targetUri, { signal: controller.signal }),
-      api.listComments(spaceSlug, targetUri, { signal: controller.signal }),
+      apiGovOps.listBacklinksV2(spaceSlug, targetUri, controller.signal),
+      apiGovOps.listCommentsV2(spaceSlug, targetUri, controller.signal),
+      apiGovOps.listMentionableUsers(spaceSlug, "", controller.signal).catch(() => []),
+      apiGovOps.listMentionsInbox(false, controller.signal).catch(() => []),
     ])
-      .then(([linksRes, commentsRes]) => {
+      .then(([linksRes, commentsRes, usersRes, inboxRes]) => {
         if (!active) return;
-        setInbound(linksRes.inbound ?? []);
-        setOutbound(linksRes.outbound ?? []);
-        setComments(commentsRes ?? []);
-        setDataOwnerKey(targetIdentity);
+        setInbound(linksRes.inbound);
+        setOutbound(linksRes.outbound);
+        setGraphNodes(linksRes.nodes);
+        setComments(commentsRes);
+        setMentionableUsers(usersRes);
+        setMentionsInbox(inboxRes);
         setError(null);
       })
       .catch((err: unknown) => {
         if (!active || isAbortError(err)) return;
-        setError(err instanceof Error ? err.message : tRef.current("collab.loadFailed"));
+        setError(err instanceof Error ? err.message : t("collab.loadFailed"));
       })
       .finally(() => {
         if (active) setLoadedKey(currentKey);
@@ -244,127 +354,148 @@ export function CollabDrawer({
       active = false;
       controller.abort();
     };
-  }, [currentKey, spaceSlug, targetIdentity, targetUri]);
+  }, [currentKey, spaceSlug, t, targetUri]);
 
-  // Preload organization users for resolving @username mentions to user UUIDs
-  useEffect(() => {
-    if (!open) return;
-    let active = true;
-    apiData
-      .listOrgUsers()
-      .then((list) => {
-        if (active) setOrgUsers(list);
-      })
-      .catch(() => {
-        // Non-admin users may not have org directory access; mentions gracefully degrade.
-      });
-    return () => {
-      active = false;
-    };
-  }, [open]);
+  // Debounced cross-space federated entity search for adding backlinks (replaces recursive crawl)
+  const trimmedEntityQuery = entityQuery.trim();
+  const shouldSearchEntities =
+    open && tab === "backlinks" && !selectedEntity && !trimmedEntityQuery.startsWith("fdb://");
+  const entitySearchKey = shouldSearchEntities ? `${targetUri}\0${trimmedEntityQuery}` : "";
 
-  // Preload pickable entities from the current space (nested files, tables, meetings, projects)
   useEffect(() => {
-    if (!open || !spaceSlug) return;
+    if (!shouldSearchEntities) return;
     let active = true;
     const controller = new AbortController();
-    Promise.all([
-      listSpaceFilesRecursive(spaceSlug, controller.signal),
-      api.listTables(spaceSlug, { signal: controller.signal }).catch(() => []),
-      api.listMeetings(spaceSlug, { signal: controller.signal }).catch(() => []),
-      api.listProjects(spaceSlug, { signal: controller.signal }).catch(() => []),
-    ]).then(([fileList, tableList, meetingList, projectList]) => {
-      if (!active) return;
-      const items: PickableEntity[] = [];
-      for (const f of fileList) {
-        items.push({
-          uri: buildFdbUri({ spaceSlug, kind: "file", target: f.rel_path }),
-          title: f.rel_path || f.name,
-          kind: "file",
-        });
-      }
-      for (const tb of tableList) {
-        items.push({
-          uri: buildFdbUri({ spaceSlug, kind: "table", target: tb.id }),
-          title: tb.name,
-          kind: "table",
-        });
-      }
-      for (const mt of meetingList) {
-        items.push({
-          uri: buildFdbUri({ spaceSlug, kind: "meeting", target: mt.id }),
-          title: mt.title,
-          kind: "meeting",
-        });
-      }
-      for (const prj of projectList) {
-        items.push({
-          uri: buildFdbUri({ spaceSlug, kind: "project", target: prj.id }),
-          title: prj.name,
-          kind: "project",
-        });
-      }
-      setSpaceEntities(items);
-    });
+    const key = entitySearchKey;
+    const q = trimmedEntityQuery;
+    const timer = window.setTimeout(
+      () => {
+        apiGovOps
+          .searchFederated({
+            q: q || "",
+            types: "documents,tables,projects,meetings,approvals",
+            limit: 10,
+            signal: controller.signal,
+          })
+          .then((res) => {
+            if (!active) return;
+            setEntitySearchState({
+              key,
+              hits: res.items
+                .filter((hit) => hit.uri && hit.uri !== targetUri)
+                .map((hit) => ({
+                  uri: hit.uri,
+                  title: hit.title || formatFdbUriLabel(hit.uri),
+                  kind: hit.type,
+                  spaceSlug: hit.space_slug,
+                })),
+            });
+          })
+          .catch(() => {
+            if (active) setEntitySearchState({ key, hits: [] });
+          });
+      },
+      q ? 180 : 0,
+    );
     return () => {
       active = false;
+      window.clearTimeout(timer);
       controller.abort();
     };
-  }, [open, spaceSlug, refreshTick]);
+  }, [entitySearchKey, shouldSearchEntities, targetUri, trimmedEntityQuery]);
 
-  const matchingEntities = useMemo(() => {
-    const q = entityQuery.trim().toLowerCase();
-    const list = spaceEntities.filter((e) => e.uri !== targetUri);
-    if (!q) return list.slice(0, 6);
-    return list
-      .filter((e) => e.title.toLowerCase().includes(q) || e.uri.toLowerCase().includes(q))
-      .slice(0, 8);
-  }, [entityQuery, spaceEntities, targetUri]);
+  const entityHits =
+    shouldSearchEntities && entitySearchState.key === entitySearchKey ? entitySearchState.hits : [];
+  const searchingEntities = shouldSearchEntities && entitySearchState.key !== entitySearchKey;
+
+  // Active @mention autocomplete trigger detection
+  const activeMentionQuery = useMemo(() => {
+    const match = commentBody.match(/(?:^|\s)@([^\s@]*)$/);
+    return match ? match[1] : null;
+  }, [commentBody]);
+
+  const mentionSuggestions = useMemo(() => {
+    if (activeMentionQuery === null) return [];
+    const q = activeMentionQuery.toLowerCase();
+    return mentionableUsers
+      .filter(
+        (u) =>
+          !q || u.username.toLowerCase().includes(q) || u.display_name.toLowerCase().includes(q),
+      )
+      .slice(0, 6);
+  }, [activeMentionQuery, mentionableUsers]);
+
+  function insertMentionHandle(user: CollabMentionUser) {
+    setCommentBody((prev) => prev.replace(/(^|\s)@[^\s@]*$/, `$1@${user.username} `));
+    commentInputRef.current?.focus();
+  }
+
+  const userNameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const u of mentionableUsers) {
+      map.set(u.id, u.display_name || u.username);
+    }
+    return map;
+  }, [mentionableUsers]);
+
+  function resolveMentionDisplay(comment: CollabCommentV2, mentionId: string): string {
+    const matched = comment.mention_users?.find((u) => u.id === mentionId);
+    if (matched) return matched.display_name || matched.username;
+    const fromDir = userNameMap.get(mentionId);
+    if (fromDir) return fromDir;
+    if (UUID_RE.test(mentionId)) return isZh ? "团队成员" : "Member";
+    return mentionId;
+  }
+
+  function resolveAuthorDisplay(comment: CollabCommentV2): string {
+    if (comment.author_name?.trim()) return comment.author_name.trim();
+    if (comment.author_username?.trim()) return comment.author_username.trim();
+    if (comment.author_id) {
+      const fromDir = userNameMap.get(comment.author_id);
+      if (fromDir) return fromDir;
+    }
+    return isZh ? "团队成员" : "Member";
+  }
 
   const tabOptions = useMemo<ReadonlyArray<ToneSegmentedOption<CollabTab>>>(
     () => [
       {
         value: "backlinks",
-        label: `${t("collab.tab.backlinks")} (${inbound.length + outbound.length})`,
+        label: `${isZh ? "双向链接" : "Backlinks"} (${inbound.length + outbound.length})`,
       },
+      { value: "comments", label: `${isZh ? "批注讨论" : "Comments"} (${comments.length})` },
       {
-        value: "comments",
-        label: `${t("collab.tab.comments")} (${comments.length})`,
+        value: "mentions",
+        label: `${isZh ? "@我的" : "@Me"}${mentionsInbox.length > 0 ? ` (${mentionsInbox.length})` : ""}`,
       },
     ],
-    [comments.length, inbound.length, outbound.length, t],
+    [comments.length, inbound.length, isZh, mentionsInbox.length, outbound.length],
   );
 
-  const relationOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
-    () => [
-      { value: "references", label: t("collab.relation.references") },
-      { value: "derived_from", label: t("collab.relation.derived_from") },
-      { value: "evidence", label: t("collab.relation.evidence") },
-      { value: "related", label: t("collab.relation.related") },
-    ],
-    [t],
-  );
+  const relationOptions: ReadonlyArray<ToneSelectOption> = [
+    { value: "references", label: isZh ? "引用" : "References" },
+    { value: "derived_from", label: isZh ? "衍生自" : "Derived from" },
+    { value: "evidence", label: isZh ? "佐证" : "Evidence" },
+    { value: "related", label: isZh ? "关联" : "Related" },
+  ];
 
   async function handleAddBacklink(overrideUri?: string) {
     if (addingLink) return;
     const raw = (overrideUri ?? selectedEntity?.uri ?? "").trim() || entityQuery.trim();
-    if (!raw) {
-      setError(t("collab.backlinkRequiredError"));
-      return;
-    }
+    if (!raw) return;
     const normalizedUri = normalizeCollabTargetUri(raw, spaceSlug);
     setAddingLink(true);
     setError(null);
     try {
-      const created = await api.createBacklink(spaceSlug, {
+      await api.createBacklink(spaceSlug, {
         from_uri: targetUri,
         to_uri: normalizedUri,
         relation,
       });
-      setOutbound((prev) => [created, ...prev]);
       setSelectedEntity(null);
       setEntityQuery("");
-      toneToast.success(t("collab.backlinkCreatedToast"));
+      toneToast.success(isZh ? "已创建双向关联" : "Backlink created");
+      triggerReload();
     } catch (err) {
       setError(err instanceof Error ? err.message : t("collab.loadFailed"));
     } finally {
@@ -372,57 +503,7 @@ export function CollabDrawer({
     }
   }
 
-  function formatRelationLabel(rel?: string): string {
-    switch (rel) {
-      case "derived_from":
-        return t("collab.relation.derived_from");
-      case "evidence":
-        return t("collab.relation.evidence");
-      case "related":
-        return t("collab.relation.related");
-      case "references":
-      case "":
-      case undefined:
-        return t("collab.relation.references");
-      default:
-        return rel;
-    }
-  }
-
-  function formatEntityKind(kind: PickableEntity["kind"]): string {
-    switch (kind) {
-      case "file":
-        return t("collab.kind.file");
-      case "table":
-        return t("collab.kind.table");
-      case "meeting":
-        return t("collab.kind.meeting");
-      case "project":
-        return td("projects.ext.sourceKind.project");
-      default:
-        return t("collab.kind.resource");
-    }
-  }
-
-  async function handleUndoRemoveBacklink(link: BacklinkItem, direction: "in" | "out") {
-    try {
-      const restored = await api.createBacklink(spaceSlug, {
-        from_uri: link.from_uri,
-        to_uri: link.to_uri,
-        relation: link.relation || "references",
-      });
-      if (direction === "in") {
-        setInbound((prev) => [restored, ...prev]);
-      } else {
-        setOutbound((prev) => [restored, ...prev]);
-      }
-      toneToast.success(t("collab.backlinkRestoredToast"));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t("collab.loadFailed"));
-    }
-  }
-
-  async function handleDeleteBacklink(link: BacklinkItem, direction: "in" | "out") {
+  async function handleDeleteBacklink(link: CollabBacklinkV2) {
     if (!link.id || deletingLinkId) return;
     setDeletingLinkId(link.id);
     setError(null);
@@ -430,10 +511,19 @@ export function CollabDrawer({
       await apiData.deleteBacklink(spaceSlug, link.id);
       setInbound((prev) => prev.filter((l) => l.id !== link.id));
       setOutbound((prev) => prev.filter((l) => l.id !== link.id));
-      toneToast.success(td("collab.ext.backlinkDeletedToast"), {
+      toneToast.success(isZh ? "已移除关联" : "Backlink removed", {
         action: {
-          label: t("collab.undoRemove"),
-          onClick: () => void handleUndoRemoveBacklink(link, direction),
+          label: isZh ? "撤销" : "Undo",
+          onClick: () => {
+            void api
+              .createBacklink(spaceSlug, {
+                from_uri: link.from_uri,
+                to_uri: link.to_uri,
+                relation: link.relation || "references",
+              })
+              .then(() => triggerReload())
+              .catch(() => {});
+          },
         },
       });
     } catch (err) {
@@ -446,47 +536,40 @@ export function CollabDrawer({
   async function handlePostComment() {
     if (postingComment) return;
     const body = commentBody.trim();
-    if (!body) {
-      setError(t("collab.commentRequiredError"));
-      return;
-    }
+    if (!body) return;
     setPostingComment(true);
     setError(null);
     try {
-      const rawHandles = extractMentions(body);
+      const tokens = extractMentionTokens(body);
       const mentionUuids: string[] = [];
-      const seenUuids = new Set<string>();
-      for (const handle of rawHandles) {
-        if (UUID_RE.test(handle)) {
-          if (!seenUuids.has(handle)) {
-            seenUuids.add(handle);
-            mentionUuids.push(handle);
-          }
+      const seen = new Set<string>();
+      for (const tk of tokens) {
+        if (UUID_RE.test(tk) && !seen.has(tk)) {
+          seen.add(tk);
+          mentionUuids.push(tk);
           continue;
         }
-        const lower = handle.toLowerCase();
-        const matched = orgUsers.find(
-          (u) =>
-            u.username?.toLowerCase() === lower ||
-            u.display_name?.toLowerCase() === lower ||
-            u.email?.split("@")[0]?.toLowerCase() === lower,
+        const lower = tk.toLowerCase();
+        const hit = mentionableUsers.find(
+          (u) => u.username.toLowerCase() === lower || u.display_name.toLowerCase() === lower,
         );
-        if (matched?.id && UUID_RE.test(matched.id) && !seenUuids.has(matched.id)) {
-          seenUuids.add(matched.id);
-          mentionUuids.push(matched.id);
+        if (hit && !seen.has(hit.id)) {
+          seen.add(hit.id);
+          mentionUuids.push(hit.id);
         }
       }
-      const anchor = anchorText.trim();
-      const created = await api.createComment(spaceSlug, {
+      const created = await apiGovOps.createCommentV2(spaceSlug, {
         target_uri: targetUri,
+        parent_id: replyTarget?.id,
         body,
         mentions: mentionUuids,
-        anchor_json: anchor ? { label: anchor } : undefined,
+        anchor_json: anchorText.trim() ? { label: anchorText.trim() } : undefined,
       });
-      setComments((prev) => [created, ...prev]);
+      setComments((prev) => [...prev, created]);
       setCommentBody("");
       setAnchorText("");
-      toneToast.success(t("collab.commentPostedToast"));
+      setReplyTarget(null);
+      toneToast.success(isZh ? "评论已发布" : "Comment posted");
     } catch (err) {
       setError(err instanceof Error ? err.message : t("collab.loadFailed"));
     } finally {
@@ -494,24 +577,35 @@ export function CollabDrawer({
     }
   }
 
-  async function handleResolveComment(commentId: string) {
+  async function handleToggleResolved(comment: CollabCommentV2) {
     if (resolvingId) return;
-    setResolvingId(commentId);
+    const nextResolved = !comment.resolved_at;
+    setResolvingId(comment.id);
     setError(null);
     try {
-      const updated = await api.resolveComment(commentId);
+      const updated = nextResolved
+        ? ((await api.resolveComment(comment.id)) as unknown as CollabCommentV2)
+        : await apiGovOps.toggleCommentResolved(comment.id, false);
       setComments((prev) =>
         prev.map((c) =>
-          c.id === commentId
+          c.id === comment.id
             ? {
                 ...c,
                 ...updated,
-                resolved_at: updated.resolved_at || new Date().toISOString(),
+                resolved_at: nextResolved ? updated.resolved_at || new Date().toISOString() : null,
               }
             : c,
         ),
       );
-      toneToast.success(t("collab.resolvedToast"));
+      toneToast.success(
+        nextResolved
+          ? isZh
+            ? "已标记解决"
+            : "Marked resolved"
+          : isZh
+            ? "已重新打开讨论"
+            : "Discussion reopened",
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : t("collab.loadFailed"));
     } finally {
@@ -523,18 +617,13 @@ export function CollabDrawer({
     const trimmed = nextBody.trim();
     if (!trimmed) return;
     setError(null);
-    try {
-      const updated = await apiData.updateComment(commentId, trimmed);
-      setComments((prev) =>
-        prev.map((c) =>
-          c.id === commentId ? { ...c, ...updated, body: updated?.body ?? trimmed } : c,
-        ),
-      );
-      toneToast.success(td("collab.ext.commentUpdatedToast"));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t("collab.loadFailed"));
-      throw err;
-    }
+    const updated = await apiData.updateComment(commentId, trimmed);
+    setComments((prev) =>
+      prev.map((c) =>
+        c.id === commentId ? { ...c, ...updated, body: updated?.body ?? trimmed } : c,
+      ),
+    );
+    toneToast.success(isZh ? "评论已更新" : "Comment updated");
   }
 
   async function handleDeleteComment(commentId: string) {
@@ -543,9 +632,9 @@ export function CollabDrawer({
     setError(null);
     try {
       await apiData.deleteComment(commentId);
-      setComments((prev) => prev.filter((c) => c.id !== commentId));
+      setComments((prev) => prev.filter((c) => c.id !== commentId && c.parent_id !== commentId));
       setPendingDeleteComment(null);
-      toneToast.success(td("collab.ext.commentDeletedToast"));
+      toneToast.success(isZh ? "评论已删除" : "Comment deleted");
     } catch (err) {
       setError(err instanceof Error ? err.message : t("collab.loadFailed"));
     } finally {
@@ -553,16 +642,37 @@ export function CollabDrawer({
     }
   }
 
-  const entityTitleByUri = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const e of spaceEntities) map.set(e.uri, e.title);
-    return map;
-  }, [spaceEntities]);
+  // Group comments into parent threads + nested replies
+  const threadedComments = useMemo(() => {
+    const filtered = commentFilter === "open" ? comments.filter((c) => !c.resolved_at) : comments;
+    const byId = new Map(filtered.map((c) => [c.id, c]));
+    const repliesMap = new Map<string, CollabCommentV2[]>();
+    const roots: CollabCommentV2[] = [];
+    for (const c of filtered) {
+      if (c.parent_id && byId.has(c.parent_id)) {
+        const list = repliesMap.get(c.parent_id) ?? [];
+        list.push(c);
+        repliesMap.set(c.parent_id, list);
+      } else {
+        roots.push(c);
+      }
+    }
+    return roots.map((root) => ({
+      root,
+      replies: repliesMap.get(root.id) ?? [],
+    }));
+  }, [commentFilter, comments]);
 
-  function renderLinkRow(link: BacklinkItem, direction: "in" | "out") {
+  const effectiveTarget =
+    selectedEntity?.uri.trim() ||
+    (entityQuery.trim().startsWith("fdb://") ? entityQuery.trim() : "");
+
+  function renderLinkRow(link: CollabBacklinkV2, direction: "in" | "out") {
     const peerUri = direction === "in" ? link.from_uri : link.to_uri;
-    const label = entityTitleByUri.get(peerUri) || formatFdbUriLabel(peerUri);
+    const peerTitle = direction === "in" ? link.from_title : link.to_title;
+    const label = peerTitle || formatFdbUriLabel(peerUri);
     const isClickable = Boolean(navigateHandler && peerUri.startsWith("fdb://"));
+
     return (
       <div
         key={link.id || `${direction}-${link.from_uri}-${link.to_uri}`}
@@ -597,7 +707,7 @@ export function CollabDrawer({
             </ToneButton>
           ) : (
             <span
-              className="truncate font-mono text-[length:var(--tone-text-sm)] text-[var(--tone-ink)]"
+              className="truncate text-[length:var(--tone-text-sm)] text-[var(--tone-ink)]"
               title={peerUri}
             >
               {label}
@@ -605,16 +715,14 @@ export function CollabDrawer({
           )}
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
-          <span className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-            {formatRelationLabel(link.relation)}
-          </span>
+          <ToneBadge tone="neutral">{link.relation || "references"}</ToneBadge>
           {link.id && (
             <ToneButton
               variant="ghost"
               size="icon-sm"
               loading={deletingLinkId === link.id}
-              aria-label={td("collab.ext.deleteBacklink")}
-              onClick={() => void handleDeleteBacklink(link, direction)}
+              aria-label={isZh ? "移除关联" : "Remove backlink"}
+              onClick={() => void handleDeleteBacklink(link)}
               className="tone-hover-reveal tone-touch-target text-[var(--tone-ink-muted)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
             >
               <Unlink className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
@@ -625,22 +733,144 @@ export function CollabDrawer({
     );
   }
 
-  const effectiveTarget =
-    selectedEntity?.uri.trim() ||
-    (entityQuery.trim().startsWith("fdb://") ? entityQuery.trim() : "");
+  function renderCommentCard(comment: CollabCommentV2, isReply = false) {
+    const isResolved = Boolean(comment.resolved_at);
+    const anchorLabel = formatAnchorLabel(comment.anchor_json);
+    const tsLabel = formatTimestamp(comment.created_at, locale);
+    const authorName = resolveAuthorDisplay(comment);
+    const canModify = currentUserId
+      ? Boolean(comment.author_id && comment.author_id === currentUserId)
+      : !comment.author_id;
 
-  const commentFilterOptions = useMemo<ReadonlyArray<ToneSegmentedOption<"all" | "open">>>(
-    () => [
-      { value: "all", label: t("collab.filterAll") },
-      { value: "open", label: t("collab.filterOpen") },
-    ],
-    [t],
-  );
+    return (
+      <div
+        key={comment.id}
+        className={toneCn(
+          "space-y-2 rounded-[var(--tone-radius-md)] border border-[var(--tone-border-subtle)] bg-[var(--tone-bg-surface)] p-3",
+          isReply &&
+            "ml-6 border-l-2 border-l-[var(--tone-border-strong)] bg-[var(--tone-bg-subtle)]/55",
+          isResolved && "opacity-75",
+        )}
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <ToneAvatar name={authorName} size="xs" locale={toneLocale} />
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="truncate text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
+                  {authorName}
+                </span>
+                {anchorLabel && (
+                  <span className="font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                    · {anchorLabel}
+                  </span>
+                )}
+                {isResolved && <ToneBadge tone="success">{isZh ? "已解决" : "Resolved"}</ToneBadge>}
+              </div>
+              {tsLabel && (
+                <div className="tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                  {tsLabel}
+                </div>
+              )}
+            </div>
+          </div>
 
-  const visibleComments = useMemo(
-    () => (commentFilter === "open" ? comments.filter((c) => !c.resolved_at) : comments),
-    [commentFilter, comments],
-  );
+          <div className="flex shrink-0 items-center gap-1">
+            {!isReply && (
+              <ToneButton
+                variant="ghost"
+                size="xs"
+                onClick={() => {
+                  setReplyTarget(comment);
+                  commentInputRef.current?.focus();
+                }}
+              >
+                <CornerDownRight
+                  className="h-3 w-3"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+                {isZh ? "回复" : "Reply"}
+              </ToneButton>
+            )}
+            <ToneButton
+              variant="ghost"
+              size="xs"
+              loading={resolvingId === comment.id}
+              onClick={() => void handleToggleResolved(comment)}
+            >
+              {isResolved ? (
+                <>
+                  <RotateCcw
+                    className="h-3 w-3"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                  {isZh ? "重开" : "Reopen"}
+                </>
+              ) : (
+                <>
+                  <CheckCircle2
+                    className="h-3 w-3"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                  {isZh ? "解决" : "Resolve"}
+                </>
+              )}
+            </ToneButton>
+            {canModify && (
+              <ToneButton
+                variant="ghost"
+                size="icon-sm"
+                loading={deletingCommentId === comment.id}
+                aria-label={isZh ? "删除评论" : "Delete comment"}
+                onClick={() => setPendingDeleteComment(comment)}
+                className="h-7 w-7 text-[var(--tone-ink-muted)] hover:bg-[var(--tone-danger-soft)] hover:text-[var(--tone-danger-ink)]"
+              >
+                <Trash2
+                  className="h-3.5 w-3.5"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+              </ToneButton>
+            )}
+          </div>
+        </div>
+
+        {canModify ? (
+          <ToneInlineEdit
+            multiline
+            rows={2}
+            value={comment.body}
+            allowEmpty={false}
+            showControls
+            showEditIcon
+            locale={toneLocale}
+            aria-label={isZh ? "编辑评论" : "Edit comment"}
+            displayClassName="tn-prose-cjk px-0 py-0.5 text-[length:var(--tone-text-sm)] leading-relaxed text-[var(--tone-ink-secondary)]"
+            onSave={async (nextBody) => {
+              await handleSaveCommentEdit(comment.id, nextBody);
+            }}
+          />
+        ) : (
+          <p className="tn-prose-cjk whitespace-pre-wrap text-[length:var(--tone-text-sm)] leading-relaxed text-[var(--tone-ink-secondary)]">
+            {comment.body}
+          </p>
+        )}
+
+        {comment.mentions.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {comment.mentions.map((mentionId) => (
+              <ToneBadge key={mentionId} tone="info">
+                @{resolveMentionDisplay(comment, mentionId)}
+              </ToneBadge>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <ToneSheet
@@ -651,7 +881,6 @@ export function CollabDrawer({
       locale={toneLocale}
     >
       <div className="space-y-4">
-        {/* Compact Target URI Header */}
         <div className="flex items-center justify-between gap-2 border-b border-[var(--tone-border)] pb-2.5">
           <span
             className="min-w-0 flex-1 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]"
@@ -696,15 +925,13 @@ export function CollabDrawer({
           </ToneAlert>
         )}
 
-        {loading &&
-        (isStaleTargetData ||
-          (inbound.length === 0 && outbound.length === 0 && comments.length === 0)) ? (
+        {loading && inbound.length === 0 && outbound.length === 0 && comments.length === 0 ? (
           <div role="status" aria-busy="true" className="py-4">
             <ToneSkeleton variant="text" lines={4} />
           </div>
         ) : tab === "backlinks" ? (
           <div className="space-y-5">
-            {/* Searchable Entity Picker to Add Backlink */}
+            {/* Cross-space Federated Entity Picker */}
             <div className="space-y-2.5 border-b border-[var(--tone-border)] pb-4">
               {selectedEntity && (
                 <div className="flex items-center justify-between gap-2 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] px-2.5 py-1.5">
@@ -717,21 +944,22 @@ export function CollabDrawer({
                     <span className="truncate text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)]">
                       {selectedEntity.title}
                     </span>
-                    <ToneBadge tone="neutral">{formatEntityKind(selectedEntity.kind)}</ToneBadge>
+                    <ToneBadge tone="neutral">{selectedEntity.kind}</ToneBadge>
                   </div>
                   <ToneButton
                     variant="ghost"
                     size="icon-sm"
-                    aria-label={t("collab.clearSelectedTarget")}
+                    aria-label={isZh ? "清除已选" : "Clear selected"}
                     onClick={() => setSelectedEntity(null)}
-                    className="tone-touch-target h-6 w-6 shrink-0"
+                    className="h-6 w-6 shrink-0"
                   >
                     <X className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
                   </ToneButton>
                 </div>
               )}
+
               <div className="flex items-center gap-2">
-                <div className="relative min-w-0 flex-1">
+                <div className="min-w-0 flex-1">
                   <ToneInput
                     size="sm"
                     clearable
@@ -750,86 +978,117 @@ export function CollabDrawer({
                         if (effectiveTarget) void handleAddBacklink(effectiveTarget);
                       }
                     }}
-                    placeholder={td("collab.ext.searchEntityPlaceholder")}
-                    aria-label={t("collab.toUriLabel")}
+                    placeholder={
+                      isZh
+                        ? "跨空间搜索文件、业务表、会议、项目或粘贴 fdb://…"
+                        : "Search files, tables, meetings, projects or paste fdb://…"
+                    }
+                    aria-label={isZh ? "关联目标" : "Link target"}
+                    leadingIcon={
+                      <Search
+                        className="h-3.5 w-3.5"
+                        strokeWidth={TONE_ICON_STROKE}
+                        absoluteStrokeWidth
+                      />
+                    }
                   />
                 </div>
-                <div className="w-32 shrink-0">
+                <div className="w-28 shrink-0">
                   <ToneSelect
                     size="sm"
                     value={relation}
                     onValueChange={setRelation}
                     options={relationOptions}
-                    aria-label={t("collab.relationLabel")}
+                    aria-label={isZh ? "关联关系" : "Relation"}
                   />
                 </div>
               </div>
 
-              {/* Filtered entity suggestions */}
-              {!selectedEntity && matchingEntities.length > 0 && (
-                <ToneListGroup variant="inset" className="tone-scrollbar max-h-48 overflow-y-auto">
-                  {matchingEntities.map((entity) => (
-                    <ToneListCell
-                      key={entity.uri}
-                      title={entity.title}
-                      value={
-                        <span className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                          {formatEntityKind(entity.kind)}
-                        </span>
-                      }
-                      leadingIcon={
-                        entity.kind === "table" ? (
-                          <Table2
-                            className="h-3.5 w-3.5"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                          />
-                        ) : entity.kind === "meeting" ? (
-                          <Mic
-                            className="h-3.5 w-3.5"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                          />
-                        ) : entity.kind === "project" ? (
-                          <Briefcase
-                            className="h-3.5 w-3.5"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                          />
-                        ) : (
-                          <FileText
-                            className="h-3.5 w-3.5"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                          />
-                        )
-                      }
-                      showChevron={false}
-                      className="min-h-10 py-1.5"
-                      onClick={() => {
-                        setSelectedEntity(entity);
-                        setEntityQuery("");
-                      }}
-                    />
-                  ))}
-                </ToneListGroup>
-              )}
-
               {!selectedEntity &&
-                entityQuery.trim() &&
                 !entityQuery.trim().startsWith("fdb://") &&
-                matchingEntities.length === 0 && (
-                  <div className="flex items-center gap-1.5 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                    <Search
-                      className="h-3 w-3"
+                (searchingEntities ? (
+                  <div className="px-1 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                    {isZh ? "搜索可关联条目…" : "Searching linkable items…"}
+                  </div>
+                ) : entityHits.length > 0 ? (
+                  <ToneListGroup
+                    variant="inset"
+                    className="tone-scrollbar max-h-44 overflow-y-auto"
+                  >
+                    {entityHits.map((entity) => (
+                      <ToneListCell
+                        key={entity.uri}
+                        title={entity.title}
+                        value={
+                          <span className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                            {[entity.spaceSlug, entity.kind].filter(Boolean).join(" · ")}
+                          </span>
+                        }
+                        leadingIcon={
+                          entity.kind === "table" ? (
+                            <Table2
+                              className="h-3.5 w-3.5"
+                              strokeWidth={TONE_ICON_STROKE}
+                              absoluteStrokeWidth
+                            />
+                          ) : entity.kind === "meeting" ? (
+                            <Mic
+                              className="h-3.5 w-3.5"
+                              strokeWidth={TONE_ICON_STROKE}
+                              absoluteStrokeWidth
+                            />
+                          ) : entity.kind === "project" ? (
+                            <Briefcase
+                              className="h-3.5 w-3.5"
+                              strokeWidth={TONE_ICON_STROKE}
+                              absoluteStrokeWidth
+                            />
+                          ) : (
+                            <FileText
+                              className="h-3.5 w-3.5"
+                              strokeWidth={TONE_ICON_STROKE}
+                              absoluteStrokeWidth
+                            />
+                          )
+                        }
+                        showChevron={false}
+                        className="min-h-10 py-1.5"
+                        onClick={() => {
+                          setSelectedEntity(entity);
+                          setEntityQuery("");
+                        }}
+                      />
+                    ))}
+                  </ToneListGroup>
+                ) : null)}
+
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1">
+                  <ToneButton
+                    variant={backlinkMode === "list" ? "secondary" : "ghost"}
+                    size="xs"
+                    onClick={() => setBacklinkMode("list")}
+                  >
+                    <List
+                      className="h-3.5 w-3.5"
                       strokeWidth={TONE_ICON_STROKE}
                       absoluteStrokeWidth
                     />
-                    <span>{td("collab.ext.noMatchingEntities")}</span>
-                  </div>
-                )}
-
-              <div className="flex items-center justify-end">
+                    {isZh ? "列表" : "List"}
+                  </ToneButton>
+                  <ToneButton
+                    variant={backlinkMode === "graph" ? "secondary" : "ghost"}
+                    size="xs"
+                    onClick={() => setBacklinkMode("graph")}
+                  >
+                    <GitFork
+                      className="h-3.5 w-3.5"
+                      strokeWidth={TONE_ICON_STROKE}
+                      absoluteStrokeWidth
+                    />
+                    {isZh ? "关系图" : "Graph"}
+                  </ToneButton>
+                </div>
                 <ToneButton
                   variant="primary"
                   size="sm"
@@ -842,114 +1101,177 @@ export function CollabDrawer({
                     strokeWidth={TONE_ICON_STROKE}
                     absoluteStrokeWidth
                   />
-                  {t("collab.addBacklinkBtn")}
+                  {isZh ? "添加关联" : "Add Link"}
                 </ToneButton>
               </div>
             </div>
 
-            {/* Inbound */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <span className="inline-flex items-center gap-1.5 text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
-                  <Link2
-                    className="h-3.5 w-3.5 text-[var(--tone-ink-muted)]"
-                    strokeWidth={TONE_ICON_STROKE}
-                    absoluteStrokeWidth
-                  />
-                  {t("collab.inboundTitle")}
-                </span>
-                <span className="tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                  {inbound.length}
-                </span>
-              </div>
-              {inbound.length === 0 ? (
-                <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
-                  {t("collab.noInbound")}
-                </p>
-              ) : (
-                <div className="divide-y divide-[var(--tone-border-subtle)] border-t border-[var(--tone-border-subtle)]">
-                  {inbound.map((link) => renderLinkRow(link, "in"))}
-                </div>
-              )}
-            </div>
-
-            {/* Outbound */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <span className="inline-flex items-center gap-1.5 text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
-                  <ArrowUpRight
-                    className="h-3.5 w-3.5 text-[var(--tone-ink-muted)]"
-                    strokeWidth={TONE_ICON_STROKE}
-                    absoluteStrokeWidth
-                  />
-                  {t("collab.outboundTitle")}
-                </span>
-                <span className="tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                  {outbound.length}
-                </span>
-              </div>
-              {outbound.length === 0 ? (
-                <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
-                  {t("collab.noOutbound")}
-                </p>
-              ) : (
-                <div className="divide-y divide-[var(--tone-border-subtle)] border-t border-[var(--tone-border-subtle)]">
-                  {outbound.map((link) => renderLinkRow(link, "out"))}
-                </div>
-              )}
-            </div>
-          </div>
-        ) : (
-          <div className="space-y-4">
-            {/* Comment Composer */}
-            <div className="space-y-2.5 border-b border-[var(--tone-border)] pb-4">
-              <ToneField
-                htmlFor="collab-anchor"
-                label={t("collab.anchorLabel")}
-                optionalLabel={t("common.optional")}
-              >
-                <ToneInput
-                  id="collab-anchor"
-                  size="sm"
-                  value={anchorText}
-                  onChange={(e) => setAnchorText(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !isImeComposing(e)) {
-                      e.preventDefault();
-                      commentInputRef.current?.focus();
-                    }
-                  }}
-                  placeholder={t("collab.anchorPlaceholder")}
-                />
-              </ToneField>
-              <ToneTextarea
-                ref={commentInputRef}
-                rows={3}
-                value={commentBody}
-                onChange={(e) => setCommentBody(e.target.value)}
-                onKeyDown={(e) => {
-                  if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !isImeComposing(e)) {
-                    e.preventDefault();
-                    if (commentBody.trim()) void handlePostComment();
-                  }
-                }}
-                placeholder={t("collab.commentPlaceholder")}
-                aria-label={t("collab.commentPlaceholder")}
+            {backlinkMode === "graph" ? (
+              <BacklinkMiniGraph
+                targetUri={targetUri}
+                targetLabel={targetTitle || formatFdbUriLabel(targetUri)}
+                nodes={graphNodes}
+                isZh={isZh}
+                onSelectUri={
+                  navigateHandler
+                    ? (uri) => {
+                        navigateHandler(uri);
+                        onClose();
+                      }
+                    : undefined
+                }
               />
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex min-w-0 flex-wrap items-center gap-1">
-                  {extractMentions(commentBody).length > 0 ? (
-                    extractMentions(commentBody).map((handle) => (
-                      <ToneBadge key={handle} tone="info">
-                        @{handle}
-                      </ToneBadge>
-                    ))
-                  ) : (
-                    <span className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                      {t("collab.commentShortcutHint")}
+            ) : (
+              <>
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="inline-flex items-center gap-1.5 text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
+                      <ArrowDownLeft
+                        className="h-3.5 w-3.5 text-[var(--tone-ink-muted)]"
+                        strokeWidth={TONE_ICON_STROKE}
+                        absoluteStrokeWidth
+                      />
+                      {isZh ? `入链（引用${targetNoun}）` : `Inbound (links to ${targetNoun})`}
                     </span>
+                    <span className="tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                      {inbound.length}
+                    </span>
+                  </div>
+                  {inbound.length === 0 ? (
+                    <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
+                      {isZh ? `暂无条目引用${targetNoun}。` : `Nothing links to ${targetNoun} yet.`}
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-[var(--tone-border-subtle)] border-t border-[var(--tone-border-subtle)]">
+                      {inbound.map((link) => renderLinkRow(link, "in"))}
+                    </div>
                   )}
                 </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="inline-flex items-center gap-1.5 text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
+                      <ArrowUpRight
+                        className="h-3.5 w-3.5 text-[var(--tone-ink-muted)]"
+                        strokeWidth={TONE_ICON_STROKE}
+                        absoluteStrokeWidth
+                      />
+                      {isZh ? `出链（${targetNoun}引用）` : `Outbound (${targetNoun} links to)`}
+                    </span>
+                    <span className="tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                      {outbound.length}
+                    </span>
+                  </div>
+                  {outbound.length === 0 ? (
+                    <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
+                      {isZh
+                        ? `${targetNoun}尚未主动关联其他条目。`
+                        : `No outbound links from ${targetNoun} yet.`}
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-[var(--tone-border-subtle)] border-t border-[var(--tone-border-subtle)]">
+                      {outbound.map((link) => renderLinkRow(link, "out"))}
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        ) : tab === "comments" ? (
+          <div className="space-y-4">
+            {/* Composer with Reply Indicator & @Mention Autocomplete */}
+            <div className="space-y-2.5 border-b border-[var(--tone-border)] pb-4">
+              {replyTarget && (
+                <div className="flex items-center justify-between gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-2.5 py-1.5 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
+                  <span className="truncate">
+                    {isZh
+                      ? `回复 ${resolveAuthorDisplay(replyTarget)}：${replyTarget.body.slice(0, 40)}`
+                      : `Replying to ${resolveAuthorDisplay(replyTarget)}: ${replyTarget.body.slice(0, 40)}`}
+                  </span>
+                  <ToneButton
+                    variant="ghost"
+                    size="icon-sm"
+                    className="h-6 w-6 shrink-0"
+                    aria-label={isZh ? "取消回复" : "Cancel reply"}
+                    onClick={() => setReplyTarget(null)}
+                  >
+                    <X className="h-3 w-3" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+                  </ToneButton>
+                </div>
+              )}
+
+              {!replyTarget && (
+                <ToneField
+                  htmlFor="collab-anchor"
+                  label={isZh ? "位置锚点" : "Anchor"}
+                  optionalLabel={t("common.optional")}
+                >
+                  <ToneInput
+                    id="collab-anchor"
+                    size="sm"
+                    value={anchorText}
+                    onChange={(e) => setAnchorText(e.target.value)}
+                    placeholder={
+                      isZh ? "如 第 3 页 / 报价表第 5 行 / 02:15" : "e.g. Page 3 / Row 5 / 02:15"
+                    }
+                  />
+                </ToneField>
+              )}
+
+              <div className="relative">
+                <ToneTextarea
+                  ref={commentInputRef}
+                  rows={3}
+                  value={commentBody}
+                  onChange={(e) => setCommentBody(e.target.value)}
+                  onKeyDown={(e) => {
+                    if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !isImeComposing(e)) {
+                      e.preventDefault();
+                      if (commentBody.trim()) void handlePostComment();
+                    }
+                  }}
+                  placeholder={
+                    isZh
+                      ? "输入评论，键入 @ 可选择团队成员…"
+                      : "Write a comment, type @ to mention teammates…"
+                  }
+                  aria-label={isZh ? "评论内容" : "Comment body"}
+                />
+
+                {mentionSuggestions.length > 0 && (
+                  <div className="mt-1.5 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] p-1 shadow-[var(--tone-shadow-sm)]">
+                    <div className="px-2 py-1 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                      {isZh ? "选择提及成员" : "Mention teammate"}
+                    </div>
+                    {mentionSuggestions.map((u) => (
+                      <ToneButton
+                        key={u.id}
+                        variant="ghost"
+                        size="xs"
+                        className="w-full justify-between px-2 font-normal"
+                        onClick={() => insertMentionHandle(u)}
+                      >
+                        <span className="inline-flex items-center gap-1.5 text-[var(--tone-ink)]">
+                          <AtSign
+                            className="h-3 w-3 text-[var(--tone-ink-muted)]"
+                            strokeWidth={TONE_ICON_STROKE}
+                            absoluteStrokeWidth
+                          />
+                          <span className="font-medium">{u.display_name}</span>
+                        </span>
+                        <span className="font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                          @{u.username}
+                        </span>
+                      </ToneButton>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                  {isZh ? "⌘/Ctrl + Enter 发送" : "⌘/Ctrl + Enter to send"}
+                </span>
                 <ToneButton
                   variant="primary"
                   size="sm"
@@ -962,134 +1284,99 @@ export function CollabDrawer({
                     strokeWidth={TONE_ICON_STROKE}
                     absoluteStrokeWidth
                   />
-                  {t("collab.postCommentBtn")}
+                  {replyTarget ? (isZh ? "发送回复" : "Reply") : isZh ? "发布评论" : "Post"}
                 </ToneButton>
               </div>
             </div>
 
-            {/* Comments Filter & List */}
             {comments.some((c) => Boolean(c.resolved_at)) && (
               <div className="flex items-center justify-end">
                 <ToneSegmentedControl
-                  aria-label={t("collab.tab.comments")}
                   size="sm"
-                  options={commentFilterOptions}
+                  options={[
+                    { value: "all", label: isZh ? "全部" : "All" },
+                    { value: "open", label: isZh ? "未解决" : "Open" },
+                  ]}
                   value={commentFilter}
                   onChange={setCommentFilter}
+                  aria-label={isZh ? "评论筛选" : "Filter comments"}
                 />
               </div>
             )}
-            {visibleComments.length === 0 ? (
-              <ToneEmptyState compact illustration="inbox" title={t("collab.commentsEmpty")} />
+
+            {threadedComments.length === 0 ? (
+              <ToneEmptyState
+                compact
+                illustration="inbox"
+                title={isZh ? "暂无协作评论" : "No comments yet"}
+              />
             ) : (
-              <ToneAnimatedList className="divide-y divide-[var(--tone-border-subtle)]">
-                {visibleComments.map((comment) => {
-                  const isResolved = Boolean(comment.resolved_at);
-                  const anchorLabel = formatAnchorLabel(comment.anchor_json);
-                  const tsLabel = formatTimestamp(comment.created_at, toneLocale);
-                  const authorName =
-                    comment.author_name || comment.author_id || t("collab.defaultMember");
-                  const canModify = currentUserId
-                    ? Boolean(comment.author_id && comment.author_id === currentUserId)
-                    : !comment.author_id;
-
-                  return (
-                    <ToneAnimatedItem key={comment.id} className="py-3">
-                      <ToneChatMessage
-                        role="assistant"
-                        timestamp={tsLabel ?? undefined}
-                        copyText={comment.body}
-                        actions={
-                          <>
-                            {!isResolved && (
-                              <ToneButton
-                                variant="secondary"
-                                size="xs"
-                                loading={resolvingId === comment.id}
-                                disabled={Boolean(resolvingId)}
-                                onClick={() => void handleResolveComment(comment.id)}
-                              >
-                                <CheckCircle2
-                                  className="h-3.5 w-3.5"
-                                  strokeWidth={TONE_ICON_STROKE}
-                                  absoluteStrokeWidth
-                                />
-                                {t("collab.resolveBtn")}
-                              </ToneButton>
-                            )}
-                            {canModify && (
-                              <ToneButton
-                                variant="ghost"
-                                size="icon-sm"
-                                loading={deletingCommentId === comment.id}
-                                aria-label={td("collab.ext.deleteComment")}
-                                onClick={() => setPendingDeleteComment(comment)}
-                                className="tone-touch-target text-[var(--tone-ink-muted)] hover:bg-[var(--tone-danger-soft)] hover:text-[var(--tone-danger-ink)]"
-                              >
-                                <Trash2
-                                  className="h-3.5 w-3.5"
-                                  strokeWidth={TONE_ICON_STROKE}
-                                  absoluteStrokeWidth
-                                />
-                              </ToneButton>
-                            )}
-                          </>
-                        }
-                        content={
-                          <div className="space-y-1.5">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <ToneAvatar name={authorName} size="xs" locale={toneLocale} />
-                              <span className="text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
-                                {authorName}
-                              </span>
-                              {anchorLabel && (
-                                <span className="font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                                  · {anchorLabel}
-                                </span>
-                              )}
-                              {isResolved && (
-                                <ToneBadge tone="success">{t("collab.resolvedBadge")}</ToneBadge>
-                              )}
-                            </div>
-
-                            {canModify ? (
-                              <ToneInlineEdit
-                                multiline
-                                rows={2}
-                                value={comment.body}
-                                allowEmpty={false}
-                                showControls
-                                showEditIcon
-                                locale={toneLocale}
-                                aria-label={td("collab.ext.editComment")}
-                                displayClassName="tn-prose-cjk px-0 py-0.5 text-[length:var(--tone-text-sm)] leading-relaxed text-[var(--tone-ink-secondary)]"
-                                inputClassName="sm:text-[length:var(--tone-text-sm)] leading-relaxed"
-                                onSave={async (nextBody) => {
-                                  await handleSaveCommentEdit(comment.id, nextBody);
-                                }}
-                              />
-                            ) : (
-                              <p className="tn-prose-cjk whitespace-pre-wrap text-[length:var(--tone-text-sm)] leading-relaxed text-[var(--tone-ink-secondary)]">
-                                {comment.body}
-                              </p>
-                            )}
-
-                            {comment.mentions.length > 0 && (
-                              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                                {comment.mentions.map((mention) => (
-                                  <ToneBadge key={mention} tone="info">
-                                    @{mention}
-                                  </ToneBadge>
-                                ))}
-                              </div>
-                            )}
-                          </div>
-                        }
-                      />
-                    </ToneAnimatedItem>
-                  );
-                })}
-              </ToneAnimatedList>
+              <div className="space-y-3">
+                {threadedComments.map(({ root, replies }) => (
+                  <div key={root.id} className="space-y-2">
+                    {renderCommentCard(root, false)}
+                    {replies.map((rep) => renderCommentCard(rep, true))}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : (
+          /* @Mentions Inbox Tab */
+          <div className="space-y-3">
+            {mentionsInbox.length === 0 ? (
+              <ToneEmptyState
+                compact
+                illustration="inbox"
+                title={isZh ? "暂无 @你的协同提及" : "No @mentions for you yet"}
+                description={
+                  isZh
+                    ? "当同事在任意资料、项目、会议或业务表中 @你 时，会实时汇总在这里。"
+                    : "Comments mentioning you across files, projects, meetings, or tables appear here."
+                }
+              />
+            ) : (
+              <div className="space-y-2.5">
+                {mentionsInbox.map((cm) => (
+                  <div
+                    key={cm.id}
+                    className="space-y-1.5 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] p-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <ToneAvatar name={resolveAuthorDisplay(cm)} size="xs" locale={toneLocale} />
+                        <span className="truncate text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
+                          {resolveAuthorDisplay(cm)}
+                        </span>
+                        {cm.resolved_at && (
+                          <ToneBadge tone="success">{isZh ? "已解决" : "Resolved"}</ToneBadge>
+                        )}
+                      </div>
+                      <ToneButton
+                        variant="link"
+                        size="xs"
+                        onClick={() => {
+                          navigateHandler?.(cm.target_uri);
+                          onClose();
+                        }}
+                      >
+                        {isZh ? "前往" : "Open"}
+                        <ArrowUpRight
+                          className="h-3 w-3"
+                          strokeWidth={TONE_ICON_STROKE}
+                          absoluteStrokeWidth
+                        />
+                      </ToneButton>
+                    </div>
+                    <p className="line-clamp-3 text-[length:var(--tone-text-sm)] text-[var(--tone-ink-secondary)]">
+                      {cm.body}
+                    </p>
+                    <div className="truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                      {formatFdbUriLabel(cm.target_uri)}
+                    </div>
+                  </div>
+                ))}
+              </div>
             )}
           </div>
         )}
@@ -1101,12 +1388,14 @@ export function CollabDrawer({
           if (!deletingCommentId) setPendingDeleteComment(null);
         }}
         onConfirm={() => {
-          if (pendingDeleteComment) {
-            void handleDeleteComment(pendingDeleteComment.id);
-          }
+          if (pendingDeleteComment) void handleDeleteComment(pendingDeleteComment.id);
         }}
-        title={t("collab.deleteCommentTitle")}
-        message={t("collab.deleteCommentConfirm")}
+        title={isZh ? "确认删除评论？" : "Delete comment?"}
+        message={
+          isZh
+            ? "删除后该条评论及其回复将不可恢复。"
+            : "This comment and its replies will be permanently removed."
+        }
         confirmLabel={t("common.delete")}
         cancelLabel={t("common.cancel")}
         destructive

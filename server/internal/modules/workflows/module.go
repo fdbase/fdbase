@@ -101,7 +101,12 @@ func (m *Module) Manifest() *extsdk.Manifest {
 			Subscribes: []string{
 				extsdk.EventVFSFileUpserted,
 				extsdk.EventBaseRecordUpserted,
+				extsdk.EventKBSourceIndexed,
+				extsdk.EventAgentRunFinished,
 				extsdk.EventApprovalDecided,
+				"ext.meetings.ingested",
+				"ext.meetings.enhanced",
+				"ext.meetings.action_item.updated",
 			},
 			Emits: []string{
 				"ext.workflows.run.started",

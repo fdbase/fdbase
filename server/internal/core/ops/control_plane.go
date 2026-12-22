@@ -1,0 +1,630 @@
+package ops
+
+import (
+	"context"
+	"encoding/csv"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/realchendahuang/fdbase/server/internal/core/kb"
+	"github.com/realchendahuang/fdbase/server/internal/platform/memory"
+)
+
+// AuditWriteInput describes a control-plane security/configuration audit event to persist in audit_logs.
+type AuditWriteInput struct {
+	OrgID         string
+	SpaceID       string
+	ActorType     string // "user" | "system" | "agent"
+	ActorID       string
+	Action        string
+	TargetType    string
+	TargetID      string
+	ImpactMetrics map[string]any
+	Detail        map[string]any
+	IPAddr        string
+}
+
+// AuditLogEntry represents a single sanitized row from partitioned audit_logs.
+type AuditLogEntry struct {
+	ID            int64          `json:"id"`
+	CreatedAt     time.Time      `json:"created_at"`
+	OrgID         string         `json:"org_id"`
+	SpaceID       string         `json:"space_id,omitempty"`
+	ActorType     string         `json:"actor_type"`
+	ActorID       string         `json:"actor_id"`
+	ActorName     string         `json:"actor_name,omitempty"`
+	ActorUsername string         `json:"actor_username,omitempty"`
+	Action        string         `json:"action"`
+	TargetType    string         `json:"target_type,omitempty"`
+	TargetID      string         `json:"target_id,omitempty"`
+	ImpactMetrics map[string]any `json:"impact_metrics,omitempty"`
+	Detail        map[string]any `json:"detail,omitempty"`
+	IPAddr        string         `json:"ip_addr,omitempty"`
+}
+
+// AuditListFilter specifies query parameters for paginated org-scoped audit_logs search.
+type AuditListFilter struct {
+	OrgID      string
+	From       *time.Time
+	To         *time.Time
+	ActorID    string
+	ActorType  string
+	Action     string // exact or prefix match (e.g. "user." or "gateway.")
+	TargetType string
+	Query      string // keyword across action, actor_id, target_id, target_type, detail
+	Limit      int
+	Cursor     string // "<unix_nano>_<id>"
+}
+
+// AuditListResult holds a page of sanitized audit entries plus keyset pagination metadata.
+type AuditListResult struct {
+	Items         []AuditLogEntry `json:"items"`
+	NextCursor    string          `json:"next_cursor,omitempty"`
+	HasMore       bool            `json:"has_more"`
+	TotalEstimate int64           `json:"total_estimate"`
+	ActionFacets  []string        `json:"action_facets"`
+}
+
+var auditSensitiveKeyFragments = []string{
+	"secret",
+	"password",
+	"passwd",
+	"token",
+	"api_key",
+	"apikey",
+	"auth_key",
+	"private_key",
+	"credential",
+	"authorization",
+	"cookie",
+	"master_key",
+	"dsn",
+}
+
+func isSensitiveAuditKey(k string) bool {
+	lower := strings.ToLower(strings.TrimSpace(k))
+	for _, frag := range auditSensitiveKeyFragments {
+		if strings.Contains(lower, frag) {
+			return true
+		}
+	}
+	return false
+}
+
+// SanitizeAuditMap recursively strips or redacts sensitive keys and values before persistence or export.
+func SanitizeAuditMap(in map[string]any) map[string]any {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		if isSensitiveAuditKey(k) {
+			out[k] = "[REDACTED]"
+			continue
+		}
+		out[k] = sanitizeAuditValue(v)
+	}
+	return out
+}
+
+func sanitizeAuditValue(v any) any {
+	switch val := v.(type) {
+	case string:
+		return RedactSensitiveText(val)
+	case map[string]any:
+		return SanitizeAuditMap(val)
+	case []any:
+		out := make([]any, len(val))
+		for i, elem := range val {
+			out[i] = sanitizeAuditValue(elem)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+// RecordAudit writes a best-effort sanitized event to the partitioned audit_logs table.
+// Never persists raw credentials or blocks caller workflows when pool is nil.
+func RecordAudit(ctx context.Context, pool *pgxpool.Pool, in AuditWriteInput) {
+	if pool == nil {
+		return
+	}
+	orgID := strings.TrimSpace(in.OrgID)
+	if _, err := uuid.Parse(orgID); err != nil {
+		return
+	}
+	action := strings.TrimSpace(in.Action)
+	if action == "" {
+		return
+	}
+	actorType := strings.TrimSpace(in.ActorType)
+	if actorType == "" {
+		actorType = "user"
+	}
+	actorID := strings.TrimSpace(in.ActorID)
+	if actorID == "" {
+		actorID = "system"
+	}
+
+	var spaceArg any
+	if sp := strings.TrimSpace(in.SpaceID); sp != "" {
+		if _, err := uuid.Parse(sp); err == nil {
+			spaceArg = sp
+		}
+	}
+	var targetTypeArg any
+	if tt := strings.TrimSpace(in.TargetType); tt != "" {
+		targetTypeArg = tt
+	}
+	var targetIDArg any
+	if ti := strings.TrimSpace(in.TargetID); ti != "" {
+		targetIDArg = ti
+	}
+	var impactJSON []byte
+	if len(in.ImpactMetrics) > 0 {
+		if b, err := json.Marshal(SanitizeAuditMap(in.ImpactMetrics)); err == nil {
+			impactJSON = b
+		}
+	}
+	var detailJSON []byte
+	if len(in.Detail) > 0 {
+		if b, err := json.Marshal(SanitizeAuditMap(in.Detail)); err == nil {
+			detailJSON = b
+		}
+	}
+	var ipArg any
+	if ip := strings.TrimSpace(in.IPAddr); ip != "" {
+		ipArg = ip
+	}
+
+	writeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+
+	_, _ = pool.Exec(writeCtx, `
+		INSERT INTO audit_logs (
+			created_at, org_id, space_id, actor_type, actor_id,
+			action, target_type, target_id, impact_metrics, detail, ip_addr
+		) VALUES (
+			now(), $1::uuid, $2::uuid, $3, $4,
+			$5, $6, $7, $8::jsonb, $9::jsonb, $10::inet
+		)
+	`, orgID, spaceArg, actorType, actorID, action, targetTypeArg, targetIDArg, nullableJSONArg(impactJSON), nullableJSONArg(detailJSON), ipArg)
+}
+
+func nullableJSONArg(b []byte) any {
+	if len(b) == 0 {
+		return nil
+	}
+	return string(b)
+}
+
+func parseAuditCursor(raw string) (time.Time, int64, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return time.Time{}, 0, false
+	}
+	parts := strings.SplitN(raw, "_", 2)
+	if len(parts) != 2 {
+		return time.Time{}, 0, false
+	}
+	ns, err1 := strconv.ParseInt(parts[0], 10, 64)
+	id, err2 := strconv.ParseInt(parts[1], 10, 64)
+	if err1 != nil || err2 != nil || ns <= 0 || id <= 0 {
+		return time.Time{}, 0, false
+	}
+	return time.Unix(0, ns).UTC(), id, true
+}
+
+func formatAuditCursor(ts time.Time, id int64) string {
+	return fmt.Sprintf("%d_%d", ts.UTC().UnixNano(), id)
+}
+
+// ListAuditLogs queries partitioned audit_logs strictly scoped to filter.OrgID with keyset pagination
+// and recursive redaction on detail/impact_metrics JSON.
+func ListAuditLogs(ctx context.Context, pool *pgxpool.Pool, filter AuditListFilter) (AuditListResult, error) {
+	res := AuditListResult{
+		Items:        make([]AuditLogEntry, 0),
+		ActionFacets: make([]string, 0),
+	}
+	if pool == nil {
+		return res, nil
+	}
+	orgID := strings.TrimSpace(filter.OrgID)
+	if _, err := uuid.Parse(orgID); err != nil {
+		return res, fmt.Errorf("%w: invalid org_id", ErrInvalidInput)
+	}
+	limit := filter.Limit
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+
+	conds := []string{"a.org_id = $1::uuid"}
+	args := []any{orgID}
+	argN := 2
+
+	if filter.From != nil && !filter.From.IsZero() {
+		conds = append(conds, fmt.Sprintf("a.created_at >= $%d", argN))
+		args = append(args, filter.From.UTC())
+		argN++
+	}
+	if filter.To != nil && !filter.To.IsZero() {
+		conds = append(conds, fmt.Sprintf("a.created_at <= $%d", argN))
+		args = append(args, filter.To.UTC())
+		argN++
+	}
+	if v := strings.TrimSpace(filter.ActorID); v != "" {
+		conds = append(conds, fmt.Sprintf("a.actor_id = $%d", argN))
+		args = append(args, v)
+		argN++
+	}
+	if v := strings.TrimSpace(filter.ActorType); v != "" {
+		conds = append(conds, fmt.Sprintf("a.actor_type = $%d", argN))
+		args = append(args, v)
+		argN++
+	}
+	if v := strings.TrimSpace(filter.Action); v != "" {
+		if strings.HasSuffix(v, ".") || strings.HasSuffix(v, "*") {
+			prefix := strings.TrimSuffix(v, "*")
+			conds = append(conds, fmt.Sprintf("a.action LIKE $%d", argN))
+			args = append(args, prefix+"%")
+		} else {
+			conds = append(conds, fmt.Sprintf("(a.action = $%d OR a.action LIKE $%d)", argN, argN+1))
+			args = append(args, v, v+".%")
+			argN++
+		}
+		argN++
+	}
+	if v := strings.TrimSpace(filter.TargetType); v != "" {
+		conds = append(conds, fmt.Sprintf("a.target_type = $%d", argN))
+		args = append(args, v)
+		argN++
+	}
+	if q := strings.TrimSpace(filter.Query); q != "" {
+		like := "%" + q + "%"
+		conds = append(conds, fmt.Sprintf(
+			"(a.action ILIKE $%d OR a.actor_id ILIKE $%d OR COALESCE(a.target_type, '') ILIKE $%d OR COALESCE(a.target_id, '') ILIKE $%d OR COALESCE(a.detail::text, '') ILIKE $%d OR COALESCE(u.username, '') ILIKE $%d OR COALESCE(u.display_name, '') ILIKE $%d)",
+			argN, argN, argN, argN, argN, argN, argN,
+		))
+		args = append(args, like)
+		argN++
+	}
+
+	baseWhere := strings.Join(conds, " AND ")
+
+	// Count estimate for current filter (ignoring cursor)
+	_ = pool.QueryRow(ctx, `
+		SELECT COUNT(*)::bigint
+		FROM audit_logs a
+		LEFT JOIN users u ON a.actor_type = 'user' AND a.actor_id = u.id::text
+		WHERE `+baseWhere,
+		args...,
+	).Scan(&res.TotalEstimate)
+
+	// Distinct action facets for current org (capped)
+	if facetRows, fErr := pool.Query(ctx, `
+		SELECT DISTINCT action
+		FROM audit_logs
+		WHERE org_id = $1::uuid
+		ORDER BY action ASC
+		LIMIT 60
+	`, orgID); fErr == nil {
+		for facetRows.Next() {
+			var act string
+			if err := facetRows.Scan(&act); err == nil && act != "" {
+				res.ActionFacets = append(res.ActionFacets, act)
+			}
+		}
+		facetRows.Close()
+	}
+
+	pageConds := append([]string{}, conds...)
+	pageArgs := append([]any{}, args...)
+	pageArgN := argN
+	if cursorTS, cursorID, ok := parseAuditCursor(filter.Cursor); ok {
+		pageConds = append(pageConds, fmt.Sprintf("(a.created_at, a.id) < ($%d, $%d)", pageArgN, pageArgN+1))
+		pageArgs = append(pageArgs, cursorTS, cursorID)
+		pageArgN += 2
+	}
+	pageArgs = append(pageArgs, limit+1)
+
+	rows, err := pool.Query(ctx, fmt.Sprintf(`
+		SELECT
+			a.id, a.created_at, a.org_id::text, COALESCE(a.space_id::text, ''),
+			a.actor_type, a.actor_id,
+			COALESCE(u.display_name, ''), COALESCE(u.username, ''),
+			a.action, COALESCE(a.target_type, ''), COALESCE(a.target_id, ''),
+			a.impact_metrics, a.detail, COALESCE(host(a.ip_addr), '')
+		FROM audit_logs a
+		LEFT JOIN users u ON a.actor_type = 'user' AND a.actor_id = u.id::text
+		WHERE %s
+		ORDER BY a.created_at DESC, a.id DESC
+		LIMIT $%d
+	`, strings.Join(pageConds, " AND "), pageArgN), pageArgs...)
+	if err != nil {
+		return res, fmt.Errorf("ops: list audit logs: %w", err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var (
+			item        AuditLogEntry
+			impactBytes []byte
+			detailBytes []byte
+		)
+		if err := rows.Scan(
+			&item.ID, &item.CreatedAt, &item.OrgID, &item.SpaceID,
+			&item.ActorType, &item.ActorID,
+			&item.ActorName, &item.ActorUsername,
+			&item.Action, &item.TargetType, &item.TargetID,
+			&impactBytes, &detailBytes, &item.IPAddr,
+		); err != nil {
+			return res, fmt.Errorf("ops: scan audit log: %w", err)
+		}
+		if len(impactBytes) > 0 {
+			var m map[string]any
+			if json.Unmarshal(impactBytes, &m) == nil {
+				item.ImpactMetrics = SanitizeAuditMap(m)
+			}
+		}
+		if len(detailBytes) > 0 {
+			var m map[string]any
+			if json.Unmarshal(detailBytes, &m) == nil {
+				item.Detail = SanitizeAuditMap(m)
+			}
+		}
+		res.Items = append(res.Items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return res, err
+	}
+
+	if len(res.Items) > limit {
+		res.HasMore = true
+		res.Items = res.Items[:limit]
+		last := res.Items[len(res.Items)-1]
+		res.NextCursor = formatAuditCursor(last.CreatedAt, last.ID)
+	}
+	return res, nil
+}
+
+// SanitizeCSVCell neutralizes spreadsheet formula injection (CWE-1236) on exported CSV fields.
+func SanitizeCSVCell(s string) string {
+	trimmed := strings.TrimLeft(s, " \t\r\n")
+	if len(trimmed) > 0 {
+		switch trimmed[0] {
+		case '=', '+', '-', '@':
+			return "'" + s
+		}
+	}
+	return s
+}
+
+// WriteAuditLogsCSV streams sanitized audit log rows as UTF-8 BOM CSV safe for Excel/Numbers.
+func WriteAuditLogsCSV(w io.Writer, items []AuditLogEntry) error {
+	// UTF-8 BOM for clean CJK display in desktop spreadsheet apps
+	if _, err := w.Write([]byte{0xEF, 0xBB, 0xBF}); err != nil {
+		return err
+	}
+	cw := csv.NewWriter(w)
+	if err := cw.Write([]string{
+		"id", "created_at", "actor_type", "actor_id", "actor_username", "actor_name",
+		"action", "target_type", "target_id", "space_id", "ip_addr", "detail",
+	}); err != nil {
+		return err
+	}
+	for _, item := range items {
+		detailStr := ""
+		if len(item.Detail) > 0 {
+			if b, err := json.Marshal(item.Detail); err == nil {
+				detailStr = string(b)
+			}
+		}
+		row := []string{
+			strconv.FormatInt(item.ID, 10),
+			item.CreatedAt.UTC().Format(time.RFC3339),
+			SanitizeCSVCell(item.ActorType),
+			SanitizeCSVCell(item.ActorID),
+			SanitizeCSVCell(item.ActorUsername),
+			SanitizeCSVCell(item.ActorName),
+			SanitizeCSVCell(item.Action),
+			SanitizeCSVCell(item.TargetType),
+			SanitizeCSVCell(item.TargetID),
+			SanitizeCSVCell(item.SpaceID),
+			SanitizeCSVCell(item.IPAddr),
+			SanitizeCSVCell(detailStr),
+		}
+		if err := cw.Write(row); err != nil {
+			return err
+		}
+	}
+	cw.Flush()
+	return cw.Error()
+}
+
+// --- Real-Time Control Plane Health Overview & Storage Watermark ---
+
+type HealthDatabaseStatus struct {
+	Configured    bool   `json:"configured"`
+	Connected     bool   `json:"connected"`
+	LatencyMS     int64  `json:"latency_ms"`
+	PGVersion     string `json:"pg_version,omitempty"`
+	AcquiredConns int32  `json:"acquired_conns"`
+	IdleConns     int32  `json:"idle_conns"`
+	MaxConns      int32  `json:"max_conns"`
+	Error         string `json:"error,omitempty"`
+}
+
+type HealthStorageStatus struct {
+	DataDir      string  `json:"data_dir,omitempty"`
+	TotalBytes   uint64  `json:"total_bytes"`
+	UsedBytes    uint64  `json:"used_bytes"`
+	FreeBytes    uint64  `json:"free_bytes"`
+	UsedPercent  float64 `json:"used_percent"`
+	Status       string  `json:"status"` // "ok" | "warning" | "critical" | "unknown"
+	BackupsBytes int64   `json:"backups_bytes"`
+	BackupsCount int     `json:"backups_count"`
+	Error        string  `json:"error,omitempty"`
+}
+
+type HealthRuntimeStatus struct {
+	Version        string  `json:"version"`
+	GoVersion      string  `json:"go_version"`
+	Goroutines     int     `json:"goroutines"`
+	HeapAllocMB    float64 `json:"heap_alloc_mb"`
+	SysMB          float64 `json:"sys_mb"`
+	NumGC          uint32  `json:"num_gc"`
+	MemoryBudgetMB int64   `json:"memory_budget_mb,omitempty"`
+	MemoryUsedMB   int64   `json:"memory_used_mb,omitempty"`
+}
+
+type HealthSecurityStatus struct {
+	AuthEnabled      bool   `json:"auth_enabled"`
+	MasterKeyPresent bool   `json:"master_key_present"`
+	MasterKeyMode    string `json:"master_key_mode,omitempty"`
+	MasterKeySecure  bool   `json:"master_key_secure"`
+	ProcessUID       int    `json:"process_uid"`
+	NonRoot          bool   `json:"non_root"`
+}
+
+type HealthOverview struct {
+	OverallStatus string               `json:"overall_status"` // "healthy" | "degraded" | "critical"
+	CollectedAt   time.Time            `json:"collected_at"`
+	Database      HealthDatabaseStatus `json:"database"`
+	Storage       HealthStorageStatus  `json:"storage"`
+	Runtime       HealthRuntimeStatus  `json:"runtime"`
+	Security      HealthSecurityStatus `json:"security"`
+}
+
+type HealthOverviewInput struct {
+	Pool            *pgxpool.Pool
+	DataDir         string
+	Version         string
+	AuthEnabled     bool
+	MemoryAdmission *memory.Admission
+	Backups         *BackupManager
+}
+
+// BuildHealthOverview collects live, strictly non-secret Control Plane health & storage telemetry.
+func BuildHealthOverview(ctx context.Context, in HealthOverviewInput) HealthOverview {
+	out := HealthOverview{
+		OverallStatus: "healthy",
+		CollectedAt:   time.Now().UTC(),
+		Storage: HealthStorageStatus{
+			DataDir: in.DataDir,
+			Status:  "unknown",
+		},
+		Runtime: HealthRuntimeStatus{
+			Version:    in.Version,
+			GoVersion:  runtime.Version(),
+			Goroutines: runtime.NumGoroutine(),
+		},
+		Security: HealthSecurityStatus{
+			AuthEnabled: in.AuthEnabled,
+			ProcessUID:  os.Geteuid(),
+			NonRoot:     os.Geteuid() != 0,
+		},
+	}
+
+	// 1. Database health & pool metrics
+	if in.Pool != nil {
+		out.Database.Configured = true
+		st := in.Pool.Stat()
+		out.Database.AcquiredConns = st.AcquiredConns()
+		out.Database.IdleConns = st.IdleConns()
+		out.Database.MaxConns = st.MaxConns()
+
+		pCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		start := time.Now()
+		var ver string
+		err := in.Pool.QueryRow(pCtx, `SELECT current_setting('server_version')`).Scan(&ver)
+		out.Database.LatencyMS = time.Since(start).Milliseconds()
+		cancel()
+		if err != nil {
+			out.Database.Connected = false
+			out.Database.Error = RedactSensitiveText(err.Error())
+			out.OverallStatus = "critical"
+		} else {
+			out.Database.Connected = true
+			out.Database.PGVersion = strings.TrimSpace(ver)
+		}
+	}
+
+	// 2. Real storage watermark + backup archive bytes
+	if strings.TrimSpace(in.DataDir) != "" {
+		wm, err := kb.CheckDiskWatermark(in.DataDir)
+		if err != nil {
+			out.Storage.Error = RedactSensitiveText(err.Error())
+		} else {
+			out.Storage.TotalBytes = wm.TotalBytes
+			out.Storage.UsedBytes = wm.UsedBytes
+			out.Storage.FreeBytes = wm.FreeBytes
+			out.Storage.UsedPercent = wm.UsedPercent
+			switch {
+			case wm.UsedPercent >= 90:
+				out.Storage.Status = "critical"
+				out.OverallStatus = "critical"
+			case wm.UsedPercent >= 80:
+				out.Storage.Status = "warning"
+				if out.OverallStatus == "healthy" {
+					out.OverallStatus = "degraded"
+				}
+			default:
+				out.Storage.Status = "ok"
+			}
+		}
+
+		// Inspect .master.key metadata (never reads contents!)
+		keyPath := filepath.Join(in.DataDir, ".master.key")
+		if fi, statErr := os.Stat(keyPath); statErr == nil && !fi.IsDir() {
+			out.Security.MasterKeyPresent = true
+			perm := fi.Mode().Perm()
+			out.Security.MasterKeyMode = fmt.Sprintf("%04o", perm)
+			out.Security.MasterKeySecure = perm&0o077 == 0
+			if !out.Security.MasterKeySecure && out.OverallStatus == "healthy" {
+				out.OverallStatus = "degraded"
+			}
+		}
+	}
+
+	if in.Backups != nil {
+		if recs, err := in.Backups.ListBackups(ctx); err == nil {
+			out.Storage.BackupsCount = len(recs)
+			var total int64
+			for _, r := range recs {
+				if r.SizeBytes > 0 {
+					total += r.SizeBytes
+				}
+			}
+			out.Storage.BackupsBytes = total
+		}
+	}
+
+	// 3. Go runtime & memory admission budget
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	const mb = 1024 * 1024
+	out.Runtime.HeapAllocMB = float64(ms.Alloc) / mb
+	out.Runtime.SysMB = float64(ms.Sys) / mb
+	out.Runtime.NumGC = ms.NumGC
+	if in.MemoryAdmission != nil {
+		snap := in.MemoryAdmission.Snapshot()
+		out.Runtime.MemoryBudgetMB = int64(snap.TotalBudgetMB)
+		out.Runtime.MemoryUsedMB = int64(snap.UsedMB)
+	}
+
+	return out
+}

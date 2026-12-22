@@ -343,6 +343,29 @@ type CurrencyUsageSummary struct {
 	CostCents        int64  `json:"cost_cents"`
 }
 
+// DailyUsagePoint represents a single UTC day aggregate in UsageSummaryReport.
+type DailyUsagePoint struct {
+	Date             string `json:"date"`
+	Requests         int64  `json:"requests"`
+	PromptTokens     int64  `json:"prompt_tokens"`
+	CompletionTokens int64  `json:"completion_tokens"`
+	CachedTokens     int64  `json:"cached_tokens"`
+	TotalTokens      int64  `json:"total_tokens"`
+	CostMicros       int64  `json:"cost_micros"`
+	CostCents        int64  `json:"cost_cents"`
+	CacheSavedCents  int64  `json:"cache_saved_cents"`
+}
+
+// AliasTodayUsage summarizes today's UTC usage against a logical alias's daily budget.
+type AliasTodayUsage struct {
+	Alias             string `json:"alias"`
+	Requests          int64  `json:"requests"`
+	TotalTokens       int64  `json:"total_tokens"`
+	CostMicros        int64  `json:"cost_micros"`
+	DailyBudgetMicros *int64 `json:"daily_budget_micros,omitempty"`
+	PricingCurrency   string `json:"pricing_currency,omitempty"`
+}
+
 // UsageSummaryReport is the multi-currency gateway cost and token ledger report.
 type UsageSummaryReport struct {
 	OrgID                 string                 `json:"org_id"`
@@ -360,6 +383,8 @@ type UsageSummaryReport struct {
 	BySpace               []SpaceUsageSummary    `json:"by_space"`
 	ByModel               []ModelUsageSummary    `json:"by_model"`
 	ByCurrency            []CurrencyUsageSummary `json:"by_currency"`
+	DailySeries           []DailyUsagePoint      `json:"daily_series,omitempty"`
+	ByAliasToday          []AliasTodayUsage      `json:"by_alias_today,omitempty"`
 }
 
 // Store implements PostgreSQL 17 persistence for model providers, model aliases,
@@ -2114,6 +2139,71 @@ func (s *Store) UsageSummary(ctx context.Context, orgID string, days int) (Usage
 	}
 	if err := currRows.Err(); err != nil {
 		return UsageSummaryReport{}, err
+	}
+
+	// Daily time-series (UTC date buckets) for Control Plane trend visualization
+	dailyRows, dErr := s.pool.Query(ctx, `
+		SELECT
+			to_char(u.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day_key,
+			COUNT(*)::bigint,
+			COALESCE(SUM(u.prompt_tokens), 0)::bigint,
+			COALESCE(SUM(u.completion_tokens), 0)::bigint,
+			COALESCE(SUM(u.cached_tokens), 0)::bigint,
+			COALESCE(SUM(u.prompt_tokens + u.completion_tokens), 0)::bigint,
+			COALESCE(SUM(u.cost_micros), 0)::bigint,
+			COALESCE(SUM(u.estimated_cost_cents), 0)::bigint
+		FROM llm_usage_logs u
+		WHERE u.org_id = $1
+		  AND u.created_at >= now() - make_interval(days => $2)
+		GROUP BY day_key
+		ORDER BY day_key ASC
+	`, orgID, days)
+	if dErr == nil {
+		series := make([]DailyUsagePoint, 0)
+		for dailyRows.Next() {
+			var pt DailyUsagePoint
+			if err := dailyRows.Scan(
+				&pt.Date, &pt.Requests, &pt.PromptTokens, &pt.CompletionTokens,
+				&pt.CachedTokens, &pt.TotalTokens, &pt.CostMicros, &pt.CostCents,
+			); err == nil {
+				series = append(series, pt)
+			}
+		}
+		dailyRows.Close()
+		report.DailySeries = series
+	}
+
+	// Today's per-alias cost vs daily_budget_micros for Routing Control Plane meters
+	aliasRows, aErr := s.pool.Query(ctx, `
+		SELECT
+			ma.alias,
+			COUNT(u.id)::bigint,
+			COALESCE(SUM(u.prompt_tokens + u.completion_tokens), 0)::bigint,
+			COALESCE(SUM(u.cost_micros), 0)::bigint,
+			ma.daily_budget_micros,
+			COALESCE(ma.pricing_currency, '')
+		FROM model_aliases ma
+		LEFT JOIN llm_usage_logs u
+			ON u.org_id = ma.org_id
+			AND u.created_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'
+			AND (u.model = ma.alias OR (u.provider_id = ma.provider_id AND u.model = ma.upstream_model))
+		WHERE ma.org_id = $1
+		GROUP BY ma.alias, ma.daily_budget_micros, ma.pricing_currency
+		ORDER BY ma.alias ASC
+	`, orgID)
+	if aErr == nil {
+		byAlias := make([]AliasTodayUsage, 0)
+		for aliasRows.Next() {
+			var item AliasTodayUsage
+			if err := aliasRows.Scan(
+				&item.Alias, &item.Requests, &item.TotalTokens, &item.CostMicros,
+				&item.DailyBudgetMicros, &item.PricingCurrency,
+			); err == nil {
+				byAlias = append(byAlias, item)
+			}
+		}
+		aliasRows.Close()
+		report.ByAliasToday = byAlias
 	}
 
 	return report, nil

@@ -1257,6 +1257,318 @@ func (s *Service) ListERPConnectors(ctx context.Context, orgID string) ([]ERPCon
 	return out, nil
 }
 
+// UpdateERPConnectorInput defines mutable fields for updating a read-only external ERP connector.
+type UpdateERPConnectorInput struct {
+	Name          *string   `json:"name,omitempty"`
+	DSN           *string   `json:"dsn,omitempty"`
+	AllowedTables *[]string `json:"allowed_tables,omitempty"`
+	RowLimit      *int      `json:"row_limit,omitempty"`
+	TimeoutMS     *int      `json:"timeout_ms,omitempty"`
+	Enabled       *bool     `json:"enabled,omitempty"`
+}
+
+// ERPTestResult reports the live connectivity check result for an external ERP connector.
+type ERPTestResult struct {
+	ConnectorID   string    `json:"connector_id"`
+	Slug          string    `json:"slug"`
+	Driver        string    `json:"driver"`
+	OK            bool      `json:"ok"`
+	LatencyMS     int64     `json:"latency_ms"`
+	ServerVersion string    `json:"server_version,omitempty"`
+	Error         string    `json:"error,omitempty"`
+	CheckedAt     time.Time `json:"checked_at"`
+}
+
+// ERPTableColumn describes a single column on a whitelisted external ERP table.
+type ERPTableColumn struct {
+	Name     string `json:"name"`
+	DataType string `json:"data_type"`
+	Nullable bool   `json:"nullable"`
+}
+
+// ERPTableSchema describes one whitelisted external ERP table's introspected columns.
+type ERPTableSchema struct {
+	Table   string           `json:"table"`
+	Columns []ERPTableColumn `json:"columns"`
+}
+
+// ERPSchemaResult returns column metadata for all allowed_tables on an ERP connector.
+type ERPSchemaResult struct {
+	ConnectorID string           `json:"connector_id"`
+	Slug        string           `json:"slug"`
+	Tables      []ERPTableSchema `json:"tables"`
+}
+
+// UpdateERPConnector patches an external ERP connector owned by orgID.
+func (s *Service) UpdateERPConnector(ctx context.Context, orgID, connectorID string, in UpdateERPConnectorInput) (*ERPConnector, error) {
+	if s == nil || s.pool == nil {
+		return nil, ErrDatabaseRequired
+	}
+	orgID = strings.TrimSpace(orgID)
+	connectorID = strings.TrimSpace(connectorID)
+	if _, err := uuid.Parse(orgID); err != nil {
+		return nil, fmt.Errorf("%w: valid org_id is required", ErrInvalidInput)
+	}
+	if _, err := uuid.Parse(connectorID); err != nil {
+		return nil, fmt.Errorf("%w: valid connector_id is required", ErrInvalidInput)
+	}
+
+	var cur ERPConnector
+	var curDSNEnc string
+	var allowedRaw []byte
+	if err := s.pool.QueryRow(ctx, `
+		SELECT id::text, org_id::text, slug, name, driver, dsn_enc, allowed_tables, row_limit, timeout_ms, enabled, created_at, updated_at
+		FROM external_db_connectors
+		WHERE id = $1::uuid AND org_id = $2::uuid
+	`, connectorID, orgID).Scan(
+		&cur.ID, &cur.OrgID, &cur.Slug, &cur.Name, &cur.Driver, &curDSNEnc, &allowedRaw,
+		&cur.RowLimit, &cur.TimeoutMS, &cur.Enabled, &cur.CreatedAt, &cur.UpdatedAt,
+	); err != nil {
+		return nil, mapPGError(err, "external_db_connector")
+	}
+	_ = json.Unmarshal(allowedRaw, &cur.AllowedTables)
+
+	name := cur.Name
+	if in.Name != nil && strings.TrimSpace(*in.Name) != "" {
+		name = strings.TrimSpace(*in.Name)
+	}
+	dsnEnc := curDSNEnc
+	if in.DSN != nil && strings.TrimSpace(*in.DSN) != "" {
+		if s.vault == nil {
+			return nil, ErrVaultRequired
+		}
+		dsn := strings.TrimSpace(*in.DSN)
+		if err := s.validateExternalERPDSN(dsn); err != nil {
+			return nil, err
+		}
+		enc, err := s.vault.EncryptSecret([]byte(dsn), crypto.RowAAD("external_db_connectors", cur.ID, "dsn_enc"))
+		if err != nil {
+			return nil, fmt.Errorf("devstudio: encrypt erp dsn: %w", err)
+		}
+		dsnEnc = enc
+	}
+	allowed := cur.AllowedTables
+	if in.AllowedTables != nil {
+		norm, err := normalizeAllowedTables(*in.AllowedTables)
+		if err != nil {
+			return nil, err
+		}
+		if len(norm) == 0 {
+			return nil, fmt.Errorf("%w: allowed_tables must contain at least one table", ErrInvalidInput)
+		}
+		allowed = norm
+	}
+	allowedJSON, err := json.Marshal(allowed)
+	if err != nil {
+		return nil, fmt.Errorf("devstudio: marshal allowed_tables: %w", err)
+	}
+	rowLimit := cur.RowLimit
+	if in.RowLimit != nil {
+		rowLimit = *in.RowLimit
+		if rowLimit <= 0 {
+			rowLimit = DefaultERPRowLimit
+		}
+		if rowLimit > MaxERPRowLimit {
+			rowLimit = MaxERPRowLimit
+		}
+	}
+	timeoutMS := cur.TimeoutMS
+	if in.TimeoutMS != nil {
+		timeoutMS = *in.TimeoutMS
+		if timeoutMS < MinERPTimeout {
+			timeoutMS = MinERPTimeout
+		}
+		if timeoutMS > MaxERPTimeout {
+			timeoutMS = MaxERPTimeout
+		}
+	}
+	enabled := cur.Enabled
+	if in.Enabled != nil {
+		enabled = *in.Enabled
+	}
+
+	row := s.pool.QueryRow(ctx, `
+		UPDATE external_db_connectors
+		SET name = $3, dsn_enc = $4, allowed_tables = $5::jsonb, row_limit = $6, timeout_ms = $7, enabled = $8, updated_at = now()
+		WHERE id = $1::uuid AND org_id = $2::uuid
+		RETURNING id::text, org_id::text, slug, name, driver, dsn_enc, allowed_tables, row_limit, timeout_ms, enabled, created_at, updated_at
+	`, connectorID, orgID, name, dsnEnc, string(allowedJSON), rowLimit, timeoutMS, enabled)
+	return scanERPConnector(row)
+}
+
+// DeleteERPConnector deletes an external ERP connector owned by orgID.
+func (s *Service) DeleteERPConnector(ctx context.Context, orgID, connectorID string) error {
+	if s == nil || s.pool == nil {
+		return ErrDatabaseRequired
+	}
+	tag, err := s.pool.Exec(ctx, `DELETE FROM external_db_connectors WHERE id = $1::uuid AND org_id = $2::uuid`,
+		strings.TrimSpace(connectorID), strings.TrimSpace(orgID))
+	if err != nil {
+		return fmt.Errorf("devstudio: delete external_db_connector: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// TestERPConnector opens a short-lived read-only connection and executes `SELECT version()` to verify connectivity.
+func (s *Service) TestERPConnector(ctx context.Context, orgID, connectorID string) (*ERPTestResult, error) {
+	if s == nil || s.pool == nil {
+		return nil, ErrDatabaseRequired
+	}
+	if s.vault == nil {
+		return nil, ErrVaultRequired
+	}
+	var id, slug, driver, dsnEnc string
+	var timeoutMS int
+	if err := s.pool.QueryRow(ctx, `
+		SELECT id::text, slug, driver, dsn_enc, timeout_ms
+		FROM external_db_connectors
+		WHERE id = $1::uuid AND org_id = $2::uuid
+	`, strings.TrimSpace(connectorID), strings.TrimSpace(orgID)).Scan(&id, &slug, &driver, &dsnEnc, &timeoutMS); err != nil {
+		return nil, mapPGError(err, "external_db_connector")
+	}
+	res := &ERPTestResult{
+		ConnectorID: id,
+		Slug:        slug,
+		Driver:      driver,
+		CheckedAt:   time.Now().UTC(),
+	}
+	if driver != ERPDriverPostgres {
+		res.Error = fmt.Sprintf("unsupported driver %q", driver)
+		return res, nil
+	}
+	dsnBytes, err := s.vault.DecryptSecret(dsnEnc, crypto.RowAAD("external_db_connectors", id, "dsn_enc"))
+	if err != nil {
+		res.Error = err.Error()
+		return res, nil
+	}
+	if err := s.validateExternalERPDSN(string(dsnBytes)); err != nil {
+		res.Error = err.Error()
+		return res, nil
+	}
+	if timeoutMS < MinERPTimeout || timeoutMS > MaxERPTimeout {
+		timeoutMS = DefaultERPTimeout
+	}
+	start := time.Now()
+	probeCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutMS)*time.Millisecond)
+	defer cancel()
+	pgConn, err := pgx.Connect(probeCtx, string(dsnBytes))
+	if err != nil {
+		res.LatencyMS = time.Since(start).Milliseconds()
+		res.Error = err.Error()
+		return res, nil
+	}
+	defer func() {
+		cCtx, cCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cCancel()
+		_ = pgConn.Close(cCtx)
+	}()
+	var ver string
+	if err := pgConn.QueryRow(probeCtx, "SELECT version()").Scan(&ver); err != nil {
+		res.LatencyMS = time.Since(start).Milliseconds()
+		res.Error = err.Error()
+		return res, nil
+	}
+	res.OK = true
+	res.ServerVersion = ver
+	res.LatencyMS = time.Since(start).Milliseconds()
+	return res, nil
+}
+
+// InspectERPSchema introspects column names and types strictly for the connector's allowed_tables whitelist.
+func (s *Service) InspectERPSchema(ctx context.Context, orgID, connectorID string) (*ERPSchemaResult, error) {
+	if s == nil || s.pool == nil {
+		return nil, ErrDatabaseRequired
+	}
+	if s.vault == nil {
+		return nil, ErrVaultRequired
+	}
+	var id, slug, driver, dsnEnc string
+	var allowedRaw []byte
+	var timeoutMS int
+	if err := s.pool.QueryRow(ctx, `
+		SELECT id::text, slug, driver, dsn_enc, allowed_tables, timeout_ms
+		FROM external_db_connectors
+		WHERE id = $1::uuid AND org_id = $2::uuid
+	`, strings.TrimSpace(connectorID), strings.TrimSpace(orgID)).Scan(&id, &slug, &driver, &dsnEnc, &allowedRaw, &timeoutMS); err != nil {
+		return nil, mapPGError(err, "external_db_connector")
+	}
+	var allowedTables []string
+	_ = json.Unmarshal(allowedRaw, &allowedTables)
+	if driver != ERPDriverPostgres {
+		return nil, fmt.Errorf("%w: only postgres supported", ErrUnsupportedDriver)
+	}
+	dsnBytes, err := s.vault.DecryptSecret(dsnEnc, crypto.RowAAD("external_db_connectors", id, "dsn_enc"))
+	if err != nil {
+		return nil, err
+	}
+	if err := s.validateExternalERPDSN(string(dsnBytes)); err != nil {
+		return nil, err
+	}
+	if timeoutMS < MinERPTimeout || timeoutMS > MaxERPTimeout {
+		timeoutMS = DefaultERPTimeout
+	}
+	qCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutMS)*time.Millisecond)
+	defer cancel()
+	pgConn, err := pgx.Connect(qCtx, string(dsnBytes))
+	if err != nil {
+		return nil, fmt.Errorf("devstudio: connect external postgres: %w", err)
+	}
+	defer func() {
+		cCtx, cCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cCancel()
+		_ = pgConn.Close(cCtx)
+	}()
+
+	tx, err := pgConn.BeginTx(qCtx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		rbCtx, rbCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer rbCancel()
+		_ = tx.Rollback(rbCtx)
+	}()
+
+	out := &ERPSchemaResult{
+		ConnectorID: id,
+		Slug:        slug,
+		Tables:      make([]ERPTableSchema, 0, len(allowedTables)),
+	}
+	for _, tbl := range allowedTables {
+		schemaName := "public"
+		tableName := tbl
+		if parts := strings.SplitN(tbl, ".", 2); len(parts) == 2 {
+			schemaName = parts[0]
+			tableName = parts[1]
+		}
+		rows, err := tx.Query(qCtx, `
+			SELECT column_name, data_type, (is_nullable = 'YES')
+			FROM information_schema.columns
+			WHERE table_schema = $1 AND table_name = $2
+			ORDER BY ordinal_position ASC
+		`, schemaName, tableName)
+		if err != nil {
+			continue
+		}
+		cols := make([]ERPTableColumn, 0)
+		for rows.Next() {
+			var c ERPTableColumn
+			if rows.Scan(&c.Name, &c.DataType, &c.Nullable) == nil {
+				cols = append(cols, c)
+			}
+		}
+		rows.Close()
+		out.Tables = append(out.Tables, ERPTableSchema{
+			Table:   tbl,
+			Columns: cols,
+		})
+	}
+	return out, nil
+}
+
 // ExecuteReadOnlyQuery executes a whitelisted read-only SQL query against connectorID.
 // Prefer ExecuteReadOnlyQueryForOrg in HTTP handlers to enforce strict organization ownership.
 func (s *Service) ExecuteReadOnlyQuery(ctx context.Context, connectorID, sqlQuery string) (*ERPQueryResult, error) {

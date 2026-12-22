@@ -15,6 +15,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
+	coreops "github.com/realchendahuang/fdbase/server/internal/core/ops"
 	"github.com/realchendahuang/fdbase/server/internal/ext/bridge"
 	"github.com/realchendahuang/fdbase/server/internal/modules/devstudio"
 )
@@ -73,6 +74,45 @@ type EnableUserOutput struct {
 	Body struct {
 		OK   bool      `json:"ok"`
 		User auth.User `json:"user"`
+	}
+}
+
+type UpdateUserRoleBodyInput struct {
+	ID   string `path:"id"`
+	Body struct {
+		Role string `json:"role" enum:"owner,admin,fde,member"`
+	}
+}
+
+type UpdateUserRoleOutput struct {
+	Body struct {
+		OK   bool      `json:"ok"`
+		User auth.User `json:"user"`
+	}
+}
+
+type ListOrgSessionsInput struct {
+	UserID string `query:"user_id"`
+	Limit  int    `query:"limit" default:"100" minimum:"1" maximum:"200"`
+}
+
+type ListOrgSessionsOutput struct {
+	Body struct {
+		Items []auth.OrgSessionInfo `json:"items"`
+	}
+}
+
+type RevokeAllUserSessionsBodyInput struct {
+	ID   string `path:"id"`
+	Body *struct {
+		RevokeTokensAndNodes bool `json:"revoke_tokens_and_nodes,omitempty"`
+	}
+}
+
+type RevokeAllUserSessionsOutput struct {
+	Body struct {
+		OK              bool `json:"ok"`
+		RevokedSessions int  `json:"revoked_sessions"`
 	}
 }
 
@@ -276,6 +316,19 @@ func registerAuthLifecycleRoutes(api huma.API, deps Dependencies) {
 		}
 
 		executeUserRevocationCascade(ctx, deps, p.Org.ID, in.ID, "password_reset_by_admin", int(bridge.StatusCodeAuthRevoked))
+		coreops.RecordAudit(ctx, pgPoolFromDeps(deps), coreops.AuditWriteInput{
+			OrgID:      p.Org.ID,
+			ActorType:  "user",
+			ActorID:    p.User.ID,
+			Action:     "user.password_reset",
+			TargetType: "user",
+			TargetID:   in.ID,
+			IPAddr:     metaFromContext(ctx).clientIP,
+			Detail: map[string]any{
+				"username":             res.User.Username,
+				"must_change_password": res.MustChangePassword,
+			},
+		})
 
 		out := &AdminResetPasswordOutput{}
 		out.Body.OK = true
@@ -306,9 +359,158 @@ func registerAuthLifecycleRoutes(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, mapErr(err)
 		}
+		coreops.RecordAudit(ctx, pgPoolFromDeps(deps), coreops.AuditWriteInput{
+			OrgID:      p.Org.ID,
+			ActorType:  "user",
+			ActorID:    p.User.ID,
+			Action:     "user.enabled",
+			TargetType: "user",
+			TargetID:   u.ID,
+			IPAddr:     metaFromContext(ctx).clientIP,
+			Detail: map[string]any{
+				"username": u.Username,
+			},
+		})
 		out := &EnableUserOutput{}
 		out.Body.OK = true
 		out.Body.User = u
+		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "update-user-role",
+		Method:      http.MethodPatch,
+		Path:        "/api/v1/users/{id}/role",
+		Summary:     "Change an organization member's RBAC role (owner/admin cookie-only; admin cannot modify or grant owner)",
+		Tags:        []string{"Users"},
+	}, func(ctx context.Context, in *UpdateUserRoleBodyInput) (*UpdateUserRoleOutput, error) {
+		if deps.Auth == nil {
+			return nil, huma.NewError(http.StatusServiceUnavailable, "auth service unavailable")
+		}
+		if _, err := requireSessionCookie(ctx, deps); err != nil {
+			return nil, err
+		}
+		p, err := requireAdminOrOwner(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		updated, err := deps.Auth.UpdateUserRole(ctx, p.User, in.ID, in.Body.Role)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		coreops.RecordAudit(ctx, pgPoolFromDeps(deps), coreops.AuditWriteInput{
+			OrgID:      p.Org.ID,
+			ActorType:  "user",
+			ActorID:    p.User.ID,
+			Action:     "user.role_updated",
+			TargetType: "user",
+			TargetID:   updated.ID,
+			IPAddr:     metaFromContext(ctx).clientIP,
+			Detail: map[string]any{
+				"username": updated.Username,
+				"new_role": updated.Role,
+			},
+		})
+		out := &UpdateUserRoleOutput{}
+		out.Body.OK = true
+		out.Body.User = updated
+		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "list-user-sessions",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/users/{id}/sessions",
+		Summary:     "List active interactive sessions for a member within the current organization (owner/admin cookie-only)",
+		Tags:        []string{"Users"},
+	}, func(ctx context.Context, in *IDPathInput) (*ListOrgSessionsOutput, error) {
+		if deps.Auth == nil {
+			return nil, huma.NewError(http.StatusServiceUnavailable, "auth service unavailable")
+		}
+		if _, err := requireSessionCookie(ctx, deps); err != nil {
+			return nil, err
+		}
+		p, err := requireAdminOrOwner(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		items, err := deps.Auth.ListOrgSessions(ctx, p.Org.ID, in.ID, p.SessionID, 100)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		out := &ListOrgSessionsOutput{}
+		out.Body.Items = items
+		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "list-org-sessions",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/ops/sessions",
+		Summary:     "List active interactive sessions across the current organization (owner/admin cookie-only)",
+		Tags:        []string{"Ops"},
+	}, func(ctx context.Context, in *ListOrgSessionsInput) (*ListOrgSessionsOutput, error) {
+		if deps.Auth == nil {
+			return nil, huma.NewError(http.StatusServiceUnavailable, "auth service unavailable")
+		}
+		if _, err := requireSessionCookie(ctx, deps); err != nil {
+			return nil, err
+		}
+		p, err := requireAdminOrOwner(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		items, err := deps.Auth.ListOrgSessions(ctx, p.Org.ID, in.UserID, p.SessionID, in.Limit)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		out := &ListOrgSessionsOutput{}
+		out.Body.Items = items
+		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "revoke-all-user-sessions",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/users/{id}/sessions/revoke-all",
+		Summary:     "Force sign-out all active sessions for a member in the current organization (owner/admin cookie-only)",
+		Tags:        []string{"Users"},
+	}, func(ctx context.Context, in *RevokeAllUserSessionsBodyInput) (*RevokeAllUserSessionsOutput, error) {
+		if deps.Auth == nil {
+			return nil, huma.NewError(http.StatusServiceUnavailable, "auth service unavailable")
+		}
+		if _, err := requireSessionCookie(ctx, deps); err != nil {
+			return nil, err
+		}
+		p, err := requireAdminOrOwner(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		n, err := deps.Auth.AdminRevokeAllUserSessions(ctx, p.User, in.ID)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		if deps.AuthEvents != nil {
+			deps.AuthEvents.BroadcastSessionRevoked(in.ID, "", "", "admin_revoked_all_sessions")
+		}
+		if in.Body != nil && in.Body.RevokeTokensAndNodes {
+			executeUserRevocationCascade(ctx, deps, p.Org.ID, in.ID, "admin_revoked_all_sessions", int(bridge.StatusCodeAuthRevoked))
+		}
+		coreops.RecordAudit(ctx, pgPoolFromDeps(deps), coreops.AuditWriteInput{
+			OrgID:      p.Org.ID,
+			ActorType:  "user",
+			ActorID:    p.User.ID,
+			Action:     "user.sessions_revoked",
+			TargetType: "user",
+			TargetID:   in.ID,
+			IPAddr:     metaFromContext(ctx).clientIP,
+			Detail: map[string]any{
+				"revoked_sessions": n,
+			},
+		})
+		out := &RevokeAllUserSessionsOutput{}
+		out.Body.OK = true
+		out.Body.RevokedSessions = n
 		return out, nil
 	})
 

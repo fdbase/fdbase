@@ -8,6 +8,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
 	"github.com/realchendahuang/fdbase/server/internal/core/brand"
 	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
+	coreops "github.com/realchendahuang/fdbase/server/internal/core/ops"
 	"github.com/realchendahuang/fdbase/server/internal/ext/bridge"
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/go-chi/chi/v5"
@@ -149,6 +150,33 @@ type CreateAPITokenInput struct {
 
 type CreateAPITokenOutput struct {
 	Body auth.CreatedAPIToken
+}
+
+type ListAPITokenScopesOutput struct {
+	Body struct {
+		Items []auth.APITokenScopeInfo `json:"items"`
+	}
+}
+
+type RotateAPITokenInput struct {
+	ID   string `path:"id"`
+	Body *struct {
+		ExpiresInDays int `json:"expires_in_days,omitempty"`
+	}
+}
+
+type ProbeGatewayAliasOutput struct {
+	Body gateway.ProbeAliasResult
+}
+
+type TestOIDCProviderInput struct {
+	Body struct {
+		IssuerURL string `json:"issuer_url" minLength:"1"`
+	}
+}
+
+type TestOIDCProviderOutput struct {
+	Body auth.OIDCDiscoveryTestResult
 }
 
 type ListUsersOutput struct {
@@ -672,18 +700,26 @@ func registerAuthAndSetupRoutes(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, mapErr(err)
 		}
+		coreops.RecordAudit(ctx, pgPoolFromDeps(deps), coreops.AuditWriteInput{
+			OrgID:      p.Org.ID,
+			ActorType:  "user",
+			ActorID:    p.User.ID,
+			Action:     "org.updated",
+			TargetType: "organization",
+			TargetID:   p.Org.ID,
+			IPAddr:     metaFromContext(ctx).clientIP,
+			Detail: map[string]any{
+				"mode":             org.Mode,
+				"base_currency":    org.BaseCurrency,
+				"default_timezone": org.DefaultTimezone,
+			},
+		})
 		out := &UpdateOrganizationOutput{}
 		out.Body.Org = org
 		return out, nil
 	})
 
-	huma.Register(api, huma.Operation{
-		OperationID: "list-api-tokens",
-		Method:      http.MethodGet,
-		Path:        "/api/v1/auth/tokens",
-		Summary:     "List personal API tokens for current user",
-		Tags:        []string{"Auth"},
-	}, func(ctx context.Context, _ *struct{}) (*ListAPITokensOutput, error) {
+	listAPITokensHandler := func(ctx context.Context, _ *struct{}) (*ListAPITokensOutput, error) {
 		if deps.Auth == nil {
 			return nil, huma.NewError(http.StatusServiceUnavailable, "auth service unavailable")
 		}
@@ -701,16 +737,52 @@ func registerAuthAndSetupRoutes(api huma.API, deps Dependencies) {
 		out := &ListAPITokensOutput{}
 		out.Body.Items = items
 		return out, nil
-	})
+	}
 
 	huma.Register(api, huma.Operation{
-		OperationID:   "create-api-token",
-		Method:        http.MethodPost,
-		Path:          "/api/v1/auth/tokens",
-		Summary:       "Create a personal fdb_ API token",
-		Tags:          []string{"Auth"},
-		DefaultStatus: http.StatusCreated,
-	}, func(ctx context.Context, in *CreateAPITokenInput) (*CreateAPITokenOutput, error) {
+		OperationID: "list-api-tokens",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/auth/tokens",
+		Summary:     "List personal API tokens for current user",
+		Tags:        []string{"Auth"},
+	}, listAPITokensHandler)
+
+	huma.Register(api, huma.Operation{
+		OperationID: "list-api-tokens-alias",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/auth/api-tokens",
+		Summary:     "List personal API tokens for current user (alias for /auth/tokens)",
+		Tags:        []string{"Auth"},
+	}, listAPITokensHandler)
+
+	listAPITokenScopesHandler := func(ctx context.Context, _ *struct{}) (*ListAPITokenScopesOutput, error) {
+		if deps.Auth != nil {
+			if _, ok := auth.PrincipalFromContext(ctx); !ok {
+				return nil, huma.Error401Unauthorized("authentication required")
+			}
+		}
+		out := &ListAPITokenScopesOutput{}
+		out.Body.Items = auth.DefaultAPITokenScopes()
+		return out, nil
+	}
+
+	huma.Register(api, huma.Operation{
+		OperationID: "list-api-token-scopes",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/auth/api-tokens/scopes",
+		Summary:     "List supported scopes for personal API tokens",
+		Tags:        []string{"Auth"},
+	}, listAPITokenScopesHandler)
+
+	huma.Register(api, huma.Operation{
+		OperationID: "list-auth-token-scopes",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/auth/tokens/scopes",
+		Summary:     "List supported scopes for personal API tokens",
+		Tags:        []string{"Auth"},
+	}, listAPITokenScopesHandler)
+
+	createAPITokenHandler := func(ctx context.Context, in *CreateAPITokenInput) (*CreateAPITokenOutput, error) {
 		if deps.Auth == nil {
 			return nil, huma.NewError(http.StatusServiceUnavailable, "auth service unavailable")
 		}
@@ -727,16 +799,89 @@ func registerAuthAndSetupRoutes(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, mapErr(err)
 		}
+		coreops.RecordAudit(ctx, pgPoolFromDeps(deps), coreops.AuditWriteInput{
+			OrgID:      p.Org.ID,
+			ActorType:  "user",
+			ActorID:    p.User.ID,
+			Action:     "auth.api_token_created",
+			TargetType: "api_token",
+			TargetID:   created.Token.ID,
+			IPAddr:     metaFromContext(ctx).clientIP,
+			Detail: map[string]any{
+				"name":   created.Token.Name,
+				"scopes": created.Token.Scopes,
+			},
+		})
 		return &CreateAPITokenOutput{Body: created}, nil
-	})
+	}
 
 	huma.Register(api, huma.Operation{
-		OperationID: "revoke-api-token",
-		Method:      http.MethodDelete,
-		Path:        "/api/v1/auth/tokens/{id}",
-		Summary:     "Revoke a personal API token",
+		OperationID:   "create-api-token",
+		Method:        http.MethodPost,
+		Path:          "/api/v1/auth/tokens",
+		Summary:       "Create a personal fdb_ API token",
+		Tags:          []string{"Auth"},
+		DefaultStatus: http.StatusCreated,
+	}, createAPITokenHandler)
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "create-api-token-alias",
+		Method:        http.MethodPost,
+		Path:          "/api/v1/auth/api-tokens",
+		Summary:       "Create a personal fdb_ API token (alias for /auth/tokens)",
+		Tags:          []string{"Auth"},
+		DefaultStatus: http.StatusCreated,
+	}, createAPITokenHandler)
+
+	rotateAPITokenHandler := func(ctx context.Context, in *RotateAPITokenInput) (*CreateAPITokenOutput, error) {
+		if deps.Auth == nil {
+			return nil, huma.NewError(http.StatusServiceUnavailable, "auth service unavailable")
+		}
+		p, err := requireSessionCookie(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		expDays := 0
+		if in.Body != nil {
+			expDays = in.Body.ExpiresInDays
+		}
+		created, err := deps.Auth.RotateAPIToken(ctx, p.User, in.ID, expDays)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		coreops.RecordAudit(ctx, pgPoolFromDeps(deps), coreops.AuditWriteInput{
+			OrgID:      p.Org.ID,
+			ActorType:  "user",
+			ActorID:    p.User.ID,
+			Action:     "auth.api_token_rotated",
+			TargetType: "api_token",
+			TargetID:   created.Token.ID,
+			IPAddr:     metaFromContext(ctx).clientIP,
+			Detail: map[string]any{
+				"previous_id": in.ID,
+				"name":        created.Token.Name,
+			},
+		})
+		return &CreateAPITokenOutput{Body: created}, nil
+	}
+
+	huma.Register(api, huma.Operation{
+		OperationID: "rotate-api-token",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/auth/api-tokens/{id}/rotate",
+		Summary:     "Atomically rotate a personal API token, revoking the previous credential and issuing a new fdb_ token (cookie-only)",
 		Tags:        []string{"Auth"},
-	}, func(ctx context.Context, in *IDPathInput) (*DeletedOutput, error) {
+	}, rotateAPITokenHandler)
+
+	huma.Register(api, huma.Operation{
+		OperationID: "rotate-auth-token",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/auth/tokens/{id}/rotate",
+		Summary:     "Atomically rotate a personal API token (cookie-only)",
+		Tags:        []string{"Auth"},
+	}, rotateAPITokenHandler)
+
+	revokeAPITokenHandler := func(ctx context.Context, in *IDPathInput) (*DeletedOutput, error) {
 		if deps.Auth == nil {
 			return nil, huma.NewError(http.StatusServiceUnavailable, "auth service unavailable")
 		}
@@ -747,10 +892,35 @@ func registerAuthAndSetupRoutes(api huma.API, deps Dependencies) {
 		if err := deps.Auth.RevokeAPIToken(ctx, p.User, in.ID); err != nil {
 			return nil, mapErr(err)
 		}
+		coreops.RecordAudit(ctx, pgPoolFromDeps(deps), coreops.AuditWriteInput{
+			OrgID:      p.Org.ID,
+			ActorType:  "user",
+			ActorID:    p.User.ID,
+			Action:     "auth.api_token_revoked",
+			TargetType: "api_token",
+			TargetID:   in.ID,
+			IPAddr:     metaFromContext(ctx).clientIP,
+		})
 		out := &DeletedOutput{}
 		out.Body.Deleted = in.ID
 		return out, nil
-	})
+	}
+
+	huma.Register(api, huma.Operation{
+		OperationID: "revoke-api-token",
+		Method:      http.MethodDelete,
+		Path:        "/api/v1/auth/tokens/{id}",
+		Summary:     "Revoke a personal API token",
+		Tags:        []string{"Auth"},
+	}, revokeAPITokenHandler)
+
+	huma.Register(api, huma.Operation{
+		OperationID: "revoke-api-token-alias",
+		Method:      http.MethodDelete,
+		Path:        "/api/v1/auth/api-tokens/{id}",
+		Summary:     "Revoke a personal API token (alias for /auth/tokens/{id})",
+		Tags:        []string{"Auth"},
+	}, revokeAPITokenHandler)
 
 	huma.Register(api, huma.Operation{
 		OperationID: "list-users",
@@ -800,6 +970,19 @@ func registerAuthAndSetupRoutes(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, mapErr(err)
 		}
+		coreops.RecordAudit(ctx, pgPoolFromDeps(deps), coreops.AuditWriteInput{
+			OrgID:      p.Org.ID,
+			ActorType:  "user",
+			ActorID:    p.User.ID,
+			Action:     "user.created",
+			TargetType: "user",
+			TargetID:   u.ID,
+			IPAddr:     metaFromContext(ctx).clientIP,
+			Detail: map[string]any{
+				"username": u.Username,
+				"role":     u.Role,
+			},
+		})
 		return &UserOutput{Body: u}, nil
 	})
 
@@ -828,6 +1011,18 @@ func registerAuthAndSetupRoutes(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, mapErr(err)
 		}
+		coreops.RecordAudit(ctx, pgPoolFromDeps(deps), coreops.AuditWriteInput{
+			OrgID:      p.Org.ID,
+			ActorType:  "user",
+			ActorID:    p.User.ID,
+			Action:     "user.disabled",
+			TargetType: "user",
+			TargetID:   u.ID,
+			IPAddr:     metaFromContext(ctx).clientIP,
+			Detail: map[string]any{
+				"username": u.Username,
+			},
+		})
 		out := &DisableUserOutput{}
 		out.Body.User = u
 		out.Body.Disabled = true
@@ -1177,6 +1372,20 @@ func registerGatewayRoutes(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, mapGatewayErr(err)
 		}
+		coreops.RecordAudit(ctx, pgPoolFromDeps(deps), coreops.AuditWriteInput{
+			OrgID:      currentOrgID(ctx),
+			ActorType:  "user",
+			ActorID:    currentUserID(ctx),
+			Action:     "gateway.provider_created",
+			TargetType: "model_provider",
+			TargetID:   created.ID,
+			IPAddr:     metaFromContext(ctx).clientIP,
+			Detail: map[string]any{
+				"slug":     created.Slug,
+				"name":     created.Name,
+				"protocol": created.Protocol,
+			},
+		})
 		return &GatewayProviderOutput{Body: created}, nil
 	})
 
@@ -1221,6 +1430,21 @@ func registerGatewayRoutes(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, mapGatewayErr(err)
 		}
+		coreops.RecordAudit(ctx, pgPoolFromDeps(deps), coreops.AuditWriteInput{
+			OrgID:      currentOrgID(ctx),
+			ActorType:  "user",
+			ActorID:    currentUserID(ctx),
+			Action:     "gateway.provider_updated",
+			TargetType: "model_provider",
+			TargetID:   updated.ID,
+			IPAddr:     metaFromContext(ctx).clientIP,
+			Detail: map[string]any{
+				"slug":     updated.Slug,
+				"name":     updated.Name,
+				"protocol": updated.Protocol,
+				"enabled":  updated.Enabled,
+			},
+		})
 		return &GatewayProviderOutput{Body: updated}, nil
 	})
 
@@ -1240,6 +1464,15 @@ func registerGatewayRoutes(api huma.API, deps Dependencies) {
 		if err := deps.Gateway.DeleteProvider(ctx, currentOrgID(ctx), in.ID); err != nil {
 			return nil, mapGatewayErr(err)
 		}
+		coreops.RecordAudit(ctx, pgPoolFromDeps(deps), coreops.AuditWriteInput{
+			OrgID:      currentOrgID(ctx),
+			ActorType:  "user",
+			ActorID:    currentUserID(ctx),
+			Action:     "gateway.provider_deleted",
+			TargetType: "model_provider",
+			TargetID:   in.ID,
+			IPAddr:     metaFromContext(ctx).clientIP,
+		})
 		out := &DeletedOutput{}
 		out.Body.Deleted = in.ID
 		return out, nil
@@ -1326,7 +1559,42 @@ func registerGatewayRoutes(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, mapGatewayErr(err)
 		}
+		coreops.RecordAudit(ctx, pgPoolFromDeps(deps), coreops.AuditWriteInput{
+			OrgID:      currentOrgID(ctx),
+			ActorType:  "user",
+			ActorID:    currentUserID(ctx),
+			Action:     "gateway.alias_upserted",
+			TargetType: "model_alias",
+			TargetID:   alias.Alias,
+			IPAddr:     metaFromContext(ctx).clientIP,
+			Detail: map[string]any{
+				"provider_id":      alias.ProviderID,
+				"upstream_model":   alias.UpstreamModel,
+				"routing_strategy": alias.RoutingStrategy,
+			},
+		})
 		return &GatewayAliasOutput{Body: alias}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "probe-gateway-alias",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/gateway/aliases/{alias}/probe",
+		Summary:     "Probe primary and fallback hops for a configured logical model alias",
+		Tags:        []string{"Gateway"},
+	}, func(ctx context.Context, in *GatewayAliasPathInput) (*ProbeGatewayAliasOutput, error) {
+		if deps.Gateway == nil {
+			return nil, huma.NewError(http.StatusServiceUnavailable, "model gateway requires PostgreSQL backend")
+		}
+		p, err := requireAdminOrOwner(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		res, err := deps.Gateway.ProbeAlias(ctx, p.Org.ID, in.Alias)
+		if err != nil {
+			return nil, mapGatewayErr(err)
+		}
+		return &ProbeGatewayAliasOutput{Body: res}, nil
 	})
 
 	huma.Register(api, huma.Operation{
@@ -1345,6 +1613,15 @@ func registerGatewayRoutes(api huma.API, deps Dependencies) {
 		if err := deps.Gateway.DeleteAlias(ctx, currentOrgID(ctx), in.Alias); err != nil {
 			return nil, mapGatewayErr(err)
 		}
+		coreops.RecordAudit(ctx, pgPoolFromDeps(deps), coreops.AuditWriteInput{
+			OrgID:      currentOrgID(ctx),
+			ActorType:  "user",
+			ActorID:    currentUserID(ctx),
+			Action:     "gateway.alias_deleted",
+			TargetType: "model_alias",
+			TargetID:   in.Alias,
+			IPAddr:     metaFromContext(ctx).clientIP,
+		})
 		out := &DeletedOutput{}
 		out.Body.Deleted = in.Alias
 		return out, nil
@@ -1609,8 +1886,44 @@ func registerOIDCRoutes(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, mapErr(err)
 		}
+		coreops.RecordAudit(ctx, pgPoolFromDeps(deps), coreops.AuditWriteInput{
+			OrgID:      currentOrgID(ctx),
+			ActorType:  "user",
+			ActorID:    currentUserID(ctx),
+			Action:     "oidc.provider_upserted",
+			TargetType: "oidc_provider",
+			TargetID:   p.Slug,
+			IPAddr:     metaFromContext(ctx).clientIP,
+			Detail: map[string]any{
+				"display_name":   p.DisplayName,
+				"issuer_url":     p.IssuerURL,
+				"enabled":        p.Enabled,
+				"auto_provision": p.AutoProvision,
+				"default_role":   p.DefaultRole,
+			},
+		})
 		return &OIDCProviderOutput{Body: toAdminOIDCProviderView(p)}, nil
 	}
+
+	huma.Register(api, huma.Operation{
+		OperationID: "test-oidc-provider",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/auth/oidc/providers/test",
+		Summary:     "Validate OIDC discovery document, JWKS reachability, and PKCE S256 support without persisting secrets (owner/admin cookie-only)",
+		Tags:        []string{"Auth"},
+	}, func(ctx context.Context, in *TestOIDCProviderInput) (*TestOIDCProviderOutput, error) {
+		if _, err := requireSessionCookie(ctx, deps); err != nil {
+			return nil, err
+		}
+		if _, err := requireAdminOrOwner(ctx, deps); err != nil {
+			return nil, err
+		}
+		if deps.OIDC == nil {
+			return nil, huma.NewError(http.StatusServiceUnavailable, "oidc service requires PostgreSQL backend")
+		}
+		res := deps.OIDC.TestDiscovery(ctx, in.Body.IssuerURL)
+		return &TestOIDCProviderOutput{Body: res}, nil
+	})
 
 	huma.Register(api, huma.Operation{
 		OperationID: "upsert-oidc-provider",
@@ -1632,21 +1945,31 @@ func registerOIDCRoutes(api huma.API, deps Dependencies) {
 		OperationID: "delete-oidc-provider",
 		Method:      http.MethodDelete,
 		Path:        "/api/v1/auth/oidc/providers/{slug}",
-		Summary:     "Delete an enterprise OIDC SSO provider by slug (owner/admin cookie-only)",
+		Summary:     "Delete an enterprise OIDC SSO provider by slug scoped to current organization (owner/admin cookie-only)",
 		Tags:        []string{"Auth"},
 	}, func(ctx context.Context, in *OIDCSlugPathInput) (*DeletedOutput, error) {
 		if _, err := requireSessionCookie(ctx, deps); err != nil {
 			return nil, err
 		}
-		if _, err := requireAdminOrOwner(ctx, deps); err != nil {
+		p, err := requireAdminOrOwner(ctx, deps)
+		if err != nil {
 			return nil, err
 		}
 		if deps.OIDC == nil {
 			return nil, huma.NewError(http.StatusServiceUnavailable, "oidc service requires PostgreSQL backend")
 		}
-		if err := deps.OIDC.DeleteProvider(ctx, in.Slug); err != nil {
+		if err := deps.OIDC.DeleteProvider(ctx, p.Org.ID, in.Slug); err != nil {
 			return nil, mapErr(err)
 		}
+		coreops.RecordAudit(ctx, pgPoolFromDeps(deps), coreops.AuditWriteInput{
+			OrgID:      p.Org.ID,
+			ActorType:  "user",
+			ActorID:    p.User.ID,
+			Action:     "oidc.provider_deleted",
+			TargetType: "oidc_provider",
+			TargetID:   in.Slug,
+			IPAddr:     metaFromContext(ctx).clientIP,
+		})
 		out := &DeletedOutput{}
 		out.Body.Deleted = in.Slug
 		return out, nil

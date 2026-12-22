@@ -1,9 +1,12 @@
 import {
+  Activity,
   ArrowDown,
   ArrowUp,
+  ArrowUpRight,
   Code2,
   Cpu,
   Eye,
+  Mic,
   Plus,
   Save,
   Search,
@@ -12,7 +15,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { api } from "@/api";
 import {
@@ -20,6 +23,7 @@ import {
   RoutingCircuitSvg,
 } from "@/components/fabric-visuals/RoutingCircuitSvg";
 import { ToneAlert } from "@/components/ui/alert";
+import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCallout } from "@/components/ui/callout";
 import { ToneCollapsible } from "@/components/ui/collapsible";
@@ -29,11 +33,17 @@ import { ToneField } from "@/components/ui/field";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { ToneListCell } from "@/components/ui/list-cell";
+import { ToneMeter } from "@/components/ui/meter";
 import { ToneNumberField } from "@/components/ui/number-field";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneSeparator } from "@/components/ui/separator";
 import { toneToast } from "@/components/ui/toaster";
 import { useOpsT } from "@/lib/api-ops";
+import {
+  type AliasTodayUsage,
+  apiSettingsOps,
+  type ProbeAliasResult,
+} from "@/lib/api-settings-ops";
 import { FALLBACK_GATEWAY_PRESETS, resolveGatewayErrorMessage } from "@/lib/gateway-presets";
 import { useI18n } from "@/lib/i18n";
 import { toneCn } from "@/lib/tone-cn";
@@ -44,9 +54,10 @@ export interface SettingsIntelligenceRoutingProps {
   aliases: ModelAlias[];
   defaultCurrency: string;
   onAliasesChanged: () => Promise<void>;
+  onNavigateGateway?: () => void;
 }
 
-const STANDARD_SLOTS = ["default", "fast", "code", "vision", "embedding", "local"] as const;
+const STANDARD_SLOTS = ["default", "fast", "code", "vision", "embedding", "asr", "local"] as const;
 type StandardSlot = (typeof STANDARD_SLOTS)[number];
 
 const CUSTOM_MODEL_SENTINEL = "__custom__";
@@ -57,6 +68,7 @@ const SLOT_ICONS: Record<StandardSlot, typeof Cpu> = {
   code: Code2,
   vision: Eye,
   embedding: Search,
+  asr: Mic,
   local: Server,
 };
 
@@ -307,9 +319,13 @@ interface RoutingSlotFocusEditorProps {
   limitsOpen: boolean;
   saving: boolean;
   deleting: boolean;
+  probingRoute: boolean;
+  routeProbeResult: ProbeAliasResult | null;
+  todayUsage?: AliasTodayUsage | null;
   onSetCustomModelActive: (active: boolean) => void;
   onToggleLimits: () => void;
   onUpdateDraft: (updater: (prev: AliasSlotDraft) => AliasSlotDraft) => void;
+  onProbeRoute: () => void;
   onSave: () => void;
   onDelete: () => void;
 }
@@ -330,13 +346,18 @@ function RoutingSlotFocusEditor({
   limitsOpen,
   saving,
   deleting,
+  probingRoute,
+  routeProbeResult,
+  todayUsage,
   onSetCustomModelActive,
   onToggleLimits,
   onUpdateDraft,
+  onProbeRoute,
   onSave,
   onDelete,
 }: RoutingSlotFocusEditorProps) {
-  const { toneLocale, t } = useI18n();
+  const { locale, toneLocale, t } = useI18n();
+  const isZh = locale === "zh-CN";
   const tOps = useOpsT();
   const [fallbackCustomRows, setFallbackCustomRows] = useState<Record<number, boolean>>({});
 
@@ -412,7 +433,17 @@ function RoutingSlotFocusEditor({
           </h2>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {persisted && (
+            <ToneButton variant="secondary" size="sm" loading={probingRoute} onClick={onProbeRoute}>
+              <Activity
+                className="h-3.5 w-3.5"
+                strokeWidth={TONE_ICON_STROKE}
+                absoluteStrokeWidth
+              />
+              {isZh ? "实测链路" : "Probe Route"}
+            </ToneButton>
+          )}
           <ToneButton
             variant="primary"
             size="sm"
@@ -447,6 +478,31 @@ function RoutingSlotFocusEditor({
           fallbacks={fallbackCircuitNodes}
           active={primaryProvider?.enabled !== false}
         />
+      )}
+
+      {routeProbeResult && (
+        <ToneCallout
+          tone={routeProbeResult.ok ? "success" : "warning"}
+          title={
+            isZh
+              ? `路由实测：${routeProbeResult.reachable_count}/${routeProbeResult.total_hops} 跳可达 (${routeProbeResult.total_latency_ms}ms)`
+              : `Route Probe: ${routeProbeResult.reachable_count}/${routeProbeResult.total_hops} hops reachable (${routeProbeResult.total_latency_ms}ms)`
+          }
+          locale={toneLocale}
+        >
+          <div className="mt-1 flex flex-wrap gap-2">
+            {routeProbeResult.hops.map((hop) => (
+              <ToneBadge
+                key={`${hop.hop_index}-${hop.model}`}
+                tone={hop.ok ? "success" : "destructive"}
+                className="tone-tabular font-mono"
+              >
+                {hop.role === "primary" ? (isZh ? "主" : "Primary") : `FB#${hop.hop_index}`} ·{" "}
+                {hop.model} · {hop.ok ? `${hop.latency_ms}ms` : hop.error_code || "ERR"}
+              </ToneBadge>
+            ))}
+          </div>
+        </ToneCallout>
       )}
 
       {/* Core Mapping: Provider + Model (strictly 2 fields) */}
@@ -835,6 +891,26 @@ function RoutingSlotFocusEditor({
             />
           </ToneField>
         </div>
+        {todayUsage && (todayUsage.daily_budget_micros ?? 0) > 0 && (
+          <div className="mt-3 border-t border-[var(--tone-border-subtle)] pt-3">
+            <ToneMeter
+              value={todayUsage.cost_micros}
+              min={0}
+              max={todayUsage.daily_budget_micros ?? 1}
+              tone="usage"
+              size="sm"
+              label={isZh ? "今日预算已消耗" : "Today's Budget Used"}
+              formatValue={() => {
+                const sym =
+                  (todayUsage.pricing_currency || draft.pricing_currency) === "CNY" ? "¥" : "$";
+                const used = (todayUsage.cost_micros / 1_000_000).toFixed(4);
+                const cap = ((todayUsage.daily_budget_micros ?? 0) / 1_000_000).toFixed(2);
+                return `${sym}${used} / ${sym}${cap}`;
+              }}
+              locale={toneLocale}
+            />
+          </div>
+        )}
       </ToneCollapsible>
     </div>
   );
@@ -845,8 +921,10 @@ export function SettingsIntelligenceRouting({
   aliases,
   defaultCurrency,
   onAliasesChanged,
+  onNavigateGateway,
 }: SettingsIntelligenceRoutingProps) {
-  const { toneLocale, t } = useI18n();
+  const { locale, toneLocale, t } = useI18n();
+  const isZh = locale === "zh-CN";
   const tOps = useOpsT();
 
   const [selectedSlot, setSelectedSlot] = useState<string>(STANDARD_SLOTS[0]);
@@ -856,10 +934,58 @@ export function SettingsIntelligenceRouting({
   const [expandedLimits, setExpandedLimits] = useState<Record<string, boolean>>({});
   const [savingAlias, setSavingAlias] = useState<string | null>(null);
   const [deletingAlias, setDeletingAlias] = useState<string | null>(null);
+  const [probingAlias, setProbingAlias] = useState<string | null>(null);
+  const [routeProbes, setRouteProbes] = useState<Record<string, ProbeAliasResult>>({});
+  const [todayUsageByAlias, setTodayUsageByAlias] = useState<Record<string, AliasTodayUsage>>({});
   const [pendingDeleteAlias, setPendingDeleteAlias] = useState<string | null>(null);
   const [addAliasOpen, setAddAliasOpen] = useState(false);
   const [newAliasName, setNewAliasName] = useState("");
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    apiSettingsOps
+      .getUsageSummaryExtended(1)
+      .then((res) => {
+        if (!active || !Array.isArray(res.by_alias_today)) return;
+        const map: Record<string, AliasTodayUsage> = {};
+        for (const item of res.by_alias_today) {
+          map[item.alias] = item;
+        }
+        setTodayUsageByAlias(map);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [aliases.length]);
+
+  async function handleProbeSlot(aliasKey: string) {
+    if (probingAlias) return;
+    setProbingAlias(aliasKey);
+    setError(null);
+    try {
+      const res = await apiSettingsOps.probeGatewayAlias(aliasKey);
+      setRouteProbes((prev) => ({ ...prev, [aliasKey]: res }));
+      if (res.ok) {
+        toneToast.success(
+          isZh
+            ? `路由「${aliasKey}」实测通过（${res.reachable_count}/${res.total_hops} 跳 · ${res.total_latency_ms}ms）`
+            : `Route "${aliasKey}" healthy (${res.reachable_count}/${res.total_hops} hops · ${res.total_latency_ms}ms)`,
+        );
+      } else {
+        toneToast.error(
+          isZh ? `路由「${aliasKey}」无可用跳点` : `No reachable hops for route "${aliasKey}"`,
+        );
+      }
+    } catch (err) {
+      setError(
+        resolveGatewayErrorMessage(err, t as (k: string) => string, t("gateway.err.PROBE_FAILED")),
+      );
+    } finally {
+      setProbingAlias(null);
+    }
+  }
 
   const aliasesByKey = useMemo(() => new Map(aliases.map((a) => [a.alias, a])), [aliases]);
   const providersById = useMemo(() => new Map(providers.map((p) => [p.id, p])), [providers]);
@@ -950,6 +1076,8 @@ export function SettingsIntelligenceRouting({
           return t("fabric.routing.slot.vision");
         case "embedding":
           return t("fabric.routing.slot.embedding");
+        case "asr":
+          return isZh ? "语音转写 (ASR)" : "Speech-to-Text (ASR)";
         case "local":
           return t("fabric.routing.slot.local");
         case "reasoning":
@@ -958,7 +1086,7 @@ export function SettingsIntelligenceRouting({
           return key;
       }
     },
-    [t],
+    [isZh, t],
   );
 
   function updateDraft(aliasKey: string, updater: (prev: AliasSlotDraft) => AliasSlotDraft) {
@@ -1117,7 +1245,23 @@ export function SettingsIntelligenceRouting({
       )}
 
       {providers.length === 0 && (
-        <ToneCallout tone="info" title={null} locale={toneLocale}>
+        <ToneCallout
+          tone="info"
+          title={null}
+          action={
+            onNavigateGateway ? (
+              <ToneButton variant="secondary" size="xs" onClick={onNavigateGateway}>
+                {isZh ? "前往模型网关配置" : "Go to Model Gateway"}
+                <ArrowUpRight
+                  className="h-3.5 w-3.5"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+              </ToneButton>
+            ) : undefined
+          }
+          locale={toneLocale}
+        >
           {t("settings.aliases.needProvider")}
         </ToneCallout>
       )}
@@ -1151,6 +1295,9 @@ export function SettingsIntelligenceRouting({
           limitsOpen={Boolean(expandedLimits[effectiveSelectedSlot])}
           saving={savingAlias === effectiveSelectedSlot}
           deleting={deletingAlias === effectiveSelectedSlot}
+          probingRoute={probingAlias === effectiveSelectedSlot}
+          routeProbeResult={routeProbes[effectiveSelectedSlot] ?? null}
+          todayUsage={todayUsageByAlias[effectiveSelectedSlot] ?? null}
           onSetCustomModelActive={(active) =>
             setCustomModelMode((prev) => ({ ...prev, [effectiveSelectedSlot]: active }))
           }
@@ -1161,6 +1308,7 @@ export function SettingsIntelligenceRouting({
             }))
           }
           onUpdateDraft={(updater) => updateDraft(effectiveSelectedSlot, updater)}
+          onProbeRoute={() => void handleProbeSlot(effectiveSelectedSlot)}
           onSave={() => void handleSaveSlot(effectiveSelectedSlot)}
           onDelete={() => handleRequestDeleteSlot(effectiveSelectedSlot)}
         />

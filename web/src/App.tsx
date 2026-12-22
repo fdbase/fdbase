@@ -1357,8 +1357,16 @@ export function App() {
           initialCurrency={setupDefaults.currency}
           initialMode={setupDefaults.mode}
           setupTokenRequired={setupDefaults.setupTokenRequired}
-          onAlreadyInitialized={() => setGate("login")}
+          onAlreadyInitialized={() => {
+            if (window.location.pathname === "/setup") {
+              window.history.replaceState(null, "", "/");
+            }
+            setGate("login");
+          }}
           onCompleted={({ demoMode: isDemo, response }) => {
+            if (window.location.pathname === "/setup") {
+              window.history.replaceState(null, "", "/");
+            }
             setDemoMode(isDemo);
             if (response.user && response.org) {
               setAuth({ user: response.user, org: response.org });
@@ -2034,6 +2042,7 @@ export function App() {
                     <ApprovalsView
                       spaces={spaces}
                       selectedSpaceSlug={selectedSpaceSlug}
+                      currentUserId={auth?.user?.id}
                       onApprovalsChanged={refreshPendingApprovals}
                       onGoToTables={() => navigateTo("tables")}
                       onNavigateUri={handleNavigateUri}
@@ -2118,6 +2127,7 @@ export function App() {
             onClose={() => setPaletteOpen(false)}
             triggerSource={paletteTriggerSource}
             spaces={spaces}
+            selectedSpaceSlug={selectedSpaceSlug}
             onNavigateNav={(nav) => navigateTo(nav)}
             onSelectSpace={(slug) => navigateTo("spaces", { spaceSlug: slug })}
             onNavigateUri={handleNavigateUri}

@@ -1,4 +1,14 @@
-import { Cpu, Database, Download, Play, Plus, Server } from "lucide-react";
+import {
+  Activity,
+  Cpu,
+  Database,
+  Download,
+  Play,
+  Plus,
+  Server,
+  Table2,
+  Trash2,
+} from "lucide-react";
 import { type KeyboardEvent, useMemo, useState } from "react";
 
 import { api } from "@/api";
@@ -7,6 +17,8 @@ import { ToneBadge, type ToneBadgeTone } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCard, ToneCardContent, ToneCardHeader, ToneCardTitle } from "@/components/ui/card";
 import { ToneCollapsible } from "@/components/ui/collapsible";
+import { ToneConfirmDialog } from "@/components/ui/confirm-dialog";
+import { ToneCopyButton } from "@/components/ui/copy-button";
 import { ToneDialog } from "@/components/ui/dialog";
 import { ToneEmptyState } from "@/components/ui/empty-state";
 import { ToneField } from "@/components/ui/field";
@@ -27,6 +39,11 @@ import {
 import { ToneTextarea } from "@/components/ui/textarea";
 import { toneToast } from "@/components/ui/toaster";
 import { useOpsT } from "@/lib/api-ops";
+import {
+  apiWorkflowsStudio,
+  type ERPSchemaTable,
+  type TestERPConnectorResult,
+} from "@/lib/api-workflows-studio";
 import { useI18n } from "@/lib/i18n";
 import type { TranslationKey } from "@/lib/locales/zh-CN";
 import type { ComputeNodeItem, ERPConnectorItem, ERPDriver, ERPQueryResponse } from "@/types";
@@ -82,6 +99,11 @@ export function ErpComputeTab({
   const [erpTables, setErpTables] = useState("orders, customers");
   const [erpRowLimit, setErpRowLimit] = useState("200");
   const [erpTimeoutMs, setErpTimeoutMs] = useState("5000");
+  const [testingErp, setTestingErp] = useState(false);
+  const [erpTestResult, setErpTestResult] = useState<TestERPConnectorResult | null>(null);
+  const [inspectingSchema, setInspectingSchema] = useState(false);
+  const [erpSchemas, setErpSchemas] = useState<ERPSchemaTable[] | null>(null);
+  const [deleteErpTarget, setDeleteErpTarget] = useState<ERPConnectorItem | null>(null);
 
   const effectiveErpId =
     selectedErpId && erpConnectors.some((c) => c.id === selectedErpId)
@@ -90,12 +112,59 @@ export function ErpComputeTab({
   const selectedErp = erpConnectors.find((c) => c.id === effectiveErpId) ?? null;
 
   const erpDriverOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
-    () => [
-      { value: "postgres", label: "PostgreSQL (Read-Only)" },
-      { value: "mysql", label: "MySQL (Read-Only)" },
-    ],
+    () => [{ value: "postgres", label: "PostgreSQL (Read-Only)" }],
     [],
   );
+
+  async function handleTestSelectedErp() {
+    if (!effectiveErpId || testingErp) return;
+    setTestingErp(true);
+    setErpTestResult(null);
+    try {
+      const res = await apiWorkflowsStudio.testERPConnector(effectiveErpId);
+      setErpTestResult(res);
+      if (res.ok) {
+        toneToast.success(
+          toneLocale === "zh"
+            ? `连接正常 (${res.latency_ms}ms)`
+            : `Connected (${res.latency_ms}ms)`,
+        );
+      } else {
+        toneToast.error(res.error || "Connection failed");
+      }
+    } catch (err) {
+      toneToast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setTestingErp(false);
+    }
+  }
+
+  async function handleInspectSchema() {
+    if (!effectiveErpId || inspectingSchema) return;
+    setInspectingSchema(true);
+    try {
+      const res = await apiWorkflowsStudio.inspectERPSchema(effectiveErpId);
+      setErpSchemas(res.tables || []);
+    } catch (err) {
+      toneToast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setInspectingSchema(false);
+    }
+  }
+
+  async function handleDeleteSelectedErp() {
+    if (!deleteErpTarget) return;
+    try {
+      await apiWorkflowsStudio.deleteERPConnector(deleteErpTarget.id);
+      onErpConnectorsChange((prev) => prev.filter((c) => c.id !== deleteErpTarget.id));
+      setDeleteErpTarget(null);
+      setErpTestResult(null);
+      setErpSchemas(null);
+      toneToast.success(toneLocale === "zh" ? "ERP 连接器已删除" : "ERP connector deleted");
+    } catch (err) {
+      toneToast.error(err instanceof Error ? err.message : String(err));
+    }
+  }
 
   const erpSelectorOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
     () =>
@@ -126,7 +195,7 @@ export function ErpComputeTab({
         driver: erpDriver,
         dsn,
         allowed_tables: tables,
-        row_limit: Number(erpRowLimit) || 200,
+        row_limit: Math.min(200, Math.max(1, Number(erpRowLimit) || 200)),
         timeout_ms: Number(erpTimeoutMs) || 5000,
         enabled: true,
       });
@@ -249,9 +318,82 @@ export function ErpComputeTab({
                         </ToneButton>
                       ))}
                     </div>
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                      <ToneButton
+                        size="xs"
+                        variant="secondary"
+                        loading={testingErp}
+                        onClick={() => void handleTestSelectedErp()}
+                      >
+                        <Activity className="mr-1 h-3 w-3" />
+                        {toneLocale === "zh" ? "测试连通" : "Test Connection"}
+                      </ToneButton>
+                      <ToneButton
+                        size="xs"
+                        variant="secondary"
+                        loading={inspectingSchema}
+                        onClick={() => void handleInspectSchema()}
+                      >
+                        <Table2 className="mr-1 h-3 w-3" />
+                        {toneLocale === "zh" ? "查看白名单表结构" : "Inspect Schema"}
+                      </ToneButton>
+                      <ToneButton
+                        size="xs"
+                        variant="ghost"
+                        onClick={() => setDeleteErpTarget(selectedErp)}
+                      >
+                        <Trash2 className="mr-1 h-3 w-3 text-destructive" />
+                        {toneLocale === "zh" ? "删除" : "Delete"}
+                      </ToneButton>
+                    </div>
                   </div>
                 )}
               </div>
+
+              {erpTestResult && (
+                <ToneAlert
+                  tone={erpTestResult.ok ? "success" : "destructive"}
+                  dismissible
+                  onDismiss={() => setErpTestResult(null)}
+                >
+                  {erpTestResult.ok
+                    ? `${toneLocale === "zh" ? "连接正常" : "Connected"} · ${erpTestResult.latency_ms}ms ${erpTestResult.server_version ? `· ${erpTestResult.server_version}` : ""}`
+                    : erpTestResult.error || "Connection failed"}
+                </ToneAlert>
+              )}
+
+              {erpSchemas && (
+                <div className="space-y-2 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] p-3">
+                  <div className="flex items-center justify-between text-xs font-semibold">
+                    <span>
+                      {toneLocale === "zh" ? "白名单表字段结构" : "Whitelisted Table Schema"}
+                    </span>
+                    <ToneButton size="xs" variant="ghost" onClick={() => setErpSchemas(null)}>
+                      {t("common.close")}
+                    </ToneButton>
+                  </div>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    {erpSchemas.map((tbl) => (
+                      <div
+                        key={tbl.table}
+                        className="rounded border border-border/70 bg-background p-2 text-xs"
+                      >
+                        <div className="font-mono font-semibold text-foreground">{tbl.table}</div>
+                        <div className="mt-1 flex flex-wrap gap-1">
+                          {(tbl.columns || []).map((col) => (
+                            <span
+                              key={col.name}
+                              className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground"
+                            >
+                              {col.name}: {col.data_type}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               <div className="space-y-2">
                 <ToneField controlId="erp-sql-input" label={t("devStudio.erp.sqlLabel")}>
@@ -404,12 +546,38 @@ export function ErpComputeTab({
         </ToneCardHeader>
         <ToneCardContent>
           {computeNodes.length === 0 ? (
-            <ToneEmptyState compact illustration="empty" title={t("devStudio.compute.empty")} />
+            <div className="space-y-3">
+              <ToneEmptyState compact illustration="empty" title={t("devStudio.compute.empty")} />
+              <div className="rounded-[var(--tone-radius-md)] border border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)] p-3 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-medium text-[var(--tone-ink)]">
+                    {toneLocale === "zh"
+                      ? "接入外部异构算力节点心跳示例"
+                      : "Compute Node Heartbeat Pairing Example"}
+                  </span>
+                  <ToneCopyButton
+                    value={`curl -X POST "${typeof window !== "undefined" ? window.location.origin : "https://fdbase.example.com"}/api/v1/compute-nodes/heartbeat" -H "Authorization: Bearer <PAT>" -H "Content-Type: application/json" -d '{"slug":"gpu-worker-1","kind":"gpu","runtime_driver":"docker","max_slots":4,"active_slots":0}'`}
+                    locale={toneLocale}
+                  />
+                </div>
+                <p className="mt-1 text-sm text-[var(--tone-ink-muted)]">
+                  {toneLocale === "zh"
+                    ? "在算力节点侧使用带 write 权限的 API Key 定期上报心跳，即可自动注册并参与调度。"
+                    : "Post periodic heartbeats with a write-scoped API Key to register remote compute nodes."}
+                </p>
+              </div>
+            </div>
           ) : (
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
               {computeNodes.map((node) => {
                 const max = Math.max(1, node.max_slots || 1);
                 const activeSlots = Math.max(0, node.active_slots || 0);
+                const richNode = node as ComputeNodeItem & {
+                  transport?: string;
+                  lease_expires_at?: string;
+                  installed_agents?: string[];
+                  local_models?: string[];
+                };
                 return (
                   <div
                     key={node.id || node.slug}
@@ -433,6 +601,7 @@ export function ErpComputeTab({
 
                     <div className="font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
                       {node.kind} · {node.runtime_driver}
+                      {richNode.transport ? ` · ${richNode.transport}` : ""}
                     </div>
 
                     <ToneMeter
@@ -448,6 +617,21 @@ export function ErpComputeTab({
                       showValue
                       locale={toneLocale}
                     />
+
+                    {richNode.local_models?.length || richNode.installed_agents?.length ? (
+                      <div className="flex flex-wrap gap-1">
+                        {(richNode.local_models || []).slice(0, 3).map((m) => (
+                          <ToneBadge key={m} tone="info" className="font-mono text-xs">
+                            model:{m}
+                          </ToneBadge>
+                        ))}
+                        {(richNode.installed_agents || []).slice(0, 3).map((a) => (
+                          <ToneBadge key={a} tone="neutral" className="font-mono text-xs">
+                            agent:{a}
+                          </ToneBadge>
+                        ))}
+                      </div>
+                    ) : null}
 
                     {node.last_heartbeat_at && (
                       <div className="tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
@@ -558,8 +742,8 @@ export function ErpComputeTab({
                   size="sm"
                   layout="stacked"
                   min={1}
-                  max={10000}
-                  step={50}
+                  max={200}
+                  step={10}
                   value={erpRowLimit.trim() ? Number(erpRowLimit) : null}
                   onValueChange={(val) => setErpRowLimit(val === null ? "" : String(val))}
                   locale={toneLocale}
@@ -583,6 +767,17 @@ export function ErpComputeTab({
           </ToneCollapsible>
         </div>
       </ToneDialog>
+
+      <ToneConfirmDialog
+        open={Boolean(deleteErpTarget)}
+        onClose={() => setDeleteErpTarget(null)}
+        title={toneLocale === "zh" ? "删除 ERP 连接器？" : "Delete ERP Connector?"}
+        message={deleteErpTarget ? deleteErpTarget.slug : ""}
+        confirmLabel={toneLocale === "zh" ? "确认删除" : "Delete"}
+        destructive
+        locale={toneLocale}
+        onConfirm={handleDeleteSelectedErp}
+      />
     </div>
   );
 }

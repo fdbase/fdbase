@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/realchendahuang/fdbase/server/internal/platform/crypto"
 	"github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
@@ -133,6 +134,7 @@ type Service struct {
 	pool            *pgxpool.Pool
 	executor        ActionExecutor
 	bus             drivers.EventBus
+	vault           *crypto.Vault
 	digest          *DigestBuffer
 	nowFn           func() time.Time
 	getWorkflowHook func(ctx context.Context, id string) (Workflow, error)
@@ -352,6 +354,7 @@ func (s *Service) ListWorkflows(ctx context.Context, filter ListWorkflowsFilter)
 			w.id::text, w.org_id::text, w.space_id::text, COALESCE(sp.slug, ''),
 			w.name, w.description, w.run_as_service_principal,
 			w.trigger_type, w.trigger_config, w.steps, w.enabled, w.version,
+			COALESCE(w.webhook_token, ''), (COALESCE(w.webhook_secret_enc, '') <> ''),
 			w.created_at, w.updated_at,
 			COALESCE(sc.id::text, ''), COALESCE(sc.cron_expr, ''), COALESCE(sc.timezone, ''),
 			COALESCE(sc.holiday_country, ''), COALESCE(sc.workdays_only, false),
@@ -420,6 +423,7 @@ func (s *Service) GetWorkflow(ctx context.Context, id string) (Workflow, error) 
 			w.id::text, w.org_id::text, w.space_id::text, COALESCE(sp.slug, ''),
 			w.name, w.description, w.run_as_service_principal,
 			w.trigger_type, w.trigger_config, w.steps, w.enabled, w.version,
+			COALESCE(w.webhook_token, ''), (COALESCE(w.webhook_secret_enc, '') <> ''),
 			w.created_at, w.updated_at,
 			COALESCE(sc.id::text, ''), COALESCE(sc.cron_expr, ''), COALESCE(sc.timezone, ''),
 			COALESCE(sc.holiday_country, ''), COALESCE(sc.workdays_only, false),
@@ -543,7 +547,16 @@ func (s *Service) UpdateWorkflow(ctx context.Context, id string, in UpdateWorkfl
 		return Workflow{}, ErrNotFound
 	}
 
-	if in.Schedule != nil {
+	if triggerType != TriggerSchedule {
+		// Prevent orphaned cron schedules from firing after switching away from schedule trigger.
+		if _, err := s.pool.Exec(ctx, `
+			UPDATE workflow_schedules
+			SET enabled = false, next_run_at = NULL, updated_at = now()
+			WHERE workflow_id = $1::uuid AND enabled = true
+		`, id); err != nil {
+			return Workflow{}, fmt.Errorf("workflows: disable orphan schedule: %w", err)
+		}
+	} else if in.Schedule != nil {
 		schedIn := *in.Schedule
 		schedIn.WorkflowID = id
 		if _, err := s.UpsertSchedule(ctx, schedIn); err != nil {
@@ -915,6 +928,10 @@ func (s *Service) TriggerRun(ctx context.Context, workflowID string, in TriggerR
 		return WorkflowRunWithNodes{}, fmt.Errorf("%w: depth=%d", ErrMaxDepthExceeded, in.Depth)
 	}
 
+	if in.DryRun {
+		return s.DryRunWorkflow(ctx, workflowID, DryRunInput{TriggerEvent: in.TriggerEvent})
+	}
+
 	wf, err := s.GetWorkflow(ctx, workflowID)
 	if err != nil {
 		return WorkflowRunWithNodes{}, err
@@ -1130,6 +1147,17 @@ func (s *Service) executeFromStep(
 	startStep int,
 	outputs map[string]json.RawMessage,
 ) (WorkflowRunWithNodes, error) {
+	return s.executeFromStepEx(ctx, wf, run, startStep, outputs, false)
+}
+
+func (s *Service) executeFromStepEx(
+	ctx context.Context,
+	wf Workflow,
+	run WorkflowRun,
+	startStep int,
+	outputs map[string]json.RawMessage,
+	dryRun bool,
+) (WorkflowRunWithNodes, error) {
 	if outputs == nil {
 		outputs = make(map[string]json.RawMessage)
 	}
@@ -1171,7 +1199,7 @@ func (s *Service) executeFromStep(
 		run.CurrentStepIndex = i
 
 		// Special case: 0-RAM HITL approval_gate suspension (never retried automatically).
-		if step.Type == StepTypeApprovalGate {
+		if step.Type == StepTypeApprovalGate && !dryRun {
 			var nodeID string
 			if err := s.pool.QueryRow(ctx, `
 				INSERT INTO workflow_node_runs (run_id, step_index, step_type, status, input_json, output_json, attempt)
@@ -1315,19 +1343,23 @@ func (s *Service) executeFromStep(
 				return WorkflowRunWithNodes{}, fmt.Errorf("workflows: insert node run step %d attempt %d: %w", i, attempt, err)
 			}
 
-			switch step.Type {
-			case StepTypeNotify:
-				stepOut, execErr = s.executeNotifyStep(ctx, sc, stepCfg)
-			case StepTypeHTTPWebhook:
-				stepOut, execErr = s.executor.HTTPWebhook(ctx, sc, stepCfg)
-			case StepTypeTableUpsert:
-				stepOut, execErr = s.executor.TableUpsert(ctx, sc, stepCfg)
-			case StepTypeAgentPrompt:
-				stepOut, execErr = s.executor.AgentPrompt(ctx, sc, stepCfg)
-			case StepTypeKBSearch:
-				stepOut, execErr = s.executeKBSearchStep(ctx, sc, stepCfg)
-			default:
-				execErr = fmt.Errorf("unsupported step type %q", step.Type)
+			if dryRun {
+				stepOut, execErr = s.simulateStepDryRun(ctx, sc, step, stepCfg)
+			} else {
+				switch step.Type {
+				case StepTypeNotify:
+					stepOut, execErr = s.executeNotifyStep(ctx, sc, stepCfg)
+				case StepTypeHTTPWebhook:
+					stepOut, execErr = s.executor.HTTPWebhook(ctx, sc, stepCfg)
+				case StepTypeTableUpsert:
+					stepOut, execErr = s.executor.TableUpsert(ctx, sc, stepCfg)
+				case StepTypeAgentPrompt:
+					stepOut, execErr = s.executor.AgentPrompt(ctx, sc, stepCfg)
+				case StepTypeKBSearch:
+					stepOut, execErr = s.executeKBSearchStep(ctx, sc, stepCfg)
+				default:
+					execErr = fmt.Errorf("unsupported step type %q", step.Type)
+				}
 			}
 
 			if execErr == nil {
@@ -1757,6 +1789,7 @@ func (s *Service) ListRuns(ctx context.Context, workflowID string, limit int) ([
 		SELECT
 			id::text, workflow_id::text, org_id::text, space_id::text,
 			status, depth, dedupe_key, current_step_index, waiting_approval_id,
+			COALESCE(is_dry_run, false), COALESCE(parent_run_id::text, ''),
 			trigger_event, context_json, error, started_at, finished_at, updated_at
 		FROM workflow_runs
 		WHERE workflow_id = $1::uuid
@@ -1775,6 +1808,7 @@ func (s *Service) ListRuns(ctx context.Context, workflowID string, limit int) ([
 		if err := rows.Scan(
 			&r.ID, &r.WorkflowID, &r.OrgID, &r.SpaceID,
 			&r.Status, &r.Depth, &r.DedupeKey, &r.CurrentStepIndex, &r.WaitingApprovalID,
+			&r.IsDryRun, &r.ParentRunID,
 			&rawTrig, &rawCtx, &r.Error, &r.StartedAt, &r.FinishedAt, &r.UpdatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("workflows: scan run: %w", err)
@@ -1823,12 +1857,14 @@ func (s *Service) GetRunWithNodes(ctx context.Context, runID string) (WorkflowRu
 		SELECT
 			id::text, workflow_id::text, org_id::text, space_id::text,
 			status, depth, dedupe_key, current_step_index, waiting_approval_id,
+			COALESCE(is_dry_run, false), COALESCE(parent_run_id::text, ''),
 			trigger_event, context_json, error, started_at, finished_at, updated_at
 		FROM workflow_runs
 		WHERE id = $1::uuid
 	`, runID).Scan(
 		&out.ID, &out.WorkflowID, &out.OrgID, &out.SpaceID,
 		&out.Status, &out.Depth, &out.DedupeKey, &out.CurrentStepIndex, &out.WaitingApprovalID,
+		&out.IsDryRun, &out.ParentRunID,
 		&rawTrig, &rawCtx, &out.Error, &out.StartedAt, &out.FinishedAt, &out.UpdatedAt,
 	)
 	if err != nil {
@@ -1907,7 +1943,9 @@ func (s *Service) HandleDomainEvent(ctx context.Context, evt *extsdk.DomainEvent
 		}
 		return err
 
-	case extsdk.EventVFSFileUpserted, extsdk.EventBaseRecordUpserted:
+	case extsdk.EventVFSFileUpserted, extsdk.EventBaseRecordUpserted,
+		extsdk.EventKBSourceIndexed, extsdk.EventAgentRunFinished,
+		"ext.meetings.ingested", "ext.meetings.enhanced", "ext.meetings.action_item.updated":
 		if strings.TrimSpace(evt.SpaceID) == "" {
 			return nil
 		}
@@ -1929,6 +1967,9 @@ func (s *Service) HandleDomainEvent(ctx context.Context, evt *extsdk.DomainEvent
 		for _, wf := range wfs {
 			expectedType := extractStringField(wf.TriggerConfig, "event_type")
 			if expectedType != "" && !extsdk.MatchEventPattern(expectedType, evt.Type) {
+				continue
+			}
+			if !matchTriggerFilters(wf.TriggerConfig, evt.Data) {
 				continue
 			}
 			_, err := s.TriggerRun(ctx, wf.ID, TriggerRunInput{
@@ -1960,10 +2001,28 @@ func (s *Service) insertWorkflowRun(
 	triggerEvent json.RawMessage,
 	finished bool,
 ) (WorkflowRun, error) {
+	return s.insertWorkflowRunEx(ctx, wf, status, depth, dedupeKey, triggerEvent, finished, false, "")
+}
+
+func (s *Service) insertWorkflowRunEx(
+	ctx context.Context,
+	wf Workflow,
+	status string,
+	depth int,
+	dedupeKey string,
+	triggerEvent json.RawMessage,
+	finished bool,
+	isDryRun bool,
+	parentRunID string,
+) (WorkflowRun, error) {
 	var finishedAt *time.Time
 	if finished {
 		now := s.now()
 		finishedAt = &now
+	}
+	var parentArg any
+	if strings.TrimSpace(parentRunID) != "" {
+		parentArg = strings.TrimSpace(parentRunID)
 	}
 	var run WorkflowRun
 	var rawTrig, rawCtx []byte
@@ -1971,18 +2030,23 @@ func (s *Service) insertWorkflowRun(
 		INSERT INTO workflow_runs (
 			workflow_id, org_id, space_id, status, depth,
 			dedupe_key, current_step_index, waiting_approval_id,
+			is_dry_run, parent_run_id,
 			trigger_event, context_json, error, finished_at
 		) VALUES (
 			$1::uuid, $2::uuid, $3::uuid, $4, $5,
-			$6, 0, '', $7::jsonb, '{}'::jsonb, '', $8
+			$6, 0, '',
+			$7, $8::uuid,
+			$9::jsonb, '{}'::jsonb, '', $10
 		)
 		RETURNING
 			id::text, workflow_id::text, org_id::text, space_id::text,
 			status, depth, dedupe_key, current_step_index, waiting_approval_id,
+			COALESCE(is_dry_run, false), COALESCE(parent_run_id::text, ''),
 			trigger_event, context_json, error, started_at, finished_at, updated_at
-	`, wf.ID, wf.OrgID, wf.SpaceID, status, depth, dedupeKey, string(triggerEvent), finishedAt).Scan(
+	`, wf.ID, wf.OrgID, wf.SpaceID, status, depth, dedupeKey, isDryRun, parentArg, string(triggerEvent), finishedAt).Scan(
 		&run.ID, &run.WorkflowID, &run.OrgID, &run.SpaceID,
 		&run.Status, &run.Depth, &run.DedupeKey, &run.CurrentStepIndex, &run.WaitingApprovalID,
+		&run.IsDryRun, &run.ParentRunID,
 		&rawTrig, &rawCtx, &run.Error, &run.StartedAt, &run.FinishedAt, &run.UpdatedAt,
 	)
 	if err != nil {
@@ -2108,6 +2172,7 @@ func scanWorkflowRow(row rowScanner) (Workflow, error) {
 		&wf.ID, &wf.OrgID, &wf.SpaceID, &wf.SpaceSlug,
 		&wf.Name, &wf.Description, &wf.RunAsServicePrincipal,
 		&wf.TriggerType, &rawTrig, &rawSteps, &wf.Enabled, &wf.Version,
+		&wf.WebhookToken, &wf.HasWebhookSecret,
 		&wf.CreatedAt, &wf.UpdatedAt,
 		&schedID, &schedCron, &schedTZ,
 		&schedCC, &schedWD,

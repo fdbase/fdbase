@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
 
 	"github.com/realchendahuang/fdbase/server/internal/core/approvals"
@@ -305,7 +306,8 @@ func dispatchMCPRequest(
 			Result: map[string]any{
 				"protocolVersion": mcpProtocolVersion,
 				"capabilities": map[string]any{
-					"tools": map[string]any{"listChanged": false},
+					"tools":     map[string]any{"listChanged": false},
+					"resources": map[string]any{"listChanged": false},
 				},
 				"serverInfo": map[string]any{
 					"name":    "fdbase-mcp",
@@ -325,6 +327,40 @@ func dispatchMCPRequest(
 			JSONRPC: "2.0",
 			ID:      req.ID,
 			Result:  map[string]any{},
+		}, true, ""
+
+	case "resources/list":
+		return mcpRPCResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result: map[string]any{
+				"resources": listMCPResources(ctx, deps),
+			},
+		}, true, ""
+
+	case "resources/read":
+		var params struct {
+			URI string `json:"uri"`
+		}
+		if err := json.Unmarshal(req.Params, &params); err != nil || strings.TrimSpace(params.URI) == "" {
+			return mcpRPCResponse{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Error:   &mcpRPCError{Code: -32602, Message: "invalid resources/read params: uri is required"},
+			}, true, ""
+		}
+		contents, err := readMCPResourceContents(ctx, deps, strings.TrimSpace(params.URI))
+		if err != nil {
+			return mcpRPCResponse{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Error:   &mcpRPCError{Code: -32602, Message: err.Error()},
+			}, true, ""
+		}
+		return mcpRPCResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result:  map[string]any{"contents": contents},
 		}, true, ""
 
 	case "tools/list":
@@ -728,5 +764,142 @@ func writeMCPRPCError(w http.ResponseWriter, status int, id json.RawMessage, cod
 		JSONRPC: "2.0",
 		ID:      id,
 		Error:   &mcpRPCError{Code: code, Message: msg},
+	})
+}
+
+type mcpResourceItem struct {
+	URI         string `json:"uri"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	MimeType    string `json:"mimeType,omitempty"`
+}
+
+func listMCPResources(ctx context.Context, deps Dependencies) []mcpResourceItem {
+	out := make([]mcpResourceItem, 0, 16)
+	spaces, err := listAccessibleSpaces(ctx, deps, auth.PermRead)
+	if err != nil {
+		return out
+	}
+	spaceSlugByID := make(map[string]string, len(spaces))
+	for _, sp := range spaces {
+		spaceSlugByID[sp.ID] = sp.Slug
+		out = append(out, mcpResourceItem{
+			URI:         fmt.Sprintf("fdb://%s/space", sp.Slug),
+			Name:        sp.Name,
+			Description: sp.Description,
+			MimeType:    "application/json",
+		})
+	}
+	if deps.Tables != nil {
+		if tbls, err := deps.Tables.ListTables(ctx, tables.ListTablesFilter{}); err == nil {
+			for _, tbl := range tbls {
+				spSlug, ok := spaceSlugByID[tbl.SpaceID]
+				if !ok {
+					continue
+				}
+				out = append(out, mcpResourceItem{
+					URI:         fmt.Sprintf("fdb://%s/table/%s", spSlug, tbl.Slug),
+					Name:        tbl.Name,
+					Description: tbl.Description,
+					MimeType:    "application/json",
+				})
+				if len(out) >= 100 {
+					break
+				}
+			}
+		}
+	}
+	return out
+}
+
+func readMCPResourceContents(ctx context.Context, deps Dependencies, uri string) ([]map[string]any, error) {
+	parsed, err := extsdk.ParseURI(uri)
+	if err != nil {
+		return nil, err
+	}
+	if deps.Store == nil {
+		return nil, errors.New("space store unavailable")
+	}
+	sp, err := deps.Store.GetSpaceBySlug(ctx, parsed.Space)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkSpacePermission(ctx, deps, sp.ID, auth.PermRead); err != nil {
+		return nil, err
+	}
+	payload := map[string]any{
+		"uri":      parsed.String(),
+		"space_id": sp.ID,
+		"space":    sp.Slug,
+		"name":     sp.Name,
+		"kind":     parsed.Kind,
+	}
+	if parsed.Kind == "table" && deps.Tables != nil && parsed.ResourceID != "" {
+		if tws, tErr := deps.Tables.GetTableBySlug(ctx, sp.ID, parsed.ResourceID); tErr == nil {
+			payload["table"] = tws
+		}
+	}
+	encoded, _ := json.Marshal(payload)
+	return []map[string]any{
+		{
+			"uri":      parsed.String(),
+			"mimeType": "application/json",
+			"text":     string(encoded),
+		},
+	}, nil
+}
+
+type MCPCatalogOutput struct {
+	Body struct {
+		ServerName      string            `json:"server_name"`
+		ServerVersion   string            `json:"server_version"`
+		ProtocolVersion string            `json:"protocol_version"`
+		Transport       string            `json:"transport"`
+		EndpointPath    string            `json:"endpoint_path"`
+		EndpointURL     string            `json:"endpoint_url"`
+		Capabilities    []string          `json:"capabilities"`
+		Tools           []mcpToolDef      `json:"tools"`
+		Resources       []mcpResourceItem `json:"resources"`
+		ClientConfig    map[string]any    `json:"client_config"`
+	}
+}
+
+func registerMCPCatalogRoute(api huma.API, deps Dependencies) {
+	huma.Register(api, huma.Operation{
+		OperationID: "get-builtin-mcp-catalog",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/mcp/catalog",
+		Summary:     "Describe built-in FDBase MCP Streamable HTTP endpoint, tools, resources, and client configuration snippets",
+		Tags:        []string{"DevStudio"},
+	}, func(ctx context.Context, _ *struct{}) (*MCPCatalogOutput, error) {
+		origin := metaFromContext(ctx).origin
+		if origin == "" {
+			origin = "http://localhost:8080"
+		}
+		endpointURL := strings.TrimRight(origin, "/") + "/api/v1/mcp"
+		tools := mcpToolDefinitions()
+		resources := listMCPResources(ctx, deps)
+		out := &MCPCatalogOutput{}
+		out.Body.ServerName = "fdbase-mcp"
+		out.Body.ServerVersion = Version
+		out.Body.ProtocolVersion = mcpProtocolVersion
+		out.Body.Transport = "streamable_http"
+		out.Body.EndpointPath = "/api/v1/mcp"
+		out.Body.EndpointURL = endpointURL
+		out.Body.Capabilities = []string{"tools", "resources"}
+		out.Body.Tools = tools
+		out.Body.Resources = resources
+		out.Body.ClientConfig = map[string]any{
+			"mcpServers": map[string]any{
+				"fdbase": map[string]any{
+					"transport": "streamable_http",
+					"url":       endpointURL,
+					"headers": map[string]string{
+						"Authorization": "Bearer <YOUR_FDBASE_PAT>",
+					},
+				},
+			},
+		}
+		return out, nil
 	})
 }

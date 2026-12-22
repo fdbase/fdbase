@@ -1,8 +1,5 @@
 import {
   ArrowLeft,
-  ArrowRight,
-  Building2,
-  Check,
   FolderPlus,
   KeyRound,
   Laptop,
@@ -11,11 +8,15 @@ import {
   RefreshCw,
   Search,
   Server,
-  User,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { ApiError, api } from "@/api";
+import {
+  FabricLinkPulse,
+  type FabricLinkProviderInfo,
+  type FabricLinkStatus,
+} from "@/components/fabric-visuals/FabricLinkPulse";
 import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
@@ -26,7 +27,6 @@ import { ToneScrollHeader } from "@/components/ui/glass";
 import { TONE_ICON_STROKE, ToneStatusIcon } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { TonePageTransition, type TonePageTransitionKind } from "@/components/ui/page-transition";
-import { ToneCollapse } from "@/components/ui/presence";
 import { ToneProgress } from "@/components/ui/progress";
 import { ToneRadioGroup, type ToneRadioOption } from "@/components/ui/radio-group";
 import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/segmented-control";
@@ -34,13 +34,7 @@ import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneStepper, type ToneStepperStep } from "@/components/ui/stepper";
 import { toneToast } from "@/components/ui/toaster";
 import type { AppLocale } from "@/lib/brand";
-import {
-  type DesktopDiscoveredCliAgent,
-  formatDesktopPathTail,
-  getDesktopBridge,
-  isFDBaseDesktop,
-  isMacDesktop,
-} from "@/lib/desktop-bridge";
+import { formatDesktopPathTail } from "@/lib/desktop-bridge";
 import {
   type CatalogGroupBucket,
   FALLBACK_GATEWAY_PRESETS,
@@ -70,14 +64,12 @@ import type {
   SetupBootstrapResponse,
 } from "@/types";
 
-import {
-  FabricLinkPulse,
-  type FabricLinkProviderInfo,
-  type FabricLinkStatus,
-} from "@/components/fabric-visuals/FabricLinkPulse";
 import { CatalogPickerDialog } from "./CatalogPickerDialog";
 import { FdbaseMark } from "./FdbaseMark";
 import { ProviderLogo } from "./ProviderLogo";
+import { SetupStepAccount } from "./setup/SetupStepAccount";
+import { SetupStepWorkspace } from "./setup/SetupStepWorkspace";
+import { useSetupDesktopContext } from "./setup/useSetupDesktopContext";
 
 interface SetupViewProps {
   initialLocale?: AppLocale;
@@ -116,92 +108,6 @@ function normalizeProtocolOption(raw?: string): GatewayProtocol {
   return "openai";
 }
 
-function useSetupDesktopContext(step: SetupStep) {
-  const inDesktop = isFDBaseDesktop();
-  const [desktopPlatform, setDesktopPlatform] = useState<string | undefined>(undefined);
-  const [desktopServerLabel, setDesktopServerLabel] = useState("");
-  const [desktopReadyHarnesses, setDesktopReadyHarnesses] = useState<DesktopDiscoveredCliAgent[]>(
-    [],
-  );
-  const [desktopSelectedFolder, setDesktopSelectedFolder] = useState<string>("");
-
-  useEffect(() => {
-    const bridge = getDesktopBridge();
-    if (!bridge) return;
-    let active = true;
-    void Promise.allSettled([
-      typeof bridge.getAppInfo === "function" ? bridge.getAppInfo() : Promise.resolve(null),
-      typeof bridge.getActiveServer === "function"
-        ? bridge.getActiveServer()
-        : Promise.resolve(null),
-    ]).then(([infoRes, srvRes]) => {
-      if (!active) return;
-      const info = infoRes.status === "fulfilled" ? infoRes.value : null;
-      const srv = srvRes.status === "fulfilled" ? srvRes.value : null;
-      if (info?.platform) setDesktopPlatform(info.platform);
-      const rawUrl = info?.serverOrigin || srv?.url || "";
-      let host = "";
-      try {
-        host = rawUrl ? new URL(rawUrl).host : "";
-      } catch {
-        host = rawUrl;
-      }
-      setDesktopServerLabel(info?.serverAlias || srv?.alias || host || srv?.name || "");
-    });
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (step !== 3) return;
-    const bridge = getDesktopBridge();
-    if (!bridge || typeof bridge.discoverLocalIntelligence !== "function") return;
-    let active = true;
-    bridge
-      .discoverLocalIntelligence()
-      .then((res) => {
-        if (!active || !res) return;
-        const all = res.installed_agents?.length ? res.installed_agents : res.cli_agents;
-        setDesktopReadyHarnesses(all.filter((a) => a.available && a.auth_ready));
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [step]);
-
-  const handleSwitchServer = useCallback(() => {
-    const bridge = getDesktopBridge();
-    if (!bridge) return;
-    const fn = bridge.showServerSwitcher ?? bridge.openServerLauncher;
-    if (typeof fn === "function") {
-      void fn();
-    }
-  }, []);
-
-  const handlePickDesktopFolder = useCallback(async () => {
-    const bridge = getDesktopBridge();
-    if (!bridge || typeof bridge.selectAllowedRoot !== "function") return;
-    try {
-      const res = await bridge.selectAllowedRoot();
-      if (res?.selectedPath) setDesktopSelectedFolder(res.selectedPath);
-    } catch {
-      // Ignore cancel.
-    }
-  }, []);
-
-  return {
-    inDesktop,
-    macDesktop: isMacDesktop(desktopPlatform),
-    desktopServerLabel,
-    desktopReadyHarnesses,
-    desktopSelectedFolder,
-    handleSwitchServer,
-    handlePickDesktopFolder,
-  };
-}
-
 export function SetupView({
   initialLocale,
   initialCurrency,
@@ -211,6 +117,7 @@ export function SetupView({
   onAlreadyInitialized,
 }: SetupViewProps) {
   const { locale, toneLocale, localeReady, hasExplicitLocale, setLocale, brandName, t } = useI18n();
+  const isZh = locale === "zh-CN";
 
   const [step, setStep] = useState<SetupStep>(1);
   const [maxReachedStep, setMaxReachedStep] = useState<SetupStep>(1);
@@ -225,10 +132,10 @@ export function SetupView({
     handlePickDesktopFolder,
   } = useSetupDesktopContext(step);
 
-  // Step 1: Workspace mode & silent environment defaults
+  // Step 1: Workspace mode & configurable currency/timezone
   const [mode, setMode] = useState<OrgMode>(initialMode ?? "opc");
   const [orgName, setOrgName] = useState("");
-  const [timezone] = useState<string>(detectBrowserTimezone);
+  const [timezone, setTimezone] = useState<string>(detectBrowserTimezone);
   const [baseCurrency, setBaseCurrency] = useState<string>(
     () =>
       initialCurrency?.trim() ||
@@ -240,7 +147,7 @@ export function SetupView({
   const [password, setPassword] = useState("");
   const [setupToken, setSetupToken] = useState("");
 
-  // Step 3: Unified Intelligence Fabric ("3-second power on")
+  // Step 3: Unified Intelligence Fabric
   const initialGroup: CatalogGroupBucket =
     (initialLocale ?? locale) === "zh-CN" ? "domestic" : "global";
   const initialDefaultPreset: CatalogEntry =
@@ -270,17 +177,14 @@ export function SetupView({
   );
   const [showAdvancedProvider, setShowAdvancedProvider] = useState(false);
 
-  // Silent local auto-discovery (only rendered when something online is found)
   const [onlineLocalServer, setOnlineLocalServer] = useState<LocalModelServer | null>(null);
   const [readyCliRuntime, setReadyCliRuntime] = useState<RuntimeInfo | null>(null);
 
-  // Smart paste state
   const [pasteMeta, setPasteMeta] = useState<PasteParseResult | null>(null);
   const [detectedProviderName, setDetectedProviderName] = useState<string | null>(null);
   const [parsingPaste, setParsingPaste] = useState(false);
   const parseDebounceRef = useRef<number | null>(null);
 
-  // Model discovery & live probe
   const [discoveredModelIds, setDiscoveredModelIds] = useState<string[]>([]);
   const [discoveringModels, setDiscoveringModels] = useState(false);
   const [probing, setProbing] = useState(false);
@@ -304,7 +208,6 @@ export function SetupView({
     }
   }, [hasExplicitLocale, initialLocale, setLocale]);
 
-  // Load curated provider catalog from backend (never bundle 226 entries)
   useEffect(() => {
     let active = true;
     api
@@ -313,20 +216,14 @@ export function SetupView({
         if (!active || res.items.length === 0) return;
         setCatalogItems(res.items);
         if (res.total > 0) setCatalogTotal(res.total);
-        setSelectedEntry((prev) => {
-          const match = res.items.find((item) => item.slug === prev.slug);
-          return match ?? prev;
-        });
+        setSelectedEntry((prev) => res.items.find((item) => item.slug === prev.slug) ?? prev);
       })
-      .catch(() => {
-        // Keep minimal offline fallback presets.
-      });
+      .catch(() => {});
     return () => {
       active = false;
     };
   }, []);
 
-  // Silent auto-discovery when entering Step 3
   useEffect(() => {
     if (step !== 3) return;
     let active = true;
@@ -334,15 +231,12 @@ export function SetupView({
       .listRuntimes()
       .then((res) => {
         if (!active) return;
-        const server = res.local_models.find((m) => m.status === "online") ?? null;
-        const cli =
-          res.items.find((rt) => rt.available && rt.auth_ready && rt.engine !== "pi") ?? null;
-        setOnlineLocalServer(server);
-        setReadyCliRuntime(cli);
+        setOnlineLocalServer(res.local_models.find((m) => m.status === "online") ?? null);
+        setReadyCliRuntime(
+          res.items.find((rt) => rt.available && rt.auth_ready && rt.engine !== "pi") ?? null,
+        );
       })
-      .catch(() => {
-        // Silent failure: hide auto-discovery bar.
-      });
+      .catch(() => {});
     return () => {
       active = false;
     };
@@ -350,20 +244,14 @@ export function SetupView({
 
   useEffect(() => {
     return () => {
-      if (parseDebounceRef.current !== null) {
-        window.clearTimeout(parseDebounceRef.current);
-      }
+      if (parseDebounceRef.current !== null) window.clearTimeout(parseDebounceRef.current);
     };
   }, []);
 
-  // Focus the single primary input whenever the step transitions.
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      if (step === 2) {
-        passwordInputRef.current?.focus();
-      } else if (step === 3 && !providerIsLocal) {
-        apiKeyInputRef.current?.focus();
-      }
+      if (step === 2) passwordInputRef.current?.focus();
+      else if (step === 3 && !providerIsLocal) apiKeyInputRef.current?.focus();
     }, 140);
     return () => window.clearTimeout(timer);
   }, [step, providerIsLocal]);
@@ -379,7 +267,6 @@ export function SetupView({
     [step],
   );
 
-  // Escape navigates back one step when not inside an open dialog/listbox or CJK IME composition.
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
       if (e.key !== "Escape" || submitting || step === 1 || catalogDialogOpen) return;
@@ -411,7 +298,7 @@ export function SetupView({
 
   const providerGroupOptions = useMemo<ReadonlyArray<ToneSegmentedOption<CatalogGroupBucket>>>(
     () =>
-      locale === "zh-CN"
+      isZh
         ? [
             { value: "domestic", label: t("fabric.setup.group.domestic") },
             { value: "global", label: t("fabric.setup.group.global") },
@@ -424,48 +311,30 @@ export function SetupView({
             { value: "gateway", label: t("fabric.setup.group.gateway") },
             { value: "local", label: t("fabric.setup.group.local") },
           ],
-    [locale, t],
-  );
-
-  const stepItems = useMemo(
-    () => [
-      { id: 1 as const, label: t("setup.step.workspace") },
-      { id: 2 as const, label: t("setup.step.account") },
-      { id: 3 as const, label: t("setup.step.model") },
-    ],
-    [t],
+    [isZh, t],
   );
 
   const stepperSteps = useMemo<ReadonlyArray<ToneStepperStep>>(
-    () =>
-      stepItems.map((item) => ({
-        id: String(item.id),
-        label: item.label,
-        disabled: submitting || (item.id > step && item.id > maxReachedStep),
-      })),
-    [maxReachedStep, step, stepItems, submitting],
-  );
-
-  const modeOptions = useMemo<ReadonlyArray<ToneRadioOption<OrgMode>>>(
     () => [
+      { id: "1", label: t("setup.step.workspace"), disabled: submitting },
       {
-        value: "opc",
-        label: t("setup.mode.opc.title"),
-        icon: <User className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />,
+        id: "2",
+        label: t("setup.step.account"),
+        disabled: submitting || (2 > step && 2 > maxReachedStep),
       },
       {
-        value: "enterprise",
-        label: t("setup.mode.enterprise.title"),
-        icon: <Building2 className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />,
+        id: "3",
+        label: t("setup.step.model"),
+        disabled: submitting || (3 > step && 3 > maxReachedStep),
       },
     ],
-    [t],
+    [maxReachedStep, step, submitting, t],
   );
 
   const featuredProviderOptions = useMemo<ReadonlyArray<ToneRadioOption>>(
     () =>
       visibleFeatured.map((entry) => {
-        const label = locale === "zh-CN" && entry.name_zh ? entry.name_zh : entry.name;
+        const label = isZh && entry.name_zh ? entry.name_zh : entry.name;
         return {
           value: entry.slug,
           label,
@@ -480,20 +349,17 @@ export function SetupView({
           ),
         };
       }),
-    [locale, visibleFeatured],
+    [isZh, visibleFeatured],
   );
 
-  const passwordMet = password.length >= MIN_PASSWORD_LENGTH;
   const resolvedOrgName = orgName.trim() || (mode === "opc" ? t("setup.defaultWorkspaceName") : "");
-
   const endpointPreview = useMemo(
     () => buildGatewayEndpointPreview(providerProtocol, providerBaseUrl, providerModel),
     [providerProtocol, providerBaseUrl, providerModel],
   );
-
   const advancedOverrideCount = useMemo(() => {
-    let count = 0;
     if (customMode) return 2;
+    let count = 0;
     if (providerProtocol !== selectedEntry.protocol) count += 1;
     if (providerBaseUrl.trim() && providerBaseUrl.trim() !== selectedEntry.base_url) count += 1;
     return count;
@@ -518,7 +384,7 @@ export function SetupView({
   function applyCatalogEntry(entry: CatalogEntry, keepApiKey = true) {
     setCustomMode(false);
     setSelectedEntry(entry);
-    setProviderName(locale === "zh-CN" && entry.name_zh ? entry.name_zh : entry.name);
+    setProviderName(isZh && entry.name_zh ? entry.name_zh : entry.name);
     setProviderProtocol(normalizeProtocolOption(entry.protocol));
     setProviderBaseUrl(entry.base_url);
     setProviderModel(entry.sample_models?.[0] ?? "");
@@ -592,7 +458,6 @@ export function SetupView({
         const res = await api.parseGatewayPaste(raw);
         setPasteMeta(res);
         setProbeState({ status: "idle" });
-
         const matchedCatalog = res.provider_slug
           ? catalogItems.find((item) => item.slug === res.provider_slug)
           : undefined;
@@ -600,75 +465,59 @@ export function SetupView({
           setCustomMode(false);
           setSelectedEntry(matchedCatalog);
           setProviderName(
-            locale === "zh-CN" && matchedCatalog.name_zh
-              ? matchedCatalog.name_zh
-              : matchedCatalog.name,
+            isZh && matchedCatalog.name_zh ? matchedCatalog.name_zh : matchedCatalog.name,
           );
           setProviderGroup(resolveCatalogGroup(matchedCatalog));
           setProviderIsLocal(Boolean(matchedCatalog.is_local));
           setProviderCurrency(res.pricing_currency || matchedCatalog.pricing_currency || "USD");
           if (!res.base_url) setProviderBaseUrl(matchedCatalog.base_url);
           if (!res.protocol) setProviderProtocol(normalizeProtocolOption(matchedCatalog.protocol));
-          if (!res.model && matchedCatalog.sample_models[0]) {
+          if (!res.model && matchedCatalog.sample_models[0])
             setProviderModel(matchedCatalog.sample_models[0]);
-          }
         } else if (res.provider_name) {
           setProviderName(res.provider_name);
         }
-
         if (res.protocol) setProviderProtocol(normalizeProtocolOption(res.protocol));
         if (res.base_url) setProviderBaseUrl(res.base_url);
         if (res.model) setProviderModel(res.model);
         if (res.pricing_currency) setProviderCurrency(res.pricing_currency);
-
         if (res.format !== "api_key" && res.format !== "key_pool") {
           const extracted = extractLocalApiKeyFromPaste(raw, res.format);
           if (extracted) setProviderApiKey(extracted);
         }
-
         setDetectedProviderName(
           res.provider_name || matchedCatalog?.name || res.provider_slug || null,
         );
       } catch {
-        // Ignore non-structured input silently while typing.
+        // ignore non-structured input
       } finally {
         setParsingPaste(false);
       }
     },
-    [catalogItems, locale],
+    [catalogItems, isZh],
   );
-
-  function scheduleSmartPaste(raw: string) {
-    if (parseDebounceRef.current !== null) {
-      window.clearTimeout(parseDebounceRef.current);
-    }
-    if (!shouldCallParsePaste(raw)) {
-      setPasteMeta(null);
-      return;
-    }
-    parseDebounceRef.current = window.setTimeout(() => {
-      void runSmartPaste(raw);
-    }, 240);
-  }
 
   function handleApiKeyChange(rawValue: string) {
     setProviderApiKey(rawValue);
     setProbeState({ status: "idle" });
     if (error) setError(null);
-
     const detectedSlug = detectPresetSlugFromApiKey(rawValue);
     if (detectedSlug) {
       const match = catalogItems.find((p) => p.slug === detectedSlug);
       if (match && match.slug !== selectedEntry.slug) {
         applyCatalogEntry(match, true);
-        setDetectedProviderName(locale === "zh-CN" && match.name_zh ? match.name_zh : match.name);
+        setDetectedProviderName(isZh && match.name_zh ? match.name_zh : match.name);
       }
     } else if (!rawValue.trim()) {
       setDetectedProviderName(null);
       setPasteMeta(null);
     }
-
-    scheduleSmartPaste(rawValue);
+    if (parseDebounceRef.current !== null) window.clearTimeout(parseDebounceRef.current);
+    if (!shouldCallParsePaste(rawValue)) {
+      setPasteMeta(null);
+      return;
+    }
+    parseDebounceRef.current = window.setTimeout(() => void runSmartPaste(rawValue), 240);
   }
 
   function handleApiKeyPaste(e: React.ClipboardEvent<HTMLInputElement>) {
@@ -704,17 +553,12 @@ export function SetupView({
       });
       const ids = res.models.map((m) => m.id).filter(Boolean);
       setDiscoveredModelIds(ids);
-      if (ids.length > 0 && !providerModel.trim()) {
-        setProviderModel(ids[0]);
-      }
+      if (ids.length > 0 && !providerModel.trim()) setProviderModel(ids[0]);
       toneToast.success(t("fabric.setup.modelsLoaded", { count: ids.length }));
     } catch (err) {
-      const msg = resolveGatewayErrorMessage(
-        err,
-        t as (k: string) => string,
-        t("gateway.err.DISCOVER_HTTP"),
+      setError(
+        resolveGatewayErrorMessage(err, t as (k: string) => string, t("gateway.err.DISCOVER_HTTP")),
       );
-      setError(msg);
     } finally {
       setDiscoveringModels(false);
     }
@@ -737,7 +581,6 @@ export function SetupView({
       setProbeState({ status: "error", message: t("gateway.err.INVALID_MODEL") });
       return;
     }
-
     setProbing(true);
     setError(null);
     setProbeState({ status: "idle" });
@@ -753,20 +596,24 @@ export function SetupView({
       if (res.ok) {
         setProbeState({ status: "ok", latencyMs: res.latency_ms });
       } else {
-        const msg = resolveGatewayErrorMessage(
-          res.error_code || res.message,
-          t as (k: string) => string,
-          t("gateway.err.PROBE_FAILED"),
-        );
-        setProbeState({ status: "error", message: msg });
+        setProbeState({
+          status: "error",
+          message: resolveGatewayErrorMessage(
+            res.error_code || res.message,
+            t as (k: string) => string,
+            t("gateway.err.PROBE_FAILED"),
+          ),
+        });
       }
     } catch (err) {
-      const msg = resolveGatewayErrorMessage(
-        err,
-        t as (k: string) => string,
-        t("gateway.err.PROBE_FAILED"),
-      );
-      setProbeState({ status: "error", message: msg });
+      setProbeState({
+        status: "error",
+        message: resolveGatewayErrorMessage(
+          err,
+          t as (k: string) => string,
+          t("gateway.err.PROBE_FAILED"),
+        ),
+      });
     } finally {
       setProbing(false);
     }
@@ -800,26 +647,6 @@ export function SetupView({
     return true;
   }
 
-  function handleStep1Next() {
-    if (validateStep1()) goToStep(2);
-  }
-
-  function handleStep2Next() {
-    if (validateStep2()) goToStep(3);
-  }
-
-  function handleStepJump(target: SetupStep) {
-    if (submitting || target === step) return;
-    if (target < step) {
-      goToStep(target);
-      return;
-    }
-    if (target > maxReachedStep) return;
-    if (step === 1 && !validateStep1()) return;
-    if (step === 2 && !validateStep2()) return;
-    goToStep(target);
-  }
-
   async function handleFinish(skipKey: boolean, useLocalHarness = false) {
     if (!validateStep1()) {
       goToStep(1);
@@ -829,24 +656,21 @@ export function SetupView({
       goToStep(2);
       return;
     }
-
     const omitProvider = skipKey || useLocalHarness;
     if (!omitProvider && !providerIsLocal && !providerApiKey.trim()) {
       setError(t("setup.error.providerKeyRequired"));
       apiKeyInputRef.current?.focus();
       return;
     }
-
     setSubmitting(true);
     setError(null);
-
     try {
       const response = await api.bootstrapSetup({
         org_name: resolvedOrgName,
         mode,
         base_currency: baseCurrency,
         default_locale: locale,
-        default_timezone: timezone,
+        default_timezone: timezone.trim() || detectBrowserTimezone(),
         username: username.trim(),
         display_name: username.trim(),
         password,
@@ -867,7 +691,13 @@ export function SetupView({
             }
           : {}),
       });
-
+      if (desktopSelectedFolder) {
+        try {
+          window.localStorage.setItem("fdbase.desktop.initialWorkDir", desktopSelectedFolder);
+        } catch {
+          // ignore
+        }
+      }
       toneToast.success(t("setup.completedToast"));
       onCompleted({ demoMode: skipKey && !useLocalHarness, response });
     } catch (err) {
@@ -894,23 +724,17 @@ export function SetupView({
       : step === 2
         ? t("setup.step2.title")
         : t("fabric.setup.title");
-
   const activeProviderDisplayName = customMode
     ? providerName || t("fabric.catalog.custom")
-    : locale === "zh-CN" && selectedEntry.name_zh
+    : isZh && selectedEntry.name_zh
       ? selectedEntry.name_zh
       : selectedEntry.name;
 
   const matchedOnlineLocalServer = useMemo(() => {
     if (!providerIsLocal || !onlineLocalServer) return null;
-    if (!customMode && onlineLocalServer.engine === selectedEntry.slug) {
-      return onlineLocalServer;
-    }
-    const normalizeUrl = (url?: string) => (url ?? "").trim().replace(/\/+$/, "").toLowerCase();
-    if (
-      onlineLocalServer.base_url &&
-      normalizeUrl(providerBaseUrl) === normalizeUrl(onlineLocalServer.base_url)
-    ) {
+    if (!customMode && onlineLocalServer.engine === selectedEntry.slug) return onlineLocalServer;
+    const norm = (u?: string) => (u ?? "").trim().replace(/\/+$/, "").toLowerCase();
+    if (onlineLocalServer.base_url && norm(providerBaseUrl) === norm(onlineLocalServer.base_url)) {
       return onlineLocalServer;
     }
     return null;
@@ -925,18 +749,6 @@ export function SetupView({
           ? "connected"
           : "idle";
 
-  const linkPulseLatencyMs =
-    probeState.status === "ok"
-      ? probeState.latencyMs
-      : (matchedOnlineLocalServer?.latency_ms ?? null);
-
-  const linkPulseDiscoveredCount =
-    discoveredModelIds.length > 0
-      ? discoveredModelIds.length
-      : matchedOnlineLocalServer && matchedOnlineLocalServer.models.length > 0
-        ? matchedOnlineLocalServer.models.length
-        : null;
-
   const linkPulseProvider = useMemo<FabricLinkProviderInfo>(
     () =>
       customMode
@@ -947,21 +759,19 @@ export function SetupView({
             iconTone: selectedEntry.icon_tone,
             iconFrame: selectedEntry.icon_frame,
           },
-    [
-      activeProviderDisplayName,
-      customMode,
-      selectedEntry.icon_frame,
-      selectedEntry.icon_path,
-      selectedEntry.icon_tone,
-    ],
+    [activeProviderDisplayName, customMode, selectedEntry],
   );
+
+  const linkPulseDiscoveredCount =
+    discoveredModelIds.length > 0
+      ? discoveredModelIds.length
+      : matchedOnlineLocalServer?.models.length || null;
 
   return (
     <div
       data-tone-density="default"
       className="flex min-h-dvh flex-col bg-[var(--tone-bg)] text-[var(--tone-ink)] lg:grid lg:h-dvh lg:grid-cols-12 lg:overflow-hidden"
     >
-      {/* Desktop Left Brand Showcase Panel */}
       <aside className="relative hidden overflow-hidden border-r border-[var(--tone-border)] bg-[var(--tone-bg-surface)] lg:col-span-5 lg:flex lg:h-full lg:flex-col lg:justify-between">
         <img
           src="/brand-hero-light.jpg"
@@ -980,7 +790,6 @@ export function SetupView({
           className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[var(--tone-bg-surface)]/80 via-[var(--tone-bg-surface)]/35 to-[var(--tone-bg-surface)]/95"
         />
 
-        {/* Top Brand Lockup */}
         <div
           className={toneCn(
             "relative z-10 flex items-center gap-2.5 px-7",
@@ -995,21 +804,25 @@ export function SetupView({
           </div>
         </div>
 
-        {/* Bottom Vertical Interactive Stepper */}
         <nav aria-label={t("setup.stepIndicator", { step })} className="relative z-10 px-7 pb-7">
           <ToneStepper
             orientation="vertical"
             steps={stepperSteps}
             currentIndex={step - 1}
-            onStepClick={(idx) => handleStepJump((idx + 1) as SetupStep)}
-            className="[&_button:disabled]:opacity-85 [&_button[disabled]>span:first-child]:border-[var(--tone-ink-muted)] [&_button[disabled]>span:first-child]:text-[var(--tone-ink-secondary)]"
+            onStepClick={(idx) => {
+              const target = (idx + 1) as SetupStep;
+              if (target < step) goToStep(target);
+              else if (target <= maxReachedStep) {
+                if (step === 1 && !validateStep1()) return;
+                if (step === 2 && !validateStep2()) return;
+                goToStep(target);
+              }
+            }}
           />
         </nav>
       </aside>
 
-      {/* Right Main Form Stage */}
       <div className="flex min-h-dvh flex-1 flex-col lg:col-span-7 lg:h-full lg:min-h-0 lg:overflow-y-auto">
-        {/* Mobile Header */}
         <ToneScrollHeader
           sticky
           blur
@@ -1029,7 +842,6 @@ export function SetupView({
                 {brandName}
               </div>
             </div>
-
             <div className="desktop-no-drag flex items-center gap-1.5">
               {inDesktop && (
                 <ToneButton variant="ghost" size="xs" onClick={handleSwitchServer}>
@@ -1061,7 +873,6 @@ export function SetupView({
           />
         </ToneScrollHeader>
 
-        {/* Desktop Minimal Top Bar */}
         <div
           className={toneCn(
             "hidden items-center justify-end gap-2 px-8 lg:flex xl:px-12",
@@ -1102,14 +913,15 @@ export function SetupView({
 
         <main className="flex flex-1 items-start justify-center px-4 py-8 sm:px-6 lg:px-10 lg:pt-14 lg:pb-10 xl:px-14 xl:pt-16">
           <div className="w-full max-w-xl space-y-6">
-            {/* Mobile Stepper */}
             <nav aria-label={t("setup.stepIndicator", { step })} className="lg:hidden">
               <ToneStepper
                 orientation="horizontal"
                 steps={stepperSteps}
                 currentIndex={step - 1}
-                onStepClick={(idx) => handleStepJump((idx + 1) as SetupStep)}
-                className="[&_button:disabled]:opacity-85"
+                onStepClick={(idx) => {
+                  const target = (idx + 1) as SetupStep;
+                  if (target < step) goToStep(target);
+                }}
               />
             </nav>
 
@@ -1130,191 +942,86 @@ export function SetupView({
               )}
 
               {step === 1 && (
-                <div className="space-y-6">
-                  <ToneRadioGroup
-                    variant="cards"
-                    orientation="horizontal"
-                    ariaLabel={t("setup.step1.title")}
-                    locale={toneLocale}
-                    value={mode}
-                    onValueChange={(next) => {
-                      setMode(next);
-                      if (error) setError(null);
-                    }}
-                    options={modeOptions}
-                    className="[&_[role=radiogroup]]:sm:grid-cols-2"
-                  />
-
-                  <ToneCollapse open={mode === "enterprise"}>
-                    <ToneField
-                      htmlFor="setup-org-name"
-                      label={t("setup.orgName")}
-                      required
-                      invalid={error === t("setup.error.orgRequired")}
-                    >
-                      <ToneInput
-                        ref={orgNameInputRef}
-                        id="setup-org-name"
-                        value={orgName}
-                        onChange={(e) => {
-                          setOrgName(e.target.value);
-                          if (error) setError(null);
-                        }}
-                        onKeyDown={(e) => {
-                          if (isImeEnter(e)) {
-                            e.preventDefault();
-                            handleStep1Next();
-                          }
-                        }}
-                        placeholder={t("setup.orgNamePlaceholder")}
-                      />
-                    </ToneField>
-                  </ToneCollapse>
-
-                  <div className="flex items-center justify-end pt-1">
-                    <ToneButton variant="primary" size="md" onClick={handleStep1Next}>
-                      {t("common.next")}
-                      <ArrowRight
-                        className="h-4 w-4"
-                        strokeWidth={TONE_ICON_STROKE}
-                        absoluteStrokeWidth
-                      />
-                    </ToneButton>
-                  </div>
-                </div>
+                <SetupStepWorkspace
+                  mode={mode}
+                  onModeChange={(next) => {
+                    setMode(next);
+                    if (error) setError(null);
+                  }}
+                  orgName={orgName}
+                  onOrgNameChange={(val) => {
+                    setOrgName(val);
+                    if (error) setError(null);
+                  }}
+                  baseCurrency={baseCurrency}
+                  onBaseCurrencyChange={setBaseCurrency}
+                  timezone={timezone}
+                  onTimezoneChange={setTimezone}
+                  error={error}
+                  orgRequiredMsg={t("setup.error.orgRequired")}
+                  orgNameInputRef={orgNameInputRef}
+                  toneLocale={toneLocale}
+                  isZh={isZh}
+                  labels={{
+                    step1Title: t("setup.step1.title"),
+                    opcTitle: t("setup.mode.opc.title"),
+                    enterpriseTitle: t("setup.mode.enterprise.title"),
+                    orgName: t("setup.orgName"),
+                    orgNamePlaceholder: t("setup.orgNamePlaceholder"),
+                    next: t("common.next"),
+                  }}
+                  onNext={() => {
+                    if (validateStep1()) goToStep(2);
+                  }}
+                />
               )}
 
               {step === 2 && (
-                <div className="space-y-6">
-                  <div className="space-y-4">
-                    <ToneField
-                      htmlFor="setup-username"
-                      label={t("setup.username")}
-                      required
-                      invalid={error === t("setup.error.usernameRequired")}
-                    >
-                      <ToneInput
-                        id="setup-username"
-                        value={username}
-                        onChange={(e) => {
-                          setUsername(e.target.value);
-                          if (error) setError(null);
-                        }}
-                        onKeyDown={(e) => {
-                          if (isImeEnter(e)) {
-                            e.preventDefault();
-                            passwordInputRef.current?.focus();
-                          }
-                        }}
-                        placeholder={t("setup.usernamePlaceholder")}
-                        autoComplete="username"
-                        className="font-mono"
-                      />
-                    </ToneField>
-
-                    <div className="space-y-2">
-                      <ToneField
-                        htmlFor="setup-password"
-                        label={t("setup.password")}
-                        required
-                        invalid={error === t("setup.error.passwordLength")}
-                      >
-                        <ToneInput
-                          ref={passwordInputRef}
-                          id="setup-password"
-                          type="password"
-                          togglePassword
-                          value={password}
-                          onChange={(e) => {
-                            setPassword(e.target.value);
-                            if (error) setError(null);
-                          }}
-                          onKeyDown={(e) => {
-                            if (isImeEnter(e)) {
-                              e.preventDefault();
-                              handleStep2Next();
-                            }
-                          }}
-                          placeholder={t("setup.passwordPlaceholder")}
-                          autoComplete="new-password"
-                        />
-                      </ToneField>
-
-                      <div
-                        className={toneCn(
-                          "tone-tabular flex items-center gap-1.5 text-[length:var(--tone-text-sm)] transition-colors duration-[var(--tone-dur-micro)] ease-[var(--tone-ease-out)]",
-                          passwordMet ? "text-[var(--tone-ink)]" : "text-[var(--tone-ink-muted)]",
-                        )}
-                      >
-                        <Check
-                          className={toneCn(
-                            "h-3.5 w-3.5 shrink-0 transition-colors duration-[var(--tone-dur-micro)] ease-[var(--tone-ease-out)]",
-                            passwordMet
-                              ? "text-[var(--tone-success)]"
-                              : "text-[var(--tone-ink-faint)]",
-                          )}
-                          strokeWidth={TONE_ICON_STROKE}
-                          absoluteStrokeWidth
-                        />
-                        <span>
-                          {passwordMet
-                            ? t("setup.passwordRuleMet")
-                            : t("setup.passwordRuleProgress", {
-                                count: Math.min(password.length, MIN_PASSWORD_LENGTH),
-                              })}
-                        </span>
-                      </div>
-                    </div>
-
-                    {setupTokenRequired && (
-                      <ToneField
-                        htmlFor="setup-token"
-                        label={t("setup.tokenLabel")}
-                        required
-                        invalid={error === t("setup.tokenRequired")}
-                      >
-                        <ToneInput
-                          id="setup-token"
-                          type="password"
-                          togglePassword
-                          value={setupToken}
-                          onChange={(e) => {
-                            setSetupToken(e.target.value);
-                            if (error) setError(null);
-                          }}
-                          onKeyDown={(e) => {
-                            if (isImeEnter(e)) {
-                              e.preventDefault();
-                              handleStep2Next();
-                            }
-                          }}
-                          placeholder={t("setup.tokenPlaceholder")}
-                          className="font-mono"
-                        />
-                      </ToneField>
-                    )}
-                  </div>
-
-                  <div className="flex items-center justify-between gap-3 pt-1">
-                    <ToneButton variant="secondary" size="md" onClick={() => goToStep(1)}>
-                      <ArrowLeft
-                        className="h-4 w-4"
-                        strokeWidth={TONE_ICON_STROKE}
-                        absoluteStrokeWidth
-                      />
-                      {t("common.back")}
-                    </ToneButton>
-
-                    <ToneButton variant="primary" size="md" onClick={handleStep2Next}>
-                      {t("common.next")}
-                      <ArrowRight
-                        className="h-4 w-4"
-                        strokeWidth={TONE_ICON_STROKE}
-                        absoluteStrokeWidth
-                      />
-                    </ToneButton>
-                  </div>
-                </div>
+                <SetupStepAccount
+                  username={username}
+                  onUsernameChange={(val) => {
+                    setUsername(val);
+                    if (error) setError(null);
+                  }}
+                  password={password}
+                  onPasswordChange={(val) => {
+                    setPassword(val);
+                    if (error) setError(null);
+                  }}
+                  setupTokenRequired={setupTokenRequired}
+                  setupToken={setupToken}
+                  onSetupTokenChange={(val) => {
+                    setSetupToken(val);
+                    if (error) setError(null);
+                  }}
+                  error={error}
+                  errorKeys={{
+                    usernameRequired: t("setup.error.usernameRequired"),
+                    passwordLength: t("setup.error.passwordLength"),
+                    tokenRequired: t("setup.tokenRequired"),
+                  }}
+                  passwordInputRef={passwordInputRef}
+                  toneLocale={toneLocale}
+                  isZh={isZh}
+                  labels={{
+                    username: t("setup.username"),
+                    usernamePlaceholder: t("setup.usernamePlaceholder"),
+                    password: t("setup.password"),
+                    passwordPlaceholder: t("setup.passwordPlaceholder"),
+                    passwordRuleMet: t("setup.passwordRuleMet"),
+                    passwordRuleProgress: t("setup.passwordRuleProgress", {
+                      count: Math.min(password.length, MIN_PASSWORD_LENGTH),
+                    }),
+                    tokenLabel: t("setup.tokenLabel"),
+                    tokenPlaceholder: t("setup.tokenPlaceholder"),
+                    back: t("common.back"),
+                    next: t("common.next"),
+                  }}
+                  onBack={() => goToStep(1)}
+                  onNext={() => {
+                    if (validateStep2()) goToStep(3);
+                  }}
+                />
               )}
 
               {step === 3 && (
@@ -1322,11 +1029,14 @@ export function SetupView({
                   <FabricLinkPulse
                     status={linkPulseStatus}
                     provider={linkPulseProvider}
-                    latencyMs={linkPulseLatencyMs}
+                    latencyMs={
+                      probeState.status === "ok"
+                        ? probeState.latencyMs
+                        : (matchedOnlineLocalServer?.latency_ms ?? null)
+                    }
                     discoveredCount={linkPulseDiscoveredCount}
                   />
 
-                  {/* Desktop Local Harness Zero-Cloud-Cost Primary Option */}
                   {inDesktop && desktopReadyHarnesses.length > 0 && (
                     <ToneCallout
                       tone="success"
@@ -1377,7 +1087,6 @@ export function SetupView({
                     </ToneCallout>
                   )}
 
-                  {/* Conditional Silent Auto-Discovery Bar (hidden completely when nothing found) */}
                   {(onlineLocalServer || readyCliRuntime) && (
                     <ToneCallout
                       tone="success"
@@ -1408,7 +1117,6 @@ export function SetupView({
                     </ToneCallout>
                   )}
 
-                  {/* Curated Provider Group Switcher + All 200+ Trigger */}
                   <div className="space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <ToneSegmentedControl
@@ -1453,7 +1161,6 @@ export function SetupView({
                     />
                   </div>
 
-                  {/* Smart Paste API Key / Local Ready */}
                   <div className="space-y-4">
                     {providerIsLocal ? (
                       <ToneCallout
@@ -1529,7 +1236,7 @@ export function SetupView({
                       </ToneField>
                     )}
 
-                    {/* Model Input Row + Inline Fetch Models */}
+                    {/* Model Input + Tone Interactive Chip Picker (replaces native datalist) */}
                     <div className="space-y-1.5">
                       <ToneField htmlFor="setup-provider-model" label={t("setup.provider.model")}>
                         <div className="flex items-center gap-2">
@@ -1550,25 +1257,12 @@ export function SetupView({
                               }}
                               placeholder={selectedEntry.sample_models?.[0] || "gpt-5.4"}
                               className="font-mono"
-                              list="setup-discovered-models"
                             />
-                            {modelChoices.length > 0 && (
-                              <datalist id="setup-discovered-models">
-                                {modelChoices.map((id) => (
-                                  <option key={id} value={id} />
-                                ))}
-                              </datalist>
-                            )}
                           </div>
                           <ToneButton
                             variant="secondary"
                             size="sm"
                             loading={discoveringModels}
-                            aria-label={
-                              discoveringModels
-                                ? t("fabric.setup.fetchingModels")
-                                : t("fabric.setup.fetchModels")
-                            }
                             onClick={() => void handleDiscoverModels()}
                           >
                             <RefreshCw
@@ -1580,9 +1274,9 @@ export function SetupView({
                           </ToneButton>
                         </div>
                       </ToneField>
-                      {discoveredModelIds.length > 0 && (
+                      {modelChoices.length > 0 && (
                         <div className="flex flex-wrap gap-1.5 pt-1">
-                          {discoveredModelIds.slice(0, 6).map((id) => (
+                          {modelChoices.slice(0, 6).map((id) => (
                             <ToneButton
                               key={id}
                               variant={providerModel === id ? "secondary" : "ghost"}
@@ -1601,7 +1295,6 @@ export function SetupView({
                       )}
                     </div>
 
-                    {/* Collapsible Advanced: Protocol + Base URL + Live Endpoint Preview */}
                     <ToneCollapsible
                       open={showAdvancedProvider}
                       onOpenChange={setShowAdvancedProvider}
@@ -1631,7 +1324,6 @@ export function SetupView({
                               aria-label={t("settings.providers.protocol")}
                             />
                           </ToneField>
-
                           <ToneField
                             htmlFor="setup-provider-url"
                             label={t("setup.provider.baseUrl")}
@@ -1644,17 +1336,10 @@ export function SetupView({
                                 setProviderBaseUrl(e.target.value);
                                 setProbeState({ status: "idle" });
                               }}
-                              onKeyDown={(e) => {
-                                if (isImeEnter(e) && !submitting) {
-                                  e.preventDefault();
-                                  void handleFinish(false);
-                                }
-                              }}
                               className="font-mono"
                             />
                           </ToneField>
                         </div>
-
                         {endpointPreview.url && (
                           <div className="space-y-1 font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
                             <div className="truncate">
@@ -1673,7 +1358,6 @@ export function SetupView({
                       </div>
                     </ToneCollapsible>
 
-                    {/* Inline Probe Status */}
                     {probeState.status === "ok" && (
                       <div className="flex items-center gap-2 text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-success-ink)]">
                         <ToneStatusIcon tone="success" size={14} block />
@@ -1693,7 +1377,6 @@ export function SetupView({
                     )}
                   </div>
 
-                  {/* Footer Actions */}
                   <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                     <ToneButton
                       variant="secondary"
@@ -1723,15 +1406,11 @@ export function SetupView({
                         />
                         {t("setup.skipWithDemo")}
                       </ToneButton>
-
                       <ToneButton
                         variant="secondary"
                         size="md"
                         loading={probing}
                         disabled={submitting}
-                        aria-label={
-                          probing ? t("fabric.setup.testing") : t("fabric.setup.testConnection")
-                        }
                         onClick={() => void handleProbeDraft()}
                       >
                         <Radio
@@ -1741,14 +1420,10 @@ export function SetupView({
                         />
                         {t("fabric.setup.testConnection")}
                       </ToneButton>
-
                       <ToneButton
                         variant="primary"
                         size="md"
                         loading={submitting}
-                        aria-label={
-                          submitting ? t("setup.initializing") : t("setup.finishAndStart")
-                        }
                         onClick={() => void handleFinish(false)}
                       >
                         {t("setup.finishAndStart")}

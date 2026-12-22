@@ -225,6 +225,34 @@
         ],
         "type": "object"
       },
+      "APITokenScopeInfo": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "description_zh": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "label_zh": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "scope",
+          "label",
+          "label_zh",
+          "description",
+          "description_zh"
+        ],
+        "type": "object"
+      },
       "ASRStatus": {
         "additionalProperties": false,
         "properties": {
@@ -918,6 +946,86 @@
         },
         "type": "object"
       },
+      "AliasProbeHopResult": {
+        "additionalProperties": false,
+        "properties": {
+          "error_code": {
+            "type": "string"
+          },
+          "hop_index": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "latency_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "message": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "provider_id": {
+            "type": "string"
+          },
+          "provider_name": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "status_code": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "hop_index",
+          "role",
+          "model",
+          "ok",
+          "latency_ms"
+        ],
+        "type": "object"
+      },
+      "AliasTodayUsage": {
+        "additionalProperties": false,
+        "properties": {
+          "alias": {
+            "type": "string"
+          },
+          "cost_micros": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "daily_budget_micros": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "pricing_currency": {
+            "type": "string"
+          },
+          "requests": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "total_tokens": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "alias",
+          "requests",
+          "total_tokens",
+          "cost_micros"
+        ],
+        "type": "object"
+      },
       "AppContribution": {
         "additionalProperties": false,
         "properties": {
@@ -998,6 +1106,89 @@
         ],
         "type": "object"
       },
+      "ApprovalCounts": {
+        "additionalProperties": false,
+        "properties": {
+          "approved": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "cancelled": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "expired": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "expiring_soon": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "overdue": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "pending": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "rejected": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "pending",
+          "approved",
+          "rejected",
+          "expired",
+          "cancelled",
+          "total",
+          "expiring_soon",
+          "overdue"
+        ],
+        "type": "object"
+      },
+      "ApprovalInboxSummaryOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ApprovalInboxSummaryOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "can_decide": {
+            "type": "boolean"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/ApprovalCounts"
+          },
+          "staged_batches": {
+            "items": {
+              "$ref": "#/components/schemas/StagedBatchInboxItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "counts",
+          "staged_batches",
+          "can_decide"
+        ],
+        "type": "object"
+      },
       "ApprovalRequest": {
         "additionalProperties": false,
         "properties": {
@@ -1009,6 +1200,12 @@
             "format": "uri",
             "readOnly": true,
             "type": "string"
+          },
+          "can_cancel": {
+            "type": "boolean"
+          },
+          "can_decide": {
+            "type": "boolean"
           },
           "context_summary": {},
           "conversation_id": {
@@ -1025,6 +1222,9 @@
           "decided_by": {
             "type": "string"
           },
+          "decided_by_name": {
+            "type": "string"
+          },
           "decision_note": {
             "type": "string"
           },
@@ -1036,6 +1236,12 @@
             "type": "string"
           },
           "im_message_ref": {},
+          "is_expiring_soon": {
+            "type": "boolean"
+          },
+          "is_overdue": {
+            "type": "boolean"
+          },
           "kind": {
             "type": "string"
           },
@@ -1046,8 +1252,18 @@
           "requested_by": {
             "type": "string"
           },
+          "requested_by_name": {
+            "type": "string"
+          },
+          "risk_level": {
+            "type": "string"
+          },
           "run_id": {
             "type": "string"
+          },
+          "sla_remaining_sec": {
+            "format": "int64",
+            "type": "integer"
           },
           "space_id": {
             "type": "string"
@@ -1056,6 +1272,9 @@
             "type": "string"
           },
           "status": {
+            "type": "string"
+          },
+          "title": {
             "type": "string"
           },
           "updated_at": {
@@ -1075,6 +1294,70 @@
           "decision_note",
           "created_at",
           "updated_at"
+        ],
+        "type": "object"
+      },
+      "ApprovalTimelineEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "actor_id": {
+            "type": "string"
+          },
+          "actor_name": {
+            "type": "string"
+          },
+          "actor_type": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "detail": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "action",
+          "actor_type",
+          "actor_id",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "ApprovalTimelineOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ApprovalTimelineOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ApprovalTimelineEvent"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
         ],
         "type": "object"
       },
@@ -1473,6 +1756,172 @@
         ],
         "type": "object"
       },
+      "AuditEventRecord": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "actor_id": {
+            "type": "string"
+          },
+          "actor_name": {
+            "type": "string"
+          },
+          "actor_type": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "detail": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "impact_metrics": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "space_slug": {
+            "type": "string"
+          },
+          "target_id": {
+            "type": "string"
+          },
+          "target_type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "actor_type",
+          "actor_id",
+          "action",
+          "category",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "AuditListResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/AuditListResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "action_facets": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "has_more": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AuditLogEntry"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "next_cursor": {
+            "type": "string"
+          },
+          "total_estimate": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "has_more",
+          "total_estimate",
+          "action_facets"
+        ],
+        "type": "object"
+      },
+      "AuditLogEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "actor_id": {
+            "type": "string"
+          },
+          "actor_name": {
+            "type": "string"
+          },
+          "actor_type": {
+            "type": "string"
+          },
+          "actor_username": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "detail": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "impact_metrics": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "ip_addr": {
+            "type": "string"
+          },
+          "org_id": {
+            "type": "string"
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "target_id": {
+            "type": "string"
+          },
+          "target_type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "created_at",
+          "org_id",
+          "actor_type",
+          "actor_id",
+          "action"
+        ],
+        "type": "object"
+      },
       "AuthMeOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -1538,6 +1987,12 @@
             "format": "date-time",
             "type": "string"
           },
+          "from_kind": {
+            "type": "string"
+          },
+          "from_title": {
+            "type": "string"
+          },
           "from_uri": {
             "type": "string"
           },
@@ -1548,6 +2003,12 @@
             "type": "string"
           },
           "space_id": {
+            "type": "string"
+          },
+          "to_kind": {
+            "type": "string"
+          },
+          "to_title": {
             "type": "string"
           },
           "to_uri": {
@@ -2516,6 +2977,73 @@
         ],
         "type": "object"
       },
+      "CallMCPToolBodyInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/CallMCPToolBodyInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "arguments": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "tool_name": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "tool_name"
+        ],
+        "type": "object"
+      },
+      "CallMCPToolOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/CallMCPToolOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "content": {
+            "type": "string"
+          },
+          "is_error": {
+            "type": "boolean"
+          },
+          "latency_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "raw_result": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "server_id": {
+            "type": "string"
+          },
+          "tool_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "server_id",
+          "tool_name",
+          "content",
+          "latency_ms"
+        ],
+        "type": "object"
+      },
       "CapabilitiesOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -2920,6 +3448,9 @@
           "kind": {
             "type": "string"
           },
+          "last_check": {
+            "$ref": "#/components/schemas/ChannelTestResult"
+          },
           "manifest_json": {},
           "name": {
             "type": "string"
@@ -2997,6 +3528,25 @@
         ],
         "type": "object"
       },
+      "ChannelDiagnosticCheck": {
+        "additionalProperties": false,
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key",
+          "ok"
+        ],
+        "type": "object"
+      },
       "ChannelTestResult": {
         "additionalProperties": false,
         "properties": {
@@ -3008,6 +3558,19 @@
             "format": "uri",
             "readOnly": true,
             "type": "string"
+          },
+          "checked_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/ChannelDiagnosticCheck"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "connected": {
             "type": "boolean"
@@ -3246,6 +3809,12 @@
           "author_id": {
             "type": "string"
           },
+          "author_name": {
+            "type": "string"
+          },
+          "author_username": {
+            "type": "string"
+          },
           "body": {
             "type": "string"
           },
@@ -3255,6 +3824,15 @@
           },
           "id": {
             "type": "string"
+          },
+          "mention_users": {
+            "items": {
+              "$ref": "#/components/schemas/MentionUser"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "mentions": {
             "items": {
@@ -3268,6 +3846,13 @@
           "org_id": {
             "type": "string"
           },
+          "parent_id": {
+            "type": "string"
+          },
+          "reply_count": {
+            "format": "int64",
+            "type": "integer"
+          },
           "resolved_at": {
             "format": "date-time",
             "type": "string"
@@ -3275,7 +3860,14 @@
           "space_id": {
             "type": "string"
           },
+          "space_slug": {
+            "type": "string"
+          },
           "target_uri": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
             "type": "string"
           }
         },
@@ -4124,6 +4716,10 @@
               "null"
             ]
           },
+          "cache_hit_ratio": {
+            "format": "double",
+            "type": "number"
+          },
           "cache_saved_cents": {
             "format": "int64",
             "type": "integer"
@@ -4135,6 +4731,9 @@
           "completion_tokens": {
             "format": "int64",
             "type": "integer"
+          },
+          "has_usage": {
+            "type": "boolean"
           },
           "local_ratio": {
             "format": "double",
@@ -4171,10 +4770,12 @@
           "prompt_tokens",
           "completion_tokens",
           "cached_tokens",
+          "cache_hit_ratio",
           "total_requests",
           "cache_saved_cents",
           "local_requests",
           "local_ratio",
+          "has_usage",
           "by_space",
           "by_model",
           "security_events"
@@ -4641,6 +5242,9 @@
               "array",
               "null"
             ]
+          },
+          "parent_id": {
+            "type": "string"
           },
           "target_uri": {
             "minLength": 1,
@@ -5407,6 +6011,49 @@
         ],
         "type": "object"
       },
+      "CreateWebhookEndpointBodyInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/CreateWebhookEndpointBodyInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "events": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "url": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "type": "object"
+      },
       "CreateWorkflowBodyInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -5478,6 +6125,76 @@
         "required": [
           "token",
           "raw_token"
+        ],
+        "type": "object"
+      },
+      "CreatedWebhookEndpoint": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/CreatedWebhookEndpoint.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "events": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "has_signing_secret": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "org_id": {
+            "type": "string"
+          },
+          "signing_secret": {
+            "type": "string"
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "org_id",
+          "name",
+          "url",
+          "events",
+          "has_signing_secret",
+          "enabled",
+          "created_at",
+          "updated_at"
         ],
         "type": "object"
       },
@@ -6104,6 +6821,166 @@
         ],
         "type": "object"
       },
+      "DailyMetricPoint": {
+        "additionalProperties": false,
+        "properties": {
+          "approvals_decided": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "cache_saved_cents": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "cost_cents": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "date": {
+            "type": "string"
+          },
+          "documents_processed": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "requests": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "security_events": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "total_tokens": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "date",
+          "cost_cents",
+          "cache_saved_cents",
+          "total_tokens",
+          "requests",
+          "documents_processed",
+          "approvals_decided",
+          "security_events"
+        ],
+        "type": "object"
+      },
+      "DailyUsagePoint": {
+        "additionalProperties": false,
+        "properties": {
+          "cache_saved_cents": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "cached_tokens": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "completion_tokens": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "cost_cents": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "cost_micros": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "date": {
+            "type": "string"
+          },
+          "prompt_tokens": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "requests": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "total_tokens": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "date",
+          "requests",
+          "prompt_tokens",
+          "completion_tokens",
+          "cached_tokens",
+          "total_tokens",
+          "cost_micros",
+          "cost_cents",
+          "cache_saved_cents"
+        ],
+        "type": "object"
+      },
+      "DashboardAuditEventsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/DashboardAuditEventsOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AuditEventRecord"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total"
+        ],
+        "type": "object"
+      },
+      "DashboardOverviewOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/DashboardOverviewOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "brief": {
+            "$ref": "#/components/schemas/ExecutiveBrief"
+          },
+          "governance_health": {
+            "$ref": "#/components/schemas/GovernanceHealthSummary"
+          },
+          "ledger": {
+            "$ref": "#/components/schemas/DualLedgerReport"
+          }
+        },
+        "required": [
+          "ledger",
+          "governance_health",
+          "brief"
+        ],
+        "type": "object"
+      },
       "DashboardWidget": {
         "additionalProperties": false,
         "properties": {
@@ -6672,6 +7549,74 @@
         ],
         "type": "object"
       },
+      "DryRunDraftInput": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/DryRunDraftInput.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "org_id": {
+            "type": "string"
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "space_slug": {
+            "type": "string"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowStep"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "trigger_event": {},
+          "trigger_type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "steps"
+        ],
+        "type": "object"
+      },
+      "DryRunInput": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/DryRunInput.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowStep"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "trigger_event": {}
+        },
+        "type": "object"
+      },
       "DualLedgerReport": {
         "additionalProperties": false,
         "properties": {
@@ -6690,9 +7635,21 @@
           "cost_ledger": {
             "$ref": "#/components/schemas/CostLedger"
           },
+          "daily_series": {
+            "items": {
+              "$ref": "#/components/schemas/DailyMetricPoint"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "days": {
             "format": "int64",
             "type": "integer"
+          },
+          "deltas": {
+            "$ref": "#/components/schemas/MetricDeltas"
           },
           "generated_at": {
             "format": "date-time",
@@ -6704,8 +7661,17 @@
           "org_id": {
             "type": "string"
           },
+          "previous_period": {
+            "$ref": "#/components/schemas/PreviousPeriodSummary"
+          },
           "since": {
             "format": "date-time",
+            "type": "string"
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "space_slug": {
             "type": "string"
           }
         },
@@ -6863,6 +7829,132 @@
           "referenced_tables",
           "executed_sql",
           "duration_ms"
+        ],
+        "type": "object"
+      },
+      "ERPSchemaResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ERPSchemaResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "connector_id": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "tables": {
+            "items": {
+              "$ref": "#/components/schemas/ERPTableSchema"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "connector_id",
+          "slug",
+          "tables"
+        ],
+        "type": "object"
+      },
+      "ERPTableColumn": {
+        "additionalProperties": false,
+        "properties": {
+          "data_type": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "nullable": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "data_type",
+          "nullable"
+        ],
+        "type": "object"
+      },
+      "ERPTableSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "columns": {
+            "items": {
+              "$ref": "#/components/schemas/ERPTableColumn"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "table": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "table",
+          "columns"
+        ],
+        "type": "object"
+      },
+      "ERPTestResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ERPTestResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "checked_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "connector_id": {
+            "type": "string"
+          },
+          "driver": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "latency_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "server_version": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "connector_id",
+          "slug",
+          "driver",
+          "ok",
+          "latency_ms",
+          "checked_at"
         ],
         "type": "object"
       },
@@ -7154,6 +8246,114 @@
             ]
           }
         },
+        "type": "object"
+      },
+      "ExecutiveBrief": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ExecutiveBrief.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "alerts": {
+            "items": {
+              "$ref": "#/components/schemas/ExecutiveBriefAlert"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "ask_ai_prompt_en": {
+            "type": "string"
+          },
+          "ask_ai_prompt_zh": {
+            "type": "string"
+          },
+          "days": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "generated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "headline_en": {
+            "type": "string"
+          },
+          "headline_zh": {
+            "type": "string"
+          },
+          "highlights_en": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "highlights_zh": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "generated_at",
+          "days",
+          "headline_zh",
+          "headline_en",
+          "highlights_zh",
+          "highlights_en",
+          "alerts",
+          "ask_ai_prompt_zh",
+          "ask_ai_prompt_en"
+        ],
+        "type": "object"
+      },
+      "ExecutiveBriefAlert": {
+        "additionalProperties": false,
+        "properties": {
+          "action_to": {
+            "type": "string"
+          },
+          "detail_en": {
+            "type": "string"
+          },
+          "detail_zh": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string"
+          },
+          "title_en": {
+            "type": "string"
+          },
+          "title_zh": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "severity",
+          "title_zh",
+          "title_en",
+          "detail_zh",
+          "detail_en"
+        ],
         "type": "object"
       },
       "ExtensionCatalogItem": {
@@ -8353,6 +9553,69 @@
         ],
         "type": "object"
       },
+      "GovernanceHealthSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/GovernanceHealthSummary.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "backup_age_hours": {
+            "format": "double",
+            "type": "number"
+          },
+          "backup_status": {
+            "type": "string"
+          },
+          "dead_letter_jobs": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "expiring_soon_approvals": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "failed_workflow_runs_24h": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "latest_backup_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "overdue_approvals": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "pending_approvals": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "security_events_7d": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "pending_approvals",
+          "expiring_soon_approvals",
+          "overdue_approvals",
+          "security_events_7d",
+          "dead_letter_jobs",
+          "failed_workflow_runs_24h",
+          "backup_status"
+        ],
+        "type": "object"
+      },
       "GraphEdge": {
         "additionalProperties": false,
         "properties": {
@@ -8405,6 +9668,9 @@
           "space": {
             "type": "string"
           },
+          "title": {
+            "type": "string"
+          },
           "uri": {
             "type": "string"
           }
@@ -8441,6 +9707,48 @@
         },
         "required": [
           "engine"
+        ],
+        "type": "object"
+      },
+      "HealthDatabaseStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "acquired_conns": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "configured": {
+            "type": "boolean"
+          },
+          "connected": {
+            "type": "boolean"
+          },
+          "error": {
+            "type": "string"
+          },
+          "idle_conns": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "latency_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "max_conns": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "pg_version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "configured",
+          "connected",
+          "latency_ms",
+          "acquired_conns",
+          "idle_conns",
+          "max_conns"
         ],
         "type": "object"
       },
@@ -8486,6 +9794,129 @@
         ],
         "type": "object"
       },
+      "HealthOverviewResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/HealthOverviewResponse.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "collected_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "database": {
+            "$ref": "#/components/schemas/HealthDatabaseStatus"
+          },
+          "overall_status": {
+            "type": "string"
+          },
+          "runtime": {
+            "$ref": "#/components/schemas/HealthRuntimeStatus"
+          },
+          "security": {
+            "$ref": "#/components/schemas/HealthSecurityStatus"
+          },
+          "storage": {
+            "$ref": "#/components/schemas/HealthStorageStatus"
+          },
+          "subsystems": {
+            "$ref": "#/components/schemas/HealthSubsystemsSummary"
+          }
+        },
+        "required": [
+          "subsystems",
+          "overall_status",
+          "collected_at",
+          "database",
+          "storage",
+          "runtime",
+          "security"
+        ],
+        "type": "object"
+      },
+      "HealthRuntimeStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "go_version": {
+            "type": "string"
+          },
+          "goroutines": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "heap_alloc_mb": {
+            "format": "double",
+            "type": "number"
+          },
+          "memory_budget_mb": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "memory_used_mb": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "num_gc": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sys_mb": {
+            "format": "double",
+            "type": "number"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "go_version",
+          "goroutines",
+          "heap_alloc_mb",
+          "sys_mb",
+          "num_gc"
+        ],
+        "type": "object"
+      },
+      "HealthSecurityStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "auth_enabled": {
+            "type": "boolean"
+          },
+          "master_key_mode": {
+            "type": "string"
+          },
+          "master_key_present": {
+            "type": "boolean"
+          },
+          "master_key_secure": {
+            "type": "boolean"
+          },
+          "non_root": {
+            "type": "boolean"
+          },
+          "process_uid": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "auth_enabled",
+          "master_key_present",
+          "master_key_secure",
+          "process_uid",
+          "non_root"
+        ],
+        "type": "object"
+      },
       "HealthStatus": {
         "additionalProperties": false,
         "properties": {
@@ -8513,6 +9944,138 @@
           "healthy",
           "state",
           "checked_at"
+        ],
+        "type": "object"
+      },
+      "HealthStorageStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "backups_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "backups_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "data_dir": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "free_bytes": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "status": {
+            "type": "string"
+          },
+          "total_bytes": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "used_bytes": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "used_percent": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "total_bytes",
+          "used_bytes",
+          "free_bytes",
+          "used_percent",
+          "status",
+          "backups_bytes",
+          "backups_count"
+        ],
+        "type": "object"
+      },
+      "HealthSubsystemsSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "asr_configured": {
+            "type": "boolean"
+          },
+          "asr_model": {
+            "type": "string"
+          },
+          "asr_source": {
+            "type": "string"
+          },
+          "channels_connected": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "channels_enabled": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "channels_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "gateway_providers_enabled": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "gateway_providers_healthy": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "gateway_providers_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "ha_enabled": {
+            "type": "boolean"
+          },
+          "ha_nodes_online": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "jobs_connected": {
+            "type": "boolean"
+          },
+          "jobs_discarded": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "jobs_pending": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "jobs_running": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "netmesh_status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "gateway_providers_total",
+          "gateway_providers_healthy",
+          "gateway_providers_enabled",
+          "channels_total",
+          "channels_enabled",
+          "channels_connected",
+          "asr_configured",
+          "asr_source",
+          "jobs_connected",
+          "jobs_pending",
+          "jobs_running",
+          "jobs_discarded",
+          "ha_enabled",
+          "ha_nodes_online",
+          "netmesh_status"
         ],
         "type": "object"
       },
@@ -8682,6 +10245,10 @@
             "format": "int64",
             "type": "integer"
           },
+          "avg_approval_latency_min": {
+            "format": "double",
+            "type": "number"
+          },
           "documents_processed": {
             "format": "int64",
             "type": "integer"
@@ -8689,6 +10256,14 @@
           "estimated_hours_saved": {
             "format": "double",
             "type": "number"
+          },
+          "expiring_soon_approvals": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "overdue_approvals": {
+            "format": "int64",
+            "type": "integer"
           },
           "pending_approvals": {
             "format": "int64",
@@ -8711,6 +10286,9 @@
           "approvals_approved",
           "approvals_rejected",
           "pending_approvals",
+          "expiring_soon_approvals",
+          "overdue_approvals",
+          "avg_approval_latency_min",
           "ai_drafts_accepted",
           "ai_drafts_edited",
           "estimated_hours_saved",
@@ -9162,6 +10740,176 @@
           "comments",
           "max_file_bytes",
           "embedding_alias"
+        ],
+        "type": "object"
+      },
+      "IngestWorkflowWebhookOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/IngestWorkflowWebhookOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "accepted": {
+            "type": "boolean"
+          },
+          "run": {
+            "$ref": "#/components/schemas/WorkflowRunWithNodes"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "workflow_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "accepted",
+          "workflow_id",
+          "run_id",
+          "status",
+          "run"
+        ],
+        "type": "object"
+      },
+      "InspectSQPKGBodyInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/InspectSQPKGBodyInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "archive_base64": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "filename": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "archive_base64"
+        ],
+        "type": "object"
+      },
+      "InspectSQPKGOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/InspectSQPKGOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "apps": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "audit": {
+            "$ref": "#/components/schemas/SQPKGAuditSummary"
+          },
+          "existing_apps": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "existing_skills": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "existing_tables": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "extra_files": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "manifest": {
+            "$ref": "#/components/schemas/SQPKGManifest"
+          },
+          "skills": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "tables": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "valid": {
+            "type": "boolean"
+          },
+          "workflows": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "valid",
+          "manifest",
+          "tables",
+          "existing_tables",
+          "skills",
+          "existing_skills",
+          "apps",
+          "existing_apps",
+          "workflows",
+          "extra_files"
         ],
         "type": "object"
       },
@@ -9705,6 +11453,66 @@
         ],
         "type": "object"
       },
+      "L3HealthProbeResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/L3HealthProbeResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "active_slot": {
+            "type": "string"
+          },
+          "active_version": {
+            "type": "string"
+          },
+          "app_id": {
+            "type": "string"
+          },
+          "checked_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "healthcheck_path": {
+            "type": "string"
+          },
+          "healthy": {
+            "type": "boolean"
+          },
+          "latency_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "status_code": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "target_url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "app_id",
+          "slug",
+          "target_url",
+          "healthcheck_path",
+          "healthy",
+          "latency_ms",
+          "checked_at"
+        ],
+        "type": "object"
+      },
       "LinkCandidate": {
         "additionalProperties": false,
         "properties": {
@@ -9764,6 +11572,33 @@
         ],
         "type": "object"
       },
+      "ListAPITokenScopesOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ListAPITokenScopesOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/APITokenScopeInfo"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
       "ListAPITokensOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -9818,6 +11653,41 @@
         ],
         "type": "object"
       },
+      "ListAppReleasesOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ListAppReleasesOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "active_version": {
+            "type": "string"
+          },
+          "app_id": {
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AppRelease"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "app_id",
+          "active_version",
+          "items"
+        ],
+        "type": "object"
+      },
       "ListApprovalsOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -9830,6 +11700,12 @@
             "readOnly": true,
             "type": "string"
           },
+          "can_decide": {
+            "type": "boolean"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/ApprovalCounts"
+          },
           "items": {
             "items": {
               "$ref": "#/components/schemas/ApprovalRequest"
@@ -9838,10 +11714,17 @@
               "array",
               "null"
             ]
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
           }
         },
         "required": [
-          "items"
+          "items",
+          "total",
+          "counts",
+          "can_decide"
         ],
         "type": "object"
       },
@@ -10585,6 +12468,33 @@
         ],
         "type": "object"
       },
+      "ListMentionableUsersOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ListMentionableUsersOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/MentionUser"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
       "ListOIDCProvidersOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -10600,6 +12510,33 @@
           "items": {
             "items": {
               "$ref": "#/components/schemas/OIDCProviderView"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "ListOrgSessionsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ListOrgSessionsOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/OrgSessionInfo"
             },
             "type": [
               "array",
@@ -11104,6 +13041,60 @@
         ],
         "type": "object"
       },
+      "ListWebhookDeliveriesOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ListWebhookDeliveriesOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/WebhookDelivery"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "ListWebhookEndpointsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ListWebhookEndpointsOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/WebhookEndpoint"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
       "ListWidgetsOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -11131,6 +13122,33 @@
         ],
         "type": "object"
       },
+      "ListWorkflowEventCatalogOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ListWorkflowEventCatalogOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowEventCatalogItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
       "ListWorkflowRunsOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -11146,6 +13164,33 @@
           "items": {
             "items": {
               "$ref": "#/components/schemas/WorkflowRun"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "ListWorkflowTemplatesOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ListWorkflowTemplatesOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowTemplate"
             },
             "type": [
               "array",
@@ -11319,6 +13364,82 @@
         },
         "required": [
           "ok"
+        ],
+        "type": "object"
+      },
+      "MCPCatalogOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/MCPCatalogOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "capabilities": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "client_config": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "endpoint_path": {
+            "type": "string"
+          },
+          "endpoint_url": {
+            "type": "string"
+          },
+          "protocol_version": {
+            "type": "string"
+          },
+          "resources": {
+            "items": {
+              "$ref": "#/components/schemas/McpResourceItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "server_name": {
+            "type": "string"
+          },
+          "server_version": {
+            "type": "string"
+          },
+          "tools": {
+            "items": {
+              "$ref": "#/components/schemas/McpToolDef"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "transport": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "server_name",
+          "server_version",
+          "protocol_version",
+          "transport",
+          "endpoint_path",
+          "endpoint_url",
+          "capabilities",
+          "tools",
+          "resources",
+          "client_config"
         ],
         "type": "object"
       },
@@ -11533,6 +13654,49 @@
         ],
         "type": "object"
       },
+      "McpResourceItem": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "mimeType": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "uri": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "uri",
+          "name"
+        ],
+        "type": "object"
+      },
+      "McpToolDef": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "inputSchema": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "description",
+          "inputSchema"
+        ],
+        "type": "object"
+      },
       "Meeting": {
         "additionalProperties": false,
         "properties": {
@@ -11733,6 +13897,55 @@
         ],
         "type": "object"
       },
+      "MeetingASRTestResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/MeetingASRTestResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "configured": {
+            "type": "boolean"
+          },
+          "error": {
+            "type": "string"
+          },
+          "hint": {
+            "type": "string"
+          },
+          "latency_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "model": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "provider_name": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "text_preview": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok",
+          "configured",
+          "source",
+          "latency_ms"
+        ],
+        "type": "object"
+      },
       "MeetingRule": {
         "additionalProperties": false,
         "properties": {
@@ -11792,6 +14005,26 @@
           "enabled",
           "created_at",
           "updated_at"
+        ],
+        "type": "object"
+      },
+      "MentionUser": {
+        "additionalProperties": false,
+        "properties": {
+          "display_name": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "username",
+          "display_name"
         ],
         "type": "object"
       },
@@ -11905,6 +14138,44 @@
           "pinned",
           "created_at"
         ],
+        "type": "object"
+      },
+      "MetricDeltas": {
+        "additionalProperties": false,
+        "properties": {
+          "approvals_pct": {
+            "format": "double",
+            "type": "number"
+          },
+          "cache_saved_pct": {
+            "format": "double",
+            "type": "number"
+          },
+          "documents_pct": {
+            "format": "double",
+            "type": "number"
+          },
+          "hours_saved_pct": {
+            "format": "double",
+            "type": "number"
+          },
+          "risks_blocked_pct": {
+            "format": "double",
+            "type": "number"
+          },
+          "security_events_pct": {
+            "format": "double",
+            "type": "number"
+          },
+          "total_cost_pct": {
+            "format": "double",
+            "type": "number"
+          },
+          "total_tokens_pct": {
+            "format": "double",
+            "type": "number"
+          }
+        },
         "type": "object"
       },
       "MirrorPolicy": {
@@ -12282,6 +14553,59 @@
         ],
         "type": "object"
       },
+      "OIDCDiscoveryTestResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/OIDCDiscoveryTestResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "authorization_endpoint": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "jwks_key_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "jwks_uri": {
+            "type": "string"
+          },
+          "latency_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "pkce_s256_supported": {
+            "type": "boolean"
+          },
+          "token_endpoint": {
+            "type": "string"
+          },
+          "userinfo_endpoint": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok",
+          "latency_ms",
+          "jwks_key_count",
+          "pkce_s256_supported"
+        ],
+        "type": "object"
+      },
       "OIDCProviderView": {
         "additionalProperties": false,
         "properties": {
@@ -12438,6 +14762,70 @@
           "total",
           "collected_at",
           "jobs"
+        ],
+        "type": "object"
+      },
+      "OrgSessionInfo": {
+        "additionalProperties": false,
+        "properties": {
+          "client_kind": {
+            "type": "string"
+          },
+          "client_label": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "current": {
+            "type": "boolean"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "ip_addr": {
+            "type": "string"
+          },
+          "last_seen_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "user_agent": {
+            "type": "string"
+          },
+          "user_id": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "user_id",
+          "username",
+          "display_name",
+          "role",
+          "ip_addr",
+          "user_agent",
+          "created_at",
+          "last_seen_at",
+          "expires_at",
+          "current"
         ],
         "type": "object"
       },
@@ -12923,6 +15311,108 @@
         ],
         "type": "object"
       },
+      "PreviousPeriodSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "approvals_decided": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "cache_saved_cents": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "documents_processed": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "estimated_hours_saved": {
+            "format": "double",
+            "type": "number"
+          },
+          "risks_blocked": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "security_events": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "total_cost_cents": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "total_tokens": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total_cost_cents",
+          "total_tokens",
+          "cache_saved_cents",
+          "documents_processed",
+          "risks_blocked",
+          "approvals_decided",
+          "estimated_hours_saved",
+          "security_events"
+        ],
+        "type": "object"
+      },
+      "ProbeAliasResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ProbeAliasResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "alias": {
+            "type": "string"
+          },
+          "hops": {
+            "items": {
+              "$ref": "#/components/schemas/AliasProbeHopResult"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "reachable_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "routing_strategy": {
+            "type": "string"
+          },
+          "total_hops": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "total_latency_ms": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "alias",
+          "ok",
+          "reachable_count",
+          "total_hops",
+          "total_latency_ms",
+          "routing_strategy",
+          "hops"
+        ],
+        "type": "object"
+      },
       "ProbeDraftInput": {
         "additionalProperties": false,
         "properties": {
@@ -12983,6 +15473,27 @@
             "type": "string"
           },
           "model": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ProbeL3AppBodyInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ProbeL3AppBodyInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "healthcheck_path": {
+            "type": "string"
+          },
+          "staging_url": {
             "type": "string"
           }
         },
@@ -14931,6 +17442,70 @@
         ],
         "type": "object"
       },
+      "RetryRunInput": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/RetryRunInput.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "from_step_index": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "trigger_event": {}
+        },
+        "type": "object"
+      },
+      "RevokeAllUserSessionsBodyInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/RevokeAllUserSessionsBodyInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "revoke_tokens_and_nodes": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "RevokeAllUserSessionsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/RevokeAllUserSessionsOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "revoked_sessions": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ok",
+          "revoked_sessions"
+        ],
+        "type": "object"
+      },
       "RevokeOtherSessionsOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -15220,6 +17795,70 @@
         ],
         "type": "object"
       },
+      "RotateAPITokenInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/RotateAPITokenInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "expires_in_days": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "RotateWebhookResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/RotateWebhookResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "delivery_id_header": {
+            "type": "string"
+          },
+          "signature_header": {
+            "type": "string"
+          },
+          "timestamp_header": {
+            "type": "string"
+          },
+          "webhook_path": {
+            "type": "string"
+          },
+          "webhook_secret": {
+            "type": "string"
+          },
+          "webhook_token": {
+            "type": "string"
+          },
+          "workflow_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workflow_id",
+          "webhook_token",
+          "webhook_secret",
+          "webhook_path",
+          "signature_header",
+          "timestamp_header",
+          "delivery_id_header"
+        ],
+        "type": "object"
+      },
       "RunMeetingRecipeInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -15402,6 +18041,122 @@
         ],
         "type": "object"
       },
+      "SQPKGAuditSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "files_inspected": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "skills_scanned": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "tone_blocks_validated": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "total_uncompressed_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "zero_binaries_verified": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "files_inspected",
+          "total_uncompressed_bytes",
+          "skills_scanned",
+          "tone_blocks_validated",
+          "zero_binaries_verified"
+        ],
+        "type": "object"
+      },
+      "SQPKGManifest": {
+        "additionalProperties": false,
+        "properties": {
+          "author": {
+            "type": "string"
+          },
+          "block_files": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "description": {
+            "type": "string"
+          },
+          "exported_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "license": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "schema_version": {
+            "type": "string"
+          },
+          "skill_files": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "slug": {
+            "type": "string"
+          },
+          "space_skeleton": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "table_files": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "schema_version",
+          "slug",
+          "name",
+          "version",
+          "exported_at",
+          "space_skeleton"
+        ],
+        "type": "object"
+      },
       "SampleKitIncludes": {
         "additionalProperties": false,
         "properties": {
@@ -15505,6 +18260,82 @@
           "estimated_sec",
           "tags",
           "includes"
+        ],
+        "type": "object"
+      },
+      "ScaffoldExtensionManifestInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ScaffoldExtensionManifestInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "endpoint_url": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "name_zh": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "template": {
+            "default": "channel_sidecar",
+            "type": "string"
+          }
+        },
+        "required": [
+          "template"
+        ],
+        "type": "object"
+      },
+      "ScaffoldExtensionManifestOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ScaffoldExtensionManifestOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "checklist": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "manifest_json": {
+            "type": "string"
+          },
+          "template": {
+            "type": "string"
+          },
+          "validation": {
+            "$ref": "#/components/schemas/ValidateExtensionManifestResult"
+          }
+        },
+        "required": [
+          "template",
+          "manifest_json",
+          "validation",
+          "checklist"
         ],
         "type": "object"
       },
@@ -16996,6 +19827,65 @@
         ],
         "type": "object"
       },
+      "StagedBatchInboxItem": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "extract_mode": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "row_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "space_slug": {
+            "type": "string"
+          },
+          "summary_text": {
+            "type": "string"
+          },
+          "table_id": {
+            "type": "string"
+          },
+          "table_name": {
+            "type": "string"
+          },
+          "table_slug": {
+            "type": "string"
+          },
+          "uri": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "table_id",
+          "table_name",
+          "table_slug",
+          "space_id",
+          "space_slug",
+          "summary_text",
+          "extract_mode",
+          "row_count",
+          "created_at",
+          "expires_at",
+          "uri"
+        ],
+        "type": "object"
+      },
       "StagedBatchProposalItem": {
         "additionalProperties": false,
         "properties": {
@@ -17621,6 +20511,47 @@
         ],
         "type": "object"
       },
+      "TestOIDCProviderInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/TestOIDCProviderInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "issuer_url": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "issuer_url"
+        ],
+        "type": "object"
+      },
+      "TestWebhookEndpointBodyInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/TestWebhookEndpointBodyInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "payload": {
+            "additionalProperties": {},
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
       "ToggleFieldIndexInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -17791,6 +20722,9 @@
           "depth": {
             "format": "int64",
             "type": "integer"
+          },
+          "dry_run": {
+            "type": "boolean"
           },
           "force": {
             "type": "boolean"
@@ -18216,6 +21150,44 @@
           "memory_md",
           "memory_version"
         ],
+        "type": "object"
+      },
+      "UpdateERPConnectorInput": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/UpdateERPConnectorInput.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "allowed_tables": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "dsn": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "row_limit": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "timeout_ms": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
         "type": "object"
       },
       "UpdateFieldInput": {
@@ -18797,6 +21769,58 @@
         ],
         "type": "object"
       },
+      "UpdateUserRoleBodyInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/UpdateUserRoleBodyInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "owner",
+              "admin",
+              "fde",
+              "member"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "role"
+        ],
+        "type": "object"
+      },
+      "UpdateUserRoleOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/UpdateUserRoleOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "user": {
+            "$ref": "#/components/schemas/User"
+          }
+        },
+        "required": [
+          "ok",
+          "user"
+        ],
+        "type": "object"
+      },
       "UpdateViewInput": {
         "additionalProperties": false,
         "properties": {
@@ -18822,6 +21846,39 @@
           "position": {
             "format": "int64",
             "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "UpdateWebhookEndpointInput": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/UpdateWebhookEndpointInput.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "events": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -19301,6 +22358,15 @@
           "base_currency": {
             "type": "string"
           },
+          "by_alias_today": {
+            "items": {
+              "$ref": "#/components/schemas/AliasTodayUsage"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "by_currency": {
             "items": {
               "$ref": "#/components/schemas/CurrencyUsageSummary"
@@ -19331,6 +22397,15 @@
           "cache_saved_cents": {
             "format": "int64",
             "type": "integer"
+          },
+          "daily_series": {
+            "items": {
+              "$ref": "#/components/schemas/DailyUsagePoint"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "days": {
             "format": "int64",
@@ -19669,6 +22744,165 @@
         ],
         "type": "object"
       },
+      "WebhookDelivery": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/WebhookDelivery.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "attempt": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "direction": {
+            "type": "string"
+          },
+          "duration_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "endpoint_id": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "event_type": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "org_id": {
+            "type": "string"
+          },
+          "replayed_from_id": {
+            "type": "string"
+          },
+          "request_body_preview": {
+            "type": "string"
+          },
+          "request_headers": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "response_body_preview": {
+            "type": "string"
+          },
+          "response_status": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "source_id": {
+            "type": "string"
+          },
+          "source_kind": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "target_url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "org_id",
+          "direction",
+          "source_kind",
+          "event_type",
+          "target_url",
+          "request_headers",
+          "request_body_preview",
+          "response_status",
+          "response_body_preview",
+          "duration_ms",
+          "attempt",
+          "status",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "WebhookEndpoint": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/WebhookEndpoint.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "events": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "has_signing_secret": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "org_id": {
+            "type": "string"
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "org_id",
+          "name",
+          "url",
+          "events",
+          "has_signing_secret",
+          "enabled",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
       "Workflow": {
         "additionalProperties": false,
         "properties": {
@@ -19689,6 +22923,9 @@
             "type": "string"
           },
           "enabled": {
+            "type": "boolean"
+          },
+          "has_webhook_secret": {
             "type": "boolean"
           },
           "id": {
@@ -19735,6 +22972,9 @@
           "version": {
             "format": "int64",
             "type": "integer"
+          },
+          "webhook_token": {
+            "type": "string"
           }
         },
         "required": [
@@ -19751,6 +22991,84 @@
           "version",
           "created_at",
           "updated_at"
+        ],
+        "type": "object"
+      },
+      "WorkflowEventCatalogItem": {
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "type": "string"
+          },
+          "description_en": {
+            "type": "string"
+          },
+          "description_zh": {
+            "type": "string"
+          },
+          "event_type": {
+            "type": "string"
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowEventField"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "filter_keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "label_en": {
+            "type": "string"
+          },
+          "label_zh": {
+            "type": "string"
+          },
+          "sample_payload": {}
+        },
+        "required": [
+          "event_type",
+          "category",
+          "label_zh",
+          "label_en",
+          "description_zh",
+          "description_en",
+          "filter_keys",
+          "fields",
+          "sample_payload"
+        ],
+        "type": "object"
+      },
+      "WorkflowEventField": {
+        "additionalProperties": false,
+        "properties": {
+          "description_en": {
+            "type": "string"
+          },
+          "description_zh": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "type",
+          "description_zh",
+          "description_en"
         ],
         "type": "object"
       },
@@ -19829,7 +23147,13 @@
           "id": {
             "type": "string"
           },
+          "is_dry_run": {
+            "type": "boolean"
+          },
           "org_id": {
+            "type": "string"
+          },
+          "parent_run_id": {
             "type": "string"
           },
           "space_id": {
@@ -19943,6 +23267,9 @@
           "id": {
             "type": "string"
           },
+          "is_dry_run": {
+            "type": "boolean"
+          },
           "nodes": {
             "items": {
               "$ref": "#/components/schemas/WorkflowNodeRun"
@@ -19953,6 +23280,9 @@
             ]
           },
           "org_id": {
+            "type": "string"
+          },
+          "parent_run_id": {
             "type": "string"
           },
           "space_id": {
@@ -20073,6 +23403,69 @@
         },
         "required": [
           "type"
+        ],
+        "type": "object"
+      },
+      "WorkflowTemplate": {
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "type": "string"
+          },
+          "description_en": {
+            "type": "string"
+          },
+          "description_zh": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name_en": {
+            "type": "string"
+          },
+          "name_zh": {
+            "type": "string"
+          },
+          "sample_trigger_event": {},
+          "schedule": {
+            "$ref": "#/components/schemas/UpsertScheduleInput"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowStep"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "trigger_config": {},
+          "trigger_type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "category",
+          "name_zh",
+          "name_en",
+          "description_zh",
+          "description_en",
+          "trigger_type",
+          "trigger_config",
+          "steps",
+          "sample_trigger_event",
+          "tags"
         ],
         "type": "object"
       },
@@ -20336,6 +23729,30 @@
           {
             "explode": false,
             "in": "query",
+            "name": "risk",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "sort",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
             "name": "limit",
             "schema": {
               "default": 50,
@@ -20457,6 +23874,37 @@
           }
         },
         "summary": "Batch approve or reject low/medium-risk pending HITL approvals (high-risk items require individual review)",
+        "tags": [
+          "Approvals"
+        ]
+      }
+    },
+    "/api/v1/approvals/inbox-summary": {
+      "get": {
+        "operationId": "get-approval-inbox-summary",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalInboxSummaryOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Unified inbox summary aggregating HITL approval counts and pending table AI staged batches",
         "tags": [
           "Approvals"
         ]
@@ -20595,6 +24043,47 @@
         ]
       }
     },
+    "/api/v1/approvals/{id}/timeline": {
+      "get": {
+        "operationId": "get-approval-timeline",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalTimelineOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Fetch chronological audit timeline for an approval request",
+        "tags": [
+          "Approvals"
+        ]
+      }
+    },
     "/api/v1/apps": {
       "get": {
         "operationId": "list-apps",
@@ -20660,6 +24149,47 @@
           }
         },
         "summary": "Register an L1 Tone Blocks / L2 static microapp / L3 container app",
+        "tags": [
+          "DevStudio"
+        ]
+      }
+    },
+    "/api/v1/apps/{id}": {
+      "delete": {
+        "operationId": "delete-app",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletedOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Delete a hosted application and clean up its local artifact directory",
         "tags": [
           "DevStudio"
         ]
@@ -20828,6 +24358,57 @@
         ]
       }
     },
+    "/api/v1/apps/{id}/probe-l3": {
+      "post": {
+        "operationId": "probe-l3-app",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProbeL3AppBodyInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/L3HealthProbeResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Run a non-destructive L3 health check against staging or upstream URL",
+        "tags": [
+          "DevStudio"
+        ]
+      }
+    },
     "/api/v1/apps/{id}/publish": {
       "post": {
         "operationId": "publish-app-release",
@@ -20874,6 +24455,47 @@
           }
         },
         "summary": "Publish an immutable release version for an application",
+        "tags": [
+          "DevStudio"
+        ]
+      }
+    },
+    "/api/v1/apps/{id}/releases": {
+      "get": {
+        "operationId": "list-app-releases",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListAppReleasesOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List immutable release history for an application ordered newest first",
         "tags": [
           "DevStudio"
         ]
@@ -21113,6 +24735,198 @@
         "summary": "Aggregate boss ROI / Business Impact metrics from partitioned audit_logs",
         "tags": [
           "Approvals"
+        ]
+      }
+    },
+    "/api/v1/auth/api-tokens": {
+      "get": {
+        "operationId": "list-api-tokens-alias",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListAPITokensOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List personal API tokens for current user (alias for /auth/tokens)",
+        "tags": [
+          "Auth"
+        ]
+      },
+      "post": {
+        "operationId": "create-api-token-alias",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateAPITokenInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedAPIToken"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Create a personal fdb_ API token (alias for /auth/tokens)",
+        "tags": [
+          "Auth"
+        ]
+      }
+    },
+    "/api/v1/auth/api-tokens/scopes": {
+      "get": {
+        "operationId": "list-api-token-scopes",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListAPITokenScopesOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List supported scopes for personal API tokens",
+        "tags": [
+          "Auth"
+        ]
+      }
+    },
+    "/api/v1/auth/api-tokens/{id}": {
+      "delete": {
+        "operationId": "revoke-api-token-alias",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletedOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Revoke a personal API token (alias for /auth/tokens/{id})",
+        "tags": [
+          "Auth"
+        ]
+      }
+    },
+    "/api/v1/auth/api-tokens/{id}/rotate": {
+      "post": {
+        "operationId": "rotate-api-token",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RotateAPITokenInputBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedAPIToken"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Atomically rotate a personal API token, revoking the previous credential and issuing a new fdb_ token (cookie-only)",
+        "tags": [
+          "Auth"
         ]
       }
     },
@@ -21456,6 +25270,47 @@
         ]
       }
     },
+    "/api/v1/auth/oidc/providers/test": {
+      "post": {
+        "operationId": "test-oidc-provider",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TestOIDCProviderInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OIDCDiscoveryTestResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Validate OIDC discovery document, JWKS reachability, and PKCE S256 support without persisting secrets (owner/admin cookie-only)",
+        "tags": [
+          "Auth"
+        ]
+      }
+    },
     "/api/v1/auth/oidc/providers/{slug}": {
       "delete": {
         "operationId": "delete-oidc-provider",
@@ -21491,7 +25346,7 @@
             "description": "Error"
           }
         },
-        "summary": "Delete an enterprise OIDC SSO provider by slug (owner/admin cookie-only)",
+        "summary": "Delete an enterprise OIDC SSO provider by slug scoped to current organization (owner/admin cookie-only)",
         "tags": [
           "Auth"
         ]
@@ -21983,6 +25838,37 @@
         ]
       }
     },
+    "/api/v1/auth/tokens/scopes": {
+      "get": {
+        "operationId": "list-auth-token-scopes",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListAPITokenScopesOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List supported scopes for personal API tokens",
+        "tags": [
+          "Auth"
+        ]
+      }
+    },
     "/api/v1/auth/tokens/{id}": {
       "delete": {
         "operationId": "revoke-api-token",
@@ -22019,6 +25905,56 @@
           }
         },
         "summary": "Revoke a personal API token",
+        "tags": [
+          "Auth"
+        ]
+      }
+    },
+    "/api/v1/auth/tokens/{id}/rotate": {
+      "post": {
+        "operationId": "rotate-auth-token",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RotateAPITokenInputBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedAPIToken"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Atomically rotate a personal API token (cookie-only)",
         "tags": [
           "Auth"
         ]
@@ -22315,6 +26251,58 @@
         "summary": "Run a non-destructive connectivity and configuration self-check for a configured channel",
         "tags": [
           "Channels"
+        ]
+      }
+    },
+    "/api/v1/collab/mentions": {
+      "get": {
+        "operationId": "list-collab-mentions-inbox",
+        "parameters": [
+          {
+            "explode": false,
+            "in": "query",
+            "name": "only_open",
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 30,
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListCommentsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List anchored comments @mentioning the authenticated user across accessible spaces",
+        "tags": [
+          "Collab"
         ]
       }
     },
@@ -23430,6 +27418,137 @@
         ]
       }
     },
+    "/api/v1/dashboard/audit-events": {
+      "get": {
+        "operationId": "list-dashboard-audit-events",
+        "parameters": [
+          {
+            "explode": false,
+            "in": "query",
+            "name": "days",
+            "schema": {
+              "default": 7,
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "category",
+            "schema": {
+              "default": "all",
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "space_slug",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 30,
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "offset",
+            "schema": {
+              "default": 0,
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DashboardAuditEventsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Drill-down audit events feed for security, approval, and business impact ledger cards",
+        "tags": [
+          "Ops"
+        ]
+      }
+    },
+    "/api/v1/dashboard/brief": {
+      "get": {
+        "operationId": "get-dashboard-brief",
+        "parameters": [
+          {
+            "explode": false,
+            "in": "query",
+            "name": "days",
+            "schema": {
+              "default": 7,
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "space_slug",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExecutiveBrief"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Generate zero-token executive briefing and anomaly radar with AI follow-up prompt",
+        "tags": [
+          "Ops"
+        ]
+      }
+    },
     "/api/v1/dashboard/dual-ledger": {
       "get": {
         "operationId": "get-dual-ledger-dashboard",
@@ -23468,6 +27587,108 @@
           }
         },
         "summary": "Boss dual-ledger report aggregating multi-currency Cost/Security and Impact ROI metrics",
+        "tags": [
+          "Ops"
+        ]
+      }
+    },
+    "/api/v1/dashboard/governance-health": {
+      "get": {
+        "operationId": "get-dashboard-governance-health",
+        "parameters": [
+          {
+            "explode": false,
+            "in": "query",
+            "name": "days",
+            "schema": {
+              "default": 7,
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "space_slug",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GovernanceHealthSummary"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Aggregate operational governance health signals (approvals SLA, dead-letter jobs, workflow failures, backup freshness)",
+        "tags": [
+          "Ops"
+        ]
+      }
+    },
+    "/api/v1/dashboard/overview": {
+      "get": {
+        "operationId": "get-dashboard-overview",
+        "parameters": [
+          {
+            "explode": false,
+            "in": "query",
+            "name": "days",
+            "schema": {
+              "default": 7,
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "space_slug",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DashboardOverviewOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Executive dashboard overview with dual ledger, period deltas, daily sparklines, governance health, and zero-token brief",
         "tags": [
           "Ops"
         ]
@@ -23625,6 +27846,366 @@
         ]
       }
     },
+    "/api/v1/devstudio/webhook-deliveries": {
+      "get": {
+        "operationId": "list-devstudio-webhook-deliveries",
+        "parameters": [
+          {
+            "explode": false,
+            "in": "query",
+            "name": "endpoint_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "direction",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListWebhookDeliveriesOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List inbound and outbound webhook delivery logs for Developer Portal inspection",
+        "tags": [
+          "DevStudio"
+        ]
+      }
+    },
+    "/api/v1/devstudio/webhook-deliveries/{id}/replay": {
+      "post": {
+        "operationId": "replay-devstudio-webhook-delivery",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookDelivery"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Replay a prior outbound webhook delivery with a fresh timestamp and HMAC signature",
+        "tags": [
+          "DevStudio"
+        ]
+      }
+    },
+    "/api/v1/devstudio/webhooks": {
+      "get": {
+        "operationId": "list-devstudio-webhooks",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListWebhookEndpointsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List outbound Developer Portal webhook subscription endpoints",
+        "tags": [
+          "DevStudio"
+        ]
+      },
+      "post": {
+        "operationId": "create-devstudio-webhook",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateWebhookEndpointBodyInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedWebhookEndpoint"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Create an outbound webhook subscription endpoint with Vault-encrypted HMAC signing secret",
+        "tags": [
+          "DevStudio"
+        ]
+      }
+    },
+    "/api/v1/devstudio/webhooks/{id}": {
+      "delete": {
+        "operationId": "delete-devstudio-webhook",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletedOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Delete an outbound Developer Portal webhook endpoint",
+        "tags": [
+          "DevStudio"
+        ]
+      },
+      "patch": {
+        "operationId": "update-devstudio-webhook",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateWebhookEndpointInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookEndpoint"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Update an outbound Developer Portal webhook endpoint",
+        "tags": [
+          "DevStudio"
+        ]
+      }
+    },
+    "/api/v1/devstudio/webhooks/{id}/rotate-secret": {
+      "post": {
+        "operationId": "rotate-devstudio-webhook-secret",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedWebhookEndpoint"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Rotate HMAC signing secret for an outbound webhook endpoint",
+        "tags": [
+          "DevStudio"
+        ]
+      }
+    },
+    "/api/v1/devstudio/webhooks/{id}/test": {
+      "post": {
+        "operationId": "test-devstudio-webhook",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TestWebhookEndpointBodyInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookDelivery"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Send a signed test ping event to an outbound webhook endpoint and record delivery",
+        "tags": [
+          "DevStudio"
+        ]
+      }
+    },
     "/api/v1/erp-connectors": {
       "get": {
         "operationId": "list-erp-connectors",
@@ -23695,6 +28276,96 @@
         ]
       }
     },
+    "/api/v1/erp-connectors/{id}": {
+      "delete": {
+        "operationId": "delete-erp-connector",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletedOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Delete a read-only external ERP connector",
+        "tags": [
+          "DevStudio"
+        ]
+      },
+      "patch": {
+        "operationId": "update-erp-connector",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateERPConnectorInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ERPConnector"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Update a read-only external ERP connector configuration",
+        "tags": [
+          "DevStudio"
+        ]
+      }
+    },
     "/api/v1/erp-connectors/{id}/query": {
       "post": {
         "operationId": "query-erp-connector",
@@ -23741,6 +28412,88 @@
           }
         },
         "summary": "Execute a strictly whitelisted read-only SELECT query against an external ERP connector",
+        "tags": [
+          "DevStudio"
+        ]
+      }
+    },
+    "/api/v1/erp-connectors/{id}/schema": {
+      "get": {
+        "operationId": "inspect-erp-connector-schema",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ERPSchemaResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Introspect columns strictly for whitelisted allowed_tables on an external ERP connector",
+        "tags": [
+          "DevStudio"
+        ]
+      }
+    },
+    "/api/v1/erp-connectors/{id}/test": {
+      "post": {
+        "operationId": "test-erp-connector",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ERPTestResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Run a live read-only connectivity check against an external ERP connector",
         "tags": [
           "DevStudio"
         ]
@@ -23803,6 +28556,47 @@
           }
         },
         "summary": "Return unified Plugin \u0026 Extension Center catalog (8 builtin modules, 7 official channel plugins with full configSchema, 2 official packs, and live org runtime stats)",
+        "tags": [
+          "Extensions"
+        ]
+      }
+    },
+    "/api/v1/extensions/scaffold": {
+      "post": {
+        "operationId": "scaffold-extension-manifest",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScaffoldExtensionManifestInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScaffoldExtensionManifestOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Generate a validated fdbase.ext/v1 manifest scaffold and runtime conformance checklist",
         "tags": [
           "Extensions"
         ]
@@ -23955,6 +28749,47 @@
           }
         },
         "summary": "Delete a logical model alias binding",
+        "tags": [
+          "Gateway"
+        ]
+      }
+    },
+    "/api/v1/gateway/aliases/{alias}/probe": {
+      "post": {
+        "operationId": "probe-gateway-alias",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "alias",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProbeAliasResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Probe primary and fallback hops for a configured logical model alias",
         "tags": [
           "Gateway"
         ]
@@ -25430,6 +30265,88 @@
         ]
       }
     },
+    "/api/v1/mcp-servers/{id}/tools/call": {
+      "post": {
+        "operationId": "call-mcp-server-tool",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CallMCPToolBodyInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CallMCPToolOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Invoke a tool on a registered external Streamable HTTP MCP server from Dev Studio Playground",
+        "tags": [
+          "DevStudio"
+        ]
+      }
+    },
+    "/api/v1/mcp/catalog": {
+      "get": {
+        "operationId": "get-builtin-mcp-catalog",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MCPCatalogOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Describe built-in FDBase MCP Streamable HTTP endpoint, tools, resources, and client configuration snippets",
+        "tags": [
+          "DevStudio"
+        ]
+      }
+    },
     "/api/v1/meetings/asr/status": {
       "get": {
         "operationId": "get-meeting-asr-status",
@@ -25456,6 +30373,37 @@
           }
         },
         "summary": "Inspect whether an ASR transcription backend (env or Model Gateway) is configured for the current organization",
+        "tags": [
+          "Meetings"
+        ]
+      }
+    },
+    "/api/v1/meetings/asr/test": {
+      "post": {
+        "operationId": "test-meeting-asr",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeetingASRTestResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Run a real non-destructive ASR endpoint connectivity probe using a 0.3s silent WAV sample (owner/admin only)",
         "tags": [
           "Meetings"
         ]
@@ -26351,6 +31299,226 @@
         ]
       }
     },
+    "/api/v1/ops/audit-logs": {
+      "get": {
+        "operationId": "list-ops-audit-logs",
+        "parameters": [
+          {
+            "description": "ISO-8601 UTC start timestamp",
+            "explode": false,
+            "in": "query",
+            "name": "from",
+            "schema": {
+              "description": "ISO-8601 UTC start timestamp",
+              "type": "string"
+            }
+          },
+          {
+            "description": "ISO-8601 UTC end timestamp",
+            "explode": false,
+            "in": "query",
+            "name": "to",
+            "schema": {
+              "description": "ISO-8601 UTC end timestamp",
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "actor_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "actor_type",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "action",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "target_type",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "format": "int64",
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditListResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Query organization-scoped security and operations audit logs with keyset pagination and redaction (owner/admin only)",
+        "tags": [
+          "Ops"
+        ]
+      }
+    },
+    "/api/v1/ops/audit-logs/export": {
+      "get": {
+        "operationId": "export-ops-audit-logs",
+        "parameters": [
+          {
+            "explode": false,
+            "in": "query",
+            "name": "format",
+            "schema": {
+              "default": "csv",
+              "enum": [
+                "csv",
+                "json"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "from",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "to",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "actor_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "actor_type",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "action",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "target_type",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 2000,
+              "format": "int64",
+              "maximum": 10000,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Export redacted organization audit logs as CSV or JSON (owner/admin cookie-only)",
+        "tags": [
+          "Ops"
+        ]
+      }
+    },
     "/api/v1/ops/backups": {
       "get": {
         "operationId": "list-ops-backups",
@@ -26415,7 +31583,48 @@
             "description": "Error"
           }
         },
-        "summary": "Create a PG17 backup archive with SHA-256 checksum (never exports .master.key; owner/admin only)",
+        "summary": "Create a PG17 backup archive with SHA-256 checksum (never exports .master.key; owner/admin cookie-only)",
+        "tags": [
+          "Ops"
+        ]
+      }
+    },
+    "/api/v1/ops/backups/{id}": {
+      "delete": {
+        "operationId": "delete-ops-backup",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletedOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Delete a PG17 backup archive and its manifest entry (owner/admin cookie-only)",
         "tags": [
           "Ops"
         ]
@@ -26498,6 +31707,69 @@
           }
         },
         "summary": "Re-compute SHA-256 and archive integrity checks for a PG17 backup (owner/admin only)",
+        "tags": [
+          "Ops"
+        ]
+      }
+    },
+    "/api/v1/ops/diagnostics-snapshot": {
+      "get": {
+        "operationId": "get-ops-diagnostics-snapshot",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {},
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Generate a lightweight, strictly redacted JSON diagnostics snapshot for copy/share troubleshooting (owner/admin cookie-only)",
+        "tags": [
+          "Ops"
+        ]
+      }
+    },
+    "/api/v1/ops/health-overview": {
+      "get": {
+        "operationId": "get-ops-health-overview",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthOverviewResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Inspect real-time database, disk storage watermark, memory runtime, security posture, and subsystem health (owner/admin only)",
         "tags": [
           "Ops"
         ]
@@ -26673,7 +31945,60 @@
             "description": "Error"
           }
         },
-        "summary": "Configure, enable, or disable the lazy-loaded NetMesh overlay (never echoes auth_key; owner/admin only)",
+        "summary": "Configure, enable, or disable the lazy-loaded NetMesh overlay (never echoes auth_key; owner/admin cookie-only)",
+        "tags": [
+          "Ops"
+        ]
+      }
+    },
+    "/api/v1/ops/sessions": {
+      "get": {
+        "operationId": "list-org-sessions",
+        "parameters": [
+          {
+            "explode": false,
+            "in": "query",
+            "name": "user_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 100,
+              "format": "int64",
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListOrgSessionsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List active interactive sessions across the current organization (owner/admin cookie-only)",
         "tags": [
           "Ops"
         ]
@@ -30081,6 +35406,65 @@
         ]
       }
     },
+    "/api/v1/spaces/{slug}/mentionable-users": {
+      "get": {
+        "operationId": "list-space-mentionable-users",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListMentionableUsersOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List safe active user directory entries (id, username, display_name) for @mention autocomplete",
+        "tags": [
+          "Collab"
+        ]
+      }
+    },
     "/api/v1/spaces/{slug}/preview/sheet": {
       "get": {
         "operationId": "preview-space-sheet",
@@ -30319,6 +35703,57 @@
         "summary": "Idempotently install a zero-key bilingual sample kit into a space",
         "tags": [
           "Samples"
+        ]
+      }
+    },
+    "/api/v1/spaces/{slug}/sqpkg/inspect": {
+      "post": {
+        "operationId": "inspect-sqpkg-archive",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InspectSQPKGBodyInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InspectSQPKGOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Dry-run security audit and conflict preview for an SQPKG archive prior to import",
+        "tags": [
+          "DevStudio"
         ]
       }
     },
@@ -30597,6 +36032,57 @@
           }
         },
         "summary": "Create a space service principal workflow with optional multi-country schedule",
+        "tags": [
+          "Workflows"
+        ]
+      }
+    },
+    "/api/v1/spaces/{slug}/workflows/dry-run": {
+      "post": {
+        "operationId": "dry-run-space-workflow-draft",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DryRunDraftInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowRunWithNodes"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Simulate an unsaved workflow draft with mock trigger_event without mutating state or triggering side effects",
         "tags": [
           "Workflows"
         ]
@@ -32577,6 +38063,222 @@
         ]
       }
     },
+    "/api/v1/users/{id}/role": {
+      "patch": {
+        "operationId": "update-user-role",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateUserRoleBodyInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateUserRoleOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Change an organization member's RBAC role (owner/admin cookie-only; admin cannot modify or grant owner)",
+        "tags": [
+          "Users"
+        ]
+      }
+    },
+    "/api/v1/users/{id}/sessions": {
+      "get": {
+        "operationId": "list-user-sessions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListOrgSessionsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List active interactive sessions for a member within the current organization (owner/admin cookie-only)",
+        "tags": [
+          "Users"
+        ]
+      }
+    },
+    "/api/v1/users/{id}/sessions/revoke-all": {
+      "post": {
+        "operationId": "revoke-all-user-sessions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RevokeAllUserSessionsBodyInputBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevokeAllUserSessionsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Force sign-out all active sessions for a member in the current organization (owner/admin cookie-only)",
+        "tags": [
+          "Users"
+        ]
+      }
+    },
+    "/api/v1/webhooks/workflows/{token}": {
+      "post": {
+        "operationId": "ingest-workflow-webhook",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-FDBase-Timestamp",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-FDBase-Signature",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-FDBase-Delivery-Id",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "contentMediaType": "application/octet-stream",
+                "format": "binary",
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IngestWorkflowWebhookOutputBody"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Trigger a webhook-enabled workflow with HMAC-SHA256 signature and timestamp replay verification",
+        "tags": [
+          "Workflows"
+        ]
+      }
+    },
     "/api/v1/workflow-runs/{run_id}": {
       "get": {
         "operationId": "get-workflow-run",
@@ -32618,6 +38320,88 @@
         ]
       }
     },
+    "/api/v1/workflow-runs/{run_id}/retry": {
+      "post": {
+        "operationId": "retry-workflow-run",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RetryRunInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowRunWithNodes"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Resume a failed workflow run from its failed step reusing upstream context outputs",
+        "tags": [
+          "Workflows"
+        ]
+      }
+    },
+    "/api/v1/workflows/events/catalog": {
+      "get": {
+        "operationId": "list-workflow-event-catalog",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListWorkflowEventCatalogOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List subscribable domain events, filter keys, and payload field schemas for workflow triggers",
+        "tags": [
+          "Workflows"
+        ]
+      }
+    },
     "/api/v1/workflows/schedule/preview": {
       "post": {
         "operationId": "preview-workflow-schedule",
@@ -32654,6 +38438,37 @@
           }
         },
         "summary": "Preview upcoming cron schedule execution timestamps with timezone and multi-country holiday awareness",
+        "tags": [
+          "Workflows"
+        ]
+      }
+    },
+    "/api/v1/workflows/templates": {
+      "get": {
+        "operationId": "list-workflow-templates",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListWorkflowTemplatesOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List curated enterprise workflow templates with sample trigger payloads",
         "tags": [
           "Workflows"
         ]
@@ -32793,6 +38608,57 @@
           }
         },
         "summary": "Update a workflow definition, steps, trigger, or schedule",
+        "tags": [
+          "Workflows"
+        ]
+      }
+    },
+    "/api/v1/workflows/{id}/dry-run": {
+      "post": {
+        "operationId": "dry-run-workflow",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DryRunInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowRunWithNodes"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Simulate a saved workflow without executing side effects and record an auditable dry-run trace",
         "tags": [
           "Workflows"
         ]
@@ -32946,6 +38812,47 @@
           }
         },
         "summary": "Trigger a workflow run with anti-storm guardrails and 0-RAM approval_gate support",
+        "tags": [
+          "Workflows"
+        ]
+      }
+    },
+    "/api/v1/workflows/{id}/webhook/rotate": {
+      "post": {
+        "operationId": "rotate-workflow-webhook",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RotateWebhookResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Generate or rotate a workflow inbound webhook URL token and HMAC-SHA256 signing secret",
         "tags": [
           "Workflows"
         ]

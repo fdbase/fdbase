@@ -3,9 +3,11 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
 	"github.com/realchendahuang/fdbase/server/internal/core/channels"
 	"github.com/realchendahuang/fdbase/server/internal/ext/bridge"
+	"github.com/realchendahuang/fdbase/server/internal/modules/devstudio"
 	"github.com/realchendahuang/fdbase/server/internal/modules/workflows"
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/go-chi/chi/v5"
@@ -56,6 +58,56 @@ type TriggerWorkflowInput struct {
 		DedupeWindowSeconds int             `json:"dedupe_window_seconds,omitempty"`
 		TriggerEvent        json.RawMessage `json:"trigger_event,omitempty"`
 		Force               bool            `json:"force,omitempty"`
+		DryRun              bool            `json:"dry_run,omitempty"`
+	}
+}
+
+type ListWorkflowTemplatesOutput struct {
+	Body struct {
+		Items []workflows.WorkflowTemplate `json:"items"`
+	}
+}
+
+type ListWorkflowEventCatalogOutput struct {
+	Body struct {
+		Items []workflows.WorkflowEventCatalogItem `json:"items"`
+	}
+}
+
+type DryRunWorkflowBodyInput struct {
+	ID   string `path:"id"`
+	Body workflows.DryRunInput
+}
+
+type DryRunSpaceDraftBodyInput struct {
+	Slug string `path:"slug"`
+	Body workflows.DryRunDraftInput
+}
+
+type RetryWorkflowRunBodyInput struct {
+	RunID string `path:"run_id"`
+	Body  workflows.RetryRunInput
+}
+
+type RotateWorkflowWebhookOutput struct {
+	Body workflows.RotateWebhookResult
+}
+
+type IngestWorkflowWebhookInput struct {
+	Token           string `path:"token"`
+	TimestampHeader string `header:"X-FDBase-Timestamp"`
+	SignatureHeader string `header:"X-FDBase-Signature"`
+	DeliveryID      string `header:"X-FDBase-Delivery-Id"`
+	RawBody         []byte
+}
+
+type IngestWorkflowWebhookOutput struct {
+	Body struct {
+		Accepted   bool                           `json:"accepted"`
+		WorkflowID string                         `json:"workflow_id"`
+		RunID      string                         `json:"run_id"`
+		Status     string                         `json:"status"`
+		Run        workflows.WorkflowRunWithNodes `json:"run"`
 	}
 }
 
@@ -144,6 +196,34 @@ func normalizeWorkflowTriggerType(raw string) string {
 }
 
 func registerWorkflowRoutes(api huma.API, deps Dependencies) {
+	if deps.Workflows != nil && deps.DevStudio != nil && deps.DevStudio.Vault() != nil {
+		deps.Workflows.SetVault(deps.DevStudio.Vault())
+	}
+
+	huma.Register(api, huma.Operation{
+		OperationID: "list-workflow-templates",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/workflows/templates",
+		Summary:     "List curated enterprise workflow templates with sample trigger payloads",
+		Tags:        []string{"Workflows"},
+	}, func(_ context.Context, _ *struct{}) (*ListWorkflowTemplatesOutput, error) {
+		out := &ListWorkflowTemplatesOutput{}
+		out.Body.Items = workflows.ListBuiltinTemplates()
+		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "list-workflow-event-catalog",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/workflows/events/catalog",
+		Summary:     "List subscribable domain events, filter keys, and payload field schemas for workflow triggers",
+		Tags:        []string{"Workflows"},
+	}, func(_ context.Context, _ *struct{}) (*ListWorkflowEventCatalogOutput, error) {
+		out := &ListWorkflowEventCatalogOutput{}
+		out.Body.Items = workflows.ListEventCatalog()
+		return out, nil
+	})
+
 	huma.Register(api, huma.Operation{
 		OperationID: "list-space-workflows",
 		Method:      http.MethodGet,
@@ -212,6 +292,12 @@ func registerWorkflowRoutes(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, mapErr(err)
 		}
+		if wf.TriggerType == workflows.TriggerWebhook && wf.WebhookToken == "" {
+			if rot, rErr := deps.Workflows.RotateWebhook(ctx, wf.ID); rErr == nil {
+				wf.WebhookToken = rot.WebhookToken
+				wf.HasWebhookSecret = true
+			}
+		}
 		return &WorkflowOutput{Body: wf}, nil
 	})
 
@@ -235,6 +321,12 @@ func registerWorkflowRoutes(api huma.API, deps Dependencies) {
 		wf, err := deps.Workflows.ToggleWorkflow(ctx, in.ID, in.Body.Enabled)
 		if err != nil {
 			return nil, mapErr(err)
+		}
+		if wf.TriggerType == workflows.TriggerWebhook && wf.WebhookToken == "" {
+			if rot, rErr := deps.Workflows.RotateWebhook(ctx, wf.ID); rErr == nil {
+				wf.WebhookToken = rot.WebhookToken
+				wf.HasWebhookSecret = true
+			}
 		}
 		return &WorkflowOutput{Body: wf}, nil
 	})
@@ -262,6 +354,7 @@ func registerWorkflowRoutes(api huma.API, deps Dependencies) {
 			DedupeWindow: time.Duration(in.Body.DedupeWindowSeconds) * time.Second,
 			TriggerEvent: in.Body.TriggerEvent,
 			Force:        in.Body.Force,
+			DryRun:       in.Body.DryRun,
 		})
 		if err != nil {
 			return nil, mapErr(err)
@@ -509,6 +602,205 @@ func registerWorkflowRoutes(api huma.API, deps Dependencies) {
 			res.SkippedHolidays = []workflows.HolidayCheckResult{}
 		}
 		return &PreviewScheduleOutput{Body: res}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "dry-run-workflow",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/workflows/{id}/dry-run",
+		Summary:     "Simulate a saved workflow without executing side effects and record an auditable dry-run trace",
+		Tags:        []string{"Workflows"},
+	}, func(ctx context.Context, in *DryRunWorkflowBodyInput) (*WorkflowRunOutput, error) {
+		if deps.Workflows == nil {
+			return nil, huma.NewError(http.StatusServiceUnavailable, "workflows module unavailable")
+		}
+		existing, err := deps.Workflows.GetWorkflow(ctx, in.ID)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		if err := checkSpacePermission(ctx, deps, existing.SpaceID, auth.PermWrite); err != nil {
+			return nil, err
+		}
+		run, err := deps.Workflows.DryRunWorkflow(ctx, in.ID, in.Body)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		if run.Nodes == nil {
+			run.Nodes = []workflows.WorkflowNodeRun{}
+		}
+		return &WorkflowRunOutput{Body: run}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "dry-run-space-workflow-draft",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/spaces/{slug}/workflows/dry-run",
+		Summary:     "Simulate an unsaved workflow draft with mock trigger_event without mutating state or triggering side effects",
+		Tags:        []string{"Workflows"},
+	}, func(ctx context.Context, in *DryRunSpaceDraftBodyInput) (*WorkflowRunOutput, error) {
+		if deps.Workflows == nil {
+			return nil, huma.NewError(http.StatusServiceUnavailable, "workflows module unavailable")
+		}
+		sp, err := deps.Store.GetSpaceBySlug(ctx, in.Slug)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		if err := checkSpacePermission(ctx, deps, sp.ID, auth.PermWrite); err != nil {
+			return nil, err
+		}
+		draft := in.Body
+		draft.OrgID = currentOrgID(ctx)
+		draft.SpaceID = sp.ID
+		draft.SpaceSlug = sp.Slug
+		run, err := deps.Workflows.DryRunDraft(ctx, draft)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		if run.Nodes == nil {
+			run.Nodes = []workflows.WorkflowNodeRun{}
+		}
+		return &WorkflowRunOutput{Body: run}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "retry-workflow-run",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/workflow-runs/{run_id}/retry",
+		Summary:     "Resume a failed workflow run from its failed step reusing upstream context outputs",
+		Tags:        []string{"Workflows"},
+	}, func(ctx context.Context, in *RetryWorkflowRunBodyInput) (*WorkflowRunOutput, error) {
+		if deps.Workflows == nil {
+			return nil, huma.NewError(http.StatusServiceUnavailable, "workflows module unavailable")
+		}
+		existingRun, err := deps.Workflows.GetRunWithNodesForOrg(ctx, currentOrgID(ctx), in.RunID)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		if existingRun.SpaceID != "" {
+			if err := checkSpacePermission(ctx, deps, existingRun.SpaceID, auth.PermWrite); err != nil {
+				return nil, err
+			}
+		}
+		retried, err := deps.Workflows.RetryRun(ctx, currentOrgID(ctx), in.RunID, in.Body)
+		if err != nil {
+			if errors.Is(err, workflows.ErrRunNotRetryable) {
+				return nil, huma.Error409Conflict(err.Error())
+			}
+			return nil, mapErr(err)
+		}
+		if retried.Nodes == nil {
+			retried.Nodes = []workflows.WorkflowNodeRun{}
+		}
+		return &WorkflowRunOutput{Body: retried}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "rotate-workflow-webhook",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/workflows/{id}/webhook/rotate",
+		Summary:     "Generate or rotate a workflow inbound webhook URL token and HMAC-SHA256 signing secret",
+		Tags:        []string{"Workflows"},
+	}, func(ctx context.Context, in *IDPathInput) (*RotateWorkflowWebhookOutput, error) {
+		if deps.Workflows == nil {
+			return nil, huma.NewError(http.StatusServiceUnavailable, "workflows module unavailable")
+		}
+		existing, err := deps.Workflows.GetWorkflow(ctx, in.ID)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		if deps.Auth != nil && existing.OrgID != "" && existing.OrgID != currentOrgID(ctx) {
+			return nil, huma.Error404NotFound("workflow not found")
+		}
+		if err := checkSpacePermission(ctx, deps, existing.SpaceID, auth.PermWrite); err != nil {
+			return nil, err
+		}
+		res, err := deps.Workflows.RotateWebhook(ctx, in.ID)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		return &RotateWorkflowWebhookOutput{Body: res}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "ingest-workflow-webhook",
+		Method:        http.MethodPost,
+		Path:          "/api/v1/webhooks/workflows/{token}",
+		Summary:       "Trigger a webhook-enabled workflow with HMAC-SHA256 signature and timestamp replay verification",
+		Tags:          []string{"Workflows"},
+		DefaultStatus: http.StatusAccepted,
+	}, func(ctx context.Context, in *IngestWorkflowWebhookInput) (*IngestWorkflowWebhookOutput, error) {
+		if deps.Workflows == nil {
+			return nil, huma.NewError(http.StatusServiceUnavailable, "workflows module unavailable")
+		}
+		if len(in.RawBody) > 1<<20 {
+			return nil, huma.NewError(http.StatusRequestEntityTooLarge, "webhook payload exceeds 1 MiB limit")
+		}
+		start := time.Now()
+		wf, run, err := deps.Workflows.TriggerByWebhook(ctx, workflows.WebhookTriggerInput{
+			Token:           in.Token,
+			TimestampHeader: in.TimestampHeader,
+			SignatureHeader: in.SignatureHeader,
+			DeliveryID:      in.DeliveryID,
+			RawBody:         in.RawBody,
+		})
+		durMS := int(time.Since(start).Milliseconds())
+
+		if deps.DevStudio != nil && wf.OrgID != "" {
+			status := "succeeded"
+			respCode := http.StatusAccepted
+			errText := ""
+			if err != nil {
+				status = "failed"
+				errText = err.Error()
+				switch {
+				case errors.Is(err, workflows.ErrWebhookUnauthorized), errors.Is(err, workflows.ErrWebhookReplay):
+					respCode = http.StatusUnauthorized
+				case errors.Is(err, workflows.ErrWorkflowDisabled):
+					respCode = http.StatusConflict
+				default:
+					respCode = http.StatusBadRequest
+				}
+			}
+			_, _ = deps.DevStudio.RecordWebhookDelivery(ctx, devstudio.RecordWebhookDeliveryInput{
+				OrgID:      wf.OrgID,
+				Direction:  "inbound",
+				SourceKind: "workflow_trigger",
+				SourceID:   wf.ID,
+				EventType:  "workflow.webhook.triggered",
+				TargetURL:  "/api/v1/webhooks/workflows/" + in.Token,
+				RequestHeaders: map[string]string{
+					"X-FDBase-Timestamp":   in.TimestampHeader,
+					"X-FDBase-Delivery-Id": in.DeliveryID,
+				},
+				RequestBodyPreview: string(in.RawBody),
+				ResponseStatus:     respCode,
+				DurationMS:         durMS,
+				Attempt:            1,
+				Status:             status,
+				Error:              errText,
+			})
+		}
+
+		if err != nil {
+			switch {
+			case errors.Is(err, workflows.ErrWebhookUnauthorized), errors.Is(err, workflows.ErrWebhookReplay):
+				return nil, huma.Error401Unauthorized(err.Error())
+			case errors.Is(err, workflows.ErrWorkflowDisabled):
+				return nil, huma.Error409Conflict(err.Error())
+			default:
+				return nil, mapErr(err)
+			}
+		}
+		if run.Nodes == nil {
+			run.Nodes = []workflows.WorkflowNodeRun{}
+		}
+		out := &IngestWorkflowWebhookOutput{}
+		out.Body.Accepted = true
+		out.Body.WorkflowID = wf.ID
+		out.Body.RunID = run.ID
+		out.Body.Status = run.Status
+		out.Body.Run = run
+		return out, nil
 	})
 }
 

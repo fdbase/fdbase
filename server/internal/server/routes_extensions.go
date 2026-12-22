@@ -115,7 +115,236 @@ type ExtensionCatalogPackItem struct {
 	Highlights     []string
 }
 
+type ScaffoldExtensionManifestInput struct {
+	Body struct {
+		Template    string `json:"template" default:"channel_sidecar"` // channel_sidecar | declarative_pack | mcp_bridge
+		Slug        string `json:"slug,omitempty"`
+		Name        string `json:"name,omitempty"`
+		NameZH      string `json:"name_zh,omitempty"`
+		Description string `json:"description,omitempty"`
+		EndpointURL string `json:"endpoint_url,omitempty"`
+	}
+}
+
+type ScaffoldExtensionManifestOutput struct {
+	Body struct {
+		Template     string                          `json:"template"`
+		ManifestJSON string                          `json:"manifest_json"`
+		Validation   ValidateExtensionManifestResult `json:"validation"`
+		Checklist    []string                        `json:"checklist"`
+	}
+}
+
 func registerExtensionCatalogAndValidationRoutes(api huma.API, deps Dependencies) {
+	huma.Register(api, huma.Operation{
+		OperationID: "scaffold-extension-manifest",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/extensions/scaffold",
+		Summary:     "Generate a validated fdbase.ext/v1 manifest scaffold and runtime conformance checklist",
+		Tags:        []string{"Extensions"},
+	}, func(_ context.Context, in *ScaffoldExtensionManifestInput) (*ScaffoldExtensionManifestOutput, error) {
+		tpl := strings.ToLower(strings.TrimSpace(in.Body.Template))
+		if tpl == "" {
+			tpl = "channel_sidecar"
+		}
+		slug := strings.ToLower(strings.TrimSpace(in.Body.Slug))
+		if slug == "" {
+			switch tpl {
+			case "declarative_pack":
+				slug = "custom-ops-pack"
+			case "mcp_bridge":
+				slug = "custom-mcp-bridge"
+			default:
+				slug = "channel-custom-bot"
+			}
+		}
+		nameEN := firstNonEmptyExtString(in.Body.Name, slug)
+		nameZH := firstNonEmptyExtString(in.Body.NameZH, nameEN)
+		descEN := firstNonEmptyExtString(in.Body.Description, "Custom FDBase extension built on fdbase.ext/v1.")
+		endpoint := strings.TrimSpace(in.Body.EndpointURL)
+
+		var manifestObj map[string]any
+		var checklist []string
+
+		switch tpl {
+		case "declarative_pack":
+			manifestObj = map[string]any{
+				"schemaVersion": "fdbase.ext/v1",
+				"id":            "custom." + slug,
+				"slug":          slug,
+				"version":       "1.0.0",
+				"name":          map[string]string{"en": nameEN, "zh-CN": nameZH},
+				"description":   map[string]string{"en": descEN, "zh-CN": descEN},
+				"license":       "Apache-2.0",
+				"runtime":       map[string]any{"tier": "declarative", "transport": "none"},
+				"configSchema": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"alert_threshold": map[string]any{
+							"type":    "string",
+							"enum":    []string{"low", "medium", "high"},
+							"default": "medium",
+							"title":   "Alert Threshold",
+						},
+					},
+				},
+				"contributes": map[string]any{
+					"tools": []map[string]any{
+						{"protocol": "skill_md", "skillFile": "./SKILL.md", "defaultRiskLevel": "L1"},
+					},
+				},
+				"permissions": map[string]any{
+					"requiredRole": "member",
+					"scopes":       []string{"space:read", "table:read"},
+				},
+			}
+			checklist = []string{
+				"Ensure SKILL.md passes static anti-social-engineering security scan",
+				"Use immutable fld_* field keys in bundled SQPKG table schemas",
+				"Verify zero binary files or shell scripts in declarative archive",
+			}
+		case "mcp_bridge":
+			if endpoint == "" {
+				endpoint = "http://127.0.0.1:9095/mcp"
+			}
+			manifestObj = map[string]any{
+				"schemaVersion": "fdbase.ext/v1",
+				"id":            "custom." + slug,
+				"slug":          slug,
+				"version":       "1.0.0",
+				"name":          map[string]string{"en": nameEN, "zh-CN": nameZH},
+				"description":   map[string]string{"en": descEN, "zh-CN": descEN},
+				"license":       "Apache-2.0",
+				"runtime": map[string]any{
+					"tier":        "sidecar",
+					"transport":   "streamable_http",
+					"endpoint":    endpoint,
+					"healthcheck": "/healthz",
+				},
+				"configSchema": map[string]any{
+					"type":     "object",
+					"required": []string{"api_token"},
+					"properties": map[string]any{
+						"api_token": map[string]any{
+							"type":      "string",
+							"title":     "Upstream API Token",
+							"format":    "password",
+							"writeOnly": true,
+							"x-secret":  true,
+						},
+					},
+				},
+				"contributes": map[string]any{
+					"tools": []map[string]any{
+						{"protocol": "mcp_streamable_http", "path": "/mcp", "defaultRiskLevel": "L1"},
+					},
+				},
+				"permissions": map[string]any{
+					"requiredRole": "member",
+					"scopes":       []string{"space:read"},
+				},
+			}
+			checklist = []string{
+				"Implement JSON-RPC 2.0 initialize, tools/list, and tools/call on Streamable HTTP endpoint",
+				"Mark all credential fields with x-secret: true so Vault encrypts them at rest",
+				"Verify tool discovery and live invocation in Dev Studio API & MCP Playground",
+			}
+		default:
+			if endpoint == "" {
+				endpoint = "ws://127.0.0.1:8080/api/v1/channels/plugins/" + slug + "/ws"
+			}
+			manifestObj = map[string]any{
+				"schemaVersion": "fdbase.ext/v1",
+				"id":            "custom." + slug,
+				"slug":          slug,
+				"version":       "1.0.0",
+				"name":          map[string]string{"en": nameEN, "zh-CN": nameZH},
+				"description":   map[string]string{"en": descEN, "zh-CN": descEN},
+				"license":       "Apache-2.0",
+				"runtime": map[string]any{
+					"tier":        "sidecar",
+					"transport":   "reverse_ws",
+					"endpoint":    endpoint,
+					"healthcheck": "/healthz",
+				},
+				"configSchema": map[string]any{
+					"type":     "object",
+					"required": []string{"app_id", "app_secret"},
+					"properties": map[string]any{
+						"app_id": map[string]any{
+							"type":  "string",
+							"title": "App / Bot ID",
+						},
+						"app_secret": map[string]any{
+							"type":      "string",
+							"title":     "App Secret",
+							"format":    "password",
+							"writeOnly": true,
+							"x-secret":  true,
+						},
+					},
+				},
+				"contributes": map[string]any{
+					"channels": []map[string]any{
+						{
+							"driver":                strings.TrimPrefix(slug, "channel-"),
+							"supportsCards":         true,
+							"supportsButtons":       true,
+							"maxCallbackTokenBytes": 32,
+							"unofficial":            false,
+						},
+					},
+				},
+				"events": map[string]any{
+					"subscribes": []string{"approval.created", "approval.decided"},
+					"emits":      []string{"ext." + slug + ".message.received"},
+				},
+				"permissions": map[string]any{
+					"requiredRole": "member",
+					"scopes":       []string{"channel:send", "channel:receive", "approval:decide"},
+				},
+			}
+			checklist = []string{
+				"Connect out-of-process sidecar over Reverse WS with X-FDBase-Signature HMAC handshake",
+				"Keep interactive button callback tokens <= 32 bytes for cross-IM compatibility",
+				"Run fdbase-conformance manifest before publishing to Plugin Center",
+			}
+		}
+
+		rawBytes, _ := json.MarshalIndent(manifestObj, "", "  ")
+		valRes := ValidateExtensionManifestResult{
+			Slots:        []string{},
+			Permissions:  []string{},
+			SecretFields: []string{},
+		}
+		if m, err := extmanifest.ValidateBytes(rawBytes); err != nil {
+			valRes.Valid = false
+			valRes.Errors = []string{err.Error()}
+		} else {
+			valRes.Valid = true
+			valRes.Slug = m.Slug
+			valRes.ID = m.ID
+			valRes.Name = firstNonEmptyExtString(m.Name["en"], m.Name["zh-CN"], m.Slug)
+			valRes.Version = m.Version
+			valRes.APIVersion = m.SchemaVersion
+			valRes.Profile = string(m.Runtime.Tier)
+			valRes.Slots = manifestSlotsStrings(m)
+			valRes.Permissions = append([]string(nil), m.Permissions.Scopes...)
+			for _, sf := range extmanifest.ExtractSecretFields(m.ConfigSchema) {
+				valRes.SecretFields = append(valRes.SecretFields, sf.Path)
+			}
+			valRes.ConfigSchema = m.ConfigSchema
+			valRes.Manifest = m
+		}
+
+		out := &ScaffoldExtensionManifestOutput{}
+		out.Body.Template = tpl
+		out.Body.ManifestJSON = string(rawBytes)
+		out.Body.Validation = valRes
+		out.Body.Checklist = checklist
+		return out, nil
+	})
+
 	huma.Register(api, huma.Operation{
 		OperationID: "validate-extension-manifest",
 		Method:      http.MethodPost,

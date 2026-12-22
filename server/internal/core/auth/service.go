@@ -844,6 +844,111 @@ func (s *Service) RevokeAPIToken(ctx context.Context, actor User, tokenID string
 	return nil
 }
 
+// RotateAPIToken atomically revokes an existing API token and issues a replacement token with
+// identical name, scopes, and remaining expiration (or new optional expiry).
+func (s *Service) RotateAPIToken(ctx context.Context, actor User, tokenID string, expiresInDays int) (CreatedAPIToken, error) {
+	if actor.Status != "" && actor.Status != StatusActive {
+		return CreatedAPIToken{}, ErrUserDisabled
+	}
+	if _, err := uuid.Parse(tokenID); err != nil {
+		return CreatedAPIToken{}, fmt.Errorf("%w: invalid token_id", ErrInvalidInput)
+	}
+
+	now := s.now()
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return CreatedAPIToken{}, fmt.Errorf("auth: begin rotate api token tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var (
+		ownerID   string
+		orgID     string
+		name      string
+		scopes    []string
+		expiresAt *time.Time
+		revokedAt *time.Time
+		createdAt time.Time
+	)
+	err = tx.QueryRow(ctx, `
+		SELECT user_id::text, org_id::text, name, scopes, expires_at, revoked_at, created_at
+		FROM api_tokens
+		WHERE id = $1
+		FOR UPDATE
+	`, tokenID).Scan(&ownerID, &orgID, &name, &scopes, &expiresAt, &revokedAt, &createdAt)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return CreatedAPIToken{}, ErrNotFound
+		}
+		return CreatedAPIToken{}, fmt.Errorf("auth: lock api token for rotate: %w", err)
+	}
+	if orgID != actor.OrgID {
+		return CreatedAPIToken{}, ErrForbidden
+	}
+	if ownerID != actor.ID && actor.Role != RoleOwner && actor.Role != RoleAdmin {
+		return CreatedAPIToken{}, ErrForbidden
+	}
+	if revokedAt != nil {
+		return CreatedAPIToken{}, fmt.Errorf("%w: cannot rotate a revoked token", ErrInvalidInput)
+	}
+
+	var nextExp *time.Time
+	if expiresInDays > 0 {
+		t := now.AddDate(0, 0, expiresInDays)
+		nextExp = &t
+	} else if expiresAt != nil {
+		ttl := expiresAt.Sub(createdAt)
+		if ttl > 0 {
+			t := now.Add(ttl)
+			nextExp = &t
+		} else {
+			t := now.AddDate(0, 0, 90)
+			nextExp = &t
+		}
+	}
+
+	if scopes == nil {
+		scopes = []string{}
+	}
+
+	if _, err := tx.Exec(ctx, `UPDATE api_tokens SET revoked_at = $2 WHERE id = $1 AND revoked_at IS NULL`, tokenID, now); err != nil {
+		return CreatedAPIToken{}, fmt.Errorf("auth: revoke previous api token during rotate: %w", err)
+	}
+
+	rawToken, tokenHash, err := generateOpaqueToken(APITokenPrefix)
+	if err != nil {
+		return CreatedAPIToken{}, fmt.Errorf("auth: generate rotated api token: %w", err)
+	}
+	prefix := rawToken
+	if len(prefix) > 12 {
+		prefix = prefix[:12]
+	}
+
+	var tok APIToken
+	if err := tx.QueryRow(ctx, `
+		INSERT INTO api_tokens (org_id, user_id, name, token_prefix, token_hash, scopes, expires_at, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		RETURNING id::text, org_id::text, user_id::text, name, token_prefix, scopes, last_used_at, expires_at, revoked_at, created_at
+	`, orgID, ownerID, name, prefix, tokenHash, scopes, nextExp, now).Scan(
+		&tok.ID, &tok.OrgID, &tok.UserID, &tok.Name, &tok.TokenPrefix,
+		&tok.Scopes, &tok.LastUsedAt, &tok.ExpiresAt, &tok.RevokedAt, &tok.CreatedAt,
+	); err != nil {
+		return CreatedAPIToken{}, mapPGError("rotate api token", err)
+	}
+	if tok.Scopes == nil {
+		tok.Scopes = []string{}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return CreatedAPIToken{}, fmt.Errorf("auth: commit rotate api token tx: %w", err)
+	}
+
+	return CreatedAPIToken{
+		Token:    tok,
+		RawToken: rawToken,
+	}, nil
+}
+
 func provisionPersonalSpaceTx(ctx context.Context, tx pgx.Tx, orgID string, user User, now time.Time) (string, string, error) {
 	slug := "personal-" + user.Username
 	spaceName := user.DisplayName + " Personal Space"

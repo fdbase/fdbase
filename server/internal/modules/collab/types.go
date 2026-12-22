@@ -37,6 +37,10 @@ type Backlink struct {
 	SpaceID   string    `json:"space_id"`
 	FromURI   string    `json:"from_uri"`
 	ToURI     string    `json:"to_uri"`
+	FromTitle string    `json:"from_title,omitempty"`
+	ToTitle   string    `json:"to_title,omitempty"`
+	FromKind  string    `json:"from_kind,omitempty"`
+	ToKind    string    `json:"to_kind,omitempty"`
 	Relation  string    `json:"relation"`
 	Weight    float32   `json:"weight"`
 	CreatedAt time.Time `json:"created_at"`
@@ -45,6 +49,7 @@ type Backlink struct {
 // GraphNode is a lightweight vertex in a bidirectional backlink graph.
 type GraphNode struct {
 	URI        string `json:"uri"`
+	Title      string `json:"title,omitempty"`
 	Space      string `json:"space"`
 	Provider   string `json:"provider"`
 	Kind       string `json:"kind"`
@@ -80,18 +85,32 @@ type AddBacklinkInput struct {
 	Weight   *float32 `json:"weight,omitempty"`
 }
 
+// MentionUser holds safe display metadata for a user referenced in a comment @mention.
+type MentionUser struct {
+	ID          string `json:"id"`
+	Username    string `json:"username"`
+	DisplayName string `json:"display_name"`
+}
+
 // Comment represents an anchored @mention discussion item bound to an fdb:// URI.
 type Comment struct {
-	ID         string         `json:"id"`
-	OrgID      string         `json:"org_id"`
-	SpaceID    string         `json:"space_id"`
-	TargetURI  string         `json:"target_uri"`
-	AnchorJSON map[string]any `json:"anchor_json"`
-	AuthorID   string         `json:"author_id,omitempty"`
-	Body       string         `json:"body"`
-	Mentions   []string       `json:"mentions"`
-	ResolvedAt *time.Time     `json:"resolved_at,omitempty"`
-	CreatedAt  time.Time      `json:"created_at"`
+	ID             string         `json:"id"`
+	OrgID          string         `json:"org_id"`
+	SpaceID        string         `json:"space_id"`
+	SpaceSlug      string         `json:"space_slug,omitempty"`
+	TargetURI      string         `json:"target_uri"`
+	ParentID       string         `json:"parent_id,omitempty"`
+	AnchorJSON     map[string]any `json:"anchor_json"`
+	AuthorID       string         `json:"author_id,omitempty"`
+	AuthorName     string         `json:"author_name,omitempty"`
+	AuthorUsername string         `json:"author_username,omitempty"`
+	Body           string         `json:"body"`
+	Mentions       []string       `json:"mentions"`
+	MentionUsers   []MentionUser  `json:"mention_users,omitempty"`
+	ReplyCount     int            `json:"reply_count,omitempty"`
+	ResolvedAt     *time.Time     `json:"resolved_at,omitempty"`
+	CreatedAt      time.Time      `json:"created_at"`
+	UpdatedAt      *time.Time     `json:"updated_at,omitempty"`
 }
 
 // CreateCommentInput creates an anchored comment targeting a validated fdb:// URI.
@@ -99,6 +118,7 @@ type CreateCommentInput struct {
 	OrgID      string         `json:"org_id,omitempty"`
 	SpaceID    string         `json:"space_id"`
 	TargetURI  string         `json:"target_uri"`
+	ParentID   string         `json:"parent_id,omitempty"`
 	AnchorJSON map[string]any `json:"anchor_json,omitempty"`
 	AuthorID   string         `json:"author_id,omitempty"`
 	Body       string         `json:"body"`

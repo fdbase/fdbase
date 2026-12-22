@@ -26,13 +26,48 @@ type ListApprovalsInput struct {
 	Status    string `query:"status"`
 	SpaceSlug string `query:"space_slug"`
 	Kind      string `query:"kind"`
+	Risk      string `query:"risk"`
+	Q         string `query:"q"`
+	Sort      string `query:"sort"`
 	Limit     int    `query:"limit" default:"50"`
 	Offset    int    `query:"offset" default:"0"`
 }
 
 type ListApprovalsOutput struct {
 	Body struct {
-		Items []approvals.ApprovalRequest `json:"items"`
+		Items     []approvals.ApprovalRequest `json:"items"`
+		Total     int64                       `json:"total"`
+		Counts    approvals.ApprovalCounts    `json:"counts"`
+		CanDecide bool                        `json:"can_decide"`
+	}
+}
+
+type ApprovalTimelineOutput struct {
+	Body struct {
+		Items []approvals.ApprovalTimelineEvent `json:"items"`
+	}
+}
+
+type StagedBatchInboxItem struct {
+	ID          string    `json:"id"`
+	TableID     string    `json:"table_id"`
+	TableName   string    `json:"table_name"`
+	TableSlug   string    `json:"table_slug"`
+	SpaceID     string    `json:"space_id"`
+	SpaceSlug   string    `json:"space_slug"`
+	SummaryText string    `json:"summary_text"`
+	ExtractMode string    `json:"extract_mode"`
+	RowCount    int       `json:"row_count"`
+	CreatedAt   time.Time `json:"created_at"`
+	ExpiresAt   time.Time `json:"expires_at"`
+	URI         string    `json:"uri"`
+}
+
+type ApprovalInboxSummaryOutput struct {
+	Body struct {
+		Counts        approvals.ApprovalCounts `json:"counts"`
+		StagedBatches []StagedBatchInboxItem   `json:"staged_batches"`
+		CanDecide     bool                     `json:"can_decide"`
 	}
 }
 
@@ -159,9 +194,18 @@ func registerApprovalAndSampleRoutes(api huma.API, deps Dependencies) {
 		Summary:     "List unified 0-memory HITL approval requests",
 		Tags:        []string{"Approvals"},
 	}, func(ctx context.Context, in *ListApprovalsInput) (*ListApprovalsOutput, error) {
+		canDecide := true
+		callerID := currentUserID(ctx)
+		if deps.Auth != nil {
+			canDecide = false
+			if p, ok := auth.PrincipalFromContext(ctx); ok && (p.User.Role == auth.RoleOwner || p.User.Role == auth.RoleAdmin) {
+				canDecide = true
+			}
+		}
 		if deps.Approvals == nil {
 			out := &ListApprovalsOutput{}
 			out.Body.Items = []approvals.ApprovalRequest{}
+			out.Body.CanDecide = canDecide
 			return out, nil
 		}
 		if slug := strings.TrimSpace(in.SpaceSlug); slug != "" && deps.Auth != nil && deps.Store != nil {
@@ -173,11 +217,14 @@ func registerApprovalAndSampleRoutes(api huma.API, deps Dependencies) {
 				return nil, err
 			}
 		}
-		items, err := deps.Approvals.List(ctx, approvals.ListFilter{
+		items, total, counts, err := deps.Approvals.ListWithMeta(ctx, approvals.ListFilter{
 			OrgID:     currentOrgID(ctx),
 			SpaceSlug: strings.TrimSpace(in.SpaceSlug),
 			Status:    strings.TrimSpace(in.Status),
 			Kind:      strings.TrimSpace(in.Kind),
+			Risk:      strings.TrimSpace(in.Risk),
+			Query:     strings.TrimSpace(in.Q),
+			Sort:      strings.TrimSpace(in.Sort),
 			Limit:     in.Limit,
 			Offset:    in.Offset,
 		})
@@ -204,13 +251,129 @@ func registerApprovalAndSampleRoutes(api huma.API, deps Dependencies) {
 					}
 				}
 				items = filtered
+				total = int64(len(filtered))
 			}
 		}
 		if items == nil {
 			items = []approvals.ApprovalRequest{}
 		}
+		for i := range items {
+			items[i].CanDecide = canDecide && items[i].Status == approvals.StatusPending
+			items[i].CanCancel = items[i].Status == approvals.StatusPending &&
+				(canDecide || (callerID != "" && items[i].RequestedBy == callerID))
+		}
 		out := &ListApprovalsOutput{}
 		out.Body.Items = items
+		out.Body.Total = total
+		out.Body.Counts = counts
+		out.Body.CanDecide = canDecide
+		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "get-approval-inbox-summary",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/approvals/inbox-summary",
+		Summary:     "Unified inbox summary aggregating HITL approval counts and pending table AI staged batches",
+		Tags:        []string{"Approvals"},
+	}, func(ctx context.Context, _ *struct{}) (*ApprovalInboxSummaryOutput, error) {
+		out := &ApprovalInboxSummaryOutput{}
+		out.Body.StagedBatches = []StagedBatchInboxItem{}
+		canDecide := true
+		if deps.Auth != nil {
+			canDecide = false
+			if p, ok := auth.PrincipalFromContext(ctx); ok && (p.User.Role == auth.RoleOwner || p.User.Role == auth.RoleAdmin) {
+				canDecide = true
+			}
+		}
+		out.Body.CanDecide = canDecide
+		orgID := currentOrgID(ctx)
+		if deps.Approvals != nil {
+			if _, _, counts, err := deps.Approvals.ListWithMeta(ctx, approvals.ListFilter{OrgID: orgID, Limit: 1}); err == nil {
+				out.Body.Counts = counts
+			}
+		}
+		if deps.Tables != nil && deps.Store != nil {
+			accessible, err := listAccessibleSpaces(ctx, deps, auth.PermRead)
+			if err == nil && len(accessible) > 0 {
+				spaceByID := make(map[string]string, len(accessible))
+				for _, sp := range accessible {
+					spaceByID[sp.ID] = sp.Slug
+				}
+				if tbls, err := deps.Tables.ListTables(ctx, tables.ListTablesFilter{OrgID: orgID}); err == nil {
+					for _, tbl := range tbls {
+						spSlug, ok := spaceByID[tbl.SpaceID]
+						if !ok {
+							continue
+						}
+						batches, bErr := deps.Tables.ListStagedBatches(ctx, tbl.ID)
+						if bErr != nil {
+							continue
+						}
+						for _, b := range batches {
+							out.Body.StagedBatches = append(out.Body.StagedBatches, StagedBatchInboxItem{
+								ID:          b.ID,
+								TableID:     tbl.ID,
+								TableName:   tbl.Name,
+								TableSlug:   tbl.Slug,
+								SpaceID:     tbl.SpaceID,
+								SpaceSlug:   spSlug,
+								SummaryText: b.SummaryText,
+								ExtractMode: b.ExtractMode,
+								RowCount:    len(b.Rows),
+								CreatedAt:   b.CreatedAt,
+								ExpiresAt:   b.ExpiresAt,
+								URI:         fmt.Sprintf("fdb://%s/tables/table/%s", spSlug, tbl.ID),
+							})
+							if len(out.Body.StagedBatches) >= 20 {
+								break
+							}
+						}
+						if len(out.Body.StagedBatches) >= 20 {
+							break
+						}
+					}
+				}
+			}
+		}
+		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "get-approval-timeline",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/approvals/{id}/timeline",
+		Summary:     "Fetch chronological audit timeline for an approval request",
+		Tags:        []string{"Approvals"},
+	}, func(ctx context.Context, in *IDPathInput) (*ApprovalTimelineOutput, error) {
+		if deps.Approvals == nil {
+			return &ApprovalTimelineOutput{Body: struct {
+				Items []approvals.ApprovalTimelineEvent `json:"items"`
+			}{Items: []approvals.ApprovalTimelineEvent{}}}, nil
+		}
+		req, err := deps.Approvals.Get(ctx, in.ID)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		if deps.Auth != nil {
+			if req.OrgID != "" && req.OrgID != currentOrgID(ctx) {
+				return nil, huma.Error404NotFound("approval not found")
+			}
+			if req.SpaceID != "" {
+				if err := checkSpacePermission(ctx, deps, req.SpaceID, auth.PermRead); err != nil {
+					return nil, err
+				}
+			}
+		}
+		events, err := deps.Approvals.GetTimeline(ctx, req.OrgID, req.ID)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		if events == nil {
+			events = []approvals.ApprovalTimelineEvent{}
+		}
+		out := &ApprovalTimelineOutput{}
+		out.Body.Items = events
 		return out, nil
 	})
 
@@ -568,6 +731,8 @@ func registerApprovalAndSampleRoutes(api huma.API, deps Dependencies) {
 		out.Body.LowMarginHighlight = res.LowMarginHighlight
 		return out, nil
 	})
+
+	registerDashboardV2Routes(api, deps)
 }
 
 func dispatchApprovalDecisionSideEffects(

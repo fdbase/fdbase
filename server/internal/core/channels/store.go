@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -75,11 +76,12 @@ type Channel struct {
 	HasWebhookSecret    bool            `json:"has_webhook_secret"`
 	WebhookSecretMasked string          `json:"webhook_secret_masked"`
 	RiskLevel           string          `json:"risk_level"`
-	Enabled             bool            `json:"enabled"`
-	RiskAckAt           *time.Time      `json:"risk_ack_at,omitempty"`
-	Connected           bool            `json:"connected,omitempty"`
-	CreatedAt           time.Time       `json:"created_at"`
-	UpdatedAt           time.Time       `json:"updated_at"`
+	Enabled             bool               `json:"enabled"`
+	RiskAckAt           *time.Time         `json:"risk_ack_at,omitempty"`
+	Connected           bool               `json:"connected,omitempty"`
+	LastCheck           *ChannelTestResult `json:"last_check,omitempty"`
+	CreatedAt           time.Time          `json:"created_at"`
+	UpdatedAt           time.Time          `json:"updated_at"`
 }
 
 // ChannelSecrets holds decrypted channel credentials and webhook secret for control-plane-only use.
@@ -126,6 +128,37 @@ type UpdateChannelInput struct {
 type Store struct {
 	pool  *pgxpool.Pool
 	vault *platformcrypto.Vault
+
+	checkMu    sync.RWMutex
+	lastChecks map[string]ChannelTestResult
+}
+
+// RecordLastCheck caches the latest diagnostic self-check result for channelID in memory.
+func (s *Store) RecordLastCheck(channelID string, res ChannelTestResult) {
+	if s == nil || strings.TrimSpace(channelID) == "" {
+		return
+	}
+	s.checkMu.Lock()
+	if s.lastChecks == nil {
+		s.lastChecks = make(map[string]ChannelTestResult)
+	}
+	s.lastChecks[channelID] = res
+	s.checkMu.Unlock()
+}
+
+// LastCheck returns the most recent cached diagnostic result for channelID, if available.
+func (s *Store) LastCheck(channelID string) *ChannelTestResult {
+	if s == nil || strings.TrimSpace(channelID) == "" {
+		return nil
+	}
+	s.checkMu.RLock()
+	res, ok := s.lastChecks[channelID]
+	s.checkMu.RUnlock()
+	if !ok {
+		return nil
+	}
+	cp := res
+	return &cp
 }
 
 // NewStore creates a channel Store backed by PostgreSQL and a Vault for secret encryption.
@@ -417,6 +450,7 @@ func (s *Store) List(ctx context.Context, orgID string) ([]Channel, error) {
 		if err != nil {
 			return nil, mapPGError(err)
 		}
+		ch.LastCheck = s.LastCheck(ch.ID)
 		out = append(out, ch)
 	}
 	if err := rows.Err(); err != nil {
@@ -471,6 +505,7 @@ func (s *Store) ListEnabled(ctx context.Context, orgID string) ([]Channel, error
 		if err != nil {
 			return nil, mapPGError(err)
 		}
+		ch.LastCheck = s.LastCheck(ch.ID)
 		out = append(out, ch)
 	}
 	if err := rows.Err(); err != nil {

@@ -1538,9 +1538,27 @@ type CreateCommentBodyInput struct {
 	Slug string `path:"slug"`
 	Body struct {
 		TargetURI  string         `json:"target_uri" minLength:"1"`
+		ParentID   string         `json:"parent_id,omitempty"`
 		AnchorJSON map[string]any `json:"anchor_json,omitempty"`
 		Body       string         `json:"body" minLength:"1"`
 		Mentions   []string       `json:"mentions,omitempty"`
+	}
+}
+
+type ListMentionsInboxInput struct {
+	OnlyOpen bool `query:"only_open" default:"false"`
+	Limit    int  `query:"limit" default:"30"`
+}
+
+type ListMentionableUsersInput struct {
+	Slug  string `path:"slug"`
+	Q     string `query:"q"`
+	Limit int    `query:"limit" default:"50"`
+}
+
+type ListMentionableUsersOutput struct {
+	Body struct {
+		Items []collab.MentionUser `json:"items"`
 	}
 }
 
@@ -1640,6 +1658,9 @@ func registerCollabRoutes(api huma.API, deps Dependencies) {
 			}
 			graph.Nodes = filteredNodes
 		}
+		// Enrich backlink titles & kinds across spaces/modules so UI never shows raw UUID URIs.
+		hydrateBacklinkGraphTitles(ctx, deps, &graph)
+
 		out.Body.URI = graph.TargetURI
 		out.Body.TargetURI = graph.TargetURI
 		out.Body.Inbound = graph.Inbound
@@ -1779,6 +1800,7 @@ func registerCollabRoutes(api huma.API, deps Dependencies) {
 			OrgID:      currentOrgID(ctx),
 			SpaceID:    sp.ID,
 			TargetURI:  in.Body.TargetURI,
+			ParentID:   in.Body.ParentID,
 			AnchorJSON: in.Body.AnchorJSON,
 			AuthorID:   currentUserID(ctx),
 			Body:       in.Body.Body,
@@ -1948,6 +1970,142 @@ func registerCollabRoutes(api huma.API, deps Dependencies) {
 		}
 		return &WidgetOutput{Body: w}, nil
 	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "list-collab-mentions-inbox",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/collab/mentions",
+		Summary:     "List anchored comments @mentioning the authenticated user across accessible spaces",
+		Tags:        []string{"Collab"},
+	}, func(ctx context.Context, in *ListMentionsInboxInput) (*ListCommentsOutput, error) {
+		out := &ListCommentsOutput{}
+		out.Body.Items = []collab.Comment{}
+		uid := currentUserID(ctx)
+		if deps.Collab == nil || uid == "" {
+			return out, nil
+		}
+		items, err := deps.Collab.ListMentionsInbox(ctx, currentOrgID(ctx), uid, in.OnlyOpen, in.Limit)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		if deps.Auth != nil && len(items) > 0 {
+			accessible, err := listAccessibleSpaces(ctx, deps, auth.PermRead)
+			if err != nil {
+				return nil, err
+			}
+			allowed := make(map[string]struct{}, len(accessible))
+			for _, sp := range accessible {
+				allowed[sp.ID] = struct{}{}
+			}
+			filtered := make([]collab.Comment, 0, len(items))
+			for _, cm := range items {
+				if _, ok := allowed[cm.SpaceID]; !ok {
+					continue
+				}
+				if deps.Projects != nil && checkCollabURIProjectAccess(ctx, deps, cm.TargetURI, false) != nil {
+					continue
+				}
+				filtered = append(filtered, cm)
+			}
+			items = filtered
+		}
+		if items != nil {
+			out.Body.Items = items
+		}
+		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "list-space-mentionable-users",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/spaces/{slug}/mentionable-users",
+		Summary:     "List safe active user directory entries (id, username, display_name) for @mention autocomplete",
+		Tags:        []string{"Collab"},
+	}, func(ctx context.Context, in *ListMentionableUsersInput) (*ListMentionableUsersOutput, error) {
+		out := &ListMentionableUsersOutput{}
+		out.Body.Items = []collab.MentionUser{}
+		if deps.Collab == nil {
+			return out, nil
+		}
+		sp, err := deps.Store.GetSpaceBySlug(ctx, in.Slug)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		if err := checkSpacePermission(ctx, deps, sp.ID, auth.PermRead); err != nil {
+			return nil, err
+		}
+		users, err := deps.Collab.ListMentionableUsers(ctx, currentOrgID(ctx), in.Q, in.Limit)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		if users != nil {
+			out.Body.Items = users
+		}
+		return out, nil
+	})
+}
+
+func hydrateBacklinkGraphTitles(ctx context.Context, deps Dependencies, graph *collab.BacklinkGraph) {
+	if graph == nil || (len(graph.Inbound) == 0 && len(graph.Outbound) == 0 && len(graph.Nodes) == 0) {
+		return
+	}
+	titleCache := make(map[string]struct{ title, kind string })
+	resolveOne := func(rawURI string) (string, string) {
+		if cached, ok := titleCache[rawURI]; ok {
+			return cached.title, cached.kind
+		}
+		parsed, err := extsdk.ParseURI(rawURI)
+		if err != nil {
+			titleCache[rawURI] = struct{ title, kind string }{}
+			return "", ""
+		}
+		title := ""
+		kind := parsed.Kind
+		switch {
+		case parsed.Kind == "file":
+			title = parsed.ResourceID
+			if idx := strings.LastIndex(title, "/"); idx >= 0 && idx+1 < len(title) {
+				title = title[idx+1:]
+			}
+		case parsed.Kind == "table" && deps.Tables != nil:
+			if tws, tErr := deps.Tables.GetTableWithSchema(ctx, parsed.ResourceID); tErr == nil {
+				title = tws.Table.Name
+			}
+		case parsed.Kind == "project" && deps.Projects != nil:
+			if prj, pErr := deps.Projects.GetProject(ctx, parsed.ResourceID); pErr == nil {
+				title = prj.Name
+			}
+		case parsed.Kind == "meeting" && deps.Meetings != nil:
+			if mt, mErr := deps.Meetings.GetMeeting(ctx, parsed.ResourceID); mErr == nil {
+				title = mt.Title
+			}
+		case parsed.Kind == "conversation" && deps.Conversations != nil:
+			if cv, cErr := deps.Conversations.GetConversation(ctx, parsed.ResourceID); cErr == nil {
+				title = cv.Title
+			}
+		case (parsed.Kind == "approval" || parsed.Kind == "request") && deps.Approvals != nil:
+			if apv, aErr := deps.Approvals.Get(ctx, parsed.ResourceID); aErr == nil && apv.Title != "" {
+				title = apv.Title
+			}
+		}
+		titleCache[rawURI] = struct{ title, kind string }{title: title, kind: kind}
+		return title, kind
+	}
+
+	for i := range graph.Inbound {
+		graph.Inbound[i].FromTitle, graph.Inbound[i].FromKind = resolveOne(graph.Inbound[i].FromURI)
+		graph.Inbound[i].ToTitle, graph.Inbound[i].ToKind = resolveOne(graph.Inbound[i].ToURI)
+	}
+	for i := range graph.Outbound {
+		graph.Outbound[i].FromTitle, graph.Outbound[i].FromKind = resolveOne(graph.Outbound[i].FromURI)
+		graph.Outbound[i].ToTitle, graph.Outbound[i].ToKind = resolveOne(graph.Outbound[i].ToURI)
+	}
+	for i := range graph.Nodes {
+		t, _ := resolveOne(graph.Nodes[i].URI)
+		if t != "" {
+			graph.Nodes[i].Title = t
+		}
+	}
 }
 
 type transcribeMeetingJSONPayload struct {

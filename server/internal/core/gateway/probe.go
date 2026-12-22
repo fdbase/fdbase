@@ -360,6 +360,142 @@ func (s *Store) ProbeModel(ctx context.Context, orgID, providerID, model string)
 	return res, probeErr
 }
 
+// AliasProbeHopResult reports reachability and latency for one hop (primary or fallback) in a logical alias route.
+type AliasProbeHopResult struct {
+	HopIndex     int    `json:"hop_index"`
+	Role         string `json:"role"` // "primary" | "fallback"
+	ProviderID   string `json:"provider_id,omitempty"`
+	ProviderName string `json:"provider_name,omitempty"`
+	Model        string `json:"model"`
+	OK           bool   `json:"ok"`
+	LatencyMS    int64  `json:"latency_ms"`
+	StatusCode   int    `json:"status_code,omitempty"`
+	ErrorCode    string `json:"error_code,omitempty"`
+	Message      string `json:"message,omitempty"`
+}
+
+// ProbeAliasResult reports end-to-end health of a logical alias route across its primary and fallback chain.
+type ProbeAliasResult struct {
+	Alias           string                `json:"alias"`
+	OK              bool                  `json:"ok"`
+	ReachableCount  int                   `json:"reachable_count"`
+	TotalHops       int                   `json:"total_hops"`
+	TotalLatencyMS  int64                 `json:"total_latency_ms"`
+	RoutingStrategy string                `json:"routing_strategy"`
+	Hops            []AliasProbeHopResult `json:"hops"`
+}
+
+// ProbeAlias tests the primary model and every configured fallback hop of a logical model alias.
+func (s *Store) ProbeAlias(ctx context.Context, orgID, aliasName string) (ProbeAliasResult, error) {
+	if s == nil || s.pool == nil {
+		return ProbeAliasResult{}, NewGatewayError(ErrCodeInvalidAPI, "gateway store not initialized")
+	}
+	aliasName = strings.ToLower(strings.TrimSpace(aliasName))
+	if aliasName == "" {
+		return ProbeAliasResult{}, NewGatewayError(ErrCodeInvalidAPI, "alias is required")
+	}
+
+	aliases, err := s.ListAliases(ctx, orgID)
+	if err != nil {
+		return ProbeAliasResult{}, err
+	}
+	var target *ModelAlias
+	for i := range aliases {
+		if strings.EqualFold(aliases[i].Alias, aliasName) {
+			target = &aliases[i]
+			break
+		}
+	}
+	if target == nil {
+		return ProbeAliasResult{}, ErrNotFound
+	}
+
+	providers, _ := s.ListProviders(ctx, orgID)
+	provByID := make(map[string]Provider, len(providers))
+	provBySlug := make(map[string]Provider, len(providers))
+	for _, p := range providers {
+		provByID[p.ID] = p
+		provBySlug[strings.ToLower(strings.TrimSpace(p.Slug))] = p
+	}
+
+	type hopSpec struct {
+		role       string
+		providerID string
+		model      string
+	}
+	specs := []hopSpec{
+		{role: "primary", providerID: target.ProviderID, model: target.UpstreamModel},
+	}
+	for _, fb := range target.FallbackChain {
+		pid := strings.TrimSpace(fb.ProviderID)
+		if pid == "" && strings.TrimSpace(fb.ProviderSlug) != "" {
+			if matched, ok := provBySlug[strings.ToLower(strings.TrimSpace(fb.ProviderSlug))]; ok {
+				pid = matched.ID
+			}
+		}
+		if pid != "" && strings.TrimSpace(fb.Model) != "" {
+			specs = append(specs, hopSpec{role: "fallback", providerID: pid, model: strings.TrimSpace(fb.Model)})
+		}
+	}
+	if len(specs) == 1 && target.FallbackProviderID != nil && target.FallbackModel != nil &&
+		strings.TrimSpace(*target.FallbackProviderID) != "" && strings.TrimSpace(*target.FallbackModel) != "" {
+		specs = append(specs, hopSpec{
+			role:       "fallback",
+			providerID: strings.TrimSpace(*target.FallbackProviderID),
+			model:      strings.TrimSpace(*target.FallbackModel),
+		})
+	}
+
+	started := time.Now()
+	totalCtx, cancel := context.WithTimeout(ctx, 18*time.Second)
+	defer cancel()
+
+	out := ProbeAliasResult{
+		Alias:           target.Alias,
+		RoutingStrategy: target.RoutingStrategy,
+		TotalHops:       len(specs),
+		Hops:            make([]AliasProbeHopResult, 0, len(specs)),
+	}
+
+	for idx, sp := range specs {
+		hop := AliasProbeHopResult{
+			HopIndex:   idx,
+			Role:       sp.role,
+			ProviderID: sp.providerID,
+			Model:      sp.model,
+		}
+		if p, ok := provByID[sp.providerID]; ok {
+			hop.ProviderName = p.Name
+			if hop.ProviderName == "" {
+				hop.ProviderName = p.Slug
+			}
+		}
+		hopCtx, hopCancel := context.WithTimeout(totalCtx, 8*time.Second)
+		probeRes, probeErr := s.ProbeModel(hopCtx, orgID, sp.providerID, sp.model)
+		hopCancel()
+		hop.LatencyMS = probeRes.LatencyMS
+		hop.StatusCode = probeRes.StatusCode
+		hop.ErrorCode = probeRes.ErrorCode
+		if probeErr == nil && probeRes.OK {
+			hop.OK = true
+			hop.Message = probeRes.Message
+			out.ReachableCount++
+		} else {
+			hop.OK = false
+			if probeRes.Message != "" {
+				hop.Message = probeRes.Message
+			} else if probeErr != nil {
+				hop.Message = probeErr.Error()
+			}
+		}
+		out.Hops = append(out.Hops, hop)
+	}
+
+	out.OK = out.ReachableCount > 0
+	out.TotalLatencyMS = time.Since(started).Milliseconds()
+	return out, nil
+}
+
 func pickDefaultProbeModel(p Provider) string {
 	for _, dm := range p.DiscoveredModels {
 		if strings.TrimSpace(dm.ID) != "" {

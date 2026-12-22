@@ -34,9 +34,11 @@ import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { toneToast } from "@/components/ui/toaster";
 import { apiOps, type PersonalAccessTokenItem, useOpsT } from "@/lib/api-ops";
+import { formatRoleLabel } from "@/lib/api-settings-ops";
 import type { AppLocale } from "@/lib/brand";
 import { isFDBaseDesktop } from "@/lib/desktop-bridge";
 import { useI18n } from "@/lib/i18n";
+import { buildTimezoneOptions } from "@/lib/locale-defaults";
 import { type ColorModePreference, useToneColorMode } from "@/lib/theme";
 import { toneCn } from "@/lib/tone-cn";
 import { isImeComposing } from "@/lib/tone-runtime";
@@ -124,6 +126,7 @@ export function AccountSecurityView({
   onUserUpdated,
 }: AccountSecurityViewProps) {
   const { locale, setLocale, toneLocale, t } = useI18n();
+  const isZh = locale === "zh-CN";
   const tOps = useOpsT();
   const { preference: colorMode, setPreference: setColorMode } = useToneColorMode();
   const inDesktop = isFDBaseDesktop();
@@ -133,13 +136,22 @@ export function AccountSecurityView({
     tRef.current = t;
   }, [t]);
 
-  // Profile
+  // Profile & Roaming Timezone
   const savedDisplayName = auth?.user.display_name ?? "";
+  const savedTimezone = auth?.user.timezone || auth?.org.default_timezone || "UTC";
   const [displayNameDraft, setDisplayNameDraft] = useState<string | null>(null);
+  const [timezoneDraft, setTimezoneDraft] = useState<string | null>(null);
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileError, setProfileError] = useState<string | null>(null);
   const displayName = displayNameDraft ?? savedDisplayName;
-  const profileDirty = Boolean(auth && !authDisabled) && displayName.trim() !== savedDisplayName;
+  const userTimezone = timezoneDraft ?? savedTimezone;
+  const timezoneOptions = useMemo(
+    () => buildTimezoneOptions(userTimezone, locale),
+    [locale, userTimezone],
+  );
+  const profileDirty =
+    Boolean(auth && !authDisabled) &&
+    (displayName.trim() !== savedDisplayName || userTimezone !== savedTimezone);
 
   // Password change dialog
   const [ssoOnlyDetected, setSsoOnlyDetected] = useState(false);
@@ -259,8 +271,10 @@ export function AccountSecurityView({
       const res = await api.updateMe({
         display_name: displayName.trim(),
         locale,
+        timezone: userTimezone,
       });
       setDisplayNameDraft(null);
+      setTimezoneDraft(null);
       onUserUpdated?.(res.user);
       toneToast.success(t("account.savedToast"));
     } catch (err) {
@@ -498,7 +512,7 @@ export function AccountSecurityView({
           authDisabled ? (
             <ToneBadge tone="neutral">{t("common.devMode")}</ToneBadge>
           ) : auth ? (
-            <ToneBadge tone="neutral">{auth.user.role}</ToneBadge>
+            <ToneBadge tone="neutral">{formatRoleLabel(auth.user.role, isZh)}</ToneBadge>
           ) : undefined
         }
         footer={
@@ -576,7 +590,7 @@ export function AccountSecurityView({
             </div>
           )}
 
-          <div className="grid gap-4 sm:grid-cols-2">
+          <div className="grid gap-4 sm:grid-cols-3">
             <ToneField label={tOps("ops.settings.appearance.theme")}>
               <ToneSegmentedControl
                 size="sm"
@@ -596,6 +610,25 @@ export function AccountSecurityView({
                 aria-label={tOps("ops.settings.appearance.language")}
               />
             </ToneField>
+
+            {auth && !authDisabled && (
+              <ToneField
+                controlId="account-timezone"
+                label={isZh ? "个人时区" : "Personal Timezone"}
+              >
+                <ToneSelect
+                  id="account-timezone"
+                  size="sm"
+                  value={userTimezone}
+                  onValueChange={(next) => {
+                    setTimezoneDraft(next);
+                    if (profileError) setProfileError(null);
+                  }}
+                  options={timezoneOptions}
+                  aria-label={isZh ? "个人时区" : "Personal Timezone"}
+                />
+              </ToneField>
+            )}
           </div>
         </div>
       </ToneSettingsSection>

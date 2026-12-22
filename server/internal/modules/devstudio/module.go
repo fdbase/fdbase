@@ -62,8 +62,8 @@ func (m *Module) Manifest() *extsdk.Manifest {
 			"zh-CN": "全栈开发平台与生态宿主",
 		},
 		Description: map[string]string{
-			"en":    "Supabase-like full-stack L1/L2/L3 application host with Tone Blocks IR validation, least-privilege PG17 role isolation (fdbase_app_<slug>), immutable releases & 1-second rollback, vetted AI skills, MCP connectors, read-only ERP SQL guard, declarative SQPKG suites, and heterogeneous compute node scheduling.",
-			"zh-CN": "Supabase-like 全栈 L1/L2/L3 应用宿主：Tone Blocks IR 校验、独立最小权限 PG17 角色隔离（fdbase_app_<slug>）、不可变发布与 1 秒回滚、SKILL.md 安检、MCP 连接器、只读 ERP 查询护栏、纯声明式 SQPKG 行业套件及异构算力节点心跳调度。",
+			"en":    "Self-hosted full-stack L1/L2/L3 application host with Tone Blocks IR validation, least-privilege PG17 role isolation (fdbase_app_<slug>), immutable releases & 1-second rollback, vetted AI skills, MCP connectors, read-only ERP SQL guard, declarative SQPKG suites, and heterogeneous compute node scheduling.",
+			"zh-CN": "自托管全栈 L1/L2/L3 应用宿主：Tone Blocks IR 校验、独立最小权限 PG17 角色隔离（fdbase_app_<slug>）、不可变发布与 1 秒回滚、SKILL.md 安检、MCP 连接器、只读 ERP 查询护栏、纯声明式 SQPKG 行业套件及异构算力节点心跳调度。",
 		},
 		License: "Apache-2.0",
 		Runtime: extsdk.RuntimeSpec{

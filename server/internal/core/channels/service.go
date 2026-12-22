@@ -1290,14 +1290,24 @@ func extractBearerOrPluginToken(r *http.Request) string {
 }
 
 // ChannelTestResult summarizes a non-destructive channel connectivity & configuration self-check.
+// ChannelDiagnosticCheck reports a granular sub-check item for channel diagnostics UI.
+type ChannelDiagnosticCheck struct {
+	Key    string `json:"key"`
+	OK     bool   `json:"ok"`
+	Detail string `json:"detail,omitempty"`
+}
+
+// ChannelTestResult reports a non-destructive connectivity / configuration self-check result for a channel.
 type ChannelTestResult struct {
-	OK        bool   `json:"ok"`
-	Status    string `json:"status"`
-	Connected bool   `json:"connected,omitempty"`
-	LatencyMS int64  `json:"latency_ms,omitempty"`
-	Detail    string `json:"detail,omitempty"`
-	Driver    string `json:"driver,omitempty"`
-	Transport string `json:"transport,omitempty"`
+	OK        bool                     `json:"ok"`
+	Status    string                   `json:"status"`
+	Connected bool                     `json:"connected,omitempty"`
+	LatencyMS int64                    `json:"latency_ms,omitempty"`
+	Detail    string                   `json:"detail,omitempty"`
+	Driver    string                   `json:"driver,omitempty"`
+	Transport string                   `json:"transport,omitempty"`
+	CheckedAt time.Time                `json:"checked_at,omitempty"`
+	Checks    []ChannelDiagnosticCheck `json:"checks,omitempty"`
 }
 
 // TestChannel validates stored channel configuration, live Reverse WS connectivity, or builtin driver health.
@@ -1315,19 +1325,42 @@ func (s *Service) TestChannel(ctx context.Context, orgID, id string) (ChannelTes
 		Driver:    ch.Driver,
 		Transport: ch.Transport,
 		LatencyMS: time.Since(started).Milliseconds(),
+		CheckedAt: time.Now().UTC(),
+		Checks:    make([]ChannelDiagnosticCheck, 0, 4),
 	}
+	recordAndReturn := func(r ChannelTestResult) (ChannelTestResult, error) {
+		r.LatencyMS = time.Since(started).Milliseconds()
+		r.CheckedAt = time.Now().UTC()
+		s.store.RecordLastCheck(ch.ID, r)
+		return r, nil
+	}
+
+	res.Checks = append(res.Checks, ChannelDiagnosticCheck{
+		Key:    "enabled",
+		OK:     ch.Enabled,
+		Detail: map[bool]string{true: "Channel is enabled", false: "Channel is disabled"}[ch.Enabled],
+	})
 	if !ch.Enabled {
 		res.OK = false
 		res.Status = "disabled"
 		res.Detail = "Channel is currently disabled"
-		return res, nil
+		return recordAndReturn(res)
 	}
 
 	switch ch.Transport {
 	case TransportReverseWS:
+		res.Checks = append(res.Checks, ChannelDiagnosticCheck{
+			Key:    "credentials",
+			OK:     ch.HasCredentials || ch.HasWebhookSecret,
+			Detail: map[bool]string{true: "Encrypted credentials stored", false: "No credentials stored (optional for custom sidecar)"}[ch.HasCredentials || ch.HasWebhookSecret],
+		})
 		connected := s.hub != nil && s.hub.IsConnected(ch.Slug)
 		res.Connected = connected
-		res.LatencyMS = time.Since(started).Milliseconds()
+		res.Checks = append(res.Checks, ChannelDiagnosticCheck{
+			Key:    "reverse_ws",
+			OK:     connected,
+			Detail: map[bool]string{true: "Reverse WS tunnel active", false: fmt.Sprintf("Awaiting sidecar on /api/v1/channels/plugins/%s/ws", ch.Slug)}[connected],
+		})
 		if connected {
 			res.OK = true
 			res.Status = "connected"
@@ -1337,28 +1370,42 @@ func (s *Service) TestChannel(ctx context.Context, orgID, id string) (ChannelTes
 			res.Status = "waiting_connection"
 			res.Detail = fmt.Sprintf("Waiting for sidecar Reverse WS connection on /api/v1/channels/plugins/%s/ws", ch.Slug)
 		}
-		return res, nil
+		return recordAndReturn(res)
 
 	case TransportWebhook:
+		urlValid := true
 		if strings.TrimSpace(ch.PluginEndpointURL) != "" {
 			parsed, parseErr := url.Parse(strings.TrimSpace(ch.PluginEndpointURL))
 			if parseErr != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || strings.TrimSpace(parsed.Host) == "" {
-				res.OK = false
-				res.Status = "invalid_config"
-				res.Detail = "Invalid plugin_endpoint_url (must be valid http/https URL)"
-				return res, nil
+				urlValid = false
 			}
 		}
+		res.Checks = append(res.Checks, ChannelDiagnosticCheck{
+			Key:    "endpoint_url",
+			OK:     urlValid,
+			Detail: map[bool]string{true: "Endpoint URL syntax valid", false: "Invalid plugin_endpoint_url (must be http/https)"}[urlValid],
+		})
+		if !urlValid {
+			res.OK = false
+			res.Status = "invalid_config"
+			res.Detail = "Invalid plugin_endpoint_url (must be valid http/https URL)"
+			return recordAndReturn(res)
+		}
+		res.Checks = append(res.Checks, ChannelDiagnosticCheck{
+			Key:    "webhook_hmac",
+			OK:     ch.HasWebhookSecret,
+			Detail: map[bool]string{true: "HMAC signing secret configured", false: "Missing HMAC webhook_secret"}[ch.HasWebhookSecret],
+		})
 		if !ch.HasWebhookSecret {
 			res.OK = false
 			res.Status = "missing_secret"
 			res.Detail = "HMAC webhook_secret is required to verify inbound events"
-			return res, nil
+			return recordAndReturn(res)
 		}
 		res.OK = true
 		res.Status = "ready"
 		res.Detail = "Webhook endpoint & HMAC verification configured"
-		return res, nil
+		return recordAndReturn(res)
 
 	default:
 		// Official builtin drivers: validate decrypted credentials schema + live supervised health
@@ -1369,23 +1416,38 @@ func (s *Service) TestChannel(ctx context.Context, orgID, id string) (ChannelTes
 					res.Connected = true
 					res.Status = "running"
 					res.Detail = "Builtin driver running"
-					return res, nil
+					res.Checks = append(res.Checks, ChannelDiagnosticCheck{
+						Key:    "supervisor",
+						OK:     true,
+						Detail: "Supervised builtin driver active",
+					})
+					return recordAndReturn(res)
 				}
 				if h.State == "tripped" {
 					res.OK = false
 					res.Status = "tripped"
 					res.Detail = firstNonEmpty(h.LastPanic, "Builtin driver circuit breaker tripped")
-					return res, nil
+					res.Checks = append(res.Checks, ChannelDiagnosticCheck{
+						Key:    "supervisor",
+						OK:     false,
+						Detail: res.Detail,
+					})
+					return recordAndReturn(res)
 				}
 			}
 		}
 
 		raw := sec.CredentialsRaw
+		res.Checks = append(res.Checks, ChannelDiagnosticCheck{
+			Key:    "credentials",
+			OK:     len(raw) > 0,
+			Detail: map[bool]string{true: "Encrypted credentials decrypted in memory", false: "No encrypted credentials configured"}[len(raw) > 0],
+		})
 		if len(raw) == 0 {
 			res.OK = false
 			res.Status = "missing_credentials"
 			res.Detail = "No encrypted credentials configured for this builtin channel"
-			return res, nil
+			return recordAndReturn(res)
 		}
 		var cfgErr error
 		switch ch.Driver {
@@ -1435,17 +1497,26 @@ func (s *Service) TestChannel(ctx context.Context, orgID, id string) (ChannelTes
 				cfgErr = cfg.Validate()
 			}
 		}
-		res.LatencyMS = time.Since(started).Milliseconds()
+		res.Checks = append(res.Checks, ChannelDiagnosticCheck{
+			Key:    "schema",
+			OK:     cfgErr == nil,
+			Detail: func() string {
+				if cfgErr != nil {
+					return cfgErr.Error()
+				}
+				return "Driver configuration schema validated"
+			}(),
+		})
 		if cfgErr != nil {
 			res.OK = false
 			res.Status = "invalid_config"
 			res.Detail = cfgErr.Error()
-			return res, nil
+			return recordAndReturn(res)
 		}
 		res.OK = true
 		res.Status = "ready"
 		res.Detail = "Builtin driver credentials validated"
-		return res, nil
+		return recordAndReturn(res)
 	}
 }
 

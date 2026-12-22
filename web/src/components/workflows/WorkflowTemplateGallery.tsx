@@ -1,0 +1,216 @@
+import { ArrowRight, Layers, LayoutGrid } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+
+import { ToneBadge } from "@/components/ui/badge";
+import { ToneButton } from "@/components/ui/button";
+import { ToneCard, ToneCardContent } from "@/components/ui/card";
+import { ToneDialog } from "@/components/ui/dialog";
+import { ToneEmptyState } from "@/components/ui/empty-state";
+import { TONE_ICON_STROKE } from "@/components/ui/icons";
+import { ToneSkeleton } from "@/components/ui/skeleton";
+import { useI18n } from "@/lib/i18n";
+import { apiWorkflowsStudio, type WorkflowTemplate } from "@/lib/api-workflows-studio";
+
+import { STEP_TYPE_META, type WorkflowDraft, type WorkflowStepV2 } from "./workflow-types";
+
+export interface WorkflowTemplateGalleryProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onApplyTemplate: (draft: WorkflowDraft) => void;
+}
+
+const CATEGORIES = [
+  { id: "all", zh: "全部模板", en: "All Templates" },
+  { id: "meetings", zh: "会议协同", en: "Meetings" },
+  { id: "tables", zh: "业务表联动", en: "Tables" },
+  { id: "knowledge", zh: "知识入库", en: "Knowledge" },
+  { id: "ops", zh: "巡检与告警", en: "Ops & Alerts" },
+  { id: "webhook", zh: "外部 Webhook", en: "Webhooks" },
+] as const;
+
+export function WorkflowTemplateGallery({
+  open,
+  onOpenChange,
+  onApplyTemplate,
+}: WorkflowTemplateGalleryProps) {
+  const { toneLocale } = useI18n();
+  const isZh = toneLocale === "zh";
+
+  const [templates, setTemplates] = useState<WorkflowTemplate[]>([]);
+  const [fetched, setFetched] = useState(false);
+  const [error, setError] = useState("");
+  const [category, setCategory] = useState<string>("all");
+  const loading = open && !fetched && templates.length === 0;
+
+  useEffect(() => {
+    if (!open || fetched) return;
+    let active = true;
+    apiWorkflowsStudio
+      .listWorkflowTemplates()
+      .then((res) => {
+        if (!active) return;
+        setTemplates(res.items || []);
+        setError("");
+      })
+      .catch((err) => {
+        if (!active) return;
+        setError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (active) setFetched(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [open, fetched]);
+
+  const filtered = useMemo(() => {
+    if (category === "all") return templates;
+    return templates.filter((t) => t.category === category);
+  }, [templates, category]);
+
+  const handleSelect = (tpl: WorkflowTemplate) => {
+    const draft: WorkflowDraft = {
+      name: isZh ? tpl.name_zh : tpl.name_en,
+      description: isZh ? tpl.description_zh : tpl.description_en,
+      trigger_type: tpl.trigger_type,
+      trigger_config: { ...tpl.trigger_config },
+      schedule: tpl.schedule
+        ? { ...tpl.schedule }
+        : {
+            cron_expr: "0 9 * * 1-5",
+            timezone: "Asia/Shanghai",
+            workdays_only: true,
+            holiday_country: "CN",
+            misfire_policy: "skip",
+            enabled: true,
+          },
+      run_as_service_principal: true,
+      dedupe_window_seconds: 0,
+      enabled: true,
+      steps: ((tpl.steps || []) as WorkflowStepV2[]).map((st, idx) => ({
+        ...st,
+        id: st.id || `${st.type}_${idx + 1}`,
+        config: st.config ? { ...st.config } : {},
+      })),
+      sample_trigger_event: tpl.sample_trigger_event || {},
+    };
+    onApplyTemplate(draft);
+    onOpenChange(false);
+  };
+
+  return (
+    <ToneDialog
+      open={open}
+      onClose={() => onOpenChange(false)}
+      maxWidth="xl"
+      locale={toneLocale}
+      title={isZh ? "精选自动流程模板库" : "Curated Workflow Templates"}
+      description={
+        isZh
+          ? "一键套用高频业务自动化蓝图，自带模拟触发数据，可直接进入画布编辑并一键 Dry-Run 试跑。"
+          : "Start from battle-tested automation blueprints with pre-filled sample trigger payloads ready for instant Dry-Run."
+      }
+    >
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {CATEGORIES.map((c) => {
+            const active = category === c.id;
+            return (
+              <ToneButton
+                key={c.id}
+                size="sm"
+                variant={active ? "primary" : "ghost"}
+                onClick={() => setCategory(c.id)}
+              >
+                {isZh ? c.zh : c.en}
+              </ToneButton>
+            );
+          })}
+        </div>
+
+        {loading ? (
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            {[0, 1, 2, 3].map((i) => (
+              <ToneSkeleton key={i} className="h-44 rounded-xl" />
+            ))}
+          </div>
+        ) : error ? (
+          <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive">
+            {error}
+          </div>
+        ) : filtered.length === 0 ? (
+          <ToneEmptyState
+            icon={<Layers className="h-5 w-5" strokeWidth={TONE_ICON_STROKE} />}
+            title={isZh ? "该分类下暂无模板" : "No templates in this category"}
+            description={
+              isZh
+                ? "切换全部分类或直接新建空白流程。"
+                : "Switch to All Templates or start from scratch."
+            }
+          />
+        ) : (
+          <div className="grid max-h-[62vh] grid-cols-1 gap-3 overflow-y-auto pr-1 md:grid-cols-2">
+            {filtered.map((tpl) => (
+              <ToneCard key={tpl.id} className="flex flex-col justify-between">
+                <ToneCardContent className="flex h-full flex-col justify-between gap-3 p-4">
+                  <div className="space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <h4 className="truncate text-sm font-semibold text-foreground">
+                          {isZh ? tpl.name_zh : tpl.name_en}
+                        </h4>
+                        <p className="mt-1 line-clamp-2 text-sm text-muted-foreground">
+                          {isZh ? tpl.description_zh : tpl.description_en}
+                        </p>
+                      </div>
+                      <ToneBadge tone="info" className="shrink-0 uppercase">
+                        {tpl.trigger_type}
+                      </ToneBadge>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1 pt-1">
+                      {(tpl.steps || []).map((st, idx) => {
+                        const meta = STEP_TYPE_META[st.type];
+                        return (
+                          <div
+                            key={`${tpl.id}-s-${idx}`}
+                            className="inline-flex items-center gap-1"
+                          >
+                            <ToneBadge tone={meta?.tone || "neutral"} className="text-xs">
+                              {meta ? (isZh ? meta.labelZh : meta.labelEn) : st.type}
+                            </ToneBadge>
+                            {idx < tpl.steps.length - 1 && (
+                              <ArrowRight className="h-3 w-3 text-muted-foreground" />
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-3">
+                    <div className="flex flex-wrap gap-1">
+                      {(tpl.tags || []).slice(0, 3).map((tag) => (
+                        <span
+                          key={tag}
+                          className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground"
+                        >
+                          #{tag}
+                        </span>
+                      ))}
+                    </div>
+                    <ToneButton size="sm" variant="primary" onClick={() => handleSelect(tpl)}>
+                      <LayoutGrid className="mr-1.5 h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} />
+                      {isZh ? "套用模板" : "Use Template"}
+                    </ToneButton>
+                  </div>
+                </ToneCardContent>
+              </ToneCard>
+            ))}
+          </div>
+        )}
+      </div>
+    </ToneDialog>
+  );
+}

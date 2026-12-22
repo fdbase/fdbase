@@ -316,6 +316,19 @@ func (s *Service) CreateComment(ctx context.Context, in CreateCommentInput) (Com
 	if err != nil {
 		return Comment{}, err
 	}
+	parentID, err := validateUUID("parent_id", in.ParentID, false)
+	if err != nil {
+		return Comment{}, err
+	}
+	if parentID != "" {
+		parent, pErr := s.GetComment(ctx, parentID)
+		if pErr != nil {
+			return Comment{}, pErr
+		}
+		if parent.SpaceID != spaceID {
+			return Comment{}, fmt.Errorf("%w: parent comment belongs to another space", ErrInvalidInput)
+		}
+	}
 
 	mentions := make([]string, 0, len(in.Mentions))
 	seenMentions := make(map[string]struct{}, len(in.Mentions))
@@ -343,45 +356,29 @@ func (s *Service) CreateComment(ctx context.Context, in CreateCommentInput) (Com
 	if authorID != "" {
 		authorParam = authorID
 	}
+	var parentParam any
+	if parentID != "" {
+		parentParam = parentID
+	}
 
-	var out Comment
-	var rawAnchor []byte
-	var scannedAuthor *string
-	var scannedMentions []string
-
+	var insertedID string
 	err = s.pool.QueryRow(ctx, `
-		INSERT INTO comments (org_id, space_id, target_uri, anchor_json, author_id, body, mentions)
-		VALUES ($1::uuid, $2::uuid, $3, $4::jsonb, $5::uuid, $6, $7::uuid[])
-		RETURNING id::text, org_id::text, space_id::text, target_uri, anchor_json,
-		          author_id::text, body, mentions::text[], resolved_at, created_at
-	`, orgID, spaceID, in.TargetURI, anchorBytes, authorParam, body, mentions).Scan(
-		&out.ID,
-		&out.OrgID,
-		&out.SpaceID,
-		&out.TargetURI,
-		&rawAnchor,
-		&scannedAuthor,
-		&out.Body,
-		&scannedMentions,
-		&out.ResolvedAt,
-		&out.CreatedAt,
-	)
+		INSERT INTO comments (org_id, space_id, target_uri, parent_id, anchor_json, author_id, body, mentions)
+		VALUES ($1::uuid, $2::uuid, $3, $4::uuid, $5::jsonb, $6::uuid, $7, $8::uuid[])
+		RETURNING id::text
+	`, orgID, spaceID, in.TargetURI, parentParam, anchorBytes, authorParam, body, mentions).Scan(&insertedID)
 	if err != nil {
 		return Comment{}, mapPGError(err, "create comment")
 	}
 
-	out.AnchorJSON = decodeJSONMap(rawAnchor)
-	if scannedAuthor != nil {
-		out.AuthorID = *scannedAuthor
-	}
-	if scannedMentions == nil {
-		out.Mentions = make([]string, 0)
-	} else {
-		out.Mentions = scannedMentions
+	out, err := s.GetComment(ctx, insertedID)
+	if err != nil {
+		return Comment{}, err
 	}
 
 	s.publishEvent(ctx, EventCommentCreated, out.OrgID, out.SpaceID, out.TargetURI, map[string]any{
 		"comment_id":  out.ID,
+		"parent_id":   out.ParentID,
 		"target_uri":  out.TargetURI,
 		"author_id":   out.AuthorID,
 		"mentions":    out.Mentions,
@@ -411,7 +408,7 @@ func (s *Service) ListCommentsFiltered(ctx context.Context, filter ListCommentsF
 		return nil, err
 	}
 
-	conds := []string{"space_id = $1::uuid"}
+	conds := []string{"c.space_id = $1::uuid"}
 	args := []any{normSpaceID}
 
 	trimmedURI := strings.TrimSpace(filter.TargetURI)
@@ -422,25 +419,31 @@ func (s *Service) ListCommentsFiltered(ctx context.Context, filter ListCommentsF
 		args = append(args, trimmedURI)
 		idx := len(args)
 		if strings.ContainsRune(trimmedURI, '#') {
-			conds = append(conds, fmt.Sprintf("target_uri = $%d", idx))
+			conds = append(conds, fmt.Sprintf("c.target_uri = $%d", idx))
 		} else {
-			conds = append(conds, fmt.Sprintf("(target_uri = $%d OR split_part(target_uri, '#', 1) = $%d)", idx, idx))
+			conds = append(conds, fmt.Sprintf("(c.target_uri = $%d OR split_part(c.target_uri, '#', 1) = $%d)", idx, idx))
 		}
 	}
 	if filter.Resolved != nil {
 		if *filter.Resolved {
-			conds = append(conds, "resolved_at IS NOT NULL")
+			conds = append(conds, "c.resolved_at IS NOT NULL")
 		} else {
-			conds = append(conds, "resolved_at IS NULL")
+			conds = append(conds, "c.resolved_at IS NULL")
 		}
 	}
 
 	q := `
-		SELECT id::text, org_id::text, space_id::text, target_uri, anchor_json,
-		       author_id::text, body, mentions::text[], resolved_at, created_at
-		FROM comments
+		SELECT c.id::text, c.org_id::text, c.space_id::text, COALESCE(sp.slug, ''),
+		       c.target_uri, COALESCE(c.parent_id::text, ''), c.anchor_json,
+		       c.author_id::text,
+		       COALESCE(NULLIF(u.display_name, ''), u.username, ''),
+		       COALESCE(u.username, ''),
+		       c.body, c.mentions::text[], c.resolved_at, c.created_at, c.updated_at
+		FROM comments c
+		LEFT JOIN spaces sp ON sp.id = c.space_id
+		LEFT JOIN users u ON u.id = c.author_id
 		WHERE ` + strings.Join(conds, " AND ") + `
-		ORDER BY created_at ASC, id ASC
+		ORDER BY c.created_at ASC, c.id ASC
 	`
 	rows, err := s.pool.Query(ctx, q, args...)
 	if err != nil {
@@ -459,6 +462,124 @@ func (s *Service) ListCommentsFiltered(ctx context.Context, filter ListCommentsF
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("collab: iterate comments: %w", err)
 	}
+	s.hydrateCommentsMeta(ctx, out)
+	return out, nil
+}
+
+// ListMentionsInbox returns comments in orgID that @mention userID, leveraging idx_comments_org_mentions GIN index.
+func (s *Service) ListMentionsInbox(ctx context.Context, orgID, userID string, onlyOpen bool, limit int) ([]Comment, error) {
+	if s.pool == nil {
+		return nil, ErrDatabaseRequired
+	}
+	normOrgID, err := validateUUID("org_id", orgID, true)
+	if err != nil {
+		return nil, err
+	}
+	normUserID, err := validateUUID("user_id", userID, true)
+	if err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		limit = 30
+	}
+	if limit > 100 {
+		limit = 100
+	}
+
+	conds := []string{
+		"c.org_id = $1::uuid",
+		"c.mentions @> ARRAY[$2::uuid]",
+	}
+	if onlyOpen {
+		conds = append(conds, "c.resolved_at IS NULL")
+	}
+	q := `
+		SELECT c.id::text, c.org_id::text, c.space_id::text, COALESCE(sp.slug, ''),
+		       c.target_uri, COALESCE(c.parent_id::text, ''), c.anchor_json,
+		       c.author_id::text,
+		       COALESCE(NULLIF(u.display_name, ''), u.username, ''),
+		       COALESCE(u.username, ''),
+		       c.body, c.mentions::text[], c.resolved_at, c.created_at, c.updated_at
+		FROM comments c
+		LEFT JOIN spaces sp ON sp.id = c.space_id
+		LEFT JOIN users u ON u.id = c.author_id
+		WHERE ` + strings.Join(conds, " AND ") + `
+		ORDER BY c.created_at DESC, c.id DESC
+		LIMIT $3
+	`
+	rows, err := s.pool.Query(ctx, q, normOrgID, normUserID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("collab: list mentions inbox: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]Comment, 0)
+	for rows.Next() {
+		c, err := scanComment(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("collab: iterate mentions inbox: %w", err)
+	}
+	s.hydrateCommentsMeta(ctx, out)
+	return out, nil
+}
+
+// ListMentionableUsers returns safe directory entries (id, username, display_name) for @mention autocomplete.
+func (s *Service) ListMentionableUsers(ctx context.Context, orgID, query string, limit int) ([]MentionUser, error) {
+	if s.pool == nil {
+		return nil, ErrDatabaseRequired
+	}
+	normOrgID, err := validateUUID("org_id", orgID, true)
+	if err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	q := strings.TrimSpace(query)
+	var rows pgx.Rows
+	if q == "" {
+		rows, err = s.pool.Query(ctx, `
+			SELECT id::text, username, COALESCE(NULLIF(display_name, ''), username)
+			FROM users
+			WHERE org_id = $1::uuid AND status = 'active'
+			ORDER BY COALESCE(NULLIF(display_name, ''), username) ASC
+			LIMIT $2
+		`, normOrgID, limit)
+	} else {
+		like := "%" + q + "%"
+		rows, err = s.pool.Query(ctx, `
+			SELECT id::text, username, COALESCE(NULLIF(display_name, ''), username)
+			FROM users
+			WHERE org_id = $1::uuid AND status = 'active'
+			  AND (username ILIKE $2 OR display_name ILIKE $2)
+			ORDER BY COALESCE(NULLIF(display_name, ''), username) ASC
+			LIMIT $3
+		`, normOrgID, like, limit)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("collab: list mentionable users: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]MentionUser, 0)
+	for rows.Next() {
+		var mu MentionUser
+		if err := rows.Scan(&mu.ID, &mu.Username, &mu.DisplayName); err != nil {
+			return nil, fmt.Errorf("collab: scan mentionable user: %w", err)
+		}
+		out = append(out, mu)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("collab: iterate mentionable users: %w", err)
+	}
 	return out, nil
 }
 
@@ -473,10 +594,16 @@ func (s *Service) GetComment(ctx context.Context, commentID string) (Comment, er
 	}
 
 	row := s.pool.QueryRow(ctx, `
-		SELECT id::text, org_id::text, space_id::text, target_uri, anchor_json,
-		       author_id::text, body, mentions::text[], resolved_at, created_at
-		FROM comments
-		WHERE id = $1::uuid
+		SELECT c.id::text, c.org_id::text, c.space_id::text, COALESCE(sp.slug, ''),
+		       c.target_uri, COALESCE(c.parent_id::text, ''), c.anchor_json,
+		       c.author_id::text,
+		       COALESCE(NULLIF(u.display_name, ''), u.username, ''),
+		       COALESCE(u.username, ''),
+		       c.body, c.mentions::text[], c.resolved_at, c.created_at, c.updated_at
+		FROM comments c
+		LEFT JOIN spaces sp ON sp.id = c.space_id
+		LEFT JOIN users u ON u.id = c.author_id
+		WHERE c.id = $1::uuid
 	`, normID)
 	c, err := scanComment(row)
 	if err != nil {
@@ -485,7 +612,9 @@ func (s *Service) GetComment(ctx context.Context, commentID string) (Comment, er
 		}
 		return Comment{}, err
 	}
-	return c, nil
+	slice := []Comment{c}
+	s.hydrateCommentsMeta(ctx, slice)
+	return slice[0], nil
 }
 
 // ResolveComment marks a comment as resolved (idempotently preserving original resolved_at)
@@ -499,12 +628,7 @@ func (s *Service) ResolveComment(ctx context.Context, commentID string) (Comment
 		return Comment{}, err
 	}
 
-	var c Comment
-	var rawAnchor []byte
-	var author *string
-	var mentions []string
 	var newlyResolved bool
-
 	err = s.pool.QueryRow(ctx, `
 		WITH target AS (
 			SELECT id, (resolved_at IS NULL) AS newly_resolved
@@ -513,39 +637,21 @@ func (s *Service) ResolveComment(ctx context.Context, commentID string) (Comment
 			FOR UPDATE
 		)
 		UPDATE comments cm
-		SET resolved_at = COALESCE(cm.resolved_at, now())
+		SET resolved_at = COALESCE(cm.resolved_at, now()),
+		    updated_at  = now()
 		FROM target
 		WHERE cm.id = target.id
-		RETURNING cm.id::text, cm.org_id::text, cm.space_id::text, cm.target_uri, cm.anchor_json,
-		          cm.author_id::text, cm.body, cm.mentions::text[], cm.resolved_at, cm.created_at,
-		          target.newly_resolved
-	`, normID).Scan(
-		&c.ID,
-		&c.OrgID,
-		&c.SpaceID,
-		&c.TargetURI,
-		&rawAnchor,
-		&author,
-		&c.Body,
-		&mentions,
-		&c.ResolvedAt,
-		&c.CreatedAt,
-		&newlyResolved,
-	)
+		RETURNING target.newly_resolved
+	`, normID).Scan(&newlyResolved)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return Comment{}, ErrNotFound
 		}
 		return Comment{}, fmt.Errorf("collab: resolve comment: %w", err)
 	}
-	c.AnchorJSON = decodeJSONMap(rawAnchor)
-	if author != nil {
-		c.AuthorID = *author
-	}
-	if mentions == nil {
-		c.Mentions = make([]string, 0)
-	} else {
-		c.Mentions = mentions
+	c, err := s.GetComment(ctx, normID)
+	if err != nil {
+		return Comment{}, err
 	}
 
 	if newlyResolved {
@@ -597,20 +703,22 @@ func (s *Service) UpdateComment(ctx context.Context, commentID, actorID string, 
 		}
 	}
 
-	row := s.pool.QueryRow(ctx, `
+	tag, err := s.pool.Exec(ctx, `
 		UPDATE comments
 		SET body = $2,
-		    resolved_at = $3
+		    resolved_at = $3,
+		    updated_at = now()
 		WHERE id = $1::uuid
-		RETURNING id::text, org_id::text, space_id::text, target_uri, anchor_json,
-		          author_id::text, body, mentions::text[], resolved_at, created_at
 	`, normID, body, resolvedAt)
-	updated, err := scanComment(row)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return Comment{}, ErrNotFound
-		}
 		return Comment{}, fmt.Errorf("collab: update comment: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return Comment{}, ErrNotFound
+	}
+	updated, err := s.GetComment(ctx, normID)
+	if err != nil {
+		return Comment{}, err
 	}
 
 	s.publishEvent(ctx, EventCommentUpdated, updated.OrgID, updated.SpaceID, updated.TargetURI, map[string]any{
@@ -832,6 +940,58 @@ type rowScanner interface {
 	Scan(dest ...any) error
 }
 
+func (s *Service) hydrateCommentsMeta(ctx context.Context, comments []Comment) {
+	if len(comments) == 0 || s.pool == nil {
+		return
+	}
+	replyCounts := make(map[string]int)
+	mentionIDSet := make(map[string]struct{})
+	for _, c := range comments {
+		if c.ParentID != "" {
+			replyCounts[c.ParentID]++
+		}
+		for _, mid := range c.Mentions {
+			if _, err := uuid.Parse(mid); err == nil {
+				mentionIDSet[mid] = struct{}{}
+			}
+		}
+	}
+	userByID := make(map[string]MentionUser, len(mentionIDSet))
+	if len(mentionIDSet) > 0 {
+		ids := make([]string, 0, len(mentionIDSet))
+		for id := range mentionIDSet {
+			ids = append(ids, id)
+		}
+		if rows, err := s.pool.Query(ctx, `
+			SELECT id::text, username, COALESCE(NULLIF(display_name, ''), username)
+			FROM users
+			WHERE id = ANY($1::uuid[])
+		`, ids); err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var mu MentionUser
+				if rows.Scan(&mu.ID, &mu.Username, &mu.DisplayName) == nil {
+					userByID[mu.ID] = mu
+				}
+			}
+		}
+	}
+	for i := range comments {
+		if cnt := replyCounts[comments[i].ID]; cnt > 0 {
+			comments[i].ReplyCount = cnt
+		}
+		if len(comments[i].Mentions) > 0 {
+			muList := make([]MentionUser, 0, len(comments[i].Mentions))
+			for _, mid := range comments[i].Mentions {
+				if u, ok := userByID[mid]; ok {
+					muList = append(muList, u)
+				}
+			}
+			comments[i].MentionUsers = muList
+		}
+	}
+}
+
 func scanComment(r rowScanner) (Comment, error) {
 	var c Comment
 	var rawAnchor []byte
@@ -841,13 +1001,18 @@ func scanComment(r rowScanner) (Comment, error) {
 		&c.ID,
 		&c.OrgID,
 		&c.SpaceID,
+		&c.SpaceSlug,
 		&c.TargetURI,
+		&c.ParentID,
 		&rawAnchor,
 		&author,
+		&c.AuthorName,
+		&c.AuthorUsername,
 		&c.Body,
 		&mentions,
 		&c.ResolvedAt,
 		&c.CreatedAt,
+		&c.UpdatedAt,
 	); err != nil {
 		return Comment{}, err
 	}

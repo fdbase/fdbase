@@ -188,6 +188,88 @@ type SessionInfo struct {
 	ClientLabel string    `json:"client_label,omitempty"`
 }
 
+// OrgSessionInfo models an active interactive session across an organization for admin security governance.
+type OrgSessionInfo struct {
+	ID          string    `json:"id"`
+	UserID      string    `json:"user_id"`
+	Username    string    `json:"username"`
+	DisplayName string    `json:"display_name"`
+	Email       string    `json:"email,omitempty"`
+	Role        string    `json:"role"`
+	IPAddr      string    `json:"ip_addr"`
+	UserAgent   string    `json:"user_agent"`
+	CreatedAt   time.Time `json:"created_at"`
+	LastSeenAt  time.Time `json:"last_seen_at"`
+	ExpiresAt   time.Time `json:"expires_at"`
+	Current     bool      `json:"current"`
+	ClientKind  string    `json:"client_kind,omitempty"`
+	ClientLabel string    `json:"client_label,omitempty"`
+}
+
+// APITokenScopeInfo describes a supported scope for Personal Access Tokens.
+type APITokenScopeInfo struct {
+	Scope       string `json:"scope"`
+	Label       string `json:"label"`
+	LabelZh     string `json:"label_zh"`
+	Description string `json:"description"`
+	DescZh      string `json:"description_zh"`
+}
+
+// DefaultAPITokenScopes returns the catalog of supported PAT scopes.
+func DefaultAPITokenScopes() []APITokenScopeInfo {
+	return []APITokenScopeInfo{
+		{
+			Scope:       "read",
+			Label:       "Read Only",
+			LabelZh:     "只读访问",
+			Description: "Read spaces, files, tables, knowledge base, and query endpoints.",
+			DescZh:      "读取空间、文档、业务表、知识库及查询接口。",
+		},
+		{
+			Scope:       "cli",
+			Label:       "CLI & Automation",
+			LabelZh:     "CLI 与自动化",
+			Description: "Use the fdbase CLI, sync spaces, and trigger workspace automation.",
+			DescZh:      "用于 fdbase CLI 命令行同步、空间读写与自动化脚本。",
+		},
+		{
+			Scope:       "mcp",
+			Label:       "MCP Tools",
+			LabelZh:     "MCP 工具接入",
+			Description: "Connect external AI assistants and IDEs via Model Context Protocol.",
+			DescZh:      "允许外部 AI 助手或 IDE 通过 MCP 协议调用工具与资源。",
+		},
+		{
+			Scope:       "write",
+			Label:       "Workspace Write",
+			LabelZh:     "空间写入",
+			Description: "Create and update workspace files, tables, projects, and meetings.",
+			DescZh:      "创建或更新工作空间文件、业务表、项目与会议记录。",
+		},
+		{
+			Scope:       "*",
+			Label:       "Full Access",
+			LabelZh:     "完全访问",
+			Description: "Full API access within your account permissions (excluding cookie-only admin mutations).",
+			DescZh:      "拥有当前账号权限范围内的全部 API 访问权（不含仅限 Cookie 的高危管理操作）。",
+		},
+	}
+}
+
+// OIDCDiscoveryTestResult reports live OIDC discovery and JWKS reachability diagnostics.
+type OIDCDiscoveryTestResult struct {
+	OK                    bool   `json:"ok"`
+	LatencyMS             int64  `json:"latency_ms"`
+	Issuer                string `json:"issuer,omitempty"`
+	AuthorizationEndpoint string `json:"authorization_endpoint,omitempty"`
+	TokenEndpoint         string `json:"token_endpoint,omitempty"`
+	JWKSURI               string `json:"jwks_uri,omitempty"`
+	UserInfoEndpoint      string `json:"userinfo_endpoint,omitempty"`
+	JWKSKeyCount          int    `json:"jwks_key_count"`
+	PKCES256Supported     bool   `json:"pkce_s256_supported"`
+	Error                 string `json:"error,omitempty"`
+}
+
 // ChangePasswordInput holds parameters for self-service password change.
 type ChangePasswordInput struct {
 	CurrentPassword      string `json:"current_password"`

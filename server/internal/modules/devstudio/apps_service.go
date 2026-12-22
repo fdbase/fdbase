@@ -93,6 +93,14 @@ func (s *Service) LogHub() *LogHub {
 	return s.logHub
 }
 
+// Vault exposes the configured platform crypto.Vault for sibling composition inside server routes.
+func (s *Service) Vault() *crypto.Vault {
+	if s == nil {
+		return nil
+	}
+	return s.vault
+}
+
 // RegisterAppInput defines parameters for registering an L1/L2/L3 application.
 type RegisterAppInput struct {
 	OrgID         string         `json:"org_id"`
@@ -354,7 +362,48 @@ func (s *Service) ListApps(ctx context.Context, filter ListAppsFilter) ([]App, e
 	return out, nil
 }
 
-// PublishRelease appends an immutable versioned release to `apps.releases_json`
+// DeleteApp removes a hosted application owned by orgID and best-effort cleans up its local L2 artifacts directory.
+func (s *Service) DeleteApp(ctx context.Context, orgID, idOrSlug string) error {
+	if s == nil || s.pool == nil {
+		return ErrDatabaseRequired
+	}
+	app, err := s.GetApp(ctx, orgID, idOrSlug)
+	if err != nil {
+		return err
+	}
+	tag, err := s.pool.Exec(ctx, `DELETE FROM apps WHERE id = $1::uuid AND org_id = $2::uuid`, app.ID, app.OrgID)
+	if err != nil {
+		return fmt.Errorf("devstudio: delete app: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	if s.artifactsDir != "" && app.Slug != "" {
+		if absRoot, aErr := filepath.Abs(s.artifactsDir); aErr == nil {
+			appDir := filepath.Join(absRoot, app.Slug)
+			if isStrictSubpath(absRoot, appDir) {
+				_ = os.RemoveAll(appDir)
+			}
+		}
+	}
+	s.emitEvent(ctx, "ext.dev-studio.app.deleted", app.OrgID, app.SpaceID,
+		fmt.Sprintf("fdb://org/ext:dev-studio/app/%s", app.Slug),
+		map[string]any{"app_id": app.ID, "slug": app.Slug})
+	return nil
+}
+
+// ListAppReleases returns an app's immutable release history ordered newest first.
+func (s *Service) ListAppReleases(ctx context.Context, orgID, idOrSlug string) (string, []AppRelease, error) {
+	app, err := s.GetApp(ctx, orgID, idOrSlug)
+	if err != nil {
+		return "", nil, err
+	}
+	out := make([]AppRelease, len(app.Releases))
+	for i := range app.Releases {
+		out[len(app.Releases)-1-i] = app.Releases[i]
+	}
+	return app.ActiveReleaseVersion, out, nil
+}
 // and atomically switches `active_release_version` to the new version.
 func (s *Service) PublishRelease(ctx context.Context, appID, version string, artifactPayload map[string]any) (*App, error) {
 	if s == nil || s.pool == nil {

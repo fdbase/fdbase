@@ -1,0 +1,275 @@
+import { CheckCircle2, FlaskConical, Play, SkipForward, XCircle } from "lucide-react";
+import { useMemo, useState } from "react";
+
+import { api } from "@/api";
+import { ToneAlert } from "@/components/ui/alert";
+import { ToneBadge } from "@/components/ui/badge";
+import { ToneButton } from "@/components/ui/button";
+import { ToneDialog } from "@/components/ui/dialog";
+import { TONE_ICON_STROKE } from "@/components/ui/icons";
+import { ToneLabel } from "@/components/ui/label";
+import { ToneTextarea } from "@/components/ui/textarea";
+import { toneToast } from "@/components/ui/toaster";
+import { useI18n } from "@/lib/i18n";
+import { apiWorkflowsStudio, type WorkflowRunDetailV2 } from "@/lib/api-workflows-studio";
+
+import { STEP_TYPE_META, type WorkflowDraft } from "./workflow-types";
+
+export interface WorkflowDryRunModalProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  spaceSlug: string;
+  workflowId?: string;
+  workflowName: string;
+  draft?: WorkflowDraft;
+  initialPayload?: Record<string, unknown>;
+  onRunCompleted?: () => void;
+}
+
+export function WorkflowDryRunModal({
+  open,
+  onOpenChange,
+  spaceSlug,
+  workflowId,
+  workflowName,
+  draft,
+  initialPayload,
+  onRunCompleted,
+}: WorkflowDryRunModalProps) {
+  const { toneLocale } = useI18n();
+  const isZh = toneLocale === "zh";
+
+  const defaultSeedText = useMemo(() => {
+    const seed = initialPayload ||
+      draft?.sample_trigger_event || { title: "Sample Run", priority: "high" };
+    return JSON.stringify(seed, null, 2);
+  }, [initialPayload, draft?.sample_trigger_event]);
+
+  const [payloadDraft, setPayloadDraft] = useState<string | null>(null);
+  const payloadText = payloadDraft ?? defaultSeedText;
+  const [parseErr, setParseErr] = useState("");
+  const [runningMode, setRunningMode] = useState<"dry" | "real" | null>(null);
+  const [result, setResult] = useState<WorkflowRunDetailV2 | null>(null);
+
+  const handleClose = () => {
+    setPayloadDraft(null);
+    setParseErr("");
+    setResult(null);
+    onOpenChange(false);
+  };
+
+  const parsePayload = (): Record<string, unknown> | null => {
+    try {
+      const parsed = JSON.parse(payloadText || "{}");
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        setParseErr(isZh ? "触发数据必须是 JSON 对象" : "Trigger payload must be a JSON object");
+        return null;
+      }
+      setParseErr("");
+      return parsed as Record<string, unknown>;
+    } catch (err) {
+      setParseErr(err instanceof Error ? err.message : "Invalid JSON");
+      return null;
+    }
+  };
+
+  const handleDryRun = async () => {
+    const payload = parsePayload();
+    if (!payload) return;
+    setRunningMode("dry");
+    try {
+      let run: WorkflowRunDetailV2;
+      if (draft) {
+        run = await apiWorkflowsStudio.dryRunWorkflowDraft(spaceSlug, {
+          name: draft.name || workflowName || "Draft",
+          trigger_type: draft.trigger_type,
+          trigger_config: draft.trigger_config,
+          steps: draft.steps,
+          trigger_event: payload,
+        });
+      } else if (workflowId) {
+        run = await apiWorkflowsStudio.dryRunWorkflow(workflowId, {
+          trigger_event: payload,
+        });
+      } else {
+        throw new Error("Missing workflow or draft");
+      }
+      setResult(run);
+      onRunCompleted?.();
+      toneToast.success(
+        isZh ? "模拟试跑完成（零外部副作用）" : "Dry-run completed with 0 side effects",
+      );
+    } catch (err) {
+      toneToast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRunningMode(null);
+    }
+  };
+
+  const handleRealRun = async () => {
+    if (!workflowId) return;
+    const payload = parsePayload();
+    if (!payload) return;
+    setRunningMode("real");
+    try {
+      const run = await api.triggerWorkflow(workflowId, payload);
+      setResult(run as unknown as WorkflowRunDetailV2);
+      onRunCompleted?.();
+      toneToast.success(isZh ? "真实执行已触发" : "Real workflow execution triggered");
+    } catch (err) {
+      toneToast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRunningMode(null);
+    }
+  };
+
+  const nodes = result?.nodes || result?.node_runs || [];
+
+  return (
+    <ToneDialog
+      open={open}
+      onClose={handleClose}
+      maxWidth="lg"
+      locale={toneLocale}
+      title={
+        isZh
+          ? `试跑与调试：${workflowName || "未命名流程"}`
+          : `Test & Dry-Run: ${workflowName || "Untitled Workflow"}`
+      }
+      description={
+        isZh
+          ? "Dry-Run 模拟模式会真实渲染变量与条件分支，绝不发送外部通知、Webhook 或写入业务表。"
+          : "Dry-Run evaluates templates and condition branches faithfully without sending webhooks, notifications, or mutating tables."
+      }
+    >
+      <div className="space-y-4">
+        <div className="space-y-1.5">
+          <ToneLabel>
+            {isZh ? "模拟触发载荷 (trigger_event JSON)" : "Mock Trigger Event (JSON)"}
+          </ToneLabel>
+          <ToneTextarea
+            rows={6}
+            value={payloadText}
+            onChange={(e) => {
+              setPayloadDraft(e.target.value);
+              setParseErr("");
+            }}
+            className="font-mono text-xs"
+          />
+          {parseErr && <p className="text-sm text-destructive">{parseErr}</p>}
+        </div>
+
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <ToneButton variant="primary" onClick={handleDryRun} disabled={runningMode !== null}>
+            <FlaskConical className="mr-1.5 h-4 w-4" strokeWidth={TONE_ICON_STROKE} />
+            {runningMode === "dry"
+              ? isZh
+                ? "模拟中..."
+                : "Simulating..."
+              : isZh
+                ? "一键 Dry-Run 模拟（零副作用）"
+                : "Run Dry-Run (0 Side Effects)"}
+          </ToneButton>
+          {workflowId && !draft && (
+            <ToneButton variant="secondary" onClick={handleRealRun} disabled={runningMode !== null}>
+              <Play className="mr-1.5 h-4 w-4" strokeWidth={TONE_ICON_STROKE} />
+              {runningMode === "real"
+                ? isZh
+                  ? "执行中..."
+                  : "Running..."
+                : isZh
+                  ? "执行真实试跑"
+                  : "Run Live"}
+            </ToneButton>
+          )}
+        </div>
+
+        {result && (
+          <div className="space-y-3 border-t border-border pt-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <ToneBadge
+                  tone={
+                    result.status === "succeeded"
+                      ? "success"
+                      : result.status === "failed"
+                        ? "destructive"
+                        : "warning"
+                  }
+                >
+                  {result.status}
+                </ToneBadge>
+                {result.is_dry_run && <ToneBadge tone="info">DRY-RUN</ToneBadge>}
+                <span className="font-mono text-xs text-muted-foreground">{result.id}</span>
+              </div>
+              <span className="text-xs text-muted-foreground tone-tabular">
+                {nodes.length} {isZh ? "步轨迹" : "steps traced"}
+              </span>
+            </div>
+
+            {result.error && (
+              <ToneAlert tone="destructive" title={isZh ? "执行报错" : "Execution Error"}>
+                {result.error}
+              </ToneAlert>
+            )}
+
+            <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
+              {nodes.map((node, idx) => {
+                const meta = STEP_TYPE_META[node.step_type];
+                const isSkipped = node.status === "skipped";
+                const isFailed = node.status === "failed";
+                return (
+                  <div
+                    key={node.id || `${idx}`}
+                    className="rounded-lg border border-border/80 bg-muted/15 p-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        {isFailed ? (
+                          <XCircle className="h-4 w-4 text-destructive" />
+                        ) : isSkipped ? (
+                          <SkipForward className="h-4 w-4 text-muted-foreground" />
+                        ) : (
+                          <CheckCircle2 className="h-4 w-4 text-[var(--tone-success-ink)]" />
+                        )}
+                        <span className="text-xs font-semibold text-foreground">
+                          #{node.step_index + 1}{" "}
+                          {meta ? (isZh ? meta.labelZh : meta.labelEn) : node.step_type}
+                        </span>
+                      </div>
+                      <ToneBadge
+                        tone={isFailed ? "destructive" : isSkipped ? "neutral" : "success"}
+                        className="text-xs"
+                      >
+                        {node.status}
+                      </ToneBadge>
+                    </div>
+                    {node.error && <p className="mt-1.5 text-sm text-destructive">{node.error}</p>}
+                    <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <div>
+                        <p className="mb-1 text-sm font-medium text-muted-foreground">
+                          {isZh ? "解析后输入" : "Resolved Input"}
+                        </p>
+                        <pre className="max-h-28 overflow-auto rounded border border-border/60 bg-background p-2 font-mono text-xs text-muted-foreground">
+                          {JSON.stringify(node.input_json ?? node.input ?? {}, null, 2)}
+                        </pre>
+                      </div>
+                      <div>
+                        <p className="mb-1 text-sm font-medium text-muted-foreground">
+                          {isZh ? "模拟输出 / 副作用预览" : "Simulated Output / Preview"}
+                        </p>
+                        <pre className="max-h-28 overflow-auto rounded border border-border/60 bg-background p-2 font-mono text-xs text-foreground">
+                          {JSON.stringify(node.output_json ?? node.output ?? {}, null, 2)}
+                        </pre>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+    </ToneDialog>
+  );
+}

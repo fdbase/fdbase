@@ -655,6 +655,82 @@ func executeL3HealthProbe(ctx context.Context, customProbe HealthProbeFunc, prob
 	return errors.New("L3 health check requires a reachable staging_url or app upstream_url")
 }
 
+// L3HealthProbeResult reports the outcome of a non-destructive L3 health diagnostic probe.
+type L3HealthProbeResult struct {
+	AppID           string    `json:"app_id"`
+	Slug            string    `json:"slug"`
+	TargetURL       string    `json:"target_url"`
+	HealthcheckPath string    `json:"healthcheck_path"`
+	Healthy         bool      `json:"healthy"`
+	StatusCode      int       `json:"status_code,omitempty"`
+	LatencyMS       int64     `json:"latency_ms"`
+	ActiveSlot      string    `json:"active_slot,omitempty"`
+	ActiveVersion   string    `json:"active_version,omitempty"`
+	Error           string    `json:"error,omitempty"`
+	CheckedAt       time.Time `json:"checked_at"`
+}
+
+// ProbeL3Health performs a read-only readiness probe against an L3 app's staging or upstream URL without deploying.
+func (s *Service) ProbeL3Health(ctx context.Context, orgID, appID, stagingURL, healthPath string) (*L3HealthProbeResult, error) {
+	if s == nil || s.pool == nil {
+		return nil, ErrDatabaseRequired
+	}
+	app, err := s.GetApp(ctx, orgID, appID)
+	if err != nil {
+		return nil, err
+	}
+	hp := strings.TrimSpace(healthPath)
+	if hp == "" {
+		hp = "/healthz"
+	}
+	if !strings.HasPrefix(hp, "/") {
+		hp = "/" + hp
+	}
+	target := buildL3ProbeTarget(stagingURL, app.UpstreamURL, hp)
+	now := time.Now().UTC()
+	res := &L3HealthProbeResult{
+		AppID:           app.ID,
+		Slug:            app.Slug,
+		TargetURL:       target,
+		HealthcheckPath: hp,
+		ActiveSlot:      resolveActiveL3Slot(app),
+		ActiveVersion:   app.ActiveReleaseVersion,
+		CheckedAt:       now,
+	}
+	if !strings.HasPrefix(target, "http://") && !strings.HasPrefix(target, "https://") {
+		res.Healthy = false
+		res.Error = "L3 health probe requires a configured upstream_url or staging_url"
+		return res, nil
+	}
+	start := time.Now()
+	probeCtx, cancel := context.WithTimeout(ctx, defaultL3ProbeTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, target, nil)
+	if err != nil {
+		res.Error = err.Error()
+		res.LatencyMS = time.Since(start).Milliseconds()
+		return res, nil
+	}
+	client := &http.Client{Timeout: defaultL3ProbeTimeout}
+	resp, err := client.Do(req)
+	res.LatencyMS = time.Since(start).Milliseconds()
+	if err != nil {
+		res.Error = err.Error()
+		return res, nil
+	}
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+	}()
+	res.StatusCode = resp.StatusCode
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		res.Healthy = true
+	} else {
+		res.Error = fmt.Sprintf("HTTP %d", resp.StatusCode)
+	}
+	return res, nil
+}
+
 func displayOrNone(v string) string {
 	if strings.TrimSpace(v) == "" {
 		return "none"

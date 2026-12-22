@@ -1,12 +1,13 @@
 import {
   ArrowUpRight,
-  Blocks,
   Box,
+  History,
   LayoutGrid,
   Plus,
   RefreshCw,
   RotateCcw,
   Terminal,
+  Trash2,
   Upload,
 } from "lucide-react";
 import {
@@ -25,29 +26,23 @@ import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCard } from "@/components/ui/card";
+import { ToneConfirmDialog } from "@/components/ui/confirm-dialog";
 import { ToneDialog } from "@/components/ui/dialog";
 import { ToneEmptyState } from "@/components/ui/empty-state";
 import { ToneField } from "@/components/ui/field";
 import { ToneSlideToConfirm } from "@/components/ui/glass";
-import { TONE_ICON_STROKE, ToneStatusIcon } from "@/components/ui/icons";
+import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { ToneListCell } from "@/components/ui/list-cell";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneSpinner } from "@/components/ui/spinner";
-import {
-  ToneTable,
-  ToneTableBody,
-  ToneTableCell,
-  ToneTableHead,
-  ToneTableHeader,
-  ToneTableRow,
-} from "@/components/ui/table";
 import { type ToneTabItem, ToneTabs } from "@/components/ui/tabs";
 import { ToneTextarea } from "@/components/ui/textarea";
 import { toneToast } from "@/components/ui/toaster";
 import { ToneTooltip } from "@/components/ui/tooltip";
 import { useDataT } from "@/lib/api-data";
 import { useOpsT } from "@/lib/api-ops";
+import { apiWorkflowsStudio, type AppReleaseItem } from "@/lib/api-workflows-studio";
 import { useI18n } from "@/lib/i18n";
 import type { TranslationKey } from "@/lib/locales/zh-CN";
 import { buildFdbUri, type FdbNavigateHandler } from "@/lib/navigation";
@@ -56,7 +51,6 @@ import type {
   DevAppItem,
   DevAppKind,
   ERPConnectorItem,
-  ExtensionSummary,
   MCPServerItem,
   SkillItem,
   SpaceSummary,
@@ -75,6 +69,15 @@ const LazyDevStudioL2L3Drawer = lazy(() =>
 const LazyL1BlockComposer = lazy(() =>
   import("./dev-studio/L1BlockComposer").then((mod) => ({ default: mod.L1BlockComposer })),
 );
+const LazyApiKeysTab = lazy(() =>
+  import("./dev-studio/ApiKeysTab").then((mod) => ({ default: mod.ApiKeysTab })),
+);
+const LazyApiMcpPlaygroundTab = lazy(() =>
+  import("./dev-studio/ApiMcpPlaygroundTab").then((mod) => ({ default: mod.ApiMcpPlaygroundTab })),
+);
+const LazyWebhooksTab = lazy(() =>
+  import("./dev-studio/WebhooksTab").then((mod) => ({ default: mod.WebhooksTab })),
+);
 
 export interface DevStudioViewProps {
   spaces: SpaceSummary[];
@@ -85,7 +88,15 @@ export interface DevStudioViewProps {
   initialTargetId?: string;
 }
 
-type StudioTab = "plugins" | "apps" | "skills_mcp" | "erp_compute" | "sqpkg";
+type StudioTab =
+  | "access"
+  | "playground"
+  | "webhooks"
+  | "plugins"
+  | "apps"
+  | "skills_mcp"
+  | "erp_compute"
+  | "sqpkg";
 
 function nextSemver(current?: string): string {
   const clean = (current || "v1.0.0").trim();
@@ -93,17 +104,6 @@ function nextSemver(current?: string): string {
   if (!match) return "v1.1.0";
   const prefix = clean.startsWith("v") ? "v" : "";
   return `${prefix}${match[1]}.${Number(match[2]) + 1}.0`;
-}
-
-function extensionHealthOk(ext: ExtensionSummary): boolean {
-  if (!ext.health) return true;
-  if (typeof ext.health === "string") {
-    const lower = ext.health.toLowerCase();
-    return lower === "ok" || lower === "healthy" || lower === "ready" || lower === "";
-  }
-  if (ext.health.healthy === false) return false;
-  const st = (ext.health.status || "").toLowerCase();
-  return st === "ok" || st === "healthy" || st === "ready" || st === "";
 }
 
 function appKindLabelKey(kind: DevAppKind): TranslationKey {
@@ -168,9 +168,11 @@ export function DevStudioView({
   initialTargetId,
 }: DevStudioViewProps) {
   const { toneLocale, t } = useI18n();
+  const isZh = toneLocale === "zh";
   const tOps = useOpsT();
   const tData = useDataT();
   const [tab, setTab] = useState<StudioTab>(initialTargetId ? "apps" : "plugins");
+  const [playgroundServerId, setPlaygroundServerId] = useState<string | undefined>(undefined);
   const [dismissedTargetId, setDismissedTargetId] = useState<string | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
   const [drawerSyncTick, setDrawerSyncTick] = useState(0);
@@ -179,12 +181,16 @@ export function DevStudioView({
   const loading = loadedTick !== refreshTick;
 
   // Data state
-  const [extensions, setExtensions] = useState<ExtensionSummary[]>([]);
   const [apps, setApps] = useState<DevAppItem[]>([]);
   const [skills, setSkills] = useState<SkillItem[]>([]);
   const [mcpServers, setMcpServers] = useState<MCPServerItem[]>([]);
   const [erpConnectors, setErpConnectors] = useState<ERPConnectorItem[]>([]);
   const [computeNodes, setComputeNodes] = useState<ComputeNodeItem[]>([]);
+  const [deleteAppTarget, setDeleteAppTarget] = useState<DevAppItem | null>(null);
+  const [deletingApp, setDeletingApp] = useState(false);
+  const [releasesTarget, setReleasesTarget] = useState<DevAppItem | null>(null);
+  const [releasesList, setReleasesList] = useState<AppReleaseItem[]>([]);
+  const [releasesLoading, setReleasesLoading] = useState(false);
 
   // App dialogs & workbench drawer
   const [appDialogOpen, setAppDialogOpen] = useState(false);
@@ -235,22 +241,20 @@ export function DevStudioView({
     let active = true;
     const tick = refreshTick;
     Promise.allSettled([
-      api.listExtensions(),
       api.listApps(),
       api.listSkills(),
       api.listMCPServers(),
       api.listERPConnectors(),
       api.listComputeNodes(),
     ])
-      .then(([extRes, appRes, skillRes, mcpRes, erpRes, nodeRes]) => {
+      .then(([appRes, skillRes, mcpRes, erpRes, nodeRes]) => {
         if (!active) return;
-        if (extRes.status === "fulfilled") setExtensions(extRes.value);
         if (appRes.status === "fulfilled") setApps(appRes.value);
         if (skillRes.status === "fulfilled") setSkills(skillRes.value);
         if (mcpRes.status === "fulfilled") setMcpServers(mcpRes.value);
         if (erpRes.status === "fulfilled") setErpConnectors(erpRes.value);
         if (nodeRes.status === "fulfilled") setComputeNodes(nodeRes.value);
-        const firstRejected = [extRes, appRes, skillRes, mcpRes, erpRes, nodeRes].find(
+        const firstRejected = [appRes, skillRes, mcpRes, erpRes, nodeRes].find(
           (r): r is PromiseRejectedResult => r.status === "rejected",
         );
         if (firstRejected) {
@@ -274,13 +278,65 @@ export function DevStudioView({
   const tabOptions = useMemo<ReadonlyArray<ToneTabItem<StudioTab>>>(
     () => [
       { value: "plugins", label: tData("ext.center.tabTitle") },
+      { value: "access", label: isZh ? "API 密钥" : "API Keys" },
+      { value: "playground", label: isZh ? "API & MCP 调试台" : "Playground" },
+      { value: "webhooks", label: "Webhooks" },
       { value: "apps", label: t("devStudio.tab.apps") },
       { value: "skills_mcp", label: t("devStudio.tab.skillsMcp") },
       { value: "erp_compute", label: t("devStudio.tab.erpCompute") },
       { value: "sqpkg", label: t("devStudio.tab.sqpkg") },
     ],
-    [t, tData],
+    [t, tData, isZh],
   );
+
+  async function openReleasesModal(app: DevAppItem) {
+    setReleasesTarget(app);
+    setReleasesList([]);
+    setReleasesLoading(true);
+    try {
+      const res = await apiWorkflowsStudio.listAppReleases(app.id);
+      setReleasesList(res.items || []);
+    } catch (err) {
+      toneToast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setReleasesLoading(false);
+    }
+  }
+
+  async function handleRollbackToVersion(app: DevAppItem, targetVersion: string) {
+    setRollingBackId(app.id);
+    try {
+      await api.rollbackApp(app.id, { target_version: targetVersion });
+      toneToast.success(
+        isZh
+          ? `已回滚「${app.name}」至 ${targetVersion}`
+          : `Rolled back "${app.name}" to ${targetVersion}`,
+      );
+      setReleasesTarget(null);
+      triggerReload();
+    } catch (err) {
+      toneToast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRollingBackId(null);
+    }
+  }
+
+  async function handleDeleteApp() {
+    if (!deleteAppTarget || deletingApp) return;
+    setDeletingApp(true);
+    try {
+      await apiWorkflowsStudio.deleteApp(deleteAppTarget.id);
+      toneToast.success(
+        isZh ? `已删除应用「${deleteAppTarget.name}」` : `Deleted app "${deleteAppTarget.name}"`,
+      );
+      setDeleteAppTarget(null);
+      triggerReload();
+    } catch (err) {
+      toneToast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDeletingApp(false);
+    }
+  }
 
   const appKindOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
     () => [
@@ -488,14 +544,18 @@ export function DevStudioView({
         }
       />
 
-      <ToneTabs
-        aria-label={t("nav.devStudio")}
-        size="sm"
-        items={tabOptions}
-        value={tab}
-        onChange={setTab}
-        locale={toneLocale}
-      />
+      <div className="-mx-1 overflow-x-auto px-1 pb-1">
+        <div className="min-w-max">
+          <ToneTabs
+            aria-label={t("nav.devStudio")}
+            size="sm"
+            items={tabOptions}
+            value={tab}
+            onChange={setTab}
+            locale={toneLocale}
+          />
+        </div>
+      </div>
 
       {error && (
         <ToneAlert
@@ -510,6 +570,45 @@ export function DevStudioView({
         >
           {error}
         </ToneAlert>
+      )}
+
+      {/* TAB: API Keys & PAT */}
+      {tab === "access" && (
+        <Suspense
+          fallback={
+            <div className="flex min-h-[160px] items-center justify-center">
+              <ToneSpinner size="sm" label={t("common.loading")} />
+            </div>
+          }
+        >
+          <LazyApiKeysTab />
+        </Suspense>
+      )}
+
+      {/* TAB: Live API & MCP Playground */}
+      {tab === "playground" && (
+        <Suspense
+          fallback={
+            <div className="flex min-h-[160px] items-center justify-center">
+              <ToneSpinner size="sm" label={t("common.loading")} />
+            </div>
+          }
+        >
+          <LazyApiMcpPlaygroundTab mcpServers={mcpServers} initialServerId={playgroundServerId} />
+        </Suspense>
+      )}
+
+      {/* TAB: Outbound Webhooks & Delivery Audit */}
+      {tab === "webhooks" && (
+        <Suspense
+          fallback={
+            <div className="flex min-h-[160px] items-center justify-center">
+              <ToneSpinner size="sm" label={t("common.loading")} />
+            </div>
+          }
+        >
+          <LazyWebhooksTab />
+        </Suspense>
       )}
 
       {/* TAB 0: Unified Plugin Center (fdbase.ext/v1) */}
@@ -550,7 +649,11 @@ export function DevStudioView({
                 compact
                 illustration="empty"
                 title={t("devStudio.apps.emptyTitle")}
-                description={t("devStudio.apps.emptyDesc")}
+                description={
+                  isZh
+                    ? "点击右上角「新建应用」，或在下方 L1 积木画布自由编排后一键保存为应用。"
+                    : "Click New App above, or compose Tone Blocks in the L1 canvas below and save as an app."
+                }
               />
             ) : (
               <ToneCard className="overflow-hidden">
@@ -592,6 +695,14 @@ export function DevStudioView({
                                 {tOps("ops.devStudio.apps.draftBadge")}
                               </ToneBadge>
                             )}
+                            {(app as DevAppItem & { isolation_mode?: string }).isolation_mode &&
+                              (app as DevAppItem & { isolation_mode?: string }).isolation_mode !==
+                                "none" && (
+                                <ToneBadge tone="info" className="font-mono text-xs">
+                                  PG:
+                                  {(app as DevAppItem & { isolation_mode?: string }).isolation_mode}
+                                </ToneBadge>
+                              )}
                             <span className="text-[length:var(--tone-text-xs)] font-normal text-[var(--tone-ink-muted)]">
                               {t(appKindLabelKey(app.kind))}
                             </span>
@@ -661,6 +772,18 @@ export function DevStudioView({
                               />
                               {t("devStudio.apps.publishBtn")}
                             </ToneButton>
+                            <ToneButton
+                              variant="ghost"
+                              size="xs"
+                              onClick={() => void openReleasesModal(app)}
+                            >
+                              <History
+                                className="h-3.5 w-3.5"
+                                strokeWidth={TONE_ICON_STROKE}
+                                absoluteStrokeWidth
+                              />
+                              {isZh ? "版本历史" : "Releases"}
+                            </ToneButton>
                             <ToneTooltip
                               content={
                                 canRollback
@@ -685,6 +808,18 @@ export function DevStudioView({
                                 </ToneButton>
                               </span>
                             </ToneTooltip>
+                            <ToneButton
+                              variant="ghost"
+                              size="xs"
+                              onClick={() => setDeleteAppTarget(app)}
+                              aria-label={isZh ? "删除应用" : "Delete App"}
+                            >
+                              <Trash2
+                                className="h-3.5 w-3.5 text-destructive"
+                                strokeWidth={TONE_ICON_STROKE}
+                                absoluteStrokeWidth
+                              />
+                            </ToneButton>
                           </span>
                         }
                       />
@@ -724,75 +859,6 @@ export function DevStudioView({
               onExitEditing={() => setEditingL1App(null)}
             />
           </Suspense>
-
-          {/* Open Extensions Registry (Compact Flat Strip) */}
-          <section className="space-y-3 border-t border-[var(--tone-border)] pt-5">
-            <div className="flex items-center justify-between gap-3">
-              <h2 className="flex items-center gap-2 text-[length:var(--tone-text-base)] font-semibold tracking-[var(--tone-tracking-heading)] text-[var(--tone-ink)]">
-                <Blocks
-                  className="h-4 w-4 text-[var(--tone-ink-secondary)]"
-                  strokeWidth={TONE_ICON_STROKE}
-                  absoluteStrokeWidth
-                />
-                {t("devStudio.extensions.title")}
-              </h2>
-              <span className="tone-tabular text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
-                {extensions.length}
-              </span>
-            </div>
-
-            {loading && extensions.length === 0 ? (
-              <div className="flex min-h-[80px] items-center justify-center">
-                <ToneSpinner size="sm" label={t("common.loading")} />
-              </div>
-            ) : extensions.length === 0 ? (
-              <p className="text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
-                {t("devStudio.extensions.empty")}
-              </p>
-            ) : (
-              <ToneTable density="compact">
-                <ToneTableHeader>
-                  <ToneTableRow>
-                    <ToneTableHead>{t("devStudio.extensions.colSlug")}</ToneTableHead>
-                    <ToneTableHead>{t("devStudio.apps.dialog.version")}</ToneTableHead>
-                    <ToneTableHead>{t("devStudio.extensions.colSlots")}</ToneTableHead>
-                    <ToneTableHead className="text-right">
-                      {t("devStudio.extensions.colStatus")}
-                    </ToneTableHead>
-                  </ToneTableRow>
-                </ToneTableHeader>
-                <ToneTableBody>
-                  {extensions.map((ext) => {
-                    const healthy = extensionHealthOk(ext);
-                    return (
-                      <ToneTableRow key={ext.slug}>
-                        <ToneTableCell className="font-mono font-semibold text-[var(--tone-ink)]">
-                          {ext.slug}
-                        </ToneTableCell>
-                        <ToneTableCell className="tone-tabular font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                          {ext.version || "v1.0.0"}
-                          {ext.tier ? ` · ${ext.tier}` : ""}
-                        </ToneTableCell>
-                        <ToneTableCell className="font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                          {ext.slots.length > 0 ? ext.slots.slice(0, 3).join(", ") : "—"}
-                        </ToneTableCell>
-                        <ToneTableCell className="text-right">
-                          <span className="inline-flex items-center gap-1.5">
-                            <ToneStatusIcon tone={healthy ? "success" : "warning"} size={13} />
-                            <ToneBadge tone={healthy ? "neutral" : "warning"}>
-                              {healthy
-                                ? t("devStudio.extensions.healthy")
-                                : t("devStudio.extensions.degraded")}
-                            </ToneBadge>
-                          </span>
-                        </ToneTableCell>
-                      </ToneTableRow>
-                    );
-                  })}
-                </ToneTableBody>
-              </ToneTable>
-            )}
-          </section>
         </div>
       )}
 
@@ -803,6 +869,10 @@ export function DevStudioView({
           mcpServers={mcpServers}
           onSkillsChange={setSkills}
           onMcpServersChange={setMcpServers}
+          onTestInPlayground={(serverId) => {
+            setPlaygroundServerId(serverId);
+            setTab("playground");
+          }}
         />
       )}
 
@@ -1044,6 +1114,95 @@ export function DevStudioView({
           />
         </div>
       </ToneDialog>
+      {/* Release History & Arbitrary-Version Rollback Dialog */}
+      <ToneDialog
+        open={releasesTarget !== null}
+        onClose={() => setReleasesTarget(null)}
+        title={
+          releasesTarget
+            ? isZh
+              ? `版本历史与回滚 · ${releasesTarget.name}`
+              : `Release History · ${releasesTarget.name}`
+            : ""
+        }
+        maxWidth="md"
+        locale={toneLocale}
+        footer={
+          <ToneButton variant="secondary" size="sm" onClick={() => setReleasesTarget(null)}>
+            {t("common.close")}
+          </ToneButton>
+        }
+      >
+        {releasesLoading ? (
+          <div className="flex min-h-[120px] items-center justify-center">
+            <ToneSpinner size="sm" />
+          </div>
+        ) : releasesList.length === 0 ? (
+          <p className="py-6 text-center text-sm text-muted-foreground">
+            {isZh ? "尚未发布任何版本快照。" : "No published releases yet."}
+          </p>
+        ) : (
+          <div className="max-h-80 space-y-2 overflow-y-auto pr-1">
+            {releasesList.map((rel) => {
+              const isActive = rel.version === releasesTarget?.current_version;
+              return (
+                <div
+                  key={rel.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/80 bg-muted/15 p-3"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-xs font-semibold text-foreground">
+                        {rel.version}
+                      </span>
+                      <ToneBadge tone={isActive ? "success" : "neutral"} className="text-xs">
+                        {isActive ? (isZh ? "当前线上" : "Active") : rel.status}
+                      </ToneBadge>
+                    </div>
+                    {rel.notes && <p className="text-sm text-muted-foreground">{rel.notes}</p>}
+                    <p className="font-mono text-sm text-muted-foreground tone-tabular">
+                      {new Date(rel.created_at).toLocaleString()}
+                      {rel.artifact_sha256 ? ` · sha256:${rel.artifact_sha256.slice(0, 12)}` : ""}
+                    </p>
+                  </div>
+                  {!isActive && releasesTarget && (
+                    <ToneButton
+                      size="xs"
+                      variant="secondary"
+                      loading={rollingBackId === releasesTarget.id}
+                      onClick={() => void handleRollbackToVersion(releasesTarget, rel.version)}
+                    >
+                      <RotateCcw className="mr-1 h-3 w-3" />
+                      {isZh ? "切回此版本" : "Rollback"}
+                    </ToneButton>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </ToneDialog>
+
+      {/* Delete App Confirm Dialog */}
+      <ToneConfirmDialog
+        open={Boolean(deleteAppTarget)}
+        onClose={() => setDeleteAppTarget(null)}
+        title={isZh ? "确认删除应用？" : "Delete App?"}
+        message={
+          deleteAppTarget
+            ? isZh
+              ? `将永久删除应用「${deleteAppTarget.name}」(${deleteAppTarget.slug}) 及其版本元数据。`
+              : `Permanently delete "${deleteAppTarget.name}" (${deleteAppTarget.slug}) and its release metadata.`
+            : ""
+        }
+        confirmLabel={
+          deletingApp ? (isZh ? "删除中..." : "Deleting...") : isZh ? "确认删除" : "Delete"
+        }
+        destructive
+        loading={deletingApp}
+        locale={toneLocale}
+        onConfirm={handleDeleteApp}
+      />
     </div>
   );
 }

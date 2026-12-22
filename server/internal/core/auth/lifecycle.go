@@ -574,6 +574,118 @@ func (s *Service) RevokeOtherSessions(ctx context.Context, userID, currentSessio
 	return int(tag.RowsAffected()), nil
 }
 
+// ListOrgSessions returns active interactive sessions across orgID, optionally filtered by userIDFilter.
+// Never exposes token_hash or raw session tokens.
+func (s *Service) ListOrgSessions(ctx context.Context, orgID, userIDFilter, currentSessionID string, limit int) ([]OrgSessionInfo, error) {
+	if _, err := uuid.Parse(strings.TrimSpace(orgID)); err != nil {
+		return nil, fmt.Errorf("%w: invalid org_id", ErrInvalidInput)
+	}
+	userIDFilter = strings.TrimSpace(userIDFilter)
+	if userIDFilter != "" {
+		if _, err := uuid.Parse(userIDFilter); err != nil {
+			return nil, fmt.Errorf("%w: invalid user_id", ErrInvalidInput)
+		}
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 100
+	}
+	now := s.now()
+
+	var (
+		rows pgx.Rows
+		err  error
+	)
+	if userIDFilter != "" {
+		rows, err = s.pool.Query(ctx, `
+			SELECT
+				s.id::text, u.id::text, u.username, u.display_name, COALESCE(u.email, ''), u.role,
+				COALESCE(host(s.ip_addr), ''), COALESCE(s.user_agent, ''),
+				s.created_at, s.last_seen_at, s.expires_at
+			FROM auth_sessions s
+			JOIN users u ON u.id = s.user_id
+			WHERE u.org_id = $1::uuid
+			  AND u.id = $2::uuid
+			  AND s.revoked_at IS NULL
+			  AND s.expires_at > $3
+			ORDER BY s.last_seen_at DESC
+			LIMIT $4
+		`, orgID, userIDFilter, now, limit)
+	} else {
+		rows, err = s.pool.Query(ctx, `
+			SELECT
+				s.id::text, u.id::text, u.username, u.display_name, COALESCE(u.email, ''), u.role,
+				COALESCE(host(s.ip_addr), ''), COALESCE(s.user_agent, ''),
+				s.created_at, s.last_seen_at, s.expires_at
+			FROM auth_sessions s
+			JOIN users u ON u.id = s.user_id
+			WHERE u.org_id = $1::uuid
+			  AND s.revoked_at IS NULL
+			  AND s.expires_at > $2
+			ORDER BY s.last_seen_at DESC
+			LIMIT $3
+		`, orgID, now, limit)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("auth: list org sessions: %w", err)
+	}
+	defer rows.Close()
+
+	items := make([]OrgSessionInfo, 0)
+	for rows.Next() {
+		var si OrgSessionInfo
+		if err := rows.Scan(
+			&si.ID, &si.UserID, &si.Username, &si.DisplayName, &si.Email, &si.Role,
+			&si.IPAddr, &si.UserAgent, &si.CreatedAt, &si.LastSeenAt, &si.ExpiresAt,
+		); err != nil {
+			return nil, fmt.Errorf("auth: scan org session: %w", err)
+		}
+		si.Current = currentSessionID != "" && si.ID == currentSessionID
+		si.ClientKind, si.ClientLabel = summarizeUserAgent(si.UserAgent)
+		items = append(items, si)
+	}
+	return items, rows.Err()
+}
+
+// AdminRevokeAllUserSessions revokes all active interactive sessions for targetUserID within actor's organization.
+// Admin cannot revoke an owner's sessions.
+func (s *Service) AdminRevokeAllUserSessions(ctx context.Context, actor User, targetUserID string) (int, error) {
+	if actor.Status != StatusActive {
+		return 0, ErrUserDisabled
+	}
+	if actor.Role != RoleOwner && actor.Role != RoleAdmin {
+		return 0, fmt.Errorf("%w: only owner or admin may revoke user sessions", ErrForbidden)
+	}
+	if _, err := uuid.Parse(targetUserID); err != nil {
+		return 0, fmt.Errorf("%w: invalid target user_id", ErrInvalidInput)
+	}
+
+	var targetOrgID, targetRole string
+	if err := s.pool.QueryRow(ctx, `
+		SELECT org_id::text, role FROM users WHERE id = $1
+	`, targetUserID).Scan(&targetOrgID, &targetRole); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return 0, ErrNotFound
+		}
+		return 0, fmt.Errorf("auth: lookup target user for session revoke: %w", err)
+	}
+	if targetOrgID != actor.OrgID {
+		return 0, ErrForbidden
+	}
+	if targetRole == RoleOwner && actor.Role != RoleOwner {
+		return 0, fmt.Errorf("%w: admin cannot revoke owner sessions", ErrForbidden)
+	}
+
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE auth_sessions
+		SET revoked_at = $2
+		WHERE user_id = $1 AND revoked_at IS NULL
+	`, targetUserID, s.now())
+	if err != nil {
+		return 0, fmt.Errorf("auth: revoke all user sessions: %w", err)
+	}
+	return int(tag.RowsAffected()), nil
+}
+
 // CreateSessionForUser validates that userID is active and mints a fresh interactive auth_sessions row.
 func (s *Service) CreateSessionForUser(ctx context.Context, userID, ip, userAgent string) (LoginResult, error) {
 	if _, err := uuid.Parse(userID); err != nil {

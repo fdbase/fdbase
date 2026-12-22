@@ -37,6 +37,7 @@ import {
   ToneToolbarSeparator,
 } from "@/components/ui/toolbar";
 import { useOpsT } from "@/lib/api-ops";
+import { apiWorkflowsStudio, type ProbeL3HealthResult } from "@/lib/api-workflows-studio";
 import { useI18n } from "@/lib/i18n";
 import { toneCn } from "@/lib/tone-cn";
 import type {
@@ -463,6 +464,109 @@ function DevStudioL2L3WorkbenchBody({
   const [deployingL3, setDeployingL3] = useState(false);
   const [l3Error, setL3Error] = useState<string | null>(null);
   const [l3Result, setL3Result] = useState<L3DeployResult | null>(null);
+  const [probingL3, setProbingL3] = useState(false);
+  const [l3ProbeResult, setL3ProbeResult] = useState<ProbeL3HealthResult | null>(null);
+
+  async function handleProbeL3() {
+    setProbingL3(true);
+    setL3Error(null);
+    try {
+      const res = await apiWorkflowsStudio.probeL3Health(appId);
+      setL3ProbeResult(res);
+      if (res.healthy) {
+        toneToast.success(
+          toneLocale === "zh"
+            ? `探活正常：HTTP ${res.status_code} (${res.latency_ms}ms)`
+            : `Healthy: HTTP ${res.status_code} (${res.latency_ms}ms)`,
+        );
+      } else {
+        toneToast.error(res.error || `HTTP ${res.status_code}`);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setL3Error(msg);
+      toneToast.error(msg);
+    } finally {
+      setProbingL3(false);
+    }
+  }
+
+  function applyL2Starter(kind: "dashboard" | "form" | "widget") {
+    userEditedSourceRef.current = true;
+    const safeTitle = (app.name || app.slug).replace(/[<>&"]/g, "");
+    if (kind === "dashboard") {
+      setEntryHtml(`<main class="dash">
+  <header><h1>${safeTitle}</h1><span class="pill">Live Metrics</span></header>
+  <section class="kpis">
+    <div class="kpi"><small>Active Tasks</small><strong id="kpi-1">24</strong></div>
+    <div class="kpi"><small>Completion Rate</small><strong id="kpi-2">92.4%</strong></div>
+    <div class="kpi"><small>SLA Latency</small><strong id="kpi-3">140ms</strong></div>
+  </section>
+  <button id="refresh-btn" type="button">Refresh Sample</button>
+</main>`);
+      setScriptJs(`const btn = document.getElementById("refresh-btn");
+if (btn) {
+  btn.addEventListener("click", () => {
+    const el = document.getElementById("kpi-1");
+    if (el) el.textContent = String(20 + Math.floor(Math.random() * 15));
+  });
+}`);
+      setStylesCss(`body{margin:0;padding:20px;font-family:system-ui,sans-serif;background:#fafaf9;color:#111827}
+header{display:flex;align-items:center;justify-content:space-between;margin-bottom:16px}
+.pill{font-size:12px;padding:3px 8px;border-radius:999px;background:#e0f2fe;color:#0369a1}
+.kpis{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:16px}
+.kpi{background:#fff;border:1px solid #e5e7eb;border-radius:10px;padding:12px}
+.kpi small{display:block;color:#6b7280;font-size:12px}
+.kpi strong{font-size:22px;font-variant-numeric:tabular-nums}
+button{padding:8px 14px;border-radius:8px;border:1px solid #111827;background:#111827;color:#fff;cursor:pointer}`);
+    } else if (kind === "form") {
+      setEntryHtml(`<main class="form-wrap">
+  <h1>${safeTitle}</h1>
+  <form id="intake-form">
+    <label>Title <input name="title" required placeholder="Request title" /></label>
+    <label>Priority <select name="priority"><option>normal</option><option>high</option></select></label>
+    <button type="submit">Submit Entry</button>
+  </form>
+  <pre id="out"></pre>
+</main>`);
+      setScriptJs(`const form = document.getElementById("intake-form");
+const out = document.getElementById("out");
+if (form && out) {
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const data = Object.fromEntries(new FormData(form).entries());
+    out.textContent = JSON.stringify({ submitted_at: new Date().toISOString(), ...data }, null, 2);
+  });
+}`);
+      setStylesCss(`body{margin:0;padding:20px;font-family:system-ui,sans-serif;background:#fafaf9}
+form{display:grid;gap:12px;max-width:420px}
+label{display:grid;gap:4px;font-size:13px;font-weight:500}
+input,select{padding:8px;border:1px solid #d1d5db;border-radius:8px}
+button{padding:9px 14px;border:none;border-radius:8px;background:#111827;color:#fff;cursor:pointer}`);
+    } else {
+      setEntryHtml(`<main class="widget">
+  <h1>${safeTitle}</h1>
+  <p>Zero-dependency interactive AI companion widget inside CSP sandbox.</p>
+  <textarea id="prompt" rows="3" placeholder="Enter note to analyze..."></textarea>
+  <button id="run" type="button">Analyze Text</button>
+  <div id="result" class="card"></div>
+</main>`);
+      setScriptJs(`const btn = document.getElementById("run");
+if (btn) {
+  btn.addEventListener("click", () => {
+    const txt = (document.getElementById("prompt")?.value || "").trim();
+    const words = txt ? txt.split(/\\s+/).length : 0;
+    const res = document.getElementById("result");
+    if (res) res.textContent = "Characters: " + txt.length + " | Words: " + words;
+  });
+}`);
+      setStylesCss(`body{margin:0;padding:20px;font-family:system-ui,sans-serif;background:#fafaf9}
+textarea{width:100%;padding:10px;border:1px solid #d1d5db;border-radius:8px;box-sizing:border-box}
+button{margin-top:8px;padding:8px 14px;border:none;border-radius:8px;background:#111827;color:#fff;cursor:pointer}
+.card{margin-top:12px;padding:12px;background:#fff;border:1px solid #e5e7eb;border-radius:8px;font-size:13px}`);
+    }
+    toneToast.success(toneLocale === "zh" ? "已加载 L2 样板模板" : "Loaded L2 starter template");
+  }
 
   // Logs state
   const [logs, setLogs] = useState<DeployLogEntry[]>([]);
@@ -505,7 +609,7 @@ function DevStudioL2L3WorkbenchBody({
     };
   }, [appId, logRefreshTick]);
 
-  const shouldStream = streamEnabled && mode === "l3" && typeof EventSource !== "undefined";
+  const shouldStream = streamEnabled && typeof EventSource !== "undefined";
 
   useEffect(() => {
     if (!shouldStream) return;
@@ -837,6 +941,22 @@ function DevStudioL2L3WorkbenchBody({
             </ToneField>
           </div>
 
+          {/* L2 Quick Starter Templates */}
+          <div className="flex flex-wrap items-center gap-1.5 rounded-[var(--tone-radius-md)] border border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)] px-3 py-2 text-xs">
+            <span className="font-medium text-[var(--tone-ink-secondary)]">
+              {toneLocale === "zh" ? "快速起手模板：" : "Starter Templates:"}
+            </span>
+            <ToneButton variant="ghost" size="xs" onClick={() => applyL2Starter("dashboard")}>
+              {toneLocale === "zh" ? "数据看板" : "Dashboard"}
+            </ToneButton>
+            <ToneButton variant="ghost" size="xs" onClick={() => applyL2Starter("form")}>
+              {toneLocale === "zh" ? "表单收集器" : "Form Collector"}
+            </ToneButton>
+            <ToneButton variant="ghost" size="xs" onClick={() => applyL2Starter("widget")}>
+              {toneLocale === "zh" ? "AI 伴随微件" : "AI Widget"}
+            </ToneButton>
+          </div>
+
           {/* Single Tabbed Code Editor */}
           <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1109,16 +1229,45 @@ function DevStudioL2L3WorkbenchBody({
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <ToneButton
-              variant="primary"
-              size="sm"
-              loading={deployingL3}
-              disabled={!l3Version.trim()}
-              onClick={() => void handleDeployL3()}
-            >
-              <Rocket className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-              {deployingL3 ? t("devStudio.l3.deploying") : t("devStudio.l3.deployBtn")}
-            </ToneButton>
+            <div className="flex flex-wrap items-center gap-2">
+              <ToneButton
+                variant="primary"
+                size="sm"
+                loading={deployingL3}
+                disabled={!l3Version.trim()}
+                onClick={() => void handleDeployL3()}
+              >
+                <Rocket
+                  className="h-3.5 w-3.5"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+                {deployingL3 ? t("devStudio.l3.deploying") : t("devStudio.l3.deployBtn")}
+              </ToneButton>
+              <ToneButton
+                variant="secondary"
+                size="sm"
+                loading={probingL3}
+                onClick={() => void handleProbeL3()}
+              >
+                <Activity
+                  className="h-3.5 w-3.5"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+                {toneLocale === "zh" ? "无损探活 (Probe)" : "Probe Health"}
+              </ToneButton>
+            </div>
+
+            {l3ProbeResult && (
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                <ToneBadge tone={l3ProbeResult.healthy ? "success" : "destructive"}>
+                  {l3ProbeResult.healthy
+                    ? `HTTP ${l3ProbeResult.status_code} · ${l3ProbeResult.latency_ms}ms`
+                    : l3ProbeResult.error || `HTTP ${l3ProbeResult.status_code}`}
+                </ToneBadge>
+              </div>
+            )}
 
             {l3Result && (
               <div className="flex flex-wrap items-center gap-2">

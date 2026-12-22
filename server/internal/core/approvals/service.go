@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"net/netip"
+	"sort"
 	"strings"
 	"time"
 
@@ -199,6 +200,7 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (ApprovalRequest, 
 	}
 
 	s.publishApprovalEvent(ctx, EventApprovalCreated, req)
+	enrichApprovalRequest(&req, s.now())
 	return req, nil
 }
 
@@ -310,6 +312,7 @@ func (s *Service) Decide(ctx context.Context, id, actor, decision, note string) 
 	}
 
 	s.publishApprovalEvent(ctx, EventApprovalDecided, req)
+	enrichApprovalRequest(&req, s.now())
 	return req, nil
 }
 
@@ -400,6 +403,7 @@ func (s *Service) Cancel(ctx context.Context, id, actor string) (ApprovalRequest
 	}
 
 	s.publishApprovalEvent(ctx, EventApprovalDecided, req)
+	enrichApprovalRequest(&req, s.now())
 	return req, nil
 }
 
@@ -500,16 +504,21 @@ func (s *Service) Get(ctx context.Context, id string) (ApprovalRequest, error) {
 			a.id::text, a.org_id::text, a.space_id::text, COALESCE(s.slug, ''),
 			COALESCE(a.conversation_id::text, ''), COALESCE(a.run_id::text, ''),
 			a.kind, a.status, a.context_summary, a.payload, a.im_message_ref,
-			COALESCE(a.requested_by::text, ''), COALESCE(a.decided_by::text, ''),
+			COALESCE(a.requested_by::text, ''),
+			COALESCE(NULLIF(ru.display_name, ''), ru.username, ''),
+			COALESCE(a.decided_by::text, ''),
+			COALESCE(NULLIF(du.display_name, ''), du.username, ''),
 			a.decision_note, a.decided_at, a.expires_at, a.created_at, a.updated_at
 		FROM approval_requests a
 		LEFT JOIN spaces s ON s.id = a.space_id
+		LEFT JOIN users ru ON ru.id = a.requested_by
+		LEFT JOIN users du ON du.id = a.decided_by
 		WHERE a.id = $1::uuid
 	`, id).Scan(
 		&req.ID, &req.OrgID, &req.SpaceID, &req.SpaceSlug,
 		&req.ConversationID, &req.RunID,
 		&req.Kind, &req.Status, &req.ContextSummary, &req.Payload, &req.IMMessageRef,
-		&req.RequestedBy, &req.DecidedBy,
+		&req.RequestedBy, &req.RequestedByName, &req.DecidedBy, &req.DecidedByName,
 		&req.DecisionNote, &req.DecidedAt, &req.ExpiresAt, &req.CreatedAt, &req.UpdatedAt,
 	)
 	if err != nil {
@@ -518,54 +527,102 @@ func (s *Service) Get(ctx context.Context, id string) (ApprovalRequest, error) {
 		}
 		return ApprovalRequest{}, fmt.Errorf("approvals: get approval_request: %w", err)
 	}
+	enrichApprovalRequest(&req, s.now())
 	return req, nil
 }
 
 // List queries approval requests matching filter. Empty results always return a non-nil []ApprovalRequest{}.
 func (s *Service) List(ctx context.Context, filter ListFilter) ([]ApprovalRequest, error) {
+	items, _, _, err := s.ListWithMeta(ctx, filter)
+	return items, err
+}
+
+// ListWithMeta queries approval requests with enriched requester/decider names, unified risk level,
+// SLA countdown metadata, total count, and status breakdown counts.
+func (s *Service) ListWithMeta(ctx context.Context, filter ListFilter) ([]ApprovalRequest, int64, ApprovalCounts, error) {
 	if s == nil || s.pool == nil {
-		return nil, fmt.Errorf("%w: database pool is not configured", ErrInvalidInput)
+		return nil, 0, ApprovalCounts{}, fmt.Errorf("%w: database pool is not configured", ErrInvalidInput)
 	}
 
-	conds := make([]string, 0, 6)
-	args := make([]any, 0, 8)
-	addCond := func(expr string, val any) {
-		args = append(args, val)
-		conds = append(conds, fmt.Sprintf(expr, len(args)))
+	baseConds := make([]string, 0, 6)
+	baseArgs := make([]any, 0, 7)
+	addBaseCond := func(expr string, val any) {
+		baseArgs = append(baseArgs, val)
+		baseConds = append(baseConds, fmt.Sprintf(expr, len(baseArgs)))
 	}
 
 	if orgID := strings.TrimSpace(filter.OrgID); orgID != "" {
 		if _, err := uuid.Parse(orgID); err != nil {
-			return nil, fmt.Errorf("%w: invalid org_id %q", ErrInvalidInput, orgID)
+			return nil, 0, ApprovalCounts{}, fmt.Errorf("%w: invalid org_id %q", ErrInvalidInput, orgID)
 		}
-		addCond("a.org_id = $%d::uuid", orgID)
+		addBaseCond("a.org_id = $%d::uuid", orgID)
 	}
 	if spaceID := strings.TrimSpace(filter.SpaceID); spaceID != "" {
 		if _, err := uuid.Parse(spaceID); err != nil {
-			return nil, fmt.Errorf("%w: invalid space_id %q", ErrInvalidInput, spaceID)
+			return nil, 0, ApprovalCounts{}, fmt.Errorf("%w: invalid space_id %q", ErrInvalidInput, spaceID)
 		}
-		addCond("a.space_id = $%d::uuid", spaceID)
+		addBaseCond("a.space_id = $%d::uuid", spaceID)
 	}
 	if spaceSlug := strings.TrimSpace(filter.SpaceSlug); spaceSlug != "" {
-		addCond("s.slug = $%d", spaceSlug)
-	}
-	if status := strings.TrimSpace(filter.Status); status != "" {
-		if !IsValidStatus(status) {
-			return nil, fmt.Errorf("%w: invalid status %q", ErrInvalidInput, status)
-		}
-		addCond("a.status = $%d", status)
+		addBaseCond("s.slug = $%d", spaceSlug)
 	}
 	if kind := strings.TrimSpace(filter.Kind); kind != "" {
 		if !IsValidKind(kind) {
-			return nil, fmt.Errorf("%w: invalid kind %q", ErrInvalidInput, kind)
+			return nil, 0, ApprovalCounts{}, fmt.Errorf("%w: invalid kind %q", ErrInvalidInput, kind)
 		}
-		addCond("a.kind = $%d", kind)
+		addBaseCond("a.kind = $%d", kind)
 	}
 	if runID := strings.TrimSpace(filter.RunID); runID != "" {
 		if _, err := uuid.Parse(runID); err != nil {
-			return nil, fmt.Errorf("%w: invalid run_id %q", ErrInvalidInput, runID)
+			return nil, 0, ApprovalCounts{}, fmt.Errorf("%w: invalid run_id %q", ErrInvalidInput, runID)
 		}
-		addCond("a.run_id = $%d::uuid", runID)
+		addBaseCond("a.run_id = $%d::uuid", runID)
+	}
+	if q := strings.TrimSpace(filter.Query); q != "" {
+		like := "%" + q + "%"
+		baseArgs = append(baseArgs, like)
+		idx := len(baseArgs)
+		baseConds = append(baseConds, fmt.Sprintf(
+			"(a.context_summary::text ILIKE $%d OR a.decision_note ILIKE $%d OR a.kind ILIKE $%d OR COALESCE(s.slug, '') ILIKE $%d OR COALESCE(ru.display_name, '') ILIKE $%d OR COALESCE(ru.username, '') ILIKE $%d)",
+			idx, idx, idx, idx, idx, idx,
+		))
+	}
+
+	var counts ApprovalCounts
+	var countQB strings.Builder
+	countQB.WriteString(`
+		SELECT
+			COALESCE(SUM(CASE WHEN a.status = 'pending' THEN 1 ELSE 0 END), 0)::bigint,
+			COALESCE(SUM(CASE WHEN a.status = 'approved' THEN 1 ELSE 0 END), 0)::bigint,
+			COALESCE(SUM(CASE WHEN a.status = 'rejected' THEN 1 ELSE 0 END), 0)::bigint,
+			COALESCE(SUM(CASE WHEN a.status = 'expired' THEN 1 ELSE 0 END), 0)::bigint,
+			COALESCE(SUM(CASE WHEN a.status = 'cancelled' THEN 1 ELSE 0 END), 0)::bigint,
+			COUNT(*)::bigint,
+			COALESCE(SUM(CASE WHEN a.status = 'pending' AND a.expires_at IS NOT NULL AND a.expires_at > now() AND a.expires_at <= now() + interval '24 hours' THEN 1 ELSE 0 END), 0)::bigint,
+			COALESCE(SUM(CASE WHEN a.status = 'pending' AND a.expires_at IS NOT NULL AND a.expires_at <= now() THEN 1 ELSE 0 END), 0)::bigint
+		FROM approval_requests a
+		LEFT JOIN spaces s ON s.id = a.space_id
+		LEFT JOIN users ru ON ru.id = a.requested_by
+	`)
+	if len(baseConds) > 0 {
+		countQB.WriteString(" WHERE ")
+		countQB.WriteString(strings.Join(baseConds, " AND "))
+	}
+	if err := s.pool.QueryRow(ctx, countQB.String(), baseArgs...).Scan(
+		&counts.Pending, &counts.Approved, &counts.Rejected, &counts.Expired, &counts.Cancelled,
+		&counts.Total, &counts.ExpiringSoon, &counts.Overdue,
+	); err != nil {
+		return nil, 0, ApprovalCounts{}, fmt.Errorf("approvals: count approval_requests: %w", err)
+	}
+
+	conds := append([]string(nil), baseConds...)
+	args := append([]any(nil), baseArgs...)
+	if status := strings.TrimSpace(filter.Status); status != "" {
+		if !IsValidStatus(status) {
+			return nil, 0, ApprovalCounts{}, fmt.Errorf("%w: invalid status %q", ErrInvalidInput, status)
+		}
+		args = append(args, status)
+		conds = append(conds, fmt.Sprintf("a.status = $%d", len(args)))
 	}
 
 	limit := filter.Limit
@@ -580,33 +637,50 @@ func (s *Service) List(ctx context.Context, filter ListFilter) ([]ApprovalReques
 		offset = 0
 	}
 
+	riskFilter := strings.ToLower(strings.TrimSpace(filter.Risk))
+	sortMode := strings.ToLower(strings.TrimSpace(filter.Sort))
+	needMemoryPostProcess := riskFilter != "" || sortMode == "risk_desc"
+	sqlLimit := limit
+	sqlOffset := offset
+	if needMemoryPostProcess {
+		sqlLimit = maxListLimit
+		sqlOffset = 0
+	}
+
 	var qb strings.Builder
 	qb.WriteString(`
 		SELECT
 			a.id::text, a.org_id::text, a.space_id::text, COALESCE(s.slug, ''),
 			COALESCE(a.conversation_id::text, ''), COALESCE(a.run_id::text, ''),
 			a.kind, a.status, a.context_summary, a.payload, a.im_message_ref,
-			COALESCE(a.requested_by::text, ''), COALESCE(a.decided_by::text, ''),
+			COALESCE(a.requested_by::text, ''),
+			COALESCE(NULLIF(ru.display_name, ''), ru.username, ''),
+			COALESCE(a.decided_by::text, ''),
+			COALESCE(NULLIF(du.display_name, ''), du.username, ''),
 			a.decision_note, a.decided_at, a.expires_at, a.created_at, a.updated_at
 		FROM approval_requests a
 		LEFT JOIN spaces s ON s.id = a.space_id
+		LEFT JOIN users ru ON ru.id = a.requested_by
+		LEFT JOIN users du ON du.id = a.decided_by
 	`)
 	if len(conds) > 0 {
 		qb.WriteString(" WHERE ")
 		qb.WriteString(strings.Join(conds, " AND "))
 	}
-	args = append(args, limit, offset)
-	qb.WriteString(fmt.Sprintf(
-		" ORDER BY CASE WHEN a.status = 'pending' THEN 0 ELSE 1 END ASC, a.created_at DESC LIMIT $%d OFFSET $%d",
-		len(args)-1, len(args),
-	))
+	args = append(args, sqlLimit, sqlOffset)
+	orderClause := " ORDER BY CASE WHEN a.status = 'pending' THEN 0 ELSE 1 END ASC, a.created_at DESC"
+	if sortMode == "sla_asc" {
+		orderClause = " ORDER BY CASE WHEN a.status = 'pending' THEN 0 ELSE 1 END ASC, COALESCE(a.expires_at, '9999-12-31'::timestamptz) ASC, a.created_at DESC"
+	}
+	qb.WriteString(fmt.Sprintf("%s LIMIT $%d OFFSET $%d", orderClause, len(args)-1, len(args)))
 
 	rows, err := s.pool.Query(ctx, qb.String(), args...)
 	if err != nil {
-		return nil, fmt.Errorf("approvals: list approval_requests: %w", err)
+		return nil, 0, ApprovalCounts{}, fmt.Errorf("approvals: list approval_requests: %w", err)
 	}
 	defer rows.Close()
 
+	now := s.now()
 	items := make([]ApprovalRequest, 0)
 	for rows.Next() {
 		var req ApprovalRequest
@@ -614,17 +688,173 @@ func (s *Service) List(ctx context.Context, filter ListFilter) ([]ApprovalReques
 			&req.ID, &req.OrgID, &req.SpaceID, &req.SpaceSlug,
 			&req.ConversationID, &req.RunID,
 			&req.Kind, &req.Status, &req.ContextSummary, &req.Payload, &req.IMMessageRef,
-			&req.RequestedBy, &req.DecidedBy,
+			&req.RequestedBy, &req.RequestedByName, &req.DecidedBy, &req.DecidedByName,
 			&req.DecisionNote, &req.DecidedAt, &req.ExpiresAt, &req.CreatedAt, &req.UpdatedAt,
 		); err != nil {
-			return nil, fmt.Errorf("approvals: scan approval_request: %w", err)
+			return nil, 0, ApprovalCounts{}, fmt.Errorf("approvals: scan approval_request: %w", err)
+		}
+		enrichApprovalRequest(&req, now)
+		if riskFilter != "" && !matchesRiskFilter(req.RiskLevel, riskFilter) {
+			continue
 		}
 		items = append(items, req)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("approvals: iterate approval_requests: %w", err)
+		return nil, 0, ApprovalCounts{}, fmt.Errorf("approvals: iterate approval_requests: %w", err)
 	}
-	return items, nil
+
+	if sortMode == "risk_desc" {
+		sort.SliceStable(items, func(i, j int) bool {
+			pi := statusSortWeight(items[i].Status)
+			pj := statusSortWeight(items[j].Status)
+			if pi != pj {
+				return pi < pj
+			}
+			ri := riskSortWeight(items[i].RiskLevel)
+			rj := riskSortWeight(items[j].RiskLevel)
+			if ri != rj {
+				return ri > rj
+			}
+			return items[i].CreatedAt.After(items[j].CreatedAt)
+		})
+	}
+
+	var total int64
+	if needMemoryPostProcess {
+		total = int64(len(items))
+		if offset >= len(items) {
+			items = []ApprovalRequest{}
+		} else {
+			end := offset + limit
+			if end > len(items) {
+				end = len(items)
+			}
+			items = items[offset:end]
+		}
+	} else {
+		switch strings.TrimSpace(filter.Status) {
+		case StatusPending:
+			total = counts.Pending
+		case StatusApproved:
+			total = counts.Approved
+		case StatusRejected:
+			total = counts.Rejected
+		case StatusExpired:
+			total = counts.Expired
+		case StatusCancelled:
+			total = counts.Cancelled
+		default:
+			total = counts.Total
+		}
+	}
+
+	return items, total, counts, nil
+}
+
+// GetTimeline returns the chronological audit trail for a single approval request.
+func (s *Service) GetTimeline(ctx context.Context, orgID, approvalID string) ([]ApprovalTimelineEvent, error) {
+	if s == nil || s.pool == nil {
+		return nil, fmt.Errorf("%w: database pool is not configured", ErrInvalidInput)
+	}
+	if _, err := uuid.Parse(strings.TrimSpace(approvalID)); err != nil {
+		return nil, fmt.Errorf("%w: invalid approval id %q", ErrInvalidInput, approvalID)
+	}
+
+	rows, err := s.pool.Query(ctx, `
+		SELECT
+			l.id, l.action, l.actor_type, l.actor_id,
+			COALESCE(NULLIF(u.display_name, ''), u.username, '') AS actor_name,
+			l.detail, l.created_at
+		FROM audit_logs l
+		LEFT JOIN users u ON l.actor_type = 'user' AND l.actor_id ~ '^[0-9a-fA-F-]{36}$' AND u.id = l.actor_id::uuid
+		WHERE l.org_id = $1::uuid
+		  AND l.target_id = $2
+		  AND (l.target_type = 'approval_request' OR l.action LIKE 'approval.%')
+		ORDER BY l.created_at ASC, l.id ASC
+		LIMIT 50
+	`, strings.TrimSpace(orgID), strings.TrimSpace(approvalID))
+	if err != nil {
+		return nil, fmt.Errorf("approvals: query timeline: %w", err)
+	}
+	defer rows.Close()
+
+	events := make([]ApprovalTimelineEvent, 0)
+	for rows.Next() {
+		var ev ApprovalTimelineEvent
+		var rawDetail []byte
+		if err := rows.Scan(&ev.ID, &ev.Action, &ev.ActorType, &ev.ActorID, &ev.ActorName, &rawDetail, &ev.CreatedAt); err != nil {
+			return nil, fmt.Errorf("approvals: scan timeline event: %w", err)
+		}
+		if len(rawDetail) > 0 {
+			var detail map[string]any
+			if json.Unmarshal(rawDetail, &detail) == nil {
+				ev.Detail = detail
+			}
+		}
+		events = append(events, ev)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("approvals: iterate timeline: %w", err)
+	}
+	return events, nil
+}
+
+func enrichApprovalRequest(req *ApprovalRequest, now time.Time) {
+	if req == nil {
+		return
+	}
+	req.RiskLevel = ClassifyRisk(*req)
+	if req.Title == "" && len(req.ContextSummary) > 0 {
+		var ctxMap map[string]any
+		if json.Unmarshal(req.ContextSummary, &ctxMap) == nil && ctxMap != nil {
+			if t, ok := ctxMap["title"].(string); ok && strings.TrimSpace(t) != "" {
+				req.Title = strings.TrimSpace(t)
+			} else if s, ok := ctxMap["summary"].(string); ok && strings.TrimSpace(s) != "" {
+				req.Title = strings.TrimSpace(s)
+			}
+		}
+	}
+	if req.Status == StatusPending && req.ExpiresAt != nil {
+		rem := int64(req.ExpiresAt.Sub(now).Seconds())
+		req.SLARemainingSec = &rem
+		if rem <= 0 {
+			req.IsOverdue = true
+		} else if rem <= 24*3600 {
+			req.IsExpiringSoon = true
+		}
+	}
+}
+
+func matchesRiskFilter(actual, filter string) bool {
+	if filter == "" || filter == "all" {
+		return true
+	}
+	if filter == "high_plus" {
+		return actual == RiskHigh || actual == RiskCritical
+	}
+	return actual == filter
+}
+
+func riskSortWeight(risk string) int {
+	switch risk {
+	case RiskCritical:
+		return 4
+	case RiskHigh:
+		return 3
+	case RiskMedium:
+		return 2
+	case RiskLow:
+		return 1
+	default:
+		return 0
+	}
+}
+
+func statusSortWeight(status string) int {
+	if status == StatusPending {
+		return 0
+	}
+	return 1
 }
 
 // RecordAudit writes an immutable audit log entry (with optional Impact ROI metrics)

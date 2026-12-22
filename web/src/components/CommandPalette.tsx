@@ -1,44 +1,55 @@
+import { Dialog as BaseDialog } from "@base-ui/react/dialog";
 import {
   BarChart3,
   Blocks,
   Bot,
   Briefcase,
   CheckSquare,
+  Clock,
+  Cpu,
   FileText,
   FolderKanban,
   Globe,
   Keyboard,
   Link2,
+  MessageSquare,
   Mic,
   Plus,
   Settings,
   SunMoon,
   Table2,
+  Terminal,
   Workflow,
+  X,
   type LucideIcon,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api, isAbortError } from "@/api";
+import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
-import { ToneCommandDialog, type ToneCommandItem } from "@/components/ui/command-dialog";
-import { TONE_ICON_STROKE } from "@/components/ui/icons";
+import { TONE_ICON_STROKE, ToneIconSearch } from "@/components/ui/icons";
 import { ToneKbd } from "@/components/ui/kbd";
+import { ToneSpinner } from "@/components/ui/spinner";
+import { apiGovOps } from "@/lib/api-gov-ops";
 import { useI18n } from "@/lib/i18n";
-import type { TranslationKey } from "@/lib/locales/zh-CN";
 import {
   type FdbNavigateHandler,
   type NavKey,
   formatFdbUriLabel,
   parseFdbUri,
 } from "@/lib/navigation";
-import type { GlobalSearchHit, ResolvedResource, SpaceSummary } from "@/types";
+import { toneCn } from "@/lib/tone-cn";
+import { useModalStack, useToneBasePortal } from "@/lib/tone-portal";
+import { ToneGlassSurfaceProvider, isImeComposing } from "@/lib/tone-runtime";
+import type { ResolvedResource, SpaceSummary } from "@/types";
 
 export interface CommandPaletteProps {
   open: boolean;
   onClose: () => void;
   triggerSource?: "keyboard" | "pointer";
   spaces: SpaceSummary[];
+  selectedSpaceSlug?: string;
   onNavigateNav: (nav: NavKey) => void;
   onSelectSpace: (slug: string) => void;
   onNavigateUri: FdbNavigateHandler;
@@ -49,19 +60,63 @@ export interface CommandPaletteProps {
   onOpenShortcuts?: () => void;
 }
 
-const HIT_TYPE_LABELS: Readonly<Record<string, TranslationKey>> = {
-  approval: "palette.type.approval",
-  meeting: "palette.type.meeting",
-  document: "palette.type.document",
-  file: "palette.type.document",
-  table: "palette.type.table",
-  record: "palette.type.record",
-  project: "palette.type.project",
-  conversation: "palette.type.conversation",
-  chat: "palette.type.conversation",
-  workflow: "palette.type.workflow",
-  app: "palette.type.app",
-};
+type FilterBucket =
+  | "all"
+  | "meetings"
+  | "tables"
+  | "projects"
+  | "documents"
+  | "skills"
+  | "approvals"
+  | "actions";
+
+interface PaletteEntry {
+  id: string;
+  group: string;
+  label: string;
+  subtitle?: string;
+  badge?: string;
+  spaceTag?: string;
+  shortcut?: string;
+  icon: LucideIcon;
+  uri?: string;
+  onSelect: () => void;
+}
+
+interface RecentVisitItem {
+  id: string;
+  label: string;
+  subtitle?: string;
+  uri?: string;
+  nav?: NavKey;
+  spaceSlug?: string;
+  type: string;
+}
+
+const RECENT_STORAGE_KEY = "fdbase.cmdk.recent.v1";
+
+function loadRecentItems(): RecentVisitItem[] {
+  try {
+    const raw = window.localStorage.getItem(RECENT_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.slice(0, 6) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveRecentItem(item: RecentVisitItem) {
+  try {
+    const existing = loadRecentItems().filter((x) => x.id !== item.id);
+    window.localStorage.setItem(
+      RECENT_STORAGE_KEY,
+      JSON.stringify([item, ...existing].slice(0, 6)),
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function cleanSearchSnippet(raw?: string): string {
   if (!raw) return "";
@@ -70,41 +125,8 @@ function cleanSearchSnippet(raw?: string): string {
     .replace(/_?Template:\s*[^_\n]+_?/gi, " ")
     .replace(/(?:^|\s)#{1,6}\s+/g, " ")
     .replace(/(\*\*|__|~~|`|[*])/g, "")
-    .replace(/(^|\s)_([^_\n]+)_($|[\s.,;:!?])/g, "$1$2$3")
     .replace(/\s+/g, " ")
     .trim();
-}
-
-function dedupeSearchHits(hits: GlobalSearchHit[]): GlobalSearchHit[] {
-  const out: GlobalSearchHit[] = [];
-  const seenUri = new Set<string>();
-  const seenMeetingTitle = new Set<string>();
-
-  // Prioritize canonical entities (meeting/conversation/table/approval/project) over raw chunks
-  const prioritized = [...hits].sort((a, b) => {
-    const aIsDoc = a.type === "document" || a.type === "file" ? 1 : 0;
-    const bIsDoc = b.type === "document" || b.type === "file" ? 1 : 0;
-    return aIsDoc - bIsDoc;
-  });
-
-  for (const hit of prioritized) {
-    const baseUri = (hit.uri || "").split("#")[0].trim().toLowerCase();
-    const normTitle = (hit.title || "").trim().toLowerCase();
-    const isMeetingLike =
-      hit.type === "meeting" ||
-      baseUri.includes("/meeting/") ||
-      baseUri.includes("/.meetings/") ||
-      baseUri.includes("ext:meetings");
-    const meetingKey = `${(hit.space_slug || "").toLowerCase()}\0${normTitle}`;
-
-    if (baseUri && seenUri.has(baseUri)) continue;
-    if (isMeetingLike && normTitle && seenMeetingTitle.has(meetingKey)) continue;
-
-    if (baseUri) seenUri.add(baseUri);
-    if (isMeetingLike && normTitle) seenMeetingTitle.add(meetingKey);
-    out.push(hit);
-  }
-  return out;
 }
 
 function iconForHitType(type: string): LucideIcon {
@@ -125,6 +147,12 @@ function iconForHitType(type: string): LucideIcon {
       return Bot;
     case "app":
       return Blocks;
+    case "skill":
+      return Terminal;
+    case "mcp_server":
+      return Cpu;
+    case "comment":
+      return MessageSquare;
     case "space":
       return FolderKanban;
     default:
@@ -132,22 +160,59 @@ function iconForHitType(type: string): LucideIcon {
   }
 }
 
-function renderEntryIcon(Icon: LucideIcon) {
+function labelForHitType(type: string, isZh: boolean): string {
+  switch (type.toLowerCase()) {
+    case "meeting":
+      return isZh ? "会议" : "Meeting";
+    case "table":
+      return isZh ? "业务表" : "Table";
+    case "record":
+      return isZh ? "记录" : "Record";
+    case "project":
+      return isZh ? "项目" : "Project";
+    case "document":
+    case "file":
+      return isZh ? "文档" : "Doc";
+    case "approval":
+      return isZh ? "审批" : "Approval";
+    case "workflow":
+      return isZh ? "流程" : "Workflow";
+    case "conversation":
+      return isZh ? "对话" : "Chat";
+    case "app":
+      return isZh ? "应用" : "App";
+    case "skill":
+      return isZh ? "技能" : "Skill";
+    case "mcp_server":
+      return "MCP";
+    case "comment":
+      return isZh ? "评论" : "Comment";
+    default:
+      return type;
+  }
+}
+
+function renderMatchHighlight(text: string, query: string) {
+  const q = query.trim();
+  if (!q) return text;
+  const idx = text.toLowerCase().indexOf(q.toLowerCase());
+  if (idx < 0) return text;
   return (
-    <Icon
-      className="h-4 w-4 shrink-0"
-      strokeWidth={TONE_ICON_STROKE}
-      absoluteStrokeWidth
-      aria-hidden="true"
-    />
+    <>
+      {text.slice(0, idx)}
+      <mark className="rounded-[var(--tone-radius-sm)] bg-[var(--tone-accent-soft)] px-0.5 text-[var(--tone-accent-ink)]">
+        {text.slice(idx, idx + q.length)}
+      </mark>
+      {text.slice(idx + q.length)}
+    </>
   );
 }
 
 export function CommandPalette({
   open,
   onClose,
-  triggerSource = "pointer",
   spaces,
+  selectedSpaceSlug,
   onNavigateNav,
   onSelectSpace,
   onNavigateUri,
@@ -157,29 +222,72 @@ export function CommandPalette({
   onToggleLocale,
   onOpenShortcuts,
 }: CommandPaletteProps) {
-  const { toneLocale, t } = useI18n();
+  const { locale, t } = useI18n();
+  const isZh = locale === "zh-CN";
+  const portal = useToneBasePortal();
+  const { isTop, zIndex } = useModalStack(open, onClose, "modal");
 
   const [query, setQuery] = useState("");
-  const [searchRetryTick, setSearchRetryTick] = useState(0);
+  const [bucket, setBucket] = useState<FilterBucket>("all");
+  const [spaceScoped, setSpaceScoped] = useState(false);
+  const [prevOpen, setPrevOpen] = useState(open);
+  const [activeCursor, setActiveCursor] = useState<{ key: string; index: number }>({
+    key: "",
+    index: 0,
+  });
+  const [recentItems, setRecentItems] = useState<RecentVisitItem[]>([]);
+
+  if (open !== prevOpen) {
+    setPrevOpen(open);
+    if (open) {
+      setQuery("");
+      setBucket("all");
+      setActiveCursor({ key: "", index: 0 });
+      setRecentItems(loadRecentItems());
+    }
+  }
+
   const [searchState, setSearchState] = useState<{
     query: string;
-    hits: GlobalSearchHit[];
+    hits: Array<{
+      type: string;
+      id: string;
+      uri: string;
+      title: string;
+      snippet?: string;
+      space_slug?: string;
+      space_name?: string;
+    }>;
     settled: boolean;
     failed: boolean;
   }>({ query: "", hits: [], settled: true, failed: false });
+
   const [resolveState, setResolveState] = useState<{
     uri: string;
     resource: ResolvedResource | null;
     settled: boolean;
   }>({ uri: "", resource: null, settled: true });
 
+  const inputRef = useRef<HTMLInputElement>(null);
+  const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  // Focus search input cleanly whenever palette opens
+  useEffect(() => {
+    if (!open) return;
+    const raf = window.requestAnimationFrame(() => inputRef.current?.focus());
+    return () => window.cancelAnimationFrame(raf);
+  }, [open]);
+
   const trimmedQuery = query.trim();
   const isFdbUriQuery =
     trimmedQuery.toLowerCase().startsWith("fdb://") && Boolean(parseFdbUri(trimmedQuery));
   const shouldRemoteSearch =
-    open && trimmedQuery.length >= 2 && !trimmedQuery.toLowerCase().startsWith("fdb://");
+    open &&
+    bucket !== "actions" &&
+    trimmedQuery.length >= 2 &&
+    !trimmedQuery.toLowerCase().startsWith("fdb://");
 
-  // Debounced live fdb:// URI resolver (`GET /api/v1/resources/resolve`)
+  // Resolve fdb:// URI
   useEffect(() => {
     if (!open || !isFdbUriQuery) return;
     let cancelled = false;
@@ -189,16 +297,13 @@ export function CommandPalette({
       api
         .resolveResourceUri(uri, { signal: controller.signal })
         .then((res) => {
-          if (!cancelled) {
-            setResolveState({ uri, resource: res, settled: true });
-          }
+          if (!cancelled) setResolveState({ uri, resource: res, settled: true });
         })
         .catch((err: unknown) => {
-          if (!cancelled && !isAbortError(err)) {
+          if (!cancelled && !isAbortError(err))
             setResolveState({ uri, resource: null, settled: true });
-          }
         });
-    }, 180);
+    }, 150);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
@@ -206,336 +311,389 @@ export function CommandPalette({
     };
   }, [isFdbUriQuery, open, trimmedQuery]);
 
-  const resolvedResource =
-    isFdbUriQuery && resolveState.uri === trimmedQuery ? resolveState.resource : null;
-  const resolvingUri =
-    isFdbUriQuery && (resolveState.uri !== trimmedQuery || !resolveState.settled);
-
-  // Debounced federated search (`GET /api/v1/search`) with graceful recovery state
+  // Federated Search V2 (concurrent 12 types + optional bucket & space scope)
   useEffect(() => {
     if (!shouldRemoteSearch) return;
     let cancelled = false;
     const controller = new AbortController();
     const q = trimmedQuery;
+    const typesParam =
+      bucket === "all"
+        ? "all"
+        : bucket === "tables"
+          ? "tables,records"
+          : bucket === "skills"
+            ? "skills,mcp_servers,apps"
+            : bucket;
+
     const timer = window.setTimeout(() => {
-      api
-        .globalSearch(q, { limit: 12, signal: controller.signal })
+      apiGovOps
+        .searchFederated({
+          q,
+          types: typesParam,
+          space: spaceScoped && selectedSpaceSlug ? selectedSpaceSlug : undefined,
+          limit: 16,
+          signal: controller.signal,
+        })
         .then((res) => {
-          if (!cancelled) {
-            setSearchState({ query: q, hits: res.items ?? [], settled: true, failed: false });
-          }
+          if (!cancelled)
+            setSearchState({ query: q, hits: res.items, settled: true, failed: false });
         })
         .catch((err: unknown) => {
           if (!cancelled && !isAbortError(err)) {
             setSearchState({ query: q, hits: [], settled: true, failed: true });
           }
         });
-    }, 180);
-
+    }, 160);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [searchRetryTick, shouldRemoteSearch, trimmedQuery]);
+  }, [bucket, selectedSpaceSlug, shouldRemoteSearch, spaceScoped, trimmedQuery]);
 
-  const remoteHits = useMemo(
-    () =>
-      shouldRemoteSearch && searchState.query === trimmedQuery
-        ? dedupeSearchHits(searchState.hits)
-        : [],
-    [searchState.hits, searchState.query, shouldRemoteSearch, trimmedQuery],
-  );
-  const searchFailed =
-    shouldRemoteSearch &&
-    searchState.query === trimmedQuery &&
-    searchState.settled &&
-    searchState.failed;
-  const isIncompleteFdbUri = trimmedQuery.toLowerCase().startsWith("fdb://") && !isFdbUriQuery;
   const searching =
-    resolvingUri ||
+    (isFdbUriQuery && (resolveState.uri !== trimmedQuery || !resolveState.settled)) ||
     (shouldRemoteSearch && (searchState.query !== trimmedQuery || !searchState.settled));
 
-  const items = useMemo<ToneCommandItem[]>(() => {
-    const q = query.trim();
-    const lower = q.toLowerCase();
-    const out: ToneCommandItem[] = [];
+  const runAndClose = useCallback(
+    (fn: () => void, record?: RecentVisitItem) => {
+      if (record) saveRecentItem(record);
+      fn();
+      onClose();
+    },
+    [onClose],
+  );
 
-    // 1. Direct fdb:// URI navigation enriched with live `GET /api/v1/resources/resolve` metadata
+  const entries = useMemo<PaletteEntry[]>(() => {
+    const lower = trimmedQuery.toLowerCase();
+    const out: PaletteEntry[] = [];
+
+    // 1. Direct fdb:// URI
     if (isFdbUriQuery) {
-      const statsText =
-        resolvedResource && resolvedResource.found !== false
-          ? [
-              resolvedResource.space_name || resolvedResource.space_slug,
-              t("palette.resolveStats", {
-                backlinks: resolvedResource.backlinks_count ?? 0,
-                comments: resolvedResource.comments_count ?? 0,
-              }),
-            ]
-              .filter(Boolean)
-              .join(" · ")
-          : null;
-
-      const label =
-        resolvedResource?.title && resolvedResource.found !== false
-          ? resolvedResource.title
-          : t("palette.openUri", { uri: formatFdbUriLabel(q) });
-
-      const hint = resolvingUri
-        ? t("palette.resolveLoading")
-        : resolvedResource?.found === false
-          ? t("palette.resolveNotFound")
-          : statsText || q;
-
-      const UriIcon = resolvedResource?.kind ? iconForHitType(resolvedResource.kind) : Link2;
+      const res = resolveState.uri === trimmedQuery ? resolveState.resource : null;
+      const uri = res?.uri || trimmedQuery;
       out.push({
-        id: `uri:${q}`,
+        id: `uri:${uri}`,
         group: "fdb://",
-        label,
-        hint,
-        icon: renderEntryIcon(UriIcon),
-        onSelect: () => {
-          onNavigateUri(resolvedResource?.uri || q);
-        },
+        label: res?.title || formatFdbUriLabel(uri),
+        subtitle: res
+          ? `${res.space_name || res.space_slug} · ${isZh ? "反链" : "Links"} ${res.backlinks_count ?? 0} · ${isZh ? "评论" : "Comments"} ${res.comments_count ?? 0}`
+          : uri,
+        badge: res?.kind ? labelForHitType(res.kind, isZh) : "URI",
+        icon: res?.kind ? iconForHitType(res.kind) : Link2,
+        onSelect: () =>
+          runAndClose(() => onNavigateUri(uri), {
+            id: `uri:${uri}`,
+            label: res?.title || formatFdbUriLabel(uri),
+            uri,
+            type: res?.kind || "document",
+          }),
       });
     }
 
-    // 2. Remote federated search results (deduplicated & cleaned)
-    const resultsGroup = t("palette.group.results");
-    for (const hit of remoteHits) {
-      const uri = hit.uri;
-      const typeKey = HIT_TYPE_LABELS[hit.type.toLowerCase()];
-      const typeLabel = typeKey ? t(typeKey) : hit.type;
-      const cleanedSnippet = cleanSearchSnippet(hit.snippet);
-      const hintParts = [typeLabel, hit.space_name || hit.space_slug, cleanedSnippet].filter(
-        Boolean,
-      );
+    // 2. Remote Federated Search Results (dual-line full readability!)
+    if (shouldRemoteSearch && searchState.query === trimmedQuery) {
+      for (const hit of searchState.hits) {
+        const cleaned = cleanSearchSnippet(hit.snippet);
+        const typeLabel = labelForHitType(hit.type, isZh);
+        out.push({
+          id: `hit:${hit.type}:${hit.id || hit.uri}`,
+          group: isZh ? "全库搜索结果" : "Search Results",
+          label: hit.title || formatFdbUriLabel(hit.uri),
+          subtitle: cleaned || hit.uri,
+          badge: typeLabel,
+          spaceTag: hit.space_name || hit.space_slug,
+          icon: iconForHitType(hit.type),
+          uri: hit.uri,
+          onSelect: () =>
+            runAndClose(
+              () => {
+                if (hit.uri) onNavigateUri(hit.uri);
+                else if (hit.space_slug) onSelectSpace(hit.space_slug);
+              },
+              {
+                id: `recent:${hit.uri || hit.id}`,
+                label: hit.title || formatFdbUriLabel(hit.uri),
+                subtitle: cleaned ? cleaned.slice(0, 80) : undefined,
+                uri: hit.uri,
+                spaceSlug: hit.space_slug,
+                type: hit.type,
+              },
+            ),
+        });
+      }
+    }
+
+    // 3. Recent Items (when query is empty and bucket === all)
+    if (!lower && bucket === "all" && recentItems.length > 0) {
+      for (const r of recentItems) {
+        out.push({
+          id: `recent-row:${r.id}`,
+          group: isZh ? "最近访问" : "Recent",
+          label: r.label,
+          subtitle: r.subtitle,
+          badge: labelForHitType(r.type, isZh),
+          spaceTag: r.spaceSlug,
+          icon: Clock,
+          onSelect: () =>
+            runAndClose(() => {
+              if (r.uri) onNavigateUri(r.uri);
+              else if (r.nav) onNavigateNav(r.nav);
+              else if (r.spaceSlug) onSelectSpace(r.spaceSlug);
+            }),
+        });
+      }
+    }
+
+    // 4. Quick Create & Global Actions
+    if (bucket === "all" || bucket === "actions") {
+      const actions: Array<{
+        id: string;
+        label: string;
+        subtitle: string;
+        icon: LucideIcon;
+        keywords: string;
+        shortcut?: string;
+        run: () => void;
+      }> = [
+        ...(onNewChat
+          ? [
+              {
+                id: "act:new-chat",
+                label: isZh ? "发起新 AI 对话" : "New AI Chat",
+                subtitle: isZh ? "打开指挥中心开启全新会话" : "Start a fresh AI conversation",
+                icon: Bot,
+                keywords: "new chat conversation ai agent 新建 对话 提问",
+                run: onNewChat,
+              },
+            ]
+          : []),
+        {
+          id: "act:new-space",
+          label: isZh ? "新建工作空间" : "Create New Space",
+          subtitle: isZh ? "创建独立资料库与权限空间" : "Create a dedicated workspace & vault",
+          icon: Plus,
+          keywords: "create new space vault 新建 空间 资料库",
+          run: onCreateSpace,
+        },
+        {
+          id: "act:new-table",
+          label: isZh ? "新建业务表" : "New Business Table",
+          subtitle: isZh
+            ? "前往多维业务表创建结构化数据表"
+            : "Create a structured table with AI columns",
+          icon: Table2,
+          keywords: "new table base spreadsheet 新建 业务表 多维表",
+          run: () => onNavigateUri("#/tables?action=create"),
+        },
+        {
+          id: "act:new-project",
+          label: isZh ? "新建项目空间" : "New Project Workspace",
+          subtitle: isZh ? "汇总跨模块资料与项目记忆" : "Launch a scoped project workspace",
+          icon: Briefcase,
+          keywords: "new project memory workspace 新建 项目 空间",
+          run: () => onNavigateUri("#/projects?action=create"),
+        },
+        {
+          id: "act:new-meeting",
+          label: isZh ? "导入或新建会议纪要" : "New / Import Meeting",
+          subtitle: isZh
+            ? "上传音视频转写并智能提炼待办"
+            : "Transcribe audio and extract action items",
+          icon: Mic,
+          keywords: "import meeting audio transcript 导入 会议 录音 纪要",
+          run: () => onNavigateUri("#/meetings?action=import"),
+        },
+        {
+          id: "act:new-workflow",
+          label: isZh ? "新建自动流程" : "New Automation Workflow",
+          subtitle: isZh
+            ? "编排定时、事件或 Webhook 触发流程"
+            : "Build a scheduled or event-driven workflow",
+          icon: Workflow,
+          keywords: "new workflow automation cron webhook 新建 自动流程 工作流",
+          run: () => onNavigateUri("#/workflows?action=create"),
+        },
+        {
+          id: "act:theme",
+          label: t("palette.action.toggleTheme"),
+          subtitle: isZh
+            ? "在浅色、深色与跟随系统间切换"
+            : "Cycle Light / Dark / System appearance",
+          icon: SunMoon,
+          keywords: "theme dark light mode appearance 主题 深色 浅色",
+          run: onCycleTheme,
+        },
+        {
+          id: "act:locale",
+          label: t("palette.action.toggleLocale"),
+          subtitle: isZh ? "切换简体中文 / English 界面" : "Switch between Chinese and English",
+          icon: Globe,
+          keywords: "language locale english chinese 语言 中文 英文",
+          run: onToggleLocale,
+        },
+        ...(onOpenShortcuts
+          ? [
+              {
+                id: "act:shortcuts",
+                label: t("palette.action.shortcuts"),
+                subtitle: isZh ? "查看全部键盘快捷键" : "View all keyboard shortcuts",
+                icon: Keyboard,
+                keywords: "shortcuts hotkeys keys keyboard help 快捷键 键盘",
+                shortcut: "?",
+                run: onOpenShortcuts,
+              },
+            ]
+          : []),
+      ];
+
+      for (const act of actions) {
+        if (
+          !lower ||
+          act.label.toLowerCase().includes(lower) ||
+          act.keywords.toLowerCase().includes(lower)
+        ) {
+          out.push({
+            id: act.id,
+            group: isZh ? "快捷动作" : "Quick Actions",
+            label: act.label,
+            subtitle: act.subtitle,
+            shortcut: act.shortcut,
+            icon: act.icon,
+            onSelect: () => runAndClose(act.run),
+          });
+        }
+      }
+    }
+
+    // 5. Primary Navigation
+    if (bucket === "all") {
+      const navEntries: Array<{ key: NavKey; label: string; icon: LucideIcon; keywords: string }> =
+        [
+          {
+            key: "hub",
+            label: t("nav.hub"),
+            icon: Bot,
+            keywords: "hub ai chat agent 指挥中心 对话",
+          },
+          {
+            key: "spaces",
+            label: t("nav.vault"),
+            icon: FolderKanban,
+            keywords: "spaces vault files 空间 文件",
+          },
+          {
+            key: "projects",
+            label: t("nav.projects"),
+            icon: Briefcase,
+            keywords: "projects memory 项目",
+          },
+          {
+            key: "tables",
+            label: t("nav.tables"),
+            icon: Table2,
+            keywords: "tables base grid kanban 业务表 多维表",
+          },
+          {
+            key: "meetings",
+            label: t("nav.meetings"),
+            icon: Mic,
+            keywords: "meetings notes audio 会议",
+          },
+          {
+            key: "approvals",
+            label: t("nav.approvals"),
+            icon: CheckSquare,
+            keywords: "approvals hitl 审批 拍板",
+          },
+          {
+            key: "workflows",
+            label: t("nav.automations"),
+            icon: Workflow,
+            keywords: "workflows automations cron 流程",
+          },
+          {
+            key: "dev_studio",
+            label: t("nav.devStudio"),
+            icon: Blocks,
+            keywords: "dev studio apps skills mcp 开发 生态",
+          },
+          {
+            key: "dashboard",
+            label: t("nav.dashboard"),
+            icon: BarChart3,
+            keywords: "dashboard cost impact roi 老板 看板",
+          },
+          {
+            key: "settings",
+            label: t("nav.settings"),
+            icon: Settings,
+            keywords: "settings models channels ops 设置",
+          },
+        ];
+      for (const nv of navEntries) {
+        if (
+          !lower ||
+          nv.label.toLowerCase().includes(lower) ||
+          nv.keywords.toLowerCase().includes(lower)
+        ) {
+          out.push({
+            id: `nav:${nv.key}`,
+            group: isZh ? "导航视图" : "Navigate",
+            label: nv.label,
+            icon: nv.icon,
+            onSelect: () =>
+              runAndClose(() => onNavigateNav(nv.key), {
+                id: `nav:${nv.key}`,
+                label: nv.label,
+                nav: nv.key,
+                type: nv.key,
+              }),
+          });
+        }
+      }
+
+      // Spaces
+      for (const sp of spaces) {
+        if (
+          !lower ||
+          sp.name.toLowerCase().includes(lower) ||
+          sp.slug.toLowerCase().includes(lower)
+        ) {
+          out.push({
+            id: `space:${sp.id}`,
+            group: isZh ? "切换工作空间" : "Spaces",
+            label: sp.name,
+            subtitle: sp.slug,
+            icon: FolderKanban,
+            onSelect: () => runAndClose(() => onSelectSpace(sp.slug)),
+          });
+        }
+      }
+    }
+
+    // 6. Ask AI fallback whenever user typed a query
+    if (trimmedQuery.length >= 2 && !isFdbUriQuery) {
       out.push({
-        id: `hit:${hit.type}:${hit.id ?? uri}:${hit.title}`,
-        group: resultsGroup,
-        label: hit.title || formatFdbUriLabel(uri),
-        hint: hintParts.join(" · "),
-        icon: renderEntryIcon(iconForHitType(hit.type)),
-        onSelect: () => {
-          if (uri) {
-            onNavigateUri(uri);
-          } else if (hit.space_slug) {
-            onSelectSpace(hit.space_slug);
-          }
-        },
+        id: `ask-ai:${trimmedQuery}`,
+        group: isZh ? "AI 助手" : "Ask AI",
+        label: isZh ? `向 AI 员工提问：「${trimmedQuery}」` : `Ask AI: "${trimmedQuery}"`,
+        subtitle: isZh
+          ? "携带当前关键词进入指挥中心深度检索与解答"
+          : "Send this query directly to AI Command Center",
+        badge: "AI",
+        icon: Bot,
+        onSelect: () =>
+          runAndClose(() => onNavigateUri(`#/hub?prompt=${encodeURIComponent(trimmedQuery)}`)),
       });
-    }
-
-    // 3. Views navigation
-    const navigateGroup = t("palette.group.navigate");
-    const navEntries: Array<{ key: NavKey; label: string; icon: LucideIcon; keywords: string }> = [
-      { key: "hub", label: t("nav.hub"), icon: Bot, keywords: "hub ai chat agent 指挥中心 对话" },
-      {
-        key: "spaces",
-        label: t("nav.vault"),
-        icon: FolderKanban,
-        keywords: "spaces vault files 空间 文件",
-      },
-      {
-        key: "projects",
-        label: t("nav.projects"),
-        icon: Briefcase,
-        keywords: "projects memory 项目",
-      },
-      {
-        key: "tables",
-        label: t("nav.tables"),
-        icon: Table2,
-        keywords: "tables base grid kanban 多维表",
-      },
-      {
-        key: "meetings",
-        label: t("nav.meetings"),
-        icon: Mic,
-        keywords: "meetings notes audio 会议",
-      },
-      {
-        key: "approvals",
-        label: t("nav.approvals"),
-        icon: CheckSquare,
-        keywords: "approvals hitl 审批",
-      },
-      {
-        key: "workflows",
-        label: t("nav.automations"),
-        icon: Workflow,
-        keywords: "workflows automations cron 工作流 自动化",
-      },
-      {
-        key: "dev_studio",
-        label: t("nav.devStudio"),
-        icon: Blocks,
-        keywords: "dev studio apps skills mcp erp 开发工坊",
-      },
-      {
-        key: "dashboard",
-        label: t("nav.dashboard"),
-        icon: BarChart3,
-        keywords: "dashboard cost impact roi 看板 仪表盘",
-      },
-      {
-        key: "settings",
-        label: t("nav.settings"),
-        icon: Settings,
-        keywords: "settings models channels ops 设置",
-      },
-    ];
-    for (const item of navEntries) {
-      if (
-        !lower ||
-        item.label.toLowerCase().includes(lower) ||
-        item.keywords.toLowerCase().includes(lower)
-      ) {
-        out.push({
-          id: `nav:${item.key}`,
-          group: navigateGroup,
-          label: item.label,
-          keywords: item.keywords,
-          icon: renderEntryIcon(item.icon),
-          onSelect: () => {
-            onNavigateNav(item.key);
-          },
-        });
-      }
-    }
-
-    // 4. Spaces
-    const spacesGroup = t("palette.group.spaces");
-    for (const sp of spaces) {
-      if (
-        !lower ||
-        sp.name.toLowerCase().includes(lower) ||
-        sp.slug.toLowerCase().includes(lower)
-      ) {
-        out.push({
-          id: `space:${sp.id}`,
-          group: spacesGroup,
-          label: sp.name,
-          hint: sp.slug,
-          icon: renderEntryIcon(FolderKanban),
-          onSelect: () => {
-            onSelectSpace(sp.slug);
-          },
-        });
-      }
-    }
-
-    // 5. Quick Actions
-    const actionsGroup = t("palette.group.actions");
-    const actions: Array<{
-      id: string;
-      label: string;
-      icon: LucideIcon;
-      keywords: string;
-      shortcut?: string;
-      run: () => void;
-    }> = [
-      ...(onNewChat
-        ? [
-            {
-              id: "action:new-chat",
-              label: t("palette.action.newChat"),
-              icon: Bot,
-              keywords: "new chat conversation ai agent 新建 对话 提问",
-              run: onNewChat,
-            },
-          ]
-        : []),
-      {
-        id: "action:new-space",
-        label: t("palette.action.newSpace"),
-        icon: Plus,
-        keywords: "create new space vault 新建 空间 资料库",
-        run: onCreateSpace,
-      },
-      {
-        id: "action:open-tables",
-        label: t("palette.action.openTables"),
-        icon: Table2,
-        keywords: "new table base spreadsheet 新建 业务表 多维表",
-        run: () => onNavigateNav("tables"),
-      },
-      {
-        id: "action:open-projects",
-        label: t("palette.action.openProjects"),
-        icon: Briefcase,
-        keywords: "new project memory workspace 新建 项目 空间",
-        run: () => onNavigateNav("projects"),
-      },
-      {
-        id: "action:open-workflows",
-        label: t("palette.action.openWorkflows"),
-        icon: Workflow,
-        keywords: "new workflow automation schedule 新建 自动流程 工作流",
-        run: () => onNavigateNav("workflows"),
-      },
-      {
-        id: "action:open-meetings",
-        label: t("palette.action.openMeetings"),
-        icon: Mic,
-        keywords: "import meeting audio transcript 导入 会议 录音 纪要",
-        run: () => onNavigateNav("meetings"),
-      },
-      {
-        id: "action:open-approvals",
-        label: t("palette.action.openApprovals"),
-        icon: CheckSquare,
-        keywords: "review approvals pending hitl 审批 拍板 待办",
-        run: () => onNavigateNav("approvals"),
-      },
-      {
-        id: "action:theme",
-        label: t("palette.action.toggleTheme"),
-        icon: SunMoon,
-        keywords: "theme dark light mode appearance 主题 深色 浅色 外观",
-        run: onCycleTheme,
-      },
-      {
-        id: "action:locale",
-        label: t("palette.action.toggleLocale"),
-        icon: Globe,
-        keywords: "language locale english chinese 语言 中文 英文",
-        run: onToggleLocale,
-      },
-      ...(onOpenShortcuts
-        ? [
-            {
-              id: "action:shortcuts",
-              label: t("palette.action.shortcuts"),
-              icon: Keyboard,
-              keywords: "shortcuts hotkeys keys keyboard help ? 快捷键 键盘 帮助",
-              shortcut: "?",
-              run: onOpenShortcuts,
-            },
-          ]
-        : []),
-    ];
-    for (const act of actions) {
-      if (
-        !lower ||
-        act.label.toLowerCase().includes(lower) ||
-        act.keywords.toLowerCase().includes(lower)
-      ) {
-        out.push({
-          id: act.id,
-          group: actionsGroup,
-          label: act.label,
-          keywords: act.keywords,
-          shortcut: act.shortcut,
-          icon: renderEntryIcon(act.icon),
-          onSelect: act.run,
-        });
-      }
     }
 
     return out;
   }, [
+    bucket,
     isFdbUriQuery,
+    isZh,
     onCreateSpace,
     onCycleTheme,
     onNavigateNav,
@@ -544,82 +702,265 @@ export function CommandPalette({
     onOpenShortcuts,
     onSelectSpace,
     onToggleLocale,
-    query,
-    remoteHits,
-    resolvedResource,
-    resolvingUri,
+    recentItems,
+    resolveState.resource,
+    resolveState.uri,
+    runAndClose,
+    searchState.hits,
+    searchState.query,
+    shouldRemoteSearch,
     spaces,
     t,
+    trimmedQuery,
   ]);
 
-  const emptyMessage = searching ? (
-    t("palette.searching")
-  ) : (
-    <div className="space-y-2.5 px-4">
-      <div className="text-[length:var(--tone-text-caption)] font-medium text-[var(--tone-ink-secondary)]">
-        {searchFailed ? t("palette.searchFailed") : t("palette.empty")}
-      </div>
-      <p className="text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
-        {isIncompleteFdbUri ? t("palette.emptyUriHint") : t("palette.emptyHint")}
-      </p>
-      {(searchFailed || trimmedQuery.length > 0) && (
-        <div className="flex items-center justify-center gap-2 pt-0.5">
-          {searchFailed && (
-            <ToneButton
-              variant="secondary"
-              size="xs"
-              onClick={() => {
-                setSearchState((prev) => ({ ...prev, settled: false, failed: false }));
-                setSearchRetryTick((n) => n + 1);
-              }}
-            >
-              {t("common.refresh")}
-            </ToneButton>
-          )}
-          {trimmedQuery.length > 0 && (
-            <ToneButton variant="ghost" size="xs" onClick={() => setQuery("")}>
-              {t("palette.clearQuery")}
-            </ToneButton>
-          )}
-        </div>
-      )}
-    </div>
-  );
+  const grouped = useMemo(() => {
+    const map = new Map<string, PaletteEntry[]>();
+    for (const item of entries) {
+      const list = map.get(item.group) ?? [];
+      list.push(item);
+      map.set(item.group, list);
+    }
+    return Array.from(map.entries()).map(([group, items]) => ({ group, items }));
+  }, [entries]);
+
+  const cursorKey = `${query}\0${bucket}\0${spaceScoped ? "1" : "0"}`;
+  const activeIndex = activeCursor.key === cursorKey ? activeCursor.index : 0;
+  const safeIndex = entries.length > 0 ? Math.min(activeIndex, entries.length - 1) : -1;
+
+  useEffect(() => {
+    if (!open || safeIndex < 0) return;
+    itemRefs.current[safeIndex]?.scrollIntoView({ block: "nearest" });
+  }, [open, safeIndex]);
+
+  useEffect(() => {
+    if (!open || !isTop) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isImeComposing(e)) return;
+      if (entries.length === 0) return;
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setActiveCursor((prev) => {
+          const cur = prev.key === cursorKey ? prev.index : 0;
+          return { key: cursorKey, index: (cur + 1) % entries.length };
+        });
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setActiveCursor((prev) => {
+          const cur = prev.key === cursorKey ? prev.index : 0;
+          return { key: cursorKey, index: (cur - 1 + entries.length) % entries.length };
+        });
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        entries[safeIndex]?.onSelect();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [cursorKey, entries, isTop, open, safeIndex]);
+
+  const filterChips: ReadonlyArray<{ id: FilterBucket; label: string }> = [
+    { id: "all", label: isZh ? "全部" : "All" },
+    { id: "meetings", label: isZh ? "会议" : "Meetings" },
+    { id: "tables", label: isZh ? "业务表" : "Tables" },
+    { id: "projects", label: isZh ? "项目" : "Projects" },
+    { id: "documents", label: isZh ? "资料" : "Docs" },
+    { id: "skills", label: isZh ? "技能/MCP" : "Skills" },
+    { id: "approvals", label: isZh ? "审批" : "Approvals" },
+    { id: "actions", label: isZh ? "快捷动作" : "Actions" },
+  ];
+
+  const flatIndexMap = new Map<string, number>();
+  entries.forEach((e, idx) => flatIndexMap.set(e.id, idx));
 
   return (
-    <ToneCommandDialog
-      open={open}
-      onClose={onClose}
-      triggerSource={triggerSource}
-      items={items}
-      query={query}
-      onQueryChange={setQuery}
-      filterItems={false}
-      loading={searching}
-      locale={toneLocale}
-      placeholder={t("palette.placeholder")}
-      emptyMessage={emptyMessage}
-      closeOnSelect
-      className="max-w-xl"
-      footer={
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--tone-border-subtle)] px-4 py-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-          <div className="flex items-center gap-3">
-            <span className="inline-flex items-center gap-1">
-              <ToneKbd>↑</ToneKbd>
-              <ToneKbd>↓</ToneKbd>
-              <span>{t("palette.hint.navigate")}</span>
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <ToneKbd>↵</ToneKbd>
-              <span>{t("palette.hint.select")}</span>
-            </span>
-          </div>
-          <span className="inline-flex items-center gap-1">
-            <ToneKbd>Esc</ToneKbd>
-            <span>{t("palette.hint.close")}</span>
-          </span>
-        </div>
-      }
-    />
+    <BaseDialog.Root open={open} onOpenChange={(next) => !next && onClose()}>
+      <BaseDialog.Portal container={portal.container}>
+        <BaseDialog.Backdrop style={{ zIndex }} className="fixed inset-0 bg-[var(--tone-scrim)]" />
+        <BaseDialog.Popup
+          style={{ zIndex: zIndex + 1 }}
+          className="tone-focus fixed inset-x-0 top-[10vh] mx-auto w-[min(42rem,calc(100vw-1.5rem))] overflow-hidden rounded-[var(--tone-radius-xl)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] shadow-[var(--tone-shadow-lg)]"
+        >
+          <ToneGlassSurfaceProvider tier="floating">
+            {/* Search Input Header */}
+            <div className="flex items-center gap-2.5 border-b border-[var(--tone-border-subtle)] px-4 py-3">
+              <ToneIconSearch
+                size={16}
+                active={query.length > 0}
+                className="text-[var(--tone-ink-muted)]"
+              />
+              <input
+                ref={inputRef}
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder={
+                  isZh
+                    ? "搜索会议、业务表、项目、文档、技能、审批或粘贴 fdb://…"
+                    : "Search meetings, tables, projects, docs, skills, approvals or fdb://…"
+                }
+                aria-label={isZh ? "全局命令与搜索" : "Global command & search"}
+                className="tone-focus w-full min-w-0 rounded-[var(--tone-radius-sm)] bg-transparent text-[16px] text-[var(--tone-ink)] outline-none placeholder:text-[var(--tone-ink-faint)] sm:text-[length:var(--tone-text-sm)]"
+              />
+              {searching && <ToneSpinner size="sm" className="shrink-0" />}
+              {query.length > 0 && (
+                <ToneButton
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={isZh ? "清空" : "Clear"}
+                  className="h-6 w-6 shrink-0"
+                  onClick={() => {
+                    setQuery("");
+                    inputRef.current?.focus();
+                  }}
+                >
+                  <X className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+                </ToneButton>
+              )}
+              <ToneButton
+                variant="ghost"
+                size="xs"
+                onClick={onClose}
+                aria-label={isZh ? "关闭" : "Close"}
+              >
+                <ToneKbd>ESC</ToneKbd>
+              </ToneButton>
+            </div>
+
+            {/* Category Filter Pills + Space Scope Toggle */}
+            <div className="flex items-center justify-between gap-2 border-b border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)]/50 px-3 py-2">
+              <div className="flex items-center gap-1 overflow-x-auto">
+                {filterChips.map((chip) => (
+                  <ToneButton
+                    key={chip.id}
+                    variant={bucket === chip.id ? "secondary" : "ghost"}
+                    size="xs"
+                    className="shrink-0"
+                    onClick={() => setBucket(chip.id)}
+                  >
+                    {chip.label}
+                  </ToneButton>
+                ))}
+              </div>
+              {selectedSpaceSlug && (
+                <ToneButton
+                  variant={spaceScoped ? "secondary" : "ghost"}
+                  size="xs"
+                  className="shrink-0"
+                  onClick={() => setSpaceScoped((s) => !s)}
+                >
+                  {spaceScoped
+                    ? isZh
+                      ? `仅 ${selectedSpaceSlug}`
+                      : `Space: ${selectedSpaceSlug}`
+                    : isZh
+                      ? "全组织"
+                      : "All Org"}
+                </ToneButton>
+              )}
+            </div>
+
+            {/* Results List (Clean 2-line layout — zero 2~4 char snippet truncation!) */}
+            <div
+              role="listbox"
+              aria-label={isZh ? "搜索与命令结果" : "Search and command results"}
+              className="tone-scrollbar max-h-[min(24rem,calc(100dvh-14rem))] overflow-y-auto p-2"
+            >
+              {grouped.length === 0 ? (
+                <div className="py-10 text-center text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
+                  {searching
+                    ? isZh
+                      ? "正在全库并发检索…"
+                      : "Searching across workspace…"
+                    : isZh
+                      ? "未找到匹配内容"
+                      : "No matching items found"}
+                </div>
+              ) : (
+                grouped.map((g) => (
+                  <div key={g.group} className="mb-2 last:mb-0">
+                    <div className="px-2.5 py-1 text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink-muted)]">
+                      {g.group}
+                    </div>
+                    <div className="space-y-0.5">
+                      {g.items.map((item) => {
+                        const idx = flatIndexMap.get(item.id) ?? -1;
+                        const active = idx === safeIndex;
+                        const Icon = item.icon;
+                        return (
+                          <button
+                            key={item.id}
+                            ref={(el) => {
+                              if (idx >= 0) itemRefs.current[idx] = el;
+                            }}
+                            type="button"
+                            role="option"
+                            aria-selected={active}
+                            onMouseEnter={() =>
+                              idx >= 0 && setActiveCursor({ key: cursorKey, index: idx })
+                            }
+                            onClick={() => item.onSelect()}
+                            className={toneCn(
+                              "tone-focus flex w-full cursor-pointer items-start gap-2.5 rounded-[var(--tone-radius-md)] px-2.5 py-2 text-left transition-colors duration-[var(--tone-dur-micro)]",
+                              active
+                                ? "bg-[var(--tone-bg-selected)] text-[var(--tone-ink)]"
+                                : "text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-hover)]",
+                            )}
+                          >
+                            <Icon
+                              aria-hidden="true"
+                              className="mt-0.5 h-4 w-4 shrink-0 text-[var(--tone-ink-muted)]"
+                              strokeWidth={TONE_ICON_STROKE}
+                              absoluteStrokeWidth
+                            />
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="min-w-0 flex-1 truncate text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)]">
+                                  {renderMatchHighlight(item.label, trimmedQuery)}
+                                </span>
+                                <div className="flex shrink-0 items-center gap-1.5">
+                                  {item.spaceTag && (
+                                    <span className="max-w-[96px] truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                                      {item.spaceTag}
+                                    </span>
+                                  )}
+                                  {item.badge && <ToneBadge tone="neutral">{item.badge}</ToneBadge>}
+                                  {item.shortcut && <ToneKbd>{item.shortcut}</ToneKbd>}
+                                </div>
+                              </div>
+                              {item.subtitle && (
+                                <span className="block line-clamp-1 text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
+                                  {item.subtitle}
+                                </span>
+                              )}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            {/* Footer Keyboard Hints */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--tone-border-subtle)] px-4 py-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+              <div className="flex items-center gap-3">
+                <span className="inline-flex items-center gap-1">
+                  <ToneKbd>↑</ToneKbd>
+                  <ToneKbd>↓</ToneKbd>
+                  <span>{isZh ? "切换" : "Navigate"}</span>
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <ToneKbd>↵</ToneKbd>
+                  <span>{isZh ? "打开" : "Select"}</span>
+                </span>
+              </div>
+              <span>{isZh ? "支持粘贴 fdb:// 直达资源" : "Paste fdb:// URI to jump directly"}</span>
+            </div>
+          </ToneGlassSurfaceProvider>
+        </BaseDialog.Popup>
+      </BaseDialog.Portal>
+    </BaseDialog.Root>
   );
 }

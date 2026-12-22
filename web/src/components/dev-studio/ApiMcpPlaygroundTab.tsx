@@ -1,0 +1,727 @@
+import { Globe, Play, Plug, RefreshCw, Search, Terminal } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+
+import { ToneAlert } from "@/components/ui/alert";
+import { ToneBadge } from "@/components/ui/badge";
+import { ToneButton } from "@/components/ui/button";
+import { ToneCard, ToneCardContent, ToneCardHeader, ToneCardTitle } from "@/components/ui/card";
+import { ToneCopyButton } from "@/components/ui/copy-button";
+import { TONE_ICON_STROKE } from "@/components/ui/icons";
+import { ToneInput } from "@/components/ui/input";
+import { ToneLabel } from "@/components/ui/label";
+import { ToneSelect } from "@/components/ui/select";
+import { ToneSkeleton } from "@/components/ui/skeleton";
+import { ToneTextarea } from "@/components/ui/textarea";
+import { toneToast } from "@/components/ui/toaster";
+import {
+  apiWorkflowsStudio,
+  type MCPCatalogResponse,
+  type MCPCatalogTool,
+} from "@/lib/api-workflows-studio";
+import { useI18n } from "@/lib/i18n";
+import type { ExtensionConfigSchema, MCPServerItem } from "@/types";
+
+import { CodeSnippetPanel } from "./CodeSnippetPanel";
+import {
+  buildInitialSchemaValues,
+  ConfigSchemaForm,
+  type SchemaFormValues,
+} from "./ConfigSchemaForm";
+
+export interface ApiMcpPlaygroundTabProps {
+  mcpServers: MCPServerItem[];
+  initialServerId?: string;
+}
+
+interface OpenAPIEndpoint {
+  key: string;
+  method: string;
+  path: string;
+  summary: string;
+  tag: string;
+}
+
+function parseOpenAPIEndpoints(spec: Record<string, unknown>): OpenAPIEndpoint[] {
+  const paths = spec.paths as Record<string, Record<string, Record<string, unknown>>> | undefined;
+  if (!paths || typeof paths !== "object") return [];
+  const items: OpenAPIEndpoint[] = [];
+  for (const [pathStr, ops] of Object.entries(paths)) {
+    if (!ops || typeof ops !== "object") continue;
+    for (const [method, op] of Object.entries(ops)) {
+      const m = method.toUpperCase();
+      if (!["GET", "POST", "PUT", "PATCH", "DELETE"].includes(m)) continue;
+      const tags = Array.isArray(op?.tags) ? (op.tags as string[]) : [];
+      items.push({
+        key: `${m} ${pathStr}`,
+        method: m,
+        path: pathStr,
+        summary: String(op?.summary || op?.operationId || pathStr),
+        tag: tags[0] || "General",
+      });
+    }
+  }
+  return items.sort((a, b) => a.tag.localeCompare(b.tag) || a.path.localeCompare(b.path));
+}
+
+export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlaygroundTabProps) {
+  const { toneLocale } = useI18n();
+  const isZh = toneLocale === "zh";
+
+  const [mode, setMode] = useState<"mcp" | "rest">("mcp");
+
+  // --- MCP Playground State ---
+  const [mcpCatalog, setMcpCatalog] = useState<MCPCatalogResponse | null>(null);
+  const [catalogReloadTick, setCatalogReloadTick] = useState(0);
+  const [catalogLoadedTick, setCatalogLoadedTick] = useState(-1);
+  const catalogLoading = catalogLoadedTick !== catalogReloadTick;
+
+  const [manualServerId, setManualServerId] = useState<string | null>(null);
+  const selectedServerId = manualServerId ?? initialServerId ?? "__builtin__";
+  const setSelectedServerId = (val: string) => setManualServerId(val);
+
+  const [manualToolName, setManualToolName] = useState<string>("");
+  const [mcpInputMode, setMcpInputMode] = useState<"form" | "json">("form");
+  const [schemaFormMap, setSchemaFormMap] = useState<Record<string, SchemaFormValues>>({});
+  const [mcpRawArgsMap, setMcpRawArgsMap] = useState<Record<string, string>>({});
+  const [mcpRunning, setMcpRunning] = useState(false);
+  const [mcpResponse, setMcpResponse] = useState<{
+    latency_ms: number;
+    isError?: boolean;
+    body: unknown;
+  } | null>(null);
+
+  // --- REST Explorer State ---
+  const [endpoints, setEndpoints] = useState<OpenAPIEndpoint[]>([]);
+  const [openapiLoaded, setOpenapiLoaded] = useState(false);
+  const openapiLoading = mode === "rest" && !openapiLoaded;
+  const [endpointSearch, setEndpointSearch] = useState("");
+  const [restMethod, setRestMethod] = useState("GET");
+  const [restPath, setRestPath] = useState("/api/v1/spaces");
+  const [restBody, setRestBody] = useState("");
+  const [restRunning, setRestRunning] = useState(false);
+  const [restResponse, setRestResponse] = useState<{
+    status: number;
+    statusText: string;
+    latency_ms: number;
+    bodyText: string;
+  } | null>(null);
+
+  const loadMCPCatalog = useCallback(() => {
+    setCatalogReloadTick((t) => t + 1);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const tick = catalogReloadTick;
+    apiWorkflowsStudio
+      .getMCPCatalog()
+      .then((cat) => {
+        if (!active) return;
+        setMcpCatalog(cat);
+      })
+      .catch((err) => {
+        if (active) toneToast.error(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (active) setCatalogLoadedTick(tick);
+      });
+    return () => {
+      active = false;
+    };
+  }, [catalogReloadTick]);
+
+  useEffect(() => {
+    if (mode !== "rest" || openapiLoaded) return;
+    let active = true;
+    apiWorkflowsStudio
+      .getOpenAPISpec()
+      .then((spec) => {
+        if (!active) return;
+        setEndpoints(parseOpenAPIEndpoints(spec));
+      })
+      .catch(() => {
+        if (active) setEndpoints([]);
+      })
+      .finally(() => {
+        if (active) setOpenapiLoaded(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [mode, openapiLoaded]);
+
+  const activeServer = useMemo(
+    () => mcpServers.find((s) => s.id === selectedServerId) || null,
+    [mcpServers, selectedServerId],
+  );
+
+  const availableTools = useMemo<MCPCatalogTool[]>(() => {
+    if (selectedServerId === "__builtin__") {
+      return mcpCatalog?.tools || [];
+    }
+    if (!activeServer) return [];
+    const discovered = (
+      activeServer as MCPServerItem & {
+        discovered_tools?: Array<{
+          name: string;
+          description?: string;
+          inputSchema?: Record<string, unknown>;
+          input_schema?: Record<string, unknown>;
+        }>;
+      }
+    ).discovered_tools;
+    if (!Array.isArray(discovered)) return [];
+    return discovered.map((t) => ({
+      name: t.name,
+      description: t.description || "",
+      inputSchema: (t.inputSchema ||
+        t.input_schema || { type: "object", properties: {} }) as Record<string, unknown>,
+    }));
+  }, [selectedServerId, mcpCatalog, activeServer]);
+
+  const selectedToolName = useMemo(() => {
+    if (availableTools.length === 0) return "";
+    if (manualToolName && availableTools.some((t) => t.name === manualToolName)) {
+      return manualToolName;
+    }
+    return availableTools[0].name;
+  }, [availableTools, manualToolName]);
+
+  const setSelectedToolName = (val: string) => setManualToolName(val);
+
+  const activeTool = useMemo(
+    () => availableTools.find((t) => t.name === selectedToolName) || null,
+    [availableTools, selectedToolName],
+  );
+
+  const toolKey = `${selectedServerId}:${activeTool?.name || ""}`;
+
+  const defaultToolFormValues = useMemo<SchemaFormValues>(() => {
+    if (!activeTool) return {};
+    return buildInitialSchemaValues(
+      (activeTool.inputSchema || {}) as unknown as ExtensionConfigSchema,
+    );
+  }, [activeTool]);
+
+  const schemaFormValues = schemaFormMap[toolKey] ?? defaultToolFormValues;
+  const setSchemaFormValues = (
+    updater: SchemaFormValues | ((prev: SchemaFormValues) => SchemaFormValues),
+  ) => {
+    setSchemaFormMap((prev) => {
+      const current = prev[toolKey] ?? defaultToolFormValues;
+      const next = typeof updater === "function" ? updater(current) : updater;
+      return { ...prev, [toolKey]: next };
+    });
+  };
+
+  const mcpRawArgs = mcpRawArgsMap[toolKey] ?? JSON.stringify(defaultToolFormValues, null, 2);
+  const setMcpRawArgs = (val: string) => {
+    setMcpRawArgsMap((prev) => ({ ...prev, [toolKey]: val }));
+  };
+
+  const parsedMcpArgs = useMemo(() => {
+    if (mcpInputMode === "form") {
+      const cleaned: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(schemaFormValues)) {
+        if (v !== "" && v !== undefined) cleaned[k] = v;
+      }
+      return cleaned;
+    }
+    try {
+      const parsed = JSON.parse(mcpRawArgs || "{}");
+      return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
+    } catch {
+      return {};
+    }
+  }, [mcpInputMode, schemaFormValues, mcpRawArgs]);
+
+  const handleRunMCPTool = async () => {
+    if (!activeTool) return;
+    let argsToSend: Record<string, unknown> = parsedMcpArgs;
+    if (mcpInputMode === "json") {
+      try {
+        argsToSend = JSON.parse(mcpRawArgs || "{}") as Record<string, unknown>;
+      } catch (err) {
+        toneToast.error(err instanceof Error ? err.message : "Invalid JSON arguments");
+        return;
+      }
+    }
+    setMcpRunning(true);
+    setMcpResponse(null);
+    try {
+      if (selectedServerId === "__builtin__") {
+        const res = await apiWorkflowsStudio.callBuiltinMCP("tools/call", {
+          name: activeTool.name,
+          arguments: argsToSend,
+        });
+        setMcpResponse({
+          latency_ms: res.latency_ms,
+          isError: Boolean((res.raw as { error?: unknown })?.error),
+          body: res.raw,
+        });
+      } else {
+        const res = await apiWorkflowsStudio.callExternalMCPTool(
+          selectedServerId,
+          activeTool.name,
+          argsToSend,
+        );
+        setMcpResponse({
+          latency_ms: res.latency_ms,
+          isError: Boolean(res.is_error || res.error),
+          body: res.result ?? res.raw ?? res,
+        });
+      }
+    } catch (err) {
+      setMcpResponse({
+        latency_ms: 0,
+        isError: true,
+        body: { error: err instanceof Error ? err.message : String(err) },
+      });
+    } finally {
+      setMcpRunning(false);
+    }
+  };
+
+  const handleRunResourceList = async () => {
+    setMcpRunning(true);
+    try {
+      const res = await apiWorkflowsStudio.callBuiltinMCP("resources/list", {});
+      setMcpResponse({ latency_ms: res.latency_ms, isError: false, body: res.raw });
+    } catch (err) {
+      toneToast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setMcpRunning(false);
+    }
+  };
+
+  const filteredEndpoints = useMemo(() => {
+    const q = endpointSearch.trim().toLowerCase();
+    if (!q) return endpoints.slice(0, 80);
+    return endpoints
+      .filter(
+        (ep) =>
+          ep.path.toLowerCase().includes(q) ||
+          ep.summary.toLowerCase().includes(q) ||
+          ep.tag.toLowerCase().includes(q),
+      )
+      .slice(0, 80);
+  }, [endpoints, endpointSearch]);
+
+  const handleRunREST = async () => {
+    if (!restPath.trim()) return;
+    setRestRunning(true);
+    setRestResponse(null);
+    try {
+      const res = await apiWorkflowsStudio.executeRawAPI(restMethod, restPath.trim(), restBody);
+      setRestResponse(res);
+    } catch (err) {
+      setRestResponse({
+        status: 0,
+        statusText: "Network Error",
+        latency_ms: 0,
+        bodyText: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setRestRunning(false);
+    }
+  };
+
+  const origin =
+    typeof window !== "undefined" ? window.location.origin : "https://fdbase.example.com";
+  const clientMcpConfig = JSON.stringify(
+    {
+      mcpServers: {
+        fdbase: {
+          url: `${origin}/api/v1/mcp`,
+          headers: {
+            Authorization: "Bearer <YOUR_FDBASE_PAT>",
+          },
+        },
+      },
+    },
+    null,
+    2,
+  );
+
+  return (
+    <div className="space-y-4">
+      {/* Mode Switcher */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5">
+          <ToneButton
+            size="sm"
+            variant={mode === "mcp" ? "primary" : "secondary"}
+            onClick={() => setMode("mcp")}
+          >
+            <Plug className="mr-1.5 h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} />
+            {isZh ? "MCP 工具与资源调试台" : "MCP Tool & Resource Playground"}
+          </ToneButton>
+          <ToneButton
+            size="sm"
+            variant={mode === "rest" ? "primary" : "secondary"}
+            onClick={() => setMode("rest")}
+          >
+            <Globe className="mr-1.5 h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} />
+            {isZh ? "REST API 在线调试 (OpenAPI)" : "REST API Explorer (OpenAPI)"}
+          </ToneButton>
+        </div>
+        {mode === "mcp" && (
+          <ToneButton size="sm" variant="ghost" onClick={loadMCPCatalog} disabled={catalogLoading}>
+            <RefreshCw className={`mr-1 h-3.5 w-3.5 ${catalogLoading ? "animate-spin" : ""}`} />
+            {isZh ? "刷新目录" : "Refresh Catalog"}
+          </ToneButton>
+        )}
+      </div>
+
+      {/* MODE A: MCP PLAYGROUND */}
+      {mode === "mcp" && (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+          {/* Left Server & Tool Selector */}
+          <ToneCard className="lg:col-span-5">
+            <ToneCardHeader className="pb-2">
+              <ToneCardTitle className="text-sm">
+                {isZh ? "选择 MCP 服务端与工具" : "MCP Server & Tools"}
+              </ToneCardTitle>
+            </ToneCardHeader>
+            <ToneCardContent className="space-y-3">
+              <div className="space-y-1">
+                <ToneLabel>{isZh ? "目标 MCP 服务" : "Target MCP Server"}</ToneLabel>
+                <ToneSelect
+                  value={selectedServerId}
+                  onValueChange={setSelectedServerId}
+                  options={[
+                    {
+                      value: "__builtin__",
+                      label: isZh
+                        ? `FDBase 内置 MCP (${mcpCatalog?.tools?.length ?? 0} 工具)`
+                        : `FDBase Built-in MCP (${mcpCatalog?.tools?.length ?? 0} tools)`,
+                    },
+                    ...mcpServers.map((s) => ({
+                      value: s.id,
+                      label: `${s.name} (${s.transport})`,
+                    })),
+                  ]}
+                />
+              </div>
+
+              {selectedServerId === "__builtin__" && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/20 p-2.5 text-xs">
+                  <span className="font-mono text-xs text-muted-foreground">
+                    {mcpCatalog?.protocol_version || "2025-03-26"} · Streamable HTTP
+                  </span>
+                  <ToneButton size="sm" variant="secondary" onClick={handleRunResourceList}>
+                    {isZh ? "探测 fdb:// 资源" : "List fdb:// Resources"}
+                  </ToneButton>
+                </div>
+              )}
+
+              <div className="max-h-72 space-y-1.5 overflow-y-auto pr-1">
+                {catalogLoading && availableTools.length === 0 ? (
+                  <ToneSkeleton className="h-32 rounded-lg" />
+                ) : availableTools.length === 0 ? (
+                  <ToneAlert tone="info" title={isZh ? "未发现可用工具" : "No tools discovered"}>
+                    {isZh
+                      ? "如果是外部 MCP 服务，请先在「技能与 MCP」标签页点击「探测 (Probe)」拉取工具清单。"
+                      : "For external MCP servers, click Probe in the Skills & MCP tab first."}
+                  </ToneAlert>
+                ) : (
+                  availableTools.map((tool) => {
+                    const active = tool.name === selectedToolName;
+                    return (
+                      <button
+                        key={tool.name}
+                        type="button"
+                        onClick={() => setSelectedToolName(tool.name)}
+                        className={`w-full rounded-lg border p-2.5 text-left transition-colors ${
+                          active
+                            ? "border-primary bg-primary/5"
+                            : "border-border/70 bg-background hover:bg-muted/30"
+                        }`}
+                      >
+                        <div className="font-mono text-xs font-semibold text-foreground">
+                          {tool.name}
+                        </div>
+                        {tool.description && (
+                          <p className="mt-0.5 line-clamp-2 text-sm text-muted-foreground">
+                            {tool.description}
+                          </p>
+                        )}
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+
+              {/* MCP Client Config Copy */}
+              <div className="space-y-1 border-t border-border pt-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-medium text-muted-foreground">
+                    {isZh ? "外部 AI 客户端 mcp.json 配置" : "External Client mcp.json Config"}
+                  </span>
+                  <ToneCopyButton value={clientMcpConfig} />
+                </div>
+                <pre className="max-h-28 overflow-auto rounded-md border border-border/70 bg-muted/20 p-2 font-mono text-xs text-muted-foreground">
+                  {clientMcpConfig}
+                </pre>
+              </div>
+            </ToneCardContent>
+          </ToneCard>
+
+          {/* Right Live Execution Panel */}
+          <div className="space-y-4 lg:col-span-7">
+            <ToneCard>
+              <ToneCardHeader className="flex flex-wrap items-center justify-between gap-2 pb-2">
+                <ToneCardTitle className="flex items-center gap-2 font-mono text-sm">
+                  <Terminal className="h-4 w-4 text-primary" strokeWidth={TONE_ICON_STROKE} />
+                  {activeTool ? activeTool.name : isZh ? "请选择工具" : "Select a Tool"}
+                </ToneCardTitle>
+                <div className="flex items-center gap-1.5">
+                  <ToneButton
+                    size="sm"
+                    variant={mcpInputMode === "form" ? "primary" : "ghost"}
+                    onClick={() => setMcpInputMode("form")}
+                  >
+                    {isZh ? "表单参数" : "Form"}
+                  </ToneButton>
+                  <ToneButton
+                    size="sm"
+                    variant={mcpInputMode === "json" ? "primary" : "ghost"}
+                    onClick={() => {
+                      setMcpRawArgs(JSON.stringify(parsedMcpArgs, null, 2));
+                      setMcpInputMode("json");
+                    }}
+                  >
+                    JSON
+                  </ToneButton>
+                  <ToneButton
+                    size="sm"
+                    variant="primary"
+                    onClick={handleRunMCPTool}
+                    disabled={mcpRunning || !activeTool}
+                  >
+                    <Play className="mr-1 h-3.5 w-3.5" />
+                    {mcpRunning
+                      ? isZh
+                        ? "调用中..."
+                        : "Calling..."
+                      : isZh
+                        ? "立即调用"
+                        : "Invoke Tool"}
+                  </ToneButton>
+                </div>
+              </ToneCardHeader>
+              <ToneCardContent className="space-y-3">
+                {activeTool?.description && (
+                  <p className="text-sm text-muted-foreground">{activeTool.description}</p>
+                )}
+
+                {activeTool && mcpInputMode === "form" ? (
+                  <ConfigSchemaForm
+                    schema={(activeTool.inputSchema || {}) as unknown as ExtensionConfigSchema}
+                    values={schemaFormValues}
+                    onChange={(key, value) =>
+                      setSchemaFormValues((prev) => ({ ...prev, [key]: value }))
+                    }
+                    collapseOptional={false}
+                    idPrefix="mcp-pg"
+                  />
+                ) : (
+                  <ToneTextarea
+                    rows={6}
+                    value={mcpRawArgs}
+                    onChange={(e) => setMcpRawArgs(e.target.value)}
+                    className="font-mono text-xs"
+                  />
+                )}
+
+                {mcpResponse && (
+                  <div className="space-y-1.5 border-t border-border pt-3">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <ToneBadge tone={mcpResponse.isError ? "destructive" : "success"}>
+                          {mcpResponse.isError ? "ERROR" : "200 OK"}
+                        </ToneBadge>
+                        <span className="font-mono text-xs text-muted-foreground tone-tabular">
+                          {mcpResponse.latency_ms} ms
+                        </span>
+                      </div>
+                      <ToneCopyButton value={JSON.stringify(mcpResponse.body, null, 2)} />
+                    </div>
+                    <pre className="max-h-72 overflow-auto rounded-lg border border-border bg-muted/20 p-3 font-mono text-xs leading-relaxed text-foreground">
+                      {JSON.stringify(mcpResponse.body, null, 2)}
+                    </pre>
+                  </div>
+                )}
+              </ToneCardContent>
+            </ToneCard>
+
+            {selectedServerId === "__builtin__" && activeTool && (
+              <CodeSnippetPanel
+                defaultLang="mcp"
+                mcpToolName={activeTool.name}
+                mcpToolArgs={parsedMcpArgs}
+                title={isZh ? "复制此 MCP 工具调用片段" : "Copy MCP Tool Call Snippet"}
+              />
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* MODE B: REST API EXPLORER */}
+      {mode === "rest" && (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+          <ToneCard className="lg:col-span-5">
+            <ToneCardHeader className="pb-2">
+              <ToneCardTitle className="text-sm">
+                {isZh ? "OpenAPI 端点目录" : "OpenAPI Endpoints"}
+              </ToneCardTitle>
+            </ToneCardHeader>
+            <ToneCardContent className="space-y-2.5">
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
+                <ToneInput
+                  value={endpointSearch}
+                  onChange={(e) => setEndpointSearch(e.target.value)}
+                  placeholder={isZh ? "搜索路径、标签或摘要..." : "Filter paths, tags..."}
+                  className="pl-8 text-xs"
+                />
+              </div>
+
+              <div className="max-h-[52vh] space-y-1 overflow-y-auto pr-1">
+                {openapiLoading ? (
+                  <ToneSkeleton className="h-40 rounded-lg" />
+                ) : (
+                  filteredEndpoints.map((ep) => (
+                    <button
+                      key={ep.key}
+                      type="button"
+                      onClick={() => {
+                        setRestMethod(ep.method);
+                        setRestPath(ep.path);
+                      }}
+                      className={`w-full rounded-lg border p-2 text-left transition-colors ${
+                        restMethod === ep.method && restPath === ep.path
+                          ? "border-primary bg-primary/5"
+                          : "border-border/60 bg-background hover:bg-muted/30"
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <ToneBadge
+                          tone={
+                            ep.method === "GET"
+                              ? "info"
+                              : ep.method === "DELETE"
+                                ? "destructive"
+                                : "success"
+                          }
+                          className="shrink-0 font-mono text-xs"
+                        >
+                          {ep.method}
+                        </ToneBadge>
+                        <span className="truncate font-mono text-xs font-medium text-foreground">
+                          {ep.path}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 truncate text-sm text-muted-foreground">
+                        [{ep.tag}] {ep.summary}
+                      </p>
+                    </button>
+                  ))
+                )}
+              </div>
+            </ToneCardContent>
+          </ToneCard>
+
+          <div className="space-y-4 lg:col-span-7">
+            <ToneCard>
+              <ToneCardHeader className="pb-2">
+                <ToneCardTitle className="text-sm">
+                  {isZh ? "在线发送请求（自动复用当前登录会话）" : "Live Request Runner"}
+                </ToneCardTitle>
+              </ToneCardHeader>
+              <ToneCardContent className="space-y-3">
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <div className="w-full sm:w-28">
+                    <ToneSelect
+                      value={restMethod}
+                      onValueChange={setRestMethod}
+                      options={["GET", "POST", "PUT", "PATCH", "DELETE"].map((m) => ({
+                        value: m,
+                        label: m,
+                      }))}
+                    />
+                  </div>
+                  <ToneInput
+                    value={restPath}
+                    onChange={(e) => setRestPath(e.target.value)}
+                    placeholder="/api/v1/spaces"
+                    className="flex-1 font-mono text-xs"
+                  />
+                  <ToneButton
+                    variant="primary"
+                    onClick={handleRunREST}
+                    disabled={restRunning || !restPath.trim()}
+                  >
+                    <Play className="mr-1.5 h-3.5 w-3.5" />
+                    {restRunning ? (isZh ? "请求中..." : "Sending...") : isZh ? "发送" : "Send"}
+                  </ToneButton>
+                </div>
+
+                {restMethod !== "GET" && restMethod !== "DELETE" && (
+                  <div className="space-y-1">
+                    <ToneLabel>{isZh ? "请求体 JSON" : "Request JSON Body"}</ToneLabel>
+                    <ToneTextarea
+                      rows={5}
+                      value={restBody}
+                      onChange={(e) => setRestBody(e.target.value)}
+                      placeholder="{}"
+                      className="font-mono text-xs"
+                    />
+                  </div>
+                )}
+
+                {restResponse && (
+                  <div className="space-y-1.5 border-t border-border pt-3">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <ToneBadge
+                          tone={
+                            restResponse.status >= 200 && restResponse.status < 300
+                              ? "success"
+                              : "destructive"
+                          }
+                        >
+                          {restResponse.status} {restResponse.statusText}
+                        </ToneBadge>
+                        <span className="font-mono text-xs text-muted-foreground tone-tabular">
+                          {restResponse.latency_ms} ms
+                        </span>
+                      </div>
+                      <ToneCopyButton value={restResponse.bodyText} />
+                    </div>
+                    <pre className="max-h-72 overflow-auto rounded-lg border border-border bg-muted/20 p-3 font-mono text-xs leading-relaxed text-foreground">
+                      {(() => {
+                        try {
+                          return JSON.stringify(JSON.parse(restResponse.bodyText), null, 2);
+                        } catch {
+                          return restResponse.bodyText || "(empty response)";
+                        }
+                      })()}
+                    </pre>
+                  </div>
+                )}
+              </ToneCardContent>
+            </ToneCard>
+
+            <CodeSnippetPanel
+              method={restMethod}
+              path={restPath}
+              body={restMethod !== "GET" && restBody.trim() ? restBody : undefined}
+              title={isZh ? "同步生成的 SDK / cURL 片段" : "Generated SDK / cURL Snippet"}
+            />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

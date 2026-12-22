@@ -1,10 +1,14 @@
 import {
+  ArrowDown,
   ArrowRight,
+  ArrowUp,
   ArrowUpRight,
   CheckCircle2,
   Clock,
   Coins,
+  Download,
   FileCheck2,
+  Pencil,
   Pin,
   Plus,
   RefreshCw,
@@ -20,7 +24,6 @@ import { ApiError, api, isAbortError } from "@/api";
 import { ToneBreakdownBar, type ToneBreakdownSegment } from "@/components/tone/breakdown-bar";
 import { TonePageHeader } from "@/components/tone/page-header";
 import { ToneAlert } from "@/components/ui/alert";
-import { ToneAnimatedItem, ToneAnimatedList } from "@/components/ui/animated-list";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCard } from "@/components/ui/card";
@@ -30,19 +33,23 @@ import { ToneField } from "@/components/ui/field";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { ToneKpiCard } from "@/components/ui/kpi-card";
-import { ToneListCell, ToneListGroup } from "@/components/ui/list-cell";
 import { ToneProgressRing } from "@/components/ui/progress-ring";
 import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/segmented-control";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { toneToast } from "@/components/ui/toaster";
 import { ToneTooltip } from "@/components/ui/tooltip";
+import { apiGovOps, type DashboardOverviewResponse } from "@/lib/api-gov-ops";
 import { apiOps, type DashboardWidgetItem, useOpsT } from "@/lib/api-ops";
 import { useI18n } from "@/lib/i18n";
 import { buildFdbUri, formatFdbUriLabel, type FdbNavigateHandler } from "@/lib/navigation";
 import type { ToneLocale } from "@/lib/tone-format";
 import { isImeComposing } from "@/lib/tone-runtime";
-import type { DualLedgerResponse, GlobalSearchHit, SpaceSummary } from "@/types";
+import type { GlobalSearchHit, SpaceSummary } from "@/types";
+
+import { AuditDrilldownSheet, type AuditDrilldownCategory } from "./dashboard/AuditDrilldownSheet";
+import { DashboardBriefCard } from "./dashboard/DashboardBriefCard";
+import { GovernanceHealthStrip } from "./dashboard/GovernanceHealthStrip";
 
 export interface DashboardViewProps {
   spaces?: SpaceSummary[];
@@ -51,6 +58,7 @@ export interface DashboardViewProps {
   onNavigateUri?: FdbNavigateHandler;
 }
 
+type PeriodKey = "1" | "7" | "30" | "90";
 type PinnedMetricKey =
   | "pending_approvals"
   | "approvals_decided"
@@ -62,8 +70,6 @@ type PinnedMetricKey =
   | "local_ratio"
   | "security_events";
 
-type PeriodKey = "7" | "30";
-
 interface ProportionBarRow {
   id: string;
   label: string;
@@ -73,14 +79,33 @@ interface ProportionBarRow {
   spaceSlug?: string;
 }
 
+// Indicative display FX rates relative to USD for boss multi-currency viewing
+const FX_PER_USD: Readonly<Record<string, number>> = {
+  USD: 1,
+  CNY: 7.2,
+  EUR: 0.92,
+  HKD: 7.8,
+  JPY: 154,
+};
+
+function convertCentsForDisplay(cents: number, fromCurrency: string, toCurrency: string): number {
+  const from = (fromCurrency || "USD").toUpperCase();
+  const to = (toCurrency || from).toUpperCase();
+  if (from === to) return cents;
+  const fromRate = FX_PER_USD[from];
+  const toRate = FX_PER_USD[to];
+  if (!fromRate || !toRate) return cents;
+  return Math.round((cents / fromRate) * toRate);
+}
+
 function formatCurrencyFromCents(cents: number, currency: string, locale: string): string {
   const amount = cents / 100;
   try {
     return new Intl.NumberFormat(locale, {
       style: "currency",
       currency: currency || "USD",
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
+      minimumFractionDigits: currency === "JPY" ? 0 : 2,
+      maximumFractionDigits: currency === "JPY" ? 0 : 2,
     }).format(amount);
   } catch {
     return `${currency || "USD"} ${amount.toFixed(2)}`;
@@ -99,6 +124,18 @@ function normalizePercent(raw: number): number {
   if (!Number.isFinite(raw) || raw <= 0) return 0;
   const pct = raw <= 1 ? raw * 100 : raw;
   return Math.max(0, Math.min(100, Math.round(pct)));
+}
+
+function formatDeltaBadge(
+  pct: number | undefined,
+  invertGood = false,
+): { delta: string; tone: "success" | "danger" | "neutral" } | null {
+  if (pct === undefined || pct === null || !Number.isFinite(pct)) return null;
+  if (Math.abs(pct) < 0.1) return { delta: "0%", tone: "neutral" };
+  const sign = pct > 0 ? "+" : "";
+  const isPositive = pct > 0;
+  const tone = invertGood ? (isPositive ? "danger" : "success") : isPositive ? "success" : "danger";
+  return { delta: `${sign}${pct.toFixed(0)}%`, tone };
 }
 
 function ProportionList({
@@ -133,18 +170,16 @@ function ProportionList({
         <div className="flex flex-wrap items-center gap-3 pt-1">
           <ToneSkeleton className="h-3.5 w-24" />
           <ToneSkeleton className="h-3.5 w-20" />
-          <ToneSkeleton className="h-3.5 w-28" />
         </div>
       </ToneCard>
     );
   }
 
   const hasPositiveValue = rows.some((row) => Number.isFinite(row.value) && row.value > 0);
-
   if (rows.length === 0 || !hasPositiveValue) {
     return (
       <div className="w-full min-w-0 space-y-1.5">
-        <div className="px-3.5 text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink-muted)]">
+        <div className="px-1 text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink-muted)]">
           {title}
         </div>
         <ToneEmptyState
@@ -180,9 +215,7 @@ function ProportionList({
           onRowClick
             ? (seg) => {
                 const matched = rows.find((r) => r.id === seg.id);
-                if (matched && matched.spaceSlug) {
-                  onRowClick(matched);
-                }
+                if (matched) onRowClick(matched);
               }
             : undefined
         }
@@ -190,24 +223,6 @@ function ProportionList({
     </ToneCard>
   );
 }
-
-const EMPTY_IMPACT_LEDGER = {
-  documents_processed: 0,
-  risks_blocked: 0,
-  approvals_decided: 0,
-  pending_approvals: 0,
-  estimated_hours_saved: 0,
-};
-
-const EMPTY_COST_LEDGER = {
-  total_cost_cents: 0,
-  total_tokens: 0,
-  cache_saved_cents: 0,
-  local_ratio: 0,
-  by_space: [],
-  by_model: [],
-  security_events: 0,
-};
 
 export function DashboardView({
   spaces = [],
@@ -217,11 +232,24 @@ export function DashboardView({
 }: DashboardViewProps) {
   const { locale, toneLocale, t } = useI18n();
   const tOps = useOpsT();
+  const isZh = locale === "zh-CN";
 
   const [period, setPeriod] = useState<PeriodKey>("7");
-  const [data, setData] = useState<DualLedgerResponse | null>(null);
+  const [spaceFilter, setSpaceFilter] = useState<string>("all");
+  const [displayCurrency, setDisplayCurrency] = useState<string>("");
+  const [overview, setOverview] = useState<DashboardOverviewResponse | null>(null);
   const [widgets, setWidgets] = useState<DashboardWidgetItem[]>([]);
+  const [loadedKey, setLoadedKey] = useState<string | null>(null);
+  const [refreshTick, setRefreshTick] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+
+  // Drill-down sheet state
+  const [auditSheetOpen, setAuditSheetOpen] = useState(false);
+  const [auditCategory, setAuditCategory] = useState<AuditDrilldownCategory>("all");
+
+  // Pin / Edit widget dialog state
   const [pinDialogOpen, setPinDialogOpen] = useState(false);
+  const [editingWidgetId, setEditingWidgetId] = useState<string | null>(null);
   const [pinKind, setPinKind] = useState("quick_link");
   const [pinTitle, setPinTitle] = useState("");
   const [pinUri, setPinUri] = useState("");
@@ -236,102 +264,10 @@ export function DashboardView({
   const [pinNote, setPinNote] = useState("");
   const [savingPin, setSavingPin] = useState(false);
   const [removingWidgetId, setRemovingWidgetId] = useState<string | null>(null);
-  const [loadedKey, setLoadedKey] = useState<string | null>(null);
-  const [refreshTick, setRefreshTick] = useState(0);
-  const [error, setError] = useState<string | null>(null);
 
-  const queryKey = `${period}\0${refreshTick}`;
+  const queryKey = `${period}\0${spaceFilter}\0${refreshTick}`;
   const loading = loadedKey !== queryKey;
-  const isInitialLoading = loading && !data;
-
-  const periodOptions = useMemo<ReadonlyArray<ToneSegmentedOption<PeriodKey>>>(
-    () => [
-      { value: "7", label: t("dashboard.period.7d") },
-      { value: "30", label: t("dashboard.period.30d") },
-    ],
-    [t],
-  );
-
-  const widgetKindOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
-    () => [
-      { value: "quick_link", label: tOps("ops.dashboard.widgetKind.quick_link") },
-      { value: "kpi_metric", label: tOps("ops.dashboard.widgetKind.kpi_metric") },
-      { value: "approval_watch", label: tOps("ops.dashboard.widgetKind.approval_watch") },
-    ],
-    [tOps],
-  );
-
-  const metricOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
-    () => [
-      { value: "pending_approvals", label: t("dashboard.widget.metric.pending_approvals") },
-      { value: "approvals_decided", label: t("dashboard.widget.metric.approvals_decided") },
-      { value: "documents_processed", label: t("dashboard.widget.metric.documents_processed") },
-      { value: "risks_blocked", label: t("dashboard.widget.metric.risks_blocked") },
-      { value: "estimated_hours_saved", label: t("dashboard.widget.metric.estimated_hours_saved") },
-      { value: "total_cost_cents", label: t("dashboard.widget.metric.total_cost_cents") },
-      { value: "total_tokens", label: t("dashboard.widget.metric.total_tokens") },
-      { value: "local_ratio", label: t("dashboard.widget.metric.local_ratio") },
-      { value: "security_events", label: t("dashboard.widget.metric.security_events") },
-    ],
-    [t],
-  );
-
-  const quickTargetOptions = useMemo<ReadonlyArray<ToneSelectOption>>(() => {
-    const defaultSpace = spaces[0]?.slug || "org-all";
-    const builtIn: ToneSelectOption[] = [
-      { value: "#/hub", label: t("nav.hub") },
-      { value: "#/approvals", label: t("nav.approvals") },
-      { value: "#/tables", label: t("nav.tables") },
-      { value: "#/projects", label: t("nav.projects") },
-      { value: "#/meetings", label: t("nav.meetings") },
-      { value: "#/workflows", label: t("nav.automations") },
-      { value: "#/dev-studio", label: t("nav.devStudio") },
-      { value: "#/settings", label: t("nav.settings") },
-    ];
-    const spaceOpts: ToneSelectOption[] = spaces.map((sp) => ({
-      value: buildFdbUri({ spaceSlug: sp.slug, kind: "space" }),
-      label: `${t("nav.vault")} · ${sp.name}`,
-    }));
-    if (spaceOpts.length === 0) {
-      spaceOpts.push({
-        value: buildFdbUri({ spaceSlug: defaultSpace, kind: "space" }),
-        label: t("nav.vault"),
-      });
-    }
-    return [...builtIn, ...spaceOpts];
-  }, [spaces, t]);
-
-  const trimmedPinSearch = pinSearchQuery.trim();
-  const shouldPinSearch = pinDialogOpen && pinKind === "quick_link" && trimmedPinSearch.length >= 2;
-
-  useEffect(() => {
-    if (!shouldPinSearch) return;
-    let cancelled = false;
-    const q = trimmedPinSearch;
-    const timer = window.setTimeout(() => {
-      api
-        .globalSearch(q, { limit: 6 })
-        .then((res) => {
-          if (!cancelled) {
-            setPinSearchState({ query: q, hits: res.items ?? [], settled: true });
-          }
-        })
-        .catch(() => {
-          if (!cancelled) {
-            setPinSearchState({ query: q, hits: [], settled: true });
-          }
-        });
-    }, 200);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [shouldPinSearch, trimmedPinSearch]);
-
-  const pinSearchHits =
-    shouldPinSearch && pinSearchState.query === trimmedPinSearch ? pinSearchState.hits : [];
-  const pinSearching =
-    shouldPinSearch && (pinSearchState.query !== trimmedPinSearch || !pinSearchState.settled);
+  const isInitialLoading = loading && !overview;
 
   const reload = useCallback(() => {
     setError(null);
@@ -351,73 +287,6 @@ export function DashboardView({
     };
   }, [refreshTick]);
 
-  async function handlePinWidget() {
-    if (savingPin || !pinTitle.trim()) return;
-    setSavingPin(true);
-    try {
-      const created = await apiOps.upsertDashboardWidget({
-        kind: pinKind,
-        config_json: {
-          title: pinTitle.trim(),
-          ...(pinKind === "quick_link" && pinUri.trim() ? { uri: pinUri.trim() } : {}),
-          ...(pinKind === "quick_link" && pinTargetLabel.trim()
-            ? { target_label: pinTargetLabel.trim() }
-            : {}),
-          ...(pinKind === "kpi_metric" ? { metric_key: pinMetricKey } : {}),
-          ...(pinNote.trim() ? { note: pinNote.trim() } : {}),
-        },
-        position: widgets.length + 1,
-      });
-      setWidgets((prev) => [...prev, created]);
-      setPinDialogOpen(false);
-      setPinTitle("");
-      setPinUri("");
-      setPinTargetLabel("");
-      setPinSearchQuery("");
-      setPinSearchState({ query: "", hits: [], settled: true });
-      setPinNote("");
-      toneToast.success(tOps("ops.dashboard.widgetPinnedToast"));
-    } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : t("dashboard.loadFailed"));
-    } finally {
-      setSavingPin(false);
-    }
-  }
-
-  async function handleDeleteWidget(widget: DashboardWidgetItem) {
-    if (removingWidgetId) return;
-    setRemovingWidgetId(widget.id);
-    try {
-      await apiOps.deleteDashboardWidget(widget.id);
-      setWidgets((prev) => prev.filter((w) => w.id !== widget.id));
-      toneToast.success(tOps("ops.dashboard.widgetRemovedToast"), {
-        action: {
-          label: t("common.undo"),
-          onClick: () => {
-            void apiOps
-              .upsertDashboardWidget({
-                kind: widget.kind,
-                config_json: widget.config_json ?? {},
-                layout_json: widget.layout_json,
-                position: widget.position ?? widgets.length + 1,
-              })
-              .then((restored) => {
-                setWidgets((prev) => [...prev, restored]);
-                toneToast.success(tOps("ops.dashboard.widgetPinnedToast"));
-              })
-              .catch((err) => {
-                toneToast.error(err instanceof Error ? err.message : t("dashboard.loadFailed"));
-              });
-          },
-        },
-      });
-    } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : t("settings.deleteFailed"));
-    } finally {
-      setRemovingWidgetId(null);
-    }
-  }
-
   const tRef = useRef(t);
   useEffect(() => {
     tRef.current = t;
@@ -426,76 +295,221 @@ export function DashboardView({
   useEffect(() => {
     let active = true;
     const controller = new AbortController();
-    const key = `${period}\0${refreshTick}`;
     const days = Number(period);
 
-    async function fetchLedger() {
-      try {
-        const res = await api.getDualLedger(days, { signal: controller.signal });
+    apiGovOps
+      .getDashboardOverview({
+        days,
+        spaceSlug: spaceFilter,
+        signal: controller.signal,
+      })
+      .then((res) => {
         if (!active) return;
-        setData(res);
+        setOverview(res);
         setError(null);
-      } catch (err) {
+      })
+      .catch((err: unknown) => {
         if (!active || isAbortError(err)) return;
         if (err instanceof ApiError && err.status === 404) {
-          const [impactRes, usageRes] = await Promise.allSettled([
-            api.getImpactSummary(days, { signal: controller.signal }),
-            api.getGatewayUsageSummary(days, { signal: controller.signal }),
-          ]);
-          if (!active) return;
-          const impactVal = impactRes.status === "fulfilled" ? impactRes.value : null;
-          const usageVal = usageRes.status === "fulfilled" ? usageRes.value : null;
-          setData({
-            base_currency: usageVal?.base_currency || usageVal?.currency || baseCurrencyFallback,
-            days,
-            cost_ledger: {
-              total_cost_cents: usageVal?.total_cost_cents ?? usageVal?.estimated_cost_cents ?? 0,
-              total_tokens:
-                usageVal?.total_tokens ??
-                (usageVal?.total_prompt_tokens ?? 0) + (usageVal?.total_completion_tokens ?? 0),
-              cache_saved_cents: usageVal?.cache_saved_cents ?? 0,
-              local_ratio: 0,
-              by_space: [],
-              by_model: (usageVal?.by_model ?? usageVal?.models ?? []).map((m) => ({
-                model: m.model,
-                cost_cents: m.cost_cents ?? m.estimated_cost_cents ?? 0,
-                total_tokens: m.total_tokens ?? m.prompt_tokens + m.completion_tokens,
-                requests: m.requests,
-                cached_tokens: m.cached_tokens,
-              })),
-              security_events: 0,
-            },
-            impact_ledger: {
-              documents_processed: impactVal?.docs_processed ?? 0,
-              risks_blocked: impactVal?.exceptions_blocked ?? 0,
-              approvals_decided: impactVal?.approvals_decided ?? 0,
-              pending_approvals: impactVal?.pending_approvals ?? 0,
-              estimated_hours_saved: impactVal?.estimated_hours_saved ?? 0,
-            },
-          });
-          setError(null);
+          // Graceful fallback to legacy dual-ledger
+          api
+            .getDualLedger(days, { signal: controller.signal })
+            .then((legacy) => {
+              if (!active) return;
+              const nowIso = new Date().toISOString();
+              const hasUsage = (legacy.cost_ledger.total_tokens ?? 0) > 0;
+              setOverview({
+                ledger: {
+                  org_id: "",
+                  base_currency: legacy.base_currency || baseCurrencyFallback,
+                  days,
+                  since: nowIso,
+                  generated_at: nowIso,
+                  cost_ledger: {
+                    total_cost_cents: legacy.cost_ledger.total_cost_cents,
+                    total_tokens: legacy.cost_ledger.total_tokens,
+                    prompt_tokens: 0,
+                    completion_tokens: 0,
+                    cached_tokens: 0,
+                    cache_hit_ratio: 0,
+                    total_requests: 0,
+                    cache_saved_cents: legacy.cost_ledger.cache_saved_cents,
+                    local_requests: 0,
+                    local_ratio: legacy.cost_ledger.local_ratio,
+                    has_usage: hasUsage,
+                    by_space: legacy.cost_ledger.by_space.map((s) => ({
+                      space_id: s.space_id || "",
+                      space_slug: s.space_slug || "",
+                      space_name: s.space_name || s.name || s.space_slug || "",
+                      requests: s.requests || 0,
+                      total_tokens: s.total_tokens || 0,
+                      cost_cents: s.cost_cents,
+                      cache_saved_cents: 0,
+                    })),
+                    by_model: legacy.cost_ledger.by_model.map((m) => ({
+                      model: m.model,
+                      requests: m.requests || 0,
+                      total_tokens: m.total_tokens || 0,
+                      cost_cents: m.cost_cents,
+                      cache_saved_cents: 0,
+                    })),
+                    security_events: legacy.cost_ledger.security_events,
+                  },
+                  impact_ledger: {
+                    documents_processed: legacy.impact_ledger.documents_processed,
+                    risks_blocked: legacy.impact_ledger.risks_blocked,
+                    approvals_created: 0,
+                    approvals_decided: legacy.impact_ledger.approvals_decided,
+                    approvals_approved: 0,
+                    approvals_rejected: 0,
+                    pending_approvals: legacy.impact_ledger.pending_approvals,
+                    expiring_soon_approvals: 0,
+                    overdue_approvals: 0,
+                    avg_approval_latency_min: 0,
+                    ai_drafts_accepted: 0,
+                    ai_drafts_edited: 0,
+                    estimated_hours_saved: legacy.impact_ledger.estimated_hours_saved,
+                    total_audit_events: 0,
+                  },
+                },
+                governance_health: {
+                  status: "healthy",
+                  pending_approvals: legacy.impact_ledger.pending_approvals,
+                  expiring_soon_approvals: 0,
+                  overdue_approvals: 0,
+                  security_events_7d: legacy.cost_ledger.security_events,
+                  dead_letter_jobs: 0,
+                  failed_workflow_runs_24h: 0,
+                  backup_status: "unavailable",
+                },
+                brief: {
+                  generated_at: nowIso,
+                  days,
+                  headline_zh: `近 ${days} 天处理 ${legacy.impact_ledger.documents_processed} 份资料，拦截 ${legacy.impact_ledger.risks_blocked} 次风险。`,
+                  headline_en: `Last ${days}d: ${legacy.impact_ledger.documents_processed} docs processed, ${legacy.impact_ledger.risks_blocked} risks blocked.`,
+                  highlights_zh: [],
+                  highlights_en: [],
+                  alerts: [],
+                  ask_ai_prompt_zh: "分析当前经营看板指标并给出优化建议",
+                  ask_ai_prompt_en:
+                    "Analyze executive dashboard metrics and recommend optimizations",
+                },
+              });
+              setError(null);
+            })
+            .catch((e: unknown) => {
+              if (!active || isAbortError(e)) return;
+              setError(e instanceof Error ? e.message : tRef.current("dashboard.loadFailed"));
+            });
         } else {
           setError(err instanceof Error ? err.message : tRef.current("dashboard.loadFailed"));
         }
-      } finally {
-        if (active) setLoadedKey(key);
-      }
-    }
+      })
+      .finally(() => {
+        if (active) setLoadedKey(queryKey);
+      });
 
-    void fetchLedger();
     return () => {
       active = false;
       controller.abort();
     };
-  }, [baseCurrencyFallback, period, refreshTick]);
+  }, [baseCurrencyFallback, period, queryKey, spaceFilter]);
 
-  const currency = data?.base_currency || baseCurrencyFallback;
-  const impact = data?.impact_ledger ?? EMPTY_IMPACT_LEDGER;
-  const cost = data?.cost_ledger ?? EMPTY_COST_LEDGER;
+  const baseCurrency = overview?.ledger.base_currency || baseCurrencyFallback;
+  const activeCurrency = displayCurrency || baseCurrency;
+  const ledger = overview?.ledger;
+  const impact = useMemo(
+    () =>
+      ledger?.impact_ledger ?? {
+        documents_processed: 0,
+        risks_blocked: 0,
+        approvals_created: 0,
+        approvals_decided: 0,
+        approvals_approved: 0,
+        approvals_rejected: 0,
+        pending_approvals: 0,
+        expiring_soon_approvals: 0,
+        overdue_approvals: 0,
+        avg_approval_latency_min: 0,
+        ai_drafts_accepted: 0,
+        ai_drafts_edited: 0,
+        estimated_hours_saved: 0,
+        total_audit_events: 0,
+      },
+    [ledger?.impact_ledger],
+  );
+  const cost = useMemo(
+    () =>
+      ledger?.cost_ledger ?? {
+        total_cost_cents: 0,
+        total_tokens: 0,
+        prompt_tokens: 0,
+        completion_tokens: 0,
+        cached_tokens: 0,
+        cache_hit_ratio: 0,
+        total_requests: 0,
+        cache_saved_cents: 0,
+        local_requests: 0,
+        local_ratio: 0,
+        has_usage: false,
+        by_space: [],
+        by_model: [],
+        security_events: 0,
+      },
+    [ledger?.cost_ledger],
+  );
+  const deltas = ledger?.deltas;
+  const dailySeries = useMemo(() => ledger?.daily_series ?? [], [ledger?.daily_series]);
 
+  const hasUsage = cost.has_usage || cost.total_tokens > 0 || cost.total_requests > 0;
   const localPct = normalizePercent(cost.local_ratio);
+  const cacheHitPct = normalizePercent(cost.cache_hit_ratio);
+
+  const fmtDisplayCents = useCallback(
+    (cents: number) =>
+      formatCurrencyFromCents(
+        convertCentsForDisplay(cents, baseCurrency, activeCurrency),
+        activeCurrency,
+        locale,
+      ),
+    [activeCurrency, baseCurrency, locale],
+  );
+
+  const periodOptions = useMemo<ReadonlyArray<ToneSegmentedOption<PeriodKey>>>(
+    () => [
+      { value: "1", label: isZh ? "今日" : "Today" },
+      { value: "7", label: isZh ? "近 7 天" : "7d" },
+      { value: "30", label: isZh ? "近 30 天" : "30d" },
+      { value: "90", label: isZh ? "近 90 天" : "90d" },
+    ],
+    [isZh],
+  );
+
+  const spaceOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
+    () => [
+      { value: "all", label: isZh ? "全组织空间" : "All Spaces" },
+      ...spaces.map((sp) => ({ value: sp.slug, label: sp.name })),
+    ],
+    [isZh, spaces],
+  );
+
+  const currencyOptions = useMemo<ReadonlyArray<ToneSelectOption>>(() => {
+    const set = new Set([baseCurrency.toUpperCase(), "CNY", "USD", "EUR", "HKD", "JPY"]);
+    return Array.from(set).map((code) => ({
+      value: code,
+      label: code === baseCurrency.toUpperCase() ? `${code} (${isZh ? "本位币" : "Base"})` : code,
+    }));
+  }, [baseCurrency, isZh]);
+
+  const comparisonLabel = isZh ? `较上 ${period} 天` : `vs prior ${period}d`;
   const tokensUnit = tOps("ops.dashboard.tokensUnit");
   const requestsUnit = tOps("ops.dashboard.requestsUnit");
+
+  const sparkCost = useMemo(() => dailySeries.map((d) => d.cost_cents), [dailySeries]);
+  const sparkSaved = useMemo(() => dailySeries.map((d) => d.cache_saved_cents), [dailySeries]);
+  const sparkDocs = useMemo(() => dailySeries.map((d) => d.documents_processed), [dailySeries]);
+  const sparkApprovals = useMemo(() => dailySeries.map((d) => d.approvals_decided), [dailySeries]);
+  const sparkSec = useMemo(() => dailySeries.map((d) => d.security_events), [dailySeries]);
 
   const spaceUsesCost = useMemo(
     () => cost.by_space.some((item) => item.cost_cents > 0),
@@ -510,16 +524,13 @@ export function DashboardView({
     () =>
       cost.by_space.slice(0, 6).map((item, idx) => ({
         id: item.space_id || item.space_slug || `space-${idx}`,
-        label: item.space_name || item.name || item.space_slug || `Space ${idx + 1}`,
-        sublabel:
-          item.total_tokens !== undefined
-            ? `${formatNumber(item.total_tokens, locale)} ${tokensUnit}`
-            : undefined,
-        value: spaceUsesCost ? item.cost_cents : (item.total_tokens ?? 0),
-        valueText: formatCurrencyFromCents(item.cost_cents, currency, locale),
+        label: item.space_name || item.space_slug || `Space ${idx + 1}`,
+        sublabel: `${formatNumber(item.total_tokens, locale)} ${tokensUnit}`,
+        value: spaceUsesCost ? item.cost_cents : item.total_tokens,
+        valueText: fmtDisplayCents(item.cost_cents),
         spaceSlug: item.space_slug,
       })),
-    [cost.by_space, currency, locale, spaceUsesCost, tokensUnit],
+    [cost.by_space, fmtDisplayCents, locale, spaceUsesCost, tokensUnit],
   );
 
   const modelBarRows = useMemo<ReadonlyArray<ProportionBarRow>>(
@@ -527,49 +538,253 @@ export function DashboardView({
       cost.by_model.slice(0, 6).map((item, idx) => ({
         id: `${item.model}-${idx}`,
         label: item.model,
-        sublabel:
-          item.total_tokens !== undefined
-            ? `${formatNumber(item.total_tokens, locale)} ${tokensUnit}${item.requests ? ` · ${formatNumber(item.requests, locale)} ${requestsUnit}` : ""}`
-            : undefined,
-        value: modelUsesCost ? item.cost_cents : (item.total_tokens ?? 0),
-        valueText: formatCurrencyFromCents(item.cost_cents, currency, locale),
+        sublabel: `${formatNumber(item.total_tokens, locale)} ${tokensUnit}${item.requests ? ` · ${formatNumber(item.requests, locale)} ${requestsUnit}` : ""}`,
+        value: modelUsesCost ? item.cost_cents : item.total_tokens,
+        valueText: fmtDisplayCents(item.cost_cents),
       })),
-    [cost.by_model, currency, locale, modelUsesCost, requestsUnit, tokensUnit],
+    [cost.by_model, fmtDisplayCents, locale, modelUsesCost, requestsUnit, tokensUnit],
   );
 
   const formatSpaceMetric = useCallback(
     (v: number) =>
-      spaceUsesCost
-        ? formatCurrencyFromCents(v, currency, locale)
-        : `${formatNumber(Math.round(v), locale)} ${tokensUnit}`,
-    [currency, locale, spaceUsesCost, tokensUnit],
+      spaceUsesCost ? fmtDisplayCents(v) : `${formatNumber(Math.round(v), locale)} ${tokensUnit}`,
+    [fmtDisplayCents, locale, spaceUsesCost, tokensUnit],
   );
 
   const formatModelMetric = useCallback(
     (v: number) =>
-      modelUsesCost
-        ? formatCurrencyFromCents(v, currency, locale)
-        : `${formatNumber(Math.round(v), locale)} ${tokensUnit}`,
-    [currency, locale, modelUsesCost, tokensUnit],
+      modelUsesCost ? fmtDisplayCents(v) : `${formatNumber(Math.round(v), locale)} ${tokensUnit}`,
+    [fmtDisplayCents, locale, modelUsesCost, tokensUnit],
   );
 
   const handleOpenApprovals = useCallback(() => {
-    if (onGoToApprovals) {
-      onGoToApprovals();
-    } else if (onNavigateUri) {
-      onNavigateUri(buildFdbUri({ spaceSlug: "org-all", kind: "approval" }));
-    }
+    if (onGoToApprovals) onGoToApprovals();
+    else onNavigateUri?.("#/approvals");
   }, [onGoToApprovals, onNavigateUri]);
 
-  const handleOpenSpace = useCallback(
-    (row: ProportionBarRow) => {
-      if (!row.spaceSlug || !onNavigateUri) return;
-      onNavigateUri(buildFdbUri({ spaceSlug: row.spaceSlug, kind: "space" }));
-    },
-    [onNavigateUri],
-  );
+  const openAuditDrilldown = useCallback((cat: AuditDrilldownCategory) => {
+    setAuditCategory(cat);
+    setAuditSheetOpen(true);
+  }, []);
 
-  const canJumpApprovals = Boolean(onGoToApprovals || onNavigateUri);
+  const handleExportMarkdown = useCallback(() => {
+    const md = [
+      `# ${isZh ? "经营与治理简报" : "Executive Governance Report"} (${period}d)`,
+      "",
+      `- ${isZh ? "统计币种" : "Currency"}: ${activeCurrency}`,
+      `- ${isZh ? "处理文档与会议" : "Docs & Meetings"}: ${impact.documents_processed}`,
+      `- ${isZh ? "风险拦截" : "Risks Blocked"}: ${impact.risks_blocked}`,
+      `- ${isZh ? "已拍板审批" : "Approvals Decided"}: ${impact.approvals_decided} (${isZh ? "待审" : "Pending"}: ${impact.pending_approvals})`,
+      `- ${isZh ? "预计节省工时" : "Est. Hours Saved"}: ${impact.estimated_hours_saved.toFixed(1)}h`,
+      `- ${isZh ? "模型总消耗" : "Total Model Spend"}: ${fmtDisplayCents(cost.total_cost_cents)} (${formatNumber(cost.total_tokens, locale)} tokens)`,
+      `- ${isZh ? "缓存节省" : "Cache Saved"}: ${fmtDisplayCents(cost.cache_saved_cents)} (${cacheHitPct}%)`,
+      `- ${isZh ? "安全与风控事件" : "Security Events"}: ${cost.security_events}`,
+    ].join("\n");
+    const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `fdbase-executive-brief-${period}d.md`;
+    a.click();
+    URL.revokeObjectURL(url);
+    toneToast.success(isZh ? "已导出 Markdown 经营简报" : "Exported Markdown brief");
+  }, [activeCurrency, cacheHitPct, cost, fmtDisplayCents, impact, isZh, locale, period]);
+
+  // Pin Widget Search
+  const trimmedPinSearch = pinSearchQuery.trim();
+  const shouldPinSearch = pinDialogOpen && pinKind === "quick_link" && trimmedPinSearch.length >= 2;
+  useEffect(() => {
+    if (!shouldPinSearch) return;
+    let cancelled = false;
+    const q = trimmedPinSearch;
+    const timer = window.setTimeout(() => {
+      api
+        .globalSearch(q, { limit: 6 })
+        .then((res) => {
+          if (!cancelled) setPinSearchState({ query: q, hits: res.items ?? [], settled: true });
+        })
+        .catch(() => {
+          if (!cancelled) setPinSearchState({ query: q, hits: [], settled: true });
+        });
+    }, 200);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [shouldPinSearch, trimmedPinSearch]);
+
+  const pinSearchHits =
+    shouldPinSearch && pinSearchState.query === trimmedPinSearch ? pinSearchState.hits : [];
+  const pinSearching =
+    shouldPinSearch && (pinSearchState.query !== trimmedPinSearch || !pinSearchState.settled);
+
+  const widgetKindOptions: ReadonlyArray<ToneSelectOption> = [
+    { value: "quick_link", label: tOps("ops.dashboard.widgetKind.quick_link") },
+    { value: "kpi_metric", label: tOps("ops.dashboard.widgetKind.kpi_metric") },
+    { value: "approval_watch", label: tOps("ops.dashboard.widgetKind.approval_watch") },
+  ];
+
+  const metricOptions: ReadonlyArray<ToneSelectOption> = [
+    { value: "pending_approvals", label: t("dashboard.widget.metric.pending_approvals") },
+    { value: "approvals_decided", label: t("dashboard.widget.metric.approvals_decided") },
+    { value: "documents_processed", label: t("dashboard.widget.metric.documents_processed") },
+    { value: "risks_blocked", label: t("dashboard.widget.metric.risks_blocked") },
+    { value: "estimated_hours_saved", label: t("dashboard.widget.metric.estimated_hours_saved") },
+    { value: "total_cost_cents", label: t("dashboard.widget.metric.total_cost_cents") },
+    { value: "total_tokens", label: t("dashboard.widget.metric.total_tokens") },
+    { value: "local_ratio", label: t("dashboard.widget.metric.local_ratio") },
+    { value: "security_events", label: t("dashboard.widget.metric.security_events") },
+  ];
+
+  const quickTargetOptions = useMemo<ReadonlyArray<ToneSelectOption>>(() => {
+    const builtIn: ToneSelectOption[] = [
+      { value: "#/hub", label: t("nav.hub") },
+      { value: "#/approvals", label: t("nav.approvals") },
+      { value: "#/tables", label: t("nav.tables") },
+      { value: "#/projects", label: t("nav.projects") },
+      { value: "#/meetings", label: t("nav.meetings") },
+      { value: "#/workflows", label: t("nav.automations") },
+      { value: "#/dev-studio", label: t("nav.devStudio") },
+      { value: "#/settings", label: t("nav.settings") },
+    ];
+    const spaceOpts = spaces.map((sp) => ({
+      value: buildFdbUri({ spaceSlug: sp.slug, kind: "space" }),
+      label: `${t("nav.vault")} · ${sp.name}`,
+    }));
+    return [...builtIn, ...spaceOpts];
+  }, [spaces, t]);
+
+  function openPinDialogForEdit(widget?: DashboardWidgetItem) {
+    if (widget) {
+      const cfg = widget.config_json ?? {};
+      setEditingWidgetId(widget.id);
+      setPinKind(widget.kind || "quick_link");
+      setPinTitle(typeof cfg.title === "string" ? cfg.title : "");
+      setPinUri(typeof cfg.uri === "string" ? cfg.uri : "");
+      setPinTargetLabel(typeof cfg.target_label === "string" ? cfg.target_label : "");
+      setPinMetricKey(
+        (typeof cfg.metric_key === "string"
+          ? cfg.metric_key
+          : "pending_approvals") as PinnedMetricKey,
+      );
+      setPinNote(typeof cfg.note === "string" ? cfg.note : "");
+    } else {
+      setEditingWidgetId(null);
+      setPinKind("quick_link");
+      setPinTitle("");
+      setPinUri("");
+      setPinTargetLabel("");
+      setPinMetricKey("pending_approvals");
+      setPinNote("");
+    }
+    setPinSearchQuery("");
+    setPinSearchState({ query: "", hits: [], settled: true });
+    setPinDialogOpen(true);
+  }
+
+  async function handleSavePinWidget() {
+    if (savingPin || !pinTitle.trim()) return;
+    setSavingPin(true);
+    try {
+      const existing = editingWidgetId ? widgets.find((w) => w.id === editingWidgetId) : undefined;
+      const saved = await apiOps.upsertDashboardWidget({
+        id: editingWidgetId ?? undefined,
+        kind: pinKind,
+        config_json: {
+          title: pinTitle.trim(),
+          ...(pinKind === "quick_link" && pinUri.trim() ? { uri: pinUri.trim() } : {}),
+          ...(pinKind === "quick_link" && pinTargetLabel.trim()
+            ? { target_label: pinTargetLabel.trim() }
+            : {}),
+          ...(pinKind === "kpi_metric" ? { metric_key: pinMetricKey } : {}),
+          ...(pinNote.trim() ? { note: pinNote.trim() } : {}),
+        },
+        position: existing?.position ?? widgets.length + 1,
+      });
+      setWidgets((prev) =>
+        editingWidgetId
+          ? prev.map((w) => (w.id === editingWidgetId ? saved : w))
+          : [...prev, saved],
+      );
+      setPinDialogOpen(false);
+      toneToast.success(
+        editingWidgetId
+          ? isZh
+            ? "已更新固定组件"
+            : "Widget updated"
+          : tOps("ops.dashboard.widgetPinnedToast"),
+      );
+    } catch (err) {
+      toneToast.error(err instanceof Error ? err.message : t("dashboard.loadFailed"));
+    } finally {
+      setSavingPin(false);
+    }
+  }
+
+  async function handleMoveWidget(index: number, delta: -1 | 1) {
+    const targetIdx = index + delta;
+    if (targetIdx < 0 || targetIdx >= widgets.length) return;
+    const next = [...widgets];
+    const [moved] = next.splice(index, 1);
+    next.splice(targetIdx, 0, moved);
+    setWidgets(next);
+    try {
+      await Promise.all([
+        apiOps.upsertDashboardWidget({
+          id: next[index].id,
+          kind: next[index].kind,
+          config_json: next[index].config_json ?? {},
+          layout_json: next[index].layout_json,
+          position: index + 1,
+        }),
+        apiOps.upsertDashboardWidget({
+          id: next[targetIdx].id,
+          kind: next[targetIdx].kind,
+          config_json: next[targetIdx].config_json ?? {},
+          layout_json: next[targetIdx].layout_json,
+          position: targetIdx + 1,
+        }),
+      ]);
+    } catch {
+      reload();
+    }
+  }
+
+  async function handleDeleteWidget(widget: DashboardWidgetItem) {
+    if (removingWidgetId) return;
+    setRemovingWidgetId(widget.id);
+    const snapshotPos = widget.position ?? 1;
+    try {
+      await apiOps.deleteDashboardWidget(widget.id);
+      setWidgets((prev) => prev.filter((w) => w.id !== widget.id));
+      toneToast.success(tOps("ops.dashboard.widgetRemovedToast"), {
+        action: {
+          label: t("common.undo"),
+          onClick: () => {
+            void apiOps
+              .upsertDashboardWidget({
+                kind: widget.kind,
+                config_json: widget.config_json ?? {},
+                layout_json: widget.layout_json,
+                position: snapshotPos,
+              })
+              .then((restored) => {
+                setWidgets((prev) =>
+                  [...prev, restored].sort((a, b) => (a.position ?? 0) - (b.position ?? 0)),
+                );
+                toneToast.success(tOps("ops.dashboard.widgetPinnedToast"));
+              })
+              .catch(() => {});
+          },
+        },
+      });
+    } catch (err) {
+      toneToast.error(err instanceof Error ? err.message : t("settings.deleteFailed"));
+    } finally {
+      setRemovingWidgetId(null);
+    }
+  }
+
   const resolvePinnedMetricDisplay = useCallback(
     (
       metricKey?: string,
@@ -579,20 +794,25 @@ export function DashboardView({
           return {
             value: formatNumber(impact.pending_approvals, locale),
             tone: impact.pending_approvals > 0 ? "warning" : "neutral",
-            onClick: canJumpApprovals ? handleOpenApprovals : undefined,
+            onClick: handleOpenApprovals,
           };
         case "approvals_decided":
           return {
             value: formatNumber(impact.approvals_decided, locale),
             tone: "neutral",
-            onClick: canJumpApprovals ? handleOpenApprovals : undefined,
+            onClick: handleOpenApprovals,
           };
         case "documents_processed":
-          return { value: formatNumber(impact.documents_processed, locale), tone: "neutral" };
+          return {
+            value: formatNumber(impact.documents_processed, locale),
+            tone: "neutral",
+            onClick: () => openAuditDrilldown("impact"),
+          };
         case "risks_blocked":
           return {
             value: formatNumber(impact.risks_blocked, locale),
             tone: impact.risks_blocked > 0 ? "warning" : "neutral",
+            onClick: () => openAuditDrilldown("security"),
           };
         case "estimated_hours_saved":
           return {
@@ -600,76 +820,102 @@ export function DashboardView({
             tone: "neutral",
           };
         case "total_cost_cents":
-          return {
-            value: formatCurrencyFromCents(cost.total_cost_cents, currency, locale),
-            tone: "neutral",
-          };
+          return { value: fmtDisplayCents(cost.total_cost_cents), tone: "neutral" };
         case "total_tokens":
           return {
             value: `${formatNumber(cost.total_tokens, locale)} ${tokensUnit}`,
             tone: "neutral",
           };
         case "local_ratio":
-          return { value: `${localPct}%`, tone: "neutral" };
+          return {
+            value: hasUsage ? `${localPct}%` : isZh ? "暂无用量" : "No usage",
+            tone: "neutral",
+          };
         case "security_events":
           return {
             value: formatNumber(cost.security_events, locale),
             tone: cost.security_events > 0 ? "warning" : "neutral",
+            onClick: () => openAuditDrilldown("security"),
           };
         default:
           return null;
       }
     },
     [
-      canJumpApprovals,
       cost,
-      currency,
-      impact,
+      fmtDisplayCents,
       handleOpenApprovals,
+      hasUsage,
+      impact,
+      isZh,
       localPct,
       locale,
+      openAuditDrilldown,
       t,
       tokensUnit,
     ],
   );
 
-  const retryLabel = t("common.retry");
-  const periodAriaLabel = t("dashboard.periodAria");
-  const showErrorEmptyState = Boolean(error && !data && !loading);
+  const docsDelta = formatDeltaBadge(deltas?.documents_pct);
+  const risksDelta = formatDeltaBadge(deltas?.risks_blocked_pct);
+  const apvDelta = formatDeltaBadge(deltas?.approvals_pct);
+  const hoursDelta = formatDeltaBadge(deltas?.hours_saved_pct);
+  const costDelta = formatDeltaBadge(deltas?.total_cost_pct, true);
+  const savedDelta = formatDeltaBadge(deltas?.cache_saved_pct);
+  const secDelta = formatDeltaBadge(deltas?.security_events_pct, true);
+
+  const showErrorEmptyState = Boolean(error && !overview && !loading);
 
   return (
-    <div className="space-y-6">
+    <div className="min-w-0 space-y-6">
       <TonePageHeader
         title={t("nav.dashboard")}
-        status={
-          <ToneBadge tone="neutral" className="font-mono">
-            {currency}
-          </ToneBadge>
+        meta={
+          isZh
+            ? "点击任意指标卡可下钻查看明细 · 节省工时按文档(0.35h)/风险(0.5h)/审批(0.25h)折算"
+            : "Click any metric card to drill down · Hours saved weighted by docs (0.35h), risks (0.5h), approvals (0.25h)"
         }
         actions={
-          <>
+          <div className="flex flex-wrap items-center gap-2">
             <ToneSegmentedControl
-              aria-label={periodAriaLabel}
+              aria-label={t("dashboard.periodAria")}
               size="sm"
               options={periodOptions}
               value={period}
               onChange={setPeriod}
             />
-            <ToneButton
-              variant="secondary"
-              size="sm"
-              onClick={() => {
-                setPinKind("quick_link");
-                setPinTitle("");
-                setPinUri("");
-                setPinTargetLabel("");
-                setPinMetricKey("pending_approvals");
-                setPinSearchQuery("");
-                setPinSearchState({ query: "", hits: [], settled: true });
-                setPinNote("");
-                setPinDialogOpen(true);
-              }}
-            >
+            {spaces.length > 0 && (
+              <div className="w-36">
+                <ToneSelect
+                  size="sm"
+                  value={spaceFilter}
+                  onValueChange={setSpaceFilter}
+                  options={spaceOptions}
+                  aria-label={isZh ? "空间筛选" : "Space filter"}
+                />
+              </div>
+            )}
+            <div className="w-28">
+              <ToneSelect
+                size="sm"
+                value={activeCurrency}
+                onValueChange={setDisplayCurrency}
+                options={currencyOptions}
+                aria-label={isZh ? "显示币种" : "Display currency"}
+              />
+            </div>
+            <ToneTooltip content={isZh ? "导出 Markdown 简报" : "Export Markdown brief"}>
+              <ToneButton variant="secondary" size="sm" onClick={handleExportMarkdown}>
+                <Download
+                  aria-hidden="true"
+                  className="h-3.5 w-3.5"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+                <span className="hidden sm:inline">{isZh ? "导出" : "Export"}</span>
+              </ToneButton>
+            </ToneTooltip>
+            <ToneButton variant="secondary" size="sm" onClick={() => openPinDialogForEdit()}>
               <Plus
                 aria-hidden="true"
                 className="h-3.5 w-3.5"
@@ -695,7 +941,7 @@ export function DashboardView({
                 />
               </ToneButton>
             </ToneTooltip>
-          </>
+          </div>
         }
       />
 
@@ -706,7 +952,7 @@ export function DashboardView({
           onDismiss={() => setError(null)}
           action={
             <ToneButton variant="secondary" size="xs" onClick={reload}>
-              {retryLabel}
+              {t("common.retry")}
             </ToneButton>
           }
         >
@@ -728,38 +974,57 @@ export function DashboardView({
                   strokeWidth={TONE_ICON_STROKE}
                   absoluteStrokeWidth
                 />
-                {retryLabel}
+                {t("common.retry")}
               </ToneButton>
             }
           />
         </div>
       ) : (
         <>
-          {/* Band 1: Executive Outcome Impact Ledger (4 ToneKpiCards on flat stage) */}
+          {/* Executive Brief & Anomaly Radar */}
+          {overview?.brief && (
+            <DashboardBriefCard
+              brief={overview.brief}
+              isZh={isZh}
+              onNavigateAction={(to) => onNavigateUri?.(to)}
+              onAskAI={(prompt) => {
+                onNavigateUri?.(`#/hub?prompt=${encodeURIComponent(prompt)}`);
+              }}
+            />
+          )}
+
+          {/* Band 1: Executive Outcome Impact Ledger */}
           <section className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink-secondary)]">
                 {t("dashboard.impact.title")}
               </h2>
-              {impact.pending_approvals > 0 && canJumpApprovals && (
-                <ToneButton variant="ghost" size="xs" onClick={handleOpenApprovals}>
-                  {t("dashboard.impact.goApprovals")}
-                  <ArrowRight
-                    aria-hidden="true"
-                    className="h-3.5 w-3.5"
-                    strokeWidth={TONE_ICON_STROKE}
-                    absoluteStrokeWidth
-                  />
-                </ToneButton>
-              )}
+              <ToneButton variant="ghost" size="xs" onClick={handleOpenApprovals}>
+                {impact.pending_approvals > 0
+                  ? isZh
+                    ? `前往待我拍板 (${impact.pending_approvals})`
+                    : `Review Pending (${impact.pending_approvals})`
+                  : t("dashboard.impact.goApprovals")}
+                <ArrowRight
+                  aria-hidden="true"
+                  className="h-3.5 w-3.5"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+              </ToneButton>
             </div>
 
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <ToneKpiCard
                 label={t("dashboard.impact.docs")}
                 value={impact.documents_processed}
+                delta={docsDelta?.delta}
+                deltaTone={docsDelta?.tone}
+                comparison={docsDelta ? comparisonLabel : undefined}
+                sparkline={sparkDocs}
                 loading={isInitialLoading}
                 locale={toneLocale}
+                onClick={() => openAuditDrilldown("impact")}
                 icon={
                   <FileCheck2
                     aria-hidden="true"
@@ -772,8 +1037,13 @@ export function DashboardView({
               <ToneKpiCard
                 label={t("dashboard.impact.risks")}
                 value={impact.risks_blocked}
+                delta={risksDelta?.delta}
+                deltaTone={risksDelta?.tone}
+                comparison={risksDelta ? comparisonLabel : undefined}
+                sparkline={sparkSec}
                 loading={isInitialLoading}
                 locale={toneLocale}
+                onClick={() => openAuditDrilldown("security")}
                 icon={
                   <ShieldAlert
                     aria-hidden="true"
@@ -788,8 +1058,28 @@ export function DashboardView({
               <ToneKpiCard
                 label={t("dashboard.impact.decided")}
                 value={impact.approvals_decided}
+                delta={apvDelta?.delta}
+                deltaTone={apvDelta?.tone}
+                comparison={
+                  impact.avg_approval_latency_min > 0
+                    ? isZh
+                      ? `均耗时 ${impact.avg_approval_latency_min}m`
+                      : `avg ${impact.avg_approval_latency_min}m`
+                    : apvDelta
+                      ? comparisonLabel
+                      : undefined
+                }
+                sparkline={sparkApprovals}
                 loading={isInitialLoading}
                 locale={toneLocale}
+                status={
+                  impact.pending_approvals > 0 ? (
+                    <ToneBadge tone="warning" className="tone-tabular shrink-0 whitespace-nowrap">
+                      {t("dashboard.impact.pending", { count: impact.pending_approvals })}
+                    </ToneBadge>
+                  ) : undefined
+                }
+                onClick={handleOpenApprovals}
                 icon={
                   impact.pending_approvals > 0 ? undefined : (
                     <CheckCircle2
@@ -800,24 +1090,18 @@ export function DashboardView({
                     />
                   )
                 }
-                status={
-                  impact.pending_approvals > 0 ? (
-                    <ToneBadge tone="warning" className="tone-tabular shrink-0 whitespace-nowrap">
-                      {t("dashboard.impact.pending", { count: impact.pending_approvals })}
-                    </ToneBadge>
-                  ) : undefined
-                }
-                onClick={
-                  impact.pending_approvals > 0 && canJumpApprovals ? handleOpenApprovals : undefined
-                }
               />
               <ToneKpiCard
                 label={t("dashboard.impact.hours")}
                 value={impact.estimated_hours_saved}
                 decimals={1}
                 suffix={` ${t("dashboard.impact.hoursUnit")}`}
+                delta={hoursDelta?.delta}
+                deltaTone={hoursDelta?.tone}
+                comparison={hoursDelta ? comparisonLabel : undefined}
                 loading={isInitialLoading}
                 locale={toneLocale}
+                onClick={() => openAuditDrilldown("impact")}
                 icon={
                   <Clock
                     aria-hidden="true"
@@ -830,7 +1114,7 @@ export function DashboardView({
             </div>
           </section>
 
-          {/* Band 2: Cost & Local-Ratio Ledger */}
+          {/* Band 2: Cost & Compute Sovereignty Ledger */}
           <section className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink-secondary)]">
@@ -840,15 +1124,23 @@ export function DashboardView({
                 {tOps("ops.dashboard.tokensTotal", {
                   count: formatNumber(cost.total_tokens, locale),
                 })}
+                {hasUsage && cost.total_requests > 0
+                  ? ` · ${formatNumber(cost.total_requests, locale)} ${requestsUnit}`
+                  : ""}
               </span>
             </div>
 
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <ToneKpiCard
                 label={t("dashboard.cost.total")}
-                value={formatCurrencyFromCents(cost.total_cost_cents, currency, locale)}
+                value={fmtDisplayCents(cost.total_cost_cents)}
+                delta={costDelta?.delta}
+                deltaTone={costDelta?.tone}
+                comparison={costDelta ? comparisonLabel : undefined}
+                sparkline={sparkCost}
                 loading={isInitialLoading}
                 locale={toneLocale}
+                onClick={() => onNavigateUri?.("#/settings?tab=routing")}
                 icon={
                   <Wallet
                     aria-hidden="true"
@@ -860,9 +1152,22 @@ export function DashboardView({
               />
               <ToneKpiCard
                 label={t("dashboard.cost.cacheSaved")}
-                value={formatCurrencyFromCents(cost.cache_saved_cents, currency, locale)}
+                value={fmtDisplayCents(cost.cache_saved_cents)}
+                delta={savedDelta?.delta}
+                deltaTone={savedDelta?.tone}
+                comparison={
+                  hasUsage
+                    ? isZh
+                      ? `缓存命中率 ${cacheHitPct}%`
+                      : `Cache hit ${cacheHitPct}%`
+                    : isZh
+                      ? "暂无缓存命中"
+                      : "No cache hits yet"
+                }
+                sparkline={sparkSaved}
                 loading={isInitialLoading}
                 locale={toneLocale}
+                onClick={() => onNavigateUri?.("#/settings?tab=gateway")}
                 icon={
                   <Coins
                     aria-hidden="true"
@@ -872,39 +1177,57 @@ export function DashboardView({
                   />
                 }
               />
+              {/* Fixed 0-Token bug: never report "云端模型 100%" when total usage == 0 */}
               <ToneKpiCard
                 label={t("dashboard.cost.localRatio")}
-                value={localPct}
-                suffix="%"
+                value={hasUsage ? localPct : isZh ? "暂无用量" : "No usage"}
+                suffix={hasUsage ? "%" : undefined}
                 decimals={0}
+                animateNumber={hasUsage}
                 loading={isInitialLoading}
                 locale={toneLocale}
+                onClick={() => onNavigateUri?.("#/settings?tab=routing")}
                 footer={
-                  <div className="flex items-center justify-between gap-3">
-                    <ToneProgressRing
-                      value={localPct}
-                      max={100}
-                      size="sm"
-                      tone="completion"
-                      label={`${t("dashboard.cost.localShare")} ${localPct}%`}
-                      locale={toneLocale}
-                    />
-                    <div className="flex flex-1 items-center justify-between gap-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)] tone-tabular">
-                      <span>
-                        {t("dashboard.cost.localShare")} {localPct}%
-                      </span>
-                      <span>
-                        {t("dashboard.cost.cloudShare")} {100 - localPct}%
-                      </span>
+                  hasUsage ? (
+                    <div className="flex items-center justify-between gap-3">
+                      <ToneProgressRing
+                        value={localPct}
+                        max={100}
+                        size="sm"
+                        tone="completion"
+                        label={`${t("dashboard.cost.localShare")} ${localPct}%`}
+                        locale={toneLocale}
+                      />
+                      <div className="tone-tabular flex flex-1 items-center justify-between gap-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                        <span>
+                          {t("dashboard.cost.localShare")} {localPct}%
+                        </span>
+                        <span>
+                          {t("dashboard.cost.cloudShare")} {100 - localPct}%
+                        </span>
+                      </div>
                     </div>
-                  </div>
+                  ) : (
+                    <div className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                      {isZh
+                        ? "发起 AI 对话或流程运行后统计本地/云端分流"
+                        : "Local vs cloud split appears after first LLM call"}
+                    </div>
+                  )
                 }
               />
               <ToneKpiCard
                 label={t("dashboard.cost.securityEvents")}
                 value={cost.security_events}
+                delta={secDelta?.delta}
+                deltaTone={secDelta?.tone}
+                comparison={
+                  secDelta ? comparisonLabel : isZh ? "点击查看事件流水" : "Click to inspect"
+                }
+                sparkline={sparkSec}
                 loading={isInitialLoading}
                 locale={toneLocale}
+                onClick={() => openAuditDrilldown("security")}
                 icon={
                   <ShieldCheck
                     aria-hidden="true"
@@ -924,15 +1247,23 @@ export function DashboardView({
                 emptyTitle={t("dashboard.cost.emptySpace", { days: Number(period) })}
                 emptyDescription={t("dashboard.cost.emptySpaceDesc")}
                 emptyAction={
-                  period === "7" ? (
+                  period !== "30" && period !== "90" ? (
                     <ToneButton variant="secondary" size="xs" onClick={() => setPeriod("30")}>
-                      {t("dashboard.period.30d")}
+                      {isZh ? "切换到近 30 天" : "Switch to Last 30d"}
                     </ToneButton>
                   ) : undefined
                 }
                 loading={isInitialLoading}
                 toneLocale={toneLocale}
-                onRowClick={onNavigateUri ? handleOpenSpace : undefined}
+                onRowClick={
+                  onNavigateUri
+                    ? (row) => {
+                        if (row.spaceSlug) {
+                          onNavigateUri(buildFdbUri({ spaceSlug: row.spaceSlug, kind: "space" }));
+                        }
+                      }
+                    : undefined
+                }
               />
               <ProportionList
                 title={t("dashboard.cost.byModel")}
@@ -941,37 +1272,44 @@ export function DashboardView({
                 emptyTitle={t("dashboard.cost.emptyModel", { days: Number(period) })}
                 emptyDescription={t("dashboard.cost.emptyModelDesc")}
                 emptyAction={
-                  period === "7" ? (
+                  period !== "30" && period !== "90" ? (
                     <ToneButton variant="secondary" size="xs" onClick={() => setPeriod("30")}>
-                      {t("dashboard.period.30d")}
+                      {isZh ? "切换到近 30 天" : "Switch to Last 30d"}
                     </ToneButton>
                   ) : undefined
                 }
                 loading={isInitialLoading}
                 toneLocale={toneLocale}
+                onRowClick={() => onNavigateUri?.("#/settings?tab=gateway")}
               />
             </div>
           </section>
+
+          {/* Band 3: Governance & Operational Health Strip */}
+          {overview?.governance_health && (
+            <GovernanceHealthStrip
+              health={overview.governance_health}
+              isZh={isZh}
+              onNavigate={(to) => onNavigateUri?.(to)}
+            />
+          )}
         </>
       )}
 
-      {/* Pinned Custom Widgets (Shown only when widgets exist) */}
+      {/* Pinned Custom Widgets Grid (with edit, reorder, and bug-free Undo) */}
       {widgets.length > 0 && (
-        <ToneListGroup
-          title={
-            <span className="inline-flex items-center gap-1.5">
-              <Pin
-                aria-hidden="true"
-                className="h-3.5 w-3.5"
-                strokeWidth={TONE_ICON_STROKE}
-                absoluteStrokeWidth
-              />
-              {tOps("ops.dashboard.widgetsTitle")}
-            </span>
-          }
-        >
-          <ToneAnimatedList className="divide-y divide-[var(--tone-border-subtle)]">
-            {widgets.map((widget) => {
+        <section className="space-y-2.5">
+          <div className="flex items-center gap-1.5 text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink-secondary)]">
+            <Pin
+              aria-hidden="true"
+              className="h-3.5 w-3.5"
+              strokeWidth={TONE_ICON_STROKE}
+              absoluteStrokeWidth
+            />
+            <span>{tOps("ops.dashboard.widgetsTitle")}</span>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {widgets.map((widget, idx) => {
               const cfg = widget.config_json ?? {};
               const title =
                 typeof cfg.title === "string" && cfg.title.trim() ? cfg.title : widget.kind;
@@ -997,97 +1335,147 @@ export function DashboardView({
                       t("dashboard.widget.openLink"));
 
               return (
-                <ToneAnimatedItem key={widget.id}>
-                  <ToneListCell
-                    title={title}
-                    description={note || undefined}
-                    showChevron={false}
-                    trailing={
-                      <div className="flex max-w-full flex-wrap items-center justify-end gap-1.5 sm:flex-nowrap sm:gap-2">
-                        {isApprovalWatch && (
-                          <ToneBadge
-                            tone={impact.pending_approvals > 0 ? "warning" : "neutral"}
-                            className="tone-tabular shrink-0 whitespace-nowrap"
-                          >
-                            {impact.pending_approvals}
-                          </ToneBadge>
-                        )}
-                        {metricDisplay && (
-                          <ToneBadge
-                            tone={metricDisplay.tone}
-                            className="tone-tabular shrink-0 whitespace-nowrap font-semibold"
-                          >
-                            {metricDisplay.value}
-                          </ToneBadge>
-                        )}
-                        {metricDisplay?.onClick && (
-                          <ToneButton variant="link" size="xs" onClick={metricDisplay.onClick}>
-                            {t("dashboard.widget.openLink")}
-                            <ArrowUpRight
-                              aria-hidden="true"
-                              className="h-3 w-3"
-                              strokeWidth={TONE_ICON_STROKE}
-                              absoluteStrokeWidth
-                            />
-                          </ToneButton>
-                        )}
-                        {(uri || isApprovalWatch) && (onNavigateUri || isApprovalWatch) && (
-                          <ToneButton
-                            variant="link"
-                            size="xs"
-                            title={uri || undefined}
-                            onClick={() => {
-                              if (uri && onNavigateUri) {
-                                onNavigateUri(uri);
-                              } else if (isApprovalWatch) {
-                                handleOpenApprovals();
-                              }
-                            }}
-                          >
-                            <span className="max-w-[112px] truncate sm:max-w-[160px]">
-                              {linkButtonLabel}
-                            </span>
-                            <ArrowUpRight
-                              aria-hidden="true"
-                              className="h-3 w-3 shrink-0"
-                              strokeWidth={TONE_ICON_STROKE}
-                              absoluteStrokeWidth
-                            />
-                          </ToneButton>
-                        )}
-                        <ToneButton
-                          variant="ghost"
-                          size="icon-sm"
-                          loading={removingWidgetId === widget.id}
-                          aria-label={`${tOps("ops.dashboard.removeWidget")} ${title}`}
-                          className="tone-touch-target"
-                          onClick={() => void handleDeleteWidget(widget)}
-                        >
-                          <X
-                            aria-hidden="true"
-                            className="h-3.5 w-3.5"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                          />
-                        </ToneButton>
+                <ToneCard key={widget.id} className="flex flex-col justify-between gap-3 p-3.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
+                        {title}
                       </div>
-                    }
-                  />
-                </ToneAnimatedItem>
+                      {note && (
+                        <p className="mt-0.5 line-clamp-2 text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
+                          {note}
+                        </p>
+                      )}
+                    </div>
+                    <div className="flex shrink-0 items-center gap-0.5">
+                      <ToneButton
+                        variant="ghost"
+                        size="icon-sm"
+                        disabled={idx === 0}
+                        aria-label={isZh ? "前移" : "Move up"}
+                        className="h-7 w-7"
+                        onClick={() => void handleMoveWidget(idx, -1)}
+                      >
+                        <ArrowUp
+                          className="h-3 w-3"
+                          strokeWidth={TONE_ICON_STROKE}
+                          absoluteStrokeWidth
+                        />
+                      </ToneButton>
+                      <ToneButton
+                        variant="ghost"
+                        size="icon-sm"
+                        disabled={idx === widgets.length - 1}
+                        aria-label={isZh ? "后移" : "Move down"}
+                        className="h-7 w-7"
+                        onClick={() => void handleMoveWidget(idx, 1)}
+                      >
+                        <ArrowDown
+                          className="h-3 w-3"
+                          strokeWidth={TONE_ICON_STROKE}
+                          absoluteStrokeWidth
+                        />
+                      </ToneButton>
+                      <ToneButton
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label={isZh ? "编辑组件" : "Edit widget"}
+                        className="h-7 w-7"
+                        onClick={() => openPinDialogForEdit(widget)}
+                      >
+                        <Pencil
+                          className="h-3 w-3"
+                          strokeWidth={TONE_ICON_STROKE}
+                          absoluteStrokeWidth
+                        />
+                      </ToneButton>
+                      <ToneButton
+                        variant="ghost"
+                        size="icon-sm"
+                        loading={removingWidgetId === widget.id}
+                        aria-label={`${tOps("ops.dashboard.removeWidget")} ${title}`}
+                        className="h-7 w-7"
+                        onClick={() => void handleDeleteWidget(widget)}
+                      >
+                        <X
+                          className="h-3.5 w-3.5"
+                          strokeWidth={TONE_ICON_STROKE}
+                          absoluteStrokeWidth
+                        />
+                      </ToneButton>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 border-t border-[var(--tone-border-subtle)] pt-2.5">
+                    <div>
+                      {isApprovalWatch && (
+                        <ToneBadge
+                          tone={impact.pending_approvals > 0 ? "warning" : "neutral"}
+                          className="tone-tabular"
+                        >
+                          {isZh
+                            ? `${impact.pending_approvals} 待拍板`
+                            : `${impact.pending_approvals} pending`}
+                        </ToneBadge>
+                      )}
+                      {metricDisplay && (
+                        <ToneBadge tone={metricDisplay.tone} className="tone-tabular font-semibold">
+                          {metricDisplay.value}
+                        </ToneBadge>
+                      )}
+                    </div>
+                    {(uri || isApprovalWatch || metricDisplay?.onClick) && (
+                      <ToneButton
+                        variant="link"
+                        size="xs"
+                        onClick={() => {
+                          if (uri && onNavigateUri) onNavigateUri(uri);
+                          else if (isApprovalWatch) handleOpenApprovals();
+                          else metricDisplay?.onClick?.();
+                        }}
+                      >
+                        <span className="max-w-[140px] truncate">{linkButtonLabel}</span>
+                        <ArrowUpRight
+                          className="h-3 w-3 shrink-0"
+                          strokeWidth={TONE_ICON_STROKE}
+                          absoluteStrokeWidth
+                        />
+                      </ToneButton>
+                    )}
+                  </div>
+                </ToneCard>
               );
             })}
-          </ToneAnimatedList>
-        </ToneListGroup>
+          </div>
+        </section>
       )}
 
-      {/* Pin Widget Dialog */}
+      {/* Audit Events Drill-Down Sheet */}
+      <AuditDrilldownSheet
+        open={auditSheetOpen}
+        onClose={() => setAuditSheetOpen(false)}
+        initialCategory={auditCategory}
+        days={Number(period)}
+        spaceSlug={spaceFilter}
+        locale={locale}
+        toneLocale={toneLocale}
+        isZh={isZh}
+      />
+
+      {/* Pin / Edit Widget Dialog */}
       <ToneDialog
         open={pinDialogOpen}
         onClose={() => {
           if (!savingPin) setPinDialogOpen(false);
         }}
         closeDisabled={savingPin}
-        title={tOps("ops.dashboard.pinDialogTitle")}
+        title={
+          editingWidgetId
+            ? isZh
+              ? "编辑固定组件"
+              : "Edit Pinned Widget"
+            : tOps("ops.dashboard.pinDialogTitle")
+        }
         maxWidth="sm"
         locale={toneLocale}
         footer={
@@ -1105,9 +1493,9 @@ export function DashboardView({
               size="sm"
               loading={savingPin}
               disabled={!pinTitle.trim()}
-              onClick={() => void handlePinWidget()}
+              onClick={() => void handleSavePinWidget()}
             >
-              {tOps("ops.dashboard.pinWidget")}
+              {editingWidgetId ? t("common.save") : tOps("ops.dashboard.pinWidget")}
             </ToneButton>
           </>
         }
@@ -1155,7 +1543,7 @@ export function DashboardView({
                 if (isImeComposing(e)) return;
                 if (e.key === "Enter" && pinTitle.trim() && !savingPin) {
                   e.preventDefault();
-                  void handlePinWidget();
+                  void handleSavePinWidget();
                 }
               }}
               placeholder={t("dashboard.widget.titlePlaceholder")}
@@ -1171,16 +1559,13 @@ export function DashboardView({
                     const matched = quickTargetOptions.find((o) => o.value === val);
                     setPinUri(val);
                     setPinTargetLabel(matched?.label ?? "");
-                    if (matched && !pinTitle.trim()) {
-                      setPinTitle(matched.label);
-                    }
+                    if (matched && !pinTitle.trim()) setPinTitle(matched.label);
                   }}
                   options={quickTargetOptions}
                   placeholder={t("dashboard.widget.targetPreset")}
                   aria-label={t("dashboard.widget.targetPreset")}
                 />
               </ToneField>
-
               <ToneField
                 htmlFor="widget-search"
                 label={t("dashboard.widget.targetSearch")}
@@ -1233,30 +1618,6 @@ export function DashboardView({
                   </div>
                 )}
               </ToneField>
-
-              <ToneField
-                htmlFor="widget-uri"
-                label={t("dashboard.widget.targetCustomUri")}
-                optionalLabel={t("common.optional")}
-              >
-                <ToneInput
-                  id="widget-uri"
-                  value={pinUri}
-                  onChange={(e) => {
-                    setPinUri(e.target.value);
-                    setPinTargetLabel("");
-                  }}
-                  onKeyDown={(e) => {
-                    if (isImeComposing(e)) return;
-                    if (e.key === "Enter" && pinTitle.trim() && !savingPin) {
-                      e.preventDefault();
-                      void handlePinWidget();
-                    }
-                  }}
-                  placeholder="fdb://org-all/tables/table/..."
-                  className="font-mono"
-                />
-              </ToneField>
             </div>
           )}
           <ToneField
@@ -1268,13 +1629,6 @@ export function DashboardView({
               id="widget-note"
               value={pinNote}
               onChange={(e) => setPinNote(e.target.value)}
-              onKeyDown={(e) => {
-                if (isImeComposing(e)) return;
-                if (e.key === "Enter" && pinTitle.trim() && !savingPin) {
-                  e.preventDefault();
-                  void handlePinWidget();
-                }
-              }}
             />
           </ToneField>
         </div>

@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,6 +29,53 @@ const maxMeetingAttachmentUploadBytes = 32 << 20 // 32 MiB
 
 type MeetingASRStatusOutput struct {
 	Body meetings.ASRStatus
+}
+
+type MeetingASRTestResult struct {
+	OK           bool   `json:"ok"`
+	Configured   bool   `json:"configured"`
+	Source       string `json:"source"`
+	ProviderName string `json:"provider_name,omitempty"`
+	Model        string `json:"model,omitempty"`
+	LatencyMS    int64  `json:"latency_ms"`
+	TextPreview  string `json:"text_preview,omitempty"`
+	Error        string `json:"error,omitempty"`
+	Hint         string `json:"hint,omitempty"`
+}
+
+type MeetingASRTestOutput struct {
+	Body MeetingASRTestResult
+}
+
+// buildSilentWAVBytes constructs a minimal valid 0.3s 16kHz 16-bit mono PCM WAV in memory
+// for non-destructive ASR endpoint connectivity verification (zero external deps, CGO_ENABLED=0).
+func buildSilentWAVBytes() []byte {
+	const (
+		sampleRate    = 16000
+		numChannels   = 1
+		bitsPerSample = 16
+		durationMs    = 300
+	)
+	numSamples := sampleRate * durationMs / 1000
+	dataSize := numSamples * numChannels * (bitsPerSample / 8)
+	byteRate := sampleRate * numChannels * (bitsPerSample / 8)
+	blockAlign := numChannels * (bitsPerSample / 8)
+	buf := make([]byte, 44+dataSize)
+
+	copy(buf[0:4], "RIFF")
+	binary.LittleEndian.PutUint32(buf[4:8], uint32(36+dataSize))
+	copy(buf[8:12], "WAVE")
+	copy(buf[12:16], "fmt ")
+	binary.LittleEndian.PutUint32(buf[16:20], 16) // PCM subchunk size
+	binary.LittleEndian.PutUint16(buf[20:22], 1)  // AudioFormat = PCM
+	binary.LittleEndian.PutUint16(buf[22:24], uint16(numChannels))
+	binary.LittleEndian.PutUint32(buf[24:28], uint32(sampleRate))
+	binary.LittleEndian.PutUint32(buf[28:32], uint32(byteRate))
+	binary.LittleEndian.PutUint16(buf[32:34], uint16(blockAlign))
+	binary.LittleEndian.PutUint16(buf[34:36], uint16(bitsPerSample))
+	copy(buf[36:40], "data")
+	binary.LittleEndian.PutUint32(buf[40:44], uint32(dataSize))
+	return buf
 }
 
 type UpdateMeetingBodyInput struct {
@@ -134,6 +182,68 @@ func registerMeetingV2Routes(api huma.API, deps Dependencies) {
 		}
 		_, status := deps.Meetings.ResolveASR(ctx, currentOrgID(ctx))
 		return &MeetingASRStatusOutput{Body: status}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "test-meeting-asr",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/meetings/asr/test",
+		Summary:     "Run a real non-destructive ASR endpoint connectivity probe using a 0.3s silent WAV sample (owner/admin only)",
+		Tags:        []string{"Meetings"},
+	}, func(ctx context.Context, _ *struct{}) (*MeetingASRTestOutput, error) {
+		if _, err := requireAdminOrOwner(ctx, deps); err != nil {
+			return nil, err
+		}
+		started := time.Now()
+		if deps.Meetings == nil {
+			return &MeetingASRTestOutput{
+				Body: MeetingASRTestResult{
+					OK:         false,
+					Configured: false,
+					Source:     "unconfigured",
+					LatencyMS:  time.Since(started).Milliseconds(),
+					Error:      "meetings module unavailable",
+				},
+			}, nil
+		}
+		asrClient, status := deps.Meetings.ResolveASR(ctx, currentOrgID(ctx))
+		out := MeetingASRTestResult{
+			Configured:   status.Configured,
+			Source:       status.Source,
+			ProviderName: status.ProviderName,
+			Model:        status.Model,
+			Hint:         status.Hint,
+		}
+		if !status.Configured || asrClient == nil {
+			out.OK = false
+			out.LatencyMS = time.Since(started).Milliseconds()
+			out.Error = status.Hint
+			if out.Error == "" {
+				out.Error = "ASR backend is not configured"
+			}
+			return &MeetingASRTestOutput{Body: out}, nil
+		}
+
+		testCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+		defer cancel()
+		res, err := asrClient.Transcribe(testCtx, meetings.TranscribeRequest{
+			Filename: "fdbase-asr-probe.wav",
+			MimeType: "audio/wav",
+			Audio:    buildSilentWAVBytes(),
+		})
+		out.LatencyMS = time.Since(started).Milliseconds()
+		if err != nil {
+			out.OK = false
+			out.Error = err.Error()
+			return &MeetingASRTestOutput{Body: out}, nil
+		}
+		out.OK = true
+		preview := strings.TrimSpace(res.Text)
+		if len(preview) > 120 {
+			preview = preview[:120] + "..."
+		}
+		out.TextPreview = preview
+		return &MeetingASRTestOutput{Body: out}, nil
 	})
 
 	huma.Register(api, huma.Operation{

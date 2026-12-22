@@ -130,6 +130,8 @@ type Workflow struct {
 	Steps                 []WorkflowStep      `json:"steps"`
 	Enabled               bool                `json:"enabled"`
 	Version               int                 `json:"version"`
+	WebhookToken          string              `json:"webhook_token,omitempty"`
+	HasWebhookSecret      bool                `json:"has_webhook_secret,omitempty"`
 	Schedule              *WorkflowSchedule   `json:"schedule,omitempty"`
 	LatestRun             *WorkflowRunSummary `json:"latest_run,omitempty"`
 	CreatedAt             time.Time           `json:"created_at"`
@@ -163,6 +165,8 @@ type WorkflowRun struct {
 	DedupeKey         string          `json:"dedupe_key,omitempty"`
 	CurrentStepIndex  int             `json:"current_step_index"`
 	WaitingApprovalID string          `json:"waiting_approval_id,omitempty"`
+	IsDryRun          bool            `json:"is_dry_run,omitempty"`
+	ParentRunID       string          `json:"parent_run_id,omitempty"`
 	TriggerEvent      json.RawMessage `json:"trigger_event"`
 	ContextJSON       json.RawMessage `json:"context_json,omitempty"`
 	Error             string          `json:"error,omitempty"`
@@ -320,6 +324,7 @@ type TriggerRunInput struct {
 	DedupeWindow time.Duration   `json:"-"`
 	TriggerEvent json.RawMessage `json:"trigger_event,omitempty"`
 	Force        bool            `json:"force,omitempty"` // allow manual trigger even when disabled
+	DryRun       bool            `json:"dry_run,omitempty"`
 }
 
 func normalizeJSONObject(field string, raw json.RawMessage) (json.RawMessage, error) {

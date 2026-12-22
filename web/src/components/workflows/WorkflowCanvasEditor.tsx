@@ -1,0 +1,580 @@
+import {
+  ArrowDown,
+  ArrowUp,
+  Bot,
+  Clock,
+  Copy,
+  Database,
+  FlaskConical,
+  GitBranch,
+  Globe,
+  Play,
+  Plus,
+  Radio,
+  Save,
+  Search,
+  Send,
+  ShieldCheck,
+  Trash2,
+  Webhook,
+} from "lucide-react";
+import { useMemo, useState } from "react";
+
+import { ToneBadge } from "@/components/ui/badge";
+import { ToneButton } from "@/components/ui/button";
+import { TONE_ICON_STROKE } from "@/components/ui/icons";
+import { ToneInput } from "@/components/ui/input";
+import { ToneSheet } from "@/components/ui/sheet";
+import { useI18n } from "@/lib/i18n";
+import type { WorkflowEventCatalogItem } from "@/lib/api-workflows-studio";
+import type { AgentProfile, ChannelItem, TableSummary, WorkflowStep } from "@/types";
+
+import { WorkflowDryRunModal } from "./WorkflowDryRunModal";
+import { WorkflowStepInspector } from "./WorkflowStepInspector";
+import { WorkflowTriggerConfig } from "./WorkflowTriggerConfig";
+import {
+  createDefaultStep,
+  STEP_TYPE_META,
+  type WorkflowDraft,
+  type WorkflowStepV2,
+} from "./workflow-types";
+
+export interface WorkflowCanvasEditorProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  spaceSlug: string;
+  draft: WorkflowDraft;
+  onChangeDraft: (updater: (prev: WorkflowDraft) => WorkflowDraft) => void;
+  saving: boolean;
+  onSave: () => Promise<void> | void;
+  eventCatalog: WorkflowEventCatalogItem[];
+  agents: AgentProfile[];
+  channels: ChannelItem[];
+  tables: TableSummary[];
+  onWebhookRotated?: (workflowId: string, token: string) => void;
+}
+
+const STEP_PALETTE: ReadonlyArray<WorkflowStep["type"]> = [
+  "kb_search",
+  "agent_prompt",
+  "condition",
+  "table_upsert",
+  "approval_gate",
+  "notify",
+  "http_webhook",
+];
+
+function renderStepIcon(type: string) {
+  switch (type) {
+    case "kb_search":
+      return <Search className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} />;
+    case "agent_prompt":
+      return <Bot className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} />;
+    case "condition":
+      return <GitBranch className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} />;
+    case "table_upsert":
+      return <Database className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} />;
+    case "approval_gate":
+      return <ShieldCheck className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} />;
+    case "http_webhook":
+      return <Globe className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} />;
+    case "notify":
+    default:
+      return <Send className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} />;
+  }
+}
+
+function renderTriggerIcon(type: string) {
+  switch (type) {
+    case "schedule":
+      return <Clock className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} />;
+    case "event":
+      return <Radio className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} />;
+    case "webhook":
+      return <Webhook className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} />;
+    default:
+      return <Play className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} />;
+  }
+}
+
+function summarizeStep(step: WorkflowStep, isZh: boolean): string {
+  const cfg = (step.config && typeof step.config === "object" ? step.config : {}) as Record<
+    string,
+    unknown
+  >;
+  switch (step.type) {
+    case "condition":
+      return `${String(cfg.left || "?")} ${String(cfg.operator || "equals")} ${String(cfg.right ?? "")} → false: ${String(cfg.on_false || "stop")}`;
+    case "kb_search":
+      return String(cfg.query || (isZh ? "未设置检索词" : "No query set"));
+    case "agent_prompt":
+      return String(cfg.prompt || (isZh ? "未设置提示词" : "No prompt set")).slice(0, 80);
+    case "table_upsert":
+      return String(cfg.table_slug || (isZh ? "未绑定业务表" : "No table selected"));
+    case "approval_gate":
+      return String(cfg.title || (isZh ? "人工审批确认" : "Human approval required"));
+    case "http_webhook":
+      return `${String(cfg.method || "POST")} ${String(cfg.url || "https://...")}`;
+    case "notify":
+      return `[${String(cfg.channel || "default")}] ${String(cfg.title || cfg.message || "").slice(0, 60)}`;
+    default:
+      return step.type;
+  }
+}
+
+export function WorkflowCanvasEditor({
+  open,
+  onOpenChange,
+  spaceSlug,
+  draft,
+  onChangeDraft,
+  saving,
+  onSave,
+  eventCatalog,
+  agents,
+  channels,
+  tables,
+  onWebhookRotated,
+}: WorkflowCanvasEditorProps) {
+  const { toneLocale } = useI18n();
+  const isZh = toneLocale === "zh";
+
+  // "trigger" or numeric step index
+  const [selectedTarget, setSelectedTarget] = useState<"trigger" | number>("trigger");
+  const [insertMenuAt, setInsertMenuAt] = useState<number | null>(null);
+  const [dryRunOpen, setDryRunOpen] = useState(false);
+
+  const selectedStepIndex =
+    typeof selectedTarget === "number" && selectedTarget < draft.steps.length
+      ? selectedTarget
+      : null;
+
+  const insertStepAt = (index: number, type: WorkflowStep["type"]) => {
+    const step = createDefaultStep(type, draft.steps.length);
+    onChangeDraft((prev) => {
+      const nextSteps = [...prev.steps];
+      nextSteps.splice(index, 0, step);
+      return { ...prev, steps: nextSteps };
+    });
+    setSelectedTarget(index);
+    setInsertMenuAt(null);
+  };
+
+  const moveStep = (index: number, delta: -1 | 1) => {
+    const nextIdx = index + delta;
+    if (nextIdx < 0 || nextIdx >= draft.steps.length) return;
+    onChangeDraft((prev) => {
+      const arr = [...prev.steps];
+      const [moved] = arr.splice(index, 1);
+      arr.splice(nextIdx, 0, moved);
+      return { ...prev, steps: arr };
+    });
+    setSelectedTarget(nextIdx);
+  };
+
+  const duplicateStep = (index: number) => {
+    const src = draft.steps[index];
+    if (!src) return;
+    const copy: WorkflowStepV2 = {
+      ...src,
+      id: `${src.type}_${draft.steps.length + 1}`,
+      name: `${src.name || src.type} (Copy)`,
+      config: src.config ? JSON.parse(JSON.stringify(src.config)) : {},
+    };
+    onChangeDraft((prev) => {
+      const arr = [...prev.steps];
+      arr.splice(index + 1, 0, copy);
+      return { ...prev, steps: arr };
+    });
+    setSelectedTarget(index + 1);
+  };
+
+  const removeStep = (index: number) => {
+    onChangeDraft((prev) => ({
+      ...prev,
+      steps: prev.steps.filter((_, i) => i !== index),
+    }));
+    setSelectedTarget("trigger");
+  };
+
+  const triggerSubtitle = useMemo(() => {
+    if (draft.trigger_type === "schedule") {
+      return `${draft.schedule.cron_expr} · ${draft.schedule.timezone}${draft.schedule.workdays_only ? (isZh ? " · 仅工作日" : " · Workdays") : ""}`;
+    }
+    if (draft.trigger_type === "event") {
+      return String(draft.trigger_config.event_type || (isZh ? "请选择订阅事件" : "Select event"));
+    }
+    if (draft.trigger_type === "webhook") {
+      return draft.webhook_token
+        ? `/api/v1/webhooks/workflows/${draft.webhook_token.slice(0, 14)}…`
+        : isZh
+          ? "保存后自动生成 HMAC Webhook 地址"
+          : "HMAC Webhook URL generated on save";
+    }
+    return isZh ? "手动触发或通过 API 调用" : "Manual trigger or API invocation";
+  }, [draft, isZh]);
+
+  return (
+    <>
+      <ToneSheet
+        open={open}
+        onClose={() => onOpenChange(false)}
+        side="right"
+        locale={toneLocale}
+        className="w-full sm:max-w-5xl"
+        title={
+          draft.id
+            ? isZh
+              ? "可视化流程画布编排"
+              : "Visual Workflow Canvas"
+            : isZh
+              ? "新建自动流程"
+              : "New Automation Workflow"
+        }
+        subtitle={
+          isZh
+            ? "左侧点击任意触发器或步骤节点，右侧配置参数与上游变量；支持保存前一键 Dry-Run 模拟。"
+            : "Click the trigger or any step node on the canvas to configure it on the right; Dry-Run drafts before saving."
+        }
+      >
+        <div className="space-y-4">
+          {/* Top Metadata & Action Bar */}
+          <div className="flex flex-col gap-2.5 rounded-xl border border-border bg-muted/20 p-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <ToneInput
+                value={draft.name}
+                onChange={(e) => onChangeDraft((prev) => ({ ...prev, name: e.target.value }))}
+                placeholder={
+                  isZh ? "输入自动流程名称，例如：会议结束自动分发待办..." : "Workflow name..."
+                }
+                className="font-semibold"
+              />
+              <ToneInput
+                value={draft.description}
+                onChange={(e) =>
+                  onChangeDraft((prev) => ({ ...prev, description: e.target.value }))
+                }
+                placeholder={
+                  isZh
+                    ? "简要说明业务用途（将展示在流程卡片中）"
+                    : "Short description shown on workflow card"
+                }
+                className="text-xs"
+              />
+            </div>
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              <ToneButton
+                variant="secondary"
+                onClick={() => setDryRunOpen(true)}
+                disabled={draft.steps.length === 0}
+              >
+                <FlaskConical className="mr-1.5 h-4 w-4" strokeWidth={TONE_ICON_STROKE} />
+                {isZh ? "模拟 Dry-Run" : "Dry-Run Draft"}
+              </ToneButton>
+              <ToneButton
+                variant="primary"
+                onClick={onSave}
+                disabled={saving || !draft.name.trim() || draft.steps.length === 0}
+              >
+                <Save className="mr-1.5 h-4 w-4" strokeWidth={TONE_ICON_STROKE} />
+                {saving ? (isZh ? "保存中..." : "Saving...") : isZh ? "保存流程" : "Save Workflow"}
+              </ToneButton>
+            </div>
+          </div>
+
+          {/* Split Canvas + Inspector */}
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+            {/* LEFT: Visual Flow Canvas */}
+            <div className="max-h-[64vh] overflow-y-auto rounded-xl border border-border bg-muted/15 p-4 lg:col-span-6">
+              <div className="mx-auto flex max-w-md flex-col items-center">
+                {/* TRIGGER NODE */}
+                <button
+                  type="button"
+                  onClick={() => setSelectedTarget("trigger")}
+                  className={`w-full rounded-xl border-2 p-3.5 text-left transition-colors ${
+                    selectedTarget === "trigger"
+                      ? "border-primary bg-background shadow-sm"
+                      : "border-border bg-background hover:border-primary/50"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-primary/10 text-primary">
+                        {renderTriggerIcon(draft.trigger_type)}
+                      </span>
+                      <div>
+                        <p className="text-sm font-semibold text-foreground">
+                          {isZh ? "触发器 (Trigger)" : "Trigger"}
+                        </p>
+                        <p className="text-sm text-muted-foreground">{triggerSubtitle}</p>
+                      </div>
+                    </div>
+                    <ToneBadge tone="info" className="uppercase">
+                      {draft.trigger_type}
+                    </ToneBadge>
+                  </div>
+                </button>
+
+                {/* STEPS CHAIN */}
+                {draft.steps.map((step, idx) => {
+                  const meta = STEP_TYPE_META[step.type];
+                  const selected = selectedStepIndex === idx;
+                  const cfg = (
+                    step.config && typeof step.config === "object" ? step.config : {}
+                  ) as Record<string, unknown>;
+                  const isCondition = step.type === "condition";
+                  const onFalse = String(cfg.on_false || "stop");
+
+                  return (
+                    <div
+                      key={`${step.id || idx}-${idx}`}
+                      className="flex w-full flex-col items-center"
+                    >
+                      {/* Connector + Insert Button */}
+                      <div className="relative flex flex-col items-center py-1">
+                        <svg width="2" height="16" className="text-border">
+                          <line
+                            x1="1"
+                            y1="0"
+                            x2="1"
+                            y2="16"
+                            stroke="currentColor"
+                            strokeWidth="2"
+                          />
+                        </svg>
+                        <button
+                          type="button"
+                          onClick={() => setInsertMenuAt(insertMenuAt === idx ? null : idx)}
+                          className="flex h-5 w-5 items-center justify-center rounded-full border border-border bg-background text-muted-foreground transition-colors hover:border-primary hover:text-primary"
+                          title={isZh ? "在此处插入步骤" : "Insert step here"}
+                        >
+                          <Plus className="h-3 w-3" />
+                        </button>
+                        <svg width="2" height="14" className="text-border">
+                          <line
+                            x1="1"
+                            y1="0"
+                            x2="1"
+                            y2="14"
+                            stroke="currentColor"
+                            strokeWidth="2"
+                          />
+                        </svg>
+                      </div>
+
+                      {insertMenuAt === idx && (
+                        <div className="mb-2 w-full rounded-lg border border-primary/40 bg-background p-2 shadow-sm">
+                          <p className="mb-1.5 text-sm font-medium text-muted-foreground">
+                            {isZh ? "选择要插入的步骤类型" : "Choose step type to insert"}
+                          </p>
+                          <div className="flex flex-wrap gap-1.5">
+                            {STEP_PALETTE.map((stType) => {
+                              const stMeta = STEP_TYPE_META[stType];
+                              return (
+                                <ToneButton
+                                  key={stType}
+                                  size="sm"
+                                  variant="secondary"
+                                  onClick={() => insertStepAt(idx, stType)}
+                                >
+                                  {isZh ? stMeta.labelZh : stMeta.labelEn}
+                                </ToneButton>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* STEP NODE CARD */}
+                      <div
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => setSelectedTarget(idx)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            setSelectedTarget(idx);
+                          }
+                        }}
+                        className={`w-full cursor-pointer rounded-xl border-2 p-3 text-left transition-colors ${
+                          selected
+                            ? "border-primary bg-background shadow-sm"
+                            : "border-border bg-background hover:border-primary/50"
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-muted text-foreground">
+                              {renderStepIcon(step.type)}
+                            </span>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-xs font-semibold text-foreground truncate">
+                                  #{idx + 1}{" "}
+                                  {step.name ||
+                                    (meta ? (isZh ? meta.labelZh : meta.labelEn) : step.type)}
+                                </span>
+                                <span className="rounded bg-muted px-1 py-0.5 font-mono text-xs text-muted-foreground">
+                                  {step.id || `step_${idx + 1}`}
+                                </span>
+                              </div>
+                              <p className="mt-0.5 truncate font-mono text-sm text-muted-foreground">
+                                {summarizeStep(step, isZh)}
+                              </p>
+                            </div>
+                          </div>
+
+                          <div
+                            className="flex shrink-0 items-center gap-0.5"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <ToneButton
+                              size="sm"
+                              variant="ghost"
+                              disabled={idx === 0}
+                              onClick={() => moveStep(idx, -1)}
+                              aria-label="Move up"
+                            >
+                              <ArrowUp className="h-3.5 w-3.5" />
+                            </ToneButton>
+                            <ToneButton
+                              size="sm"
+                              variant="ghost"
+                              disabled={idx === draft.steps.length - 1}
+                              onClick={() => moveStep(idx, 1)}
+                              aria-label="Move down"
+                            >
+                              <ArrowDown className="h-3.5 w-3.5" />
+                            </ToneButton>
+                            <ToneButton
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => duplicateStep(idx)}
+                              aria-label="Duplicate"
+                            >
+                              <Copy className="h-3.5 w-3.5" />
+                            </ToneButton>
+                            <ToneButton
+                              size="sm"
+                              variant="ghost"
+                              disabled={draft.steps.length <= 1}
+                              onClick={() => removeStep(idx)}
+                              aria-label="Delete"
+                            >
+                              <Trash2 className="h-3.5 w-3.5 text-destructive" />
+                            </ToneButton>
+                          </div>
+                        </div>
+
+                        {/* Visual Condition Branch Indicator */}
+                        {isCondition && (
+                          <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-border/60 pt-2 text-xs">
+                            <span className="inline-flex items-center gap-1 rounded bg-[var(--tone-bg-subtle)] px-1.5 py-0.5 font-medium text-[var(--tone-success-ink)]">
+                              ✓ True → {isZh ? "继续下一步" : "Next Step"}
+                            </span>
+                            <span className="inline-flex items-center gap-1 rounded bg-[var(--tone-bg-subtle)] px-1.5 py-0.5 font-medium text-[var(--tone-warning-ink)]">
+                              ✗ False →{" "}
+                              {onFalse === "jump"
+                                ? `jump(${String(cfg.jump_to_step_id || "?")})`
+                                : onFalse}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+
+                {/* Append New Step */}
+                <div className="mt-2 flex flex-col items-center">
+                  <svg width="2" height="16" className="text-border">
+                    <line x1="1" y1="0" x2="1" y2="16" stroke="currentColor" strokeWidth="2" />
+                  </svg>
+                  <div className="mt-1 w-full rounded-xl border border-dashed border-border bg-background/80 p-3">
+                    <p className="mb-2 text-center text-sm font-medium text-muted-foreground">
+                      {isZh ? "在末尾追加步骤" : "Append Step"}
+                    </p>
+                    <div className="flex flex-wrap justify-center gap-1.5">
+                      {STEP_PALETTE.map((stType) => {
+                        const stMeta = STEP_TYPE_META[stType];
+                        return (
+                          <ToneButton
+                            key={stType}
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => insertStepAt(draft.steps.length, stType)}
+                          >
+                            <Plus className="mr-1 h-3 w-3" />
+                            {isZh ? stMeta.labelZh : stMeta.labelEn}
+                          </ToneButton>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* RIGHT: Node Inspector */}
+            <div className="max-h-[64vh] overflow-y-auto rounded-xl border border-border bg-background p-4 lg:col-span-6">
+              {selectedStepIndex === null ? (
+                <WorkflowTriggerConfig
+                  draft={draft}
+                  onChange={onChangeDraft}
+                  eventCatalog={eventCatalog}
+                  tables={tables}
+                  onWebhookRotated={onWebhookRotated}
+                />
+              ) : (
+                <WorkflowStepInspector
+                  spaceSlug={spaceSlug}
+                  draft={draft}
+                  stepIndex={selectedStepIndex}
+                  step={draft.steps[selectedStepIndex]}
+                  onUpdateStep={(patch) =>
+                    onChangeDraft((prev) => ({
+                      ...prev,
+                      steps: prev.steps.map((s, i) =>
+                        i === selectedStepIndex ? { ...s, ...patch } : s,
+                      ),
+                    }))
+                  }
+                  onUpdateConfig={(patch) =>
+                    onChangeDraft((prev) => ({
+                      ...prev,
+                      steps: prev.steps.map((s, i) =>
+                        i === selectedStepIndex
+                          ? {
+                              ...s,
+                              config: {
+                                ...(s.config && typeof s.config === "object" ? s.config : {}),
+                                ...patch,
+                              },
+                            }
+                          : s,
+                      ),
+                    }))
+                  }
+                  eventCatalog={eventCatalog}
+                  agents={agents}
+                  channels={channels}
+                  tables={tables}
+                />
+              )}
+            </div>
+          </div>
+        </div>
+      </ToneSheet>
+
+      <WorkflowDryRunModal
+        open={dryRunOpen}
+        onOpenChange={setDryRunOpen}
+        spaceSlug={spaceSlug}
+        workflowId={draft.id}
+        workflowName={draft.name}
+        draft={draft}
+        initialPayload={draft.sample_trigger_event}
+      />
+    </>
+  );
+}
