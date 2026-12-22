@@ -1,0 +1,310 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  server:
+    name: Go Control Plane & Conformance
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: fdbase
+          POSTGRES_PASSWORD: fdbase_ci_password
+          POSTGRES_DB: fdbase
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U fdbase -d fdbase"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      DATABASE_URL: postgres://fdbase:fdbase_ci_password@127.0.0.1:5432/fdbase?sslmode=disable
+      FDBASE_DATABASE_URL: postgres://fdbase:fdbase_ci_password@127.0.0.1:5432/fdbase?sslmode=disable
+      FDBASE_DATABASE_DIRECT_URL: postgres://fdbase:fdbase_ci_password@127.0.0.1:5432/fdbase?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+
+      - name: Enable pgvector extension on CI PostgreSQL 17
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client
+          PGPASSWORD=fdbase_ci_password psql -h 127.0.0.1 -U fdbase -d fdbase -c "CREATE EXTENSION IF NOT EXISTS vector;"
+
+      - name: Go vet (control plane)
+        working-directory: server
+        run: go vet ./...
+
+      - name: Go race test suite (PG17 + HA + AST architecture boundary guard)
+        working-directory: server
+        run: go test -p 1 -race -count=1 ./...
+
+      - name: Cross-compile static binaries (fdbased, fdbase, fdbase-conformance)
+        working-directory: server
+        run: |
+          mkdir -p bin/dist
+          for arch in amd64 arm64; do
+            echo "Building linux/${arch} static binaries..."
+            CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -ldflags="-s -w" -o "bin/dist/fdbased-linux-${arch}" ./cmd/fdbased
+            CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -ldflags="-s -w" -o "bin/dist/fdbase-linux-${arch}" ./cmd/fdbase
+            CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -ldflags="-s -w" -o "bin/dist/fdbase-conformance-linux-${arch}" ./cmd/fdbase-conformance
+          done
+          cp bin/dist/fdbased-linux-amd64 bin/fdbased
+          cp bin/dist/fdbase-linux-amd64 bin/fdbase
+          cp bin/dist/fdbase-conformance-linux-amd64 bin/fdbase-conformance
+          chmod +x bin/fdbased bin/fdbase bin/fdbase-conformance
+
+      - name: Boot real fdbased and run fdbase-conformance host gate (--min-extensions 8)
+        run: |
+          set -euo pipefail
+          PGPASSWORD=fdbase_ci_password psql -h 127.0.0.1 -U fdbase -d postgres -c "DROP DATABASE IF EXISTS fdbase_conf;"
+          PGPASSWORD=fdbase_ci_password psql -h 127.0.0.1 -U fdbase -d postgres -c "CREATE DATABASE fdbase_conf OWNER fdbase;"
+          PGPASSWORD=fdbase_ci_password psql -h 127.0.0.1 -U fdbase -d fdbase_conf -c "CREATE EXTENSION IF NOT EXISTS vector;"
+
+          CONF_DATA_DIR="$(mktemp -d)"
+          CONF_WEB_DIR="$(mktemp -d)"
+          cat > "${CONF_WEB_DIR}/index.html" <<'HTML'
+          <!doctype html>
+          <html lang="en">
+            <head>
+              <meta charset="utf-8" />
+              <!--FDBASE_BRAND-->
+            </head>
+            <body><div id="root"></div></body>
+          </html>
+          HTML
+
+          FDBASE_PORT=18080 \
+          FDBASE_DATA_DIR="${CONF_DATA_DIR}" \
+          FDBASE_WEB_DIST_DIR="${CONF_WEB_DIR}" \
+          FDBASE_PUBLIC_URL="http://127.0.0.1:18080" \
+          FDBASE_DATABASE_URL="postgres://fdbase:fdbase_ci_password@127.0.0.1:5432/fdbase_conf?sslmode=disable" \
+          FDBASE_DATABASE_DIRECT_URL="postgres://fdbase:fdbase_ci_password@127.0.0.1:5432/fdbase_conf?sslmode=disable" \
+          DATABASE_URL="postgres://fdbase:fdbase_ci_password@127.0.0.1:5432/fdbase_conf?sslmode=disable" \
+          ./server/bin/fdbased > "${CONF_DATA_DIR}/fdbased.log" 2>&1 &
+          FDBASE_PID=$!
+          trap 'kill "${FDBASE_PID}" 2>/dev/null || true; wait "${FDBASE_PID}" 2>/dev/null || true' EXIT
+
+          for i in $(seq 1 40); do
+            if curl -fsS http://127.0.0.1:18080/api/v1/readyz >/dev/null 2>&1; then
+              break
+            fi
+            sleep 0.5
+          done
+          if ! curl -fsS http://127.0.0.1:18080/api/v1/readyz >/dev/null 2>&1; then
+            cat "${CONF_DATA_DIR}/fdbased.log"
+            exit 1
+          fi
+
+          # Bootstrap owner account and mint a short-lived API token for authenticated conformance checks
+          curl -fsS -c "${CONF_DATA_DIR}/cookies.txt" \
+            -H 'Content-Type: application/json' \
+            -X POST http://127.0.0.1:18080/api/v1/setup/bootstrap \
+            -d '{"org_name":"CI Conformance Org","mode":"enterprise","base_currency":"USD","default_locale":"en","default_timezone":"UTC","username":"ciowner","display_name":"CI Owner","password":"CiConformancePass123!"}' >/dev/null
+
+          CONF_TOKEN="$(curl -fsS -b "${CONF_DATA_DIR}/cookies.txt" \
+            -H 'Content-Type: application/json' \
+            -H 'Origin: http://127.0.0.1:18080' \
+            -X POST http://127.0.0.1:18080/api/v1/auth/tokens \
+            -d '{"name":"ci-conformance","scopes":["*"],"expires_in_days":1}' \
+            | python3 -c 'import json,sys; print(json.load(sys.stdin)["raw_token"])')"
+
+          ./server/bin/fdbase-conformance host --url http://127.0.0.1:18080 --token "${CONF_TOKEN}" --min-extensions 8
+
+      - name: Validate plugins/**/fdbase-extension.json manifests & plugin Go tests
+        run: |
+          set -euo pipefail
+          manifests="$(find plugins -name 'fdbase-extension.json' 2>/dev/null | sort || true)"
+          if [[ -n "${manifests}" ]]; then
+            while IFS= read -r manifest; do
+              echo "==> Validating manifest: ${manifest}"
+              ./server/bin/fdbase-conformance manifest "${manifest}"
+            done <<< "${manifests}"
+          else
+            echo "No plugin manifests found under plugins/ yet; skipping manifest batch."
+          fi
+
+          if [[ -f plugins/go.mod ]]; then
+            (cd plugins && go vet ./... && go test -race -count=1 ./...)
+          fi
+
+  web:
+    name: Web OS Frontend & Tone UI Gates
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - run: pnpm install --frozen-lockfile || pnpm install
+
+      - name: Typecheck, lint & format check
+        run: pnpm check
+
+      - name: Unit & Tone UI compliance tests
+        run: pnpm test
+
+      - name: Production Vite build
+        run: pnpm build
+
+      - name: Gate — Main JS entry bundle gzip size <= 200 KB
+        run: |
+          set -euo pipefail
+          main_js="$(ls -1 dist/assets/index-*.js | head -n 1)"
+          if [[ -z "${main_js}" || ! -f "${main_js}" ]]; then
+            echo "ERROR: could not find dist/assets/index-*.js"
+            exit 1
+          fi
+          gzip_bytes="$(gzip -c "${main_js}" | wc -c | tr -d ' ')"
+          limit_bytes=204800
+          echo "Main bundle: ${main_js} -> ${gzip_bytes} bytes gzipped (limit: ${limit_bytes} bytes / 200 KB)"
+          if (( gzip_bytes > limit_bytes )); then
+            echo "ERROR: Main JS bundle gzip size (${gzip_bytes} B) exceeds 200 KB (${limit_bytes} B) budget!"
+            exit 1
+          fi
+
+      - name: Gate — Zero @radix-ui and zero transition-all (Tone UI compliance)
+        run: |
+          set -euo pipefail
+          if grep -rn --exclude-dir=__tests__ "@radix-ui" package.json src/; then
+            echo "ERROR: Forbidden @radix-ui reference found (Tone UI requires @base-ui/react)."
+            exit 1
+          fi
+          if grep -rn --exclude-dir=__tests__ "transition-all" src/; then
+            echo "ERROR: Forbidden transition-all utility found (use explicit transition properties)."
+            exit 1
+          fi
+          echo "PASS: zero @radix-ui and zero transition-all."
+
+  desktop:
+    name: Desktop Thin Client
+    runs-on: ubuntu-latest
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Desktop typecheck & unit tests
+        run: |
+          set -euo pipefail
+          if [[ ! -f desktop/package.json ]]; then
+            echo "desktop/package.json not present; skipping desktop job."
+            exit 0
+          fi
+          cd desktop
+          pnpm install --frozen-lockfile || pnpm install
+          pnpm run typecheck
+          pnpm test
+
+      - name: Gate — Zero embedded PostgreSQL / pgvector in desktop/
+        run: |
+          set -euo pipefail
+          if [[ -f desktop/package.json ]]; then
+            if grep -iE '"(pg-embed|embedded-postgres|postgresql|pgvector)"' desktop/package.json; then
+              echo "ERROR: Desktop thin client must NEVER embed PostgreSQL / pgvector."
+              exit 1
+            fi
+          fi
+
+  deploy:
+    name: Deploy & Packaging Gates
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.16.4
+
+      - name: Validate Docker Compose manifests (root, prod + profiles, 1Panel, CasaOS)
+        run: |
+          set -euo pipefail
+          docker compose -f docker-compose.yml config -q
+          docker compose -f deploy/compose/docker-compose.prod.yml config -q
+          docker compose -f deploy/compose/docker-compose.prod.yml --profile refinery config -q
+          docker compose -f deploy/compose/docker-compose.prod.yml --profile observability config -q
+          docker compose -f deploy/compose/docker-compose.prod.yml --profile ha config -q
+          docker compose -f deploy/stores/1panel/docker-compose.yml config -q
+          docker compose -f deploy/stores/casaos/docker-compose.yml config -q
+
+      - name: Validate shell scripts (bash -n & --dry-run smoke checks)
+        run: |
+          set -euo pipefail
+          while IFS= read -r script; do
+            echo "==> bash -n ${script}"
+            bash -n "${script}"
+          done < <(find deploy -type f -name '*.sh' | sort)
+          bash deploy/systemd/install.sh --dry-run
+          bash deploy/oem/first-boot.sh --dry-run
+
+      - name: Validate YAML files (CI, cloud-init, stores, observability, Helm values)
+        run: |
+          python3 - <<'PY'
+          import sys, yaml
+
+          files = [
+              ".github/workflows/ci.yml",
+              "docker-compose.yml",
+              "deploy/compose/docker-compose.prod.yml",
+              "deploy/compose/prometheus.yml",
+              "deploy/compose/otel-collector.yaml",
+              "deploy/stores/1panel/data.yml",
+              "deploy/stores/1panel/docker-compose.yml",
+              "deploy/stores/casaos/docker-compose.yml",
+              "deploy/oem/cloud-init/user-data.yaml",
+              "deploy/helm/fdbase/Chart.yaml",
+              "deploy/helm/fdbase/values.yaml",
+          ]
+          for path in files:
+              with open(path, "r", encoding="utf-8") as f:
+                  data = yaml.safe_load(f)
+              assert data is not None, f"Empty YAML: {path}"
+              print(f"YAML OK: {path}")
+          PY
+
+      - name: Helm lint & template rendering (Standalone + HA)
+        run: |
+          set -euo pipefail
+          helm lint deploy/helm/fdbase
+          helm template fdbase deploy/helm/fdbase >/dev/null
+          helm template fdbase-ha deploy/helm/fdbase \
+            --set ha.enabled=true \
+            --set replicaCount=2 \
+            --set ingress.enabled=true \
+            --set autoscaling.enabled=true \
+            --set database.existingSecret=fdbase-db \
+            --set ha.existingSecret=fdbase-ha >/dev/null

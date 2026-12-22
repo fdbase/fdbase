@@ -1,0 +1,1166 @@
+import {
+  CheckCircle2,
+  DatabaseBackup,
+  Download,
+  ExternalLink,
+  FileJson,
+  Play,
+  Power,
+  RefreshCw,
+  RotateCcw,
+  Trash2,
+} from "lucide-react";
+import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+
+import { api } from "@/api";
+import { ToneSettingsSection } from "@/components/tone/settings-section";
+import { ToneAlert } from "@/components/ui/alert";
+import { ToneBadge, type ToneBadgeTone } from "@/components/ui/badge";
+import { ToneButton } from "@/components/ui/button";
+import { ToneCallout } from "@/components/ui/callout";
+import { ToneCollapsible } from "@/components/ui/collapsible";
+import { ToneCopyButton } from "@/components/ui/copy-button";
+import { type ToneDescriptionItem, ToneDescriptions } from "@/components/ui/descriptions";
+import { ToneDialog } from "@/components/ui/dialog";
+import { ToneField } from "@/components/ui/field";
+import { ToneSlideToConfirm } from "@/components/ui/glass";
+import { TONE_ICON_STROKE } from "@/components/ui/icons";
+import { ToneInput } from "@/components/ui/input";
+import { ToneListCell } from "@/components/ui/list-cell";
+import { ToneMeter } from "@/components/ui/meter";
+import {
+  ToneTable,
+  ToneTableBody,
+  ToneTableCell,
+  ToneTableHead,
+  ToneTableHeader,
+  ToneTableRow,
+} from "@/components/ui/table";
+import { type ToneTabItem, ToneTabs } from "@/components/ui/tabs";
+import { toneToast } from "@/components/ui/toaster";
+import { apiOps, type ClusterStatusSnapshot, type OpsJobsSnapshot, useOpsT } from "@/lib/api-ops";
+import { useI18n } from "@/lib/i18n";
+import type { TranslationKey } from "@/lib/locales/zh-CN";
+import type {
+  AuthMeResponse,
+  BackupDryRunResult,
+  BackupRecord,
+  BackupVerifyResult,
+  DSAREraseResponse,
+  DSARExportResponse,
+  NetMeshStatus,
+} from "@/types";
+
+export interface SettingsOpsTabProps {
+  auth: AuthMeResponse | null;
+}
+
+type OpsSection = "backups" | "netmesh" | "jobs" | "diagnostics";
+
+const METRIC_HIGHLIGHTS = [
+  "fdbase_http_requests_total",
+  "fdbase_http_request_duration_seconds",
+  "fdbase_memory_admission_budget_mb",
+  "fdbase_approvals_pending",
+  "fdbase_disk_used_ratio",
+] as const;
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function netMeshStatusTone(status: string): ToneBadgeTone {
+  if (status === "connected") return "success";
+  if (status === "connecting") return "info";
+  if (status === "error") return "destructive";
+  return "neutral";
+}
+
+function netMeshStatusKey(status: string): TranslationKey {
+  if (status === "connected") return "settings.ops.netmesh.status.connected";
+  if (status === "connecting") return "settings.ops.netmesh.status.connecting";
+  if (status === "error") return "settings.ops.netmesh.status.error";
+  return "settings.ops.netmesh.status.disabled";
+}
+
+function triggerJsonDownload(data: DSARExportResponse) {
+  const jsonBlob = new Blob([JSON.stringify(data, null, 2)], {
+    type: "application/json;charset=utf-8",
+  });
+  const url = URL.createObjectURL(jsonBlob);
+  const a = document.createElement("a");
+  a.href = url;
+  const stamp = new Date().toISOString().slice(0, 10);
+  a.download = `fdbase-dsar-export-${stamp}.json`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+export function SettingsOpsTab({ auth }: SettingsOpsTabProps) {
+  const { toneLocale, t } = useI18n();
+  const tOps = useOpsT();
+
+  const isAdmin = auth?.user.role === "owner" || auth?.user.role === "admin";
+  const [section, setSection] = useState<OpsSection>(isAdmin ? "backups" : "diagnostics");
+
+  const [downloadingBundle, setDownloadingBundle] = useState(false);
+  const [targetUserId, setTargetUserId] = useState(auth?.user.id ?? "");
+  const [exportingDsar, setExportingDsar] = useState(false);
+  const [lastExport, setLastExport] = useState<DSARExportResponse | null>(null);
+
+  const [eraseConfirmOpen, setEraseConfirmOpen] = useState(false);
+  const [erasingDsar, setErasingDsar] = useState(false);
+  const [eraseCert, setEraseCert] = useState<DSAREraseResponse | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  // PG17 Backups & Restore Verification
+  const [backups, setBackups] = useState<BackupRecord[]>([]);
+  const [backupLabel, setBackupLabel] = useState("");
+  const [creatingBackup, setCreatingBackup] = useState(false);
+  const [verifyingBackupId, setVerifyingBackupId] = useState<string | null>(null);
+  const [dryRunningBackupId, setDryRunningBackupId] = useState<string | null>(null);
+  const [verifyResults, setVerifyResults] = useState<Record<string, BackupVerifyResult>>({});
+  const [dryRunResults, setDryRunResults] = useState<Record<string, BackupDryRunResult>>({});
+
+  // NetMesh
+  const [netMesh, setNetMesh] = useState<NetMeshStatus>({
+    enabled: false,
+    status: "disabled",
+    has_auth_key: false,
+    zero_overhead: true,
+  });
+  const [meshControlUrl, setMeshControlUrl] = useState("");
+  const [meshHostname, setMeshHostname] = useState("");
+  const [meshAuthKey, setMeshAuthKey] = useState("");
+  const [savingMesh, setSavingMesh] = useState(false);
+
+  // Ops Jobs Queue & HA Cluster
+  const [jobsSnapshot, setJobsSnapshot] = useState<OpsJobsSnapshot | null>(null);
+  const [clusterStatus, setClusterStatus] = useState<ClusterStatusSnapshot | null>(null);
+  const [retryingJobId, setRetryingJobId] = useState<string | null>(null);
+
+  const metricsUrl = useMemo(() => {
+    if (typeof window === "undefined") return "/metrics";
+    return `${window.location.origin}/metrics`;
+  }, []);
+
+  const sectionOptions = useMemo<ReadonlyArray<ToneTabItem<OpsSection>>>(() => {
+    const items: Array<ToneTabItem<OpsSection>> = [];
+    if (isAdmin) {
+      items.push(
+        { value: "backups", label: tOps("ops.settings.ops.navBackups") },
+        { value: "netmesh", label: tOps("ops.settings.ops.navNetmesh") },
+        { value: "jobs", label: tOps("ops.settings.ops.navJobs") },
+      );
+    }
+    items.push({ value: "diagnostics", label: tOps("ops.settings.ops.navDiagnostics") });
+    return items;
+  }, [isAdmin, tOps]);
+
+  const netMeshItems = useMemo<ReadonlyArray<ToneDescriptionItem>>(() => {
+    const items: ToneDescriptionItem[] = [];
+    if (netMesh.magic_dns) {
+      items.push({
+        id: "magic-dns",
+        label: "MagicDNS",
+        value: netMesh.magic_dns,
+        mono: true,
+      });
+    }
+    if (netMesh.tailscale_ip) {
+      items.push({ id: "ip", label: "IP", value: netMesh.tailscale_ip, mono: true });
+    }
+    if (netMesh.backend) {
+      items.push({ id: "backend", label: "Backend", value: netMesh.backend, mono: true });
+    }
+    if (netMesh.has_auth_key) {
+      items.push({
+        id: "auth-key",
+        label: t("settings.ops.netmesh.authKey"),
+        value: t("settings.ops.netmesh.authKeySaved"),
+      });
+    }
+    return items;
+  }, [netMesh, t]);
+
+  const resolvedUserId = targetUserId.trim() || auth?.user.id || "";
+  const totalBackupBytes = useMemo(
+    () =>
+      backups.reduce(
+        (sum, item) => sum + (Number.isFinite(item.size_bytes) ? Math.max(0, item.size_bytes) : 0),
+        0,
+      ),
+    [backups],
+  );
+  const failedJobsCount = useMemo(
+    () =>
+      jobsSnapshot
+        ? jobsSnapshot.jobs.filter((job) => job.state === "failed" || job.state === "dead").length
+        : 0,
+    [jobsSnapshot],
+  );
+  const [opsRefreshTick, setOpsRefreshTick] = useState(0);
+  const [opsLoadedTick, setOpsLoadedTick] = useState(-1);
+  const refreshingOps = opsLoadedTick !== opsRefreshTick;
+
+  const tRef = useRef(t);
+  useEffect(() => {
+    tRef.current = t;
+  }, [t]);
+
+  const reloadEnterpriseOps = useCallback(() => {
+    setError(null);
+    setOpsRefreshTick((tick) => tick + 1);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const tick = opsRefreshTick;
+    void Promise.allSettled([
+      isAdmin ? api.listBackups() : Promise.resolve([]),
+      isAdmin ? api.getNetMeshStatus() : Promise.resolve(null),
+      isAdmin ? apiOps.listOpsJobs() : Promise.resolve(null),
+      isAdmin ? apiOps.getClusterStatus() : Promise.resolve(null),
+    ])
+      .then(([backupRes, meshRes, jobsRes, clusterRes]) => {
+        if (!active) return;
+        if (backupRes.status === "fulfilled") setBackups(backupRes.value);
+        if (meshRes.status === "fulfilled" && meshRes.value) {
+          setNetMesh(meshRes.value);
+          setMeshControlUrl(meshRes.value.control_url ?? "");
+          setMeshHostname(meshRes.value.hostname ?? "");
+        }
+        if (jobsRes.status === "fulfilled" && jobsRes.value) setJobsSnapshot(jobsRes.value);
+        if (clusterRes.status === "fulfilled" && clusterRes.value) {
+          setClusterStatus(clusterRes.value);
+        }
+        const firstRejected = [backupRes, meshRes, jobsRes, clusterRes].find(
+          (r): r is PromiseRejectedResult => r.status === "rejected",
+        );
+        if (firstRejected) {
+          setError(
+            firstRejected.reason instanceof Error
+              ? firstRejected.reason.message
+              : tRef.current("settings.loadFailed"),
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setOpsLoadedTick(tick);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isAdmin, opsRefreshTick]);
+
+  async function handleRetryJob(jobId: string) {
+    if (retryingJobId) return;
+    setRetryingJobId(jobId);
+    setError(null);
+    try {
+      const updated = await apiOps.retryOpsJob(jobId);
+      setJobsSnapshot((prev) =>
+        prev
+          ? {
+              ...prev,
+              jobs: prev.jobs.map((j) => (j.id === jobId ? { ...j, ...updated } : j)),
+            }
+          : prev,
+      );
+      toneToast.success(tOps("ops.settings.jobs.retriedToast"));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRetryingJobId(null);
+    }
+  }
+
+  async function handleDownloadBundle() {
+    setDownloadingBundle(true);
+    setError(null);
+    try {
+      const { blob, filename } = await api.downloadSupportBundle();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+      toneToast.success(t("dashboard.ops.bundleReady", { filename }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("dashboard.ops.bundleFailed"));
+    } finally {
+      setDownloadingBundle(false);
+    }
+  }
+
+  async function handleExportDsar() {
+    setExportingDsar(true);
+    setError(null);
+    try {
+      const data = await api.exportGdprDsar(resolvedUserId);
+      setLastExport(data);
+      triggerJsonDownload(data);
+      toneToast.success(t("settings.ops.exportedToast"));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("settings.ops.exportFailed"));
+    } finally {
+      setExportingDsar(false);
+    }
+  }
+
+  async function handleEraseDsar() {
+    if (!resolvedUserId) return;
+    setErasingDsar(true);
+    setError(null);
+    try {
+      const cert = await api.eraseGdprDsar(resolvedUserId);
+      setEraseCert(cert);
+      setEraseConfirmOpen(false);
+      toneToast.success(t("settings.ops.erasedToast", { id: cert.certificate_id }));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : t("settings.ops.eraseFailed");
+      setError(msg);
+      toneToast.error(msg);
+      setEraseConfirmOpen(false);
+    } finally {
+      setErasingDsar(false);
+    }
+  }
+
+  // --- Backup handlers ---
+
+  async function handleCreateBackup() {
+    if (creatingBackup) return;
+    setCreatingBackup(true);
+    setError(null);
+    try {
+      const created = await api.createBackup(backupLabel.trim());
+      setBackups((prev) => [created, ...prev]);
+      setBackupLabel("");
+      toneToast.success(t("settings.ops.backup.createdToast", { id: created.id || "snapshot" }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCreatingBackup(false);
+    }
+  }
+
+  async function handleVerifyBackup(id: string) {
+    if (verifyingBackupId) return;
+    setVerifyingBackupId(id);
+    setError(null);
+    try {
+      const res = await api.verifyBackup(id);
+      setVerifyResults((prev) => ({ ...prev, [id]: res }));
+      if (res.valid) {
+        toneToast.success(
+          t("settings.ops.backup.verifyOk", { tables: String(res.table_count ?? 0) }),
+        );
+      } else {
+        toneToast.error(
+          t("settings.ops.backup.verifyFail", { error: res.error || "checksum mismatch" }),
+        );
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setVerifyingBackupId(null);
+    }
+  }
+
+  async function handleDryRunRestore(id: string) {
+    if (dryRunningBackupId) return;
+    setDryRunningBackupId(id);
+    setError(null);
+    try {
+      const res = await api.dryRunRestoreBackup(id);
+      setDryRunResults((prev) => ({ ...prev, [id]: res }));
+      if (res.valid && res.compatible) {
+        toneToast.success(t("settings.ops.backup.dryRunOk", { tables: String(res.table_count) }));
+      } else {
+        toneToast.error(
+          t("settings.ops.backup.dryRunFail", { error: res.error || "incompatible snapshot" }),
+        );
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDryRunningBackupId(null);
+    }
+  }
+
+  // --- NetMesh handlers ---
+
+  async function handleConfigureNetMesh(nextEnabled: boolean) {
+    if (savingMesh) return;
+    setSavingMesh(true);
+    setError(null);
+    try {
+      const status = await api.configureNetMesh({
+        enabled: nextEnabled,
+        control_url: meshControlUrl.trim() || undefined,
+        hostname: meshHostname.trim() || undefined,
+        ...(meshAuthKey.trim() ? { auth_key: meshAuthKey.trim() } : {}),
+      });
+      setNetMesh(status);
+      setMeshAuthKey("");
+      toneToast.success(
+        t("settings.ops.netmesh.savedToast", {
+          status: t(netMeshStatusKey(status.status)),
+        }),
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingMesh(false);
+    }
+  }
+
+  function handleBackupKeyDown(e: KeyboardEvent<HTMLInputElement>) {
+    if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+      e.preventDefault();
+      void handleCreateBackup();
+    }
+  }
+
+  function handleNetMeshKeyDown(e: KeyboardEvent<HTMLInputElement>) {
+    if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+      e.preventDefault();
+      void handleConfigureNetMesh(true);
+    }
+  }
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <ToneTabs
+          size="sm"
+          items={sectionOptions}
+          value={section}
+          onChange={setSection}
+          aria-label={t("settings.tab.ops")}
+          locale={toneLocale}
+        />
+        <ToneButton
+          variant="ghost"
+          size="icon-sm"
+          loading={refreshingOps}
+          aria-label={t("common.refresh")}
+          onClick={reloadEnterpriseOps}
+        >
+          <RefreshCw className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+        </ToneButton>
+      </div>
+
+      {error && (
+        <ToneAlert
+          tone="destructive"
+          dismissible
+          onDismiss={() => setError(null)}
+          action={
+            <ToneButton variant="ghost" size="xs" onClick={reloadEnterpriseOps}>
+              {toneLocale === "zh" ? "重试" : "Retry"}
+            </ToneButton>
+          }
+        >
+          {error}
+        </ToneAlert>
+      )}
+
+      {/* SECTION 1: PG17 Backups */}
+      {section === "backups" && isAdmin && (
+        <ToneSettingsSection title={t("settings.ops.backup.title")}>
+          <div className="space-y-4">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+              <div className="flex-1">
+                <ToneInput
+                  size="sm"
+                  value={backupLabel}
+                  onChange={(e) => setBackupLabel(e.target.value)}
+                  onKeyDown={handleBackupKeyDown}
+                  placeholder={t("settings.ops.backup.labelPlaceholder")}
+                  aria-label={t("settings.ops.backup.labelPlaceholder")}
+                />
+              </div>
+              <ToneButton
+                variant="primary"
+                size="sm"
+                loading={creatingBackup}
+                onClick={() => void handleCreateBackup()}
+              >
+                <DatabaseBackup
+                  className="h-3.5 w-3.5"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+                {creatingBackup
+                  ? t("settings.ops.backup.creating")
+                  : t("settings.ops.backup.createBtn")}
+              </ToneButton>
+            </div>
+
+            {backups.length === 0 ? (
+              <p className="py-2 text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
+                {t("settings.ops.backup.empty")}
+              </p>
+            ) : (
+              <>
+                <ToneMeter
+                  value={totalBackupBytes}
+                  min={0}
+                  max={Math.max(1024 * 1024 * 1024, totalBackupBytes)}
+                  tone="usage"
+                  size="sm"
+                  label={toneLocale === "zh" ? "快照存储水位" : "Backup storage watermark"}
+                  formatValue={(val) => `${formatBytes(val)} · ${backups.length}`}
+                  locale={toneLocale}
+                />
+                <div className="divide-y divide-[var(--tone-border-subtle)] border-t border-[var(--tone-border-subtle)]">
+                  {backups.map((b) => {
+                    const verify = verifyResults[b.id];
+                    const dryRun = dryRunResults[b.id];
+                    return (
+                      <div key={b.id} className="space-y-2.5 py-2">
+                        <ToneListCell
+                          showChevron={false}
+                          title={
+                            <span className="inline-flex flex-wrap items-center gap-2">
+                              <span className="font-mono text-[length:var(--tone-text-caption)] font-semibold text-[var(--tone-ink)]">
+                                {b.label || b.id}
+                              </span>
+                              <span className="tone-tabular text-[length:var(--tone-text-xs)] font-normal text-[var(--tone-ink-muted)]">
+                                {formatBytes(b.size_bytes)}
+                                {typeof b.table_count === "number"
+                                  ? ` · ${t("settings.ops.backup.tablesCount", {
+                                      count: String(b.table_count),
+                                    })}`
+                                  : ""}
+                              </span>
+                            </span>
+                          }
+                          description={
+                            <span className="tone-tabular font-mono text-[length:var(--tone-text-xs)]">
+                              {b.id}
+                              {b.sha256 ? ` · sha256:${b.sha256.slice(0, 10)}` : ""}
+                              {b.created_at ? ` · ${b.created_at}` : ""}
+                            </span>
+                          }
+                          trailing={
+                            <span className="inline-flex flex-wrap items-center gap-1.5">
+                              <ToneButton
+                                variant="secondary"
+                                size="xs"
+                                loading={verifyingBackupId === b.id}
+                                onClick={() => void handleVerifyBackup(b.id)}
+                              >
+                                <CheckCircle2
+                                  className="h-3.5 w-3.5"
+                                  strokeWidth={TONE_ICON_STROKE}
+                                  absoluteStrokeWidth
+                                />
+                                {verifyingBackupId === b.id
+                                  ? t("settings.ops.backup.verifying")
+                                  : t("settings.ops.backup.verifyBtn")}
+                              </ToneButton>
+                              <ToneButton
+                                variant="secondary"
+                                size="xs"
+                                loading={dryRunningBackupId === b.id}
+                                onClick={() => void handleDryRunRestore(b.id)}
+                              >
+                                <Play
+                                  className="h-3.5 w-3.5"
+                                  strokeWidth={TONE_ICON_STROKE}
+                                  absoluteStrokeWidth
+                                />
+                                {dryRunningBackupId === b.id
+                                  ? t("settings.ops.backup.dryRunning")
+                                  : t("settings.ops.backup.dryRunBtn")}
+                              </ToneButton>
+                            </span>
+                          }
+                          className="px-0 py-1.5"
+                        />
+
+                        {verify && (
+                          <ToneCallout
+                            tone={verify.valid ? "success" : "destructive"}
+                            title={null}
+                            locale={toneLocale}
+                          >
+                            {verify.valid
+                              ? t("settings.ops.backup.verifyOk", {
+                                  tables: String(verify.table_count ?? b.table_count ?? 0),
+                                })
+                              : t("settings.ops.backup.verifyFail", {
+                                  error: verify.error || "checksum mismatch",
+                                })}
+                          </ToneCallout>
+                        )}
+
+                        {dryRun && (
+                          <ToneCallout
+                            tone={dryRun.valid && dryRun.compatible ? "info" : "warning"}
+                            title={null}
+                            locale={toneLocale}
+                          >
+                            {dryRun.valid && dryRun.compatible
+                              ? t("settings.ops.backup.dryRunOk", {
+                                  tables: String(dryRun.table_count),
+                                })
+                              : t("settings.ops.backup.dryRunFail", {
+                                  error: dryRun.error || "incompatible snapshot",
+                                })}
+                          </ToneCallout>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+          </div>
+        </ToneSettingsSection>
+      )}
+
+      {/* SECTION 3: NetMesh */}
+      {section === "netmesh" && isAdmin && (
+        <ToneSettingsSection
+          title={t("settings.ops.netmesh.title")}
+          hint={!netMesh.enabled ? t("settings.ops.netmesh.zeroOverhead") : undefined}
+          status={
+            <ToneBadge tone={netMeshStatusTone(netMesh.status)}>
+              {t(netMeshStatusKey(netMesh.status))}
+            </ToneBadge>
+          }
+          footer={
+            <div className="flex w-full flex-wrap items-center justify-end gap-2">
+              {!netMesh.enabled ? (
+                <ToneButton
+                  variant="primary"
+                  size="sm"
+                  loading={savingMesh}
+                  onClick={() => void handleConfigureNetMesh(true)}
+                >
+                  <Power
+                    className="h-3.5 w-3.5"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                  {t("settings.ops.netmesh.enableBtn")}
+                </ToneButton>
+              ) : (
+                <>
+                  <ToneButton
+                    variant="secondary"
+                    size="sm"
+                    loading={savingMesh}
+                    onClick={() => void handleConfigureNetMesh(false)}
+                  >
+                    <Power
+                      className="h-3.5 w-3.5"
+                      strokeWidth={TONE_ICON_STROKE}
+                      absoluteStrokeWidth
+                    />
+                    {t("settings.ops.netmesh.disableBtn")}
+                  </ToneButton>
+                  <ToneButton
+                    variant="primary"
+                    size="sm"
+                    loading={savingMesh}
+                    onClick={() => void handleConfigureNetMesh(true)}
+                  >
+                    {t("settings.ops.netmesh.saveBtn")}
+                  </ToneButton>
+                </>
+              )}
+            </div>
+          }
+        >
+          <div className="space-y-4">
+            {netMesh.enabled && netMeshItems.length > 0 && (
+              <ToneDescriptions bordered={false} columns={4} items={netMeshItems} />
+            )}
+
+            {netMesh.last_error && (
+              <ToneCallout tone="warning" title={null} locale={toneLocale}>
+                {netMesh.last_error}
+              </ToneCallout>
+            )}
+
+            <ToneField controlId="netmesh-authkey" label={t("settings.ops.netmesh.authKey")}>
+              <ToneInput
+                id="netmesh-authkey"
+                size="sm"
+                type="password"
+                togglePassword
+                value={meshAuthKey}
+                onChange={(e) => setMeshAuthKey(e.target.value)}
+                onKeyDown={handleNetMeshKeyDown}
+                placeholder={t("settings.ops.netmesh.authKeyPlaceholder")}
+                className="font-mono"
+              />
+            </ToneField>
+
+            <ToneCollapsible
+              defaultOpen={Boolean(meshControlUrl || meshHostname)}
+              trigger={
+                <span className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
+                  {toneLocale === "zh"
+                    ? "高阶节点选项（Control URL / 主机名）"
+                    : "Advanced Node Options (Control URL / Hostname)"}
+                </span>
+              }
+            >
+              <div className="grid gap-3 pt-1 sm:grid-cols-2">
+                <ToneField
+                  controlId="netmesh-control-url"
+                  label={t("settings.ops.netmesh.controlUrl")}
+                  optionalLabel={t("common.optional")}
+                >
+                  <ToneInput
+                    id="netmesh-control-url"
+                    size="sm"
+                    value={meshControlUrl}
+                    onChange={(e) => setMeshControlUrl(e.target.value)}
+                    onKeyDown={handleNetMeshKeyDown}
+                    placeholder={t("settings.ops.netmesh.controlUrlPlaceholder")}
+                    className="font-mono"
+                  />
+                </ToneField>
+                <ToneField
+                  controlId="netmesh-hostname"
+                  label={t("settings.ops.netmesh.hostname")}
+                  optionalLabel={t("common.optional")}
+                >
+                  <ToneInput
+                    id="netmesh-hostname"
+                    size="sm"
+                    value={meshHostname}
+                    onChange={(e) => setMeshHostname(e.target.value)}
+                    onKeyDown={handleNetMeshKeyDown}
+                    placeholder={t("settings.ops.netmesh.hostnamePlaceholder")}
+                    className="font-mono"
+                  />
+                </ToneField>
+              </div>
+            </ToneCollapsible>
+          </div>
+        </ToneSettingsSection>
+      )}
+
+      {/* SECTION 4: Background Jobs Queue & HA Cluster */}
+      {section === "jobs" && isAdmin && (
+        <div className="space-y-6">
+          <ToneSettingsSection
+            title={tOps("ops.settings.cluster.title")}
+            status={
+              clusterStatus ? (
+                <ToneBadge tone={clusterStatus.ha_enabled ? "success" : "neutral"}>
+                  {clusterStatus.ha_enabled
+                    ? tOps("ops.settings.cluster.haOn")
+                    : tOps("ops.settings.cluster.standalone")}
+                </ToneBadge>
+              ) : undefined
+            }
+            contentClassName="p-0"
+          >
+            {!clusterStatus ? (
+              <p className="px-5 py-4 text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
+                {refreshingOps
+                  ? t("common.loading")
+                  : toneLocale === "zh"
+                    ? "暂未获取到集群节点状态，可点击右上角刷新重试。"
+                    : "Cluster status unavailable. Refresh to retry."}
+              </p>
+            ) : (
+              <div className="divide-y divide-[var(--tone-border-subtle)]">
+                {(clusterStatus.nodes.length > 0
+                  ? clusterStatus.nodes
+                  : [
+                      {
+                        node_id: clusterStatus.node_id,
+                        peer_url: clusterStatus.peer_url,
+                        status: "online",
+                        self: true,
+                      },
+                    ]
+                ).map((peer) => (
+                  <ToneListCell
+                    key={peer.node_id}
+                    showChevron={false}
+                    title={
+                      <span className="inline-flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-[length:var(--tone-text-caption)] font-semibold text-[var(--tone-ink)]">
+                          {peer.node_id}
+                        </span>
+                        {peer.self && (
+                          <ToneBadge tone="info">
+                            {tOps("ops.settings.cluster.selfBadge")}
+                          </ToneBadge>
+                        )}
+                      </span>
+                    }
+                    description={
+                      peer.peer_url ? (
+                        <span className="font-mono text-[length:var(--tone-text-xs)]">
+                          {peer.peer_url}
+                        </span>
+                      ) : undefined
+                    }
+                    trailing={
+                      <ToneBadge tone={peer.status === "offline" ? "destructive" : "success"}>
+                        {peer.status || "online"}
+                      </ToneBadge>
+                    }
+                  />
+                ))}
+              </div>
+            )}
+          </ToneSettingsSection>
+
+          <ToneSettingsSection
+            title={tOps("ops.settings.jobs.title")}
+            status={
+              jobsSnapshot ? (
+                <ToneBadge tone={jobsSnapshot.connected ? "success" : "neutral"}>
+                  {jobsSnapshot.connected
+                    ? tOps("ops.settings.jobs.connected")
+                    : tOps("ops.settings.jobs.disconnected")}
+                </ToneBadge>
+              ) : undefined
+            }
+            hint={
+              jobsSnapshot ? (
+                <span className="tone-tabular">
+                  {Object.entries(jobsSnapshot.queues)
+                    .map(([q, count]) => `${q}: ${count}`)
+                    .join(" · ") || String(jobsSnapshot.total)}
+                </span>
+              ) : undefined
+            }
+            contentClassName="p-0"
+            bordered
+          >
+            {jobsSnapshot && (
+              <div className="grid gap-4 border-b border-[var(--tone-border-subtle)] px-5 py-3.5 sm:grid-cols-2">
+                <ToneMeter
+                  value={jobsSnapshot.total}
+                  min={0}
+                  max={Math.max(100, jobsSnapshot.total)}
+                  tone="usage"
+                  size="sm"
+                  label={toneLocale === "zh" ? "后台队列积压水位" : "Queue backlog level"}
+                  formatValue={(val, pct) => `${val} (${pct}%)`}
+                  locale={toneLocale}
+                />
+                <ToneMeter
+                  value={failedJobsCount}
+                  min={0}
+                  max={Math.max(1, jobsSnapshot.jobs.length)}
+                  tone="usage"
+                  size="sm"
+                  label={toneLocale === "zh" ? "异常任务占比" : "Failed job ratio"}
+                  formatValue={(val, pct) =>
+                    jobsSnapshot.jobs.length > 0
+                      ? `${val}/${jobsSnapshot.jobs.length} (${pct}%)`
+                      : "0%"
+                  }
+                  locale={toneLocale}
+                />
+              </div>
+            )}
+
+            {!jobsSnapshot || jobsSnapshot.jobs.length === 0 ? (
+              <p className="px-5 py-4 text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
+                {tOps("ops.settings.jobs.empty")}
+              </p>
+            ) : (
+              <ToneTable bordered={false} density="compact">
+                <ToneTableHeader>
+                  <ToneTableRow>
+                    <ToneTableHead>{toneLocale === "zh" ? "任务类型" : "Kind"}</ToneTableHead>
+                    <ToneTableHead>{toneLocale === "zh" ? "状态" : "State"}</ToneTableHead>
+                    <ToneTableHead>{toneLocale === "zh" ? "队列" : "Queue"}</ToneTableHead>
+                    <ToneTableHead className="text-right" />
+                  </ToneTableRow>
+                </ToneTableHeader>
+                <ToneTableBody>
+                  {jobsSnapshot.jobs.slice(0, 30).map((job) => {
+                    const canRetry = job.state === "failed" || job.state === "dead";
+                    const stateTone: ToneBadgeTone =
+                      job.state === "failed" || job.state === "dead"
+                        ? "destructive"
+                        : job.state === "running"
+                          ? "info"
+                          : "neutral";
+                    return (
+                      <ToneTableRow key={job.id}>
+                        <ToneTableCell className="max-w-[240px]">
+                          <div className="truncate font-mono font-semibold text-[var(--tone-ink)]">
+                            {job.kind}
+                          </div>
+                          {job.last_error && (
+                            <div className="truncate text-[length:var(--tone-text-xs)] text-[var(--tone-danger-ink)]">
+                              {job.last_error}
+                            </div>
+                          )}
+                        </ToneTableCell>
+                        <ToneTableCell>
+                          <ToneBadge tone={stateTone}>{job.state}</ToneBadge>
+                        </ToneTableCell>
+                        <ToneTableCell className="tone-tabular font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                          {job.queue} · {job.attempt}/{job.max_attempts}
+                        </ToneTableCell>
+                        <ToneTableCell className="text-right">
+                          {canRetry && (
+                            <ToneButton
+                              variant="secondary"
+                              size="xs"
+                              loading={retryingJobId === job.id}
+                              onClick={() => void handleRetryJob(job.id)}
+                            >
+                              <RotateCcw
+                                className="h-3.5 w-3.5"
+                                strokeWidth={TONE_ICON_STROKE}
+                                absoluteStrokeWidth
+                              />
+                              {tOps("ops.settings.jobs.retryBtn")}
+                            </ToneButton>
+                          )}
+                        </ToneTableCell>
+                      </ToneTableRow>
+                    );
+                  })}
+                </ToneTableBody>
+              </ToneTable>
+            )}
+          </ToneSettingsSection>
+        </div>
+      )}
+
+      {/* SECTION 5: Diagnostics & GDPR */}
+      {section === "diagnostics" && (
+        <div className="space-y-6">
+          <ToneSettingsSection
+            title={t("settings.ops.metricsTitle")}
+            footer={
+              <div className="flex w-full flex-wrap items-center justify-end gap-2">
+                <ToneButton
+                  variant="secondary"
+                  size="sm"
+                  render={<a href="/metrics" target="_blank" rel="noreferrer" />}
+                >
+                  {t("settings.ops.openMetrics")}
+                  <ExternalLink
+                    className="h-3.5 w-3.5"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                </ToneButton>
+                <ToneButton
+                  variant="primary"
+                  size="sm"
+                  loading={downloadingBundle}
+                  onClick={() => void handleDownloadBundle()}
+                >
+                  <Download
+                    className="h-3.5 w-3.5"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                  {downloadingBundle
+                    ? t("dashboard.ops.downloading")
+                    : t("settings.ops.downloadBundle")}
+                </ToneButton>
+              </div>
+            }
+          >
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3.5 py-2.5">
+                <code className="min-w-0 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink)]">
+                  {metricsUrl}
+                </code>
+                <ToneCopyButton
+                  value={metricsUrl}
+                  label={t("settings.ops.copy")}
+                  copiedLabel={t("settings.ops.copied")}
+                  size="sm"
+                  locale={toneLocale}
+                />
+              </div>
+              <div className="font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                {METRIC_HIGHLIGHTS.join(" · ")}
+              </div>
+            </div>
+          </ToneSettingsSection>
+
+          <ToneSettingsSection title={t("settings.ops.gdprTitle")} bordered>
+            <div className="space-y-4">
+              <div className="grid gap-3 sm:grid-cols-12 sm:items-end">
+                <ToneField
+                  controlId="gdpr-user-id"
+                  label={t("settings.ops.targetUserId")}
+                  hint={
+                    auth?.user.id && targetUserId !== auth.user.id ? (
+                      <ToneButton
+                        variant="link"
+                        size="xs"
+                        className="h-auto px-0 py-0 text-[length:var(--tone-text-xs)]"
+                        onClick={() => setTargetUserId(auth.user.id)}
+                      >
+                        {tOps("ops.settings.ops.useCurrentUser")}
+                      </ToneButton>
+                    ) : undefined
+                  }
+                  className="sm:col-span-6"
+                >
+                  <ToneInput
+                    id="gdpr-user-id"
+                    size="sm"
+                    value={targetUserId}
+                    onChange={(e) => setTargetUserId(e.target.value)}
+                    placeholder={auth?.user.id || "user-uuid"}
+                    className="font-mono"
+                  />
+                </ToneField>
+
+                <div className="flex flex-wrap items-center gap-2 sm:col-span-6 sm:justify-end">
+                  <ToneButton
+                    variant="secondary"
+                    size="sm"
+                    loading={exportingDsar}
+                    onClick={() => void handleExportDsar()}
+                  >
+                    <FileJson
+                      className="h-3.5 w-3.5"
+                      strokeWidth={TONE_ICON_STROKE}
+                      absoluteStrokeWidth
+                    />
+                    {exportingDsar ? t("settings.ops.exporting") : t("settings.ops.exportBtn")}
+                  </ToneButton>
+
+                  {isAdmin && (
+                    <ToneButton
+                      variant="destructive"
+                      size="sm"
+                      disabled={!resolvedUserId}
+                      onClick={() => setEraseConfirmOpen(true)}
+                    >
+                      <Trash2
+                        className="h-3.5 w-3.5"
+                        strokeWidth={TONE_ICON_STROKE}
+                        absoluteStrokeWidth
+                      />
+                      {t("settings.ops.eraseBtn")}
+                    </ToneButton>
+                  )}
+                </div>
+              </div>
+
+              {lastExport && (
+                <ToneCallout
+                  tone="info"
+                  title={tOps("ops.settings.ops.dsarReady")}
+                  action={
+                    <ToneButton
+                      variant="secondary"
+                      size="xs"
+                      onClick={() => triggerJsonDownload(lastExport)}
+                    >
+                      <Download
+                        className="h-3.5 w-3.5"
+                        strokeWidth={TONE_ICON_STROKE}
+                        absoluteStrokeWidth
+                      />
+                      {tOps("ops.settings.ops.dsarDownloadAgain")}
+                    </ToneButton>
+                  }
+                  locale={toneLocale}
+                >
+                  <span className="tone-tabular text-[length:var(--tone-text-xs)]">
+                    {tOps("ops.settings.ops.dsarSummaryRecords", {
+                      spaces: Array.isArray(lastExport.spaces) ? lastExport.spaces.length : 0,
+                      conversations: Array.isArray(lastExport.conversations)
+                        ? lastExport.conversations.length
+                        : 0,
+                      approvals: Array.isArray(lastExport.approvals)
+                        ? lastExport.approvals.length
+                        : 0,
+                    })}
+                    {lastExport.exported_at
+                      ? ` · ${new Date(lastExport.exported_at).toLocaleString()}`
+                      : ""}
+                  </span>
+                </ToneCallout>
+              )}
+
+              {eraseCert && (
+                <ToneCallout
+                  tone="success"
+                  title={t("settings.ops.certificateTitle")}
+                  locale={toneLocale}
+                >
+                  <span className="font-mono text-[length:var(--tone-text-xs)]">
+                    {t("settings.ops.certificateId")}: {eraseCert.certificate_id} ·{" "}
+                    {t("settings.ops.erasedAt")}: {eraseCert.erased_at}
+                  </span>
+                </ToneCallout>
+              )}
+            </div>
+          </ToneSettingsSection>
+        </div>
+      )}
+
+      {/* GDPR Permanent Erasure Slide-to-Confirm Dialog */}
+      <ToneDialog
+        open={eraseConfirmOpen}
+        onClose={() => {
+          if (!erasingDsar) setEraseConfirmOpen(false);
+        }}
+        closeDisabled={erasingDsar}
+        title={t("settings.ops.eraseTitle")}
+        maxWidth="sm"
+        locale={toneLocale}
+        footer={
+          <ToneButton
+            variant="secondary"
+            size="sm"
+            disabled={erasingDsar}
+            onClick={() => setEraseConfirmOpen(false)}
+          >
+            {t("common.cancel")}
+          </ToneButton>
+        }
+      >
+        <div className="space-y-4">
+          <p className="text-[length:var(--tone-text-caption)] leading-relaxed text-[var(--tone-ink-secondary)]">
+            {resolvedUserId
+              ? `${t("settings.ops.eraseConfirm")} (${t("settings.ops.targetUserId")}: ${resolvedUserId})`
+              : t("settings.ops.eraseConfirm")}
+          </p>
+          <ToneSlideToConfirm
+            size="md"
+            disabled={erasingDsar || !resolvedUserId}
+            locale={toneLocale}
+            ariaLabel={t("settings.ops.eraseTitle")}
+            label={
+              toneLocale === "zh" ? "向右滑动永久擦除用户数据" : "Slide to permanently erase data"
+            }
+            onConfirm={handleEraseDsar}
+          />
+        </div>
+      </ToneDialog>
+    </div>
+  );
+}
+
+export default SettingsOpsTab;

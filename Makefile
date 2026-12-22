@@ -1,0 +1,121 @@
+.PHONY: env-up dev-db dev-server dev-web build-server build-cli build-conformance build-plugins build-web build test-server check-arch check-web check doctor openapi conformance verify-deploy docker-up docker-down
+
+env-up:
+	@if [ ! -f .env ]; then cp .env.example .env && echo "Created .env from .env.example"; fi
+	docker compose up -d postgres --wait
+	docker exec fdbase-postgres psql -U $${POSTGRES_USER:-fdbase} -d $${POSTGRES_DB:-fdbase} -c "CREATE EXTENSION IF NOT EXISTS vector;"
+
+dev-db:
+	docker compose up -d postgres --wait
+
+dev-server:
+	@set -eu; \
+	ROOT_DIR="$$(pwd)"; \
+	if [ -f "$$ROOT_DIR/.env" ]; then set -a; . "$$ROOT_DIR/.env"; set +a; fi; \
+	if [ -z "$${FDBASE_DATA_DIR:-}" ]; then export FDBASE_DATA_DIR="$$ROOT_DIR/data/fdbase"; \
+	else case "$$FDBASE_DATA_DIR" in /*) ;; *) export FDBASE_DATA_DIR="$$ROOT_DIR/$${FDBASE_DATA_DIR#./}" ;; esac; fi; \
+	if [ -z "$${FDBASE_WEB_DIST_DIR:-}" ]; then export FDBASE_WEB_DIST_DIR="$$ROOT_DIR/web/dist"; \
+	else case "$$FDBASE_WEB_DIST_DIR" in /*) ;; *) export FDBASE_WEB_DIST_DIR="$$ROOT_DIR/$${FDBASE_WEB_DIST_DIR#./}" ;; esac; fi; \
+	cd server && exec go run ./cmd/fdbased
+
+dev-web:
+	pnpm --dir web dev
+
+build-server:
+	cd server && mkdir -p bin && go build -o bin/fdbased ./cmd/fdbased
+
+build-cli:
+	cd server && mkdir -p bin && CGO_ENABLED=0 go build -ldflags="-s -w" -o bin/fdbase ./cmd/fdbase
+
+build-conformance:
+	cd server && mkdir -p bin && CGO_ENABLED=0 go build -ldflags="-s -w" -o bin/fdbase-conformance ./cmd/fdbase-conformance
+
+build-plugins:
+	@if [ -d plugins/cmd/fdbase-channel-plugin ]; then \
+		echo "Building plugins/cmd/fdbase-channel-plugin..."; \
+		mkdir -p server/bin && cd plugins && CGO_ENABLED=0 go build -ldflags="-s -w" -o ../server/bin/fdbase-channel-plugin ./cmd/fdbase-channel-plugin; \
+	else \
+		echo "plugins/cmd/fdbase-channel-plugin not found; skipping build-plugins."; \
+	fi
+
+build-web:
+	pnpm --dir web build
+
+build: build-web build-server build-cli build-conformance build-plugins
+
+test-server:
+	cd server && go vet ./... && go test -v ./...
+
+check-arch:
+	cd server && go test -v -run TestArchitectureBoundary ./internal
+
+check-web:
+	pnpm --dir web check
+
+check: test-server check-arch check-web
+
+doctor:
+	cd server && go run ./cmd/fdbase doctor
+
+openapi:
+	cd server && go run ./cmd/fdbased --dump-openapi > ../docs/openapi.json
+
+conformance: build-conformance
+	@set -eu; \
+	if [ -d plugins ]; then \
+		manifests=$$(find plugins -name 'fdbase-extension.json' | sort); \
+		if [ -n "$$manifests" ]; then \
+			for m in $$manifests; do \
+				echo "==> fdbase-conformance manifest $$m"; \
+				./server/bin/fdbase-conformance manifest "$$m"; \
+			done; \
+		fi; \
+	fi; \
+	if [ -n "$${FDBASE_CONFORMANCE_URL:-}" ]; then \
+		echo "==> fdbase-conformance host --url $$FDBASE_CONFORMANCE_URL --min-extensions 8"; \
+		./server/bin/fdbase-conformance host --url "$$FDBASE_CONFORMANCE_URL" --min-extensions 8; \
+	else \
+		echo "Tip: set FDBASE_CONFORMANCE_URL=http://127.0.0.1:8080 to also run live host conformance."; \
+	fi
+
+verify-deploy:
+	@set -eu; \
+	echo "==> [1/4] Validating Docker Compose manifests..."; \
+	docker compose -f docker-compose.yml config -q; \
+	docker compose -f deploy/compose/docker-compose.prod.yml config -q; \
+	docker compose -f deploy/compose/docker-compose.prod.yml --profile refinery config -q; \
+	docker compose -f deploy/compose/docker-compose.prod.yml --profile observability config -q; \
+	docker compose -f deploy/compose/docker-compose.prod.yml --profile ha config -q; \
+	docker compose -f deploy/stores/1panel/docker-compose.yml config -q; \
+	docker compose -f deploy/stores/casaos/docker-compose.yml config -q; \
+	echo "==> [2/4] Checking shell scripts (bash -n & --dry-run)..."; \
+	for s in $$(find deploy -type f -name '*.sh' | sort); do \
+		bash -n "$$s"; \
+	done; \
+	bash deploy/systemd/install.sh --dry-run >/dev/null; \
+	bash deploy/oem/first-boot.sh --dry-run >/dev/null; \
+	echo "==> [3/4] Validating YAML syntax..."; \
+	YAML_FILES=".github/workflows/ci.yml docker-compose.yml deploy/compose/docker-compose.prod.yml deploy/compose/prometheus.yml deploy/compose/otel-collector.yaml deploy/stores/1panel/data.yml deploy/stores/1panel/docker-compose.yml deploy/stores/casaos/docker-compose.yml deploy/oem/cloud-init/user-data.yaml deploy/helm/fdbase/Chart.yaml deploy/helm/fdbase/values.yaml"; \
+	if python3 -c "import yaml" 2>/dev/null; then \
+		python3 -c 'import sys, yaml; [yaml.safe_load(open(p, encoding="utf-8")) for p in sys.argv[1:]]; print("YAML OK (" + str(len(sys.argv)-1) + " files)")' $$YAML_FILES; \
+	elif command -v ruby >/dev/null 2>&1; then \
+		ruby -ryaml -e 'ARGV.each { |p| data = YAML.safe_load(File.read(p), aliases: true); raise "Empty YAML: #{p}" if data.nil? }; puts "YAML OK (#{ARGV.length} files)"' $$YAML_FILES; \
+	else \
+		echo "ERROR: neither Python PyYAML nor Ruby YAML is available for YAML validation" >&2; exit 1; \
+	fi; \
+	echo "==> [4/4] Checking Kubernetes Helm Chart..."; \
+	if command -v helm >/dev/null 2>&1; then \
+		helm lint deploy/helm/fdbase; \
+		helm template fdbase deploy/helm/fdbase >/dev/null; \
+		helm template fdbase-ha deploy/helm/fdbase --set ha.enabled=true --set replicaCount=2 --set ingress.enabled=true --set autoscaling.enabled=true >/dev/null; \
+	else \
+		echo "helm CLI not installed locally; running static Helm template bracket & structure check..."; \
+		python3 -c 'import glob, re, sys; files = sorted(glob.glob("deploy/helm/fdbase/templates/*")); assert len(files) >= 8, f"expected >=8 templates, got {len(files)}"; [None for f in files for txt in [open(f, encoding="utf-8").read()] if txt.count("{{") != txt.count("}}") and sys.exit(f"Unbalanced Helm braces in {f}")]; print(f"Helm static check OK ({len(files)} templates)")'; \
+	fi; \
+	echo "ALL DEPLOY VERIFICATION CHECKS PASSED."
+
+docker-up:
+	docker compose up -d --build
+
+docker-down:
+	docker compose down

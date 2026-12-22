@@ -1,0 +1,148 @@
+@layer theme, base, tone.tokens, tone.base, components, tone.components, utilities, tone.utilities;
+
+@import "tailwindcss";
+@import "./styles/tone-fonts.css";
+@import "./styles/tone-tokens.css";
+@import "./styles/tone-theme-override.css";
+@import "./styles/tone-tailwind.css";
+
+/* ==========================================================================
+ * FDBase Tone UI Foundation Floor
+ * - Keeps bundled MiSans VF first in Tone CJK fallback stack
+ * - Provides .tone-app semantic floor, nested-card auto-healing & motion safety
+ *   (paired with syntax-valid `tone.mjs tokens css` + `@theme inline` bridge)
+ * ========================================================================== */
+:root {
+  --tn-cjk-sans-fallback:
+    "MiSans VF", "MiSans", "PingFang SC", "HarmonyOS Sans SC", "Hiragino Sans GB",
+    "Microsoft YaHei UI", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+}
+
+@layer tone.base {
+  html {
+    background-color: var(--tone-bg);
+    color: var(--tone-ink);
+    font-family: var(--tone-font-sans);
+  }
+
+  .tone-app {
+    min-height: 100dvh;
+    background-color: var(--tone-bg);
+    color: var(--tone-ink);
+    font-family: var(--tone-font-sans);
+    font-size: var(--tone-text-base);
+    font-weight: var(--tone-weight-regular);
+    line-height: var(--tone-leading-normal);
+    letter-spacing: var(--tone-tracking-body);
+    font-feature-settings:
+      "cv02" 1,
+      "cv03" 1,
+      "cv04" 1;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overflow-wrap: break-word;
+    scrollbar-width: thin;
+    scrollbar-color: var(--tone-border-strong) transparent;
+  }
+
+  :where(.tone-app h1, .tone-app h2, .tone-app h3, .tone-app h4, .tone-app h5, .tone-app h6) {
+    font-family: var(--tone-font-display, var(--tone-font-sans));
+    font-weight: var(--tone-weight-semibold);
+    color: var(--tone-ink);
+    text-wrap: balance;
+  }
+
+  :where(.tone-app strong, .tone-app b) {
+    font-weight: var(--tone-weight-semibold);
+  }
+
+  :where(.tone-app small, .tone-app figcaption, .tone-app caption) {
+    font-size: max(1em, var(--tone-text-xs));
+  }
+
+  :where(
+    .tone-app a:focus-visible,
+    .tone-app button:focus-visible,
+    .tone-app input:focus-visible,
+    .tone-app select:focus-visible,
+    .tone-app textarea:focus-visible
+  ) {
+    outline: none;
+    box-shadow: var(--tone-shadow-focus);
+  }
+}
+
+@layer tone.utilities {
+  /* Nested-card auto-healing: demote border-in-border cards to borderless recessed surfaces */
+  .tone-card .tone-card:not([data-tone-nested="preserve"]),
+  [data-slot="card"] [data-slot="card"]:not([data-tone-nested="preserve"]),
+  .tone-card [data-slot="card"]:not([data-tone-nested="preserve"]),
+  [data-slot="card"] .tone-card:not([data-tone-nested="preserve"]) {
+    --tone-card-radius: var(--tone-radius-md);
+    background-color: var(--tone-bg-subtle);
+    border-width: 0;
+    border-color: transparent;
+    border-radius: var(--tone-radius-md);
+    corner-shape: var(--tone-corner-shape, superellipse(1.75));
+    box-shadow: none;
+  }
+
+  /* CJK + Latin mixed typography guardrails */
+  .tn-prose-cjk {
+    line-height: var(--tone-leading-normal);
+    letter-spacing: var(--tone-tracking-body);
+    text-autospace: normal;
+    text-spacing-trim: trim-start;
+    text-wrap: pretty;
+    overflow-wrap: break-word;
+    word-break: normal;
+    line-break: strict;
+    font-synthesis-weight: none;
+  }
+
+  .tn-prose-cjk :is(p, li, blockquote) {
+    line-height: var(--tone-leading-normal);
+    letter-spacing: var(--tone-tracking-body);
+  }
+
+  .tn-prose-cjk :is(h1, h2, h3, h4) {
+    line-height: var(--tone-leading-snug);
+    letter-spacing: var(--tone-tracking-heading);
+    text-wrap: balance;
+  }
+
+  .tn-prose-cjk :is(code, kbd, pre) {
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0;
+    text-autospace: no-autospace;
+    text-spacing-trim: space-all;
+  }
+
+  .tn-prose-cjk :is(table, .tabular-nums) {
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    :where(.tone-app button, .tone-app a, .tone-app input, .tone-app select, .tone-app textarea) {
+      transition-duration: 0ms;
+      transform: none;
+    }
+  }
+
+  :where([data-tone-motion="instant"])
+    :where(.tone-app button, .tone-app a, .tone-app input, .tone-app select, .tone-app textarea) {
+    transition-duration: 0ms;
+    transform: none;
+  }
+
+  /* Electron Desktop macOS hiddenInset drag region safety */
+  .desktop-drag-region {
+    -webkit-app-region: drag;
+  }
+
+  .desktop-no-drag,
+  .desktop-drag-region :is(button, a, input, select, textarea, [role="button"], [tabindex]) {
+    -webkit-app-region: no-drag;
+  }
+}

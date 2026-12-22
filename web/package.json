@@ -1,0 +1,48 @@
+{
+  "name": "@fdbase/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc -b --noEmit",
+    "lint": "oxlint .",
+    "fmt": "oxfmt .",
+    "fmt:check": "oxfmt --check .",
+    "test": "node --test \"src/__tests__/*.test.ts\"",
+    "check": "pnpm run typecheck && pnpm run lint && pnpm run fmt:check"
+  },
+  "dependencies": {
+    "@base-ui/react": "^1.9.0",
+    "@floating-ui/react": "^0.27.20",
+    "@fontsource-variable/instrument-sans": "^5.3.1",
+    "@ibm/plex-mono": "^2.5.0",
+    "@leeoniya/ufuzzy": "^1.0.19",
+    "@luzixu/mi-sans": "^0.1.2",
+    "@number-flow/react": "^0.6.2",
+    "clsx": "^2.1.1",
+    "diff": "^9.0.0",
+    "inter-ui": "^4.1.1",
+    "lucide-react": "^1.73.0",
+    "motion": "^15.0.2",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "react-dropzone": "^20.2.3",
+    "react-resizable-panels": "^4.27.5",
+    "tailwind-merge": "^3.7.3",
+    "tinykeys": "^4.0.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.18",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^5.0.0",
+    "oxfmt": "^0.79.0",
+    "oxlint": "^1.94.0",
+    "tailwindcss": "^4.1.18",
+    "typescript": "~5.9.3",
+    "vite": "^7.2.4"
+  }
+}

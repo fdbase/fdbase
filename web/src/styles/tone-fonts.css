@@ -1,0 +1,12 @@
+/* ==========================================================================
+ * Tone UI Self-Hosted Bilingual Fonts (MiSans VF Preset)
+ * - Bundled locally inside your own app via npm (zero external CDN / zero hotlinking)
+ * - CJK Preset: MiSans VF (Xiaomi Inc. · Free Commercial (MiSans License))
+ * - Packages: @fontsource-variable/instrument-sans, inter-ui, @luzixu/mi-sans, @ibm/plex-mono
+ * - Offline / Non-npm fallback: https://github.com/realchendahuang/tonenote/releases/download/fonts-v1/tone-fonts-latin-mono.tar.gz + https://github.com/realchendahuang/tonenote/releases/download/fonts-v1/tone-fonts-cjk-misans.tar.gz
+ * ========================================================================== */
+@import "@fontsource-variable/instrument-sans/wght.css";
+@import "@fontsource-variable/instrument-sans/wght-italic.css";
+@import "inter-ui/inter-variable.css";
+@import "@luzixu/mi-sans/wght.css";
+@import "@ibm/plex-mono/css/ibm-plex-mono-default.min.css";

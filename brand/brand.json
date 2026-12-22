@@ -1,0 +1,59 @@
+{
+  "schemaVersion": "1.0",
+  "brandName": "FDBase",
+  "brandNameZh": "FDBase",
+  "defaultLocale": "en",
+  "tagline": "The 100% Apache-2.0 Open-Source AI Workspace: File Vault × AI Base × Full-Power Agent",
+  "locales": {
+    "en": {
+      "brandName": "FDBase",
+      "tagline": "The 100% Apache-2.0 Open-Source AI Workspace: File Vault × AI Base × Full-Power Agent"
+    },
+    "zh-CN": {
+      "brandName": "FDBase",
+      "tagline": "100% 免费开源的全球企业级私有 AI 工作台：空间网盘 × AI 多维表格 × 满血原生 AI 员工"
+    }
+  },
+  "ecosystem": "FDBase",
+  "designSystem": {
+    "id": "TN-BRAND-111",
+    "name": "Tone UI",
+    "version": "12.0.0",
+    "ssot": "https://tonenote.chendahuang.com/zh/ai",
+    "canvas": "neutral",
+    "accentPreset": "cobalt",
+    "fontPreset": "misans",
+    "density": "default"
+  },
+  "palette": {
+    "mode": "neutral-cobalt",
+    "canvasLight": "#ffffff",
+    "canvasDark": "#0a0a0b",
+    "surfaceLight": "#ffffff",
+    "surfaceDark": "#171719",
+    "borderLight": "#e8e8eb",
+    "borderDark": "#262629",
+    "accentColor": "#006fca",
+    "accentColorDark": "#0068c0",
+    "inkMutedLight": "#505056",
+    "inkMutedDark": "#b4b4ba"
+  },
+  "assets": {
+    "iconLight": "./fdbase-icon-light.svg",
+    "iconDark": "./fdbase-icon-dark.svg",
+    "markLight": "./fdbase-mark-light.svg",
+    "markDark": "./fdbase-mark-dark.svg",
+    "wordmarkLight": "./fdbase-wordmark-light.svg",
+    "wordmarkDark": "./fdbase-wordmark-dark.svg",
+    "favicon": "./fdbase-favicon.svg",
+    "appIconPng1024": "./fdbase-icon-dark-1024.png",
+    "pwaIcon512": "./fdbase-icon-512.png",
+    "pwaIcon192": "./fdbase-icon-192.png"
+  },
+  "desktop": {
+    "appId": "com.fdbase.desktop",
+    "protocolScheme": "fdbase",
+    "otaFeedUrl": "",
+    "requireSignedProcessTap": true
+  }
+}

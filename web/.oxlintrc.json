@@ -1,0 +1,30 @@
+{
+  "plugins": ["typescript", "react", "unicorn", "import"],
+  "categories": {
+    "correctness": "error"
+  },
+  "env": {
+    "browser": true,
+    "es2023": true
+  },
+  "rules": {
+    "react/react-in-jsx-scope": "off"
+  },
+  "overrides": [
+    {
+      "files": [
+        "src/components/ui/**/*.ts",
+        "src/components/ui/**/*.tsx",
+        "src/components/tone/**/*.ts",
+        "src/components/tone/**/*.tsx",
+        "src/lib/tone-*.ts",
+        "src/lib/tone-*.tsx"
+      ],
+      "rules": {
+        "react/refs": "off",
+        "react/set-state-in-effect": "off"
+      }
+    }
+  ],
+  "ignorePatterns": ["dist/**", "node_modules/**"]
+}

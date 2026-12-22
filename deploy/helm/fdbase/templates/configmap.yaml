@@ -1,0 +1,35 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "fdbase.fullname" . }}-config
+  labels:
+    {{- include "fdbase.labels" . | nindent 4 }}
+data:
+  FDBASE_PORT: {{ .Values.config.port | quote }}
+  FDBASE_DATA_DIR: {{ .Values.config.dataDir | quote }}
+  FDBASE_WEB_DIST_DIR: {{ .Values.config.webDistDir | quote }}
+  FDBASE_PI_BIN: {{ .Values.config.piBin | quote }}
+  FDBASE_PUBLIC_URL: {{ .Values.config.publicUrl | quote }}
+  FDBASE_GATEWAY_URL: {{ printf "http://127.0.0.1:%v" .Values.config.port | quote }}
+  FDBASE_HOST_MEMORY_LIMIT_MB: {{ .Values.config.hostMemoryLimitMB | quote }}
+  FDBASE_AGENT_UID: {{ .Values.config.agentUid | quote }}
+  FDBASE_AGENT_GID: {{ .Values.config.agentGid | quote }}
+  FDBASE_GATEWAY_ALLOW_PRIVATE_LAN: {{ .Values.config.gatewayAllowPrivateLan | default false | quote }}
+  {{- if .Values.config.acpAllowedBins }}
+  FDBASE_ACP_ALLOWED_BINS: {{ .Values.config.acpAllowedBins | quote }}
+  {{- end }}
+  {{- if .Values.config.catalogRefreshUrl }}
+  FDBASE_CATALOG_REFRESH_URL: {{ .Values.config.catalogRefreshUrl | quote }}
+  {{- end }}
+  {{- if .Values.config.refineryUrl }}
+  FDBASE_REFINERY_URL: {{ .Values.config.refineryUrl | quote }}
+  {{- end }}
+  {{- if .Values.config.otlpEndpoint }}
+  OTEL_EXPORTER_OTLP_ENDPOINT: {{ .Values.config.otlpEndpoint | quote }}
+  {{- end }}
+  {{- if and .Values.ha.enabled .Values.ha.peers }}
+  FDBASE_CLUSTER_PEERS: {{ .Values.ha.peers | quote }}
+  {{- end }}
+  {{- range $key, $val := .Values.config.extraEnv }}
+  {{ $key }}: {{ $val | quote }}
+  {{- end }}

@@ -1,0 +1,14 @@
+{
+  "slug": "customer_accounts",
+  "name": "Customer Accounts / 客户档案",
+  "description": "Customer directory with sensitive PII protection on direct phone and email columns.",
+  "fields": [
+    { "field_key": "fld_account_id", "name": "Account ID", "type": "text" },
+    { "field_key": "fld_account_name", "name": "Account Name", "type": "text" },
+    { "field_key": "fld_industry", "name": "Industry", "type": "select" },
+    { "field_key": "fld_primary_contact", "name": "Primary Contact", "type": "text" },
+    { "field_key": "fld_contact_email", "name": "Contact Email", "type": "email", "sensitive": true },
+    { "field_key": "fld_contact_phone", "name": "Contact Phone", "type": "phone", "sensitive": true },
+    { "field_key": "fld_region", "name": "Region", "type": "select" }
+  ]
+}

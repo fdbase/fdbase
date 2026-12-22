@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <style>
+    .bg { fill: #FFFFFF; stroke: #E8E8EB; }
+    .fg { fill: #09090B; }
+    .core { fill: #006FCA; }
+    @media (prefers-color-scheme: dark) {
+      .bg { fill: #171719; stroke: #262629; }
+      .fg { fill: #FAFAFA; }
+      .core { fill: #0068C0; }
+    }
+  </style>
+  <path class="bg" d="M 256 16 C 460 16 496 52 496 256 C 496 460 460 496 256 496 C 52 496 16 460 16 256 C 16 52 52 16 256 16 Z" stroke-width="8"/>
+  <path class="fg" d="M 106 160 C 106 130.18 130.18 106 160 106 L 352 106 C 381.82 106 406 130.18 406 160 L 406 224 L 352 224 A 128 128 0 0 0 224 352 L 224 406 L 160 406 C 130.18 406 106 381.82 106 352 Z"/>
+  <path class="core" d="M 268 352 A 84 84 0 0 1 352 268 L 406 268 L 406 352 C 406 381.82 381.82 406 352 406 L 268 406 Z"/>
+</svg>

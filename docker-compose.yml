@@ -1,0 +1,118 @@
+# FDBase Local Development & Self-Hosted Docker Compose
+# ==============================================================================
+# Default dev usage (keeps fdbase-postgres bound to 127.0.0.1:5435 for `make dev-db`):
+#   docker compose up -d postgres --wait
+#   docker compose up -d --build
+#
+# Optional profiles:
+#   docker compose --profile refinery up -d
+#   docker compose --profile observability up -d
+#
+# For multi-node production HA & hardened images, see:
+#   deploy/compose/docker-compose.prod.yml
+# ==============================================================================
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    container_name: fdbase-postgres
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-fdbase}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-fdbase_change_me}
+      POSTGRES_DB: ${POSTGRES_DB:-fdbase}
+    volumes:
+      - ./data/postgres:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5435}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-fdbase} -d ${POSTGRES_DB:-fdbase}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  fdbase:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: fdbase
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    init: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      FDBASE_PORT: 8080
+      FDBASE_DATA_DIR: /data
+      FDBASE_WEB_DIST_DIR: /app/web/dist
+      FDBASE_PI_BIN: pi
+      FDBASE_PUBLIC_URL: ${FDBASE_PUBLIC_URL:-http://localhost:8080}
+      FDBASE_GATEWAY_URL: http://127.0.0.1:8080
+      FDBASE_DATABASE_URL: postgres://${POSTGRES_USER:-fdbase}:${POSTGRES_PASSWORD:-fdbase_change_me}@postgres:5432/${POSTGRES_DB:-fdbase}?sslmode=disable
+      FDBASE_DATABASE_DIRECT_URL: ${FDBASE_DATABASE_DIRECT_URL:-}
+      DATABASE_URL: postgres://${POSTGRES_USER:-fdbase}:${POSTGRES_PASSWORD:-fdbase_change_me}@postgres:5432/${POSTGRES_DB:-fdbase}?sslmode=disable
+      FDBASE_MASTER_KEY: ${FDBASE_MASTER_KEY:-}
+      FDBASE_MASTER_KEY_PREV: ${FDBASE_MASTER_KEY_PREV:-}
+      FDBASE_HOST_MEMORY_LIMIT_MB: ${FDBASE_HOST_MEMORY_LIMIT_MB:-0}
+      FDBASE_AGENT_UID: ${FDBASE_AGENT_UID:-10002}
+      FDBASE_AGENT_GID: ${FDBASE_AGENT_GID:-10002}
+      FDBASE_GATEWAY_ALLOW_PRIVATE_LAN: ${FDBASE_GATEWAY_ALLOW_PRIVATE_LAN:-false}
+      FDBASE_ACP_ALLOWED_BINS: ${FDBASE_ACP_ALLOWED_BINS:-}
+      FDBASE_CATALOG_REFRESH_URL: ${FDBASE_CATALOG_REFRESH_URL:-}
+      FDBASE_NODE_ID: ${FDBASE_NODE_ID:-fdbase-local}
+      FDBASE_NODE_PEER_URL: ${FDBASE_NODE_PEER_URL:-}
+      FDBASE_CLUSTER_PEERS: ${FDBASE_CLUSTER_PEERS:-}
+      FDBASE_CLUSTER_SECRET: ${FDBASE_CLUSTER_SECRET:-}
+      FDBASE_REFINERY_URL: ${FDBASE_REFINERY_URL:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      MINIMAX_API_KEY: ${MINIMAX_API_KEY:-}
+    volumes:
+      - ./data/fdbase:/data
+    ports:
+      - "${FDBASE_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/api/v1/healthz >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  refinery:
+    image: ${FDBASE_REFINERY_IMAGE:-ghcr.io/realchendahuang/fdbase-refinery:latest}
+    profiles: ["refinery"]
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:size=512M,noexec,nosuid
+    environment:
+      REFINERY_PORT: "8091"
+      REFINERY_BACKEND: ${FDBASE_REFINERY_BACKEND:-markitdown}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8091/healthz >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    profiles: ["observability"]
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+    volumes:
+      - ./deploy/compose/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"

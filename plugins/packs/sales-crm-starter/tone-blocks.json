@@ -1,0 +1,196 @@
+{
+  "schema_version": "tone.blocks/v1",
+  "id": "sales-pipeline-workbench",
+  "title": "SMB 销售线索与商机漏斗工作台",
+  "description": "L1 Tone Blocks IR sales pipeline workspace bound exclusively to immutable fld_* keys with Kanban board, Funnel chart, quick intake form, and HITL approval.",
+  "root": {
+    "id": "crm-page-root",
+    "type": "AppPage",
+    "title": "SMB Sales Leads & Pipeline Workbench",
+    "children": [
+      {
+        "id": "crm-filter-bar",
+        "type": "FilterBarBlock",
+        "title": "Pipeline Filters",
+        "binding": {
+          "table_id": "tbl_sales_opportunities",
+          "filter_fields": [
+            "fld_stage",
+            "fld_owner_handle",
+            "fld_lead_source"
+          ]
+        }
+      },
+      {
+        "id": "crm-kpi-strip",
+        "type": "MetricStrip",
+        "title": "Pipeline Summary",
+        "binding": {
+          "table_id": "tbl_sales_opportunities",
+          "metrics": [
+            {
+              "field_key": "fld_deal_value_usd",
+              "label": "Open Pipeline (USD)",
+              "aggregate": "sum",
+              "format": "currency"
+            },
+            {
+              "field_key": "fld_win_probability_pct",
+              "label": "Avg Win Probability",
+              "aggregate": "avg",
+              "format": "percent"
+            },
+            {
+              "field_key": "fld_deal_id",
+              "label": "Active Opportunities",
+              "aggregate": "count",
+              "format": "number"
+            }
+          ]
+        }
+      },
+      {
+        "id": "crm-tabs",
+        "type": "TabsContainer",
+        "title": "Pipeline Views",
+        "children": [
+          {
+            "id": "crm-kanban-board",
+            "type": "KanbanBlock",
+            "title": "Deal Stage Kanban",
+            "binding": {
+              "table_id": "tbl_sales_opportunities",
+              "group_by_field_key": "fld_stage",
+              "field_keys": [
+                "fld_deal_name",
+                "fld_account_name",
+                "fld_deal_value_usd",
+                "fld_next_followup_date"
+              ]
+            }
+          },
+          {
+            "id": "crm-funnel-chart",
+            "type": "ChartBlock",
+            "title": "Stage Conversion Funnel",
+            "binding": {
+              "table_id": "tbl_sales_opportunities",
+              "x_field_key": "fld_stage",
+              "value_field_key": "fld_deal_value_usd"
+            },
+            "chart": {
+              "chart_type": "Funnel",
+              "show_grid": false
+            }
+          },
+          {
+            "id": "crm-deal-grid",
+            "type": "DataGridBlock",
+            "title": "All Opportunities",
+            "binding": {
+              "table_id": "tbl_sales_opportunities",
+              "columns": [
+                {
+                  "field_key": "fld_deal_id",
+                  "label": "Deal ID",
+                  "format": "text"
+                },
+                {
+                  "field_key": "fld_deal_name",
+                  "label": "Opportunity",
+                  "format": "text"
+                },
+                {
+                  "field_key": "fld_account_name",
+                  "label": "Account",
+                  "format": "text"
+                },
+                {
+                  "field_key": "fld_stage",
+                  "label": "Stage",
+                  "format": "text"
+                },
+                {
+                  "field_key": "fld_deal_value_usd",
+                  "label": "Amount (USD)",
+                  "format": "currency"
+                },
+                {
+                  "field_key": "fld_discount_pct",
+                  "label": "Discount %",
+                  "format": "percent"
+                },
+                {
+                  "field_key": "fld_next_followup_date",
+                  "label": "Next Follow-Up",
+                  "format": "date"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "id": "crm-lead-intake-form",
+        "type": "FormBlock",
+        "title": "Quick Lead Intake",
+        "binding": {
+          "table_id": "tbl_sales_opportunities",
+          "form_fields": [
+            {
+              "field_key": "fld_deal_name",
+              "label": "Opportunity Name",
+              "required": true
+            },
+            {
+              "field_key": "fld_account_name",
+              "label": "Account / Company",
+              "required": true
+            },
+            {
+              "field_key": "fld_lead_source",
+              "label": "Lead Source",
+              "required": false
+            },
+            {
+              "field_key": "fld_deal_value_usd",
+              "label": "Estimated Value (USD)",
+              "format": "currency",
+              "required": true
+            }
+          ]
+        }
+      },
+      {
+        "id": "crm-discount-approval",
+        "type": "ApprovalActionCard",
+        "title": "Special Discount HITL Approval",
+        "action": {
+          "approval_kind": "sales_special_discount",
+          "context_fields": [
+            "fld_deal_id",
+            "fld_account_name",
+            "fld_deal_value_usd",
+            "fld_discount_pct"
+          ]
+        }
+      },
+      {
+        "id": "crm-ai-qualifier",
+        "type": "RunAgentButton",
+        "title": "AI Qualify & Draft Follow-Up",
+        "action": {
+          "agent_profile": "sales-deal-qualifier",
+          "prompt_template": "Review discovery notes, score BANT readiness, and suggest next concrete follow-up action.",
+          "context_fields": [
+            "fld_deal_id",
+            "fld_account_name",
+            "fld_stage",
+            "fld_deal_value_usd",
+            "fld_next_followup_date"
+          ]
+        }
+      }
+    ]
+  }
+}

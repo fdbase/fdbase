@@ -1,0 +1,363 @@
+// Package netsec provides L0 stdlib-only network security primitives for outbound HTTP/TCP
+// connections across FDBase (SSRF protection, DNS-rebinding-resistant DialContext,
+// same-origin redirect guards, and streaming response body caps).
+package netsec
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	// DefaultMaxRedirects is the default maximum number of same-origin HTTP 3xx hops allowed.
+	DefaultMaxRedirects = 5
+
+	// DefaultDialTimeout is the default TCP connection establishment timeout.
+	DefaultDialTimeout = 10 * time.Second
+
+	// DefaultKeepAlive is the default TCP keep-alive probe interval.
+	DefaultKeepAlive = 30 * time.Second
+
+	// MaxProbeBodyBytes caps provider probe responses at 1 MiB.
+	MaxProbeBodyBytes int64 = 1 << 20
+
+	// MaxDiscoverBodyBytes caps upstream model discovery responses at 4 MiB.
+	MaxDiscoverBodyBytes int64 = 4 << 20
+)
+
+var (
+	// ErrSSRFBlocked indicates a target host, resolved IP, or port violated the SSRF policy.
+	ErrSSRFBlocked = errors.New("netsec: ssrf blocked")
+
+	// ErrCrossOriginRedirect indicates an HTTP 3xx redirect attempted to change scheme, host, or port.
+	ErrCrossOriginRedirect = errors.New("netsec: cross-origin redirect blocked")
+
+	// ErrTooManyRedirects indicates an HTTP request exceeded the configured maximum redirect hops.
+	ErrTooManyRedirects = errors.New("netsec: too many redirects")
+
+	// ErrBodyTooLarge indicates a response body exceeded the configured byte ceiling.
+	ErrBodyTooLarge = errors.New("netsec: response body too large")
+
+	// ErrInvalidURL indicates a target URL failed structural or scheme validation.
+	ErrInvalidURL = errors.New("netsec: invalid url")
+)
+
+var (
+	prefixIPv4LinkLocal   = netip.MustParsePrefix("169.254.0.0/16")
+	prefixIPv6LinkLocal   = netip.MustParsePrefix("fe80::/10")
+	prefixAWSIPv6Meta     = netip.MustParsePrefix("fd00:ec2::254/128")
+	prefixAliyunMeta      = netip.MustParsePrefix("100.100.100.200/32")
+	prefixIPv4ThisNetwork = netip.MustParsePrefix("0.0.0.0/8")
+	prefixIPv6Unspecified = netip.MustParsePrefix("::/128")
+	prefixIPv4Broadcast   = netip.MustParsePrefix("255.255.255.255/32")
+	prefixTailnetCGNAT    = netip.MustParsePrefix("100.64.0.0/10")
+
+	prefixRFC1918_10  = netip.MustParsePrefix("10.0.0.0/8")
+	prefixRFC1918_172 = netip.MustParsePrefix("172.16.0.0/12")
+	prefixRFC1918_192 = netip.MustParsePrefix("192.168.0.0/16")
+	prefixIPv6ULA     = netip.MustParsePrefix("fc00::/7")
+)
+
+// LookupNetIPFunc resolves a hostname to netip.Addr records (compatible with net.Resolver.LookupNetIP).
+type LookupNetIPFunc func(ctx context.Context, network, host string) ([]netip.Addr, error)
+
+// Policy defines outbound network SSRF boundaries for dialers and HTTP clients.
+//
+// Invariants enforced unconditionally regardless of policy flags:
+//   - Cloud metadata & link-local ranges: 169.254.0.0/16, fe80::/10, fd00:ec2::254/128, 100.100.100.200/32
+//   - Unspecified / this-network / multicast / broadcast: 0.0.0.0/8, ::/128, 224.0.0.0/4, ff00::/8, 255.255.255.255/32
+//   - Cloud metadata hostnames: metadata.google.internal, metadata.goog, metadata, instance-data
+type Policy struct {
+	// AllowPrivateLocal permits loopback (127.0.0.0/8, ::1), RFC1918/ULA private LAN,
+	// and Tailnet/CGNAT (100.64.0.0/10) destinations for local providers (is_local=true).
+	// Unconditionally blocked metadata ranges and BlockedPorts remain enforced.
+	AllowPrivateLocal bool
+
+	// AllowPrivateLAN permits RFC1918/ULA private LAN (10/8, 172.16/12, 192.168/16, fc00::/7)
+	// and Tailnet/CGNAT (100.64.0.0/10) destinations even when AllowPrivateLocal is false
+	// (controlled by FDBASE_GATEWAY_ALLOW_PRIVATE_LAN). Loopback remains blocked unless
+	// AllowPrivateLocal is true.
+	AllowPrivateLAN bool
+
+	// BlockedPorts lists TCP destination ports denied on loopback and private/Tailnet targets
+	// (such as fdbased's own listening port) to prevent self-loop DoS.
+	BlockedPorts []int
+
+	// MaxRedirects overrides DefaultMaxRedirects (5) when > 0.
+	MaxRedirects int
+
+	// DialTimeout overrides DefaultDialTimeout (10s) when > 0.
+	DialTimeout time.Duration
+
+	// KeepAlive overrides DefaultKeepAlive (30s) when > 0.
+	KeepAlive time.Duration
+
+	// LookupNetIP optionally overrides net.DefaultResolver.LookupNetIP (useful in tests).
+	LookupNetIP LookupNetIPFunc
+}
+
+// PolicyForProvider builds a Policy for a gateway provider based on its is_local flag,
+// the global FDBASE_GATEWAY_ALLOW_PRIVATE_LAN setting, and optional self-loop blocked ports.
+func PolicyForProvider(isLocal, allowPrivateLAN bool, blockedPorts ...int) Policy {
+	var ports []int
+	for _, p := range blockedPorts {
+		if p > 0 && p <= 65535 {
+			ports = append(ports, p)
+		}
+	}
+	return Policy{
+		AllowPrivateLocal: isLocal,
+		AllowPrivateLAN:   allowPrivateLAN,
+		BlockedPorts:      ports,
+	}
+}
+
+// ParseListenPort parses a port string (e.g. "8080" or ":8080") into a TCP port number.
+// Returns 0 if the input cannot be parsed as a valid port in [1, 65535].
+func ParseListenPort(raw string) int {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return 0
+	}
+	if strings.Contains(trimmed, ":") {
+		if _, portPart, err := net.SplitHostPort(trimmed); err == nil {
+			trimmed = portPart
+		} else {
+			trimmed = strings.TrimPrefix(trimmed, ":")
+		}
+	}
+	p, err := strconv.Atoi(trimmed)
+	if err != nil || p <= 0 || p > 65535 {
+		return 0
+	}
+	return p
+}
+
+// IsBlockedMetadataHost reports whether host matches a permanently banned cloud metadata hostname.
+func IsBlockedMetadataHost(host string) bool {
+	h := normalizeHost(host)
+	if h == "" {
+		return false
+	}
+	switch h {
+	case "metadata.google.internal",
+		"metadata.goog",
+		"metadata",
+		"instance-data",
+		"169.254.169.254",
+		"169.254.170.2",
+		"100.100.100.200",
+		"fd00:ec2::254":
+		return true
+	}
+	if strings.HasSuffix(h, ".metadata.google.internal") || strings.HasSuffix(h, ".metadata.goog") {
+		return true
+	}
+	return false
+}
+
+// ValidateAddr checks whether addr is allowed by p without checking a destination port.
+func (p Policy) ValidateAddr(addr netip.Addr) error {
+	return p.ValidateIPPort(addr, 0)
+}
+
+// ValidateIPPort checks whether connecting to (addr, port) is permitted by p.
+// IPv4-mapped IPv6 addresses (e.g. ::ffff:169.254.169.254) are unmapped prior to classification.
+func (p Policy) ValidateIPPort(addr netip.Addr, port int) error {
+	if !addr.IsValid() {
+		return fmt.Errorf("%w: invalid IP address", ErrSSRFBlocked)
+	}
+	// Strip IPv6 zone if present and unmap ::ffff:a.b.c.d into pure IPv4.
+	addr = addr.WithZone("").Unmap()
+
+	// 1. Unconditionally blocked ranges (metadata, link-local, unspecified, multicast, broadcast).
+	if reason := permanentBlockReason(addr); reason != "" {
+		return fmt.Errorf("%w: %s (%s)", ErrSSRFBlocked, reason, addr)
+	}
+
+	// 2. Loopback: allowed ONLY when AllowPrivateLocal is true (is_local=true).
+	if addr.IsLoopback() {
+		if !p.AllowPrivateLocal {
+			return fmt.Errorf("%w: loopback address %s is blocked", ErrSSRFBlocked, addr)
+		}
+		if p.isBlockedPort(port) {
+			return fmt.Errorf("%w: loopback port %d on %s is blocked", ErrSSRFBlocked, port, addr)
+		}
+		return nil
+	}
+
+	// 3. RFC1918 / IPv6 ULA / Tailnet CGNAT (100.64.0.0/10):
+	//    allowed when AllowPrivateLocal=true or AllowPrivateLAN=true.
+	if isPrivateOrTailnet(addr) {
+		if !p.AllowPrivateLocal && !p.AllowPrivateLAN {
+			return fmt.Errorf("%w: private/tailnet address %s is blocked", ErrSSRFBlocked, addr)
+		}
+		if p.isBlockedPort(port) {
+			return fmt.Errorf("%w: private port %d on %s is blocked", ErrSSRFBlocked, port, addr)
+		}
+		return nil
+	}
+
+	return nil
+}
+
+// ValidateURL performs pre-flight validation of scheme, credentials, host, IP literal, and blocked port.
+// Note: DNS-rebinding defense is additionally enforced inside SafeDialContext after DNS resolution.
+func (p Policy) ValidateURL(rawURL string) (*url.URL, error) {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return nil, fmt.Errorf("%w: empty url", ErrInvalidURL)
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidURL, err)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return nil, fmt.Errorf("%w: unsupported scheme %q", ErrInvalidURL, u.Scheme)
+	}
+	if u.User != nil {
+		return nil, fmt.Errorf("%w: embedded userinfo is not allowed", ErrInvalidURL)
+	}
+	host := strings.TrimSpace(u.Hostname())
+	if host == "" {
+		return nil, fmt.Errorf("%w: missing host", ErrInvalidURL)
+	}
+	if IsBlockedMetadataHost(host) {
+		return nil, fmt.Errorf("%w: metadata host %q is blocked", ErrSSRFBlocked, host)
+	}
+
+	port, err := effectiveURLPort(u)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidURL, err)
+	}
+
+	if addr, parseErr := netip.ParseAddr(host); parseErr == nil {
+		if err := p.ValidateIPPort(addr, port); err != nil {
+			return nil, err
+		}
+		return u, nil
+	}
+
+	lowerHost := normalizeHost(host)
+	if isLoopbackHostname(lowerHost) {
+		if !p.AllowPrivateLocal {
+			return nil, fmt.Errorf("%w: loopback host %q is blocked", ErrSSRFBlocked, host)
+		}
+		if p.isBlockedPort(port) {
+			return nil, fmt.Errorf("%w: loopback port %d on %q is blocked", ErrSSRFBlocked, port, host)
+		}
+	}
+
+	return u, nil
+}
+
+func (p Policy) isBlockedPort(port int) bool {
+	if port <= 0 || len(p.BlockedPorts) == 0 {
+		return false
+	}
+	for _, bp := range p.BlockedPorts {
+		if bp > 0 && bp == port {
+			return true
+		}
+	}
+	return false
+}
+
+func (p Policy) effectiveMaxRedirects() int {
+	if p.MaxRedirects > 0 {
+		return p.MaxRedirects
+	}
+	return DefaultMaxRedirects
+}
+
+func (p Policy) effectiveDialTimeout() time.Duration {
+	if p.DialTimeout > 0 {
+		return p.DialTimeout
+	}
+	return DefaultDialTimeout
+}
+
+func (p Policy) effectiveKeepAlive() time.Duration {
+	if p.KeepAlive > 0 {
+		return p.KeepAlive
+	}
+	return DefaultKeepAlive
+}
+
+func (p Policy) lookupIP(ctx context.Context, network, host string) ([]netip.Addr, error) {
+	if p.LookupNetIP != nil {
+		return p.LookupNetIP(ctx, network, host)
+	}
+	return net.DefaultResolver.LookupNetIP(ctx, network, host)
+}
+
+func permanentBlockReason(addr netip.Addr) string {
+	switch {
+	case prefixIPv4LinkLocal.Contains(addr):
+		return "ipv4 link-local/metadata range 169.254.0.0/16 is permanently blocked"
+	case prefixIPv6LinkLocal.Contains(addr):
+		return "ipv6 link-local range fe80::/10 is permanently blocked"
+	case prefixAWSIPv6Meta.Contains(addr):
+		return "aws ipv6 metadata address fd00:ec2::254 is permanently blocked"
+	case prefixAliyunMeta.Contains(addr):
+		return "cloud metadata address 100.100.100.200 is permanently blocked"
+	case prefixIPv4ThisNetwork.Contains(addr):
+		return "ipv4 unspecified range 0.0.0.0/8 is permanently blocked"
+	case prefixIPv6Unspecified.Contains(addr) || addr.IsUnspecified():
+		return "unspecified address is permanently blocked"
+	case addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast():
+		return "link-local address is permanently blocked"
+	case addr.IsMulticast() || prefixIPv4Broadcast.Contains(addr):
+		return "multicast/broadcast address is permanently blocked"
+	default:
+		return ""
+	}
+}
+
+func isPrivateOrTailnet(addr netip.Addr) bool {
+	return addr.IsPrivate() ||
+		prefixRFC1918_10.Contains(addr) ||
+		prefixRFC1918_172.Contains(addr) ||
+		prefixRFC1918_192.Contains(addr) ||
+		prefixIPv6ULA.Contains(addr) ||
+		prefixTailnetCGNAT.Contains(addr)
+}
+
+func normalizeHost(host string) string {
+	h := strings.ToLower(strings.TrimSpace(host))
+	h = strings.TrimSuffix(h, ".")
+	return h
+}
+
+func isLoopbackHostname(lowerHost string) bool {
+	return lowerHost == "localhost" || strings.HasSuffix(lowerHost, ".localhost")
+}
+
+func effectiveURLPort(u *url.URL) (int, error) {
+	if u == nil {
+		return 0, errors.New("nil url")
+	}
+	if p := u.Port(); p != "" {
+		n, err := strconv.Atoi(p)
+		if err != nil || n <= 0 || n > 65535 {
+			return 0, fmt.Errorf("invalid port %q", p)
+		}
+		return n, nil
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http":
+		return 80, nil
+	case "https":
+		return 443, nil
+	default:
+		return 0, fmt.Errorf("cannot determine default port for scheme %q", u.Scheme)
+	}
+}

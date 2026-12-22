@@ -1,0 +1,152 @@
+name: fdbase
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-fdbase}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-fdbase_casaos_change_me}
+      POSTGRES_DB: ${POSTGRES_DB:-fdbase}
+    volumes:
+      - type: bind
+        source: /DATA/AppData/fdbase/postgres
+        target: /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-fdbase} -d ${POSTGRES_DB:-fdbase}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - fdbase-internal
+    x-casaos:
+      envs:
+        - container: POSTGRES_USER
+          description:
+            en_us: PostgreSQL username
+            zh_cn: PostgreSQL 用户名
+        - container: POSTGRES_PASSWORD
+          description:
+            en_us: PostgreSQL password (change before production use)
+            zh_cn: PostgreSQL 密码（建议生产环境修改为强随机密码）
+        - container: POSTGRES_DB
+          description:
+            en_us: PostgreSQL database name
+            zh_cn: PostgreSQL 数据库名
+      volumes:
+        - container: /var/lib/postgresql/data
+          description:
+            en_us: PostgreSQL 17 + pgvector persistent data directory
+            zh_cn: PostgreSQL 17 + pgvector 数据库持久化目录
+
+  fdbase:
+    image: ghcr.io/realchendahuang/fdbase:1.0.0
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    init: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      FDBASE_PORT: "8080"
+      FDBASE_DATA_DIR: /data
+      FDBASE_WEB_DIST_DIR: /app/web/dist
+      FDBASE_PI_BIN: pi
+      FDBASE_PUBLIC_URL: ${FDBASE_PUBLIC_URL:-http://localhost:8080}
+      FDBASE_GATEWAY_URL: http://127.0.0.1:8080
+      FDBASE_DATABASE_URL: postgres://${POSTGRES_USER:-fdbase}:${POSTGRES_PASSWORD:-fdbase_casaos_change_me}@postgres:5432/${POSTGRES_DB:-fdbase}?sslmode=disable
+      FDBASE_DATABASE_DIRECT_URL: postgres://${POSTGRES_USER:-fdbase}:${POSTGRES_PASSWORD:-fdbase_casaos_change_me}@postgres:5432/${POSTGRES_DB:-fdbase}?sslmode=disable
+      DATABASE_URL: postgres://${POSTGRES_USER:-fdbase}:${POSTGRES_PASSWORD:-fdbase_casaos_change_me}@postgres:5432/${POSTGRES_DB:-fdbase}?sslmode=disable
+      FDBASE_MASTER_KEY: ${FDBASE_MASTER_KEY:-}
+      FDBASE_AGENT_UID: "10002"
+      FDBASE_AGENT_GID: "10002"
+      FDBASE_GATEWAY_ALLOW_PRIVATE_LAN: ${FDBASE_GATEWAY_ALLOW_PRIVATE_LAN:-false}
+      FDBASE_ACP_ALLOWED_BINS: ${FDBASE_ACP_ALLOWED_BINS:-}
+      FDBASE_CATALOG_REFRESH_URL: ${FDBASE_CATALOG_REFRESH_URL:-}
+    volumes:
+      - type: bind
+        source: /DATA/AppData/fdbase/data
+        target: /data
+    ports:
+      - target: 8080
+        published: "${FDBASE_PORT:-8080}"
+        protocol: tcp
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/api/v1/healthz >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks:
+      - fdbase-internal
+    x-casaos:
+      envs:
+        - container: FDBASE_PUBLIC_URL
+          description:
+            en_us: External URL used to access FDBase Web OS (e.g. http://casaos.local:8080)
+            zh_cn: 访问 FDBase Web OS 的外部地址（如 http://casaos.local:8080）
+        - container: FDBASE_MASTER_KEY
+          description:
+            en_us: Optional 32-byte hex master key (auto-generated into /data/.master.key if empty)
+            zh_cn: 可选 32 字节十六进制主密钥（留空则自动生成 /data/.master.key）
+        - container: FDBASE_GATEWAY_ALLOW_PRIVATE_LAN
+          description:
+            en_us: Allow non-local model providers to reach RFC1918/Tailnet private LAN gateways (default false)
+            zh_cn: 允许非本地模型供应商访问内网私有推理网关（默认 false）
+      ports:
+        - container: "8080"
+          description:
+            en_us: FDBase Web OS & OpenAPI HTTP port
+            zh_cn: FDBase Web OS 与 OpenAPI HTTP 服务端口
+      volumes:
+        - container: /data
+          description:
+            en_us: FDBase spaces, master key (0600), brand.json, sessions, and backups
+            zh_cn: FDBase 空间文件、主密钥（0600）、白标配置、会话与备份目录
+
+networks:
+  fdbase-internal:
+    driver: bridge
+
+x-casaos:
+  architectures:
+    - amd64
+    - arm64
+  main: fdbase
+  store_app_id: fdbase
+  author: FDBase
+  developer: FDBase
+  category: AI
+  port_map: "8080"
+  scheme: http
+  index: /
+  icon: https://raw.githubusercontent.com/realchendahuang/fdbase/main/brand/fdbase-icon-512.png
+  thumbnail: https://raw.githubusercontent.com/realchendahuang/fdbase/main/brand/fdbase-icon-512.png
+  title:
+    en_us: FDBase
+    zh_cn: FDBase
+  tagline:
+    en_us: 100% Apache-2.0 Open-Source AI Workspace — File Vault × AI Base × Full-Power Agent
+    zh_cn: 100% Apache-2.0 开源私有 AI 工作台：空间网盘 × AI 多维表格 × 满血原生 AI 员工
+  description:
+    en_us: >-
+      FDBase is the flagship Apache-2.0 reference implementation of FDBase.
+      It combines a Space File Vault, AI-native Multi-Dimensional Tables,
+      Unified Conversations with 0-RAM Human-in-the-Loop Approvals, and
+      dual-UID isolated AI agents backed by PostgreSQL 17 + pgvector.
+    zh_cn: >-
+      FDBase 是 FDBase 开放标准官方旗舰实现（100% Apache-2.0 开源）。
+      内置空间网盘、AI 原生多维表格、统一会话与 0 内存人工审批流，以及基于双 UID 隔离的满血原生 AI 员工，
+      单库收口于 PostgreSQL 17 + pgvector。
+  tips:
+    before_install:
+      en_us: >-
+        After installation, open FDBase in your browser to finish the /setup onboarding wizard
+        (or try the built-in bilingual Zero-API-Key sandbox immediately).
+      zh_cn: >-
+        安装完成后在浏览器打开 FDBase 完成 /setup 首次引导（支持零 API Key 样板沙盒即刻体验）。

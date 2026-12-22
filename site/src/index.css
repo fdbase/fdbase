@@ -1,0 +1,121 @@
+@import "@fontsource-variable/instrument-sans/wght.css";
+@import "inter-ui/inter-variable.css";
+@import "@luzixu/mi-sans/wght.css";
+@import "@ibm/plex-mono/css/ibm-plex-mono-default.min.css";
+@import "tailwindcss";
+
+:root {
+  --tone-bg: #ffffff;
+  --tone-bg-surface: #ffffff;
+  --tone-bg-subtle: #fafafa;
+  --tone-bg-stage: #f4f4f5;
+  --tone-bg-hover: rgba(9, 9, 11, 0.04);
+  --tone-ink: #09090b;
+  --tone-ink-secondary: #323236;
+  --tone-ink-muted: #505056;
+  --tone-border: #e8e8eb;
+  --tone-border-strong: #d4d4d8;
+  --tone-rail: rgba(9, 9, 11, 0.065);
+  --tone-primary: #09090b;
+  --tone-primary-hover: #27272a;
+  --tone-ink-on-primary: #ffffff;
+  --tone-accent: #006fca;
+  --tone-accent-hover: #005eb0;
+  --tone-accent-soft: #f2f6fb;
+  --tone-accent-border: #d7e4f2;
+  --tone-success: #1a7e64;
+  --tone-header-glass: rgba(255, 255, 255, 0.84);
+  --tone-shadow-card: 0 1px 2px rgba(9, 9, 11, 0.04), 0 0 0 1px var(--tone-border);
+  --tone-specular-top: none;
+  --tone-radius-sm: 6px;
+  --tone-radius-md: 10px;
+  --tone-radius-lg: 16px;
+  --tone-radius-pill: 9999px;
+  --tone-font-display: "Instrument Sans Variable", "InterVariable", "MiSans VF", -apple-system, BlinkMacSystemFont, sans-serif;
+  --tone-font-sans: "InterVariable", "MiSans VF", -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+  --tone-font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.dark {
+  --tone-bg: #0a0a0b;
+  --tone-bg-surface: #171719;
+  --tone-bg-subtle: #121213;
+  --tone-bg-stage: #141416;
+  --tone-bg-hover: rgba(250, 250, 250, 0.06);
+  --tone-ink: #fafafa;
+  --tone-ink-secondary: #d4d4d8;
+  --tone-ink-muted: #b4b4ba;
+  --tone-border: #262629;
+  --tone-border-strong: #36363b;
+  --tone-rail: rgba(250, 250, 250, 0.075);
+  --tone-primary: #fafafa;
+  --tone-primary-hover: #e4e4e7;
+  --tone-ink-on-primary: #09090b;
+  --tone-accent: #0068c0;
+  --tone-accent-hover: #147cd4;
+  --tone-accent-soft: rgba(0, 104, 192, 0.14);
+  --tone-accent-border: rgba(112, 184, 255, 0.24);
+  --tone-success: #34a889;
+  --tone-header-glass: rgba(10, 10, 11, 0.82);
+  --tone-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35), 0 0 0 1px var(--tone-border);
+  --tone-specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    background-color: var(--tone-bg);
+    color: var(--tone-ink);
+    font-family: var(--tone-font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100dvh;
+    background-color: var(--tone-bg);
+    color: var(--tone-ink);
+    font-size: 15px;
+    line-height: 1.6;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--tone-font-display);
+    letter-spacing: -0.025em;
+  }
+
+  code,
+  pre {
+    font-family: var(--tone-font-mono);
+  }
+}
+
+.tone-focus:focus-visible {
+  outline: 2px solid var(--tone-accent);
+  outline-offset: 2px;
+}
+
+.tone-card {
+  background-color: var(--tone-bg-surface);
+  border: 1px solid var(--tone-border);
+  border-radius: var(--tone-radius-lg);
+  box-shadow: var(--tone-specular-top);
+}
+
+.tone-hairline-x {
+  border-bottom: 1px solid var(--tone-border);
+}
+
+.tone-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.tone-header-glass {
+  background-color: var(--tone-header-glass);
+  backdrop-filter: blur(14px) saturate(160%);
+  -webkit-backdrop-filter: blur(14px) saturate(160%);
+}

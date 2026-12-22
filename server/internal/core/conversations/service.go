@@ -1,0 +1,1034 @@
+package conversations
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/realchendahuang/fdbase/server/internal/platform/memory"
+)
+
+const (
+	// DefaultKillSwitchWait bounds how long KillSwitchAll waits for in-flight runners to unwind
+	// before forcing database state to aborted, keeping total SLA well under <= 3s.
+	DefaultKillSwitchWait = 2500 * time.Millisecond
+)
+
+// ServiceOption configures optional Service behavior.
+type ServiceOption func(*Service)
+
+// WithOwnerNode sets the owner_node identifier recorded on agent_runs.
+func WithOwnerNode(node string) ServiceOption {
+	return func(s *Service) {
+		if n := strings.TrimSpace(node); n != "" {
+			s.ownerNode = n
+		}
+	}
+}
+
+// WithRunMemoryWeightMB overrides the memory admission weight (in MiB) acquired per agent run.
+// When <= 0, admission's default weight for memory.KindPi is used.
+func WithRunMemoryWeightMB(weightMB int) ServiceOption {
+	return func(s *Service) {
+		if weightMB > 0 {
+			s.runMemoryWeightMB = weightMB
+		}
+	}
+}
+
+// WithKillSwitchWait overrides the wait deadline used by AbortConversation and KillSwitchAll.
+func WithKillSwitchWait(d time.Duration) ServiceOption {
+	return func(s *Service) {
+		if d > 0 && d <= 3*time.Second {
+			s.killSwitchWait = d
+		}
+	}
+}
+
+type activeRun struct {
+	runID   string
+	convID  string
+	orgID   string
+	cancel  context.CancelFunc
+	done    chan struct{}
+	lease   *memory.Lease
+	aborted atomic.Bool
+}
+
+// Service orchestrates unified conversations, append-only messages, memory-admitted
+// asynchronous agent runs, SSE broadcasting, per-conversation abort, and global Kill Switch.
+type Service struct {
+	store             Store
+	hub               *Hub
+	admission         *memory.Admission
+	runner            Runner
+	ownerNode         string
+	runMemoryWeightMB int
+	killSwitchWait    time.Duration
+
+	mu         sync.Mutex
+	activeRuns map[string]*activeRun
+}
+
+// NewService constructs a conversations Service.
+// If hub is nil, a default 256 KB Hub is created.
+// If admission is nil, a default host-aware memory.Admission is created.
+func NewService(store Store, hub *Hub, admission *memory.Admission, runner Runner, opts ...ServiceOption) *Service {
+	if hub == nil {
+		hub = NewHub(DefaultReplayBufferBytes)
+	}
+	if admission == nil {
+		admission = memory.NewAdmission(memory.Config{})
+	}
+	host, _ := os.Hostname()
+	if host == "" {
+		host = "local"
+	}
+
+	s := &Service{
+		store:          store,
+		hub:            hub,
+		admission:      admission,
+		runner:         runner,
+		ownerNode:      host,
+		killSwitchWait: DefaultKillSwitchWait,
+		activeRuns:     make(map[string]*activeRun),
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	return s
+}
+
+// Hub returns the underlying SSE broadcast hub.
+func (s *Service) Hub() *Hub {
+	return s.hub
+}
+
+// Store returns the underlying persistence store.
+func (s *Service) Store() Store {
+	return s.store
+}
+
+// Admission returns the memory admission controller guarding agent runs.
+func (s *Service) Admission() *memory.Admission {
+	return s.admission
+}
+
+// CreateConversation delegates conversation creation to the store.
+func (s *Service) CreateConversation(ctx context.Context, in CreateConversationInput) (Conversation, error) {
+	return s.store.CreateConversation(ctx, in)
+}
+
+// ListConversations delegates filtered listing to the store.
+func (s *Service) ListConversations(ctx context.Context, filter ListConversationsFilter) ([]Conversation, error) {
+	return s.store.ListConversations(ctx, filter)
+}
+
+// GetConversation fetches a single conversation by ID.
+func (s *Service) GetConversation(ctx context.Context, id string) (Conversation, error) {
+	return s.store.GetConversation(ctx, id)
+}
+
+// UpdateConversationTitle renames a conversation.
+func (s *Service) UpdateConversationTitle(ctx context.Context, id, title string) (Conversation, error) {
+	return s.store.UpdateConversationTitle(ctx, id, title)
+}
+
+// UpdateConversationSummary updates a conversation's persisted summary_text.
+func (s *Service) UpdateConversationSummary(ctx context.Context, id, summaryText string) error {
+	return s.store.UpdateConversationSummary(ctx, id, summaryText)
+}
+
+// DeleteConversation aborts any active runs for the conversation and deletes it from the store.
+func (s *Service) DeleteConversation(ctx context.Context, id string) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return fmt.Errorf("%w: conversation_id is required", ErrInvalid)
+	}
+	_ = s.AbortConversation(ctx, id)
+	return s.store.DeleteConversation(ctx, id)
+}
+
+// ListMessages fetches paginated append-only messages ordered by seq ASC.
+func (s *Service) ListMessages(ctx context.Context, convID string, afterSeq int64, limit int) ([]Message, error) {
+	return s.store.ListMessages(ctx, convID, afterSeq, limit)
+}
+
+// ListRuns fetches agent runs for convID ordered by started_at DESC.
+func (s *Service) ListRuns(ctx context.Context, convID string) ([]AgentRun, error) {
+	return s.store.ListRuns(ctx, convID)
+}
+
+// ListParticipants fetches all participants of convID.
+func (s *Service) ListParticipants(ctx context.Context, convID string) ([]Participant, error) {
+	return s.store.ListParticipants(ctx, convID)
+}
+
+// GetRun fetches an agent run by ID.
+func (s *Service) GetRun(ctx context.Context, runID string) (AgentRun, error) {
+	return s.store.GetRun(ctx, strings.TrimSpace(runID))
+}
+
+// Subscribe attaches an SSE subscriber to convID with Last-Event-ID replay.
+func (s *Service) Subscribe(convID, userID string, lastEventID int64) ([]StreamEvent, <-chan StreamEvent, func()) {
+	return s.hub.Subscribe(convID, lastEventID, WithUserID(userID))
+}
+
+// ServeSSE serves the HTTP SSE stream for convID bound to userID.
+func (s *Service) ServeSSE(w http.ResponseWriter, r *http.Request, convID, userID string) {
+	s.hub.ServeSSE(w, r, convID, userID)
+}
+
+// BroadcastAuthRevoked immediately disconnects all active SSE connections for userID.
+func (s *Service) BroadcastAuthRevoked(userID string) int {
+	return s.hub.BroadcastAuthRevoked(userID)
+}
+
+// ActiveRunCount returns the number of currently executing in-process runs.
+func (s *Service) ActiveRunCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.activeRuns)
+}
+
+// SendUserMessage persists the user's message via AppendMessage, acquires a memory admission
+// slot, records an agent_runs entry, and launches asynchronous agent execution streaming
+// incremental deltas to the Hub before appending the terminal assistant message and releasing
+// the memory lease.
+func (s *Service) SendUserMessage(ctx context.Context, actor Actor, convID, content, mode string) (SendUserMessageResult, error) {
+	convID = strings.TrimSpace(convID)
+	if convID == "" {
+		return SendUserMessageResult{}, fmt.Errorf("%w: conversation_id is required", ErrInvalid)
+	}
+	if strings.TrimSpace(content) == "" {
+		return SendUserMessageResult{}, fmt.Errorf("%w: content is required", ErrInvalid)
+	}
+	mode = defaultIfEmpty(strings.TrimSpace(mode), RunModeExecute)
+	if !isValidRunMode(mode) {
+		return SendUserMessageResult{}, fmt.Errorf("%w: invalid run mode %q", ErrInvalid, mode)
+	}
+
+	executionLocality := strings.TrimSpace(actor.ExecutionLocality)
+	if executionLocality == "" {
+		if strings.TrimSpace(actor.ComputeNodeSlug) != "" || strings.TrimSpace(actor.ComputeNodeID) != "" {
+			executionLocality = LocalityRemoteNode
+		} else {
+			executionLocality = LocalityServerProcess
+		}
+	} else if !isValidExecutionLocality(executionLocality) {
+		return SendUserMessageResult{}, fmt.Errorf("%w: invalid execution_locality %q", ErrInvalid, executionLocality)
+	}
+
+	billingMode := strings.TrimSpace(actor.BillingMode)
+	if billingMode == "" {
+		if executionLocality == LocalityElectronLocal {
+			billingMode = BillingModeBYOS
+		} else {
+			billingMode = BillingModeBYOK
+		}
+	} else if !isValidBillingMode(billingMode) {
+		return SendUserMessageResult{}, fmt.Errorf("%w: invalid billing_mode %q", ErrInvalid, billingMode)
+	}
+
+	engine := defaultIfEmpty(strings.TrimSpace(actor.Engine), "pi")
+	modelAlias := defaultIfEmpty(strings.TrimSpace(actor.ModelAlias), "default")
+	workDir := strings.TrimSpace(actor.WorkDir)
+
+	conv, err := s.store.GetConversation(ctx, convID)
+	if err != nil {
+		return SendUserMessageResult{}, err
+	}
+
+	// Enforce space local_only policy up front for electron_local runs before persisting messages or runs.
+	if executionLocality == LocalityElectronLocal {
+		spacePolicy := normalizeSpaceModelPolicy(actor.SpaceModelPolicy)
+		if spacePolicy == "" {
+			spacePolicy = SpaceModelPolicyFromContext(ctx)
+		}
+		if spacePolicy == "" {
+			if reg, ok := s.runner.(*RunnerRegistry); ok && reg != nil {
+				spacePolicy = reg.resolveSpacePolicy(ctx, conv.SpaceID)
+			}
+		}
+		if spacePolicy == SpaceModelPolicyLocalOnly && !s.isElectronLocalAllowedInLocalOnly(engine, billingMode, strings.TrimSpace(actor.ComputeNodeSlug)) {
+			return SendUserMessageResult{}, fmt.Errorf("%w: electron_local engine %q with billing_mode %q is blocked in local_only space", ErrLocalOnlyViolation, engine, billingMode)
+		}
+	}
+
+	// Resolve participant IDs (user sender & default agent) when registered.
+	var userParticipantID, agentParticipantID string
+	if participants, err := s.store.ListParticipants(ctx, convID); err == nil {
+		for _, p := range participants {
+			if p.SubjectType == SubjectUser && actor.UserID != "" && p.SubjectID == actor.UserID {
+				userParticipantID = p.ID
+			}
+			if p.SubjectType == SubjectAgent && agentParticipantID == "" {
+				agentParticipantID = p.ID
+			}
+		}
+	}
+
+	// Step 1: Append user message atomically.
+	userMsg, err := s.store.AppendMessage(ctx, AppendMessageInput{
+		ConversationID:      convID,
+		ExternalMessageID:   actor.ExternalMessageID,
+		Direction:           DirectionInternal,
+		SenderParticipantID: userParticipantID,
+		SenderType:          SenderUser,
+		MessageKind:         MessageKindText,
+		ContentMD:           content,
+		Status:              MessageStatusComplete,
+	})
+	if err != nil {
+		return SendUserMessageResult{}, err
+	}
+	conv.LastSeq = userMsg.Seq
+	now := userMsg.SentAt
+	conv.LastMessageAt = &now
+
+	if !userMsg.Deduplicated {
+		s.hub.Publish(convID, EventMessageCreated, userMsg)
+	}
+
+	// Electron-local direct execution path: persist the agent_runs lease record and return
+	// immediately, bypassing server-side s.runner.Run and 384 MiB memory.Admission.
+	if executionLocality == LocalityElectronLocal {
+		if userMsg.Deduplicated {
+			return SendUserMessageResult{
+				Conversation: conv,
+				UserMessage:  userMsg,
+			}, nil
+		}
+		metaMap := map[string]any{
+			"lease_epoch": int64(1),
+		}
+		if workDir != "" {
+			metaMap["work_dir"] = workDir
+		}
+		if slug := strings.TrimSpace(actor.ComputeNodeSlug); slug != "" {
+			metaMap["compute_node_slug"] = slug
+		}
+		run, err := s.store.CreateRun(ctx, CreateRunInput{
+			OrgID:             conv.OrgID,
+			SpaceID:           conv.SpaceID,
+			ConversationID:    convID,
+			ParticipantID:     agentParticipantID,
+			TriggeredByUserID: actor.UserID,
+			OwnerNode:         s.ownerNode,
+			ComputeNodeID:     strings.TrimSpace(actor.ComputeNodeID),
+			Engine:            engine,
+			ModelAlias:        modelAlias,
+			Mode:              mode,
+			Status:            RunStatusRunning,
+			SessionDir:        workDir,
+			ParentRunID:       actor.ParentRunID,
+			ContextManifest:   actor.ContextManifest,
+			ExecutionLocality: LocalityElectronLocal,
+			BillingMode:       billingMode,
+			RunnerMeta:        FormatJSON(metaMap),
+		})
+		if err != nil {
+			return SendUserMessageResult{
+				Conversation: conv,
+				UserMessage:  userMsg,
+			}, err
+		}
+		s.hub.Publish(convID, EventRunStarted, map[string]any{
+			"run_id":             run.ID,
+			"conversation_id":    convID,
+			"engine":             run.Engine,
+			"model_alias":        run.ModelAlias,
+			"mode":               run.Mode,
+			"execution_locality": run.ExecutionLocality,
+			"billing_mode":       run.BillingMode,
+			"lease_epoch":        int64(1),
+		})
+		return SendUserMessageResult{
+			Conversation: conv,
+			UserMessage:  userMsg,
+			Run:          &run,
+		}, nil
+	}
+
+	// If no runner is attached (e.g. sandbox/message-only mode) or the message was deduplicated,
+	// return cleanly after persisting the user message.
+	if s.runner == nil || userMsg.Deduplicated {
+		return SendUserMessageResult{
+			Conversation: conv,
+			UserMessage:  userMsg,
+		}, nil
+	}
+
+	// Step 2: Acquire heavy-task memory quota via memory.Admission.
+	lease, err := s.admission.Acquire(ctx, memory.KindPi, s.runMemoryWeightMB)
+	if err != nil {
+		return SendUserMessageResult{
+			Conversation: conv,
+			UserMessage:  userMsg,
+		}, fmt.Errorf("%w: %v", ErrAdmissionDenied, err)
+	}
+
+	// Step 3: Persist agent_runs record.
+	var runMeta json.RawMessage
+	if workDir != "" {
+		runMeta = FormatJSON(map[string]any{"work_dir": workDir})
+	}
+	run, err := s.store.CreateRun(ctx, CreateRunInput{
+		OrgID:             conv.OrgID,
+		SpaceID:           conv.SpaceID,
+		ConversationID:    convID,
+		ParticipantID:     agentParticipantID,
+		TriggeredByUserID: actor.UserID,
+		OwnerNode:         s.ownerNode,
+		ComputeNodeID:     strings.TrimSpace(actor.ComputeNodeID),
+		Engine:            engine,
+		ModelAlias:        modelAlias,
+		Mode:              mode,
+		Status:            RunStatusQueued,
+		SessionDir:        workDir,
+		ParentRunID:       actor.ParentRunID,
+		ContextManifest:   actor.ContextManifest,
+		ExecutionLocality: executionLocality,
+		BillingMode:       billingMode,
+		RunnerMeta:        runMeta,
+	})
+	if err != nil {
+		lease.Release()
+		return SendUserMessageResult{
+			Conversation: conv,
+			UserMessage:  userMsg,
+		}, err
+	}
+
+	// Step 4: Launch detached cancellable run goroutine.
+	runCtx, cancel := context.WithCancel(context.Background())
+	active := &activeRun{
+		runID:  run.ID,
+		convID: convID,
+		orgID:  conv.OrgID,
+		cancel: cancel,
+		done:   make(chan struct{}),
+		lease:  lease,
+	}
+
+	s.mu.Lock()
+	s.activeRuns[run.ID] = active
+	s.mu.Unlock()
+
+	req := RunRequest{
+		OrgID:            conv.OrgID,
+		SpaceID:          conv.SpaceID,
+		SpaceModelPolicy: strings.TrimSpace(actor.SpaceModelPolicy),
+		ComputeNodeSlug:  strings.TrimSpace(actor.ComputeNodeSlug),
+		WorkDir:          workDir,
+		Conversation:     conv,
+		Run:              run,
+		UserMessage:      userMsg,
+		Actor:            actor,
+		Mode:             mode,
+		ModelAlias:       modelAlias,
+		StreamingMode:    actor.StreamingMode,
+	}
+
+	go s.executeRun(runCtx, active, req, agentParticipantID)
+
+	return SendUserMessageResult{
+		Conversation: conv,
+		UserMessage:  userMsg,
+		Run:          &run,
+	}, nil
+}
+
+// CompleteExternalRun reconciles a checkpoint or terminal sync reported by an externally
+// executing runner (such as electron_local utilityProcess). It verifies runner_meta.lease_epoch
+// (returning ErrLeaseStale on mismatch so orphaned local processes terminate immediately) and,
+// during phase="final", idempotently appends the assistant message keyed by external_message_id,
+// updates agent_runs terminal state, and broadcasts message.created & run.completed SSE events.
+func (s *Service) CompleteExternalRun(ctx context.Context, in CompleteExternalRunInput) (CompleteExternalRunResult, error) {
+	convID := strings.TrimSpace(in.ConversationID)
+	if convID == "" {
+		return CompleteExternalRunResult{}, fmt.Errorf("%w: conversation_id is required", ErrInvalid)
+	}
+	runID := strings.TrimSpace(in.RunID)
+	if runID == "" {
+		return CompleteExternalRunResult{}, fmt.Errorf("%w: run_id is required", ErrInvalid)
+	}
+	phase := strings.ToLower(strings.TrimSpace(in.Phase))
+	if phase != SyncPhaseCheckpoint && phase != SyncPhaseFinal {
+		return CompleteExternalRunResult{}, fmt.Errorf("%w: invalid sync phase %q (expected checkpoint or final)", ErrInvalid, in.Phase)
+	}
+	if in.LeaseEpoch <= 0 {
+		return CompleteExternalRunResult{}, fmt.Errorf("%w: lease_epoch must be >= 1", ErrInvalid)
+	}
+	if billing := strings.TrimSpace(in.BillingMode); billing != "" && !isValidBillingMode(billing) {
+		return CompleteExternalRunResult{}, fmt.Errorf("%w: invalid billing_mode %q", ErrInvalid, in.BillingMode)
+	}
+
+	run, err := s.store.GetRun(ctx, runID)
+	if err != nil {
+		return CompleteExternalRunResult{}, err
+	}
+	if run.ConversationID != convID {
+		return CompleteExternalRunResult{}, ErrNotFound
+	}
+
+	expectedEpoch := extractLeaseEpoch(run.RunnerMeta)
+	if in.LeaseEpoch != expectedEpoch {
+		return CompleteExternalRunResult{}, fmt.Errorf("%w: lease_epoch=%d does not match active lease_epoch=%d", ErrLeaseStale, in.LeaseEpoch, expectedEpoch)
+	}
+
+	mergedMeta, err := mergeRunnerMeta(run.RunnerMeta, in.RunnerMeta, expectedEpoch, phase)
+	if err != nil {
+		return CompleteExternalRunResult{}, err
+	}
+
+	if phase == SyncPhaseCheckpoint {
+		if isTerminalRunStatus(run.Status) {
+			return CompleteExternalRunResult{}, fmt.Errorf("%w: run %s already terminated with status %q", ErrLeaseStale, run.ID, run.Status)
+		}
+		status := defaultIfEmpty(strings.TrimSpace(in.Status), RunStatusRunning)
+		if !isValidRunStatus(status) || isTerminalRunStatus(status) {
+			return CompleteExternalRunResult{}, fmt.Errorf("%w: invalid checkpoint status %q", ErrInvalid, status)
+		}
+		updated, err := s.store.UpdateRunSync(ctx, UpdateRunSyncInput{
+			RunID:             run.ID,
+			Status:            status,
+			Error:             strings.TrimSpace(in.Error),
+			ExternalSessionID: strings.TrimSpace(in.ExternalSessionID),
+			BillingMode:       strings.TrimSpace(in.BillingMode),
+			RunnerMeta:        mergedMeta,
+		})
+		if err != nil {
+			return CompleteExternalRunResult{}, err
+		}
+		return CompleteExternalRunResult{Run: updated}, nil
+	}
+
+	// Phase == "final"
+	status := defaultIfEmpty(strings.TrimSpace(in.Status), RunStatusCompleted)
+	if !isTerminalRunStatus(status) {
+		return CompleteExternalRunResult{}, fmt.Errorf("%w: invalid final status %q (expected completed, failed, or aborted)", ErrInvalid, status)
+	}
+	if run.Status == RunStatusAborted && status != RunStatusAborted {
+		return CompleteExternalRunResult{}, fmt.Errorf("%w: run %s was aborted by server", ErrLeaseStale, run.ID)
+	}
+
+	// Resolve default agent participant ID for the assistant message.
+	var agentParticipantID string
+	if participants, pErr := s.store.ListParticipants(ctx, convID); pErr == nil {
+		for _, p := range participants {
+			if p.SubjectType == SubjectAgent {
+				agentParticipantID = p.ID
+				break
+			}
+		}
+	}
+
+	extMsgID := strings.TrimSpace(in.ExternalMessageID)
+	if extMsgID == "" {
+		extMsgID = fmt.Sprintf("external-run:%s:final", run.ID)
+	}
+
+	msgStatus := MessageStatusComplete
+	if status != RunStatusCompleted {
+		msgStatus = MessageStatusFailed
+	}
+
+	var agentMsg *Message
+	var deduplicated bool
+	shouldPersistMsg := status == RunStatusCompleted || strings.TrimSpace(in.ContentMD) != "" || strings.TrimSpace(in.Error) != ""
+	if shouldPersistMsg {
+		msg, mErr := s.store.AppendMessage(ctx, AppendMessageInput{
+			ConversationID:      convID,
+			ExternalMessageID:   extMsgID,
+			Direction:           DirectionInternal,
+			SenderParticipantID: agentParticipantID,
+			SenderType:          SenderAgent,
+			MessageKind:         MessageKindText,
+			ContentMD:           in.ContentMD,
+			ContentJSON:         in.ContentJSON,
+			ToolMeta:            in.ToolMeta,
+			Citations:           in.Citations,
+			TokenUsage:          in.TokenUsage,
+			RunID:               run.ID,
+			Status:              msgStatus,
+			Error:               strings.TrimSpace(in.Error),
+		})
+		if mErr != nil {
+			return CompleteExternalRunResult{}, mErr
+		}
+		agentMsg = &msg
+		deduplicated = msg.Deduplicated
+	} else if isTerminalRunStatus(run.Status) {
+		deduplicated = true
+	}
+
+	updatedRun, err := s.store.UpdateRunSync(ctx, UpdateRunSyncInput{
+		RunID:             run.ID,
+		Status:            status,
+		Error:             strings.TrimSpace(in.Error),
+		ExternalSessionID: strings.TrimSpace(in.ExternalSessionID),
+		BillingMode:       strings.TrimSpace(in.BillingMode),
+		RunnerMeta:        mergedMeta,
+	})
+	if err != nil {
+		return CompleteExternalRunResult{}, err
+	}
+
+	if !deduplicated {
+		if agentMsg != nil {
+			s.hub.Publish(convID, EventMessageCreated, *agentMsg)
+		}
+		switch status {
+		case RunStatusCompleted:
+			payload := map[string]any{"run_id": run.ID}
+			if agentMsg != nil {
+				payload["message_id"] = agentMsg.ID
+				payload["seq"] = agentMsg.Seq
+			}
+			s.hub.Publish(convID, EventRunCompleted, payload)
+			if conv, cErr := s.store.GetConversation(ctx, convID); cErr == nil && shouldAutoSummarize(conv.Policy) && strings.TrimSpace(in.ContentMD) != "" {
+				if summary := buildDeterministicSummary(conv.SummaryText, "", in.ContentMD); summary != "" {
+					_ = s.store.UpdateConversationSummary(ctx, convID, summary)
+				}
+			}
+		case RunStatusAborted:
+			s.hub.Publish(convID, EventRunAborted, map[string]any{
+				"run_id": run.ID,
+				"reason": defaultIfEmpty(strings.TrimSpace(in.Error), "aborted"),
+			})
+		case RunStatusFailed:
+			s.hub.Publish(convID, EventRunFailed, map[string]any{
+				"run_id": run.ID,
+				"error":  defaultIfEmpty(strings.TrimSpace(in.Error), "failed"),
+			})
+		}
+	}
+
+	return CompleteExternalRunResult{
+		Run:          updatedRun,
+		Message:      agentMsg,
+		Deduplicated: deduplicated,
+	}, nil
+}
+
+func (s *Service) isElectronLocalAllowedInLocalOnly(engine, billingMode, nodeSlug string) bool {
+	if billingMode == BillingModeLocalFree {
+		return true
+	}
+	if reg, ok := s.runner.(*RunnerRegistry); ok && reg != nil {
+		if reg.remoteNodeSupportsLocalOnly(nodeSlug, engine, billingMode) {
+			return true
+		}
+	}
+	return false
+}
+
+func extractLeaseEpoch(runnerMeta json.RawMessage) int64 {
+	if len(runnerMeta) == 0 {
+		return 1
+	}
+	var meta map[string]any
+	if err := json.Unmarshal(runnerMeta, &meta); err != nil || meta == nil {
+		return 1
+	}
+	switch v := meta["lease_epoch"].(type) {
+	case float64:
+		if int64(v) > 0 {
+			return int64(v)
+		}
+	case int64:
+		if v > 0 {
+			return v
+		}
+	case json.Number:
+		if n, err := v.Int64(); err == nil && n > 0 {
+			return n
+		}
+	}
+	return 1
+}
+
+func mergeRunnerMeta(existing, incoming json.RawMessage, leaseEpoch int64, phase string) (json.RawMessage, error) {
+	merged := make(map[string]any)
+	if len(existing) > 0 {
+		_ = json.Unmarshal(existing, &merged)
+	}
+	if len(incoming) > 0 && strings.TrimSpace(string(incoming)) != "null" {
+		var patch map[string]any
+		if err := json.Unmarshal(incoming, &patch); err != nil {
+			return nil, fmt.Errorf("%w: runner_meta must be a JSON object", ErrInvalid)
+		}
+		for k, v := range patch {
+			merged[k] = v
+		}
+	}
+	// Never allow external sync payloads to overwrite or drop the active lease_epoch.
+	merged["lease_epoch"] = leaseEpoch
+	merged["last_sync_phase"] = phase
+	merged["last_sync_at"] = time.Now().UTC().Format(time.RFC3339Nano)
+	return FormatJSON(merged), nil
+}
+
+func (s *Service) executeRun(runCtx context.Context, active *activeRun, req RunRequest, agentParticipantID string) {
+	defer func() {
+		s.mu.Lock()
+		delete(s.activeRuns, active.runID)
+		s.mu.Unlock()
+
+		active.cancel()
+		active.lease.Release()
+		close(active.done)
+	}()
+
+	dbTimeout := 5 * time.Second
+	updateStatus := func(status, errMsg string) {
+		uCtx, cancel := context.WithTimeout(context.Background(), dbTimeout)
+		defer cancel()
+		_ = s.store.UpdateRunStatus(uCtx, active.runID, status, errMsg)
+	}
+
+	// Check if aborted before starting.
+	if active.aborted.Load() || runCtx.Err() != nil {
+		updateStatus(RunStatusAborted, "aborted")
+		s.hub.Publish(active.convID, EventRunAborted, map[string]any{
+			"run_id": active.runID,
+			"reason": "aborted",
+		})
+		return
+	}
+
+	updateStatus(RunStatusRunning, "")
+	s.hub.Publish(active.convID, EventRunStarted, map[string]any{
+		"run_id":          active.runID,
+		"conversation_id": active.convID,
+		"engine":          req.Run.Engine,
+		"model_alias":     req.ModelAlias,
+		"mode":            req.Mode,
+	})
+
+	var streamedText strings.Builder
+	emit := func(ev RunEvent) {
+		if ev.Type == RunEventTextDelta && ev.Delta != "" {
+			streamedText.WriteString(ev.Delta)
+		}
+		evType := string(ev.Type)
+		if evType == "" {
+			evType = EventStatus
+		}
+		s.hub.Publish(active.convID, evType, map[string]any{
+			"run_id":       active.runID,
+			"delta":        ev.Delta,
+			"tool_call_id": ev.ToolCallID,
+			"tool_name":    ev.ToolName,
+			"payload":      ev.Payload,
+		})
+	}
+
+	var (
+		res RunResult
+		err error
+	)
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				err = fmt.Errorf("agent runner panic: %v", r)
+			}
+		}()
+		res, err = s.runner.Run(runCtx, req, emit)
+	}()
+
+	// Determine terminal outcome: aborted vs failed vs completed.
+	if active.aborted.Load() || errors.Is(err, context.Canceled) || runCtx.Err() != nil {
+		updateStatus(RunStatusAborted, "aborted")
+		if partial := streamedText.String(); partial != "" {
+			pCtx, cancel := context.WithTimeout(context.Background(), dbTimeout)
+			msg, mErr := s.store.AppendMessage(pCtx, AppendMessageInput{
+				ConversationID:      active.convID,
+				Direction:           DirectionInternal,
+				SenderParticipantID: agentParticipantID,
+				SenderType:          SenderAgent,
+				MessageKind:         MessageKindText,
+				ContentMD:           partial,
+				RunID:               active.runID,
+				Status:              MessageStatusFailed,
+				Error:               "aborted",
+			})
+			cancel()
+			if mErr == nil {
+				s.hub.Publish(active.convID, EventMessageCreated, msg)
+			}
+		}
+		s.hub.Publish(active.convID, EventRunAborted, map[string]any{
+			"run_id": active.runID,
+			"reason": "aborted",
+		})
+		return
+	}
+
+	if err != nil {
+		errMsg := err.Error()
+		updateStatus(RunStatusFailed, errMsg)
+		pCtx, cancel := context.WithTimeout(context.Background(), dbTimeout)
+		msg, mErr := s.store.AppendMessage(pCtx, AppendMessageInput{
+			ConversationID:      active.convID,
+			Direction:           DirectionInternal,
+			SenderParticipantID: agentParticipantID,
+			SenderType:          SenderAgent,
+			MessageKind:         MessageKindText,
+			ContentMD:           streamedText.String(),
+			RunID:               active.runID,
+			Status:              MessageStatusFailed,
+			Error:               errMsg,
+		})
+		cancel()
+		if mErr == nil {
+			s.hub.Publish(active.convID, EventMessageCreated, msg)
+		}
+		s.hub.Publish(active.convID, EventRunFailed, map[string]any{
+			"run_id": active.runID,
+			"error":  errMsg,
+		})
+		return
+	}
+
+	// Normal completion: append terminal assistant message (append-only) and mark run completed.
+	finalContent := res.ContentMD
+	if finalContent == "" {
+		finalContent = streamedText.String()
+	}
+
+	pCtx, cancel := context.WithTimeout(context.Background(), dbTimeout)
+	agentMsg, appendErr := s.store.AppendMessage(pCtx, AppendMessageInput{
+		ConversationID:      active.convID,
+		Direction:           DirectionInternal,
+		SenderParticipantID: agentParticipantID,
+		SenderType:          SenderAgent,
+		MessageKind:         MessageKindText,
+		ContentMD:           finalContent,
+		ContentJSON:         res.ContentJSON,
+		ToolMeta:            res.ToolMeta,
+		Citations:           res.Citations,
+		TokenUsage:          res.TokenUsage,
+		RunID:               active.runID,
+		Status:              MessageStatusComplete,
+	})
+	cancel()
+	if appendErr != nil {
+		updateStatus(RunStatusFailed, fmt.Sprintf("append terminal message: %v", appendErr))
+		s.hub.Publish(active.convID, EventRunFailed, map[string]any{
+			"run_id": active.runID,
+			"error":  appendErr.Error(),
+		})
+		return
+	}
+
+	updateStatus(RunStatusCompleted, "")
+	if shouldAutoSummarize(req.Conversation.Policy) {
+		summaryText := strings.TrimSpace(res.SummaryText)
+		if summaryText == "" {
+			summaryText = buildDeterministicSummary(req.Conversation.SummaryText, req.UserMessage.ContentMD, finalContent)
+		}
+		if summaryText != "" {
+			sCtx, sCancel := context.WithTimeout(context.Background(), dbTimeout)
+			_ = s.store.UpdateConversationSummary(sCtx, active.convID, summaryText)
+			sCancel()
+		}
+	}
+	s.hub.Publish(active.convID, EventMessageCreated, agentMsg)
+	s.hub.Publish(active.convID, EventRunCompleted, map[string]any{
+		"run_id":     active.runID,
+		"message_id": agentMsg.ID,
+		"seq":        agentMsg.Seq,
+	})
+}
+
+func shouldAutoSummarize(policyRaw json.RawMessage) bool {
+	if len(policyRaw) == 0 {
+		return true
+	}
+	var p struct {
+		AutoSummary *bool `json:"auto_summary"`
+	}
+	if json.Unmarshal(policyRaw, &p) == nil && p.AutoSummary != nil {
+		return *p.AutoSummary
+	}
+	return true
+}
+
+func buildDeterministicSummary(prevSummary, userMsg, assistantMsg string) string {
+	cleanLine := func(s string, maxRunes int) string {
+		s = strings.TrimSpace(strings.Join(strings.Fields(s), " "))
+		runes := []rune(s)
+		if len(runes) <= maxRunes {
+			return s
+		}
+		return string(runes[:maxRunes]) + "…"
+	}
+	q := cleanLine(userMsg, 120)
+	a := cleanLine(assistantMsg, 220)
+	if q == "" && a == "" {
+		return strings.TrimSpace(prevSummary)
+	}
+	if a == "" {
+		return q
+	}
+	if q == "" {
+		return a
+	}
+	return fmt.Sprintf("Q: %s | A: %s", q, a)
+}
+
+// AbortConversation cancels all active runs belonging to convID and guarantees their
+// persisted status becomes `aborted` within <= 3 seconds.
+func (s *Service) AbortConversation(ctx context.Context, convID string) error {
+	convID = strings.TrimSpace(convID)
+	if convID == "" {
+		return fmt.Errorf("%w: conversation_id is required", ErrInvalid)
+	}
+
+	s.mu.Lock()
+	var matched []*activeRun
+	for _, a := range s.activeRuns {
+		if a.convID == convID {
+			a.aborted.Store(true)
+			matched = append(matched, a)
+		}
+	}
+	s.mu.Unlock()
+
+	for _, a := range matched {
+		a.cancel()
+	}
+
+	s.waitRuns(ctx, matched)
+
+	// Force-sync any remaining queued/running/waiting_approval DB rows to aborted.
+	dbCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	abortedIDs, err := s.store.AbortActiveRunsByConversation(dbCtx, convID, "aborted")
+	if err != nil {
+		return err
+	}
+	for _, id := range abortedIDs {
+		s.hub.Publish(convID, EventRunAborted, map[string]any{
+			"run_id": id,
+			"reason": "aborted",
+		})
+	}
+	return nil
+}
+
+// KillSwitchAll is the global one-click Kill Switch: cancels every active run context
+// for orgID (or across all organizations when orgID is empty), waits boundedly for cleanup,
+// and ensures all active agent_runs reach `aborted` in PostgreSQL within <= 3 seconds.
+func (s *Service) KillSwitchAll(ctx context.Context, orgID string) (KillSwitchResult, error) {
+	started := time.Now()
+	orgID = strings.TrimSpace(orgID)
+
+	s.mu.Lock()
+	var matched []*activeRun
+	for _, a := range s.activeRuns {
+		if orgID == "" || a.orgID == orgID {
+			a.aborted.Store(true)
+			matched = append(matched, a)
+		}
+	}
+	s.mu.Unlock()
+
+	abortedSet := make(map[string]struct{}, len(matched))
+	convSet := make(map[string]struct{}, len(matched))
+	for _, a := range matched {
+		abortedSet[a.runID] = struct{}{}
+		convSet[a.convID] = struct{}{}
+		a.cancel()
+	}
+
+	s.waitRuns(ctx, matched)
+
+	// Guarantee DB convergence to aborted within SLA (also catches queued/remote-node runs).
+	dbCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	dbAborted, err := s.store.AbortActiveRunsByOrg(dbCtx, orgID, "kill_switch")
+	if err != nil {
+		return KillSwitchResult{
+			OrgID:     orgID,
+			ElapsedMs: time.Since(started).Milliseconds(),
+		}, err
+	}
+	for _, ref := range dbAborted {
+		abortedSet[ref.RunID] = struct{}{}
+		convSet[ref.ConversationID] = struct{}{}
+	}
+
+	abortedIDs := make([]string, 0, len(abortedSet))
+	for id := range abortedSet {
+		abortedIDs = append(abortedIDs, id)
+	}
+	for convID := range convSet {
+		s.hub.Publish(convID, EventKillSwitch, map[string]any{
+			"org_id": orgID,
+			"reason": "kill_switch",
+		})
+	}
+
+	return KillSwitchResult{
+		OrgID:         orgID,
+		AbortedCount:  len(abortedIDs),
+		AbortedRunIDs: abortedIDs,
+		ElapsedMs:     time.Since(started).Milliseconds(),
+	}, nil
+}
+
+// Close aborts all active in-process runs during graceful daemon shutdown.
+func (s *Service) Close(ctx context.Context) error {
+	_, err := s.KillSwitchAll(ctx, "")
+	return err
+}
+
+func (s *Service) waitRuns(ctx context.Context, runs []*activeRun) {
+	if len(runs) == 0 {
+		return
+	}
+	wait := s.killSwitchWait
+	if wait <= 0 {
+		wait = DefaultKillSwitchWait
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+
+	for _, a := range runs {
+		select {
+		case <-a.done:
+		case <-timer.C:
+			// Release lease defensively if a non-cooperative runner missed the deadline;
+			// Lease.Release is sync.Once-idempotent.
+			a.lease.Release()
+			return
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+// FormatJSON is a small helper to encode arbitrary payloads as json.RawMessage.
+func FormatJSON(v any) json.RawMessage {
+	if v == nil {
+		return nil
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil
+	}
+	return b
+}

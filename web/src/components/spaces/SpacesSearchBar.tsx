@@ -1,0 +1,360 @@
+import { CircleDot, Code2, ExternalLink, FileText, Mic, Search, Table2, X } from "lucide-react";
+import { useMemo, useState } from "react";
+
+import { api } from "@/api";
+import { ToneSourcesBar, type ToneCitationSource } from "@/components/tone/sources-bar";
+import { ToneAlert } from "@/components/ui/alert";
+import { ToneBadge } from "@/components/ui/badge";
+import { ToneButton } from "@/components/ui/button";
+import { ToneEmptyState } from "@/components/ui/empty-state";
+import { TONE_ICON_STROKE } from "@/components/ui/icons";
+import { ToneInput } from "@/components/ui/input";
+import { ToneInputGroup, ToneInputGroupAddon } from "@/components/ui/input-group";
+import { ToneTabs, type ToneTabItem } from "@/components/ui/tabs";
+import { useI18n } from "@/lib/i18n";
+import { useDataT } from "@/lib/api-data";
+import { type FdbNavigateHandler, buildFdbUri } from "@/lib/navigation";
+import { shouldIgnoreEnterForIME } from "@/lib/tables-ux";
+import type { SearchHit } from "@/types";
+import {
+  formatHitAnchorUri,
+  parseRelPathFromHit,
+  resolveHitSourceKind,
+  sourceKindLabelKey,
+  sourceKindTone,
+} from "./space-utils";
+
+type SearchSourceFilter = "all" | "file" | "code" | "issue" | "meeting" | "table";
+
+interface SpacesSearchBarProps {
+  spaceSlug: string;
+  onOpenFileRelPath: (relPath: string) => void;
+  onNavigateUri?: FdbNavigateHandler;
+}
+
+export function SpacesSearchBar({
+  spaceSlug,
+  onOpenFileRelPath,
+  onNavigateUri,
+}: SpacesSearchBarProps) {
+  const { toneLocale, t } = useI18n();
+  const td = useDataT();
+
+  const [query, setQuery] = useState("");
+  const [searching, setSearching] = useState(false);
+  const [results, setResults] = useState<SearchHit[] | null>(null);
+  const [filter, setFilter] = useState<SearchSourceFilter>("all");
+  const [error, setError] = useState<string | null>(null);
+
+  const filterTabItems = useMemo<ReadonlyArray<ToneTabItem<SearchSourceFilter>>>(
+    () => [
+      { value: "all", label: t("vault.sourceFilter.all") },
+      { value: "file", label: t("vault.sourceKind.file") },
+      { value: "code", label: t("vault.sourceKind.code") },
+      { value: "issue", label: t("vault.sourceKind.issue") },
+      { value: "meeting", label: t("vault.sourceKind.meeting") },
+      { value: "table", label: t("nav.tables") },
+    ],
+    [t],
+  );
+
+  const filtered = useMemo(() => {
+    if (!results) return null;
+    if (filter === "all") return results;
+    return results.filter((hit) => resolveHitSourceKind(hit) === filter);
+  }, [filter, results]);
+
+  const citationSources = useMemo<ReadonlyArray<ToneCitationSource>>(() => {
+    if (!filtered || filtered.length === 0) return [];
+    return filtered.map((hit, idx) => {
+      const sourceKind = resolveHitSourceKind(hit);
+      const targetPath = parseRelPathFromHit(hit);
+      const anchorUri = formatHitAnchorUri(hit);
+      return {
+        id: hit.id ?? hit.chunk_id ?? `${hit.source_uri ?? "hit"}-${idx}`,
+        index: idx + 1,
+        title: hit.title || targetPath || hit.source_uri || `#${idx + 1}`,
+        domain: t(sourceKindLabelKey(sourceKind)),
+        url: anchorUri || undefined,
+        excerpt: (hit.snippet || hit.content || anchorUri || "").trim(),
+        confidence:
+          typeof hit.score === "number" && Number.isFinite(hit.score) && hit.score <= 1
+            ? hit.score
+            : undefined,
+      };
+    });
+  }, [filtered, t]);
+
+  async function runSearch() {
+    const q = query.trim();
+    if (!q || searching) return;
+    setSearching(true);
+    setError(null);
+    try {
+      const hits = await api.searchSpaceKB(spaceSlug, q, 12);
+      setResults(hits);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("vault.searchFailed"));
+      setResults([]);
+    } finally {
+      setSearching(false);
+    }
+  }
+
+  function clearSearch() {
+    setQuery("");
+    setResults(null);
+    setError(null);
+    setFilter("all");
+  }
+
+  function handleOpenHit(hit: SearchHit) {
+    const kind = resolveHitSourceKind(hit);
+    const targetPath = parseRelPathFromHit(hit);
+    if (kind === "file" && targetPath) {
+      onOpenFileRelPath(targetPath);
+      return;
+    }
+    const anchorUri = formatHitAnchorUri(hit);
+    if (onNavigateUri && anchorUri.startsWith("fdb://")) {
+      onNavigateUri(anchorUri);
+      return;
+    }
+    if (onNavigateUri && targetPath) {
+      onNavigateUri(buildFdbUri({ spaceSlug, kind: "file", target: targetPath }));
+      return;
+    }
+    if (targetPath) {
+      onOpenFileRelPath(targetPath);
+    }
+  }
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+        <ToneInputGroup size="sm" className="min-w-0 flex-1">
+          <ToneInputGroupAddon align="inline-start">
+            <Search className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+          </ToneInputGroupAddon>
+          <ToneInput
+            size="sm"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !shouldIgnoreEnterForIME(e, false)) {
+                e.preventDefault();
+                void runSearch();
+              } else if (e.key === "Escape" && (results !== null || query)) {
+                clearSearch();
+              }
+            }}
+            placeholder={t("vault.searchPlaceholder")}
+            aria-label={t("vault.searchPlaceholder")}
+          />
+          {(query || results !== null) && (
+            <ToneInputGroupAddon align="inline-end" className="bg-transparent px-1">
+              <ToneButton
+                variant="ghost"
+                size="icon-sm"
+                onClick={clearSearch}
+                aria-label={t("vault.clearSearch")}
+                className="h-6 w-6"
+              >
+                <X className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+              </ToneButton>
+            </ToneInputGroupAddon>
+          )}
+        </ToneInputGroup>
+        <div className="flex shrink-0 items-center gap-2">
+          <ToneButton
+            variant="secondary"
+            size="sm"
+            loading={searching}
+            disabled={!query.trim()}
+            onClick={() => void runSearch()}
+          >
+            <Search className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+            {searching ? t("vault.searching") : t("vault.searchAction")}
+          </ToneButton>
+        </div>
+      </div>
+
+      {error && (
+        <ToneAlert
+          tone="destructive"
+          dismissible
+          onDismiss={() => setError(null)}
+          action={
+            <ToneButton
+              variant="secondary"
+              size="xs"
+              loading={searching}
+              onClick={() => void runSearch()}
+            >
+              {t("vault.searchAction")}
+            </ToneButton>
+          }
+        >
+          {error}
+        </ToneAlert>
+      )}
+
+      {results !== null && (
+        <div className="space-y-2.5">
+          {citationSources.length > 0 && (
+            <ToneSourcesBar
+              sources={citationSources}
+              locale={toneLocale}
+              onSelectSource={(src) => {
+                const hit = filtered?.[src.index - 1];
+                if (hit) handleOpenHit(hit);
+              }}
+            />
+          )}
+
+          <div className="space-y-3 rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="tone-tabular text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
+                {t("vault.searchResultsTitle", {
+                  count: filtered?.length ?? results.length,
+                })}
+              </span>
+              <ToneTabs
+                aria-label={t("vault.sourceFilter.all")}
+                size="sm"
+                items={filterTabItems}
+                value={filter}
+                onChange={setFilter}
+                locale={toneLocale}
+              />
+            </div>
+
+            {!filtered || filtered.length === 0 ? (
+              <ToneEmptyState compact illustration="search" title={t("vault.searchEmpty")} />
+            ) : (
+              <div className="divide-y divide-[var(--tone-border-subtle)] border-t border-[var(--tone-border-subtle)]">
+                {filtered.map((hit, idx) => {
+                  const targetPath = parseRelPathFromHit(hit);
+                  const sourceKind = resolveHitSourceKind(hit);
+                  const anchorUri = formatHitAnchorUri(hit);
+                  const snippet = (hit.snippet || hit.content || "").trim();
+                  const scoreText =
+                    typeof hit.score === "number" && Number.isFinite(hit.score)
+                      ? hit.score <= 1
+                        ? `${Math.round(hit.score * 100)}%`
+                        : hit.score.toFixed(2)
+                      : null;
+                  const canOpen = Boolean(
+                    (sourceKind === "file" && targetPath) ||
+                    (onNavigateUri && (anchorUri.startsWith("fdb://") || targetPath)),
+                  );
+
+                  return (
+                    <div
+                      key={hit.id ?? hit.chunk_id ?? `${hit.source_uri}-${idx}`}
+                      className="flex flex-col gap-2 py-3 sm:flex-row sm:items-start sm:justify-between"
+                    >
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <ToneBadge
+                            tone={sourceKindTone(sourceKind)}
+                            icon={
+                              sourceKind === "code" ? (
+                                <Code2
+                                  className="h-3 w-3"
+                                  strokeWidth={TONE_ICON_STROKE}
+                                  absoluteStrokeWidth
+                                />
+                              ) : sourceKind === "issue" ? (
+                                <CircleDot
+                                  className="h-3 w-3"
+                                  strokeWidth={TONE_ICON_STROKE}
+                                  absoluteStrokeWidth
+                                />
+                              ) : sourceKind === "meeting" ? (
+                                <Mic
+                                  className="h-3 w-3"
+                                  strokeWidth={TONE_ICON_STROKE}
+                                  absoluteStrokeWidth
+                                />
+                              ) : sourceKind === "table" ? (
+                                <Table2
+                                  className="h-3 w-3"
+                                  strokeWidth={TONE_ICON_STROKE}
+                                  absoluteStrokeWidth
+                                />
+                              ) : (
+                                <FileText
+                                  className="h-3 w-3"
+                                  strokeWidth={TONE_ICON_STROKE}
+                                  absoluteStrokeWidth
+                                />
+                              )
+                            }
+                          >
+                            {t(sourceKindLabelKey(sourceKind))}
+                          </ToneBadge>
+
+                          {canOpen ? (
+                            <ToneButton
+                              variant="link"
+                              size="xs"
+                              onClick={() => handleOpenHit(hit)}
+                              className="h-auto min-w-0 justify-start truncate px-0 py-0 text-left text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]"
+                            >
+                              <span className="truncate">
+                                {hit.title || targetPath || hit.source_uri}
+                              </span>
+                            </ToneButton>
+                          ) : (
+                            <span className="truncate text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
+                              {hit.title || targetPath || hit.source_uri}
+                            </span>
+                          )}
+
+                          {scoreText && (
+                            <span className="tone-tabular font-sans text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                              {scoreText}
+                            </span>
+                          )}
+                        </div>
+
+                        {snippet && (
+                          <p className="tn-prose-cjk line-clamp-2 text-[length:var(--tone-text-caption)] leading-relaxed text-[var(--tone-ink-secondary)]">
+                            {snippet}
+                          </p>
+                        )}
+
+                        {anchorUri && (
+                          <div className="truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-faint)]">
+                            {anchorUri}
+                          </div>
+                        )}
+                      </div>
+
+                      {canOpen && (
+                        <ToneButton
+                          variant="secondary"
+                          size="xs"
+                          className="shrink-0"
+                          onClick={() => handleOpenHit(hit)}
+                        >
+                          <ExternalLink
+                            className="h-3 w-3"
+                            strokeWidth={TONE_ICON_STROKE}
+                            absoluteStrokeWidth
+                          />
+                          {td("vault.ext.openResult")}
+                        </ToneButton>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

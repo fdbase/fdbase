@@ -1,0 +1,320 @@
+/* ==========================================================================
+ * FDBase Intelligence Fabric — Precision SVG Micro-Motion Library
+ * - Pure GPU-composited keyframes (transform, opacity, stroke-dashoffset)
+ * - Strict Light/Dark parity via Tone UI semantic tokens
+ * - Complete prefers-reduced-motion & data-tone-motion="instant" fallback
+ * ========================================================================== */
+
+@keyframes fabric-turbine-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes fabric-beam-flow {
+  from {
+    stroke-dashoffset: 32;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes fabric-beam-flow-reverse {
+  from {
+    stroke-dashoffset: 0;
+  }
+  to {
+    stroke-dashoffset: 32;
+  }
+}
+
+@keyframes fabric-scan-sweep {
+  0% {
+    transform: translateX(-38%);
+    opacity: 0.4;
+  }
+  50% {
+    transform: translateX(38%);
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(-38%);
+    opacity: 0.4;
+  }
+}
+
+@keyframes fabric-pulse-ring {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.56;
+  }
+  70% {
+    transform: scale(1.24);
+    opacity: 0.08;
+  }
+  100% {
+    transform: scale(1.28);
+    opacity: 0;
+  }
+}
+
+@keyframes fabric-spark-dot {
+  0%,
+  100% {
+    transform: scale(0.84);
+    opacity: 0.55;
+  }
+  50% {
+    transform: scale(1.18);
+    opacity: 1;
+  }
+}
+
+@keyframes fabric-radar-sweep {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes fabric-matrix-breathe {
+  0%,
+  100% {
+    transform: scale(0.88);
+    opacity: 0.34;
+  }
+  50% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes fabric-signal-breathe {
+  0%,
+  100% {
+    opacity: 0.72;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes fabric-idle-glide {
+  0% {
+    transform: translateX(-44%);
+    opacity: 0;
+  }
+  18% {
+    opacity: 0.75;
+  }
+  82% {
+    opacity: 0.75;
+  }
+  100% {
+    transform: translateX(44%);
+    opacity: 0;
+  }
+}
+
+@keyframes fabric-fault-pulse {
+  0%,
+  100% {
+    opacity: 0.48;
+    transform: scale(0.94);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.06);
+  }
+}
+
+/* ---------- Reusable Precision Motion Utility Classes ---------- */
+
+.fabric-origin-center {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.fabric-turbine-running {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: fabric-turbine-spin 8s linear infinite;
+  will-change: transform;
+}
+
+.fabric-turbine-active {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: fabric-turbine-spin 1.6s linear infinite;
+  will-change: transform;
+}
+
+.fabric-beam-flow {
+  animation: fabric-beam-flow 1.35s linear infinite;
+}
+
+.fabric-beam-flow-slow {
+  animation: fabric-beam-flow 2.4s linear infinite;
+}
+
+.fabric-beam-flow-reverse {
+  animation: fabric-beam-flow-reverse 1.25s linear infinite;
+}
+
+.fabric-scan-sweep {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: fabric-scan-sweep 1.45s var(--tone-ease-in-out, cubic-bezier(0.77, 0, 0.175, 1))
+    infinite;
+  will-change: transform, opacity;
+}
+
+.fabric-idle-glide {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: fabric-idle-glide 3.4s var(--tone-ease-in-out, cubic-bezier(0.77, 0, 0.175, 1))
+    infinite;
+  will-change: transform, opacity;
+}
+
+.fabric-pulse-ring {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: fabric-pulse-ring 2.3s var(--tone-ease-out, cubic-bezier(0.23, 1, 0.32, 1)) infinite;
+  will-change: transform, opacity;
+}
+
+.fabric-pulse-ring-fast {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: fabric-pulse-ring 1.25s var(--tone-ease-out, cubic-bezier(0.23, 1, 0.32, 1)) infinite;
+  will-change: transform, opacity;
+}
+
+.fabric-spark-dot {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: fabric-spark-dot 1.9s var(--tone-ease-in-out, cubic-bezier(0.77, 0, 0.175, 1)) infinite;
+  will-change: transform, opacity;
+}
+
+.fabric-radar-sweep {
+  transform-box: view-box;
+  transform-origin: 50% 50%;
+  animation: fabric-radar-sweep 4.6s linear infinite;
+  will-change: transform;
+}
+
+.fabric-radar-sweep-fast {
+  transform-box: view-box;
+  transform-origin: 50% 50%;
+  animation: fabric-radar-sweep 1.2s linear infinite;
+  will-change: transform;
+}
+
+.fabric-matrix-breathe {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: fabric-matrix-breathe 1.35s var(--tone-ease-in-out, cubic-bezier(0.77, 0, 0.175, 1))
+    infinite;
+  will-change: transform, opacity;
+}
+
+.fabric-signal-breathe {
+  animation: fabric-signal-breathe 2.6s var(--tone-ease-in-out, cubic-bezier(0.77, 0, 0.175, 1))
+    infinite;
+}
+
+.fabric-fault-pulse {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: fabric-fault-pulse 1.8s var(--tone-ease-in-out, cubic-bezier(0.77, 0, 0.175, 1))
+    infinite;
+}
+
+.fabric-cell-transition {
+  transition-property: background-color, border-color, opacity, transform;
+  transition-duration: var(--tone-dur-control, 160ms);
+  transition-timing-function: var(--tone-ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+/* ---------- Reduced Motion & Instant Motion Static Fallbacks ---------- */
+
+@media (prefers-reduced-motion: reduce) {
+  .fabric-turbine-running,
+  .fabric-turbine-active,
+  .fabric-beam-flow,
+  .fabric-beam-flow-slow,
+  .fabric-beam-flow-reverse,
+  .fabric-scan-sweep,
+  .fabric-idle-glide,
+  .fabric-pulse-ring,
+  .fabric-pulse-ring-fast,
+  .fabric-spark-dot,
+  .fabric-radar-sweep,
+  .fabric-radar-sweep-fast,
+  .fabric-matrix-breathe,
+  .fabric-signal-breathe,
+  .fabric-fault-pulse {
+    animation: none;
+    will-change: auto;
+  }
+
+  .fabric-pulse-ring,
+  .fabric-pulse-ring-fast {
+    opacity: 0.38;
+    transform: scale(1.06);
+  }
+
+  .fabric-scan-sweep,
+  .fabric-idle-glide {
+    opacity: 0.72;
+    transform: none;
+  }
+
+  .fabric-cell-transition {
+    transition-duration: 0ms;
+  }
+}
+
+:where([data-tone-motion="instant"])
+  :where(
+    .fabric-turbine-running,
+    .fabric-turbine-active,
+    .fabric-beam-flow,
+    .fabric-beam-flow-slow,
+    .fabric-beam-flow-reverse,
+    .fabric-scan-sweep,
+    .fabric-idle-glide,
+    .fabric-pulse-ring,
+    .fabric-pulse-ring-fast,
+    .fabric-spark-dot,
+    .fabric-radar-sweep,
+    .fabric-radar-sweep-fast,
+    .fabric-matrix-breathe,
+    .fabric-signal-breathe,
+    .fabric-fault-pulse
+  ) {
+  animation: none;
+  will-change: auto;
+}
+
+:where([data-tone-motion="instant"]) :where(.fabric-pulse-ring, .fabric-pulse-ring-fast) {
+  opacity: 0.38;
+  transform: scale(1.06);
+}
+
+:where([data-tone-motion="instant"]) :where(.fabric-scan-sweep, .fabric-idle-glide) {
+  opacity: 0.72;
+  transform: none;
+}
+
+:where([data-tone-motion="instant"]) .fabric-cell-transition {
+  transition-duration: 0ms;
+}

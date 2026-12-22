@@ -1,0 +1,209 @@
+package kb
+
+import (
+	"errors"
+	"time"
+)
+
+const (
+	// DefaultPartSizeBytes is the default 5 MiB chunk size for resumable uploads
+	// (bypasses Nginx 1MB defaults and survives flaky mobile/LAN networks).
+	DefaultPartSizeBytes int64 = 5 * 1024 * 1024
+
+	// DefaultDiskWarnPercent triggers an administrator warning when host disk usage reaches 85%.
+	DefaultDiskWarnPercent float64 = 85.0
+
+	// DefaultDiskBlockPercent rejects new uploads at >= 95% disk usage to keep PostgreSQL WAL alive.
+	DefaultDiskBlockPercent float64 = 95.0
+
+	// ExcelUnzipSizeLimit caps total uncompressed xlsx archive size (256 MiB) against ZIP bombs.
+	ExcelUnzipSizeLimit int64 = 256 << 20
+
+	// ExcelUnzipXMLSizeLimit caps individual worksheet XML size (16 MiB) against XML bombs.
+	ExcelUnzipXMLSizeLimit int64 = 16 << 20
+
+	// DefaultSheetPreviewLimit is the default page size for PreviewSheet.
+	DefaultSheetPreviewLimit = 100
+
+	// MaxSheetPreviewLimit caps a single PreviewSheet page to bound response payload size.
+	MaxSheetPreviewLimit = 1000
+
+	// DefaultSearchTopK is the default result limit for hybrid/FTS search.
+	DefaultSearchTopK = 20
+
+	// MaxSearchTopK is the maximum result limit for hybrid/FTS search.
+	MaxSearchTopK = 100
+
+	// DefaultCandidateLimit is the per-branch CTE LIMIT before RRF fusion.
+	DefaultCandidateLimit = 40
+
+	// DefaultRRFK is the standard Reciprocal Rank Fusion smoothing constant.
+	DefaultRRFK = 60
+
+	// DefaultHNSWEfSearch is the default pgvector HNSW ef_search session parameter.
+	DefaultHNSWEfSearch = 64
+
+	// SourceProviderVFS is the polymorphic source_provider value for Space VFS files.
+	SourceProviderVFS = "vfs"
+
+	// SourceKindFile is the polymorphic source_kind value for Space VFS files.
+	SourceKindFile = "file"
+)
+
+var (
+	ErrDiskFull           = errors.New("kb: host disk usage exceeded 95% watermark")
+	ErrQuotaExceeded      = errors.New("kb: space storage quota exceeded")
+	ErrSpaceNotFound      = errors.New("kb: space not found")
+	ErrFileNotFound       = errors.New("kb: file not found")
+	ErrPathConflict       = errors.New("kb: an active file already exists at this path")
+	ErrUploadNotFound     = errors.New("kb: upload session not found")
+	ErrUploadIncomplete   = errors.New("kb: upload session is missing required parts")
+	ErrUploadSizeMismatch = errors.New("kb: merged upload size does not match declared total size")
+	ErrPartTooLarge       = errors.New("kb: uploaded part exceeds part size limit")
+	ErrInvalidPath        = errors.New("kb: invalid relative path")
+	ErrInvalidSpaceSlug   = errors.New("kb: invalid space slug")
+	ErrInvalidPartIndex   = errors.New("kb: invalid part index")
+	ErrSheetNotFound      = errors.New("kb: worksheet not found")
+	ErrUnsupportedFormat  = errors.New("kb: unsupported file format")
+	ErrInvalidInput       = errors.New("kb: invalid input")
+	ErrDatabaseRequired   = errors.New("kb: postgresql pool is required")
+)
+
+// DiskWatermark reports host filesystem utilization for disk self-protection (85% warn / 95% block).
+type DiskWatermark struct {
+	Path        string  `json:"path"`
+	TotalBytes  uint64  `json:"total_bytes"`
+	FreeBytes   uint64  `json:"free_bytes"`
+	AvailBytes  uint64  `json:"avail_bytes"`
+	UsedBytes   uint64  `json:"used_bytes"`
+	UsedPercent float64 `json:"used_percent"`
+	Warning     bool    `json:"warning"`
+	Blocked     bool    `json:"blocked"`
+	Status      string  `json:"status"` // ok | warning | blocked
+}
+
+// SpaceFile represents a persisted metadata record in space_files.
+type SpaceFile struct {
+	ID                  string     `json:"id"`
+	SpaceID             string     `json:"space_id"`
+	SpaceSlug           string     `json:"space_slug"`
+	RelPath             string     `json:"rel_path"`
+	SizeBytes           int64      `json:"size_bytes"`
+	MimeType            string     `json:"mime_type"`
+	SHA256              string     `json:"sha256"`
+	VersionNo           int        `json:"version_no,omitempty"`
+	RefineryTier        string     `json:"refinery_tier"`
+	RefineryStatus      string     `json:"refinery_status"`
+	RefineryCacheSHA256 string     `json:"refinery_cache_sha256,omitempty"`
+	RefinedAt           *time.Time `json:"refined_at,omitempty"`
+	UpdatedBy           string     `json:"updated_by,omitempty"`
+	UpdatedAt           time.Time  `json:"updated_at"`
+	CreatedAt           time.Time  `json:"created_at"`
+	DeletedAt           *time.Time `json:"deleted_at,omitempty"`
+	DiskWarning         bool       `json:"disk_warning,omitempty"`
+}
+
+// FileEntry describes a directory child returned by ListFiles.
+type FileEntry struct {
+	Name      string    `json:"name"`
+	RelPath   string    `json:"rel_path"`
+	IsDir     bool      `json:"is_dir"`
+	SizeBytes int64     `json:"size_bytes"`
+	MimeType  string    `json:"mime_type"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// UploadedPart records one completed chunk of a resumable upload session.
+type UploadedPart struct {
+	PartIndex  int       `json:"part_index"`
+	SizeBytes  int64     `json:"size_bytes"`
+	SHA256     string    `json:"sha256"`
+	UploadedAt time.Time `json:"uploaded_at"`
+}
+
+// UploadSession tracks a 5MB-chunked resumable upload persisted under <dataDir>/runtime/uploads/<id>.
+type UploadSession struct {
+	UploadID      string               `json:"upload_id"`
+	SpaceID       string               `json:"space_id,omitempty"`
+	SpaceSlug     string               `json:"space_slug"`
+	RelPath       string               `json:"rel_path"`
+	TotalSize     int64                `json:"total_size"`
+	PartSizeBytes int64                `json:"part_size_bytes"`
+	TotalParts    int                  `json:"total_parts"`
+	MimeType      string               `json:"mime_type"`
+	Parts         map[int]UploadedPart `json:"parts"`
+	DiskWarning   bool                 `json:"disk_warning,omitempty"`
+	CreatedAt     time.Time            `json:"created_at"`
+	UpdatedAt     time.Time            `json:"updated_at"`
+}
+
+// SheetPreview is the paginated JSON view produced by streaming excelize/v2 Rows() inspection.
+type SheetPreview struct {
+	SpaceSlug string     `json:"space_slug"`
+	RelPath   string     `json:"rel_path"`
+	SheetName string     `json:"sheet_name"`
+	Sheets    []string   `json:"sheets"`
+	Headers   []string   `json:"headers"`
+	Rows      [][]string `json:"rows"`
+	Offset    int        `json:"offset"`
+	Limit     int        `json:"limit"`
+	TotalRows int        `json:"total_rows"`
+	HasMore   bool       `json:"has_more"`
+}
+
+// AnchorMeta stores structured provenance metadata in document_chunks.anchor_meta.
+type AnchorMeta struct {
+	FileID  string    `json:"file_id,omitempty"`
+	RelPath string    `json:"rel_path,omitempty"`
+	Page    int       `json:"page,omitempty"`
+	Sheet   string    `json:"sheet,omitempty"`
+	Slide   int       `json:"slide,omitempty"`
+	BBox    []float64 `json:"bbox,omitempty"`
+	Time    string    `json:"t,omitempty"`
+}
+
+// RefineResult summarizes a file refinement and chunk-indexing run.
+type RefineResult struct {
+	FileID        string `json:"file_id"`
+	SpaceID       string `json:"space_id"`
+	SpaceSlug     string `json:"space_slug"`
+	RelPath       string `json:"rel_path"`
+	SourceURI     string `json:"source_uri"`
+	SHA256        string `json:"sha256"`
+	CacheHit      bool   `json:"cache_hit"`
+	ParserName    string `json:"parser_name"`
+	RefineryTier  string `json:"refinery_tier"`
+	ChunksIndexed int    `json:"chunks_indexed"`
+	MirrorPath    string `json:"mirror_path"`
+	MarkdownBytes int    `json:"markdown_bytes"`
+}
+
+// SearchInput configures permission-first dual-track FTS or RRF hybrid search over document_chunks.
+type SearchInput struct {
+	AllowedSpaceIDs []string  `json:"allowed_space_ids"`
+	Query           string    `json:"query"`
+	SourceProviders []string  `json:"source_providers,omitempty"`
+	SourceKinds     []string  `json:"source_kinds,omitempty"`
+	QueryEmbedding  []float32 `json:"query_embedding,omitempty"`
+	EmbeddingModel  string    `json:"embedding_model,omitempty"`
+	EmbeddingDim    int       `json:"embedding_dim,omitempty"`
+	TopK            int       `json:"top_k,omitempty"`
+	CandidateLimit  int       `json:"candidate_limit,omitempty"`
+	RRFK            int       `json:"rrf_k,omitempty"`
+	EfSearch        int       `json:"ef_search,omitempty"`
+}
+
+// SearchHit represents one ranked chunk returned by SearchService.Search.
+type SearchHit struct {
+	ChunkID        string         `json:"chunk_id"`
+	SpaceID        string         `json:"space_id"`
+	SourceProvider string         `json:"source_provider"`
+	SourceKind     string         `json:"source_kind"`
+	SourceURI      string         `json:"source_uri"`
+	SourceRev      string         `json:"source_rev"`
+	ChunkIndex     int            `json:"chunk_index"`
+	HeadingPath    string         `json:"heading_path"`
+	Snippet        string         `json:"snippet"`
+	AnchorMeta     map[string]any `json:"anchor_meta"`
+	Score          float64        `json:"score"`
+}

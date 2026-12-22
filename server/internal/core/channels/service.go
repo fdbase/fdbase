@@ -1,0 +1,1052 @@
+package channels
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/realchendahuang/fdbase/server/internal/ext/bridge"
+	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
+	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+)
+
+const (
+	defaultIdempotencyTTL = 15 * time.Minute
+	eventSourceChannels   = "fdbase/core/channels"
+)
+
+var (
+	ErrUnknownActionToken = errors.New("channels: unrecognized card callback_token")
+	ErrDeciderUnavailable = errors.New("channels: approval decider is not configured")
+)
+
+// InboundAttachmentInput carries decoded attachment bytes/URL to persist into a Space VFS.
+type InboundAttachmentInput struct {
+	FileName   string `json:"file_name"`
+	MimeType   string `json:"mime_type,omitempty"`
+	Content    []byte `json:"-"`
+	ContentURL string `json:"content_url,omitempty"`
+}
+
+// InboundRecordInput carries a normalized inbound channel message for Space VFS + unified conversations.
+type InboundRecordInput struct {
+	OrgID             string                   `json:"org_id,omitempty"`
+	SpaceSlug         string                   `json:"space_slug,omitempty"`
+	ChannelID         string                   `json:"channel_id,omitempty"`
+	ChannelSlug       string                   `json:"channel_slug,omitempty"`
+	SourceDriver      string                   `json:"source_driver"`
+	ExternalThreadKey string                   `json:"external_thread_key"`
+	ExternalMessageID string                   `json:"external_message_id,omitempty"`
+	SenderHandle      string                   `json:"sender_handle"`
+	SenderName        string                   `json:"sender_name,omitempty"`
+	IsGroup           bool                     `json:"is_group,omitempty"`
+	GroupSpaceID      string                   `json:"group_space_id,omitempty"`
+	ContentMarkdown   string                   `json:"content_md"`
+	Attachments       []InboundAttachmentInput `json:"attachments,omitempty"`
+	SentAt            time.Time                `json:"sent_at"`
+}
+
+// InboundRecordResult reports the Space VFS URIs and unified conversation message sequence created.
+type InboundRecordResult struct {
+	ConversationID string   `json:"conversation_id"`
+	MessageSeq     int64    `json:"message_seq"`
+	AttachmentURIs []string `json:"attachment_uris,omitempty"`
+	Deduplicated   bool     `json:"deduplicated,omitempty"`
+}
+
+// InboundSink decouples channel ingress from concrete Space VFS and conversations storage implementations.
+type InboundSink interface {
+	RecordInbound(ctx context.Context, in InboundRecordInput) (InboundRecordResult, error)
+}
+
+// ApprovalDecisionResult summarizes the terminal outcome returned by ApprovalDecider.
+type ApprovalDecisionResult struct {
+	ApprovalID   string                 `json:"approval_id"`
+	Status       string                 `json:"status"` // "approved" | "rejected"
+	DecidedBy    string                 `json:"decided_by,omitempty"`
+	DecisionNote string                 `json:"decision_note,omitempty"`
+	UpdatedCard  *extsdk.AbstractCardIR `json:"updated_card,omitempty"`
+}
+
+// ApprovalDecider decouples channel callbacks (button click / "/批准" / "/驳回") from approvals.Service.Decide.
+type ApprovalDecider interface {
+	DecideByShortID(ctx context.Context, shortID, actor, decision, note string) (ApprovalDecisionResult, error)
+}
+
+// PluginEvent is the normalized event payload accepted by Service.HandlePluginEvent from both
+// Mode A Reverse WebSocket plugins, Mode B HMAC Webhooks, and the 3 official builtin drivers.
+type PluginEvent struct {
+	DeliveryID        string                     `json:"delivery_id,omitempty"`
+	Type              string                     `json:"type"` // "inbound_message" | "card_action" | "hello" | "manifest"
+	SourceDriver      string                     `json:"source_driver,omitempty"`
+	SpaceSlug         string                     `json:"space_slug,omitempty"`
+	ExternalThreadKey string                     `json:"external_thread_key,omitempty"`
+	ExternalMessageID string                     `json:"external_message_id,omitempty"`
+	SenderHandle      string                     `json:"sender_handle,omitempty"`
+	SenderName        string                     `json:"sender_name,omitempty"`
+	IsGroup           bool                       `json:"is_group,omitempty"`
+	GroupSpaceID      string                     `json:"group_space_id,omitempty"`
+	ContentMarkdown   string                     `json:"content_md,omitempty"`
+	Attachments       []bridge.InboundAttachment `json:"attachments,omitempty"`
+	CardID            string                     `json:"card_id,omitempty"`
+	ActionID          string                     `json:"action_id,omitempty"`
+	CallbackToken     string                     `json:"callback_token,omitempty"`
+	Note              string                     `json:"note,omitempty"`
+	OccurredAt        time.Time                  `json:"occurred_at,omitempty"`
+}
+
+// HandleEventAck is the fast-path (<500ms) idempotent acknowledgement returned by HandlePluginEvent.
+type HandleEventAck struct {
+	OK             bool     `json:"ok"`
+	Status         string   `json:"status"` // "accepted" | "decided" | "recorded" | "duplicate" | "ignored"
+	Message        string   `json:"message,omitempty"`
+	ApprovalID     string   `json:"approval_id,omitempty"`
+	Decision       string   `json:"decision,omitempty"`
+	ConversationID string   `json:"conversation_id,omitempty"`
+	MessageSeq     int64    `json:"message_seq,omitempty"`
+	AttachmentURIs []string `json:"attachment_uris,omitempty"`
+	ProcessingMS   int64    `json:"processing_ms"`
+}
+
+// BroadcastResult reports per-channel delivery status for BroadcastApprovalCard.
+type BroadcastResult struct {
+	Slug          string          `json:"slug"`
+	Transport     string          `json:"transport"` // "builtin" | "reverse_ws"
+	Tier          bridge.CardTier `json:"tier"`
+	ExternalMsgID string          `json:"external_msg_id,omitempty"`
+	OK            bool            `json:"ok"`
+	Error         string          `json:"error,omitempty"`
+}
+
+// ServiceConfig configures the unified channels.Service dispatcher.
+type ServiceConfig struct {
+	Store           *Store
+	Hub             *bridge.ReverseWSHub
+	WebhookVerifier *bridge.WebhookVerifier
+	EventBus        drivers.EventBus
+	Locker          drivers.Locker
+	InboundSink     InboundSink
+	ApprovalDecider ApprovalDecider
+	PublicBaseURL   string
+	PWASignSecret   string
+	DefaultSpace    string
+	IdempotencyTTL  time.Duration
+}
+
+type cardDeliveryRef struct {
+	slug          string
+	isBuiltin     bool
+	threadKey     string
+	externalMsgID string
+}
+
+// Service coordinates the 3 official builtin drivers, Mode A Reverse WS plugins, Mode B HMAC Webhooks,
+// seamless inbound Space VFS/conversation recording, and 0-memory HITL approval card broadcasting & callbacks.
+type Service struct {
+	store           *Store
+	hub             *bridge.ReverseWSHub
+	webhookVerifier *bridge.WebhookVerifier
+	bus             drivers.EventBus
+	locker          drivers.Locker
+	inboundSink     InboundSink
+	decider         ApprovalDecider
+	publicBaseURL   string
+	pwaSignSecret   string
+	defaultSpace    string
+	idempotencyTTL  time.Duration
+
+	mu             sync.RWMutex
+	builtins       map[string]*SupervisedDriver
+	defaultThreads map[string]string
+	seenDeliveries map[string]time.Time
+	cardDeliveries map[string][]cardDeliveryRef
+}
+
+// NewService constructs a unified channel Service and automatically binds itself as the frame handler
+// on cfg.Hub (if provided) so Reverse WS plugin frames are handled end-to-end.
+func NewService(cfg ServiceConfig) *Service {
+	verifier := cfg.WebhookVerifier
+	if verifier == nil {
+		verifier = bridge.NewWebhookVerifier()
+	}
+	hub := cfg.Hub
+	if hub == nil {
+		hub = bridge.NewReverseWSHub()
+	}
+	ttl := cfg.IdempotencyTTL
+	if ttl <= 0 {
+		ttl = defaultIdempotencyTTL
+	}
+
+	s := &Service{
+		store:           cfg.Store,
+		hub:             hub,
+		webhookVerifier: verifier,
+		bus:             cfg.EventBus,
+		locker:          cfg.Locker,
+		inboundSink:     cfg.InboundSink,
+		decider:         cfg.ApprovalDecider,
+		publicBaseURL:   strings.TrimRight(strings.TrimSpace(cfg.PublicBaseURL), "/"),
+		pwaSignSecret:   strings.TrimSpace(cfg.PWASignSecret),
+		defaultSpace:    strings.TrimSpace(cfg.DefaultSpace),
+		idempotencyTTL:  ttl,
+		builtins:        make(map[string]*SupervisedDriver),
+		defaultThreads:  make(map[string]string),
+		seenDeliveries:  make(map[string]time.Time),
+		cardDeliveries:  make(map[string][]cardDeliveryRef),
+	}
+
+	s.hub.SetFrameHandler(s.handleReverseWSFrame)
+	return s
+}
+
+// Store returns the underlying PG17 im_channels Store.
+func (s *Service) Store() *Store { return s.store }
+
+// Hub returns the underlying Mode A ReverseWSHub.
+func (s *Service) Hub() *bridge.ReverseWSHub { return s.hub }
+
+// SetInboundSink updates the InboundSink callback.
+func (s *Service) SetInboundSink(sink InboundSink) {
+	s.mu.Lock()
+	s.inboundSink = sink
+	s.mu.Unlock()
+}
+
+// SetApprovalDecider updates the ApprovalDecider callback.
+func (s *Service) SetApprovalDecider(decider ApprovalDecider) {
+	s.mu.Lock()
+	s.decider = decider
+	s.mu.Unlock()
+}
+
+// RegisterBuiltin registers one of the 3 official builtin drivers under slug (e.g. "feishu", "wecom", "email")
+// with an optional defaultTarget thread/chat/email address for outbound broadcasts.
+func (s *Service) RegisterBuiltin(slug string, drv BuiltinDriver, defaultTarget string) {
+	slug = strings.ToLower(strings.TrimSpace(slug))
+	if slug == "" || drv == nil {
+		return
+	}
+	s.mu.Lock()
+	s.builtins[slug] = NewSupervisedDriver(slug, drv)
+	if strings.TrimSpace(defaultTarget) != "" {
+		s.defaultThreads[slug] = strings.TrimSpace(defaultTarget)
+	}
+	s.mu.Unlock()
+}
+
+// SetDefaultThread sets the default outbound target thread/chat/email for a channel slug.
+func (s *Service) SetDefaultThread(slug, threadKey string) {
+	slug = strings.ToLower(strings.TrimSpace(slug))
+	if slug == "" {
+		return
+	}
+	s.mu.Lock()
+	s.defaultThreads[slug] = strings.TrimSpace(threadKey)
+	s.mu.Unlock()
+}
+
+// StartBuiltins launches all registered builtin drivers in isolated recover()-guarded goroutines.
+func (s *Service) StartBuiltins(ctx context.Context) error {
+	s.mu.RLock()
+	list := make([]*SupervisedDriver, 0, len(s.builtins))
+	slugs := make([]string, 0, len(s.builtins))
+	for slug, sd := range s.builtins {
+		slugs = append(slugs, slug)
+		list = append(list, sd)
+	}
+	s.mu.RUnlock()
+
+	for i, sd := range list {
+		slug := slugs[i]
+		if err := sd.Start(ctx, func(evCtx context.Context, dev DriverEvent) {
+			_, _ = s.HandlePluginEvent(evCtx, slug, driverEventToPluginEvent(dev))
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// StopBuiltins gracefully stops all registered builtin drivers.
+func (s *Service) StopBuiltins(ctx context.Context) error {
+	s.mu.RLock()
+	list := make([]*SupervisedDriver, 0, len(s.builtins))
+	for _, sd := range s.builtins {
+		list = append(list, sd)
+	}
+	s.mu.RUnlock()
+
+	var firstErr error
+	for _, sd := range list {
+		if err := sd.Stop(ctx); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
+// BuiltinHealth returns health & circuit-breaker snapshots for all registered builtin drivers.
+func (s *Service) BuiltinHealth() map[string]DriverHealth {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make(map[string]DriverHealth, len(s.builtins))
+	for slug, sd := range s.builtins {
+		out[slug] = sd.Health()
+	}
+	return out
+}
+
+// AcceptPluginWS authenticates a Mode A Reverse WebSocket plugin connection against the stored
+// channel webhook_secret (when a Store is configured) and delegates to ReverseWSHub.AcceptPlugin.
+func (s *Service) AcceptPluginWS(w http.ResponseWriter, r *http.Request, slug string) error {
+	authVerifier := func(ctx context.Context, pluginSlug string, req *http.Request) error {
+		if s.store == nil {
+			return nil
+		}
+		sec, err := s.store.GetSecretsBySlug(ctx, pluginSlug)
+		if err != nil {
+			return err
+		}
+		if !sec.Channel.Enabled {
+			return errors.New("channel is disabled")
+		}
+		if strings.TrimSpace(sec.WebhookSecret) == "" {
+			return nil
+		}
+		token := extractBearerOrPluginToken(req)
+		if token == "" {
+			return errors.New("missing plugin bearer token")
+		}
+		if subtle.ConstantTimeCompare([]byte(token), []byte(sec.WebhookSecret)) != 1 {
+			return errors.New("invalid plugin bearer token")
+		}
+		return nil
+	}
+	return s.hub.AcceptPlugin(w, r, slug, authVerifier)
+}
+
+// VerifyAndHandleWebhook verifies a Mode B HMAC-signed HTTP webhook request (±300s replay window +
+// constant-time sha256=<hex> + delivery_id dedupe) and routes the decoded PluginEvent into HandlePluginEvent.
+func (s *Service) VerifyAndHandleWebhook(ctx context.Context, slug, timestampHeader, sigHeader, deliveryID string, body []byte) (HandleEventAck, error) {
+	if s.store == nil {
+		return HandleEventAck{}, fmt.Errorf("%w: store is required to resolve webhook secret", ErrInvalidInput)
+	}
+	sec, err := s.store.GetSecretsBySlug(ctx, slug)
+	if err != nil {
+		return HandleEventAck{}, err
+	}
+	if !sec.Channel.Enabled {
+		return HandleEventAck{}, fmt.Errorf("%w: channel %q is disabled", ErrInvalidInput, slug)
+	}
+	if err := s.webhookVerifier.Verify(sec.WebhookSecret, timestampHeader, sigHeader, deliveryID, body); err != nil {
+		return HandleEventAck{}, err
+	}
+	var ev PluginEvent
+	if err := json.Unmarshal(body, &ev); err != nil {
+		return HandleEventAck{}, fmt.Errorf("%w: invalid plugin event JSON: %v", ErrInvalidInput, err)
+	}
+	if ev.DeliveryID == "" {
+		ev.DeliveryID = deliveryID
+	}
+	return s.HandlePluginEvent(ctx, slug, ev)
+}
+
+// HandlePluginEvent processes an inbound plugin/driver event with fast-path idempotency locking
+// (< 500ms ACK SLA), routing:
+//   - card_action -> ApprovalDecider.DecideByShortID + terminal update_card push
+//   - inbound_message with "/批准 <id>" / "/驳回 <id>" -> ApprovalDecider.DecideByShortID + update_card
+//   - inbound_message -> InboundSink.RecordInbound (Space VFS attachments + unified conversations)
+func (s *Service) HandlePluginEvent(ctx context.Context, slug string, ev PluginEvent) (HandleEventAck, error) {
+	ack, postAck, err := s.handlePluginEventInternal(ctx, slug, ev)
+	if postAck != nil {
+		postAck()
+	}
+	return ack, err
+}
+
+func (s *Service) handleReverseWSFrame(ctx context.Context, slug string, frame bridge.WSFrame) (*bridge.AckPayload, func(), error) {
+	started := time.Now()
+	switch frame.Type {
+	case bridge.FrameHello, bridge.FrameManifest:
+		return &bridge.AckPayload{
+			RefID:        frame.ID,
+			OK:           true,
+			Status:       "registered",
+			ProcessingMS: time.Since(started).Milliseconds(),
+		}, nil, nil
+
+	case bridge.FrameCardAction:
+		var p bridge.CardActionPayload
+		if err := json.Unmarshal(frame.Payload, &p); err != nil {
+			return nil, nil, fmt.Errorf("invalid card_action payload: %w", err)
+		}
+		ev := PluginEvent{
+			DeliveryID:        firstNonEmpty(p.DeliveryID, frame.ID),
+			Type:              bridge.FrameCardAction,
+			CardID:            p.CardID,
+			ActionID:          p.ActionID,
+			CallbackToken:     p.CallbackToken,
+			SenderHandle:      p.ActorHandle,
+			SenderName:        p.ActorName,
+			ExternalThreadKey: p.ExternalThreadKey,
+			ExternalMessageID: p.ExternalMessageID,
+			Note:              p.Note,
+			OccurredAt:        p.OccurredAt,
+		}
+		ack, postAck, err := s.handlePluginEventInternal(ctx, slug, ev)
+		if err != nil {
+			return nil, nil, err
+		}
+		return &bridge.AckPayload{
+			RefID:        frame.ID,
+			OK:           ack.OK,
+			Status:       ack.Status,
+			Message:      ack.Message,
+			ProcessingMS: ack.ProcessingMS,
+		}, postAck, nil
+
+	case bridge.FrameInboundMessage:
+		var p bridge.InboundMessagePayload
+		if err := json.Unmarshal(frame.Payload, &p); err != nil {
+			return nil, nil, fmt.Errorf("invalid inbound_message payload: %w", err)
+		}
+		ev := PluginEvent{
+			DeliveryID:        firstNonEmpty(p.DeliveryID, frame.ID),
+			Type:              bridge.FrameInboundMessage,
+			SourceDriver:      p.SourceDriver,
+			SpaceSlug:         p.SpaceSlug,
+			ExternalThreadKey: p.ExternalThreadKey,
+			ExternalMessageID: p.ExternalMessageID,
+			SenderHandle:      p.SenderHandle,
+			SenderName:        p.SenderName,
+			IsGroup:           p.IsGroup,
+			GroupSpaceID:      p.GroupSpaceID,
+			ContentMarkdown:   p.ContentMarkdown,
+			Attachments:       p.Attachments,
+			OccurredAt:        p.SentAt,
+		}
+		ack, postAck, err := s.handlePluginEventInternal(ctx, slug, ev)
+		if err != nil {
+			return nil, nil, err
+		}
+		return &bridge.AckPayload{
+			RefID:        frame.ID,
+			OK:           ack.OK,
+			Status:       ack.Status,
+			Message:      ack.Message,
+			ProcessingMS: ack.ProcessingMS,
+		}, postAck, nil
+
+	default:
+		return &bridge.AckPayload{
+			RefID:        frame.ID,
+			OK:           true,
+			Status:       "ignored",
+			ProcessingMS: time.Since(started).Milliseconds(),
+		}, nil, nil
+	}
+}
+
+func (s *Service) handlePluginEventInternal(ctx context.Context, slug string, ev PluginEvent) (HandleEventAck, func(), error) {
+	started := time.Now()
+	slug = strings.ToLower(strings.TrimSpace(slug))
+	if slug == "" {
+		return HandleEventAck{}, nil, fmt.Errorf("%w: channel slug is required", ErrInvalidInput)
+	}
+
+	deliveryKey := ""
+	if trimmedID := strings.TrimSpace(ev.DeliveryID); trimmedID != "" {
+		deliveryKey = slug + ":" + trimmedID
+		if !s.claimDelivery(deliveryKey, started.UTC()) {
+			return HandleEventAck{
+				OK:           true,
+				Status:       "duplicate",
+				Message:      "event already processed",
+				ProcessingMS: time.Since(started).Milliseconds(),
+			}, nil, nil
+		}
+	}
+
+	releaseOnError := func() {
+		if deliveryKey != "" {
+			s.releaseDelivery(deliveryKey)
+		}
+	}
+
+	switch ev.Type {
+	case bridge.FrameCardAction:
+		decision, shortID, ok := parseActionCallbackToken(ev.CallbackToken)
+		if !ok {
+			releaseOnError()
+			return HandleEventAck{}, nil, fmt.Errorf("%w: %q", ErrUnknownActionToken, ev.CallbackToken)
+		}
+		s.mu.RLock()
+		decider := s.decider
+		s.mu.RUnlock()
+		if decider == nil {
+			releaseOnError()
+			return HandleEventAck{}, nil, ErrDeciderUnavailable
+		}
+
+		actor := firstNonEmpty(ev.SenderHandle, ev.SenderName, "plugin:"+slug)
+		res, err := decider.DecideByShortID(ctx, shortID, actor, decision, ev.Note)
+		if err != nil {
+			releaseOnError()
+			return HandleEventAck{}, nil, err
+		}
+
+		terminalCard := buildTerminalCard(shortID, ev.CardID, res)
+		postAck := func() {
+			updCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			s.pushTerminalCardUpdate(updCtx, slug, shortID, ev.ExternalThreadKey, ev.ExternalMessageID, terminalCard)
+		}
+
+		s.publishChannelEvent(ctx, "channel.card_action.decided", slug, map[string]any{
+			"slug":        slug,
+			"approval_id": res.ApprovalID,
+			"short_id":    shortID,
+			"decision":    res.Status,
+			"actor":       actor,
+		})
+
+		return HandleEventAck{
+			OK:           true,
+			Status:       "decided",
+			Message:      fmt.Sprintf("approval %s marked %s", res.ApprovalID, res.Status),
+			ApprovalID:   res.ApprovalID,
+			Decision:     res.Status,
+			ProcessingMS: time.Since(started).Milliseconds(),
+		}, postAck, nil
+
+	case bridge.FrameInboundMessage:
+		// Check for plaintext approval commands (/批准 <shortID> / /驳回 <shortID> / /approve / /reject).
+		if decision, shortID, cmdNote, isCmd := bridge.ParsePlaintextCommand(ev.ContentMarkdown); isCmd {
+			s.mu.RLock()
+			decider := s.decider
+			s.mu.RUnlock()
+			if decider != nil {
+				actor := firstNonEmpty(ev.SenderHandle, ev.SenderName, "channel:"+slug)
+				res, err := decider.DecideByShortID(ctx, shortID, actor, decision, cmdNote)
+				if err != nil {
+					releaseOnError()
+					return HandleEventAck{}, nil, err
+				}
+				terminalCard := buildTerminalCard(shortID, ev.CardID, res)
+				postAck := func() {
+					updCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+					defer cancel()
+					s.pushTerminalCardUpdate(updCtx, slug, shortID, ev.ExternalThreadKey, ev.ExternalMessageID, terminalCard)
+				}
+				return HandleEventAck{
+					OK:           true,
+					Status:       "decided",
+					Message:      fmt.Sprintf("plaintext command %s applied to %s", res.Status, res.ApprovalID),
+					ApprovalID:   res.ApprovalID,
+					Decision:     res.Status,
+					ProcessingMS: time.Since(started).Milliseconds(),
+				}, postAck, nil
+			}
+		}
+
+		// Standard inbound text/file flow -> persist seamlessly into Space VFS & unified conversations.
+		s.mu.RLock()
+		sink := s.inboundSink
+		defaultSpace := s.defaultSpace
+		s.mu.RUnlock()
+
+		ack := HandleEventAck{
+			OK:           true,
+			Status:       "accepted",
+			ProcessingMS: time.Since(started).Milliseconds(),
+		}
+
+		if sink != nil {
+			attachments, err := decodeInboundAttachments(ev.Attachments)
+			if err != nil {
+				releaseOnError()
+				return HandleEventAck{}, nil, fmt.Errorf("%w: decode attachments: %v", ErrInvalidInput, err)
+			}
+			sentAt := ev.OccurredAt
+			if sentAt.IsZero() {
+				sentAt = time.Now().UTC()
+			}
+			sourceDriver := firstNonEmpty(ev.SourceDriver, "plugin:"+slug)
+			rec, err := sink.RecordInbound(ctx, InboundRecordInput{
+				SpaceSlug:         firstNonEmpty(ev.SpaceSlug, defaultSpace),
+				ChannelSlug:       slug,
+				SourceDriver:      sourceDriver,
+				ExternalThreadKey: firstNonEmpty(ev.ExternalThreadKey, ev.SenderHandle, slug),
+				ExternalMessageID: ev.ExternalMessageID,
+				SenderHandle:      ev.SenderHandle,
+				SenderName:        ev.SenderName,
+				IsGroup:           ev.IsGroup,
+				GroupSpaceID:      ev.GroupSpaceID,
+				ContentMarkdown:   ev.ContentMarkdown,
+				Attachments:       attachments,
+				SentAt:            sentAt,
+			})
+			if err != nil {
+				releaseOnError()
+				return HandleEventAck{}, nil, err
+			}
+			ack.Status = "recorded"
+			ack.ConversationID = rec.ConversationID
+			ack.MessageSeq = rec.MessageSeq
+			ack.AttachmentURIs = rec.AttachmentURIs
+			ack.ProcessingMS = time.Since(started).Milliseconds()
+		}
+
+		s.publishChannelEvent(ctx, "channel.inbound.received", slug, map[string]any{
+			"slug":            slug,
+			"conversation_id": ack.ConversationID,
+			"attachments":     len(ack.AttachmentURIs),
+		})
+		return ack, nil, nil
+
+	default:
+		return HandleEventAck{
+			OK:           true,
+			Status:       "ignored",
+			ProcessingMS: time.Since(started).Milliseconds(),
+		}, nil, nil
+	}
+}
+
+// BroadcastApprovalCard fans out an AbstractCardIR concurrently across all registered builtin drivers
+// and all currently connected Mode A Reverse WS plugins, automatically applying 3-tier degradation
+// according to each target channel's CardCapability.
+func (s *Service) BroadcastApprovalCard(ctx context.Context, card *extsdk.AbstractCardIR) ([]BroadcastResult, error) {
+	if card == nil {
+		return nil, bridge.ErrNilCard
+	}
+	if err := card.Validate(); err != nil {
+		return nil, err
+	}
+
+	type target struct {
+		slug      string
+		isBuiltin bool
+		driver    BuiltinDriver
+		threadKey string
+		cap       bridge.CardCapability
+	}
+
+	s.mu.RLock()
+	targets := make([]target, 0, len(s.builtins))
+	for slug, sd := range s.builtins {
+		cap := s.enrichCapability(sd.Driver().Capability())
+		targets = append(targets, target{
+			slug:      slug,
+			isBuiltin: true,
+			driver:    sd.Driver(),
+			threadKey: s.defaultThreads[slug],
+			cap:       cap,
+		})
+	}
+	defaultThreadsSnap := make(map[string]string, len(s.defaultThreads))
+	for k, v := range s.defaultThreads {
+		defaultThreadsSnap[k] = v
+	}
+	s.mu.RUnlock()
+
+	for _, slug := range s.hub.ConnectedSlugs() {
+		cap, _ := s.hub.PluginCapability(slug)
+		cap = s.enrichCapability(cap)
+		targets = append(targets, target{
+			slug:      slug,
+			isBuiltin: false,
+			threadKey: defaultThreadsSnap[slug],
+			cap:       cap,
+		})
+	}
+
+	if len(targets) == 0 {
+		return nil, nil
+	}
+
+	shortID := extractShortIDFromCard(card)
+	results := make([]BroadcastResult, len(targets))
+	var wg sync.WaitGroup
+
+	for i, tgt := range targets {
+		wg.Add(1)
+		go func(idx int, t target) {
+			defer wg.Done()
+			defer func() {
+				if r := recover(); r != nil {
+					results[idx] = BroadcastResult{
+						Slug:      t.slug,
+						Transport: transportLabel(t.isBuiltin),
+						Tier:      t.cap.ResolveTier(),
+						OK:        false,
+						Error:     fmt.Sprintf("panic: %v", r),
+					}
+				}
+			}()
+
+			rendered, err := bridge.RenderCard(card, t.cap)
+			if err != nil {
+				results[idx] = BroadcastResult{
+					Slug:      t.slug,
+					Transport: transportLabel(t.isBuiltin),
+					Tier:      t.cap.ResolveTier(),
+					OK:        false,
+					Error:     err.Error(),
+				}
+				return
+			}
+
+			if t.isBuiltin {
+				extMsgID, err := t.driver.SendCard(ctx, t.threadKey, card)
+				if err != nil {
+					results[idx] = BroadcastResult{
+						Slug:      t.slug,
+						Transport: TransportBuiltin,
+						Tier:      rendered.Tier,
+						OK:        false,
+						Error:     err.Error(),
+					}
+					return
+				}
+				s.recordCardDelivery(shortID, cardDeliveryRef{
+					slug:          t.slug,
+					isBuiltin:     true,
+					threadKey:     t.threadKey,
+					externalMsgID: extMsgID,
+				})
+				results[idx] = BroadcastResult{
+					Slug:          t.slug,
+					Transport:     TransportBuiltin,
+					Tier:          rendered.Tier,
+					ExternalMsgID: extMsgID,
+					OK:            true,
+				}
+				return
+			}
+
+			frame, err := bridge.NewWSFrame(bridge.FrameSendCard, t.slug, bridge.SendCardPayload{
+				ThreadKey: t.threadKey,
+				Card:      card,
+				Rendered:  rendered,
+			})
+			if err != nil {
+				results[idx] = BroadcastResult{
+					Slug:      t.slug,
+					Transport: TransportReverseWS,
+					Tier:      rendered.Tier,
+					OK:        false,
+					Error:     err.Error(),
+				}
+				return
+			}
+			if err := s.hub.SendToPlugin(ctx, t.slug, frame); err != nil {
+				results[idx] = BroadcastResult{
+					Slug:      t.slug,
+					Transport: TransportReverseWS,
+					Tier:      rendered.Tier,
+					OK:        false,
+					Error:     err.Error(),
+				}
+				return
+			}
+			s.recordCardDelivery(shortID, cardDeliveryRef{
+				slug:          t.slug,
+				isBuiltin:     false,
+				threadKey:     t.threadKey,
+				externalMsgID: frame.ID,
+			})
+			results[idx] = BroadcastResult{
+				Slug:          t.slug,
+				Transport:     TransportReverseWS,
+				Tier:          rendered.Tier,
+				ExternalMsgID: frame.ID,
+				OK:            true,
+			}
+		}(i, tgt)
+	}
+
+	wg.Wait()
+	sort.Slice(results, func(i, j int) bool {
+		if results[i].Slug == results[j].Slug {
+			return results[i].Transport < results[j].Transport
+		}
+		return results[i].Slug < results[j].Slug
+	})
+	return results, nil
+}
+
+func (s *Service) pushTerminalCardUpdate(ctx context.Context, originSlug, shortID, threadKey, externalMsgID string, card *extsdk.AbstractCardIR) {
+	if card == nil {
+		return
+	}
+
+	refs := s.consumeCardDeliveries(shortID)
+	seenOrigin := false
+	for _, ref := range refs {
+		if ref.slug == originSlug {
+			seenOrigin = true
+		}
+		s.sendSingleCardUpdate(ctx, ref, card)
+	}
+	// Always ensure the originating plugin/driver receives update_card even if the card was sent before tracking.
+	if !seenOrigin && originSlug != "" {
+		s.mu.RLock()
+		_, isBuiltin := s.builtins[originSlug]
+		s.mu.RUnlock()
+		s.sendSingleCardUpdate(ctx, cardDeliveryRef{
+			slug:          originSlug,
+			isBuiltin:     isBuiltin,
+			threadKey:     threadKey,
+			externalMsgID: externalMsgID,
+		}, card)
+	}
+}
+
+func (s *Service) sendSingleCardUpdate(ctx context.Context, ref cardDeliveryRef, card *extsdk.AbstractCardIR) {
+	if ref.isBuiltin {
+		s.mu.RLock()
+		sd := s.builtins[ref.slug]
+		s.mu.RUnlock()
+		if sd != nil {
+			_ = sd.Driver().UpdateCard(ctx, ref.threadKey, ref.externalMsgID, card)
+		}
+		return
+	}
+	if !s.hub.IsConnected(ref.slug) {
+		return
+	}
+	cap, _ := s.hub.PluginCapability(ref.slug)
+	cap = s.enrichCapability(cap)
+	rendered, _ := bridge.RenderCard(card, cap)
+	frame, err := bridge.NewWSFrame(bridge.FrameUpdateCard, ref.slug, bridge.UpdateCardPayload{
+		ThreadKey:         ref.threadKey,
+		ExternalMessageID: ref.externalMsgID,
+		Card:              card,
+		Rendered:          rendered,
+	})
+	if err != nil {
+		return
+	}
+	_ = s.hub.SendToPlugin(ctx, ref.slug, frame)
+}
+
+func (s *Service) enrichCapability(cap bridge.CardCapability) bridge.CardCapability {
+	if cap.PWABaseURL == "" && s.publicBaseURL != "" {
+		cap.PWABaseURL = s.publicBaseURL
+	}
+	if cap.LinkSigner == nil && s.pwaSignSecret != "" {
+		secret := s.pwaSignSecret
+		cap.LinkSigner = func(shortID, rawURL string) string {
+			return bridge.SignPWALink(secret, rawURL, shortID, time.Now().UTC(), 24*time.Hour)
+		}
+	}
+	return cap
+}
+
+func (s *Service) claimDelivery(key string, now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if exp, exists := s.seenDeliveries[key]; exists {
+		if now.Before(exp) {
+			return false
+		}
+		delete(s.seenDeliveries, key)
+	}
+	if len(s.seenDeliveries) > 10000 {
+		for k, exp := range s.seenDeliveries {
+			if !now.Before(exp) {
+				delete(s.seenDeliveries, k)
+			}
+		}
+	}
+	s.seenDeliveries[key] = now.Add(s.idempotencyTTL)
+	return true
+}
+
+func (s *Service) releaseDelivery(key string) {
+	s.mu.Lock()
+	delete(s.seenDeliveries, key)
+	s.mu.Unlock()
+}
+
+func (s *Service) recordCardDelivery(shortID string, ref cardDeliveryRef) {
+	if shortID == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cardDeliveries[shortID] = append(s.cardDeliveries[shortID], ref)
+}
+
+func (s *Service) consumeCardDeliveries(shortID string) []cardDeliveryRef {
+	if shortID == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	refs := s.cardDeliveries[shortID]
+	delete(s.cardDeliveries, shortID)
+	return refs
+}
+
+func (s *Service) publishChannelEvent(ctx context.Context, evtType, slug string, data map[string]any) {
+	if s.bus == nil {
+		return
+	}
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return
+	}
+	_ = s.bus.Publish(ctx, drivers.Event{
+		SpecVersion: drivers.CloudEventsSpecVersion,
+		ID:          uuid.NewString(),
+		Type:        evtType,
+		Source:      eventSourceChannels,
+		SubjectURI:  "fdb://system/channel/" + slug,
+		Time:        time.Now().UTC(),
+		Data:        raw,
+	})
+}
+
+func parseActionCallbackToken(token string) (decision, shortID string, ok bool) {
+	tok := strings.TrimSpace(token)
+	switch {
+	case strings.HasPrefix(tok, "apv:ok:"):
+		id := strings.TrimPrefix(tok, "apv:ok:")
+		return "approved", id, id != ""
+	case strings.HasPrefix(tok, "apv:no:"):
+		id := strings.TrimPrefix(tok, "apv:no:")
+		return "rejected", id, id != ""
+	case strings.HasPrefix(tok, "approve:"):
+		id := strings.TrimPrefix(tok, "approve:")
+		return "approved", id, id != ""
+	case strings.HasPrefix(tok, "reject:"):
+		id := strings.TrimPrefix(tok, "reject:")
+		return "rejected", id, id != ""
+	default:
+		return "", "", false
+	}
+}
+
+func buildTerminalCard(shortID, cardID string, res ApprovalDecisionResult) *extsdk.AbstractCardIR {
+	if res.UpdatedCard != nil {
+		return res.UpdatedCard
+	}
+	if strings.TrimSpace(cardID) == "" {
+		cardID = "apv_" + shortID
+	}
+	statusLabel := strings.ToUpper(res.Status)
+	summary := fmt.Sprintf("Approval %s has been %s.", firstNonEmpty(res.ApprovalID, shortID), res.Status)
+	fields := map[string]string{
+		"approval_id": firstNonEmpty(res.ApprovalID, shortID),
+		"status":      res.Status,
+	}
+	if res.DecidedBy != "" {
+		fields["decided_by"] = res.DecidedBy
+	}
+	if res.DecisionNote != "" {
+		fields["note"] = res.DecisionNote
+	}
+	return &extsdk.AbstractCardIR{
+		CardID:  cardID,
+		Title:   fmt.Sprintf("[%s] Approval Completed / 审批已完成", statusLabel),
+		Summary: summary,
+		Sections: []extsdk.CardSection{
+			{
+				Heading: "Outcome / 审批结果",
+				Fields:  fields,
+			},
+		},
+		Actions:      nil, // terminal state removes interactive buttons
+		FallbackText: summary,
+	}
+}
+
+func extractShortIDFromCard(card *extsdk.AbstractCardIR) string {
+	for _, act := range card.Actions {
+		if _, id, ok := parseActionCallbackToken(act.CallbackToken); ok {
+			return id
+		}
+	}
+	return strings.TrimPrefix(strings.TrimSpace(card.CardID), "apv_")
+}
+
+func decodeInboundAttachments(in []bridge.InboundAttachment) ([]InboundAttachmentInput, error) {
+	if len(in) == 0 {
+		return nil, nil
+	}
+	out := make([]InboundAttachmentInput, 0, len(in))
+	for _, att := range in {
+		var content []byte
+		if strings.TrimSpace(att.ContentBase64) != "" {
+			var err error
+			content, err = base64.StdEncoding.DecodeString(strings.TrimSpace(att.ContentBase64))
+			if err != nil {
+				return nil, fmt.Errorf("attachment %q invalid base64: %w", att.FileName, err)
+			}
+		}
+		out = append(out, InboundAttachmentInput{
+			FileName:   att.FileName,
+			MimeType:   att.MimeType,
+			Content:    content,
+			ContentURL: att.ContentURL,
+		})
+	}
+	return out, nil
+}
+
+func driverEventToPluginEvent(dev DriverEvent) PluginEvent {
+	return PluginEvent{
+		DeliveryID:        dev.DeliveryID,
+		Type:              dev.Type,
+		SourceDriver:      dev.Driver,
+		SpaceSlug:         dev.SpaceSlug,
+		ExternalThreadKey: dev.ExternalThreadKey,
+		ExternalMessageID: dev.ExternalMessageID,
+		SenderHandle:      dev.SenderHandle,
+		SenderName:        dev.SenderName,
+		IsGroup:           dev.IsGroup,
+		GroupSpaceID:      dev.GroupSpaceID,
+		ContentMarkdown:   dev.ContentMarkdown,
+		Attachments:       dev.Attachments,
+		CardID:            dev.CardID,
+		ActionID:          dev.ActionID,
+		CallbackToken:     dev.CallbackToken,
+		Note:              dev.Note,
+		OccurredAt:        dev.OccurredAt,
+	}
+}
+
+func extractBearerOrPluginToken(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	if auth := strings.TrimSpace(r.Header.Get("Authorization")); auth != "" {
+		if len(auth) > 7 && strings.EqualFold(auth[:7], "Bearer ") {
+			return strings.TrimSpace(auth[7:])
+		}
+	}
+	if tok := strings.TrimSpace(r.Header.Get("X-FDBase-Plugin-Token")); tok != "" {
+		return tok
+	}
+	return strings.TrimSpace(r.URL.Query().Get("token"))
+}
+
+func transportLabel(isBuiltin bool) string {
+	if isBuiltin {
+		return TransportBuiltin
+	}
+	return TransportReverseWS
+}

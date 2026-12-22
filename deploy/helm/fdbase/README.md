@@ -1,0 +1,88 @@
+# FDBase Kubernetes Helm Chart
+
+Official Helm v3 Chart for deploying **FDBase** (FDBase Reference Implementation) on Kubernetes with non-root Dual-UID hardening (`UID 10001`), PostgreSQL 17 Dual DSN (Pooled + Direct), sticky-cookie Ingress for multi-node SSE streaming, and zero-downtime rolling upgrades.
+
+## Prerequisites
+
+- Kubernetes 1.26+
+- Helm 3.12+
+- External PostgreSQL 17 + `pgvector` (>= 0.8) database (recommended: **Pigsty PG17 HA**, **CloudNativePG**, or managed PG17 with `vector` extension)
+- For multi-replica HA (`ha.enabled=true`): a `ReadWriteMany` StorageClass (NFS / CephFS / EFS) or shared object/filesystem backend
+
+## Quick Start (Standalone)
+
+1. Create a Kubernetes Secret with your PostgreSQL 17 Dual DSN and optional master key:
+
+```bash
+kubectl create namespace fdbase
+
+kubectl -n fdbase create secret generic fdbase-db \
+  --from-literal=FDBASE_DATABASE_URL="postgres://fdbase:STRONG_PASS@pgbouncer.db.svc:6432/fdbase?sslmode=require" \
+  --from-literal=FDBASE_DATABASE_DIRECT_URL="postgres://fdbase:STRONG_PASS@pg-primary.db.svc:5432/fdbase?sslmode=require"
+
+kubectl -n fdbase create secret generic fdbase-master-key \
+  --from-literal=FDBASE_MASTER_KEY="$(openssl rand -hex 32)"
+```
+
+2. Install the chart:
+
+```bash
+helm upgrade --install fdbase ./deploy/helm/fdbase \
+  --namespace fdbase \
+  --set database.existingSecret=fdbase-db \
+  --set masterKey.existingSecret=fdbase-master-key \
+  --set config.publicUrl="https://fdbase.example.com" \
+  --set ingress.enabled=true \
+  --set ingress.hosts[0].host="fdbase.example.com"
+```
+
+## Multi-Node High Availability (HA)
+
+Enable HA with 2+ replicas, shared `ReadWriteMany` storage, sticky-cookie Ingress, and a shared HMAC-SHA256 cluster secret:
+
+```bash
+kubectl -n fdbase create secret generic fdbase-ha \
+  --from-literal=FDBASE_CLUSTER_SECRET="$(openssl rand -hex 32)"
+
+helm upgrade --install fdbase ./deploy/helm/fdbase \
+  --namespace fdbase \
+  --set replicaCount=2 \
+  --set ha.enabled=true \
+  --set ha.existingSecret=fdbase-ha \
+  --set persistence.accessModes[0]=ReadWriteMany \
+  --set persistence.storageClass=nfs-client \
+  --set database.existingSecret=fdbase-db \
+  --set masterKey.existingSecret=fdbase-master-key \
+  --set ingress.enabled=true \
+  --set ingress.hosts[0].host="fdbase.example.com"
+```
+
+### How Multi-Node SSE & Control Plane HA Work
+
+- **Low-frequency control signaling** (`auth_revoked`, `run_cancel`, `approval_decided`, `brand_reloaded`) travels over PostgreSQL 17 `LISTEN/NOTIFY` using `FDBASE_DATABASE_DIRECT_URL` (payload strictly capped <= 7500 B).
+- **High-frequency LLM SSE streams** use the NGINX Ingress sticky cookie (`fdbase_node`) with `proxy-buffering: "off"` and `proxy-read-timeout: "3600"`, backed by `fdbased`'s internal `owner_node` reverse proxy fallback when a request lands on a peer pod.
+- **Zero-downtime upgrades**: `readinessProbe` hits `/api/v1/readyz` (returns HTTP 503 during DB schema migrations) while `livenessProbe` hits `/api/v1/healthz`.
+
+## Key Configuration Values
+
+| Parameter | Description | Default |
+| :--- | :--- | :--- |
+| `replicaCount` | Number of `fdbased` pods | `1` |
+| `image.repository` | Container image repository | `ghcr.io/realchendahuang/fdbase` |
+| `image.tag` | Image tag (defaults to `Chart.appVersion`) | `""` |
+| `database.existingSecret` | Existing Secret holding Pooled & Direct DSNs | `""` |
+| `database.pooledUrl` | Inline Pooled DSN (dev/testing only) | `""` |
+| `database.directUrl` | Inline Direct DSN (dev/testing only) | `""` |
+| `ha.enabled` | Enable multi-node HA (`RollingUpdate` + peer URL + cluster secret) | `false` |
+| `ingress.enabled` | Create Ingress with sticky-cookie SSE annotations | `false` |
+| `persistence.accessModes` | PVC access modes (`ReadWriteOnce` or `ReadWriteMany` for HA) | `["ReadWriteOnce"]` |
+| `persistence.size` | Persistent `/data` volume size | `50Gi` |
+| `podSecurityContext.runAsUser` | Non-root control-plane UID (`fdbased`) | `10001` |
+| `autoscaling.enabled` | Enable HorizontalPodAutoscaler (`autoscaling/v2`) | `false` |
+
+## Validation
+
+```bash
+helm lint ./deploy/helm/fdbase
+helm template fdbase ./deploy/helm/fdbase --set ha.enabled=true --set replicaCount=2 --set ingress.enabled=true
+```

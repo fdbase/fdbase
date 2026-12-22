@@ -1,0 +1,2248 @@
+import type { BrandConfig } from "./lib/brand";
+
+export interface HarnessStatus {
+  engine: string;
+  binary: string;
+  available: boolean;
+  version?: string;
+  error?: string;
+}
+
+export interface SystemInfo {
+  name: string;
+  version: string;
+  control_base: string;
+  storage_backend: string;
+  data_dir: string;
+  database_configured: boolean;
+  harness: HarnessStatus;
+  modules: string[];
+}
+
+export type OrgMode = "opc" | "enterprise";
+export type UserRole = "owner" | "admin" | "fde" | "member";
+
+export interface AuthUser {
+  id: string;
+  org_id: string;
+  username: string;
+  display_name: string;
+  email?: string | null;
+  role: UserRole;
+  locale: string;
+  timezone: string;
+  status: string;
+  must_change_password?: boolean;
+  has_password?: boolean;
+}
+
+export interface AuthOrg {
+  id: string;
+  name: string;
+  mode: OrgMode;
+  base_currency: string;
+  default_locale: string;
+  default_timezone: string;
+}
+
+export interface AuthMeResponse {
+  user: AuthUser;
+  org: AuthOrg;
+}
+
+export interface CapabilitiesResponse {
+  server_version?: string;
+  api_version?: string;
+  min_desktop_version?: string;
+  ws_protocol_version?: number;
+  setup_required?: boolean;
+  setup_token_required?: boolean;
+  password_login_enabled?: boolean;
+  oidc_enabled?: boolean;
+  auth_disabled?: boolean;
+  features?: string[];
+}
+
+export interface ChangePasswordRequest {
+  current_password: string;
+  new_password: string;
+  revoke_other_sessions?: boolean;
+  revoke_tokens_and_nodes?: boolean;
+}
+
+export interface ChangePasswordResponse {
+  ok: boolean;
+  revoked_sessions?: number;
+}
+
+export interface AdminResetPasswordRequest {
+  new_password?: string;
+  require_change?: boolean;
+}
+
+export interface AdminResetPasswordResponse {
+  ok?: boolean;
+  user_id?: string;
+  user?: AuthUser;
+  must_change_password?: boolean;
+  temporary_password?: string;
+  revoked_sessions?: number;
+  revoked_nodes?: number;
+}
+
+export interface UpdateMeRequest {
+  display_name?: string;
+  locale?: string;
+  timezone?: string;
+}
+
+export interface UpdateMeResponse {
+  user: AuthUser;
+  org?: AuthOrg;
+}
+
+export interface AuthSessionItem {
+  id: string;
+  ip_addr?: string;
+  user_agent?: string;
+  client_kind?: "desktop" | "browser" | "mobile" | string;
+  client_label?: string;
+  is_current?: boolean;
+  current?: boolean;
+  last_seen_at?: string;
+  created_at?: string;
+  expires_at?: string;
+}
+
+export interface PairCodeResponse {
+  code: string;
+  expires_at: string;
+  pair_uri: string;
+}
+
+export interface UpdateOrganizationRequest {
+  name?: string;
+  mode?: OrgMode;
+  base_currency?: string;
+  default_locale?: string;
+  default_timezone?: string;
+}
+
+export interface UpdateOrganizationResponse {
+  org: AuthOrg;
+}
+
+export interface SetupStatusResponse {
+  initialized: boolean;
+  default_locale?: string;
+  base_currency?: string;
+  mode?: OrgMode;
+  setup_token_required?: boolean;
+  requires_bootstrap_token?: boolean;
+  brand?: Partial<BrandConfig> & Record<string, unknown>;
+}
+
+export interface SetupBootstrapProviderInput {
+  preset_slug: string;
+  name: string;
+  protocol: GatewayProtocol;
+  auth_mode?: GatewayAuthMode;
+  pricing_currency?: string;
+  base_url: string;
+  api_key: string;
+  extra_headers?: Record<string, string>;
+  is_local?: boolean;
+  compat_flags?: Record<string, unknown>;
+  request_options?: Record<string, unknown>;
+  default_model: string;
+}
+
+export interface SetupBootstrapRequest {
+  org_name: string;
+  mode: OrgMode;
+  base_currency: string;
+  default_locale: string;
+  default_timezone: string;
+  username: string;
+  display_name: string;
+  password: string;
+  setup_token?: string;
+  provider?: SetupBootstrapProviderInput;
+}
+
+export interface SetupBootstrapResponse {
+  initialized?: boolean;
+  user?: AuthUser;
+  org?: AuthOrg;
+}
+
+export type GatewayProtocol =
+  | "openai"
+  | "openai_responses"
+  | "anthropic"
+  | "gemini"
+  | "bedrock"
+  | "vertex";
+
+export type GatewayAuthMode = "api_key" | "none" | "oauth2" | "aws_sigv4" | "vertex_sa";
+
+export type GatewayHealthStatus = "unknown" | "healthy" | "degraded" | "unhealthy";
+
+export type RoutingStrategy = "priority" | "failover" | "latency" | "cost" | "round_robin";
+
+export type CatalogIconTone = "mono" | "color" | "";
+export type CatalogIconFrame = "none" | "light" | "dark" | "";
+export type CatalogGroup = "domestic" | "global" | "gateway" | "local" | string;
+export type CatalogTier = "curated" | "more" | string;
+
+export interface CatalogEntry {
+  slug: string;
+  name: string;
+  name_zh?: string;
+  region?: string;
+  group?: CatalogGroup;
+  tier?: CatalogTier;
+  protocol: GatewayProtocol;
+  base_url: string;
+  pricing_currency: string;
+  gateway_rewrite_profile?: string;
+  is_local: boolean;
+  icon?: string;
+  icon_path?: string;
+  icon_tone?: CatalogIconTone;
+  icon_frame?: CatalogIconFrame;
+  sample_models: string[];
+  key_prefix_hints?: string[];
+  note?: string;
+  note_zh?: string;
+  aliases?: string[];
+}
+
+export interface CatalogResponse {
+  items: CatalogEntry[];
+  total: number;
+  curated_count: number;
+}
+
+export interface PasteParseResult {
+  format: "api_key" | "key_pool" | "curl" | "env" | "json" | "yaml" | string;
+  provider_slug?: string;
+  provider_name?: string;
+  protocol?: GatewayProtocol | string;
+  base_url?: string;
+  model?: string;
+  pricing_currency?: string;
+  has_api_key: boolean;
+  api_key_masked?: string;
+  api_keys_masked?: string[];
+  key_count: number;
+  header_names?: string[];
+  headers_masked?: Record<string, string>;
+  warnings?: string[];
+}
+
+export interface DiscoveredModel {
+  id: string;
+  name?: string;
+  owned_by?: string;
+  context_window?: number;
+  max_output_tokens?: number;
+  capabilities?: {
+    tools?: boolean;
+    vision?: boolean;
+    reasoning?: boolean;
+    embedding?: boolean;
+    [key: string]: unknown;
+  };
+  pricing?: Record<string, unknown>;
+}
+
+export interface DiscoverDraftRequest {
+  preset_slug?: string;
+  protocol: GatewayProtocol;
+  base_url: string;
+  api_key?: string;
+  auth_mode?: GatewayAuthMode;
+  is_local?: boolean;
+  extra_headers?: Record<string, string>;
+}
+
+export interface DiscoverModelsResult {
+  ok: boolean;
+  provider_id?: string;
+  protocol: GatewayProtocol | string;
+  target_url: string;
+  latency_ms: number;
+  models: DiscoveredModel[];
+}
+
+export interface ProbeDraftRequest {
+  protocol: GatewayProtocol;
+  base_url: string;
+  api_key?: string;
+  auth_mode?: GatewayAuthMode;
+  model: string;
+  is_local?: boolean;
+  extra_headers?: Record<string, string>;
+}
+
+export interface ProbeModelResult {
+  ok: boolean;
+  provider_id?: string;
+  protocol: GatewayProtocol | string;
+  model: string;
+  target_url: string;
+  status_code: number;
+  latency_ms: number;
+  health_status: GatewayHealthStatus | string;
+  error_code?: string;
+  message: string;
+  detail?: string;
+}
+
+export interface FallbackTarget {
+  provider_id?: string;
+  provider_slug?: string;
+  model: string;
+  weight?: number;
+  on_errors?: string[];
+}
+
+export interface RunnerCapabilities {
+  engine: string;
+  display_name: string;
+  protocol: string;
+  billing_mode: "byok_api" | "byos_subscription" | "local_free" | string;
+  supports_streaming: boolean;
+  supports_steer: boolean;
+  supports_fork: boolean;
+  supports_hitl: boolean;
+  supports_local_only: boolean;
+  locality: "server_process" | "server_container" | "electron_local" | "remote_node" | string;
+  tools?: string[];
+}
+
+export interface LocalModelServer {
+  engine: "ollama" | "lmstudio" | "vllm" | "mlx" | string;
+  base_url?: string;
+  probe_url?: string;
+  protocol?: GatewayProtocol | string;
+  status: "online" | "offline" | string;
+  latency_ms?: number;
+  models: string[];
+}
+
+export interface RuntimeInfo {
+  engine: string;
+  display_name: string;
+  protocol: string;
+  billing_mode: "byok_api" | "byos_subscription" | "local_free" | string;
+  locality: "server_process" | "server_container" | "electron_local" | "remote_node" | string;
+  node_slug?: string;
+  node_name?: string;
+  available: boolean;
+  auth_ready: boolean;
+  version?: string;
+  binary?: string;
+  error?: string;
+  allowed_in_space: boolean;
+  blocked_reason?: string;
+  capabilities: RunnerCapabilities;
+  local_models?: LocalModelServer[];
+}
+
+export interface RuntimesResponse {
+  space_id?: string;
+  model_policy: "any" | "local_only" | string;
+  items: RuntimeInfo[];
+  local_models: LocalModelServer[];
+}
+
+export interface ComputeNodeEnrollRequest {
+  slug: string;
+  name?: string;
+  scope?: "personal" | "org";
+  owner_user_id?: string;
+  kind?: ComputeNodeKind;
+  runtime_driver?: string;
+  transport?: "reverse_ws" | "netmesh_http" | "heartbeat_only" | string;
+  max_slots?: number;
+  labels?: Record<string, unknown>;
+  capabilities?: Record<string, unknown>;
+}
+
+export interface ComputeNodeEnrollResponse {
+  node: ComputeNodeItem;
+  node_token: string;
+  ws_path: string;
+}
+
+export interface GatewayPreset {
+  slug: string;
+  name: string;
+  name_zh?: string;
+  region?: string;
+  group?: CatalogGroup;
+  tier?: CatalogTier;
+  protocol: GatewayProtocol;
+  base_url: string;
+  pricing_currency: string;
+  gateway_rewrite_profile?: string;
+  is_local: boolean;
+  icon?: string;
+  icon_path?: string;
+  icon_tone?: CatalogIconTone;
+  icon_frame?: CatalogIconFrame;
+  sample_models: string[];
+  note?: string;
+  note_zh?: string;
+}
+
+export interface ModelProvider {
+  id: string;
+  org_id?: string;
+  slug: string;
+  name: string;
+  provider_preset?: string;
+  protocol: GatewayProtocol;
+  auth_mode?: GatewayAuthMode;
+  pricing_currency: string;
+  base_url: string;
+  api_key_masked?: string;
+  has_api_key?: boolean;
+  key_count?: number;
+  extra_header_keys?: string[];
+  extra_headers_masked?: Record<string, string>;
+  is_local: boolean;
+  gateway_rewrite_profile?: string;
+  capabilities?: Record<string, unknown>;
+  compat_flags?: Record<string, unknown>;
+  request_options?: Record<string, unknown>;
+  discovered_models?: DiscoveredModel[];
+  health_status?: GatewayHealthStatus | string;
+  last_probe_at?: string | null;
+  last_probe_latency_ms?: number | null;
+  last_probe_error?: string;
+  revision?: number;
+  enabled: boolean;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface CreateProviderRequest {
+  slug: string;
+  name: string;
+  provider_preset?: string;
+  protocol: GatewayProtocol;
+  auth_mode?: GatewayAuthMode;
+  pricing_currency: string;
+  base_url: string;
+  api_key?: string;
+  extra_headers?: Record<string, string>;
+  is_local?: boolean;
+  gateway_rewrite_profile?: string;
+  capabilities?: Record<string, unknown>;
+  compat_flags?: Record<string, unknown>;
+  request_options?: Record<string, unknown>;
+  enabled?: boolean;
+}
+
+export interface UpdateProviderRequest {
+  name?: string;
+  protocol?: GatewayProtocol;
+  auth_mode?: GatewayAuthMode;
+  pricing_currency?: string;
+  base_url?: string;
+  api_key?: string;
+  extra_headers?: Record<string, string>;
+  is_local?: boolean;
+  gateway_rewrite_profile?: string;
+  capabilities?: Record<string, unknown>;
+  compat_flags?: Record<string, unknown>;
+  request_options?: Record<string, unknown>;
+  expected_revision?: number;
+  revision?: number;
+  enabled?: boolean;
+}
+
+export interface ModelAlias {
+  id?: string;
+  alias: string;
+  provider_id: string;
+  provider_slug?: string;
+  provider_name?: string;
+  upstream_model: string;
+  fallback_provider_id?: string | null;
+  fallback_model?: string | null;
+  fallback_chain?: FallbackTarget[];
+  routing_strategy?: RoutingStrategy | string;
+  rate_limit_rpm?: number | null;
+  rate_limit_tpm?: number | null;
+  daily_budget_micros?: number | null;
+  pricing_currency?: string;
+  pricing_overrides?: Record<string, unknown>;
+  model_capabilities?: Record<string, unknown>;
+  embedding_dim?: number | null;
+  input_price_per_1m_cents?: number;
+  output_price_per_1m_cents?: number;
+  cached_input_price_per_1m_cents?: number;
+  updated_at?: string;
+}
+
+export interface UpsertAliasRequest {
+  alias: string;
+  provider_id: string;
+  upstream_model: string;
+  fallback_provider_id?: string;
+  fallback_model?: string;
+  fallback_chain?: FallbackTarget[];
+  routing_strategy?: RoutingStrategy;
+  rate_limit_rpm?: number | null;
+  rate_limit_tpm?: number | null;
+  daily_budget_micros?: number | null;
+  pricing_currency?: string;
+  pricing_overrides?: Record<string, unknown>;
+  model_capabilities?: Record<string, unknown>;
+  embedding_dim?: number | null;
+}
+
+export interface UsageModelBreakdown {
+  model: string;
+  original_currency?: string;
+  requests: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  cached_tokens: number;
+  total_tokens?: number;
+  cost_cents?: number;
+  estimated_cost_cents?: number;
+  cache_saved_cents?: number;
+  currency?: string;
+}
+
+export interface UsageSummaryResponse {
+  days?: number;
+  base_currency?: string;
+  currency?: string;
+  total_requests?: number;
+  requests?: number;
+  total_prompt_tokens?: number;
+  total_completion_tokens?: number;
+  total_cached_tokens?: number;
+  total_tokens?: number;
+  total_cost_cents?: number;
+  estimated_cost_cents?: number;
+  cache_saved_cents?: number;
+  by_model?: UsageModelBreakdown[];
+  models?: UsageModelBreakdown[];
+}
+
+export type SpaceKind = "personal" | "department" | "enterprise" | "project";
+
+export interface SpaceSummary {
+  id: string;
+  slug: string;
+  name: string;
+  kind: SpaceKind;
+  description: string;
+  mount_path: string;
+  model_policy?: "any" | "local_only" | string;
+  created_at?: string;
+}
+
+export interface FileEntry {
+  name: string;
+  rel_path: string;
+  is_dir: boolean;
+  size_bytes: number;
+  mime_type: string;
+  updated_at: string;
+}
+
+export interface FileContent {
+  rel_path: string;
+  name: string;
+  size_bytes: number;
+  mime_type: string;
+  content: string;
+  updated_at: string;
+}
+
+export type TaskMode = "execute" | "plan" | "deep_plan";
+
+export interface ToolCallView {
+  tool_call_id: string;
+  tool_name: string;
+  args?: unknown;
+  result?: unknown;
+  status: "running" | "done" | "error";
+  duration_ms?: number;
+}
+
+export interface MessageView {
+  id: string;
+  seq?: number;
+  role: "user" | "assistant";
+  sender_name?: string;
+  content: string;
+  thinking?: string;
+  tool_calls?: ToolCallView[];
+  status: "streaming" | "done" | "error" | "aborted";
+  error?: string;
+  created_at: string;
+}
+
+export interface SessionRecord {
+  id: string;
+  space_slug: string;
+  space_id: string;
+  title: string;
+  mode: TaskMode;
+  status: string;
+  model_pattern?: string;
+  session_dir: string;
+  last_seq: number;
+  messages: MessageView[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ConversationRecord {
+  id: string;
+  org_id?: string;
+  space_id: string;
+  space_slug?: string;
+  slug?: string;
+  title: string;
+  kind?: string;
+  mode?: string;
+  status: string;
+  pinned?: boolean;
+  channel_id?: string | null;
+  source_driver?: string;
+  external_thread_key?: string;
+  origin?: string;
+  last_seq: number;
+  last_message_at?: string | null;
+  created_at: string;
+  updated_at?: string;
+}
+
+export interface ConversationMessage {
+  id: string | number;
+  conversation_id?: string;
+  seq?: number;
+  sender_type?: "user" | "agent" | "contact" | "system";
+  sender_id?: string | null;
+  sender_name?: string;
+  role?: "user" | "assistant" | "system";
+  message_kind?: string;
+  content_md?: string;
+  content?: string;
+  content_json?: Record<string, unknown> | null;
+  thinking?: string;
+  tool_calls?: ToolCallView[];
+  status?: "streaming" | "done" | "error" | "aborted";
+  error?: string;
+  sent_at?: string;
+  created_at?: string;
+}
+
+export interface StreamEventEnvelope {
+  seq: number;
+  type: string;
+  timestamp: string;
+  data: Record<string, unknown>;
+}
+
+export interface SendConversationMessageInput {
+  content: string;
+  mode?: TaskMode;
+  model_alias?: string;
+  engine?: string;
+  streaming_behavior?: "steer" | "followUp";
+  execution_locality?:
+    | "server_process"
+    | "server_container"
+    | "electron_local"
+    | "remote_node"
+    | string;
+  billing_mode?: "byok_api" | "byos_subscription" | "local_free" | string;
+  work_dir?: string;
+  compute_node_slug?: string;
+}
+
+export interface AgentRunSummary {
+  id: string;
+  conversation_id?: string;
+  status?: string;
+  execution_locality?: string;
+  billing_mode?: string;
+  external_session_id?: string;
+  runner_meta?: Record<string, unknown>;
+}
+
+export interface SendConversationMessageResponse {
+  conversation?: ConversationRecord;
+  user_message?: ConversationMessage;
+  run?: AgentRunSummary;
+  status?: string;
+}
+
+export interface SyncExternalRunRequest {
+  lease_epoch: number;
+  phase: "checkpoint" | "final";
+  status?: "queued" | "running" | "waiting_approval" | "completed" | "failed" | "aborted" | string;
+  content_md?: string;
+  content_json?: Record<string, unknown>;
+  tool_meta?: Record<string, unknown>;
+  citations?: unknown[];
+  token_usage?: Record<string, unknown>;
+  external_message_id?: string;
+  external_session_id?: string;
+  runner_meta?: Record<string, unknown>;
+  error?: string;
+  billing_mode?: "byok_api" | "byos_subscription" | "local_free" | string;
+}
+
+export interface SyncExternalRunResponse {
+  run?: AgentRunSummary;
+  assistant_message?: ConversationMessage;
+  message?: ConversationMessage;
+  deduplicated?: boolean;
+  status?: string;
+}
+
+// --- M3: Space VFS Chunked Uploads, Sheet Preview & KB Search ---
+
+export interface UploadInitRequest {
+  path: string;
+  size_bytes: number;
+  mime_type?: string;
+}
+
+export interface UploadInitResponse {
+  upload_id: string;
+  part_size: number;
+}
+
+export interface UploadCompleteResponse {
+  file?: FileEntry;
+  rel_path?: string;
+  name?: string;
+  size_bytes?: number;
+}
+
+export interface SheetPreviewResponse {
+  sheets: string[];
+  active_sheet: string;
+  headers: string[];
+  rows: Array<Array<string | number | boolean | null>>;
+  total_rows: number;
+  offset?: number;
+  limit?: number;
+}
+
+export interface SearchHit {
+  id?: string;
+  chunk_id?: string;
+  source_provider?: string;
+  source_uri: string;
+  source_kind?: string;
+  source_rev?: string;
+  rel_path?: string;
+  path?: string;
+  title?: string;
+  snippet?: string;
+  content?: string;
+  score: number;
+  anchor_meta?: Record<string, unknown>;
+}
+
+export interface KBSearchResponse {
+  items: SearchHit[];
+}
+
+// --- M3: Multi-Dimensional Tables (Base) ---
+
+export type TableFieldType =
+  | "text"
+  | "number"
+  | "currency"
+  | "percent"
+  | "single_select"
+  | "select"
+  | "multi_select"
+  | "checkbox"
+  | "date"
+  | "datetime"
+  | "email"
+  | "url"
+  | "user"
+  | "attachment"
+  | "formula"
+  | "ai"
+  | "link"
+  | "lookup"
+  | "relation"
+  | "rollup"
+  | "auto_number"
+  | string;
+
+export interface TableSummary {
+  id: string;
+  org_id?: string;
+  space_id?: string;
+  slug: string;
+  name: string;
+  description?: string;
+  primary_field_id?: string | null;
+  approval_lock_fields?: string[];
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface TableField {
+  id: string;
+  table_id?: string;
+  field_key: string;
+  name: string;
+  type: TableFieldType;
+  ai_block_preset?: string | null;
+  options?: Record<string, unknown>;
+  position?: number;
+  indexed?: boolean;
+  sensitive?: boolean;
+}
+
+export type TableViewKind = "grid" | "kanban" | "calendar" | "form";
+
+export interface TableView {
+  id: string;
+  table_id?: string;
+  name: string;
+  kind: TableViewKind;
+  config?: Record<string, unknown>;
+  position?: number;
+}
+
+export interface TableDetailResponse {
+  table: TableSummary;
+  fields: TableField[];
+  views: TableView[];
+}
+
+export interface CellSource {
+  // Canonical Go tables.CellSource schema fields (accepted by Huma strict validation)
+  uri?: string;
+  file_id?: string;
+  page?: number;
+  bbox?: number[];
+  confidence?: number;
+  anchor?: string;
+  // Extended/display compatibility aliases
+  rel_path?: string;
+  path?: string;
+  source_uri?: string;
+  title?: string;
+  total_pages?: number;
+  sheet?: string;
+  row?: number;
+  snippet?: string;
+  excerpt?: string;
+  flag?: string;
+  anomaly?: boolean;
+  reason?: string;
+}
+
+export interface TableRecord {
+  id: string;
+  table_id?: string;
+  space_id?: string;
+  auto_number: number;
+  data: Record<string, unknown>;
+  computed?: Record<string, unknown>;
+  cell_sources?: Record<string, CellSource>;
+  recalc_status?: "idle" | "calculating";
+  data_version: number;
+  locked?: boolean;
+  updated_by_type?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface TableQueryRequest {
+  limit?: number;
+  offset?: number;
+  filter?: Record<string, unknown>;
+  sort?: Array<{ field: string; dir: "asc" | "desc" }>;
+}
+
+export interface TableQueryResponse {
+  items: TableRecord[];
+  total: number;
+  fields?: TableField[];
+}
+
+export interface BatchOperation {
+  record_id?: string;
+  expected_data_version?: number;
+  data: Record<string, unknown>;
+  cell_sources?: Record<string, CellSource>;
+}
+
+export interface BatchCellException {
+  row_index?: number;
+  record_id?: string;
+  field_key: string;
+  field_name?: string;
+  code: string;
+  severity: "error" | "warning" | string;
+  message: string;
+  value?: unknown;
+  confidence?: number;
+}
+
+export interface BatchProposalSummary {
+  total_rows: number;
+  insert_count: number;
+  update_count: number;
+  exception_rows: number;
+  exception_cells: number;
+}
+
+export interface BatchDiffCell {
+  field_key: string;
+  before?: unknown;
+  after?: unknown;
+  confidence?: number;
+  anomaly?: boolean;
+  reason?: string;
+  source?: CellSource;
+}
+
+export interface BatchDiffItem {
+  row_index?: number;
+  record_id?: string;
+  auto_number?: number;
+  data_version?: number;
+  action?: "insert" | "create" | "update" | "upsert";
+  row_label?: string;
+  before?: Record<string, unknown>;
+  after?: Record<string, unknown>;
+  before_data?: Record<string, unknown>;
+  after_data?: Record<string, unknown>;
+  preview_computed?: Record<string, unknown>;
+  data?: Record<string, unknown>;
+  cells?: BatchDiffCell[];
+  cell_sources?: Record<string, CellSource>;
+  exceptions?: BatchCellException[];
+  has_exception?: boolean;
+  anomaly?: boolean;
+  exception_reason?: string;
+}
+
+export interface BatchProposeResponse {
+  batch_id: string;
+  proposal_id?: string;
+  table_id?: string;
+  rows?: BatchDiffItem[];
+  items?: BatchDiffItem[];
+  diffs?: BatchDiffItem[];
+  changes?: BatchDiffItem[];
+  total_changes?: number;
+  exception_count?: number;
+  summary?: string | BatchProposalSummary;
+  summary_text?: string;
+  created_at?: string;
+}
+
+export interface BatchCommitResponse {
+  batch_id: string;
+  applied?: number;
+  created?: number;
+  updated?: number;
+}
+
+export interface BatchUndoResponse {
+  batch_id?: string;
+  undo_batch_id?: string;
+  deleted?: number;
+  undone?: number;
+  restored?: number;
+  revisions_created?: number;
+}
+
+// --- M3: HITL Approvals & Impact Metrics ---
+
+export type ApprovalStatus = "pending" | "approved" | "rejected" | "expired" | "cancelled";
+export type ApprovalKind =
+  | "tool_l3"
+  | "workflow_gate"
+  | "extract_import"
+  | "dev_work_publish"
+  | "git_write"
+  | string;
+
+export interface ApprovalItem {
+  id: string;
+  org_id?: string;
+  space_id?: string;
+  space_slug?: string;
+  conversation_id?: string | null;
+  run_id?: string | null;
+  kind: ApprovalKind;
+  status: ApprovalStatus;
+  title?: string;
+  risk_level?: "low" | "medium" | "high" | "critical";
+  context_summary: Record<string, unknown>;
+  payload?: Record<string, unknown>;
+  requested_by?: string | null;
+  decided_by?: string | null;
+  decision_note?: string;
+  decided_at?: string | null;
+  expires_at?: string | null;
+  created_at: string;
+  updated_at?: string;
+}
+
+export interface ImpactSummaryResponse {
+  docs_processed: number;
+  exceptions_blocked: number;
+  approvals_decided: number;
+  pending_approvals?: number;
+  estimated_hours_saved: number;
+  days?: number;
+}
+
+// --- M3: Sample Kits ---
+
+export interface SampleKitInfo {
+  kit?: string;
+  slug?: string;
+  id?: string;
+  name: string;
+  name_zh?: string;
+  description?: string;
+  description_zh?: string;
+  tables_count?: number;
+  files_count?: number;
+  approvals_count?: number;
+}
+
+export interface SampleInstallResponse {
+  installed: boolean;
+  tables_created: number;
+  files_created: number;
+  approvals_created: number;
+}
+
+// --- M4: Boss Dual Ledger, Ops Support Bundle & GDPR DSAR ---
+
+export interface DualLedgerSpaceCost {
+  space_id?: string;
+  space_slug?: string;
+  space_name?: string;
+  name?: string;
+  cost_cents: number;
+  total_tokens?: number;
+  requests?: number;
+}
+
+export interface DualLedgerModelCost {
+  model: string;
+  provider?: string;
+  cost_cents: number;
+  total_tokens?: number;
+  requests?: number;
+  cached_tokens?: number;
+}
+
+export interface DualLedgerCostLedger {
+  total_cost_cents: number;
+  total_tokens: number;
+  cache_saved_cents: number;
+  local_ratio: number;
+  by_space: DualLedgerSpaceCost[];
+  by_model: DualLedgerModelCost[];
+  security_events: number;
+}
+
+export interface DualLedgerImpactLedger {
+  documents_processed: number;
+  risks_blocked: number;
+  approvals_decided: number;
+  pending_approvals: number;
+  estimated_hours_saved: number;
+}
+
+export interface DualLedgerResponse {
+  base_currency: string;
+  days: number;
+  cost_ledger: DualLedgerCostLedger;
+  impact_ledger: DualLedgerImpactLedger;
+}
+
+export interface DSARExportResponse {
+  exported_at?: string;
+  user?: Record<string, unknown>;
+  spaces?: unknown[];
+  conversations?: unknown[];
+  messages?: unknown[];
+  approvals?: unknown[];
+  audit_logs?: unknown[];
+  [key: string]: unknown;
+}
+
+export interface DSAREraseResponse {
+  certificate_id: string;
+  erased_at: string;
+  counts: Record<string, number>;
+}
+
+// --- M4: Automations (Workflows) & Multi-Country Holidays ---
+
+export type WorkflowTriggerType = "schedule" | "table_change" | "file_ingested" | "manual" | string;
+export type WorkflowStepType =
+  | "notify"
+  | "http_webhook"
+  | "table_upsert"
+  | "approval_gate"
+  | "agent_prompt"
+  | string;
+
+export interface WorkflowStep {
+  type: WorkflowStepType;
+  name?: string;
+  config?: Record<string, unknown>;
+}
+
+export interface WorkflowSchedule {
+  id?: string;
+  workflow_id?: string;
+  cron_expr: string;
+  timezone: string;
+  holiday_country?: string;
+  workdays_only: boolean;
+  misfire_policy?: string;
+  next_run_at?: string | null;
+  enabled?: boolean;
+}
+
+export interface WorkflowLatestRun {
+  id: string;
+  workflow_id?: string;
+  space_id?: string;
+  status: WorkflowRunStatus;
+  depth?: number;
+  current_step_index?: number;
+  error?: string;
+  waiting_approval_id?: string;
+  nodes?: WorkflowNodeRun[];
+  started_at?: string;
+  finished_at?: string | null;
+  created_at?: string;
+}
+
+export interface WorkflowItem {
+  id: string;
+  org_id?: string;
+  space_id?: string;
+  space_slug?: string;
+  name: string;
+  description?: string;
+  run_as_service_principal: boolean;
+  trigger_type: WorkflowTriggerType;
+  trigger_config?: Record<string, unknown>;
+  steps: WorkflowStep[];
+  schedule?: WorkflowSchedule | null;
+  enabled: boolean;
+  version?: number;
+  latest_run?: WorkflowLatestRun | null;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface CreateWorkflowRequest {
+  name: string;
+  run_as_service_principal?: boolean;
+  trigger_type: WorkflowTriggerType;
+  trigger_config?: Record<string, unknown>;
+  steps: WorkflowStep[];
+  enabled?: boolean;
+  schedule?: {
+    cron_expr: string;
+    timezone: string;
+    holiday_country?: string;
+    workdays_only: boolean;
+    misfire_policy?: string;
+  };
+}
+
+export type WorkflowRunStatus =
+  | "queued"
+  | "running"
+  | "waiting_approval"
+  | "succeeded"
+  | "failed"
+  | "deduped"
+  | string;
+
+export interface WorkflowNodeRun {
+  id?: string;
+  run_id?: string;
+  step_index: number;
+  step_type: string;
+  status: string;
+  attempt?: number;
+  error?: string;
+  created_at?: string;
+}
+
+export interface WorkflowRunItem {
+  id: string;
+  workflow_id: string;
+  space_id?: string;
+  status: WorkflowRunStatus;
+  depth: number;
+  dedupe_key?: string;
+  current_step_index: number;
+  error?: string;
+  trigger_event?: Record<string, unknown>;
+  nodes?: WorkflowNodeRun[];
+  started_at?: string;
+  finished_at?: string | null;
+  created_at?: string;
+}
+
+export interface HolidayCheckResponse {
+  country?: string;
+  country_code?: string;
+  date?: string;
+  is_workday: boolean;
+  name: string;
+  source: string;
+}
+
+// --- M4: Messaging Channels (3 Built-in + Plugin Protocol v1.0) ---
+
+export type ChannelKind = "official_builtin" | "official_plugin" | "external_plugin";
+export type ChannelDriver =
+  | "feishu_larkws"
+  | "wecom_openws"
+  | "wecom_app"
+  | "email_imap_smtp"
+  | "email_oauth2"
+  | "plugin";
+export type ChannelTransport = "builtin" | "reverse_ws" | "webhook";
+export type ChannelRiskLevel = "official_api" | "unofficial_bridge";
+
+export interface ChannelItem {
+  id: string;
+  org_id?: string;
+  kind: ChannelKind;
+  driver: ChannelDriver;
+  transport: ChannelTransport;
+  slug: string;
+  name: string;
+  plugin_endpoint_url?: string;
+  risk_level: ChannelRiskLevel;
+  enabled: boolean;
+  risk_ack_at?: string | null;
+  has_credentials?: boolean;
+  has_webhook_secret?: boolean;
+  connected?: boolean;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface CreateChannelRequest {
+  kind: ChannelKind;
+  driver: ChannelDriver;
+  transport: ChannelTransport;
+  slug: string;
+  name: string;
+  plugin_endpoint_url?: string;
+  credentials?: Record<string, string>;
+  webhook_secret?: string;
+  risk_level: ChannelRiskLevel;
+  risk_ack?: boolean;
+  enabled?: boolean;
+}
+
+// --- M5: Projects & Context Pack IR (mod-projects) ---
+
+export type ProjectVisibility = "space" | "private";
+export type ProjectStatus = "active" | "archived" | "completed" | string;
+export type ProjectMemoryKind =
+  | "decision"
+  | "constraint"
+  | "fact"
+  | "glossary"
+  | "stakeholder"
+  | "lesson"
+  | "open_question"
+  | string;
+export type ProjectMemoryStatus = "proposed" | "active" | "superseded" | "rejected" | "archived";
+export type ContextAuthority = "human" | "agent" | "inferred" | string;
+export type ContextFreshness = "fresh" | "stale" | "unknown" | string;
+
+export interface ProjectItem {
+  id: string;
+  org_id?: string;
+  space_id?: string;
+  space_slug?: string;
+  slug: string;
+  name: string;
+  brief_md: string;
+  status: ProjectStatus;
+  visibility: ProjectVisibility;
+  owner_id?: string;
+  context_policy?: Record<string, unknown>;
+  memory_version: number;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface CreateProjectRequest {
+  slug: string;
+  name: string;
+  brief_md?: string;
+  visibility: ProjectVisibility;
+  context_policy?: Record<string, unknown>;
+}
+
+export interface UpdateProjectRequest {
+  name?: string;
+  brief_md?: string;
+  status?: ProjectStatus;
+  visibility?: ProjectVisibility;
+  context_policy?: Record<string, unknown>;
+}
+
+export interface ProjectLink {
+  id: string;
+  project_id?: string;
+  target_uri: string;
+  relation?: string;
+  pinned?: boolean;
+  weight?: number;
+  note?: string;
+  created_at?: string;
+}
+
+export interface CreateProjectLinkRequest {
+  target_uri: string;
+  relation?: string;
+  pinned?: boolean;
+  weight?: number;
+  note?: string;
+}
+
+export interface ProjectMemory {
+  id: string;
+  project_id?: string;
+  kind: ProjectMemoryKind;
+  title: string;
+  content_md: string;
+  status: ProjectMemoryStatus;
+  authority: ContextAuthority;
+  confidence?: number;
+  source_links: string[];
+  supersedes_id?: string | null;
+  version: number;
+  stale: boolean;
+  stale_reason?: string;
+  proposed_by?: string | null;
+  approved_by?: string | null;
+  approved_at?: string | null;
+  expires_at?: string | null;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface ProposeProjectMemoryRequest {
+  kind: ProjectMemoryKind;
+  title: string;
+  content_md: string;
+  authority?: ContextAuthority;
+  confidence?: number;
+  source_links?: string[];
+  supersedes_id?: string;
+}
+
+export interface ContextPackItem {
+  id?: string;
+  title?: string;
+  content: string;
+  citation?: string;
+  authority?: ContextAuthority;
+  freshness?: ContextFreshness;
+  tokens?: number;
+  truncated?: boolean;
+  stale_reason?: string;
+}
+
+export interface ContextPackSection {
+  name: string;
+  key?: string;
+  title?: string;
+  budget_tokens?: number;
+  allocated_tokens?: number;
+  used_tokens?: number;
+  tokens?: number;
+  items: ContextPackItem[];
+}
+
+export interface ContextManifest {
+  project_id?: string;
+  memory_version?: number;
+  query_hash?: string;
+  pack_hash?: string;
+  budget_tokens: number;
+  used_tokens: number;
+  source_revisions?: Record<string, string>;
+  generated_at?: string;
+}
+
+export interface ContextPackResponse {
+  manifest: ContextManifest;
+  sections: ContextPackSection[];
+}
+
+// --- M5: Multi-AI Agent Rooms & Omnichannel Inbox (mod-agent-rooms) ---
+
+export type AgentProfileKind =
+  | "internal"
+  | "external_acp"
+  | "external_mcp"
+  | "webhook_bot"
+  | "service"
+  | string;
+
+export interface AgentProfile {
+  id: string;
+  org_id?: string;
+  space_id?: string | null;
+  slug: string;
+  name: string;
+  kind: AgentProfileKind;
+  engine?: string;
+  model_alias?: string;
+  persona_md?: string;
+  avatar_ref?: string;
+  status?: string;
+  created_at?: string;
+}
+
+export interface CreateAgentProfileRequest {
+  slug: string;
+  name: string;
+  kind: AgentProfileKind;
+  engine?: string;
+  model_alias?: string;
+  persona_md?: string;
+  space_id?: string;
+}
+
+export type RoomOrchestrationMode =
+  | "mention"
+  | "parallel_synthesis"
+  | "debate"
+  | "relay"
+  | "round_robin"
+  | "moderator";
+
+export interface RoomTurnReply {
+  agent_slug?: string;
+  agent_name?: string;
+  content?: string;
+  status?: string;
+  tokens?: number;
+  error?: string;
+}
+
+export interface RoomTurnRequest {
+  content: string;
+  mode: RoomOrchestrationMode;
+  mentions: string[];
+}
+
+export interface RoomTurnResponse {
+  conversation_id?: string;
+  turn_id?: string;
+  mode?: string;
+  replies?: RoomTurnReply[];
+  messages?: ConversationMessage[];
+  summary?: string;
+  circuit_tripped?: boolean;
+  total_tokens?: number;
+}
+
+export type ChatImportFormat = "whatsapp_txt" | "telegram_json" | "wechat_json" | "slack_json";
+
+export interface ConversationImportRequest {
+  format: ChatImportFormat;
+  title: string;
+  raw_text: string;
+}
+
+export interface ConversationImportResponse {
+  conversation?: ConversationRecord;
+  conversation_id?: string;
+  title?: string;
+  imported_count?: number;
+  skipped_count?: number;
+  deduplicated_count?: number;
+}
+
+// --- M5: Git Knowledge Source (mod-git-kb) ---
+
+export type GitProvider = "github" | "gitlab" | "gitee" | "generic" | string;
+
+export interface GitRepository {
+  id: string;
+  org_id?: string;
+  space_id?: string;
+  slug: string;
+  name: string;
+  provider: GitProvider;
+  remote_url: string;
+  default_ref?: string;
+  tracked_refs?: string[];
+  status?: string;
+  last_commit_sha?: string;
+  last_synced_commit?: string;
+  last_synced_at?: string | null;
+  last_error?: string;
+  quota_bytes?: number;
+  repo_bytes?: number;
+  storage_bytes?: number;
+  allow_lan?: boolean;
+  path_filters?: { include?: string[]; exclude?: string[] };
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface BindGitRepositoryRequest {
+  slug?: string;
+  name: string;
+  provider: GitProvider;
+  remote_url: string;
+  default_ref?: string;
+  tracked_refs?: string[];
+  auth_token?: string;
+  auth_secret?: string;
+  allow_lan?: boolean;
+  path_filters?: { include: string[]; exclude?: string[] };
+}
+
+export interface GitSyncRun {
+  id?: string;
+  repository_id?: string;
+  repo_id?: string;
+  status?: string;
+  ref?: string;
+  commit_sha?: string;
+  after_sha?: string;
+  files_indexed?: number;
+  chunks_written?: number;
+  files_skipped?: number;
+  error?: string;
+  stats?: {
+    files_indexed?: number;
+    chunks_written?: number;
+    files_skipped?: number;
+    [key: string]: unknown;
+  };
+  started_at?: string;
+  finished_at?: string;
+}
+
+export interface GitIssue {
+  id: string;
+  repository_id?: string;
+  repo_id?: string;
+  number: number;
+  title: string;
+  body?: string;
+  body_md?: string;
+  state: string;
+  labels?: string[];
+  assignees?: string[];
+  author?: string;
+  html_url?: string;
+  url?: string;
+  source_uri?: string;
+  updated_at?: string;
+  created_at?: string;
+}
+
+// --- M5: Meetings Co-Writing Center (mod-meetings) ---
+
+export type MeetingSource = "upload" | "im_import" | "audio_ingest" | "desktop_dual_track" | string;
+export type MeetingRetentionPolicy = "keep" | "burn_24h" | "burn_7d";
+export type MeetingTranscriptFormat = "srt" | "vtt" | "markdown" | "json" | "plain";
+export type MeetingRuleKind = "template" | "recipe";
+
+export interface MeetingActionItem {
+  id?: string;
+  title?: string;
+  task?: string;
+  owner?: string;
+  assignee?: string;
+  due?: string;
+  due_date?: string;
+  timestamp?: string;
+  status?: string;
+}
+
+export interface MeetingItem {
+  id: string;
+  org_id?: string;
+  space_id?: string;
+  space_slug?: string;
+  title: string;
+  source: MeetingSource;
+  audio_file_id?: string | null;
+  transcript_md_path?: string;
+  transcript_md?: string;
+  user_notes_md: string;
+  enhanced_md: string;
+  summary_json?: Record<string, unknown>;
+  action_items?: MeetingActionItem[];
+  consent_mode?: string;
+  consent_ack_at?: string | null;
+  retention_policy: MeetingRetentionPolicy;
+  purge_raw_at?: string | null;
+  raw_purged_at?: string | null;
+  duration_sec?: number;
+  created_by?: string | null;
+  source_uri?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface CreateMeetingRequest {
+  title: string;
+  source: MeetingSource;
+  transcript_raw: string;
+  format: MeetingTranscriptFormat;
+  user_notes_md?: string;
+  consent_ack: boolean;
+  retention_policy: MeetingRetentionPolicy;
+}
+
+export interface TranscribeMeetingAudioRequest {
+  title: string;
+  file?: File | Blob;
+  filename?: string;
+  audio_base64?: string;
+  mime_type?: string;
+  language?: string;
+  user_notes_md?: string;
+  consent_ack: boolean;
+  retention_policy?: MeetingRetentionPolicy;
+}
+
+export interface MeetingRule {
+  id: string;
+  org_id?: string;
+  space_id?: string;
+  kind: MeetingRuleKind;
+  name: string;
+  prompt_template: string;
+  target_table_id?: string | null;
+  auto_extract?: boolean;
+  enabled: boolean;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface CreateMeetingRuleRequest {
+  kind: MeetingRuleKind;
+  name: string;
+  prompt_template: string;
+  auto_extract?: boolean;
+  enabled?: boolean;
+}
+
+// --- M6: Open Extensions Registry ---
+
+export interface ExtensionHealth {
+  healthy?: boolean;
+  status?: string;
+  message?: string;
+}
+
+export interface ExtensionSummary {
+  slug: string;
+  id?: string;
+  name?: string;
+  description?: string;
+  version: string;
+  tier?: string;
+  slots: string[];
+  manifest?: {
+    name?: string | Record<string, string>;
+    description?: string | Record<string, string>;
+    profile?: string;
+    [key: string]: unknown;
+  };
+  health?: ExtensionHealth | string;
+  registered_at?: string;
+}
+
+// --- M6: Universal Backlinks & Anchor Comments (mod-collab) ---
+
+export interface BacklinkItem {
+  id: string;
+  space_id?: string;
+  from_uri: string;
+  to_uri: string;
+  relation: string;
+  weight?: number;
+  created_at?: string;
+}
+
+export interface BacklinksResponse {
+  uri?: string;
+  inbound: BacklinkItem[];
+  outbound: BacklinkItem[];
+}
+
+export interface CreateBacklinkRequest {
+  from_uri: string;
+  to_uri: string;
+  relation?: string;
+  weight?: number;
+}
+
+export interface CommentItem {
+  id: string;
+  org_id?: string;
+  space_id?: string;
+  target_uri: string;
+  anchor_json?: Record<string, unknown> | null;
+  author_id?: string | null;
+  author_name?: string;
+  body: string;
+  mentions: string[];
+  resolved_at?: string | null;
+  created_at?: string;
+}
+
+export interface CreateCommentRequest {
+  target_uri: string;
+  body: string;
+  mentions?: string[];
+  anchor_json?: Record<string, unknown>;
+}
+
+// --- M6: Multi-Backend Cloud Assets & Conflict Center (mod-cloud-assets) ---
+
+export type AssetStoreProvider =
+  | "gdrive"
+  | "feishu_drive"
+  | "onedrive"
+  | "sharepoint"
+  | "s3"
+  | "webdav";
+
+export type AssetStoreRole = "primary" | "mirror" | "cold";
+
+export type AssetStoreStatus =
+  | "pending"
+  | "syncing"
+  | "ready"
+  | "error"
+  | "paused"
+  | "reauth_required"
+  | string;
+
+export interface AssetStoreItem {
+  id: string;
+  org_id?: string;
+  space_id?: string;
+  slug: string;
+  name: string;
+  provider: AssetStoreProvider;
+  role: AssetStoreRole;
+  root_ref: string;
+  auth_mode?: string;
+  sync_mode?: string;
+  quota_bytes?: number;
+  used_bytes?: number;
+  status: AssetStoreStatus;
+  last_synced_at?: string | null;
+  last_error?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface CreateAssetStoreRequest {
+  slug?: string;
+  name: string;
+  provider: AssetStoreProvider;
+  role: AssetStoreRole;
+  root_ref: string;
+  auth_mode?: string;
+  sync_mode?: string;
+  credentials?: Record<string, string>;
+  quota_bytes?: number;
+}
+
+export interface AssetStoreTestResponse {
+  ok: boolean;
+  connected?: boolean;
+  provider?: string;
+  latency_ms?: number;
+  message?: string;
+  error?: string;
+  checked_at?: string;
+  details?: Record<string, unknown>;
+}
+
+export interface AssetSyncRun {
+  id?: string;
+  store_id?: string;
+  trigger?: string;
+  status?: string;
+  files_synced?: number;
+  conflicts_created?: number;
+  stats?: {
+    files_synced?: number;
+    files_added?: number;
+    files_updated?: number;
+    conflicts_created?: number;
+    [key: string]: unknown;
+  };
+  error?: string;
+  started_at?: string;
+  finished_at?: string;
+}
+
+export interface AssetConflictItem {
+  id: string;
+  space_id?: string;
+  storage_id?: string;
+  store_name?: string;
+  rel_path: string;
+  name?: string;
+  external_id?: string;
+  external_rev?: string;
+  sync_state: string;
+  size_bytes?: number;
+  conflict_reason?: string;
+  updated_at?: string;
+  created_at?: string;
+}
+
+// --- M6: Dev Studio, Tone Blocks IR, Skills, MCP, Read-Only ERP, Compute & SQPKG (mod-dev-studio) ---
+
+export type DevAppKind = "view_app" | "static_microapp" | "container" | "first_party" | string;
+
+export interface DevAppRelease {
+  version: string;
+  status?: string;
+  notes?: string;
+  published_at?: string;
+  created_at?: string;
+}
+
+export interface DevAppItem {
+  id: string;
+  org_id?: string;
+  space_id?: string | null;
+  slug: string;
+  name: string;
+  kind: DevAppKind;
+  isolation_mode?: string;
+  pg_role_name?: string;
+  current_version?: string;
+  version?: string;
+  previous_version?: string | null;
+  upstream_url?: string;
+  manifest_json?: Record<string, unknown>;
+  releases?: DevAppRelease[];
+  enabled: boolean;
+  status?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface CreateDevAppRequest {
+  slug: string;
+  name: string;
+  kind: DevAppKind;
+  upstream_url?: string;
+  version?: string;
+  manifest_json?: Record<string, unknown>;
+  enabled?: boolean;
+}
+
+export interface PublishDevAppRequest {
+  version: string;
+  notes?: string;
+  manifest_json?: Record<string, unknown>;
+}
+
+export interface RollbackDevAppRequest {
+  target_version?: string;
+}
+
+export interface SkillSecurityFinding {
+  rule_id: string;
+  severity: "critical" | "high" | "medium" | string;
+  category: string;
+  line?: number;
+  match?: string;
+  description: string;
+}
+
+export interface SkillItem {
+  id: string;
+  org_id?: string;
+  space_id?: string | null;
+  slug: string;
+  name?: string;
+  version: string;
+  source_path?: string;
+  content_md?: string;
+  enabled: boolean;
+  scan_safe?: boolean;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface CreateSkillRequest {
+  slug: string;
+  name?: string;
+  version?: string;
+  source_path?: string;
+  content_md: string;
+  enabled?: boolean;
+}
+
+export type MCPTransport = "streamable_http" | "stdio";
+export type MCPExposure = "deferred" | "eager";
+
+export interface MCPServerItem {
+  id: string;
+  org_id?: string;
+  space_id?: string | null;
+  slug: string;
+  name?: string;
+  transport: MCPTransport;
+  endpoint_url: string;
+  exposure: MCPExposure;
+  enabled: boolean;
+  status?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface CreateMCPServerRequest {
+  slug: string;
+  name?: string;
+  transport: MCPTransport;
+  endpoint_url: string;
+  exposure: MCPExposure;
+  auth_token?: string;
+  enabled?: boolean;
+}
+
+export type ERPDriver = "postgres" | "mysql";
+
+export interface ERPConnectorItem {
+  id: string;
+  org_id?: string;
+  slug: string;
+  name?: string;
+  driver: ERPDriver;
+  allowed_tables: string[];
+  row_limit: number;
+  timeout_ms: number;
+  enabled: boolean;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface CreateERPConnectorRequest {
+  slug: string;
+  name?: string;
+  driver: ERPDriver;
+  dsn: string;
+  allowed_tables: string[];
+  row_limit?: number;
+  timeout_ms?: number;
+  enabled?: boolean;
+}
+
+export interface ERPQueryResponse {
+  columns: string[];
+  rows: Array<Array<unknown>>;
+  row_count: number;
+  duration_ms?: number;
+  truncated?: boolean;
+}
+
+export type ComputeNodeKind =
+  | "embedded"
+  | "server"
+  | "electron_local"
+  | "remote_gpu"
+  | "k8s"
+  | string;
+export type ComputeNodeStatus = "online" | "draining" | "offline" | string;
+
+export interface ComputeNodeItem {
+  id: string;
+  org_id?: string;
+  owner_user_id?: string | null;
+  scope?: "personal" | "org" | string;
+  transport?: string;
+  slug: string;
+  name: string;
+  kind: ComputeNodeKind;
+  runtime_driver: string;
+  labels?: Record<string, unknown>;
+  capabilities?: Record<string, unknown>;
+  max_slots: number;
+  active_slots: number;
+  endpoint_url?: string;
+  status: ComputeNodeStatus;
+  lease_expires_at?: string | null;
+  last_heartbeat_at?: string | null;
+}
+
+export interface SqpkgImportResponse {
+  imported?: boolean;
+  safe?: boolean;
+  package_name?: string;
+  version?: string;
+  files_checked?: number;
+  files_imported?: number;
+  tables_imported?: number;
+  skills_imported?: number;
+  apps_imported?: number;
+  binary_files_blocked?: number;
+  findings?: SkillSecurityFinding[];
+  summary?: string;
+}
+
+// --- P2: Dev Studio L2 Online Build, L3 Blue/Green Deploy & Live Logs ---
+
+export interface BuildL2AppRequest {
+  version?: string;
+  entry_html: string;
+  script_js?: string;
+  styles_css?: string;
+  assets?: Record<string, string>;
+  notes?: string;
+}
+
+export interface L2BuildResult {
+  app_id: string;
+  slug: string;
+  version: string;
+  status?: string;
+  entry_url: string;
+  sha256: string;
+  size_bytes: number;
+  builder: "esbuild" | "builtin" | string;
+  files: string[];
+  built_at?: string;
+  warnings?: string[];
+  error?: string;
+}
+
+export interface DeployL3AppRequest {
+  version: string;
+  image?: string;
+  healthcheck_path?: string;
+  notes?: string;
+}
+
+export type L3Slot = "blue" | "green" | string;
+
+export interface L3DeployResult {
+  app_id: string;
+  slug?: string;
+  version: string;
+  active_version?: string;
+  previous_active_version?: string | null;
+  slot?: L3Slot;
+  status: string;
+  healthy?: boolean;
+  health_status?: string;
+  health_message?: string;
+  healthcheck_path?: string;
+  image?: string;
+  deployed_at?: string;
+  error?: string;
+}
+
+export interface DeployLogEntry {
+  seq: number;
+  app_id: string;
+  level: "info" | "warn" | "error" | "debug" | string;
+  stage?: string;
+  message: string;
+  timestamp: string;
+}
+
+// --- P2: Enterprise OIDC SSO ---
+
+export interface OIDCProviderItem {
+  slug: string;
+  display_name: string;
+  issuer_url?: string;
+  client_id?: string;
+  has_client_secret?: boolean;
+  scopes?: string[];
+  auto_provision?: boolean;
+  default_role?: UserRole | string;
+  enabled: boolean;
+  login_url: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface UpsertOIDCProviderRequest {
+  slug: string;
+  display_name: string;
+  issuer_url: string;
+  client_id: string;
+  client_secret?: string;
+  scopes?: string[];
+  auto_provision?: boolean;
+  default_role?: UserRole | string;
+  enabled: boolean;
+}
+
+// --- P2: PG17 Backup, Integrity Verification & Dry-Run Restore ---
+
+export interface BackupRecord {
+  id: string;
+  label?: string;
+  filename?: string;
+  format?: string;
+  sha256: string;
+  size_bytes: number;
+  table_count?: number;
+  status?: string;
+  created_at: string;
+}
+
+export interface BackupVerifyResult {
+  id: string;
+  valid: boolean;
+  sha256_match: boolean;
+  sha256?: string;
+  size_bytes: number;
+  table_count?: number;
+  checked_at?: string;
+  error?: string;
+}
+
+export interface BackupDryRunResult {
+  id: string;
+  valid: boolean;
+  compatible: boolean;
+  tables: string[];
+  table_count: number;
+  pg_version?: string;
+  warnings: string[];
+  summary?: string;
+  checked_at?: string;
+  error?: string;
+}
+
+// --- P2: Lazy NetMesh (Tailscale / Headscale) ---
+
+export interface NetMeshStatus {
+  enabled: boolean;
+  status: "disabled" | "connecting" | "connected" | "error" | string;
+  backend?: string;
+  control_url?: string;
+  hostname?: string;
+  magic_dns?: string;
+  tailscale_ip?: string;
+  advertise_port?: number;
+  has_auth_key: boolean;
+  goroutines_active?: number;
+  zero_overhead?: boolean;
+  last_error?: string;
+  updated_at?: string;
+}
+
+export interface ConfigureNetMeshRequest {
+  enabled: boolean;
+  control_url?: string;
+  hostname?: string;
+  auth_key?: string;
+  advertise_port?: number;
+}
+
+// --- OS Global Federated Search & Universal fdb:// Resource Resolver ---
+
+export interface GlobalSearchHit {
+  id?: string;
+  type: string;
+  title: string;
+  snippet?: string;
+  uri: string;
+  space_slug?: string;
+  space_name?: string;
+  score?: number;
+  updated_at?: string;
+}
+
+export interface GlobalSearchResponse {
+  query: string;
+  items: GlobalSearchHit[];
+  total?: number;
+}
+
+export interface ResolvedResource {
+  uri: string;
+  found?: boolean;
+  kind?: string;
+  title?: string;
+  snippet?: string;
+  space_id?: string;
+  space_slug?: string;
+  space_name?: string;
+  route?: string;
+  route_hint?: string;
+  backlinks_count?: number;
+  inbound_backlinks?: number;
+  outbound_backlinks?: number;
+  comments_count?: number;
+  metadata?: Record<string, unknown>;
+}
+
+export interface UpdateAgentProfileRequest {
+  name?: string;
+  kind?: AgentProfileKind;
+  engine?: string;
+  model_alias?: string;
+  persona_md?: string;
+  status?: string;
+}
+
+export interface PromoteConversationKBResponse {
+  count: number;
+  promoted?: Array<{
+    chunk_id?: string;
+    source_uri?: string;
+    seq?: number;
+  }>;
+}
+
+export interface StopRoomTurnResponse {
+  cancelled?: number;
+  stopped?: boolean;
+  message?: string;
+}

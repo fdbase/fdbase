@@ -1,0 +1,178 @@
+# Default values for FDBase Helm Chart (Kubernetes Deployment)
+# ==============================================================================
+# Standalone: 1 replica + ReadWriteOnce PVC + external/in-cluster PG17
+# HA Cluster: replicaCount >= 2 + ha.enabled=true + ReadWriteMany PVC + Pigsty/CNPG
+# ==============================================================================
+
+replicaCount: 1
+
+image:
+  repository: ghcr.io/realchendahuang/fdbase
+  pullPolicy: IfNotPresent
+  # Overrides the image tag whose default is the chart appVersion.
+  tag: ""
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+# PostgreSQL 17 + pgvector Dual DSN (Pigsty / CloudNativePG / Managed RDS)
+database:
+  # Pooled DSN (e.g., PgBouncer :6432). Prefer existingSecret in production.
+  pooledUrl: ""
+  # Direct DSN (e.g., Patroni/CNPG primary :5432) for DDL, advisory locks & LISTEN/NOTIFY.
+  directUrl: ""
+  # Existing Kubernetes Secret containing DB credentials
+  existingSecret: ""
+  pooledUrlKey: FDBASE_DATABASE_URL
+  directUrlKey: FDBASE_DATABASE_DIRECT_URL
+
+# Master encryption key (leave empty to auto-generate /data/.master.key with 0600)
+masterKey:
+  existingSecret: ""
+  key: FDBASE_MASTER_KEY
+  prevKey: FDBASE_MASTER_KEY_PREV
+
+# Multi-node HA clustering (PG17 LISTEN/NOTIFY + owner_node SSE reverse proxy)
+ha:
+  enabled: false
+  # Comma-separated peer map: "node-a=http://...,node-b=http://..." (optional; headless/pod IP supported)
+  peers: ""
+  # Existing Secret holding shared HMAC-SHA256 peer auth secret (X-FDBase-Cluster-Sig)
+  existingSecret: ""
+  clusterSecretKey: FDBASE_CLUSTER_SECRET
+
+config:
+  port: 8080
+  dataDir: /data
+  webDistDir: /app/web/dist
+  piBin: pi
+  publicUrl: http://fdbase.local
+  hostMemoryLimitMB: 0
+  agentUid: 10002
+  agentGid: 10002
+  # Set true only to allow non-local model providers to reach RFC1918/Tailnet private LAN gateways.
+  gatewayAllowPrivateLan: false
+  # Extra allowlisted ACP CLI binaries (comma-separated).
+  acpAllowedBins: ""
+  # Optional remote provider catalog refresh JSON URL.
+  catalogRefreshUrl: ""
+  refineryUrl: ""
+  otlpEndpoint: ""
+  # Additional non-secret environment variables injected via ConfigMap
+  extraEnv: {}
+
+# Optional extra Secret references loaded via envFrom (e.g., OPENAI_API_KEY, ANTHROPIC_API_KEY)
+extraEnvFromSecrets: []
+
+serviceAccount:
+  create: true
+  automount: false
+  annotations: {}
+  name: ""
+
+podAnnotations: {}
+podLabels: {}
+
+# Non-root Dual-UID baseline: control plane runs as fdbased (UID/GID 10001)
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  fsGroupChangePolicy: OnRootMismatch
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  capabilities:
+    drop:
+      - ALL
+
+service:
+  type: ClusterIP
+  port: 80
+  targetPort: 8080
+  annotations: {}
+
+# Ingress with sticky cookie affinity enabled by default for multi-node SSE stability
+ingress:
+  enabled: false
+  className: nginx
+  annotations:
+    nginx.ingress.kubernetes.io/affinity: cookie
+    nginx.ingress.kubernetes.io/affinity-mode: persistent
+    nginx.ingress.kubernetes.io/session-cookie-name: fdbase_node
+    nginx.ingress.kubernetes.io/session-cookie-hash: sha1
+    nginx.ingress.kubernetes.io/session-cookie-samesite: Lax
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-body-size: 256m
+  hosts:
+    - host: fdbase.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+  #  - secretName: fdbase-tls
+  #    hosts:
+  #      - fdbase.example.com
+
+persistence:
+  enabled: true
+  existingClaim: ""
+  storageClass: ""
+  # Use ["ReadWriteMany"] (NFS/CephFS/EFS) when ha.enabled=true and replicaCount > 1
+  accessModes:
+    - ReadWriteOnce
+  size: 50Gi
+  annotations: {}
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+  limits:
+    cpu: "2"
+    memory: 2Gi
+
+probes:
+  startup:
+    path: /api/v1/healthz
+    initialDelaySeconds: 5
+    periodSeconds: 5
+    timeoutSeconds: 3
+    failureThreshold: 24
+  liveness:
+    path: /api/v1/healthz
+    initialDelaySeconds: 15
+    periodSeconds: 15
+    timeoutSeconds: 5
+    failureThreshold: 3
+  readiness:
+    path: /api/v1/readyz
+    initialDelaySeconds: 10
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 3
+
+metrics:
+  enabled: true
+  path: /metrics
+  port: 8080
+
+autoscaling:
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 6
+  targetCPUUtilizationPercentage: 75
+  targetMemoryUtilizationPercentage: 80
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

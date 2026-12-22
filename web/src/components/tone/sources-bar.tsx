@@ -1,0 +1,140 @@
+"use client";
+
+/* @tone-ui-primitive */
+
+import { TONE_ICON_STROKE } from "@/components/ui/icons";
+import { ToneCollapse } from "@/components/ui/presence";
+import { toneCn } from "@/lib/tone-cn";
+import type { ToneLocale } from "@/lib/tone-format";
+import { resolveToneTransition, TONE_SPRING_SNAPPY } from "@/lib/tone-motion";
+import { useToneLocale, useToneMotionMode } from "@/lib/tone-runtime";
+import { ArrowUpRight, BookOpen, ChevronDown } from "lucide-react";
+import { motion } from "motion/react";
+import * as React from "react";
+
+export interface ToneCitationSource {
+  id: string;
+  index: number;
+  title: string;
+  domain: string;
+  url?: string;
+  excerpt: string;
+  confidence?: number;
+  publishedAt?: string;
+}
+
+export interface ToneSourcesBarProps {
+  sources: ReadonlyArray<ToneCitationSource>;
+  defaultExpanded?: boolean;
+  onSelectSource?: (source: ToneCitationSource) => void;
+  locale?: ToneLocale;
+  className?: string;
+}
+
+export function ToneSourcesBar({
+  sources,
+  defaultExpanded = false,
+  onSelectSource,
+  locale: localeProp,
+  className = "",
+}: ToneSourcesBarProps) {
+  const isZh = useToneLocale(localeProp) === "zh";
+  const motionMode = useToneMotionMode();
+  const [expanded, setExpanded] = React.useState(defaultExpanded);
+
+  if (sources.length === 0) return null;
+
+  return (
+    <div
+      className={toneCn(
+        "rounded-[var(--tone-radius-xl)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)]",
+        className,
+      )}
+    >
+      <button
+        type="button"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((v) => !v)}
+        className="tone-focus flex w-full cursor-pointer items-center justify-between gap-3 px-3.5 py-2 text-start [@media(hover:none),(pointer:coarse)]:min-h-[44px]"
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          <BookOpen
+            size={13}
+            strokeWidth={TONE_ICON_STROKE}
+            absoluteStrokeWidth
+            className="shrink-0 text-[var(--tone-ink-muted)]"
+          />
+          <span
+            style={{ fontSize: "var(--tone-text-caption)" }}
+            className="tone-tabular font-semibold text-[var(--tone-ink)]"
+          >
+            {isZh ? `来源 (${sources.length})` : `Sources (${sources.length})`}
+          </span>
+          <div className="hidden min-w-0 items-center gap-1 overflow-hidden sm:flex">
+            {sources.slice(0, 3).map((s) => (
+              <span
+                key={s.id}
+                style={{ fontFamily: "var(--tone-font-mono)", fontSize: "var(--tone-text-sm)" }}
+                className="inline-block truncate rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] px-1.5 py-0.5 text-[var(--tone-ink-muted)]"
+              >
+                {s.domain}
+              </span>
+            ))}
+          </div>
+        </div>
+        <motion.span
+          animate={{ rotate: expanded ? 180 : 0 }}
+          transition={resolveToneTransition(TONE_SPRING_SNAPPY, motionMode)}
+          className="shrink-0 text-[var(--tone-ink-faint)]"
+        >
+          <ChevronDown size={13} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+        </motion.span>
+      </button>
+
+      <ToneCollapse open={expanded} unmountOnExit>
+        <div className="border-t border-[var(--tone-border-subtle)]">
+          <div className="grid grid-cols-1 gap-2 p-3 sm:grid-cols-2">
+            {sources.map((src) => (
+              <button
+                key={src.id}
+                type="button"
+                onClick={() => onSelectSource?.(src)}
+                className="group tone-focus flex cursor-pointer flex-col items-start gap-1 rounded-[var(--tone-radius-lg)] bg-[var(--tone-bg-subtle)] p-2.5 text-start transition-colors duration-[var(--tone-dur-micro)] hover:bg-[var(--tone-bg-hover)]"
+              >
+                <div className="flex w-full items-center justify-between gap-2">
+                  <span
+                    style={{ fontSize: "var(--tone-text-caption)" }}
+                    className="tone-tabular truncate font-semibold text-[var(--tone-ink)]"
+                  >
+                    [{src.index}] {src.title}
+                  </span>
+                  <ArrowUpRight
+                    size={12}
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                    className="shrink-0 text-[var(--tone-ink-faint)] transition-[color,transform] duration-[var(--tone-dur-micro)] group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-[var(--tone-ink)]"
+                  />
+                </div>
+                <span
+                  style={{
+                    fontFamily: "var(--tone-font-mono)",
+                    fontSize: "var(--tone-text-sm)",
+                  }}
+                  className="text-[var(--tone-ink-faint)]"
+                >
+                  {src.domain}
+                </span>
+                <p
+                  style={{ fontSize: "var(--tone-text-caption)" }}
+                  className="line-clamp-2 leading-relaxed text-[var(--tone-ink-muted)]"
+                >
+                  {src.excerpt}
+                </p>
+              </button>
+            ))}
+          </div>
+        </div>
+      </ToneCollapse>
+    </div>
+  );
+}

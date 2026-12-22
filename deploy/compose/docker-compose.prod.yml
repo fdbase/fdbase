@@ -1,0 +1,272 @@
+# FDBase Production Docker Compose Deployment
+# ==============================================================================
+# Core stack (default):
+#   docker compose -f deploy/compose/docker-compose.prod.yml --env-file .env.prod up -d
+#
+# Optional profiles (composable):
+#   --profile refinery       Stateless MarkItDown / Docling document refinery sidecar
+#   --profile observability  Prometheus + OpenTelemetry Collector scraping /metrics
+#   --profile ha             2-node stateless fdbase-a + fdbase-b + Caddy sticky-cookie LB
+#
+# Security & Dual-UID Hardening (ARCHITECTURE.md §1.1 & §7):
+#   - Control plane runs as non-root user `fdbased` (UID/GID 10001), sole owner of
+#     `/data/.master.key` (mode 0600) and DB credentials.
+#   - Agent subprocesses drop privileges to `fdbase-agent` (UID/GID 10002) and cannot
+#     read `/data/.master.key` or control-plane secrets.
+#   - Containers enforce `no-new-privileges:true` and drop all Linux capabilities.
+# ==============================================================================
+
+name: fdbase-prod
+
+x-fdbase-common: &fdbase-common
+  image: ${FDBASE_IMAGE:-ghcr.io/realchendahuang/fdbase:${FDBASE_VERSION:-1.0.0}}
+  restart: unless-stopped
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  # Note: Dockerfile already sets ENTRYPOINT ["/usr/bin/tini", "--"] as PID 1.
+  logging:
+    driver: json-file
+    options:
+      max-size: "20m"
+      max-file: "5"
+  healthcheck:
+    test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/api/v1/healthz >/dev/null || exit 1"]
+    interval: 15s
+    timeout: 5s
+    retries: 5
+    start_period: 20s
+
+x-fdbase-env: &fdbase-env
+  FDBASE_PORT: "8080"
+  FDBASE_DATA_DIR: /data
+  FDBASE_WEB_DIST_DIR: /app/web/dist
+  FDBASE_PI_BIN: pi
+  FDBASE_PUBLIC_URL: ${FDBASE_PUBLIC_URL:-http://localhost:8080}
+  FDBASE_GATEWAY_URL: http://127.0.0.1:8080
+  # Pooled + Direct dual DSN (defaults to bundled PG17; point to Pigsty PgBouncer:6432 + Direct:5432 for HA)
+  FDBASE_DATABASE_URL: ${FDBASE_DATABASE_URL:-postgres://${POSTGRES_USER:-fdbase}:${POSTGRES_PASSWORD:-change_me_strong_password}@postgres:5432/${POSTGRES_DB:-fdbase}?sslmode=disable}
+  FDBASE_DATABASE_DIRECT_URL: ${FDBASE_DATABASE_DIRECT_URL:-postgres://${POSTGRES_USER:-fdbase}:${POSTGRES_PASSWORD:-change_me_strong_password}@postgres:5432/${POSTGRES_DB:-fdbase}?sslmode=disable}
+  DATABASE_URL: ${FDBASE_DATABASE_URL:-postgres://${POSTGRES_USER:-fdbase}:${POSTGRES_PASSWORD:-change_me_strong_password}@postgres:5432/${POSTGRES_DB:-fdbase}?sslmode=disable}
+  FDBASE_MASTER_KEY: ${FDBASE_MASTER_KEY:-}
+  FDBASE_MASTER_KEY_PREV: ${FDBASE_MASTER_KEY_PREV:-}
+  FDBASE_HOST_MEMORY_LIMIT_MB: ${FDBASE_HOST_MEMORY_LIMIT_MB:-0}
+  FDBASE_AGENT_UID: ${FDBASE_AGENT_UID:-10002}
+  FDBASE_AGENT_GID: ${FDBASE_AGENT_GID:-10002}
+  FDBASE_GATEWAY_ALLOW_PRIVATE_LAN: ${FDBASE_GATEWAY_ALLOW_PRIVATE_LAN:-false}
+  FDBASE_ACP_ALLOWED_BINS: ${FDBASE_ACP_ALLOWED_BINS:-}
+  FDBASE_CATALOG_REFRESH_URL: ${FDBASE_CATALOG_REFRESH_URL:-}
+  FDBASE_REFINERY_URL: ${FDBASE_REFINERY_URL:-}
+  OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+  OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+  ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+  MINIMAX_API_KEY: ${MINIMAX_API_KEY:-}
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-fdbase}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_strong_password}
+      POSTGRES_DB: ${POSTGRES_DB:-fdbase}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    command:
+      - postgres
+      - -c
+      - shared_buffers=${PG_SHARED_BUFFERS:-256MB}
+      - -c
+      - max_connections=${PG_MAX_CONNECTIONS:-200}
+      - -c
+      - work_mem=${PG_WORK_MEM:-8MB}
+      - -c
+      - wal_level=replica
+    volumes:
+      - fdbase_pgdata:/var/lib/postgresql/data
+    networks:
+      - fdbase-internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-fdbase} -d ${POSTGRES_DB:-fdbase}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+  # ----------------------------------------------------------------------------
+  # Default Standalone Control Plane (fdbased + embedded Web OS + fdbase CLI)
+  # ----------------------------------------------------------------------------
+  fdbase:
+    <<: *fdbase-common
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      <<: *fdbase-env
+      FDBASE_NODE_ID: ${FDBASE_NODE_ID:-fdbase-standalone}
+    volumes:
+      - fdbase_data:/data
+    ports:
+      - "${FDBASE_BIND_IP:-0.0.0.0}:${FDBASE_PORT:-8080}:8080"
+    networks:
+      - fdbase-internal
+      - fdbase-edge
+
+  # ----------------------------------------------------------------------------
+  # Optional Profile: --profile refinery
+  # Stateless MarkItDown / Docling document refinery sidecar placeholder.
+  # Replace image with your preferred stateless MarkItDown or Docling runner.
+  # ----------------------------------------------------------------------------
+  refinery:
+    image: ${FDBASE_REFINERY_IMAGE:-ghcr.io/realchendahuang/fdbase-refinery:latest}
+    profiles: ["refinery"]
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:size=512M,noexec,nosuid
+    environment:
+      REFINERY_PORT: "8091"
+      REFINERY_BACKEND: ${FDBASE_REFINERY_BACKEND:-markitdown}
+      REFINERY_MAX_CONCURRENCY: ${FDBASE_REFINERY_MAX_CONCURRENCY:-2}
+      REFINERY_AUTH_TOKEN: ${FDBASE_REFINERY_AUTH_TOKEN:-}
+    networks:
+      - fdbase-internal
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8091/healthz >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  # ----------------------------------------------------------------------------
+  # Optional Profile: --profile observability
+  # Prometheus + OpenTelemetry Collector scraping fdbased /metrics & OTLP traces.
+  # ----------------------------------------------------------------------------
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    profiles: ["observability"]
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=${PROMETHEUS_RETENTION:-15d}
+      - --web.enable-lifecycle
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - fdbase_prometheus:/prometheus
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
+    networks:
+      - fdbase-internal
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:9090/-/healthy"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.114.0
+    profiles: ["observability"]
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes:
+      - ./otel-collector.yaml:/etc/otelcol/config.yaml:ro
+    ports:
+      - "127.0.0.1:${OTEL_GRPC_PORT:-4317}:4317"
+      - "127.0.0.1:${OTEL_HTTP_PORT:-4318}:4318"
+    networks:
+      - fdbase-internal
+
+  # ----------------------------------------------------------------------------
+  # Optional Profile: --profile ha
+  # 2-node stateless HA cluster (fdbase-a + fdbase-b) behind Caddy sticky-cookie LB.
+  # Low-frequency control signals travel over PG17 LISTEN/NOTIFY (Direct DSN);
+  # high-frequency LLM SSE streams use Caddy sticky cookies + owner_node proxy.
+  # Note: For production multi-host HA, back `fdbase_data` with NFS/SMB/RustFS
+  # and point FDBASE_DATABASE_*_URL to an external Pigsty PG17 HA cluster.
+  # ----------------------------------------------------------------------------
+  fdbase-a:
+    <<: *fdbase-common
+    profiles: ["ha"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      <<: *fdbase-env
+      FDBASE_NODE_ID: fdbase-a
+      FDBASE_NODE_PEER_URL: http://fdbase-a:8080
+      FDBASE_CLUSTER_PEERS: fdbase-a=http://fdbase-a:8080,fdbase-b=http://fdbase-b:8080
+      FDBASE_CLUSTER_SECRET: ${FDBASE_CLUSTER_SECRET:-change_me_ha_cluster_secret}
+    volumes:
+      - fdbase_data:/data
+    networks:
+      - fdbase-internal
+
+  fdbase-b:
+    <<: *fdbase-common
+    profiles: ["ha"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      <<: *fdbase-env
+      FDBASE_NODE_ID: fdbase-b
+      FDBASE_NODE_PEER_URL: http://fdbase-b:8080
+      FDBASE_CLUSTER_PEERS: fdbase-a=http://fdbase-a:8080,fdbase-b=http://fdbase-b:8080
+      FDBASE_CLUSTER_SECRET: ${FDBASE_CLUSTER_SECRET:-change_me_ha_cluster_secret}
+    volumes:
+      - fdbase_data:/data
+    networks:
+      - fdbase-internal
+
+  caddy-ha:
+    image: caddy:2.9-alpine
+    profiles: ["ha"]
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      fdbase-a:
+        condition: service_healthy
+      fdbase-b:
+        condition: service_healthy
+    environment:
+      FDBASE_HA_SITE_ADDRESS: ${FDBASE_HA_SITE_ADDRESS:-:8088}
+    volumes:
+      - ./Caddyfile.ha:/etc/caddy/Caddyfile:ro
+      - fdbase_caddy_data:/data
+      - fdbase_caddy_config:/config
+    ports:
+      - "${FDBASE_HA_HTTP_PORT:-8088}:8088"
+      - "${FDBASE_HA_HTTPS_PORT:-8443}:443"
+    networks:
+      - fdbase-internal
+      - fdbase-edge
+
+networks:
+  fdbase-internal:
+    driver: bridge
+  fdbase-edge:
+    driver: bridge
+
+volumes:
+  fdbase_pgdata:
+  fdbase_data:
+  fdbase_prometheus:
+  fdbase_caddy_data:
+  fdbase_caddy_config:

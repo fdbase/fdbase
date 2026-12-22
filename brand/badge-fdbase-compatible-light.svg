@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 228 44" fill="none">
+  <rect x="0.75" y="0.75" width="226.5" height="42.5" rx="10" fill="#FFFFFF" stroke="#D4D4D8" stroke-width="1.5"/>
+  <g transform="translate(11 9) scale(0.08125) translate(-96 -96)">
+    <path d="M 218 386 L 164 386 C 143.01 386 126 368.99 126 348 L 126 164 C 126 143.01 143.01 126 164 126 L 348 126 C 368.99 126 386 143.01 386 164 L 386 218" stroke="#111113" stroke-width="44" stroke-linecap="round"/>
+    <path d="M 268 352 A 84 84 0 0 1 352 268 L 406 268 L 406 352 C 406 381.82 381.82 406 352 406 L 268 406 Z" fill="#111113"/>
+  </g>
+  <text x="46" y="27" fill="#111113" font-family="'Inter', -apple-system, BlinkMacSystemFont, sans-serif" font-size="14.5" font-weight="650" letter-spacing="-0.015em">FDBase</text>
+  <text x="116" y="27" fill="#52525B" font-family="'Inter', -apple-system, BlinkMacSystemFont, sans-serif" font-size="14.5" font-weight="450">Compatible</text>
+</svg>

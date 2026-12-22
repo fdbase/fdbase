@@ -1,0 +1,12 @@
+{
+  "slug": "hs_tariff_catalog",
+  "name": "HS Tariff & Export Rebate Catalog / HS 编码与退税率目录",
+  "description": "Reference table mapping SKU categories to HS codes, VAT export rebate rates, and compliance notes.",
+  "fields": [
+    { "field_key": "fld_hs_code", "name": "HS Code", "type": "text" },
+    { "field_key": "fld_product_category", "name": "Product Category", "type": "text" },
+    { "field_key": "fld_export_rebate_pct", "name": "Export Tax Rebate (%)", "type": "percent" },
+    { "field_key": "fld_inspection_required", "name": "Commodity Inspection Required", "type": "checkbox" },
+    { "field_key": "fld_compliance_notes", "name": "Customs Compliance Notes", "type": "text" }
+  ]
+}

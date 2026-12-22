@@ -1,0 +1,19 @@
+{
+  "name": "fdbase-site",
+  "compatibility_date": "2026-12-16",
+  "routes": [
+    {
+      "pattern": "fdbase.com",
+      "custom_domain": true
+    },
+    {
+      "pattern": "www.fdbase.com",
+      "custom_domain": true
+    }
+  ],
+  "assets": {
+    "directory": "./dist",
+    "html_handling": "drop-trailing-slash",
+    "not_found_handling": "single-page-application"
+  }
+}

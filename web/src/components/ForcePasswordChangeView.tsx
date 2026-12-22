@@ -1,0 +1,265 @@
+import { Check, KeyRound, Lock, LogOut } from "lucide-react";
+import { useState } from "react";
+
+import { api } from "@/api";
+import { ToneAlert } from "@/components/ui/alert";
+import { ToneButton } from "@/components/ui/button";
+import { ToneCard, ToneCardContent } from "@/components/ui/card";
+import { ToneField } from "@/components/ui/field";
+import { TONE_ICON_STROKE } from "@/components/ui/icons";
+import { ToneInput } from "@/components/ui/input";
+import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/segmented-control";
+import { toneToast } from "@/components/ui/toaster";
+import type { AppLocale } from "@/lib/brand";
+import { isFDBaseDesktop, isMacDesktop } from "@/lib/desktop-bridge";
+import { useI18n } from "@/lib/i18n";
+import { toneCn } from "@/lib/tone-cn";
+import { isImeComposing } from "@/lib/tone-runtime";
+import type { AuthMeResponse } from "@/types";
+
+import { FdbaseMark } from "./FdbaseMark";
+
+interface ForcePasswordChangeViewProps {
+  auth: AuthMeResponse;
+  onCompleted: (nextAuth: AuthMeResponse) => void;
+  onSignOut: () => void;
+}
+
+const LOCALE_OPTIONS: ReadonlyArray<ToneSegmentedOption<AppLocale>> = [
+  { value: "zh-CN", label: "中文" },
+  { value: "en", label: "EN" },
+];
+
+const MIN_PASSWORD_LENGTH = 8;
+
+export function ForcePasswordChangeView({
+  auth,
+  onCompleted,
+  onSignOut,
+}: ForcePasswordChangeViewProps) {
+  const { locale, toneLocale, setLocale, brandName, t } = useI18n();
+  const inDesktop = isFDBaseDesktop();
+  const macDesktop = isMacDesktop();
+
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const passwordMet = newPassword.length >= MIN_PASSWORD_LENGTH;
+
+  async function handleSubmit() {
+    if (submitting) return;
+    if (!currentPassword || !newPassword) {
+      setError(t("login.requiredError"));
+      return;
+    }
+    if (!passwordMet) {
+      setError(t("setup.error.passwordLength"));
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setError(t("auth.passwordMismatch"));
+      return;
+    }
+
+    setSubmitting(true);
+    setError(null);
+    try {
+      await api.changePassword({
+        current_password: currentPassword,
+        new_password: newPassword,
+        revoke_other_sessions: true,
+      });
+      toneToast.success(t("auth.passwordChanged"));
+      try {
+        const refreshed = await api.getMe();
+        onCompleted({
+          ...refreshed,
+          user: { ...refreshed.user, must_change_password: false },
+        });
+      } catch {
+        onCompleted({
+          ...auth,
+          user: { ...auth.user, must_change_password: false },
+        });
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("settings.saveFailed"));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <div
+      data-tone-density="default"
+      className="flex min-h-dvh flex-col bg-[var(--tone-bg)] text-[var(--tone-ink)]"
+    >
+      <header
+        className={toneCn(
+          "flex items-center justify-between px-4 py-4 sm:px-6",
+          inDesktop && "desktop-drag-region",
+          macDesktop && "pl-[84px]",
+        )}
+      >
+        <div className="flex items-center gap-2">
+          <div className="flex h-8 w-8 items-center justify-center rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] text-[var(--tone-ink)]">
+            <FdbaseMark size={18} />
+          </div>
+          <span className="text-[length:var(--tone-text-base)] font-semibold tracking-[var(--tone-tracking-heading)] text-[var(--tone-ink)]">
+            {brandName}
+          </span>
+        </div>
+
+        <div className="desktop-no-drag flex items-center gap-2">
+          <ToneSegmentedControl
+            aria-label={t("common.language")}
+            size="sm"
+            options={LOCALE_OPTIONS}
+            value={locale}
+            onChange={(next) => setLocale(next, true)}
+          />
+          <ToneButton variant="ghost" size="sm" onClick={onSignOut}>
+            <LogOut className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+            {t("common.signOut")}
+          </ToneButton>
+        </div>
+      </header>
+
+      <main className="flex flex-1 items-center justify-center px-4 pb-12 sm:px-6">
+        <div className="w-full max-w-md">
+          <ToneCard>
+            <ToneCardContent className="space-y-5 p-6 sm:p-7">
+              <div className="space-y-1">
+                <h1 className="text-[length:var(--tone-text-lg)] font-semibold tracking-[var(--tone-tracking-heading)] text-[var(--tone-ink)]">
+                  {t("auth.forceChangeTitle")}
+                </h1>
+                <div className="font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                  @{auth.user.username}
+                </div>
+              </div>
+
+              {error && (
+                <ToneAlert
+                  tone="destructive"
+                  locale={toneLocale}
+                  dismissible
+                  onDismiss={() => setError(null)}
+                >
+                  {error}
+                </ToneAlert>
+              )}
+
+              <form
+                className="space-y-4"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleSubmit();
+                }}
+              >
+                <ToneField controlId="force-cur-pw" label={t("auth.currentPassword")} required>
+                  <ToneInput
+                    id="force-cur-pw"
+                    type="password"
+                    togglePassword
+                    autoComplete="current-password"
+                    autoFocus
+                    leadingIcon={
+                      <Lock
+                        className="h-4 w-4"
+                        strokeWidth={TONE_ICON_STROKE}
+                        absoluteStrokeWidth
+                      />
+                    }
+                    value={currentPassword}
+                    onChange={(e) => {
+                      setCurrentPassword(e.target.value);
+                      if (error) setError(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && isImeComposing(e)) e.preventDefault();
+                    }}
+                  />
+                </ToneField>
+
+                <div className="space-y-1.5">
+                  <ToneField controlId="force-new-pw" label={t("auth.newPassword")} required>
+                    <ToneInput
+                      id="force-new-pw"
+                      type="password"
+                      togglePassword
+                      autoComplete="new-password"
+                      leadingIcon={
+                        <KeyRound
+                          className="h-4 w-4"
+                          strokeWidth={TONE_ICON_STROKE}
+                          absoluteStrokeWidth
+                        />
+                      }
+                      value={newPassword}
+                      onChange={(e) => {
+                        setNewPassword(e.target.value);
+                        if (error) setError(null);
+                      }}
+                    />
+                  </ToneField>
+
+                  <div
+                    className={toneCn(
+                      "tone-tabular flex items-center gap-1.5 text-[length:var(--tone-text-xs)]",
+                      passwordMet ? "text-[var(--tone-ink)]" : "text-[var(--tone-ink-muted)]",
+                    )}
+                  >
+                    <Check
+                      className={toneCn(
+                        "h-3.5 w-3.5 shrink-0",
+                        passwordMet ? "text-[var(--tone-success)]" : "text-[var(--tone-ink-faint)]",
+                      )}
+                      strokeWidth={TONE_ICON_STROKE}
+                      absoluteStrokeWidth
+                    />
+                    <span>
+                      {passwordMet
+                        ? t("setup.passwordRuleMet")
+                        : t("setup.passwordRuleProgress", {
+                            count: Math.min(newPassword.length, MIN_PASSWORD_LENGTH),
+                          })}
+                    </span>
+                  </div>
+                </div>
+
+                <ToneField controlId="force-confirm-pw" label={t("auth.confirmPassword")} required>
+                  <ToneInput
+                    id="force-confirm-pw"
+                    type="password"
+                    togglePassword
+                    autoComplete="new-password"
+                    value={confirmPassword}
+                    onChange={(e) => {
+                      setConfirmPassword(e.target.value);
+                      if (error) setError(null);
+                    }}
+                  />
+                </ToneField>
+
+                <ToneButton
+                  type="submit"
+                  variant="primary"
+                  size="md"
+                  loading={submitting}
+                  className="w-full justify-center"
+                >
+                  {t("auth.changePasswordBtn")}
+                </ToneButton>
+              </form>
+            </ToneCardContent>
+          </ToneCard>
+        </div>
+      </main>
+    </div>
+  );
+}
+
+export default ForcePasswordChangeView;

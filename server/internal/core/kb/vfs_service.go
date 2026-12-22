@@ -1,0 +1,1949 @@
+package kb
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net/http"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/xuri/excelize/v2"
+
+	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
+	"github.com/realchendahuang/fdbase/server/internal/platform/memory"
+)
+
+const (
+	trashDirName            = ".trash"
+	versionsDirName         = ".versions"
+	maxVersionSnapshotBytes = 10 << 20 // 10 MiB per historical snapshot copy
+	uploadsSubdir           = "runtime/uploads"
+	uploadMetaFilename      = "meta.json"
+)
+
+var spaceSlugPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
+
+// VFSConfig configures the production Space VFS service.
+type VFSConfig struct {
+	DataDir       string
+	Pool          *pgxpool.Pool
+	EventBus      drivers.EventBus
+	Admission     *memory.Admission
+	PartSizeBytes int64
+	DiskWarnPct   float64
+	DiskBlockPct  float64
+	// DiskStatFn optionally overrides CheckDiskWatermark (primarily for deterministic testing).
+	DiskStatFn func(dataDir string) (DiskWatermark, error)
+}
+
+type spaceHandle struct {
+	storage *drivers.LocalRootStorage
+	root    *os.Root
+}
+
+func (h *spaceHandle) close() error {
+	var firstErr error
+	if h.root != nil {
+		if err := h.root.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	if h.storage != nil {
+		if err := h.storage.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
+type spaceRecord struct {
+	ID                string
+	OrgID             string
+	Slug              string
+	StorageQuotaBytes *int64
+}
+
+// VFSService implements the production FDBase Space VFS backed by Go os.Root
+// (via drivers.LocalRootStorage), 5MB resumable uploads, host disk watermark &
+// space quota guards, safe Range downloads, soft delete/restore, and streaming
+// excelize/v2 sheet preview.
+type VFSService struct {
+	dataDir       string
+	pool          *pgxpool.Pool
+	eventBus      drivers.EventBus
+	admission     *memory.Admission
+	partSizeBytes int64
+	diskWarnPct   float64
+	diskBlockPct  float64
+	diskStatFn    func(dataDir string) (DiskWatermark, error)
+
+	handlesMu sync.RWMutex
+	handles   map[string]*spaceHandle
+
+	uploadsMu   sync.Mutex
+	uploadLocks map[string]*sync.Mutex
+	uploads     map[string]*UploadSession
+}
+
+// NewVFSService constructs a production Space VFS service rooted at cfg.DataDir.
+func NewVFSService(cfg VFSConfig) (*VFSService, error) {
+	dataDir := strings.TrimSpace(cfg.DataDir)
+	if dataDir == "" {
+		return nil, fmt.Errorf("%w: dataDir is required", ErrInvalidInput)
+	}
+	absDataDir, err := filepath.Abs(dataDir)
+	if err != nil {
+		return nil, fmt.Errorf("kb: resolve dataDir: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Join(absDataDir, "spaces"), 0o755); err != nil {
+		return nil, fmt.Errorf("kb: ensure spaces dir: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Join(absDataDir, uploadsSubdir), 0o755); err != nil {
+		return nil, fmt.Errorf("kb: ensure uploads dir: %w", err)
+	}
+
+	partSize := cfg.PartSizeBytes
+	if partSize <= 0 {
+		partSize = DefaultPartSizeBytes
+	}
+	warnPct := cfg.DiskWarnPct
+	if warnPct <= 0 {
+		warnPct = DefaultDiskWarnPercent
+	}
+	blockPct := cfg.DiskBlockPct
+	if blockPct <= 0 {
+		blockPct = DefaultDiskBlockPercent
+	}
+	statFn := cfg.DiskStatFn
+	if statFn == nil {
+		statFn = CheckDiskWatermark
+	}
+
+	return &VFSService{
+		dataDir:       absDataDir,
+		pool:          cfg.Pool,
+		eventBus:      cfg.EventBus,
+		admission:     cfg.Admission,
+		partSizeBytes: partSize,
+		diskWarnPct:   warnPct,
+		diskBlockPct:  blockPct,
+		diskStatFn:    statFn,
+		handles:       make(map[string]*spaceHandle),
+		uploadLocks:   make(map[string]*sync.Mutex),
+		uploads:       make(map[string]*UploadSession),
+	}, nil
+}
+
+// DataDir returns the resolved FDBase data directory root.
+func (s *VFSService) DataDir() string { return s.dataDir }
+
+// PartSizeBytes returns the configured chunk size for resumable uploads.
+func (s *VFSService) PartSizeBytes() int64 { return s.partSizeBytes }
+
+// Pool returns the underlying PG17 pool when configured.
+func (s *VFSService) Pool() *pgxpool.Pool {
+	if s == nil {
+		return nil
+	}
+	return s.pool
+}
+
+// Close releases all cached os.Root handles.
+func (s *VFSService) Close() error {
+	s.handlesMu.Lock()
+	defer s.handlesMu.Unlock()
+	var firstErr error
+	for slug, h := range s.handles {
+		if err := h.close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		delete(s.handles, slug)
+	}
+	return firstErr
+}
+
+// DiskWatermark checks current host disk utilization against the service's warning/block thresholds.
+func (s *VFSService) DiskWatermark() (DiskWatermark, error) {
+	wm, err := s.diskStatFn(s.dataDir)
+	if err != nil {
+		return DiskWatermark{}, err
+	}
+	wm.Warning = wm.UsedPercent >= s.diskWarnPct
+	wm.Blocked = wm.UsedPercent >= s.diskBlockPct
+	switch {
+	case wm.Blocked:
+		wm.Status = "blocked"
+	case wm.Warning:
+		wm.Status = "warning"
+	default:
+		wm.Status = "ok"
+	}
+	return wm, nil
+}
+
+func (s *VFSService) checkDiskForWrite(ctx context.Context) (DiskWatermark, error) {
+	wm, err := s.DiskWatermark()
+	if err != nil {
+		return DiskWatermark{}, err
+	}
+	if wm.Blocked {
+		return wm, fmt.Errorf("%w (%.1f%% used >= %.0f%%)", ErrDiskFull, wm.UsedPercent, s.diskBlockPct)
+	}
+	if wm.Warning && s.eventBus != nil {
+		payload, _ := json.Marshal(wm)
+		_ = s.eventBus.Publish(ctx, drivers.Event{
+			Type:   "vfs.disk.watermark_warning",
+			Source: "/core/kb/vfs",
+			Data:   payload,
+		})
+	}
+	return wm, nil
+}
+
+// EnsureSpace opens (creating if needed) the os.Root-confined LocalRootStorage for spaceSlug.
+func (s *VFSService) EnsureSpace(spaceSlug string) (*drivers.LocalRootStorage, error) {
+	h, err := s.getSpaceHandle(spaceSlug)
+	if err != nil {
+		return nil, err
+	}
+	return h.storage, nil
+}
+
+func (s *VFSService) getSpaceHandle(spaceSlug string) (*spaceHandle, error) {
+	if err := validateSpaceSlug(spaceSlug); err != nil {
+		return nil, err
+	}
+
+	s.handlesMu.RLock()
+	if h, ok := s.handles[spaceSlug]; ok {
+		s.handlesMu.RUnlock()
+		return h, nil
+	}
+	s.handlesMu.RUnlock()
+
+	s.handlesMu.Lock()
+	defer s.handlesMu.Unlock()
+	if h, ok := s.handles[spaceSlug]; ok {
+		return h, nil
+	}
+
+	spaceDir := filepath.Join(s.dataDir, "spaces", spaceSlug)
+	st, err := drivers.NewLocalRootStorage(spaceDir)
+	if err != nil {
+		return nil, fmt.Errorf("kb: open LocalRootStorage for %s: %w", spaceSlug, err)
+	}
+	root, err := os.OpenRoot(st.RootDir())
+	if err != nil {
+		_ = st.Close()
+		return nil, fmt.Errorf("kb: open os.Root for %s: %w", spaceSlug, err)
+	}
+	h := &spaceHandle{storage: st, root: root}
+	s.handles[spaceSlug] = h
+	return h, nil
+}
+
+func (s *VFSService) lookupSpace(ctx context.Context, spaceSlug string) (spaceRecord, error) {
+	if err := validateSpaceSlug(spaceSlug); err != nil {
+		return spaceRecord{}, err
+	}
+	if s.pool == nil {
+		return spaceRecord{Slug: spaceSlug}, nil
+	}
+	var rec spaceRecord
+	var quota sql.NullInt64
+	err := s.pool.QueryRow(ctx, `
+		SELECT id::text, org_id::text, slug, storage_quota_bytes
+		FROM spaces
+		WHERE slug = $1
+		LIMIT 1
+	`, spaceSlug).Scan(&rec.ID, &rec.OrgID, &rec.Slug, &quota)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return spaceRecord{}, fmt.Errorf("%w: %s", ErrSpaceNotFound, spaceSlug)
+		}
+		return spaceRecord{}, fmt.Errorf("kb: lookup space %s: %w", spaceSlug, err)
+	}
+	if quota.Valid {
+		v := quota.Int64
+		rec.StorageQuotaBytes = &v
+	}
+	return rec, nil
+}
+
+func (s *VFSService) checkSpaceQuota(ctx context.Context, space spaceRecord, relPath string, incomingSize int64) error {
+	if s.pool == nil || space.StorageQuotaBytes == nil || *space.StorageQuotaBytes <= 0 {
+		return nil
+	}
+	var used int64
+	err := s.pool.QueryRow(ctx, `
+		SELECT COALESCE(SUM(size_bytes), 0)
+		FROM space_files
+		WHERE space_id = $1::uuid AND deleted_at IS NULL AND rel_path <> $2
+	`, space.ID, relPath).Scan(&used)
+	if err != nil {
+		return fmt.Errorf("kb: check space quota: %w", err)
+	}
+	if used+incomingSize > *space.StorageQuotaBytes {
+		return fmt.Errorf("%w: used=%d + incoming=%d > quota=%d", ErrQuotaExceeded, used, incomingSize, *space.StorageQuotaBytes)
+	}
+	return nil
+}
+
+// InitUpload creates a new 5MB-chunked resumable upload session after validating
+// path safety, host disk watermark (< 95%), and space storage_quota_bytes.
+func (s *VFSService) InitUpload(ctx context.Context, spaceSlug, relPath string, totalSize int64, mimeType string) (*UploadSession, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	cleanPath, err := sanitizeRelPath(relPath, false)
+	if err != nil {
+		return nil, err
+	}
+	if totalSize < 0 {
+		return nil, fmt.Errorf("%w: negative totalSize %d", ErrInvalidInput, totalSize)
+	}
+
+	wm, err := s.checkDiskForWrite(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	space, err := s.lookupSpace(ctx, spaceSlug)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.checkSpaceQuota(ctx, space, cleanPath, totalSize); err != nil {
+		return nil, err
+	}
+
+	if strings.TrimSpace(mimeType) == "" {
+		mimeType = detectMimeType(cleanPath)
+	}
+
+	totalParts := 1
+	if totalSize > 0 {
+		totalParts = int((totalSize + s.partSizeBytes - 1) / s.partSizeBytes)
+	}
+
+	now := time.Now().UTC()
+	sess := &UploadSession{
+		UploadID:      uuid.NewString(),
+		SpaceID:       space.ID,
+		SpaceSlug:     space.Slug,
+		RelPath:       cleanPath,
+		TotalSize:     totalSize,
+		PartSizeBytes: s.partSizeBytes,
+		TotalParts:    totalParts,
+		MimeType:      mimeType,
+		Parts:         make(map[int]UploadedPart),
+		DiskWarning:   wm.Warning,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+
+	uploadDir := s.uploadDirPath(sess.UploadID)
+	if err := os.MkdirAll(uploadDir, 0o755); err != nil {
+		return nil, fmt.Errorf("kb: create upload staging dir: %w", err)
+	}
+	if err := s.persistUploadMeta(sess); err != nil {
+		_ = os.RemoveAll(uploadDir)
+		return nil, err
+	}
+
+	s.uploadsMu.Lock()
+	s.uploads[sess.UploadID] = cloneUploadSession(sess)
+	s.uploadsMu.Unlock()
+
+	return cloneUploadSession(sess), nil
+}
+
+// GetUploadSession retrieves an active resumable upload session (from memory or disk meta.json).
+func (s *VFSService) GetUploadSession(ctx context.Context, uploadID string) (*UploadSession, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := validateUploadID(uploadID); err != nil {
+		return nil, err
+	}
+
+	mu := s.lockForUpload(uploadID)
+	mu.Lock()
+	defer mu.Unlock()
+
+	sess, err := s.loadUploadSessionLocked(uploadID)
+	if err != nil {
+		return nil, err
+	}
+	return cloneUploadSession(sess), nil
+}
+
+// UploadPart streams one chunk (0-indexed) into the upload staging directory via os.Root,
+// computing SHA-256 on the fly and persisting resumable progress to meta.json.
+func (s *VFSService) UploadPart(ctx context.Context, uploadID string, partIndex int, reader io.Reader) (*UploadedPart, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := validateUploadID(uploadID); err != nil {
+		return nil, err
+	}
+	if reader == nil {
+		return nil, fmt.Errorf("%w: nil part reader", ErrInvalidInput)
+	}
+	if _, err := s.checkDiskForWrite(ctx); err != nil {
+		return nil, err
+	}
+
+	mu := s.lockForUpload(uploadID)
+	mu.Lock()
+	defer mu.Unlock()
+
+	sess, err := s.loadUploadSessionLocked(uploadID)
+	if err != nil {
+		return nil, err
+	}
+	if partIndex < 0 || partIndex >= sess.TotalParts {
+		return nil, fmt.Errorf("%w: part %d outside [0,%d)", ErrInvalidPartIndex, partIndex, sess.TotalParts)
+	}
+
+	uploadRoot, err := os.OpenRoot(s.uploadDirPath(uploadID))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, fmt.Errorf("%w: %s", ErrUploadNotFound, uploadID)
+		}
+		return nil, fmt.Errorf("kb: open upload root: %w", err)
+	}
+	defer uploadRoot.Close()
+
+	partName := partFileName(partIndex)
+	tmpName, err := randomTempName()
+	if err != nil {
+		return nil, err
+	}
+
+	tmpFile, err := uploadRoot.OpenFile(tmpName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return nil, fmt.Errorf("kb: create temp part file: %w", err)
+	}
+	cleanupTmp := func() {
+		_ = tmpFile.Close()
+		_ = uploadRoot.Remove(tmpName)
+	}
+
+	hasher := sha256.New()
+	limited := io.LimitReader(reader, sess.PartSizeBytes+1)
+	written, err := io.Copy(io.MultiWriter(tmpFile, hasher), limited)
+	if err != nil {
+		cleanupTmp()
+		return nil, fmt.Errorf("kb: write upload part %d: %w", partIndex, err)
+	}
+	if written > sess.PartSizeBytes {
+		cleanupTmp()
+		return nil, fmt.Errorf("%w: part %d > %d bytes", ErrPartTooLarge, partIndex, sess.PartSizeBytes)
+	}
+	if err := tmpFile.Sync(); err != nil {
+		cleanupTmp()
+		return nil, fmt.Errorf("kb: sync part %d: %w", partIndex, err)
+	}
+	if err := tmpFile.Close(); err != nil {
+		_ = uploadRoot.Remove(tmpName)
+		return nil, fmt.Errorf("kb: close part %d: %w", partIndex, err)
+	}
+	if err := uploadRoot.Rename(tmpName, partName); err != nil {
+		_ = uploadRoot.Remove(tmpName)
+		return nil, fmt.Errorf("kb: finalize part %d: %w", partIndex, err)
+	}
+
+	part := UploadedPart{
+		PartIndex:  partIndex,
+		SizeBytes:  written,
+		SHA256:     hex.EncodeToString(hasher.Sum(nil)),
+		UploadedAt: time.Now().UTC(),
+	}
+	if sess.Parts == nil {
+		sess.Parts = make(map[int]UploadedPart)
+	}
+	sess.Parts[partIndex] = part
+	sess.UpdatedAt = part.UploadedAt
+
+	if err := s.persistUploadMeta(sess); err != nil {
+		return nil, err
+	}
+	s.uploadsMu.Lock()
+	s.uploads[uploadID] = cloneUploadSession(sess)
+	s.uploadsMu.Unlock()
+
+	return &part, nil
+}
+
+// CompleteUpload merges all uploaded parts sequentially into the target Space VFS via os.Root,
+// computes the full-file SHA-256 on the fly, atomically renames into place, persists
+// space_files & space_file_versions, and emits a vfs.file.upserted CloudEvent.
+func (s *VFSService) CompleteUpload(ctx context.Context, uploadID string, actorID string) (*SpaceFile, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := validateUploadID(uploadID); err != nil {
+		return nil, err
+	}
+
+	wm, err := s.checkDiskForWrite(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	mu := s.lockForUpload(uploadID)
+	mu.Lock()
+	defer mu.Unlock()
+
+	sess, err := s.loadUploadSessionLocked(uploadID)
+	if err != nil {
+		return nil, err
+	}
+
+	var missing []int
+	var declaredPartsSum int64
+	for i := 0; i < sess.TotalParts; i++ {
+		p, ok := sess.Parts[i]
+		if !ok {
+			missing = append(missing, i)
+			continue
+		}
+		declaredPartsSum += p.SizeBytes
+	}
+	if len(missing) > 0 {
+		return nil, fmt.Errorf("%w: missing part indices %v", ErrUploadIncomplete, missing)
+	}
+	if declaredPartsSum != sess.TotalSize {
+		return nil, fmt.Errorf("%w: sum=%d expected=%d", ErrUploadSizeMismatch, declaredPartsSum, sess.TotalSize)
+	}
+
+	space, err := s.lookupSpace(ctx, sess.SpaceSlug)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.checkSpaceQuota(ctx, space, sess.RelPath, sess.TotalSize); err != nil {
+		return nil, err
+	}
+
+	handle, err := s.getSpaceHandle(sess.SpaceSlug)
+	if err != nil {
+		return nil, err
+	}
+
+	uploadRoot, err := os.OpenRoot(s.uploadDirPath(uploadID))
+	if err != nil {
+		return nil, fmt.Errorf("kb: open upload root for merge: %w", err)
+	}
+	defer uploadRoot.Close()
+
+	parent := path.Dir(sess.RelPath)
+	if parent != "." && parent != "" {
+		if err := handle.root.MkdirAll(parent, 0o755); err != nil {
+			return nil, fmt.Errorf("kb: create parent directories: %w", err)
+		}
+	}
+	if info, err := handle.root.Lstat(sess.RelPath); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("%w: symlink target rejected", drivers.ErrSymlinkRejected)
+		}
+	}
+
+	tmpBase, err := randomTempName()
+	if err != nil {
+		return nil, err
+	}
+	tmpPath := tmpBase
+	if parent != "." && parent != "" {
+		tmpPath = parent + "/" + tmpBase
+	}
+
+	dstFile, err := handle.root.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return nil, fmt.Errorf("kb: create atomic merge temp file: %w", err)
+	}
+	cleanupDst := func() {
+		_ = dstFile.Close()
+		_ = handle.root.Remove(tmpPath)
+	}
+
+	hasher := sha256.New()
+	mw := io.MultiWriter(dstFile, hasher)
+	var totalWritten int64
+
+	for i := 0; i < sess.TotalParts; i++ {
+		if err := ctx.Err(); err != nil {
+			cleanupDst()
+			return nil, err
+		}
+		pf, err := uploadRoot.Open(partFileName(i))
+		if err != nil {
+			cleanupDst()
+			return nil, fmt.Errorf("kb: open part %d: %w", i, err)
+		}
+		n, copyErr := io.Copy(mw, pf)
+		closeErr := pf.Close()
+		if copyErr != nil {
+			cleanupDst()
+			return nil, fmt.Errorf("kb: merge part %d: %w", i, copyErr)
+		}
+		if closeErr != nil {
+			cleanupDst()
+			return nil, fmt.Errorf("kb: close part %d: %w", i, closeErr)
+		}
+		totalWritten += n
+	}
+
+	if totalWritten != sess.TotalSize {
+		cleanupDst()
+		return nil, fmt.Errorf("%w: merged=%d expected=%d", ErrUploadSizeMismatch, totalWritten, sess.TotalSize)
+	}
+	if err := dstFile.Sync(); err != nil {
+		cleanupDst()
+		return nil, fmt.Errorf("kb: fsync merged file: %w", err)
+	}
+	if err := dstFile.Close(); err != nil {
+		_ = handle.root.Remove(tmpPath)
+		return nil, fmt.Errorf("kb: close merged file: %w", err)
+	}
+	if err := handle.root.Rename(tmpPath, sess.RelPath); err != nil {
+		_ = handle.root.Remove(tmpPath)
+		return nil, fmt.Errorf("kb: atomic rename merged file: %w", err)
+	}
+
+	digest := hex.EncodeToString(hasher.Sum(nil))
+	sf, err := s.recordFileUpsert(ctx, space, sess.RelPath, totalWritten, sess.MimeType, digest, actorID, "chunked_upload")
+	if err != nil {
+		return nil, err
+	}
+	sf.DiskWarning = wm.Warning || sess.DiskWarning
+
+	// Clean up upload staging directory and memory cache.
+	_ = uploadRoot.Close()
+	_ = os.RemoveAll(s.uploadDirPath(uploadID))
+	s.uploadsMu.Lock()
+	delete(s.uploads, uploadID)
+	delete(s.uploadLocks, uploadID)
+	s.uploadsMu.Unlock()
+
+	s.publishFileEvent(ctx, "vfs.file.upserted", space, sf, actorID)
+	return sf, nil
+}
+
+// AbortUpload cancels an in-progress upload session and deletes all staged parts.
+func (s *VFSService) AbortUpload(ctx context.Context, uploadID string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := validateUploadID(uploadID); err != nil {
+		return err
+	}
+	mu := s.lockForUpload(uploadID)
+	mu.Lock()
+	defer mu.Unlock()
+
+	_ = os.RemoveAll(s.uploadDirPath(uploadID))
+	s.uploadsMu.Lock()
+	delete(s.uploads, uploadID)
+	delete(s.uploadLocks, uploadID)
+	s.uploadsMu.Unlock()
+	return nil
+}
+
+// WriteFile is a convenience helper that atomically writes a complete byte slice via
+// drivers.LocalRootStorage (os.Root), enforces disk watermark & space quota, persists
+// space_files + space_file_versions, and publishes vfs.file.upserted.
+func (s *VFSService) WriteFile(ctx context.Context, spaceSlug, relPath string, data []byte, mimeType string, actorID string) (*SpaceFile, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	cleanPath, err := sanitizeRelPath(relPath, false)
+	if err != nil {
+		return nil, err
+	}
+	wm, err := s.checkDiskForWrite(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	space, err := s.lookupSpace(ctx, spaceSlug)
+	if err != nil {
+		return nil, err
+	}
+	sizeBytes := int64(len(data))
+	if err := s.checkSpaceQuota(ctx, space, cleanPath, sizeBytes); err != nil {
+		return nil, err
+	}
+
+	if strings.TrimSpace(mimeType) == "" {
+		mimeType = detectMimeType(cleanPath)
+	}
+
+	handle, err := s.getSpaceHandle(spaceSlug)
+	if err != nil {
+		return nil, err
+	}
+	if err := handle.storage.WriteAtomic(ctx, cleanPath, data, 0o644); err != nil {
+		return nil, fmt.Errorf("kb: atomic write %s/%s: %w", spaceSlug, cleanPath, err)
+	}
+
+	sum := sha256.Sum256(data)
+	digest := hex.EncodeToString(sum[:])
+
+	sf, err := s.recordFileUpsert(ctx, space, cleanPath, sizeBytes, mimeType, digest, actorID, "direct_write")
+	if err != nil {
+		return nil, err
+	}
+	sf.DiskWarning = wm.Warning
+
+	s.publishFileEvent(ctx, "vfs.file.upserted", space, sf, actorID)
+	return sf, nil
+}
+
+// ReadFile reads a file strictly through drivers.LocalRootStorage (os.Root).
+func (s *VFSService) ReadFile(ctx context.Context, spaceSlug, relPath string) ([]byte, *SpaceFile, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	cleanPath, err := sanitizeRelPath(relPath, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	space, err := s.lookupSpace(ctx, spaceSlug)
+	if err != nil {
+		return nil, nil, err
+	}
+	meta, deletedOnly, err := s.lookupFileMeta(ctx, space, cleanPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	if deletedOnly {
+		return nil, nil, fmt.Errorf("%w: %s", ErrFileNotFound, cleanPath)
+	}
+
+	handle, err := s.getSpaceHandle(spaceSlug)
+	if err != nil {
+		return nil, nil, err
+	}
+	data, err := handle.storage.Read(ctx, cleanPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil, fmt.Errorf("%w: %s", ErrFileNotFound, cleanPath)
+		}
+		return nil, nil, err
+	}
+	if meta == nil {
+		info, statErr := handle.storage.Stat(ctx, cleanPath)
+		if statErr == nil {
+			sum := sha256.Sum256(data)
+			meta = &SpaceFile{
+				SpaceID:        space.ID,
+				SpaceSlug:      space.Slug,
+				RelPath:        cleanPath,
+				SizeBytes:      info.Size,
+				MimeType:       detectMimeType(cleanPath),
+				SHA256:         hex.EncodeToString(sum[:]),
+				RefineryTier:   "meta_only",
+				RefineryStatus: "pending",
+				UpdatedAt:      info.ModTime,
+				CreatedAt:      info.ModTime,
+			}
+		}
+	}
+	return data, meta, nil
+}
+
+// ListFiles enumerates direct children of relDir via drivers.LocalRootStorage (os.Root),
+// omitting internal .trash and temporary staging entries. Always returns a non-nil slice.
+func (s *VFSService) ListFiles(ctx context.Context, spaceSlug, relDir string) ([]FileEntry, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	cleanDir, err := sanitizeRelPath(relDir, true)
+	if err != nil {
+		return nil, err
+	}
+	handle, err := s.getSpaceHandle(spaceSlug)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := handle.storage.List(ctx, cleanDir)
+	if err != nil {
+		if os.IsNotExist(err) && cleanDir == "." {
+			return []FileEntry{}, nil
+		}
+		return nil, err
+	}
+	out := make([]FileEntry, 0, len(raw))
+	for _, item := range raw {
+		if item.Name == trashDirName || item.Name == versionsDirName ||
+			strings.HasPrefix(item.Name, ".fdbase-tmp-") ||
+			strings.HasPrefix(item.RelPath, trashDirName+"/") ||
+			strings.HasPrefix(item.RelPath, versionsDirName+"/") {
+			continue
+		}
+		mt := "inode/directory"
+		if !item.IsDir {
+			mt = detectMimeType(item.Name)
+		}
+		out = append(out, FileEntry{
+			Name:      item.Name,
+			RelPath:   item.RelPath,
+			IsDir:     item.IsDir,
+			SizeBytes: item.Size,
+			MimeType:  mt,
+			UpdatedAt: item.ModTime,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].IsDir != out[j].IsDir {
+			return out[i].IsDir
+		}
+		return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
+	})
+	return out, nil
+}
+
+// ServeDownload streams a Space VFS file via os.Root with full HTTP Range support
+// (http.ServeContent) and enforces anti-XSS download headers on active/scriptable formats
+// (.svg, .html, .htm, .xml, .xhtml).
+func (s *VFSService) ServeDownload(w http.ResponseWriter, r *http.Request, spaceSlug, relPath string) error {
+	ctx := r.Context()
+	cleanPath, err := sanitizeRelPath(relPath, false)
+	if err != nil {
+		return err
+	}
+	space, err := s.lookupSpace(ctx, spaceSlug)
+	if err != nil {
+		return err
+	}
+	meta, deletedOnly, err := s.lookupFileMeta(ctx, space, cleanPath)
+	if err != nil {
+		return err
+	}
+	if deletedOnly {
+		return fmt.Errorf("%w: %s", ErrFileNotFound, cleanPath)
+	}
+
+	handle, err := s.getSpaceHandle(spaceSlug)
+	if err != nil {
+		return err
+	}
+	f, err := handle.root.Open(cleanPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("%w: %s", ErrFileNotFound, cleanPath)
+		}
+		return err
+	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		return fmt.Errorf("%w: %s is a directory", ErrFileNotFound, cleanPath)
+	}
+
+	baseName := path.Base(cleanPath)
+	mimeType := ""
+	if meta != nil && strings.TrimSpace(meta.MimeType) != "" {
+		mimeType = meta.MimeType
+	} else {
+		mimeType = detectMimeType(cleanPath)
+	}
+
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Type", mimeType)
+
+	if isUnsafeInlineExtension(cleanPath) || isUnsafeInlineMime(mimeType) {
+		w.Header().Set("Content-Disposition", formatAttachmentDisposition(baseName))
+		w.Header().Set("Content-Security-Policy", "sandbox")
+	} else if r.URL != nil && r.URL.Query().Get("download") == "1" {
+		w.Header().Set("Content-Disposition", formatAttachmentDisposition(baseName))
+	}
+
+	http.ServeContent(w, r, baseName, info.ModTime(), f)
+	return nil
+}
+
+// SoftDeleteFile marks the active space_files row deleted_at = now() (allowing immediate
+// re-upload at the same rel_path via partial unique index uq_space_files_path), purges its
+// document_chunks, and moves the physical payload into .trash/<file_id> via os.Root.
+func (s *VFSService) SoftDeleteFile(ctx context.Context, spaceSlug, relPath string, actorID string) (*SpaceFile, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if s.pool == nil {
+		return nil, ErrDatabaseRequired
+	}
+	cleanPath, err := sanitizeRelPath(relPath, false)
+	if err != nil {
+		return nil, err
+	}
+	space, err := s.lookupSpace(ctx, spaceSlug)
+	if err != nil {
+		return nil, err
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("kb: begin soft delete tx: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	sf, err := scanSpaceFileRow(tx.QueryRow(ctx, `
+		UPDATE space_files
+		SET deleted_at = now(),
+		    updated_by = COALESCE($3::uuid, updated_by),
+		    updated_at = now()
+		WHERE space_id = $1::uuid AND rel_path = $2 AND deleted_at IS NULL
+		RETURNING id::text, space_id::text, rel_path, size_bytes, mime_type, COALESCE(sha256, ''),
+		          refinery_tier, refinery_status, COALESCE(refinery_cache_sha256, ''),
+		          refined_at, COALESCE(updated_by::text, ''), updated_at, created_at, deleted_at
+	`, space.ID, cleanPath, nullableUUID(actorID)), space.Slug)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("%w: %s", ErrFileNotFound, cleanPath)
+		}
+		return nil, fmt.Errorf("kb: soft delete space_files: %w", err)
+	}
+
+	sourceURI := BuildFileSourceURI(space.Slug, sf.ID)
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM document_chunks
+		WHERE space_id = $1::uuid AND source_provider = $2 AND source_uri = $3
+	`, space.ID, SourceProviderVFS, sourceURI); err != nil {
+		return nil, fmt.Errorf("kb: purge deleted file chunks: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("kb: commit soft delete: %w", err)
+	}
+
+	// Move physical file into .trash/<file_id> inside os.Root so re-uploading the same
+	// rel_path never clobbers the restorable trash copy.
+	handle, err := s.getSpaceHandle(spaceSlug)
+	if err == nil {
+		if _, statErr := handle.root.Lstat(cleanPath); statErr == nil {
+			if mkErr := handle.root.MkdirAll(trashDirName, 0o755); mkErr == nil {
+				_ = handle.root.Rename(cleanPath, trashDirName+"/"+sf.ID)
+			}
+		}
+	}
+
+	s.publishFileEvent(ctx, "vfs.file.deleted", space, sf, actorID)
+	return sf, nil
+}
+
+// RestoreFile restores a soft-deleted file by fileID (or relPath fallback to the most recent
+// soft-deleted row) if no active file occupies the target rel_path.
+func (s *VFSService) RestoreFile(ctx context.Context, spaceSlug, fileIDOrPath string, actorID string) (*SpaceFile, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if s.pool == nil {
+		return nil, ErrDatabaseRequired
+	}
+	target := strings.TrimSpace(fileIDOrPath)
+	if target == "" {
+		return nil, fmt.Errorf("%w: fileID or relPath is required", ErrInvalidInput)
+	}
+	space, err := s.lookupSpace(ctx, spaceSlug)
+	if err != nil {
+		return nil, err
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("kb: begin restore tx: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	var candidateID, relPath string
+	if _, parseErr := uuid.Parse(target); parseErr == nil {
+		err = tx.QueryRow(ctx, `
+			SELECT id::text, rel_path
+			FROM space_files
+			WHERE space_id = $1::uuid AND id = $2::uuid AND deleted_at IS NOT NULL
+			FOR UPDATE
+		`, space.ID, target).Scan(&candidateID, &relPath)
+	} else {
+		cleanPath, sanErr := sanitizeRelPath(target, false)
+		if sanErr != nil {
+			return nil, sanErr
+		}
+		err = tx.QueryRow(ctx, `
+			SELECT id::text, rel_path
+			FROM space_files
+			WHERE space_id = $1::uuid AND rel_path = $2 AND deleted_at IS NOT NULL
+			ORDER BY deleted_at DESC
+			LIMIT 1
+			FOR UPDATE
+		`, space.ID, cleanPath).Scan(&candidateID, &relPath)
+	}
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("%w: %s", ErrFileNotFound, target)
+		}
+		return nil, fmt.Errorf("kb: lookup trashed file: %w", err)
+	}
+
+	var activeExists bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS(
+			SELECT 1 FROM space_files
+			WHERE space_id = $1::uuid AND rel_path = $2 AND deleted_at IS NULL
+		)
+	`, space.ID, relPath).Scan(&activeExists); err != nil {
+		return nil, fmt.Errorf("kb: check restore path conflict: %w", err)
+	}
+	if activeExists {
+		return nil, fmt.Errorf("%w: %s", ErrPathConflict, relPath)
+	}
+
+	sf, err := scanSpaceFileRow(tx.QueryRow(ctx, `
+		UPDATE space_files
+		SET deleted_at = NULL,
+		    updated_by = COALESCE($3::uuid, updated_by),
+		    updated_at = now()
+		WHERE space_id = $1::uuid AND id = $2::uuid AND deleted_at IS NOT NULL
+		RETURNING id::text, space_id::text, rel_path, size_bytes, mime_type, COALESCE(sha256, ''),
+		          refinery_tier, refinery_status, COALESCE(refinery_cache_sha256, ''),
+		          refined_at, COALESCE(updated_by::text, ''), updated_at, created_at, deleted_at
+	`, space.ID, candidateID, nullableUUID(actorID)), space.Slug)
+	if err != nil {
+		return nil, fmt.Errorf("kb: restore space_files: %w", err)
+	}
+
+	handle, err := s.getSpaceHandle(spaceSlug)
+	if err != nil {
+		return nil, err
+	}
+	trashPath := trashDirName + "/" + sf.ID
+	if _, statErr := handle.root.Lstat(trashPath); statErr == nil {
+		parent := path.Dir(sf.RelPath)
+		if parent != "." && parent != "" {
+			if mkErr := handle.root.MkdirAll(parent, 0o755); mkErr != nil {
+				return nil, fmt.Errorf("kb: recreate parent dir on restore: %w", mkErr)
+			}
+		}
+		if mvErr := handle.root.Rename(trashPath, sf.RelPath); mvErr != nil {
+			return nil, fmt.Errorf("kb: move file from trash: %w", mvErr)
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("kb: commit restore: %w", err)
+	}
+
+	s.publishFileEvent(ctx, "vfs.file.restored", space, sf, actorID)
+	return sf, nil
+}
+
+// FileVersion represents a recorded historical snapshot in space_file_versions.
+type FileVersion struct {
+	ID           string    `json:"id"`
+	FileID       string    `json:"file_id"`
+	RelPath      string    `json:"rel_path"`
+	VersionNo    int       `json:"version_no"`
+	SHA256       string    `json:"sha256"`
+	ExternalRev  string    `json:"external_rev,omitempty"`
+	SizeBytes    int64     `json:"size_bytes"`
+	Note         string    `json:"note"`
+	SnapshotPath string    `json:"snapshot_path,omitempty"`
+	CreatedBy    string    `json:"created_by,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
+}
+
+// ListFileVersions lists recorded versions for a file in a space (ordered newest version first).
+func (s *VFSService) ListFileVersions(ctx context.Context, spaceSlug, relPath string) ([]FileVersion, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if s.pool == nil {
+		return nil, ErrDatabaseRequired
+	}
+	cleanPath, err := sanitizeRelPath(relPath, false)
+	if err != nil {
+		return nil, err
+	}
+	space, err := s.lookupSpace(ctx, spaceSlug)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT v.id::text, v.file_id::text, f.rel_path, v.version_no,
+		       COALESCE(v.sha256, ''), COALESCE(v.external_rev, ''),
+		       v.size_bytes, COALESCE(v.note, ''), COALESCE(v.snapshot_path, ''),
+		       COALESCE(v.created_by::text, ''), v.created_at
+		FROM space_file_versions v
+		JOIN space_files f ON f.id = v.file_id
+		WHERE f.space_id = $1::uuid AND f.rel_path = $2
+		ORDER BY v.version_no DESC, v.created_at DESC
+		LIMIT 100
+	`, space.ID, cleanPath)
+	if err != nil {
+		return nil, fmt.Errorf("kb: list file versions: %w", err)
+	}
+	defer rows.Close()
+
+	versions := make([]FileVersion, 0)
+	for rows.Next() {
+		var v FileVersion
+		if err := rows.Scan(
+			&v.ID, &v.FileID, &v.RelPath, &v.VersionNo,
+			&v.SHA256, &v.ExternalRev, &v.SizeBytes, &v.Note,
+			&v.SnapshotPath, &v.CreatedBy, &v.CreatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("kb: scan file version: %w", err)
+		}
+		versions = append(versions, v)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return versions, nil
+}
+
+// ListTrashedFiles lists soft-deleted files in a space ordered by most recently deleted first.
+func (s *VFSService) ListTrashedFiles(ctx context.Context, spaceSlug string) ([]SpaceFile, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if s.pool == nil {
+		return nil, ErrDatabaseRequired
+	}
+	space, err := s.lookupSpace(ctx, spaceSlug)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT id::text, space_id::text, rel_path, size_bytes, mime_type, COALESCE(sha256, ''),
+		       refinery_tier, refinery_status, COALESCE(refinery_cache_sha256, ''),
+		       refined_at, COALESCE(updated_by::text, ''), updated_at, created_at, deleted_at
+		FROM space_files
+		WHERE space_id = $1::uuid AND deleted_at IS NOT NULL
+		ORDER BY deleted_at DESC
+		LIMIT 200
+	`, space.ID)
+	if err != nil {
+		return nil, fmt.Errorf("kb: list trashed files: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]SpaceFile, 0)
+	for rows.Next() {
+		sf, scanErr := scanSpaceFileRow(rows, space.Slug)
+		if scanErr != nil {
+			return nil, fmt.Errorf("kb: scan trashed file: %w", scanErr)
+		}
+		out = append(out, *sf)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// MoveFile atomically renames or moves an active file within a space (both on disk via os.Root and in PG).
+func (s *VFSService) MoveFile(ctx context.Context, spaceSlug, fromPath, toPath, actorID string) (*SpaceFile, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if s.pool == nil {
+		return nil, ErrDatabaseRequired
+	}
+	srcClean, err := sanitizeRelPath(fromPath, false)
+	if err != nil {
+		return nil, err
+	}
+	dstClean, err := sanitizeRelPath(toPath, false)
+	if err != nil {
+		return nil, err
+	}
+	if srcClean == dstClean {
+		return nil, fmt.Errorf("%w: destination path must differ from source path", ErrInvalidInput)
+	}
+	if strings.HasPrefix(dstClean, trashDirName+"/") || dstClean == trashDirName ||
+		strings.HasPrefix(dstClean, versionsDirName+"/") || dstClean == versionsDirName {
+		return nil, fmt.Errorf("%w: cannot move file into reserved directory", ErrInvalidPath)
+	}
+	space, err := s.lookupSpace(ctx, spaceSlug)
+	if err != nil {
+		return nil, err
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("kb: begin move tx: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	var conflict bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS(
+			SELECT 1 FROM space_files
+			WHERE space_id = $1::uuid AND rel_path = $2 AND deleted_at IS NULL
+		)
+	`, space.ID, dstClean).Scan(&conflict); err != nil {
+		return nil, fmt.Errorf("kb: check move conflict: %w", err)
+	}
+	if conflict {
+		return nil, fmt.Errorf("%w: %s", ErrPathConflict, dstClean)
+	}
+
+	sf, err := scanSpaceFileRow(tx.QueryRow(ctx, `
+		UPDATE space_files
+		SET rel_path = $3,
+		    updated_by = COALESCE($4::uuid, updated_by),
+		    updated_at = now()
+		WHERE space_id = $1::uuid AND rel_path = $2 AND deleted_at IS NULL
+		RETURNING id::text, space_id::text, rel_path, size_bytes, mime_type, COALESCE(sha256, ''),
+		          refinery_tier, refinery_status, COALESCE(refinery_cache_sha256, ''),
+		          refined_at, COALESCE(updated_by::text, ''), updated_at, created_at, deleted_at
+	`, space.ID, srcClean, dstClean, nullableUUID(actorID)), space.Slug)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("%w: %s", ErrFileNotFound, srcClean)
+		}
+		return nil, fmt.Errorf("kb: update space_files rel_path: %w", err)
+	}
+
+	handle, err := s.getSpaceHandle(spaceSlug)
+	if err != nil {
+		return nil, err
+	}
+	if _, statErr := handle.root.Lstat(srcClean); statErr == nil {
+		parent := path.Dir(dstClean)
+		if parent != "." && parent != "" {
+			if mkErr := handle.root.MkdirAll(parent, 0o755); mkErr != nil {
+				return nil, fmt.Errorf("kb: create destination dir: %w", mkErr)
+			}
+		}
+		if mvErr := handle.root.Rename(srcClean, dstClean); mvErr != nil {
+			return nil, fmt.Errorf("kb: rename physical file: %w", mvErr)
+		}
+	}
+
+	sourceURI := BuildFileSourceURI(space.Slug, sf.ID)
+	_, _ = tx.Exec(ctx, `
+		UPDATE document_chunks
+		SET anchor_meta = jsonb_set(COALESCE(anchor_meta, '{}'::jsonb), '{rel_path}', to_jsonb($3::text), true)
+		WHERE space_id = $1::uuid AND source_provider = $2 AND source_uri = $4
+	`, space.ID, SourceProviderVFS, dstClean, sourceURI)
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("kb: commit move tx: %w", err)
+	}
+
+	s.publishFileEvent(ctx, "vfs.file.moved", space, sf, actorID)
+	return sf, nil
+}
+
+// RestoreFileVersion rolls back an active (or previously deleted) file to a historical version_id
+// recorded in space_file_versions by reading its snapshot from .versions/<file_id>/v<n> and writing
+// it as a new current version.
+func (s *VFSService) RestoreFileVersion(ctx context.Context, spaceSlug, versionID, relPathHint, actorID string) (*SpaceFile, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if s.pool == nil {
+		return nil, ErrDatabaseRequired
+	}
+	vid := strings.TrimSpace(versionID)
+	if _, err := uuid.Parse(vid); err != nil {
+		return nil, fmt.Errorf("%w: invalid version_id %q", ErrInvalidInput, versionID)
+	}
+	space, err := s.lookupSpace(ctx, spaceSlug)
+	if err != nil {
+		return nil, err
+	}
+
+	var (
+		fileID       string
+		relPath      string
+		mimeType     string
+		currentSHA   string
+		versionNo    int
+		versionSHA   string
+		snapshotPath string
+	)
+	err = s.pool.QueryRow(ctx, `
+		SELECT f.id::text, f.rel_path, COALESCE(f.mime_type, ''), COALESCE(f.sha256, ''),
+		       v.version_no, COALESCE(v.sha256, ''), COALESCE(v.snapshot_path, '')
+		FROM space_file_versions v
+		JOIN space_files f ON f.id = v.file_id
+		WHERE v.id = $1::uuid AND f.space_id = $2::uuid
+	`, vid, space.ID).Scan(&fileID, &relPath, &mimeType, &currentSHA, &versionNo, &versionSHA, &snapshotPath)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("%w: version %s", ErrFileNotFound, vid)
+		}
+		return nil, fmt.Errorf("kb: lookup file version: %w", err)
+	}
+
+	if hint := strings.TrimSpace(relPathHint); hint != "" {
+		if cleanHint, hErr := sanitizeRelPath(hint, false); hErr == nil && cleanHint != relPath {
+			return nil, fmt.Errorf("%w: version %s does not belong to %s", ErrInvalidInput, vid, cleanHint)
+		}
+	}
+
+	handle, err := s.getSpaceHandle(spaceSlug)
+	if err != nil {
+		return nil, err
+	}
+
+	var data []byte
+	if snapshotPath != "" {
+		f, openErr := handle.root.Open(snapshotPath)
+		if openErr != nil {
+			if os.IsNotExist(openErr) {
+				return nil, fmt.Errorf("%w: version snapshot missing for v%d", ErrFileNotFound, versionNo)
+			}
+			return nil, fmt.Errorf("kb: open version snapshot: %w", openErr)
+		}
+		data, err = io.ReadAll(io.LimitReader(f, maxVersionSnapshotBytes+1))
+		_ = f.Close()
+		if err != nil {
+			return nil, fmt.Errorf("kb: read version snapshot: %w", err)
+		}
+	} else if versionSHA != "" && versionSHA == currentSHA {
+		// Legacy version matching current active content on disk: read active bytes and record rollback version.
+		raw, _, rErr := s.ReadFile(ctx, spaceSlug, relPath)
+		if rErr != nil {
+			return nil, rErr
+		}
+		data = raw
+	} else {
+		return nil, fmt.Errorf("%w: snapshot not available for legacy version v%d", ErrFileNotFound, versionNo)
+	}
+
+	return s.WriteFile(ctx, spaceSlug, relPath, data, mimeType, actorID)
+}
+
+// PreviewSheet streams an Excel workbook via os.Root + excelize/v2 Rows() (never GetRows())
+// with strict ZIP/XML bomb limits and RawCellValue=true, returning paginated JSON rows.
+func (s *VFSService) PreviewSheet(ctx context.Context, spaceSlug, relPath, sheetName string, offset, limit int) (*SheetPreview, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	cleanPath, err := sanitizeRelPath(relPath, false)
+	if err != nil {
+		return nil, err
+	}
+	if !isExcelExtension(cleanPath) {
+		return nil, fmt.Errorf("%w: %s is not an xlsx workbook", ErrUnsupportedFormat, cleanPath)
+	}
+
+	if offset < 0 {
+		offset = 0
+	}
+	if limit <= 0 {
+		limit = DefaultSheetPreviewLimit
+	}
+	if limit > MaxSheetPreviewLimit {
+		limit = MaxSheetPreviewLimit
+	}
+
+	if s.admission != nil {
+		lease, err := s.admission.Acquire(ctx, memory.KindExcelize, 0)
+		if err != nil {
+			return nil, err
+		}
+		defer lease.Release()
+	}
+
+	space, err := s.lookupSpace(ctx, spaceSlug)
+	if err != nil {
+		return nil, err
+	}
+	_, deletedOnly, err := s.lookupFileMeta(ctx, space, cleanPath)
+	if err != nil {
+		return nil, err
+	}
+	if deletedOnly {
+		return nil, fmt.Errorf("%w: %s", ErrFileNotFound, cleanPath)
+	}
+
+	handle, err := s.getSpaceHandle(spaceSlug)
+	if err != nil {
+		return nil, err
+	}
+	f, err := handle.root.Open(cleanPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, fmt.Errorf("%w: %s", ErrFileNotFound, cleanPath)
+		}
+		return nil, err
+	}
+	defer f.Close()
+
+	wb, err := excelize.OpenReader(f, excelize.Options{
+		UnzipSizeLimit:    ExcelUnzipSizeLimit,
+		UnzipXMLSizeLimit: ExcelUnzipXMLSizeLimit,
+		RawCellValue:      true,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("kb: open workbook %s: %w", cleanPath, err)
+	}
+	defer wb.Close()
+
+	sheets := wb.GetSheetList()
+	if sheets == nil {
+		sheets = []string{}
+	}
+	if len(sheets) == 0 {
+		return &SheetPreview{
+			SpaceSlug: spaceSlug,
+			RelPath:   cleanPath,
+			SheetName: "",
+			Sheets:    []string{},
+			Headers:   []string{},
+			Rows:      [][]string{},
+			Offset:    offset,
+			Limit:     limit,
+			TotalRows: 0,
+			HasMore:   false,
+		}, nil
+	}
+
+	targetSheet := strings.TrimSpace(sheetName)
+	if targetSheet == "" {
+		targetSheet = sheets[0]
+	} else {
+		found := false
+		for _, sh := range sheets {
+			if sh == targetSheet {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, fmt.Errorf("%w: %s", ErrSheetNotFound, targetSheet)
+		}
+	}
+
+	rowsIter, err := wb.Rows(targetSheet)
+	if err != nil {
+		return nil, fmt.Errorf("kb: stream rows for sheet %s: %w", targetSheet, err)
+	}
+	defer rowsIter.Close()
+
+	headers := make([]string, 0)
+	pageRows := make([][]string, 0, min(limit, 64))
+	rowIdx := 0
+
+	for rowsIter.Next() {
+		if rowIdx%1024 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
+
+		needCols := rowIdx == 0 || (rowIdx >= offset && len(pageRows) < limit)
+		if needCols {
+			cols, err := rowsIter.Columns(excelize.Options{RawCellValue: true})
+			if err != nil {
+				return nil, fmt.Errorf("kb: read row %d of sheet %s: %w", rowIdx, targetSheet, err)
+			}
+			if cols == nil {
+				cols = []string{}
+			}
+			if rowIdx == 0 {
+				headers = append([]string(nil), cols...)
+			}
+			if rowIdx >= offset && len(pageRows) < limit {
+				pageRows = append(pageRows, cols)
+			}
+		}
+		rowIdx++
+	}
+	if err := rowsIter.Error(); err != nil {
+		return nil, fmt.Errorf("kb: rows iterator error: %w", err)
+	}
+
+	return &SheetPreview{
+		SpaceSlug: spaceSlug,
+		RelPath:   cleanPath,
+		SheetName: targetSheet,
+		Sheets:    sheets,
+		Headers:   headers,
+		Rows:      pageRows,
+		Offset:    offset,
+		Limit:     limit,
+		TotalRows: rowIdx,
+		HasMore:   offset+len(pageRows) < rowIdx,
+	}, nil
+}
+
+func (s *VFSService) recordFileUpsert(ctx context.Context, space spaceRecord, relPath string, sizeBytes int64, mimeType, sha256Hex, actorID, note string) (*SpaceFile, error) {
+	now := time.Now().UTC()
+	if s.pool == nil {
+		return &SpaceFile{
+			ID:             uuid.NewString(),
+			SpaceID:        space.ID,
+			SpaceSlug:      space.Slug,
+			RelPath:        relPath,
+			SizeBytes:      sizeBytes,
+			MimeType:       mimeType,
+			SHA256:         sha256Hex,
+			VersionNo:      1,
+			RefineryTier:   "meta_only",
+			RefineryStatus: "pending",
+			UpdatedBy:      actorID,
+			UpdatedAt:      now,
+			CreatedAt:      now,
+		}, nil
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("kb: begin upsert tx: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	actorArg := nullableUUID(actorID)
+
+	sf, err := scanSpaceFileRow(tx.QueryRow(ctx, `
+		INSERT INTO space_files (
+			space_id, rel_path, size_bytes, mime_type, sha256,
+			updated_by, updated_at, refinery_tier, refinery_status
+		)
+		VALUES ($1::uuid, $2, $3, $4, $5, $6::uuid, now(), 'meta_only', 'pending')
+		ON CONFLICT (space_id, rel_path) WHERE deleted_at IS NULL
+		DO UPDATE SET
+			size_bytes = EXCLUDED.size_bytes,
+			mime_type = EXCLUDED.mime_type,
+			sha256 = EXCLUDED.sha256,
+			updated_by = COALESCE(EXCLUDED.updated_by, space_files.updated_by),
+			updated_at = now(),
+			refinery_status = CASE
+				WHEN space_files.sha256 = EXCLUDED.sha256 THEN space_files.refinery_status
+				ELSE 'pending'
+			END
+		RETURNING id::text, space_id::text, rel_path, size_bytes, mime_type, COALESCE(sha256, ''),
+		          refinery_tier, refinery_status, COALESCE(refinery_cache_sha256, ''),
+		          refined_at, COALESCE(updated_by::text, ''), updated_at, created_at, deleted_at
+	`, space.ID, relPath, sizeBytes, mimeType, sha256Hex, actorArg), space.Slug)
+	if err != nil {
+		return nil, fmt.Errorf("kb: upsert space_files: %w", err)
+	}
+
+	var versionNo int
+	err = tx.QueryRow(ctx, `
+		INSERT INTO space_file_versions (
+			file_id, version_no, sha256, size_bytes, note, snapshot_path, created_by
+		)
+		VALUES (
+			$1::uuid,
+			COALESCE((SELECT MAX(version_no) FROM space_file_versions WHERE file_id = $1::uuid), 0) + 1,
+			$2, $3, $4, '', $5::uuid
+		)
+		RETURNING version_no
+	`, sf.ID, sha256Hex, sizeBytes, note, actorArg).Scan(&versionNo)
+	if err != nil {
+		return nil, fmt.Errorf("kb: insert space_file_versions: %w", err)
+	}
+	sf.VersionNo = versionNo
+
+	// Persist an immutable snapshot copy for files <= 10 MiB so historical version rollback works.
+	if sizeBytes >= 0 && sizeBytes <= maxVersionSnapshotBytes {
+		if handle, hErr := s.getSpaceHandle(space.Slug); hErr == nil {
+			if srcFile, oErr := handle.root.Open(relPath); oErr == nil {
+				snapDir := versionsDirName + "/" + sf.ID
+				snapPath := fmt.Sprintf("%s/v%d", snapDir, versionNo)
+				if mkErr := handle.root.MkdirAll(snapDir, 0o755); mkErr == nil {
+					if dstFile, cErr := handle.root.Create(snapPath); cErr == nil {
+						_, cpErr := io.Copy(dstFile, srcFile)
+						clErr := dstFile.Close()
+						if cpErr == nil && clErr == nil {
+							_, _ = tx.Exec(ctx, `
+								UPDATE space_file_versions
+								SET snapshot_path = $3
+								WHERE file_id = $1::uuid AND version_no = $2
+							`, sf.ID, versionNo, snapPath)
+						} else {
+							_ = handle.root.Remove(snapPath)
+						}
+					}
+				}
+				_ = srcFile.Close()
+			}
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("kb: commit file upsert: %w", err)
+	}
+	return sf, nil
+}
+
+func (s *VFSService) lookupFileMeta(ctx context.Context, space spaceRecord, relPath string) (active *SpaceFile, deletedOnly bool, err error) {
+	if s.pool == nil || space.ID == "" {
+		return nil, false, nil
+	}
+	sf, err := scanSpaceFileRow(s.pool.QueryRow(ctx, `
+		SELECT id::text, space_id::text, rel_path, size_bytes, mime_type, COALESCE(sha256, ''),
+		       refinery_tier, refinery_status, COALESCE(refinery_cache_sha256, ''),
+		       refined_at, COALESCE(updated_by::text, ''), updated_at, created_at, deleted_at
+		FROM space_files
+		WHERE space_id = $1::uuid AND rel_path = $2 AND deleted_at IS NULL
+		LIMIT 1
+	`, space.ID, relPath), space.Slug)
+	if err == nil {
+		return sf, false, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, false, fmt.Errorf("kb: lookup space_files: %w", err)
+	}
+
+	var hasDeleted bool
+	if err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS(
+			SELECT 1 FROM space_files
+			WHERE space_id = $1::uuid AND rel_path = $2 AND deleted_at IS NOT NULL
+		)
+	`, space.ID, relPath).Scan(&hasDeleted); err != nil {
+		return nil, false, fmt.Errorf("kb: check deleted status: %w", err)
+	}
+	return nil, hasDeleted, nil
+}
+
+func (s *VFSService) publishFileEvent(ctx context.Context, evtType string, space spaceRecord, sf *SpaceFile, actorID string) {
+	if s.eventBus == nil || sf == nil {
+		return
+	}
+	data, err := json.Marshal(map[string]any{
+		"file_id":    sf.ID,
+		"space_id":   space.ID,
+		"space_slug": space.Slug,
+		"rel_path":   sf.RelPath,
+		"size_bytes": sf.SizeBytes,
+		"mime_type":  sf.MimeType,
+		"sha256":     sf.SHA256,
+		"version_no": sf.VersionNo,
+		"actor_id":   actorID,
+	})
+	if err != nil {
+		return
+	}
+	_ = s.eventBus.Publish(ctx, drivers.Event{
+		Type:       evtType,
+		Source:     "/core/kb/vfs",
+		OrgID:      space.OrgID,
+		SpaceID:    space.ID,
+		SubjectURI: BuildFileSourceURI(space.Slug, sf.ID),
+		Data:       data,
+	})
+}
+
+func (s *VFSService) uploadDirPath(uploadID string) string {
+	return filepath.Join(s.dataDir, uploadsSubdir, uploadID)
+}
+
+func (s *VFSService) lockForUpload(uploadID string) *sync.Mutex {
+	s.uploadsMu.Lock()
+	defer s.uploadsMu.Unlock()
+	if mu, ok := s.uploadLocks[uploadID]; ok {
+		return mu
+	}
+	mu := &sync.Mutex{}
+	s.uploadLocks[uploadID] = mu
+	return mu
+}
+
+func (s *VFSService) loadUploadSessionLocked(uploadID string) (*UploadSession, error) {
+	s.uploadsMu.Lock()
+	cached, ok := s.uploads[uploadID]
+	s.uploadsMu.Unlock()
+	if ok && cached != nil {
+		return cloneUploadSession(cached), nil
+	}
+
+	uploadRoot, err := os.OpenRoot(s.uploadDirPath(uploadID))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, fmt.Errorf("%w: %s", ErrUploadNotFound, uploadID)
+		}
+		return nil, fmt.Errorf("kb: open upload dir: %w", err)
+	}
+	defer uploadRoot.Close()
+
+	raw, err := uploadRoot.ReadFile(uploadMetaFilename)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, fmt.Errorf("%w: %s", ErrUploadNotFound, uploadID)
+		}
+		return nil, fmt.Errorf("kb: read upload meta: %w", err)
+	}
+	var sess UploadSession
+	if err := json.Unmarshal(raw, &sess); err != nil {
+		return nil, fmt.Errorf("kb: unmarshal upload meta: %w", err)
+	}
+	if sess.Parts == nil {
+		sess.Parts = make(map[int]UploadedPart)
+	}
+	s.uploadsMu.Lock()
+	s.uploads[uploadID] = cloneUploadSession(&sess)
+	s.uploadsMu.Unlock()
+	return &sess, nil
+}
+
+func (s *VFSService) persistUploadMeta(sess *UploadSession) error {
+	raw, err := json.MarshalIndent(sess, "", "  ")
+	if err != nil {
+		return fmt.Errorf("kb: marshal upload meta: %w", err)
+	}
+	uploadRoot, err := os.OpenRoot(s.uploadDirPath(sess.UploadID))
+	if err != nil {
+		return fmt.Errorf("kb: open upload root for meta: %w", err)
+	}
+	defer uploadRoot.Close()
+
+	tmpName, err := randomTempName()
+	if err != nil {
+		return err
+	}
+	f, err := uploadRoot.OpenFile(tmpName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return fmt.Errorf("kb: create temp meta: %w", err)
+	}
+	if _, err := f.Write(raw); err != nil {
+		_ = f.Close()
+		_ = uploadRoot.Remove(tmpName)
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = uploadRoot.Remove(tmpName)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = uploadRoot.Remove(tmpName)
+		return err
+	}
+	if err := uploadRoot.Rename(tmpName, uploadMetaFilename); err != nil {
+		_ = uploadRoot.Remove(tmpName)
+		return err
+	}
+	return nil
+}
+
+// BuildFileSourceURI constructs the canonical polymorphic fdb:// URI for a Space VFS file.
+func BuildFileSourceURI(spaceSlug, fileID string) string {
+	return fmt.Sprintf("fdb://%s/%s/%s/%s", spaceSlug, SourceProviderVFS, SourceKindFile, fileID)
+}
+
+func scanSpaceFileRow(row pgx.Row, spaceSlug string) (*SpaceFile, error) {
+	var sf SpaceFile
+	var refinedAt, deletedAt sql.NullTime
+	err := row.Scan(
+		&sf.ID,
+		&sf.SpaceID,
+		&sf.RelPath,
+		&sf.SizeBytes,
+		&sf.MimeType,
+		&sf.SHA256,
+		&sf.RefineryTier,
+		&sf.RefineryStatus,
+		&sf.RefineryCacheSHA256,
+		&refinedAt,
+		&sf.UpdatedBy,
+		&sf.UpdatedAt,
+		&sf.CreatedAt,
+		&deletedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	sf.SpaceSlug = spaceSlug
+	if refinedAt.Valid {
+		t := refinedAt.Time.UTC()
+		sf.RefinedAt = &t
+	}
+	if deletedAt.Valid {
+		t := deletedAt.Time.UTC()
+		sf.DeletedAt = &t
+	}
+	sf.UpdatedAt = sf.UpdatedAt.UTC()
+	sf.CreatedAt = sf.CreatedAt.UTC()
+	return &sf, nil
+}
+
+func validateSpaceSlug(slug string) error {
+	if !spaceSlugPattern.MatchString(slug) || strings.Contains(slug, "..") {
+		return fmt.Errorf("%w: %q", ErrInvalidSpaceSlug, slug)
+	}
+	return nil
+}
+
+func validateUploadID(uploadID string) error {
+	if _, err := uuid.Parse(strings.TrimSpace(uploadID)); err != nil {
+		return fmt.Errorf("%w: %q", ErrUploadNotFound, uploadID)
+	}
+	return nil
+}
+
+func sanitizeRelPath(raw string, allowRoot bool) (string, error) {
+	if strings.ContainsRune(raw, '\x00') {
+		return "", fmt.Errorf("%w: null byte", ErrInvalidPath)
+	}
+	normalized := strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/")
+	if strings.HasPrefix(normalized, "/") {
+		return "", fmt.Errorf("%w: absolute path not allowed", ErrInvalidPath)
+	}
+	if normalized == "" || normalized == "." {
+		if allowRoot {
+			return ".", nil
+		}
+		return "", fmt.Errorf("%w: empty path", ErrInvalidPath)
+	}
+	for _, seg := range strings.Split(normalized, "/") {
+		if seg == ".." {
+			return "", fmt.Errorf("%w: parent traversal not allowed", ErrInvalidPath)
+		}
+		if seg == trashDirName || seg == versionsDirName || strings.HasPrefix(seg, ".fdbase-tmp-") {
+			return "", fmt.Errorf("%w: reserved internal path segment %q", ErrInvalidPath, seg)
+		}
+	}
+	clean := path.Clean(normalized)
+	if clean == "." || clean == "/" {
+		if allowRoot {
+			return ".", nil
+		}
+		return "", fmt.Errorf("%w: resolves to root", ErrInvalidPath)
+	}
+	if clean == ".." || strings.HasPrefix(clean, "../") {
+		return "", fmt.Errorf("%w: escapes root", ErrInvalidPath)
+	}
+	return clean, nil
+}
+
+func partFileName(partIndex int) string {
+	return fmt.Sprintf("part-%06d", partIndex)
+}
+
+func randomTempName() (string, error) {
+	var rnd [8]byte
+	if _, err := rand.Read(rnd[:]); err != nil {
+		return "", fmt.Errorf("kb: generate temp name: %w", err)
+	}
+	return ".fdbase-tmp-" + hex.EncodeToString(rnd[:]), nil
+}
+
+func cloneUploadSession(src *UploadSession) *UploadSession {
+	if src == nil {
+		return nil
+	}
+	cp := *src
+	cp.Parts = make(map[int]UploadedPart, len(src.Parts))
+	for k, v := range src.Parts {
+		cp.Parts[k] = v
+	}
+	return &cp
+}
+
+func nullableUUID(val string) any {
+	trimmed := strings.TrimSpace(val)
+	if trimmed == "" {
+		return nil
+	}
+	if _, err := uuid.Parse(trimmed); err != nil {
+		return nil
+	}
+	return trimmed
+}
+
+func detectMimeType(name string) string {
+	ext := strings.ToLower(path.Ext(name))
+	switch ext {
+	case ".md", ".markdown":
+		return "text/markdown; charset=utf-8"
+	case ".txt", ".log":
+		return "text/plain; charset=utf-8"
+	case ".csv":
+		return "text/csv; charset=utf-8"
+	case ".tsv":
+		return "text/tab-separated-values; charset=utf-8"
+	case ".json":
+		return "application/json; charset=utf-8"
+	case ".svg":
+		return "image/svg+xml"
+	case ".html", ".htm":
+		return "text/html; charset=utf-8"
+	case ".xml", ".xhtml":
+		return "application/xml; charset=utf-8"
+	case ".xlsx":
+		return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+	case ".pdf":
+		return "application/pdf"
+	}
+	if m := mime.TypeByExtension(ext); m != "" {
+		return m
+	}
+	return "application/octet-stream"
+}
+
+func isUnsafeInlineExtension(name string) bool {
+	switch strings.ToLower(path.Ext(name)) {
+	case ".svg", ".svgz", ".html", ".htm", ".xml", ".xhtml", ".mhtml":
+		return true
+	default:
+		return false
+	}
+}
+
+func isUnsafeInlineMime(mimeType string) bool {
+	base := strings.ToLower(strings.TrimSpace(strings.Split(mimeType, ";")[0]))
+	switch base {
+	case "image/svg+xml", "text/html", "application/xhtml+xml", "application/xml", "text/xml":
+		return true
+	default:
+		return false
+	}
+}
+
+func isExcelExtension(name string) bool {
+	switch strings.ToLower(path.Ext(name)) {
+	case ".xlsx", ".xlsm", ".xltx", ".xltm":
+		return true
+	default:
+		return false
+	}
+}
+
+func formatAttachmentDisposition(filename string) string {
+	var safe strings.Builder
+	for _, r := range filename {
+		if r >= 0x20 && r <= 0x7e && r != '"' && r != '\\' && r != ';' {
+			safe.WriteRune(r)
+		} else if r > 0x7e {
+			safe.WriteByte('_')
+		}
+	}
+	asciiName := safe.String()
+	if asciiName == "" {
+		asciiName = "download"
+	}
+	encoded := url.PathEscape(filename)
+	return fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, asciiName, encoded)
+}

@@ -1,0 +1,26 @@
+# VCS & OS junk
+.git
+.gitignore
+.DS_Store
+Thumbs.db
+
+# Local secrets & runtime state (never send into Docker build context)
+.env
+.env.*
+!.env.example
+data/
+
+# Host dependencies & build artifacts
+**/node_modules
+web/dist
+server/bin
+*.log
+coverage/
+
+# Non-image repository directories
+desktop/
+docs/
+deploy/
+brand/
+plugins/
+.github/

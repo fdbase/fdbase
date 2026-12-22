@@ -1,0 +1,80 @@
+# 1Panel App Store Manifest for FDBase (FDBase Reference Implementation)
+name: FDBase
+tags:
+  - AI
+  - Tool
+  - Productivity
+title: FDBase
+description: 100% Apache-2.0 开源企业级私有 AI 工作台：空间网盘 × AI 多维表格 × 满血原生 AI 员工
+additionalProperties:
+  key: fdbase
+  name: FDBase
+  tags:
+    - AI
+    - Tool
+    - Productivity
+  shortDescZh: 开源企业级私有 AI 工作台（空间网盘 × AI 多维表格 × 原生 AI 员工）
+  shortDescEn: 100% Apache-2.0 open-source AI workspace (File Vault × AI Base × Full-Power Agent)
+  type: website
+  crossVersionUpdate: true
+  limit: 0
+  recommend: 0
+  website: https://fdbase.com
+  github: https://github.com/realchendahuang/fdbase
+  document: https://github.com/realchendahuang/fdbase/tree/main/docs
+  architectures:
+    - amd64
+    - arm64
+  formFields:
+    - default: 8080
+      edit: true
+      envKey: PANEL_APP_PORT_HTTP
+      labelEn: Web Port
+      labelZh: 访问端口
+      required: true
+      rule: paramPort
+      type: number
+    - default: http://localhost:8080
+      edit: true
+      envKey: FDBASE_PUBLIC_URL
+      labelEn: Public URL
+      labelZh: 对外访问地址
+      required: true
+      type: text
+    - default: fdbase
+      edit: false
+      envKey: POSTGRES_USER
+      labelEn: PostgreSQL User
+      labelZh: 数据库用户名
+      required: true
+      type: text
+    - default: ""
+      edit: false
+      envKey: POSTGRES_PASSWORD
+      labelEn: PostgreSQL Password
+      labelZh: 数据库密码
+      random: true
+      required: true
+      rule: paramComplexity
+      type: password
+    - default: fdbase
+      edit: false
+      envKey: POSTGRES_DB
+      labelEn: PostgreSQL Database
+      labelZh: 数据库名称
+      required: true
+      type: text
+    - default: ""
+      edit: true
+      envKey: FDBASE_MASTER_KEY
+      labelEn: Master Encryption Key (optional, auto-generated if empty)
+      labelZh: 主加密密钥（留空自动生成 0600 密钥文件）
+      required: false
+      type: password
+    - default: "0"
+      edit: true
+      envKey: FDBASE_HOST_MEMORY_LIMIT_MB
+      labelEn: Heavy Task Memory Limit (MB, 0=auto)
+      labelZh: 重任务内存上限（MB，0 为自动）
+      required: false
+      type: number

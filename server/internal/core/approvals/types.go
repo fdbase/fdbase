@@ -1,0 +1,200 @@
+package approvals
+
+import (
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+)
+
+// Approval request kinds matching 0003_kernel_core.sql CHECK constraint.
+const (
+	KindToolL3         = "tool_l3"
+	KindWorkflowGate   = "workflow_gate"
+	KindExtractImport  = "extract_import"
+	KindDevWorkPublish = "dev_work_publish"
+	KindGitWrite       = "git_write"
+)
+
+// Approval request statuses matching 0003_kernel_core.sql CHECK constraint.
+const (
+	StatusPending   = "pending"
+	StatusApproved  = "approved"
+	StatusRejected  = "rejected"
+	StatusExpired   = "expired"
+	StatusCancelled = "cancelled"
+)
+
+// Allowed decision values passed to Service.Decide.
+const (
+	DecisionApproved = "approved"
+	DecisionRejected = "rejected"
+)
+
+// Standard CloudEvents v1.0 event types emitted by the approvals domain.
+const (
+	EventApprovalCreated = extsdk.EventApprovalCreated
+	EventApprovalDecided = extsdk.EventApprovalDecided
+
+	eventSourceApprovals = "fdbase/core/approvals"
+)
+
+// Default lifecycle and Impact estimation constants.
+const (
+	// DefaultExpiration is the default pending HITL TTL (7 days, 0 MB memory).
+	DefaultExpiration = 7 * 24 * time.Hour
+
+	defaultListLimit = 50
+	maxListLimit     = 200
+
+	defaultImpactDays = 7
+	maxImpactDays     = 365
+
+	// Default estimated hours saved per unit when audit entries omit explicit estimated_hours_saved.
+	defaultHoursPerDocument    = 0.35
+	defaultHoursPerRiskBlocked = 0.50
+	defaultHoursPerApproval    = 0.25
+	defaultHoursPerDraftAccept = 0.20
+)
+
+// Sentinel errors returned by Service methods.
+var (
+	// ErrNotFound is returned when the requested approval record or space does not exist (HTTP 404).
+	ErrNotFound = errors.New("approvals: not found")
+	// ErrInvalidInput is returned when caller arguments fail validation (HTTP 400).
+	ErrInvalidInput = errors.New("approvals: invalid input")
+	// ErrAlreadyDecided is returned when Decide or Cancel loses the PG atomic pending lock (HTTP 409).
+	ErrAlreadyDecided = errors.New("approvals: request already decided or no longer pending")
+	// ErrExpired is returned when deciding a pending request whose expires_at has already passed (HTTP 409/410).
+	ErrExpired = errors.New("approvals: request has expired")
+)
+
+// IsValidKind reports whether kind is one of the 5 microkernel HITL approval kinds.
+func IsValidKind(kind string) bool {
+	switch kind {
+	case KindToolL3, KindWorkflowGate, KindExtractImport, KindDevWorkPublish, KindGitWrite:
+		return true
+	default:
+		return false
+	}
+}
+
+// IsValidStatus reports whether status is a valid approval_requests status.
+func IsValidStatus(status string) bool {
+	switch status {
+	case StatusPending, StatusApproved, StatusRejected, StatusExpired, StatusCancelled:
+		return true
+	default:
+		return false
+	}
+}
+
+// IsValidDecision reports whether decision is approved or rejected.
+func IsValidDecision(decision string) bool {
+	return decision == DecisionApproved || decision == DecisionRejected
+}
+
+// ApprovalRequest represents a row in the unified 0-memory `approval_requests` table.
+type ApprovalRequest struct {
+	ID             string          `json:"id"`
+	OrgID          string          `json:"org_id"`
+	SpaceID        string          `json:"space_id"`
+	SpaceSlug      string          `json:"space_slug,omitempty"`
+	ConversationID string          `json:"conversation_id,omitempty"`
+	RunID          string          `json:"run_id,omitempty"`
+	Kind           string          `json:"kind"`
+	Status         string          `json:"status"`
+	ContextSummary json.RawMessage `json:"context_summary"`
+	Payload        json.RawMessage `json:"payload"`
+	IMMessageRef   json.RawMessage `json:"im_message_ref"`
+	RequestedBy    string          `json:"requested_by,omitempty"`
+	DecidedBy      string          `json:"decided_by,omitempty"`
+	DecisionNote   string          `json:"decision_note"`
+	DecidedAt      *time.Time      `json:"decided_at,omitempty"`
+	ExpiresAt      *time.Time      `json:"expires_at,omitempty"`
+	CreatedAt      time.Time       `json:"created_at"`
+	UpdatedAt      time.Time       `json:"updated_at"`
+}
+
+// CreateInput defines parameters for creating a new pending HITL approval request.
+type CreateInput struct {
+	OrgID          string          `json:"org_id,omitempty"`
+	SpaceID        string          `json:"space_id,omitempty"`
+	SpaceSlug      string          `json:"space_slug,omitempty"`
+	ConversationID string          `json:"conversation_id,omitempty"`
+	RunID          string          `json:"run_id,omitempty"`
+	Kind           string          `json:"kind"`
+	ContextSummary json.RawMessage `json:"context_summary,omitempty"`
+	Payload        json.RawMessage `json:"payload,omitempty"`
+	IMMessageRef   json.RawMessage `json:"im_message_ref,omitempty"`
+	RequestedBy    string          `json:"requested_by,omitempty"`
+	ActorType      string          `json:"actor_type,omitempty"`
+	ActorID        string          `json:"actor_id,omitempty"`
+	ExpiresAt      *time.Time      `json:"expires_at,omitempty"`
+	TTL            time.Duration   `json:"ttl,omitempty"`
+	ImpactMetrics     map[string]any  `json:"impact_metrics,omitempty"`
+	IPAddr         string          `json:"ip_addr,omitempty"`
+}
+
+// ListFilter filters approval requests returned by Service.List.
+type ListFilter struct {
+	OrgID     string
+	SpaceID   string
+	SpaceSlug string
+	Status    string
+	Kind      string
+	RunID     string
+	Limit     int
+	Offset    int
+}
+
+// AuditEntry describes an event to record into the partitioned `audit_logs` ledger.
+type AuditEntry struct {
+	OrgID      string         `json:"org_id"`
+	SpaceID    string         `json:"space_id,omitempty"`
+	ActorType  string         `json:"actor_type"`
+	ActorID    string         `json:"actor_id"`
+	Action     string         `json:"action"`
+	TargetType string         `json:"target_type,omitempty"`
+	TargetID   string         `json:"target_id,omitempty"`
+	ImpactMetrics map[string]any `json:"impact_metrics,omitempty"`
+	Detail     map[string]any `json:"detail,omitempty"`
+	IPAddr     string         `json:"ip_addr,omitempty"`
+}
+
+// ImpactSummary aggregates boss ROI / Business Impact metrics over a rolling window.
+type ImpactSummary struct {
+	OrgID               string    `json:"org_id"`
+	Days                int       `json:"days"`
+	Since               time.Time `json:"since"`
+	DocumentsProcessed  int64     `json:"documents_processed"`
+	RisksBlocked        int64     `json:"risks_blocked"`
+	ApprovalsCreated    int64     `json:"approvals_created"`
+	ApprovalsDecided    int64     `json:"approvals_decided"`
+	ApprovalsApproved   int64     `json:"approvals_approved"`
+	ApprovalsRejected   int64     `json:"approvals_rejected"`
+	PendingApprovals    int64     `json:"pending_approvals"`
+	AIDraftsAccepted    int64     `json:"ai_drafts_accepted"`
+	AIDraftsEdited      int64     `json:"ai_drafts_edited"`
+	EstimatedHoursSaved float64   `json:"estimated_hours_saved"`
+	TotalAuditEvents    int64     `json:"total_audit_events"`
+}
+
+// ApprovalEventData is the compact CloudEvents payload emitted on approval.created and approval.decided.
+// Kept intentionally small to stay well below PostgreSQL's 7500-byte NOTIFY ceiling.
+type ApprovalEventData struct {
+	ApprovalID     string     `json:"approval_id"`
+	OrgID          string     `json:"org_id"`
+	SpaceID        string     `json:"space_id"`
+	SpaceSlug      string     `json:"space_slug,omitempty"`
+	ConversationID string     `json:"conversation_id,omitempty"`
+	RunID          string     `json:"run_id,omitempty"`
+	Kind           string     `json:"kind"`
+	Status         string     `json:"status"`
+	RequestedBy    string     `json:"requested_by,omitempty"`
+	DecidedBy      string     `json:"decided_by,omitempty"`
+	DecisionNote   string     `json:"decision_note,omitempty"`
+	DecidedAt      *time.Time `json:"decided_at,omitempty"`
+	ExpiresAt      *time.Time `json:"expires_at,omitempty"`
+}

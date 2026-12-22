@@ -1,0 +1,159 @@
+name: Desktop Release (Manual)
+
+# Strictly manual trigger ONLY — never auto-publish on push or tag.
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: "Target desktop platform to package"
+        required: true
+        default: "all"
+        type: choice
+        options:
+          - all
+          - macos
+          - windows
+          - linux
+      sign:
+        description: "Enable OS code signing / notarization (false produces unsigned artifacts)"
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    name: Desktop Typecheck, Security & Unit Test Gate
+    runs-on: ubuntu-latest
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+    outputs:
+      matrix: ${{ steps.resolve-matrix.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: pnpm install --frozen-lockfile || pnpm install
+
+      - name: Run desktop typecheck and full unit test suite
+        working-directory: desktop
+        run: |
+          pnpm run typecheck
+          pnpm test
+
+      - name: Gate — Zero embedded PostgreSQL / pgvector in desktop/package.json
+        run: |
+          set -euo pipefail
+          if grep -iE '"(pg-embed|embedded-postgres|postgresql|pgvector)"' desktop/package.json; then
+            echo "ERROR: Desktop thin client must NEVER embed PostgreSQL / pgvector."
+            exit 1
+          fi
+          echo "PASS: zero embedded PostgreSQL / pgvector dependencies."
+
+      - name: Resolve cross-platform build matrix
+        id: resolve-matrix
+        env:
+          TARGET_PLATFORM: ${{ inputs.platform }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+
+          all_targets = [
+              {"target": "macos", "os": "macos-14", "builder_args": "--mac --arm64 --x64"},
+              {"target": "windows", "os": "windows-latest", "builder_args": "--win --x64 --arm64"},
+              {"target": "linux", "os": "ubuntu-latest", "builder_args": "--linux --x64 --arm64"},
+          ]
+          selected = os.environ.get("TARGET_PLATFORM", "all").strip().lower()
+          matrix = all_targets if selected == "all" else [t for t in all_targets if t["target"] == selected]
+          if not matrix:
+              raise SystemExit(f"Unsupported platform input: {selected}")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"matrix={json.dumps(matrix, separators=(',', ':'))}\n")
+          print("Resolved matrix:", json.dumps(matrix))
+          PY
+
+  package:
+    name: Package Desktop (${{ matrix.target }})
+    needs: [gate]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.gate.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: pnpm install --frozen-lockfile || pnpm install
+
+      - name: Platform typecheck & unit tests
+        working-directory: desktop
+        run: |
+          pnpm run typecheck
+          pnpm test
+
+      - name: Compile TypeScript production bundle
+        working-directory: desktop
+        run: pnpm run build
+
+      - name: Package unsigned desktop installers (sign=false)
+        if: ${{ !inputs.sign }}
+        working-directory: desktop
+        shell: bash
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: |
+          npx electron-builder --config electron-builder.yml ${{ matrix.builder_args }} --publish never
+
+      - name: Package signed desktop installers (sign=true)
+        if: ${{ inputs.sign }}
+        working-directory: desktop
+        shell: bash
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          npx electron-builder --config electron-builder.yml ${{ matrix.builder_args }} --publish never
+
+      - name: Upload packaged desktop artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: fdbase-desktop-${{ matrix.target }}-${{ inputs.sign && 'signed' || 'unsigned' }}
+          path: |
+            desktop/release/*.dmg
+            desktop/release/*.zip
+            desktop/release/*.exe
+            desktop/release/*.AppImage
+            desktop/release/*.deb
+            desktop/release/*.blockmap
+            desktop/release/*.yml
+          if-no-files-found: error
+          retention-days: 14

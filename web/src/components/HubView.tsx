@@ -1,0 +1,4191 @@
+import {
+  AtSign,
+  BookmarkPlus,
+  Bot,
+  Briefcase,
+  Check,
+  Cloud,
+  FileText,
+  Folder,
+  FolderPlus,
+  Laptop,
+  Link2,
+  Pencil,
+  Plus,
+  Search,
+  Settings,
+  Square,
+  Trash2,
+  Upload,
+  Users,
+  X,
+} from "lucide-react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+
+import { ApiError, api, isAbortError } from "@/api";
+import { ToneChatThread, type ToneChatThreadMessage } from "@/components/tone/chat-thread";
+import { ToneReasoningPanel } from "@/components/tone/reasoning-panel";
+import { ToneSourcesBar, type ToneCitationSource } from "@/components/tone/sources-bar";
+import { ToneToolCallCard, type ToneToolCallStatus } from "@/components/tone/tool-call-card";
+import { ToneAccordion, type ToneAccordionItem } from "@/components/ui/accordion";
+import { ToneAlert } from "@/components/ui/alert";
+import { ToneBadge } from "@/components/ui/badge";
+import { ToneButton } from "@/components/ui/button";
+import { ToneConfirmDialog } from "@/components/ui/confirm-dialog";
+import { ToneDialog } from "@/components/ui/dialog";
+import { ToneEmptyState } from "@/components/ui/empty-state";
+import { ToneField } from "@/components/ui/field";
+import { ToneFileDropzone, type ToneUploadFile } from "@/components/ui/file-dropzone";
+import { TONE_ICON_STROKE } from "@/components/ui/icons";
+import { ToneInlineEdit } from "@/components/ui/inline-edit";
+import { ToneInput } from "@/components/ui/input";
+import type { ToneModelOption } from "@/components/ui/model-switcher";
+import { TonePopover } from "@/components/ui/popover";
+import {
+  TonePromptComposer,
+  type ToneMentionChip,
+  type TonePromptAttachment,
+  type ToneSlashCommand,
+} from "@/components/ui/prompt-composer";
+import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/segmented-control";
+import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
+import { ToneSkeleton } from "@/components/ui/skeleton";
+import { ToneSpinner } from "@/components/ui/spinner";
+import { ToneTextarea } from "@/components/ui/textarea";
+import { ToneThinkingShimmer } from "@/components/ui/thinking-shimmer";
+import { toneToast } from "@/components/ui/toaster";
+import { ToneToolbar, ToneToolbarButton, ToneToolbarSeparator } from "@/components/ui/toolbar";
+import { useI18n } from "@/lib/i18n";
+import {
+  type DesktopDiscoveredCliAgent,
+  type DesktopLocalRunEvent,
+  type DesktopLocalRunSyncStatus,
+  type DesktopPermissionDecision,
+  formatDesktopPathTail,
+  getDesktopBridge,
+  hasDesktopMethod,
+  isFDBaseDesktop,
+  shouldSkipMirroredLocalSseEvent,
+} from "@/lib/desktop-bridge";
+import type { TranslationKey } from "@/lib/locales/zh-CN";
+import { SafeMarkdown } from "@/lib/markdown";
+import {
+  type FdbNavigateHandler,
+  buildFdbUri,
+  formatFdbUriLabel,
+  parseFdbUri,
+} from "@/lib/navigation";
+import { openLeaderEventStream } from "@/lib/sse-leader";
+import { toneCn } from "@/lib/tone-cn";
+import { isImeComposing } from "@/lib/tone-runtime";
+import type {
+  AgentProfile,
+  AgentProfileKind,
+  ChatImportFormat,
+  ConversationMessage,
+  ConversationRecord,
+  FileEntry,
+  MessageView,
+  ModelAlias,
+  ModelProvider,
+  RoomOrchestrationMode,
+  SessionRecord,
+  SpaceSummary,
+  SystemInfo,
+  TaskMode,
+  ToolCallView,
+} from "@/types";
+
+export interface HubViewProps {
+  spaces: SpaceSummary[];
+  selectedSpaceSlug: string;
+  onSelectSpace: (slug: string) => void;
+  sysInfo?: SystemInfo | null;
+  demoMode?: boolean;
+  onOpenSettings?: () => void;
+  onAuthRevoked?: () => void;
+  onNavigateUri?: FdbNavigateHandler;
+  initialConversationId?: string | null;
+  onInitialConversationHandled?: () => void;
+  onActiveConversationChange?: (convId: string | null) => void;
+  initialPrompt?: string | null;
+  initialProjectId?: string | null;
+  onInitialRouteQueryHandled?: () => void;
+  newChatTrigger?: number;
+}
+
+type BackendKind = "conversations" | "sessions";
+type InboxSourceFilter = "all" | "internal" | "channel" | "import";
+type ConversationSourceKind = "internal" | "channel" | "import";
+type PrimaryRoomMode = "mention" | "parallel_synthesis" | "debate" | "relay";
+
+interface ActiveChat {
+  id: string;
+  backend: BackendKind;
+  spaceSlug: string;
+  title: string;
+  mode: TaskMode;
+  status: string;
+  lastSeq: number;
+  messages: MessageView[];
+  isRoom?: boolean;
+}
+
+interface ActiveLocalRunState {
+  runId: string;
+  conversationId: string;
+  engine: string;
+  billingMode: string;
+  leaseEpoch: number;
+  externalMessageId: string;
+  externalSessionId?: string;
+  contentMd: string;
+  thinking: string;
+  toolCalls: ToolCallView[];
+  lastCheckpointAt: number;
+  lastCheckpointLen: number;
+  settled: boolean;
+}
+
+interface ChatListItem {
+  id: string;
+  backend: BackendKind;
+  spaceSlug: string;
+  title: string;
+  mode: TaskMode;
+  status: string;
+  lastSeq: number;
+  sourceKind: ConversationSourceKind;
+  isRoom: boolean;
+  updatedAt?: string;
+}
+
+type HubRetryIntent =
+  | { kind: "list" }
+  | { kind: "select"; item: ChatListItem }
+  | { kind: "submit"; text: string }
+  | { kind: "promote"; seq?: number }
+  | { kind: "deleteConv"; item: ChatListItem }
+  | { kind: "deleteProfile"; profile: AgentProfile };
+
+function classifyConversationSource(conv: ConversationRecord): ConversationSourceKind {
+  const kind = (conv.kind ?? "").toLowerCase();
+  const driver = (conv.source_driver ?? "").toLowerCase();
+  const origin = (conv.origin ?? "").toLowerCase();
+  const extKey = (conv.external_thread_key ?? "").toLowerCase();
+
+  if (
+    kind === "imported" ||
+    origin === "import" ||
+    extKey.startsWith("import:") ||
+    driver.includes("import") ||
+    driver.endsWith("_txt") ||
+    driver.endsWith("_json")
+  ) {
+    return "import";
+  }
+
+  if (
+    Boolean(conv.channel_id) ||
+    kind === "channel" ||
+    (driver.length > 0 && !["web", "internal", "fdbase", "direct", "dm", "room"].includes(driver))
+  ) {
+    return "channel";
+  }
+
+  return "internal";
+}
+
+function formatCompactTimestamp(iso?: string, locale: "zh" | "en" = "en"): string {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const now = Date.now();
+  const diffMs = Math.max(0, now - date.getTime());
+  const mins = Math.floor(diffMs / 60000);
+  if (locale === "zh") {
+    if (mins < 1) return "刚刚";
+    if (mins < 60) return `${mins} 分钟前`;
+    const hrs = Math.floor(mins / 60);
+    if (hrs < 24) return `${hrs} 小时前`;
+    const days = Math.floor(hrs / 24);
+    if (days < 7) return `${days} 天前`;
+    return date.toLocaleDateString("zh-CN", {
+      month: "short",
+      day: "numeric",
+    });
+  }
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  const days = Math.floor(hrs / 24);
+  if (days < 7) return `${days}d ago`;
+  return date.toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+  });
+}
+
+function isUpstreamErrorMessage(msg: MessageView): boolean {
+  if (msg.status === "error" || Boolean(msg.error)) return true;
+  if (msg.role !== "assistant" || msg.status === "streaming") return false;
+  if (msg.tool_calls && msg.tool_calls.length > 0) return false;
+  const trimmed = msg.content.trim();
+  if (!trimmed) return false;
+  return (
+    /^gateway:\s*upstream HTTP\s+\d{3}/i.test(trimmed) ||
+    /^upstream HTTP\s+\d{3}/i.test(trimmed) ||
+    /^error:\s*(gateway|upstream|provider|auth)/i.test(trimmed)
+  );
+}
+
+function renderUserTextWithFdbLinks(
+  content: string,
+  onNavigateUri?: FdbNavigateHandler,
+): ReactNode {
+  if (!content || !content.includes("fdb://")) {
+    return content;
+  }
+  const uriRe = /fdb:\/\/[^\s<>"'`)\],;]+/gi;
+  const nodes: ReactNode[] = [];
+  let lastIdx = 0;
+  let idx = 0;
+  let match: RegExpExecArray | null;
+  while ((match = uriRe.exec(content)) !== null) {
+    if (match.index > lastIdx) {
+      nodes.push(<Fragment key={`t-${idx}`}>{content.slice(lastIdx, match.index)}</Fragment>);
+    }
+    const rawUri = match[0].replace(/[.,;:!?)]+$/, "");
+    const trailing = match[0].slice(rawUri.length);
+    if (parseFdbUri(rawUri) && onNavigateUri) {
+      nodes.push(
+        <ToneButton
+          key={`u-${idx}`}
+          type="button"
+          variant="secondary"
+          size="xs"
+          onClick={() => onNavigateUri(rawUri)}
+          title={rawUri}
+          className="mx-0.5 inline-flex h-auto max-w-full gap-1 rounded-[var(--tone-radius-sm)] px-1.5 py-0.5 align-baseline font-mono text-[length:var(--tone-text-xs)] font-normal"
+        >
+          <Link2
+            className="h-3 w-3 shrink-0 text-[var(--tone-accent)]"
+            strokeWidth={TONE_ICON_STROKE}
+            absoluteStrokeWidth
+            aria-hidden="true"
+          />
+          <span className="truncate">{formatFdbUriLabel(rawUri)}</span>
+        </ToneButton>,
+      );
+    } else {
+      nodes.push(<Fragment key={`raw-${idx}`}>{rawUri}</Fragment>);
+    }
+    if (trailing) {
+      nodes.push(<Fragment key={`tr-${idx}`}>{trailing}</Fragment>);
+    }
+    lastIdx = uriRe.lastIndex;
+    idx += 1;
+  }
+  if (lastIdx < content.length) {
+    nodes.push(<Fragment key="t-end">{content.slice(lastIdx)}</Fragment>);
+  }
+  return nodes;
+}
+
+const STREAM_EVENTS = [
+  "session_status",
+  "status",
+  "user_message",
+  "assistant_start",
+  "thinking_delta",
+  "text_delta",
+  "delta",
+  "tool_start",
+  "tool_update",
+  "tool_end",
+  "assistant_end",
+  "agent_settled",
+  "message.created",
+  "message_created",
+  "message_appended",
+  "run.started",
+  "run_started",
+  "run_status",
+  "run.completed",
+  "run_completed",
+  "run.aborted",
+  "run_aborted",
+  "run.failed",
+  "run_failed",
+  "kill_switch",
+  "error",
+] as const;
+
+function getSessionStatusTone(status: string): "success" | "ai" | "destructive" | "neutral" {
+  if (status === "running") return "ai";
+  if (status === "error" || status === "failed") return "destructive";
+  if (status === "idle" || status === "done" || status === "completed" || status === "active") {
+    return "success";
+  }
+  return "neutral";
+}
+
+function getStatusTranslationKey(status: string): TranslationKey | null {
+  switch (status) {
+    case "running":
+      return "hub.status.running";
+    case "error":
+      return "hub.status.error";
+    case "failed":
+      return "hub.status.failed";
+    case "idle":
+      return "hub.status.idle";
+    case "active":
+      return "hub.status.active";
+    case "done":
+      return "hub.status.done";
+    case "completed":
+      return "hub.status.completed";
+    case "aborted":
+      return "hub.status.aborted";
+    default:
+      return null;
+  }
+}
+
+function mapToolStatus(status: ToolCallView["status"]): ToneToolCallStatus {
+  if (status === "running") return "running";
+  if (status === "error") return "error";
+  return "success";
+}
+
+function normalizeTaskMode(raw?: string): TaskMode {
+  if (raw === "plan" || raw === "deep_plan") return raw;
+  return "execute";
+}
+
+function normalizeConversationMessage(msg: ConversationMessage): MessageView {
+  const role: "user" | "assistant" =
+    msg.role === "user" || msg.sender_type === "user" || msg.sender_type === "contact"
+      ? "user"
+      : "assistant";
+  const content =
+    typeof msg.content_md === "string"
+      ? msg.content_md
+      : typeof msg.content === "string"
+        ? msg.content
+        : "";
+  const contentJson =
+    msg.content_json && typeof msg.content_json === "object" ? msg.content_json : undefined;
+  const thinking =
+    msg.thinking ?? (typeof contentJson?.thinking === "string" ? contentJson.thinking : undefined);
+  const toolCalls =
+    msg.tool_calls ??
+    (Array.isArray(contentJson?.tool_calls)
+      ? (contentJson.tool_calls as ToolCallView[])
+      : undefined);
+
+  const senderName =
+    msg.sender_name ??
+    (typeof contentJson?.agent_name === "string"
+      ? contentJson.agent_name
+      : typeof contentJson?.sender_name === "string"
+        ? contentJson.sender_name
+        : undefined);
+
+  return {
+    id: String(msg.id),
+    seq: msg.seq,
+    role,
+    sender_name: senderName,
+    content,
+    thinking,
+    tool_calls: toolCalls,
+    status: msg.status ?? "done",
+    error: msg.error,
+    created_at: msg.sent_at ?? msg.created_at ?? new Date().toISOString(),
+  };
+}
+
+function sessionToActiveChat(sess: SessionRecord): ActiveChat {
+  return {
+    id: sess.id,
+    backend: "sessions",
+    spaceSlug: sess.space_slug,
+    title: sess.title,
+    mode: normalizeTaskMode(sess.mode),
+    status: sess.status,
+    lastSeq: sess.last_seq ?? 0,
+    messages: sess.messages ?? [],
+  };
+}
+
+function formatByteSize(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${bytes} B`;
+}
+
+function extractFdbCitationSources(content: string, locale: "zh" | "en"): ToneCitationSource[] {
+  if (!content || !content.includes("fdb://")) return [];
+  const seen = new Map<string, { label?: string; excerpt: string }>();
+
+  const mdLinkRe = /\[([^\]]+)\]\((fdb:\/\/[^)\s]+)\)/gi;
+  let match: RegExpExecArray | null;
+  while ((match = mdLinkRe.exec(content)) !== null) {
+    const label = match[1]?.trim();
+    const uri = match[2]?.trim().replace(/[.,;:!?)]+$/, "");
+    if (!uri || !parseFdbUri(uri)) continue;
+    if (!seen.has(uri)) {
+      const start = Math.max(0, match.index - 40);
+      const end = Math.min(content.length, match.index + match[0].length + 60);
+      const excerpt = content.slice(start, end).replace(/\s+/g, " ").trim();
+      seen.set(uri, { label, excerpt });
+    }
+  }
+
+  const bareRe = /fdb:\/\/[^\s<>"'`)\],;]+/gi;
+  while ((match = bareRe.exec(content)) !== null) {
+    const uri = match[0].replace(/[.,;:!?)]+$/, "");
+    if (!uri || !parseFdbUri(uri) || seen.has(uri)) continue;
+    const start = Math.max(0, match.index - 40);
+    const end = Math.min(content.length, match.index + match[0].length + 60);
+    const excerpt = content.slice(start, end).replace(/\s+/g, " ").trim();
+    seen.set(uri, { excerpt });
+  }
+
+  const sources: ToneCitationSource[] = [];
+  let idx = 1;
+  for (const [uri, meta] of seen.entries()) {
+    const parsed = parseFdbUri(uri);
+    const domain = parsed
+      ? `${parsed.spaceSlug}/${parsed.kind}`
+      : locale === "zh"
+        ? "空间引用"
+        : "fdb://";
+    sources.push({
+      id: uri,
+      index: idx,
+      title: meta.label || formatFdbUriLabel(uri),
+      domain,
+      url: uri,
+      excerpt: meta.excerpt || uri,
+    });
+    idx += 1;
+  }
+  return sources;
+}
+
+function conversationToListItem(conv: ConversationRecord, fallbackSpaceSlug: string): ChatListItem {
+  return {
+    id: conv.id,
+    backend: "conversations",
+    spaceSlug: conv.space_slug || fallbackSpaceSlug,
+    title: conv.title,
+    mode: normalizeTaskMode(conv.mode),
+    status: conv.status || "active",
+    lastSeq: conv.last_seq ?? 0,
+    sourceKind: classifyConversationSource(conv),
+    isRoom: conv.kind === "room" || conv.mode === "room",
+    updatedAt: conv.last_message_at || conv.updated_at || conv.created_at,
+  };
+}
+
+export function HubView({
+  spaces,
+  selectedSpaceSlug,
+  onSelectSpace,
+  sysInfo,
+  demoMode = false,
+  onOpenSettings,
+  onAuthRevoked,
+  onNavigateUri,
+  initialConversationId,
+  onInitialConversationHandled,
+  onActiveConversationChange,
+  initialPrompt,
+  initialProjectId,
+  onInitialRouteQueryHandled,
+  newChatTrigger,
+}: HubViewProps) {
+  const { toneLocale, t } = useI18n();
+  const tRef = useRef(t);
+  useEffect(() => {
+    tRef.current = t;
+  }, [t]);
+  const filesReqSeqRef = useRef(0);
+  const filesAbortRef = useRef<AbortController | null>(null);
+  const [taskMode, setTaskMode] = useState<TaskMode>("execute");
+  const [prompt, setPrompt] = useState(() => initialPrompt ?? "");
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(
+    () => initialProjectId ?? null,
+  );
+  const [resolvedProject, setResolvedProject] = useState<{ id: string; name: string } | null>(null);
+  const activeProjectName =
+    activeProjectId && resolvedProject?.id === activeProjectId ? resolvedProject.name : null;
+  const lastNewChatTriggerRef = useRef(newChatTrigger ?? 0);
+  const [consumedInitialPrompt, setConsumedInitialPrompt] = useState<string | null>(
+    () => initialPrompt ?? null,
+  );
+  const [consumedInitialProject, setConsumedInitialProject] = useState<string | null>(
+    () => initialProjectId ?? null,
+  );
+
+  const [backendKind, setBackendKind] = useState<BackendKind>("conversations");
+  const [chatList, setChatList] = useState<ChatListItem[]>([]);
+  const [loadedSpaceKey, setLoadedSpaceKey] = useState<string | null>(null);
+  const [activeChat, setActiveChat] = useState<ActiveChat | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [retryIntent, setRetryIntent] = useState<HubRetryIntent | null>(null);
+  const closeStreamRef = useRef<(() => void) | null>(null);
+
+  // Sync incoming cross-module ?prompt= / ?project= params during render without cascading effects
+  if (initialPrompt && initialPrompt !== consumedInitialPrompt) {
+    setConsumedInitialPrompt(initialPrompt);
+    setPrompt(initialPrompt);
+  }
+  if (initialProjectId && initialProjectId !== consumedInitialProject) {
+    setConsumedInitialProject(initialProjectId);
+    setActiveProjectId(initialProjectId);
+    setActiveChat(null);
+  }
+
+  useEffect(() => {
+    if (initialPrompt || initialProjectId) {
+      onInitialRouteQueryHandled?.();
+    }
+  }, [initialProjectId, initialPrompt, onInitialRouteQueryHandled]);
+
+  // Inbox search, inline rename & delete confirm
+  const [inboxQuery, setInboxQuery] = useState("");
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [deletingItem, setDeletingItem] = useState<ChatListItem | null>(null);
+  const [deletingConv, setDeletingConv] = useState(false);
+
+  // Composer `@` quick file context picker, mention chips & direct file attachment upload
+  const [contextPickerOpen, setContextPickerOpen] = useState(false);
+  const [rawSpaceFiles, setRawSpaceFiles] = useState<FileEntry[]>([]);
+  const [filesLoadedForSpace, setFilesLoadedForSpace] = useState<string | null>(null);
+  const [loadingFilesForSpace, setLoadingFilesForSpace] = useState<string | null>(null);
+  const spaceFiles = useMemo(
+    () => (filesLoadedForSpace === selectedSpaceSlug ? rawSpaceFiles : []),
+    [filesLoadedForSpace, rawSpaceFiles, selectedSpaceSlug],
+  );
+  const loadingFiles = loadingFilesForSpace === selectedSpaceSlug;
+  const [selectedMentions, setSelectedMentions] = useState<
+    Array<ToneMentionChip & { uri: string }>
+  >([]);
+  const [composerAttachments, setComposerAttachments] = useState<
+    Array<TonePromptAttachment & { uri: string }>
+  >([]);
+  const [uploadingAttachment, setUploadingAttachment] = useState(false);
+  const attachmentInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Model switcher options backed by Gateway aliases & discovered provider models
+  const [gatewayAliases, setGatewayAliases] = useState<ModelAlias[]>([]);
+  const [gatewayProviders, setGatewayProviders] = useState<ModelProvider[]>([]);
+  const [selectedModel, setSelectedModel] = useState("default");
+  const [modelExplicitlySelected, setModelExplicitlySelected] = useState(false);
+
+  // Desktop local harness direct execution & cloud sync (inactive in browser mode)
+  const inDesktop = isFDBaseDesktop();
+  const [desktopHarnesses, setDesktopHarnesses] = useState<DesktopDiscoveredCliAgent[]>([]);
+  const [desktopAllowedRoots, setDesktopAllowedRoots] = useState<string[]>([]);
+  const [desktopNodeSlug, setDesktopNodeSlug] = useState<string | null>(null);
+  const [execTarget, setExecTarget] = useState<string>("cloud");
+  const [selectedWorkDir, setSelectedWorkDir] = useState<string>("");
+  const [execPickerOpen, setExecPickerOpen] = useState(false);
+  const [pendingLocalPermission, setPendingLocalPermission] = useState<DesktopLocalRunEvent | null>(
+    null,
+  );
+  const [respondingPermission, setRespondingPermission] = useState(false);
+  const [localSyncStatus, setLocalSyncStatus] = useState<DesktopLocalRunSyncStatus | null>(null);
+  const activeLocalRunRef = useRef<ActiveLocalRunState | null>(null);
+  const mainOwnsLocalSync = hasDesktopMethod("onLocalRunSyncStatus");
+
+  // M5: Omnichannel inbox source filter & chat history import
+  const [inboxFilter, setInboxFilter] = useState<InboxSourceFilter>("all");
+  const [importUploadFiles, setImportUploadFiles] = useState<ToneUploadFile[]>([]);
+  const [importOpen, setImportOpen] = useState(false);
+  const [importingChat, setImportingChat] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [importFormat, setImportFormat] = useState<ChatImportFormat>("whatsapp_txt");
+  const [importTitle, setImportTitle] = useState("");
+  const [importRawText, setImportRawText] = useState("");
+
+  // M5: Multi-AI Room orchestration & agent profiles
+  const [roomPanelOpen, setRoomPanelOpen] = useState(false);
+  const [agentProfiles, setAgentProfiles] = useState<AgentProfile[]>([]);
+  const [selectedAgentSlugs, setSelectedAgentSlugs] = useState<string[]>([]);
+  const [roomMode, setRoomMode] = useState<PrimaryRoomMode>("parallel_synthesis");
+
+  // New / Edit AI profile dialog & delete confirm
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [editingProfileId, setEditingProfileId] = useState<string | null>(null);
+  const [deletingProfile, setDeletingProfile] = useState<AgentProfile | null>(null);
+  const [deletingProf, setDeletingProf] = useState(false);
+  const [promotingTarget, setPromotingTarget] = useState<string | null>(null);
+  const [creatingProfile, setCreatingProfile] = useState(false);
+  const [profileError, setProfileError] = useState<string | null>(null);
+  const [profSlug, setProfSlug] = useState("");
+  const [profName, setProfName] = useState("");
+  const [profKind, setProfKind] = useState<AgentProfileKind>("internal");
+  const [profModelAlias, setProfModelAlias] = useState("default");
+  const [profPersona, setProfPersona] = useState("");
+
+  const inboxFilterOptions = useMemo<ReadonlyArray<ToneSegmentedOption<InboxSourceFilter>>>(
+    () => [
+      { value: "all", label: t("hub.inbox.filter.all") },
+      { value: "internal", label: t("hub.inbox.filter.internal") },
+      { value: "channel", label: t("hub.inbox.filter.channel") },
+      { value: "import", label: t("hub.inbox.filter.import") },
+    ],
+    [t],
+  );
+
+  const importFormatOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
+    () => [
+      { value: "whatsapp_txt", label: t("hub.importDialog.format.whatsapp_txt") },
+      { value: "telegram_json", label: t("hub.importDialog.format.telegram_json") },
+      { value: "wechat_json", label: t("hub.importDialog.format.wechat_json") },
+      { value: "slack_json", label: t("hub.importDialog.format.slack_json") },
+    ],
+    [t],
+  );
+
+  const roomModeOptions = useMemo<ReadonlyArray<ToneSegmentedOption<PrimaryRoomMode>>>(
+    () => [
+      { value: "mention", label: t("hub.room.mode.mention") },
+      { value: "parallel_synthesis", label: t("hub.room.mode.parallel_synthesis") },
+      { value: "debate", label: t("hub.room.mode.debate") },
+      { value: "relay", label: t("hub.room.mode.relay") },
+    ],
+    [t],
+  );
+
+  const profileKindOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
+    () => [
+      { value: "internal", label: t("hub.profileDialog.kind.internal") },
+      { value: "external_acp", label: t("hub.profileDialog.kind.external_acp") },
+      { value: "external_mcp", label: t("hub.profileDialog.kind.external_mcp") },
+    ],
+    [t],
+  );
+
+  const starterPrompts = useMemo(
+    () => [t("hub.starter.1"), t("hub.starter.2"), t("hub.starter.3"), t("hub.starter.4")],
+    [t],
+  );
+
+  const filteredChatList = useMemo(() => {
+    const q = inboxQuery.trim().toLowerCase();
+    return chatList.filter((item) => {
+      if (inboxFilter !== "all" && item.sourceKind !== inboxFilter) return false;
+      if (q && !item.title.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [chatList, inboxFilter, inboxQuery]);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .listAgentProfiles()
+      .then((list) => {
+        if (active) setAgentProfiles(list);
+      })
+      .catch(() => {
+        if (active) setAgentProfiles([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    Promise.allSettled([api.listGatewayAliases(), api.listGatewayProviders()]).then(
+      ([aliasRes, providerRes]) => {
+        if (!active) return;
+        if (aliasRes.status === "fulfilled") {
+          setGatewayAliases(aliasRes.value);
+        }
+        if (providerRes.status === "fulfilled") {
+          setGatewayProviders(providerRes.value);
+        }
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Resolve real project name for activeProjectId badge
+  useEffect(() => {
+    if (!activeProjectId) return;
+    let active = true;
+    const projectId = activeProjectId;
+    api
+      .getProject(projectId)
+      .then((proj) => {
+        if (active && proj?.name) {
+          setResolvedProject({ id: projectId, name: proj.name });
+        }
+      })
+      .catch(() => {
+        // Ignore lookup error and fall back to generic badge label.
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeProjectId]);
+
+  // Reset active conversation when triggered from ⌘K "New AI Chat"
+  useEffect(() => {
+    if (!newChatTrigger || newChatTrigger === lastNewChatTriggerRef.current) return;
+    lastNewChatTriggerRef.current = newChatTrigger;
+    closeStreamRef.current?.();
+    setActiveChat(null);
+    setActiveProjectId(null);
+    onActiveConversationChange?.(null);
+  }, [newChatTrigger, onActiveConversationChange]);
+
+  const modelOptions = useMemo<ReadonlyArray<ToneModelOption>>(() => {
+    const isZh = toneLocale === "zh";
+    const opts: ToneModelOption[] = [];
+    const seen = new Set<string>();
+
+    for (const alias of gatewayAliases) {
+      const value = alias.alias.trim();
+      if (!value || seen.has(value)) continue;
+      seen.add(value);
+      const upstream = alias.upstream_model?.trim();
+      const isDefault = value === "default";
+      opts.push({
+        value,
+        label: isDefault ? upstream || (isZh ? "默认路由" : "Default route") : value,
+        group: isZh ? "路由槽位" : "Route slots",
+        provider: alias.provider_name || alias.provider_slug || undefined,
+        description: isDefault
+          ? alias.provider_name || alias.provider_slug || undefined
+          : upstream || undefined,
+        badge: isDefault && upstream ? (isZh ? "默认" : "Default") : undefined,
+      });
+    }
+
+    for (const provider of gatewayProviders) {
+      if (!provider.enabled) continue;
+      const discovered = provider.discovered_models ?? [];
+      for (const m of discovered.slice(0, 6)) {
+        const modelId = m.id?.trim();
+        if (!modelId) continue;
+        const value = `${provider.slug}/${modelId}`;
+        if (seen.has(value)) continue;
+        seen.add(value);
+        opts.push({
+          value,
+          label: m.name || modelId,
+          group: provider.name,
+          provider: provider.name,
+          contextWindow:
+            typeof m.context_window === "number" && m.context_window > 0
+              ? `${Math.round(m.context_window / 1000)}K`
+              : undefined,
+          badge: provider.is_local ? (isZh ? "本地" : "Local") : undefined,
+        });
+      }
+    }
+
+    if (opts.length === 0) {
+      opts.push({
+        value: "default",
+        label: isZh ? "默认路由" : "Default route",
+        group: isZh ? "智能路由" : "Smart routing",
+        provider: sysInfo?.harness?.engine || "gateway",
+        badge: demoMode ? t("common.demoMode") : undefined,
+      });
+    }
+
+    return opts;
+  }, [demoMode, gatewayAliases, gatewayProviders, sysInfo?.harness?.engine, t, toneLocale]);
+
+  const activeModelValue = useMemo(() => {
+    if (modelOptions.some((m) => m.value === selectedModel)) return selectedModel;
+    return modelOptions[0]?.value ?? "default";
+  }, [modelOptions, selectedModel]);
+
+  function toggleAgentMention(slug: string) {
+    setSelectedAgentSlugs((prev) =>
+      prev.includes(slug) ? prev.filter((s) => s !== slug) : [...prev, slug],
+    );
+  }
+
+  const selectedSpace = useMemo(
+    () => spaces.find((s) => s.slug === selectedSpaceSlug),
+    [spaces, selectedSpaceSlug],
+  );
+  const selectedSpaceId = selectedSpace?.id;
+  const currentSpaceKey = `${selectedSpaceId ?? ""}:${selectedSpaceSlug}`;
+  const loadingList = loadedSpaceKey !== currentSpaceKey;
+
+  const modeOptions = useMemo<ReadonlyArray<ToneSegmentedOption<TaskMode>>>(
+    () => [
+      { value: "execute", label: t("hub.mode.execute") },
+      { value: "plan", label: t("hub.mode.plan") },
+      { value: "deep_plan", label: t("hub.mode.deep_plan") },
+    ],
+    [t],
+  );
+
+  const slashCommands = useMemo<ReadonlyArray<ToneSlashCommand>>(
+    () => [
+      { id: "execute", command: "execute", label: t("hub.mode.execute") },
+      { id: "plan", command: "plan", label: t("hub.mode.plan") },
+      { id: "deep_plan", command: "deep_plan", label: t("hub.mode.deep_plan") },
+    ],
+    [t],
+  );
+
+  const spaceOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
+    () =>
+      spaces.map((sp) => ({
+        value: sp.slug,
+        label: sp.name,
+        description: sp.slug,
+      })),
+    [spaces],
+  );
+
+  useEffect(() => {
+    filesReqSeqRef.current += 1;
+    filesAbortRef.current?.abort();
+    filesAbortRef.current = null;
+    return () => {
+      filesAbortRef.current?.abort();
+    };
+  }, [selectedSpaceSlug]);
+
+  const fetchSpaceFiles = useCallback(
+    (force = false) => {
+      const targetSlug = selectedSpaceSlug;
+      if (!targetSlug) return;
+      if (!force && filesLoadedForSpace === targetSlug) return;
+      filesAbortRef.current?.abort();
+      const controller = new AbortController();
+      filesAbortRef.current = controller;
+      const reqSeq = ++filesReqSeqRef.current;
+      setLoadingFilesForSpace(targetSlug);
+      api
+        .listSpaceFiles(targetSlug, "", { signal: controller.signal })
+        .then((res) => {
+          if (reqSeq !== filesReqSeqRef.current) return;
+          setRawSpaceFiles((res.items ?? []).filter((f) => !f.is_dir));
+          setFilesLoadedForSpace(targetSlug);
+        })
+        .catch((err: unknown) => {
+          if (reqSeq !== filesReqSeqRef.current || isAbortError(err)) return;
+          setRawSpaceFiles([]);
+        })
+        .finally(() => {
+          if (reqSeq === filesReqSeqRef.current) {
+            setLoadingFilesForSpace((prev) => (prev === targetSlug ? null : prev));
+          }
+        });
+    },
+    [filesLoadedForSpace, selectedSpaceSlug],
+  );
+
+  const handlePromptChange = useCallback(
+    (nextVal: string) => {
+      setPrompt(nextVal);
+      if (nextVal.includes("@") && filesLoadedForSpace !== selectedSpaceSlug && !loadingFiles) {
+        fetchSpaceFiles(false);
+      }
+    },
+    [fetchSpaceFiles, filesLoadedForSpace, loadingFiles, selectedSpaceSlug],
+  );
+
+  const mentionCandidates = useMemo<ReadonlyArray<ToneMentionChip>>(
+    () =>
+      spaceFiles.slice(0, 30).map((f) => ({
+        id: f.rel_path,
+        label: f.rel_path,
+        kind: "file",
+      })),
+    [spaceFiles],
+  );
+
+  const loadChatList = useCallback(async () => {
+    try {
+      const convs = await api.listConversations({
+        spaceId: selectedSpaceId,
+        spaceSlug: selectedSpaceSlug,
+      });
+      setBackendKind("conversations");
+      setChatList(convs.map((c) => conversationToListItem(c, selectedSpaceSlug)));
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) {
+        try {
+          const res = await api.listSessions(selectedSpaceSlug);
+          setBackendKind("sessions");
+          setChatList(
+            (res.items ?? []).map((s) => ({
+              id: s.id,
+              backend: "sessions",
+              spaceSlug: s.space_slug,
+              title: s.title,
+              mode: normalizeTaskMode(s.mode),
+              status: s.status,
+              lastSeq: s.last_seq ?? 0,
+              sourceKind: "internal",
+              isRoom: false,
+              updatedAt: s.updated_at || s.created_at,
+            })),
+          );
+        } catch {
+          // Offline fallback handled cleanly.
+        }
+      }
+    }
+  }, [selectedSpaceId, selectedSpaceSlug]);
+
+  useEffect(() => {
+    let active = true;
+    const controller = new AbortController();
+    const key = `${selectedSpaceId ?? ""}:${selectedSpaceSlug}`;
+    const run = async () => {
+      try {
+        const convs = await api.listConversations({
+          spaceId: selectedSpaceId,
+          spaceSlug: selectedSpaceSlug,
+          signal: controller.signal,
+        });
+        if (!active) return;
+        setBackendKind("conversations");
+        setChatList(convs.map((c) => conversationToListItem(c, selectedSpaceSlug)));
+      } catch (err) {
+        if (!active || isAbortError(err)) return;
+        if (err instanceof ApiError && err.status === 404) {
+          try {
+            const res = await api.listSessions(selectedSpaceSlug, { signal: controller.signal });
+            if (!active) return;
+            setBackendKind("sessions");
+            setChatList(
+              (res.items ?? []).map((s) => ({
+                id: s.id,
+                backend: "sessions",
+                spaceSlug: s.space_slug,
+                title: s.title,
+                mode: normalizeTaskMode(s.mode),
+                status: s.status,
+                lastSeq: s.last_seq ?? 0,
+                sourceKind: "internal",
+                isRoom: false,
+                updatedAt: s.updated_at || s.created_at,
+              })),
+            );
+          } catch {
+            // Offline fallback handled cleanly.
+          }
+        } else {
+          setError(err instanceof Error ? err.message : tRef.current("hub.loadConvFailed"));
+          setRetryIntent({ kind: "list" });
+        }
+      } finally {
+        if (active) setLoadedSpaceKey(key);
+      }
+    };
+    void run();
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [selectedSpaceId, selectedSpaceSlug]);
+
+  const attachEventStream = useCallback(
+    (chatId: string, kind: BackendKind, afterSeq: number) => {
+      closeStreamRef.current?.();
+      const basePath =
+        kind === "conversations"
+          ? `/api/v1/conversations/${encodeURIComponent(chatId)}/events`
+          : `/api/v1/sessions/${encodeURIComponent(chatId)}/events`;
+      const url = `${basePath}?after_seq=${afterSeq}`;
+
+      const syncSnapshot = async () => {
+        try {
+          if (kind === "conversations") {
+            const msgs = await api.listConversationMessages(chatId);
+            const normalized = msgs.map(normalizeConversationMessage);
+            setActiveChat((prev) => {
+              if (!prev || prev.id !== chatId) return prev;
+              const maxSeq = normalized.reduce((acc, m) => Math.max(acc, m.seq ?? 0), prev.lastSeq);
+              return { ...prev, lastSeq: maxSeq, messages: normalized };
+            });
+          } else {
+            const latest = await api.getSession(chatId);
+            setActiveChat(sessionToActiveChat(latest));
+          }
+          void loadChatList();
+        } catch {
+          // Ignore transient refresh error.
+        }
+      };
+
+      closeStreamRef.current = openLeaderEventStream({
+        channelKey: `${kind}:${chatId}`,
+        url,
+        events: STREAM_EVENTS,
+        onAuthRevoked,
+        onEvent: (eventName, rawData) => {
+          try {
+            const parsed = JSON.parse(rawData) as Record<string, unknown>;
+            const envType = typeof parsed.type === "string" ? parsed.type : eventName;
+            const envData =
+              parsed.data && typeof parsed.data === "object"
+                ? (parsed.data as Record<string, unknown>)
+                : parsed;
+            const envSeq = typeof parsed.seq === "number" ? parsed.seq : 0;
+
+            if (
+              shouldSkipMirroredLocalSseEvent(activeLocalRunRef.current, chatId, envType, envData)
+            ) {
+              if (envSeq > 0) {
+                setActiveChat((prev) =>
+                  prev && prev.id === chatId
+                    ? { ...prev, lastSeq: Math.max(prev.lastSeq, envSeq) }
+                    : prev,
+                );
+              }
+              return;
+            }
+
+            setActiveChat((prev) => {
+              if (!prev || prev.id !== chatId) return prev;
+              const nextMsgs = applyStreamEvent(prev.messages, envType, envData);
+              let nextStatus = prev.status;
+              if (
+                envType === "agent_settled" ||
+                envType === "run.completed" ||
+                envType === "run_completed"
+              ) {
+                nextStatus = "idle";
+              } else if (envType === "run.started" || envType === "run_started") {
+                nextStatus = "running";
+              } else if (
+                envType === "run.aborted" ||
+                envType === "run_aborted" ||
+                envType === "kill_switch"
+              ) {
+                nextStatus = "aborted";
+              } else if (
+                envType === "error" ||
+                envType === "run.failed" ||
+                envType === "run_failed"
+              ) {
+                nextStatus = "error";
+              } else if (
+                (envType === "session_status" ||
+                  envType === "run_status" ||
+                  envType === "status") &&
+                typeof envData.status === "string"
+              ) {
+                nextStatus = envData.status;
+              }
+              return {
+                ...prev,
+                lastSeq: Math.max(prev.lastSeq, envSeq),
+                status: nextStatus,
+                messages: nextMsgs,
+              };
+            });
+
+            if (
+              envType === "agent_settled" ||
+              envType === "run.completed" ||
+              envType === "run_completed" ||
+              envType === "run.aborted" ||
+              envType === "run_aborted" ||
+              envType === "run.failed" ||
+              envType === "run_failed" ||
+              envType === "kill_switch" ||
+              envType === "error"
+            ) {
+              void syncSnapshot();
+            }
+          } catch {
+            // Ignore malformed SSE event payload.
+          }
+        },
+      });
+    },
+    [loadChatList, onAuthRevoked],
+  );
+
+  useEffect(() => {
+    return () => {
+      closeStreamRef.current?.();
+    };
+  }, []);
+
+  // Discover desktop local harnesses & authorized folders (no-op in browser mode)
+  useEffect(() => {
+    const bridge = getDesktopBridge();
+    if (!bridge) return;
+    let active = true;
+    const loadDesktopExecContext = async () => {
+      const [discRes, rootsRes, bindRes] = await Promise.allSettled([
+        typeof bridge.discoverLocalIntelligence === "function"
+          ? bridge.discoverLocalIntelligence()
+          : Promise.resolve(null),
+        typeof bridge.listAllowedRoots === "function"
+          ? bridge.listAllowedRoots()
+          : Promise.resolve(null),
+        typeof bridge.getNodeBindingStatus === "function"
+          ? bridge.getNodeBindingStatus()
+          : Promise.resolve(null),
+      ]);
+      if (!active) return;
+      if (discRes.status === "fulfilled" && discRes.value) {
+        const available = (
+          discRes.value.installed_agents?.length
+            ? discRes.value.installed_agents
+            : discRes.value.cli_agents
+        ).filter((a) => a.available);
+        available.sort((a, b) => Number(b.auth_ready) - Number(a.auth_ready));
+        setDesktopHarnesses(available);
+      }
+      if (rootsRes.status === "fulfilled" && rootsRes.value) {
+        const roots = [...rootsRes.value.allowedRoots];
+        setDesktopAllowedRoots(roots);
+        setSelectedWorkDir((prev) => (prev && roots.includes(prev) ? prev : (roots[0] ?? "")));
+      }
+      if (bindRes.status === "fulfilled" && (bindRes.value?.nodeSlug || bindRes.value?.slug)) {
+        setDesktopNodeSlug(bindRes.value.nodeSlug || bindRes.value.slug || null);
+      }
+    };
+    void loadDesktopExecContext();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const flushLocalRunSync = useCallback(
+    async (
+      run: ActiveLocalRunState,
+      phase: "checkpoint" | "final",
+      status: "running" | "completed" | "failed" | "aborted",
+      errText?: string,
+    ) => {
+      run.lastCheckpointAt = Date.now();
+      run.lastCheckpointLen = run.contentMd.length;
+      try {
+        const contentJson: Record<string, unknown> = {};
+        if (run.thinking) contentJson.thinking = run.thinking;
+        if (run.toolCalls.length > 0) contentJson.tool_calls = run.toolCalls;
+        await api.syncExternalRun(run.conversationId, run.runId, {
+          lease_epoch: run.leaseEpoch,
+          phase,
+          status,
+          content_md: run.contentMd,
+          ...(Object.keys(contentJson).length > 0 ? { content_json: contentJson } : {}),
+          external_message_id: run.externalMessageId,
+          external_session_id: run.externalSessionId,
+          billing_mode: run.billingMode,
+          ...(errText ? { error: errText } : {}),
+        });
+        if (phase === "final") {
+          const msgs = await api.listConversationMessages(run.conversationId);
+          const normalized = msgs.map(normalizeConversationMessage);
+          setActiveChat((prev) => {
+            if (!prev || prev.id !== run.conversationId || normalized.length === 0) return prev;
+            const maxSeq = normalized.reduce((acc, m) => Math.max(acc, m.seq ?? 0), prev.lastSeq);
+            return { ...prev, lastSeq: maxSeq, messages: normalized };
+          });
+          void loadChatList();
+        }
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 409) {
+          run.settled = true;
+          if (activeLocalRunRef.current?.runId === run.runId) {
+            activeLocalRunRef.current = null;
+          }
+          setPendingLocalPermission((prev) => (prev?.runId === run.runId ? null : prev));
+          const bridge = getDesktopBridge();
+          if (bridge && typeof bridge.cancelLocalRun === "function") {
+            void bridge.cancelLocalRun(run.runId);
+          }
+          setActiveChat((prev) =>
+            prev && prev.id === run.conversationId ? { ...prev, status: "aborted" } : prev,
+          );
+          toneToast.warning(tRef.current("hub.exec.leaseStale"));
+        }
+      }
+    },
+    [loadChatList],
+  );
+
+  // Listen to Desktop Main durable sync status (Spool replay & ACK owned by Main)
+  useEffect(() => {
+    const bridge = getDesktopBridge();
+    if (!bridge || typeof bridge.onLocalRunSyncStatus !== "function") return;
+    return bridge.onLocalRunSyncStatus((status) => {
+      if (status.status === "synced") {
+        setLocalSyncStatus((prev) => (prev?.runId === status.runId ? null : prev));
+        if (status.conversationId) {
+          void api
+            .listConversationMessages(status.conversationId)
+            .then((msgs) => {
+              const normalized = msgs.map(normalizeConversationMessage);
+              setActiveChat((prev) => {
+                if (!prev || prev.id !== status.conversationId || normalized.length === 0) {
+                  return prev;
+                }
+                const maxSeq = normalized.reduce(
+                  (acc, m) => Math.max(acc, m.seq ?? 0),
+                  prev.lastSeq,
+                );
+                return { ...prev, lastSeq: maxSeq, messages: normalized };
+              });
+              void loadChatList();
+            })
+            .catch(() => {});
+        }
+      } else {
+        setLocalSyncStatus(status);
+      }
+    });
+  }, [loadChatList]);
+
+  // Subscribe to 0ms desktop local harness streaming events
+  useEffect(() => {
+    const bridge = getDesktopBridge();
+    if (!bridge || typeof bridge.onLocalRunEvent !== "function") return;
+    return bridge.onLocalRunEvent((ev) => {
+      const run = activeLocalRunRef.current;
+      if (!run || run.runId !== ev.runId || run.settled) return;
+
+      if (ev.externalSessionId) {
+        run.externalSessionId = ev.externalSessionId;
+      }
+
+      const upsertLocalAssistant = (
+        nextStatus: MessageView["status"],
+        chatStatus: string,
+        errText?: string,
+      ) => {
+        setActiveChat((prev) => {
+          if (!prev || prev.id !== run.conversationId) return prev;
+          const idx = prev.messages.findIndex((m) => m.id === run.externalMessageId);
+          const updatedMsg: MessageView = {
+            id: run.externalMessageId,
+            role: "assistant",
+            content: run.contentMd,
+            thinking: run.thinking || undefined,
+            tool_calls: run.toolCalls.length > 0 ? [...run.toolCalls] : undefined,
+            status: nextStatus,
+            error: errText,
+            created_at: idx >= 0 ? prev.messages[idx].created_at : new Date().toISOString(),
+          };
+          const nextMessages =
+            idx >= 0
+              ? prev.messages.map((m, i) => (i === idx ? updatedMsg : m))
+              : [...prev.messages, updatedMsg];
+          return { ...prev, status: chatStatus, messages: nextMessages };
+        });
+      };
+
+      const evKind = ev.kind ?? ev.type;
+      switch (evKind) {
+        case "text_delta": {
+          const chunk = ev.text ?? ev.delta ?? ev.content ?? "";
+          if (!chunk) return;
+          run.contentMd += chunk;
+          upsertLocalAssistant("streaming", "running");
+          if (
+            !mainOwnsLocalSync &&
+            (Date.now() - run.lastCheckpointAt >= 2500 ||
+              run.contentMd.length - run.lastCheckpointLen >= 4096)
+          ) {
+            void flushLocalRunSync(run, "checkpoint", "running");
+          }
+          break;
+        }
+        case "thinking_delta": {
+          const chunk = ev.text ?? ev.delta ?? ev.content ?? "";
+          if (!chunk) return;
+          run.thinking += chunk;
+          upsertLocalAssistant("streaming", "running");
+          break;
+        }
+        case "tool_call": {
+          const tcId = ev.toolCallId || `local-tc-${run.toolCalls.length + 1}`;
+          const existingIdx = run.toolCalls.findIndex((tc) => tc.tool_call_id === tcId);
+          const nextCall: ToolCallView = {
+            tool_call_id: tcId,
+            tool_name: ev.toolName || "tool",
+            args: ev.input,
+            status: "running",
+          };
+          if (existingIdx >= 0) {
+            run.toolCalls[existingIdx] = { ...run.toolCalls[existingIdx], ...nextCall };
+          } else {
+            run.toolCalls.push(nextCall);
+          }
+          upsertLocalAssistant("streaming", "running");
+          if (!mainOwnsLocalSync) {
+            void flushLocalRunSync(run, "checkpoint", "running");
+          }
+          break;
+        }
+        case "tool_result": {
+          const tcId = ev.toolCallId || "";
+          const resultVal = ev.output !== undefined ? ev.output : ev.content;
+          run.toolCalls = run.toolCalls.map((tc) =>
+            tc.tool_call_id === tcId || (!tcId && tc.status === "running")
+              ? {
+                  ...tc,
+                  status: ev.isError ? "error" : "done",
+                  result: resultVal,
+                }
+              : tc,
+          );
+          upsertLocalAssistant("streaming", "running");
+          if (!mainOwnsLocalSync) {
+            void flushLocalRunSync(run, "checkpoint", "running");
+          }
+          break;
+        }
+        case "permission_request": {
+          // Only open inline HTML dialog in trusted mode when Main provides a single-use nonce;
+          // in standard mode Main arbitrates natively via OS dialog and omits nonce.
+          if (ev.nonce || ev.permissionNonce) {
+            setPendingLocalPermission(ev);
+          }
+          break;
+        }
+        case "done": {
+          run.settled = true;
+          activeLocalRunRef.current = null;
+          setPendingLocalPermission((prev) => (prev?.runId === run.runId ? null : prev));
+          if (typeof ev.content === "string" && ev.content && !run.contentMd) {
+            run.contentMd = ev.content;
+          } else if (typeof ev.text === "string" && ev.text && !run.contentMd) {
+            run.contentMd = ev.text;
+          }
+          upsertLocalAssistant("done", "idle");
+          if (!mainOwnsLocalSync) {
+            void flushLocalRunSync(run, "final", "completed");
+          }
+          break;
+        }
+        case "error": {
+          run.settled = true;
+          activeLocalRunRef.current = null;
+          setPendingLocalPermission((prev) => (prev?.runId === run.runId ? null : prev));
+          const errMsg = ev.error || ev.text || ev.content || "Local execution failed";
+          upsertLocalAssistant("error", "error", errMsg);
+          if (!mainOwnsLocalSync) {
+            void flushLocalRunSync(run, "final", "failed", errMsg);
+          }
+          break;
+        }
+        default:
+          break;
+      }
+    });
+  }, [flushLocalRunSync, mainOwnsLocalSync]);
+
+  const handleRespondLocalPermission = useCallback(
+    async (decision: DesktopPermissionDecision) => {
+      const req = pendingLocalPermission;
+      const bridge = getDesktopBridge();
+      if (
+        !req ||
+        !req.requestId ||
+        !bridge ||
+        typeof bridge.respondLocalPermission !== "function"
+      ) {
+        setPendingLocalPermission(null);
+        return;
+      }
+      setRespondingPermission(true);
+      try {
+        const nonce = req.nonce || req.permissionNonce;
+        await bridge.respondLocalPermission({
+          runId: req.runId,
+          requestId: req.requestId,
+          decision,
+          ...(nonce ? { nonce } : {}),
+        });
+        setPendingLocalPermission(null);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : tRef.current("hub.sendFailed"));
+      } finally {
+        setRespondingPermission(false);
+      }
+    },
+    [pendingLocalPermission],
+  );
+
+  const handleAddDesktopWorkDir = useCallback(async () => {
+    const bridge = getDesktopBridge();
+    if (!bridge || typeof bridge.selectAllowedRoot !== "function") return;
+    try {
+      const res = await bridge.selectAllowedRoot();
+      if (res?.snapshot) {
+        const roots = [...res.snapshot.allowedRoots];
+        setDesktopAllowedRoots(roots);
+        if (res.selectedPath) {
+          setSelectedWorkDir(res.selectedPath);
+        } else if (roots.length > 0 && !selectedWorkDir) {
+          setSelectedWorkDir(roots[0]);
+        }
+      }
+    } catch {
+      // Ignore canceled picker.
+    }
+  }, [selectedWorkDir]);
+
+  const selectExistingChat = useCallback(
+    async (item: ChatListItem) => {
+      setError(null);
+      setRetryIntent(null);
+      try {
+        if (item.backend === "conversations") {
+          const msgs = await api.listConversationMessages(item.id);
+          const normalized = msgs.map(normalizeConversationMessage);
+          const maxSeq = normalized.reduce((acc, m) => Math.max(acc, m.seq ?? 0), item.lastSeq);
+          const chat: ActiveChat = {
+            id: item.id,
+            backend: "conversations",
+            spaceSlug: item.spaceSlug,
+            title: item.title,
+            mode: item.mode,
+            status: item.status,
+            lastSeq: maxSeq,
+            messages: normalized,
+            isRoom: item.isRoom,
+          };
+          setActiveChat(chat);
+          onActiveConversationChange?.(chat.id);
+          attachEventStream(chat.id, "conversations", chat.lastSeq);
+        } else {
+          const full = await api.getSession(item.id);
+          const chat = sessionToActiveChat(full);
+          setActiveChat(chat);
+          onActiveConversationChange?.(chat.id);
+          attachEventStream(chat.id, "sessions", chat.lastSeq);
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : tRef.current("hub.loadConvFailed"));
+        setRetryIntent({ kind: "select", item });
+      }
+    },
+    [attachEventStream, onActiveConversationChange],
+  );
+
+  // Open conversation targeted by URL hash or `fdb://.../conversation/:id`
+  useEffect(() => {
+    if (!initialConversationId) return;
+    let active = true;
+    const match = chatList.find((c) => c.id === initialConversationId);
+    const loadTarget = async () => {
+      try {
+        if (match && match.backend === "sessions") {
+          const full = await api.getSession(match.id);
+          if (!active) return;
+          const chat = sessionToActiveChat(full);
+          setActiveChat(chat);
+          attachEventStream(chat.id, "sessions", chat.lastSeq);
+        } else {
+          const [convMeta, msgs] = await Promise.all([
+            match
+              ? Promise.resolve<ConversationRecord | null>(null)
+              : api.getConversation(initialConversationId).catch(() => null),
+            api.listConversationMessages(initialConversationId),
+          ]);
+          if (!active) return;
+          const resolvedSpaceSlug = convMeta?.space_slug || match?.spaceSlug || selectedSpaceSlug;
+          if (convMeta?.space_slug && convMeta.space_slug !== selectedSpaceSlug) {
+            onSelectSpace(convMeta.space_slug);
+          }
+          const convWithProject = convMeta as (ConversationRecord & { project_id?: string }) | null;
+          if (convWithProject?.project_id) {
+            setActiveProjectId(convWithProject.project_id);
+          }
+          const normalized = msgs.map(normalizeConversationMessage);
+          const maxSeq = normalized.reduce(
+            (acc, m) => Math.max(acc, m.seq ?? 0),
+            convMeta?.last_seq ?? match?.lastSeq ?? 0,
+          );
+          const resolvedTitle =
+            convMeta?.title?.trim() || match?.title || initialConversationId.slice(0, 12);
+          const isRoomConv =
+            convMeta?.kind === "room" || convMeta?.mode === "room" || Boolean(match?.isRoom);
+          const chat: ActiveChat = {
+            id: initialConversationId,
+            backend: "conversations",
+            spaceSlug: resolvedSpaceSlug,
+            title: resolvedTitle,
+            mode: normalizeTaskMode(convMeta?.mode ?? match?.mode),
+            status: convMeta?.status || match?.status || "active",
+            lastSeq: maxSeq,
+            messages: normalized,
+            isRoom: isRoomConv,
+          };
+          setActiveChat(chat);
+          attachEventStream(chat.id, "conversations", chat.lastSeq);
+        }
+      } catch {
+        // Ignore target load error
+      } finally {
+        if (active) onInitialConversationHandled?.();
+      }
+    };
+    void loadTarget();
+    return () => {
+      active = false;
+    };
+  }, [
+    attachEventStream,
+    chatList,
+    initialConversationId,
+    onInitialConversationHandled,
+    onSelectSpace,
+    selectedSpaceSlug,
+  ]);
+
+  const handleContextPickerOpenChange = useCallback(
+    (next: boolean) => {
+      setContextPickerOpen(next);
+      if (next) {
+        fetchSpaceFiles(true);
+      }
+    },
+    [fetchSpaceFiles],
+  );
+
+  const insertFileReferenceByPath = useCallback(
+    (relPath: string) => {
+      const uri = buildFdbUri({
+        spaceSlug: selectedSpaceSlug,
+        kind: "file",
+        target: relPath,
+      });
+      setSelectedMentions((prev) => {
+        if (prev.some((item) => item.id === relPath)) return prev;
+        return [...prev, { id: relPath, label: relPath, kind: "file", uri }];
+      });
+      setContextPickerOpen(false);
+    },
+    [selectedSpaceSlug],
+  );
+
+  const handleUploadAttachmentFiles = useCallback(
+    async (files: FileList | null) => {
+      const file = files?.[0];
+      if (!file || uploadingAttachment) return;
+      setUploadingAttachment(true);
+      try {
+        const safeName = file.name.replace(/[\\/]+/g, "_");
+        const targetPath = `uploads/${Date.now()}-${safeName}`;
+        const init = await api.initUpload(selectedSpaceSlug, {
+          path: targetPath,
+          size_bytes: file.size,
+          mime_type: file.type || "application/octet-stream",
+        });
+        const partSize = init.part_size > 0 ? init.part_size : 4 * 1024 * 1024;
+        const totalParts = Math.max(1, Math.ceil(file.size / partSize));
+        for (let part = 1; part <= totalParts; part += 1) {
+          const start = (part - 1) * partSize;
+          const end = Math.min(file.size, part * partSize);
+          await api.uploadPart(selectedSpaceSlug, init.upload_id, part, file.slice(start, end));
+        }
+        const completed = await api.completeUpload(selectedSpaceSlug, init.upload_id);
+        const relPath = completed.file?.rel_path || completed.rel_path || targetPath;
+        const uri = buildFdbUri({
+          spaceSlug: selectedSpaceSlug,
+          kind: "file",
+          target: relPath,
+        });
+        const kind: TonePromptAttachment["kind"] = file.type.startsWith("image/")
+          ? "image"
+          : file.type.startsWith("audio/")
+            ? "audio"
+            : "file";
+        setComposerAttachments((prev) => [
+          ...prev,
+          {
+            id: relPath,
+            name: file.name,
+            kind,
+            size: formatByteSize(file.size),
+            uri,
+          },
+        ]);
+        setFilesLoadedForSpace(null);
+        toneToast.success(t("hub.attachmentReadyToast", { name: file.name }));
+      } catch (err) {
+        toneToast.error(err instanceof Error ? err.message : t("hub.sendFailed"));
+      } finally {
+        setUploadingAttachment(false);
+        if (attachmentInputRef.current) {
+          attachmentInputRef.current.value = "";
+        }
+      }
+    },
+    [selectedSpaceSlug, t, uploadingAttachment],
+  );
+
+  const renameConversationById = useCallback(
+    async (id: string, currentTitle: string, nextTitle: string) => {
+      const trimmed = nextTitle.trim();
+      if (!trimmed || trimmed === currentTitle) return;
+      await api.renameConversation(id, trimmed);
+      setChatList((prev) => prev.map((c) => (c.id === id ? { ...c, title: trimmed } : c)));
+      setActiveChat((prev) => (prev && prev.id === id ? { ...prev, title: trimmed } : prev));
+      toneToast.success(t("hub.renamedToast"));
+    },
+    [t],
+  );
+
+  async function handleCommitSidebarRename(item: ChatListItem) {
+    const draft = renameDraft;
+    setRenamingId(null);
+    try {
+      await renameConversationById(item.id, item.title, draft);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("hub.loadConvFailed"));
+    }
+  }
+
+  async function handleConfirmDelete() {
+    if (!deletingItem || deletingConv) return;
+    const target = deletingItem;
+    setDeletingConv(true);
+    setError(null);
+    setRetryIntent(null);
+    try {
+      await api.deleteConversation(target.id);
+      setChatList((prev) => prev.filter((c) => c.id !== target.id));
+      if (activeChat?.id === target.id) {
+        closeStreamRef.current?.();
+        setActiveChat(null);
+        setActiveProjectId(null);
+        onActiveConversationChange?.(null);
+      }
+      setDeletingItem(null);
+      toneToast.success(t("hub.deletedToast"));
+    } catch (err) {
+      setDeletingItem(null);
+      setError(err instanceof Error ? err.message : t("hub.loadConvFailed"));
+      setRetryIntent({ kind: "deleteConv", item: target });
+    } finally {
+      setDeletingConv(false);
+    }
+  }
+
+  const isMultiAiRoomTurn = roomPanelOpen && selectedAgentSlugs.length > 0;
+  const isMultiAiRoomMode = isMultiAiRoomTurn || Boolean(activeChat?.isRoom);
+
+  async function handleSaveProfile() {
+    if (creatingProfile) return;
+    const slug = profSlug.trim();
+    const name = profName.trim();
+    if ((!editingProfileId && !slug) || !name) {
+      setProfileError(t("hub.profileDialog.requiredError"));
+      return;
+    }
+    setCreatingProfile(true);
+    setProfileError(null);
+    try {
+      if (editingProfileId) {
+        const updated = await api.updateAgentProfile(editingProfileId, {
+          name,
+          kind: profKind,
+          model_alias: profModelAlias.trim() || "default",
+          persona_md: profPersona.trim(),
+        });
+        setAgentProfiles((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+        setProfileOpen(false);
+        setEditingProfileId(null);
+        setProfSlug("");
+        setProfName("");
+        setProfPersona("");
+        toneToast.success(t("hub.room.profileUpdatedToast", { name: updated.name }));
+      } else {
+        const created = await api.createAgentProfile({
+          slug,
+          name,
+          kind: profKind,
+          model_alias: profModelAlias.trim() || "default",
+          persona_md: profPersona.trim() || undefined,
+          space_id: selectedSpaceId,
+        });
+        setAgentProfiles((prev) => [created, ...prev]);
+        setSelectedAgentSlugs((prev) =>
+          prev.includes(created.slug) ? prev : [...prev, created.slug],
+        );
+        setProfileOpen(false);
+        setProfSlug("");
+        setProfName("");
+        setProfPersona("");
+        toneToast.success(t("hub.profileDialog.createdToast", { name: created.name }));
+      }
+    } catch (err) {
+      setProfileError(err instanceof Error ? err.message : t("hub.sendFailed"));
+    } finally {
+      setCreatingProfile(false);
+    }
+  }
+
+  function openEditProfileDialog(prof: AgentProfile) {
+    setEditingProfileId(prof.id);
+    setProfSlug(prof.slug);
+    setProfName(prof.name);
+    setProfKind(prof.kind || "internal");
+    setProfModelAlias(prof.model_alias || "default");
+    setProfPersona(prof.persona_md || "");
+    setProfileError(null);
+    setProfileOpen(true);
+  }
+
+  async function handleConfirmDeleteProfile() {
+    if (!deletingProfile || deletingProf) return;
+    const target = deletingProfile;
+    setDeletingProf(true);
+    setError(null);
+    setRetryIntent(null);
+    try {
+      await api.deleteAgentProfile(target.id);
+      setAgentProfiles((prev) => prev.filter((p) => p.id !== target.id));
+      setSelectedAgentSlugs((prev) => prev.filter((s) => s !== target.slug));
+      setDeletingProfile(null);
+      toneToast.success(t("hub.room.profileDeletedToast", { name: target.name }));
+    } catch (err) {
+      setDeletingProfile(null);
+      setError(err instanceof Error ? err.message : t("hub.sendFailed"));
+      setRetryIntent({ kind: "deleteProfile", profile: target });
+    } finally {
+      setDeletingProf(false);
+    }
+  }
+
+  const handlePromoteToKB = useCallback(
+    async (seq?: number) => {
+      if (!activeChat || activeChat.backend !== "conversations" || promotingTarget) return;
+      const key = seq ? `seq:${seq}` : "all";
+      setPromotingTarget(key);
+      setError(null);
+      setRetryIntent(null);
+      try {
+        const res = await api.promoteConversationToKB(activeChat.id, seq ? { seq } : {});
+        const count = typeof res?.count === "number" && res.count > 0 ? res.count : 1;
+        const promotedUri = res?.promoted?.[0]?.source_uri;
+        toneToast.success(
+          res?.count ? t("hub.savedToKbCountToast", { count }) : t("hub.savedToKbToast"),
+          promotedUri && onNavigateUri
+            ? {
+                action: {
+                  label: toneLocale === "zh" ? "查看" : "Open",
+                  onClick: () => onNavigateUri(promotedUri),
+                },
+              }
+            : undefined,
+        );
+      } catch (err) {
+        setError(err instanceof Error ? err.message : t("hub.saveToKbFailed"));
+        setRetryIntent({ kind: "promote", seq });
+      } finally {
+        setPromotingTarget(null);
+      }
+    },
+    [activeChat, onNavigateUri, promotingTarget, t, toneLocale],
+  );
+
+  async function handleSelectImportFiles(files: File[]) {
+    const file = files[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      setImportRawText(text);
+      if (!importTitle.trim()) {
+        setImportTitle(file.name.replace(/\.[^.]+$/, ""));
+      }
+      const lower = file.name.toLowerCase();
+      if (lower.endsWith(".txt")) {
+        setImportFormat("whatsapp_txt");
+      } else if (lower.includes("telegram") || lower === "result.json") {
+        setImportFormat("telegram_json");
+      } else if (lower.includes("slack")) {
+        setImportFormat("slack_json");
+      } else if (lower.endsWith(".json")) {
+        setImportFormat("wechat_json");
+      }
+      setImportUploadFiles([
+        {
+          id: `${file.name}-${file.size}-${file.lastModified}`,
+          name: file.name,
+          size: formatByteSize(file.size),
+          progress: 100,
+          status: "done",
+        },
+      ]);
+      setImportError(null);
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : t("hub.loadConvFailed"));
+    }
+  }
+
+  async function handleImportHistory() {
+    if (importingChat) return;
+    const title = importTitle.trim();
+    const rawText = importRawText.trim();
+    if (!title || !rawText) {
+      setImportError(t("hub.importDialog.requiredError"));
+      return;
+    }
+    setImportingChat(true);
+    setImportError(null);
+    try {
+      const res = await api.importConversationHistory(selectedSpaceSlug, {
+        format: importFormat,
+        title,
+        raw_text: rawText,
+      });
+      setImportOpen(false);
+      setImportTitle("");
+      setImportRawText("");
+      setImportUploadFiles([]);
+      toneToast.success(
+        t("hub.importDialog.successToast", {
+          imported: res.imported_count ?? 0,
+          skipped: res.deduplicated_count ?? res.skipped_count ?? 0,
+        }),
+      );
+      await loadChatList();
+      const targetId = res.conversation?.id ?? res.conversation_id;
+      if (targetId) {
+        await selectExistingChat({
+          id: targetId,
+          backend: "conversations",
+          spaceSlug: selectedSpaceSlug,
+          title: res.conversation?.title || res.title || title,
+          mode: "execute",
+          status: "active",
+          lastSeq: res.conversation?.last_seq ?? 0,
+          sourceKind: "import",
+          isRoom: false,
+        });
+      }
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : t("hub.loadConvFailed"));
+    } finally {
+      setImportingChat(false);
+    }
+  }
+
+  const handleSubmit = useCallback(
+    async (overrideText?: string) => {
+      const baseText = (overrideText ?? prompt).trim();
+      const attachedUris = overrideText
+        ? []
+        : Array.from(
+            new Set([
+              ...selectedMentions.map((m) => m.uri),
+              ...composerAttachments.map((a) => a.uri),
+            ]),
+          ).filter((uri) => !baseText.includes(uri));
+      const text = [baseText, ...attachedUris].filter(Boolean).join("\n").trim();
+      if (!text || submitting) return;
+      setSubmitting(true);
+      setError(null);
+      setRetryIntent(null);
+      let optimisticId: string | null = null;
+      let targetChatId: string | null = null;
+      const effectiveModelAlias =
+        activeModelValue && (activeModelValue !== "default" || modelExplicitlySelected)
+          ? activeModelValue
+          : undefined;
+
+      try {
+        let target = activeChat;
+
+        if (!target || target.spaceSlug !== selectedSpaceSlug) {
+          if (backendKind === "conversations") {
+            try {
+              const created = await api.createConversation({
+                space_id: selectedSpaceId,
+                space_slug: selectedSpaceSlug,
+                project_id: activeProjectId || undefined,
+                title: text.slice(0, 48),
+                kind: isMultiAiRoomTurn ? "room" : "dm",
+                mode: isMultiAiRoomTurn ? roomMode : "direct",
+              });
+              target = {
+                id: created.id,
+                backend: "conversations",
+                spaceSlug: created.space_slug || selectedSpaceSlug,
+                title: created.title || text.slice(0, 48),
+                mode: taskMode,
+                status: created.status || "active",
+                lastSeq: created.last_seq ?? 0,
+                messages: [],
+                isRoom: isMultiAiRoomTurn,
+              };
+              setActiveChat(target);
+              onActiveConversationChange?.(target.id);
+              attachEventStream(target.id, "conversations", target.lastSeq);
+            } catch (err) {
+              if (err instanceof ApiError && err.status === 404) {
+                setBackendKind("sessions");
+                const created = await api.createSession({
+                  space_slug: selectedSpaceSlug,
+                  mode: taskMode,
+                  model_pattern: effectiveModelAlias,
+                });
+                target = sessionToActiveChat(created);
+                setActiveChat(target);
+                onActiveConversationChange?.(target.id);
+                attachEventStream(target.id, "sessions", 0);
+              } else {
+                throw err;
+              }
+            }
+          } else {
+            const created = await api.createSession({
+              space_slug: selectedSpaceSlug,
+              mode: taskMode,
+              model_pattern: effectiveModelAlias,
+            });
+            target = sessionToActiveChat(created);
+            setActiveChat(target);
+            onActiveConversationChange?.(target.id);
+            attachEventStream(target.id, "sessions", 0);
+          }
+        }
+
+        targetChatId = target.id;
+        if (!overrideText) {
+          setPrompt("");
+          setSelectedMentions([]);
+          setComposerAttachments([]);
+        }
+        setContextPickerOpen(false);
+
+        if (target.backend === "conversations" && isMultiAiRoomTurn) {
+          optimisticId = `local-${Date.now()}`;
+          const localMsgId = optimisticId;
+          setActiveChat((prev) =>
+            prev && prev.id === target.id
+              ? {
+                  ...prev,
+                  status: "running",
+                  messages: [
+                    ...prev.messages,
+                    {
+                      id: localMsgId,
+                      role: "user",
+                      content: text,
+                      status: "done",
+                      created_at: new Date().toISOString(),
+                    },
+                  ],
+                }
+              : prev,
+          );
+
+          const prevSeq = target.lastSeq ?? 0;
+          const turnRes = await api.runConversationRoomTurn(target.id, {
+            content: text,
+            mode: roomMode as RoomOrchestrationMode,
+            mentions: selectedAgentSlugs,
+          });
+
+          const refreshed = await api.listConversationMessages(target.id, prevSeq).catch(() => []);
+          const normalized = refreshed.map(normalizeConversationMessage);
+          const inlineReplies: MessageView[] = (turnRes.replies ?? []).map((rep, idx) => ({
+            id: `room-reply-${Date.now()}-${idx}`,
+            role: "assistant",
+            sender_name: rep.agent_name || rep.agent_slug,
+            content: rep.content ?? "",
+            status: rep.error ? "error" : "done",
+            error: rep.error,
+            created_at: new Date().toISOString(),
+          }));
+
+          setActiveChat((prev) => {
+            if (!prev || prev.id !== target.id) return prev;
+            const mergeIncremental = (base: MessageView[], delta: MessageView[]): MessageView[] => {
+              const out = base.filter((m) => m.id !== localMsgId);
+              const byId = new Map<string, number>();
+              const bySeq = new Map<number, number>();
+              out.forEach((m, i) => {
+                byId.set(m.id, i);
+                if (typeof m.seq === "number" && m.seq > 0) bySeq.set(m.seq, i);
+              });
+              for (const m of delta) {
+                const idx =
+                  byId.get(m.id) ??
+                  (typeof m.seq === "number" && m.seq > 0 ? bySeq.get(m.seq) : undefined);
+                if (idx !== undefined) {
+                  out[idx] = m;
+                } else {
+                  const nextIdx = out.length;
+                  out.push(m);
+                  byId.set(m.id, nextIdx);
+                  if (typeof m.seq === "number" && m.seq > 0) bySeq.set(m.seq, nextIdx);
+                }
+              }
+              return out;
+            };
+            const nextMessages =
+              normalized.length > 0
+                ? mergeIncremental(prev.messages, normalized)
+                : [...prev.messages, ...inlineReplies];
+            const maxSeq = normalized.reduce((acc, m) => Math.max(acc, m.seq ?? 0), prev.lastSeq);
+            return {
+              ...prev,
+              status: "idle",
+              lastSeq: maxSeq,
+              messages: nextMessages,
+            };
+          });
+
+          if (turnRes.circuit_tripped) {
+            toneToast.info(t("hub.room.circuitTripped"));
+          } else {
+            toneToast.success(
+              t("hub.room.turnDoneToast", {
+                count: turnRes.replies?.length || selectedAgentSlugs.length,
+              }),
+            );
+          }
+        } else if (
+          target.backend === "conversations" &&
+          inDesktop &&
+          execTarget.startsWith("local:")
+        ) {
+          const bridge = getDesktopBridge();
+          const activeLocal = activeLocalRunRef.current;
+          if (
+            activeLocal &&
+            !activeLocal.settled &&
+            activeLocal.conversationId === target.id &&
+            bridge &&
+            typeof bridge.steerLocalRun === "function"
+          ) {
+            // Persist user follow-up message to server alongside forwarding steer to local harness
+            try {
+              await api.sendConversationMessage(target.id, {
+                content: text,
+                mode: taskMode,
+                streaming_behavior: "steer",
+                engine: activeLocal.engine,
+                execution_locality: "electron_local",
+                billing_mode: activeLocal.billingMode,
+                work_dir: selectedWorkDir || undefined,
+                compute_node_slug: desktopNodeSlug || undefined,
+              });
+            } catch {
+              // Proceed with local steer even if server steer persist returns conflict/offline.
+            }
+            await bridge.steerLocalRun(activeLocal.runId, text);
+            setActiveChat((prev) =>
+              prev && prev.id === target.id
+                ? {
+                    ...prev,
+                    messages: [
+                      ...prev.messages,
+                      {
+                        id: `local-steer-${Date.now()}`,
+                        role: "user",
+                        content: text,
+                        status: "done",
+                        created_at: new Date().toISOString(),
+                      },
+                    ],
+                  }
+                : prev,
+            );
+            toneToast.info(t("hub.exec.steeredToast"));
+          } else {
+            const engineId = execTarget.slice("local:".length);
+            const selectedHarness = desktopHarnesses.find((h) => h.id === engineId);
+            const isByokOnly = Boolean(selectedHarness?.capabilities.includes("byok_api_key_only"));
+            const billingMode = isByokOnly ? "byok_api" : "byos_subscription";
+            const desktopBillingMode = isByokOnly ? "byok" : "byos_local";
+            optimisticId = `local-${Date.now()}`;
+            const localMsgId = optimisticId;
+            setActiveChat((prev) =>
+              prev && prev.id === target.id
+                ? {
+                    ...prev,
+                    status: "running",
+                    messages: [
+                      ...prev.messages,
+                      {
+                        id: localMsgId,
+                        role: "user",
+                        content: text,
+                        status: "done",
+                        created_at: new Date().toISOString(),
+                      },
+                    ],
+                  }
+                : prev,
+            );
+
+            const sendRes = await api.sendConversationMessage(target.id, {
+              content: text,
+              mode: taskMode,
+              model_alias: effectiveModelAlias,
+              engine: engineId,
+              execution_locality: "electron_local",
+              billing_mode: billingMode,
+              work_dir: selectedWorkDir || undefined,
+              compute_node_slug: desktopNodeSlug || undefined,
+            });
+
+            const runId = sendRes?.run?.id || `local-run-${Date.now()}`;
+            const leaseEpoch =
+              typeof sendRes?.run?.runner_meta?.lease_epoch === "number"
+                ? sendRes.run.runner_meta.lease_epoch
+                : 1;
+            const externalMessageId = `local-msg-${runId}`;
+            const localRun: ActiveLocalRunState = {
+              runId,
+              conversationId: target.id,
+              engine: engineId,
+              billingMode,
+              leaseEpoch,
+              externalMessageId,
+              contentMd: "",
+              thinking: "",
+              toolCalls: [],
+              lastCheckpointAt: Date.now(),
+              lastCheckpointLen: 0,
+              settled: false,
+            };
+            activeLocalRunRef.current = localRun;
+
+            setActiveChat((prev) =>
+              prev && prev.id === target.id
+                ? {
+                    ...prev,
+                    status: "running",
+                    messages: [
+                      ...prev.messages,
+                      {
+                        id: externalMessageId,
+                        role: "assistant",
+                        content: "",
+                        status: "streaming",
+                        created_at: new Date().toISOString(),
+                      },
+                    ],
+                  }
+                : prev,
+            );
+
+            if (!bridge || typeof bridge.startLocalRun !== "function") {
+              localRun.settled = true;
+              activeLocalRunRef.current = null;
+              throw new Error("Desktop local runner bridge unavailable");
+            }
+            try {
+              const started = await bridge.startLocalRun({
+                runId,
+                conversationId: target.id,
+                engine: engineId,
+                prompt: text,
+                cwd: selectedWorkDir || undefined,
+                billingMode: desktopBillingMode,
+                leaseEpoch,
+                externalMessageId,
+              });
+              if (started?.externalSessionId) {
+                localRun.externalSessionId = started.externalSessionId;
+              }
+            } catch (startErr) {
+              localRun.settled = true;
+              if (activeLocalRunRef.current?.runId === runId) {
+                activeLocalRunRef.current = null;
+              }
+              const errMsg = startErr instanceof Error ? startErr.message : t("hub.sendFailed");
+              void flushLocalRunSync(localRun, "final", "failed", errMsg);
+              throw startErr;
+            }
+          }
+        } else if (target.backend === "conversations") {
+          optimisticId = `local-${Date.now()}`;
+          const localMsgId = optimisticId;
+          setActiveChat((prev) =>
+            prev && prev.id === target.id
+              ? {
+                  ...prev,
+                  status: "running",
+                  messages: [
+                    ...prev.messages,
+                    {
+                      id: localMsgId,
+                      role: "user",
+                      content: text,
+                      status: "done",
+                      created_at: new Date().toISOString(),
+                    },
+                  ],
+                }
+              : prev,
+          );
+
+          const prevSeq = target.lastSeq ?? 0;
+          const sendRes = (await api.sendConversationMessage(target.id, {
+            content: text,
+            mode: taskMode,
+            model_alias: effectiveModelAlias,
+            streaming_behavior: target.status === "running" ? "steer" : undefined,
+          })) as { run?: { status?: string }; status?: string } | null;
+
+          const refreshed = await api.listConversationMessages(target.id, prevSeq);
+          const normalized = refreshed.map(normalizeConversationMessage);
+          setActiveChat((prev) => {
+            if (!prev || prev.id !== target.id) return prev;
+            const maxSeq = normalized.reduce((acc, m) => Math.max(acc, m.seq ?? 0), prev.lastSeq);
+            const lastNormalized = normalized[normalized.length - 1];
+            const runStatus = (sendRes?.run?.status ?? sendRes?.status ?? "").toLowerCase();
+            const alreadySettled =
+              runStatus === "completed" ||
+              runStatus === "done" ||
+              runStatus === "idle" ||
+              runStatus === "failed" ||
+              runStatus === "aborted" ||
+              (lastNormalized?.role === "assistant" &&
+                lastNormalized.status !== "streaming" &&
+                lastNormalized.content.trim().length > 0);
+            const inFlightAssistant = alreadySettled
+              ? undefined
+              : prev.messages.find((m) => m.role === "assistant" && m.status === "streaming");
+            let merged = prev.messages;
+            if (normalized.length > 0) {
+              const out = prev.messages.filter((m) => m.id !== localMsgId);
+              const byId = new Map<string, number>();
+              const bySeq = new Map<number, number>();
+              out.forEach((m, i) => {
+                byId.set(m.id, i);
+                if (typeof m.seq === "number" && m.seq > 0) bySeq.set(m.seq, i);
+              });
+              for (const m of normalized) {
+                const idx =
+                  byId.get(m.id) ??
+                  (typeof m.seq === "number" && m.seq > 0 ? bySeq.get(m.seq) : undefined);
+                if (idx !== undefined) {
+                  out[idx] = m;
+                } else {
+                  const nextIdx = out.length;
+                  out.push(m);
+                  byId.set(m.id, nextIdx);
+                  if (typeof m.seq === "number" && m.seq > 0) bySeq.set(m.seq, nextIdx);
+                }
+              }
+              merged =
+                inFlightAssistant && !out.some((m) => m.id === inFlightAssistant.id)
+                  ? [...out, inFlightAssistant]
+                  : out;
+            }
+            return {
+              ...prev,
+              status: alreadySettled ? (runStatus === "failed" ? "error" : "idle") : prev.status,
+              lastSeq: maxSeq,
+              messages: merged,
+            };
+          });
+        } else {
+          const updated = await api.sendMessage(
+            target.id,
+            text,
+            target.status === "running" ? "steer" : undefined,
+          );
+          setActiveChat(sessionToActiveChat(updated));
+        }
+
+        void loadChatList();
+      } catch (err) {
+        if (!overrideText) {
+          setPrompt((prev) => (prev.trim() ? prev : text));
+        }
+        if (targetChatId) {
+          setActiveChat((prev) =>
+            prev && prev.id === targetChatId
+              ? {
+                  ...prev,
+                  status: "error",
+                  messages: optimisticId
+                    ? prev.messages.filter((m) => m.id !== optimisticId)
+                    : prev.messages,
+                }
+              : prev,
+          );
+        }
+        setError(err instanceof Error ? err.message : t("hub.sendFailed"));
+        setRetryIntent({ kind: "submit", text });
+      } finally {
+        setSubmitting(false);
+      }
+    },
+    [
+      activeChat,
+      activeModelValue,
+      activeProjectId,
+      attachEventStream,
+      backendKind,
+      composerAttachments,
+      desktopHarnesses,
+      desktopNodeSlug,
+      execTarget,
+      flushLocalRunSync,
+      inDesktop,
+      isMultiAiRoomTurn,
+      loadChatList,
+      modelExplicitlySelected,
+      onActiveConversationChange,
+      prompt,
+      roomMode,
+      selectedAgentSlugs,
+      selectedMentions,
+      selectedSpaceId,
+      selectedSpaceSlug,
+      selectedWorkDir,
+      submitting,
+      t,
+      taskMode,
+    ],
+  );
+
+  const handleAbort = useCallback(async () => {
+    if (!activeChat) return;
+    try {
+      const localRun = activeLocalRunRef.current;
+      if (localRun && !localRun.settled && localRun.conversationId === activeChat.id) {
+        localRun.settled = true;
+        activeLocalRunRef.current = null;
+        setPendingLocalPermission((prev) => (prev?.runId === localRun.runId ? null : prev));
+        const bridge = getDesktopBridge();
+        if (bridge && typeof bridge.cancelLocalRun === "function") {
+          await bridge.cancelLocalRun(localRun.runId);
+        }
+        setActiveChat((prev) =>
+          prev && prev.id === activeChat.id
+            ? {
+                ...prev,
+                status: "aborted",
+                messages: prev.messages.map((m) =>
+                  m.id === localRun.externalMessageId ? { ...m, status: "aborted" } : m,
+                ),
+              }
+            : prev,
+        );
+        if (!mainOwnsLocalSync) {
+          void flushLocalRunSync(localRun, "final", "aborted");
+        }
+        toneToast.info(t("hub.abortedToast"));
+        return;
+      }
+      if (activeChat.backend === "conversations" && (activeChat.isRoom || isMultiAiRoomTurn)) {
+        await api.stopRoomTurn(activeChat.id);
+        setActiveChat((prev) =>
+          prev && prev.id === activeChat.id ? { ...prev, status: "aborted" } : prev,
+        );
+        toneToast.info(t("hub.room.stoppedToast"));
+      } else if (activeChat.backend === "conversations") {
+        await api.abortConversation(activeChat.id);
+        toneToast.info(t("hub.abortedToast"));
+      } else {
+        await api.abortSession(activeChat.id);
+        toneToast.info(t("hub.abortedToast"));
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("hub.abortFailed"));
+    }
+  }, [activeChat, flushLocalRunSync, isMultiAiRoomTurn, mainOwnsLocalSync, t]);
+
+  const handleRegenerateFromIndex = useCallback(
+    (assistantIdx: number) => {
+      if (!activeChat || submitting) return;
+      for (let i = assistantIdx - 1; i >= 0; i -= 1) {
+        const m = activeChat.messages[i];
+        if (m.role === "user" && m.content.trim()) {
+          void handleSubmit(m.content);
+          return;
+        }
+      }
+    },
+    [activeChat, handleSubmit, submitting],
+  );
+
+  const isRunning = activeChat?.status === "running";
+
+  const contextPercent = useMemo(() => {
+    if (!activeChat?.messages.length) return 0;
+    const totalChars = activeChat.messages.reduce(
+      (sum, m) => sum + m.content.length + (m.thinking?.length ?? 0),
+      0,
+    );
+    return Math.min(100, Math.round((totalChars / 120_000) * 100));
+  }, [activeChat]);
+
+  const threadMessages = useMemo<ReadonlyArray<ToneChatThreadMessage>>(() => {
+    if (!activeChat) return [];
+    const items: ToneChatThreadMessage[] = activeChat.messages.map((msg, idx) => {
+      const isUser = msg.role === "user";
+      const isMsgStreaming = msg.status === "streaming";
+      const timestamp = formatCompactTimestamp(msg.created_at, toneLocale) || undefined;
+
+      if (isUser) {
+        return {
+          id: msg.id,
+          role: "user",
+          author: msg.sender_name,
+          timestamp,
+          content: (
+            <div className="tn-prose-cjk whitespace-pre-wrap">
+              {renderUserTextWithFdbLinks(msg.content, onNavigateUri)}
+            </div>
+          ),
+        };
+      }
+
+      const isErrorBubble = !isMsgStreaming && isUpstreamErrorMessage(msg);
+      const resolvedErrorText = isErrorBubble
+        ? msg.error ||
+          msg.content ||
+          (toneLocale === "zh" ? "生成失败，请重试。" : "Generation failed.")
+        : undefined;
+      const effectiveBodyText = isErrorBubble ? "" : msg.content;
+
+      const hasThinking = Boolean(msg.thinking);
+      const hasTools = Boolean(msg.tool_calls && msg.tool_calls.length > 0);
+      const sources = effectiveBodyText
+        ? extractFdbCitationSources(effectiveBodyText, toneLocale)
+        : [];
+      const metaNode =
+        hasThinking || hasTools ? (
+          <>
+            {msg.thinking && (
+              <ToneReasoningPanel
+                status={isMsgStreaming && !msg.content ? "thinking" : "done"}
+                title={isMsgStreaming && !msg.content ? t("hub.thinking") : t("hub.thinkingDone")}
+                content={
+                  <pre className="tn-prose-cjk whitespace-pre-wrap font-sans text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
+                    {msg.thinking}
+                  </pre>
+                }
+                locale={toneLocale}
+              />
+            )}
+            {msg.tool_calls && msg.tool_calls.length > 0 && (
+              <div className="space-y-2">
+                {msg.tool_calls.map((tc) => (
+                  <ToneToolCallCard
+                    key={tc.tool_call_id}
+                    toolName={tc.tool_name}
+                    status={mapToolStatus(tc.status)}
+                    durationMs={tc.duration_ms}
+                    input={tc.args}
+                    output={tc.result}
+                    locale={toneLocale}
+                  />
+                ))}
+              </div>
+            )}
+          </>
+        ) : undefined;
+
+      const canSaveToKb =
+        activeChat.backend === "conversations" &&
+        !isMsgStreaming &&
+        !isErrorBubble &&
+        Boolean(effectiveBodyText);
+      const savingThisToKb = Boolean(msg.seq && promotingTarget === `seq:${msg.seq}`);
+
+      const waitingText = hasTools
+        ? toneLocale === "zh"
+          ? "正在执行工具并整理结果…"
+          : "Running tools and synthesizing…"
+        : hasThinking
+          ? t("hub.thinking")
+          : toneLocale === "zh"
+            ? "正在思考并等待首字响应…"
+            : "Thinking and waiting for first token…";
+
+      return {
+        id: msg.id,
+        role: "assistant",
+        author: msg.sender_name,
+        timestamp,
+        meta: metaNode,
+        content: isErrorBubble ? (
+          <span data-hub-error-bubble="true" className="sr-only" />
+        ) : effectiveBodyText ? (
+          <div>
+            <SafeMarkdown content={effectiveBodyText} onNavigateUri={onNavigateUri} />
+            {sources.length > 0 && (
+              <ToneSourcesBar
+                sources={sources}
+                locale={toneLocale}
+                onSelectSource={(src) => {
+                  if (src.url) onNavigateUri?.(src.url);
+                }}
+                className="mt-2.5"
+              />
+            )}
+          </div>
+        ) : isMsgStreaming ? (
+          <ToneThinkingShimmer text={waitingText} />
+        ) : null,
+        copyText: isErrorBubble ? undefined : effectiveBodyText || undefined,
+        streaming: isMsgStreaming,
+        status: isErrorBubble ? "error" : msg.status === "aborted" ? "aborted" : "normal",
+        error: resolvedErrorText,
+        onRegenerate: !isMsgStreaming ? () => handleRegenerateFromIndex(idx) : undefined,
+        actions: canSaveToKb ? (
+          <ToneButton
+            variant="ghost"
+            size="xs"
+            loading={savingThisToKb}
+            onClick={() => void handlePromoteToKB(msg.seq)}
+          >
+            <BookmarkPlus
+              className="h-3.5 w-3.5"
+              strokeWidth={TONE_ICON_STROKE}
+              absoluteStrokeWidth
+            />
+            {t("hub.saveToKb")}
+          </ToneButton>
+        ) : undefined,
+      };
+    });
+
+    const lastMsg = activeChat.messages[activeChat.messages.length - 1];
+    if (isRunning && lastMsg?.role === "user") {
+      items.push({
+        id: "__pending-first-token__",
+        role: "assistant",
+        streaming: true,
+        content: (
+          <ToneThinkingShimmer
+            text={
+              toneLocale === "zh"
+                ? "正在思考并等待首字响应…"
+                : "Thinking and waiting for first token…"
+            }
+          />
+        ),
+      });
+    }
+
+    return items;
+  }, [
+    activeChat,
+    handlePromoteToKB,
+    handleRegenerateFromIndex,
+    isRunning,
+    onNavigateUri,
+    promotingTarget,
+    t,
+    toneLocale,
+  ]);
+
+  const handleExecuteRetry = useCallback(() => {
+    if (!retryIntent) return;
+    if (retryIntent.kind === "list") {
+      setError(null);
+      setRetryIntent(null);
+      void loadChatList();
+    } else if (retryIntent.kind === "select") {
+      void selectExistingChat(retryIntent.item);
+    } else if (retryIntent.kind === "submit") {
+      void handleSubmit(retryIntent.text);
+    } else if (retryIntent.kind === "promote") {
+      void handlePromoteToKB(retryIntent.seq);
+    } else if (retryIntent.kind === "deleteConv") {
+      setDeletingItem(retryIntent.item);
+    } else {
+      setDeletingProfile(retryIntent.profile);
+    }
+  }, [handlePromoteToKB, handleSubmit, loadChatList, retryIntent, selectExistingChat]);
+
+  function renderStatusLabel(status: string): string {
+    const key = getStatusTranslationKey(status);
+    return key ? t(key) : status;
+  }
+
+  const retryLabel = toneLocale === "zh" ? "重试" : "Retry";
+  const hasInboxFilter = inboxQuery.trim().length > 0 || inboxFilter !== "all";
+  const activeRoomModeLabel =
+    roomModeOptions.find((opt) => opt.value === roomMode)?.label ??
+    t("hub.room.mode.parallel_synthesis");
+
+  const roomAccordionItems: ReadonlyArray<ToneAccordionItem> = [
+    {
+      id: "multi-ai-room",
+      icon: (
+        <Users
+          aria-hidden="true"
+          className="h-3.5 w-3.5"
+          strokeWidth={TONE_ICON_STROKE}
+          absoluteStrokeWidth
+        />
+      ),
+      title: (
+        <span className="flex flex-wrap items-center gap-2">
+          <span>{t("hub.room.toggle")}</span>
+          <span className="text-[length:var(--tone-text-xs)] font-normal text-[var(--tone-ink-muted)]">
+            · {activeRoomModeLabel}
+          </span>
+        </span>
+      ),
+      meta:
+        selectedAgentSlugs.length > 0 ? (
+          <ToneBadge tone="ai" className="tone-tabular">
+            {selectedAgentSlugs.length}
+          </ToneBadge>
+        ) : undefined,
+      content: (
+        <div className="space-y-2.5 pt-1">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-secondary)]">
+                {t("hub.room.modeLabel")}
+              </span>
+              <ToneSegmentedControl
+                aria-label={t("hub.room.modeLabel")}
+                size="sm"
+                options={roomModeOptions}
+                value={roomMode}
+                onChange={setRoomMode}
+              />
+            </div>
+            <div className="flex items-center gap-1.5">
+              {selectedAgentSlugs.length > 0 && (
+                <ToneButton variant="ghost" size="xs" onClick={() => setSelectedAgentSlugs([])}>
+                  {toneLocale === "zh" ? "移出全部" : "Remove all"}
+                </ToneButton>
+              )}
+              <ToneButton
+                variant="secondary"
+                size="xs"
+                onClick={() => {
+                  setEditingProfileId(null);
+                  setProfSlug("");
+                  setProfName("");
+                  setProfKind("internal");
+                  setProfModelAlias(activeModelValue || "default");
+                  setProfPersona("");
+                  setProfileError(null);
+                  setProfileOpen(true);
+                }}
+              >
+                <Plus
+                  aria-hidden="true"
+                  className="h-3.5 w-3.5"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+                {t("hub.room.addProfile")}
+              </ToneButton>
+            </div>
+          </div>
+
+          {agentProfiles.length === 0 ? (
+            <div className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+              {t("hub.room.noProfiles")}
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {agentProfiles.map((prof) => {
+                const active = selectedAgentSlugs.includes(prof.slug);
+                return (
+                  <div
+                    key={prof.id}
+                    className="group inline-flex items-center gap-0.5 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-surface)] p-0.5"
+                  >
+                    <ToneButton
+                      variant={active ? "secondary" : "ghost"}
+                      size="xs"
+                      aria-pressed={active}
+                      aria-label={
+                        active
+                          ? toneLocale === "zh"
+                            ? `将 ${prof.name} 移出本次群聊`
+                            : `Remove ${prof.name} from room`
+                          : toneLocale === "zh"
+                            ? `加入 ${prof.name} 到群聊`
+                            : `Add ${prof.name} to room`
+                      }
+                      onClick={() => toggleAgentMention(prof.slug)}
+                      className={toneCn(
+                        active &&
+                          "border-[var(--tone-accent)] bg-[var(--tone-bg-selected)] text-[var(--tone-ink)]",
+                      )}
+                    >
+                      {active ? (
+                        <Check
+                          aria-hidden="true"
+                          className="h-3 w-3 shrink-0 text-[var(--tone-accent-ink)]"
+                          strokeWidth={TONE_ICON_STROKE}
+                          absoluteStrokeWidth
+                        />
+                      ) : (
+                        <Bot
+                          aria-hidden="true"
+                          className="h-3.5 w-3.5 shrink-0"
+                          strokeWidth={TONE_ICON_STROKE}
+                          absoluteStrokeWidth
+                        />
+                      )}
+                      <span>@{prof.name}</span>
+                    </ToneButton>
+                    <ToneButton
+                      variant="ghost"
+                      size="icon-sm"
+                      onClick={() => openEditProfileDialog(prof)}
+                      aria-label={`${t("hub.room.editProfile")}: ${prof.name}`}
+                      className="tone-hover-reveal tone-touch-target h-6 w-6"
+                    >
+                      <Pencil
+                        aria-hidden="true"
+                        className="h-3 w-3"
+                        strokeWidth={TONE_ICON_STROKE}
+                        absoluteStrokeWidth
+                      />
+                    </ToneButton>
+                    <ToneButton
+                      variant="ghost"
+                      size="icon-sm"
+                      onClick={() => setDeletingProfile(prof)}
+                      aria-label={`${t("hub.room.deleteProfile")}: ${prof.name}`}
+                      className="tone-hover-reveal tone-touch-target h-6 w-6 hover:bg-[var(--tone-danger-soft)] hover:text-[var(--tone-danger-ink)]"
+                    >
+                      <Trash2
+                        aria-hidden="true"
+                        className="h-3 w-3"
+                        strokeWidth={TONE_ICON_STROKE}
+                        absoluteStrokeWidth
+                      />
+                    </ToneButton>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      ),
+    },
+  ];
+
+  return (
+    <div className="flex flex-col gap-3 pb-[calc(7.5rem+env(safe-area-inset-bottom,0px))] md:pb-0 lg:h-full lg:min-h-0">
+      {demoMode && (
+        <ToneAlert
+          tone="info"
+          action={
+            onOpenSettings ? (
+              <ToneButton variant="secondary" size="sm" onClick={onOpenSettings}>
+                <Settings
+                  aria-hidden="true"
+                  className="h-3.5 w-3.5"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+                {t("hub.goToSettings")}
+              </ToneButton>
+            ) : undefined
+          }
+        >
+          {t("hub.demoBanner")}
+        </ToneAlert>
+      )}
+
+      {error && (
+        <ToneAlert
+          tone="destructive"
+          dismissible
+          onDismiss={() => {
+            setError(null);
+            setRetryIntent(null);
+          }}
+          action={
+            retryIntent ? (
+              <ToneButton variant="secondary" size="xs" onClick={handleExecuteRetry}>
+                {retryLabel}
+              </ToneButton>
+            ) : undefined
+          }
+        >
+          {error}
+        </ToneAlert>
+      )}
+
+      {/* Flat Surface Split Workspace (Borderless recessed sidebar + open paper stage) */}
+      <div className="flex flex-col gap-4 lg:grid lg:min-h-0 lg:flex-1 lg:grid-cols-[288px_minmax(0,1fr)] xl:grid-cols-[312px_minmax(0,1fr)]">
+        {/* Left Pane: Recessed Tonal Conversation Inbox */}
+        <aside className="order-2 flex flex-col overflow-hidden rounded-[var(--tone-radius-lg)] bg-[var(--tone-bg-subtle)] lg:order-1 lg:min-h-0">
+          <div className="flex items-center justify-between gap-2 border-b border-[var(--tone-border-subtle)] px-3 py-2.5">
+            <span className="truncate text-[length:var(--tone-text-caption)] font-medium text-[var(--tone-ink)]">
+              {t("hub.recentTasks")}
+            </span>
+            <div className="flex shrink-0 items-center gap-1">
+              <ToneButton
+                variant="ghost"
+                size="icon-sm"
+                className="tone-touch-target"
+                onClick={() => {
+                  setImportError(null);
+                  setImportOpen(true);
+                }}
+                aria-label={t("hub.inbox.importBtn")}
+              >
+                <Upload
+                  aria-hidden="true"
+                  className="h-3.5 w-3.5"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+              </ToneButton>
+              <ToneButton
+                variant="secondary"
+                size="xs"
+                onClick={() => {
+                  setActiveChat(null);
+                  setActiveProjectId(null);
+                  onActiveConversationChange?.(null);
+                  closeStreamRef.current?.();
+                }}
+              >
+                <Plus
+                  aria-hidden="true"
+                  className="h-3.5 w-3.5"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+                {t("hub.newConversation")}
+              </ToneButton>
+            </div>
+          </div>
+
+          <div className="space-y-2 border-b border-[var(--tone-border-subtle)] px-3 py-2.5">
+            <ToneInput
+              size="sm"
+              clearable
+              value={inboxQuery}
+              onChange={(e) => setInboxQuery(e.target.value)}
+              onClear={() => setInboxQuery("")}
+              onKeyDown={(e) => {
+                if (isImeComposing(e)) return;
+                if (e.key === "Escape" && inboxQuery) {
+                  e.preventDefault();
+                  setInboxQuery("");
+                }
+              }}
+              placeholder={t("hub.searchInbox")}
+              aria-label={t("hub.searchInbox")}
+              leadingIcon={
+                <Search
+                  aria-hidden="true"
+                  className="h-3.5 w-3.5"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+              }
+            />
+            <ToneSegmentedControl
+              aria-label={t("hub.inbox.filter.all")}
+              size="sm"
+              options={inboxFilterOptions}
+              value={inboxFilter}
+              onChange={setInboxFilter}
+              className="w-full"
+            />
+          </div>
+
+          <div className="tone-scrollbar flex-1 overflow-y-auto p-2 pb-4 lg:pb-2">
+            {loadingList && chatList.length === 0 ? (
+              <div className="space-y-2.5 p-2">
+                {[0, 1, 2, 3, 4].map((idx) => (
+                  <ToneSkeleton key={idx} className="h-9 w-full" />
+                ))}
+              </div>
+            ) : filteredChatList.length === 0 ? (
+              <div className="px-3 pt-6 pb-4">
+                <ToneEmptyState
+                  compact
+                  illustration="inbox"
+                  title={t("hub.inbox.emptyFiltered")}
+                  action={
+                    hasInboxFilter ? (
+                      <ToneButton
+                        variant="secondary"
+                        size="xs"
+                        onClick={() => {
+                          setInboxQuery("");
+                          setInboxFilter("all");
+                        }}
+                      >
+                        {toneLocale === "zh" ? "重置筛选" : "Reset filters"}
+                      </ToneButton>
+                    ) : undefined
+                  }
+                  className="border-0 bg-transparent"
+                />
+              </div>
+            ) : (
+              <div className="space-y-0.5">
+                {filteredChatList.map((item) => {
+                  const selected = activeChat?.id === item.id;
+                  const isRenaming = renamingId === item.id;
+                  const timeLabel = formatCompactTimestamp(item.updatedAt, toneLocale);
+                  const showStatusBadge =
+                    item.status === "running" ||
+                    item.status === "error" ||
+                    item.status === "failed";
+
+                  if (isRenaming) {
+                    return (
+                      <div
+                        key={item.id}
+                        className="flex items-center gap-1 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-surface)] px-2 py-1.5"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <ToneInput
+                            size="sm"
+                            value={renameDraft}
+                            autoFocus
+                            aria-label={t("hub.renamePlaceholder")}
+                            onChange={(e) => setRenameDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (isImeComposing(e)) return;
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                void handleCommitSidebarRename(item);
+                              } else if (e.key === "Escape") {
+                                e.preventDefault();
+                                setRenamingId(null);
+                              }
+                            }}
+                          />
+                        </div>
+                        <ToneButton
+                          variant="ghost"
+                          size="icon-sm"
+                          className="tone-touch-target"
+                          aria-label={t("common.cancel")}
+                          onClick={() => setRenamingId(null)}
+                        >
+                          <X
+                            aria-hidden="true"
+                            className="h-3.5 w-3.5"
+                            strokeWidth={TONE_ICON_STROKE}
+                            absoluteStrokeWidth
+                          />
+                        </ToneButton>
+                        <ToneButton
+                          variant="ghost"
+                          size="icon-sm"
+                          className="tone-touch-target"
+                          aria-label={t("common.save")}
+                          onClick={() => void handleCommitSidebarRename(item)}
+                        >
+                          <Check
+                            aria-hidden="true"
+                            className="h-3.5 w-3.5"
+                            strokeWidth={TONE_ICON_STROKE}
+                            absoluteStrokeWidth
+                          />
+                        </ToneButton>
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <div
+                      key={item.id}
+                      className={toneCn(
+                        "group relative flex items-center gap-1 rounded-[var(--tone-radius-md)] transition-colors duration-[var(--tone-dur-micro)] ease-[var(--tone-ease-out)]",
+                        selected
+                          ? "bg-[var(--tone-bg-surface)] text-[var(--tone-ink)] shadow-[var(--tone-shadow-xs)]"
+                          : "hover:bg-[var(--tone-bg-hover)]",
+                      )}
+                    >
+                      <ToneButton
+                        variant="ghost"
+                        size="sm"
+                        aria-pressed={selected}
+                        onClick={() => void selectExistingChat(item)}
+                        className="h-auto min-w-0 flex-1 justify-between gap-2 px-2.5 py-2 text-left font-normal hover:bg-transparent"
+                      >
+                        <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                          {item.isRoom && (
+                            <Users
+                              className="h-3.5 w-3.5 shrink-0 text-[var(--tone-accent)]"
+                              strokeWidth={TONE_ICON_STROKE}
+                              absoluteStrokeWidth
+                              aria-hidden="true"
+                            />
+                          )}
+                          <span className="truncate text-[length:var(--tone-text-caption)] font-medium text-[var(--tone-ink)]">
+                            {item.title}
+                          </span>
+                        </span>
+
+                        <span className="flex shrink-0 items-center gap-1.5">
+                          {showStatusBadge && (
+                            <ToneBadge tone={getSessionStatusTone(item.status)}>
+                              {renderStatusLabel(item.status)}
+                            </ToneBadge>
+                          )}
+                          {timeLabel && (
+                            <span className="tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                              {timeLabel}
+                            </span>
+                          )}
+                        </span>
+                      </ToneButton>
+
+                      {item.backend === "conversations" && (
+                        <div className="tone-hover-reveal flex shrink-0 items-center gap-0.5 pr-1">
+                          <ToneButton
+                            variant="ghost"
+                            size="icon-sm"
+                            className="tone-touch-target"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setRenamingId(item.id);
+                              setRenameDraft(item.title);
+                            }}
+                            aria-label={`${t("hub.renameConversation")}: ${item.title}`}
+                          >
+                            <Pencil
+                              aria-hidden="true"
+                              className="h-3.5 w-3.5"
+                              strokeWidth={TONE_ICON_STROKE}
+                              absoluteStrokeWidth
+                            />
+                          </ToneButton>
+                          <ToneButton
+                            variant="ghost"
+                            size="icon-sm"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setDeletingItem(item);
+                            }}
+                            aria-label={`${t("hub.deleteConversation")}: ${item.title}`}
+                            className="tone-touch-target hover:bg-[var(--tone-danger-soft)] hover:text-[var(--tone-danger-ink)]"
+                          >
+                            <Trash2
+                              aria-hidden="true"
+                              className="h-3.5 w-3.5"
+                              strokeWidth={TONE_ICON_STROKE}
+                              absoluteStrokeWidth
+                            />
+                          </ToneButton>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </aside>
+
+        {/* Right Pane: Open Conversation Stage + ToneChatThread + TonePromptComposer */}
+        <section className="order-1 relative flex flex-col overflow-hidden lg:order-2 lg:min-h-0">
+          {/* Context Header */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[var(--tone-border)] pb-3">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2.5">
+              <div className="w-44 max-w-full sm:w-48">
+                <ToneSelect
+                  size="sm"
+                  value={selectedSpaceSlug}
+                  onValueChange={(val) => {
+                    onSelectSpace(val);
+                    setActiveChat(null);
+                    setActiveProjectId(null);
+                    onActiveConversationChange?.(null);
+                    closeStreamRef.current?.();
+                  }}
+                  options={spaceOptions}
+                  placeholder={t("hub.selectSpace")}
+                  aria-label={t("hub.selectSpace")}
+                  disabled={spaceOptions.length === 0}
+                />
+              </div>
+
+              {activeChat && (
+                <div className="flex min-w-0 items-center gap-2">
+                  {activeChat.backend === "conversations" ? (
+                    <ToneInlineEdit
+                      value={activeChat.title}
+                      onSave={(next) =>
+                        renameConversationById(activeChat.id, activeChat.title, next)
+                      }
+                      size="md"
+                      allowEmpty={false}
+                      placeholder={t("hub.renamePlaceholder")}
+                      aria-label={t("hub.renameConversation")}
+                      locale={toneLocale}
+                      displayClassName="font-semibold"
+                    />
+                  ) : (
+                    <span className="truncate text-[length:var(--tone-text-caption)] font-semibold text-[var(--tone-ink)]">
+                      {activeChat.title}
+                    </span>
+                  )}
+                  {activeChat.status === "running" && (
+                    <ToneBadge tone="ai">{renderStatusLabel(activeChat.status)}</ToneBadge>
+                  )}
+                </div>
+              )}
+
+              {activeProjectId && (
+                <div className="inline-flex items-center gap-1">
+                  {onNavigateUri ? (
+                    <ToneButton
+                      variant="secondary"
+                      size="xs"
+                      onClick={() =>
+                        onNavigateUri(
+                          buildFdbUri({
+                            spaceSlug: selectedSpaceSlug,
+                            kind: "project",
+                            target: activeProjectId,
+                          }),
+                        )
+                      }
+                      aria-label={`${t("hub.openProject")}: ${activeProjectName || activeProjectId}`}
+                      className="max-w-[200px] gap-1"
+                    >
+                      <Briefcase
+                        aria-hidden="true"
+                        className="h-3 w-3 shrink-0"
+                        strokeWidth={TONE_ICON_STROKE}
+                        absoluteStrokeWidth
+                      />
+                      <span className="truncate">
+                        {activeProjectName || t("hub.projectContextBadge")}
+                      </span>
+                    </ToneButton>
+                  ) : (
+                    <ToneBadge tone="info" className="gap-1">
+                      <Briefcase
+                        aria-hidden="true"
+                        className="h-3 w-3"
+                        strokeWidth={TONE_ICON_STROKE}
+                        absoluteStrokeWidth
+                      />
+                      <span>{activeProjectName || t("hub.projectContextBadge")}</span>
+                    </ToneBadge>
+                  )}
+                  <ToneButton
+                    variant="ghost"
+                    size="icon-sm"
+                    className="tone-touch-target"
+                    onClick={() => setActiveProjectId(null)}
+                    aria-label={toneLocale === "zh" ? "移出项目上下文" : "Remove project context"}
+                  >
+                    <X
+                      aria-hidden="true"
+                      className="h-3.5 w-3.5"
+                      strokeWidth={TONE_ICON_STROKE}
+                      absoluteStrokeWidth
+                    />
+                  </ToneButton>
+                </div>
+              )}
+            </div>
+
+            <ToneToolbar ariaLabel={t("hub.currentConversation")} locale={toneLocale}>
+              {activeChat &&
+                activeChat.backend === "conversations" &&
+                activeChat.messages.length > 0 && (
+                  <>
+                    <ToneToolbarButton
+                      disabled={promotingTarget === "all"}
+                      aria-label={t("hub.saveLastToKb")}
+                      onClick={() => void handlePromoteToKB()}
+                    >
+                      {promotingTarget === "all" ? (
+                        <ToneSpinner size="xs" role="presentation" aria-hidden="true" />
+                      ) : (
+                        <BookmarkPlus
+                          aria-hidden="true"
+                          className="h-3.5 w-3.5"
+                          strokeWidth={TONE_ICON_STROKE}
+                          absoluteStrokeWidth
+                        />
+                      )}
+                      <span className="hidden sm:inline">{t("hub.saveLastToKb")}</span>
+                    </ToneToolbarButton>
+                    <ToneToolbarSeparator />
+                  </>
+                )}
+              <ToneToolbarButton
+                active={roomPanelOpen}
+                aria-pressed={roomPanelOpen}
+                onClick={() => setRoomPanelOpen((prev) => !prev)}
+              >
+                <Users
+                  aria-hidden="true"
+                  className="h-3.5 w-3.5"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+                <span>{t("hub.room.toggle")}</span>
+                {selectedAgentSlugs.length > 0 && (
+                  <ToneBadge tone="ai" className="tone-tabular">
+                    {selectedAgentSlugs.length}
+                  </ToneBadge>
+                )}
+              </ToneToolbarButton>
+            </ToneToolbar>
+          </div>
+
+          {/* Conversation Thread (ToneChatThread: auto-stick scroll, glass jump-to-latest, ToneCopyButton) */}
+          <ToneChatThread
+            messages={threadMessages}
+            streaming={Boolean(isRunning)}
+            onStop={isRunning ? () => void handleAbort() : undefined}
+            stopLabel={
+              activeChat?.isRoom || isMultiAiRoomTurn ? t("hub.room.stopRoom") : t("hub.stop")
+            }
+            locale={toneLocale}
+            className="min-h-[200px] flex-1 rounded-none border-0 bg-transparent lg:min-h-[300px] [&_article:has([data-hub-error-bubble])_button[aria-label='有帮助']]:hidden [&_article:has([data-hub-error-bubble])_button[aria-label='无帮助']]:hidden [&_article:has([data-hub-error-bubble])_button[aria-label='Helpful']]:hidden [&_article:has([data-hub-error-bubble])_button[aria-label='Not helpful']]:hidden"
+            scrollClassName="px-1 py-3 sm:px-2 lg:py-4"
+            emptyState={
+              <div className="mx-auto flex max-w-xl flex-col items-center justify-center py-3 lg:min-h-[280px] lg:py-8">
+                <h2 className="mb-5 inline-flex items-center gap-2 text-[length:var(--tone-text-base)] font-semibold tracking-[var(--tone-tracking-heading)] text-[var(--tone-ink)]">
+                  <Bot
+                    className="h-5 w-5 text-[var(--tone-ink-secondary)]"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                    aria-hidden="true"
+                  />
+                  <span>{selectedSpace?.name ?? t("nav.hub")}</span>
+                </h2>
+
+                <div className="grid w-full gap-2 sm:grid-cols-2">
+                  {starterPrompts.map((starter) => (
+                    <ToneButton
+                      key={starter}
+                      variant="secondary"
+                      size="md"
+                      onClick={() => void handleSubmit(starter)}
+                      className="h-auto justify-start whitespace-normal px-3.5 py-2.5 text-left text-[length:var(--tone-text-sm)] font-medium"
+                    >
+                      {starter}
+                    </ToneButton>
+                  ))}
+                </div>
+              </div>
+            }
+          />
+
+          {/* Bottom Composer Dock (ToneAccordion Room + TonePopover @File + TonePromptComposer) */}
+          <div className="shrink-0 pt-2">
+            <div className="mx-auto max-w-[740px] space-y-2.5">
+              {/* Conditional Multi-AI Room Orchestration Panel */}
+              {(roomPanelOpen || selectedAgentSlugs.length > 0) && (
+                <div className="rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3">
+                  <ToneAccordion
+                    type="single"
+                    value={roomPanelOpen ? ["multi-ai-room"] : []}
+                    onValueChange={(next) => setRoomPanelOpen(next.includes("multi-ai-room"))}
+                    items={roomAccordionItems}
+                  />
+                </div>
+              )}
+
+              {/* Compact Mode & @File Popover Control Strip */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <ToneSegmentedControl
+                    aria-label={t("hub.modeAria")}
+                    size="sm"
+                    options={modeOptions}
+                    value={taskMode}
+                    onChange={setTaskMode}
+                  />
+
+                  <TonePopover
+                    open={contextPickerOpen}
+                    onOpenChange={handleContextPickerOpenChange}
+                    side="top"
+                    align="start"
+                    showClose
+                    title={t("hub.contextPickerTitle", {
+                      space: selectedSpace?.name ?? selectedSpaceSlug,
+                    })}
+                    locale={toneLocale}
+                    className="w-80 max-w-[calc(100vw-2rem)] p-3"
+                    trigger={
+                      <ToneButton
+                        variant={contextPickerOpen ? "secondary" : "ghost"}
+                        size="xs"
+                        className="tone-touch-target shrink-0 whitespace-nowrap"
+                        aria-label={t("hub.insertContext")}
+                      >
+                        <AtSign
+                          aria-hidden="true"
+                          className="h-3.5 w-3.5 shrink-0"
+                          strokeWidth={TONE_ICON_STROKE}
+                          absoluteStrokeWidth
+                        />
+                        <span>{toneLocale === "zh" ? "文件" : "File"}</span>
+                      </ToneButton>
+                    }
+                  >
+                    <div className="tone-scrollbar max-h-52 overflow-y-auto">
+                      {loadingFiles ? (
+                        <div className="space-y-2 py-1">
+                          <ToneSkeleton className="h-7 w-full" />
+                          <ToneSkeleton className="h-7 w-full" />
+                          <ToneSkeleton className="h-7 w-4/5" />
+                        </div>
+                      ) : spaceFiles.length === 0 ? (
+                        <div className="py-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                          {t("hub.contextPickerEmpty")}
+                        </div>
+                      ) : (
+                        <div className="space-y-0.5">
+                          {spaceFiles.slice(0, 20).map((f) => (
+                            <ToneButton
+                              key={f.rel_path}
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => insertFileReferenceByPath(f.rel_path)}
+                              className="w-full justify-start gap-2 px-2 text-left font-mono text-[length:var(--tone-text-xs)] font-normal"
+                            >
+                              <FileText
+                                aria-hidden="true"
+                                className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
+                                strokeWidth={TONE_ICON_STROKE}
+                                absoluteStrokeWidth
+                              />
+                              <span className="truncate">{f.rel_path}</span>
+                            </ToneButton>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </TonePopover>
+
+                  {inDesktop &&
+                    localSyncStatus &&
+                    (!localSyncStatus.conversationId ||
+                      localSyncStatus.conversationId === activeChat?.id) && (
+                      <ToneBadge
+                        tone={
+                          localSyncStatus.status === "failed"
+                            ? "destructive"
+                            : localSyncStatus.status === "pending_retry"
+                              ? "warning"
+                              : "neutral"
+                        }
+                      >
+                        {localSyncStatus.status === "pending_retry"
+                          ? t("hub.sync.pendingRetry")
+                          : localSyncStatus.status === "failed"
+                            ? t("hub.sync.failed")
+                            : t("hub.sync.syncing")}
+                      </ToneBadge>
+                    )}
+
+                  {inDesktop && desktopHarnesses.length > 0 && !isMultiAiRoomMode && (
+                    <TonePopover
+                      open={execPickerOpen}
+                      onOpenChange={setExecPickerOpen}
+                      side="top"
+                      align="start"
+                      showClose
+                      title={t("hub.exec.targetAria")}
+                      locale={toneLocale}
+                      className="w-72 max-w-[calc(100vw-2rem)] p-2.5"
+                      trigger={
+                        <ToneButton
+                          variant={execTarget === "cloud" ? "ghost" : "secondary"}
+                          size="xs"
+                          className="tone-touch-target max-w-[220px] shrink-0 whitespace-nowrap"
+                          aria-label={t("hub.exec.targetAria")}
+                        >
+                          {execTarget === "cloud" ? (
+                            <>
+                              <Cloud
+                                aria-hidden="true"
+                                className="h-3.5 w-3.5 shrink-0"
+                                strokeWidth={TONE_ICON_STROKE}
+                                absoluteStrokeWidth
+                              />
+                              <span>{t("hub.exec.cloud")}</span>
+                            </>
+                          ) : (
+                            <>
+                              <Laptop
+                                aria-hidden="true"
+                                className="h-3.5 w-3.5 shrink-0"
+                                strokeWidth={TONE_ICON_STROKE}
+                                absoluteStrokeWidth
+                              />
+                              <span className="truncate">
+                                {t("hub.exec.localPrefix")} · {execTarget.slice("local:".length)}
+                                {selectedWorkDir
+                                  ? ` · ${formatDesktopPathTail(selectedWorkDir)}`
+                                  : ""}
+                              </span>
+                            </>
+                          )}
+                        </ToneButton>
+                      }
+                    >
+                      <div className="space-y-2">
+                        <div className="space-y-0.5">
+                          <ToneButton
+                            variant={execTarget === "cloud" ? "secondary" : "ghost"}
+                            size="sm"
+                            onClick={() => {
+                              setExecTarget("cloud");
+                              setExecPickerOpen(false);
+                            }}
+                            className="w-full justify-between px-2 font-normal"
+                          >
+                            <span className="inline-flex items-center gap-2">
+                              <Cloud
+                                aria-hidden="true"
+                                className="h-3.5 w-3.5 text-[var(--tone-ink-muted)]"
+                                strokeWidth={TONE_ICON_STROKE}
+                                absoluteStrokeWidth
+                              />
+                              <span>{t("hub.exec.cloud")}</span>
+                            </span>
+                            {execTarget === "cloud" && (
+                              <Check
+                                aria-hidden="true"
+                                className="h-3.5 w-3.5 text-[var(--tone-accent)]"
+                                strokeWidth={TONE_ICON_STROKE}
+                                absoluteStrokeWidth
+                              />
+                            )}
+                          </ToneButton>
+                          {desktopHarnesses.map((agent) => {
+                            const val = `local:${agent.id}`;
+                            const active = execTarget === val;
+                            return (
+                              <ToneButton
+                                key={agent.id}
+                                variant={active ? "secondary" : "ghost"}
+                                size="sm"
+                                onClick={() => setExecTarget(val)}
+                                className="w-full justify-between px-2 font-normal"
+                              >
+                                <span className="inline-flex min-w-0 items-center gap-2">
+                                  <Laptop
+                                    aria-hidden="true"
+                                    className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
+                                    strokeWidth={TONE_ICON_STROKE}
+                                    absoluteStrokeWidth
+                                  />
+                                  <span className="truncate">
+                                    {t("hub.exec.localPrefix")} · {agent.id}
+                                  </span>
+                                </span>
+                                {active && (
+                                  <Check
+                                    aria-hidden="true"
+                                    className="h-3.5 w-3.5 shrink-0 text-[var(--tone-accent)]"
+                                    strokeWidth={TONE_ICON_STROKE}
+                                    absoluteStrokeWidth
+                                  />
+                                )}
+                              </ToneButton>
+                            );
+                          })}
+                        </div>
+
+                        {execTarget.startsWith("local:") && (
+                          <div className="space-y-1 border-t border-[var(--tone-border-subtle)] pt-2">
+                            <div className="flex items-center justify-between px-1">
+                              <span className="text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-muted)]">
+                                {t("hub.exec.workDir")}
+                              </span>
+                              <ToneButton
+                                variant="ghost"
+                                size="xs"
+                                onClick={() => void handleAddDesktopWorkDir()}
+                              >
+                                <FolderPlus
+                                  aria-hidden="true"
+                                  className="h-3.5 w-3.5"
+                                  strokeWidth={TONE_ICON_STROKE}
+                                  absoluteStrokeWidth
+                                />
+                                {t("hub.exec.pickFolder")}
+                              </ToneButton>
+                            </div>
+                            <div className="tone-scrollbar max-h-32 space-y-0.5 overflow-y-auto">
+                              {desktopAllowedRoots.map((root) => (
+                                <ToneButton
+                                  key={root}
+                                  variant={selectedWorkDir === root ? "secondary" : "ghost"}
+                                  size="xs"
+                                  onClick={() => {
+                                    setSelectedWorkDir(root);
+                                    setExecPickerOpen(false);
+                                  }}
+                                  title={root}
+                                  className="w-full justify-between gap-2 px-2 font-mono font-normal"
+                                >
+                                  <span className="inline-flex min-w-0 items-center gap-1.5">
+                                    <Folder
+                                      aria-hidden="true"
+                                      className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
+                                      strokeWidth={TONE_ICON_STROKE}
+                                      absoluteStrokeWidth
+                                    />
+                                    <span className="truncate">{formatDesktopPathTail(root)}</span>
+                                  </span>
+                                  {selectedWorkDir === root && (
+                                    <Check
+                                      aria-hidden="true"
+                                      className="h-3 w-3 shrink-0 text-[var(--tone-accent)]"
+                                      strokeWidth={TONE_ICON_STROKE}
+                                      absoluteStrokeWidth
+                                    />
+                                  )}
+                                </ToneButton>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </TonePopover>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  {isMultiAiRoomMode && (
+                    <span className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                      {t("hub.room.modelDrivenHint")}
+                    </span>
+                  )}
+                  {uploadingAttachment && (
+                    <span className="inline-flex items-center gap-1 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                      <ToneSpinner size="xs" role="presentation" aria-hidden="true" />
+                      <span>{t("hub.uploadingAttachment")}</span>
+                    </span>
+                  )}
+                  {isRunning && prompt.trim().length > 0 && (
+                    <ToneButton variant="destructive" size="xs" onClick={() => void handleAbort()}>
+                      <Square
+                        aria-hidden="true"
+                        className="h-3 w-3 fill-current"
+                        strokeWidth={TONE_ICON_STROKE}
+                        absoluteStrokeWidth
+                      />
+                      {activeChat?.isRoom || isMultiAiRoomTurn
+                        ? t("hub.room.stopRoom")
+                        : t("hub.stop")}
+                    </ToneButton>
+                  )}
+                  <span className="hidden text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)] xl:inline">
+                    {isMultiAiRoomTurn
+                      ? t("hub.room.sendTurn")
+                      : isRunning
+                        ? t("hub.steer")
+                        : t("hub.sendHint")}
+                  </span>
+                </div>
+              </div>
+
+              <input
+                ref={attachmentInputRef}
+                type="file"
+                className="hidden"
+                aria-label={t("hub.uploadAttachment")}
+                onChange={(e) => void handleUploadAttachmentFiles(e.target.files)}
+              />
+
+              <TonePromptComposer
+                value={prompt}
+                onChange={handlePromptChange}
+                onSubmit={() => void handleSubmit()}
+                onStop={() => void handleAbort()}
+                streaming={submitting || (Boolean(isRunning) && prompt.trim().length === 0)}
+                placeholder={t("hub.promptPlaceholder")}
+                mentions={selectedMentions}
+                onRemoveMention={(id) =>
+                  setSelectedMentions((prev) => prev.filter((item) => item.id !== id))
+                }
+                attachments={composerAttachments}
+                onAddAttachment={() => attachmentInputRef.current?.click()}
+                onRemoveAttachment={(id) =>
+                  setComposerAttachments((prev) => prev.filter((item) => item.id !== id))
+                }
+                slashCommands={slashCommands}
+                onSelectSlashCommand={(cmd) => {
+                  if (cmd.id === "execute" || cmd.id === "plan" || cmd.id === "deep_plan") {
+                    setTaskMode(cmd.id);
+                  }
+                }}
+                mentionCandidates={mentionCandidates}
+                onSelectMention={(mention) => insertFileReferenceByPath(mention.id)}
+                models={isMultiAiRoomMode ? undefined : modelOptions}
+                model={isMultiAiRoomMode ? undefined : activeModelValue}
+                onModelChange={
+                  isMultiAiRoomMode
+                    ? undefined
+                    : (val) => {
+                        setSelectedModel(val);
+                        setModelExplicitlySelected(true);
+                      }
+                }
+                contextPercent={contextPercent}
+                locale={toneLocale}
+                className={
+                  toneLocale === "zh"
+                    ? "[&_span[title^='上下文']>span:last-child]:before:content-['上下文_']"
+                    : "[&_span[title^='Context']>span:last-child]:before:content-['Context_']"
+                }
+              />
+            </div>
+          </div>
+        </section>
+      </div>
+
+      {/* Delete Conversation Confirm (Irreversible with clear consequence) */}
+      <ToneConfirmDialog
+        open={Boolean(deletingItem)}
+        onClose={() => {
+          if (!deletingConv) setDeletingItem(null);
+        }}
+        onConfirm={() => void handleConfirmDelete()}
+        loading={deletingConv}
+        destructive
+        title={t("hub.deleteConversation")}
+        message={
+          deletingItem
+            ? `${t("hub.deleteConfirm", { title: deletingItem.title })} ${
+                toneLocale === "zh"
+                  ? "删除后该对话及其全部消息记录将被永久清除，无法恢复。"
+                  : "This permanently deletes the conversation and all its messages and cannot be undone."
+              }`
+            : ""
+        }
+        confirmLabel={t("hub.deleteConversation")}
+        cancelLabel={t("common.cancel")}
+        locale={toneLocale}
+      />
+
+      {/* Import Historical Chat Dialog */}
+      <ToneDialog
+        open={importOpen}
+        onClose={() => {
+          if (!importingChat) setImportOpen(false);
+        }}
+        closeDisabled={importingChat}
+        title={t("hub.importDialog.title")}
+        maxWidth="lg"
+        locale={toneLocale}
+        footer={
+          <>
+            <ToneButton
+              variant="secondary"
+              size="sm"
+              disabled={importingChat}
+              onClick={() => setImportOpen(false)}
+            >
+              {t("common.cancel")}
+            </ToneButton>
+            <ToneButton
+              variant="primary"
+              size="sm"
+              loading={importingChat}
+              onClick={() => void handleImportHistory()}
+            >
+              {t("hub.importDialog.submit")}
+            </ToneButton>
+          </>
+        }
+      >
+        <div className="space-y-4">
+          {importError && <ToneAlert tone="destructive">{importError}</ToneAlert>}
+
+          <div className="grid gap-4 sm:grid-cols-2">
+            <ToneField htmlFor="import-format" label={t("hub.importDialog.format")}>
+              <ToneSelect
+                id="import-format"
+                value={importFormat}
+                onValueChange={(v) => setImportFormat(v as ChatImportFormat)}
+                options={importFormatOptions}
+                aria-label={t("hub.importDialog.format")}
+              />
+            </ToneField>
+
+            <ToneField htmlFor="import-title" label={t("hub.importDialog.convTitle")} required>
+              <ToneInput
+                id="import-title"
+                value={importTitle}
+                onChange={(e) => {
+                  setImportTitle(e.target.value);
+                  if (importError) setImportError(null);
+                }}
+                onKeyDown={(e) => {
+                  if (isImeComposing(e)) return;
+                  if (
+                    e.key === "Enter" &&
+                    importTitle.trim() &&
+                    importRawText.trim() &&
+                    !importingChat
+                  ) {
+                    e.preventDefault();
+                    void handleImportHistory();
+                  }
+                }}
+                placeholder={t("hub.importDialog.convTitlePlaceholder")}
+              />
+            </ToneField>
+          </div>
+
+          <ToneFileDropzone
+            files={importUploadFiles}
+            multiple={false}
+            accept=".txt,.json,text/plain,application/json"
+            disabled={importingChat}
+            locale={toneLocale}
+            hint="TXT · JSON"
+            onFilesSelected={(selected) => void handleSelectImportFiles(selected)}
+            onRemoveFile={(id) => {
+              setImportUploadFiles((prev) => prev.filter((f) => f.id !== id));
+            }}
+          />
+
+          <ToneField htmlFor="import-raw" label={t("hub.importDialog.rawText")} required>
+            <ToneTextarea
+              id="import-raw"
+              rows={7}
+              value={importRawText}
+              onChange={(e) => {
+                setImportRawText(e.target.value);
+                if (importError) setImportError(null);
+              }}
+              onKeyDown={(e) => {
+                if (isImeComposing(e)) return;
+                if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                  e.preventDefault();
+                  void handleImportHistory();
+                }
+              }}
+              placeholder={t("hub.importDialog.rawTextPlaceholder")}
+              className="font-mono"
+            />
+          </ToneField>
+        </div>
+      </ToneDialog>
+
+      {/* Delete Agent Profile Confirm (Irreversible with clear consequence) */}
+      <ToneConfirmDialog
+        open={Boolean(deletingProfile)}
+        onClose={() => {
+          if (!deletingProf) setDeletingProfile(null);
+        }}
+        onConfirm={() => void handleConfirmDeleteProfile()}
+        loading={deletingProf}
+        destructive
+        title={t("hub.room.deleteProfile")}
+        message={
+          deletingProfile
+            ? `${t("hub.room.deleteProfileConfirm", { name: deletingProfile.name })} ${
+                toneLocale === "zh"
+                  ? "删除后该角色配置将被永久移除且无法恢复，历史群聊消息仍会保留。"
+                  : "This permanently removes the agent profile and cannot be undone; past messages remain intact."
+              }`
+            : ""
+        }
+        confirmLabel={t("common.delete")}
+        cancelLabel={t("common.cancel")}
+        locale={toneLocale}
+      />
+
+      {/* New / Edit AI Employee Profile Dialog */}
+      <ToneDialog
+        open={profileOpen}
+        onClose={() => {
+          if (!creatingProfile) {
+            setProfileOpen(false);
+            setEditingProfileId(null);
+          }
+        }}
+        closeDisabled={creatingProfile}
+        title={editingProfileId ? t("hub.room.editProfile") : t("hub.profileDialog.title")}
+        maxWidth="md"
+        locale={toneLocale}
+        footer={
+          <>
+            <ToneButton
+              variant="secondary"
+              size="sm"
+              disabled={creatingProfile}
+              onClick={() => {
+                setProfileOpen(false);
+                setEditingProfileId(null);
+              }}
+            >
+              {t("common.cancel")}
+            </ToneButton>
+            <ToneButton
+              variant="primary"
+              size="sm"
+              loading={creatingProfile}
+              onClick={() => void handleSaveProfile()}
+            >
+              {editingProfileId ? t("common.save") : t("common.create")}
+            </ToneButton>
+          </>
+        }
+      >
+        <div className="space-y-4">
+          {profileError && <ToneAlert tone="destructive">{profileError}</ToneAlert>}
+
+          <div className="grid gap-4 sm:grid-cols-2">
+            <ToneField htmlFor="prof-slug" label={t("hub.profileDialog.slug")} required>
+              <ToneInput
+                id="prof-slug"
+                value={profSlug}
+                disabled={Boolean(editingProfileId)}
+                onChange={(e) => {
+                  setProfSlug(e.target.value);
+                  if (profileError) setProfileError(null);
+                }}
+                onKeyDown={(e) => {
+                  if (isImeComposing(e)) return;
+                  if (e.key === "Enter" && !creatingProfile) {
+                    e.preventDefault();
+                    void handleSaveProfile();
+                  }
+                }}
+                placeholder={t("hub.profileDialog.slugPlaceholder")}
+                className="font-mono"
+              />
+            </ToneField>
+
+            <ToneField htmlFor="prof-name" label={t("hub.profileDialog.name")} required>
+              <ToneInput
+                id="prof-name"
+                value={profName}
+                onChange={(e) => {
+                  setProfName(e.target.value);
+                  if (profileError) setProfileError(null);
+                }}
+                onKeyDown={(e) => {
+                  if (isImeComposing(e)) return;
+                  if (e.key === "Enter" && !creatingProfile) {
+                    e.preventDefault();
+                    void handleSaveProfile();
+                  }
+                }}
+                placeholder={t("hub.profileDialog.namePlaceholder")}
+              />
+            </ToneField>
+          </div>
+
+          <div className="grid gap-4 sm:grid-cols-2">
+            <ToneField htmlFor="prof-kind" label={t("hub.profileDialog.kind")}>
+              <ToneSelect
+                id="prof-kind"
+                value={profKind}
+                onValueChange={(v) => setProfKind(v as AgentProfileKind)}
+                options={profileKindOptions}
+                aria-label={t("hub.profileDialog.kind")}
+              />
+            </ToneField>
+
+            <ToneField htmlFor="prof-alias" label={t("hub.profileDialog.modelAlias")}>
+              <ToneInput
+                id="prof-alias"
+                value={profModelAlias}
+                onChange={(e) => setProfModelAlias(e.target.value)}
+                onKeyDown={(e) => {
+                  if (isImeComposing(e)) return;
+                  if (e.key === "Enter" && !creatingProfile) {
+                    e.preventDefault();
+                    void handleSaveProfile();
+                  }
+                }}
+                placeholder="default"
+                className="font-mono"
+              />
+            </ToneField>
+          </div>
+
+          <ToneField
+            htmlFor="prof-persona"
+            label={t("hub.profileDialog.persona")}
+            optionalLabel={t("common.optional")}
+          >
+            <ToneTextarea
+              id="prof-persona"
+              rows={3}
+              value={profPersona}
+              onChange={(e) => setProfPersona(e.target.value)}
+              onKeyDown={(e) => {
+                if (isImeComposing(e)) return;
+                if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !creatingProfile) {
+                  e.preventDefault();
+                  void handleSaveProfile();
+                }
+              }}
+              placeholder={t("hub.profileDialog.personaPlaceholder")}
+            />
+          </ToneField>
+        </div>
+      </ToneDialog>
+
+      {/* Desktop Local Harness Permission Request Dialog */}
+      <ToneDialog
+        open={Boolean(pendingLocalPermission)}
+        onClose={() => {
+          if (!respondingPermission) void handleRespondLocalPermission("deny");
+        }}
+        closeDisabled={respondingPermission}
+        title={pendingLocalPermission?.permissionTitle || t("hub.exec.permissionTitle")}
+        maxWidth="md"
+        locale={toneLocale}
+        footer={
+          <>
+            <ToneButton
+              variant="secondary"
+              size="sm"
+              disabled={respondingPermission}
+              onClick={() => void handleRespondLocalPermission("deny")}
+            >
+              {t("hub.exec.permissionDeny")}
+            </ToneButton>
+            <ToneButton
+              variant="secondary"
+              size="sm"
+              disabled={respondingPermission}
+              onClick={() => void handleRespondLocalPermission("allow_once")}
+            >
+              {t("hub.exec.permissionAllowOnce")}
+            </ToneButton>
+            <ToneButton
+              variant="primary"
+              size="sm"
+              loading={respondingPermission}
+              onClick={() => void handleRespondLocalPermission("allow_always")}
+            >
+              {t("hub.exec.permissionAllowSession")}
+            </ToneButton>
+          </>
+        }
+      >
+        <div className="space-y-2.5 text-[length:var(--tone-text-caption)] text-[var(--tone-ink-secondary)]">
+          {pendingLocalPermission?.permissionDetail && (
+            <p>{pendingLocalPermission.permissionDetail}</p>
+          )}
+          {pendingLocalPermission?.payload !== undefined && (
+            <pre className="tone-scrollbar max-h-48 overflow-auto rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3 font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink)]">
+              {typeof pendingLocalPermission.payload === "string"
+                ? pendingLocalPermission.payload
+                : JSON.stringify(pendingLocalPermission.payload, null, 2)}
+            </pre>
+          )}
+        </div>
+      </ToneDialog>
+    </div>
+  );
+}
+
+function applyStreamEvent(
+  messages: MessageView[],
+  type: string,
+  data: Record<string, unknown>,
+): MessageView[] {
+  const next: MessageView[] = messages.map((m) => ({
+    ...m,
+    tool_calls: m.tool_calls ? [...m.tool_calls] : [],
+  }));
+
+  const ensureAssistant = (msgId?: string): MessageView => {
+    const last = next[next.length - 1];
+    if (last && last.role === "assistant" && (!msgId || last.id === msgId)) {
+      return last;
+    }
+    const created: MessageView = {
+      id: msgId || crypto.randomUUID(),
+      role: "assistant",
+      content: "",
+      thinking: "",
+      tool_calls: [],
+      status: "streaming",
+      created_at: new Date().toISOString(),
+    };
+    next.push(created);
+    return created;
+  };
+
+  switch (type) {
+    case "user_message": {
+      const msg = data as unknown as MessageView;
+      if (!next.some((m) => m.id === msg.id)) {
+        next.push(msg);
+      }
+      return next;
+    }
+    case "message.created":
+    case "message_created":
+    case "message_appended": {
+      const normalized = normalizeConversationMessage(data as unknown as ConversationMessage);
+      if (next.some((m) => m.id === normalized.id)) {
+        return next;
+      }
+      if (normalized.role === "assistant") {
+        // Replace trailing optimistic streaming assistant bubble in place (zero duplicate flash!)
+        let streamingIdx = -1;
+        for (let i = next.length - 1; i >= 0; i -= 1) {
+          if (next[i].role === "assistant" && next[i].status === "streaming") {
+            streamingIdx = i;
+            break;
+          }
+        }
+        if (streamingIdx >= 0) {
+          const prevStreaming = next[streamingIdx];
+          next[streamingIdx] = {
+            ...normalized,
+            thinking: normalized.thinking || prevStreaming.thinking,
+            tool_calls:
+              normalized.tool_calls && normalized.tool_calls.length > 0
+                ? normalized.tool_calls
+                : prevStreaming.tool_calls,
+            status: normalized.status || "done",
+          };
+          return next;
+        }
+      } else if (normalized.role === "user") {
+        // Deduplicate optimistic local-* user message
+        const localIdx = next.findIndex(
+          (m) => m.role === "user" && m.id.startsWith("local-") && m.content === normalized.content,
+        );
+        if (localIdx >= 0) {
+          next[localIdx] = normalized;
+          return next;
+        }
+      }
+      next.push(normalized);
+      return next;
+    }
+    case "assistant_start":
+    case "run.started":
+    case "run_started":
+      ensureAssistant(typeof data.message_id === "string" ? data.message_id : undefined);
+      return next;
+    case "thinking_delta": {
+      const target = ensureAssistant(
+        typeof data.message_id === "string" ? data.message_id : undefined,
+      );
+      target.thinking = (target.thinking ?? "") + String(data.delta ?? "");
+      return next;
+    }
+    case "text_delta":
+    case "delta": {
+      const target = ensureAssistant(
+        typeof data.message_id === "string" ? data.message_id : undefined,
+      );
+      target.content += String(data.delta ?? data.text ?? "");
+      return next;
+    }
+    case "tool_start": {
+      const target = ensureAssistant(
+        typeof data.message_id === "string" ? data.message_id : undefined,
+      );
+      const tcId = String(data.tool_call_id ?? "");
+      if (!target.tool_calls?.some((t) => t.tool_call_id === tcId)) {
+        target.tool_calls = [
+          ...(target.tool_calls ?? []),
+          {
+            tool_call_id: tcId,
+            tool_name: String(data.tool_name ?? "tool"),
+            args: data.args ?? data.payload,
+            status: "running",
+          },
+        ];
+      }
+      return next;
+    }
+    case "tool_end": {
+      const target = ensureAssistant(
+        typeof data.message_id === "string" ? data.message_id : undefined,
+      );
+      const tcId = String(data.tool_call_id ?? "");
+      const payload =
+        data.payload && typeof data.payload === "object"
+          ? (data.payload as Record<string, unknown>)
+          : data;
+      const isErr = Boolean(data.is_error ?? payload.is_error ?? payload.error);
+      const result =
+        data.result !== undefined
+          ? data.result
+          : payload.result !== undefined
+            ? payload.result
+            : data.payload;
+      const durationMs =
+        typeof data.duration_ms === "number"
+          ? data.duration_ms
+          : typeof payload.duration_ms === "number"
+            ? payload.duration_ms
+            : undefined;
+      target.tool_calls = (target.tool_calls ?? []).map((t) =>
+        t.tool_call_id === tcId
+          ? {
+              ...t,
+              status: isErr ? "error" : "done",
+              result,
+              duration_ms: durationMs ?? t.duration_ms,
+            }
+          : t,
+      );
+      return next;
+    }
+    case "assistant_end":
+    case "run.completed":
+    case "run_completed":
+    case "run.aborted":
+    case "run_aborted":
+    case "kill_switch": {
+      const target = ensureAssistant(
+        typeof data.message_id === "string" ? data.message_id : undefined,
+      );
+      target.status =
+        type === "run.aborted" || type === "run_aborted" || type === "kill_switch"
+          ? "aborted"
+          : typeof data.status === "string"
+            ? (data.status as MessageView["status"])
+            : "done";
+      if (typeof data.error === "string" && data.error) {
+        target.error = data.error;
+      }
+      return next;
+    }
+    case "error":
+    case "run.failed":
+    case "run_failed": {
+      const target = ensureAssistant();
+      target.status = "error";
+      target.error = String(data.message ?? data.error ?? "Execution error");
+      return next;
+    }
+    default:
+      return next;
+  }
+}

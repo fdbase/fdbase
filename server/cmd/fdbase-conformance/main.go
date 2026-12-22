@@ -1,0 +1,249 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+)
+
+const (
+	// Version identifies the fdbase-conformance CLI release.
+	Version = "1.0.0"
+
+	exitPass = 0
+	exitFail = 1
+)
+
+type cliEnv struct {
+	stdout     io.Writer
+	stderr     io.Writer
+	httpClient *http.Client
+}
+
+func main() {
+	env := cliEnv{
+		stdout: os.Stdout,
+		stderr: os.Stderr,
+	}
+	os.Exit(run(context.Background(), os.Args[1:], env))
+}
+
+func run(ctx context.Context, args []string, env cliEnv) int {
+	if env.stdout == nil {
+		env.stdout = os.Stdout
+	}
+	if env.stderr == nil {
+		env.stderr = os.Stderr
+	}
+
+	// Support global flags before subcommand (e.g., --json host --url ...).
+	globalJSON := false
+	for len(args) > 0 && strings.HasPrefix(args[0], "-") {
+		switch args[0] {
+		case "-h", "--help":
+			printUsage(env.stdout)
+			return exitPass
+		case "-v", "--version":
+			fmt.Fprintf(env.stdout, "fdbase-conformance %s\n", Version)
+			return exitPass
+		case "--json":
+			globalJSON = true
+			args = args[1:]
+		default:
+			fmt.Fprintf(env.stderr, "error: unknown global flag %q\n\n", args[0])
+			printUsage(env.stderr)
+			return exitFail
+		}
+	}
+
+	if len(args) == 0 {
+		printUsage(env.stderr)
+		return exitFail
+	}
+
+	subcmd := args[0]
+	subArgs := args[1:]
+
+	switch subcmd {
+	case "help", "-h", "--help":
+		printUsage(env.stdout)
+		return exitPass
+	case "version":
+		fmt.Fprintf(env.stdout, "fdbase-conformance %s\n", Version)
+		return exitPass
+	case "host":
+		return runHostCommand(ctx, subArgs, globalJSON, env)
+	case "manifest":
+		return runManifestCommand(subArgs, globalJSON, env)
+	default:
+		fmt.Fprintf(env.stderr, "error: unknown subcommand %q\n\n", subcmd)
+		printUsage(env.stderr)
+		return exitFail
+	}
+}
+
+func runHostCommand(ctx context.Context, args []string, globalJSON bool, env cliEnv) int {
+	fs := flag.NewFlagSet("host", flag.ContinueOnError)
+	fs.SetOutput(env.stderr)
+
+	var (
+		rawURL        string
+		token         string
+		cookie        string
+		timeout       time.Duration
+		minExtensions int
+		jsonOut       bool
+	)
+	fs.StringVar(&rawURL, "url", "", "Target FDBase host base URL (e.g. http://127.0.0.1:8080)")
+	fs.StringVar(&token, "token", "", "Bearer API token (fdb_...) for authenticated checks")
+	fs.StringVar(&cookie, "cookie", "", "Session cookie header or fdbase_session token value")
+	fs.DurationVar(&timeout, "timeout", 15*time.Second, "HTTP request timeout")
+	fs.IntVar(&minExtensions, "min-extensions", 1, "Minimum number of valid registered extensions expected on /api/v1/extensions")
+	fs.BoolVar(&jsonOut, "json", globalJSON, "Emit machine-readable JSON conformance report")
+
+	normalizedArgs := reorderFlagsFirst(args, map[string]bool{
+		"--url": true, "-url": true,
+		"--token": true, "-token": true,
+		"--cookie": true, "-cookie": true,
+		"--timeout": true, "-timeout": true,
+		"--min-extensions": true, "-min-extensions": true,
+	})
+	if err := fs.Parse(normalizedArgs); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return exitPass
+		}
+		return exitFail
+	}
+	if globalJSON {
+		jsonOut = true
+	}
+
+	if rawURL == "" && fs.NArg() > 0 {
+		rawURL = fs.Arg(0)
+	}
+	baseURL, err := validateBaseURL(rawURL)
+	if err != nil {
+		fmt.Fprintf(env.stderr, "error: %v\n", err)
+		return exitFail
+	}
+
+	rep := runHostSuite(ctx, hostConfig{
+		BaseURL:       baseURL,
+		Token:         token,
+		Cookie:        cookie,
+		Timeout:       timeout,
+		MinExtensions: minExtensions,
+		HTTPClient:    env.httpClient,
+	})
+
+	if jsonOut {
+		if err := writeReportJSON(env.stdout, rep); err != nil {
+			fmt.Fprintf(env.stderr, "error: encode json report: %v\n", err)
+			return exitFail
+		}
+	} else {
+		writeReportTable(env.stdout, rep)
+	}
+
+	if rep.Passed {
+		return exitPass
+	}
+	return exitFail
+}
+
+func runManifestCommand(args []string, globalJSON bool, env cliEnv) int {
+	fs := flag.NewFlagSet("manifest", flag.ContinueOnError)
+	fs.SetOutput(env.stderr)
+
+	var jsonOut bool
+	fs.BoolVar(&jsonOut, "json", globalJSON, "Emit machine-readable JSON certification report")
+
+	normalizedArgs := reorderFlagsFirst(args, nil)
+	if err := fs.Parse(normalizedArgs); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return exitPass
+		}
+		return exitFail
+	}
+	if globalJSON {
+		jsonOut = true
+	}
+
+	if fs.NArg() != 1 {
+		fmt.Fprintln(env.stderr, "error: manifest requires exactly one path argument: fdbase-conformance manifest <path/to/fdbase-extension.json>")
+		return exitFail
+	}
+
+	rep := runManifestFileSuite(fs.Arg(0))
+	if jsonOut {
+		if err := writeReportJSON(env.stdout, rep); err != nil {
+			fmt.Fprintf(env.stderr, "error: encode json report: %v\n", err)
+			return exitFail
+		}
+	} else {
+		writeReportTable(env.stdout, rep)
+	}
+
+	if rep.Passed {
+		return exitPass
+	}
+	return exitFail
+}
+
+// reorderFlagsFirst moves flags before positional arguments so callers can pass
+// `--json` either before or after positional args (e.g., `manifest ext.json --json`).
+func reorderFlagsFirst(args []string, valueFlags map[string]bool) []string {
+	var flags, positional []string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			positional = append(positional, args[i+1:]...)
+			break
+		}
+		if strings.HasPrefix(arg, "-") && arg != "-" {
+			flags = append(flags, arg)
+			if !strings.Contains(arg, "=") && valueFlags[arg] && i+1 < len(args) {
+				i++
+				flags = append(flags, args[i])
+			}
+			continue
+		}
+		positional = append(positional, arg)
+	}
+	return append(flags, positional...)
+}
+
+func printUsage(w io.Writer) {
+	fmt.Fprint(w, `fdbase-conformance — FDBase Open Standard Automated Conformance Suite
+
+Usage:
+  fdbase-conformance host --url <baseURL> [--token <api_token>] [--cookie <cookie>] [--min-extensions <n>] [--timeout 15s] [--json]
+  fdbase-conformance manifest <path/to/fdbase-extension.json> [--json]
+  fdbase-conformance version
+
+Suites:
+  host       Verify an FDBase distribution for "FDBase Compatible" certification:
+               1. Probes & Prometheus /metrics (/api/v1/healthz, /api/v1/readyz, /metrics)
+               2. OpenAPI 3.1 contract (/openapi.json with core paths)
+               3. Zero-FOUC bilingual white-label contract (/api/v1/brand & GET /)
+               4. Cold-start setup & auth boundary (/api/v1/setup/status & /api/v1/auth/me)
+               5. Open extension registry (/api/v1/extensions via extsdk.Manifest.Validate)
+               6. Local protocol invariants (fdb:// URI, AbstractCardIR <=32B token, CloudEvents v1.0)
+
+  manifest   Verify an extension manifest for "Works with FDBase" certification (Gold / Silver / Fail):
+               - schemaVersion ("fdbase.ext/v1"), extsdk.ParseManifest + Validate()
+               - 8 orthogonal slots contract, fdb:// URI pattern safety
+               - License & runtime tier boundary, channel <=32B callback token limit
+               - Gold criteria: bilingual i18n, least-privilege permissions, x-secret hygiene
+
+Exit Codes:
+  0  All required conformance checks passed
+  1  One or more required checks failed (or invalid CLI invocation)
+`)
+}

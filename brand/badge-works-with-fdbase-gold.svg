@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 278 44" fill="none">
+  <rect x="0.75" y="0.75" width="276.5" height="42.5" rx="10" fill="#141416" stroke="#2C2C30" stroke-width="1.5"/>
+  <g transform="translate(11 9) scale(0.08125) translate(-96 -96)">
+    <path d="M 218 386 L 164 386 C 143.01 386 126 368.99 126 348 L 126 164 C 126 143.01 143.01 126 164 126 L 348 126 C 368.99 126 386 143.01 386 164 L 386 218" stroke="#FAFAFA" stroke-width="44" stroke-linecap="round"/>
+    <path d="M 268 352 A 84 84 0 0 1 352 268 L 406 268 L 406 352 C 406 381.82 381.82 406 352 406 L 268 406 Z" fill="#FAFAFA"/>
+  </g>
+  <text x="46" y="27" fill="#A1A1AA" font-family="'Inter', -apple-system, BlinkMacSystemFont, sans-serif" font-size="14" font-weight="450">Works with</text>
+  <text x="125" y="27" fill="#FAFAFA" font-family="'Inter', -apple-system, BlinkMacSystemFont, sans-serif" font-size="14.5" font-weight="650" letter-spacing="-0.015em">FDBase</text>
+  <rect x="206" y="11" width="58" height="22" rx="6" fill="#FAFAFA"/>
+  <text x="235" y="26" text-anchor="middle" fill="#111113" font-family="'IBM Plex Mono', Menlo, monospace" font-size="11" font-weight="700" letter-spacing="0.06em">GOLD</text>
+</svg>

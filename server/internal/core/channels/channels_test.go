@@ -1,0 +1,768 @@
+package channels
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/realchendahuang/fdbase/server/internal/ext/bridge"
+	platformcrypto "github.com/realchendahuang/fdbase/server/internal/platform/crypto"
+	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
+	"github.com/realchendahuang/fdbase/server/internal/storage"
+	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+)
+
+type pgChannelFixture struct {
+	pool  *pgxpool.Pool
+	vault *platformcrypto.Vault
+	store *Store
+	orgID string
+}
+
+func openPGChannelFixture(t *testing.T) pgChannelFixture {
+	t.Helper()
+	dsn := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	if dsn == "" {
+		t.Skip("DATABASE_URL not set; skipping PostgreSQL 17 channel integration test")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatalf("pgxpool.New failed: %v", err)
+	}
+	t.Cleanup(pool.Close)
+
+	if err := pool.Ping(ctx); err != nil {
+		t.Fatalf("postgres ping failed: %v", err)
+	}
+	if err := storage.Migrate(ctx, pool); err != nil {
+		t.Fatalf("storage.Migrate failed: %v", err)
+	}
+
+	vault, err := platformcrypto.NewVault(platformcrypto.VaultConfig{
+		MasterKey:  strings.Repeat("ab", 32),
+		DisableEnv: true,
+	})
+	if err != nil {
+		t.Fatalf("NewVault failed: %v", err)
+	}
+
+	suffix := strings.ReplaceAll(uuid.NewString(), "-", "")[:10]
+	var orgID string
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO organizations (slug, name, mode, base_currency, default_locale, default_timezone)
+		VALUES ($1, $2, 'enterprise', 'USD', 'en', 'UTC')
+		RETURNING id::text
+	`, "ch-test-org-"+suffix, "Channels Test Org "+suffix).Scan(&orgID); err != nil {
+		t.Fatalf("seed test org: %v", err)
+	}
+	t.Cleanup(func() {
+		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cleanCancel()
+		_, _ = pool.Exec(cleanCtx, `DELETE FROM organizations WHERE id = $1::uuid`, orgID)
+	})
+
+	return pgChannelFixture{
+		pool:  pool,
+		vault: vault,
+		store: NewStore(pool, vault),
+		orgID: orgID,
+	}
+}
+
+func TestPGStore_CRUD_RowAADEncryption_Masking_AndRiskAckEnforcement(t *testing.T) {
+	fx := openPGChannelFixture(t)
+	ctx := context.Background()
+
+	// 1. Creating an unofficial_bridge plugin WITHOUT risk_ack=true MUST fail with ErrRiskAckRequired.
+	_, err := fx.store.Create(ctx, CreateChannelInput{
+		OrgID:         fx.orgID,
+		Kind:          KindExternalPlugin,
+		Driver:        DriverPlugin,
+		Transport:     TransportReverseWS,
+		Slug:          "wx-unofficial-bridge",
+		Name:          "Community Unofficial Bridge",
+		RiskLevel:     RiskUnofficialBridge,
+		RiskAck:       false,
+		WebhookSecret: "secret-should-not-save",
+		Enabled:       true,
+	})
+	if !errors.Is(err, ErrRiskAckRequired) {
+		t.Fatalf("expected ErrRiskAckRequired when creating unofficial_bridge without risk_ack, got %v", err)
+	}
+
+	// 2. Creating an unofficial_bridge plugin WITH risk_ack=true MUST succeed and persist risk_ack_at.
+	unofficial, err := fx.store.Create(ctx, CreateChannelInput{
+		OrgID:         fx.orgID,
+		Kind:          KindExternalPlugin,
+		Driver:        DriverPlugin,
+		Transport:     TransportReverseWS,
+		Slug:          "wx-unofficial-bridge",
+		Name:          "Community Unofficial Bridge",
+		RiskLevel:     RiskUnofficialBridge,
+		RiskAck:       true,
+		Credentials:   map[string]any{"bridge_token": "super-secret-bridge-token-9999"},
+		WebhookSecret: "whsec_unofficial_9876543210",
+		Enabled:       true,
+	})
+	if err != nil {
+		t.Fatalf("create unofficial_bridge with risk_ack=true failed: %v", err)
+	}
+	if unofficial.RiskAckAt == nil {
+		t.Fatal("expected risk_ack_at to be recorded in PostgreSQL")
+	}
+	if !unofficial.HasCredentials || !unofficial.HasWebhookSecret {
+		t.Fatalf("expected masked secret flags true, got %+v", unofficial)
+	}
+
+	// 3. Verify external JSON representation NEVER contains plaintext secrets or raw ciphertext.
+	marshaled, err := json.Marshal(unofficial)
+	if err != nil {
+		t.Fatalf("marshal Channel failed: %v", err)
+	}
+	jsonStr := string(marshaled)
+	for _, leaked := range []string{"super-secret-bridge-token-9999", "whsec_unofficial_9876543210", "enc:v1:"} {
+		if strings.Contains(jsonStr, leaked) {
+			t.Fatalf("external Channel JSON leaked sensitive string %q: %s", leaked, jsonStr)
+		}
+	}
+
+	// 4. Verify raw PostgreSQL columns are AES-256-GCM encrypted with row-level AAD.
+	var rawCredEnc, rawWebhookEnc string
+	if err := fx.pool.QueryRow(ctx, `
+		SELECT credentials_enc, webhook_secret_enc
+		FROM im_channels
+		WHERE id = $1::uuid
+	`, unofficial.ID).Scan(&rawCredEnc, &rawWebhookEnc); err != nil {
+		t.Fatalf("query raw encrypted columns: %v", err)
+	}
+	if !strings.HasPrefix(rawCredEnc, platformcrypto.CiphertextPrefix) || !strings.HasPrefix(rawWebhookEnc, platformcrypto.CiphertextPrefix) {
+		t.Fatalf("expected enc:v1: envelopes in DB, got cred=%q webhook=%q", rawCredEnc, rawWebhookEnc)
+	}
+	// Wrong row ID AAD must fail decryption!
+	if _, err := fx.vault.DecryptSecret(rawCredEnc, platformcrypto.RowAAD("im_channels", uuid.NewString(), "credentials_enc")); err == nil {
+		t.Fatal("expected wrong row ID AAD decryption to fail")
+	}
+	// Correct row ID AAD must succeed via GetSecrets.
+	secrets, err := fx.store.GetSecrets(ctx, fx.orgID, unofficial.ID)
+	if err != nil {
+		t.Fatalf("GetSecrets failed: %v", err)
+	}
+	if secrets.WebhookSecret != "whsec_unofficial_9876543210" {
+		t.Fatalf("decrypted webhook secret mismatch: got %q", secrets.WebhookSecret)
+	}
+	if secrets.Credentials["bridge_token"] != "super-secret-bridge-token-9999" {
+		t.Fatalf("decrypted credentials mismatch: %+v", secrets.Credentials)
+	}
+
+	// 5. Creating official_api builtin channel and attempting to escalate risk_level to unofficial_bridge without risk_ack fails.
+	feishuCh, err := fx.store.Create(ctx, CreateChannelInput{
+		OrgID:       fx.orgID,
+		Kind:        KindOfficialBuiltin,
+		Driver:      DriverFeishuLarkWS,
+		Transport:   TransportBuiltin,
+		Slug:        "feishu-hq",
+		Name:        "Feishu HQ",
+		Credentials: map[string]any{"app_id": "cli_123", "app_secret": "fs_secret_abc"},
+		Enabled:     true,
+	})
+	if err != nil {
+		t.Fatalf("create feishu builtin channel failed: %v", err)
+	}
+	unofficialRisk := RiskUnofficialBridge
+	if _, err := fx.store.Update(ctx, UpdateChannelInput{
+		OrgID:     fx.orgID,
+		ID:        feishuCh.ID,
+		RiskLevel: &unofficialRisk,
+	}); !errors.Is(err, ErrRiskAckRequired) {
+		t.Fatalf("expected ErrRiskAckRequired on update to unofficial_bridge without ack, got %v", err)
+	}
+
+	// 6. List, Update, and Delete checks.
+	newName := "Feishu HQ Updated"
+	updated, err := fx.store.Update(ctx, UpdateChannelInput{
+		OrgID: fx.orgID,
+		ID:    feishuCh.ID,
+		Name:  &newName,
+	})
+	if err != nil || updated.Name != newName {
+		t.Fatalf("update channel failed: ch=%+v err=%v", updated, err)
+	}
+	list, err := fx.store.List(ctx, fx.orgID)
+	if err != nil || len(list) != 2 {
+		t.Fatalf("expected 2 channels in List, got len=%d err=%v", len(list), err)
+	}
+	if err := fx.store.Delete(ctx, fx.orgID, feishuCh.ID); err != nil {
+		t.Fatalf("delete channel failed: %v", err)
+	}
+	if _, err := fx.store.Get(ctx, fx.orgID, feishuCh.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound after delete, got %v", err)
+	}
+}
+
+// --- Builtin Driver Tests (Feishu / WeCom Single-Active Lock / Email / Panic Recovery) ---
+
+type mockFeishuTransport struct {
+	mu           sync.Mutex
+	sentCards    []json.RawMessage
+	patchedCards []json.RawMessage
+	emitCh       chan []byte
+}
+
+func (m *mockFeishuTransport) Connect(ctx context.Context, onRawEvent func(ctx context.Context, raw []byte)) error {
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case raw := <-m.emitCh:
+			onRawEvent(ctx, raw)
+		}
+	}
+}
+
+func (m *mockFeishuTransport) SendInteractiveCard(_ context.Context, _ string, cardJSON json.RawMessage) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.sentCards = append(m.sentCards, cardJSON)
+	return "om_feishu_001", nil
+}
+
+func (m *mockFeishuTransport) PatchInteractiveCard(_ context.Context, _ string, cardJSON json.RawMessage) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.patchedCards = append(m.patchedCards, cardJSON)
+	return nil
+}
+
+type mockWeComTransport struct {
+	mu           sync.Mutex
+	sentCards    []json.RawMessage
+	updatedCards []json.RawMessage
+}
+
+func (m *mockWeComTransport) Connect(ctx context.Context, _ func(ctx context.Context, raw []byte)) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func (m *mockWeComTransport) SendTemplateCard(_ context.Context, _ string, cardJSON json.RawMessage) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.sentCards = append(m.sentCards, cardJSON)
+	return "wc_msg_001", nil
+}
+
+func (m *mockWeComTransport) UpdateTemplateCard(_ context.Context, _ string, cardJSON json.RawMessage) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.updatedCards = append(m.updatedCards, cardJSON)
+	return nil
+}
+
+type mockEmailTransport struct {
+	mu       sync.Mutex
+	unread   [][]byte
+	sentTo   []string
+	sentSubj []string
+	sentText []string
+	sentHTML []string
+}
+
+func (m *mockEmailTransport) FetchUnread(_ context.Context) ([][]byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := m.unread
+	m.unread = nil
+	return out, nil
+}
+
+func (m *mockEmailTransport) SendMail(_ context.Context, to, subject, plainBody, htmlBody string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.sentTo = append(m.sentTo, to)
+	m.sentSubj = append(m.sentSubj, subject)
+	m.sentText = append(m.sentText, plainBody)
+	m.sentHTML = append(m.sentHTML, htmlBody)
+	return "<mail-001@fdbase.local>", nil
+}
+
+type panickingDriver struct{}
+
+func (p panickingDriver) DriverName() string              { return "panicking_test" }
+func (p panickingDriver) Capability() bridge.CardCapability { return bridge.CardCapability{} }
+func (p panickingDriver) Start(_ context.Context, _ func(context.Context, DriverEvent)) error {
+	panic("simulated channel transport crash")
+}
+func (p panickingDriver) Stop(_ context.Context) error { return nil }
+func (p panickingDriver) SendCard(_ context.Context, _ string, _ *extsdk.AbstractCardIR) (string, error) {
+	return "", nil
+}
+func (p panickingDriver) UpdateCard(_ context.Context, _, _ string, _ *extsdk.AbstractCardIR) error {
+	return nil
+}
+func (p panickingDriver) Health() DriverHealth { return DriverHealth{Driver: "panicking_test", State: "stopped"} }
+
+func TestBuiltinDrivers_Feishu_WeComLeaderLock_Email_AndPanicRecovery(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Feishu card rendering & event parsing.
+	feishuRaw := []byte(`{
+		"header": {"event_id": "evt_fs_1", "event_type": "card.action.trigger"},
+		"event": {
+			"operator": {"open_id": "ou_alice"},
+			"action": {"value": {"card_id": "apv_112233445566", "action_id": "approve", "callback_token": "apv:ok:112233445566"}},
+			"context": {"open_message_id": "om_99", "open_chat_id": "oc_chat_1"}
+		}
+	}`)
+	fsEv, err := ParseFeishuEvent(feishuRaw)
+	if err != nil {
+		t.Fatalf("ParseFeishuEvent failed: %v", err)
+	}
+	if fsEv.Type != bridge.FrameCardAction || fsEv.CallbackToken != "apv:ok:112233445566" || fsEv.SenderHandle != "ou_alice" {
+		t.Fatalf("unexpected feishu parsed event: %+v", fsEv)
+	}
+
+	// 2. WeCom OpenWS single-active leader election (uses PGAdvisoryLocker when DATABASE_URL is set, else MemoryLocker).
+	var locker drivers.Locker = drivers.NewMemoryLocker()
+	if dsn := strings.TrimSpace(os.Getenv("DATABASE_URL")); dsn != "" {
+		pool, err := pgxpool.New(ctx, dsn)
+		if err == nil {
+			t.Cleanup(pool.Close)
+			if pgLocker, err := drivers.NewPGAdvisoryLocker(pool); err == nil {
+				locker = pgLocker
+			}
+		}
+	}
+	lockKey := "im:wecom:openws:test-" + uuid.NewString()[:8]
+	wcCfg := WeComConfig{CorpID: "ww_corp_1", Secret: "wc_secret", LockKey: lockKey, DefaultTarget: "boss_1"}
+	wc1, err := NewWeComOpenWSDriver(wcCfg, locker, &mockWeComTransport{})
+	if err != nil {
+		t.Fatalf("NewWeComOpenWSDriver #1 failed: %v", err)
+	}
+	wc2, err := NewWeComOpenWSDriver(wcCfg, locker, &mockWeComTransport{})
+	if err != nil {
+		t.Fatalf("NewWeComOpenWSDriver #2 failed: %v", err)
+	}
+
+	wc1Ctx, wc1Cancel := context.WithCancel(ctx)
+	wc1Done := make(chan error, 1)
+	go func() { wc1Done <- wc1.Start(wc1Ctx, nil) }()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for !wc1.IsLeader() && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !wc1.IsLeader() {
+		t.Fatal("expected wc1 to acquire WeCom single-active leader lock")
+	}
+
+	// Second instance MUST fail fast with ErrDriverLeaderLost (standby) while wc1 holds the lock.
+	if err := wc2.Start(ctx, nil); !errors.Is(err, ErrDriverLeaderLost) {
+		t.Fatalf("expected wc2 to receive ErrDriverLeaderLost, got %v", err)
+	}
+	if wc2.Health().State != "standby" {
+		t.Fatalf("expected wc2 state=standby, got %s", wc2.Health().State)
+	}
+
+	// Stopping wc1 releases the advisory lock so wc2 can become leader.
+	wc1Cancel()
+	<-wc1Done
+	wc2Ctx, wc2Cancel := context.WithCancel(ctx)
+	wc2Done := make(chan error, 1)
+	go func() { wc2Done <- wc2.Start(wc2Ctx, nil) }()
+	deadline = time.Now().Add(2 * time.Second)
+	for !wc2.IsLeader() && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !wc2.IsLeader() {
+		t.Fatal("expected wc2 to take over leader lock after wc1 stopped")
+	}
+	wc2Cancel()
+	<-wc2Done
+
+	// WeCom template_card_event parser check.
+	wcEv, err := ParseWeComEvent([]byte(`{"msgid":"m1","msgtype":"event","event":"template_card_event","event_key":"apv:no:112233445566","task_id":"apv_112233445566","from_user":"zhangsan"}`))
+	if err != nil || wcEv.Type != bridge.FrameCardAction || wcEv.CallbackToken != "apv:no:112233445566" {
+		t.Fatalf("unexpected ParseWeComEvent result: ev=%+v err=%v", wcEv, err)
+	}
+
+	// 3. Enterprise Email (Gmail XOAUTH2 validation + MIME multipart parsing + approval rendering).
+	gmailCfg := EmailConfig{
+		ProviderPreset:    "gmail",
+		Username:          "ops@company.com",
+		OAuthClientID:     "google-client-id",
+		OAuthRefreshToken: "refresh-token-xyz",
+	}
+	if err := gmailCfg.Validate(); err != nil {
+		t.Fatalf("expected valid Gmail XOAUTH2 config, got %v", err)
+	}
+	badOAuth := EmailConfig{ProviderPreset: "microsoft365", Username: "ops@company.com"}
+	if err := badOAuth.Validate(); !errors.Is(err, ErrDriverConfigInvalid) {
+		t.Fatalf("expected ErrDriverConfigInvalid for missing M365 OAuth tokens, got %v", err)
+	}
+	xoauth := BuildXOAUTH2String("ops@company.com", "ya29.token")
+	decodedXOAuth, _ := base64.StdEncoding.DecodeString(xoauth)
+	if string(decodedXOAuth) != "user=ops@company.com\x01auth=Bearer ya29.token\x01\x01" {
+		t.Fatalf("unexpected XOAUTH2 SASL string: %q", string(decodedXOAuth))
+	}
+
+	rawMIME := strings.Join([]string{
+		"From: Alice <alice@supplier.com>",
+		"To: inbox@company.com",
+		"Subject: Quote PO-2026-019",
+		"Message-ID: <msg-99@supplier.com>",
+		"MIME-Version: 1.0",
+		`Content-Type: multipart/mixed; boundary="BOUNDARY123"`,
+		"",
+		"--BOUNDARY123",
+		"Content-Type: text/plain; charset=utf-8",
+		"",
+		"Please see attached invoice PDF.",
+		"--BOUNDARY123",
+		`Content-Type: application/pdf; name="invoice.pdf"`,
+		`Content-Disposition: attachment; filename="invoice.pdf"`,
+		"Content-Transfer-Encoding: base64",
+		"",
+		base64.StdEncoding.EncodeToString([]byte("%PDF-1.7 mock invoice")),
+		"--BOUNDARY123--",
+	}, "\r\n")
+	parsedMail, err := ParseRawEmail([]byte(rawMIME))
+	if err != nil {
+		t.Fatalf("ParseRawEmail failed: %v", err)
+	}
+	if parsedMail.FromAddress != "alice@supplier.com" || len(parsedMail.Attachments) != 1 || parsedMail.Attachments[0].FileName != "invoice.pdf" {
+		t.Fatalf("unexpected parsed email: %+v", parsedMail)
+	}
+
+	// 4. SupervisedDriver recover() circuit-breaker isolates panicking drivers.
+	sup := NewSupervisedDriver("faulty", panickingDriver{})
+	if err := sup.Start(ctx, nil); err != nil {
+		t.Fatalf("SupervisedDriver.Start failed: %v", err)
+	}
+	deadline = time.Now().Add(time.Second)
+	for sup.Health().PanicCount == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	h := sup.Health()
+	if h.PanicCount != 1 || h.State != "tripped" {
+		t.Fatalf("expected tripped circuit breaker with panic_count=1, got %+v", h)
+	}
+}
+
+// --- Unified Service End-to-End Tests (Reverse WS + HMAC Webhook + Broadcast + Decider + InboundSink) ---
+
+type stubDecider struct {
+	mu      sync.Mutex
+	calls   []string
+	status  map[string]string
+	lastCtx struct {
+		shortID  string
+		actor    string
+		decision string
+		note     string
+	}
+}
+
+func (d *stubDecider) DecideByShortID(_ context.Context, shortID, actor, decision, note string) (ApprovalDecisionResult, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.status == nil {
+		d.status = make(map[string]string)
+	}
+	d.calls = append(d.calls, shortID+":"+decision)
+	d.status[shortID] = decision
+	d.lastCtx.shortID = shortID
+	d.lastCtx.actor = actor
+	d.lastCtx.decision = decision
+	d.lastCtx.note = note
+	return ApprovalDecisionResult{
+		ApprovalID:   "00000000-0000-0000-0000-" + shortID,
+		Status:       decision,
+		DecidedBy:    actor,
+		DecisionNote: note,
+	}, nil
+}
+
+type stubInboundSink struct {
+	mu      sync.Mutex
+	records []InboundRecordInput
+}
+
+func (s *stubInboundSink) RecordInbound(_ context.Context, in InboundRecordInput) (InboundRecordResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.records = append(s.records, in)
+	uris := make([]string, 0, len(in.Attachments))
+	for _, att := range in.Attachments {
+		uris = append(uris, "fdb://"+in.SpaceSlug+"/vfs/file/"+att.FileName)
+	}
+	return InboundRecordResult{
+		ConversationID: "conv-" + in.ExternalThreadKey,
+		MessageSeq:     int64(len(s.records)),
+		AttachmentURIs: uris,
+	}, nil
+}
+
+func TestService_EndToEnd_Broadcast_ReverseWS_500msAck_UpdateCard_AndWebhook(t *testing.T) {
+	fx := openPGChannelFixture(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	// Seed an enabled Mode A Reverse WS plugin + Mode B Webhook plugin in PG17.
+	const tgSecret = "whsec_telegram_plugin_live_001"
+	const slackSecret = "whsec_slack_webhook_live_002"
+	_, err := fx.store.Create(ctx, CreateChannelInput{
+		OrgID:         fx.orgID,
+		Kind:          KindOfficialPlugin,
+		Driver:        DriverPlugin,
+		Transport:     TransportReverseWS,
+		Slug:          "telegram-bot",
+		Name:          "Telegram Official Plugin",
+		WebhookSecret: tgSecret,
+		Enabled:       true,
+	})
+	if err != nil {
+		t.Fatalf("seed telegram-bot channel: %v", err)
+	}
+	_, err = fx.store.Create(ctx, CreateChannelInput{
+		OrgID:         fx.orgID,
+		Kind:          KindOfficialPlugin,
+		Driver:        DriverPlugin,
+		Transport:     TransportWebhook,
+		Slug:          "slack-webhook",
+		Name:          "Slack Official Webhook Plugin",
+		WebhookSecret: slackSecret,
+		Enabled:       true,
+	})
+	if err != nil {
+		t.Fatalf("seed slack-webhook channel: %v", err)
+	}
+
+	bus := drivers.NewMemoryEventBus()
+	defer func() { _ = bus.Close() }()
+	decider := &stubDecider{}
+	sink := &stubInboundSink{}
+
+	svc := NewService(ServiceConfig{
+		Store:           fx.store,
+		EventBus:        bus,
+		InboundSink:     sink,
+		ApprovalDecider: decider,
+		PublicBaseURL:   "https://fdbase.local",
+		PWASignSecret:   "pwa-secret-key-001",
+		DefaultSpace:    "sales-ops",
+	})
+	defer func() { _ = svc.Hub().Close() }()
+
+	// Register 2 builtin drivers (Feishu Native + Email PlaintextCommand) alongside the Reverse WS plugin.
+	fsTransport := &mockFeishuTransport{emitCh: make(chan []byte, 4)}
+	fsDrv, err := NewFeishuLarkWSDriver(FeishuConfig{AppID: "cli_a", AppSecret: "sec_a", DefaultReceiveID: "oc_sales"}, fsTransport)
+	if err != nil {
+		t.Fatalf("NewFeishuLarkWSDriver: %v", err)
+	}
+	mailTransport := &mockEmailTransport{}
+	mailDrv, err := NewEmailDriver(EmailConfig{
+		ProviderPreset:   "generic",
+		IMAPHost:         "imap.corp.local",
+		SMTPHost:         "smtp.corp.local",
+		Username:         "bot@corp.local",
+		Password:         "mail-pass",
+		DefaultRecipient: "ceo@corp.local",
+		PWABaseURL:       "https://fdbase.local",
+		PWASignSecret:    "pwa-secret-key-001",
+	}, mailTransport)
+	if err != nil {
+		t.Fatalf("NewEmailDriver: %v", err)
+	}
+	svc.RegisterBuiltin("feishu", fsDrv, "oc_sales")
+	svc.RegisterBuiltin("email", mailDrv, "ceo@corp.local")
+
+	// Start real HTTP server hosting Service.AcceptPluginWS.
+	wsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		slug := strings.TrimPrefix(r.URL.Path, "/api/v1/channels/plugins/")
+		slug = strings.TrimSuffix(slug, "/ws")
+		_ = svc.AcceptPluginWS(w, r, slug)
+	}))
+	defer wsServer.Close()
+
+	// Connect real external Reverse WS plugin using encrypted DB webhook_secret as bearer token.
+	client, err := bridge.DialTestPluginClient(ctx, wsServer.URL+"/api/v1/channels/plugins/telegram-bot/ws", http.Header{
+		"Authorization": []string{"Bearer " + tgSecret},
+	})
+	if err != nil {
+		t.Fatalf("DialTestPluginClient failed: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+
+	// Plugin announces hello + InlineButtons capability.
+	hello, _ := bridge.NewWSFrame(bridge.FrameHello, "telegram-bot", bridge.HelloPayload{
+		ProtocolVersion: "1.0",
+		Slug:            "telegram-bot",
+		Capabilities: bridge.CardCapability{
+			Tier:                  bridge.TierInlineButtons,
+			SupportsInlineButtons: true,
+			SupportsUpdate:        true,
+		},
+	})
+	if err := client.SendFrame(ctx, hello); err != nil {
+		t.Fatalf("send hello: %v", err)
+	}
+	if ack, err := client.ReadFrame(ctx); err != nil || ack.Type != bridge.FrameAck {
+		t.Fatalf("expected hello ack, got frame=%+v err=%v", ack, err)
+	}
+
+	// Broadcast approval card across Feishu (NativeCard), Email (PlaintextCommand), and Telegram Reverse WS (InlineButtons)!
+	shortID := "a1b2c3d4e5f6"
+	card := &extsdk.AbstractCardIR{
+		CardID:  "apv_" + shortID,
+		Title:   "Approve PO-9988 Discount",
+		Summary: "Discount 18% requested for Acme GmbH.",
+		Actions: []extsdk.CardAction{
+			{ID: "approve", Label: "Approve", Style: "primary", CallbackToken: "apv:ok:" + shortID},
+			{ID: "reject", Label: "Reject", Style: "danger", CallbackToken: "apv:no:" + shortID},
+		},
+		FallbackText: "Approve PO-9988? Reply /批准 " + shortID,
+		FallbackURL:  "https://fdbase.local/approvals/" + shortID,
+	}
+	results, err := svc.BroadcastApprovalCard(ctx, card)
+	if err != nil {
+		t.Fatalf("BroadcastApprovalCard failed: %v", err)
+	}
+	if len(results) != 3 {
+		t.Fatalf("expected 3 broadcast targets (email, feishu, telegram-bot), got %+v", results)
+	}
+	tiers := map[string]bridge.CardTier{}
+	for _, r := range results {
+		if !r.OK {
+			t.Fatalf("broadcast target %s failed: %s", r.Slug, r.Error)
+		}
+		tiers[r.Slug] = r.Tier
+	}
+	if tiers["feishu"] != bridge.TierNativeCard || tiers["telegram-bot"] != bridge.TierInlineButtons || tiers["email"] != bridge.TierPlaintextCommand {
+		t.Fatalf("unexpected 3-tier degradation mapping: %+v", tiers)
+	}
+
+	// Email must have received plaintext "/批准" command + signed PWA URL.
+	if len(mailTransport.sentText) != 1 || !strings.Contains(mailTransport.sentText[0], "/批准 "+shortID) || !strings.Contains(mailTransport.sentText[0], "sig=") {
+		t.Fatalf("expected email approval with /批准 and signed PWA URL, got %+v", mailTransport.sentText)
+	}
+
+	// Reverse WS plugin receives send_card.
+	sentFrame, err := client.ReadFrame(ctx)
+	if err != nil || sentFrame.Type != bridge.FrameSendCard {
+		t.Fatalf("expected send_card frame on Reverse WS, got %+v err=%v", sentFrame, err)
+	}
+
+	// Reverse WS plugin clicks Approve -> MUST get ACK < 500ms AND receive terminal update_card!
+	clickStart := time.Now()
+	cbFrame, _ := bridge.NewWSFrame(bridge.FrameCardAction, "telegram-bot", bridge.CardActionPayload{
+		DeliveryID:        "tg-approve-1",
+		CardID:            card.CardID,
+		ActionID:          "approve",
+		CallbackToken:     "apv:ok:" + shortID,
+		ActorHandle:       "tg:boss_01",
+		ExternalThreadKey: "tg-dm-boss",
+		ExternalMessageID: "tg-msg-88",
+		Note:              "LGTM from mobile",
+	})
+	if err := client.SendFrame(ctx, cbFrame); err != nil {
+		t.Fatalf("send card_action: %v", err)
+	}
+
+	ackFrame, err := client.ReadFrame(ctx)
+	if err != nil {
+		t.Fatalf("read card_action ack: %v", err)
+	}
+	elapsed := time.Since(clickStart)
+	if ackFrame.Type != bridge.FrameAck {
+		t.Fatalf("expected ack frame first, got %s", ackFrame.Type)
+	}
+	if elapsed > 500*time.Millisecond {
+		t.Fatalf("ACK exceeded 500ms SLA: %s", elapsed)
+	}
+	var ackPayload bridge.AckPayload
+	_ = json.Unmarshal(ackFrame.Payload, &ackPayload)
+	if !ackPayload.OK || ackPayload.Status != "decided" {
+		t.Fatalf("expected decided ACK, got %+v", ackPayload)
+	}
+
+	// Terminal update_card must arrive on Reverse WS AND patch Feishu native card!
+	updFrame, err := client.ReadFrame(ctx)
+	if err != nil || updFrame.Type != bridge.FrameUpdateCard {
+		t.Fatalf("expected update_card frame after ACK, got %+v err=%v", updFrame, err)
+	}
+	var updPayload bridge.UpdateCardPayload
+	_ = json.Unmarshal(updFrame.Payload, &updPayload)
+	if updPayload.Card == nil || len(updPayload.Card.Actions) != 0 {
+		t.Fatalf("expected terminal card with zero buttons, got %+v", updPayload.Card)
+	}
+
+	// Verify decider recorded the exact approval decision.
+	decider.mu.Lock()
+	if decider.lastCtx.shortID != shortID || decider.lastCtx.decision != "approved" || decider.lastCtx.actor != "tg:boss_01" {
+		t.Fatalf("unexpected decider state: %+v", decider.lastCtx)
+	}
+	decider.mu.Unlock()
+
+	// Mode B HMAC Webhook: inbound plaintext command "/驳回 <shortID>" + inbound file attachment!
+	rejectBody, _ := json.Marshal(PluginEvent{
+		DeliveryID:        "slack-dlv-1",
+		Type:              bridge.FrameInboundMessage,
+		ExternalThreadKey: "C01SALES",
+		SenderHandle:      "U_FINANCE",
+		ContentMarkdown:   "/驳回 ffff11112222 超出预算",
+	})
+	ts, sig := bridge.SignWebhookAt(slackSecret, time.Now().UTC(), rejectBody)
+	whAck, err := svc.VerifyAndHandleWebhook(ctx, "slack-webhook", ts, sig, "slack-dlv-1", rejectBody)
+	if err != nil {
+		t.Fatalf("VerifyAndHandleWebhook plaintext reject failed: %v", err)
+	}
+	if !whAck.OK || whAck.Status != "decided" || whAck.Decision != "rejected" {
+		t.Fatalf("expected decided/rejected ACK, got %+v", whAck)
+	}
+	// Duplicate webhook delivery must be blocked by HMAC verifier dedupe.
+	if _, err := svc.VerifyAndHandleWebhook(ctx, "slack-webhook", ts, sig, "slack-dlv-1", rejectBody); !errors.Is(err, bridge.ErrDuplicateDelivery) {
+		t.Fatalf("expected ErrDuplicateDelivery on redelivery, got %v", err)
+	}
+
+	// Seamless inbound message + attachment into Space VFS & unified conversations.
+	inboundBody, _ := json.Marshal(PluginEvent{
+		DeliveryID:        "slack-dlv-2",
+		Type:              bridge.FrameInboundMessage,
+		SpaceSlug:         "sales-ops",
+		ExternalThreadKey: "C01SALES",
+		ExternalMessageID: "17340001.0001",
+		SenderHandle:      "U_SALES",
+		SenderName:        "Bob Sales",
+		ContentMarkdown:   "Attached customer RFQ spreadsheet.",
+		Attachments: []bridge.InboundAttachment{
+			{
+				FileName:      "rfq.xlsx",
+				MimeType:      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+				ContentBase64: base64.StdEncoding.EncodeToString([]byte("xlsx-bytes")),
+			},
+		},
+	})
+	ts2, sig2 := bridge.SignWebhookAt(slackSecret, time.Now().UTC(), inboundBody)
+	inAck, err := svc.VerifyAndHandleWebhook(ctx, "slack-webhook", ts2, sig2, "slack-dlv-2", inboundBody)
+	if err != nil {
+		t.Fatalf("VerifyAndHandleWebhook inbound attachment failed: %v", err)
+	}
+	if !inAck.OK || inAck.Status != "recorded" || len(inAck.AttachmentURIs) != 1 || inAck.AttachmentURIs[0] != "fdb://sales-ops/vfs/file/rfq.xlsx" {
+		t.Fatalf("unexpected inbound recorded ACK: %+v", inAck)
+	}
+}

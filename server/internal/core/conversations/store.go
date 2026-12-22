@@ -1,0 +1,1391 @@
+package conversations
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/realchendahuang/fdbase/server/internal/platform/db"
+)
+
+// PGStore implements Store backed by PostgreSQL 17.
+type PGStore struct {
+	pool *pgxpool.Pool
+}
+
+// NewPGStore wraps an initialized PostgreSQL connection pool.
+func NewPGStore(pool *pgxpool.Pool) *PGStore {
+	return &PGStore{pool: pool}
+}
+
+// CreateConversation inserts a conversation and automatically registers the initiator user
+// (if OwnerID is provided) and the default internal agent in conversation_participants
+// inside a single atomic transaction.
+func (s *PGStore) CreateConversation(ctx context.Context, in CreateConversationInput) (Conversation, error) {
+	if s.pool == nil {
+		return Conversation{}, fmt.Errorf("%w: database pool is nil", ErrInvalid)
+	}
+
+	kind := defaultIfEmpty(strings.TrimSpace(in.Kind), KindDM)
+	mode := defaultIfEmpty(strings.TrimSpace(in.Mode), ModeDirect)
+	origin := defaultIfEmpty(strings.TrimSpace(in.Origin), OriginNative)
+	sourceDriver := defaultIfEmpty(strings.TrimSpace(in.SourceDriver), SourceDriverFDBase)
+	visibility := defaultIfEmpty(strings.TrimSpace(in.Visibility), VisibilityPrivate)
+	status := defaultIfEmpty(strings.TrimSpace(in.Status), StatusActive)
+	title := defaultIfEmpty(strings.TrimSpace(in.Title), "New Conversation")
+
+	if !isValidKind(kind) {
+		return Conversation{}, fmt.Errorf("%w: invalid kind %q", ErrInvalid, kind)
+	}
+	if !isValidMode(mode) {
+		return Conversation{}, fmt.Errorf("%w: invalid mode %q", ErrInvalid, mode)
+	}
+	if !isValidOrigin(origin) {
+		return Conversation{}, fmt.Errorf("%w: invalid origin %q", ErrInvalid, origin)
+	}
+	if !isValidVisibility(visibility) {
+		return Conversation{}, fmt.Errorf("%w: invalid visibility %q", ErrInvalid, visibility)
+	}
+	if !isValidStatus(status) {
+		return Conversation{}, fmt.Errorf("%w: invalid status %q", ErrInvalid, status)
+	}
+
+	policy := in.Policy
+	if len(policy) == 0 {
+		policy = json.RawMessage(DefaultConversationPolicyJSON)
+	} else if !json.Valid(policy) {
+		return Conversation{}, fmt.Errorf("%w: policy must be valid JSON", ErrInvalid)
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Conversation{}, fmt.Errorf("begin create conversation tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	orgID := strings.TrimSpace(in.OrgID)
+	spaceID := strings.TrimSpace(in.SpaceID)
+	spaceSlug := strings.TrimSpace(in.SpaceSlug)
+
+	// Resolve space_id / org_id / space_slug from spaces when partially supplied.
+	switch {
+	case spaceID != "":
+		var resolvedOrg, resolvedSlug string
+		err := tx.QueryRow(ctx, `
+			SELECT org_id::text, slug FROM spaces WHERE id = $1::uuid
+		`, spaceID).Scan(&resolvedOrg, &resolvedSlug)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Conversation{}, fmt.Errorf("%w: space %s", ErrNotFound, spaceID)
+		}
+		if err != nil {
+			return Conversation{}, mapPGError(err)
+		}
+		if orgID == "" {
+			orgID = resolvedOrg
+		}
+		spaceSlug = resolvedSlug
+	case spaceSlug != "":
+		var resolvedID, resolvedOrg string
+		err := tx.QueryRow(ctx, `
+			SELECT id::text, org_id::text FROM spaces WHERE slug = $1 LIMIT 1
+		`, spaceSlug).Scan(&resolvedID, &resolvedOrg)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Conversation{}, fmt.Errorf("%w: space slug %s", ErrNotFound, spaceSlug)
+		}
+		if err != nil {
+			return Conversation{}, mapPGError(err)
+		}
+		spaceID = resolvedID
+		if orgID == "" {
+			orgID = resolvedOrg
+		}
+	default:
+		return Conversation{}, fmt.Errorf("%w: space_id or space_slug is required", ErrInvalid)
+	}
+
+	slug := strings.TrimSpace(in.Slug)
+	if slug == "" {
+		slug = "conv-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+	}
+
+	conv, err := scanConversation(tx.QueryRow(ctx, `
+		INSERT INTO conversations (
+			org_id, space_id, project_id, origin, source_driver, channel_id,
+			external_thread_key, contact_key, slug, title, kind, mode,
+			visibility, status, owner_id, pinned, policy
+		)
+		VALUES (
+			$1::uuid, $2::uuid, $3::uuid, $4, $5, $6::uuid,
+			$7, $8, $9, $10, $11, $12,
+			$13, $14, $15::uuid, $16, $17::jsonb
+		)
+		RETURNING
+			id::text, org_id::text, space_id::text, COALESCE(project_id::text, ''),
+			origin, source_driver, COALESCE(channel_id::text, ''),
+			COALESCE(external_thread_key, ''), COALESCE(contact_key, ''),
+			slug, title, kind, mode, visibility, status,
+			COALESCE(owner_id::text, ''), pinned, policy, memory_md, memory_version,
+			COALESCE(summary_text, ''), COALESCE(pinned_message_ids, '{}'),
+			ingest_state, last_message_at, last_seq, created_at, updated_at
+	`,
+		orgID,
+		spaceID,
+		nullableString(in.ProjectID),
+		origin,
+		sourceDriver,
+		nullableString(in.ChannelID),
+		nullableString(in.ExternalThreadKey),
+		nullableString(in.ContactKey),
+		slug,
+		title,
+		kind,
+		mode,
+		visibility,
+		status,
+		nullableString(in.OwnerID),
+		in.Pinned,
+		string(policy),
+	))
+	if err != nil {
+		return Conversation{}, mapPGError(err)
+	}
+	conv.SpaceSlug = spaceSlug
+
+	// Automatically register initiator user as owner participant when OwnerID is present.
+	if ownerID := strings.TrimSpace(in.OwnerID); ownerID != "" {
+		ownerName := strings.TrimSpace(in.OwnerDisplayName)
+		if ownerName == "" {
+			var dbName string
+			if err := tx.QueryRow(ctx, `SELECT COALESCE(NULLIF(display_name, ''), username) FROM users WHERE id = $1::uuid`, ownerID).Scan(&dbName); err == nil {
+				ownerName = dbName
+			}
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO conversation_participants (
+				conversation_id, subject_type, subject_id, role, status, display_name
+			)
+			VALUES ($1::uuid, $2, $3::uuid, $4, $5, $6)
+			ON CONFLICT (conversation_id, subject_type, subject_id) DO NOTHING
+		`, conv.ID, SubjectUser, ownerID, ParticipantRoleOwner, ParticipantStatusActive, nullableString(ownerName)); err != nil {
+			return Conversation{}, mapPGError(err)
+		}
+	}
+
+	// Automatically register default internal Agent participant unless explicitly skipped.
+	if !in.SkipDefaultAgent {
+		agentID := defaultIfEmpty(strings.TrimSpace(in.AgentID), DefaultInternalAgentID)
+		agentName := defaultIfEmpty(strings.TrimSpace(in.AgentDisplayName), DefaultInternalAgentName)
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO conversation_participants (
+				conversation_id, subject_type, subject_id, role, status, display_name, meta
+			)
+			VALUES ($1::uuid, $2, $3::uuid, $4, $5, $6, '{"engine":"pi","builtin":true}'::jsonb)
+			ON CONFLICT (conversation_id, subject_type, subject_id) DO NOTHING
+		`, conv.ID, SubjectAgent, agentID, ParticipantRoleMember, ParticipantStatusActive, agentName); err != nil {
+			return Conversation{}, mapPGError(err)
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return Conversation{}, fmt.Errorf("commit create conversation: %w", err)
+	}
+	return conv, nil
+}
+
+// ListConversations queries conversations filtered by space_id/kind/origin/owner_id
+// ordered by pinned DESC, COALESCE(last_message_at, created_at) DESC.
+// Always returns a non-nil slice (JSON `[]` when empty).
+func (s *PGStore) ListConversations(ctx context.Context, filter ListConversationsFilter) ([]Conversation, error) {
+	if s.pool == nil {
+		return nil, fmt.Errorf("%w: database pool is nil", ErrInvalid)
+	}
+
+	limit := filter.Limit
+	if limit <= 0 {
+		limit = 50
+	} else if limit > 200 {
+		limit = 200
+	}
+	offset := filter.Offset
+	if offset < 0 {
+		offset = 0
+	}
+
+	var conds []string
+	var args []any
+	addCond := func(sqlFrag string, val any) {
+		args = append(args, val)
+		conds = append(conds, fmt.Sprintf(sqlFrag, len(args)))
+	}
+
+	if v := strings.TrimSpace(filter.OrgID); v != "" {
+		addCond("c.org_id = $%d::uuid", v)
+	}
+	if v := strings.TrimSpace(filter.SpaceID); v != "" {
+		addCond("c.space_id = $%d::uuid", v)
+	}
+	if v := strings.TrimSpace(filter.SpaceSlug); v != "" {
+		addCond("sp.slug = $%d", v)
+	}
+	if v := strings.TrimSpace(filter.Kind); v != "" {
+		addCond("c.kind = $%d", v)
+	}
+	if v := strings.TrimSpace(filter.Origin); v != "" {
+		addCond("c.origin = $%d", v)
+	}
+	if v := strings.TrimSpace(filter.OwnerID); v != "" {
+		addCond("c.owner_id = $%d::uuid", v)
+	}
+	if v := strings.TrimSpace(filter.Status); v != "" {
+		addCond("c.status = $%d", v)
+	}
+
+	query := `
+		SELECT
+			c.id::text, c.org_id::text, c.space_id::text, sp.slug,
+			COALESCE(c.project_id::text, ''), c.origin, c.source_driver,
+			COALESCE(c.channel_id::text, ''), COALESCE(c.external_thread_key, ''),
+			COALESCE(c.contact_key, ''), c.slug, c.title, c.kind, c.mode,
+			c.visibility, c.status, COALESCE(c.owner_id::text, ''), c.pinned,
+			c.policy, c.memory_md, c.memory_version, COALESCE(c.summary_text, ''),
+			COALESCE(c.pinned_message_ids, '{}'), c.ingest_state,
+			c.last_message_at, c.last_seq, c.created_at, c.updated_at
+		FROM conversations c
+		JOIN spaces sp ON sp.id = c.space_id
+	`
+	if len(conds) > 0 {
+		query += " WHERE " + strings.Join(conds, " AND ")
+	}
+	args = append(args, limit, offset)
+	query += fmt.Sprintf(`
+		ORDER BY c.pinned DESC, COALESCE(c.last_message_at, c.created_at) DESC, c.id DESC
+		LIMIT $%d OFFSET $%d
+	`, len(args)-1, len(args))
+
+	rows, err := s.pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, mapPGError(err)
+	}
+	defer rows.Close()
+
+	out := make([]Conversation, 0)
+	for rows.Next() {
+		c, err := scanConversationWithSpaceSlug(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// GetConversation retrieves a single conversation by UUID.
+func (s *PGStore) GetConversation(ctx context.Context, id string) (Conversation, error) {
+	if s.pool == nil {
+		return Conversation{}, fmt.Errorf("%w: database pool is nil", ErrInvalid)
+	}
+	id = strings.TrimSpace(id)
+	if _, err := uuid.Parse(id); err != nil {
+		return Conversation{}, fmt.Errorf("%w: invalid conversation id", ErrInvalid)
+	}
+
+	c, err := scanConversationWithSpaceSlug(s.pool.QueryRow(ctx, `
+		SELECT
+			c.id::text, c.org_id::text, c.space_id::text, sp.slug,
+			COALESCE(c.project_id::text, ''), c.origin, c.source_driver,
+			COALESCE(c.channel_id::text, ''), COALESCE(c.external_thread_key, ''),
+			COALESCE(c.contact_key, ''), c.slug, c.title, c.kind, c.mode,
+			c.visibility, c.status, COALESCE(c.owner_id::text, ''), c.pinned,
+			c.policy, c.memory_md, c.memory_version, COALESCE(c.summary_text, ''),
+			COALESCE(c.pinned_message_ids, '{}'), c.ingest_state,
+			c.last_message_at, c.last_seq, c.created_at, c.updated_at
+		FROM conversations c
+		JOIN spaces sp ON sp.id = c.space_id
+		WHERE c.id = $1::uuid
+		LIMIT 1
+	`, id))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Conversation{}, ErrNotFound
+	}
+	if err != nil {
+		return Conversation{}, mapPGError(err)
+	}
+	return c, nil
+}
+
+// UpdateConversationTitle renames a conversation and returns the updated record.
+func (s *PGStore) UpdateConversationTitle(ctx context.Context, id, title string) (Conversation, error) {
+	if s.pool == nil {
+		return Conversation{}, fmt.Errorf("%w: database pool is nil", ErrInvalid)
+	}
+	id = strings.TrimSpace(id)
+	if _, err := uuid.Parse(id); err != nil {
+		return Conversation{}, fmt.Errorf("%w: invalid conversation id", ErrInvalid)
+	}
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return Conversation{}, fmt.Errorf("%w: title is required", ErrInvalid)
+	}
+
+	c, err := scanConversationWithSpaceSlug(s.pool.QueryRow(ctx, `
+		UPDATE conversations c
+		SET title = $2, updated_at = now()
+		FROM spaces sp
+		WHERE c.id = $1::uuid AND sp.id = c.space_id
+		RETURNING
+			c.id::text, c.org_id::text, c.space_id::text, sp.slug,
+			COALESCE(c.project_id::text, ''), c.origin, c.source_driver,
+			COALESCE(c.channel_id::text, ''), COALESCE(c.external_thread_key, ''),
+			COALESCE(c.contact_key, ''), c.slug, c.title, c.kind, c.mode,
+			c.visibility, c.status, COALESCE(c.owner_id::text, ''), c.pinned,
+			c.policy, c.memory_md, c.memory_version, COALESCE(c.summary_text, ''),
+			COALESCE(c.pinned_message_ids, '{}'), c.ingest_state,
+			c.last_message_at, c.last_seq, c.created_at, c.updated_at
+	`, id, title))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Conversation{}, ErrNotFound
+	}
+	if err != nil {
+		return Conversation{}, mapPGError(err)
+	}
+	return c, nil
+}
+
+// UpdateConversationSummary updates conversations.summary_text for context-pack session digests.
+func (s *PGStore) UpdateConversationSummary(ctx context.Context, id, summaryText string) error {
+	if s.pool == nil {
+		return fmt.Errorf("%w: database pool is nil", ErrInvalid)
+	}
+	id = strings.TrimSpace(id)
+	if _, err := uuid.Parse(id); err != nil {
+		return fmt.Errorf("%w: invalid conversation id", ErrInvalid)
+	}
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE conversations
+		SET summary_text = $2, updated_at = now()
+		WHERE id = $1::uuid
+	`, id, strings.TrimSpace(summaryText))
+	if err != nil {
+		return mapPGError(err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// DeleteConversation permanently removes a conversation and its cascaded child records.
+func (s *PGStore) DeleteConversation(ctx context.Context, id string) error {
+	if s.pool == nil {
+		return fmt.Errorf("%w: database pool is nil", ErrInvalid)
+	}
+	id = strings.TrimSpace(id)
+	if _, err := uuid.Parse(id); err != nil {
+		return fmt.Errorf("%w: invalid conversation id", ErrInvalid)
+	}
+	tag, err := s.pool.Exec(ctx, `DELETE FROM conversations WHERE id = $1::uuid`, id)
+	if err != nil {
+		return mapPGError(err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// ListParticipants returns all participants registered in a conversation.
+func (s *PGStore) ListParticipants(ctx context.Context, convID string) ([]Participant, error) {
+	if s.pool == nil {
+		return nil, fmt.Errorf("%w: database pool is nil", ErrInvalid)
+	}
+	if _, err := uuid.Parse(strings.TrimSpace(convID)); err != nil {
+		return nil, fmt.Errorf("%w: invalid conversation id", ErrInvalid)
+	}
+
+	rows, err := s.pool.Query(ctx, `
+		SELECT
+			id::text, conversation_id::text, subject_type, subject_id::text,
+			role, status, COALESCE(external_handle, ''), COALESCE(display_name, ''),
+			COALESCE(avatar_ref, ''), last_read_seq, meta, joined_at, left_at
+		FROM conversation_participants
+		WHERE conversation_id = $1::uuid
+		ORDER BY joined_at ASC, id ASC
+	`, convID)
+	if err != nil {
+		return nil, mapPGError(err)
+	}
+	defer rows.Close()
+
+	out := make([]Participant, 0)
+	for rows.Next() {
+		var p Participant
+		if err := rows.Scan(
+			&p.ID, &p.ConversationID, &p.SubjectType, &p.SubjectID,
+			&p.Role, &p.Status, &p.ExternalHandle, &p.DisplayName,
+			&p.AvatarRef, &p.LastReadSeq, &p.Meta, &p.JoinedAt, &p.LeftAt,
+		); err != nil {
+			return nil, err
+		}
+		if len(p.Meta) == 0 {
+			p.Meta = json.RawMessage(`{}`)
+		}
+		out = append(out, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// AppendMessage atomically allocates the next monotonic seq for the conversation
+// (via FOR UPDATE + UPDATE conversations SET last_seq = last_seq + 1), inserts an
+// append-only row into conversation_messages with dual-track CJK/English FTS search_tokens,
+// and deduplicates idempotently on external_message_id when supplied.
+func (s *PGStore) AppendMessage(ctx context.Context, in AppendMessageInput) (Message, error) {
+	if s.pool == nil {
+		return Message{}, fmt.Errorf("%w: database pool is nil", ErrInvalid)
+	}
+	convID := strings.TrimSpace(in.ConversationID)
+	if _, err := uuid.Parse(convID); err != nil {
+		return Message{}, fmt.Errorf("%w: invalid conversation_id", ErrInvalid)
+	}
+
+	senderType := strings.TrimSpace(in.SenderType)
+	if !isValidSenderType(senderType) {
+		return Message{}, fmt.Errorf("%w: invalid sender_type %q", ErrInvalid, senderType)
+	}
+	direction := defaultIfEmpty(strings.TrimSpace(in.Direction), DirectionInternal)
+	if !isValidDirection(direction) {
+		return Message{}, fmt.Errorf("%w: invalid direction %q", ErrInvalid, direction)
+	}
+	msgKind := defaultIfEmpty(strings.TrimSpace(in.MessageKind), MessageKindText)
+	if !isValidMessageKind(msgKind) {
+		return Message{}, fmt.Errorf("%w: invalid message_kind %q", ErrInvalid, msgKind)
+	}
+	status := defaultIfEmpty(strings.TrimSpace(in.Status), MessageStatusComplete)
+	if !isValidMessageStatus(status) {
+		return Message{}, fmt.Errorf("%w: invalid message status %q", ErrInvalid, status)
+	}
+
+	refs := normalizeJSON(in.Refs, `[]`)
+	citations := normalizeJSON(in.Citations, `[]`)
+	reactions := normalizeJSON(in.Reactions, `{}`)
+	toolMeta := normalizeJSON(in.ToolMeta, `{}`)
+	tokenUsage := normalizeJSON(in.TokenUsage, `{}`)
+	for name, raw := range map[string]json.RawMessage{
+		"refs":        refs,
+		"citations":   citations,
+		"reactions":   reactions,
+		"tool_meta":   toolMeta,
+		"token_usage": tokenUsage,
+	} {
+		if !json.Valid(raw) {
+			return Message{}, fmt.Errorf("%w: %s must be valid JSON", ErrInvalid, name)
+		}
+	}
+	var contentJSON any
+	if len(in.ContentJSON) > 0 {
+		if !json.Valid(in.ContentJSON) {
+			return Message{}, fmt.Errorf("%w: content_json must be valid JSON", ErrInvalid)
+		}
+		contentJSON = string(in.ContentJSON)
+	}
+
+	mentions := in.Mentions
+	if mentions == nil {
+		mentions = []string{}
+	}
+
+	sentAt := time.Now().UTC()
+	if in.SentAt != nil && !in.SentAt.IsZero() {
+		sentAt = in.SentAt.UTC()
+	}
+	var completedAt *time.Time
+	if status == MessageStatusComplete {
+		t := sentAt
+		completedAt = &t
+	}
+
+	// Dual-track CJK 2-gram + English/identifier FTS tokenization.
+	ftsParts := db.SplitSearchQuery(in.ContentMD)
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Message{}, fmt.Errorf("begin append message tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// Row-level lock on conversations serializes seq allocation and external_message_id dedupe
+	// for the same conversation without wasting sequence numbers.
+	var currentSeq int64
+	if err := tx.QueryRow(ctx, `
+		SELECT last_seq FROM conversations WHERE id = $1::uuid FOR UPDATE
+	`, convID).Scan(&currentSeq); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Message{}, ErrNotFound
+		}
+		return Message{}, mapPGError(err)
+	}
+
+	extMsgID := strings.TrimSpace(in.ExternalMessageID)
+	if extMsgID != "" {
+		existing, err := scanMessage(tx.QueryRow(ctx, `
+			SELECT `+messageSelectColumns+`
+			FROM conversation_messages
+			WHERE conversation_id = $1::uuid AND external_message_id = $2
+			LIMIT 1
+		`, convID, extMsgID))
+		if err == nil {
+			existing.Deduplicated = true
+			if err := tx.Commit(ctx); err != nil {
+				return Message{}, err
+			}
+			return existing, nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return Message{}, mapPGError(err)
+		}
+	}
+
+	var nextSeq int64
+	if err := tx.QueryRow(ctx, `
+		UPDATE conversations
+		SET last_seq = last_seq + 1,
+		    last_message_at = now(),
+		    updated_at = now()
+		WHERE id = $1::uuid
+		RETURNING last_seq
+	`, convID).Scan(&nextSeq); err != nil {
+		return Message{}, mapPGError(err)
+	}
+
+	msg, err := scanMessage(tx.QueryRow(ctx, `
+		INSERT INTO conversation_messages (
+			conversation_id, seq, external_message_id, external_parent_id,
+			direction, sent_at, sender_participant_id, sender_type, message_kind,
+			content_md, content_json, mentions, refs, citations, reactions,
+			tool_meta, run_id, status, token_usage, error, pinned,
+			parent_message_id, search_tokens, completed_at
+		)
+		VALUES (
+			$1::uuid, $2, $3, $4,
+			$5, $6, $7::uuid, $8, $9,
+			$10, $11::jsonb, $12::uuid[], $13::jsonb, $14::jsonb, $15::jsonb,
+			$16::jsonb, $17::uuid, $18, $19::jsonb, $20, $21,
+			$22,
+			to_tsvector('simple', $23) || to_tsvector('english', $24),
+			$25
+		)
+		RETURNING `+messageSelectColumns,
+		convID,
+		nextSeq,
+		nullableString(extMsgID),
+		nullableString(in.ExternalParentID),
+		direction,
+		sentAt,
+		nullableString(in.SenderParticipantID),
+		senderType,
+		msgKind,
+		in.ContentMD,
+		contentJSON,
+		mentions,
+		string(refs),
+		string(citations),
+		string(reactions),
+		string(toolMeta),
+		nullableString(in.RunID),
+		status,
+		string(tokenUsage),
+		nullableString(in.Error),
+		in.Pinned,
+		in.ParentMessageID,
+		ftsParts.SimpleTerms,
+		ftsParts.EnglishTerms,
+		completedAt,
+	))
+	if err != nil {
+		return Message{}, mapPGError(err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return Message{}, fmt.Errorf("commit append message: %w", err)
+	}
+	return msg, nil
+}
+
+// ListMessages fetches conversation messages ordered by seq ASC after afterSeq.
+// Always returns a non-nil slice (JSON `[]` when empty).
+func (s *PGStore) ListMessages(ctx context.Context, convID string, afterSeq int64, limit int) ([]Message, error) {
+	if s.pool == nil {
+		return nil, fmt.Errorf("%w: database pool is nil", ErrInvalid)
+	}
+	if _, err := uuid.Parse(strings.TrimSpace(convID)); err != nil {
+		return nil, fmt.Errorf("%w: invalid conversation id", ErrInvalid)
+	}
+	if limit <= 0 {
+		limit = 100
+	} else if limit > 500 {
+		limit = 500
+	}
+
+	rows, err := s.pool.Query(ctx, `
+		SELECT `+messageSelectColumns+`
+		FROM conversation_messages
+		WHERE conversation_id = $1::uuid
+		  AND seq > $2
+		  AND deleted_at IS NULL
+		ORDER BY seq ASC
+		LIMIT $3
+	`, convID, afterSeq, limit)
+	if err != nil {
+		return nil, mapPGError(err)
+	}
+	defer rows.Close()
+
+	out := make([]Message, 0)
+	for rows.Next() {
+		m, err := scanMessage(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// SearchMessages executes dual-track CJK/English FTS over conversation_messages.search_tokens.
+func (s *PGStore) SearchMessages(ctx context.Context, convID, query string, limit int) ([]Message, error) {
+	if s.pool == nil {
+		return nil, fmt.Errorf("%w: database pool is nil", ErrInvalid)
+	}
+	if _, err := uuid.Parse(strings.TrimSpace(convID)); err != nil {
+		return nil, fmt.Errorf("%w: invalid conversation id", ErrInvalid)
+	}
+	parts := db.SplitSearchQuery(query)
+	if parts.IsEmpty() {
+		return make([]Message, 0), nil
+	}
+	if limit <= 0 {
+		limit = 20
+	} else if limit > 100 {
+		limit = 100
+	}
+
+	rows, err := s.pool.Query(ctx, `
+		WITH lex_q AS (
+			SELECT COALESCE(
+				NULLIF(plainto_tsquery('simple', $2), ''::tsquery) || NULLIF(plainto_tsquery('english', $3), ''::tsquery),
+				NULLIF(plainto_tsquery('simple', $2), ''::tsquery),
+				NULLIF(plainto_tsquery('english', $3), ''::tsquery)
+			) AS q
+		)
+		SELECT `+messageSelectColumnsWithAlias("m")+`
+		FROM conversation_messages m, lex_q
+		WHERE m.conversation_id = $1::uuid
+		  AND m.deleted_at IS NULL
+		  AND lex_q.q IS NOT NULL
+		  AND m.search_tokens @@ lex_q.q
+		ORDER BY ts_rank_cd(m.search_tokens, lex_q.q) DESC, m.seq DESC
+		LIMIT $4
+	`, convID, parts.SimpleTerms, parts.EnglishTerms, limit)
+	if err != nil {
+		return nil, mapPGError(err)
+	}
+	defer rows.Close()
+
+	out := make([]Message, 0)
+	for rows.Next() {
+		m, err := scanMessage(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// CreateRun inserts a new execution record into agent_runs.
+func (s *PGStore) CreateRun(ctx context.Context, in CreateRunInput) (AgentRun, error) {
+	if s.pool == nil {
+		return AgentRun{}, fmt.Errorf("%w: database pool is nil", ErrInvalid)
+	}
+	convID := strings.TrimSpace(in.ConversationID)
+	if _, err := uuid.Parse(convID); err != nil {
+		return AgentRun{}, fmt.Errorf("%w: invalid conversation_id", ErrInvalid)
+	}
+
+	engine := defaultIfEmpty(strings.TrimSpace(in.Engine), "pi")
+	modelAlias := defaultIfEmpty(strings.TrimSpace(in.ModelAlias), "default")
+	mode := defaultIfEmpty(strings.TrimSpace(in.Mode), RunModeExecute)
+	status := defaultIfEmpty(strings.TrimSpace(in.Status), RunStatusQueued)
+	executionLocality := defaultIfEmpty(strings.TrimSpace(in.ExecutionLocality), LocalityServerProcess)
+	billingMode := defaultIfEmpty(strings.TrimSpace(in.BillingMode), BillingModeBYOK)
+	externalSessionID := strings.TrimSpace(in.ExternalSessionID)
+	runnerMeta := normalizeJSON(in.RunnerMeta, `{}`)
+
+	if !isValidRunMode(mode) {
+		return AgentRun{}, fmt.Errorf("%w: invalid run mode %q", ErrInvalid, mode)
+	}
+	if !isValidRunStatus(status) {
+		return AgentRun{}, fmt.Errorf("%w: invalid run status %q", ErrInvalid, status)
+	}
+	if !isValidExecutionLocality(executionLocality) {
+		return AgentRun{}, fmt.Errorf("%w: invalid execution_locality %q", ErrInvalid, executionLocality)
+	}
+	if !isValidBillingMode(billingMode) {
+		return AgentRun{}, fmt.Errorf("%w: invalid billing_mode %q", ErrInvalid, billingMode)
+	}
+	if !json.Valid(runnerMeta) {
+		return AgentRun{}, fmt.Errorf("%w: runner_meta must be valid JSON", ErrInvalid)
+	}
+
+	var manifest any
+	if len(in.ContextManifest) > 0 {
+		if !json.Valid(in.ContextManifest) {
+			return AgentRun{}, fmt.Errorf("%w: context_manifest must be valid JSON", ErrInvalid)
+		}
+		manifest = string(in.ContextManifest)
+	}
+
+	orgID := strings.TrimSpace(in.OrgID)
+	spaceID := strings.TrimSpace(in.SpaceID)
+	if orgID == "" || spaceID == "" {
+		var resolvedOrg, resolvedSpace string
+		err := s.pool.QueryRow(ctx, `
+			SELECT org_id::text, space_id::text FROM conversations WHERE id = $1::uuid
+		`, convID).Scan(&resolvedOrg, &resolvedSpace)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return AgentRun{}, ErrNotFound
+		}
+		if err != nil {
+			return AgentRun{}, mapPGError(err)
+		}
+		if orgID == "" {
+			orgID = resolvedOrg
+		}
+		if spaceID == "" {
+			spaceID = resolvedSpace
+		}
+	}
+
+	run, err := scanRun(s.pool.QueryRow(ctx, `
+		INSERT INTO agent_runs (
+			org_id, space_id, conversation_id, participant_id, triggered_by_user_id,
+			owner_node, compute_node_id, engine, model_alias, mode, status,
+			session_dir, parent_run_id, context_manifest,
+			execution_locality, billing_mode, external_session_id, runner_meta
+		)
+		VALUES (
+			$1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid,
+			$6, $7::uuid, $8, $9, $10, $11,
+			$12, $13::uuid, $14::jsonb,
+			$15, $16, $17, $18::jsonb
+		)
+		RETURNING `+runSelectColumns,
+		orgID,
+		spaceID,
+		convID,
+		nullableString(in.ParticipantID),
+		nullableString(in.TriggeredByUserID),
+		strings.TrimSpace(in.OwnerNode),
+		nullableString(in.ComputeNodeID),
+		engine,
+		modelAlias,
+		mode,
+		status,
+		strings.TrimSpace(in.SessionDir),
+		nullableString(in.ParentRunID),
+		manifest,
+		executionLocality,
+		billingMode,
+		externalSessionID,
+		string(runnerMeta),
+	))
+	if err != nil {
+		return AgentRun{}, mapPGError(err)
+	}
+	return run, nil
+}
+
+// GetRun retrieves an agent run by UUID.
+func (s *PGStore) GetRun(ctx context.Context, runID string) (AgentRun, error) {
+	if s.pool == nil {
+		return AgentRun{}, fmt.Errorf("%w: database pool is nil", ErrInvalid)
+	}
+	if _, err := uuid.Parse(strings.TrimSpace(runID)); err != nil {
+		return AgentRun{}, fmt.Errorf("%w: invalid run_id", ErrInvalid)
+	}
+	run, err := scanRun(s.pool.QueryRow(ctx, `
+		SELECT `+runSelectColumns+`
+		FROM agent_runs
+		WHERE id = $1::uuid
+		LIMIT 1
+	`, runID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return AgentRun{}, ErrNotFound
+	}
+	if err != nil {
+		return AgentRun{}, mapPGError(err)
+	}
+	return run, nil
+}
+
+// UpdateRunStatus updates an agent_runs row's status, error message, and finished_at (for terminal states).
+func (s *PGStore) UpdateRunStatus(ctx context.Context, runID, status, errMsg string) error {
+	if s.pool == nil {
+		return fmt.Errorf("%w: database pool is nil", ErrInvalid)
+	}
+	if _, err := uuid.Parse(strings.TrimSpace(runID)); err != nil {
+		return fmt.Errorf("%w: invalid run_id", ErrInvalid)
+	}
+	status = strings.TrimSpace(status)
+	if !isValidRunStatus(status) {
+		return fmt.Errorf("%w: invalid run status %q", ErrInvalid, status)
+	}
+
+	terminal := status == RunStatusCompleted || status == RunStatusAborted || status == RunStatusFailed
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE agent_runs
+		SET status = $2,
+		    error = CASE WHEN $3 <> '' THEN $3 ELSE error END,
+		    finished_at = CASE WHEN $4 THEN COALESCE(finished_at, now()) ELSE finished_at END
+		WHERE id = $1::uuid
+	`, runID, status, strings.TrimSpace(errMsg), terminal)
+	if err != nil {
+		return mapPGError(err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// UpdateRunSync updates an agent_runs record with checkpoint/final sync metadata from an external runner.
+func (s *PGStore) UpdateRunSync(ctx context.Context, in UpdateRunSyncInput) (AgentRun, error) {
+	if s.pool == nil {
+		return AgentRun{}, fmt.Errorf("%w: database pool is nil", ErrInvalid)
+	}
+	runID := strings.TrimSpace(in.RunID)
+	if _, err := uuid.Parse(runID); err != nil {
+		return AgentRun{}, fmt.Errorf("%w: invalid run_id", ErrInvalid)
+	}
+	status := strings.TrimSpace(in.Status)
+	if status != "" && !isValidRunStatus(status) {
+		return AgentRun{}, fmt.Errorf("%w: invalid run status %q", ErrInvalid, status)
+	}
+	billingMode := strings.TrimSpace(in.BillingMode)
+	if billingMode != "" && !isValidBillingMode(billingMode) {
+		return AgentRun{}, fmt.Errorf("%w: invalid billing_mode %q", ErrInvalid, billingMode)
+	}
+	var runnerMeta any
+	if len(in.RunnerMeta) > 0 {
+		if !json.Valid(in.RunnerMeta) {
+			return AgentRun{}, fmt.Errorf("%w: runner_meta must be valid JSON", ErrInvalid)
+		}
+		runnerMeta = string(in.RunnerMeta)
+	}
+
+	terminal := isTerminalRunStatus(status)
+	run, err := scanRun(s.pool.QueryRow(ctx, `
+		UPDATE agent_runs
+		SET status = CASE WHEN $2 <> '' THEN $2 ELSE status END,
+		    error = CASE WHEN $3 <> '' THEN $3 ELSE error END,
+		    finished_at = CASE WHEN $4 THEN COALESCE(finished_at, now()) ELSE finished_at END,
+		    external_session_id = CASE WHEN $5 <> '' THEN $5 ELSE external_session_id END,
+		    billing_mode = CASE WHEN $6 <> '' THEN $6 ELSE billing_mode END,
+		    runner_meta = CASE WHEN $7::jsonb IS NOT NULL THEN COALESCE(runner_meta, '{}'::jsonb) || $7::jsonb ELSE runner_meta END
+		WHERE id = $1::uuid
+		RETURNING `+runSelectColumns,
+		runID,
+		status,
+		strings.TrimSpace(in.Error),
+		terminal,
+		strings.TrimSpace(in.ExternalSessionID),
+		billingMode,
+		runnerMeta,
+	))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return AgentRun{}, ErrNotFound
+	}
+	if err != nil {
+		return AgentRun{}, mapPGError(err)
+	}
+	return run, nil
+}
+
+// ListRuns returns agent runs for a conversation ordered by started_at DESC.
+// Always returns a non-nil slice.
+func (s *PGStore) ListRuns(ctx context.Context, convID string) ([]AgentRun, error) {
+	if s.pool == nil {
+		return nil, fmt.Errorf("%w: database pool is nil", ErrInvalid)
+	}
+	if _, err := uuid.Parse(strings.TrimSpace(convID)); err != nil {
+		return nil, fmt.Errorf("%w: invalid conversation id", ErrInvalid)
+	}
+
+	rows, err := s.pool.Query(ctx, `
+		SELECT `+runSelectColumns+`
+		FROM agent_runs
+		WHERE conversation_id = $1::uuid
+		ORDER BY started_at DESC, id DESC
+	`, convID)
+	if err != nil {
+		return nil, mapPGError(err)
+	}
+	defer rows.Close()
+
+	out := make([]AgentRun, 0)
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// AbortActiveRunsByConversation transitions all non-terminal runs of convID to aborted.
+func (s *PGStore) AbortActiveRunsByConversation(ctx context.Context, convID, reason string) ([]string, error) {
+	if s.pool == nil {
+		return nil, fmt.Errorf("%w: database pool is nil", ErrInvalid)
+	}
+	if _, err := uuid.Parse(strings.TrimSpace(convID)); err != nil {
+		return nil, fmt.Errorf("%w: invalid conversation id", ErrInvalid)
+	}
+	reason = defaultIfEmpty(strings.TrimSpace(reason), "aborted")
+	rows, err := s.pool.Query(ctx, `
+		UPDATE agent_runs
+		SET status = 'aborted',
+		    finished_at = COALESCE(finished_at, now()),
+		    error = COALESCE(NULLIF(error, ''), $2)
+		WHERE conversation_id = $1::uuid
+		  AND status IN ('queued', 'running', 'waiting_approval')
+		RETURNING id::text
+	`, convID, reason)
+	if err != nil {
+		return nil, mapPGError(err)
+	}
+	defer rows.Close()
+
+	out := make([]string, 0)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// AbortActiveRunsByOrg transitions all non-terminal runs in orgID (or all orgs when orgID is empty) to aborted.
+func (s *PGStore) AbortActiveRunsByOrg(ctx context.Context, orgID, reason string) ([]AbortedRunRef, error) {
+	if s.pool == nil {
+		return nil, fmt.Errorf("%w: database pool is nil", ErrInvalid)
+	}
+	orgID = strings.TrimSpace(orgID)
+	if orgID != "" {
+		if _, err := uuid.Parse(orgID); err != nil {
+			return nil, fmt.Errorf("%w: invalid org_id", ErrInvalid)
+		}
+	}
+	reason = defaultIfEmpty(strings.TrimSpace(reason), "kill_switch")
+
+	var (
+		rows pgx.Rows
+		err  error
+	)
+	if orgID == "" {
+		rows, err = s.pool.Query(ctx, `
+			UPDATE agent_runs
+			SET status = 'aborted',
+			    finished_at = COALESCE(finished_at, now()),
+			    error = COALESCE(NULLIF(error, ''), $1)
+			WHERE status IN ('queued', 'running', 'waiting_approval')
+			RETURNING id::text, conversation_id::text
+		`, reason)
+	} else {
+		rows, err = s.pool.Query(ctx, `
+			UPDATE agent_runs
+			SET status = 'aborted',
+			    finished_at = COALESCE(finished_at, now()),
+			    error = COALESCE(NULLIF(error, ''), $2)
+			WHERE org_id = $1::uuid
+			  AND status IN ('queued', 'running', 'waiting_approval')
+			RETURNING id::text, conversation_id::text
+		`, orgID, reason)
+	}
+	if err != nil {
+		return nil, mapPGError(err)
+	}
+	defer rows.Close()
+
+	out := make([]AbortedRunRef, 0)
+	for rows.Next() {
+		var ref AbortedRunRef
+		if err := rows.Scan(&ref.RunID, &ref.ConversationID); err != nil {
+			return nil, err
+		}
+		out = append(out, ref)
+	}
+	return out, rows.Err()
+}
+
+const messageSelectColumns = `
+	id, conversation_id::text, seq,
+	COALESCE(external_message_id, ''), COALESCE(external_parent_id, ''),
+	direction, sent_at, edited_at, deleted_at,
+	COALESCE(sender_participant_id::text, ''), sender_type, message_kind,
+	content_md, content_json, COALESCE(mentions::text[], '{}'),
+	refs, citations, reactions, tool_meta,
+	COALESCE(run_id::text, ''), status, token_usage, COALESCE(error, ''),
+	pinned, parent_message_id, created_at, completed_at, redacted_at
+`
+
+func messageSelectColumnsWithAlias(alias string) string {
+	cols := []string{
+		alias + ".id",
+		alias + ".conversation_id::text",
+		alias + ".seq",
+		"COALESCE(" + alias + ".external_message_id, '')",
+		"COALESCE(" + alias + ".external_parent_id, '')",
+		alias + ".direction",
+		alias + ".sent_at",
+		alias + ".edited_at",
+		alias + ".deleted_at",
+		"COALESCE(" + alias + ".sender_participant_id::text, '')",
+		alias + ".sender_type",
+		alias + ".message_kind",
+		alias + ".content_md",
+		alias + ".content_json",
+		"COALESCE(" + alias + ".mentions::text[], '{}')",
+		alias + ".refs",
+		alias + ".citations",
+		alias + ".reactions",
+		alias + ".tool_meta",
+		"COALESCE(" + alias + ".run_id::text, '')",
+		alias + ".status",
+		alias + ".token_usage",
+		"COALESCE(" + alias + ".error, '')",
+		alias + ".pinned",
+		alias + ".parent_message_id",
+		alias + ".created_at",
+		alias + ".completed_at",
+		alias + ".redacted_at",
+	}
+	return strings.Join(cols, ", ")
+}
+
+const runSelectColumns = `
+	id::text, org_id::text, space_id::text, conversation_id::text,
+	COALESCE(participant_id::text, ''), COALESCE(triggered_by_user_id::text, ''),
+	owner_node, COALESCE(compute_node_id::text, ''),
+	engine, model_alias, mode, status, session_dir,
+	COALESCE(parent_run_id::text, ''), context_manifest,
+	execution_locality, billing_mode, COALESCE(external_session_id, ''),
+	COALESCE(runner_meta, '{}'::jsonb),
+	started_at, finished_at, COALESCE(error, '')
+`
+
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanConversation(row rowScanner) (Conversation, error) {
+	var c Conversation
+	err := row.Scan(
+		&c.ID, &c.OrgID, &c.SpaceID, &c.ProjectID,
+		&c.Origin, &c.SourceDriver, &c.ChannelID,
+		&c.ExternalThreadKey, &c.ContactKey,
+		&c.Slug, &c.Title, &c.Kind, &c.Mode, &c.Visibility, &c.Status,
+		&c.OwnerID, &c.Pinned, &c.Policy, &c.MemoryMD, &c.MemoryVersion,
+		&c.SummaryText, &c.PinnedMessageIDs,
+		&c.IngestState, &c.LastMessageAt, &c.LastSeq, &c.CreatedAt, &c.UpdatedAt,
+	)
+	if err != nil {
+		return Conversation{}, err
+	}
+	if c.PinnedMessageIDs == nil {
+		c.PinnedMessageIDs = []int64{}
+	}
+	if len(c.Policy) == 0 {
+		c.Policy = json.RawMessage(`{}`)
+	}
+	if len(c.IngestState) == 0 {
+		c.IngestState = json.RawMessage(`{}`)
+	}
+	return c, nil
+}
+
+func scanConversationWithSpaceSlug(row rowScanner) (Conversation, error) {
+	var c Conversation
+	err := row.Scan(
+		&c.ID, &c.OrgID, &c.SpaceID, &c.SpaceSlug,
+		&c.ProjectID, &c.Origin, &c.SourceDriver,
+		&c.ChannelID, &c.ExternalThreadKey,
+		&c.ContactKey, &c.Slug, &c.Title, &c.Kind, &c.Mode,
+		&c.Visibility, &c.Status, &c.OwnerID, &c.Pinned,
+		&c.Policy, &c.MemoryMD, &c.MemoryVersion, &c.SummaryText,
+		&c.PinnedMessageIDs, &c.IngestState,
+		&c.LastMessageAt, &c.LastSeq, &c.CreatedAt, &c.UpdatedAt,
+	)
+	if err != nil {
+		return Conversation{}, err
+	}
+	if c.PinnedMessageIDs == nil {
+		c.PinnedMessageIDs = []int64{}
+	}
+	if len(c.Policy) == 0 {
+		c.Policy = json.RawMessage(`{}`)
+	}
+	if len(c.IngestState) == 0 {
+		c.IngestState = json.RawMessage(`{}`)
+	}
+	return c, nil
+}
+
+func scanMessage(row rowScanner) (Message, error) {
+	var m Message
+	err := row.Scan(
+		&m.ID, &m.ConversationID, &m.Seq,
+		&m.ExternalMessageID, &m.ExternalParentID,
+		&m.Direction, &m.SentAt, &m.EditedAt, &m.DeletedAt,
+		&m.SenderParticipantID, &m.SenderType, &m.MessageKind,
+		&m.ContentMD, &m.ContentJSON, &m.Mentions,
+		&m.Refs, &m.Citations, &m.Reactions, &m.ToolMeta,
+		&m.RunID, &m.Status, &m.TokenUsage, &m.Error,
+		&m.Pinned, &m.ParentMessageID, &m.CreatedAt, &m.CompletedAt, &m.RedactedAt,
+	)
+	if err != nil {
+		return Message{}, err
+	}
+	if m.Mentions == nil {
+		m.Mentions = []string{}
+	}
+	if len(m.Refs) == 0 {
+		m.Refs = json.RawMessage(`[]`)
+	}
+	if len(m.Citations) == 0 {
+		m.Citations = json.RawMessage(`[]`)
+	}
+	if len(m.Reactions) == 0 {
+		m.Reactions = json.RawMessage(`{}`)
+	}
+	if len(m.ToolMeta) == 0 {
+		m.ToolMeta = json.RawMessage(`{}`)
+	}
+	if len(m.TokenUsage) == 0 {
+		m.TokenUsage = json.RawMessage(`{}`)
+	}
+	return m, nil
+}
+
+func scanRun(row rowScanner) (AgentRun, error) {
+	var r AgentRun
+	err := row.Scan(
+		&r.ID, &r.OrgID, &r.SpaceID, &r.ConversationID,
+		&r.ParticipantID, &r.TriggeredByUserID,
+		&r.OwnerNode, &r.ComputeNodeID,
+		&r.Engine, &r.ModelAlias, &r.Mode, &r.Status, &r.SessionDir,
+		&r.ParentRunID, &r.ContextManifest,
+		&r.ExecutionLocality, &r.BillingMode, &r.ExternalSessionID, &r.RunnerMeta,
+		&r.StartedAt, &r.FinishedAt, &r.Error,
+	)
+	if err != nil {
+		return AgentRun{}, err
+	}
+	if len(r.RunnerMeta) == 0 {
+		r.RunnerMeta = json.RawMessage(`{}`)
+	}
+	return r, nil
+}
+
+func mapPGError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		switch pgErr.Code {
+		case "23505": // unique_violation
+			return fmt.Errorf("%w: %s", ErrConflict, pgErr.ConstraintName)
+		case "23503": // foreign_key_violation
+			return fmt.Errorf("%w: %s", ErrNotFound, pgErr.ConstraintName)
+		case "23514", "22P02": // check_violation, invalid_text_representation
+			return fmt.Errorf("%w: %s", ErrInvalid, pgErr.Message)
+		}
+	}
+	return err
+}
+
+func nullableString(s string) any {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
+func defaultIfEmpty(val, fallback string) string {
+	if val == "" {
+		return fallback
+	}
+	return val
+}
+
+func normalizeJSON(raw json.RawMessage, fallback string) json.RawMessage {
+	if len(raw) == 0 {
+		return json.RawMessage(fallback)
+	}
+	return raw
+}
+
+func isValidKind(v string) bool {
+	switch v {
+	case KindDM, KindGroup, KindPanel, KindWarRoom, KindChannel:
+		return true
+	default:
+		return false
+	}
+}
+
+func isValidMode(v string) bool {
+	switch v {
+	case ModeDirect, ModeMention, ModeRoundRobin, ModeModerator, ModeParallelSynthesis, ModeDebate, ModeRelay:
+		return true
+	default:
+		return false
+	}
+}
+
+func isValidOrigin(v string) bool {
+	switch v {
+	case OriginNative, OriginChannel, OriginImport:
+		return true
+	default:
+		return false
+	}
+}
+
+func isValidVisibility(v string) bool {
+	switch v {
+	case VisibilityPrivate, VisibilitySpace:
+		return true
+	default:
+		return false
+	}
+}
+
+func isValidStatus(v string) bool {
+	switch v {
+	case StatusActive, StatusPaused, StatusArchived:
+		return true
+	default:
+		return false
+	}
+}
+
+func isValidSenderType(v string) bool {
+	switch v {
+	case SenderUser, SenderAgent, SenderContact, SenderSystem:
+		return true
+	default:
+		return false
+	}
+}
+
+func isValidDirection(v string) bool {
+	switch v {
+	case DirectionInbound, DirectionOutbound, DirectionInternal:
+		return true
+	default:
+		return false
+	}
+}
+
+func isValidMessageKind(v string) bool {
+	switch v {
+	case MessageKindText, MessageKindMedia, MessageKindPlan, MessageKindToolCall,
+		MessageKindToolResult, MessageKindArtifact, MessageKindApproval,
+		MessageKindSummary, MessageKindHandoff, MessageKindSystem:
+		return true
+	default:
+		return false
+	}
+}
+
+func isValidMessageStatus(v string) bool {
+	switch v {
+	case MessageStatusStreaming, MessageStatusComplete, MessageStatusFailed, MessageStatusRedacted:
+		return true
+	default:
+		return false
+	}
+}
+
+func isValidRunMode(v string) bool {
+	switch v {
+	case RunModeExecute, RunModePlan, RunModeDeepPlan:
+		return true
+	default:
+		return false
+	}
+}
+
+func isValidRunStatus(v string) bool {
+	switch v {
+	case RunStatusQueued, RunStatusRunning, RunStatusWaitingApproval,
+		RunStatusCompleted, RunStatusAborted, RunStatusFailed:
+		return true
+	default:
+		return false
+	}
+}
+
+func isTerminalRunStatus(v string) bool {
+	switch v {
+	case RunStatusCompleted, RunStatusAborted, RunStatusFailed:
+		return true
+	default:
+		return false
+	}
+}
+
+func isValidExecutionLocality(v string) bool {
+	switch v {
+	case LocalityServerProcess, LocalityServerContainer, LocalityElectronLocal, LocalityRemoteNode:
+		return true
+	default:
+		return false
+	}
+}
+
+func isValidBillingMode(v string) bool {
+	switch v {
+	case BillingModeBYOK, BillingModeBYOS, BillingModeLocalFree:
+		return true
+	default:
+		return false
+	}
+}
