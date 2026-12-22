@@ -620,12 +620,17 @@ export interface ConversationRecord {
   org_id?: string;
   space_id: string;
   space_slug?: string;
+  project_id?: string | null;
   slug?: string;
   title: string;
   kind?: string;
   mode?: string;
   status: string;
   pinned?: boolean;
+  policy?: Record<string, unknown>;
+  memory_md?: string;
+  memory_version?: number;
+  summary_text?: string;
   channel_id?: string | null;
   source_driver?: string;
   external_thread_key?: string;
@@ -634,6 +639,28 @@ export interface ConversationRecord {
   last_message_at?: string | null;
   created_at: string;
   updated_at?: string;
+}
+
+export interface UpdateConversationRequest {
+  title?: string;
+  pinned?: boolean;
+  policy?: Record<string, unknown>;
+}
+
+export interface CompactConversationResponse {
+  conversation_id: string;
+  compacted: boolean;
+  compacted_messages: number;
+  kept_messages: number;
+  estimated_tokens_before: number;
+  estimated_tokens_after: number;
+  summary_text: string;
+}
+
+export interface UpdateConversationMemoryResponse {
+  conversation_id: string;
+  memory_md: string;
+  memory_version: number;
 }
 
 export interface ConversationMessage {
@@ -652,6 +679,9 @@ export interface ConversationMessage {
   tool_calls?: ToolCallView[];
   tool_meta?: Record<string, unknown>;
   citations?: unknown[];
+  run_id?: string;
+  token_usage?: Record<string, unknown>;
+  pinned?: boolean;
   status?: "streaming" | "done" | "error" | "aborted";
   error?: string;
   sent_at?: string;
@@ -665,11 +695,17 @@ export interface StreamEventEnvelope {
   data: Record<string, unknown>;
 }
 
+export type AgentApprovalMode = "auto" | "confirm_write" | "confirm_all";
+
 export interface SendConversationMessageInput {
   content: string;
   mode?: TaskMode;
   model_alias?: string;
   engine?: string;
+  agent_profile_id?: string;
+  approval_mode?: AgentApprovalMode | string;
+  temperature?: number;
+  reasoning_effort?: string;
   streaming_behavior?: "steer" | "followUp";
   execution_locality?:
     | "server_process"
@@ -682,14 +718,42 @@ export interface SendConversationMessageInput {
   compute_node_slug?: string;
 }
 
+export interface RunContextManifest {
+  agent_profile_id?: string;
+  agent_profile_slug?: string;
+  agent_profile_name?: string;
+  engine?: string;
+  model_alias?: string;
+  approval_mode?: AgentApprovalMode | string;
+  skills_catalog_count?: number;
+  skills_activated?: string[];
+  mcp_servers_used?: string[];
+  tools_count?: number;
+  memory_injected?: boolean;
+  summary_injected?: boolean;
+  project_pack_injected?: boolean;
+  compacted?: boolean;
+  compacted_messages?: number;
+  estimated_tokens?: number;
+  budget_tokens?: number;
+  [key: string]: unknown;
+}
+
 export interface AgentRunSummary {
   id: string;
   conversation_id?: string;
+  engine?: string;
+  model_alias?: string;
+  mode?: string;
   status?: string;
   execution_locality?: string;
   billing_mode?: string;
   external_session_id?: string;
+  context_manifest?: RunContextManifest;
   runner_meta?: Record<string, unknown>;
+  started_at?: string;
+  finished_at?: string | null;
+  error?: string;
 }
 
 export interface SendConversationMessageResponse {
@@ -1121,10 +1185,58 @@ export type WorkflowStepType =
   | "agent_prompt"
   | string;
 
+export interface WorkflowStepConfig {
+  agent_profile_id?: string;
+  model_alias?: string;
+  engine?: string;
+  conversation_id?: string;
+  timeout_seconds?: number;
+  channel_slugs?: string[];
+  prompt?: string;
+  title?: string;
+  body?: string;
+  digest_by_user?: boolean;
+  [key: string]: unknown;
+}
+
 export interface WorkflowStep {
   type: WorkflowStepType;
   name?: string;
-  config?: Record<string, unknown>;
+  agent_profile_id?: string;
+  model_alias?: string;
+  engine?: string;
+  conversation_id?: string;
+  timeout_seconds?: number;
+  channel_slugs?: string[];
+  config?: WorkflowStepConfig;
+}
+
+export interface WorkflowSchedulePreviewRequest {
+  cron_expr: string;
+  timezone?: string;
+  holiday_country?: string;
+  workdays_only?: boolean;
+  count?: number;
+}
+
+export interface WorkflowSchedulePreviewOccurrence {
+  run_at: string;
+  local_time?: string;
+  weekday?: string;
+  skipped_holidays?: Array<{ date: string; name?: string; reason?: string }>;
+  adjusted?: boolean;
+  note?: string;
+}
+
+export interface WorkflowSchedulePreviewResponse {
+  valid: boolean;
+  cron_expr: string;
+  timezone: string;
+  holiday_country?: string;
+  workdays_only?: boolean;
+  next_runs: string[];
+  occurrences?: WorkflowSchedulePreviewOccurrence[];
+  error?: string;
 }
 
 export interface WorkflowSchedule {
@@ -1205,7 +1317,11 @@ export interface WorkflowNodeRun {
   step_type: string;
   status: string;
   attempt?: number;
+  output?: Record<string, unknown>;
+  output_json?: Record<string, unknown>;
   error?: string;
+  started_at?: string;
+  finished_at?: string | null;
   created_at?: string;
 }
 
@@ -1456,6 +1572,22 @@ export type AgentProfileKind =
   | "service"
   | string;
 
+export interface AgentToolScope {
+  allowed_tools?: string[];
+  denied_tools?: string[];
+  mcp_servers?: string[];
+  skill_slugs?: string[];
+  [key: string]: unknown;
+}
+
+export interface AgentDefaultPolicy {
+  max_tool_turns?: number;
+  context_budget_tokens?: number;
+  approval_mode?: AgentApprovalMode | string;
+  auto_compact?: boolean;
+  [key: string]: unknown;
+}
+
 export interface AgentProfile {
   id: string;
   org_id?: string;
@@ -1464,11 +1596,17 @@ export interface AgentProfile {
   name: string;
   kind: AgentProfileKind;
   engine?: string;
+  billing_mode?: "byok_api" | "byos_subscription" | "local_free" | string;
+  node_selector?: Record<string, unknown>;
   model_alias?: string;
   persona_md?: string;
   avatar_ref?: string;
+  capabilities?: Record<string, unknown>;
+  tool_scope?: AgentToolScope;
+  default_policy?: AgentDefaultPolicy;
   status?: string;
   created_at?: string;
+  updated_at?: string;
 }
 
 export interface CreateAgentProfileRequest {
@@ -1476,8 +1614,14 @@ export interface CreateAgentProfileRequest {
   name: string;
   kind: AgentProfileKind;
   engine?: string;
+  billing_mode?: "byok_api" | "byos_subscription" | "local_free" | string;
+  node_selector?: Record<string, unknown>;
   model_alias?: string;
   persona_md?: string;
+  avatar_ref?: string;
+  capabilities?: Record<string, unknown>;
+  tool_scope?: AgentToolScope;
+  default_policy?: AgentDefaultPolicy;
   space_id?: string;
 }
 
@@ -1711,6 +1855,26 @@ export interface ExtensionHealth {
   message?: string;
 }
 
+export interface ExtensionConfigSchemaProperty {
+  type?: string;
+  title?: string;
+  description?: string;
+  default?: unknown;
+  enum?: Array<string | number | boolean>;
+  format?: string;
+  minimum?: number;
+  maximum?: number;
+  "x-secret"?: boolean;
+  [key: string]: unknown;
+}
+
+export interface ExtensionConfigSchema {
+  type?: string;
+  required?: string[];
+  properties?: Record<string, ExtensionConfigSchemaProperty>;
+  [key: string]: unknown;
+}
+
 export interface ExtensionSummary {
   slug: string;
   id?: string;
@@ -1723,10 +1887,69 @@ export interface ExtensionSummary {
     name?: string | Record<string, string>;
     description?: string | Record<string, string>;
     profile?: string;
+    configSchema?: ExtensionConfigSchema;
     [key: string]: unknown;
   };
   health?: ExtensionHealth | string;
   registered_at?: string;
+}
+
+export interface ValidateExtensionManifestResponse {
+  valid: boolean;
+  slug?: string;
+  id?: string;
+  name?: string;
+  version?: string;
+  api_version?: string;
+  profile?: string;
+  slots?: string[];
+  permissions?: string[];
+  secret_fields?: string[];
+  config_schema?: ExtensionConfigSchema;
+  manifest?: Record<string, unknown>;
+  errors?: string[];
+  warnings?: string[];
+}
+
+export interface ExtensionCatalogItem {
+  slug: string;
+  id?: string;
+  name: string;
+  name_zh?: string;
+  description?: string;
+  description_zh?: string;
+  version?: string;
+  category: "channel" | "module" | "pack" | "skill" | "mcp" | "tool" | string;
+  tier?: string;
+  profile?: string;
+  driver?: string;
+  transport?: string;
+  risk_level?: string;
+  slots?: string[];
+  permissions?: string[];
+  secret_fields?: string[];
+  config_schema?: ExtensionConfigSchema;
+  installed?: boolean;
+  enabled?: boolean;
+  connected?: boolean;
+  health?: ExtensionHealth | string;
+  manifest?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+export interface ExtensionsCatalogResponse {
+  items: ExtensionCatalogItem[];
+  modules?: ExtensionCatalogItem[];
+  channels?: ExtensionCatalogItem[];
+  packs?: ExtensionCatalogItem[];
+  summary?: {
+    modules_count?: number;
+    channels_count?: number;
+    skills_count?: number;
+    mcp_servers_count?: number;
+    packs_count?: number;
+    [key: string]: unknown;
+  };
 }
 
 // --- M6: Universal Backlinks & Anchor Comments (mod-collab) ---
@@ -1936,15 +2159,39 @@ export interface SkillSecurityFinding {
   description: string;
 }
 
+export interface SkillFrontmatter {
+  name?: string;
+  description?: string;
+  version?: string;
+  triggers?: string[];
+  allowed_tools?: string[];
+  raw?: Record<string, unknown>;
+}
+
+export interface SkillScanReport {
+  safe: boolean;
+  findings?: SkillSecurityFinding[];
+}
+
+export interface SkillScanResponse {
+  safe: boolean;
+  findings?: SkillSecurityFinding[];
+  frontmatter?: SkillFrontmatter;
+  body_preview?: string;
+}
+
 export interface SkillItem {
   id: string;
   org_id?: string;
   space_id?: string | null;
   slug: string;
   name?: string;
+  description?: string;
   version: string;
   source_path?: string;
   content_md?: string;
+  scan_report?: SkillScanReport;
+  frontmatter?: SkillFrontmatter;
   enabled: boolean;
   scan_safe?: boolean;
   created_at?: string;
@@ -1952,8 +2199,10 @@ export interface SkillItem {
 }
 
 export interface CreateSkillRequest {
+  space_id?: string;
   slug: string;
   name?: string;
+  description?: string;
   version?: string;
   source_path?: string;
   content_md: string;
@@ -2264,8 +2513,14 @@ export interface UpdateAgentProfileRequest {
   name?: string;
   kind?: AgentProfileKind;
   engine?: string;
+  billing_mode?: "byok_api" | "byos_subscription" | "local_free" | string;
+  node_selector?: Record<string, unknown>;
   model_alias?: string;
   persona_md?: string;
+  avatar_ref?: string;
+  capabilities?: Record<string, unknown>;
+  tool_scope?: AgentToolScope;
+  default_policy?: AgentDefaultPolicy;
   status?: string;
 }
 

@@ -9,11 +9,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/realchendahuang/fdbase/server/internal/core/auth"
-	"github.com/realchendahuang/fdbase/server/internal/core/tables"
-	"github.com/realchendahuang/fdbase/server/internal/modules/devstudio"
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/go-chi/chi/v5"
+	"github.com/realchendahuang/fdbase/server/internal/core/auth"
+	"github.com/realchendahuang/fdbase/server/internal/core/tables"
+	"github.com/realchendahuang/fdbase/server/internal/ext/manifest"
+	"github.com/realchendahuang/fdbase/server/internal/modules/devstudio"
 	"io"
 	"net/http"
 	"path"
@@ -134,10 +135,26 @@ type RollbackAppBodyInput struct {
 	}
 }
 
+type ListSkillsInput struct {
+	SpaceID     string `query:"space_id"`
+	EnabledOnly bool   `query:"enabled_only"`
+}
+
 type ListSkillsOutput struct {
 	Body struct {
 		Items []devstudio.Skill `json:"items"`
 	}
+}
+
+type ScanSkillBodyInput struct {
+	Body struct {
+		Content   string `json:"content,omitempty"`
+		ContentMD string `json:"content_md,omitempty"`
+	}
+}
+
+type ScanSkillOutput struct {
+	Body manifest.SkillScanSummary
 }
 
 type CreateSkillBodyInput struct {
@@ -395,13 +412,25 @@ func registerDevStudioRoutes(api huma.API, deps Dependencies) {
 		Path:        "/api/v1/skills",
 		Summary:     "List security-vetted AI SKILL.md definitions",
 		Tags:        []string{"DevStudio"},
-	}, func(ctx context.Context, _ *struct{}) (*ListSkillsOutput, error) {
+	}, func(ctx context.Context, in *ListSkillsInput) (*ListSkillsOutput, error) {
 		out := &ListSkillsOutput{}
 		out.Body.Items = []devstudio.Skill{}
 		if deps.DevStudio == nil {
 			return out, nil
 		}
-		items, err := deps.DevStudio.ListSkills(ctx, devstudio.ListSkillsFilter{OrgID: currentOrgID(ctx)})
+		spaceID := strings.TrimSpace(in.SpaceID)
+		if spaceID != "" {
+			resolved, rErr := resolveSpaceID(ctx, deps, spaceID, spaceID)
+			if rErr == nil && resolved != "" {
+				spaceID = resolved
+			}
+		}
+		items, err := deps.DevStudio.ListSkills(ctx, devstudio.ListSkillsFilter{
+			OrgID:       currentOrgID(ctx),
+			SpaceID:     spaceID,
+			EnabledOnly: in.EnabledOnly,
+			Limit:       200,
+		})
 		if err != nil {
 			return nil, mapErr(err)
 		}
@@ -409,6 +438,23 @@ func registerDevStudioRoutes(api huma.API, deps Dependencies) {
 			out.Body.Items = items
 		}
 		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "scan-skill",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/skills/scan",
+		Summary:     "Dry-run static anti-social-engineering security scan and YAML frontmatter preview for a SKILL.md document",
+		Tags:        []string{"DevStudio"},
+	}, func(ctx context.Context, in *ScanSkillBodyInput) (*ScanSkillOutput, error) {
+		content := in.Body.Content
+		if strings.TrimSpace(content) == "" {
+			content = in.Body.ContentMD
+		}
+		if strings.TrimSpace(content) == "" {
+			return nil, huma.Error400BadRequest("skill content is required")
+		}
+		return &ScanSkillOutput{Body: manifest.ScanAndParseSkill(content)}, nil
 	})
 
 	huma.Register(api, huma.Operation{

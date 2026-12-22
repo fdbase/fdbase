@@ -25,6 +25,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
 	"github.com/realchendahuang/fdbase/server/internal/core/kb"
 	"github.com/realchendahuang/fdbase/server/internal/core/tables"
+	"github.com/realchendahuang/fdbase/server/internal/modules/agentrooms"
 	"github.com/realchendahuang/fdbase/server/internal/modules/devstudio"
 	"github.com/realchendahuang/fdbase/server/internal/modules/meetings"
 	"github.com/realchendahuang/fdbase/server/internal/modules/workflows"
@@ -34,8 +35,8 @@ import (
 
 const (
 	maxWebhookResponseSnippetBytes = 4096
-	defaultAgentPromptWaitTimeout  = 25 * time.Second
-	maxAgentPromptWaitTimeout      = 60 * time.Second
+	defaultAgentPromptWaitTimeout  = 45 * time.Second
+	maxAgentPromptWaitTimeout      = 180 * time.Second
 )
 
 // HardenedWorkflowExecutorDeps supplies kernel services to BuildHardenedWorkflowExecutor
@@ -44,6 +45,7 @@ type HardenedWorkflowExecutorDeps struct {
 	Approvals            *approvals.Service
 	Tables               *tables.Store
 	Conversations        *conversations.Service
+	AgentRooms           *agentrooms.Service
 	KBSearch             *kb.SearchService
 	EventBus             drivers.EventBus
 	Channels             *channels.Service
@@ -177,6 +179,8 @@ func BuildHardenedWorkflowExecutor(deps HardenedWorkflowExecutorDeps) workflows.
 				Recipient        string         `json:"recipient"`
 				UserID           string         `json:"user_id"`
 				Channel          string         `json:"channel"`
+				ChannelSlugs     []string       `json:"channel_slugs"`
+				ThreadKey        string         `json:"thread_key"`
 				BroadcastChannel bool           `json:"broadcast_channel"`
 				Title            string         `json:"title"`
 				Message          string         `json:"message"`
@@ -248,7 +252,22 @@ func BuildHardenedWorkflowExecutor(deps HardenedWorkflowExecutorDeps) workflows.
 			}
 
 			channelsDelivered := 0
-			if deps.Channels != nil && (cfg.BroadcastChannel || strings.TrimSpace(cfg.Channel) != "") {
+			channelResults := make([]channels.BroadcastResult, 0)
+			targetSlugs := make([]string, 0, len(cfg.ChannelSlugs)+1)
+			seenSlugs := make(map[string]bool)
+			addTargetSlug := func(raw string) {
+				s := strings.ToLower(strings.TrimSpace(raw))
+				if s != "" && !seenSlugs[s] {
+					seenSlugs[s] = true
+					targetSlugs = append(targetSlugs, s)
+				}
+			}
+			for _, s := range cfg.ChannelSlugs {
+				addTargetSlug(s)
+			}
+			addTargetSlug(cfg.Channel)
+
+			if deps.Channels != nil && (len(targetSlugs) > 0 || cfg.BroadcastChannel) {
 				card := &extsdk.AbstractCardIR{
 					CardID:       fmt.Sprintf("wf-%s-%d", sc.RunID, sc.StepIndex),
 					Title:        title,
@@ -256,10 +275,24 @@ func BuildHardenedWorkflowExecutor(deps HardenedWorkflowExecutorDeps) workflows.
 					FallbackText: fmt.Sprintf("[%s] %s", title, body),
 					FallbackURL:  deps.PublicURL,
 				}
-				if results, bErr := deps.Channels.BroadcastApprovalCard(nCtx, card); bErr == nil {
-					for _, r := range results {
-						if r.OK {
+				if len(targetSlugs) > 0 {
+					for _, slug := range targetSlugs {
+						res, sErr := deps.Channels.SendCardToChannel(nCtx, sc.OrgID, slug, strings.TrimSpace(cfg.ThreadKey), card)
+						if sErr != nil {
+							res = channels.BroadcastResult{Slug: slug, OK: false, Error: sErr.Error()}
+						}
+						if res.OK {
 							channelsDelivered++
+						}
+						channelResults = append(channelResults, res)
+					}
+				} else if cfg.BroadcastChannel {
+					if results, bErr := deps.Channels.BroadcastApprovalCard(nCtx, card); bErr == nil {
+						for _, r := range results {
+							if r.OK {
+								channelsDelivered++
+							}
+							channelResults = append(channelResults, r)
 						}
 					}
 				}
@@ -271,6 +304,7 @@ func BuildHardenedWorkflowExecutor(deps HardenedWorkflowExecutorDeps) workflows.
 				"recipient":          recipient,
 				"title":              title,
 				"channels_delivered": channelsDelivered,
+				"channel_results":    channelResults,
 				"mode":               "kernel",
 			})
 			return out, nil
@@ -343,13 +377,17 @@ func BuildHardenedWorkflowExecutor(deps HardenedWorkflowExecutorDeps) workflows.
 				return nil, fmt.Errorf("workflows: conversations service unavailable")
 			}
 			var cfg struct {
-				ConversationID string `json:"conversation_id"`
-				Title          string `json:"title"`
-				Prompt         string `json:"prompt"`
-				Message        string `json:"message"`
-				Mode           string `json:"mode"`
-				Wait           *bool  `json:"wait"`
-				TimeoutSeconds int    `json:"timeout_seconds"`
+				ConversationID  string `json:"conversation_id"`
+				AgentProfileID  string `json:"agent_profile_id"`
+				ModelAlias      string `json:"model_alias"`
+				Engine          string `json:"engine"`
+				ComputeNodeSlug string `json:"compute_node_slug"`
+				Title           string `json:"title"`
+				Prompt          string `json:"prompt"`
+				Message         string `json:"message"`
+				Mode            string `json:"mode"`
+				Wait            *bool  `json:"wait"`
+				TimeoutSeconds  int    `json:"timeout_seconds"`
 			}
 			if len(stepCfg) > 0 {
 				if err := json.Unmarshal(stepCfg, &cfg); err != nil {
@@ -365,11 +403,39 @@ func BuildHardenedWorkflowExecutor(deps HardenedWorkflowExecutorDeps) workflows.
 				return nil, fmt.Errorf("workflows agent_prompt: prompt is required")
 			}
 
+			engine := strings.TrimSpace(cfg.Engine)
+			modelAlias := strings.TrimSpace(cfg.ModelAlias)
+			computeNodeSlug := strings.TrimSpace(cfg.ComputeNodeSlug)
+			profileID := strings.TrimSpace(cfg.AgentProfileID)
+			profileName := ""
+
+			if profileID != "" && deps.AgentRooms != nil {
+				if prof, pErr := deps.AgentRooms.GetProfile(pCtx, sc.OrgID, profileID); pErr == nil {
+					profileName = prof.Name
+					if engine == "" && strings.TrimSpace(prof.Engine) != "" {
+						engine = strings.TrimSpace(prof.Engine)
+					}
+					if modelAlias == "" && strings.TrimSpace(prof.ModelAlias) != "" {
+						modelAlias = strings.TrimSpace(prof.ModelAlias)
+					}
+					if computeNodeSlug == "" {
+						computeNodeSlug = agentrooms.ExtractTargetNodeSlug(prof.NodeSelector)
+					}
+					if strings.TrimSpace(prof.PersonaMD) != "" {
+						prompt = fmt.Sprintf("[AI 员工角色设定 · %s]\n%s\n\n---\n%s", prof.Name, strings.TrimSpace(prof.PersonaMD), prompt)
+					}
+				}
+			}
+
 			convID := strings.TrimSpace(cfg.ConversationID)
 			if convID == "" {
 				title := strings.TrimSpace(cfg.Title)
 				if title == "" {
-					title = fmt.Sprintf("Workflow: %s", sc.WorkflowName)
+					if profileName != "" {
+						title = fmt.Sprintf("%s · %s", sc.WorkflowName, profileName)
+					} else {
+						title = fmt.Sprintf("Workflow: %s", sc.WorkflowName)
+					}
 				}
 				conv, err := deps.Conversations.CreateConversation(pCtx, conversations.CreateConversationInput{
 					OrgID:        sc.OrgID,
@@ -392,8 +458,11 @@ func BuildHardenedWorkflowExecutor(deps HardenedWorkflowExecutorDeps) workflows.
 				runMode = conversations.RunModeExecute
 			}
 			sendRes, err := deps.Conversations.SendUserMessage(pCtx, conversations.Actor{
-				OrgID:       sc.OrgID,
-				DisplayName: fmt.Sprintf("Workflow %s", sc.WorkflowName),
+				OrgID:           sc.OrgID,
+				DisplayName:     fmt.Sprintf("Workflow %s", sc.WorkflowName),
+				Engine:          engine,
+				ModelAlias:      modelAlias,
+				ComputeNodeSlug: computeNodeSlug,
 			}, convID, prompt, runMode)
 			if err != nil {
 				return nil, fmt.Errorf("workflows agent_prompt: send message: %w", err)
@@ -428,13 +497,17 @@ func BuildHardenedWorkflowExecutor(deps HardenedWorkflowExecutorDeps) workflows.
 			}
 
 			out, _ := json.Marshal(map[string]any{
-				"conversation_id":  convID,
-				"agent_run_id":     runID,
-				"message_seq":      sendRes.UserMessage.Seq,
-				"status":           runStatus,
-				"assistant_output": assistantOutput,
-				"timed_out":        timedOut,
-				"mode":             "kernel",
+				"conversation_id":    convID,
+				"agent_run_id":       runID,
+				"agent_profile_id":   profileID,
+				"agent_profile_name": profileName,
+				"engine":             engine,
+				"model_alias":        modelAlias,
+				"message_seq":        sendRes.UserMessage.Seq,
+				"status":             runStatus,
+				"assistant_output":   assistantOutput,
+				"timed_out":          timedOut,
+				"mode":               "kernel",
 			})
 			return out, nil
 		},

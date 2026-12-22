@@ -46,6 +46,7 @@ import { type ToneTabItem, ToneTabs } from "@/components/ui/tabs";
 import { ToneTextarea } from "@/components/ui/textarea";
 import { toneToast } from "@/components/ui/toaster";
 import { ToneTooltip } from "@/components/ui/tooltip";
+import { useDataT } from "@/lib/api-data";
 import { useOpsT } from "@/lib/api-ops";
 import { useI18n } from "@/lib/i18n";
 import type { TranslationKey } from "@/lib/locales/zh-CN";
@@ -64,6 +65,7 @@ import type {
 import type { WorkbenchMode } from "./DevStudioL2L3Drawer";
 import { ErpComputeTab } from "./dev-studio/ErpComputeTab";
 import type { ToneBlocksDocument } from "./dev-studio/L1BlockComposer";
+import { PluginCenterTab } from "./dev-studio/PluginCenterTab";
 import { SkillsMcpTab } from "./dev-studio/SkillsMcpTab";
 import { SqpkgTab } from "./dev-studio/SqpkgTab";
 
@@ -83,7 +85,7 @@ export interface DevStudioViewProps {
   initialTargetId?: string;
 }
 
-type StudioTab = "apps" | "skills_mcp" | "erp_compute" | "sqpkg";
+type StudioTab = "plugins" | "apps" | "skills_mcp" | "erp_compute" | "sqpkg";
 
 function nextSemver(current?: string): string {
   const clean = (current || "v1.0.0").trim();
@@ -167,7 +169,8 @@ export function DevStudioView({
 }: DevStudioViewProps) {
   const { toneLocale, t } = useI18n();
   const tOps = useOpsT();
-  const [tab, setTab] = useState<StudioTab>("apps");
+  const tData = useDataT();
+  const [tab, setTab] = useState<StudioTab>(initialTargetId ? "apps" : "plugins");
   const [dismissedTargetId, setDismissedTargetId] = useState<string | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
   const [drawerSyncTick, setDrawerSyncTick] = useState(0);
@@ -270,12 +273,13 @@ export function DevStudioView({
 
   const tabOptions = useMemo<ReadonlyArray<ToneTabItem<StudioTab>>>(
     () => [
+      { value: "plugins", label: tData("ext.center.tabTitle") },
       { value: "apps", label: t("devStudio.tab.apps") },
       { value: "skills_mcp", label: t("devStudio.tab.skillsMcp") },
       { value: "erp_compute", label: t("devStudio.tab.erpCompute") },
       { value: "sqpkg", label: t("devStudio.tab.sqpkg") },
     ],
-    [t],
+    [t, tData],
   );
 
   const appKindOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
@@ -506,6 +510,19 @@ export function DevStudioView({
         >
           {error}
         </ToneAlert>
+      )}
+
+      {/* TAB 0: Unified Plugin Center (fdbase.ext/v1) */}
+      {tab === "plugins" && (
+        <PluginCenterTab
+          spaces={spaces}
+          selectedSpaceSlug={selectedSpaceSlug}
+          onSelectSpace={onSelectSpace}
+          refreshTick={refreshTick}
+          onOpenSkillsMcp={() => setTab("skills_mcp")}
+          onOpenSqpkg={() => setTab("sqpkg")}
+          onWorkspaceChanged={onWorkspaceChanged}
+        />
       )}
 
       {/* TAB 1: Apps, Extensions & Lazy L1 Visual Block Composer */}

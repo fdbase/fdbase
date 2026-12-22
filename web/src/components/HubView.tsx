@@ -5,17 +5,23 @@ import {
   Briefcase,
   Check,
   Cloud,
+  Cpu,
+  Download,
   FileText,
   Folder,
   FolderPlus,
   Globe,
   Laptop,
   Link2,
+  Minimize2,
   PanelLeft,
   Pencil,
+  Pin,
   Plus,
   Search,
   Settings,
+  ShieldCheck,
+  Terminal,
   Trash2,
   Upload,
   Users,
@@ -23,6 +29,8 @@ import {
 } from "lucide-react";
 import {
   Fragment,
+  Suspense,
+  lazy,
   memo,
   useCallback,
   useEffect,
@@ -31,16 +39,19 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { tinykeys } from "tinykeys";
 
 import { ApiError, api, isAbortError } from "@/api";
+import { downloadConversationMarkdown } from "@/components/hub/HubExport";
+import type { HubInspectorTarget } from "@/components/hub/HubInspectorPane";
+import {
+  RunManifestChip,
+  ToolCallTimeline,
+  type ToolDiffInspectPayload,
+} from "@/components/hub/ToolCallTimeline";
 import { ToneChatThread, type ToneChatThreadMessage } from "@/components/tone/chat-thread";
 import { ToneReasoningPanel } from "@/components/tone/reasoning-panel";
 import { ToneSourcesBar, type ToneCitationSource } from "@/components/tone/sources-bar";
-import {
-  ToneToolCallCard,
-  type ToneToolCallKind,
-  type ToneToolCallStatus,
-} from "@/components/tone/tool-call-card";
 import { ToneAccordion, type ToneAccordionItem } from "@/components/ui/accordion";
 import { ToneAlert } from "@/components/ui/alert";
 import { ToneApprovalCard, type ToneApprovalRiskLevel } from "@/components/ui/approval-card";
@@ -54,7 +65,7 @@ import { ToneFileDropzone, type ToneUploadFile } from "@/components/ui/file-drop
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInlineEdit } from "@/components/ui/inline-edit";
 import { ToneInput } from "@/components/ui/input";
-import type { ToneModelOption } from "@/components/ui/model-switcher";
+import type { ToneModelOption, ToneModelParams } from "@/components/ui/model-switcher";
 import { TonePopover } from "@/components/ui/popover";
 import {
   TonePromptComposer,
@@ -84,7 +95,7 @@ import {
   shouldSkipMirroredLocalSseEvent,
 } from "@/lib/desktop-bridge";
 import type { TranslationKey } from "@/lib/locales/zh-CN";
-import { SafeMarkdown } from "@/lib/markdown";
+import { type MarkdownArtifactOpenPayload, SafeMarkdown } from "@/lib/markdown";
 import {
   type FdbNavigateHandler,
   buildFdbUri,
@@ -95,6 +106,7 @@ import { type LeaderStreamState, openLeaderEventStream } from "@/lib/sse-leader"
 import { toneCn } from "@/lib/tone-cn";
 import { isImeComposing } from "@/lib/tone-runtime";
 import type {
+  AgentApprovalMode,
   AgentProfile,
   AgentProfileKind,
   ChatImportFormat,
@@ -105,12 +117,36 @@ import type {
   ModelAlias,
   ModelProvider,
   RoomOrchestrationMode,
+  RunContextManifest,
   SessionRecord,
+  SkillItem,
   SpaceSummary,
   SystemInfo,
   TaskMode,
   ToolCallView,
 } from "@/types";
+
+const LazyToneSplitPane = lazy(() =>
+  import("@/components/tone/split-pane").then((m) => ({ default: m.ToneSplitPane })),
+);
+const LazyHubInspectorPane = lazy(() =>
+  import("@/components/hub/HubInspectorPane").then((m) => ({ default: m.HubInspectorPane })),
+);
+const LazyCollabDrawer = lazy(() =>
+  import("@/components/CollabDrawer").then((m) => ({ default: m.CollabDrawer })),
+);
+
+const BUILTIN_AGENT_TOOLS = [
+  "kb_search",
+  "space_read_file",
+  "table_list",
+  "table_query",
+  "project_context_pack",
+  "meeting_list",
+  "approval_request",
+  "workflow_trigger",
+  "resource_resolve",
+] as const;
 
 export interface HubViewProps {
   spaces: SpaceSummary[];
@@ -145,6 +181,8 @@ interface HubApprovalMeta {
 
 interface HubMessageView extends MessageView {
   approval?: HubApprovalMeta;
+  contextManifest?: RunContextManifest;
+  thinkingDurationSec?: number;
 }
 
 interface ActiveChat {
@@ -157,6 +195,8 @@ interface ActiveChat {
   lastSeq: number;
   messages: HubMessageView[];
   isRoom?: boolean;
+  pinned?: boolean;
+  latestManifest?: RunContextManifest;
 }
 
 interface ActiveLocalRunState {
@@ -185,6 +225,7 @@ interface ChatListItem {
   lastSeq: number;
   sourceKind: ConversationSourceKind;
   isRoom: boolean;
+  pinned?: boolean;
   updatedAt?: string;
 }
 
@@ -346,6 +387,7 @@ const STREAM_EVENTS = [
   "run_aborted",
   "run.failed",
   "run_failed",
+  "context_compacted",
   "kill_switch",
   "error",
 ] as const;
@@ -387,31 +429,6 @@ function getStatusTranslationKey(status: string): TranslationKey | null {
     default:
       return null;
   }
-}
-
-function mapToolStatus(status: ToolCallView["status"]): ToneToolCallStatus {
-  if (status === "running") return "running";
-  if (status === "error") return "error";
-  return "success";
-}
-
-function inferToolCallKind(toolName: string): ToneToolCallKind {
-  const lower = toolName.toLowerCase();
-  if (/(bash|shell|exec|terminal|command|sh$|run_cmd)/.test(lower)) return "terminal";
-  if (/(sql|postgres|sqlite|db_query|query_db)/.test(lower)) return "sql";
-  if (/(search|kb_search|web_search|retrieve|lookup)/.test(lower)) return "search";
-  if (/(screenshot|browser|snapshot|page_capture)/.test(lower)) return "screenshot";
-  return "generic";
-}
-
-function extractToolArgsField(args: unknown, keys: readonly string[]): string | undefined {
-  if (!args || typeof args !== "object" || Array.isArray(args)) return undefined;
-  const rec = args as Record<string, unknown>;
-  for (const key of keys) {
-    const val = rec[key];
-    if (typeof val === "string" && val.trim()) return val.trim();
-  }
-  return undefined;
 }
 
 function normalizeToolCallEntry(raw: unknown, fallbackIdx: number): ToolCallView | null {
@@ -572,6 +589,14 @@ function normalizeConversationMessage(msg: ConversationMessage): HubMessageView 
   const citations =
     Array.isArray(msg.citations) && msg.citations.length > 0 ? msg.citations : undefined;
   const approval = parseApprovalMeta(msg.message_kind, contentJson);
+  const contextManifest =
+    contentJson?.context_manifest && typeof contentJson.context_manifest === "object"
+      ? (contentJson.context_manifest as RunContextManifest)
+      : undefined;
+  const thinkingDurationSec =
+    typeof contentJson?.thinking_duration_sec === "number"
+      ? contentJson.thinking_duration_sec
+      : undefined;
 
   return {
     id: String(msg.id),
@@ -580,10 +605,12 @@ function normalizeConversationMessage(msg: ConversationMessage): HubMessageView 
     sender_name: senderName,
     content,
     thinking,
+    thinkingDurationSec,
     tool_calls: toolCalls,
     citations,
     messageKind: msg.message_kind,
     approval,
+    contextManifest,
     status: normalizedStatus,
     error: normalizedError,
     created_at: msg.sent_at ?? msg.created_at ?? new Date().toISOString(),
@@ -613,9 +640,11 @@ function preserveStreamedMetaOnSnapshot(
     return {
       ...m,
       thinking: m.thinking || matched.thinking,
+      thinkingDurationSec: m.thinkingDurationSec ?? matched.thinkingDurationSec,
       tool_calls: m.tool_calls && m.tool_calls.length > 0 ? m.tool_calls : matched.tool_calls,
       citations: m.citations && m.citations.length > 0 ? m.citations : matched.citations,
       approval: m.approval ?? matched.approval,
+      contextManifest: m.contextManifest ?? matched.contextManifest,
     };
   });
 }
@@ -793,6 +822,7 @@ const AssistantMessageBody = memo(function AssistantMessageBody({
   content,
   citations,
   approval,
+  contextManifest,
   isStreaming,
   waitingText,
   fallbackDomain,
@@ -803,10 +833,13 @@ const AssistantMessageBody = memo(function AssistantMessageBody({
   failFallback,
   locale,
   onNavigateUri,
+  onOpenSource,
+  onOpenArtifact,
 }: {
   content: string;
   citations?: unknown[];
   approval?: HubApprovalMeta;
+  contextManifest?: RunContextManifest;
   isStreaming: boolean;
   waitingText: string;
   fallbackDomain: string;
@@ -817,10 +850,28 @@ const AssistantMessageBody = memo(function AssistantMessageBody({
   failFallback: string;
   locale: "zh" | "en";
   onNavigateUri?: FdbNavigateHandler;
+  onOpenSource?: (source: ToneCitationSource) => void;
+  onOpenArtifact?: (payload: MarkdownArtifactOpenPayload) => void;
 }) {
+  const [highlightedSourceId, setHighlightedSourceId] = useState<string | null>(null);
+  const [sourcesExpanded, setSourcesExpanded] = useState(false);
+
   const sources = useMemo(
     () => extractFdbCitationSources(content, citations, fallbackDomain),
     [citations, content, fallbackDomain],
+  );
+
+  const handleCitationClick = useCallback(
+    (src: ToneCitationSource) => {
+      setHighlightedSourceId(src.id);
+      setSourcesExpanded(true);
+      if (onOpenSource) {
+        onOpenSource(src);
+      } else if (src.url) {
+        onNavigateUri?.(src.url);
+      }
+    },
+    [onNavigateUri, onOpenSource],
   );
 
   if (!content && !approval) {
@@ -829,7 +880,17 @@ const AssistantMessageBody = memo(function AssistantMessageBody({
 
   return (
     <div>
-      {content && <SafeMarkdown content={content} onNavigateUri={onNavigateUri} locale={locale} />}
+      {content && (
+        <SafeMarkdown
+          content={content}
+          onNavigateUri={onNavigateUri}
+          locale={locale}
+          streaming={isStreaming}
+          sources={sources}
+          onCitationClick={handleCitationClick}
+          onOpenArtifact={onOpenArtifact}
+        />
+      )}
       {approval && (
         <InlineApprovalWidget
           approval={approval}
@@ -846,11 +907,19 @@ const AssistantMessageBody = memo(function AssistantMessageBody({
         <ToneSourcesBar
           sources={sources}
           locale={locale}
+          expanded={sourcesExpanded}
+          onExpandedChange={setSourcesExpanded}
+          highlightedSourceId={highlightedSourceId}
           onSelectSource={(src) => {
-            if (src.url) onNavigateUri?.(src.url);
+            setHighlightedSourceId(src.id);
+            if (onOpenSource) onOpenSource(src);
+            else if (src.url) onNavigateUri?.(src.url);
           }}
           className="mt-2.5"
         />
+      )}
+      {!isStreaming && contextManifest && (
+        <RunManifestChip manifest={contextManifest} locale={locale} />
       )}
     </div>
   );
@@ -858,16 +927,20 @@ const AssistantMessageBody = memo(function AssistantMessageBody({
 
 const AssistantMessageMeta = memo(function AssistantMessageMeta({
   thinking,
+  thinkingDurationSec,
   hasContent,
   isStreaming,
   toolCalls,
   locale,
+  onInspectDiff,
 }: {
   thinking?: string;
+  thinkingDurationSec?: number;
   hasContent: boolean;
   isStreaming: boolean;
   toolCalls?: ToolCallView[];
   locale: "zh" | "en";
+  onInspectDiff?: (payload: ToolDiffInspectPayload) => void;
 }) {
   if (!thinking && (!toolCalls || toolCalls.length === 0)) return null;
   return (
@@ -875,51 +948,21 @@ const AssistantMessageMeta = memo(function AssistantMessageMeta({
       {thinking && (
         <ToneReasoningPanel
           status={isStreaming && !hasContent ? "thinking" : "done"}
+          durationSec={thinkingDurationSec}
           content={
-            <pre className="tn-prose-cjk whitespace-pre-wrap font-sans text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
-              {thinking}
-            </pre>
+            <SafeMarkdown
+              content={thinking}
+              compact
+              locale={locale}
+              streaming={isStreaming && !hasContent}
+              className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]"
+            />
           }
           locale={locale}
         />
       )}
       {toolCalls && toolCalls.length > 0 && (
-        <div className="space-y-2">
-          {toolCalls.map((tc) => {
-            const kind = inferToolCallKind(tc.tool_name);
-            const command =
-              kind === "terminal"
-                ? extractToolArgsField(tc.args, ["command", "cmd", "script"])
-                : undefined;
-            const query =
-              kind === "sql" ? extractToolArgsField(tc.args, ["sql", "query"]) : undefined;
-            const searchQuery =
-              kind === "search"
-                ? extractToolArgsField(tc.args, ["query", "q", "keyword"])
-                : undefined;
-            const resolvedError =
-              tc.error ??
-              (tc.status === "error" && typeof tc.result === "string" ? tc.result : undefined);
-            return (
-              <ToneToolCallCard
-                key={tc.tool_call_id}
-                kind={kind}
-                toolName={tc.tool_name}
-                status={mapToolStatus(tc.status)}
-                durationMs={tc.duration_ms}
-                command={command}
-                logs={tc.logs}
-                query={query}
-                searchQuery={searchQuery}
-                input={tc.args}
-                output={tc.result}
-                error={resolvedError}
-                defaultExpanded={tc.status === "running" || tc.status === "error"}
-                locale={locale}
-              />
-            );
-          })}
-        </div>
+        <ToolCallTimeline toolCalls={toolCalls} locale={locale} onInspectDiff={onInspectDiff} />
       )}
     </>
   );
@@ -936,6 +979,7 @@ function conversationToListItem(conv: ConversationRecord, fallbackSpaceSlug: str
     lastSeq: conv.last_seq ?? 0,
     sourceKind: classifyConversationSource(conv),
     isRoom: conv.kind === "room" || conv.mode === "room",
+    pinned: Boolean(conv.pinned),
     updatedAt: conv.last_message_at || conv.updated_at || conv.created_at,
   };
 }
@@ -1051,6 +1095,21 @@ export function HubView({
   const [gatewayProviders, setGatewayProviders] = useState<ModelProvider[]>([]);
   const [selectedModel, setSelectedModel] = useState("default");
   const [modelExplicitlySelected, setModelExplicitlySelected] = useState(false);
+  const [modelParams, setModelParams] = useState<ToneModelParams>({
+    temperature: 0.7,
+    reasoning: false,
+  });
+
+  // Enabled Skills, 1v1 AI Employee selection, Approval policy, Compaction, Thread search & Inspector
+  const [enabledSkills, setEnabledSkills] = useState<SkillItem[]>([]);
+  const [selectedAgentProfileId, setSelectedAgentProfileId] = useState<string>("");
+  const [approvalMode, setApprovalMode] = useState<AgentApprovalMode>("confirm_write");
+  const [compacting, setCompacting] = useState(false);
+  const [threadSearchOpen, setThreadSearchOpen] = useState(false);
+  const [threadSearchQuery, setThreadSearchQuery] = useState("");
+  const [inspectorTarget, setInspectorTarget] = useState<HubInspectorTarget | null>(null);
+  const [collabTarget, setCollabTarget] = useState<{ uri: string; title?: string } | null>(null);
+  const thinkingStartedAtRef = useRef<Map<string, number>>(new Map());
 
   // Desktop local harness direct execution & cloud sync (inactive in browser mode)
   const inDesktop = isFDBaseDesktop();
@@ -1095,8 +1154,13 @@ export function HubView({
   const [profSlug, setProfSlug] = useState("");
   const [profName, setProfName] = useState("");
   const [profKind, setProfKind] = useState<AgentProfileKind>("internal");
+  const [profEngine, setProfEngine] = useState("");
   const [profModelAlias, setProfModelAlias] = useState("default");
   const [profPersona, setProfPersona] = useState("");
+  const [profSkillSlugs, setProfSkillSlugs] = useState<string[]>([]);
+  const [profAllowedTools, setProfAllowedTools] = useState<string[]>([]);
+  const [profApprovalMode, setProfApprovalMode] = useState<AgentApprovalMode>("confirm_write");
+  const [profMaxTurns, setProfMaxTurns] = useState("6");
 
   const inboxFilterOptions = useMemo<ReadonlyArray<ToneSegmentedOption<InboxSourceFilter>>>(
     () => [
@@ -1144,12 +1208,26 @@ export function HubView({
 
   const filteredChatList = useMemo(() => {
     const q = inboxQuery.trim().toLowerCase();
-    return chatList.filter((item) => {
-      if (inboxFilter !== "all" && item.sourceKind !== inboxFilter) return false;
-      if (q && !item.title.toLowerCase().includes(q)) return false;
-      return true;
-    });
+    return chatList
+      .filter((item) => {
+        if (inboxFilter !== "all" && item.sourceKind !== inboxFilter) return false;
+        if (q && !item.title.toLowerCase().includes(q)) return false;
+        return true;
+      })
+      .sort((a, b) => {
+        if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+        return 0;
+      });
   }, [chatList, inboxFilter, inboxQuery]);
+
+  const pinnedChats = useMemo(
+    () => filteredChatList.filter((item) => item.pinned),
+    [filteredChatList],
+  );
+  const recentChats = useMemo(
+    () => filteredChatList.filter((item) => !item.pinned),
+    [filteredChatList],
+  );
 
   const selectedSpace = useMemo(
     () => spaces.find((s) => s.slug === selectedSpaceSlug),
@@ -1169,6 +1247,23 @@ export function HubView({
       });
     return () => {
       active = false;
+    };
+  }, [selectedSpaceId]);
+
+  useEffect(() => {
+    let active = true;
+    const controller = new AbortController();
+    api
+      .listSkills({ spaceId: selectedSpaceId, enabledOnly: true, signal: controller.signal })
+      .then((list) => {
+        if (active) setEnabledSkills(list.filter((s) => s.enabled !== false));
+      })
+      .catch(() => {
+        if (active) setEnabledSkills([]);
+      });
+    return () => {
+      active = false;
+      controller.abort();
     };
   }, [selectedSpaceId]);
 
@@ -1314,14 +1409,161 @@ export function HubView({
     [t],
   );
 
-  const slashCommands = useMemo<ReadonlyArray<ToneSlashCommand>>(
+  const approvalModeOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
     () => [
-      { id: "execute", command: "execute", label: t("hub.mode.execute") },
-      { id: "plan", command: "plan", label: t("hub.mode.plan") },
-      { id: "deep_plan", command: "deep_plan", label: t("hub.mode.deep_plan") },
+      { value: "confirm_write", label: t("hub.policy.confirm_write") },
+      { value: "auto", label: t("hub.policy.auto") },
+      { value: "confirm_all", label: t("hub.policy.confirm_all") },
     ],
     [t],
   );
+
+  const employeeOptions = useMemo<ReadonlyArray<ToneSelectOption>>(() => {
+    const opts: ToneSelectOption[] = [
+      { value: "__default__", label: t("hub.employee.default") },
+      ...agentProfiles.map((prof) => ({
+        value: prof.id,
+        label: prof.name,
+        description: prof.model_alias || prof.slug,
+      })),
+    ];
+    return opts;
+  }, [agentProfiles, t]);
+
+  const profEngineOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
+    () => [
+      { value: "__default__", label: t("hub.profileDialog.engine.default") },
+      { value: "gateway", label: t("hub.profileDialog.engine.gateway") },
+      { value: "pi_rpc", label: t("hub.profileDialog.engine.pi_rpc") },
+      { value: "acp", label: t("hub.profileDialog.engine.acp") },
+    ],
+    [t],
+  );
+
+  const slashCommands = useMemo<ReadonlyArray<ToneSlashCommand>>(() => {
+    const skillCmds: ToneSlashCommand[] = enabledSkills.map((sk) => ({
+      id: `skill:${sk.slug}`,
+      command: sk.slug,
+      label: sk.name || sk.slug,
+      description: sk.description || sk.frontmatter?.description || sk.name || sk.slug,
+      group: t("hub.slash.group.skills"),
+      icon: (
+        <Cpu
+          className="h-3.5 w-3.5"
+          strokeWidth={TONE_ICON_STROKE}
+          absoluteStrokeWidth
+          aria-hidden="true"
+        />
+      ),
+    }));
+    const modeCmds: ToneSlashCommand[] = [
+      {
+        id: "execute",
+        command: "execute",
+        label: t("hub.mode.execute"),
+        group: t("hub.slash.group.modes"),
+        icon: (
+          <Terminal
+            className="h-3.5 w-3.5"
+            strokeWidth={TONE_ICON_STROKE}
+            absoluteStrokeWidth
+            aria-hidden="true"
+          />
+        ),
+      },
+      {
+        id: "plan",
+        command: "plan",
+        label: t("hub.mode.plan"),
+        group: t("hub.slash.group.modes"),
+        icon: (
+          <Terminal
+            className="h-3.5 w-3.5"
+            strokeWidth={TONE_ICON_STROKE}
+            absoluteStrokeWidth
+            aria-hidden="true"
+          />
+        ),
+      },
+      {
+        id: "deep_plan",
+        command: "deep_plan",
+        label: t("hub.mode.deep_plan"),
+        group: t("hub.slash.group.modes"),
+        icon: (
+          <Terminal
+            className="h-3.5 w-3.5"
+            strokeWidth={TONE_ICON_STROKE}
+            absoluteStrokeWidth
+            aria-hidden="true"
+          />
+        ),
+      },
+    ];
+    const actionCmds: ToneSlashCommand[] = [
+      {
+        id: "action:new",
+        command: "new",
+        label: t("hub.newConversation"),
+        description: t("hub.slash.action.new"),
+        group: t("hub.slash.group.actions"),
+        icon: (
+          <Plus
+            className="h-3.5 w-3.5"
+            strokeWidth={TONE_ICON_STROKE}
+            absoluteStrokeWidth
+            aria-hidden="true"
+          />
+        ),
+      },
+      {
+        id: "action:compact",
+        command: "compact",
+        label: t("hub.compact.btn"),
+        description: t("hub.slash.action.compact"),
+        group: t("hub.slash.group.actions"),
+        icon: (
+          <Minimize2
+            className="h-3.5 w-3.5"
+            strokeWidth={TONE_ICON_STROKE}
+            absoluteStrokeWidth
+            aria-hidden="true"
+          />
+        ),
+      },
+      {
+        id: "action:export",
+        command: "export",
+        label: t("hub.export.btn"),
+        description: t("hub.slash.action.export"),
+        group: t("hub.slash.group.actions"),
+        icon: (
+          <Download
+            className="h-3.5 w-3.5"
+            strokeWidth={TONE_ICON_STROKE}
+            absoluteStrokeWidth
+            aria-hidden="true"
+          />
+        ),
+      },
+      {
+        id: "action:room",
+        command: "room",
+        label: t("hub.room.toggle"),
+        description: t("hub.slash.action.room"),
+        group: t("hub.slash.group.actions"),
+        icon: (
+          <Users
+            className="h-3.5 w-3.5"
+            strokeWidth={TONE_ICON_STROKE}
+            absoluteStrokeWidth
+            aria-hidden="true"
+          />
+        ),
+      },
+    ];
+    return [...skillCmds, ...modeCmds, ...actionCmds];
+  }, [enabledSkills, t]);
 
   const spaceOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
     () =>
@@ -1383,13 +1625,19 @@ export function HubView({
   );
 
   const mentionCandidates = useMemo<ReadonlyArray<ToneMentionChip>>(
-    () =>
-      spaceFiles.slice(0, 30).map((f) => ({
+    () => [
+      ...agentProfiles.map((prof) => ({
+        id: `agent:${prof.id}`,
+        label: prof.name,
+        kind: "agent" as const,
+      })),
+      ...spaceFiles.slice(0, 30).map((f) => ({
         id: f.rel_path,
         label: f.rel_path,
-        kind: "file",
+        kind: "file" as const,
       })),
-    [spaceFiles],
+    ],
+    [agentProfiles, spaceFiles],
   );
 
   const loadChatList = useCallback(async () => {
@@ -1494,7 +1742,7 @@ export function HubView({
       let maxSeq = prev.lastSeq;
       for (const item of queued) {
         if (item.envSeq > 0 && item.envSeq <= maxSeq) continue;
-        msgs = applyStreamEvent(msgs, item.envType, item.envData);
+        msgs = applyStreamEvent(msgs, item.envType, item.envData, thinkingStartedAtRef.current);
         if (item.envSeq > maxSeq) maxSeq = item.envSeq;
       }
       if (msgs === prev.messages && maxSeq === prev.lastSeq) return prev;
@@ -1609,8 +1857,21 @@ export function HubView({
             setActiveChat((prev) => {
               if (!prev || prev.id !== chatId) return prev;
               if (envSeq > 0 && envSeq <= prev.lastSeq) return prev;
-              const nextMsgs = applyStreamEvent(prev.messages, envType, envData);
+              const nextMsgs = applyStreamEvent(
+                prev.messages,
+                envType,
+                envData,
+                thinkingStartedAtRef.current,
+              );
               let nextStatus = prev.status;
+              let nextLatestManifest = prev.latestManifest;
+              const payloadManifest =
+                envData.context_manifest && typeof envData.context_manifest === "object"
+                  ? (envData.context_manifest as RunContextManifest)
+                  : undefined;
+              if (payloadManifest) {
+                nextLatestManifest = payloadManifest;
+              }
               if (
                 envType === "agent_settled" ||
                 envType === "run.completed" ||
@@ -1646,9 +1907,19 @@ export function HubView({
                 ...prev,
                 lastSeq: Math.max(prev.lastSeq, envSeq),
                 status: nextStatus,
+                latestManifest: nextLatestManifest,
                 messages: nextMsgs,
               };
             });
+
+            if (envType === "context_compacted") {
+              toneToast.info(
+                tRef.current("hub.compact.successToast", {
+                  before: Number(envData.estimated_tokens_before ?? 0),
+                  after: Number(envData.estimated_tokens_after ?? 0),
+                }),
+              );
+            }
 
             if (resolvedStatusForList) {
               syncListStatus(resolvedStatusForList);
@@ -2013,8 +2284,20 @@ export function HubView({
       setMobileInboxOpen(false);
       try {
         if (item.backend === "conversations") {
-          const msgs = await api.listConversationMessages(item.id);
+          const [msgs, runs] = await Promise.all([
+            api.listConversationMessages(item.id),
+            api.listConversationRuns(item.id).catch(() => []),
+          ]);
           const normalized = msgs.map(normalizeConversationMessage);
+          const latestRunManifest = runs.find((r) => r.context_manifest)?.context_manifest;
+          if (latestRunManifest && normalized.length > 0) {
+            for (let i = normalized.length - 1; i >= 0; i -= 1) {
+              if (normalized[i].role === "assistant" && !normalized[i].contextManifest) {
+                normalized[i] = { ...normalized[i], contextManifest: latestRunManifest };
+                break;
+              }
+            }
+          }
           const maxSeq = normalized.reduce((acc, m) => Math.max(acc, m.seq ?? 0), item.lastSeq);
           const chat: ActiveChat = {
             id: item.id,
@@ -2026,8 +2309,11 @@ export function HubView({
             lastSeq: maxSeq,
             messages: normalized,
             isRoom: item.isRoom,
+            pinned: item.pinned,
+            latestManifest: latestRunManifest,
           };
           setActiveChat(chat);
+          setThreadSearchQuery("");
           onActiveConversationChange?.(chat.id);
           attachEventStream(chat.id, "conversations", chat.lastSeq);
         } else {
@@ -2326,27 +2612,49 @@ export function HubView({
     setCreatingProfile(true);
     setProfileError(null);
     try {
+      const parsedTurns = Number.parseInt(profMaxTurns, 10);
+      const maxToolTurns =
+        Number.isFinite(parsedTurns) && parsedTurns >= 1 && parsedTurns <= 12 ? parsedTurns : 6;
+      const toolScope = {
+        ...(profSkillSlugs.length > 0 ? { skill_slugs: profSkillSlugs } : {}),
+        ...(profAllowedTools.length > 0 ? { allowed_tools: profAllowedTools } : {}),
+      };
+      const defaultPolicy = {
+        approval_mode: profApprovalMode,
+        max_tool_turns: maxToolTurns,
+      };
+      const resolvedEngine = profEngine && profEngine !== "__default__" ? profEngine : undefined;
+
       if (editingProfileId) {
         const updated = await api.updateAgentProfile(editingProfileId, {
           name,
           kind: profKind,
+          engine: resolvedEngine,
           model_alias: profModelAlias.trim() || "default",
           persona_md: profPersona.trim(),
+          tool_scope: toolScope,
+          default_policy: defaultPolicy,
         });
         setAgentProfiles((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
         setProfileOpen(false);
         setEditingProfileId(null);
         setProfSlug("");
         setProfName("");
+        setProfEngine("");
         setProfPersona("");
+        setProfSkillSlugs([]);
+        setProfAllowedTools([]);
         toneToast.success(t("hub.room.profileUpdatedToast", { name: updated.name }));
       } else {
         const created = await api.createAgentProfile({
           slug,
           name,
           kind: profKind,
+          engine: resolvedEngine,
           model_alias: profModelAlias.trim() || "default",
           persona_md: profPersona.trim() || undefined,
+          tool_scope: toolScope,
+          default_policy: defaultPolicy,
           space_id: selectedSpaceId,
         });
         setAgentProfiles((prev) => [created, ...prev]);
@@ -2356,7 +2664,10 @@ export function HubView({
         setProfileOpen(false);
         setProfSlug("");
         setProfName("");
+        setProfEngine("");
         setProfPersona("");
+        setProfSkillSlugs([]);
+        setProfAllowedTools([]);
         toneToast.success(t("hub.profileDialog.createdToast", { name: created.name }));
       }
     } catch (err) {
@@ -2371,8 +2682,20 @@ export function HubView({
     setProfSlug(prof.slug);
     setProfName(prof.name);
     setProfKind(prof.kind || "internal");
+    setProfEngine(prof.engine || "__default__");
     setProfModelAlias(prof.model_alias || "default");
     setProfPersona(prof.persona_md || "");
+    setProfSkillSlugs(
+      Array.isArray(prof.tool_scope?.skill_slugs) ? prof.tool_scope.skill_slugs : [],
+    );
+    setProfAllowedTools(
+      Array.isArray(prof.tool_scope?.allowed_tools) ? prof.tool_scope.allowed_tools : [],
+    );
+    const rawPolicyMode = String(prof.default_policy?.approval_mode ?? "confirm_write");
+    setProfApprovalMode(
+      rawPolicyMode === "auto" || rawPolicyMode === "confirm_all" ? rawPolicyMode : "confirm_write",
+    );
+    setProfMaxTurns(String(prof.default_policy?.max_tool_turns ?? 6));
     setProfileError(null);
     setProfileOpen(true);
   }
@@ -2515,15 +2838,21 @@ export function HubView({
   const handleSubmit = useCallback(
     async (overrideText?: string) => {
       const baseText = (overrideText ?? prompt).trim();
+      const skillPrefixes = overrideText
+        ? []
+        : selectedMentions
+            .filter((m) => m.kind === "skill")
+            .map((m) => (m.label.startsWith("/") ? m.label : `/${m.label}`))
+            .filter((cmd) => !baseText.includes(cmd));
       const attachedUris = overrideText
         ? []
         : Array.from(
             new Set([
-              ...selectedMentions.map((m) => m.uri),
+              ...selectedMentions.filter((m) => m.kind !== "skill").map((m) => m.uri),
               ...composerAttachments.map((a) => a.uri),
             ]),
-          ).filter((uri) => !baseText.includes(uri));
-      const text = [baseText, ...attachedUris].filter(Boolean).join("\n").trim();
+          ).filter((uri) => uri && !baseText.includes(uri));
+      const text = [...skillPrefixes, baseText, ...attachedUris].filter(Boolean).join("\n").trim();
       if (!text || submitting) return;
       setSubmitting(true);
       setError(null);
@@ -2534,6 +2863,13 @@ export function HubView({
         activeModelValue && (activeModelValue !== "default" || modelExplicitlySelected)
           ? activeModelValue
           : undefined;
+      const effectiveAgentProfileId =
+        !isMultiAiRoomTurn && selectedAgentProfileId ? selectedAgentProfileId : undefined;
+      const effectiveTemperature =
+        typeof modelParams.temperature === "number" && modelParams.temperature !== 0.7
+          ? modelParams.temperature
+          : undefined;
+      const effectiveReasoningEffort = modelParams.reasoning ? "high" : undefined;
 
       try {
         let target = activeChat;
@@ -2867,12 +3203,17 @@ export function HubView({
           );
 
           const prevSeq = target.lastSeq ?? 0;
-          const sendRes = (await api.sendConversationMessage(target.id, {
+          const sendRes = await api.sendConversationMessage(target.id, {
             content: text,
             mode: taskMode,
             model_alias: effectiveModelAlias,
+            agent_profile_id: effectiveAgentProfileId,
+            approval_mode: approvalMode,
+            temperature: effectiveTemperature,
+            reasoning_effort: effectiveReasoningEffort,
             streaming_behavior: target.status === "running" ? "steer" : undefined,
-          })) as { run?: { status?: string }; status?: string } | null;
+          });
+          const runManifest = sendRes?.run?.context_manifest;
 
           const refreshed = await api.listConversationMessages(target.id, prevSeq);
           const normalized = refreshed.map(normalizeConversationMessage);
@@ -2920,10 +3261,18 @@ export function HubView({
                   ? [...out, inFlightAssistant]
                   : out;
             }
+            if (runManifest && merged.length > 0) {
+              merged = merged.map((m, idx) =>
+                idx === merged.length - 1 && m.role === "assistant" && !m.contextManifest
+                  ? { ...m, contextManifest: runManifest }
+                  : m,
+              );
+            }
             return {
               ...prev,
               status: alreadySettled ? (runStatus === "failed" ? "error" : "idle") : prev.status,
               lastSeq: maxSeq,
+              latestManifest: runManifest ?? prev.latestManifest,
               messages: merged,
             };
           });
@@ -2964,6 +3313,7 @@ export function HubView({
       activeChat,
       activeModelValue,
       activeProjectId,
+      approvalMode,
       attachEventStream,
       backendKind,
       composerAttachments,
@@ -2975,9 +3325,12 @@ export function HubView({
       isMultiAiRoomTurn,
       loadChatList,
       modelExplicitlySelected,
+      modelParams.reasoning,
+      modelParams.temperature,
       onActiveConversationChange,
       prompt,
       roomMode,
+      selectedAgentProfileId,
       selectedAgentSlugs,
       selectedMentions,
       selectedSpaceId,
@@ -3064,18 +3417,237 @@ export function HubView({
 
   const isRunning = activeChat?.status === "running";
 
+  const handleStartNewChat = useCallback(() => {
+    setActiveChat(null);
+    setActiveProjectId(null);
+    setMobileInboxOpen(false);
+    setThreadSearchOpen(false);
+    setThreadSearchQuery("");
+    setInspectorTarget(null);
+    onActiveConversationChange?.(null);
+    closeStreamRef.current?.();
+    setStreamState("open");
+  }, [onActiveConversationChange]);
+
+  const handleTogglePin = useCallback(
+    async (item: ChatListItem) => {
+      if (item.backend !== "conversations") return;
+      const nextPinned = !item.pinned;
+      setChatList((prev) => prev.map((c) => (c.id === item.id ? { ...c, pinned: nextPinned } : c)));
+      setActiveChat((prev) =>
+        prev && prev.id === item.id ? { ...prev, pinned: nextPinned } : prev,
+      );
+      try {
+        await api.updateConversation(item.id, { pinned: nextPinned });
+        toneToast.success(nextPinned ? t("hub.pin.pinnedToast") : t("hub.pin.unpinnedToast"));
+      } catch (err) {
+        setChatList((prev) =>
+          prev.map((c) => (c.id === item.id ? { ...c, pinned: !nextPinned } : c)),
+        );
+        setActiveChat((prev) =>
+          prev && prev.id === item.id ? { ...prev, pinned: !nextPinned } : prev,
+        );
+        toneToast.error(err instanceof Error ? err.message : t("hub.loadConvFailed"));
+      }
+    },
+    [t],
+  );
+
+  const handleCompactContext = useCallback(async () => {
+    if (!activeChat || activeChat.backend !== "conversations" || compacting) return;
+    setCompacting(true);
+    try {
+      const res = await api.compactConversation(activeChat.id);
+      if (res.compacted) {
+        toneToast.success(
+          t("hub.compact.successToast", {
+            before: res.estimated_tokens_before,
+            after: res.estimated_tokens_after,
+          }),
+        );
+      } else {
+        toneToast.info(t("hub.compact.noopToast"));
+      }
+    } catch (err) {
+      toneToast.error(err instanceof Error ? err.message : t("hub.compact.failedToast"));
+    } finally {
+      setCompacting(false);
+    }
+  }, [activeChat, compacting, t]);
+
+  const handleExportMarkdown = useCallback(() => {
+    if (!activeChat || activeChat.messages.length === 0) return;
+    downloadConversationMarkdown(activeChat, toneLocale);
+    toneToast.success(t("hub.export.successToast"));
+  }, [activeChat, t, toneLocale]);
+
+  const handleApprovalModeChange = useCallback(
+    (nextMode: AgentApprovalMode) => {
+      setApprovalMode(nextMode);
+      if (activeChat && activeChat.backend === "conversations") {
+        void api
+          .updateConversation(activeChat.id, { policy: { approval_mode: nextMode } })
+          .catch(() => {});
+      }
+    },
+    [activeChat],
+  );
+
+  const handleEmployeeChange = useCallback(
+    (nextId: string) => {
+      const resolvedId = nextId === "__default__" ? "" : nextId;
+      setSelectedAgentProfileId(resolvedId);
+      const prof = agentProfiles.find((p) => p.id === resolvedId);
+      if (prof) {
+        if (prof.model_alias && !modelExplicitlySelected) {
+          setSelectedModel(prof.model_alias);
+        }
+        const rawPol = prof.default_policy?.approval_mode;
+        if (rawPol === "auto" || rawPol === "confirm_write" || rawPol === "confirm_all") {
+          setApprovalMode(rawPol);
+        }
+      }
+    },
+    [agentProfiles, modelExplicitlySelected],
+  );
+
+  const handleOpenSource = useCallback(
+    (source: ToneCitationSource) => {
+      setInspectorTarget({
+        kind: "source",
+        source,
+        spaceSlug: activeChat?.spaceSlug || selectedSpaceSlug,
+      });
+    },
+    [activeChat?.spaceSlug, selectedSpaceSlug],
+  );
+
+  const handleOpenArtifact = useCallback((payload: MarkdownArtifactOpenPayload) => {
+    setInspectorTarget({ kind: "artifact", payload });
+  }, []);
+
+  const handleInspectDiff = useCallback((payload: ToolDiffInspectPayload) => {
+    setInspectorTarget({ kind: "diff", payload });
+  }, []);
+
+  const handleSmartNavigateUri = useCallback<FdbNavigateHandler>(
+    (uri) => {
+      const parsed = parseFdbUri(uri);
+      if (parsed?.kind === "file") {
+        setInspectorTarget({
+          kind: "source",
+          spaceSlug: parsed.spaceSlug || activeChat?.spaceSlug || selectedSpaceSlug,
+          source: {
+            id: uri,
+            index: 1,
+            title: formatFdbUriLabel(uri),
+            domain: `${parsed.spaceSlug || selectedSpaceSlug}/file`,
+            url: uri,
+            excerpt: "",
+          },
+        });
+        return;
+      }
+      onNavigateUri?.(uri);
+    },
+    [activeChat?.spaceSlug, onNavigateUri, selectedSpaceSlug],
+  );
+
+  const handleEditLastUserMessage = useCallback(() => {
+    if (!activeChat || isRunning || submitting) return;
+    for (let i = activeChat.messages.length - 1; i >= 0; i -= 1) {
+      const m = activeChat.messages[i];
+      if (m.role === "user" && m.content.trim()) {
+        handleEditUserMessage(m.content);
+        return;
+      }
+    }
+  }, [activeChat, handleEditUserMessage, isRunning, submitting]);
+
+  // Keyboard shortcuts for AI Employee Hub (⌘⇧O new chat, Esc abort stream, ⌘. toggle inspector)
+  useEffect(() => {
+    const unsubscribe = tinykeys(window, {
+      "$mod+Shift+O": (e) => {
+        e.preventDefault();
+        handleStartNewChat();
+      },
+      "$mod+.": (e) => {
+        e.preventDefault();
+        setInspectorTarget((prev) => (prev ? null : prev));
+      },
+      Escape: () => {
+        if (
+          isRunning &&
+          !profileOpen &&
+          !importOpen &&
+          !pendingLocalPermission &&
+          !deletingItem &&
+          !deletingProfile &&
+          !contextPickerOpen &&
+          !execPickerOpen
+        ) {
+          void handleAbort();
+        }
+      },
+    });
+    return () => unsubscribe();
+  }, [
+    contextPickerOpen,
+    deletingItem,
+    deletingProfile,
+    execPickerOpen,
+    handleAbort,
+    handleStartNewChat,
+    importOpen,
+    isRunning,
+    pendingLocalPermission,
+    profileOpen,
+  ]);
+
   const contextPercent = useMemo(() => {
     if (!activeChat?.messages.length) return 0;
+    const manifest = activeChat.latestManifest;
+    if (
+      manifest &&
+      typeof manifest.estimated_tokens === "number" &&
+      typeof manifest.budget_tokens === "number" &&
+      manifest.budget_tokens > 0
+    ) {
+      return Math.min(100, Math.round((manifest.estimated_tokens / manifest.budget_tokens) * 100));
+    }
+    const activeOpt = modelOptions.find((m) => m.value === activeModelValue);
+    let budgetTokens = 128_000;
+    if (activeOpt?.contextWindow) {
+      const match = activeOpt.contextWindow.match(/^(\d+(?:\.\d+)?)([KM])?/i);
+      if (match) {
+        const val = Number.parseFloat(match[1]);
+        const unit = (match[2] ?? "").toUpperCase();
+        if (Number.isFinite(val) && val > 0) {
+          budgetTokens = unit === "M" ? val * 1_000_000 : unit === "K" ? val * 1_000 : val;
+        }
+      }
+    }
     const totalChars = activeChat.messages.reduce(
       (sum, m) => sum + m.content.length + (m.thinking?.length ?? 0),
       0,
     );
-    return Math.min(100, Math.round((totalChars / 120_000) * 100));
-  }, [activeChat]);
+    const estimatedTokens = totalChars / 2.5;
+    return Math.min(100, Math.round((estimatedTokens / budgetTokens) * 100));
+  }, [activeChat, activeModelValue, modelOptions]);
+
+  const threadSearchTrimmed = threadSearchQuery.trim().toLowerCase();
 
   const threadMessages = useMemo<ReadonlyArray<ToneChatThreadMessage>>(() => {
     if (!activeChat) return [];
-    const items: ToneChatThreadMessage[] = activeChat.messages.map((msg, idx) => {
+    const indexedMessages = activeChat.messages
+      .map((msg, idx) => ({ msg, idx }))
+      .filter(({ msg }) => {
+        if (!threadSearchTrimmed) return true;
+        const haystack =
+          `${msg.content}\n${msg.thinking ?? ""}\n${msg.sender_name ?? ""}`.toLowerCase();
+        return haystack.includes(threadSearchTrimmed);
+      });
+    const items: ToneChatThreadMessage[] = indexedMessages.map(({ msg, idx }) => {
       const isUser = msg.role === "user";
       const isMsgStreaming = msg.status === "streaming";
       const timestamp = formatCompactTimestamp(msg.created_at, toneLocale) || undefined;
@@ -3091,7 +3663,7 @@ export function HubView({
           onEdit: !isRunning && !submitting ? () => handleEditUserMessage(msg.content) : undefined,
           content: (
             <div className="tn-prose-cjk whitespace-pre-wrap">
-              {renderUserTextWithFdbLinks(msg.content, onNavigateUri)}
+              {renderUserTextWithFdbLinks(msg.content, handleSmartNavigateUri)}
             </div>
           ),
         };
@@ -3109,10 +3681,12 @@ export function HubView({
         hasThinking || hasTools ? (
           <AssistantMessageMeta
             thinking={msg.thinking}
+            thinkingDurationSec={msg.thinkingDurationSec}
             hasContent={Boolean(msg.content)}
             isStreaming={isMsgStreaming}
             toolCalls={msg.tool_calls}
             locale={toneLocale}
+            onInspectDiff={handleInspectDiff}
           />
         ) : undefined;
 
@@ -3140,6 +3714,7 @@ export function HubView({
             content={effectiveBodyText}
             citations={msg.citations}
             approval={msg.approval}
+            contextManifest={msg.contextManifest}
             isStreaming={isMsgStreaming}
             waitingText={waitingText}
             fallbackDomain={t("hub.citation.spaceRef")}
@@ -3149,7 +3724,9 @@ export function HubView({
             rejectedToast={t("hub.approval.rejectedToast")}
             failFallback={t("hub.sendFailed")}
             locale={toneLocale}
-            onNavigateUri={onNavigateUri}
+            onNavigateUri={handleSmartNavigateUri}
+            onOpenSource={handleOpenSource}
+            onOpenArtifact={handleOpenArtifact}
           />
         ),
         copyText: isErrorBubble ? undefined : effectiveBodyText || undefined,
@@ -3177,7 +3754,7 @@ export function HubView({
     });
 
     const lastMsg = activeChat.messages[activeChat.messages.length - 1];
-    if (isRunning && lastMsg?.role === "user") {
+    if (isRunning && lastMsg?.role === "user" && !threadSearchTrimmed) {
       items.push({
         id: "__pending-first-token__",
         role: "assistant",
@@ -3190,13 +3767,17 @@ export function HubView({
   }, [
     activeChat,
     handleEditUserMessage,
+    handleInspectDiff,
+    handleOpenArtifact,
+    handleOpenSource,
     handlePromoteToKB,
     handleRegenerateFromIndex,
+    handleSmartNavigateUri,
     isRunning,
-    onNavigateUri,
     promotingTarget,
     submitting,
     t,
+    threadSearchTrimmed,
     toneLocale,
   ]);
 
@@ -3284,8 +3865,13 @@ export function HubView({
                   setProfSlug("");
                   setProfName("");
                   setProfKind("internal");
+                  setProfEngine("__default__");
                   setProfModelAlias(activeModelValue || "default");
                   setProfPersona("");
+                  setProfSkillSlugs([]);
+                  setProfAllowedTools([]);
+                  setProfApprovalMode("confirm_write");
+                  setProfMaxTurns("6");
                   setProfileError(null);
                   setProfileOpen(true);
                 }}
@@ -3410,18 +3996,7 @@ export function HubView({
                 absoluteStrokeWidth
               />
             </ToneButton>
-            <ToneButton
-              variant="secondary"
-              size="xs"
-              onClick={() => {
-                setActiveChat(null);
-                setActiveProjectId(null);
-                setMobileInboxOpen(false);
-                onActiveConversationChange?.(null);
-                closeStreamRef.current?.();
-                setStreamState("open");
-              }}
-            >
+            <ToneButton variant="secondary" size="xs" onClick={handleStartNewChat}>
               <Plus
                 aria-hidden="true"
                 className="h-3.5 w-3.5"
@@ -3500,198 +4075,251 @@ export function HubView({
             />
           </div>
         ) : (
-          <div className="space-y-0.5">
-            {filteredChatList.map((item) => {
-              const selected = activeChat?.id === item.id;
-              const isRenaming = renamingId === item.id;
-              const timeLabel = formatCompactTimestamp(item.updatedAt, toneLocale);
-              const showStatusBadge =
-                item.status === "running" ||
-                item.status === "waiting_approval" ||
-                item.status === "error" ||
-                item.status === "failed";
-
-              if (isRenaming) {
-                return (
-                  <div
-                    key={item.id}
-                    className="flex items-center gap-1 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-surface)] px-2 py-1.5"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <ToneInput
-                        size="sm"
-                        value={renameDraft}
-                        autoFocus
-                        aria-label={t("hub.renamePlaceholder")}
-                        onChange={(e) => setRenameDraft(e.target.value)}
-                        onBlur={() => {
-                          if (renameSkipBlurRef.current) {
-                            renameSkipBlurRef.current = false;
-                            return;
-                          }
-                          void handleCommitSidebarRename(item);
-                        }}
-                        onKeyDown={(e) => {
-                          if (isImeComposing(e)) return;
-                          if (e.key === "Enter") {
-                            e.preventDefault();
-                            renameSkipBlurRef.current = true;
-                            void handleCommitSidebarRename(item);
-                          } else if (e.key === "Escape") {
-                            e.preventDefault();
-                            renameSkipBlurRef.current = true;
-                            setRenamingId(null);
-                          }
-                        }}
-                      />
-                    </div>
-                    <ToneButton
-                      variant="ghost"
-                      size="icon-sm"
-                      className="tone-touch-target"
-                      aria-label={t("common.cancel")}
-                      onMouseDown={() => {
-                        renameSkipBlurRef.current = true;
-                      }}
-                      onClick={() => setRenamingId(null)}
-                    >
-                      <X
-                        aria-hidden="true"
-                        className="h-3.5 w-3.5"
-                        strokeWidth={TONE_ICON_STROKE}
-                        absoluteStrokeWidth
-                      />
-                    </ToneButton>
-                    <ToneButton
-                      variant="ghost"
-                      size="icon-sm"
-                      className="tone-touch-target"
-                      aria-label={t("common.save")}
-                      onMouseDown={() => {
-                        renameSkipBlurRef.current = true;
-                      }}
-                      onClick={() => void handleCommitSidebarRename(item)}
-                    >
-                      <Check
-                        aria-hidden="true"
-                        className="h-3.5 w-3.5"
-                        strokeWidth={TONE_ICON_STROKE}
-                        absoluteStrokeWidth
-                      />
-                    </ToneButton>
+          <div className="space-y-3">
+            {[
+              ...(pinnedChats.length > 0
+                ? [{ key: "pinned", label: t("hub.pin.pinnedGroup"), items: pinnedChats }]
+                : []),
+              ...(recentChats.length > 0
+                ? [
+                    {
+                      key: "recent",
+                      label: pinnedChats.length > 0 ? t("hub.pin.recentGroup") : "",
+                      items: recentChats,
+                    },
+                  ]
+                : []),
+            ].map((group) => (
+              <div key={group.key} className="space-y-0.5">
+                {group.label && (
+                  <div className="px-2.5 pt-1 pb-0.5 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-faint)]">
+                    {group.label}
                   </div>
-                );
-              }
+                )}
+                {group.items.map((item) => {
+                  const selected = activeChat?.id === item.id;
+                  const isRenaming = renamingId === item.id;
+                  const timeLabel = formatCompactTimestamp(item.updatedAt, toneLocale);
+                  const showStatusBadge =
+                    item.status === "running" ||
+                    item.status === "waiting_approval" ||
+                    item.status === "error" ||
+                    item.status === "failed";
 
-              return (
-                <div
-                  key={item.id}
-                  className={toneCn(
-                    "group relative flex items-center gap-1 rounded-[var(--tone-radius-md)] transition-colors duration-[var(--tone-dur-micro)] ease-[var(--tone-ease-out)]",
-                    selected
-                      ? "bg-[var(--tone-bg-surface)] text-[var(--tone-ink)] shadow-[var(--tone-shadow-xs)]"
-                      : "hover:bg-[var(--tone-bg-hover)]",
-                  )}
-                >
-                  <ToneButton
-                    variant="ghost"
-                    size="sm"
-                    aria-pressed={selected}
-                    onClick={() => void selectExistingChat(item)}
-                    className="h-auto min-w-0 flex-1 justify-between gap-2 px-2.5 py-2 text-left font-normal hover:bg-transparent"
-                  >
-                    <span className="flex min-w-0 flex-1 items-center gap-1.5">
-                      {item.status === "running" ? (
-                        <ToneSpinner
-                          size="xs"
-                          role="presentation"
-                          aria-hidden="true"
-                          className="shrink-0"
-                        />
-                      ) : item.isRoom ? (
-                        <Users
-                          className="h-3.5 w-3.5 shrink-0 text-[var(--tone-accent)]"
-                          strokeWidth={TONE_ICON_STROKE}
-                          absoluteStrokeWidth
-                          aria-hidden="true"
-                        />
-                      ) : item.sourceKind === "channel" ? (
-                        <Globe
-                          className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
-                          strokeWidth={TONE_ICON_STROKE}
-                          absoluteStrokeWidth
-                          aria-hidden="true"
-                        />
-                      ) : item.sourceKind === "import" ? (
-                        <Upload
-                          className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
-                          strokeWidth={TONE_ICON_STROKE}
-                          absoluteStrokeWidth
-                          aria-hidden="true"
-                        />
-                      ) : null}
-                      <span className="truncate text-[length:var(--tone-text-caption)] font-medium text-[var(--tone-ink)]">
-                        {item.title}
-                      </span>
-                    </span>
+                  if (isRenaming) {
+                    return (
+                      <div
+                        key={item.id}
+                        className="flex items-center gap-1 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-surface)] px-2 py-1.5"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <ToneInput
+                            size="sm"
+                            value={renameDraft}
+                            autoFocus
+                            aria-label={t("hub.renamePlaceholder")}
+                            onChange={(e) => setRenameDraft(e.target.value)}
+                            onBlur={() => {
+                              if (renameSkipBlurRef.current) {
+                                renameSkipBlurRef.current = false;
+                                return;
+                              }
+                              void handleCommitSidebarRename(item);
+                            }}
+                            onKeyDown={(e) => {
+                              if (isImeComposing(e)) return;
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                renameSkipBlurRef.current = true;
+                                void handleCommitSidebarRename(item);
+                              } else if (e.key === "Escape") {
+                                e.preventDefault();
+                                renameSkipBlurRef.current = true;
+                                setRenamingId(null);
+                              }
+                            }}
+                          />
+                        </div>
+                        <ToneButton
+                          variant="ghost"
+                          size="icon-sm"
+                          className="tone-touch-target"
+                          aria-label={t("common.cancel")}
+                          onMouseDown={() => {
+                            renameSkipBlurRef.current = true;
+                          }}
+                          onClick={() => setRenamingId(null)}
+                        >
+                          <X
+                            aria-hidden="true"
+                            className="h-3.5 w-3.5"
+                            strokeWidth={TONE_ICON_STROKE}
+                            absoluteStrokeWidth
+                          />
+                        </ToneButton>
+                        <ToneButton
+                          variant="ghost"
+                          size="icon-sm"
+                          className="tone-touch-target"
+                          aria-label={t("common.save")}
+                          onMouseDown={() => {
+                            renameSkipBlurRef.current = true;
+                          }}
+                          onClick={() => void handleCommitSidebarRename(item)}
+                        >
+                          <Check
+                            aria-hidden="true"
+                            className="h-3.5 w-3.5"
+                            strokeWidth={TONE_ICON_STROKE}
+                            absoluteStrokeWidth
+                          />
+                        </ToneButton>
+                      </div>
+                    );
+                  }
 
-                    <span className="flex shrink-0 items-center gap-1.5">
-                      {showStatusBadge && (
-                        <ToneBadge tone={getSessionStatusTone(item.status)}>
-                          {renderStatusLabel(item.status)}
-                        </ToneBadge>
+                  return (
+                    <div
+                      key={item.id}
+                      className={toneCn(
+                        "group relative flex items-center gap-1 rounded-[var(--tone-radius-md)] transition-colors duration-[var(--tone-dur-micro)] ease-[var(--tone-ease-out)]",
+                        selected
+                          ? "bg-[var(--tone-bg-surface)] text-[var(--tone-ink)] shadow-[var(--tone-shadow-xs)]"
+                          : "hover:bg-[var(--tone-bg-hover)]",
                       )}
-                      {timeLabel && (
-                        <span className="tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                          {timeLabel}
+                    >
+                      <ToneButton
+                        variant="ghost"
+                        size="sm"
+                        aria-pressed={selected}
+                        onClick={() => void selectExistingChat(item)}
+                        className="h-auto min-w-0 flex-1 justify-between gap-2 px-2.5 py-2 text-left font-normal hover:bg-transparent"
+                      >
+                        <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                          {item.status === "running" ? (
+                            <ToneSpinner
+                              size="xs"
+                              role="presentation"
+                              aria-hidden="true"
+                              className="shrink-0"
+                            />
+                          ) : item.pinned ? (
+                            <Pin
+                              className="h-3 w-3 shrink-0 text-[var(--tone-accent)]"
+                              strokeWidth={TONE_ICON_STROKE}
+                              absoluteStrokeWidth
+                              aria-hidden="true"
+                            />
+                          ) : item.isRoom ? (
+                            <Users
+                              className="h-3.5 w-3.5 shrink-0 text-[var(--tone-accent)]"
+                              strokeWidth={TONE_ICON_STROKE}
+                              absoluteStrokeWidth
+                              aria-hidden="true"
+                            />
+                          ) : item.sourceKind === "channel" ? (
+                            <Globe
+                              className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
+                              strokeWidth={TONE_ICON_STROKE}
+                              absoluteStrokeWidth
+                              aria-hidden="true"
+                            />
+                          ) : item.sourceKind === "import" ? (
+                            <Upload
+                              className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
+                              strokeWidth={TONE_ICON_STROKE}
+                              absoluteStrokeWidth
+                              aria-hidden="true"
+                            />
+                          ) : null}
+                          <span className="truncate text-[length:var(--tone-text-caption)] font-medium text-[var(--tone-ink)]">
+                            {item.title}
+                          </span>
                         </span>
-                      )}
-                    </span>
-                  </ToneButton>
 
-                  {item.backend === "conversations" && (
-                    <div className="tone-hover-reveal flex shrink-0 items-center gap-0.5 pr-1">
-                      <ToneButton
-                        variant="ghost"
-                        size="icon-sm"
-                        className="tone-touch-target"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          renameSkipBlurRef.current = false;
-                          setRenamingId(item.id);
-                          setRenameDraft(item.title);
-                        }}
-                        aria-label={`${t("hub.renameConversation")}: ${item.title}`}
-                      >
-                        <Pencil
-                          aria-hidden="true"
-                          className="h-3.5 w-3.5"
-                          strokeWidth={TONE_ICON_STROKE}
-                          absoluteStrokeWidth
-                        />
+                        <span className="flex shrink-0 items-center gap-1.5">
+                          {showStatusBadge && (
+                            <ToneBadge tone={getSessionStatusTone(item.status)}>
+                              {renderStatusLabel(item.status)}
+                            </ToneBadge>
+                          )}
+                          {timeLabel && (
+                            <span className="tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                              {timeLabel}
+                            </span>
+                          )}
+                        </span>
                       </ToneButton>
-                      <ToneButton
-                        variant="ghost"
-                        size="icon-sm"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setDeletingItem(item);
-                        }}
-                        aria-label={`${t("hub.deleteConversation")}: ${item.title}`}
-                        className="tone-touch-target hover:bg-[var(--tone-danger-soft)] hover:text-[var(--tone-danger-ink)]"
-                      >
-                        <Trash2
-                          aria-hidden="true"
-                          className="h-3.5 w-3.5"
-                          strokeWidth={TONE_ICON_STROKE}
-                          absoluteStrokeWidth
-                        />
-                      </ToneButton>
+
+                      {item.backend === "conversations" && (
+                        <div className="tone-hover-reveal flex shrink-0 items-center gap-0.5 pr-1">
+                          <ToneButton
+                            variant="ghost"
+                            size="icon-sm"
+                            className="tone-touch-target"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleTogglePin(item);
+                            }}
+                            aria-label={
+                              item.pinned
+                                ? `${t("hub.unpin.action")}: ${item.title}`
+                                : `${t("hub.pin.action")}: ${item.title}`
+                            }
+                          >
+                            <Pin
+                              aria-hidden="true"
+                              className={toneCn(
+                                "h-3.5 w-3.5",
+                                item.pinned && "text-[var(--tone-accent)]",
+                              )}
+                              strokeWidth={TONE_ICON_STROKE}
+                              absoluteStrokeWidth
+                            />
+                          </ToneButton>
+                          <ToneButton
+                            variant="ghost"
+                            size="icon-sm"
+                            className="tone-touch-target"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              renameSkipBlurRef.current = false;
+                              setRenamingId(item.id);
+                              setRenameDraft(item.title);
+                            }}
+                            aria-label={`${t("hub.renameConversation")}: ${item.title}`}
+                          >
+                            <Pencil
+                              aria-hidden="true"
+                              className="h-3.5 w-3.5"
+                              strokeWidth={TONE_ICON_STROKE}
+                              absoluteStrokeWidth
+                            />
+                          </ToneButton>
+                          <ToneButton
+                            variant="ghost"
+                            size="icon-sm"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setDeletingItem(item);
+                            }}
+                            aria-label={`${t("hub.deleteConversation")}: ${item.title}`}
+                            className="tone-touch-target hover:bg-[var(--tone-danger-soft)] hover:text-[var(--tone-danger-ink)]"
+                          >
+                            <Trash2
+                              aria-hidden="true"
+                              className="h-3.5 w-3.5"
+                              strokeWidth={TONE_ICON_STROKE}
+                              absoluteStrokeWidth
+                            />
+                          </ToneButton>
+                        </div>
+                      )}
                     </div>
-                  )}
-                </div>
-              );
-            })}
+                  );
+                })}
+              </div>
+            ))}
           </div>
         )}
       </div>
@@ -3890,6 +4518,61 @@ export function HubView({
             </div>
 
             <ToneToolbar ariaLabel={t("hub.currentConversation")} locale={toneLocale}>
+              {activeChat && activeChat.messages.length > 0 && (
+                <>
+                  <ToneToolbarButton
+                    active={threadSearchOpen}
+                    aria-pressed={threadSearchOpen}
+                    aria-label={t("hub.threadSearch.toggle")}
+                    onClick={() => {
+                      setThreadSearchOpen((v) => {
+                        if (v) setThreadSearchQuery("");
+                        return !v;
+                      });
+                    }}
+                  >
+                    <Search
+                      aria-hidden="true"
+                      className="h-3.5 w-3.5"
+                      strokeWidth={TONE_ICON_STROKE}
+                      absoluteStrokeWidth
+                    />
+                  </ToneToolbarButton>
+                  <ToneToolbarButton
+                    aria-label={t("hub.export.btn")}
+                    onClick={handleExportMarkdown}
+                  >
+                    <Download
+                      aria-hidden="true"
+                      className="h-3.5 w-3.5"
+                      strokeWidth={TONE_ICON_STROKE}
+                      absoluteStrokeWidth
+                    />
+                    <span className="hidden xl:inline">{t("hub.export.btn")}</span>
+                  </ToneToolbarButton>
+                </>
+              )}
+              {activeChat &&
+                activeChat.backend === "conversations" &&
+                activeChat.messages.length >= 4 && (
+                  <ToneToolbarButton
+                    disabled={compacting || isRunning}
+                    aria-label={t("hub.compact.btn")}
+                    onClick={() => void handleCompactContext()}
+                  >
+                    {compacting ? (
+                      <ToneSpinner size="xs" role="presentation" aria-hidden="true" />
+                    ) : (
+                      <Minimize2
+                        aria-hidden="true"
+                        className="h-3.5 w-3.5"
+                        strokeWidth={TONE_ICON_STROKE}
+                        absoluteStrokeWidth
+                      />
+                    )}
+                    <span className="hidden xl:inline">{t("hub.compact.btn")}</span>
+                  </ToneToolbarButton>
+                )}
               {activeChat &&
                 activeChat.backend === "conversations" &&
                 activeChat.messages.length > 0 && (
@@ -3935,49 +4618,216 @@ export function HubView({
             </ToneToolbar>
           </div>
 
-          {/* Conversation Thread (ToneChatThread: auto-stick scroll, glass jump-to-latest, ToneCopyButton) */}
-          <ToneChatThread
-            threadKey={activeChat?.id ?? "__new__"}
-            messages={threadMessages}
-            streaming={Boolean(isRunning)}
-            onStop={isRunning ? () => void handleAbort() : undefined}
-            stopLabel={
-              activeChat?.isRoom || isMultiAiRoomTurn ? t("hub.room.stopRoom") : t("hub.stop")
-            }
-            locale={toneLocale}
-            className="min-h-0 flex-1 rounded-none border-0 bg-transparent"
-            scrollClassName="px-1 py-3 sm:px-2 lg:py-4"
-            emptyState={
-              <div className="mx-auto flex max-w-xl flex-col items-center justify-center py-3 lg:min-h-[280px] lg:py-8">
-                <h2 className="mb-5 inline-flex items-center gap-2 text-[length:var(--tone-text-base)] font-semibold tracking-[var(--tone-tracking-heading)] text-[var(--tone-ink)]">
-                  <Bot
-                    className="h-5 w-5 text-[var(--tone-ink-secondary)]"
-                    strokeWidth={TONE_ICON_STROKE}
-                    absoluteStrokeWidth
-                    aria-hidden="true"
-                  />
-                  <span>{selectedSpace?.name ?? t("nav.hub")}</span>
-                </h2>
-
-                <div className="grid w-full gap-2 sm:grid-cols-2">
-                  {starterPrompts.map((starter) => (
-                    <ToneButton
-                      key={starter}
-                      variant="secondary"
-                      size="md"
-                      onClick={() => void handleSubmit(starter)}
-                      className="h-auto justify-start whitespace-normal px-3.5 py-2.5 text-left text-[length:var(--tone-text-sm)] font-medium"
-                    >
-                      {starter}
-                    </ToneButton>
-                  ))}
-                </div>
+          {threadSearchOpen && activeChat && (
+            <div className="flex items-center gap-2 border-b border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)] px-3 py-1.5">
+              <div className="min-w-0 flex-1">
+                <ToneInput
+                  size="sm"
+                  clearable
+                  autoFocus
+                  value={threadSearchQuery}
+                  onChange={(e) => setThreadSearchQuery(e.target.value)}
+                  onClear={() => setThreadSearchQuery("")}
+                  onKeyDown={(e) => {
+                    if (isImeComposing(e)) return;
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      setThreadSearchQuery("");
+                      setThreadSearchOpen(false);
+                    }
+                  }}
+                  placeholder={t("hub.threadSearch.placeholder")}
+                  aria-label={t("hub.threadSearch.placeholder")}
+                  leadingIcon={
+                    <Search
+                      aria-hidden="true"
+                      className="h-3.5 w-3.5"
+                      strokeWidth={TONE_ICON_STROKE}
+                      absoluteStrokeWidth
+                    />
+                  }
+                />
               </div>
-            }
-          />
+              {threadSearchTrimmed && (
+                <span className="tone-tabular shrink-0 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                  {t("hub.threadSearch.matches", { count: threadMessages.length })}
+                </span>
+              )}
+              <ToneButton
+                variant="ghost"
+                size="icon-sm"
+                aria-label={t("common.close")}
+                onClick={() => {
+                  setThreadSearchQuery("");
+                  setThreadSearchOpen(false);
+                }}
+              >
+                <X className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+              </ToneButton>
+            </div>
+          )}
+
+          {/* Conversation Stage (+ optional right-side collapsible Inspector via ToneSplitPane) */}
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            {inspectorTarget ? (
+              <Suspense
+                fallback={
+                  <div className="flex min-h-0 flex-1 items-center justify-center">
+                    <ToneSpinner size="sm" />
+                  </div>
+                }
+              >
+                <LazyToneSplitPane
+                  defaultRatio={0.6}
+                  minFirstPx={320}
+                  minSecondPx={260}
+                  stackBelow={640}
+                  storageKey="hub-inspector"
+                  locale={toneLocale}
+                  className="min-h-0 flex-1 rounded-none border-0 bg-transparent"
+                  firstClassName="flex min-h-0 flex-col overflow-hidden"
+                  secondClassName="flex min-h-0 flex-col overflow-hidden border-l border-[var(--tone-border)]"
+                  first={
+                    <ToneChatThread
+                      threadKey={activeChat?.id ?? "__new__"}
+                      messages={threadMessages}
+                      streaming={Boolean(isRunning)}
+                      onStop={isRunning ? () => void handleAbort() : undefined}
+                      stopLabel={
+                        activeChat?.isRoom || isMultiAiRoomTurn
+                          ? t("hub.room.stopRoom")
+                          : t("hub.stop")
+                      }
+                      locale={toneLocale}
+                      className="min-h-0 flex-1 rounded-none border-0 bg-transparent"
+                      scrollClassName="px-1 py-3 sm:px-2 lg:py-4"
+                      emptyState={
+                        threadSearchTrimmed ? (
+                          <div className="py-12 text-center text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
+                            {t("hub.threadSearch.empty")}
+                          </div>
+                        ) : undefined
+                      }
+                    />
+                  }
+                  second={
+                    <LazyHubInspectorPane
+                      target={inspectorTarget}
+                      locale={toneLocale}
+                      onClose={() => setInspectorTarget(null)}
+                      onNavigateUri={onNavigateUri}
+                      onOpenCollab={(uri, title) => setCollabTarget({ uri, title })}
+                    />
+                  }
+                />
+              </Suspense>
+            ) : (
+              <ToneChatThread
+                threadKey={activeChat?.id ?? "__new__"}
+                messages={threadMessages}
+                streaming={Boolean(isRunning)}
+                onStop={isRunning ? () => void handleAbort() : undefined}
+                stopLabel={
+                  activeChat?.isRoom || isMultiAiRoomTurn ? t("hub.room.stopRoom") : t("hub.stop")
+                }
+                locale={toneLocale}
+                className="min-h-0 flex-1 rounded-none border-0 bg-transparent"
+                scrollClassName="px-1 py-3 sm:px-2 lg:py-4"
+                emptyState={
+                  threadSearchTrimmed ? (
+                    <div className="py-12 text-center text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
+                      {t("hub.threadSearch.empty")}
+                    </div>
+                  ) : (
+                    <div className="mx-auto flex max-w-xl flex-col items-center justify-center py-3 lg:min-h-[280px] lg:py-8">
+                      <h2 className="mb-5 inline-flex items-center gap-2 text-[length:var(--tone-text-base)] font-semibold tracking-[var(--tone-tracking-heading)] text-[var(--tone-ink)]">
+                        <Bot
+                          className="h-5 w-5 text-[var(--tone-ink-secondary)]"
+                          strokeWidth={TONE_ICON_STROKE}
+                          absoluteStrokeWidth
+                          aria-hidden="true"
+                        />
+                        <span>{selectedSpace?.name ?? t("nav.hub")}</span>
+                      </h2>
+
+                      <div className="grid w-full gap-2 sm:grid-cols-2">
+                        {starterPrompts.map((starter) => (
+                          <ToneButton
+                            key={starter}
+                            variant="secondary"
+                            size="md"
+                            onClick={() => void handleSubmit(starter)}
+                            className="h-auto justify-start whitespace-normal px-3.5 py-2.5 text-left text-[length:var(--tone-text-sm)] font-medium"
+                          >
+                            {starter}
+                          </ToneButton>
+                        ))}
+                      </div>
+
+                      {enabledSkills.length > 0 && (
+                        <div className="mt-5 w-full space-y-2">
+                          <div className="flex items-center gap-1.5 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-muted)]">
+                            <Cpu
+                              className="h-3.5 w-3.5"
+                              strokeWidth={TONE_ICON_STROKE}
+                              absoluteStrokeWidth
+                              aria-hidden="true"
+                            />
+                            <span>{t("hub.starter.skillsHeading")}</span>
+                          </div>
+                          <div className="grid w-full gap-2 sm:grid-cols-2">
+                            {enabledSkills.slice(0, 4).map((skill) => {
+                              const desc =
+                                skill.description ||
+                                skill.frontmatter?.description ||
+                                skill.name ||
+                                skill.slug;
+                              return (
+                                <button
+                                  key={skill.id}
+                                  type="button"
+                                  onClick={() => {
+                                    setPrompt(
+                                      t("hub.starter.skillPrompt", {
+                                        slug: skill.slug,
+                                        desc,
+                                      }),
+                                    );
+                                    window.requestAnimationFrame(() => {
+                                      composerWrapperRef.current
+                                        ?.querySelector("textarea")
+                                        ?.focus();
+                                    });
+                                  }}
+                                  className="tone-focus flex cursor-pointer flex-col items-start gap-1 rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] px-3 py-2.5 text-left transition-colors duration-[var(--tone-dur-micro)] hover:border-[var(--tone-border-hover)] hover:bg-[var(--tone-bg-hover)]"
+                                >
+                                  <span className="flex items-center gap-1.5 font-mono text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink)]">
+                                    <Cpu
+                                      className="h-3.5 w-3.5 shrink-0 text-[var(--tone-accent)]"
+                                      strokeWidth={TONE_ICON_STROKE}
+                                      absoluteStrokeWidth
+                                      aria-hidden="true"
+                                    />
+                                    <span className="truncate">/{skill.slug}</span>
+                                  </span>
+                                  <span className="line-clamp-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                                    {desc}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )
+                }
+              />
+            )}
+          </div>
 
           {/* Bottom Composer Dock (ToneAccordion Room + TonePopover @File + TonePromptComposer) */}
-          <div className="shrink-0 pt-2">
+          <div className="relative z-30 shrink-0 pt-2">
             <div className="mx-auto max-w-[740px] space-y-2.5">
               {/* Conditional Multi-AI Room Orchestration Panel */}
               {(roomPanelOpen || selectedAgentSlugs.length > 0) && (
@@ -4001,6 +4851,38 @@ export function HubView({
                     value={taskMode}
                     onChange={setTaskMode}
                   />
+
+                  {!isMultiAiRoomMode && agentProfiles.length > 0 && (
+                    <div className="w-36 sm:w-40">
+                      <ToneSelect
+                        size="sm"
+                        value={selectedAgentProfileId || "__default__"}
+                        onValueChange={handleEmployeeChange}
+                        options={employeeOptions}
+                        aria-label={t("hub.employee.selectAria")}
+                      />
+                    </div>
+                  )}
+
+                  {!isMultiAiRoomMode && (
+                    <div className="inline-flex items-center gap-1">
+                      <ShieldCheck
+                        aria-hidden="true"
+                        className="hidden h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)] sm:inline"
+                        strokeWidth={TONE_ICON_STROKE}
+                        absoluteStrokeWidth
+                      />
+                      <div className="w-28 sm:w-32">
+                        <ToneSelect
+                          size="sm"
+                          value={approvalMode}
+                          onValueChange={(v) => handleApprovalModeChange(v as AgentApprovalMode)}
+                          options={approvalModeOptions}
+                          aria-label={t("hub.policy.aria")}
+                        />
+                      </div>
+                    </div>
+                  )}
 
                   <TonePopover
                     open={contextPickerOpen}
@@ -4357,7 +5239,7 @@ export function HubView({
                 onChange={(e) => void handleUploadAttachmentFiles(e.target.files)}
               />
 
-              <div ref={composerWrapperRef}>
+              <div ref={composerWrapperRef} className="relative z-30">
                 <TonePromptComposer
                   value={prompt}
                   onChange={handlePromptChange}
@@ -4379,10 +5261,42 @@ export function HubView({
                   onSelectSlashCommand={(cmd) => {
                     if (cmd.id === "execute" || cmd.id === "plan" || cmd.id === "deep_plan") {
                       setTaskMode(cmd.id);
+                    } else if (cmd.id === "action:new") {
+                      handleStartNewChat();
+                    } else if (cmd.id === "action:compact") {
+                      void handleCompactContext();
+                    } else if (cmd.id === "action:export") {
+                      handleExportMarkdown();
+                    } else if (cmd.id === "action:room") {
+                      setRoomPanelOpen((prev) => !prev);
+                    } else if (cmd.id.startsWith("skill:")) {
+                      const slug = cmd.command;
+                      setSelectedMentions((prev) => {
+                        if (prev.some((m) => m.id === `skill:${slug}`)) return prev;
+                        return [
+                          ...prev,
+                          { id: `skill:${slug}`, label: `/${slug}`, kind: "skill", uri: "" },
+                        ];
+                      });
                     }
                   }}
                   mentionCandidates={mentionCandidates}
-                  onSelectMention={(mention) => insertFileReferenceByPath(mention.id)}
+                  onSelectMention={(mention) => {
+                    if (mention.kind === "agent" && mention.id.startsWith("agent:")) {
+                      const profileId = mention.id.slice("agent:".length);
+                      const prof = agentProfiles.find((p) => p.id === profileId);
+                      if (prof) {
+                        if (roomPanelOpen) {
+                          toggleAgentMention(prof.slug);
+                        } else {
+                          handleEmployeeChange(prof.id);
+                        }
+                      }
+                      return;
+                    }
+                    insertFileReferenceByPath(mention.id);
+                  }}
+                  onEditLastMessage={handleEditLastUserMessage}
                   models={isMultiAiRoomMode ? undefined : modelOptions}
                   model={isMultiAiRoomMode ? undefined : activeModelValue}
                   onModelChange={
@@ -4393,6 +5307,8 @@ export function HubView({
                           setModelExplicitlySelected(true);
                         }
                   }
+                  modelParams={isMultiAiRoomMode ? undefined : modelParams}
+                  onModelParamsChange={isMultiAiRoomMode ? undefined : setModelParams}
                   contextPercent={contextPercent}
                   contextLabel={t("hub.contextPrefix")}
                   showContext={Boolean(activeChat && activeChat.messages.length > 0)}
@@ -4668,6 +5584,128 @@ export function HubView({
             </ToneField>
           </div>
 
+          <div className="grid gap-4 sm:grid-cols-3">
+            <ToneField htmlFor="prof-engine" label={t("hub.profileDialog.engine")}>
+              <ToneSelect
+                id="prof-engine"
+                value={profEngine || "__default__"}
+                onValueChange={setProfEngine}
+                options={profEngineOptions}
+                aria-label={t("hub.profileDialog.engine")}
+              />
+            </ToneField>
+
+            <ToneField htmlFor="prof-approval" label={t("hub.profileDialog.approvalMode")}>
+              <ToneSelect
+                id="prof-approval"
+                value={profApprovalMode}
+                onValueChange={(v) => setProfApprovalMode(v as AgentApprovalMode)}
+                options={approvalModeOptions}
+                aria-label={t("hub.profileDialog.approvalMode")}
+              />
+            </ToneField>
+
+            <ToneField htmlFor="prof-turns" label={t("hub.profileDialog.maxTurns")}>
+              <ToneInput
+                id="prof-turns"
+                type="number"
+                min={1}
+                max={12}
+                value={profMaxTurns}
+                onChange={(e) => setProfMaxTurns(e.target.value)}
+                className="tone-tabular"
+              />
+            </ToneField>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-secondary)]">
+              {t("hub.profileDialog.skills")}
+            </div>
+            {enabledSkills.length === 0 ? (
+              <div className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                {t("hub.profileDialog.skillsEmpty")}
+              </div>
+            ) : (
+              <div className="flex flex-wrap gap-1.5">
+                {enabledSkills.map((sk) => {
+                  const selected = profSkillSlugs.includes(sk.slug);
+                  return (
+                    <ToneButton
+                      key={sk.id}
+                      type="button"
+                      variant={selected ? "secondary" : "ghost"}
+                      size="xs"
+                      aria-pressed={selected}
+                      onClick={() =>
+                        setProfSkillSlugs((prev) =>
+                          prev.includes(sk.slug)
+                            ? prev.filter((s) => s !== sk.slug)
+                            : [...prev, sk.slug],
+                        )
+                      }
+                      className={toneCn(
+                        "font-mono",
+                        selected && "border-[var(--tone-accent)] bg-[var(--tone-bg-selected)]",
+                      )}
+                    >
+                      {selected && (
+                        <Check
+                          className="h-3 w-3 text-[var(--tone-accent-ink)]"
+                          strokeWidth={TONE_ICON_STROKE}
+                          absoluteStrokeWidth
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span>/{sk.slug}</span>
+                    </ToneButton>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-secondary)]">
+              {t("hub.profileDialog.tools")}
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {BUILTIN_AGENT_TOOLS.map((toolName) => {
+                const selected = profAllowedTools.includes(toolName);
+                return (
+                  <ToneButton
+                    key={toolName}
+                    type="button"
+                    variant={selected ? "secondary" : "ghost"}
+                    size="xs"
+                    aria-pressed={selected}
+                    onClick={() =>
+                      setProfAllowedTools((prev) =>
+                        prev.includes(toolName)
+                          ? prev.filter((item) => item !== toolName)
+                          : [...prev, toolName],
+                      )
+                    }
+                    className={toneCn(
+                      "font-mono",
+                      selected && "border-[var(--tone-accent)] bg-[var(--tone-bg-selected)]",
+                    )}
+                  >
+                    {selected && (
+                      <Check
+                        className="h-3 w-3 text-[var(--tone-accent-ink)]"
+                        strokeWidth={TONE_ICON_STROKE}
+                        absoluteStrokeWidth
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span>{toolName}</span>
+                  </ToneButton>
+                );
+              })}
+            </div>
+          </div>
+
           <ToneField
             htmlFor="prof-persona"
             label={t("hub.profileDialog.persona")}
@@ -4691,7 +5729,7 @@ export function HubView({
         </div>
       </ToneDialog>
 
-      {/* Desktop Local Harness Permission Request Dialog */}
+      {/* Desktop Local Harness Permission Request Dialog (powered by ToneApprovalCard) */}
       <ToneDialog
         open={Boolean(pendingLocalPermission)}
         onClose={() => {
@@ -4701,48 +5739,49 @@ export function HubView({
         title={pendingLocalPermission?.permissionTitle || t("hub.exec.permissionTitle")}
         maxWidth="md"
         locale={toneLocale}
-        footer={
-          <>
-            <ToneButton
-              variant="secondary"
-              size="sm"
-              disabled={respondingPermission}
-              onClick={() => void handleRespondLocalPermission("deny")}
-            >
-              {t("hub.exec.permissionDeny")}
-            </ToneButton>
-            <ToneButton
-              variant="secondary"
-              size="sm"
-              disabled={respondingPermission}
-              onClick={() => void handleRespondLocalPermission("allow_once")}
-            >
-              {t("hub.exec.permissionAllowOnce")}
-            </ToneButton>
-            <ToneButton
-              variant="primary"
-              size="sm"
-              loading={respondingPermission}
-              onClick={() => void handleRespondLocalPermission("allow_always")}
-            >
-              {t("hub.exec.permissionAllowSession")}
-            </ToneButton>
-          </>
-        }
       >
-        <div className="space-y-2.5 text-[length:var(--tone-text-caption)] text-[var(--tone-ink-secondary)]">
-          {pendingLocalPermission?.permissionDetail && (
-            <p>{pendingLocalPermission.permissionDetail}</p>
-          )}
-          {pendingLocalPermission?.payload !== undefined && (
-            <pre className="tone-scrollbar max-h-48 overflow-auto rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3 font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink)]">
-              {typeof pendingLocalPermission.payload === "string"
-                ? pendingLocalPermission.payload
-                : JSON.stringify(pendingLocalPermission.payload, null, 2)}
-            </pre>
-          )}
-        </div>
+        {pendingLocalPermission && (
+          <ToneApprovalCard
+            title={pendingLocalPermission.permissionTitle || t("hub.exec.permissionTitle")}
+            riskLevel="high"
+            scope={[
+              ...(pendingLocalPermission.permissionDetail
+                ? [pendingLocalPermission.permissionDetail]
+                : []),
+              ...(pendingLocalPermission.payload !== undefined
+                ? [
+                    typeof pendingLocalPermission.payload === "string"
+                      ? pendingLocalPermission.payload
+                      : JSON.stringify(pendingLocalPermission.payload),
+                  ]
+                : []),
+            ]}
+            allowSessionToggle
+            alwaysApproveLabel={t("hub.exec.permissionAllowSession")}
+            approveLabel={t("hub.exec.permissionAllowOnce")}
+            rejectLabel={t("hub.exec.permissionDeny")}
+            submitting={respondingPermission}
+            onApprove={() => void handleRespondLocalPermission("allow_once")}
+            onApproveAlways={() => void handleRespondLocalPermission("allow_always")}
+            onReject={() => void handleRespondLocalPermission("deny")}
+            locale={toneLocale}
+          />
+        )}
       </ToneDialog>
+
+      {/* Lazy Backlinks & Comments Drawer triggered from Inspector */}
+      {collabTarget && (
+        <Suspense fallback={null}>
+          <LazyCollabDrawer
+            open={Boolean(collabTarget)}
+            onClose={() => setCollabTarget(null)}
+            spaceSlug={activeChat?.spaceSlug || selectedSpaceSlug}
+            targetUri={collabTarget.uri}
+            targetTitle={collabTarget.title}
+            onNavigateUri={onNavigateUri}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }
@@ -4751,6 +5790,7 @@ function applyStreamEvent(
   messages: HubMessageView[],
   type: string,
   data: Record<string, unknown>,
+  thinkingStartedAt?: Map<string, number>,
 ): HubMessageView[] {
   const next: HubMessageView[] = messages.map((m) => ({
     ...m,
@@ -4839,6 +5879,9 @@ function applyStreamEvent(
       const target = ensureAssistant(
         typeof data.message_id === "string" ? data.message_id : undefined,
       );
+      if (thinkingStartedAt && !thinkingStartedAt.has(target.id)) {
+        thinkingStartedAt.set(target.id, Date.now());
+      }
       target.thinking = (target.thinking ?? "") + String(data.delta ?? "");
       return next;
     }
@@ -4847,6 +5890,15 @@ function applyStreamEvent(
       const target = ensureAssistant(
         typeof data.message_id === "string" ? data.message_id : undefined,
       );
+      if (
+        thinkingStartedAt &&
+        target.thinkingDurationSec === undefined &&
+        thinkingStartedAt.has(target.id)
+      ) {
+        const started = thinkingStartedAt.get(target.id)!;
+        target.thinkingDurationSec = Math.max(0.1, (Date.now() - started) / 1000);
+        thinkingStartedAt.delete(target.id);
+      }
       target.content += String(data.delta ?? data.text ?? "");
       return next;
     }
@@ -5005,6 +6057,18 @@ function applyStreamEvent(
             );
       if (typeof data.error === "string" && data.error && target.status !== "aborted") {
         target.error = data.error;
+      }
+      if (data.context_manifest && typeof data.context_manifest === "object") {
+        target.contextManifest = data.context_manifest as RunContextManifest;
+      }
+      if (
+        thinkingStartedAt &&
+        target.thinkingDurationSec === undefined &&
+        thinkingStartedAt.has(target.id)
+      ) {
+        const started = thinkingStartedAt.get(target.id)!;
+        target.thinkingDurationSec = Math.max(0.1, (Date.now() - started) / 1000);
+        thinkingStartedAt.delete(target.id);
       }
       return next;
     }

@@ -721,12 +721,35 @@ func main() {
 			}()
 		})
 
+		// Mount official optional module #3 (early): mod-agent-rooms via ext/registry
+		// Wired before mod-workflows so scheduled agent_prompt steps can target AI employee profiles.
+		agentRoomsModule = agentrooms.NewModule(
+			dbMgr.Pooled(),
+			agentrooms.WithEventBus(eventBus),
+			agentrooms.WithTurnExecutor(BuildAgentRoomsTurnExecutor(aiDeps)),
+			agentrooms.WithMessageObserver(BuildAgentRoomsSSEObserver(convHub)),
+		)
+		if err := agentRoomsModule.Init(ctx, nil); err != nil {
+			slog.Error("failed to initialize mod-agent-rooms module", "error", err)
+			os.Exit(1)
+		}
+		if err := extRegistry.Register(agentRoomsModule); err != nil {
+			slog.Error("failed to register mod-agent-rooms in ext registry", "error", err)
+			os.Exit(1)
+		}
+		if err := agentRoomsModule.Start(ctx); err != nil {
+			slog.Error("failed to start mod-agent-rooms module", "error", err)
+			os.Exit(1)
+		}
+		agentRoomsSvc = agentRoomsModule.Service()
+
 		// Mount official optional module #1: mod-workflows via ext/registry (zero cross-module coupling).
 		// Hardened ActionExecutor (SSRF-safe webhooks, nil-safe sync agent prompts, KB search) wired in composition root.
 		wfExecutor := BuildHardenedWorkflowExecutor(HardenedWorkflowExecutorDeps{
 			Approvals:     approvalSvc,
 			Tables:        tablesStore,
 			Conversations: convSvc,
+			AgentRooms:    agentRoomsSvc,
 			KBSearch:      kbSearch,
 			EventBus:      eventBus,
 			Channels:      channelsSvc,
@@ -763,28 +786,6 @@ func main() {
 			os.Exit(1)
 		}
 		projectsSvc = projectsModule.Service()
-
-		// Mount official optional module #3: mod-agent-rooms via ext/registry
-		// Wired with Gateway-backed TurnExecutor + live SSE Hub observer!
-		agentRoomsModule = agentrooms.NewModule(
-			dbMgr.Pooled(),
-			agentrooms.WithEventBus(eventBus),
-			agentrooms.WithTurnExecutor(BuildAgentRoomsTurnExecutor(aiDeps)),
-			agentrooms.WithMessageObserver(BuildAgentRoomsSSEObserver(convHub)),
-		)
-		if err := agentRoomsModule.Init(ctx, nil); err != nil {
-			slog.Error("failed to initialize mod-agent-rooms module", "error", err)
-			os.Exit(1)
-		}
-		if err := extRegistry.Register(agentRoomsModule); err != nil {
-			slog.Error("failed to register mod-agent-rooms in ext registry", "error", err)
-			os.Exit(1)
-		}
-		if err := agentRoomsModule.Start(ctx); err != nil {
-			slog.Error("failed to start mod-agent-rooms module", "error", err)
-			os.Exit(1)
-		}
-		agentRoomsSvc = agentRoomsModule.Service()
 
 		// Mount official optional module #4: mod-git-kb via ext/registry
 		allowLANGit := parseEnvBool("FDBASE_GIT_ALLOW_LAN")

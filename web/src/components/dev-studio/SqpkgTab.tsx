@@ -1,4 +1,4 @@
-import { Download, Package } from "lucide-react";
+import { Download, Layers, Package } from "lucide-react";
 import { useMemo, useState } from "react";
 
 import { api } from "@/api";
@@ -6,13 +6,47 @@ import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCallout } from "@/components/ui/callout";
+import { ToneCard, ToneCardContent } from "@/components/ui/card";
 import { ToneDescriptions } from "@/components/ui/descriptions";
 import { ToneFileDropzone, type ToneUploadFile } from "@/components/ui/file-dropzone";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { toneToast } from "@/components/ui/toaster";
+import { useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import type { SpaceSummary, SqpkgImportResponse } from "@/types";
+
+interface OfficialStarterPack {
+  kitSlug: string;
+  titleEn: string;
+  titleZh: string;
+  descEn: string;
+  descZh: string;
+  highlights: ReadonlyArray<string>;
+}
+
+const OFFICIAL_STARTER_PACKS: ReadonlyArray<OfficialStarterPack> = [
+  {
+    kitSlug: "trade-quote-starter",
+    titleEn: "Trade Quote & Export Docs Starter Pack",
+    titleZh: "外贸全链路报价与单证套件",
+    descEn:
+      "Declarative export quotation tables, Incoterms 2020 margin guardrails, HS tariff lookup, Proforma Invoice skill, and HITL discount approval.",
+    descZh:
+      "纯声明式外贸行业样板套件，涵盖询盘建档、Incoterms 2020 报价毛利测算、HS 编码台账、形式发票 (PI) 技能与低毛利 HITL 审批。",
+    highlights: ["Incoterms 2020", "HS Code", "SKILL.md", "HITL Gate"],
+  },
+  {
+    kitSlug: "sales-crm-starter",
+    titleEn: "SMB Sales Leads & Pipeline CRM Starter Pack",
+    titleZh: "SMB 销售线索与商机漏斗套件",
+    descEn:
+      "Lead intake tables, Kanban deal pipeline, AI BANT deal qualification skill, and HITL special-discount approval.",
+    descZh:
+      "纯声明式 SMB 销售线索与商机漏斗套件，内置线索多维表、看板漏斗、AI 商机评分技能与特价折扣 HITL 审批。",
+    highlights: ["Kanban CRM", "AI BANT", "SKILL.md", "HITL Gate"],
+  },
+];
 
 function formatFileBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
@@ -37,6 +71,8 @@ export function SqpkgTab({
   onWorkspaceChanged,
 }: SqpkgTabProps) {
   const { toneLocale, t } = useI18n();
+  const tData = useDataT();
+  const [installingKit, setInstallingKit] = useState<string | null>(null);
   const [lastImportFile, setLastImportFile] = useState<File | null>(null);
   const [exportingSqpkg, setExportingSqpkg] = useState(false);
   const [importingSqpkg, setImportingSqpkg] = useState(false);
@@ -53,6 +89,31 @@ export function SqpkgTab({
       })),
     [spaces],
   );
+
+  async function handleInstallStarterPack(pack: OfficialStarterPack) {
+    if (!selectedSpaceSlug || installingKit) return;
+    setInstallingKit(pack.kitSlug);
+    setSqpkgError(null);
+    setSqpkgErrorKind(null);
+    try {
+      await api.installSampleKit(selectedSpaceSlug, pack.kitSlug);
+      toneToast.success(
+        tData("ext.center.packInstalledToast", {
+          name: toneLocale === "zh" ? pack.titleZh : pack.titleEn,
+          space: selectedSpaceSlug,
+        }),
+      );
+      onImported();
+      onWorkspaceChanged?.();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setSqpkgErrorKind("import");
+      setSqpkgError(msg);
+      toneToast.error(msg);
+    } finally {
+      setInstallingKit(null);
+    }
+  }
 
   async function handleExportSqpkg() {
     if (!selectedSpaceSlug || exportingSqpkg) return;
@@ -153,6 +214,70 @@ export function SqpkgTab({
         )}
       </div>
 
+      {/* Official Industry Starter Packs */}
+      <div className="space-y-3">
+        <div className="space-y-0.5">
+          <div className="flex items-center gap-1.5 text-[length:var(--tone-text-caption)] font-semibold text-[var(--tone-ink)]">
+            <Layers
+              className="h-3.5 w-3.5 text-[var(--tone-ink-secondary)]"
+              strokeWidth={TONE_ICON_STROKE}
+              absoluteStrokeWidth
+            />
+            {tData("ext.center.officialPacksTitle")}
+          </div>
+          <p className="tn-prose-cjk text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
+            {tData("ext.center.officialPacksDesc")}
+          </p>
+        </div>
+
+        <div className="grid gap-3 md:grid-cols-2">
+          {OFFICIAL_STARTER_PACKS.map((pack) => {
+            const title = toneLocale === "zh" ? pack.titleZh : pack.titleEn;
+            const desc = toneLocale === "zh" ? pack.descZh : pack.descEn;
+            const isInstalling = installingKit === pack.kitSlug;
+            return (
+              <ToneCard key={pack.kitSlug}>
+                <ToneCardContent className="flex h-full flex-col justify-between gap-3 p-4">
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[length:var(--tone-text-caption)] font-semibold text-[var(--tone-ink)]">
+                        {title}
+                      </span>
+                      <ToneBadge tone="neutral" className="font-mono">
+                        {pack.kitSlug}
+                      </ToneBadge>
+                    </div>
+                    <p className="tn-prose-cjk text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
+                      {desc}
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {pack.highlights.map((h) => (
+                        <ToneBadge key={h} tone="neutral">
+                          {h}
+                        </ToneBadge>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="flex justify-end border-t border-[var(--tone-border-subtle)] pt-2.5">
+                    <ToneButton
+                      variant="secondary"
+                      size="xs"
+                      loading={isInstalling}
+                      disabled={!selectedSpaceSlug || Boolean(installingKit)}
+                      onClick={() => void handleInstallStarterPack(pack)}
+                    >
+                      {isInstalling
+                        ? tData("ext.center.installingPack")
+                        : tData("ext.center.installPackBtn")}
+                    </ToneButton>
+                  </div>
+                </ToneCardContent>
+              </ToneCard>
+            );
+          })}
+        </div>
+      </div>
+
       <div className="grid gap-6 md:grid-cols-2 md:items-start">
         <div className="space-y-3 rounded-[var(--tone-radius-lg)] bg-[var(--tone-bg-subtle)] p-5">
           <div className="text-[length:var(--tone-text-caption)] font-semibold text-[var(--tone-ink)]">
@@ -184,11 +309,11 @@ export function SqpkgTab({
           </div>
           <ToneFileDropzone
             files={uploadFiles}
-            accept=".zip,.sqpkg,.sqpkg.zip,.json,application/zip,application/json"
+            accept=".zip,.sqpkg,.sqpkg.zip,application/zip"
             multiple={false}
             maxFiles={1}
             disabled={!selectedSpaceSlug || importingSqpkg}
-            hint=".sqpkg / .sqpkg.zip / .json"
+            hint=".sqpkg / .sqpkg.zip / .zip"
             onFilesSelected={(selected) => {
               const first = selected[0] ?? null;
               if (first) void handleImportSqpkg(first);

@@ -316,6 +316,7 @@ func NewRouter(deps Dependencies) (chi.Router, huma.API) {
 		registerGitKBRoutes(api, deps)
 		registerMeetingRoutes(api, deps)
 		registerExtensionRoutes(api, deps)
+		registerExtensionCatalogAndValidationRoutes(api, deps)
 		registerCollabRoutes(api, deps)
 		registerCloudAssetsRoutes(api, deps)
 		registerDevStudioRoutes(api, deps)

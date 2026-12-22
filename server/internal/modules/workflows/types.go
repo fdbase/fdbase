@@ -269,6 +269,50 @@ type UpsertScheduleInput struct {
 	Enabled        *bool  `json:"enabled,omitempty"`        // defaults to true
 }
 
+// SchedulePreviewInput requests upcoming execution slots for a cron/timezone/holiday configuration.
+type SchedulePreviewInput struct {
+	CronExpr       string `json:"cron_expr"`
+	Timezone       string `json:"timezone,omitempty"`
+	HolidayCountry string `json:"holiday_country,omitempty"`
+	WorkdaysOnly   bool   `json:"workdays_only"`
+	Count          int    `json:"count,omitempty"`
+}
+
+// SchedulePreviewSkippedHoliday summarizes a holiday skipped before an occurrence.
+type SchedulePreviewSkippedHoliday struct {
+	Date   string `json:"date"`
+	Name   string `json:"name,omitempty"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// SchedulePreviewSlot describes one upcoming scheduled execution timestamp in both UTC and schedule timezone.
+type SchedulePreviewSlot struct {
+	RunAt           time.Time                       `json:"run_at"`
+	LocalTime       string                          `json:"local_time"`
+	Date            string                          `json:"date"`
+	Weekday         string                          `json:"weekday"`
+	IsWorkday       bool                            `json:"is_workday"`
+	HolidayName     string                          `json:"holiday_name,omitempty"`
+	OrgOverride     bool                            `json:"org_override,omitempty"`
+	Source          string                          `json:"source,omitempty"`
+	Adjusted        bool                            `json:"adjusted,omitempty"`
+	Note            string                          `json:"note,omitempty"`
+	SkippedHolidays []SchedulePreviewSkippedHoliday `json:"skipped_holidays,omitempty"`
+}
+
+// SchedulePreviewResult returns upcoming trigger timestamps plus any holidays skipped in the near window.
+type SchedulePreviewResult struct {
+	Valid           bool                  `json:"valid"`
+	CronExpr        string                `json:"cron_expr"`
+	Timezone        string                `json:"timezone"`
+	HolidayCountry  string                `json:"holiday_country,omitempty"`
+	WorkdaysOnly    bool                  `json:"workdays_only"`
+	NextRuns        []string              `json:"next_runs"`
+	Occurrences     []SchedulePreviewSlot `json:"occurrences"`
+	SkippedHolidays []HolidayCheckResult  `json:"skipped_holidays"`
+	Error           string                `json:"error,omitempty"`
+}
+
 // TriggerRunInput supplies runtime metadata when triggering a workflow run.
 type TriggerRunInput struct {
 	Depth        int             `json:"depth,omitempty"`

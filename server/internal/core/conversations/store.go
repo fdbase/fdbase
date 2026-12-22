@@ -385,6 +385,132 @@ func (s *PGStore) UpdateConversationSummary(ctx context.Context, id, summaryText
 	return nil
 }
 
+// UpdateConversation partially updates conversation title, pinned state, and/or policy JSON.
+func (s *PGStore) UpdateConversation(ctx context.Context, id string, in UpdateConversationInput) (Conversation, error) {
+	if s.pool == nil {
+		return Conversation{}, fmt.Errorf("%w: database pool is nil", ErrInvalid)
+	}
+	id = strings.TrimSpace(id)
+	if _, err := uuid.Parse(id); err != nil {
+		return Conversation{}, fmt.Errorf("%w: invalid conversation id", ErrInvalid)
+	}
+	cur, err := s.GetConversation(ctx, id)
+	if err != nil {
+		return Conversation{}, err
+	}
+
+	title := cur.Title
+	if in.Title != nil {
+		trimmed := strings.TrimSpace(*in.Title)
+		if trimmed == "" {
+			return Conversation{}, fmt.Errorf("%w: title cannot be empty", ErrInvalid)
+		}
+		title = trimmed
+	}
+	pinned := cur.Pinned
+	if in.Pinned != nil {
+		pinned = *in.Pinned
+	}
+	policy := cur.Policy
+	if len(in.Policy) > 0 && strings.TrimSpace(string(in.Policy)) != "null" {
+		if !json.Valid(in.Policy) {
+			return Conversation{}, fmt.Errorf("%w: policy must be valid JSON", ErrInvalid)
+		}
+		// Merge top-level JSON keys onto existing policy so partial updates preserve defaults.
+		merged := make(map[string]any)
+		if len(cur.Policy) > 0 {
+			_ = json.Unmarshal(cur.Policy, &merged)
+		}
+		var patch map[string]any
+		if err := json.Unmarshal(in.Policy, &patch); err != nil {
+			return Conversation{}, fmt.Errorf("%w: policy must be a JSON object", ErrInvalid)
+		}
+		for k, v := range patch {
+			merged[k] = v
+		}
+		policy = FormatJSON(merged)
+	}
+	if len(policy) == 0 {
+		policy = json.RawMessage(DefaultConversationPolicyJSON)
+	}
+
+	c, err := scanConversationWithSpaceSlug(s.pool.QueryRow(ctx, `
+		UPDATE conversations c
+		SET title = $2, pinned = $3, policy = $4::jsonb, updated_at = now()
+		FROM spaces sp
+		WHERE c.id = $1::uuid AND sp.id = c.space_id
+		RETURNING
+			c.id::text, c.org_id::text, c.space_id::text, sp.slug,
+			COALESCE(c.project_id::text, ''), c.origin, c.source_driver,
+			COALESCE(c.channel_id::text, ''), COALESCE(c.external_thread_key, ''),
+			COALESCE(c.contact_key, ''), c.slug, c.title, c.kind, c.mode,
+			c.visibility, c.status, COALESCE(c.owner_id::text, ''), c.pinned,
+			c.policy, c.memory_md, c.memory_version, COALESCE(c.summary_text, ''),
+			COALESCE(c.pinned_message_ids, '{}'), c.ingest_state,
+			c.last_message_at, c.last_seq, c.created_at, c.updated_at
+	`, id, title, pinned, string(policy)))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Conversation{}, ErrNotFound
+	}
+	if err != nil {
+		return Conversation{}, mapPGError(err)
+	}
+	return c, nil
+}
+
+// UpdateConversationMemory updates conversations.memory_md and increments memory_version.
+func (s *PGStore) UpdateConversationMemory(ctx context.Context, id, memoryMD string) (Conversation, error) {
+	if s.pool == nil {
+		return Conversation{}, fmt.Errorf("%w: database pool is nil", ErrInvalid)
+	}
+	id = strings.TrimSpace(id)
+	if _, err := uuid.Parse(id); err != nil {
+		return Conversation{}, fmt.Errorf("%w: invalid conversation id", ErrInvalid)
+	}
+	c, err := scanConversationWithSpaceSlug(s.pool.QueryRow(ctx, `
+		UPDATE conversations c
+		SET memory_md = $2, memory_version = c.memory_version + 1, updated_at = now()
+		FROM spaces sp
+		WHERE c.id = $1::uuid AND sp.id = c.space_id
+		RETURNING
+			c.id::text, c.org_id::text, c.space_id::text, sp.slug,
+			COALESCE(c.project_id::text, ''), c.origin, c.source_driver,
+			COALESCE(c.channel_id::text, ''), COALESCE(c.external_thread_key, ''),
+			COALESCE(c.contact_key, ''), c.slug, c.title, c.kind, c.mode,
+			c.visibility, c.status, COALESCE(c.owner_id::text, ''), c.pinned,
+			c.policy, c.memory_md, c.memory_version, COALESCE(c.summary_text, ''),
+			COALESCE(c.pinned_message_ids, '{}'), c.ingest_state,
+			c.last_message_at, c.last_seq, c.created_at, c.updated_at
+	`, id, memoryMD))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Conversation{}, ErrNotFound
+	}
+	if err != nil {
+		return Conversation{}, mapPGError(err)
+	}
+	return c, nil
+}
+
+// UpdateRunContextManifest persists the resolved runtime ContextManifest JSON onto agent_runs.
+func (s *PGStore) UpdateRunContextManifest(ctx context.Context, runID string, manifest json.RawMessage) error {
+	if s.pool == nil || len(manifest) == 0 || !json.Valid(manifest) {
+		return nil
+	}
+	runID = strings.TrimSpace(runID)
+	if _, err := uuid.Parse(runID); err != nil {
+		return fmt.Errorf("%w: invalid run id", ErrInvalid)
+	}
+	_, err := s.pool.Exec(ctx, `
+		UPDATE agent_runs
+		SET context_manifest = $2::jsonb
+		WHERE id = $1::uuid
+	`, runID, string(manifest))
+	if err != nil {
+		return mapPGError(err)
+	}
+	return nil
+}
+
 // DeleteConversation permanently removes a conversation and its cascaded child records.
 func (s *PGStore) DeleteConversation(ctx context.Context, id string) error {
 	if s.pool == nil {

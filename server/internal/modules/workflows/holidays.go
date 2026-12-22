@@ -674,9 +674,14 @@ func (s *Service) NextScheduledRun(ctx context.Context, orgID string, sched Work
 			dayKey := cur.Format("2006-01-02")
 			isWD, ok := workdayCache[dayKey]
 			if !ok {
-				isWD, err = s.IsWorkday(ctx, orgID, country, cur)
-				if err != nil {
-					return time.Time{}, err
+				if s == nil || s.pool == nil {
+					wd := cur.Weekday()
+					isWD = wd != time.Saturday && wd != time.Sunday
+				} else {
+					isWD, err = s.IsWorkday(ctx, orgID, country, cur)
+					if err != nil {
+						return time.Time{}, err
+					}
 				}
 				workdayCache[dayKey] = isWD
 			}
@@ -700,6 +705,125 @@ func (s *Service) NextScheduledRun(ctx context.Context, orgID string, sched Work
 	}
 
 	return time.Time{}, fmt.Errorf("%w: no matching schedule slot found within 2 years for %q", ErrInvalidCron, sched.CronExpr)
+}
+
+// PreviewSchedule computes the next N upcoming trigger slots (default 3, max 10) for a cron/timezone/holiday
+// schedule without mutating database state, plus any statutory or org-override off-days skipped in the next 14 days.
+func (s *Service) PreviewSchedule(ctx context.Context, orgID string, in SchedulePreviewInput) (SchedulePreviewResult, error) {
+	cronExpr := strings.TrimSpace(in.CronExpr)
+	if cronExpr == "" {
+		return SchedulePreviewResult{}, fmt.Errorf("%w: cron_expr is required", ErrInvalidInput)
+	}
+	if _, err := parseCronExpr(cronExpr); err != nil {
+		return SchedulePreviewResult{}, err
+	}
+
+	tzName := strings.TrimSpace(in.Timezone)
+	if tzName == "" {
+		tzName = "UTC"
+	}
+	loc, err := time.LoadLocation(tzName)
+	if err != nil {
+		return SchedulePreviewResult{}, fmt.Errorf("%w: invalid timezone %q: %v", ErrInvalidInput, tzName, err)
+	}
+
+	count := in.Count
+	if count <= 0 {
+		count = 3
+	}
+	if count > 10 {
+		count = 10
+	}
+
+	country := normalizeCountryCode(in.HolidayCountry)
+	sched := WorkflowSchedule{
+		CronExpr:       cronExpr,
+		Timezone:       tzName,
+		HolidayCountry: country,
+		WorkdaysOnly:   in.WorkdaysOnly,
+		Enabled:        true,
+	}
+
+	now := s.now()
+	cursor := now
+	occurrences := make([]SchedulePreviewSlot, 0, count)
+	nextRuns := make([]string, 0, count)
+
+	for i := 0; i < count; i++ {
+		nextAt, err := s.NextScheduledRun(ctx, orgID, sched, cursor)
+		if err != nil {
+			return SchedulePreviewResult{}, err
+		}
+		localAt := nextAt.In(loc)
+		slot := SchedulePreviewSlot{
+			RunAt:     nextAt,
+			LocalTime: localAt.Format("2006-01-02 15:04"),
+			Date:      localAt.Format("2006-01-02"),
+			Weekday:   localAt.Weekday().String(),
+			IsWorkday: true,
+		}
+		if s != nil && s.pool != nil {
+			if hc, hcErr := s.CheckHoliday(ctx, orgID, country, localAt); hcErr == nil {
+				slot.IsWorkday = hc.IsWorkday
+				slot.HolidayName = hc.HolidayName
+				slot.OrgOverride = hc.OrgOverride
+				slot.Source = hc.Source
+				if hc.HolidayName != "" && hc.IsWorkday {
+					slot.Adjusted = true
+					slot.Note = hc.HolidayName
+				}
+			}
+		} else {
+			wd := localAt.Weekday()
+			slot.IsWorkday = wd != time.Saturday && wd != time.Sunday
+			slot.Source = "weekday_default"
+		}
+		// Record any named holidays skipped between previous cursor day and this occurrence day.
+		if in.WorkdaysOnly && country != "" && s != nil && s.pool != nil {
+			startDay := cursor.In(loc)
+			endDay := localAt
+			for d := time.Date(startDay.Year(), startDay.Month(), startDay.Day(), 0, 0, 0, 0, loc); d.Before(time.Date(endDay.Year(), endDay.Month(), endDay.Day(), 0, 0, 0, 0, loc)); d = d.AddDate(0, 0, 1) {
+				if hc, hcErr := s.CheckHoliday(ctx, orgID, country, d); hcErr == nil && hc.IsOffDay && (hc.HolidayName != "" || hc.OrgOverride) {
+					slot.SkippedHolidays = append(slot.SkippedHolidays, SchedulePreviewSkippedHoliday{
+						Date:   hc.Date,
+						Name:   hc.HolidayName,
+						Reason: hc.Source,
+					})
+					slot.Adjusted = true
+				}
+			}
+		}
+		occurrences = append(occurrences, slot)
+		nextRuns = append(nextRuns, nextAt.UTC().Format(time.RFC3339))
+		cursor = nextAt
+	}
+
+	skipped := make([]HolidayCheckResult, 0)
+	if in.WorkdaysOnly && country != "" && s != nil && s.pool != nil {
+		dayStart := now.In(loc)
+		for offset := 0; offset < 14; offset++ {
+			cand := dayStart.AddDate(0, 0, offset)
+			hc, hcErr := s.CheckHoliday(ctx, orgID, country, cand)
+			if hcErr != nil {
+				continue
+			}
+			// Report named holidays (or org overrides) that will be skipped.
+			if hc.IsOffDay && (hc.HolidayName != "" || hc.OrgOverride) {
+				skipped = append(skipped, hc)
+			}
+		}
+	}
+
+	return SchedulePreviewResult{
+		Valid:           true,
+		CronExpr:        cronExpr,
+		Timezone:        tzName,
+		HolidayCountry:  country,
+		WorkdaysOnly:    in.WorkdaysOnly,
+		NextRuns:        nextRuns,
+		Occurrences:     occurrences,
+		SkippedHolidays: skipped,
+	}, nil
 }
 
 func normalizeCountryCode(cc string) string {

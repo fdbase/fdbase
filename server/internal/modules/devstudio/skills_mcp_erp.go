@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -80,11 +81,27 @@ func (s *Service) InstallSkill(ctx context.Context, in InstallSkillInput) (*Skil
 		return nil, fmt.Errorf("devstudio: marshal skill scan report: %w", err)
 	}
 
+	fm, _ := manifest.ParseSkillFrontmatter(skillContent)
+
 	name := strings.TrimSpace(in.Name)
+	if name == "" || name == slug {
+		if strings.TrimSpace(fm.Name) != "" {
+			name = strings.TrimSpace(fm.Name)
+		}
+	}
 	if name == "" {
 		name = slug
 	}
+	desc := strings.TrimSpace(in.Description)
+	if desc == "" && strings.TrimSpace(fm.Description) != "" {
+		desc = strings.TrimSpace(fm.Description)
+	}
 	version := strings.TrimSpace(in.Version)
+	if version == "" || version == "1.0.0" {
+		if strings.TrimSpace(fm.Version) != "" {
+			version = strings.TrimSpace(fm.Version)
+		}
+	}
 	if version == "" {
 		version = "1.0.0"
 	}
@@ -114,7 +131,7 @@ func (s *Service) InstallSkill(ctx context.Context, in InstallSkillInput) (*Skil
 			updated_at = now()
 		RETURNING id::text, org_id::text, COALESCE(space_id::text, ''), slug, name, description,
 			version, source_path, content_md, scan_report_json, enabled, created_at, updated_at
-	`, orgID, spaceArg, slug, name, strings.TrimSpace(in.Description), version,
+	`, orgID, spaceArg, slug, name, desc, version,
 		strings.TrimSpace(in.SourcePath), skillContent, string(reportJSON), enabled)
 
 	skill, err := scanSkill(row)
@@ -254,6 +271,16 @@ func (s *Service) UpdateSkill(ctx context.Context, orgID, skillID string, in Upd
 			return nil, &MaliciousSkillError{Report: report}
 		}
 		content = *newContent
+		fm, _ := manifest.ParseSkillFrontmatter(content)
+		if in.Name == nil && (name == "" || name == cur.Slug) && strings.TrimSpace(fm.Name) != "" {
+			name = strings.TrimSpace(fm.Name)
+		}
+		if in.Description == nil && desc == "" && strings.TrimSpace(fm.Description) != "" {
+			desc = strings.TrimSpace(fm.Description)
+		}
+		if in.Version == nil && strings.TrimSpace(fm.Version) != "" {
+			version = strings.TrimSpace(fm.Version)
+		}
 	}
 	enabled := cur.Enabled
 	if in.Enabled != nil {
@@ -612,6 +639,7 @@ func (s *Service) UpdateMCPServer(ctx context.Context, orgID, serverID string, i
 	if err != nil {
 		return nil, mapPGError(err, "mcp_server")
 	}
+	invalidateMCPToolsCache(serverID)
 	return srv, nil
 }
 
@@ -636,7 +664,204 @@ func (s *Service) DeleteMCPServer(ctx context.Context, orgID, serverID string) e
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
+	invalidateMCPToolsCache(serverID)
 	return nil
+}
+
+const mcpToolsCacheTTL = 60 * time.Second
+
+type mcpToolsCacheEntry struct {
+	tools     []MCPToolSummary
+	expiresAt time.Time
+}
+
+var mcpToolsCache sync.Map // map[serverID]mcpToolsCacheEntry
+
+func invalidateMCPToolsCache(serverID string) {
+	if id := strings.TrimSpace(serverID); id != "" {
+		mcpToolsCache.Delete(id)
+	}
+}
+
+// MCPToolCallResult holds the normalized output returned by an external MCP server's `tools/call`.
+type MCPToolCallResult struct {
+	Content   string         `json:"content"`
+	IsError   bool           `json:"is_error,omitempty"`
+	RawResult map[string]any `json:"raw_result,omitempty"`
+}
+
+func (s *Service) decryptMCPAuthHeaders(serverID, authEnc string) map[string]string {
+	authHeaders := make(map[string]string)
+	if authEnc == "" || s.vault == nil {
+		return authHeaders
+	}
+	plain, decErr := s.vault.DecryptSecret(authEnc, crypto.RowAAD("mcp_servers", serverID, "auth_config_enc"))
+	if decErr != nil {
+		return authHeaders
+	}
+	var authCfg map[string]any
+	if json.Unmarshal(plain, &authCfg) != nil {
+		return authHeaders
+	}
+	if tok, ok := authCfg["bearer_token"].(string); ok && strings.TrimSpace(tok) != "" {
+		authHeaders["Authorization"] = "Bearer " + strings.TrimSpace(tok)
+	} else if tok, ok := authCfg["token"].(string); ok && strings.TrimSpace(tok) != "" {
+		authHeaders["Authorization"] = "Bearer " + strings.TrimSpace(tok)
+	} else if key, ok := authCfg["api_key"].(string); ok && strings.TrimSpace(key) != "" {
+		authHeaders["Authorization"] = "Bearer " + strings.TrimSpace(key)
+	}
+	if hdrs, ok := authCfg["headers"].(map[string]any); ok {
+		for k, v := range hdrs {
+			if ks := strings.TrimSpace(k); ks != "" {
+				authHeaders[ks] = fmt.Sprint(v)
+			}
+		}
+	}
+	return authHeaders
+}
+
+// ListMCPServerTools returns cached (60s TTL) or freshly discovered JSON-RPC tools for a registered
+// streamable_http MCP server. Unreachable servers return an empty slice and error without blocking
+// subsequent callers indefinitely.
+func (s *Service) ListMCPServerTools(ctx context.Context, orgID, serverID string) ([]MCPToolSummary, error) {
+	serverID = strings.TrimSpace(serverID)
+	if serverID == "" {
+		return nil, fmt.Errorf("%w: server_id is required", ErrInvalidInput)
+	}
+	if cached, ok := mcpToolsCache.Load(serverID); ok {
+		entry := cached.(mcpToolsCacheEntry)
+		if time.Now().Before(entry.expiresAt) {
+			cp := make([]MCPToolSummary, len(entry.tools))
+			copy(cp, entry.tools)
+			return cp, nil
+		}
+	}
+	probe, err := s.ProbeMCPServer(ctx, orgID, serverID)
+	if err != nil {
+		return nil, err
+	}
+	if !probe.OK {
+		// Cache empty failure briefly (15s) to avoid hammering dead external endpoints on every turn.
+		mcpToolsCache.Store(serverID, mcpToolsCacheEntry{
+			tools:     []MCPToolSummary{},
+			expiresAt: time.Now().Add(15 * time.Second),
+		})
+		return []MCPToolSummary{}, fmt.Errorf("mcp server %s unreachable: %s", probe.Slug, probe.Message)
+	}
+	tools := probe.Tools
+	if tools == nil {
+		tools = []MCPToolSummary{}
+	}
+	mcpToolsCache.Store(serverID, mcpToolsCacheEntry{
+		tools:     append([]MCPToolSummary(nil), tools...),
+		expiresAt: time.Now().Add(mcpToolsCacheTTL),
+	})
+	return tools, nil
+}
+
+// CallMCPTool executes a JSON-RPC 2.0 `initialize` + `tools/call` against an enabled streamable_http
+// MCP server owned by orgID, decrypting its Vault-protected auth headers on demand.
+func (s *Service) CallMCPTool(ctx context.Context, orgID, serverID, toolName string, arguments map[string]any) (*MCPToolCallResult, error) {
+	if s == nil || s.pool == nil {
+		return nil, ErrDatabaseRequired
+	}
+	orgID = strings.TrimSpace(orgID)
+	if _, err := uuid.Parse(orgID); err != nil {
+		return nil, fmt.Errorf("%w: valid org_id is required", ErrInvalidInput)
+	}
+	serverID = strings.TrimSpace(serverID)
+	if _, err := uuid.Parse(serverID); err != nil {
+		return nil, fmt.Errorf("%w: valid server_id is required", ErrInvalidInput)
+	}
+	toolName = strings.TrimSpace(toolName)
+	if toolName == "" {
+		return nil, fmt.Errorf("%w: tool_name is required", ErrInvalidInput)
+	}
+
+	var srv MCPServer
+	var authEnc string
+	if err := s.pool.QueryRow(ctx, `
+		SELECT id::text, org_id::text, COALESCE(space_id::text, ''), slug, name,
+			transport, endpoint_url, auth_config_enc, exposure, enabled, created_at, updated_at
+		FROM mcp_servers
+		WHERE id = $1::uuid AND org_id = $2::uuid
+	`, serverID, orgID).Scan(
+		&srv.ID, &srv.OrgID, &srv.SpaceID, &srv.Slug, &srv.Name,
+		&srv.Transport, &srv.EndpointURL, &authEnc, &srv.Exposure, &srv.Enabled, &srv.CreatedAt, &srv.UpdatedAt,
+	); err != nil {
+		return nil, mapPGError(err, "mcp_server")
+	}
+	if !srv.Enabled {
+		return nil, fmt.Errorf("%w: mcp server %q is disabled", ErrInvalidInput, srv.Slug)
+	}
+	if srv.Transport != MCPTransportStreamableHTTP {
+		return nil, fmt.Errorf("%w: live tool invocation only supports streamable_http transport (got %q)", ErrInvalidInput, srv.Transport)
+	}
+
+	authHeaders := s.decryptMCPAuthHeaders(srv.ID, authEnc)
+	callCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	client := &http.Client{Timeout: 15 * time.Second}
+
+	initPayload := map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "initialize",
+		"params": map[string]any{
+			"protocolVersion": "2024-11-05",
+			"capabilities":    map[string]any{},
+			"clientInfo": map[string]any{
+				"name":    "fdbase",
+				"version": "1.0.0",
+			},
+		},
+	}
+	_, sessionID, err := callMCPJSONRPC(callCtx, client, srv.EndpointURL, authHeaders, "", initPayload)
+	if err != nil {
+		return nil, fmt.Errorf("mcp %s initialize: %w", srv.Slug, err)
+	}
+
+	if arguments == nil {
+		arguments = map[string]any{}
+	}
+	callPayload := map[string]any{
+		"jsonrpc": "2.0",
+		"id":      2,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      toolName,
+			"arguments": arguments,
+		},
+	}
+	rawRes, _, err := callMCPJSONRPC(callCtx, client, srv.EndpointURL, authHeaders, sessionID, callPayload)
+	if err != nil {
+		return nil, fmt.Errorf("mcp %s tools/call(%s): %w", srv.Slug, toolName, err)
+	}
+
+	isErr, _ := rawRes["isError"].(bool)
+	var textParts []string
+	if blocks, ok := rawRes["content"].([]any); ok {
+		for _, blk := range blocks {
+			bm, ok := blk.(map[string]any)
+			if !ok {
+				continue
+			}
+			if txt, ok := bm["text"].(string); ok && strings.TrimSpace(txt) != "" {
+				textParts = append(textParts, txt)
+			}
+		}
+	}
+	content := strings.Join(textParts, "\n")
+	if strings.TrimSpace(content) == "" {
+		if encoded, mErr := json.Marshal(rawRes); mErr == nil {
+			content = string(encoded)
+		}
+	}
+	return &MCPToolCallResult{
+		Content:   content,
+		IsError:   isErr,
+		RawResult: rawRes,
+	}, nil
 }
 
 // ProbeMCPServer executes a live JSON-RPC 2.0 `initialize` + `tools/list` probe against
@@ -784,6 +1009,10 @@ func (s *Service) ProbeMCPServer(ctx context.Context, orgID, serverID string) (*
 	result.OK = true
 	result.Message = fmt.Sprintf("connected; discovered %d tool(s)", len(result.Tools))
 	result.LatencyMS = time.Since(started).Milliseconds()
+	mcpToolsCache.Store(srv.ID, mcpToolsCacheEntry{
+		tools:     append([]MCPToolSummary(nil), result.Tools...),
+		expiresAt: time.Now().Add(mcpToolsCacheTTL),
+	})
 	return result, nil
 }
 

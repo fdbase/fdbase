@@ -48,17 +48,17 @@ var (
 	piForbiddenExactEnvKeys = map[string]struct{}{
 		"DATABASE_URL":                  {},
 		"DATABASE_DIRECT_URL":           {},
-		"FDBASE_DATABASE_URL":            {},
-		"FDBASE_DATABASE_DIRECT_URL":     {},
+		"FDBASE_DATABASE_URL":           {},
+		"FDBASE_DATABASE_DIRECT_URL":    {},
 		"STELLQORE_DATABASE_URL":        {},
 		"STELLQORE_DATABASE_DIRECT_URL": {},
-		"FDBASE_MASTER_KEY":              {},
-		"FDBASE_MASTER_KEY_PREV":         {},
+		"FDBASE_MASTER_KEY":             {},
+		"FDBASE_MASTER_KEY_PREV":        {},
 		"STELLQORE_MASTER_KEY":          {},
 		"STELLQORE_MASTER_KEY_PREV":     {},
-		"FDBASE_CLUSTER_SECRET":          {},
+		"FDBASE_CLUSTER_SECRET":         {},
 		"STELLQORE_CLUSTER_SECRET":      {},
-		"FDBASE_API_TOKEN":               {},
+		"FDBASE_API_TOKEN":              {},
 		"API_KEY":                       {},
 		"AWS_SECRET_ACCESS_KEY":         {},
 		"AWS_SESSION_TOKEN":             {},
@@ -627,6 +627,14 @@ func (r *PiRPCRunner) buildPiArgs(req RunRequest, agentDir string) []string {
 	}
 	if req.Mode == RunModePlan || req.Mode == RunModeDeepPlan {
 		args = append(args, "--tools", "read,grep,find,ls")
+	} else if req.AgentPolicy != nil && len(req.AgentPolicy.AllowedTools) > 0 {
+		piTools := filterPiTools(req.AgentPolicy.AllowedTools)
+		if len(piTools) > 0 {
+			args = append(args, "--tools", strings.Join(piTools, ","))
+		}
+	}
+	if header := BuildCompactPersonaSkillsHeader(req.AgentPolicy, nil); header != "" {
+		args = append(args, "--append-system-prompt", header)
 	}
 	if sessDir := strings.TrimSpace(req.Run.SessionDir); sessDir != "" {
 		args = append(args, "--session-dir", sessDir)
@@ -634,6 +642,18 @@ func (r *PiRPCRunner) buildPiArgs(req RunRequest, agentDir string) []string {
 		args = append(args, "--no-session")
 	}
 	return args
+}
+
+func filterPiTools(allowed []string) []string {
+	known := map[string]bool{"read": true, "write": true, "edit": true, "bash": true, "grep": true, "find": true, "ls": true}
+	var out []string
+	for _, t := range allowed {
+		k := strings.ToLower(strings.TrimSpace(t))
+		if known[k] {
+			out = append(out, k)
+		}
+	}
+	return out
 }
 
 func (r *PiRPCRunner) buildEnvWhitelist(req RunRequest, runID, tokenPath, agentDir, workDir string) (map[string]string, error) {

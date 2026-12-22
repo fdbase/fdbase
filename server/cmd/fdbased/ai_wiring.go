@@ -20,13 +20,14 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
 	"github.com/realchendahuang/fdbase/server/internal/core/kb"
 	"github.com/realchendahuang/fdbase/server/internal/core/tables"
+	"github.com/realchendahuang/fdbase/server/internal/ext/manifest"
 	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
 	"github.com/realchendahuang/fdbase/server/internal/modules/agentrooms"
 	"github.com/realchendahuang/fdbase/server/internal/modules/devstudio"
 	"github.com/realchendahuang/fdbase/server/internal/modules/meetings"
 	"github.com/realchendahuang/fdbase/server/internal/modules/projects"
-	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/internal/modules/workflows"
+	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
 
@@ -38,21 +39,21 @@ var reRoomMention = regexp.MustCompile(`@([a-zA-Z0-9][a-zA-Z0-9_-]{0,63})`)
 type AIWiringDeps struct {
 	mu sync.RWMutex
 
-	Pool          *pgxpool.Pool
-	DataDir       string
-	GatewayStore  *gateway.Store
-	GatewayClient *gateway.Client
+	Pool           *pgxpool.Pool
+	DataDir        string
+	GatewayStore   *gateway.Store
+	GatewayClient  *gateway.Client
 	ConvStore      conversations.Store
 	ConvHub        *conversations.Hub
 	PiRunner       conversations.Runner
 	RunnerRegistry *conversations.RunnerRegistry
 	KBVFS          *kb.VFSService
-	KBSearch      *kb.SearchService
-	KBEmbedder    *kb.GatewayEmbedder
-	TablesStore   *tables.Store
-	ApprovalsSvc  *approvals.Service
-	ExtRegistry   *registry.Registry
-	EventBus      drivers.EventBus
+	KBSearch       *kb.SearchService
+	KBEmbedder     *kb.GatewayEmbedder
+	TablesStore    *tables.Store
+	ApprovalsSvc   *approvals.Service
+	ExtRegistry    *registry.Registry
+	EventBus       drivers.EventBus
 
 	// Optional Tier-B modules (may be supplied upfront or bound later via AttachModules).
 	ProjectsSvc  *projects.Service
@@ -430,25 +431,119 @@ func BuildAgentRoomsTurnExecutor(deps *AIWiringDeps) agentrooms.TurnExecutor {
 			if modelAlias == "" {
 				modelAlias = "default"
 			}
-			messages := buildAgentRoomMessages(req)
-			chatResp, err := client.ChatCompletion(ctx, gateway.ChatRequest{
+			agentPolicy := buildAgentPolicyFromRoomProfile(req.Agent)
+			messages := buildAgentRoomMessagesWithSkills(ctx, deps, req, agentPolicy)
+
+			// Assemble bounded tool registry for this room agent (respecting AgentProfile tool_scope).
+			toolReg := &fdbaseToolRegistry{deps: deps}
+			toolReq := conversations.RunRequest{
 				OrgID:          orgID,
 				SpaceID:        req.SpaceID,
-				ConversationID: req.ConversationID,
+				Conversation:   conversations.Conversation{ID: req.ConversationID, OrgID: orgID, SpaceID: req.SpaceID},
+				Mode:           conversations.RunModeExecute,
 				ModelAlias:     modelAlias,
-				Messages:       messages,
-				Source:         "agent_rooms",
-			})
-			if err != nil {
-				if errors.Is(err, gateway.ErrNoUsableModel) || errors.Is(err, gateway.ErrModelNotFound) {
-					return agentrooms.AgentTurnResponse{}, agentrooms.ErrRunnerNotApplicable
-				}
-				if ctx.Err() != nil {
-					return agentrooms.AgentTurnResponse{}, ctx.Err()
-				}
-				return buildGroundedLocalRoomReply(ctx, deps, req, fmt.Sprintf("上游模型调用降级（%v）", err)), nil
+				AgentProfileID: req.Agent.ID,
+				AgentPolicy:    agentPolicy,
 			}
-			content := strings.TrimSpace(chatResp.Content)
+			rawTools := filterRoomTools(toolReg.ListTools(ctx, toolReq), agentPolicy)
+			gwTools := make([]gateway.ChatToolDef, 0, len(rawTools))
+			allowedRoomTools := make(map[string]struct{}, len(rawTools))
+			for _, td := range rawTools {
+				allowedRoomTools[td.Name] = struct{}{}
+				gwTools = append(gwTools, gateway.ChatToolDef{
+					Name:        td.Name,
+					Description: td.Description,
+					Parameters:  td.Parameters,
+				})
+			}
+
+			const maxRoomToolTurns = 3
+			var (
+				totalPromptTokens     int64
+				totalCompletionTokens int64
+				totalCostCents        int64
+				finalContent          strings.Builder
+			)
+			for turn := 0; turn <= maxRoomToolTurns; turn++ {
+				turnTools := gwTools
+				if turn == maxRoomToolTurns {
+					turnTools = nil
+				}
+				chatResp, err := client.ChatCompletion(ctx, gateway.ChatRequest{
+					OrgID:          orgID,
+					SpaceID:        req.SpaceID,
+					ConversationID: req.ConversationID,
+					ModelAlias:     modelAlias,
+					Messages:       messages,
+					Tools:          turnTools,
+					Source:         "agent_rooms",
+				})
+				if err != nil {
+					if turn == 0 && (errors.Is(err, gateway.ErrNoUsableModel) || errors.Is(err, gateway.ErrModelNotFound)) {
+						return agentrooms.AgentTurnResponse{}, agentrooms.ErrRunnerNotApplicable
+					}
+					if ctx.Err() != nil {
+						return agentrooms.AgentTurnResponse{}, ctx.Err()
+					}
+					if finalContent.Len() > 0 {
+						break
+					}
+					return buildGroundedLocalRoomReply(ctx, deps, req, fmt.Sprintf("上游模型调用降级（%v）", err)), nil
+				}
+				totalPromptTokens += int64(chatResp.Usage.PromptTokens)
+				totalCompletionTokens += int64(chatResp.Usage.CompletionTokens)
+				totalCostCents += chatResp.Usage.EstimatedCostCents
+
+				if txt := strings.TrimSpace(chatResp.Content); txt != "" {
+					if finalContent.Len() > 0 && len(chatResp.ToolCalls) == 0 {
+						finalContent.WriteString("\n\n")
+					}
+					finalContent.WriteString(txt)
+				}
+				if len(chatResp.ToolCalls) == 0 || turn == maxRoomToolTurns {
+					break
+				}
+				messages = append(messages, gateway.ChatMessage{
+					Role:             "assistant",
+					Content:          chatResp.Content,
+					ReasoningContent: chatResp.ReasoningContent,
+					ToolCalls:        chatResp.ToolCalls,
+				})
+				for idx, tc := range chatResp.ToolCalls {
+					callID := strings.TrimSpace(tc.ID)
+					if callID == "" {
+						callID = fmt.Sprintf("room_call_%d_%d", turn+1, idx+1)
+					}
+					var outStr string
+					if _, ok := allowedRoomTools[tc.Function.Name]; !ok {
+						outStr = fmt.Sprintf("Tool %q is not permitted by this agent's tool_scope.", tc.Function.Name)
+					} else {
+						tCtx, tCancel := context.WithTimeout(ctx, conversations.DefaultGatewayToolTimeout)
+						tRes, tErr := toolReg.ExecuteTool(tCtx, conversations.ToolInvocation{
+							OrgID:          orgID,
+							SpaceID:        req.SpaceID,
+							ConversationID: req.ConversationID,
+							ToolCallID:     callID,
+							ToolName:       tc.Function.Name,
+							Arguments:      json.RawMessage(tc.Function.Arguments),
+						})
+						tCancel()
+						if tErr != nil {
+							outStr = fmt.Sprintf("Tool error (%s): %v", tc.Function.Name, tErr)
+						} else {
+							outStr = tRes.Content
+						}
+					}
+					messages = append(messages, gateway.ChatMessage{
+						Role:       "tool",
+						ToolCallID: callID,
+						Name:       tc.Function.Name,
+						Content:    clipRunes(outStr, 4000),
+					})
+				}
+			}
+
+			content := strings.TrimSpace(finalContent.String())
 			if content == "" {
 				content = fmt.Sprintf("[%s] 已完成评估。", req.Agent.Name)
 			}
@@ -459,9 +554,9 @@ func BuildAgentRoomsTurnExecutor(deps *AIWiringDeps) agentrooms.TurnExecutor {
 			}
 			return agentrooms.AgentTurnResponse{
 				ContentMD:        content,
-				PromptTokens:     int64(chatResp.Usage.PromptTokens),
-				CompletionTokens: int64(chatResp.Usage.CompletionTokens),
-				CostCents:        chatResp.Usage.EstimatedCostCents,
+				PromptTokens:     totalPromptTokens,
+				CompletionTokens: totalCompletionTokens,
+				CostCents:        totalCostCents,
 				Mentions:         mentions,
 				AssignedAgents:   assigned,
 			}, nil
@@ -471,6 +566,127 @@ func BuildAgentRoomsTurnExecutor(deps *AIWiringDeps) agentrooms.TurnExecutor {
 		}),
 		AllowFallback: true,
 	})
+}
+
+func buildAgentPolicyFromRoomProfile(prof agentrooms.AgentProfile) *conversations.AgentPolicy {
+	policy := &conversations.AgentPolicy{
+		ProfileID:   prof.ID,
+		ProfileSlug: prof.Slug,
+		ProfileName: prof.Name,
+		PersonaMD:   prof.PersonaMD,
+	}
+	if len(prof.ToolScope) > 0 {
+		var scope struct {
+			AllowedTools []string `json:"allowed_tools"`
+			DeniedTools  []string `json:"denied_tools"`
+			MCPServers   []string `json:"mcp_servers"`
+			SkillSlugs   []string `json:"skill_slugs"`
+		}
+		if json.Unmarshal(prof.ToolScope, &scope) == nil {
+			policy.AllowedTools = scope.AllowedTools
+			policy.DeniedTools = scope.DeniedTools
+			policy.MCPServerSlugs = scope.MCPServers
+			policy.SkillSlugs = scope.SkillSlugs
+		}
+	}
+	if len(prof.DefaultPolicy) > 0 {
+		var dp struct {
+			MaxToolTurns        int    `json:"max_tool_turns"`
+			ContextBudgetTokens int    `json:"context_budget_tokens"`
+			ApprovalMode        string `json:"approval_mode"`
+			AutoCompact         *bool  `json:"auto_compact"`
+		}
+		if json.Unmarshal(prof.DefaultPolicy, &dp) == nil {
+			policy.MaxToolTurns = dp.MaxToolTurns
+			policy.ContextBudgetTokens = dp.ContextBudgetTokens
+			policy.ApprovalPolicy = strings.TrimSpace(dp.ApprovalMode)
+			policy.AutoCompact = dp.AutoCompact
+		}
+	}
+	return policy
+}
+
+func filterRoomTools(defs []conversations.ToolDef, policy *conversations.AgentPolicy) []conversations.ToolDef {
+	if len(defs) == 0 {
+		return nil
+	}
+	allow := make(map[string]struct{})
+	deny := make(map[string]struct{})
+	if policy != nil {
+		for _, t := range policy.AllowedTools {
+			if k := strings.ToLower(strings.TrimSpace(t)); k != "" {
+				allow[k] = struct{}{}
+			}
+		}
+		for _, t := range policy.DeniedTools {
+			if k := strings.ToLower(strings.TrimSpace(t)); k != "" {
+				deny[k] = struct{}{}
+			}
+		}
+	}
+	out := make([]conversations.ToolDef, 0, len(defs))
+	for _, d := range defs {
+		k := strings.ToLower(strings.TrimSpace(d.Name))
+		if k == "workflow_trigger" {
+			// Keep multi-agent room debate/synthesis safe from autonomous workflow side-effects unless explicitly allowlisted.
+			if _, ok := allow[k]; !ok {
+				continue
+			}
+		}
+		if _, banned := deny[k]; banned {
+			continue
+		}
+		if len(allow) > 0 {
+			if _, ok := allow[k]; !ok {
+				continue
+			}
+		}
+		out = append(out, d)
+	}
+	return out
+}
+
+func buildAgentRoomMessagesWithSkills(
+	ctx context.Context,
+	deps *AIWiringDeps,
+	req agentrooms.AgentTurnRequest,
+	policy *conversations.AgentPolicy,
+) []gateway.ChatMessage {
+	msgs := buildAgentRoomMessages(req)
+	if len(msgs) == 0 || deps == nil {
+		return msgs
+	}
+	_, _, _, devStudioSvc, _ := deps.snapshotModules()
+	if devStudioSvc == nil {
+		return msgs
+	}
+	orgID := strings.TrimSpace(req.OrgID)
+	if orgID == "" {
+		orgID = strings.TrimSpace(req.Agent.OrgID)
+	}
+	if orgID == "" {
+		return msgs
+	}
+	skills, err := devStudioSvc.ListSkills(ctx, devstudio.ListSkillsFilter{
+		OrgID:       orgID,
+		SpaceID:     req.SpaceID,
+		EnabledOnly: true,
+		Limit:       100,
+	})
+	if err != nil || len(skills) == 0 {
+		return msgs
+	}
+	resolved := resolveProgressiveSkills(skills, req.Prompt, policy)
+	var sb strings.Builder
+	for _, sk := range resolved {
+		if sk.Activated && strings.TrimSpace(sk.PromptMD) != "" {
+			fmt.Fprintf(&sb, "\n### Skill: %s (`/%s`)\n%s\n", sk.Name, sk.Slug, clipRunes(strings.TrimSpace(sk.PromptMD), 1800))
+		}
+	}
+	if sb.Len() > 0 {
+		msgs[0].Content += "\n\n## 角色已激活技能（Skills）" + sb.String()
+	}
+	return msgs
 }
 
 func buildAgentRoomMessages(req agentrooms.AgentTurnRequest) []gateway.ChatMessage {
@@ -640,10 +856,22 @@ func (p *fdbaseContextProvider) BuildContext(ctx context.Context, req conversati
 
 	projectsSvc, _, _, devStudioSvc, _ := p.deps.snapshotModules()
 
-	// 1. Recent conversation messages for multi-turn continuity.
+	// 1. Recent conversation messages for multi-turn continuity (fetch wider window for budget compaction).
 	if p.deps.ConvStore != nil && strings.TrimSpace(req.Conversation.ID) != "" {
-		if msgs, err := p.deps.ConvStore.ListMessages(ctx, req.Conversation.ID, 0, 40); err == nil {
+		if msgs, err := p.deps.ConvStore.ListMessages(ctx, req.Conversation.ID, 0, 80); err == nil {
 			out.History = msgs
+		}
+	}
+	out.ConvMemoryMD = strings.TrimSpace(req.Conversation.MemoryMD)
+	out.SummaryText = strings.TrimSpace(req.Conversation.SummaryText)
+	if req.AgentPolicy != nil && strings.TrimSpace(req.AgentPolicy.PersonaMD) != "" {
+		out.PersonaMD = strings.TrimSpace(req.AgentPolicy.PersonaMD)
+	}
+
+	// 1b. Space-level MEMORY.md (read-only best-effort from VFS).
+	if p.deps.KBVFS != nil && strings.TrimSpace(req.Conversation.SpaceSlug) != "" {
+		if rawMem, _, err := p.deps.KBVFS.ReadFile(ctx, req.Conversation.SpaceSlug, "MEMORY.md"); err == nil && len(rawMem) > 0 {
+			out.SpaceMemoryMD = clipRunes(strings.TrimSpace(string(rawMem)), 3000)
 		}
 	}
 
@@ -658,25 +886,17 @@ func (p *fdbaseContextProvider) BuildContext(ctx context.Context, req conversati
 		}
 	}
 
-	// 3. Enabled Space & Org SKILL.md instructions from mod-dev-studio.
+	// 3. Progressive Skills Disclosure: fetch all enabled Space & Org skills; inject lightweight
+	// catalog for all of them and expand full SKILL.md body ONLY for skills activated by
+	// `/slug` / `/skill:slug`, frontmatter triggers, or explicit AgentProfile binding.
 	if devStudioSvc != nil && strings.TrimSpace(req.OrgID) != "" {
 		if skills, err := devStudioSvc.ListSkills(ctx, devstudio.ListSkillsFilter{
 			OrgID:       req.OrgID,
 			SpaceID:     req.SpaceID,
 			EnabledOnly: true,
-			Limit:       8,
+			Limit:       100,
 		}); err == nil && len(skills) > 0 {
-			for _, sk := range skills {
-				if strings.TrimSpace(sk.ContentMD) == "" {
-					continue
-				}
-				out.Skills = append(out.Skills, conversations.SkillPrompt{
-					Slug:        sk.Slug,
-					Name:        sk.Name,
-					Description: sk.Description,
-					PromptMD:    sk.ContentMD,
-				})
-			}
+			out.Skills = resolveProgressiveSkills(skills, req.UserMessage.ContentMD, req.AgentPolicy)
 		}
 	}
 
@@ -755,12 +975,109 @@ type fdbaseToolRegistry struct {
 	deps *AIWiringDeps
 }
 
-func (r *fdbaseToolRegistry) ListTools(_ context.Context, _ conversations.RunRequest) []conversations.ToolDef {
+func resolveProgressiveSkills(
+	skills []devstudio.Skill,
+	userPrompt string,
+	policy *conversations.AgentPolicy,
+) []conversations.SkillPrompt {
+	if len(skills) == 0 {
+		return nil
+	}
+	boundSet := make(map[string]struct{})
+	if policy != nil {
+		for _, s := range policy.SkillSlugs {
+			if norm := strings.ToLower(strings.TrimSpace(s)); norm != "" {
+				boundSet[norm] = struct{}{}
+			}
+		}
+	}
+	promptLower := strings.ToLower(userPrompt)
+	out := make([]conversations.SkillPrompt, 0, len(skills))
+
+	for _, sk := range skills {
+		if strings.TrimSpace(sk.ContentMD) == "" {
+			continue
+		}
+		fm, body := manifest.ParseSkillFrontmatter(sk.ContentMD)
+		name := strings.TrimSpace(sk.Name)
+		if name == "" || name == sk.Slug {
+			if strings.TrimSpace(fm.Name) != "" {
+				name = strings.TrimSpace(fm.Name)
+			} else {
+				name = sk.Slug
+			}
+		}
+		desc := strings.TrimSpace(sk.Description)
+		if desc == "" {
+			desc = strings.TrimSpace(fm.Description)
+		}
+
+		slugLower := strings.ToLower(strings.TrimSpace(sk.Slug))
+		_, isBound := boundSet[slugLower]
+		isSlashTriggered := matchesSkillSlashCommand(promptLower, slugLower)
+		isKeywordTriggered := false
+		for _, kw := range fm.Triggers {
+			k := strings.ToLower(strings.TrimSpace(kw))
+			if k != "" && strings.Contains(promptLower, k) {
+				isKeywordTriggered = true
+				break
+			}
+		}
+
+		activated := isBound || isSlashTriggered || isKeywordTriggered
+		sp := conversations.SkillPrompt{
+			Slug:         sk.Slug,
+			Name:         name,
+			Description:  desc,
+			Triggers:     fm.Triggers,
+			AllowedTools: fm.AllowedTools,
+			Activated:    activated,
+		}
+		if activated {
+			if body != "" {
+				sp.PromptMD = body
+			} else {
+				sp.PromptMD = sk.ContentMD
+			}
+		}
+		out = append(out, sp)
+	}
+	return out
+}
+
+func matchesSkillSlashCommand(promptLower, slugLower string) bool {
+	if promptLower == "" || slugLower == "" {
+		return false
+	}
+	for _, token := range []string{"/" + slugLower, "/skill:" + slugLower} {
+		idx := strings.Index(promptLower, token)
+		for idx >= 0 {
+			validStart := idx == 0 || !isSlugWordByte(promptLower[idx-1])
+			end := idx + len(token)
+			validEnd := end == len(promptLower) || !isSlugWordByte(promptLower[end])
+			if validStart && validEnd {
+				return true
+			}
+			next := strings.Index(promptLower[idx+1:], token)
+			if next < 0 {
+				break
+			}
+			idx = idx + 1 + next
+		}
+	}
+	return false
+}
+
+func isSlugWordByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
+}
+
+func (r *fdbaseToolRegistry) ListTools(ctx context.Context, req conversations.RunRequest) []conversations.ToolDef {
 	if r == nil || r.deps == nil {
 		return nil
 	}
-	projectsSvc, meetingsSvc, workflowsSvc, _, _ := r.deps.snapshotModules()
-	defs := make([]conversations.ToolDef, 0, 9)
+	projectsSvc, meetingsSvc, workflowsSvc, devStudioSvc, _ := r.deps.snapshotModules()
+	defs := make([]conversations.ToolDef, 0, 16)
 
 	if r.deps.KBSearch != nil {
 		defs = append(defs, conversations.ToolDef{
@@ -822,12 +1139,78 @@ func (r *fdbaseToolRegistry) ListTools(_ context.Context, _ conversations.RunReq
 		Parameters:  json.RawMessage(`{"type":"object","properties":{"uri":{"type":"string","description":"完整 fdb:// 资源 URI"}},"required":["uri"]}`),
 	})
 
+	// Dynamically bridge enabled streamable_http external MCP servers registered in mod-dev-studio.
+	if devStudioSvc != nil && strings.TrimSpace(req.OrgID) != "" {
+		boundMCP := make(map[string]struct{})
+		if req.AgentPolicy != nil {
+			for _, slug := range req.AgentPolicy.MCPServerSlugs {
+				if norm := strings.ToLower(strings.TrimSpace(slug)); norm != "" {
+					boundMCP[norm] = struct{}{}
+				}
+			}
+		}
+		if srvs, err := devStudioSvc.ListMCPServers(ctx, devstudio.ListMCPServersFilter{
+			OrgID:       req.OrgID,
+			SpaceID:     req.SpaceID,
+			EnabledOnly: true,
+			Limit:       20,
+		}); err == nil && len(srvs) > 0 {
+			hasDeferred := false
+			for _, srv := range srvs {
+				if srv.Transport != devstudio.MCPTransportStreamableHTTP {
+					continue
+				}
+				_, explicitlyBound := boundMCP[strings.ToLower(strings.TrimSpace(srv.Slug))]
+				if srv.Exposure != devstudio.MCPExposureEager && !explicitlyBound {
+					hasDeferred = true
+					continue
+				}
+				probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+				mcpTools, mErr := devStudioSvc.ListMCPServerTools(probeCtx, req.OrgID, srv.ID)
+				cancel()
+				if mErr != nil || len(mcpTools) == 0 {
+					continue
+				}
+				for _, mt := range mcpTools {
+					fullName := fmt.Sprintf("mcp__%s__%s", srv.Slug, mt.Name)
+					desc := strings.TrimSpace(mt.Description)
+					if desc == "" {
+						desc = fmt.Sprintf("External MCP tool %s on %s", mt.Name, srv.Name)
+					} else {
+						desc = fmt.Sprintf("[MCP:%s] %s", srv.Name, desc)
+					}
+					params := json.RawMessage(`{"type":"object","properties":{}}`)
+					if len(mt.InputSchema) > 0 {
+						if encoded, err := json.Marshal(mt.InputSchema); err == nil && json.Valid(encoded) {
+							params = encoded
+						}
+					}
+					defs = append(defs, conversations.ToolDef{
+						Name:        fullName,
+						Description: desc,
+						Parameters:  params,
+					})
+				}
+			}
+			if hasDeferred {
+				defs = append(defs, conversations.ToolDef{
+					Name:        "mcp_discover",
+					Description: "列出当前空间/组织已注册的延迟加载（deferred）外部 MCP 服务器及其可用工具清单。",
+					Parameters:  json.RawMessage(`{"type":"object","properties":{"server_slug":{"type":"string","description":"可选指定 MCP 服务器 slug"}},"required":[]}`),
+				})
+			}
+		}
+	}
+
 	return defs
 }
 
 func (r *fdbaseToolRegistry) ExecuteTool(ctx context.Context, inv conversations.ToolInvocation) (conversations.ToolResult, error) {
 	if r == nil || r.deps == nil {
 		return conversations.ToolResult{IsError: true, Content: "tool registry unavailable"}, nil
+	}
+	if strings.HasPrefix(inv.ToolName, "mcp__") {
+		return r.execExternalMCPTool(ctx, inv)
 	}
 	switch inv.ToolName {
 	case "kb_search":
@@ -848,12 +1231,105 @@ func (r *fdbaseToolRegistry) ExecuteTool(ctx context.Context, inv conversations.
 		return r.execWorkflowTrigger(ctx, inv)
 	case "resource_resolve":
 		return r.execResourceResolve(ctx, inv)
+	case "mcp_discover":
+		return r.execMCPDiscover(ctx, inv)
 	default:
 		return conversations.ToolResult{
 			IsError: true,
 			Content: fmt.Sprintf("unknown tool %q", inv.ToolName),
 		}, nil
 	}
+}
+
+func (r *fdbaseToolRegistry) execMCPDiscover(ctx context.Context, inv conversations.ToolInvocation) (conversations.ToolResult, error) {
+	_, _, _, devStudioSvc, _ := r.deps.snapshotModules()
+	if devStudioSvc == nil {
+		return conversations.ToolResult{IsError: true, Content: "dev-studio module not enabled"}, nil
+	}
+	var args struct {
+		ServerSlug string `json:"server_slug"`
+	}
+	_ = json.Unmarshal(inv.Arguments, &args)
+	targetSlug := strings.ToLower(strings.TrimSpace(args.ServerSlug))
+
+	srvs, err := devStudioSvc.ListMCPServers(ctx, devstudio.ListMCPServersFilter{
+		OrgID:       inv.OrgID,
+		SpaceID:     inv.SpaceID,
+		EnabledOnly: true,
+		Limit:       20,
+	})
+	if err != nil {
+		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+	}
+	var sb strings.Builder
+	found := 0
+	for _, srv := range srvs {
+		if targetSlug != "" && strings.ToLower(srv.Slug) != targetSlug {
+			continue
+		}
+		found++
+		fmt.Fprintf(&sb, "- **%s** (`%s`, transport=%s, exposure=%s)\n", srv.Name, srv.Slug, srv.Transport, srv.Exposure)
+		if srv.Transport == devstudio.MCPTransportStreamableHTTP {
+			pCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+			tools, tErr := devStudioSvc.ListMCPServerTools(pCtx, inv.OrgID, srv.ID)
+			cancel()
+			if tErr == nil && len(tools) > 0 {
+				for _, t := range tools {
+					fmt.Fprintf(&sb, "  - `mcp__%s__%s`: %s\n", srv.Slug, t.Name, clipRunes(t.Description, 120))
+				}
+			}
+		}
+	}
+	if found == 0 {
+		return conversations.ToolResult{Content: "当前未发现匹配的已启用外部 MCP 服务器。"}, nil
+	}
+	return conversations.ToolResult{Content: strings.TrimSpace(sb.String())}, nil
+}
+
+func (r *fdbaseToolRegistry) execExternalMCPTool(ctx context.Context, inv conversations.ToolInvocation) (conversations.ToolResult, error) {
+	_, _, _, devStudioSvc, _ := r.deps.snapshotModules()
+	if devStudioSvc == nil {
+		return conversations.ToolResult{IsError: true, Content: "dev-studio module not enabled"}, nil
+	}
+	parts := strings.SplitN(inv.ToolName, "__", 3)
+	if len(parts) != 3 || parts[1] == "" || parts[2] == "" {
+		return conversations.ToolResult{IsError: true, Content: fmt.Sprintf("invalid MCP tool name %q", inv.ToolName)}, nil
+	}
+	serverSlug, rawToolName := parts[1], parts[2]
+
+	srvs, err := devStudioSvc.ListMCPServers(ctx, devstudio.ListMCPServersFilter{
+		OrgID:       inv.OrgID,
+		SpaceID:     inv.SpaceID,
+		EnabledOnly: true,
+		Limit:       50,
+	})
+	if err != nil {
+		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+	}
+	var targetID string
+	for _, srv := range srvs {
+		if strings.EqualFold(srv.Slug, serverSlug) {
+			targetID = srv.ID
+			break
+		}
+	}
+	if targetID == "" {
+		return conversations.ToolResult{IsError: true, Content: fmt.Sprintf("enabled MCP server %q not found", serverSlug)}, nil
+	}
+
+	var argsMap map[string]any
+	if len(inv.Arguments) > 0 {
+		_ = json.Unmarshal(inv.Arguments, &argsMap)
+	}
+	res, err := devStudioSvc.CallMCPTool(ctx, inv.OrgID, targetID, rawToolName, argsMap)
+	if err != nil {
+		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+	}
+	return conversations.ToolResult{
+		Content: res.Content,
+		IsError: res.IsError,
+		Data:    conversations.FormatJSON(res.RawResult),
+	}, nil
 }
 
 func (r *fdbaseToolRegistry) resolveSpaceSlug(ctx context.Context, inv conversations.ToolInvocation) string {

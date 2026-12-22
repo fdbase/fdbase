@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
 	"github.com/realchendahuang/fdbase/server/internal/core/conversations"
 	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
@@ -13,9 +16,6 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/modules/devstudio"
 	"github.com/realchendahuang/fdbase/server/internal/platform/ha"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
-	"github.com/danielgtaylor/huma/v2"
-	"github.com/go-chi/chi/v5"
-	"github.com/google/uuid"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -60,7 +60,34 @@ type ConversationOutput struct {
 type UpdateConversationInput struct {
 	ID   string `path:"id"`
 	Body struct {
-		Title string `json:"title" minLength:"1"`
+		Title  *string         `json:"title,omitempty"`
+		Pinned *bool           `json:"pinned,omitempty"`
+		Policy json.RawMessage `json:"policy,omitempty"`
+	}
+}
+
+type UpdateConversationMemoryInput struct {
+	ID   string `path:"id"`
+	Body struct {
+		MemoryMD string `json:"memory_md"`
+	}
+}
+
+type UpdateConversationMemoryOutput struct {
+	Body struct {
+		ConversationID string `json:"conversation_id"`
+		MemoryMD       string `json:"memory_md"`
+		MemoryVersion  int    `json:"memory_version"`
+	}
+}
+
+type CompactConversationOutput struct {
+	Body conversations.CompactConversationResult
+}
+
+type ListConversationRunsOutput struct {
+	Body struct {
+		Items []conversations.AgentRun `json:"items"`
 	}
 }
 
@@ -79,19 +106,22 @@ type ListConversationMessagesOutput struct {
 type SendConversationMessageInput struct {
 	ID   string `path:"id"`
 	Body struct {
-		Content           string `json:"content,omitempty"`
-		Message           string `json:"message,omitempty"`
-		Mode              string `json:"mode,omitempty" default:"execute"`
-		ModelAlias        string `json:"model_alias,omitempty"`
-		Engine            string `json:"engine,omitempty"`
-		ComputeNodeID     string `json:"compute_node_id,omitempty"`
-		ComputeNodeSlug   string `json:"compute_node_slug,omitempty"`
-		ExecutionLocality string `json:"execution_locality,omitempty" enum:",server_process,server_container,electron_local,remote_node"`
-		BillingMode       string `json:"billing_mode,omitempty" enum:",byok_api,byos_subscription,local_free"`
-		WorkDir           string `json:"work_dir,omitempty"`
-		AgentProfileID    string `json:"agent_profile_id,omitempty"`
-		StreamingBehavior string `json:"streaming_behavior,omitempty"`
-		ExternalMessageID string `json:"external_message_id,omitempty"`
+		Content           string   `json:"content,omitempty"`
+		Message           string   `json:"message,omitempty"`
+		Mode              string   `json:"mode,omitempty" default:"execute"`
+		ModelAlias        string   `json:"model_alias,omitempty"`
+		Engine            string   `json:"engine,omitempty"`
+		ComputeNodeID     string   `json:"compute_node_id,omitempty"`
+		ComputeNodeSlug   string   `json:"compute_node_slug,omitempty"`
+		ExecutionLocality string   `json:"execution_locality,omitempty" enum:",server_process,server_container,electron_local,remote_node"`
+		BillingMode       string   `json:"billing_mode,omitempty" enum:",byok_api,byos_subscription,local_free"`
+		WorkDir           string   `json:"work_dir,omitempty"`
+		AgentProfileID    string   `json:"agent_profile_id,omitempty"`
+		ApprovalMode      string   `json:"approval_mode,omitempty" enum:",auto,confirm_write,confirm_all"`
+		Temperature       *float64 `json:"temperature,omitempty"`
+		ReasoningEffort   string   `json:"reasoning_effort,omitempty"`
+		StreamingBehavior string   `json:"streaming_behavior,omitempty"`
+		ExternalMessageID string   `json:"external_message_id,omitempty"`
 	}
 }
 
@@ -273,7 +303,7 @@ func registerConversationRoutes(api huma.API, deps Dependencies) {
 		OperationID: "update-conversation",
 		Method:      http.MethodPatch,
 		Path:        "/api/v1/conversations/{id}",
-		Summary:     "Rename a conversation title",
+		Summary:     "Update conversation title, pinned status, or policy",
 		Tags:        []string{"Conversations"},
 	}, func(ctx context.Context, in *UpdateConversationInput) (*ConversationOutput, error) {
 		if deps.Conversations == nil {
@@ -289,15 +319,111 @@ func registerConversationRoutes(api huma.API, deps Dependencies) {
 		if err := checkSpacePermission(ctx, deps, conv.SpaceID, auth.PermWrite); err != nil {
 			return nil, err
 		}
-		title := strings.TrimSpace(in.Body.Title)
-		if title == "" {
-			return nil, huma.Error400BadRequest("title is required")
+		if in.Body.Title == nil && in.Body.Pinned == nil && len(in.Body.Policy) == 0 {
+			return nil, huma.Error400BadRequest("at least one of title, pinned, or policy is required")
 		}
-		updated, err := deps.Conversations.UpdateConversationTitle(ctx, conv.ID, title)
+		if in.Body.Title != nil && strings.TrimSpace(*in.Body.Title) == "" {
+			return nil, huma.Error400BadRequest("title cannot be empty")
+		}
+		updated, err := deps.Conversations.UpdateConversation(ctx, conv.ID, conversations.UpdateConversationInput{
+			Title:  in.Body.Title,
+			Pinned: in.Body.Pinned,
+			Policy: in.Body.Policy,
+		})
 		if err != nil {
 			return nil, mapErr(err)
 		}
 		return &ConversationOutput{Body: updated}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "update-conversation-memory",
+		Method:      http.MethodPatch,
+		Path:        "/api/v1/conversations/{id}/memory",
+		Summary:     "Update durable conversation memory_md (re-injected on every turn and after compaction)",
+		Tags:        []string{"Conversations"},
+	}, func(ctx context.Context, in *UpdateConversationMemoryInput) (*UpdateConversationMemoryOutput, error) {
+		if deps.Conversations == nil {
+			return nil, huma.NewError(http.StatusServiceUnavailable, "conversations service requires PostgreSQL backend")
+		}
+		conv, err := deps.Conversations.GetConversation(ctx, in.ID)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		if deps.Auth != nil && conv.OrgID != "" && conv.OrgID != currentOrgID(ctx) {
+			return nil, huma.Error404NotFound("conversation not found")
+		}
+		if err := checkSpacePermission(ctx, deps, conv.SpaceID, auth.PermWrite); err != nil {
+			return nil, err
+		}
+		updated, err := deps.Conversations.UpdateConversationMemory(ctx, conv.ID, in.Body.MemoryMD)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		out := &UpdateConversationMemoryOutput{}
+		out.Body.ConversationID = updated.ID
+		out.Body.MemoryMD = updated.MemoryMD
+		out.Body.MemoryVersion = updated.MemoryVersion
+		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "compact-conversation",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/conversations/{id}/compact",
+		Summary:     "Compact older conversation history into summary_text while preserving truth sources",
+		Tags:        []string{"Conversations"},
+	}, func(ctx context.Context, in *IDPathInput) (*CompactConversationOutput, error) {
+		if deps.Conversations == nil {
+			return nil, huma.NewError(http.StatusServiceUnavailable, "conversations service requires PostgreSQL backend")
+		}
+		conv, err := deps.Conversations.GetConversation(ctx, in.ID)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		if deps.Auth != nil && conv.OrgID != "" && conv.OrgID != currentOrgID(ctx) {
+			return nil, huma.Error404NotFound("conversation not found")
+		}
+		if err := checkSpacePermission(ctx, deps, conv.SpaceID, auth.PermWrite); err != nil {
+			return nil, err
+		}
+		res, err := deps.Conversations.CompactConversation(ctx, conv.ID)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		return &CompactConversationOutput{Body: res}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "list-conversation-runs",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/conversations/{id}/runs",
+		Summary:     "List agent execution runs and their resolved context_manifest for a conversation",
+		Tags:        []string{"Conversations"},
+	}, func(ctx context.Context, in *IDPathInput) (*ListConversationRunsOutput, error) {
+		if deps.Conversations == nil {
+			return nil, huma.NewError(http.StatusServiceUnavailable, "conversations service requires PostgreSQL backend")
+		}
+		conv, err := deps.Conversations.GetConversation(ctx, in.ID)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		if deps.Auth != nil && conv.OrgID != "" && conv.OrgID != currentOrgID(ctx) {
+			return nil, huma.Error404NotFound("conversation not found")
+		}
+		if err := checkSpacePermission(ctx, deps, conv.SpaceID, auth.PermRead); err != nil {
+			return nil, err
+		}
+		runs, err := deps.Conversations.ListRuns(ctx, conv.ID)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		if runs == nil {
+			runs = []conversations.AgentRun{}
+		}
+		out := &ListConversationRunsOutput{}
+		out.Body.Items = runs
+		return out, nil
 	})
 
 	huma.Register(api, huma.Operation{
@@ -388,10 +514,13 @@ func registerConversationRoutes(api huma.API, deps Dependencies) {
 		orgID := currentOrgID(ctx)
 		engine := strings.TrimSpace(in.Body.Engine)
 		modelAlias := strings.TrimSpace(in.Body.ModelAlias)
+		billingMode := strings.TrimSpace(in.Body.BillingMode)
 		computeNodeID := strings.TrimSpace(in.Body.ComputeNodeID)
 		computeNodeSlug := strings.TrimSpace(in.Body.ComputeNodeSlug)
+		profileID := strings.TrimSpace(in.Body.AgentProfileID)
+		var agentPolicy *conversations.AgentPolicy
 
-		if profileID := strings.TrimSpace(in.Body.AgentProfileID); profileID != "" && deps.AgentRooms != nil {
+		if profileID != "" && deps.AgentRooms != nil {
 			prof, pErr := deps.AgentRooms.GetProfile(ctx, orgID, profileID)
 			if pErr != nil {
 				return nil, mapErr(pErr)
@@ -402,9 +531,19 @@ func registerConversationRoutes(api huma.API, deps Dependencies) {
 			if modelAlias == "" && strings.TrimSpace(prof.ModelAlias) != "" {
 				modelAlias = strings.TrimSpace(prof.ModelAlias)
 			}
+			if billingMode == "" && strings.TrimSpace(prof.BillingMode) != "" {
+				billingMode = strings.TrimSpace(prof.BillingMode)
+			}
 			if computeNodeSlug == "" {
 				computeNodeSlug = agentrooms.ExtractTargetNodeSlug(prof.NodeSelector)
 			}
+			agentPolicy = buildAgentPolicyFromProfile(prof)
+		}
+		if reqApproval := strings.TrimSpace(in.Body.ApprovalMode); reqApproval != "" {
+			if agentPolicy == nil {
+				agentPolicy = &conversations.AgentPolicy{}
+			}
+			agentPolicy.ApprovalPolicy = reqApproval
 		}
 
 		// Resolve compute_node_id (UUID column in agent_runs) vs compute_node_slug cleanly so
@@ -441,11 +580,15 @@ func registerConversationRoutes(api huma.API, deps Dependencies) {
 			ComputeNodeID:     computeNodeID,
 			ComputeNodeSlug:   computeNodeSlug,
 			ExecutionLocality: strings.TrimSpace(in.Body.ExecutionLocality),
-			BillingMode:       strings.TrimSpace(in.Body.BillingMode),
+			BillingMode:       billingMode,
 			WorkDir:           strings.TrimSpace(in.Body.WorkDir),
 			SpaceModelPolicy:  spacePolicy,
 			ExternalMessageID: strings.TrimSpace(in.Body.ExternalMessageID),
 			StreamingMode:     strings.TrimSpace(in.Body.StreamingBehavior),
+			AgentProfileID:    profileID,
+			AgentPolicy:       agentPolicy,
+			Temperature:       in.Body.Temperature,
+			ReasoningEffort:   strings.TrimSpace(in.Body.ReasoningEffort),
 		}
 		if p, ok := auth.PrincipalFromContext(ctx); ok {
 			actor.UserID = p.User.ID
@@ -612,6 +755,44 @@ func registerConversationRoutes(api huma.API, deps Dependencies) {
 		}
 		return &KillSwitchOutput{Body: res}, nil
 	})
+}
+
+func buildAgentPolicyFromProfile(prof agentrooms.AgentProfile) *conversations.AgentPolicy {
+	policy := &conversations.AgentPolicy{
+		ProfileID:   prof.ID,
+		ProfileSlug: prof.Slug,
+		ProfileName: prof.Name,
+		PersonaMD:   prof.PersonaMD,
+	}
+	if len(prof.ToolScope) > 0 {
+		var scope struct {
+			AllowedTools []string `json:"allowed_tools"`
+			DeniedTools  []string `json:"denied_tools"`
+			MCPServers   []string `json:"mcp_servers"`
+			SkillSlugs   []string `json:"skill_slugs"`
+		}
+		if json.Unmarshal(prof.ToolScope, &scope) == nil {
+			policy.AllowedTools = scope.AllowedTools
+			policy.DeniedTools = scope.DeniedTools
+			policy.MCPServerSlugs = scope.MCPServers
+			policy.SkillSlugs = scope.SkillSlugs
+		}
+	}
+	if len(prof.DefaultPolicy) > 0 {
+		var dp struct {
+			MaxToolTurns        int    `json:"max_tool_turns"`
+			ContextBudgetTokens int    `json:"context_budget_tokens"`
+			ApprovalMode        string `json:"approval_mode"`
+			AutoCompact         *bool  `json:"auto_compact"`
+		}
+		if json.Unmarshal(prof.DefaultPolicy, &dp) == nil {
+			policy.MaxToolTurns = dp.MaxToolTurns
+			policy.ContextBudgetTokens = dp.ContextBudgetTokens
+			policy.ApprovalPolicy = strings.TrimSpace(dp.ApprovalMode)
+			policy.AutoCompact = dp.AutoCompact
+		}
+	}
+	return policy
 }
 
 func normalizeConversationMode(raw string) string {

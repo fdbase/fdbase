@@ -144,6 +144,67 @@ func (s *Service) UpdateConversationTitle(ctx context.Context, id, title string)
 	return s.store.UpdateConversationTitle(ctx, id, title)
 }
 
+// UpdateConversation partially updates conversation title, pinned flag, and/or policy JSON.
+func (s *Service) UpdateConversation(ctx context.Context, id string, in UpdateConversationInput) (Conversation, error) {
+	if ms, ok := s.store.(ConversationMetaStore); ok {
+		return ms.UpdateConversation(ctx, id, in)
+	}
+	if in.Title != nil {
+		return s.store.UpdateConversationTitle(ctx, id, *in.Title)
+	}
+	return s.store.GetConversation(ctx, id)
+}
+
+// UpdateConversationMemory updates conversations.memory_md and increments memory_version.
+func (s *Service) UpdateConversationMemory(ctx context.Context, id, memoryMD string) (Conversation, error) {
+	if ms, ok := s.store.(ConversationMetaStore); ok {
+		return ms.UpdateConversationMemory(ctx, id, memoryMD)
+	}
+	conv, err := s.store.GetConversation(ctx, id)
+	if err != nil {
+		return Conversation{}, err
+	}
+	conv.MemoryMD = memoryMD
+	conv.MemoryVersion++
+	return conv, nil
+}
+
+// CompactConversation explicitly compacts older conversation turns into summary_text,
+// persists the compacted summary, and emits an EventContextCompacted SSE notification.
+func (s *Service) CompactConversation(ctx context.Context, id string) (CompactConversationResult, error) {
+	conv, err := s.store.GetConversation(ctx, id)
+	if err != nil {
+		return CompactConversationResult{}, err
+	}
+	msgs, err := s.store.ListMessages(ctx, conv.ID, 0, 200)
+	if err != nil {
+		return CompactConversationResult{}, err
+	}
+	budget := ResolveContextBudgetTokens(conv.Policy, nil)
+	outcome := CompactHistoryMessages(msgs, conv.SummaryText, budget/2, DefaultKeepRecentMessages, true)
+	if outcome.Compacted && outcome.SummaryText != "" {
+		if err := s.store.UpdateConversationSummary(ctx, conv.ID, outcome.SummaryText); err != nil {
+			return CompactConversationResult{}, err
+		}
+		s.hub.Publish(conv.ID, EventContextCompacted, map[string]any{
+			"conversation_id":         conv.ID,
+			"compacted_messages":      outcome.CompactedMessages,
+			"kept_messages":           len(outcome.KeptMessages),
+			"estimated_tokens_before": outcome.EstimatedTokensBefore,
+			"estimated_tokens_after":  outcome.EstimatedTokensAfter,
+		})
+	}
+	return CompactConversationResult{
+		ConversationID:        conv.ID,
+		Compacted:             outcome.Compacted,
+		CompactedMessages:     outcome.CompactedMessages,
+		KeptMessages:          len(outcome.KeptMessages),
+		EstimatedTokensBefore: outcome.EstimatedTokensBefore,
+		EstimatedTokensAfter:  outcome.EstimatedTokensAfter,
+		SummaryText:           outcome.SummaryText,
+	}, nil
+}
+
 // UpdateConversationSummary updates a conversation's persisted summary_text.
 func (s *Service) UpdateConversationSummary(ctx context.Context, id, summaryText string) error {
 	return s.store.UpdateConversationSummary(ctx, id, summaryText)
@@ -438,6 +499,10 @@ func (s *Service) SendUserMessage(ctx context.Context, actor Actor, convID, cont
 		Mode:             mode,
 		ModelAlias:       modelAlias,
 		StreamingMode:    actor.StreamingMode,
+		AgentProfileID:   actor.AgentProfileID,
+		AgentPolicy:      actor.AgentPolicy,
+		Temperature:      actor.Temperature,
+		ReasoningEffort:  actor.ReasoningEffort,
 	}
 
 	go s.executeRun(runCtx, active, req, agentParticipantID)
@@ -834,6 +899,13 @@ func (s *Service) executeRun(runCtx context.Context, active *activeRun, req RunR
 	}
 
 	updateStatus(RunStatusCompleted, "")
+	if len(res.ContextManifest) > 0 {
+		if ms, ok := s.store.(RunManifestStore); ok {
+			mCtx, mCancel := context.WithTimeout(context.Background(), dbTimeout)
+			_ = ms.UpdateRunContextManifest(mCtx, active.runID, res.ContextManifest)
+			mCancel()
+		}
+	}
 	if shouldAutoSummarize(req.Conversation.Policy) {
 		summaryText := strings.TrimSpace(res.SummaryText)
 		if summaryText == "" {
@@ -846,11 +918,15 @@ func (s *Service) executeRun(runCtx context.Context, active *activeRun, req RunR
 		}
 	}
 	s.hub.Publish(active.convID, EventMessageCreated, agentMsg)
-	s.hub.Publish(active.convID, EventRunCompleted, map[string]any{
+	completedPayload := map[string]any{
 		"run_id":     active.runID,
 		"message_id": agentMsg.ID,
 		"seq":        agentMsg.Seq,
-	})
+	}
+	if len(res.ContextManifest) > 0 {
+		completedPayload["context_manifest"] = res.ContextManifest
+	}
+	s.hub.Publish(active.convID, EventRunCompleted, completedPayload)
 }
 
 func shouldAutoSummarize(policyRaw json.RawMessage) bool {

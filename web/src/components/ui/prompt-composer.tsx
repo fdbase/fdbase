@@ -1,7 +1,7 @@
 "use client";
 /* @tone-ui-primitive */
 
-import { Cpu, FileText, Paperclip, Plug, Square, Terminal, Volume2, X } from "lucide-react";
+import { Bot, Cpu, FileText, Paperclip, Plug, Square, Terminal, Volume2, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import * as React from "react";
 import { toneCn } from "@/lib/tone-cn";
@@ -16,7 +16,6 @@ import {
 import { useModalStack } from "@/lib/tone-portal";
 import {
   isImeComposing,
-  ToneGlassSurfaceProvider,
   useIsomorphicLayoutEffect,
   useToneLocale,
   useToneMotionMode,
@@ -35,7 +34,7 @@ import { ToneProgressRing } from "@/components/ui/progress-ring";
 export interface ToneMentionChip {
   id: string;
   label: string;
-  kind: "file" | "skill" | "command" | "plugin";
+  kind: "file" | "skill" | "command" | "plugin" | "agent";
 }
 
 export interface TonePromptAttachment {
@@ -51,6 +50,7 @@ export interface ToneSlashCommand {
   command: string;
   label: string;
   description?: string;
+  group?: string;
   icon?: React.ReactNode;
 }
 
@@ -71,6 +71,7 @@ export function TonePromptComposer({
   mentionCandidates = [],
   onSelectSlashCommand,
   onSelectMention,
+  onEditLastMessage,
   models,
   model,
   onModelChange,
@@ -99,6 +100,8 @@ export function TonePromptComposer({
   mentionCandidates?: ReadonlyArray<ToneMentionChip>;
   onSelectSlashCommand?: (command: ToneSlashCommand) => void;
   onSelectMention?: (mention: ToneMentionChip) => void;
+  /** Called when pressing ArrowUp in an empty composer to recall the last sent user prompt */
+  onEditLastMessage?: () => void;
   models?: ReadonlyArray<ToneModelOption>;
   model?: string;
   onModelChange?: (m: string) => void;
@@ -199,7 +202,15 @@ export function TonePromptComposer({
 
   const renderMentionKindIcon = (kind: ToneMentionChip["kind"]) => {
     const IconComp =
-      kind === "file" ? FileText : kind === "skill" ? Cpu : kind === "plugin" ? Plug : Terminal;
+      kind === "file"
+        ? FileText
+        : kind === "skill"
+          ? Cpu
+          : kind === "plugin"
+            ? Plug
+            : kind === "agent"
+              ? Bot
+              : Terminal;
     return (
       <IconComp
         size={12}
@@ -250,9 +261,6 @@ export function TonePromptComposer({
                   ? "引用候选项"
                   : "Mention suggestions"
             }
-            data-tone-glass-host=""
-            data-tone-glass-surface="true"
-            data-tone-glass-overlay="true"
             initial={reduced ? { opacity: 0 } : { opacity: 0, y: 6, scale: 0.98 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={reduced ? { opacity: 0 } : { opacity: 0, y: 4, scale: 0.98 }}
@@ -260,25 +268,31 @@ export function TonePromptComposer({
               { ...TONE_SPRING_SNAPPY, opacity: { duration: 0.16, ease: [0.23, 1, 0.32, 1] } },
               motionMode,
             )}
-            className="tone-glass-floating absolute inset-x-0 bottom-full z-[var(--tone-z-popover)] mb-2 overflow-hidden rounded-[var(--tone-radius-lg)] border"
+            className="absolute inset-x-0 bottom-full z-50 mb-2 overflow-hidden rounded-[var(--tone-radius-lg)] border border-[var(--tone-border-strong)] bg-[var(--tone-bg-popover)] shadow-[var(--tone-shadow-popover)]"
           >
-            <ToneGlassSurfaceProvider tier="floating">
-              <div className="tone-scrollbar relative z-10 max-h-56 overflow-y-auto rounded-[inherit] p-1.5">
-                <div className="px-2 py-1 text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink-muted)]">
-                  {activeTrigger.kind === "slash"
-                    ? isZh
-                      ? "命令 (/)"
-                      : "Commands (/)"
-                    : isZh
-                      ? "引用 (@)"
-                      : "Mentions (@)"}
-                </div>
+            <div className="tone-scrollbar relative z-10 max-h-56 overflow-y-auto rounded-[inherit] p-1.5">
+              <div className="px-2 py-1 text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink-muted)]">
                 {activeTrigger.kind === "slash"
-                  ? activeTrigger.items.map((cmd, idx) => {
-                      const active = idx === activeMenuIdx;
-                      return (
+                  ? isZh
+                    ? "命令 (/)"
+                    : "Commands (/)"
+                  : isZh
+                    ? "引用 (@)"
+                    : "Mentions (@)"}
+              </div>
+              {activeTrigger.kind === "slash"
+                ? activeTrigger.items.map((cmd, idx) => {
+                    const active = idx === activeMenuIdx;
+                    const prevGroup = idx > 0 ? activeTrigger.items[idx - 1]?.group : undefined;
+                    const showGroupHeader = Boolean(cmd.group && cmd.group !== prevGroup);
+                    return (
+                      <React.Fragment key={cmd.id}>
+                        {showGroupHeader && (
+                          <div className="px-2 pt-1.5 pb-0.5 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-faint)]">
+                            {cmd.group}
+                          </div>
+                        )}
                         <button
-                          key={cmd.id}
                           id={`${listboxId}-opt-${idx}`}
                           type="button"
                           data-slot="composer-option"
@@ -314,48 +328,48 @@ export function TonePromptComposer({
                             </span>
                           </span>
                         </button>
-                      );
-                    })
-                  : activeTrigger.items.map((m, idx) => {
-                      const active = idx === activeMenuIdx;
-                      return (
-                        <button
-                          key={m.id}
-                          id={`${listboxId}-opt-${idx}`}
-                          type="button"
-                          data-slot="composer-option"
-                          role="option"
-                          tabIndex={-1}
-                          aria-selected={active}
-                          onMouseEnter={() => setActiveMenuIdx(idx)}
-                          onMouseDown={(e) => {
-                            e.preventDefault();
-                            commitTriggerSelection(idx);
-                          }}
-                          className={toneCn(
-                            "flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--tone-radius-md)] px-2.5 py-1.5 text-start transition-colors duration-[var(--tone-dur-micro)] ease-[var(--tone-ease-out)] [@media(hover:none),(pointer:coarse)]:min-h-[44px]",
-                            active
-                              ? "tone-nav-item-active"
-                              : "text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-hover)]",
-                          )}
-                        >
-                          <span className="flex min-w-0 items-center gap-2">
-                            {renderMentionKindIcon(m.kind)}
-                            <span
-                              style={{ fontFamily: "var(--tone-font-mono)" }}
-                              className="truncate text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)]"
-                            >
-                              {m.label}
-                            </span>
+                      </React.Fragment>
+                    );
+                  })
+                : activeTrigger.items.map((m, idx) => {
+                    const active = idx === activeMenuIdx;
+                    return (
+                      <button
+                        key={m.id}
+                        id={`${listboxId}-opt-${idx}`}
+                        type="button"
+                        data-slot="composer-option"
+                        role="option"
+                        tabIndex={-1}
+                        aria-selected={active}
+                        onMouseEnter={() => setActiveMenuIdx(idx)}
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          commitTriggerSelection(idx);
+                        }}
+                        className={toneCn(
+                          "flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--tone-radius-md)] px-2.5 py-1.5 text-start transition-colors duration-[var(--tone-dur-micro)] ease-[var(--tone-ease-out)] [@media(hover:none),(pointer:coarse)]:min-h-[44px]",
+                          active
+                            ? "tone-nav-item-active"
+                            : "text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-hover)]",
+                        )}
+                      >
+                        <span className="flex min-w-0 items-center gap-2">
+                          {renderMentionKindIcon(m.kind)}
+                          <span
+                            style={{ fontFamily: "var(--tone-font-mono)" }}
+                            className="truncate text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)]"
+                          >
+                            {m.label}
                           </span>
-                          <span className="shrink-0 text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
-                            {m.kind}
-                          </span>
-                        </button>
-                      );
-                    })}
-              </div>
-            </ToneGlassSurfaceProvider>
+                        </span>
+                        <span className="shrink-0 text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
+                          {m.kind}
+                        </span>
+                      </button>
+                    );
+                  })}
+            </div>
           </motion.div>
         )}
       </AnimatePresence>
@@ -507,6 +521,11 @@ export function TonePromptComposer({
               setMenuDismissedAt(activeTrigger.key);
               return;
             }
+          }
+          if (e.key === "ArrowUp" && !value.trim() && onEditLastMessage) {
+            e.preventDefault();
+            onEditLastMessage();
+            return;
           }
           if (e.key === "Enter" && !e.shiftKey) {
             e.preventDefault();

@@ -3,6 +3,7 @@ import type {
   AdminResetPasswordRequest,
   AdminResetPasswordResponse,
   AgentProfile,
+  AgentRunSummary,
   ApprovalItem,
   ApprovalStatus,
   AssetConflictItem,
@@ -30,6 +31,7 @@ import type {
   ChannelItem,
   ChannelTestResult,
   CommentItem,
+  CompactConversationResponse,
   ComputeNodeEnrollRequest,
   ComputeNodeEnrollResponse,
   ComputeNodeItem,
@@ -65,6 +67,8 @@ import type {
   DualLedgerResponse,
   ERPConnectorItem,
   ERPQueryResponse,
+  ExtensionCatalogItem,
+  ExtensionsCatalogResponse,
   ExtensionSummary,
   FileContent,
   FileEntry,
@@ -110,6 +114,7 @@ import type {
   SetupStatusResponse,
   SheetPreviewResponse,
   SkillItem,
+  SkillScanResponse,
   SpaceKind,
   SpaceSummary,
   SqpkgImportResponse,
@@ -128,6 +133,8 @@ import type {
   TranscribeMeetingAudioRequest,
   UpdateAgentProfileRequest,
   UpdateChannelRequest,
+  UpdateConversationMemoryResponse,
+  UpdateConversationRequest,
   UpdateMeRequest,
   UpdateMeResponse,
   UpdateProjectRequest,
@@ -140,8 +147,11 @@ import type {
   UpdateOrganizationRequest,
   UpdateOrganizationResponse,
   UsageSummaryResponse,
+  ValidateExtensionManifestResponse,
   WorkflowItem,
   WorkflowRunItem,
+  WorkflowSchedulePreviewRequest,
+  WorkflowSchedulePreviewResponse,
 } from "./types";
 
 export class ApiError extends Error {
@@ -660,6 +670,9 @@ export const api = {
   ): Promise<SendConversationMessageResponse> {
     const modelAlias = input.model_alias?.trim();
     const engine = input.engine?.trim();
+    const agentProfileId = input.agent_profile_id?.trim();
+    const approvalMode = input.approval_mode?.trim();
+    const reasoningEffort = input.reasoning_effort?.trim();
     const executionLocality = input.execution_locality?.trim();
     const billingMode = input.billing_mode?.trim();
     const workDir = input.work_dir?.trim();
@@ -674,6 +687,10 @@ export const api = {
           ...(input.mode ? { mode: input.mode } : {}),
           ...(modelAlias ? { model_alias: modelAlias } : {}),
           ...(engine ? { engine } : {}),
+          ...(agentProfileId ? { agent_profile_id: agentProfileId } : {}),
+          ...(approvalMode ? { approval_mode: approvalMode } : {}),
+          ...(typeof input.temperature === "number" ? { temperature: input.temperature } : {}),
+          ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
           ...(input.streaming_behavior ? { streaming_behavior: input.streaming_behavior } : {}),
           ...(executionLocality ? { execution_locality: executionLocality } : {}),
           ...(billingMode ? { billing_mode: billingMode } : {}),
@@ -682,6 +699,14 @@ export const api = {
         }),
       },
     );
+  },
+
+  async listConversationRuns(id: string, options?: ApiRequestOptions): Promise<AgentRunSummary[]> {
+    const data = await requestJSON<{ items?: AgentRunSummary[] } | AgentRunSummary[]>(
+      `/api/v1/conversations/${encodeURIComponent(id)}/runs`,
+      signalInit(options),
+    );
+    return unwrapItems(data);
   },
 
   syncExternalRun(
@@ -705,11 +730,41 @@ export const api = {
     );
   },
 
+  updateConversation(id: string, patch: UpdateConversationRequest): Promise<ConversationRecord> {
+    return requestJSON<ConversationRecord>(`/api/v1/conversations/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    });
+  },
+
   renameConversation(id: string, title: string): Promise<ConversationRecord> {
     return requestJSON<ConversationRecord>(`/api/v1/conversations/${encodeURIComponent(id)}`, {
       method: "PATCH",
       body: JSON.stringify({ title }),
     });
+  },
+
+  compactConversation(id: string): Promise<CompactConversationResponse> {
+    return requestJSON<CompactConversationResponse>(
+      `/api/v1/conversations/${encodeURIComponent(id)}/compact`,
+      {
+        method: "POST",
+        body: JSON.stringify({}),
+      },
+    );
+  },
+
+  updateConversationMemory(
+    id: string,
+    memoryMd: string,
+  ): Promise<UpdateConversationMemoryResponse> {
+    return requestJSON<UpdateConversationMemoryResponse>(
+      `/api/v1/conversations/${encodeURIComponent(id)}/memory`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ memory_md: memoryMd }),
+      },
+    );
   },
 
   deleteConversation(id: string): Promise<void> {
@@ -1329,6 +1384,15 @@ export const api = {
     return requestJSON<HolidayCheckResponse>(`/api/v1/holidays/check?${qs.toString()}`);
   },
 
+  previewWorkflowSchedule(
+    input: WorkflowSchedulePreviewRequest,
+  ): Promise<WorkflowSchedulePreviewResponse> {
+    return requestJSON<WorkflowSchedulePreviewResponse>("/api/v1/workflows/schedule/preview", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  },
+
   // --- M4: Messaging Channels (3 Built-in + Plugin Protocol v1.0) ---
 
   async listChannels(): Promise<ChannelItem[]> {
@@ -1864,6 +1928,26 @@ export const api = {
     }));
   },
 
+  validateExtensionManifest(manifestJson: string): Promise<ValidateExtensionManifestResponse> {
+    return requestJSON<ValidateExtensionManifestResponse>("/api/v1/extensions/validate-manifest", {
+      method: "POST",
+      body: JSON.stringify({ manifest_json: manifestJson }),
+    });
+  },
+
+  async getExtensionsCatalog(options?: ApiRequestOptions): Promise<ExtensionsCatalogResponse> {
+    const data = await requestJSON<
+      Partial<ExtensionsCatalogResponse> & { items?: ExtensionCatalogItem[] }
+    >("/api/v1/extensions/catalog", signalInit(options));
+    return {
+      items: Array.isArray(data?.items) ? data.items : [],
+      modules: Array.isArray(data?.modules) ? data.modules : undefined,
+      channels: Array.isArray(data?.channels) ? data.channels : undefined,
+      packs: Array.isArray(data?.packs) ? data.packs : undefined,
+      summary: data?.summary,
+    };
+  },
+
   // --- M6: Universal fdb:// Backlinks & Anchor Comments (mod-collab) ---
 
   async listBacklinks(
@@ -2072,9 +2156,27 @@ export const api = {
     };
   },
 
-  async listSkills(): Promise<SkillItem[]> {
-    const data = await requestJSON<{ items?: SkillItem[] } | SkillItem[]>("/api/v1/skills");
+  async listSkills(opts?: {
+    spaceId?: string;
+    enabledOnly?: boolean;
+    signal?: AbortSignal;
+  }): Promise<SkillItem[]> {
+    const qs = new URLSearchParams();
+    if (opts?.spaceId?.trim()) qs.set("space_id", opts.spaceId.trim());
+    if (opts?.enabledOnly) qs.set("enabled_only", "true");
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    const data = await requestJSON<{ items?: SkillItem[] } | SkillItem[]>(
+      `/api/v1/skills${suffix}`,
+      opts?.signal ? { signal: opts.signal } : undefined,
+    );
     return unwrapItems(data);
+  },
+
+  scanSkill(contentMd: string): Promise<SkillScanResponse> {
+    return requestJSON<SkillScanResponse>("/api/v1/skills/scan", {
+      method: "POST",
+      body: JSON.stringify({ content_md: contentMd, content: contentMd }),
+    });
   },
 
   async createSkill(input: CreateSkillRequest): Promise<SkillItem> {

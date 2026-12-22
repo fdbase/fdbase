@@ -1,10 +1,13 @@
 import {
   ArrowUpRight,
+  Cpu,
   Laptop,
+  Layers,
   Link2,
   Plus,
   RefreshCw,
   Server,
+  ShieldCheck,
   Terminal,
   Trash2,
 } from "lucide-react";
@@ -1046,6 +1049,78 @@ export function SettingsIntelligenceRuntimes({
               )}
             </>
           )}
+
+          {/* Agent Harness Diagnostics Strip */}
+          <ToneSeparator />
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-muted)]">
+                {tOps("ops.settings.runtimes.harnessTitle")}
+              </span>
+              <ToneBadge tone="neutral" className="tone-tabular">
+                {tOps("ops.settings.runtimes.harnessReadyCount", {
+                  count:
+                    1 +
+                    localInstalledRuntimes.filter((rt) => rt.available && rt.auth_ready).length +
+                    (builtinPi?.available !== false ? 1 : 0),
+                })}
+              </ToneBadge>
+            </div>
+            <div className="divide-y divide-[var(--tone-border-subtle)]">
+              <ToneListCell
+                showChevron={false}
+                leadingIcon={
+                  <Cpu
+                    className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                }
+                title={
+                  <span className="text-[length:var(--tone-text-caption)] font-medium text-[var(--tone-ink)]">
+                    {tOps("ops.settings.runtimes.harnessGatewayLabel")}
+                  </span>
+                }
+                description={tOps("ops.settings.runtimes.harnessGatewayValue")}
+                trailing={<ToneBadge tone="success">{t("fabric.engines.alwaysReady")}</ToneBadge>}
+                className="min-h-[44px] px-0 py-1.5 first:pt-0"
+              />
+              <ToneListCell
+                showChevron={false}
+                leadingIcon={
+                  <Layers
+                    className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                }
+                title={
+                  <span className="text-[length:var(--tone-text-caption)] font-medium text-[var(--tone-ink)]">
+                    {tOps("ops.settings.runtimes.harnessBudgetLabel")}
+                  </span>
+                }
+                description={tOps("ops.settings.runtimes.harnessBudgetValue")}
+                className="min-h-[44px] px-0 py-1.5"
+              />
+              <ToneListCell
+                showChevron={false}
+                leadingIcon={
+                  <ShieldCheck
+                    className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                }
+                title={
+                  <span className="text-[length:var(--tone-text-caption)] font-medium text-[var(--tone-ink)]">
+                    {tOps("ops.settings.runtimes.harnessSandboxLabel")}
+                  </span>
+                }
+                description={tOps("ops.settings.runtimes.harnessSandboxValue")}
+                className="min-h-[44px] px-0 py-1.5 last:pb-0"
+              />
+            </div>
+          </div>
 
           {/* Minimal BYOS Compliance Boundary Line */}
           <ToneCallout tone="neutral" title={null} locale={toneLocale}>

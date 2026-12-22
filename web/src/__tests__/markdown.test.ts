@@ -103,6 +103,54 @@ describe("SafeMarkdown regression & termination safety", () => {
       "parseBlocks should support 3+ backtick and tilde fences",
     );
   });
+
+  it("enforces zero dangerouslySetInnerHTML across all markdown rendering modules and strict sandbox on HTML/Mermaid", () => {
+    const files = [
+      "../lib/markdown.tsx",
+      "../lib/markdown-code.tsx",
+      "../lib/markdown-math.tsx",
+      "../lib/markdown-artifact.tsx",
+    ];
+    for (const rel of files) {
+      const src = fs.readFileSync(path.resolve(__dirname, rel), "utf8");
+      assert.ok(
+        !src.includes("dangerouslySetInnerHTML"),
+        `${rel} must never use dangerouslySetInnerHTML`,
+      );
+    }
+
+    const mathSrc = fs.readFileSync(path.resolve(__dirname, "../lib/markdown-math.tsx"), "utf8");
+    assert.ok(mathSrc.includes('output: "mathml"'), "KaTeX must use MathML output (zero font CDN)");
+    assert.ok(mathSrc.includes("trust: false"), "KaTeX must enforce trust: false");
+
+    const artifactSrc = fs.readFileSync(
+      path.resolve(__dirname, "../lib/markdown-artifact.tsx"),
+      "utf8",
+    );
+    assert.ok(
+      artifactSrc.includes('securityLevel: "strict"'),
+      "Mermaid must enforce securityLevel: strict",
+    );
+    assert.ok(
+      artifactSrc.includes('sandbox=""'),
+      "HTML/SVG iframe preview must enforce empty sandbox attribute (no scripts / no same-origin)",
+    );
+  });
+
+  it("matches inline math and citation markers without corrupting currency values like $100", () => {
+    const match = MARKDOWN_SRC.match(/const INLINE_TOKEN_SOURCE\s*=\s*\n?\s*(".*?");/);
+    assert.ok(match, "Expected INLINE_TOKEN_SOURCE string literal in markdown.tsx");
+    const source: string = JSON.parse(match[1]);
+    const re = new RegExp(source, "g");
+
+    const currencyMatches = Array.from("Total price is $100 or $9.99 today".matchAll(re));
+    assert.equal(currencyMatches.length, 0, "Currency amounts must not be parsed as LaTeX math");
+
+    const mathMatches = Array.from("Energy $E = mc^2$ and cite [1]".matchAll(re));
+    assert.equal(mathMatches.length, 2);
+    assert.equal(mathMatches[0]?.[16], "E = mc^2");
+    assert.equal(mathMatches[1]?.[18], "1");
+  });
 });
 
 describe("Canonical 4-part & legacy 3-part fdb:// URI navigation", () => {

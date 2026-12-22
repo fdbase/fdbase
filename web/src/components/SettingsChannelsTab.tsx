@@ -33,7 +33,16 @@ import type {
   ChannelRiskLevel,
   ChannelTestResult,
   ChannelTransport,
+  ExtensionConfigSchema,
+  ExtensionConfigSchemaProperty,
 } from "@/types";
+
+import {
+  buildInitialSchemaValues,
+  collectSchemaStringValues,
+  ConfigSchemaForm,
+  type SchemaFormValues,
+} from "./dev-studio/ConfigSchemaForm";
 
 export interface SettingsChannelsTabProps {
   refreshTick?: number;
@@ -237,6 +246,23 @@ function getPluginUrls(slug = "<slug>"): { wsUrl: string; webhookUrl: string } {
   };
 }
 
+function presetFallbackSchema(preset: OfficialPluginPreset): ExtensionConfigSchema {
+  const properties: Record<string, ExtensionConfigSchemaProperty> = {};
+  const required: string[] = [];
+  for (const field of preset.fields) {
+    properties[field.key] = {
+      type: "string",
+      title: field.label,
+      ...(field.placeholder ? { description: field.placeholder } : {}),
+      ...(field.secret ? { format: "password", "x-secret": true } : {}),
+    };
+    if (field.required) {
+      required.push(field.key);
+    }
+  }
+  return { type: "object", required, properties };
+}
+
 function findOfficialPluginPreset(ch: ChannelItem): OfficialPluginPreset | null {
   const manifestProvider =
     typeof ch.manifest_json?.provider === "string" ? ch.manifest_json.provider : "";
@@ -292,8 +318,9 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
   const [formOauthClientSecret, setFormOauthClientSecret] = useState("");
   const [formOauthRefreshToken, setFormOauthRefreshToken] = useState("");
 
-  // Official plugin schema field values
-  const [pluginFields, setPluginFields] = useState<Record<string, string>>({});
+  // Official plugin schema field values & server-backed configSchema catalog
+  const [pluginFields, setPluginFields] = useState<SchemaFormValues>({});
+  const [catalogSchemas, setCatalogSchemas] = useState<Record<string, ExtensionConfigSchema>>({});
 
   // Per-channel toggle / test / delete state
   const [togglingId, setTogglingId] = useState<string | null>(null);
@@ -329,6 +356,22 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
       .finally(() => {
         if (active) setLoadedTick(tick);
       });
+    void api
+      .getExtensionsCatalog()
+      .then((cat) => {
+        if (!active) return;
+        const map: Record<string, ExtensionConfigSchema> = {};
+        for (const ch of cat.channels ?? []) {
+          if (ch.config_schema) {
+            map[ch.slug] = ch.config_schema;
+            if (typeof ch.provider === "string" && ch.provider) {
+              map[ch.provider] = ch.config_schema;
+            }
+          }
+        }
+        setCatalogSchemas(map);
+      })
+      .catch(() => {});
     return () => {
       active = false;
     };
@@ -464,6 +507,21 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
     setDialogOpen(true);
   }
 
+  const activePluginSchema = useMemo<ExtensionConfigSchema | null>(() => {
+    if (activePluginPreset) {
+      return (
+        catalogSchemas[activePluginPreset.slug] ??
+        catalogSchemas[activePluginPreset.provider] ??
+        presetFallbackSchema(activePluginPreset)
+      );
+    }
+    const rawSchema = editingChannel?.manifest_json?.configSchema;
+    if (rawSchema && typeof rawSchema === "object" && !Array.isArray(rawSchema)) {
+      return rawSchema as ExtensionConfigSchema;
+    }
+    return null;
+  }, [activePluginPreset, catalogSchemas, editingChannel]);
+
   function openOfficialPluginDialog(preset: OfficialPluginPreset) {
     resetAllCredentialFields();
     setEditingChannel(null);
@@ -476,6 +534,11 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
     setFormRiskAck(false);
     setFormName(tOps(preset.titleKey));
     setFormSlug(nextAvailableSlug(preset.slug));
+    const schema =
+      catalogSchemas[preset.slug] ??
+      catalogSchemas[preset.provider] ??
+      presetFallbackSchema(preset);
+    setPluginFields(buildInitialSchemaValues(schema));
     setDialogOpen(true);
   }
 
@@ -537,11 +600,8 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
           credentials.oauth_refresh_token = formOauthRefreshToken.trim();
         }
       }
-    } else if (formDriver === "plugin" && activePluginPreset) {
-      for (const field of activePluginPreset.fields) {
-        const val = (pluginFields[field.key] ?? "").trim();
-        if (val) credentials[field.key] = val;
-      }
+    } else if (formDriver === "plugin" && activePluginSchema) {
+      Object.assign(credentials, collectSchemaStringValues(activePluginSchema, pluginFields));
     }
     return credentials;
   }
@@ -1316,55 +1376,44 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
           {/* Plugin Driver (7 Official Sidecars + Generic Protocol v1.0) */}
           {isPluginDriver && (
             <div className="space-y-4">
-              {activePluginPreset && (
+              {activePluginSchema && (
                 <div className="space-y-3 rounded-[var(--tone-radius-md)] border border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)] p-3.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink)]">
-                      {tOps(activePluginPreset.titleKey)}
-                    </span>
-                    <ToneBadge tone="neutral">{tOps(activePluginPreset.cardTierKey)}</ToneBadge>
-                  </div>
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    {activePluginPreset.fields.map((field) => (
-                      <ToneField
-                        key={field.key}
-                        controlId={`ch-plugin-${field.key}`}
-                        label={field.label}
-                        required={field.required && !isEditing}
-                        optionalLabel={!field.required ? t("common.optional") : undefined}
-                      >
-                        <ToneInput
-                          id={`ch-plugin-${field.key}`}
-                          size="sm"
-                          type={field.secret ? "password" : "text"}
-                          togglePassword={field.secret}
-                          autoComplete={field.secret ? "off" : undefined}
-                          value={pluginFields[field.key] ?? ""}
-                          onChange={(e) =>
-                            setPluginFields((prev) => ({
-                              ...prev,
-                              [field.key]: e.target.value,
-                            }))
-                          }
-                          onKeyDown={handleDialogKeyDown}
-                          placeholder={secretKeepPlaceholder || field.placeholder}
-                          className="font-mono"
-                        />
-                      </ToneField>
-                    ))}
-                  </div>
-                  <div className="flex items-center justify-between gap-2 rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-surface)] px-2.5 py-1.5">
-                    <code className="min-w-0 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
-                      {`fdbase-channel-plugin --provider ${activePluginPreset.provider}`}
-                    </code>
-                    <ToneCopyButton
-                      value={`fdbase-channel-plugin --provider ${activePluginPreset.provider}`}
-                      label={t("settings.ops.copy")}
-                      copiedLabel={t("settings.ops.copied")}
-                      size="sm"
-                      locale={toneLocale}
-                    />
-                  </div>
+                  {activePluginPreset && (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink)]">
+                        {tOps(activePluginPreset.titleKey)}
+                      </span>
+                      <ToneBadge tone="neutral">{tOps(activePluginPreset.cardTierKey)}</ToneBadge>
+                    </div>
+                  )}
+                  <ConfigSchemaForm
+                    schema={activePluginSchema}
+                    values={pluginFields}
+                    onChange={(k, v) =>
+                      setPluginFields((prev) => ({
+                        ...prev,
+                        [k]: v,
+                      }))
+                    }
+                    isEditing={isEditing}
+                    secretKeepPlaceholder={secretKeepPlaceholder}
+                    idPrefix="ch-plugin"
+                    onKeyDown={handleDialogKeyDown}
+                  />
+                  {activePluginPreset && (
+                    <div className="flex items-center justify-between gap-2 rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-surface)] px-2.5 py-1.5">
+                      <code className="min-w-0 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
+                        {`fdbase-channel-plugin --provider ${activePluginPreset.provider}`}
+                      </code>
+                      <ToneCopyButton
+                        value={`fdbase-channel-plugin --provider ${activePluginPreset.provider}`}
+                        label={t("settings.ops.copy")}
+                        copiedLabel={t("settings.ops.copied")}
+                        size="sm"
+                        locale={toneLocale}
+                      />
+                    </div>
+                  )}
                 </div>
               )}
 

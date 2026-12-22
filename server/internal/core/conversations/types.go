@@ -122,20 +122,86 @@ const (
 
 // SSE event types emitted by Hub and Service.
 const (
-	EventMessageCreated = "message.created"
-	EventRunStarted     = "run.started"
-	EventRunCompleted   = "run.completed"
-	EventRunAborted     = "run.aborted"
-	EventRunFailed      = "run.failed"
-	EventThinkingDelta  = "thinking_delta"
-	EventTextDelta      = "text_delta"
-	EventToolStart      = "tool_start"
-	EventToolUpdate     = "tool_update"
-	EventToolEnd        = "tool_end"
-	EventStatus         = "status"
-	EventAuthRevoked    = "auth_revoked"
-	EventKillSwitch     = "kill_switch"
+	EventMessageCreated   = "message.created"
+	EventRunStarted       = "run.started"
+	EventRunCompleted     = "run.completed"
+	EventRunAborted       = "run.aborted"
+	EventRunFailed        = "run.failed"
+	EventThinkingDelta    = "thinking_delta"
+	EventTextDelta        = "text_delta"
+	EventToolStart        = "tool_start"
+	EventToolUpdate       = "tool_update"
+	EventToolEnd          = "tool_end"
+	EventStatus           = "status"
+	EventContextCompacted = "context_compacted"
+	EventAuthRevoked      = "auth_revoked"
+	EventKillSwitch       = "kill_switch"
 )
+
+// Approval modes enforced by GatewayRunner and AgentPolicy.
+const (
+	ApprovalModeAuto         = "auto"
+	ApprovalModeConfirmWrite = "confirm_write"
+	ApprovalModeConfirmAll   = "confirm_all"
+)
+
+// AgentPolicy carries resolved AI Employee (AgentProfile) instructions, skill bindings,
+// tool whitelist/blacklist, MCP server bindings, approval level, and context budget into
+// the microkernel conversation runner without importing internal/modules/*.
+type AgentPolicy struct {
+	ProfileID           string   `json:"profile_id,omitempty"`
+	ProfileSlug         string   `json:"profile_slug,omitempty"`
+	ProfileName         string   `json:"profile_name,omitempty"`
+	PersonaMD           string   `json:"persona_md,omitempty"`
+	SkillSlugs          []string `json:"skill_slugs,omitempty"`
+	AllowedTools        []string `json:"allowed_tools,omitempty"`
+	DeniedTools         []string `json:"denied_tools,omitempty"`
+	MCPServerSlugs      []string `json:"mcp_servers,omitempty"`
+	ApprovalPolicy      string   `json:"approval_mode,omitempty"`
+	MaxToolTurns        int      `json:"max_tool_turns,omitempty"`
+	ContextBudgetTokens int      `json:"context_budget_tokens,omitempty"`
+	AutoCompact         *bool    `json:"auto_compact,omitempty"`
+}
+
+// ContextManifest records the concrete runtime assembly for a single AgentRun
+// (which profile, skills, MCP servers, tools, memory, and compaction state were active).
+type ContextManifest struct {
+	AgentProfileID      string   `json:"agent_profile_id,omitempty"`
+	AgentProfileSlug    string   `json:"agent_profile_slug,omitempty"`
+	AgentProfileName    string   `json:"agent_profile_name,omitempty"`
+	Engine              string   `json:"engine,omitempty"`
+	ModelAlias          string   `json:"model_alias,omitempty"`
+	ApprovalMode        string   `json:"approval_mode,omitempty"`
+	SkillsCatalogCount  int      `json:"skills_catalog_count,omitempty"`
+	SkillsActivated     []string `json:"skills_activated,omitempty"`
+	MCPServersUsed      []string `json:"mcp_servers_used,omitempty"`
+	ToolsCount          int      `json:"tools_count,omitempty"`
+	MemoryInjected      bool     `json:"memory_injected,omitempty"`
+	SummaryInjected     bool     `json:"summary_injected,omitempty"`
+	ProjectPackInjected bool     `json:"project_pack_injected,omitempty"`
+	Compacted           bool     `json:"compacted,omitempty"`
+	CompactedMessages   int      `json:"compacted_messages,omitempty"`
+	EstimatedTokens     int      `json:"estimated_tokens,omitempty"`
+	BudgetTokens        int      `json:"budget_tokens,omitempty"`
+}
+
+// UpdateConversationInput defines mutable fields for PATCH /api/v1/conversations/{id}.
+type UpdateConversationInput struct {
+	Title  *string         `json:"title,omitempty"`
+	Pinned *bool           `json:"pinned,omitempty"`
+	Policy json.RawMessage `json:"policy,omitempty"`
+}
+
+// CompactConversationResult is returned by POST /api/v1/conversations/{id}/compact.
+type CompactConversationResult struct {
+	ConversationID        string `json:"conversation_id"`
+	Compacted             bool   `json:"compacted"`
+	CompactedMessages     int    `json:"compacted_messages"`
+	KeptMessages          int    `json:"kept_messages"`
+	EstimatedTokensBefore int    `json:"estimated_tokens_before"`
+	EstimatedTokensAfter  int    `json:"estimated_tokens_after"`
+	SummaryText           string `json:"summary_text"`
+}
 
 // Conversation represents a row in the unified `conversations` table.
 type Conversation struct {
@@ -326,8 +392,8 @@ type CreateRunInput struct {
 	SessionDir        string
 	ParentRunID       string
 	ContextManifest   json.RawMessage
-	ExecutionLocality string          // Defaults to "server_process"
-	BillingMode       string          // Defaults to "byok_api"
+	ExecutionLocality string // Defaults to "server_process"
+	BillingMode       string // Defaults to "byok_api"
 	ExternalSessionID string
 	RunnerMeta        json.RawMessage // Defaults to "{}"
 }
@@ -387,6 +453,10 @@ type Actor struct {
 	StreamingMode     string
 	ContextManifest   json.RawMessage
 	ParentRunID       string
+	AgentProfileID    string
+	AgentPolicy       *AgentPolicy
+	Temperature       *float64
+	ReasoningEffort   string
 }
 
 // SendUserMessageResult is returned immediately by Service.SendUserMessage after
@@ -428,6 +498,10 @@ type RunRequest struct {
 	Mode             string
 	ModelAlias       string
 	StreamingMode    string
+	AgentProfileID   string
+	AgentPolicy      *AgentPolicy
+	Temperature      *float64
+	ReasoningEffort  string
 	HITLApproval     HITLApprovalFunc
 }
 
@@ -454,13 +528,14 @@ type RunEvent struct {
 
 // RunResult is the terminal output returned by Runner.Run upon completion.
 type RunResult struct {
-	ContentMD   string          `json:"content_md"`
-	ContentJSON json.RawMessage `json:"content_json,omitempty"`
-	ToolMeta    json.RawMessage `json:"tool_meta,omitempty"`
-	Citations   json.RawMessage `json:"citations,omitempty"`
-	TokenUsage  json.RawMessage `json:"token_usage,omitempty"`
-	SessionDir  string          `json:"session_dir,omitempty"`
-	SummaryText string          `json:"summary_text,omitempty"`
+	ContentMD       string          `json:"content_md"`
+	ContentJSON     json.RawMessage `json:"content_json,omitempty"`
+	ToolMeta        json.RawMessage `json:"tool_meta,omitempty"`
+	Citations       json.RawMessage `json:"citations,omitempty"`
+	TokenUsage      json.RawMessage `json:"token_usage,omitempty"`
+	SessionDir      string          `json:"session_dir,omitempty"`
+	SummaryText     string          `json:"summary_text,omitempty"`
+	ContextManifest json.RawMessage `json:"context_manifest,omitempty"`
 }
 
 // Runner abstracts the underlying agent execution engine (e.g. harness.Manager + RunTokenManager).
@@ -503,4 +578,17 @@ type Store interface {
 type AbortedRunRef struct {
 	RunID          string
 	ConversationID string
+}
+
+// ConversationMetaStore is an optional Store extension implemented by PGStore for updating
+// conversation metadata (title, pinned, policy) and durable conversation memory_md.
+type ConversationMetaStore interface {
+	UpdateConversation(ctx context.Context, id string, in UpdateConversationInput) (Conversation, error)
+	UpdateConversationMemory(ctx context.Context, id, memoryMD string) (Conversation, error)
+}
+
+// RunManifestStore is an optional Store extension implemented by PGStore for persisting
+// the resolved ContextManifest JSON onto agent_runs.
+type RunManifestStore interface {
+	UpdateRunContextManifest(ctx context.Context, runID string, manifest json.RawMessage) error
 }

@@ -1,12 +1,14 @@
 package channels
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"sort"
@@ -786,6 +788,248 @@ func (s *Service) BroadcastApprovalCard(ctx context.Context, card *extsdk.Abstra
 		return results[i].Slug < results[j].Slug
 	})
 	return results, nil
+}
+
+// SendCardToChannel delivers an AbstractCardIR to one specific configured channel identified by slug.
+// It checks in-process registered builtin drivers first, then live Mode A Reverse WS plugins, and finally
+// falls back to stored PG17 channel credentials (Feishu OpenAPI, WeCom OpenAPI, or Mode B HTTP Webhook)
+// so scheduled workflows and targeted notifications work reliably even when builtin drivers are not pre-registered.
+func (s *Service) SendCardToChannel(ctx context.Context, orgID, channelSlug, threadKey string, card *extsdk.AbstractCardIR) (BroadcastResult, error) {
+	if card == nil {
+		return BroadcastResult{}, bridge.ErrNilCard
+	}
+	if err := card.Validate(); err != nil {
+		return BroadcastResult{}, err
+	}
+
+	slug := strings.ToLower(strings.TrimSpace(channelSlug))
+	if slug == "" {
+		return BroadcastResult{}, fmt.Errorf("%w: channel slug is required", ErrInvalidInput)
+	}
+	threadKey = strings.TrimSpace(threadKey)
+	shortID := extractShortIDFromCard(card)
+
+	// 1. Registered in-memory builtin driver.
+	s.mu.RLock()
+	sd, hasBuiltin := s.builtins[slug]
+	defaultThread := s.defaultThreads[slug]
+	s.mu.RUnlock()
+	if hasBuiltin && sd != nil {
+		cap := s.enrichCapability(sd.Driver().Capability())
+		rendered, err := bridge.RenderCard(card, cap)
+		if err != nil {
+			return BroadcastResult{Slug: slug, Transport: TransportBuiltin, Tier: cap.ResolveTier(), OK: false, Error: err.Error()}, nil
+		}
+		effThread := firstNonEmpty(threadKey, defaultThread)
+		extMsgID, err := sd.Driver().SendCard(ctx, effThread, card)
+		if err != nil {
+			return BroadcastResult{Slug: slug, Transport: TransportBuiltin, Tier: rendered.Tier, OK: false, Error: err.Error()}, nil
+		}
+		s.recordCardDelivery(shortID, cardDeliveryRef{
+			slug:          slug,
+			isBuiltin:     true,
+			threadKey:     effThread,
+			externalMsgID: extMsgID,
+		})
+		return BroadcastResult{
+			Slug:          slug,
+			Transport:     TransportBuiltin,
+			Tier:          rendered.Tier,
+			ExternalMsgID: extMsgID,
+			OK:            true,
+		}, nil
+	}
+
+	// 2. Live Mode A Reverse WebSocket plugin.
+	if s.hub != nil && s.hub.IsConnected(slug) {
+		cap, _ := s.hub.PluginCapability(slug)
+		cap = s.enrichCapability(cap)
+		rendered, err := bridge.RenderCard(card, cap)
+		if err != nil {
+			return BroadcastResult{Slug: slug, Transport: TransportReverseWS, Tier: cap.ResolveTier(), OK: false, Error: err.Error()}, nil
+		}
+		effThread := firstNonEmpty(threadKey, defaultThread)
+		frame, err := bridge.NewWSFrame(bridge.FrameSendCard, slug, bridge.SendCardPayload{
+			ThreadKey: effThread,
+			Card:      card,
+			Rendered:  rendered,
+		})
+		if err != nil {
+			return BroadcastResult{Slug: slug, Transport: TransportReverseWS, Tier: rendered.Tier, OK: false, Error: err.Error()}, nil
+		}
+		if err := s.hub.SendToPlugin(ctx, slug, frame); err != nil {
+			return BroadcastResult{Slug: slug, Transport: TransportReverseWS, Tier: rendered.Tier, OK: false, Error: err.Error()}, nil
+		}
+		s.recordCardDelivery(shortID, cardDeliveryRef{
+			slug:          slug,
+			isBuiltin:     false,
+			threadKey:     effThread,
+			externalMsgID: frame.ID,
+		})
+		return BroadcastResult{
+			Slug:          slug,
+			Transport:     TransportReverseWS,
+			Tier:          rendered.Tier,
+			ExternalMsgID: frame.ID,
+			OK:            true,
+		}, nil
+	}
+
+	// 3. Stored DB channel fallback (direct Feishu/WeCom OpenAPI or Mode B HTTP Webhook).
+	if s.store == nil {
+		return BroadcastResult{
+			Slug:      slug,
+			Transport: TransportReverseWS,
+			OK:        false,
+			Error:     fmt.Sprintf("channel %q is not connected", slug),
+		}, nil
+	}
+
+	var (
+		sec ChannelSecrets
+		err error
+	)
+	if trimmedOrg := strings.TrimSpace(orgID); trimmedOrg != "" {
+		ch, gErr := s.store.GetBySlug(ctx, trimmedOrg, slug)
+		if gErr != nil {
+			return BroadcastResult{Slug: slug, OK: false, Error: fmt.Sprintf("channel %q not found", slug)}, nil
+		}
+		sec, err = s.store.GetSecrets(ctx, trimmedOrg, ch.ID)
+	} else {
+		sec, err = s.store.GetSecretsBySlug(ctx, slug)
+	}
+	if err != nil {
+		return BroadcastResult{Slug: slug, OK: false, Error: fmt.Sprintf("channel %q not found", slug)}, nil
+	}
+
+	ch := sec.Channel
+	if !ch.Enabled {
+		return BroadcastResult{Slug: ch.Slug, Transport: ch.Transport, OK: false, Error: "channel is disabled"}, nil
+	}
+
+	switch ch.Transport {
+	case TransportReverseWS:
+		return BroadcastResult{
+			Slug:      ch.Slug,
+			Transport: TransportReverseWS,
+			OK:        false,
+			Error:     fmt.Sprintf("reverse_ws sidecar for %q is offline", ch.Slug),
+		}, nil
+
+	case TransportWebhook:
+		endpoint := strings.TrimSpace(ch.PluginEndpointURL)
+		if endpoint == "" {
+			return BroadcastResult{
+				Slug:      ch.Slug,
+				Transport: TransportWebhook,
+				OK:        false,
+				Error:     "webhook channel has no plugin_endpoint_url configured",
+			}, nil
+		}
+		cap := s.enrichCapability(bridge.CardCapability{
+			Tier:             bridge.TierPlaintextCommand,
+			MaxCallbackBytes: extsdk.MaxCallbackTokenBytes,
+		})
+		rendered, rErr := bridge.RenderCard(card, cap)
+		if rErr != nil {
+			return BroadcastResult{Slug: ch.Slug, Transport: TransportWebhook, Tier: cap.ResolveTier(), OK: false, Error: rErr.Error()}, nil
+		}
+		bodyBytes, _ := json.Marshal(map[string]any{
+			"type":       bridge.FrameSendCard,
+			"slug":       ch.Slug,
+			"thread_key": firstNonEmpty(threadKey, defaultThread),
+			"card":       card,
+			"rendered":   rendered,
+		})
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+		if reqErr != nil {
+			return BroadcastResult{Slug: ch.Slug, Transport: TransportWebhook, Tier: rendered.Tier, OK: false, Error: reqErr.Error()}, nil
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if sec.WebhookSecret != "" {
+			ts := fmt.Sprintf("%d", time.Now().UTC().Unix())
+			sig := bridge.SignWebhook(sec.WebhookSecret, ts, bodyBytes)
+			req.Header.Set(bridge.HeaderTimestamp, ts)
+			req.Header.Set(bridge.HeaderSignature, sig)
+			req.Header.Set(bridge.HeaderDeliveryID, uuid.NewString())
+		}
+		httpClient := &http.Client{Timeout: 10 * time.Second}
+		resp, doErr := httpClient.Do(req)
+		if doErr != nil {
+			return BroadcastResult{Slug: ch.Slug, Transport: TransportWebhook, Tier: rendered.Tier, OK: false, Error: doErr.Error()}, nil
+		}
+		defer resp.Body.Close()
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return BroadcastResult{
+				Slug:      ch.Slug,
+				Transport: TransportWebhook,
+				Tier:      rendered.Tier,
+				OK:        false,
+				Error:     fmt.Sprintf("webhook returned HTTP %d", resp.StatusCode),
+			}, nil
+		}
+		return BroadcastResult{
+			Slug:      ch.Slug,
+			Transport: TransportWebhook,
+			Tier:      rendered.Tier,
+			OK:        true,
+		}, nil
+
+	default:
+		// Builtin drivers backed by encrypted DB credentials.
+		switch ch.Driver {
+		case DriverFeishuLarkWS:
+			var cfg FeishuConfig
+			if len(sec.CredentialsRaw) > 0 {
+				_ = json.Unmarshal(sec.CredentialsRaw, &cfg)
+			}
+			drv, drvErr := NewFeishuLarkWSDriver(cfg, NewFeishuAPITransport(cfg, nil))
+			if drvErr != nil {
+				return BroadcastResult{Slug: ch.Slug, Transport: TransportBuiltin, OK: false, Error: drvErr.Error()}, nil
+			}
+			effThread := firstNonEmpty(threadKey, defaultThread, cfg.DefaultReceiveID)
+			extMsgID, sendErr := drv.SendCard(ctx, effThread, card)
+			if sendErr != nil {
+				return BroadcastResult{Slug: ch.Slug, Transport: TransportBuiltin, Tier: bridge.TierNativeCard, OK: false, Error: sendErr.Error()}, nil
+			}
+			return BroadcastResult{Slug: ch.Slug, Transport: TransportBuiltin, Tier: bridge.TierNativeCard, ExternalMsgID: extMsgID, OK: true}, nil
+
+		case DriverWeComOpenWS, DriverWeComApp:
+			var cfg WeComConfig
+			if len(sec.CredentialsRaw) > 0 {
+				_ = json.Unmarshal(sec.CredentialsRaw, &cfg)
+			}
+			if strings.TrimSpace(cfg.CorpID) == "" {
+				if v, ok := sec.Credentials["app_id"].(string); ok {
+					cfg.CorpID = strings.TrimSpace(v)
+				}
+			}
+			if strings.TrimSpace(cfg.Secret) == "" {
+				if v, ok := sec.Credentials["app_secret"].(string); ok {
+					cfg.Secret = strings.TrimSpace(v)
+				}
+			}
+			drv, drvErr := NewWeComOpenWSDriver(cfg, s.locker, NewHTTPWeComTransport(cfg, nil))
+			if drvErr != nil {
+				return BroadcastResult{Slug: ch.Slug, Transport: TransportBuiltin, OK: false, Error: drvErr.Error()}, nil
+			}
+			effThread := firstNonEmpty(threadKey, defaultThread, cfg.DefaultTarget)
+			extMsgID, sendErr := drv.SendCard(ctx, effThread, card)
+			if sendErr != nil {
+				return BroadcastResult{Slug: ch.Slug, Transport: TransportBuiltin, Tier: bridge.TierNativeCard, OK: false, Error: sendErr.Error()}, nil
+			}
+			return BroadcastResult{Slug: ch.Slug, Transport: TransportBuiltin, Tier: bridge.TierNativeCard, ExternalMsgID: extMsgID, OK: true}, nil
+
+		default:
+			return BroadcastResult{
+				Slug:      ch.Slug,
+				Transport: ch.Transport,
+				OK:        false,
+				Error:     fmt.Sprintf("direct outbound dispatch is not configured for driver %q", ch.Driver),
+			}, nil
+		}
+	}
 }
 
 func (s *Service) pushTerminalCardUpdate(ctx context.Context, originSlug, shortID, threadKey, externalMsgID string, card *extsdk.AbstractCardIR) {

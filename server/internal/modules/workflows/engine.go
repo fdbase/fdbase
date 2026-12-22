@@ -555,6 +555,8 @@ func (s *Service) UpdateWorkflow(ctx context.Context, id string, in UpdateWorkfl
 }
 
 // ToggleWorkflow enables or disables a workflow and bumps its version counter.
+// When re-enabling a workflow with an active cron schedule whose next_run_at is stale or unset,
+// it recomputes next_run_at immediately so the UI and scheduler stay in sync.
 func (s *Service) ToggleWorkflow(ctx context.Context, id string, enabled bool) (Workflow, error) {
 	if s == nil || s.pool == nil {
 		return Workflow{}, fmt.Errorf("%w: database pool is not configured", ErrInvalidInput)
@@ -577,7 +579,27 @@ func (s *Service) ToggleWorkflow(ctx context.Context, id string, enabled bool) (
 	if tag.RowsAffected() == 0 {
 		return Workflow{}, ErrNotFound
 	}
-	return s.GetWorkflow(ctx, id)
+
+	wf, err := s.GetWorkflow(ctx, id)
+	if err != nil {
+		return Workflow{}, err
+	}
+	if enabled && wf.Schedule != nil && wf.Schedule.Enabled {
+		now := s.now()
+		if wf.Schedule.NextRunAt == nil || !wf.Schedule.NextRunAt.After(now) {
+			if nextAt, nErr := s.NextScheduledRun(ctx, wf.OrgID, *wf.Schedule, now); nErr == nil {
+				if _, uErr := s.pool.Exec(ctx, `
+					UPDATE workflow_schedules
+					SET next_run_at = $2,
+					    updated_at = now()
+					WHERE id = $1::uuid
+				`, wf.Schedule.ID, nextAt); uErr == nil {
+					wf.Schedule.NextRunAt = &nextAt
+				}
+			}
+		}
+	}
+	return wf, nil
 }
 
 // DeleteWorkflow removes a workflow (cascading schedules, runs, and node runs).
@@ -2217,6 +2239,9 @@ func extractIntField(raw json.RawMessage, key string) int {
 func stepOutputKey(step WorkflowStep, index int) string {
 	if id := strings.TrimSpace(step.ID); id != "" {
 		return id
+	}
+	if name := strings.TrimSpace(step.Name); name != "" {
+		return name
 	}
 	return fmt.Sprintf("step_%d", index)
 }

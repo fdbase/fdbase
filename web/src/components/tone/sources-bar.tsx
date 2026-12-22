@@ -26,6 +26,9 @@ export interface ToneCitationSource {
 export interface ToneSourcesBarProps {
   sources: ReadonlyArray<ToneCitationSource>;
   defaultExpanded?: boolean;
+  expanded?: boolean;
+  onExpandedChange?: (expanded: boolean) => void;
+  highlightedSourceId?: string | null;
   onSelectSource?: (source: ToneCitationSource) => void;
   locale?: ToneLocale;
   className?: string;
@@ -34,13 +37,22 @@ export interface ToneSourcesBarProps {
 export function ToneSourcesBar({
   sources,
   defaultExpanded = false,
+  expanded: controlledExpanded,
+  onExpandedChange,
+  highlightedSourceId,
   onSelectSource,
   locale: localeProp,
   className = "",
 }: ToneSourcesBarProps) {
   const isZh = useToneLocale(localeProp) === "zh";
   const motionMode = useToneMotionMode();
-  const [expanded, setExpanded] = React.useState(defaultExpanded);
+  const [internalExpanded, setInternalExpanded] = React.useState(defaultExpanded);
+  const expanded = controlledExpanded ?? internalExpanded;
+  const toggleExpanded = () => {
+    const next = !expanded;
+    if (controlledExpanded === undefined) setInternalExpanded(next);
+    onExpandedChange?.(next);
+  };
 
   if (sources.length === 0) return null;
 
@@ -54,7 +66,7 @@ export function ToneSourcesBar({
       <button
         type="button"
         aria-expanded={expanded}
-        onClick={() => setExpanded((v) => !v)}
+        onClick={toggleExpanded}
         className="tone-focus flex w-full cursor-pointer items-center justify-between gap-3 px-3.5 py-2 text-start [@media(hover:none),(pointer:coarse)]:min-h-[44px]"
       >
         <div className="flex min-w-0 items-center gap-2">
@@ -108,6 +120,8 @@ export function ToneSourcesBar({
                   onClick={() => onSelectSource?.(src)}
                   className={toneCn(
                     "group tone-focus flex flex-col items-start gap-1 rounded-[var(--tone-radius-lg)] bg-[var(--tone-bg-subtle)] p-2.5 text-start transition-colors duration-[var(--tone-dur-micro)]",
+                    highlightedSourceId === src.id &&
+                      "ring-1 ring-[var(--tone-accent)] bg-[var(--tone-accent-soft)]",
                     interactive
                       ? "cursor-pointer hover:bg-[var(--tone-bg-hover)]"
                       : "cursor-default",

@@ -1,0 +1,654 @@
+import { Check, ChevronDown, Cpu, FileDiff, PanelRightOpen, Wrench, XCircle } from "lucide-react";
+import { motion } from "motion/react";
+import { Suspense, lazy, memo, useMemo, useState } from "react";
+
+import type { ToneDiffHunk } from "@/components/tone/diff-viewer";
+import {
+  ToneToolCallCard,
+  type ToneToolCallKind,
+  type ToneToolCallStatus,
+  type ToneToolSearchResult,
+  type ToneToolSqlResult,
+} from "@/components/tone/tool-call-card";
+import { ToneBadge } from "@/components/ui/badge";
+import { ToneButton } from "@/components/ui/button";
+import { TONE_ICON_STROKE } from "@/components/ui/icons";
+import { ToneCollapse } from "@/components/ui/presence";
+import { ToneSpinner } from "@/components/ui/spinner";
+import { ToneThinkingShimmer } from "@/components/ui/thinking-shimmer";
+import { toneCn } from "@/lib/tone-cn";
+import { resolveToneTransition, TONE_SPRING_SNAPPY } from "@/lib/tone-motion";
+import { useToneMotionMode } from "@/lib/tone-runtime";
+import type { RunContextManifest, ToolCallView } from "@/types";
+
+const LazyToneDiffViewer = lazy(() =>
+  import("@/components/tone/diff-viewer").then((m) => ({ default: m.ToneDiffViewer })),
+);
+
+export interface ToolDiffInspectPayload {
+  filename: string;
+  oldCode?: string;
+  newCode?: string;
+  diffText?: string;
+}
+
+function mapToolStatus(status: ToolCallView["status"]): ToneToolCallStatus {
+  if (status === "running") return "running";
+  if (status === "error") return "error";
+  return "success";
+}
+
+function inferToolCallKind(toolName: string): ToneToolCallKind {
+  const lower = toolName.toLowerCase();
+  if (/(bash|shell|exec|terminal|command|sh$|run_cmd)/.test(lower)) return "terminal";
+  if (/(sql|postgres|sqlite|db_query|query_db|table_query|table_list)/.test(lower)) return "sql";
+  if (/(search|kb_search|web_search|retrieve|lookup|resource_resolve)/.test(lower)) return "search";
+  if (/(screenshot|browser|snapshot|page_capture)/.test(lower)) return "screenshot";
+  return "generic";
+}
+
+function extractToolArgsField(args: unknown, keys: readonly string[]): string | undefined {
+  if (!args || typeof args !== "object" || Array.isArray(args)) return undefined;
+  const rec = args as Record<string, unknown>;
+  for (const key of keys) {
+    const val = rec[key];
+    if (typeof val === "string" && val.trim()) return val.trim();
+  }
+  return undefined;
+}
+
+function extractExitCode(result: unknown): number | undefined {
+  if (!result || typeof result !== "object" || Array.isArray(result)) return undefined;
+  const rec = result as Record<string, unknown>;
+  const raw = rec.exit_code ?? rec.exitCode ?? rec.code;
+  return typeof raw === "number" && Number.isFinite(raw) ? raw : undefined;
+}
+
+function extractSqlResult(result: unknown): ToneToolSqlResult | undefined {
+  if (!result || typeof result !== "object") return undefined;
+  if (
+    Array.isArray(result) &&
+    result.length > 0 &&
+    typeof result[0] === "object" &&
+    result[0] !== null
+  ) {
+    const first = result[0] as Record<string, unknown>;
+    const columns = Object.keys(first).slice(0, 12);
+    if (columns.length === 0) return undefined;
+    const rows = result.slice(0, 50).map((item) => {
+      const r = (item && typeof item === "object" ? item : {}) as Record<string, unknown>;
+      return columns.map((col) => {
+        const v = r[col];
+        if (v === null || v === undefined) return null;
+        if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") return v;
+        return JSON.stringify(v);
+      });
+    });
+    return { columns, rows, rowCount: result.length };
+  }
+  const rec = result as Record<string, unknown>;
+  if (Array.isArray(rec.columns) && Array.isArray(rec.rows)) {
+    const columns = rec.columns.map((c) => String(c)).slice(0, 12);
+    const rows = (rec.rows as unknown[]).slice(0, 50).map((row) => {
+      if (Array.isArray(row)) {
+        return columns.map((_, idx) => {
+          const v = row[idx];
+          if (v === null || v === undefined) return null;
+          if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") return v;
+          return JSON.stringify(v);
+        });
+      }
+      const r = (row && typeof row === "object" ? row : {}) as Record<string, unknown>;
+      return columns.map((col) => {
+        const v = r[col];
+        if (v === null || v === undefined) return null;
+        if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") return v;
+        return JSON.stringify(v);
+      });
+    });
+    const rowCount =
+      typeof rec.total === "number"
+        ? rec.total
+        : typeof rec.row_count === "number"
+          ? rec.row_count
+          : rows.length;
+    return columns.length > 0 ? { columns, rows, rowCount } : undefined;
+  }
+  const listCandidate = rec.records ?? rec.items ?? rec.tables ?? rec.data;
+  if (Array.isArray(listCandidate) && listCandidate.length > 0) {
+    return extractSqlResult(listCandidate);
+  }
+  return undefined;
+}
+
+function extractSearchResults(result: unknown): ToneToolSearchResult[] | undefined {
+  let rawItems: unknown[] | null = null;
+  if (Array.isArray(result)) {
+    rawItems = result;
+  } else if (result && typeof result === "object") {
+    const rec = result as Record<string, unknown>;
+    const list = rec.results ?? rec.hits ?? rec.items ?? rec.chunks ?? rec.matches;
+    if (Array.isArray(list)) rawItems = list;
+  }
+  if (!rawItems || rawItems.length === 0) return undefined;
+  const out: ToneToolSearchResult[] = [];
+  for (const item of rawItems.slice(0, 8)) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const title = String(rec.title ?? rec.name ?? rec.path ?? rec.rel_path ?? rec.uri ?? "").trim();
+    if (!title) continue;
+    const url =
+      typeof rec.url === "string" ? rec.url : typeof rec.uri === "string" ? rec.uri : undefined;
+    const domain =
+      typeof rec.domain === "string"
+        ? rec.domain
+        : typeof rec.space_slug === "string"
+          ? rec.space_slug
+          : typeof rec.source === "string"
+            ? rec.source
+            : undefined;
+    const snippet =
+      typeof rec.snippet === "string"
+        ? rec.snippet
+        : typeof rec.excerpt === "string"
+          ? rec.excerpt
+          : typeof rec.content === "string"
+            ? rec.content.slice(0, 180)
+            : undefined;
+    out.push({ title, url, domain, snippet });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function extractFileDiffInfo(tc: ToolCallView): ToolDiffInspectPayload | null {
+  const lowerName = tc.tool_name.toLowerCase();
+  const isEditTool = /(edit|patch|replace|write_file|update_file|diff)/.test(lowerName);
+  if (tc.args && typeof tc.args === "object" && !Array.isArray(tc.args)) {
+    const rec = tc.args as Record<string, unknown>;
+    const filename =
+      extractToolArgsField(rec, ["path", "rel_path", "file_path", "file", "filename", "target"]) ??
+      tc.tool_name;
+    const oldText =
+      typeof rec.old_text === "string"
+        ? rec.old_text
+        : typeof rec.old_string === "string"
+          ? rec.old_string
+          : typeof rec.target === "string" && typeof rec.replacement === "string"
+            ? rec.target
+            : typeof rec.before === "string"
+              ? rec.before
+              : undefined;
+    const newText =
+      typeof rec.new_text === "string"
+        ? rec.new_text
+        : typeof rec.new_string === "string"
+          ? rec.new_string
+          : typeof rec.replacement === "string"
+            ? rec.replacement
+            : typeof rec.after === "string"
+              ? rec.after
+              : undefined;
+    if (
+      oldText !== undefined &&
+      newText !== undefined &&
+      (oldText.length > 0 || newText.length > 0)
+    ) {
+      return { filename, oldCode: oldText, newCode: newText };
+    }
+    if (typeof rec.patch === "string" && rec.patch.includes("@@")) {
+      return { filename, diffText: rec.patch };
+    }
+    if (typeof rec.diff === "string" && rec.diff.includes("@@")) {
+      return { filename, diffText: rec.diff };
+    }
+  }
+  if (
+    isEditTool &&
+    typeof tc.result === "string" &&
+    tc.result.includes("@@") &&
+    (tc.result.includes("\n+") || tc.result.includes("\n-"))
+  ) {
+    const filename =
+      extractToolArgsField(tc.args, ["path", "rel_path", "file_path", "file", "filename"]) ??
+      tc.tool_name;
+    return { filename, diffText: tc.result };
+  }
+  return null;
+}
+
+function parseSimpleDiffHunks(diffText: string): ToneDiffHunk[] {
+  const lines = diffText.replace(/\r\n?/g, "\n").split("\n");
+  const hunks: ToneDiffHunk[] = [];
+  let current: { id: string; header: string; lines: ToneDiffHunk["lines"][number][] } | null = null;
+  let oldLine = 1;
+  let newLine = 1;
+
+  const flush = () => {
+    if (current && current.lines.length > 0) hunks.push(current);
+    current = null;
+  };
+
+  for (const raw of lines) {
+    if (raw.startsWith("--- ") || raw.startsWith("+++ ") || raw.startsWith("diff --git ")) continue;
+    const m = raw.match(/^@@\s+-(\d+)(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s+@@/);
+    if (m) {
+      flush();
+      oldLine = Number.parseInt(m[1], 10) || 1;
+      newLine = Number.parseInt(m[2], 10) || 1;
+      current = { id: `hunk-${hunks.length + 1}`, header: raw, lines: [] };
+      continue;
+    }
+    if (!current && (raw.startsWith("+") || raw.startsWith("-") || raw.startsWith(" "))) {
+      current = {
+        id: `hunk-${hunks.length + 1}`,
+        header: `@@ -${oldLine} +${newLine} @@`,
+        lines: [],
+      };
+    }
+    if (!current) continue;
+    if (raw.startsWith("+")) {
+      current.lines.push({ kind: "add", newLine: newLine++, content: raw.slice(1) });
+    } else if (raw.startsWith("-")) {
+      current.lines.push({ kind: "del", oldLine: oldLine++, content: raw.slice(1) });
+    } else if (raw.startsWith(" ")) {
+      current.lines.push({
+        kind: "context",
+        oldLine: oldLine++,
+        newLine: newLine++,
+        content: raw.slice(1),
+      });
+    }
+  }
+  flush();
+  return hunks;
+}
+
+function summarizeToolKinds(toolCalls: ReadonlyArray<ToolCallView>, isZh: boolean): string {
+  const counts = new Map<string, number>();
+  for (const tc of toolCalls) {
+    const kind = inferToolCallKind(tc.tool_name);
+    const label =
+      kind === "search"
+        ? isZh
+          ? "检索"
+          : "Search"
+        : kind === "sql"
+          ? isZh
+            ? "表格/SQL"
+            : "Table/SQL"
+          : kind === "terminal"
+            ? isZh
+              ? "终端"
+              : "Shell"
+            : kind === "screenshot"
+              ? isZh
+                ? "浏览器"
+                : "Browser"
+              : extractFileDiffInfo(tc)
+                ? isZh
+                  ? "变更"
+                  : "Edit"
+                : isZh
+                  ? "工具"
+                  : "Tools";
+    counts.set(label, (counts.get(label) ?? 0) + 1);
+  }
+  return Array.from(counts.entries())
+    .slice(0, 3)
+    .map(([label, n]) => `${label}×${n}`)
+    .join(" · ");
+}
+
+function formatTotalDuration(toolCalls: ReadonlyArray<ToolCallView>): string | null {
+  let total = 0;
+  let hasAny = false;
+  for (const tc of toolCalls) {
+    if (typeof tc.duration_ms === "number" && Number.isFinite(tc.duration_ms)) {
+      total += tc.duration_ms;
+      hasAny = true;
+    }
+  }
+  if (!hasAny) return null;
+  if (total >= 1000) return `${(total / 1000).toFixed(1)}s`;
+  return `${Math.round(total)}ms`;
+}
+
+function SingleToolCallView({
+  tc,
+  locale,
+  defaultExpanded,
+  onInspectDiff,
+}: {
+  tc: ToolCallView;
+  locale: "zh" | "en";
+  defaultExpanded: boolean;
+  onInspectDiff?: (payload: ToolDiffInspectPayload) => void;
+}) {
+  const isZh = locale === "zh";
+  const kind = inferToolCallKind(tc.tool_name);
+  const diffInfo = useMemo(() => extractFileDiffInfo(tc), [tc]);
+  const command =
+    kind === "terminal" ? extractToolArgsField(tc.args, ["command", "cmd", "script"]) : undefined;
+  const query =
+    kind === "sql" ? extractToolArgsField(tc.args, ["sql", "query", "table_id"]) : undefined;
+  const searchQuery =
+    kind === "search" ? extractToolArgsField(tc.args, ["query", "q", "keyword", "uri"]) : undefined;
+  const exitCode = kind === "terminal" ? extractExitCode(tc.result) : undefined;
+  const sqlResult = useMemo(
+    () => (kind === "sql" ? extractSqlResult(tc.result) : undefined),
+    [kind, tc.result],
+  );
+  const searchResults = useMemo(
+    () => (kind === "search" ? extractSearchResults(tc.result) : undefined),
+    [kind, tc.result],
+  );
+  const resolvedError =
+    tc.error ?? (tc.status === "error" && typeof tc.result === "string" ? tc.result : undefined);
+
+  const parsedDiffHunks = useMemo(
+    () => (diffInfo?.diffText ? parseSimpleDiffHunks(diffInfo.diffText) : undefined),
+    [diffInfo],
+  );
+
+  return (
+    <div className="space-y-1.5">
+      <ToneToolCallCard
+        kind={kind}
+        toolName={tc.tool_name}
+        status={mapToolStatus(tc.status)}
+        durationMs={tc.duration_ms}
+        command={command}
+        exitCode={exitCode}
+        logs={tc.logs}
+        query={query}
+        sqlResult={sqlResult}
+        searchQuery={searchQuery}
+        searchResults={searchResults}
+        input={tc.args}
+        output={tc.result}
+        error={resolvedError}
+        defaultExpanded={defaultExpanded}
+        locale={locale}
+      />
+      {diffInfo && tc.status !== "running" && (
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2 px-1">
+            <span className="inline-flex items-center gap-1.5 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-secondary)]">
+              <FileDiff
+                className="h-3.5 w-3.5 text-[var(--tone-ink-muted)]"
+                strokeWidth={TONE_ICON_STROKE}
+                absoluteStrokeWidth
+                aria-hidden="true"
+              />
+              <span className="truncate font-mono">{diffInfo.filename}</span>
+            </span>
+            {onInspectDiff && (
+              <ToneButton
+                type="button"
+                variant="ghost"
+                size="xs"
+                onClick={() => onInspectDiff(diffInfo)}
+                className="h-6 gap-1 px-1.5 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
+              >
+                <PanelRightOpen
+                  className="h-3 w-3"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                  aria-hidden="true"
+                />
+                <span>{isZh ? "侧栏对比" : "Inspect diff"}</span>
+              </ToneButton>
+            )}
+          </div>
+          <Suspense fallback={null}>
+            <LazyToneDiffViewer
+              filename={diffInfo.filename}
+              oldCode={diffInfo.oldCode}
+              newCode={diffInfo.newCode}
+              hunks={parsedDiffHunks}
+              locale={locale}
+            />
+          </Suspense>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export interface ToolCallTimelineProps {
+  toolCalls: ReadonlyArray<ToolCallView>;
+  locale: "zh" | "en";
+  onInspectDiff?: (payload: ToolDiffInspectPayload) => void;
+}
+
+export const ToolCallTimeline = memo(function ToolCallTimeline({
+  toolCalls,
+  locale,
+  onInspectDiff,
+}: ToolCallTimelineProps) {
+  const isZh = locale === "zh";
+  const motionMode = useToneMotionMode();
+  const hasRunning = toolCalls.some((tc) => tc.status === "running");
+  const hasError = toolCalls.some((tc) => tc.status === "error");
+  const [expanded, setExpanded] = useState<boolean>(hasRunning || hasError);
+
+  if (toolCalls.length === 0) return null;
+
+  if (toolCalls.length === 1) {
+    const tc = toolCalls[0];
+    return (
+      <SingleToolCallView
+        tc={tc}
+        locale={locale}
+        defaultExpanded={tc.status === "running" || tc.status === "error"}
+        onInspectDiff={onInspectDiff}
+      />
+    );
+  }
+
+  const runningCall = toolCalls.find((tc) => tc.status === "running");
+  const completedCount = toolCalls.filter((tc) => tc.status !== "running").length;
+  const kindSummary = summarizeToolKinds(toolCalls, isZh);
+  const totalDuration = formatTotalDuration(toolCalls);
+
+  const summaryTitle = hasRunning
+    ? isZh
+      ? `正在执行第 ${Math.min(completedCount + 1, toolCalls.length)}/${toolCalls.length} 步 · ${runningCall?.tool_name ?? "tool"}`
+      : `Step ${Math.min(completedCount + 1, toolCalls.length)}/${toolCalls.length} · ${runningCall?.tool_name ?? "tool"}`
+    : isZh
+      ? `已执行 ${toolCalls.length} 个步骤`
+      : `Executed ${toolCalls.length} steps`;
+
+  return (
+    <div className="overflow-hidden rounded-[var(--tone-radius-xl)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)]">
+      <button
+        type="button"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((v) => !v)}
+        className="tone-focus tone-touch-target flex w-full cursor-pointer items-center justify-between gap-3 bg-[var(--tone-bg-subtle)] px-3.5 py-2 text-left transition-colors duration-[var(--tone-dur-micro)] hover:bg-[var(--tone-bg-hover)]"
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          {hasRunning ? (
+            <ToneSpinner size="xs" role="presentation" aria-hidden="true" className="shrink-0" />
+          ) : hasError ? (
+            <XCircle
+              className="h-3.5 w-3.5 shrink-0 text-[var(--tone-danger)]"
+              strokeWidth={TONE_ICON_STROKE}
+              absoluteStrokeWidth
+              aria-hidden="true"
+            />
+          ) : (
+            <Check
+              className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-secondary)]"
+              strokeWidth={TONE_ICON_STROKE}
+              absoluteStrokeWidth
+              aria-hidden="true"
+            />
+          )}
+          <Wrench
+            className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
+            strokeWidth={TONE_ICON_STROKE}
+            absoluteStrokeWidth
+            aria-hidden="true"
+          />
+          {hasRunning ? (
+            <ToneThinkingShimmer
+              text={summaryTitle}
+              className="truncate text-[length:var(--tone-text-xs)]"
+            />
+          ) : (
+            <span className="tone-tabular truncate text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink)]">
+              {summaryTitle}
+            </span>
+          )}
+          {kindSummary && !hasRunning && (
+            <span className="hidden truncate text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)] sm:inline">
+              · {kindSummary}
+            </span>
+          )}
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          {hasError && <ToneBadge tone="destructive">{isZh ? "含异常" : "Has error"}</ToneBadge>}
+          {totalDuration && (
+            <span className="tone-tabular font-sans text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+              {totalDuration}
+            </span>
+          )}
+          <motion.span
+            animate={{ rotate: expanded ? 180 : 0 }}
+            transition={resolveToneTransition(TONE_SPRING_SNAPPY, motionMode)}
+            className="text-[var(--tone-ink-faint)]"
+          >
+            <ChevronDown size={13} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+          </motion.span>
+        </div>
+      </button>
+
+      <ToneCollapse open={expanded} unmountOnExit>
+        <div className="border-t border-[var(--tone-border-subtle)] px-3.5 py-3">
+          <div className="relative space-y-2.5 border-l border-[var(--tone-border)] pl-3.5">
+            {toolCalls.map((tc, idx) => (
+              <div key={tc.tool_call_id || `${idx}`} className="relative">
+                <span
+                  aria-hidden="true"
+                  className={toneCn(
+                    "absolute -left-[19px] top-3 h-2 w-2 rounded-full border",
+                    tc.status === "running"
+                      ? "border-[var(--tone-accent)] bg-[var(--tone-accent)]"
+                      : tc.status === "error"
+                        ? "border-[var(--tone-danger)] bg-[var(--tone-danger)]"
+                        : "border-[var(--tone-border-strong)] bg-[var(--tone-bg-surface)]",
+                  )}
+                />
+                <SingleToolCallView
+                  tc={tc}
+                  locale={locale}
+                  defaultExpanded={tc.status === "running" || tc.status === "error"}
+                  onInspectDiff={onInspectDiff}
+                />
+              </div>
+            ))}
+          </div>
+        </div>
+      </ToneCollapse>
+    </div>
+  );
+});
+
+export interface RunManifestChipProps {
+  manifest: RunContextManifest;
+  locale: "zh" | "en";
+}
+
+export const RunManifestChip = memo(function RunManifestChip({
+  manifest,
+  locale,
+}: RunManifestChipProps) {
+  const isZh = locale === "zh";
+  const [open, setOpen] = useState(false);
+
+  const skillsActivated = manifest.skills_activated ?? [];
+  const mcpUsed = manifest.mcp_servers_used ?? [];
+  const hasDetails =
+    Boolean(manifest.agent_profile_name) ||
+    Boolean(manifest.engine) ||
+    skillsActivated.length > 0 ||
+    mcpUsed.length > 0 ||
+    typeof manifest.tools_count === "number" ||
+    Boolean(manifest.compacted);
+
+  if (!hasDetails) return null;
+
+  const summaryParts: string[] = [];
+  if (manifest.agent_profile_name) summaryParts.push(manifest.agent_profile_name);
+  if (manifest.engine) summaryParts.push(manifest.engine);
+  if (skillsActivated.length > 0) {
+    summaryParts.push(isZh ? `${skillsActivated.length} 技能` : `${skillsActivated.length} skills`);
+  }
+  if (typeof manifest.estimated_tokens === "number" && manifest.estimated_tokens > 0) {
+    summaryParts.push(`${Math.round(manifest.estimated_tokens)} tok`);
+  }
+  if (manifest.compacted) {
+    summaryParts.push(isZh ? "已压缩上下文" : "Compacted");
+  }
+
+  return (
+    <div className="mt-2">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className="tone-focus inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--tone-radius-md)] border border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)] px-2 py-1 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)] transition-colors duration-[var(--tone-dur-micro)] hover:border-[var(--tone-border)] hover:text-[var(--tone-ink)]"
+      >
+        <Cpu
+          className="h-3 w-3 shrink-0"
+          strokeWidth={TONE_ICON_STROKE}
+          absoluteStrokeWidth
+          aria-hidden="true"
+        />
+        <span className="tone-tabular truncate">
+          {summaryParts.join(" · ") || (isZh ? "运行装配" : "Run trace")}
+        </span>
+        <ChevronDown
+          className={toneCn(
+            "h-3 w-3 shrink-0 transition-transform duration-[var(--tone-dur-micro)]",
+            open && "rotate-180",
+          )}
+          strokeWidth={TONE_ICON_STROKE}
+          absoluteStrokeWidth
+          aria-hidden="true"
+        />
+      </button>
+
+      <ToneCollapse open={open} unmountOnExit>
+        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 rounded-[var(--tone-radius-md)] border border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)] px-2.5 py-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
+          {manifest.model_alias && (
+            <ToneBadge tone="neutral" className="font-mono">
+              {manifest.model_alias}
+            </ToneBadge>
+          )}
+          {manifest.approval_mode && (
+            <ToneBadge tone="neutral">
+              {isZh ? `策略: ${manifest.approval_mode}` : `Policy: ${manifest.approval_mode}`}
+            </ToneBadge>
+          )}
+          {typeof manifest.tools_count === "number" && (
+            <ToneBadge tone="neutral" className="tone-tabular">
+              {isZh ? `${manifest.tools_count} 工具` : `${manifest.tools_count} tools`}
+            </ToneBadge>
+          )}
+          {skillsActivated.map((slug) => (
+            <ToneBadge key={slug} tone="ai" className="font-mono">
+              /{slug}
+            </ToneBadge>
+          ))}
+          {mcpUsed.map((slug) => (
+            <ToneBadge key={slug} tone="info" className="font-mono">
+              MCP:{slug}
+            </ToneBadge>
+          ))}
+        </div>
+      </ToneCollapse>
+    </div>
+  );
+});

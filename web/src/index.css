@@ -16,6 +16,30 @@
   --tn-cjk-sans-fallback:
     "MiSans VF", "MiSans", "PingFang SC", "HarmonyOS Sans SC", "Hiragino Sans GB",
     "Microsoft YaHei UI", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  --tone-code-comment: #6e7781;
+  --tone-code-keyword: #9a3412;
+  --tone-code-string: #166534;
+  --tone-code-number: #1d5796;
+  --tone-code-title: #5b21b6;
+  --tone-code-attr: #0369a1;
+  --tone-code-meta: #71717a;
+  --tone-code-add: #1a7e64;
+  --tone-code-del: #ce2d32;
+}
+
+.dark,
+[data-theme="dark"],
+[data-tn-mode="dark"],
+[data-tone-mode="dark"] {
+  --tone-code-comment: #8b949e;
+  --tone-code-keyword: #fb923c;
+  --tone-code-string: #75c3a8;
+  --tone-code-number: #70b8ff;
+  --tone-code-title: #c4b5fd;
+  --tone-code-attr: #7dd3fc;
+  --tone-code-meta: #a1a1aa;
+  --tone-code-add: #75c3a8;
+  --tone-code-del: #fe8b83;
 }
 
 @layer tone.base {
@@ -121,6 +145,134 @@
   .tn-prose-cjk :is(table, .tabular-nums) {
     font-variant-numeric: tabular-nums;
     letter-spacing: 0;
+  }
+
+  /* Tone Syntax Highlighting (lowlight HAST -> pure React spans) */
+  .tone-code-syntax .hljs-comment,
+  .tone-code-syntax .hljs-quote {
+    color: var(--tone-code-comment);
+    font-style: italic;
+  }
+
+  .tone-code-syntax .hljs-keyword,
+  .tone-code-syntax .hljs-selector-tag,
+  .tone-code-syntax .hljs-subst,
+  .tone-code-syntax .hljs-doctag {
+    color: var(--tone-code-keyword);
+  }
+
+  .tone-code-syntax .hljs-string,
+  .tone-code-syntax .hljs-regexp,
+  .tone-code-syntax .hljs-template-tag,
+  .tone-code-syntax .hljs-template-variable {
+    color: var(--tone-code-string);
+  }
+
+  .tone-code-syntax .hljs-number,
+  .tone-code-syntax .hljs-literal,
+  .tone-code-syntax .hljs-variable,
+  .tone-code-syntax .hljs-symbol,
+  .tone-code-syntax .hljs-bullet {
+    color: var(--tone-code-number);
+  }
+
+  .tone-code-syntax .hljs-title,
+  .tone-code-syntax .hljs-section,
+  .tone-code-syntax .hljs-function,
+  .tone-code-syntax .hljs-type,
+  .tone-code-syntax .hljs-built_in,
+  .tone-code-syntax .hljs-class {
+    color: var(--tone-code-title);
+  }
+
+  .tone-code-syntax .hljs-attr,
+  .tone-code-syntax .hljs-attribute,
+  .tone-code-syntax .hljs-property,
+  .tone-code-syntax .hljs-name,
+  .tone-code-syntax .hljs-tag {
+    color: var(--tone-code-attr);
+  }
+
+  .tone-code-syntax .hljs-meta,
+  .tone-code-syntax .hljs-punctuation {
+    color: var(--tone-code-meta);
+  }
+
+  .tone-code-syntax .hljs-addition {
+    color: var(--tone-code-add);
+  }
+
+  .tone-code-syntax .hljs-deletion {
+    color: var(--tone-code-del);
+  }
+
+  .tone-code-syntax .hljs-emphasis {
+    font-style: italic;
+  }
+
+  .tone-code-syntax .hljs-strong {
+    font-weight: 600;
+  }
+
+  /* Native MathML block & inline alignment (KaTeX output: "mathml") */
+  .tone-math-inline math {
+    font-size: 1.04em;
+  }
+
+  .tone-math-block {
+    overflow-x: auto;
+    padding: 0.625rem 0.75rem;
+    text-align: center;
+  }
+
+  .tone-math-block math {
+    font-size: 1.12em;
+  }
+
+  /* Mermaid v13 safe SVG surface & node contrast defaults (light/dark Tone tokens) */
+  .tone-mermaid-stage svg {
+    color: var(--tone-ink);
+    font-family: var(--tone-font-sans);
+  }
+
+  .tone-mermaid-stage .node rect,
+  .tone-mermaid-stage .node circle,
+  .tone-mermaid-stage .node ellipse,
+  .tone-mermaid-stage .node polygon,
+  .tone-mermaid-stage .node path,
+  .tone-mermaid-stage .basic.label-container {
+    fill: var(--tone-bg-subtle);
+    stroke: var(--tone-border-strong);
+    stroke-width: 1.5px;
+  }
+
+  .tone-mermaid-stage .cluster rect {
+    fill: var(--tone-bg-recessed);
+    stroke: var(--tone-border);
+  }
+
+  .tone-mermaid-stage .edgePath path,
+  .tone-mermaid-stage path.flowchart-link,
+  .tone-mermaid-stage .flowchart-link {
+    fill: none;
+    stroke: var(--tone-ink-muted);
+    stroke-width: 1.5px;
+  }
+
+  .tone-mermaid-stage .marker,
+  .tone-mermaid-stage .arrowMarkerPath {
+    fill: var(--tone-ink-muted);
+    stroke: var(--tone-ink-muted);
+  }
+
+  .tone-mermaid-stage text,
+  .tone-mermaid-stage tspan {
+    fill: var(--tone-ink);
+  }
+
+  .tone-mermaid-stage .edgeLabel rect,
+  .tone-mermaid-stage .labelBkg {
+    fill: var(--tone-bg-surface);
   }
 
   @media (prefers-reduced-motion: reduce) {

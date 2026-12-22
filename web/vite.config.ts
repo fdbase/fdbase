@@ -20,6 +20,11 @@ export default defineConfig({
           if (id.includes("@floating-ui/")) return "floating-ui-vendor";
           if (id.includes("/motion/") || id.includes("/framer-motion/")) return "motion-vendor";
           if (id.includes("lucide-react")) return "lucide-icons";
+          if (id.includes("/lowlight/") || id.includes("/highlight.js/")) {
+            return "markdown-highlight";
+          }
+          if (id.includes("/katex/")) return "markdown-math";
+          if (id.includes("/mermaid/")) return "markdown-mermaid";
           if (
             id.includes("/node_modules/react/") ||
             id.includes("/node_modules/react-dom/") ||

@@ -548,12 +548,16 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest, emit func(RunEvent)
 	sess.sessionID.Store(sessionID)
 
 	// Step 3: ACP session/prompt (streams session/update & handles session/request_permission).
+	promptText := req.UserMessage.ContentMD
+	if header := BuildCompactPersonaSkillsHeader(req.AgentPolicy, nil); header != "" {
+		promptText = header + "\n\n---\n\n" + promptText
+	}
 	promptRaw, promptErr := sess.call(ctx, "session/prompt", map[string]any{
 		"sessionId": sessionID,
 		"prompt": []map[string]any{
 			{
 				"type": "text",
-				"text": req.UserMessage.ContentMD,
+				"text": promptText,
 			},
 		},
 	})
@@ -1018,10 +1022,10 @@ func (r *ACPRunner) buildEnvWhitelist(req RunRequest, runID string) (map[string]
 		pathVal = "/usr/local/bin:/usr/bin:/bin"
 	}
 	env := map[string]string{
-		"PATH":                  pathVal,
-		"TERM":                  "dumb",
-		"LANG":                  "C.UTF-8",
-		"NO_COLOR":              "1",
+		"PATH":                   pathVal,
+		"TERM":                   "dumb",
+		"LANG":                   "C.UTF-8",
+		"NO_COLOR":               "1",
 		"FDBASE_RUN_ID":          runID,
 		"FDBASE_SPACE_ID":        req.SpaceID,
 		"FDBASE_CONVERSATION_ID": req.Conversation.ID,

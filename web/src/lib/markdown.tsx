@@ -1,7 +1,9 @@
 import { Check, ExternalLink, Link2, WrapText } from "lucide-react";
-import { Fragment, memo, useMemo, useState, type ReactNode } from "react";
+import { Fragment, Suspense, lazy, memo, useMemo, useState, type ReactNode } from "react";
 
+import type { ToneCitationSource } from "@/components/tone/sources-bar";
 import { ToneButton } from "@/components/ui/button";
+import { ToneCallout, type ToneCalloutTone } from "@/components/ui/callout";
 import { ToneCopyButton } from "@/components/ui/copy-button";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import {
@@ -12,9 +14,16 @@ import {
   ToneTableHeader,
   ToneTableRow,
 } from "@/components/ui/table";
+import type { MarkdownArtifactOpenPayload } from "@/lib/markdown-code";
 import { type FdbNavigateHandler, formatFdbUriLabel } from "@/lib/navigation";
 import { toneCn } from "@/lib/tone-cn";
 import { useToneLocale } from "@/lib/tone-runtime";
+
+const LazyHighlightedCodeBlock = lazy(() => import("@/lib/markdown-code"));
+const LazyMathRenderer = lazy(() => import("@/lib/markdown-math"));
+const LazyArtifactCodeBlock = lazy(() => import("@/lib/markdown-artifact"));
+
+export type { MarkdownArtifactOpenPayload };
 
 export interface SafeMarkdownProps {
   content: string;
@@ -22,18 +31,38 @@ export interface SafeMarkdownProps {
   locale?: "zh" | "en";
   className?: string;
   compact?: boolean;
+  /** Enables gentle unclosed-syntax healing and defers heavy code/diagram rendering on the active trailing block. */
+  streaming?: boolean;
+  /** Optional citation sources used to turn inline `[1]` markers into interactive source badges. */
+  sources?: ReadonlyArray<ToneCitationSource>;
+  /** Optional handler invoked when clicking an inline `[1]` citation badge. */
+  onCitationClick?: (source: ToneCitationSource) => void;
+  /** Optional handler to open code, diff, mermaid, html, or svg artifacts in a side inspector pane. */
+  onOpenArtifact?: (payload: MarkdownArtifactOpenPayload) => void;
 }
+
+interface ListItemNode {
+  text: string;
+  checked?: boolean;
+  children?: ListBlockNode[];
+}
+
+interface ListBlockNode {
+  type: "list";
+  ordered: boolean;
+  items: ListItemNode[];
+}
+
+type GfmCalloutKind = "NOTE" | "TIP" | "IMPORTANT" | "WARNING" | "CAUTION";
 
 type BlockNode =
   | { type: "heading"; level: 1 | 2 | 3 | 4 | 5 | 6; text: string }
-  | { type: "code"; lang: string; code: string }
+  | { type: "code"; lang: string; code: string; streamingFence?: boolean }
+  | { type: "math"; expr: string; streamingMath?: boolean }
   | { type: "hr" }
-  | { type: "blockquote"; lines: string[] }
-  | {
-      type: "list";
-      ordered: boolean;
-      items: Array<{ text: string; checked?: boolean }>;
-    }
+  | { type: "callout"; kind: GfmCalloutKind; blocks: BlockNode[] }
+  | { type: "blockquote"; blocks: BlockNode[] }
+  | ListBlockNode
   | {
       type: "table";
       headers: string[];
@@ -43,15 +72,71 @@ type BlockNode =
   | { type: "paragraph"; text: string };
 
 const SAFE_EXTERNAL_URL_RE = /^(https?:\/\/|mailto:)/i;
+const SAFE_IMAGE_URL_RE = /^(https?:\/\/|\/(?!\/))/i;
 const FDB_URI_RE = /^fdb:\/\/[^\s<>"'`)\]]+/i;
+const ARTIFACT_LANGS = new Set(["mermaid", "html", "svg"]);
 
 function isSafeHref(href: string): boolean {
   const trimmed = href.trim();
   if (!trimmed) return false;
   if (trimmed.toLowerCase().startsWith("fdb://")) return true;
   if (SAFE_EXTERNAL_URL_RE.test(trimmed)) return true;
-  if (trimmed.startsWith("/") || trimmed.startsWith("#")) return true;
+  if ((trimmed.startsWith("/") && !trimmed.startsWith("//")) || trimmed.startsWith("#"))
+    return true;
   return false;
+}
+
+function isSafeImageSrc(src: string): boolean {
+  const trimmed = src.trim();
+  if (!trimmed) return false;
+  return SAFE_IMAGE_URL_RE.test(trimmed);
+}
+
+/**
+ * Gently heals unclosed inline markdown delimiters at the tail of an active streaming
+ * block so bold/code/strike/links/math never flash raw markers while tokens arrive.
+ */
+export function healStreamingInline(text: string): string {
+  if (!text) return text;
+
+  // Trim trailing dangling link target like `[Guide](https://exam`
+  let out = text.replace(/(!?\[[^\]\n]+\])\([^)\s\n]*$/, "$1");
+
+  // Count unescaped backticks outside already-matched inline code spans
+  const tickCount = (out.match(/(?<!\\)`/g) ?? []).length;
+  if (tickCount % 2 === 1) {
+    out += "`";
+  }
+
+  // Mask inline code spans before balancing emphasis & math delimiters
+  const masked = out.replace(/`[^`\n]*`/g, (m) => " ".repeat(m.length));
+
+  // Balance display / inline math if dangling `$`
+  const doubleDollarCount = (masked.match(/\$\$/g) ?? []).length;
+  if (doubleDollarCount % 2 === 1) {
+    out += "$$";
+  }
+
+  // Balance `**`
+  const boldCount = (masked.match(/\*\*/g) ?? []).length;
+  if (boldCount % 2 === 1) {
+    out += "**";
+  }
+
+  // Balance `~~`
+  const strikeCount = (masked.match(/~~/g) ?? []).length;
+  if (strikeCount % 2 === 1) {
+    out += "~~";
+  }
+
+  // Balance single `*` (excluding `**`)
+  const withoutBold = masked.replace(/\*\*/g, "");
+  const singleStarCount = (withoutBold.match(/(?<!\\)\*/g) ?? []).length;
+  if (singleStarCount % 2 === 1 && !/\*\s*$/.test(withoutBold)) {
+    out += "*";
+  }
+
+  return out;
 }
 
 function splitTableRow(line: string): string[] {
@@ -99,7 +184,75 @@ function parseAlignments(line: string): Array<"left" | "center" | "right"> {
   });
 }
 
-function parseBlocks(markdown: string): BlockNode[] {
+function getIndentWidth(line: string): number {
+  let width = 0;
+  for (let i = 0; i < line.length; i += 1) {
+    if (line[i] === " ") width += 1;
+    else if (line[i] === "\t") width += 2;
+    else break;
+  }
+  return width;
+}
+
+function parseListBlock(
+  lines: string[],
+  startIdx: number,
+  baseIndent: number,
+  ordered: boolean,
+): { block: ListBlockNode; nextIdx: number } {
+  const items: ListItemNode[] = [];
+  let i = startIdx;
+  const bulletRe = ordered ? /^\s*\d+[.)]\s+(.*)$/ : /^\s*[-*+]\s+(.*)$/;
+
+  while (i < lines.length) {
+    const raw = lines[i];
+    if (!raw.trim()) break;
+    const indent = getIndentWidth(raw);
+    if (indent < baseIndent) break;
+
+    if (indent > baseIndent) {
+      // Nested child list
+      const childUnordered = /^\s*[-*+]\s+/.test(raw);
+      const childOrdered = /^\s*\d+[.)]\s+/.test(raw);
+      if ((childUnordered || childOrdered) && items.length > 0) {
+        const nested = parseListBlock(lines, i, indent, childOrdered);
+        const parent = items[items.length - 1];
+        parent.children = [...(parent.children ?? []), nested.block];
+        i = nested.nextIdx;
+        continue;
+      }
+      // Continuation line of the previous list item
+      if (items.length > 0) {
+        items[items.length - 1].text += `\n${raw.trim()}`;
+        i += 1;
+        continue;
+      }
+      break;
+    }
+
+    const match = raw.match(bulletRe);
+    if (!match) break;
+    const body = match[1] ?? "";
+    if (!ordered) {
+      const taskMatch = body.match(/^\[([ xX])\]\s+(.*)$/);
+      if (taskMatch) {
+        items.push({
+          checked: taskMatch[1].toLowerCase() === "x",
+          text: taskMatch[2],
+        });
+      } else {
+        items.push({ text: body });
+      }
+    } else {
+      items.push({ text: body });
+    }
+    i += 1;
+  }
+
+  return { block: { type: "list", ordered, items }, nextIdx: i };
+}
+
+function parseBlocks(markdown: string, streaming = false, depth = 0): BlockNode[] {
   const lines = markdown.replace(/\r\n?/g, "\n").split("\n");
   const blocks: BlockNode[] = [];
   let i = 0;
@@ -123,13 +276,53 @@ function parseBlocks(markdown: string): BlockNode[] {
       const closeRe = new RegExp(`^\\s*${fenceChar}{${fenceLen},}\\s*$`);
       const codeLines: string[] = [];
       i += 1;
-      while (i < lines.length && !closeRe.test(lines[i])) {
+      let closed = false;
+      while (i < lines.length) {
+        if (closeRe.test(lines[i])) {
+          closed = true;
+          i += 1;
+          break;
+        }
         codeLines.push(lines[i]);
         i += 1;
       }
-      if (i < lines.length) i += 1;
-      blocks.push({ type: "code", lang, code: codeLines.join("\n") });
+      blocks.push({
+        type: "code",
+        lang,
+        code: codeLines.join("\n"),
+        streamingFence: streaming && !closed,
+      });
       continue;
+    }
+
+    // Display math block: single-line `$$...$$` or multi-line `$$ \n ... \n $$`
+    if (trimmed.startsWith("$$")) {
+      const singleLineMatch = trimmed.match(/^\$\$(.+)\$\$$/);
+      if (singleLineMatch && singleLineMatch[1].trim()) {
+        blocks.push({ type: "math", expr: singleLineMatch[1].trim() });
+        i += 1;
+        continue;
+      }
+      if (trimmed === "$$") {
+        const mathLines: string[] = [];
+        i += 1;
+        let closed = false;
+        while (i < lines.length) {
+          if (lines[i].trim() === "$$") {
+            closed = true;
+            i += 1;
+            break;
+          }
+          mathLines.push(lines[i]);
+          i += 1;
+        }
+        blocks.push({
+          type: "math",
+          expr: mathLines.join("\n").trim(),
+          streamingMath: streaming && !closed,
+        });
+        continue;
+      }
     }
 
     // Heading (h1-h6)
@@ -151,14 +344,34 @@ function parseBlocks(markdown: string): BlockNode[] {
       continue;
     }
 
-    // Blockquote
+    // Blockquote / GFM Callout Alert
     if (/^\s*>\s?/.test(rawLine)) {
       const quoteLines: string[] = [];
       while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
         quoteLines.push(lines[i].replace(/^\s*>\s?/, ""));
         i += 1;
       }
-      blocks.push({ type: "blockquote", lines: quoteLines });
+      const alertMatch = quoteLines[0]
+        ?.trim()
+        .match(/^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]$/i);
+      if (alertMatch) {
+        const kind = alertMatch[1].toUpperCase() as GfmCalloutKind;
+        const innerMd = quoteLines.slice(1).join("\n");
+        const innerBlocks =
+          depth < 3 && innerMd.trim()
+            ? parseBlocks(innerMd, streaming && i >= lines.length, depth + 1)
+            : innerMd.trim()
+              ? [{ type: "paragraph" as const, text: innerMd }]
+              : [];
+        blocks.push({ type: "callout", kind, blocks: innerBlocks });
+      } else {
+        const innerMd = quoteLines.join("\n");
+        const innerBlocks =
+          depth < 3
+            ? parseBlocks(innerMd, streaming && i >= lines.length, depth + 1)
+            : [{ type: "paragraph" as const, text: innerMd }];
+        blocks.push({ type: "blockquote", blocks: innerBlocks });
+      }
       continue;
     }
 
@@ -176,34 +389,19 @@ function parseBlocks(markdown: string): BlockNode[] {
       continue;
     }
 
-    // Unordered / Task list
+    // Unordered / Task list (with nested indentation support)
     if (/^\s*[-*+]\s+/.test(rawLine)) {
-      const items: Array<{ text: string; checked?: boolean }> = [];
-      while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
-        const body = lines[i].replace(/^\s*[-*+]\s+/, "");
-        const taskMatch = body.match(/^\[([ xX])\]\s+(.*)$/);
-        if (taskMatch) {
-          items.push({
-            checked: taskMatch[1].toLowerCase() === "x",
-            text: taskMatch[2],
-          });
-        } else {
-          items.push({ text: body });
-        }
-        i += 1;
-      }
-      blocks.push({ type: "list", ordered: false, items });
+      const parsed = parseListBlock(lines, i, getIndentWidth(rawLine), false);
+      blocks.push(parsed.block);
+      i = parsed.nextIdx;
       continue;
     }
 
-    // Ordered list
+    // Ordered list (with nested indentation support)
     if (/^\s*\d+[.)]\s+/.test(rawLine)) {
-      const items: Array<{ text: string; checked?: boolean }> = [];
-      while (i < lines.length && /^\s*\d+[.)]\s+/.test(lines[i])) {
-        items.push({ text: lines[i].replace(/^\s*\d+[.)]\s+/, "") });
-        i += 1;
-      }
-      blocks.push({ type: "list", ordered: true, items });
+      const parsed = parseListBlock(lines, i, getIndentWidth(rawLine), true);
+      blocks.push(parsed.block);
+      i = parsed.nextIdx;
       continue;
     }
 
@@ -214,6 +412,7 @@ function parseBlocks(markdown: string): BlockNode[] {
       if (!cur.trim()) break;
       if (
         /^\s*(?:`{3,}|~{3,})/.test(cur) ||
+        cur.trim() === "$$" ||
         /^\s*#{1,6}\s+/.test(cur) ||
         /^\s*(?:---+|\*\*\*+|___+)\s*$/.test(cur) ||
         /^\s*>\s?/.test(cur) ||
@@ -277,14 +476,21 @@ function FdbUriPill({
 
 // Inline token pattern source (ALWAYS allocate a fresh local RegExp per renderInline call — NEVER share a stateful /g RegExp across recursion!)
 // Underscore bold/italic enforces non-word ASCII boundaries so snake_case identifiers like `user_id_list` are never italicized.
+// Capture groups 1..14 preserve exact positional compatibility with existing tokenizer regression tests.
 const INLINE_TOKEN_SOURCE =
-  "(`[^`\\n]+`)|(\\[([^\\]]+)\\]\\(([^)\\s]+)\\))|(fdb:\\/\\/[^\\s<>\"'`\\)\\],;]+)|(https?:\\/\\/[^\\s<>\"'`\\)\\]]+)|(\\*\\*([^*\\n]+)\\*\\*|(?<![a-zA-Z0-9_])__([^_\\n]+)__(?![a-zA-Z0-9_]))|(~~([^~\\n]+)~~)|(\\*([^*\\n]+)\\*|(?<![a-zA-Z0-9_])_([^_\\n]+)_(?![a-zA-Z0-9_]))";
+  "(`[^`\\n]+`)|(!?\\[([^\\]]+)\\]\\(([^)\\s]+)\\))|(fdb:\\/\\/[^\\s<>\"'`\\)\\],;]+)|(https?:\\/\\/[^\\s<>\"'`\\)\\]]+)|(\\*\\*([^*\\n]+)\\*\\*|(?<![a-zA-Z0-9_])__([^_\\n]+)__(?![a-zA-Z0-9_]))|(~~([^~\\n]+)~~)|(\\*([^*\\n]+)\\*|(?<![a-zA-Z0-9_])_([^_\\n]+)_(?![a-zA-Z0-9_]))|((?<!\\\\)\\$(?!\\s)(?!\\d+(?:[.,]\\d+)?(?:\\s|$))([^$\\n]+?)(?<!\\s)\\$)|(\\[(\\d{1,3})\\])";
 
 const MAX_INLINE_DEPTH = 6;
 
+interface InlineRenderContext {
+  onNavigateUri?: FdbNavigateHandler;
+  sourcesByIndex?: ReadonlyMap<number, ToneCitationSource>;
+  onCitationClick?: (source: ToneCitationSource) => void;
+}
+
 function renderInline(
   text: string,
-  onNavigateUri?: FdbNavigateHandler,
+  ctx: InlineRenderContext,
   keyPrefix = "in",
   depth = 0,
 ): ReactNode[] {
@@ -313,7 +519,7 @@ function renderInline(
       // Inline code (if it's a bare fdb:// URI, make it clickable!)
       const codeText = match[1].slice(1, -1);
       if (FDB_URI_RE.test(codeText) && codeText.trim() === codeText) {
-        nodes.push(<FdbUriPill key={key} uri={codeText} onNavigateUri={onNavigateUri} />);
+        nodes.push(<FdbUriPill key={key} uri={codeText} onNavigateUri={ctx.onNavigateUri} />);
       } else {
         nodes.push(
           <code
@@ -325,11 +531,29 @@ function renderInline(
         );
       }
     } else if (match[2]) {
-      // Markdown link [label](href)
+      // Markdown image `![alt](src)` or link `[label](href)`
+      const isImage = match[2].startsWith("!");
       const label = match[3];
       const href = match[4];
-      if (href.toLowerCase().startsWith("fdb://")) {
-        nodes.push(<FdbUriPill key={key} uri={href} label={label} onNavigateUri={onNavigateUri} />);
+      if (isImage) {
+        if (isSafeImageSrc(href)) {
+          nodes.push(
+            <span key={key} className="my-2 block">
+              <img
+                src={href}
+                alt={label}
+                loading="lazy"
+                className="max-h-80 max-w-full rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] object-contain"
+              />
+            </span>,
+          );
+        } else {
+          nodes.push(label);
+        }
+      } else if (href.toLowerCase().startsWith("fdb://")) {
+        nodes.push(
+          <FdbUriPill key={key} uri={href} label={label} onNavigateUri={ctx.onNavigateUri} />,
+        );
       } else if (isSafeHref(href)) {
         const isExternal = SAFE_EXTERNAL_URL_RE.test(href);
         nodes.push(
@@ -358,7 +582,7 @@ function renderInline(
       // Bare fdb:// URI
       const rawUri = match[5].replace(/[.,;:!?)]+$/, "");
       const trailing = match[5].slice(rawUri.length);
-      nodes.push(<FdbUriPill key={key} uri={rawUri} onNavigateUri={onNavigateUri} />);
+      nodes.push(<FdbUriPill key={key} uri={rawUri} onNavigateUri={ctx.onNavigateUri} />);
       if (trailing) nodes.push(trailing);
     } else if (match[6]) {
       // Bare http(s):// URL
@@ -380,22 +604,64 @@ function renderInline(
       const inner = match[8] ?? match[9] ?? "";
       nodes.push(
         <strong key={key} className="font-semibold text-[var(--tone-ink)]">
-          {renderInline(inner, onNavigateUri, `${key}b`, depth + 1)}
+          {renderInline(inner, ctx, `${key}b`, depth + 1)}
         </strong>,
       );
     } else if (match[10]) {
       nodes.push(
         <del key={key} className="text-[var(--tone-ink-muted)] line-through">
-          {renderInline(match[11], onNavigateUri, `${key}s`, depth + 1)}
+          {renderInline(match[11], ctx, `${key}s`, depth + 1)}
         </del>,
       );
     } else if (match[12]) {
       const inner = match[13] ?? match[14] ?? "";
       nodes.push(
         <em key={key} className="italic">
-          {renderInline(inner, onNavigateUri, `${key}i`, depth + 1)}
+          {renderInline(inner, ctx, `${key}i`, depth + 1)}
         </em>,
       );
+    } else if (match[15]) {
+      // Inline KaTeX MathML (lazy loaded on demand)
+      const expr = match[16] ?? "";
+      nodes.push(
+        <Suspense
+          key={key}
+          fallback={
+            <code className="rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] px-1 py-0.5 font-mono text-[length:var(--tone-text-xs)]">
+              {expr}
+            </code>
+          }
+        >
+          <LazyMathRenderer expr={expr} />
+        </Suspense>,
+      );
+    } else if (match[17]) {
+      // Inline citation badge `[1]` linked to ToneSourcesBar
+      const num = Number.parseInt(match[18] ?? "", 10);
+      const matchedSource = ctx.sourcesByIndex?.get(num);
+      if (matchedSource) {
+        const handleClick = () => {
+          if (ctx.onCitationClick) {
+            ctx.onCitationClick(matchedSource);
+          } else if (matchedSource.url && ctx.onNavigateUri) {
+            ctx.onNavigateUri(matchedSource.url);
+          }
+        };
+        nodes.push(
+          <button
+            key={key}
+            type="button"
+            onClick={handleClick}
+            title={`${matchedSource.title} · ${matchedSource.domain}`}
+            aria-label={`Source ${num}: ${matchedSource.title}`}
+            className="tone-focus tone-tabular mx-0.5 inline-flex cursor-pointer items-center justify-center rounded-[var(--tone-radius-sm)] border border-[var(--tone-accent-border)] bg-[var(--tone-accent-soft)] px-1.5 py-0 align-baseline font-mono text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-accent-ink)] transition-colors duration-[var(--tone-dur-micro)] hover:border-[var(--tone-accent)] hover:bg-[var(--tone-bg-selected)]"
+          >
+            {num}
+          </button>,
+        );
+      } else {
+        nodes.push(match[0]);
+      }
     }
 
     lastIdx = tokenRe.lastIndex;
@@ -409,22 +675,32 @@ function renderInline(
 
 function renderMultilineInline(
   text: string,
-  onNavigateUri?: FdbNavigateHandler,
+  ctx: InlineRenderContext,
   keyPrefix = "ml",
 ): ReactNode {
   const lines = text.split("\n");
   if (lines.length === 1) {
-    return renderInline(lines[0], onNavigateUri, keyPrefix);
+    return renderInline(lines[0], ctx, keyPrefix);
   }
   return lines.map((line, idx) => (
     <Fragment key={`${keyPrefix}-l${idx}`}>
       {idx > 0 && <br />}
-      {renderInline(line, onNavigateUri, `${keyPrefix}-l${idx}`)}
+      {renderInline(line, ctx, `${keyPrefix}-l${idx}`)}
     </Fragment>
   ));
 }
 
-function CodeBlock({ lang, code, locale }: { lang: string; code: string; locale?: "zh" | "en" }) {
+function PlainCodeBlockFallback({
+  lang,
+  code,
+  streamingFence,
+  locale,
+}: {
+  lang: string;
+  code: string;
+  streamingFence?: boolean;
+  locale?: "zh" | "en";
+}) {
   const isZh = useToneLocale(locale) === "zh";
   const [wrapped, setWrapped] = useState(false);
   const lineCount = code.length === 0 ? 0 : code.split("\n").length;
@@ -439,6 +715,11 @@ function CodeBlock({ lang, code, locale }: { lang: string; code: string; locale?
           <span className="font-sans tone-tabular shrink-0 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
             {isZh ? `${lineCount} 行` : `${lineCount} ${lineCount === 1 ? "line" : "lines"}`}
           </span>
+          {streamingFence && (
+            <span className="tone-shimmer-text text-[length:var(--tone-text-xs)] font-medium">
+              {isZh ? "输出中…" : "Streaming…"}
+            </span>
+          )}
         </div>
         <div className="flex shrink-0 items-center gap-1">
           <ToneButton
@@ -483,15 +764,450 @@ function CodeBlock({ lang, code, locale }: { lang: string; code: string; locale?
   );
 }
 
+function renderListNode(
+  block: ListBlockNode,
+  ctx: InlineRenderContext,
+  keyPrefix: string,
+  healTail: boolean,
+): ReactNode {
+  const ListTag = block.ordered ? "ol" : "ul";
+  return (
+    <ListTag
+      key={keyPrefix}
+      className={toneCn(
+        "space-y-1 pl-5 text-[length:var(--tone-text-sm)]",
+        block.ordered ? "list-decimal" : "list-disc",
+      )}
+    >
+      {block.items.map((item, itemIdx) => {
+        const isLastItem = healTail && itemIdx === block.items.length - 1;
+        const itemText =
+          isLastItem && !item.children?.length ? healStreamingInline(item.text) : item.text;
+        return (
+          <li
+            key={`${keyPrefix}-li-${itemIdx}`}
+            className={toneCn(
+              item.checked !== undefined && "list-none -ml-4 flex items-start gap-2",
+            )}
+          >
+            {item.checked !== undefined && (
+              <span
+                aria-hidden="true"
+                className={toneCn(
+                  "mt-1 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[var(--tone-radius-sm)] border text-[length:var(--tone-text-xs)]",
+                  item.checked
+                    ? "border-[var(--tone-primary)] bg-[var(--tone-primary)] text-[var(--tone-ink-on-primary)]"
+                    : "border-[var(--tone-border-strong)] bg-[var(--tone-bg-surface)]",
+                )}
+              >
+                {item.checked ? (
+                  <Check
+                    className="h-3 w-3"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                    aria-hidden="true"
+                  />
+                ) : null}
+              </span>
+            )}
+            <span className="min-w-0 flex-1">
+              {renderMultilineInline(itemText, ctx, `${keyPrefix}-li-${itemIdx}`)}
+              {item.children && item.children.length > 0 && (
+                <div className="mt-1 space-y-1">
+                  {item.children.map((childList, cIdx) =>
+                    renderListNode(
+                      childList,
+                      ctx,
+                      `${keyPrefix}-li-${itemIdx}-c${cIdx}`,
+                      isLastItem && cIdx === (item.children?.length ?? 0) - 1,
+                    ),
+                  )}
+                </div>
+              )}
+            </span>
+          </li>
+        );
+      })}
+    </ListTag>
+  );
+}
+
+function mapCalloutKind(
+  kind: GfmCalloutKind,
+  isZh: boolean,
+): { tone: ToneCalloutTone; title: string } {
+  switch (kind) {
+    case "TIP":
+      return { tone: "success", title: isZh ? "提示" : "Tip" };
+    case "IMPORTANT":
+      return { tone: "info", title: isZh ? "重要" : "Important" };
+    case "WARNING":
+      return { tone: "warning", title: isZh ? "注意" : "Warning" };
+    case "CAUTION":
+      return { tone: "destructive", title: isZh ? "警告" : "Caution" };
+    case "NOTE":
+    default:
+      return { tone: "info", title: isZh ? "说明" : "Note" };
+  }
+}
+
+interface MarkdownBlockViewProps {
+  block: BlockNode;
+  blockKey: string;
+  healTail: boolean;
+  locale?: "zh" | "en";
+  ctx: InlineRenderContext;
+  onOpenArtifact?: (payload: MarkdownArtifactOpenPayload) => void;
+}
+
+const MarkdownBlockView = memo(function MarkdownBlockView({
+  block,
+  blockKey,
+  healTail,
+  locale,
+  ctx,
+  onOpenArtifact,
+}: MarkdownBlockViewProps) {
+  const isZh = useToneLocale(locale) === "zh";
+  const resolvedLocale: "zh" | "en" = isZh ? "zh" : "en";
+
+  switch (block.type) {
+    case "heading": {
+      const text = healTail ? healStreamingInline(block.text) : block.text;
+      const headingClass =
+        block.level === 1
+          ? "mt-3 text-[length:var(--tone-text-base)] font-semibold tracking-[var(--tone-tracking-heading)] text-[var(--tone-ink)] first:mt-0"
+          : block.level === 2
+            ? "mt-2.5 text-[length:var(--tone-text-sm)] font-semibold tracking-[var(--tone-tracking-heading)] text-[var(--tone-ink)] first:mt-0"
+            : "mt-2 text-[length:var(--tone-text-sm)] font-medium tracking-[var(--tone-tracking-heading)] text-[var(--tone-ink)] first:mt-0";
+      if (block.level === 1) {
+        return <h1 className={headingClass}>{renderInline(text, ctx, blockKey)}</h1>;
+      }
+      if (block.level === 2) {
+        return <h2 className={headingClass}>{renderInline(text, ctx, blockKey)}</h2>;
+      }
+      if (block.level === 3) {
+        return <h3 className={headingClass}>{renderInline(text, ctx, blockKey)}</h3>;
+      }
+      if (block.level === 4) {
+        return <h4 className={headingClass}>{renderInline(text, ctx, blockKey)}</h4>;
+      }
+      if (block.level === 5) {
+        return <h5 className={headingClass}>{renderInline(text, ctx, blockKey)}</h5>;
+      }
+      return <h6 className={headingClass}>{renderInline(text, ctx, blockKey)}</h6>;
+    }
+
+    case "code": {
+      const normalizedLang = block.lang.trim().toLowerCase();
+      if (ARTIFACT_LANGS.has(normalizedLang)) {
+        return (
+          <Suspense
+            fallback={
+              <PlainCodeBlockFallback
+                lang={block.lang}
+                code={block.code}
+                streamingFence={block.streamingFence}
+                locale={resolvedLocale}
+              />
+            }
+          >
+            <LazyArtifactCodeBlock
+              kind={normalizedLang as "mermaid" | "html" | "svg"}
+              code={block.code}
+              streamingFence={block.streamingFence}
+              locale={resolvedLocale}
+              onOpenArtifact={onOpenArtifact}
+            />
+          </Suspense>
+        );
+      }
+
+      const needsEnhanced =
+        Boolean(normalizedLang && normalizedLang !== "text" && normalizedLang !== "txt") ||
+        block.code.split("\n").length > 5 ||
+        Boolean(onOpenArtifact);
+
+      if (!needsEnhanced) {
+        return (
+          <PlainCodeBlockFallback
+            lang={block.lang}
+            code={block.code}
+            streamingFence={block.streamingFence}
+            locale={resolvedLocale}
+          />
+        );
+      }
+
+      return (
+        <Suspense
+          fallback={
+            <PlainCodeBlockFallback
+              lang={block.lang}
+              code={block.code}
+              streamingFence={block.streamingFence}
+              locale={resolvedLocale}
+            />
+          }
+        >
+          <LazyHighlightedCodeBlock
+            lang={block.lang}
+            code={block.code}
+            streamingFence={block.streamingFence}
+            locale={resolvedLocale}
+            onOpenArtifact={onOpenArtifact}
+          />
+        </Suspense>
+      );
+    }
+
+    case "math": {
+      if (block.streamingMath || !block.expr) {
+        return (
+          <pre className="my-2 overflow-x-auto rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] p-3 font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
+            <code>{block.expr || "…"}</code>
+          </pre>
+        );
+      }
+      return (
+        <Suspense
+          fallback={
+            <pre className="my-2 overflow-x-auto rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] p-3 font-mono text-[length:var(--tone-text-xs)]">
+              <code>{block.expr}</code>
+            </pre>
+          }
+        >
+          <LazyMathRenderer expr={block.expr} display />
+        </Suspense>
+      );
+    }
+
+    case "hr":
+      return <hr className="my-3 border-0 border-t border-[var(--tone-border)]" />;
+
+    case "callout": {
+      const meta = mapCalloutKind(block.kind, isZh);
+      return (
+        <ToneCallout tone={meta.tone} title={meta.title} className="my-2">
+          <div className="space-y-1.5">
+            {block.blocks.map((inner, idx) => (
+              <MarkdownBlockView
+                key={`${blockKey}-co-${idx}`}
+                block={inner}
+                blockKey={`${blockKey}-co-${idx}`}
+                healTail={healTail && idx === block.blocks.length - 1}
+                locale={resolvedLocale}
+                ctx={ctx}
+                onOpenArtifact={onOpenArtifact}
+              />
+            ))}
+          </div>
+        </ToneCallout>
+      );
+    }
+
+    case "blockquote":
+      return (
+        <blockquote className="space-y-1.5 border-l-2 border-[var(--tone-border-strong)] pl-3 text-[length:var(--tone-text-sm)] text-[var(--tone-ink-secondary)]">
+          {block.blocks.map((inner, idx) => (
+            <MarkdownBlockView
+              key={`${blockKey}-bq-${idx}`}
+              block={inner}
+              blockKey={`${blockKey}-bq-${idx}`}
+              healTail={healTail && idx === block.blocks.length - 1}
+              locale={resolvedLocale}
+              ctx={ctx}
+              onOpenArtifact={onOpenArtifact}
+            />
+          ))}
+        </blockquote>
+      );
+
+    case "list":
+      return <>{renderListNode(block, ctx, blockKey, healTail)}</>;
+
+    case "table":
+      return (
+        <ToneTable
+          density="compact"
+          wrapperClassName="my-2 rounded-[var(--tone-radius-md)] shadow-none"
+          className="text-[length:var(--tone-text-xs)]"
+        >
+          <ToneTableHeader>
+            <ToneTableRow className="hover:bg-transparent">
+              {block.headers.map((header, hIdx) => (
+                <ToneTableHead
+                  key={`${blockKey}-h-${hIdx}`}
+                  style={{ textAlign: block.alignments[hIdx] ?? "left" }}
+                  className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink)]"
+                >
+                  {renderInline(header, ctx, `${blockKey}-h-${hIdx}`)}
+                </ToneTableHead>
+              ))}
+            </ToneTableRow>
+          </ToneTableHeader>
+          <ToneTableBody>
+            {block.rows.map((row, rIdx) => (
+              <ToneTableRow key={`${blockKey}-r-${rIdx}`}>
+                {block.headers.map((_, cIdx) => (
+                  <ToneTableCell
+                    key={`${blockKey}-r-${rIdx}-c-${cIdx}`}
+                    style={{ textAlign: block.alignments[cIdx] ?? "left" }}
+                    className="text-[length:var(--tone-text-xs)]"
+                  >
+                    {renderInline(
+                      healTail &&
+                        rIdx === block.rows.length - 1 &&
+                        cIdx === block.headers.length - 1
+                        ? healStreamingInline(row[cIdx] ?? "")
+                        : (row[cIdx] ?? ""),
+                      ctx,
+                      `${blockKey}-r-${rIdx}-c-${cIdx}`,
+                    )}
+                  </ToneTableCell>
+                ))}
+              </ToneTableRow>
+            ))}
+          </ToneTableBody>
+        </ToneTable>
+      );
+
+    case "paragraph":
+    default: {
+      const text = healTail ? healStreamingInline(block.text) : block.text;
+      return (
+        <p className="text-[length:var(--tone-text-sm)] leading-[var(--tone-leading-normal)]">
+          {renderMultilineInline(text, ctx, blockKey)}
+        </p>
+      );
+    }
+  }
+});
+
+/**
+ * Splits a streaming markdown document into a stable committed prefix (split on blank-line
+ * boundaries outside fenced code blocks) and an active tail segment so previously finalized
+ * blocks stay memoized during high-frequency SSE token streaming.
+ */
+function splitStreamingSegments(markdown: string): { committed: string; tail: string } {
+  const lines = markdown.replace(/\r\n?/g, "\n").split("\n");
+  let inFence = false;
+  let fenceChar = "";
+  let fenceLen = 0;
+  let inMath = false;
+  let lastSafeSplitLine = -1;
+
+  for (let i = 0; i < lines.length - 1; i += 1) {
+    const raw = lines[i];
+    const trimmed = raw.trim();
+
+    if (!inMath) {
+      if (!inFence) {
+        const openMatch = raw.match(/^\s*(`{3,}|~{3,})([^\s`~]*)\s*$/);
+        if (openMatch) {
+          inFence = true;
+          fenceChar = openMatch[1][0];
+          fenceLen = openMatch[1].length;
+          continue;
+        }
+      } else {
+        const closeRe = new RegExp(`^\\s*${fenceChar}{${fenceLen},}\\s*$`);
+        if (closeRe.test(raw)) {
+          inFence = false;
+          fenceChar = "";
+          fenceLen = 0;
+          continue;
+        }
+      }
+    }
+
+    if (!inFence && trimmed === "$$") {
+      inMath = !inMath;
+      continue;
+    }
+
+    if (!inFence && !inMath && trimmed === "") {
+      lastSafeSplitLine = i;
+    }
+  }
+
+  if (lastSafeSplitLine < 0) {
+    return { committed: "", tail: markdown };
+  }
+  return {
+    committed: lines.slice(0, lastSafeSplitLine).join("\n"),
+    tail: lines.slice(lastSafeSplitLine + 1).join("\n"),
+  };
+}
+
+const CommittedMarkdownBlocks = memo(function CommittedMarkdownBlocks({
+  committed,
+  locale,
+  ctx,
+  onOpenArtifact,
+}: {
+  committed: string;
+  locale?: "zh" | "en";
+  ctx: InlineRenderContext;
+  onOpenArtifact?: (payload: MarkdownArtifactOpenPayload) => void;
+}) {
+  const blocks = useMemo(() => (committed ? parseBlocks(committed, false) : []), [committed]);
+  if (blocks.length === 0) return null;
+  return (
+    <>
+      {blocks.map((block, idx) => (
+        <MarkdownBlockView
+          key={`c-${idx}`}
+          block={block}
+          blockKey={`c-${idx}`}
+          healTail={false}
+          locale={locale}
+          ctx={ctx}
+          onOpenArtifact={onOpenArtifact}
+        />
+      ))}
+    </>
+  );
+});
+
 export const SafeMarkdown = memo(function SafeMarkdown({
   content,
   onNavigateUri,
   locale,
   className,
   compact = false,
+  streaming = false,
+  sources,
+  onCitationClick,
+  onOpenArtifact,
 }: SafeMarkdownProps) {
-  const blocks = useMemo(() => (content ? parseBlocks(content) : []), [content]);
-  if (!content || blocks.length === 0) return null;
+  const sourcesByIndex = useMemo(() => {
+    if (!sources || sources.length === 0) return undefined;
+    const map = new Map<number, ToneCitationSource>();
+    for (const s of sources) {
+      map.set(s.index, s);
+    }
+    return map;
+  }, [sources]);
+
+  const inlineCtx = useMemo<InlineRenderContext>(
+    () => ({
+      onNavigateUri,
+      sourcesByIndex,
+      onCitationClick,
+    }),
+    [onCitationClick, onNavigateUri, sourcesByIndex],
+  );
+
+  const { committed, tail } = useMemo(() => {
+    if (!content) return { committed: "", tail: "" };
+    if (!streaming) return { committed: content, tail: "" };
+    return splitStreamingSegments(content);
+  }, [content, streaming]);
+
+  const tailBlocks = useMemo(() => (tail ? parseBlocks(tail, streaming) : []), [streaming, tail]);
+
+  if (!content) return null;
 
   return (
     <div
@@ -501,175 +1217,25 @@ export const SafeMarkdown = memo(function SafeMarkdown({
         className,
       )}
     >
-      {blocks.map((block, idx) => {
-        const key = `blk-${idx}`;
-        switch (block.type) {
-          case "heading": {
-            const headingClass =
-              block.level === 1
-                ? "mt-3 text-[length:var(--tone-text-base)] font-semibold tracking-[var(--tone-tracking-heading)] text-[var(--tone-ink)] first:mt-0"
-                : block.level === 2
-                  ? "mt-2.5 text-[length:var(--tone-text-sm)] font-semibold tracking-[var(--tone-tracking-heading)] text-[var(--tone-ink)] first:mt-0"
-                  : "mt-2 text-[length:var(--tone-text-sm)] font-medium tracking-[var(--tone-tracking-heading)] text-[var(--tone-ink)] first:mt-0";
-            if (block.level === 1) {
-              return (
-                <h1 key={key} className={headingClass}>
-                  {renderInline(block.text, onNavigateUri, key)}
-                </h1>
-              );
-            }
-            if (block.level === 2) {
-              return (
-                <h2 key={key} className={headingClass}>
-                  {renderInline(block.text, onNavigateUri, key)}
-                </h2>
-              );
-            }
-            if (block.level === 3) {
-              return (
-                <h3 key={key} className={headingClass}>
-                  {renderInline(block.text, onNavigateUri, key)}
-                </h3>
-              );
-            }
-            if (block.level === 4) {
-              return (
-                <h4 key={key} className={headingClass}>
-                  {renderInline(block.text, onNavigateUri, key)}
-                </h4>
-              );
-            }
-            if (block.level === 5) {
-              return (
-                <h5 key={key} className={headingClass}>
-                  {renderInline(block.text, onNavigateUri, key)}
-                </h5>
-              );
-            }
-            return (
-              <h6 key={key} className={headingClass}>
-                {renderInline(block.text, onNavigateUri, key)}
-              </h6>
-            );
-          }
-
-          case "code":
-            return <CodeBlock key={key} lang={block.lang} code={block.code} locale={locale} />;
-
-          case "hr":
-            return <hr key={key} className="my-3 border-0 border-t border-[var(--tone-border)]" />;
-
-          case "blockquote":
-            return (
-              <blockquote
-                key={key}
-                className="border-l-2 border-[var(--tone-border-strong)] pl-3 text-[length:var(--tone-text-sm)] text-[var(--tone-ink-secondary)]"
-              >
-                {renderMultilineInline(block.lines.join("\n"), onNavigateUri, key)}
-              </blockquote>
-            );
-
-          case "list": {
-            const ListTag = block.ordered ? "ol" : "ul";
-            return (
-              <ListTag
-                key={key}
-                className={toneCn(
-                  "space-y-1 pl-5 text-[length:var(--tone-text-sm)]",
-                  block.ordered ? "list-decimal" : "list-disc",
-                )}
-              >
-                {block.items.map((item, itemIdx) => (
-                  <li
-                    key={`${key}-li-${itemIdx}`}
-                    className={toneCn(
-                      item.checked !== undefined && "list-none -ml-4 flex items-start gap-2",
-                    )}
-                  >
-                    {item.checked !== undefined && (
-                      <span
-                        aria-hidden="true"
-                        className={toneCn(
-                          "mt-1 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[var(--tone-radius-sm)] border text-[length:var(--tone-text-xs)]",
-                          item.checked
-                            ? "border-[var(--tone-primary)] bg-[var(--tone-primary)] text-[var(--tone-ink-on-primary)]"
-                            : "border-[var(--tone-border-strong)] bg-[var(--tone-bg-surface)]",
-                        )}
-                      >
-                        {item.checked ? (
-                          <Check
-                            className="h-3 w-3"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                            aria-hidden="true"
-                          />
-                        ) : null}
-                      </span>
-                    )}
-                    <span className="min-w-0 flex-1">
-                      {renderInline(item.text, onNavigateUri, `${key}-li-${itemIdx}`)}
-                    </span>
-                  </li>
-                ))}
-              </ListTag>
-            );
-          }
-
-          case "table":
-            return (
-              <ToneTable
-                key={key}
-                density="compact"
-                wrapperClassName="my-2 rounded-[var(--tone-radius-md)] shadow-none"
-                className="text-[length:var(--tone-text-xs)]"
-              >
-                <ToneTableHeader>
-                  <ToneTableRow className="hover:bg-transparent">
-                    {block.headers.map((header, hIdx) => (
-                      <ToneTableHead
-                        key={`${key}-h-${hIdx}`}
-                        style={{ textAlign: block.alignments[hIdx] ?? "left" }}
-                        className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink)]"
-                      >
-                        {renderInline(header, onNavigateUri, `${key}-h-${hIdx}`)}
-                      </ToneTableHead>
-                    ))}
-                  </ToneTableRow>
-                </ToneTableHeader>
-                <ToneTableBody>
-                  {block.rows.map((row, rIdx) => (
-                    <ToneTableRow key={`${key}-r-${rIdx}`}>
-                      {block.headers.map((_, cIdx) => (
-                        <ToneTableCell
-                          key={`${key}-r-${rIdx}-c-${cIdx}`}
-                          style={{ textAlign: block.alignments[cIdx] ?? "left" }}
-                          className="text-[length:var(--tone-text-xs)]"
-                        >
-                          {renderInline(
-                            row[cIdx] ?? "",
-                            onNavigateUri,
-                            `${key}-r-${rIdx}-c-${cIdx}`,
-                          )}
-                        </ToneTableCell>
-                      ))}
-                    </ToneTableRow>
-                  ))}
-                </ToneTableBody>
-              </ToneTable>
-            );
-
-          case "paragraph":
-          default:
-            return (
-              <p
-                key={key}
-                className="text-[length:var(--tone-text-sm)] leading-[var(--tone-leading-normal)]"
-              >
-                {renderMultilineInline(block.text, onNavigateUri, key)}
-              </p>
-            );
-        }
-      })}
+      {committed && (
+        <CommittedMarkdownBlocks
+          committed={committed}
+          locale={locale}
+          ctx={inlineCtx}
+          onOpenArtifact={onOpenArtifact}
+        />
+      )}
+      {tailBlocks.map((block, idx) => (
+        <MarkdownBlockView
+          key={`t-${idx}`}
+          block={block}
+          blockKey={`t-${idx}`}
+          healTail={streaming && idx === tailBlocks.length - 1}
+          locale={locale}
+          ctx={inlineCtx}
+          onOpenArtifact={onOpenArtifact}
+        />
+      ))}
     </div>
   );
 });

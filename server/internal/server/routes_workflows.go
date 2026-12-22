@@ -124,6 +124,14 @@ type ImportHolidaysOutput struct {
 	}
 }
 
+type PreviewScheduleBodyInput struct {
+	Body workflows.SchedulePreviewInput
+}
+
+type PreviewScheduleOutput struct {
+	Body workflows.SchedulePreviewResult
+}
+
 func normalizeWorkflowTriggerType(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case workflows.TriggerManual, workflows.TriggerSchedule, workflows.TriggerEvent, workflows.TriggerWebhook:
@@ -463,6 +471,44 @@ func registerWorkflowRoutes(api huma.API, deps Dependencies) {
 		out.Body.CountryCode = strings.ToUpper(cc)
 		out.Body.Imported = imported
 		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "preview-workflow-schedule",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/workflows/schedule/preview",
+		Summary:     "Preview upcoming cron schedule execution timestamps with timezone and multi-country holiday awareness",
+		Tags:        []string{"Workflows"},
+	}, func(ctx context.Context, in *PreviewScheduleBodyInput) (*PreviewScheduleOutput, error) {
+		if deps.Workflows == nil {
+			return nil, huma.NewError(http.StatusServiceUnavailable, "workflows module unavailable")
+		}
+		res, err := deps.Workflows.PreviewSchedule(ctx, currentOrgID(ctx), in.Body)
+		if err != nil {
+			return &PreviewScheduleOutput{
+				Body: workflows.SchedulePreviewResult{
+					Valid:           false,
+					CronExpr:        strings.TrimSpace(in.Body.CronExpr),
+					Timezone:        strings.TrimSpace(in.Body.Timezone),
+					HolidayCountry:  strings.TrimSpace(in.Body.HolidayCountry),
+					WorkdaysOnly:    in.Body.WorkdaysOnly,
+					NextRuns:        []string{},
+					Occurrences:     []workflows.SchedulePreviewSlot{},
+					SkippedHolidays: []workflows.HolidayCheckResult{},
+					Error:           err.Error(),
+				},
+			}, nil
+		}
+		if res.NextRuns == nil {
+			res.NextRuns = []string{}
+		}
+		if res.Occurrences == nil {
+			res.Occurrences = []workflows.SchedulePreviewSlot{}
+		}
+		if res.SkippedHolidays == nil {
+			res.SkippedHolidays = []workflows.HolidayCheckResult{}
+		}
+		return &PreviewScheduleOutput{Body: res}, nil
 	})
 }
 
