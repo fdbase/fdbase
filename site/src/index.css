@@ -4,71 +4,148 @@
 @import "@ibm/plex-mono/css/ibm-plex-mono-default.min.css";
 @import "tailwindcss";
 
+/* ==========================================================================
+   Tone UI v1.3 (TN-BRAND-111) — FDBase Flagship Semantic Token Layer
+   90% Pure Neutral Canvas · 9% Monochrome Ink Ladder · <=1% FDBase Cobalt
+   ========================================================================== */
+
 :root {
+  /* Surfaces (Light — crisp pure paper & warm hairline recess) */
   --tone-bg: #ffffff;
   --tone-bg-surface: #ffffff;
   --tone-bg-subtle: #fafafa;
-  --tone-bg-stage: #f4f4f5;
-  --tone-bg-hover: rgba(9, 9, 11, 0.04);
+  --tone-bg-stage: #f4f4f6;
+  --tone-bg-hover: rgba(9, 9, 11, 0.045);
+  --tone-bg-active: rgba(9, 9, 11, 0.075);
+
+  /* 4-Tier WCAG/APCA Ink Ladder */
   --tone-ink: #09090b;
   --tone-ink-secondary: #323236;
   --tone-ink-muted: #505056;
+  --tone-ink-faint: #64646b;
+
+  /* Borders & Architectural Rails */
   --tone-border: #e8e8eb;
   --tone-border-strong: #d4d4d8;
-  --tone-rail: rgba(9, 9, 11, 0.065);
+  --tone-border-control: #8c8c91;
+  --tone-rail: rgba(9, 9, 11, 0.07);
+  --tone-rivet: rgba(9, 9, 11, 0.22);
+  --tone-dot-grid: rgba(9, 9, 11, 0.075);
+
+  /* Monochrome Primary CTA */
   --tone-primary: #09090b;
   --tone-primary-hover: #27272a;
   --tone-ink-on-primary: #ffffff;
+
+  /* <=1% Functional Accent: FDBase Cobalt (AA calibrated) */
   --tone-accent: #006fca;
   --tone-accent-hover: #005eb0;
+  --tone-accent-ink: #005eb0;
   --tone-accent-soft: #f2f6fb;
   --tone-accent-border: #d7e4f2;
-  --tone-success: #1a7e64;
-  --tone-header-glass: rgba(255, 255, 255, 0.84);
-  --tone-shadow-card: 0 1px 2px rgba(9, 9, 11, 0.04), 0 0 0 1px var(--tone-border);
+  --tone-ink-on-accent: #ffffff;
+
+  /* Semantic Status */
+  --tone-success: #157359;
+  --tone-success-soft: #eef7f4;
+  --tone-danger: #ce2d32;
+
+  /* Overlays & Media-Only Glass */
+  --tone-header-bg: rgba(255, 255, 255, 0.88);
+  --tone-scrim: rgba(9, 9, 11, 0.72);
+  --tone-glass-media-bg: rgba(255, 255, 255, 0.78);
+  --tone-glass-media-border: rgba(9, 9, 11, 0.14);
+  --tone-glass-media-ink: #09090b;
+  --tone-glass-media-shadow: 0 6px 20px -4px rgba(9, 9, 11, 0.14), 0 1px 2px rgba(9, 9, 11, 0.08);
+
+  /* Elevation */
+  --tone-shadow-xs: 0 1px 2px rgba(9, 9, 11, 0.04);
+  --tone-shadow-sm: 0 1px 2px rgba(9, 9, 11, 0.04), 0 4px 12px -4px rgba(9, 9, 11, 0.06);
+  --tone-shadow-lg: 0 2px 6px -2px rgba(9, 9, 11, 0.05), 0 20px 50px -16px rgba(9, 9, 11, 0.12);
+  --tone-shadow-focus: 0 0 0 2px var(--tone-bg), 0 0 0 4px var(--tone-accent);
   --tone-specular-top: none;
+
+  /* Concentric Geometry (Apple G2 Squircle) */
   --tone-radius-sm: 6px;
   --tone-radius-md: 10px;
   --tone-radius-lg: 16px;
+  --tone-radius-xl: 22px;
   --tone-radius-pill: 9999px;
-  --tone-font-display: "Instrument Sans Variable", "InterVariable", "MiSans VF", -apple-system, BlinkMacSystemFont, sans-serif;
+
+  /* Motion Tokens (<=250ms, faster exits) */
+  --tone-dur-micro: 110ms;
+  --tone-dur-control: 160ms;
+  --tone-dur-surface: 220ms;
+  --tone-dur-exit: 120ms;
+  --tone-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --tone-ease-exit: cubic-bezier(0.4, 0, 1, 1);
+  --tone-ease-dialog: cubic-bezier(0.16, 1, 0.3, 1);
+
+  /* Typography */
+  --tone-font-display: "Instrument Sans Variable", "InterVariable", "MiSans VF", -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
   --tone-font-sans: "InterVariable", "MiSans VF", -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
   --tone-font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 .dark {
+  /* Monotonic Dark Elevation (#0a0a0b -> #121213 -> #171719 -> #1e1e22) */
   --tone-bg: #0a0a0b;
   --tone-bg-surface: #171719;
   --tone-bg-subtle: #121213;
   --tone-bg-stage: #141416;
   --tone-bg-hover: rgba(250, 250, 250, 0.06);
+  --tone-bg-active: rgba(250, 250, 250, 0.1);
+
   --tone-ink: #fafafa;
   --tone-ink-secondary: #d4d4d8;
   --tone-ink-muted: #b4b4ba;
+  --tone-ink-faint: #94949b;
+
   --tone-border: #262629;
   --tone-border-strong: #36363b;
+  --tone-border-control: #6d6d73;
   --tone-rail: rgba(250, 250, 250, 0.075);
+  --tone-rivet: rgba(250, 250, 250, 0.24);
+  --tone-dot-grid: rgba(250, 250, 250, 0.08);
+
   --tone-primary: #fafafa;
   --tone-primary-hover: #e4e4e7;
-  --tone-ink-on-primary: #09090b;
+  --tone-ink-on-primary: #0a0a0b;
+
   --tone-accent: #0068c0;
   --tone-accent-hover: #147cd4;
-  --tone-accent-soft: rgba(0, 104, 192, 0.14);
-  --tone-accent-border: rgba(112, 184, 255, 0.24);
-  --tone-success: #34a889;
-  --tone-header-glass: rgba(10, 10, 11, 0.82);
-  --tone-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35), 0 0 0 1px var(--tone-border);
-  --tone-specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --tone-accent-ink: #70b8ff;
+  --tone-accent-soft: rgba(0, 104, 192, 0.16);
+  --tone-accent-border: rgba(112, 184, 255, 0.28);
+  --tone-ink-on-accent: #ffffff;
+
+  --tone-success: #34b895;
+  --tone-success-soft: rgba(52, 184, 149, 0.14);
+  --tone-danger: #e2585d;
+
+  --tone-header-bg: rgba(10, 10, 11, 0.86);
+  --tone-scrim: rgba(0, 0, 0, 0.82);
+  --tone-glass-media-bg: rgba(18, 18, 20, 0.76);
+  --tone-glass-media-border: rgba(255, 255, 255, 0.2);
+  --tone-glass-media-ink: #fafafa;
+  --tone-glass-media-shadow: 0 8px 24px -4px rgba(0, 0, 0, 0.48), 0 1px 3px rgba(0, 0, 0, 0.28);
+
+  --tone-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.32);
+  --tone-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35), 0 6px 16px -4px rgba(0, 0, 0, 0.4);
+  --tone-shadow-lg: 0 2px 8px -2px rgba(0, 0, 0, 0.5), 0 28px 64px -18px rgba(0, 0, 0, 0.72);
+  --tone-specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.065);
 }
 
 @layer base {
   html {
     scroll-behavior: smooth;
+    scroll-padding-top: 4.5rem;
     background-color: var(--tone-bg);
     color: var(--tone-ink);
     font-family: var(--tone-font-sans);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
   }
 
   body {
@@ -77,7 +154,7 @@
     background-color: var(--tone-bg);
     color: var(--tone-ink);
     font-size: 15px;
-    line-height: 1.6;
+    line-height: 1.65;
   }
 
   h1,
@@ -85,20 +162,40 @@
   h3,
   h4 {
     font-family: var(--tone-font-display);
-    letter-spacing: -0.025em;
+    letter-spacing: -0.024em;
+    text-wrap: balance;
+  }
+
+  html:lang(zh) h1,
+  html:lang(zh) h2,
+  html:lang(zh) h3,
+  html:lang(zh) h4 {
+    letter-spacing: -0.01em;
   }
 
   code,
-  pre {
+  pre,
+  kbd {
     font-family: var(--tone-font-mono);
   }
 }
 
-.tone-focus:focus-visible {
-  outline: 2px solid var(--tone-accent);
-  outline-offset: 2px;
+/* Atomic theme-switch shield: prevents cross-element transition tearing */
+.tone-theme-switching,
+.tone-theme-switching *,
+.tone-theme-switching *::before,
+.tone-theme-switching *::after {
+  transition: none !important;
 }
 
+/* Double-ring accessible focus */
+.tone-focus:focus-visible {
+  outline: 2px solid transparent;
+  outline-offset: 2px;
+  box-shadow: var(--tone-shadow-focus);
+}
+
+/* Crisp opaque surface card */
 .tone-card {
   background-color: var(--tone-bg-surface);
   border: 1px solid var(--tone-border);
@@ -106,16 +203,172 @@
   box-shadow: var(--tone-specular-top);
 }
 
+/* Architectural hairline divider */
 .tone-hairline-x {
   border-bottom: 1px solid var(--tone-border);
 }
 
+/* Subtle monochrome architectural dot-grid for product stage backdrop */
+.tone-stage-backdrop {
+  background-color: var(--tone-bg-subtle);
+  background-image: radial-gradient(circle, var(--tone-dot-grid) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+/* Product window shell with elevated neutral shadow & specular top edge */
+.tone-window-shell {
+  background-color: var(--tone-bg-surface);
+  border: 1px solid var(--tone-border-strong);
+  border-radius: var(--tone-radius-lg);
+  box-shadow: var(--tone-specular-top), var(--tone-shadow-lg);
+}
+
+/* Sticky top navigation bar (crisp high-clarity surface) */
+.tone-header-bar {
+  background-color: var(--tone-header-bg);
+  backdrop-filter: blur(16px) saturate(150%);
+  -webkit-backdrop-filter: blur(16px) saturate(150%);
+}
+
+/* Frosted glass strictly for small controls floating directly over screenshots (P0-04) */
+.tone-glass-media {
+  background-color: var(--tone-glass-media-bg);
+  color: var(--tone-glass-media-ink);
+  border: 1px solid var(--tone-glass-media-border);
+  box-shadow: var(--tone-glass-media-shadow);
+  backdrop-filter: blur(16px) saturate(140%);
+  -webkit-backdrop-filter: blur(16px) saturate(140%);
+}
+
+/* Tabular numerals for metrics & counters */
 .tone-tabular {
   font-variant-numeric: tabular-nums;
 }
 
-.tone-header-glass {
-  background-color: var(--tone-header-glass);
-  backdrop-filter: blur(14px) saturate(160%);
-  -webkit-backdrop-filter: blur(14px) saturate(160%);
+/* Hide horizontal scrollbar on tab rails */
+.tone-no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.tone-no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Hover-only overlays remain visible on touch devices */
+.tone-hover-reveal {
+  opacity: 0;
+  transition: opacity var(--tone-dur-control) var(--tone-ease-out);
+}
+.group:hover .tone-hover-reveal,
+.group:focus-within .tone-hover-reveal {
+  opacity: 1;
+}
+@media (hover: none), (pointer: coarse) {
+  .tone-hover-reveal {
+    opacity: 1;
+  }
+}
+
+/* Tactile press feedback (<=250ms, GPU-only transform) */
+.tone-pressable {
+  transition:
+    background-color var(--tone-dur-control) var(--tone-ease-out),
+    border-color var(--tone-dur-control) var(--tone-ease-out),
+    color var(--tone-dur-control) var(--tone-ease-out),
+    transform var(--tone-dur-micro) var(--tone-ease-out);
+}
+.tone-pressable:active {
+  transform: scale(0.985);
+}
+
+/* Stage image crossfade */
+@keyframes toneStageEnter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.tone-stage-enter {
+  animation: toneStageEnter 180ms var(--tone-ease-out) both;
+}
+
+/* Lightbox dialog entrance */
+@keyframes toneDialogEnter {
+  from {
+    opacity: 0;
+    transform: scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+.tone-dialog-enter {
+  animation: toneDialogEnter 180ms var(--tone-ease-dialog) both;
+}
+
+/* Subtle SVG architecture signal dash */
+@keyframes toneSignalFlow {
+  to {
+    stroke-dashoffset: -24;
+  }
+}
+.tone-signal-dash {
+  stroke-dasharray: 4 8;
+  animation: toneSignalFlow 1.8s linear infinite;
+}
+
+/* Coarse pointer touch target minimum 44px */
+@media (pointer: coarse) {
+  .tone-touch-target {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
+
+/* 5-Layer Accessibility Resilience */
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .tone-stage-enter,
+  .tone-dialog-enter,
+  .tone-signal-dash {
+    animation: none;
+  }
+  .tone-pressable,
+  .tone-hover-reveal {
+    transition-duration: 0.01ms;
+  }
+  .tone-pressable:active {
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .tone-header-bar {
+    background-color: var(--tone-bg);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+  .tone-glass-media {
+    background-color: var(--tone-bg-surface);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --tone-border: #b8b8c0;
+    --tone-border-strong: #6e6e77;
+  }
+  .dark {
+    --tone-border: #484850;
+    --tone-border-strong: #858590;
+  }
 }
