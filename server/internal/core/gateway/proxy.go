@@ -252,11 +252,11 @@ func (h *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if suffix == "/responses" || strings.HasPrefix(suffix, "/responses/") {
 			proto = ProtocolOpenAIResponses
 		}
-		h.serveProtocol(w, r, proto, suffix)
+		h.serveProtocolChecked(w, r, proto, suffix, true)
 	case path == AnthropicGatewayPrefix || strings.HasPrefix(path, AnthropicGatewayPrefix+"/"):
-		h.serveProtocol(w, r, ProtocolAnthropic, strings.TrimPrefix(path, AnthropicGatewayPrefix))
+		h.serveProtocolChecked(w, r, ProtocolAnthropic, strings.TrimPrefix(path, AnthropicGatewayPrefix), true)
 	case path == GeminiGatewayPrefix || strings.HasPrefix(path, GeminiGatewayPrefix+"/"):
-		h.serveProtocol(w, r, ProtocolGemini, strings.TrimPrefix(path, GeminiGatewayPrefix))
+		h.serveProtocolChecked(w, r, ProtocolGemini, strings.TrimPrefix(path, GeminiGatewayPrefix), true)
 	default:
 		writeProxyError(w, http.StatusNotFound, "not_found_error", "unknown_gateway_route", "unknown gateway route")
 	}
@@ -266,27 +266,47 @@ func hasUnsafeProxyPath(r *http.Request) bool {
 	if r == nil || r.URL == nil {
 		return true
 	}
-	candidates := []string{r.URL.Path, r.URL.RawPath}
+	if isUnsafePathString(r.URL.Path) || isUnsafePathString(r.URL.RawPath) {
+		return true
+	}
 	if r.RequestURI != "" {
 		rawReqPath := r.RequestURI
 		if q := strings.IndexByte(rawReqPath, '?'); q >= 0 {
 			rawReqPath = rawReqPath[:q]
 		}
-		candidates = append(candidates, rawReqPath)
-	}
-	for _, p := range candidates {
-		if p == "" {
-			continue
-		}
-		lower := strings.ToLower(p)
-		if strings.Contains(lower, "..") ||
-			strings.Contains(lower, "%2e") ||
-			strings.Contains(lower, "%2f") ||
-			strings.Contains(lower, "%5c") ||
-			strings.Contains(lower, "\\") ||
-			strings.Contains(lower, "//") ||
-			strings.ContainsRune(p, '\x00') {
+		if isUnsafePathString(rawReqPath) {
 			return true
+		}
+	}
+	return false
+}
+
+// isUnsafePathString scans p in a single zero-allocation pass for NUL, backslash,
+// path traversal (".."), double slash ("//"), and percent-encoded variants (%2e, %2f, %5c).
+func isUnsafePathString(p string) bool {
+	n := len(p)
+	for i := 0; i < n; i++ {
+		switch p[i] {
+		case 0, '\\':
+			return true
+		case '.':
+			if i+1 < n && p[i+1] == '.' {
+				return true
+			}
+		case '/':
+			if i+1 < n && p[i+1] == '/' {
+				return true
+			}
+		case '%':
+			if i+2 < n {
+				h1, h2 := p[i+1], p[i+2]
+				if h1 == '2' && (h2 == 'e' || h2 == 'E' || h2 == 'f' || h2 == 'F') {
+					return true
+				}
+				if h1 == '5' && (h2 == 'c' || h2 == 'C') {
+					return true
+				}
+			}
 		}
 	}
 	return false
@@ -338,10 +358,14 @@ func isValidGeminiInferenceSuffix(suffix string) bool {
 }
 
 func (h *ProxyHandler) serveProtocol(w http.ResponseWriter, r *http.Request, clientProtocol, suffix string) {
+	h.serveProtocolChecked(w, r, clientProtocol, suffix, false)
+}
+
+func (h *ProxyHandler) serveProtocolChecked(w http.ResponseWriter, r *http.Request, clientProtocol, suffix string, pathChecked bool) {
 	start := time.Now()
 
 	// 0. Strict (method, path) inference allowlist & traversal defense before touching backend/upstreams.
-	if hasUnsafeProxyPath(r) || !isAllowedGatewayRoute(clientProtocol, r.Method, suffix) {
+	if (!pathChecked && hasUnsafeProxyPath(r)) || !isAllowedGatewayRoute(clientProtocol, r.Method, suffix) {
 		writeProxyError(w, http.StatusForbidden, "permission_error", "forbidden_gateway_route", "disallowed gateway method or route")
 		return
 	}
@@ -718,7 +742,8 @@ func (h *ProxyHandler) streamCommittedResponse(
 			default:
 				// Fallback passthrough for unsupported streaming translation modes.
 				tracker := newUsageTracker(targetProtocol, true)
-				buf := make([]byte, 4096)
+				bufPtr := proxyStreamBufPool.Get().(*[]byte)
+				buf := *bufPtr
 				for {
 					n, readErr := resp.Body.Read(buf)
 					if n > 0 {
@@ -732,6 +757,7 @@ func (h *ProxyHandler) streamCommittedResponse(
 						break
 					}
 				}
+				proxyStreamBufPool.Put(bufPtr)
 				tracker.Finish()
 				metrics = tracker.Metrics()
 			}
@@ -814,7 +840,9 @@ func (h *ProxyHandler) streamCommittedResponse(
 
 	tracker := newUsageTracker(targetProtocol, isSSE)
 	piiRestorer := newStreamingPIIRestorer(restoreMap)
-	buf := make([]byte, 4096)
+	bufPtr := proxyStreamBufPool.Get().(*[]byte)
+	defer proxyStreamBufPool.Put(bufPtr)
+	buf := *bufPtr
 	aborted := false
 	writeFailed := false
 
@@ -978,25 +1006,54 @@ func extractRunToken(r *http.Request) string {
 	return ""
 }
 
-var hopByHopHeaders = map[string]struct{}{
-	"connection":          {},
-	"keep-alive":          {},
-	"proxy-authenticate":  {},
-	"proxy-authorization": {},
-	"te":                  {},
-	"trailer":             {},
-	"transfer-encoding":   {},
-	"upgrade":             {},
+var proxyStreamBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 4096)
+		return &b
+	},
+}
+
+func isHopByHopHeader(k string) bool {
+	switch len(k) {
+	case 2:
+		return strings.EqualFold(k, "te")
+	case 7:
+		return strings.EqualFold(k, "trailer") || strings.EqualFold(k, "upgrade")
+	case 10:
+		return strings.EqualFold(k, "connection") || strings.EqualFold(k, "keep-alive")
+	case 17:
+		return strings.EqualFold(k, "transfer-encoding")
+	case 18:
+		return strings.EqualFold(k, "proxy-authenticate")
+	case 19:
+		return strings.EqualFold(k, "proxy-authorization")
+	default:
+		return false
+	}
+}
+
+func isStrippedRequestHeader(k string) bool {
+	switch len(k) {
+	case 4:
+		return strings.EqualFold(k, "host")
+	case 6:
+		return strings.EqualFold(k, "cookie")
+	case 9:
+		return strings.EqualFold(k, "x-api-key")
+	case 13:
+		return strings.EqualFold(k, "authorization")
+	case 14:
+		return strings.EqualFold(k, "content-length") || strings.EqualFold(k, "x-goog-api-key")
+	case 15:
+		return strings.EqualFold(k, "accept-encoding")
+	default:
+		return false
+	}
 }
 
 func copySafeRequestHeaders(dst, src http.Header) {
 	for k, vals := range src {
-		lk := strings.ToLower(k)
-		if _, hop := hopByHopHeaders[lk]; hop {
-			continue
-		}
-		switch lk {
-		case "host", "content-length", "accept-encoding", "authorization", "x-api-key", "x-goog-api-key", "cookie":
+		if isHopByHopHeader(k) || isStrippedRequestHeader(k) {
 			continue
 		}
 		for _, v := range vals {
@@ -1007,8 +1064,7 @@ func copySafeRequestHeaders(dst, src http.Header) {
 
 func copySafeResponseHeaders(dst, src http.Header) {
 	for k, vals := range src {
-		lk := strings.ToLower(k)
-		if _, hop := hopByHopHeaders[lk]; hop {
+		if isHopByHopHeader(k) {
 			continue
 		}
 		for _, v := range vals {
@@ -1035,7 +1091,13 @@ func writeProxyError(w http.ResponseWriter, status int, errType, code, msg strin
 // parseComputeNodeTarget parses `compute-node://<slug>/<engine>[/optional-base-path]`
 // (or `node://<slug>/<engine>[/optional-base-path]`) provider URLs.
 func parseComputeNodeTarget(raw string) (nodeSlug, engine, basePath string, ok bool) {
-	u, err := url.Parse(strings.TrimSuffix(strings.TrimSpace(raw), "#"))
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) < 7 ||
+		!((len(trimmed) >= 15 && strings.EqualFold(trimmed[:15], "compute-node://")) ||
+			strings.EqualFold(trimmed[:7], "node://")) {
+		return "", "", "", false
+	}
+	u, err := url.Parse(strings.TrimSuffix(trimmed, "#"))
 	if err != nil {
 		return "", "", "", false
 	}

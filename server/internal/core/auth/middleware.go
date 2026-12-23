@@ -72,19 +72,29 @@ func IsRequestSecure(r *http.Request, trustedProxies ...string) bool {
 	if !IsTrustedProxyRequest(r, trustedProxies) {
 		return false
 	}
+	return isForwardedHTTPS(r)
+}
+
+func isForwardedHTTPS(r *http.Request) bool {
 	xfp := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto"))
-	if xfp != "" {
-		first := strings.TrimSpace(strings.Split(xfp, ",")[0])
-		if strings.EqualFold(first, "https") {
-			return true
-		}
+	if xfp == "" {
+		return false
 	}
-	return false
+	if first, _, ok := strings.Cut(xfp, ","); ok {
+		xfp = strings.TrimSpace(first)
+	}
+	return strings.EqualFold(xfp, "https")
 }
 
 // IsStateChangingMethod returns true for HTTP methods that mutate state and require
 // same-origin CSRF protection when authenticated via browser cookies.
 func IsStateChangingMethod(method string) bool {
+	switch method {
+	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		return true
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return false
+	}
 	switch strings.ToUpper(method) {
 	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
 		return true
@@ -93,9 +103,38 @@ func IsStateChangingMethod(method string) bool {
 	}
 }
 
+type parsedPublicOrigin struct {
+	valid  bool
+	scheme string
+	host   string
+}
+
+func parsePublicOrigin(publicURL string) parsedPublicOrigin {
+	pub := strings.TrimSpace(publicURL)
+	if pub == "" {
+		return parsedPublicOrigin{}
+	}
+	pubURL, err := url.Parse(pub)
+	if err != nil || pubURL.Host == "" || (pubURL.Scheme != "http" && pubURL.Scheme != "https") {
+		return parsedPublicOrigin{}
+	}
+	pubScheme := strings.ToLower(pubURL.Scheme)
+	return parsedPublicOrigin{
+		valid:  true,
+		scheme: pubScheme,
+		host:   normalizeOriginHost(pubScheme, pubURL.Host),
+	}
+}
+
 // VerifySameOriginCSRF checks that a state-changing request carries an Origin or Referer
 // matching either the request Host (with effective scheme) or the configured publicURL.
 func VerifySameOriginCSRF(r *http.Request, publicURL string, trustedProxies ...string) error {
+	pub := parsePublicOrigin(publicURL)
+	proxies := newTrustedProxyMatcher(trustedProxies)
+	return verifySameOriginCSRFCompiled(r, pub, &proxies)
+}
+
+func verifySameOriginCSRFCompiled(r *http.Request, pub parsedPublicOrigin, proxies *trustedProxyMatcher) error {
 	if r == nil || !IsStateChangingMethod(r.Method) {
 		return nil
 	}
@@ -124,7 +163,7 @@ func VerifySameOriginCSRF(r *http.Request, publicURL string, trustedProxies ...s
 	// Match 1: request's own effective scheme + Host.
 	if reqHost := strings.TrimSpace(r.Host); reqHost != "" {
 		reqScheme := "http"
-		if IsRequestSecure(r, trustedProxies...) {
+		if r.TLS != nil || (proxies.isTrustedRequest(r) && isForwardedHTTPS(r)) {
 			reqScheme = "https"
 		}
 		if candScheme == reqScheme && candHost == normalizeOriginHost(reqScheme, reqHost) {
@@ -133,13 +172,8 @@ func VerifySameOriginCSRF(r *http.Request, publicURL string, trustedProxies ...s
 	}
 
 	// Match 2: configured FDBASE_PUBLIC_URL origin.
-	if pub := strings.TrimSpace(publicURL); pub != "" {
-		if pubURL, err := url.Parse(pub); err == nil && pubURL.Host != "" && (pubURL.Scheme == "http" || pubURL.Scheme == "https") {
-			pubScheme := strings.ToLower(pubURL.Scheme)
-			if candScheme == pubScheme && candHost == normalizeOriginHost(pubScheme, pubURL.Host) {
-				return nil
-			}
-		}
+	if pub.valid && candScheme == pub.scheme && candHost == pub.host {
+		return nil
 	}
 
 	return ErrCSRFMismatch
@@ -167,9 +201,11 @@ func IsMustChangePasswordAllowedPath(path string) bool {
 // When principal.User.MustChangePassword is true, all /api/v1/* endpoints except the password
 // change allowlist are rejected with HTTP 403 (error: "password_change_required").
 func RequireAuth(svc *Service, publicURL string, trustedProxies ...string) func(http.Handler) http.Handler {
+	pub := parsePublicOrigin(publicURL)
+	proxies := newTrustedProxyMatcher(trustedProxies)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			principal, statusCode, errCode, errMsg := authenticateRequest(svc, r, publicURL, trustedProxies)
+			principal, statusCode, errCode, errMsg := authenticateRequest(svc, r, pub, &proxies)
 			if statusCode != 0 {
 				writeAuthError(w, statusCode, errCode, errMsg)
 				return
@@ -190,13 +226,15 @@ func RequireAuth(svc *Service, publicURL string, trustedProxies ...string) func(
 // Invalid bearer tokens, failing CSRF checks, insufficient PAT scopes, or users with
 // must_change_password=true still return 401/403.
 func OptionalAuth(svc *Service, publicURL string, trustedProxies ...string) func(http.Handler) http.Handler {
+	pub := parsePublicOrigin(publicURL)
+	proxies := newTrustedProxyMatcher(trustedProxies)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if svc == nil || !hasAuthCredential(r) {
 				next.ServeHTTP(w, r)
 				return
 			}
-			principal, statusCode, errCode, errMsg := authenticateRequest(svc, r, publicURL, trustedProxies)
+			principal, statusCode, errCode, errMsg := authenticateRequest(svc, r, pub, &proxies)
 			if statusCode != 0 {
 				writeAuthError(w, statusCode, errCode, errMsg)
 				return
@@ -265,7 +303,12 @@ func checkBearerTokenScope(p Principal, r *http.Request) bool {
 		return true
 	}
 	path := r.URL.Path
-	method := strings.ToUpper(r.Method)
+	method := r.Method
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions:
+	default:
+		method = strings.ToUpper(method)
+	}
 
 	// Self-inspection & self-revocation are always permitted for any valid Bearer token.
 	if (method == http.MethodGet || method == http.MethodHead) && path == "/api/v1/auth/me" {
@@ -275,40 +318,59 @@ func checkBearerTokenScope(p Principal, r *http.Request) bool {
 		return true
 	}
 
+	isDesktop := p.IsDesktopToken()
+
 	// Minting Web Session Tickets via Bearer strictly requires a scoped fdb_dt_ Desktop Bearer Token.
 	if path == "/api/v1/auth/web-ticket" {
-		return p.IsDesktopToken() && p.HasScope("desktop")
+		return isDesktop && p.HasScope("desktop")
 	}
 
-	// Wildcard or legacy unscoped PATs retain general API access
+	// Legacy unscoped PATs retain general API access
 	// (still blocked from /web-ticket above and all RequireSessionCookie guards).
-	if p.HasScope("*") || len(p.Scopes) == 0 {
+	if len(p.Scopes) == 0 {
 		return true
 	}
 
+	// Single pass over p.Scopes to avoid repeated linear scans.
+	var hasRead, hasWrite, hasCLI, hasMCP, hasDesktop, hasSuffixRead bool
+	for _, s := range p.Scopes {
+		switch s {
+		case "*":
+			return true
+		case "read":
+			hasRead = true
+		case "write":
+			hasWrite = true
+		case "cli":
+			hasCLI = true
+		case "mcp":
+			hasMCP = true
+		case "desktop":
+			hasDesktop = true
+		default:
+			if strings.HasSuffix(strings.TrimSpace(s), ":read") {
+				hasSuffixRead = true
+			}
+		}
+	}
+
+	desktopOK := isDesktop && hasDesktop
+
 	// MCP endpoints require "mcp", "cli", or a scoped desktop token.
 	if path == "/api/v1/mcp" || strings.HasPrefix(path, "/api/v1/mcp/") {
-		return p.HasScope("mcp") || p.HasScope("cli") || (p.IsDesktopToken() && p.HasScope("desktop"))
+		return hasMCP || hasCLI || desktopOK
 	}
 
 	// Safe read-only methods (GET, HEAD, OPTIONS).
 	if !IsStateChangingMethod(method) {
-		if p.HasScope("read") || p.HasScope("write") || p.HasScope("cli") || (p.IsDesktopToken() && p.HasScope("desktop")) {
-			return true
-		}
-		for _, s := range p.Scopes {
-			if strings.HasSuffix(strings.TrimSpace(s), ":read") {
-				return true
-			}
-		}
-		return false
+		return hasRead || hasWrite || hasCLI || desktopOK || hasSuffixRead
 	}
 
 	// State-changing methods (POST, PUT, PATCH, DELETE) require write, cli, or scoped desktop token.
-	return p.HasScope("write") || p.HasScope("cli") || (p.IsDesktopToken() && p.HasScope("desktop"))
+	return hasWrite || hasCLI || desktopOK
 }
 
-func authenticateRequest(svc *Service, r *http.Request, publicURL string, trustedProxies []string) (Principal, int, string, string) {
+func authenticateRequest(svc *Service, r *http.Request, pub parsedPublicOrigin, proxies *trustedProxyMatcher) (Principal, int, string, string) {
 	if svc == nil {
 		return Principal{}, http.StatusUnauthorized, "unauthorized", "authentication service unavailable"
 	}
@@ -335,7 +397,7 @@ func authenticateRequest(svc *Service, r *http.Request, publicURL string, truste
 	}
 
 	if IsStateChangingMethod(r.Method) {
-		if csrfErr := VerifySameOriginCSRF(r, publicURL, trustedProxies...); csrfErr != nil {
+		if csrfErr := verifySameOriginCSRFCompiled(r, pub, proxies); csrfErr != nil {
 			return Principal{}, http.StatusForbidden, "csrf_forbidden", "cross-origin state-changing request rejected"
 		}
 	}
@@ -366,11 +428,16 @@ func normalizeOriginHost(scheme, hostport string) string {
 	return host + ":" + port
 }
 
+type authErrorBody struct {
+	Error  string `json:"error"`
+	Detail string `json:"detail"`
+}
+
 func writeAuthError(w http.ResponseWriter, status int, code, detail string) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]string{
-		"error":  code,
-		"detail": detail,
+	_ = json.NewEncoder(w).Encode(authErrorBody{
+		Error:  code,
+		Detail: detail,
 	})
 }

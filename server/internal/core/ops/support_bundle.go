@@ -58,25 +58,97 @@ func RedactSensitiveText(s string) string {
 	if s == "" {
 		return s
 	}
-	out := rePrivateKeyBlock.ReplaceAllString(s, "[REDACTED_PRIVATE_KEY]")
-	out = reConnURI.ReplaceAllString(out, "$1://[REDACTED_DSN]")
-	out = reHTTPUserInfo.ReplaceAllString(out, "$1[REDACTED_CREDENTIALS]@")
-	out = reEnvSecretAssign.ReplaceAllString(out, "$1$2[REDACTED]")
-	out = reEncCiphertext.ReplaceAllString(out, "[REDACTED_CIPHERTEXT]")
-	out = reSKAPIKey.ReplaceAllString(out, "[REDACTED_API_KEY]")
-	out = reFDBToken.ReplaceAllString(out, "[REDACTED_FDBASE_TOKEN]")
-	out = reGitHubToken.ReplaceAllString(out, "[REDACTED_TOKEN]")
-	out = reGoogleAPIKey.ReplaceAllString(out, "[REDACTED_API_KEY]")
-	out = reSlackToken.ReplaceAllString(out, "[REDACTED_TOKEN]")
-	out = reBearerToken.ReplaceAllString(out, "$1 [REDACTED]")
-	out = reBasicAuth.ReplaceAllString(out, "$1 [REDACTED]")
-	out = reArgon2Hash.ReplaceAllString(out, "[REDACTED_HASH]")
-	out = reBcryptHash.ReplaceAllString(out, "[REDACTED_HASH]")
-	out = reJWT.ReplaceAllString(out, "[REDACTED_JWT]")
-	out = reJSONSecretObj.ReplaceAllString(out, `${1}"[REDACTED]"`)
-	out = reJSONSecretField.ReplaceAllString(out, `${1}"[REDACTED]"`)
-	out = reEscJSONSecret.ReplaceAllString(out, `${1}\"[REDACTED]\"`)
+	out := s
+	if strings.Contains(out, "-----BEGIN ") {
+		out = rePrivateKeyBlock.ReplaceAllString(out, "[REDACTED_PRIVATE_KEY]")
+	}
+	if strings.Contains(out, "://") {
+		out = reConnURI.ReplaceAllString(out, "$1://[REDACTED_DSN]")
+		if strings.IndexByte(out, '@') >= 0 {
+			out = reHTTPUserInfo.ReplaceAllString(out, "$1[REDACTED_CREDENTIALS]@")
+		}
+	}
+	if strings.IndexByte(out, '=') >= 0 || strings.IndexByte(out, ':') >= 0 {
+		out = reEnvSecretAssign.ReplaceAllString(out, "$1$2[REDACTED]")
+	}
+	if strings.Contains(out, "enc:v1:") {
+		out = reEncCiphertext.ReplaceAllString(out, "[REDACTED_CIPHERTEXT]")
+	}
+	if strings.Contains(out, "sk-") {
+		out = reSKAPIKey.ReplaceAllString(out, "[REDACTED_API_KEY]")
+	}
+	if strings.Contains(out, "fdb_") {
+		out = reFDBToken.ReplaceAllString(out, "[REDACTED_FDBASE_TOKEN]")
+	}
+	if strings.IndexByte(out, '_') >= 0 && (strings.Contains(out, "gh") || strings.Contains(out, "github_pat_")) {
+		out = reGitHubToken.ReplaceAllString(out, "[REDACTED_TOKEN]")
+	}
+	if strings.Contains(out, "AIza") {
+		out = reGoogleAPIKey.ReplaceAllString(out, "[REDACTED_API_KEY]")
+	}
+	if strings.Contains(out, "xox") {
+		out = reSlackToken.ReplaceAllString(out, "[REDACTED_TOKEN]")
+	}
+	if containsASCIIFold(out, "bearer") {
+		out = reBearerToken.ReplaceAllString(out, "$1 [REDACTED]")
+	}
+	if containsASCIIFold(out, "basic") {
+		out = reBasicAuth.ReplaceAllString(out, "$1 [REDACTED]")
+	}
+	if strings.IndexByte(out, '$') >= 0 {
+		if strings.Contains(out, "$argon2") {
+			out = reArgon2Hash.ReplaceAllString(out, "[REDACTED_HASH]")
+		}
+		if strings.Contains(out, "$2") {
+			out = reBcryptHash.ReplaceAllString(out, "[REDACTED_HASH]")
+		}
+	}
+	if strings.Contains(out, "eyJ") {
+		out = reJWT.ReplaceAllString(out, "[REDACTED_JWT]")
+	}
+	if strings.IndexByte(out, ':') >= 0 && strings.IndexByte(out, '"') >= 0 {
+		if strings.IndexByte(out, '{') >= 0 {
+			out = reJSONSecretObj.ReplaceAllString(out, `${1}"[REDACTED]"`)
+		}
+		out = reJSONSecretField.ReplaceAllString(out, `${1}"[REDACTED]"`)
+		if strings.Contains(out, `\"`) {
+			out = reEscJSONSecret.ReplaceAllString(out, `${1}\"[REDACTED]\"`)
+		}
+	}
 	return out
+}
+
+// containsASCIIFold reports whether s contains lowerNeedle (which must be lowercase ASCII)
+// using case-insensitive ASCII matching without heap allocations.
+func containsASCIIFold(s, lowerNeedle string) bool {
+	nLen := len(lowerNeedle)
+	if nLen == 0 || len(s) < nLen {
+		return false
+	}
+	firstLower := lowerNeedle[0]
+	firstUpper := firstLower - ('a' - 'A')
+	limit := len(s) - nLen
+	for i := 0; i <= limit; i++ {
+		c := s[i]
+		if c != firstLower && c != firstUpper {
+			continue
+		}
+		match := true
+		for j := 1; j < nLen; j++ {
+			sc := s[i+j]
+			if sc >= 'A' && sc <= 'Z' {
+				sc += 'a' - 'A'
+			}
+			if sc != lowerNeedle[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
 }
 
 // SupportBundleSectionProvider supplies an optional diagnostic JSON payload for a named

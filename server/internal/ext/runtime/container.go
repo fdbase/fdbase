@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"go.yaml.in/yaml/v3"
 
@@ -100,6 +101,7 @@ type Container struct {
 	nextCapID    uint64
 	capProviders map[string][]*capProviderEntry
 	capWatchers  map[string][]*capWatcherEntry
+	capSnap      atomic.Pointer[map[capTokenKey][]*capProviderEntry]
 
 	mu             sync.RWMutex
 	pgCapabilities map[string]bool
@@ -138,6 +140,8 @@ func NewContainer(opts ...ContainerOption) *Container {
 		}
 	}
 	c.root = newScope(context.Background(), nil, "host", "", extsdk.ScopeLevelHost, c.kernel, c)
+	emptyCapSnap := make(map[capTokenKey][]*capProviderEntry)
+	c.capSnap.Store(&emptyCapSnap)
 	return c
 }
 

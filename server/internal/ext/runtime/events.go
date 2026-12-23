@@ -33,8 +33,16 @@ type eventSubscription struct {
 	handler    extsdk.EventHandlerFunc
 }
 
+type wildcardSubscription struct {
+	sub    eventSubscription
+	prefix string
+	isStar bool
+}
+
 type eventTable struct {
-	subs []eventSubscription
+	count     int
+	exact     map[string][]eventSubscription
+	wildcards []wildcardSubscription
 }
 
 // EventBus dispatches immutable CloudEvents v1.0 DomainEvents lock-free using
@@ -110,7 +118,7 @@ func (b *EventBus) SubscriberCount() int {
 	if tbl == nil {
 		return 0
 	}
-	return len(tbl.subs)
+	return tbl.count
 }
 
 // Publish validates and delivers evt to every matching active subscriber.
@@ -119,18 +127,33 @@ func (b *EventBus) Publish(ctx context.Context, evt *extsdk.DomainEvent) error {
 		return err
 	}
 	tbl := b.table.Load()
-	if tbl == nil || len(tbl.subs) == 0 {
+	if tbl == nil || tbl.count == 0 {
 		return nil
 	}
 	var errs []error
-	for i := range tbl.subs {
-		sub := tbl.subs[i]
-		if !extsdk.MatchEventPattern(sub.pattern, evt.Type) {
+	if exactSubs := tbl.exact[evt.Type]; len(exactSubs) > 0 {
+		for i := range exactSubs {
+			if err := invokeEventHandlerSafe(ctx, exactSubs[i], evt); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	evtType := evt.Type
+	for i := range tbl.wildcards {
+		w := tbl.wildcards[i]
+		if w.isStar {
+			if evtType == "" {
+				continue
+			}
+		} else if !strings.HasPrefix(evtType, w.prefix) || len(evtType) <= len(w.prefix) {
 			continue
 		}
-		if err := invokeEventHandlerSafe(ctx, sub, evt); err != nil {
+		if err := invokeEventHandlerSafe(ctx, w.sub, evt); err != nil {
 			errs = append(errs, err)
 		}
+	}
+	if len(errs) == 0 {
+		return nil
 	}
 	return errors.Join(errs...)
 }
@@ -145,9 +168,23 @@ func invokeEventHandlerSafe(ctx context.Context, sub eventSubscription, evt *ext
 }
 
 func (b *EventBus) rebuildLocked() {
-	subs := make([]eventSubscription, 0, len(b.byID))
+	exact := make(map[string][]eventSubscription, len(b.byID))
+	var wildcards []wildcardSubscription
 	for _, s := range b.byID {
-		subs = append(subs, s)
+		if s.pattern == "*" {
+			wildcards = append(wildcards, wildcardSubscription{sub: s, isStar: true})
+		} else if strings.HasSuffix(s.pattern, ".*") {
+			wildcards = append(wildcards, wildcardSubscription{
+				sub:    s,
+				prefix: strings.TrimSuffix(s.pattern, "*"),
+			})
+		} else {
+			exact[s.pattern] = append(exact[s.pattern], s)
+		}
 	}
-	b.table.Store(&eventTable{subs: subs})
+	b.table.Store(&eventTable{
+		count:     len(b.byID),
+		exact:     exact,
+		wildcards: wildcards,
+	})
 }

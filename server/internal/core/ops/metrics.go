@@ -82,7 +82,6 @@ type MetricsCollector struct {
 	bucketCounts  []atomic.Int64
 	histCount     atomic.Int64
 	histSumBits   atomic.Uint64
-	histSumMu     sync.Mutex // serializes float64 sum accumulation for exactness
 
 	gatewayPromptTokens     atomic.Int64
 	gatewayCompletionTokens atomic.Int64
@@ -144,9 +143,9 @@ func (c *MetricsCollector) RecordHTTPRequest(method, path string, status int, du
 	}
 	normPath := normalizeMetricPath(path)
 	key := httpReqKey{
-		method: strings.ToUpper(method),
+		method: upperHTTPMethod(method),
 		path:   normPath,
-		status: strconv.Itoa(status),
+		status: fastHTTPStatusString(status),
 	}
 
 	c.httpMu.RLock()
@@ -173,10 +172,40 @@ func (c *MetricsCollector) RecordHTTPRequest(method, path string, status int, du
 		}
 	}
 	c.histCount.Add(1)
-	c.histSumMu.Lock()
-	cur := math.Float64frombits(c.histSumBits.Load())
-	c.histSumBits.Store(math.Float64bits(cur + secs))
-	c.histSumMu.Unlock()
+	if secs != 0 {
+		for {
+			oldBits := c.histSumBits.Load()
+			newBits := math.Float64bits(math.Float64frombits(oldBits) + secs)
+			if c.histSumBits.CompareAndSwap(oldBits, newBits) {
+				break
+			}
+		}
+	}
+}
+
+func upperHTTPMethod(method string) string {
+	switch method {
+	case http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch,
+		http.MethodDelete, http.MethodHead, http.MethodOptions:
+		return method
+	default:
+		return strings.ToUpper(method)
+	}
+}
+
+var httpStatusStrings [600]string
+
+func init() {
+	for i := 100; i < len(httpStatusStrings); i++ {
+		httpStatusStrings[i] = strconv.Itoa(i)
+	}
+}
+
+func fastHTTPStatusString(status int) string {
+	if status >= 100 && status < len(httpStatusStrings) {
+		return httpStatusStrings[status]
+	}
+	return strconv.Itoa(status)
 }
 
 // RecordGatewayUsage increments cumulative LLM token and cost counters.
@@ -517,23 +546,51 @@ func normalizeMetricPath(p string) string {
 	if idx := strings.IndexByte(p, '?'); idx >= 0 {
 		p = p[:idx]
 	}
-	if strings.Contains(p, "{") && strings.Contains(p, "}") {
+	if strings.IndexByte(p, '{') >= 0 && strings.IndexByte(p, '}') >= 0 {
 		return p
 	}
-	parts := strings.Split(p, "/")
-	for i, seg := range parts {
-		if seg == "" {
-			continue
+	var sb strings.Builder
+	written := 0
+	pos := 0
+	n := len(p)
+	for pos < n {
+		slash := strings.IndexByte(p[pos:], '/')
+		var end int
+		if slash < 0 {
+			end = n
+		} else {
+			end = pos + slash
 		}
-		if _, err := uuid.Parse(seg); err == nil {
-			parts[i] = "{id}"
-			continue
+		seg := p[pos:end]
+		if len(seg) > 0 {
+			var repl string
+			if len(seg) >= 32 {
+				if _, err := uuid.Parse(seg); err == nil {
+					repl = "{id}"
+				}
+			}
+			if repl == "" && isAllDigits(seg) {
+				repl = "{num}"
+			}
+			if repl != "" {
+				if written == 0 {
+					sb.Grow(n)
+				}
+				sb.WriteString(p[written:pos])
+				sb.WriteString(repl)
+				written = end
+			}
 		}
-		if isAllDigits(seg) && len(seg) > 0 {
-			parts[i] = "{num}"
+		if slash < 0 {
+			break
 		}
+		pos = end + 1
 	}
-	return strings.Join(parts, "/")
+	if written == 0 {
+		return p
+	}
+	sb.WriteString(p[written:])
+	return sb.String()
 }
 
 func isAllDigits(s string) bool {

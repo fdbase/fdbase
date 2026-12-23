@@ -517,15 +517,18 @@ func ScanAndRedactText(text string, redact bool) (out string, findings []PIIFind
 		return text, nil, nil
 	}
 	out = text
-	counts := make(map[string]int)
-	if redact {
-		restoreMap = make(map[string]string)
-	}
+	var counts map[string]int
 	record := func(kind, tag, matched string) string {
+		if counts == nil {
+			counts = make(map[string]int, 4)
+		}
 		counts[kind]++
 		ph := fmt.Sprintf("[REDACTED_%s_%d]", tag, counts[kind])
 		findings = append(findings, PIIFinding{Kind: kind, Placeholder: ph})
 		if redact {
+			if restoreMap == nil {
+				restoreMap = make(map[string]string, 4)
+			}
 			restoreMap[ph] = matched
 			return ph
 		}
@@ -533,43 +536,61 @@ func ScanAndRedactText(text string, redact bool) (out string, findings []PIIFind
 	}
 
 	// 1. PEM Private Keys
-	out = rePEMPrivateKey.ReplaceAllStringFunc(out, func(m string) string {
-		return record("private_key", "PRIVATE_KEY", m)
-	})
+	if strings.Contains(out, "-----BEGIN ") {
+		out = rePEMPrivateKey.ReplaceAllStringFunc(out, func(m string) string {
+			return record("private_key", "PRIVATE_KEY", m)
+		})
+	}
 	// 2. JWT
-	out = reJWT.ReplaceAllStringFunc(out, func(m string) string {
-		return record("jwt", "JWT", m)
-	})
+	if strings.Contains(out, "eyJ") {
+		out = reJWT.ReplaceAllStringFunc(out, func(m string) string {
+			return record("jwt", "JWT", m)
+		})
+	}
 	// 3. AWS Access Key ID
-	out = reAWSKey.ReplaceAllStringFunc(out, func(m string) string {
-		return record("aws_key", "AWS_KEY", m)
-	})
+	if strings.Contains(out, "AKIA") || strings.Contains(out, "ASIA") {
+		out = reAWSKey.ReplaceAllStringFunc(out, func(m string) string {
+			return record("aws_key", "AWS_KEY", m)
+		})
+	}
 	// 4. LLM API Keys
-	out = reAPIKeySecret.ReplaceAllStringFunc(out, func(m string) string {
-		return record("api_key", "API_KEY", m)
-	})
+	if strings.Contains(out, "sk-") || strings.Contains(out, "gsk_") || strings.Contains(out, "xai-") || strings.Contains(out, "AIzaSy") {
+		out = reAPIKeySecret.ReplaceAllStringFunc(out, func(m string) string {
+			return record("api_key", "API_KEY", m)
+		})
+	}
 	// 5. Email
-	out = reEmail.ReplaceAllStringFunc(out, func(m string) string {
-		return record("email", "EMAIL", m)
-	})
-	// 6. Chinese 18-digit Resident ID Card (ISO 7064 MOD 11-2 validated)
-	out = replaceCapturedGroup(reCNIDCard, out, func(val string) (string, bool) {
-		if !validChineseIDCard(val) {
-			return val, false
-		}
-		return record("id_card_cn", "ID_CARD", val), true
-	})
-	// 7. Bank card numbers (13-19 digits, Luhn validated)
-	out = replaceCapturedGroup(reBankCard, out, func(val string) (string, bool) {
-		if !validLuhn(val) {
-			return val, false
-		}
-		return record("bank_card", "BANK_CARD", val), true
-	})
-	// 8. Chinese mobile phone numbers (1[3-9]xxxxxxxxx)
-	out = replaceCapturedGroup(reCNPhone, out, func(val string) (string, bool) {
-		return record("phone_cn", "PHONE", val), true
-	})
+	if strings.IndexByte(out, '@') >= 0 {
+		out = reEmail.ReplaceAllStringFunc(out, func(m string) string {
+			return record("email", "EMAIL", m)
+		})
+	}
+	// 6–8. Digit-run PII (CN ID card: 17+ digits, Bank card: 13+ digits, CN phone: 11+ digits).
+	maxDigits := maxASCIIDigitRun(out)
+	if maxDigits >= 17 {
+		// 6. Chinese 18-digit Resident ID Card (ISO 7064 MOD 11-2 validated)
+		out = replaceCapturedGroup(reCNIDCard, out, func(val string) (string, bool) {
+			if !validChineseIDCard(val) {
+				return val, false
+			}
+			return record("id_card_cn", "ID_CARD", val), true
+		})
+	}
+	if maxDigits >= 13 {
+		// 7. Bank card numbers (13-19 digits, Luhn validated)
+		out = replaceCapturedGroup(reBankCard, out, func(val string) (string, bool) {
+			if !validLuhn(val) {
+				return val, false
+			}
+			return record("bank_card", "BANK_CARD", val), true
+		})
+	}
+	if maxDigits >= 11 {
+		// 8. Chinese mobile phone numbers (1[3-9]xxxxxxxxx)
+		out = replaceCapturedGroup(reCNPhone, out, func(val string) (string, bool) {
+			return record("phone_cn", "PHONE", val), true
+		})
+	}
 
 	if len(restoreMap) == 0 {
 		restoreMap = nil
@@ -577,16 +598,32 @@ func ScanAndRedactText(text string, redact bool) (out string, findings []PIIFind
 	return out, findings, restoreMap
 }
 
+func maxASCIIDigitRun(s string) int {
+	maxRun := 0
+	cur := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] >= '0' && s[i] <= '9' {
+			cur++
+			if cur > maxRun {
+				maxRun = cur
+			}
+		} else {
+			cur = 0
+		}
+	}
+	return maxRun
+}
+
 func replaceCapturedGroup(re *regexp.Regexp, s string, fn func(val string) (string, bool)) string {
+	loc := re.FindStringSubmatchIndex(s)
+	if loc == nil {
+		return s
+	}
 	// Iteratively match with boundary preservation so adjacent matches are handled cleanly.
 	var sb strings.Builder
+	sb.Grow(len(s))
 	pos := 0
-	for pos < len(s) {
-		loc := re.FindStringSubmatchIndex(s[pos:])
-		if loc == nil {
-			sb.WriteString(s[pos:])
-			break
-		}
+	for {
 		// Group 2 is the actual sensitive token; group 1 is prefix boundary, group 3 is suffix boundary.
 		g2Start := pos + loc[4]
 		g2End := pos + loc[5]
@@ -599,6 +636,14 @@ func replaceCapturedGroup(re *regexp.Regexp, s string, fn func(val string) (stri
 			sb.WriteString(val)
 		}
 		pos = g2End
+		if pos >= len(s) {
+			break
+		}
+		loc = re.FindStringSubmatchIndex(s[pos:])
+		if loc == nil {
+			sb.WriteString(s[pos:])
+			break
+		}
 	}
 	return sb.String()
 }
@@ -685,7 +730,7 @@ func applyPIIGuardMap(payload map[string]any, mode string) (redacted bool, findi
 	}
 
 	doRedact := normMode == PIIPolicyRedact
-	mergedRestore := make(map[string]string)
+	var mergedRestore map[string]string
 
 	var walk func(v any) any
 	walk = func(v any) any {
@@ -694,8 +739,13 @@ func applyPIIGuardMap(payload map[string]any, mode string) (redacted bool, findi
 			redactedText, f, rm := ScanAndRedactText(typed, doRedact)
 			if len(f) > 0 {
 				findings = append(findings, f...)
-				for k, orig := range rm {
-					mergedRestore[k] = orig
+				if len(rm) > 0 {
+					if mergedRestore == nil {
+						mergedRestore = make(map[string]string, len(rm))
+					}
+					for k, orig := range rm {
+						mergedRestore[k] = orig
+					}
 				}
 			}
 			if doRedact {

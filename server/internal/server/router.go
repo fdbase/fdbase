@@ -318,9 +318,30 @@ func chiRoutePattern(r *http.Request) string {
 	return ""
 }
 
+type apiRouteKey struct {
+	method string
+	path   string
+}
+
 func apiAuthGate(authSvc *auth.Service, publicURL, setupToken string, trustedProxies []string, pluginPublicRoutes []httpx.PublicRoute) func(http.Handler) http.Handler {
 	requireAuth := auth.RequireAuth(authSvc, publicURL, trustedProxies...)
 	expectedSetupToken := strings.TrimSpace(setupToken)
+	var publicPluginMap map[apiRouteKey]struct{}
+	var nodeTokenPluginMap map[apiRouteKey]struct{}
+	for _, pr := range pluginPublicRoutes {
+		k := apiRouteKey{method: pr.Method, path: pr.Path}
+		if pr.RequireNodeToken {
+			if nodeTokenPluginMap == nil {
+				nodeTokenPluginMap = make(map[apiRouteKey]struct{})
+			}
+			nodeTokenPluginMap[k] = struct{}{}
+		} else {
+			if publicPluginMap == nil {
+				publicPluginMap = make(map[apiRouteKey]struct{})
+			}
+			publicPluginMap[k] = struct{}{}
+		}
+	}
 	return func(next http.Handler) http.Handler {
 		protected := requireAuth(next)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -343,11 +364,11 @@ func apiAuthGate(authSvc *auth.Service, publicURL, setupToken string, trustedPro
 				next.ServeHTTP(w, r)
 				return
 			}
-			if isPublicAPIRequest(r, pluginPublicRoutes) {
+			if isPublicAPIRequestIndexed(r, publicPluginMap) {
 				next.ServeHTTP(w, r)
 				return
 			}
-			if isComputeNodeTokenHeartbeatRequest(r, pluginPublicRoutes) {
+			if isComputeNodeTokenHeartbeatRequestIndexed(r, nodeTokenPluginMap) {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -378,18 +399,34 @@ func isComputeNodeTokenHeartbeatRequest(r *http.Request, pluginPublicRoutes []ht
 	if r.Method != http.MethodPost {
 		return false
 	}
-	if !strings.HasPrefix(httpx.ExtractBearerToken(r), nodeTokenPrefix) {
-		return false
-	}
-	if r.URL.Path == "/api/v1/compute-nodes/heartbeat" {
-		return true
-	}
-	for _, pr := range pluginPublicRoutes {
-		if pr.RequireNodeToken && pr.Method == r.Method && pr.Path == r.URL.Path {
-			return true
+	matched := r.URL.Path == "/api/v1/compute-nodes/heartbeat"
+	if !matched {
+		for _, pr := range pluginPublicRoutes {
+			if pr.RequireNodeToken && pr.Method == r.Method && pr.Path == r.URL.Path {
+				matched = true
+				break
+			}
 		}
 	}
-	return false
+	if !matched {
+		return false
+	}
+	return strings.HasPrefix(httpx.ExtractBearerToken(r), nodeTokenPrefix)
+}
+
+func isComputeNodeTokenHeartbeatRequestIndexed(r *http.Request, nodeTokenPluginMap map[apiRouteKey]struct{}) bool {
+	if r.Method != http.MethodPost {
+		return false
+	}
+	if r.URL.Path != "/api/v1/compute-nodes/heartbeat" {
+		if len(nodeTokenPluginMap) == 0 {
+			return false
+		}
+		if _, ok := nodeTokenPluginMap[apiRouteKey{method: r.Method, path: r.URL.Path}]; !ok {
+			return false
+		}
+	}
+	return strings.HasPrefix(httpx.ExtractBearerToken(r), nodeTokenPrefix)
 }
 
 func isUninitializedAllowedRequest(r *http.Request) bool {
@@ -405,10 +442,13 @@ func isUninitializedAllowedRequest(r *http.Request) bool {
 	}
 }
 
-func isPublicAPIRequest(r *http.Request, pluginPublicRoutes []httpx.PublicRoute) bool {
+func isPublicAPIRequestCore(r *http.Request) bool {
 	method := r.Method
 	path := r.URL.Path
 	if path == "/api/v1/auth/oidc/providers" && method == http.MethodGet {
+		if r.URL.RawQuery == "" {
+			return true
+		}
 		allFlag := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("all")))
 		return allFlag != "1" && allFlag != "true"
 	}
@@ -433,12 +473,32 @@ func isPublicAPIRequest(r *http.Request, pluginPublicRoutes []httpx.PublicRoute)
 	case "/api/v1/gateway/presets", "/api/v1/gateway/catalog":
 		return method == http.MethodGet
 	}
+	return strings.HasPrefix(path, "/schemas/") && method == http.MethodGet
+}
+
+func isPublicAPIRequest(r *http.Request, pluginPublicRoutes []httpx.PublicRoute) bool {
+	if isPublicAPIRequestCore(r) {
+		return true
+	}
+	method := r.Method
+	path := r.URL.Path
 	for _, pr := range pluginPublicRoutes {
 		if !pr.RequireNodeToken && pr.Method == method && pr.Path == path {
 			return true
 		}
 	}
-	return strings.HasPrefix(path, "/schemas/") && method == http.MethodGet
+	return false
+}
+
+func isPublicAPIRequestIndexed(r *http.Request, publicPluginMap map[apiRouteKey]struct{}) bool {
+	if isPublicAPIRequestCore(r) {
+		return true
+	}
+	if len(publicPluginMap) == 0 {
+		return false
+	}
+	_, ok := publicPluginMap[apiRouteKey{method: r.Method, path: r.URL.Path}]
+	return ok
 }
 
 // activeSystemModules derives `/api/v1/system/info` Modules dynamically from the immutable
@@ -1022,26 +1082,25 @@ func mountSPA(r chi.Router, distDir string, brandMgr *brand.Manager) {
 		return base64.RawStdEncoding.EncodeToString(buf[:])
 	}
 
+	const (
+		spaCSPPrefix = "default-src 'self'; script-src 'self' 'nonce-"
+		spaCSPMid    = "'; style-src 'self' 'nonce-"
+		spaCSPSuffix = "'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss:; media-src 'self' blob:; frame-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+	)
 	setSPASecurityHeaders := func(w http.ResponseWriter, nonce string) {
 		h := w.Header()
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
 		if nonce != "" {
-			h.Set("Content-Security-Policy",
-				"default-src 'self'; "+
-					"script-src 'self' 'nonce-"+nonce+"'; "+
-					"style-src 'self' 'nonce-"+nonce+"'; "+
-					"style-src-attr 'unsafe-inline'; "+
-					"img-src 'self' data: blob:; "+
-					"font-src 'self' data:; "+
-					"connect-src 'self' ws: wss:; "+
-					"media-src 'self' blob:; "+
-					"frame-src 'self'; "+
-					"object-src 'none'; "+
-					"base-uri 'self'; "+
-					"form-action 'self'; "+
-					"frame-ancestors 'none'")
+			var sb strings.Builder
+			sb.Grow(len(spaCSPPrefix) + len(spaCSPMid) + len(spaCSPSuffix) + 2*len(nonce))
+			sb.WriteString(spaCSPPrefix)
+			sb.WriteString(nonce)
+			sb.WriteString(spaCSPMid)
+			sb.WriteString(nonce)
+			sb.WriteString(spaCSPSuffix)
+			h.Set("Content-Security-Policy", sb.String())
 		}
 	}
 
@@ -1051,7 +1110,10 @@ func mountSPA(r chi.Router, distDir string, brandMgr *brand.Manager) {
 			http.Error(w, "failed to load index.html", http.StatusInternalServerError)
 			return
 		}
-		locale := strings.TrimSpace(req.URL.Query().Get("locale"))
+		var locale string
+		if req.URL.RawQuery != "" {
+			locale = strings.TrimSpace(req.URL.Query().Get("locale"))
+		}
 		if locale == "" {
 			locale = brand.LocaleFromAcceptLanguage(req.Header.Get("Accept-Language"))
 		}
