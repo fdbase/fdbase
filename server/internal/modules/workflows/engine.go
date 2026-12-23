@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -138,6 +139,35 @@ type Service struct {
 	digest          *DigestBuffer
 	nowFn           func() time.Time
 	getWorkflowHook func(ctx context.Context, id string) (Workflow, error)
+
+	chunkMu       sync.RWMutex
+	chunkIndex    db.ChunkIndexStore
+	chunkIndexSet bool
+}
+
+// SetChunkIndex attaches (or detaches when nil) an optional ChunkIndexStore backend for kb_search steps.
+func (s *Service) SetChunkIndex(store db.ChunkIndexStore) {
+	if s == nil {
+		return
+	}
+	s.chunkMu.Lock()
+	s.chunkIndex = store
+	s.chunkIndexSet = true
+	s.chunkMu.Unlock()
+}
+
+func (s *Service) resolveChunkIndex() db.ChunkIndexStore {
+	if s == nil {
+		return nil
+	}
+	s.chunkMu.RLock()
+	ci := s.chunkIndex
+	set := s.chunkIndexSet
+	s.chunkMu.RUnlock()
+	if set {
+		return ci
+	}
+	return db.OpenChunkIndex(s.pool)
 }
 
 // NewService constructs a workflows Service. If executor is nil, ActionExecutorFuncs{} is used.
@@ -1525,55 +1555,44 @@ func (s *Service) executeKBSearchStep(ctx context.Context, sc StepContext, confi
 		return out, nil
 	}
 
-	rows, err := s.pool.Query(ctx, `
-		WITH lex_q AS (
-			SELECT COALESCE(
-				NULLIF(plainto_tsquery('simple', $2), ''::tsquery) || NULLIF(plainto_tsquery('english', $3), ''::tsquery),
-				NULLIF(plainto_tsquery('simple', $2), ''::tsquery),
-				NULLIF(plainto_tsquery('english', $3), ''::tsquery)
-			) AS q
-		)
-		SELECT d.id::text, d.source_provider, d.source_kind, d.source_uri, d.heading_path, d.content,
-		       ts_rank_cd(d.search_tokens, lex_q.q)::float8 AS score
-		FROM document_chunks d, lex_q
-		WHERE lex_q.q IS NOT NULL
-		  AND d.space_id = $1::uuid
-		  AND d.search_tokens @@ lex_q.q
-		ORDER BY score DESC, d.chunk_index ASC
-		LIMIT $4
-	`, sc.SpaceID, parts.SimpleTerms, parts.EnglishTerms, topK)
-	if err != nil {
-		return nil, fmt.Errorf("workflows kb_search: query document_chunks: %w", err)
+	ci := s.resolveChunkIndex()
+	if ci == nil {
+		out, _ := json.Marshal(map[string]any{
+			"query":    query,
+			"count":    0,
+			"hits":     []any{},
+			"snippets": "",
+			"mode":     "rag_disabled",
+		})
+		return out, nil
 	}
-	defer rows.Close()
 
-	hits := make([]map[string]any, 0)
+	rawHits, err := ci.Search(ctx, db.ChunkSearchQuery{
+		AllowedSpaceIDs: []string{sc.SpaceID},
+		Query:           query,
+		TopK:            topK,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("workflows kb_search: %w", err)
+	}
+
+	hits := make([]map[string]any, 0, len(rawHits))
 	var snippets []string
-	for rows.Next() {
-		var (
-			id, provider, kind, uri, heading, content string
-			score                                     float64
-		)
-		if err := rows.Scan(&id, &provider, &kind, &uri, &heading, &content, &score); err != nil {
-			return nil, fmt.Errorf("workflows kb_search: scan hit: %w", err)
-		}
-		snippet := strings.TrimSpace(content)
+	for _, h := range rawHits {
+		snippet := strings.TrimSpace(h.Content)
 		if len(snippet) > 320 {
 			snippet = snippet[:320] + "..."
 		}
 		hits = append(hits, map[string]any{
-			"id":              id,
-			"source_provider": provider,
-			"source_kind":     kind,
-			"source_uri":      uri,
-			"heading_path":    heading,
+			"id":              h.ID,
+			"source_provider": h.SourceProvider,
+			"source_kind":     h.SourceKind,
+			"source_uri":      h.SourceURI,
+			"heading_path":    h.HeadingPath,
 			"snippet":         snippet,
-			"score":           score,
+			"score":           h.Score,
 		})
-		snippets = append(snippets, fmt.Sprintf("[%s] %s", uri, snippet))
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("workflows kb_search: iterate hits: %w", err)
+		snippets = append(snippets, fmt.Sprintf("[%s] %s", h.SourceURI, snippet))
 	}
 
 	out, _ := json.Marshal(map[string]any{

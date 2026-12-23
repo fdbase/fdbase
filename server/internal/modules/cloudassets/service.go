@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/realchendahuang/fdbase/server/internal/core/kb"
 	platformcrypto "github.com/realchendahuang/fdbase/server/internal/platform/crypto"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
@@ -25,6 +26,7 @@ type ServiceConfig struct {
 	DirectPool     *pgxpool.Pool
 	Vault          *platformcrypto.Vault
 	EventBus       drivers.EventBus
+	VFSFileWriter  kb.CloudFileWriter
 	Adapters       map[string]ProviderAdapter
 	AdapterOptions AdapterFactoryOptions
 	OnFileSynced   FileSyncedHook
@@ -36,6 +38,7 @@ type Service struct {
 	pool        *pgxpool.Pool
 	vault       *platformcrypto.Vault
 	eventBus    drivers.EventBus
+	vfsWriter   kb.CloudFileWriter
 	adapterOpts AdapterFactoryOptions
 
 	mu           sync.RWMutex
@@ -51,10 +54,15 @@ func NewService(cfg ServiceConfig) *Service {
 			adapters[strings.ToLower(strings.TrimSpace(k))] = v
 		}
 	}
+	vfsWriter := cfg.VFSFileWriter
+	if vfsWriter == nil && cfg.Pool != nil {
+		vfsWriter = kb.NewPGCloudFileWriter(cfg.Pool)
+	}
 	return &Service{
 		pool:         cfg.Pool,
 		vault:        cfg.Vault,
 		eventBus:     cfg.EventBus,
+		vfsWriter:    vfsWriter,
 		adapterOpts:  cfg.AdapterOptions,
 		adapters:     adapters,
 		onFileSynced: cfg.OnFileSynced,
@@ -497,29 +505,17 @@ func (s *Service) MarkLocalModified(ctx context.Context, fileID, newSHA256 strin
 	if err != nil {
 		return err
 	}
-
-	var shaParam any
-	if strings.TrimSpace(newSHA256) != "" {
-		shaParam = strings.TrimSpace(newSHA256)
-	}
-	tag, err := s.pool.Exec(ctx, `
-		UPDATE space_files
-		SET sha256        = COALESCE($2, sha256),
-		    size_bytes    = CASE WHEN $3 >= 0 THEN $3 ELSE size_bytes END,
-		    replica_state = COALESCE(replica_state, '{}'::jsonb) || '{"local_dirty":true}'::jsonb,
-		    updated_at    = now()
-		WHERE id = $1::uuid AND deleted_at IS NULL
-	`, normID, shaParam, newSizeBytes)
+	updated, err := s.vfsWriter.MarkLocalModified(ctx, normID, newSHA256, newSizeBytes)
 	if err != nil {
 		return fmt.Errorf("cloudassets: mark local modified: %w", err)
 	}
-	if tag.RowsAffected() == 0 {
+	if !updated {
 		return ErrNotFound
 	}
 	return nil
 }
 
-// SyncDelta idempotently applies remoteItems onto space_files for storeID.
+// SyncDelta idempotently applies remoteItems onto the Space VFS via CloudFileWriter for storeID.
 // When remoteItems is nil and a ProviderAdapter is registered for the store/provider,
 // it automatically fetches the incremental delta page via adapter.ListDelta.
 // Security & safety invariant: when a file has local modifications and its remote external_rev
@@ -643,18 +639,14 @@ func (s *Service) SyncDeltaWithOptions(ctx context.Context, in SyncDeltaInput) (
 				return fmt.Errorf("%w: remote item external_id is required", ErrInvalidInput)
 			}
 
-			existing, foundByExt, err := lookupSpaceFileByExternal(ctx, tx, store.ID, extID)
+			existing, foundByExt, err := s.vfsWriter.LookupByExternalTx(ctx, tx, store.ID, extID)
 			if err != nil {
 				return err
 			}
 
 			if item.Deleted {
 				if foundByExt {
-					if _, err := tx.Exec(ctx, `
-						UPDATE space_files
-						SET deleted_at = $2, updated_at = $2
-						WHERE id = $1::uuid
-					`, existing.ID, syncNow); err != nil {
+					if err := s.vfsWriter.SoftDeleteFileTx(ctx, tx, existing.ID, syncNow); err != nil {
 						return fmt.Errorf("cloudassets: soft-delete remote file: %w", err)
 					}
 					stats.Deleted++
@@ -690,15 +682,15 @@ func (s *Service) SyncDeltaWithOptions(ctx context.Context, in SyncDeltaInput) (
 
 				if (localMod || existing.SyncState == SyncStateConflict) && (revChanged || shaChanged) {
 					// ZERO SILENT OVERWRITE: preserve local file untouched and create a conflict copy.
-					copyPath, err := nextAvailableConflictPath(ctx, tx, store.SpaceID, existing.RelPath, syncNow)
+					copyPath, err := s.nextAvailableConflictPath(ctx, tx, store.SpaceID, existing.RelPath, syncNow)
 					if err != nil {
 						return err
 					}
-					copyID, err := insertConflictCopy(ctx, tx, store, existing, copyPath, item, mimeType, syncNow)
+					copyID, err := s.insertConflictCopy(ctx, tx, store, existing, copyPath, item, mimeType, syncNow)
 					if err != nil {
 						return err
 					}
-					if err := markPrimaryFileConflicted(ctx, tx, existing, copyID, copyPath, extRev, itemSHA, syncNow); err != nil {
+					if err := s.markPrimaryFileConflicted(ctx, tx, existing, copyID, copyPath, extRev, itemSHA, syncNow); err != nil {
 						return err
 					}
 					stats.Conflicts++
@@ -715,20 +707,20 @@ func (s *Service) SyncDeltaWithOptions(ctx context.Context, in SyncDeltaInput) (
 
 				// If renamed remotely into an occupied local path, protect the occupant with a conflict copy.
 				if pathChanged {
-					occupant, hasOccupant, err := lookupSpaceFileByPath(ctx, tx, store.SpaceID, relPath)
+					occupant, hasOccupant, err := s.vfsWriter.LookupByPathTx(ctx, tx, store.SpaceID, relPath)
 					if err != nil {
 						return err
 					}
 					if hasOccupant && occupant.ID != existing.ID {
-						copyPath, err := nextAvailableConflictPath(ctx, tx, store.SpaceID, relPath, syncNow)
+						copyPath, err := s.nextAvailableConflictPath(ctx, tx, store.SpaceID, relPath, syncNow)
 						if err != nil {
 							return err
 						}
-						copyID, err := insertConflictCopy(ctx, tx, store, occupant, copyPath, item, mimeType, syncNow)
+						copyID, err := s.insertConflictCopy(ctx, tx, store, occupant, copyPath, item, mimeType, syncNow)
 						if err != nil {
 							return err
 						}
-						if err := markPrimaryFileConflicted(ctx, tx, occupant, copyID, copyPath, extRev, itemSHA, syncNow); err != nil {
+						if err := s.markPrimaryFileConflicted(ctx, tx, occupant, copyID, copyPath, extRev, itemSHA, syncNow); err != nil {
 							return err
 						}
 						stats.Conflicts++
@@ -756,22 +748,21 @@ func (s *Service) SyncDeltaWithOptions(ctx context.Context, in SyncDeltaInput) (
 				delete(newReplica, "conflict_detected_at")
 				replicaBytes, _ := json.Marshal(newReplica)
 
-				if _, err := tx.Exec(ctx, `
-					UPDATE space_files
-					SET rel_path         = $2,
-					    size_bytes       = $3,
-					    mime_type        = $4,
-					    sha256           = $5,
-					    external_rev     = $6,
-					    sync_state       = $7,
-					    replica_state    = $8::jsonb,
-					    updated_at       = $9,
-					    last_verified_at = $9
-					WHERE id = $1::uuid
-				`, existing.ID, relPath, item.SizeBytes, mimeType, nullableString(itemSHA), extRev, SyncStateSynced, replicaBytes, syncNow); err != nil {
-					return fmt.Errorf("cloudassets: update synced space_file: %w", err)
+				sizeVal := item.SizeBytes
+				if err := s.vfsWriter.UpdateCloudFileTx(ctx, tx, kb.CloudFileUpdate{
+					ID:           existing.ID,
+					RelPath:      &relPath,
+					SizeBytes:    &sizeVal,
+					MimeType:     &mimeType,
+					SHA256:       &itemSHA,
+					ExternalRev:  &extRev,
+					SyncState:    SyncStateSynced,
+					ReplicaState: replicaBytes,
+					Timestamp:    syncNow,
+				}); err != nil {
+					return fmt.Errorf("cloudassets: update synced vfs file: %w", err)
 				}
-				if err := appendFileVersion(ctx, tx, existing.ID, itemSHA, extRev, item.SizeBytes, "cloud delta sync"); err != nil {
+				if err := s.vfsWriter.AppendCloudFileVersionTx(ctx, tx, existing.ID, itemSHA, extRev, item.SizeBytes, "cloud delta sync"); err != nil {
 					return err
 				}
 				stats.Updated++
@@ -794,21 +785,21 @@ func (s *Service) SyncDeltaWithOptions(ctx context.Context, in SyncDeltaInput) (
 			}
 
 			// Not found by (storage_id, external_id): check whether an independent active file already occupies relPath.
-			occupant, hasOccupant, err := lookupSpaceFileByPath(ctx, tx, store.SpaceID, relPath)
+			occupant, hasOccupant, err := s.vfsWriter.LookupByPathTx(ctx, tx, store.SpaceID, relPath)
 			if err != nil {
 				return err
 			}
 			if hasOccupant {
 				// Path collision with an existing local file -> zero silent overwrite!
-				copyPath, err := nextAvailableConflictPath(ctx, tx, store.SpaceID, relPath, syncNow)
+				copyPath, err := s.nextAvailableConflictPath(ctx, tx, store.SpaceID, relPath, syncNow)
 				if err != nil {
 					return err
 				}
-				copyID, err := insertConflictCopy(ctx, tx, store, occupant, copyPath, item, mimeType, syncNow)
+				copyID, err := s.insertConflictCopy(ctx, tx, store, occupant, copyPath, item, mimeType, syncNow)
 				if err != nil {
 					return err
 				}
-				if err := markPrimaryFileConflicted(ctx, tx, occupant, copyID, copyPath, extRev, itemSHA, syncNow); err != nil {
+				if err := s.markPrimaryFileConflicted(ctx, tx, occupant, copyID, copyPath, extRev, itemSHA, syncNow); err != nil {
 					return err
 				}
 				stats.Conflicts++
@@ -823,7 +814,7 @@ func (s *Service) SyncDeltaWithOptions(ctx context.Context, in SyncDeltaInput) (
 				continue
 			}
 
-			// Brand-new remote file: insert clean space_files row + initial version.
+			// Brand-new remote file: insert clean VFS file row + initial version via CloudFileWriter.
 			newFileID := uuid.NewString()
 			replicaBytes, _ := json.Marshal(map[string]any{
 				"synced_rev":    extRev,
@@ -831,22 +822,24 @@ func (s *Service) SyncDeltaWithOptions(ctx context.Context, in SyncDeltaInput) (
 				"local_dirty":   false,
 				"provider":      store.Provider,
 			})
-			if _, err := tx.Exec(ctx, `
-				INSERT INTO space_files (
-					id, space_id, rel_path, size_bytes, mime_type, sha256,
-					storage_id, external_id, external_rev, sync_state, cache_state,
-					replica_state, updated_at, last_verified_at
-				)
-				VALUES (
-					$1::uuid, $2::uuid, $3, $4, $5, $6,
-					$7::uuid, $8, $9, $10, $11,
-					$12::jsonb, $13, $13
-				)
-			`, newFileID, store.SpaceID, relPath, item.SizeBytes, mimeType, nullableString(itemSHA),
-				store.ID, extID, extRev, SyncStateSynced, CacheStateNone, replicaBytes, syncNow); err != nil {
-				return fmt.Errorf("cloudassets: insert synced space_file: %w", err)
+			if err := s.vfsWriter.InsertCloudFileTx(ctx, tx, kb.CloudFileInsert{
+				ID:           newFileID,
+				SpaceID:      store.SpaceID,
+				StorageID:    store.ID,
+				RelPath:      relPath,
+				SizeBytes:    item.SizeBytes,
+				MimeType:     mimeType,
+				SHA256:       itemSHA,
+				ExternalID:   extID,
+				ExternalRev:  extRev,
+				SyncState:    SyncStateSynced,
+				CacheState:   CacheStateNone,
+				ReplicaState: replicaBytes,
+				Timestamp:    syncNow,
+			}); err != nil {
+				return fmt.Errorf("cloudassets: insert synced vfs file: %w", err)
 			}
-			if err := appendFileVersion(ctx, tx, newFileID, itemSHA, extRev, item.SizeBytes, "initial cloud delta sync"); err != nil {
+			if err := s.vfsWriter.AppendCloudFileVersionTx(ctx, tx, newFileID, itemSHA, extRev, item.SizeBytes, "initial cloud delta sync"); err != nil {
 				return err
 			}
 			stats.Added++
@@ -867,13 +860,9 @@ func (s *Service) SyncDeltaWithOptions(ctx context.Context, in SyncDeltaInput) (
 			})
 		}
 
-		// Recompute total active bytes owned by this store.
-		var usedBytes int64
-		if err := tx.QueryRow(ctx, `
-			SELECT COALESCE(SUM(size_bytes), 0)
-			FROM space_files
-			WHERE storage_id = $1::uuid AND deleted_at IS NULL
-		`, store.ID).Scan(&usedBytes); err != nil {
+		// Recompute total active bytes owned by this store via CloudFileWriter.
+		usedBytes, err := s.vfsWriter.SumStoreBytesTx(ctx, tx, store.ID)
+		if err != nil {
 			return fmt.Errorf("cloudassets: sum store used_bytes: %w", err)
 		}
 
@@ -970,33 +959,14 @@ func (s *Service) ListConflicts(ctx context.Context, spaceID string) ([]Conflict
 		return nil, err
 	}
 
-	rows, err := s.pool.Query(ctx, `
-		SELECT sf.id::text, sf.space_id::text, COALESCE(sf.storage_id::text, ''),
-		       COALESCE(a.slug, ''), sf.rel_path, COALESCE(sf.external_id, ''),
-		       COALESCE(sf.external_rev, ''), sf.size_bytes, COALESCE(sf.sha256, ''),
-		       sf.sync_state, sf.cache_state, sf.replica_state, sf.updated_at
-		FROM space_files sf
-		LEFT JOIN asset_stores a ON a.id = sf.storage_id
-		WHERE sf.space_id = $1::uuid
-		  AND sf.deleted_at IS NULL
-		  AND sf.sync_state = $2
-		ORDER BY sf.updated_at DESC, sf.rel_path ASC
-	`, normSpaceID, SyncStateConflict)
+	files, err := s.vfsWriter.ListConflictedFiles(ctx, normSpaceID, SyncStateConflict)
 	if err != nil {
 		return nil, fmt.Errorf("cloudassets: list conflicts: %w", err)
 	}
-	defer rows.Close()
-
-	out := make([]ConflictRecord, 0)
-	for rows.Next() {
-		rec, err := scanConflictRecord(rows)
-		if err != nil {
-			return nil, fmt.Errorf("cloudassets: scan conflict: %w", err)
-		}
-		out = append(out, rec)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("cloudassets: iterate conflicts: %w", err)
+	slugByStore := s.loadStoreSlugMap(ctx, normSpaceID)
+	out := make([]ConflictRecord, 0, len(files))
+	for _, f := range files {
+		out = append(out, cloudRowToConflictRecord(f, slugByStore[f.StorageID]))
 	}
 	return out, nil
 }
@@ -1019,7 +989,7 @@ func (s *Service) ResolveConflict(ctx context.Context, fileID, resolution string
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	target, found, err := lookupSpaceFileByID(ctx, tx, normFileID)
+	target, found, err := s.vfsWriter.LookupByIDTx(ctx, tx, normFileID)
 	if err != nil {
 		return ConflictRecord{}, err
 	}
@@ -1032,14 +1002,13 @@ func (s *Service) ResolveConflict(ctx context.Context, fileID, resolution string
 
 	// Determine primary file and conflict copy pair regardless of which ID was supplied.
 	primary := target
-	var copyRow spaceFileRow
+	var copyRow kb.CloudFileRow
 	hasCopy := false
 
 	if ofID := stringFromMap(target.ReplicaState, "conflict_of_file_id"); ofID != "" {
-		// Caller passed the conflict copy ID.
 		copyRow = target
 		hasCopy = true
-		p, ok, err := lookupSpaceFileByID(ctx, tx, ofID)
+		p, ok, err := s.vfsWriter.LookupByIDTx(ctx, tx, ofID)
 		if err != nil {
 			return ConflictRecord{}, err
 		}
@@ -1047,7 +1016,7 @@ func (s *Service) ResolveConflict(ctx context.Context, fileID, resolution string
 			primary = p
 		}
 	} else if cID := stringFromMap(target.ReplicaState, "conflict_copy_id"); cID != "" {
-		c, ok, err := lookupSpaceFileByID(ctx, tx, cID)
+		c, ok, err := s.vfsWriter.LookupByIDTx(ctx, tx, cID)
 		if err != nil {
 			return ConflictRecord{}, err
 		}
@@ -1073,21 +1042,17 @@ func (s *Service) ResolveConflict(ctx context.Context, fileID, resolution string
 		cleanPrimaryReplica["synced_rev"] = newRev
 		replicaBytes, _ := json.Marshal(cleanPrimaryReplica)
 
-		if _, err := tx.Exec(ctx, `
-			UPDATE space_files
-			SET external_rev     = $2,
-			    sync_state       = $3,
-			    replica_state    = $4::jsonb,
-			    updated_at       = $5,
-			    last_verified_at = $5
-			WHERE id = $1::uuid
-		`, primary.ID, nullableString(newRev), SyncStateSynced, replicaBytes, now); err != nil {
+		if err := s.vfsWriter.UpdateCloudFileTx(ctx, tx, kb.CloudFileUpdate{
+			ID:           primary.ID,
+			ExternalRev:  &newRev,
+			SyncState:    SyncStateSynced,
+			ReplicaState: replicaBytes,
+			Timestamp:    now,
+		}); err != nil {
 			return ConflictRecord{}, fmt.Errorf("cloudassets: keep_local update primary: %w", err)
 		}
 		if hasCopy && copyRow.ID != primary.ID {
-			if _, err := tx.Exec(ctx, `
-				UPDATE space_files SET deleted_at = $2, updated_at = $2 WHERE id = $1::uuid
-			`, copyRow.ID, now); err != nil {
+			if err := s.vfsWriter.SoftDeleteFileTx(ctx, tx, copyRow.ID, now); err != nil {
 				return ConflictRecord{}, fmt.Errorf("cloudassets: keep_local soft-delete copy: %w", err)
 			}
 		}
@@ -1111,27 +1076,23 @@ func (s *Service) ResolveConflict(ctx context.Context, fileID, resolution string
 		cleanPrimaryReplica["synced_rev"] = newRev
 		replicaBytes, _ := json.Marshal(cleanPrimaryReplica)
 
-		if _, err := tx.Exec(ctx, `
-			UPDATE space_files
-			SET sha256           = $2,
-			    size_bytes       = $3,
-			    mime_type        = $4,
-			    external_rev     = $5,
-			    sync_state       = $6,
-			    replica_state    = $7::jsonb,
-			    updated_at       = $8,
-			    last_verified_at = $8
-			WHERE id = $1::uuid
-		`, primary.ID, nullableString(newSHA), newSize, newMime, nullableString(newRev), SyncStateSynced, replicaBytes, now); err != nil {
+		if err := s.vfsWriter.UpdateCloudFileTx(ctx, tx, kb.CloudFileUpdate{
+			ID:           primary.ID,
+			SizeBytes:    &newSize,
+			MimeType:     &newMime,
+			SHA256:       &newSHA,
+			ExternalRev:  &newRev,
+			SyncState:    SyncStateSynced,
+			ReplicaState: replicaBytes,
+			Timestamp:    now,
+		}); err != nil {
 			return ConflictRecord{}, fmt.Errorf("cloudassets: keep_remote update primary: %w", err)
 		}
-		if err := appendFileVersion(ctx, tx, primary.ID, newSHA, newRev, newSize, "conflict resolved: keep_remote"); err != nil {
+		if err := s.vfsWriter.AppendCloudFileVersionTx(ctx, tx, primary.ID, newSHA, newRev, newSize, "conflict resolved: keep_remote"); err != nil {
 			return ConflictRecord{}, err
 		}
 		if hasCopy && copyRow.ID != primary.ID {
-			if _, err := tx.Exec(ctx, `
-				UPDATE space_files SET deleted_at = $2, updated_at = $2 WHERE id = $1::uuid
-			`, copyRow.ID, now); err != nil {
+			if err := s.vfsWriter.SoftDeleteFileTx(ctx, tx, copyRow.ID, now); err != nil {
 				return ConflictRecord{}, fmt.Errorf("cloudassets: keep_remote soft-delete copy: %w", err)
 			}
 		}
@@ -1140,14 +1101,12 @@ func (s *Service) ResolveConflict(ctx context.Context, fileID, resolution string
 		cleanPrimaryReplica["synced_sha256"] = primary.SHA256
 		cleanPrimaryReplica["synced_rev"] = primary.ExternalRev
 		primaryBytes, _ := json.Marshal(cleanPrimaryReplica)
-		if _, err := tx.Exec(ctx, `
-			UPDATE space_files
-			SET sync_state       = $2,
-			    replica_state    = $3::jsonb,
-			    updated_at       = $4,
-			    last_verified_at = $4
-			WHERE id = $1::uuid
-		`, primary.ID, SyncStateSynced, primaryBytes, now); err != nil {
+		if err := s.vfsWriter.UpdateCloudFileTx(ctx, tx, kb.CloudFileUpdate{
+			ID:           primary.ID,
+			SyncState:    SyncStateSynced,
+			ReplicaState: primaryBytes,
+			Timestamp:    now,
+		}); err != nil {
 			return ConflictRecord{}, fmt.Errorf("cloudassets: keep_both update primary: %w", err)
 		}
 		if hasCopy && copyRow.ID != primary.ID {
@@ -1157,33 +1116,26 @@ func (s *Service) ResolveConflict(ctx context.Context, fileID, resolution string
 			cleanCopyReplica["synced_rev"] = copyRow.ExternalRev
 			cleanCopyReplica["last_resolution"] = res
 			copyBytes, _ := json.Marshal(cleanCopyReplica)
-			if _, err := tx.Exec(ctx, `
-				UPDATE space_files
-				SET sync_state       = $2,
-				    replica_state    = $3::jsonb,
-				    updated_at       = $4,
-				    last_verified_at = $4
-				WHERE id = $1::uuid
-			`, copyRow.ID, SyncStateSynced, copyBytes, now); err != nil {
+			if err := s.vfsWriter.UpdateCloudFileTx(ctx, tx, kb.CloudFileUpdate{
+				ID:           copyRow.ID,
+				SyncState:    SyncStateSynced,
+				ReplicaState: copyBytes,
+				Timestamp:    now,
+			}); err != nil {
 				return ConflictRecord{}, fmt.Errorf("cloudassets: keep_both update copy: %w", err)
 			}
 		}
 	}
 
-	var resolved ConflictRecord
-	row := tx.QueryRow(ctx, `
-		SELECT sf.id::text, sf.space_id::text, COALESCE(sf.storage_id::text, ''),
-		       COALESCE(a.slug, ''), sf.rel_path, COALESCE(sf.external_id, ''),
-		       COALESCE(sf.external_rev, ''), sf.size_bytes, COALESCE(sf.sha256, ''),
-		       sf.sync_state, sf.cache_state, sf.replica_state, sf.updated_at
-		FROM space_files sf
-		LEFT JOIN asset_stores a ON a.id = sf.storage_id
-		WHERE sf.id = $1::uuid
-	`, primary.ID)
-	resolved, err = scanConflictRecord(row)
-	if err != nil {
+	reloaded, ok, err := s.vfsWriter.LookupByIDTx(ctx, tx, primary.ID)
+	if err != nil || !ok {
 		return ConflictRecord{}, fmt.Errorf("cloudassets: reload resolved file: %w", err)
 	}
+	var storeSlug string
+	if reloaded.StorageID != "" {
+		_ = tx.QueryRow(ctx, `SELECT slug FROM asset_stores WHERE id = $1::uuid`, reloaded.StorageID).Scan(&storeSlug)
+	}
+	resolved := cloudRowToConflictRecord(reloaded, storeSlug)
 
 	var orgID, spaceSlug string
 	_ = tx.QueryRow(ctx, `SELECT org_id::text, slug FROM spaces WHERE id = $1::uuid`, primary.SpaceID).Scan(&orgID, &spaceSlug)
@@ -1208,31 +1160,21 @@ func (s *Service) ResolveConflict(ctx context.Context, fileID, resolution string
 // ListStorageEntries implements the backing query for extsdk.StorageExtension.List.
 func (s *Service) ListStorageEntries(ctx context.Context, prefix string) ([]extsdk.StorageEntry, error) {
 	cleanPrefix := strings.TrimPrefix(strings.TrimSpace(prefix), "/")
-	rows, err := s.pool.Query(ctx, `
-		SELECT COALESCE(external_id, id::text), COALESCE(external_rev, ''), rel_path,
-		       size_bytes, COALESCE(sha256, ''), mime_type, updated_at
-		FROM space_files
-		WHERE storage_id IS NOT NULL
-		  AND deleted_at IS NULL
-		  AND ($1 = '' OR rel_path LIKE $1 || '%')
-		ORDER BY rel_path ASC
-		LIMIT 500
-	`, cleanPrefix)
+	rows, err := s.vfsWriter.ListCloudEntries(ctx, cleanPrefix, 500)
 	if err != nil {
 		return nil, fmt.Errorf("cloudassets: list storage entries: %w", err)
 	}
-	defer rows.Close()
-
-	entries := make([]extsdk.StorageEntry, 0)
-	for rows.Next() {
-		var e extsdk.StorageEntry
-		if err := rows.Scan(&e.ExternalID, &e.ExternalRev, &e.RelPath, &e.SizeBytes, &e.SHA256, &e.MimeType, &e.ModifiedAt); err != nil {
-			return nil, fmt.Errorf("cloudassets: scan storage entry: %w", err)
-		}
-		entries = append(entries, e)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("cloudassets: iterate storage entries: %w", err)
+	entries := make([]extsdk.StorageEntry, 0, len(rows))
+	for _, r := range rows {
+		entries = append(entries, extsdk.StorageEntry{
+			ExternalID:  r.ExternalID,
+			ExternalRev: r.ExternalRev,
+			RelPath:     r.RelPath,
+			SizeBytes:   r.SizeBytes,
+			SHA256:      r.SHA256,
+			MimeType:    r.MimeType,
+			ModifiedAt:  r.ModifiedAt,
+		})
 	}
 	return entries, nil
 }
@@ -1243,109 +1185,72 @@ func (s *Service) StatStorageEntry(ctx context.Context, externalID string) (*ext
 	if extID == "" {
 		return nil, fmt.Errorf("%w: external_id is required", ErrInvalidInput)
 	}
-	var e extsdk.StorageEntry
-	err := s.pool.QueryRow(ctx, `
-		SELECT external_id, COALESCE(external_rev, ''), rel_path,
-		       size_bytes, COALESCE(sha256, ''), mime_type, updated_at
-		FROM space_files
-		WHERE external_id = $1 AND deleted_at IS NULL
-		ORDER BY updated_at DESC
-		LIMIT 1
-	`, extID).Scan(&e.ExternalID, &e.ExternalRev, &e.RelPath, &e.SizeBytes, &e.SHA256, &e.MimeType, &e.ModifiedAt)
+	r, err := s.vfsWriter.StatCloudEntry(ctx, extID)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, kb.ErrFileNotFound) {
 			return nil, ErrNotFound
 		}
 		return nil, fmt.Errorf("cloudassets: stat storage entry: %w", err)
 	}
-	return &e, nil
+	return &extsdk.StorageEntry{
+		ExternalID:  r.ExternalID,
+		ExternalRev: r.ExternalRev,
+		RelPath:     r.RelPath,
+		SizeBytes:   r.SizeBytes,
+		SHA256:      r.SHA256,
+		MimeType:    r.MimeType,
+		ModifiedAt:  r.ModifiedAt,
+	}, nil
 }
 
 // Internal helpers.
 
-type spaceFileRow struct {
-	ID             string
-	SpaceID        string
-	StorageID      string
-	RelPath        string
-	ExternalID     string
-	ExternalRev    string
-	SizeBytes      int64
-	MimeType       string
-	SHA256         string
-	SyncState      string
-	CacheState     string
-	ReplicaState   map[string]any
-	UpdatedAt      time.Time
-	LastVerifiedAt *time.Time
-}
-
-func lookupSpaceFileByExternal(ctx context.Context, tx pgx.Tx, storeID, externalID string) (spaceFileRow, bool, error) {
-	row := tx.QueryRow(ctx, `
-		SELECT id::text, space_id::text, COALESCE(storage_id::text, ''), rel_path,
-		       COALESCE(external_id, ''), COALESCE(external_rev, ''), size_bytes, mime_type,
-		       COALESCE(sha256, ''), sync_state, cache_state, replica_state, updated_at, last_verified_at
-		FROM space_files
-		WHERE storage_id = $1::uuid AND external_id = $2 AND deleted_at IS NULL
-		LIMIT 1
-	`, storeID, externalID)
-	return scanSpaceFileRow(row)
-}
-
-func lookupSpaceFileByPath(ctx context.Context, tx pgx.Tx, spaceID, relPath string) (spaceFileRow, bool, error) {
-	row := tx.QueryRow(ctx, `
-		SELECT id::text, space_id::text, COALESCE(storage_id::text, ''), rel_path,
-		       COALESCE(external_id, ''), COALESCE(external_rev, ''), size_bytes, mime_type,
-		       COALESCE(sha256, ''), sync_state, cache_state, replica_state, updated_at, last_verified_at
-		FROM space_files
-		WHERE space_id = $1::uuid AND rel_path = $2 AND deleted_at IS NULL
-		LIMIT 1
-	`, spaceID, relPath)
-	return scanSpaceFileRow(row)
-}
-
-func lookupSpaceFileByID(ctx context.Context, tx pgx.Tx, fileID string) (spaceFileRow, bool, error) {
-	row := tx.QueryRow(ctx, `
-		SELECT id::text, space_id::text, COALESCE(storage_id::text, ''), rel_path,
-		       COALESCE(external_id, ''), COALESCE(external_rev, ''), size_bytes, mime_type,
-		       COALESCE(sha256, ''), sync_state, cache_state, replica_state, updated_at, last_verified_at
-		FROM space_files
-		WHERE id = $1::uuid AND deleted_at IS NULL
-		LIMIT 1
-	`, fileID)
-	return scanSpaceFileRow(row)
-}
-
-func scanSpaceFileRow(r rowScanner) (spaceFileRow, bool, error) {
-	var f spaceFileRow
-	var rawReplica []byte
-	err := r.Scan(
-		&f.ID,
-		&f.SpaceID,
-		&f.StorageID,
-		&f.RelPath,
-		&f.ExternalID,
-		&f.ExternalRev,
-		&f.SizeBytes,
-		&f.MimeType,
-		&f.SHA256,
-		&f.SyncState,
-		&f.CacheState,
-		&rawReplica,
-		&f.UpdatedAt,
-		&f.LastVerifiedAt,
-	)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return spaceFileRow{}, false, nil
-		}
-		return spaceFileRow{}, false, err
+func (s *Service) loadStoreSlugMap(ctx context.Context, spaceID string) map[string]string {
+	out := make(map[string]string)
+	if s == nil || s.pool == nil {
+		return out
 	}
-	f.ReplicaState = decodeJSONMap(rawReplica)
-	return f, true, nil
+	rows, err := s.pool.Query(ctx, `SELECT id::text, slug FROM asset_stores WHERE space_id = $1::uuid`, spaceID)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, slug string
+		if rows.Scan(&id, &slug) == nil {
+			out[id] = slug
+		}
+	}
+	return out
 }
 
-func isFileLocallyModified(f spaceFileRow) bool {
+func cloudRowToConflictRecord(f kb.CloudFileRow, storeSlug string) ConflictRecord {
+	remoteRev := stringFromMap(f.ReplicaState, "conflict_remote_rev")
+	if remoteRev == "" {
+		remoteRev = stringFromMap(f.ReplicaState, "remote_rev")
+	}
+	return ConflictRecord{
+		ID:               f.ID,
+		SpaceID:          f.SpaceID,
+		StorageID:        f.StorageID,
+		StoreSlug:        storeSlug,
+		RelPath:          f.RelPath,
+		ExternalID:       f.ExternalID,
+		ExternalRev:      f.ExternalRev,
+		SizeBytes:        f.SizeBytes,
+		SHA256:           f.SHA256,
+		SyncState:        f.SyncState,
+		CacheState:       f.CacheState,
+		ConflictOfFileID: stringFromMap(f.ReplicaState, "conflict_of_file_id"),
+		ConflictCopyID:   stringFromMap(f.ReplicaState, "conflict_copy_id"),
+		ConflictCopyPath: stringFromMap(f.ReplicaState, "conflict_copy_path"),
+		RemoteRev:        remoteRev,
+		ReplicaState:     f.ReplicaState,
+		UpdatedAt:        f.UpdatedAt,
+	}
+}
+
+func isFileLocallyModified(f kb.CloudFileRow) bool {
 	if f.SyncState == SyncStateUploading {
 		return true
 	}
@@ -1361,16 +1266,11 @@ func isFileLocallyModified(f spaceFileRow) bool {
 	return false
 }
 
-func nextAvailableConflictPath(ctx context.Context, tx pgx.Tx, spaceID, relPath string, at time.Time) (string, error) {
+func (s *Service) nextAvailableConflictPath(ctx context.Context, tx pgx.Tx, spaceID, relPath string, at time.Time) (string, error) {
 	for attempt := 1; attempt <= 99; attempt++ {
 		candidate := formatConflictPathWithAttempt(relPath, at, attempt)
-		var exists bool
-		if err := tx.QueryRow(ctx, `
-			SELECT EXISTS(
-				SELECT 1 FROM space_files
-				WHERE space_id = $1::uuid AND rel_path = $2 AND deleted_at IS NULL
-			)
-		`, spaceID, candidate).Scan(&exists); err != nil {
+		exists, err := s.vfsWriter.PathExistsTx(ctx, tx, spaceID, candidate)
+		if err != nil {
 			return "", fmt.Errorf("cloudassets: check conflict path: %w", err)
 		}
 		if !exists {
@@ -1380,11 +1280,11 @@ func nextAvailableConflictPath(ctx context.Context, tx pgx.Tx, spaceID, relPath 
 	return "", fmt.Errorf("%w: unable to allocate unique conflict path for %q", ErrConflict, relPath)
 }
 
-func insertConflictCopy(
+func (s *Service) insertConflictCopy(
 	ctx context.Context,
 	tx pgx.Tx,
 	store AssetStore,
-	primary spaceFileRow,
+	primary kb.CloudFileRow,
 	copyPath string,
 	item RemoteItem,
 	mimeType string,
@@ -1399,29 +1299,29 @@ func insertConflictCopy(
 		"remote_rev":              item.ExternalRev,
 		"detected_at":             syncNow.Format(time.RFC3339),
 	})
-
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO space_files (
-			id, space_id, rel_path, size_bytes, mime_type, sha256,
-			storage_id, external_id, external_rev, sync_state, cache_state,
-			replica_state, updated_at, last_verified_at
-		)
-		VALUES (
-			$1::uuid, $2::uuid, $3, $4, $5, $6,
-			$7::uuid, NULL, $8, $9, $10,
-			$11::jsonb, $12, $12
-		)
-	`, copyID, store.SpaceID, copyPath, item.SizeBytes, mimeType, nullableString(strings.TrimSpace(item.SHA256)),
-		store.ID, strings.TrimSpace(item.ExternalRev), SyncStateConflict, CacheStateNone, copyReplicaBytes, syncNow); err != nil {
+	if err := s.vfsWriter.InsertCloudFileTx(ctx, tx, kb.CloudFileInsert{
+		ID:           copyID,
+		SpaceID:      store.SpaceID,
+		StorageID:    store.ID,
+		RelPath:      copyPath,
+		SizeBytes:    item.SizeBytes,
+		MimeType:     mimeType,
+		SHA256:       strings.TrimSpace(item.SHA256),
+		ExternalRev:  strings.TrimSpace(item.ExternalRev),
+		SyncState:    SyncStateConflict,
+		CacheState:   CacheStateNone,
+		ReplicaState: copyReplicaBytes,
+		Timestamp:    syncNow,
+	}); err != nil {
 		return "", fmt.Errorf("cloudassets: insert conflict copy: %w", err)
 	}
 	return copyID, nil
 }
 
-func markPrimaryFileConflicted(
+func (s *Service) markPrimaryFileConflicted(
 	ctx context.Context,
 	tx pgx.Tx,
-	primary spaceFileRow,
+	primary kb.CloudFileRow,
 	copyID, copyPath, remoteRev, remoteSHA string,
 	syncNow time.Time,
 ) error {
@@ -1434,32 +1334,8 @@ func markPrimaryFileConflicted(
 	}
 	updatedReplica["conflict_detected_at"] = syncNow.Format(time.RFC3339)
 	replicaBytes, _ := json.Marshal(updatedReplica)
-
-	if _, err := tx.Exec(ctx, `
-		UPDATE space_files
-		SET sync_state    = $2,
-		    replica_state = $3::jsonb
-		WHERE id = $1::uuid
-	`, primary.ID, SyncStateConflict, replicaBytes); err != nil {
+	if err := s.vfsWriter.MarkConflictedTx(ctx, tx, primary.ID, SyncStateConflict, replicaBytes); err != nil {
 		return fmt.Errorf("cloudassets: mark primary file conflicted: %w", err)
-	}
-	return nil
-}
-
-func appendFileVersion(ctx context.Context, tx pgx.Tx, fileID, sha, extRev string, sizeBytes int64, note string) error {
-	var nextVer int
-	if err := tx.QueryRow(ctx, `
-		SELECT COALESCE(MAX(version_no), 0) + 1
-		FROM space_file_versions
-		WHERE file_id = $1::uuid
-	`, fileID).Scan(&nextVer); err != nil {
-		return fmt.Errorf("cloudassets: next file version: %w", err)
-	}
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO space_file_versions (file_id, version_no, sha256, external_rev, size_bytes, note)
-		VALUES ($1::uuid, $2, $3, $4, $5, $6)
-	`, fileID, nextVer, nullableString(sha), nullableString(extRev), sizeBytes, note); err != nil {
-		return fmt.Errorf("cloudassets: insert file version: %w", err)
 	}
 	return nil
 }

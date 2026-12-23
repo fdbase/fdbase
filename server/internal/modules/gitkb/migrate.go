@@ -15,7 +15,7 @@ const (
 	// ModuleID is the globally unique extension ID declared in fdbase-extension.json.
 	ModuleID = "fdbase.git-kb"
 
-	// SourceProvider is the polymorphic source_provider value written to document_chunks.
+	// SourceProvider is the polymorphic source_provider value for Git KB index entries.
 	SourceProvider = "ext:git-kb"
 	// SourceKindCode is the polymorphic source_kind value for indexed repository files/code.
 	SourceKindCode = "code"
@@ -35,7 +35,7 @@ func EmbeddedMigrations() []string {
 // Migrate idempotently applies mod-git-kb SQL migrations tracked in the isolated
 // `module_schema_migrations(module_slug='git-kb', version, applied_at)` table using the Direct() pool,
 // per-module advisory lock, lock/statement timeouts, and `-- fdbase:no-tx` directive support.
-// It never alters microkernel tables such as document_chunks.
+// It never alters microkernel tables.
 func Migrate(ctx context.Context, directPool *pgxpool.Pool) error {
 	return storage.ApplyModuleMigrations(ctx, directPool, ModuleSlug, migrationsFS, "migrations")
 }

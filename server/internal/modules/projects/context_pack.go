@@ -287,7 +287,7 @@ func (s *Service) AssembleContextPack(ctx context.Context, in AssembleInput) (*C
 		}
 	}
 
-	// Section 5: sources (via EvidenceFetcher when provided, plus read-only document_chunks & project_links).
+	// Section 5: sources (via EvidenceFetcher when provided, plus optional RAG chunk lookup & project_links).
 	sourceItems, err := s.buildSourceItems(ctx, project, links, in.Query, in.EvidenceFetcher, sourceRevisions)
 	if err != nil {
 		return nil, err
@@ -434,7 +434,8 @@ func (s *Service) buildSourceItems(
 		}
 	}
 
-	// 2. Read-only lookup of indexed document_chunks for linked fdb:// URIs in the same space.
+	// 2. Optional read-only lookup of indexed chunks for linked fdb:// URIs in the same space
+	// (gracefully skipped when the RAG plugin is disabled).
 	// Bridges both UUID-based (fdb://<space>/vfs/file/<uuid>) and path-based (fdb://<space>/vfs/file/<rel_path>)
 	// links against space_files so mounted vault documents always resolve their indexed chunks and source_rev.
 	linkURIs := make([]string, 0, len(links)*2)
@@ -500,34 +501,21 @@ func (s *Service) buildSourceItems(
 
 	chunkRevs := make(map[string]string)
 	chunkContents := make(map[string]string)
-	if len(linkURIs) > 0 {
-		rows, err := s.pool.Query(ctx, `
-			SELECT source_uri, source_rev, heading_path, content
-			FROM document_chunks
-			WHERE space_id = $1::uuid
-			  AND source_uri = ANY($2::text[])
-			ORDER BY source_uri ASC, chunk_index ASC
-			LIMIT 48
-		`, project.SpaceID, linkURIs)
-		if err == nil {
-			defer rows.Close()
-			for rows.Next() {
-				var uri, rev, heading, content string
-				if scanErr := rows.Scan(&uri, &rev, &heading, &content); scanErr != nil {
-					continue
-				}
-				rawBase := stripURIAnchor(uri)
+	if ci := s.resolveChunkIndex(); ci != nil && len(linkURIs) > 0 {
+		if recs, err := ci.ListByURIs(ctx, project.SpaceID, linkURIs, 48); err == nil {
+			for _, rec := range recs {
+				rawBase := stripURIAnchor(rec.SourceURI)
 				mappedBase, ok := uriAliasToBase[rawBase]
 				if !ok {
 					mappedBase = rawBase
 				}
-				snippet := content
-				if heading != "" {
-					snippet = heading + ": " + content
+				snippet := rec.Content
+				if rec.HeadingPath != "" {
+					snippet = rec.HeadingPath + ": " + rec.Content
 				}
 				for _, key := range []string{rawBase, mappedBase} {
-					if rev != "" {
-						chunkRevs[key] = rev
+					if rec.SourceRev != "" {
+						chunkRevs[key] = rec.SourceRev
 					}
 					if _, exists := chunkContents[key]; !exists {
 						chunkContents[key] = snippet

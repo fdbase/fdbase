@@ -54,18 +54,28 @@ func WithASRResolver(fn ASRResolver) ServiceOption {
 	}
 }
 
+// WithChunkIndex attaches an optional ChunkIndexStore backend (e.g. ext-rag-pgvector).
+func WithChunkIndex(store db.ChunkIndexStore) ServiceOption {
+	return func(s *Service) {
+		s.chunkIndex = store
+		s.chunkIndexSet = true
+	}
+}
+
 // Service implements mod-meetings business logic: Audio & Context Ingest, dual-ink co-writing,
 // scene templates, intelligent chapters/keywords, speaker analytics, attachments, cross-meeting Recipes,
-// compliance burn_24h/burn_7d raw purging, and polymorphic KB indexing.
+// compliance burn_24h/burn_7d raw purging, and optional RAG KB indexing.
 type Service struct {
 	pool *pgxpool.Pool
 	bus  drivers.EventBus
 
-	mu           sync.RWMutex
-	enhancer     Enhancer
-	audioDeleter AudioDeleter
-	asrClient    ASRClient
-	asrResolver  ASRResolver
+	mu            sync.RWMutex
+	enhancer      Enhancer
+	audioDeleter  AudioDeleter
+	asrClient     ASRClient
+	asrResolver   ASRResolver
+	chunkIndex    db.ChunkIndexStore
+	chunkIndexSet bool
 }
 
 // NewService constructs a mod-meetings Service backed by PG17 pgxpool and optional EventBus.
@@ -120,6 +130,31 @@ func (s *Service) SetAudioDeleter(fn AudioDeleter) {
 	s.mu.Lock()
 	s.audioDeleter = fn
 	s.mu.Unlock()
+}
+
+// SetChunkIndex attaches (or detaches when nil) an optional ChunkIndexStore backend.
+func (s *Service) SetChunkIndex(store db.ChunkIndexStore) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.chunkIndex = store
+	s.chunkIndexSet = true
+	s.mu.Unlock()
+}
+
+func (s *Service) resolveChunkIndex() db.ChunkIndexStore {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	ci := s.chunkIndex
+	set := s.chunkIndexSet
+	s.mu.RUnlock()
+	if set {
+		return ci
+	}
+	return db.OpenChunkIndex(s.pool)
 }
 
 // ResolveASR returns the active ASRClient and diagnostic ASRStatus for orgID.
@@ -1007,7 +1042,7 @@ func (s *Service) RunRecipe(ctx context.Context, recipeID string, meetingIDs []s
 // PurgeExpiredRaw enforces `burn_24h` and `burn_7d` retention compliance:
 // scans meetings with `purge_raw_at <= now AND raw_purged_at IS NULL`, deletes raw audio files
 // via the optional AudioDeleter callback, hard-clears `transcript_md`/`segments_json`/`audio_file_id`,
-// sets `raw_purged_at = now`, and re-indexes `document_chunks` so zero raw transcript remains,
+// sets `raw_purged_at = now`, and re-indexes meeting projections so zero raw transcript remains,
 // while preserving `user_notes_md`, `enhanced_md`, `summary_json`, `chapters_json`, and `action_items`.
 func (s *Service) PurgeExpiredRaw(ctx context.Context, now time.Time) (*PurgeResult, error) {
 	if err := ctx.Err(); err != nil {
@@ -1243,10 +1278,9 @@ func (s *Service) ListRules(ctx context.Context, spaceID, kind string) ([]Meetin
 func (s *Service) HandleDomainEvent(ctx context.Context, evt *extsdk.DomainEvent) error {
 	if evt.Type == extsdk.EventSpaceDeleted && evt.SpaceID != "" {
 		if _, err := uuid.Parse(evt.SpaceID); err == nil {
-			_, _ = s.pool.Exec(ctx, `
-				DELETE FROM document_chunks
-				WHERE space_id = $1::uuid AND source_provider = $2
-			`, evt.SpaceID, SourceProvider)
+			if ci := s.resolveChunkIndex(); ci != nil {
+				_ = ci.DeleteByProvider(ctx, evt.SpaceID, SourceProvider)
+			}
 		}
 	}
 	return nil

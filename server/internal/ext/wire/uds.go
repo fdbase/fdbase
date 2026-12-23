@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"sync"
+	"time"
 
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
@@ -71,6 +72,8 @@ func (t *udsTransport) WriteFrame(ctx context.Context, payload []byte) error {
 
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = t.conn.SetWriteDeadline(deadline)
+	} else {
+		_ = t.conn.SetWriteDeadline(time.Time{})
 	}
 	binary.BigEndian.PutUint32(t.hdrBuf[:], uint32(len(payload)))
 	if _, err := t.w.Write(t.hdrBuf[:]); err != nil {

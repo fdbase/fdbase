@@ -25,11 +25,12 @@ const (
 	DefaultMaxFrameBytes = 16 << 20
 )
 
-// The 8 canonical universal ext/wire v2 RPC primitives.
+// The canonical universal ext/wire v2 RPC primitives.
 const (
 	MethodPluginRegister  = "plugin.register"
 	MethodPluginHealth    = "plugin.health"
 	MethodToolList        = "tool.list"
+	MethodToolInvoke      = "tool.invoke"
 	MethodToolCall        = "tool.call"
 	MethodResourceResolve = "resource.resolve"
 	MethodSearchQuery     = "search.query"
@@ -65,6 +66,7 @@ var canonicalPrimitives = map[string]bool{
 	MethodPluginRegister:  true,
 	MethodPluginHealth:    true,
 	MethodToolList:        true,
+	MethodToolInvoke:      true,
 	MethodToolCall:        true,
 	MethodResourceResolve: true,
 	MethodSearchQuery:     true,
@@ -72,12 +74,13 @@ var canonicalPrimitives = map[string]bool{
 	MethodRPCCancel:       true,
 }
 
-// CanonicalPrimitives returns the 8 universal ext/wire v2 methods.
+// CanonicalPrimitives returns the universal ext/wire v2 methods.
 func CanonicalPrimitives() []string {
 	return []string{
 		MethodPluginRegister,
 		MethodPluginHealth,
 		MethodToolList,
+		MethodToolInvoke,
 		MethodToolCall,
 		MethodResourceResolve,
 		MethodSearchQuery,
@@ -172,13 +175,44 @@ type Frame struct {
 
 // RegisterParams is the payload for `plugin.register` (and `channel.register`/`node.register`).
 type RegisterParams struct {
-	PluginSlug     string             `json:"plugin_slug"`
-	Version        string             `json:"version,omitempty"`
-	Transport      string             `json:"transport,omitempty"`
-	Capabilities   []string           `json:"capabilities,omitempty"`
-	Manifest       *extsdk.ManifestV2 `json:"manifest,omitempty"`
-	LegacyManifest *extsdk.Manifest   `json:"legacy_manifest,omitempty"`
-	Metadata       map[string]string  `json:"metadata,omitempty"`
+	PluginSlug          string              `json:"plugin_slug,omitempty"`
+	Slug                string              `json:"slug,omitempty"` // Backward-compat alias for legacy channel.register.
+	Version             string              `json:"version,omitempty"`
+	Transport           string              `json:"transport,omitempty"`
+	Capabilities        []string            `json:"capabilities,omitempty"`
+	Adapters            []string            `json:"adapters,omitempty"`
+	AdapterCapabilities map[string][]string `json:"adapter_capabilities,omitempty"`
+	Tools               []extsdk.ToolSpec   `json:"tools,omitempty"`
+	SearchProvider      string              `json:"search_provider,omitempty"`
+	ResourceProviders   []string            `json:"resource_providers,omitempty"`
+	Manifest            *extsdk.ManifestV2  `json:"manifest,omitempty"`
+	LegacyManifest      *extsdk.Manifest    `json:"legacy_manifest,omitempty"`
+	Metadata            map[string]string   `json:"metadata,omitempty"`
+}
+
+// ResolvedSlug returns the normalized plugin slug from PluginSlug or legacy Slug.
+func (p RegisterParams) ResolvedSlug() string {
+	if s := strings.TrimSpace(p.PluginSlug); s != "" {
+		return s
+	}
+	return strings.TrimSpace(p.Slug)
+}
+
+// SearchQueryParams is the wire v2 RPC payload for `search.query`.
+type SearchQueryParams struct {
+	Principal extsdk.Principal   `json:"principal,omitempty"`
+	Query     extsdk.SearchQuery `json:"query"`
+}
+
+// ResourceResolveParams is the wire v2 RPC payload for `resource.resolve`.
+type ResourceResolveParams struct {
+	Principal extsdk.Principal `json:"principal,omitempty"`
+	URI       string           `json:"uri"`
+}
+
+// EventDeliverParams is the wire v2 RPC payload for `event.deliver`.
+type EventDeliverParams struct {
+	Event *extsdk.DomainEvent `json:"event"`
 }
 
 // RegisterResult acknowledges a successful `plugin.register` handshake.

@@ -1,14 +1,11 @@
 package gitkb
 
 import (
-	"context"
-	"encoding/json"
 	"fmt"
 	"path"
 	"regexp"
 	"strconv"
 	"strings"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/platform/textutil"
@@ -640,21 +637,7 @@ func ChunkIssue(repoSlug string, issue IssueInput) []CodeChunk {
 
 const copyChunkBatchFlushSize = 2000
 
-type stagedChunkRow struct {
-	spaceID        string
-	sourceProvider string
-	sourceKind     string
-	sourceURI      string
-	sourceRev      string
-	chunkIndex     int
-	headingPath    string
-	content        string
-	anchorJSON     []byte
-	simpleTerms    string
-	englishTerms   string
-}
-
-func buildCodeChunkRows(
+func buildCodeChunkRecords(
 	spaceID string,
 	repo Repository,
 	ref string,
@@ -662,16 +645,16 @@ func buildCodeChunkRows(
 	relPath string,
 	sourceURI string,
 	chunks []CodeChunk,
-) ([]stagedChunkRow, error) {
+) []db.ChunkRecord {
 	if len(chunks) == 0 {
-		return nil, nil
+		return nil
 	}
 	shortSHA := commitSHA
 	if len(shortSHA) > 12 {
 		shortSHA = shortSHA[:12]
 	}
 
-	rows := make([]stagedChunkRow, 0, len(chunks))
+	rows := make([]db.ChunkRecord, 0, len(chunks))
 	for _, ch := range chunks {
 		citation := fmt.Sprintf("%s@%s:%s#L%d-L%d @ %s",
 			repo.Slug, ref, relPath, ch.LineStart, ch.LineEnd, shortSHA)
@@ -688,14 +671,10 @@ func buildCodeChunkRows(
 			"line_end":    ch.LineEnd,
 			"citation":    citation,
 		}
-		anchorJSON, err := json.Marshal(anchor)
-		if err != nil {
-			return nil, fmt.Errorf("gitkb: marshal code anchor_meta: %w", err)
-		}
 
 		// Feed heading_path, symbol_path, file path, and code content into db.SplitSearchQuery
 		// so camelCase/snake_case subwords, exact identifiers, English stems, and CJK 2-grams
-		// are all indexed cleanly into document_chunks.search_tokens.
+		// are all tokenized cleanly for optional RAG indexing.
 		tokenSource := strings.TrimSpace(strings.Join([]string{
 			ch.HeadingPath,
 			ch.SymbolPath,
@@ -704,32 +683,32 @@ func buildCodeChunkRows(
 		}, " "))
 		parts := db.SplitSearchQuery(tokenSource)
 
-		rows = append(rows, stagedChunkRow{
-			spaceID:        spaceID,
-			sourceProvider: SourceProvider,
-			sourceKind:     SourceKindCode,
-			sourceURI:      sourceURI,
-			sourceRev:      commitSHA,
-			chunkIndex:     ch.ChunkIndex,
-			headingPath:    ch.HeadingPath,
-			content:        ch.Content,
-			anchorJSON:     anchorJSON,
-			simpleTerms:    parts.SimpleTerms,
-			englishTerms:   parts.EnglishTerms,
+		rows = append(rows, db.ChunkRecord{
+			SpaceID:        spaceID,
+			SourceProvider: SourceProvider,
+			SourceKind:     SourceKindCode,
+			SourceURI:      sourceURI,
+			SourceRev:      commitSHA,
+			ChunkIndex:     ch.ChunkIndex,
+			HeadingPath:    ch.HeadingPath,
+			Content:        ch.Content,
+			AnchorMeta:     anchor,
+			SimpleTerms:    parts.SimpleTerms,
+			EnglishTerms:   parts.EnglishTerms,
 		})
 	}
-	return rows, nil
+	return rows
 }
 
-func buildIssueChunkRows(
+func buildIssueChunkRecords(
 	spaceID string,
 	repo Repository,
 	issue Issue,
 	sourceURI string,
 	chunks []CodeChunk,
-) ([]stagedChunkRow, error) {
+) []db.ChunkRecord {
 	if len(chunks) == 0 {
-		return nil, nil
+		return nil
 	}
 	sourceRev := strconv.FormatInt(issue.UpdatedAt.UTC().UnixNano(), 10)
 	labels := issue.Labels
@@ -737,7 +716,7 @@ func buildIssueChunkRows(
 		labels = []string{}
 	}
 
-	rows := make([]stagedChunkRow, 0, len(chunks))
+	rows := make([]db.ChunkRecord, 0, len(chunks))
 	for _, ch := range chunks {
 		anchor := map[string]any{
 			"repo_id":      repo.ID,
@@ -749,10 +728,6 @@ func buildIssueChunkRows(
 			"url":          issue.URL,
 			"citation":     fmt.Sprintf("%s#%d", repo.Slug, issue.Number),
 		}
-		anchorJSON, err := json.Marshal(anchor)
-		if err != nil {
-			return nil, fmt.Errorf("gitkb: marshal issue anchor_meta: %w", err)
-		}
 
 		tokenSource := strings.TrimSpace(strings.Join([]string{
 			ch.HeadingPath,
@@ -762,167 +737,19 @@ func buildIssueChunkRows(
 		}, " "))
 		parts := db.SplitSearchQuery(tokenSource)
 
-		rows = append(rows, stagedChunkRow{
-			spaceID:        spaceID,
-			sourceProvider: SourceProvider,
-			sourceKind:     SourceKindIssue,
-			sourceURI:      sourceURI,
-			sourceRev:      sourceRev,
-			chunkIndex:     ch.ChunkIndex,
-			headingPath:    ch.HeadingPath,
-			content:        ch.Content,
-			anchorJSON:     anchorJSON,
-			simpleTerms:    parts.SimpleTerms,
-			englishTerms:   parts.EnglishTerms,
+		rows = append(rows, db.ChunkRecord{
+			SpaceID:        spaceID,
+			SourceProvider: SourceProvider,
+			SourceKind:     SourceKindIssue,
+			SourceURI:      sourceURI,
+			SourceRev:      sourceRev,
+			ChunkIndex:     ch.ChunkIndex,
+			HeadingPath:    ch.HeadingPath,
+			Content:        ch.Content,
+			AnchorMeta:     anchor,
+			SimpleTerms:    parts.SimpleTerms,
+			EnglishTerms:   parts.EnglishTerms,
 		})
 	}
-	return rows, nil
-}
-
-var chunkStageColumns = []string{
-	"space_id",
-	"source_provider",
-	"source_kind",
-	"source_uri",
-	"source_rev",
-	"chunk_index",
-	"heading_path",
-	"content",
-	"anchor_meta",
-	"simple_terms",
-	"english_terms",
-}
-
-// copyStagedChunksTx bulk-loads document_chunks inside tx using pgx.CopyFrom into a
-// transaction-scoped temp staging table followed by a single set-based INSERT ... SELECT
-// that builds PG17 dual-track FTS tsvectors (`simple` || `english`) identically to per-row SQL.
-func copyStagedChunksTx(ctx context.Context, tx pgx.Tx, rows []stagedChunkRow) (int, error) {
-	if len(rows) == 0 {
-		return 0, nil
-	}
-	if _, err := tx.Exec(ctx, `
-		CREATE TEMP TABLE IF NOT EXISTS _gitkb_chunk_stage (
-			space_id        UUID NOT NULL,
-			source_provider TEXT NOT NULL,
-			source_kind     TEXT NOT NULL,
-			source_uri      TEXT NOT NULL,
-			source_rev      TEXT NOT NULL,
-			chunk_index     INT NOT NULL,
-			heading_path    TEXT NOT NULL,
-			content         TEXT NOT NULL,
-			anchor_meta     JSONB NOT NULL,
-			simple_terms    TEXT NOT NULL,
-			english_terms   TEXT NOT NULL
-		) ON COMMIT DROP
-	`); err != nil {
-		return 0, fmt.Errorf("gitkb: create temp chunk stage: %w", err)
-	}
-	if _, err := tx.Exec(ctx, `TRUNCATE _gitkb_chunk_stage`); err != nil {
-		return 0, fmt.Errorf("gitkb: truncate temp chunk stage: %w", err)
-	}
-
-	copyRows := make([][]any, len(rows))
-	for i, r := range rows {
-		copyRows[i] = []any{
-			r.spaceID,
-			r.sourceProvider,
-			r.sourceKind,
-			r.sourceURI,
-			r.sourceRev,
-			r.chunkIndex,
-			r.headingPath,
-			r.content,
-			r.anchorJSON,
-			r.simpleTerms,
-			r.englishTerms,
-		}
-	}
-
-	copied, err := tx.CopyFrom(
-		ctx,
-		pgx.Identifier{"_gitkb_chunk_stage"},
-		chunkStageColumns,
-		pgx.CopyFromRows(copyRows),
-	)
-	if err != nil {
-		return 0, fmt.Errorf("gitkb: copy chunks into stage: %w", err)
-	}
-
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO document_chunks (
-			space_id, source_provider, source_kind, source_uri, source_rev,
-			chunk_index, heading_path, content, anchor_meta, search_tokens
-		)
-		SELECT
-			space_id, source_provider, source_kind, source_uri, source_rev,
-			chunk_index, heading_path, content, anchor_meta,
-			to_tsvector('simple', simple_terms) || to_tsvector('english', english_terms)
-		FROM _gitkb_chunk_stage
-		ON CONFLICT (space_id, source_provider, source_uri, chunk_index)
-		DO UPDATE SET
-			source_kind = EXCLUDED.source_kind,
-			source_rev = EXCLUDED.source_rev,
-			heading_path = EXCLUDED.heading_path,
-			content = EXCLUDED.content,
-			anchor_meta = EXCLUDED.anchor_meta,
-			search_tokens = EXCLUDED.search_tokens,
-			created_at = now()
-	`); err != nil {
-		return 0, fmt.Errorf("gitkb: flush staged chunks into document_chunks: %w", err)
-	}
-
-	return int(copied), nil
-}
-
-// replaceFileChunksTx atomically replaces all polymorphic document_chunks rows for a single
-// code file URI using pgx.CopyFrom batching with dual-track FTS (`simple` || `english`).
-func replaceFileChunksTx(
-	ctx context.Context,
-	tx pgx.Tx,
-	spaceID string,
-	repo Repository,
-	ref string,
-	commitSHA string,
-	relPath string,
-	sourceURI string,
-	chunks []CodeChunk,
-) (int, error) {
-	if _, err := tx.Exec(ctx, `
-		DELETE FROM document_chunks
-		WHERE space_id = $1::uuid
-		  AND source_provider = $2
-		  AND source_uri = $3
-	`, spaceID, SourceProvider, sourceURI); err != nil {
-		return 0, fmt.Errorf("gitkb: delete prior chunks for %s: %w", sourceURI, err)
-	}
-	rows, err := buildCodeChunkRows(spaceID, repo, ref, commitSHA, relPath, sourceURI, chunks)
-	if err != nil {
-		return 0, err
-	}
-	return copyStagedChunksTx(ctx, tx, rows)
-}
-
-// replaceIssueChunksTx atomically replaces all polymorphic document_chunks rows for one Git issue.
-func replaceIssueChunksTx(
-	ctx context.Context,
-	tx pgx.Tx,
-	spaceID string,
-	repo Repository,
-	issue Issue,
-	sourceURI string,
-	chunks []CodeChunk,
-) (int, error) {
-	if _, err := tx.Exec(ctx, `
-		DELETE FROM document_chunks
-		WHERE space_id = $1::uuid
-		  AND source_provider = $2
-		  AND source_uri = $3
-	`, spaceID, SourceProvider, sourceURI); err != nil {
-		return 0, fmt.Errorf("gitkb: delete prior issue chunks for %s: %w", sourceURI, err)
-	}
-	rows, err := buildIssueChunkRows(spaceID, repo, issue, sourceURI, chunks)
-	if err != nil {
-		return 0, err
-	}
-	return copyStagedChunksTx(ctx, tx, rows)
+	return rows
 }

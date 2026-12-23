@@ -38,4 +38,5 @@ var (
 	CapChannelDriver    = Token[extsdk.ChannelDriver]{ID: "fdb.channel.driver", Version: "v2"}
 	CapTextProjection   = Token[extsdk.TextProjector]{ID: "fdb.text.projector", Version: "v2"}
 	CapUISlot           = Token[extsdk.UISlotContributor]{ID: "fdb.ui.slot", Version: "v2"}
+	CapMetricProvider   = Token[MetricProvider]{ID: "fdb.dashboard.metric_provider", Version: "v2"}
 )

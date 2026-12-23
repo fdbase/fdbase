@@ -74,8 +74,8 @@ func (m *Module) Manifest() *extsdk.Manifest {
 			"zh-CN": "Git 代码与 Issue 知识源",
 		},
 		Description: map[string]string{
-			"en":    "Read-only bare Git mirrors via isolated system git CLI subprocesses, SSRF & pre-index secret scanning, symbol-aware code chunking into polymorphic document_chunks, and issue mirroring.",
-			"zh-CN": "基于独立系统 git 子进程的只读裸镜像、SSRF 与索引前密钥扫描、语言符号感知代码分块直写纯多态 document_chunks 及 Issue 镜像。",
+			"en":    "Read-only bare Git mirrors via isolated system git CLI subprocesses, SSRF & pre-index secret scanning, symbol-aware code chunking via optional RAG index, and issue mirroring.",
+			"zh-CN": "基于独立系统 git 子进程的只读裸镜像、SSRF 与索引前密钥扫描、语言符号感知代码分块（按需接入可选 RAG 索引）及 Issue 镜像。",
 		},
 		License: "Apache-2.0",
 		Runtime: extsdk.RuntimeSpec{

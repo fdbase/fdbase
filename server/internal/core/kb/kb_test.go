@@ -25,7 +25,10 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/internal/platform/memory"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
+	_ "github.com/realchendahuang/fdbase/server/internal/modules/ragpgvector"
 )
+
+var testHNSWDropMu sync.Mutex
 
 func openTestPG(t *testing.T) (*pgxpool.Pool, string, string) {
 	t.Helper()
@@ -857,8 +860,8 @@ func TestSearchPermissionFirstBilingualFTSAndHybridRRF(t *testing.T) {
 	t.Cleanup(func() {
 		cleanCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		hnswIndexDDLSem <- struct{}{}
-		defer func() { <-hnswIndexDDLSem }()
+		testHNSWDropMu.Lock()
+		defer testHNSWDropMu.Unlock()
 		_, _ = pool.Exec(cleanCtx, "DROP INDEX CONCURRENTLY IF EXISTS "+idxName)
 	})
 
@@ -979,8 +982,8 @@ func TestEnsureHNSWIndex_ConcurrentNoDeadlock(t *testing.T) {
 	t.Cleanup(func() {
 		cleanCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		hnswIndexDDLSem <- struct{}{}
-		defer func() { <-hnswIndexDDLSem }()
+		testHNSWDropMu.Lock()
+		defer testHNSWDropMu.Unlock()
 		for _, name := range names {
 			_, _ = pool.Exec(cleanCtx, "DROP INDEX CONCURRENTLY IF EXISTS "+name)
 		}

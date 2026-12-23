@@ -2,18 +2,40 @@ package storage
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/realchendahuang/fdbase/server/internal/platform/db"
 )
+
+// TableRecordSearcher executes federated search over table records owned by core/tables.
+type TableRecordSearcher func(ctx context.Context, allowedSpaceIDs []string, query string, limit int, canSensitive bool) ([]TableRecordHit, error)
+
+// TableRecordSearcherFactory builds a TableRecordSearcher for a pgxpool.Pool.
+type TableRecordSearcherFactory func(pool *pgxpool.Pool) TableRecordSearcher
+
+var (
+	tableSearcherFactoryMu sync.RWMutex
+	tableSearcherFactory   TableRecordSearcherFactory
+)
+
+// RegisterTableRecordSearcherFactory allows core/tables to provide federated record search
+// without storage executing direct SQL against table_records / table_fields / tables.
+func RegisterTableRecordSearcherFactory(factory TableRecordSearcherFactory) {
+	tableSearcherFactoryMu.Lock()
+	tableSearcherFactory = factory
+	tableSearcherFactoryMu.Unlock()
+}
 
 // SpaceDetail extends Space with space-level governance policy fields.
 type SpaceDetail struct {
@@ -432,168 +454,45 @@ func (s *PostgresStore) SearchTableRecords(
 	limit int,
 	canSensitive bool,
 ) ([]TableRecordHit, error) {
-	trimmed := strings.TrimSpace(query)
-	if s == nil || s.pool == nil || len(allowedSpaceIDs) == 0 || trimmed == "" {
+	if s == nil {
 		return nil, nil
 	}
-	if limit <= 0 {
-		limit = 12
-	}
-
-	type rawHit struct {
-		recID     string
-		tableID   string
-		spaceID   string
-		tableName string
-		tableSlug string
-		autoNum   int64
-		dataRaw   []byte
-		updatedAt time.Time
-	}
-	raws := make([]rawHit, 0, limit)
-	seenRec := make(map[string]struct{}, limit)
-	tableIDSet := make(map[string]struct{})
-
-	appendRows := func(rows pgx.Rows) {
-		defer rows.Close()
-		for rows.Next() {
-			var h rawHit
-			if scanErr := rows.Scan(&h.recID, &h.tableID, &h.spaceID, &h.tableName, &h.tableSlug, &h.autoNum, &h.dataRaw, &h.updatedAt); scanErr != nil {
-				continue
-			}
-			if _, dup := seenRec[h.recID]; dup {
-				continue
-			}
-			seenRec[h.recID] = struct{}{}
-			raws = append(raws, h)
-			tableIDSet[h.tableID] = struct{}{}
+	s.extMu.RLock()
+	searcher := s.tableRecordSearcher
+	s.extMu.RUnlock()
+	if searcher == nil && s.pool != nil {
+		tableSearcherFactoryMu.RLock()
+		factory := tableSearcherFactory
+		tableSearcherFactoryMu.RUnlock()
+		if factory != nil {
+			searcher = factory(s.pool)
 		}
 	}
-
-	// Phase 1: Fast GIN FTS lookup over JSONB string/numeric/boolean values (hits idx_tr_search_tsv_gin).
-	if tsQuery := BuildTableRecordFTSPrefixQuery(trimmed); tsQuery != "" {
-		rows, err := s.pool.Query(ctx, `
-			SELECT r.id::text, r.table_id::text, r.space_id::text, t.name, t.slug, r.auto_number, r.data, r.updated_at
-			FROM table_records r
-			JOIN tables t ON t.id = r.table_id
-			WHERE r.space_id = ANY($1::uuid[])
-			  AND r.deleted_at IS NULL
-			  AND (
-			      jsonb_to_tsvector('simple', r.data, '["string", "numeric", "boolean"]') ||
-			      jsonb_to_tsvector('simple', r.computed, '["string", "numeric", "boolean"]')
-			  ) @@ to_tsquery('simple', $2)
-			ORDER BY r.updated_at DESC
-			LIMIT $3
-		`, allowedSpaceIDs, tsQuery, limit)
-		if err == nil {
-			appendRows(rows)
-		}
+	if searcher == nil {
+		return nil, nil
 	}
-
-	// Phase 2: Bounded recent-window substring fallback (hits idx_tr_space_updated_active) for CJK
-	// mid-word or suffix substrings that prefix FTS cannot match, without full-table LZ4 scans.
-	if remaining := limit - len(raws); remaining > 0 {
-		recentWindow := limit * 40
-		if recentWindow < 500 {
-			recentWindow = 500
-		}
-		if recentWindow > 4000 {
-			recentWindow = 4000
-		}
-		likePattern := "%" + trimmed + "%"
-		rows, err := s.pool.Query(ctx, `
-			WITH recent AS (
-				SELECT id, table_id, space_id, auto_number, data, computed, updated_at
-				FROM table_records
-				WHERE space_id = ANY($1::uuid[])
-				  AND deleted_at IS NULL
-				ORDER BY updated_at DESC
-				LIMIT $4
-			)
-			SELECT r.id::text, r.table_id::text, r.space_id::text, t.name, t.slug, r.auto_number, r.data, r.updated_at
-			FROM recent r
-			JOIN tables t ON t.id = r.table_id
-			WHERE (r.data::text ILIKE $2 OR r.computed::text ILIKE $2)
-			ORDER BY r.updated_at DESC
-			LIMIT $3
-		`, allowedSpaceIDs, likePattern, limit, recentWindow)
-		if err != nil {
-			if len(raws) == 0 {
-				return nil, err
-			}
-		} else {
-			appendRows(rows)
-			if len(raws) > limit {
-				raws = raws[:limit]
-			}
-		}
-	}
-
-	sensitiveByTable := make(map[string]map[string]bool, len(tableIDSet))
-	if !canSensitive && len(tableIDSet) > 0 {
-		tableIDs := make([]string, 0, len(tableIDSet))
-		for tid := range tableIDSet {
-			tableIDs = append(tableIDs, tid)
-		}
-		if fRows, fErr := s.pool.Query(ctx, `
-			SELECT table_id::text, field_key
-			FROM table_fields
-			WHERE table_id = ANY($1::uuid[])
-			  AND sensitive = true
-		`, tableIDs); fErr == nil {
-			for fRows.Next() {
-				var tid, fkey string
-				if fRows.Scan(&tid, &fkey) == nil {
-					if sensitiveByTable[tid] == nil {
-						sensitiveByTable[tid] = make(map[string]bool)
-					}
-					sensitiveByTable[tid][fkey] = true
-				}
-			}
-			fRows.Close()
-		}
-	}
-
-	out := make([]TableRecordHit, 0, len(raws))
-	for _, h := range raws {
-		var dataMap map[string]any
-		_ = json.Unmarshal(h.dataRaw, &dataMap)
-		if !canSensitive && dataMap != nil {
-			for k := range sensitiveByTable[h.tableID] {
-				delete(dataMap, k)
-			}
-		}
-		out = append(out, TableRecordHit{
-			RecordID:   h.recID,
-			TableID:    h.tableID,
-			SpaceID:    h.spaceID,
-			TableName:  h.tableName,
-			TableSlug:  h.tableSlug,
-			AutoNumber: h.autoNum,
-			Data:       dataMap,
-			UpdatedAt:  h.updatedAt,
-		})
-	}
-	return out, nil
+	return searcher(ctx, allowedSpaceIDs, query, limit, canSensitive)
 }
 
-// LookupDocumentChunkByURI returns the first indexed chunk matching canonicalURI or baseURI in spaceID.
+// LookupDocumentChunkByURI delegates chunk URI lookup to the active ChunkIndexStore (when enabled),
+// returning false cleanly when the RAG plugin is absent or disabled.
 func (s *PostgresStore) LookupDocumentChunkByURI(ctx context.Context, spaceID, canonicalURI, baseURI string) (string, map[string]any, bool) {
-	if s == nil || s.pool == nil {
+	if s == nil {
 		return "", nil, false
 	}
-	var content string
-	var anchorRaw []byte
-	if err := s.pool.QueryRow(ctx, `
-		SELECT content, COALESCE(anchor_meta, '{}'::jsonb)
-		FROM document_chunks
-		WHERE space_id = $1::uuid AND (source_uri = $2 OR source_uri = $3)
-		ORDER BY chunk_index ASC
-		LIMIT 1
-	`, spaceID, canonicalURI, baseURI).Scan(&content, &anchorRaw); err != nil {
+	s.extMu.RLock()
+	ci := s.chunkIndex
+	set := s.chunkIndexSet
+	s.extMu.RUnlock()
+	if !set {
+		ci = db.OpenChunkIndex(s.pool)
+	}
+	if ci == nil {
 		return "", nil, false
 	}
-	var meta map[string]any
-	_ = json.Unmarshal(anchorRaw, &meta)
-	return content, meta, true
+	rec, ok := ci.LookupFirstByURIs(ctx, spaceID, []string{canonicalURI, baseURI})
+	if !ok {
+		return "", nil, false
+	}
+	return rec.Content, rec.AnchorMeta, true
 }

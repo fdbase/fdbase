@@ -332,7 +332,15 @@ describe("Hub, AgentRooms, Approvals & MobileCaptureSheet Tone AI adoption", () 
   });
 
   it("verifies HubView and MobileCaptureSheet source adoption of all core Tone AI primitives", () => {
-    const hubSrc = fs.readFileSync(path.join(WEB_ROOT, "src/components/HubView.tsx"), "utf8");
+    const hubDir = path.join(WEB_ROOT, "src/components/hub");
+    const hubFiles = [
+      path.join(WEB_ROOT, "src/components/HubView.tsx"),
+      ...fs
+        .readdirSync(hubDir, { withFileTypes: true })
+        .filter((f) => f.isFile() && (f.name.endsWith(".ts") || f.name.endsWith(".tsx")))
+        .map((f) => path.join(hubDir, f.name)),
+    ];
+    const hubSrc = hubFiles.map((f) => fs.readFileSync(f, "utf8")).join("\n");
     const captureSrc = fs.readFileSync(
       path.join(WEB_ROOT, "src/components/MobileCaptureSheet.tsx"),
       "utf8",

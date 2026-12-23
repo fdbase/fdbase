@@ -284,7 +284,7 @@ type SheetPreview struct {
 	HasMore   bool       `json:"has_more"`
 }
 
-// AnchorMeta stores structured provenance metadata in document_chunks.anchor_meta.
+// AnchorMeta stores structured provenance metadata for indexed VFS chunks.
 type AnchorMeta struct {
 	FileID  string    `json:"file_id,omitempty"`
 	RelPath string    `json:"rel_path,omitempty"`
@@ -311,7 +311,7 @@ type RefineResult struct {
 	MarkdownBytes int    `json:"markdown_bytes"`
 }
 
-// SearchInput configures permission-first dual-track FTS or RRF hybrid search over document_chunks.
+// SearchInput configures permission-first dual-track FTS or RRF hybrid search.
 type SearchInput struct {
 	AllowedSpaceIDs []string  `json:"allowed_space_ids"`
 	Query           string    `json:"query"`

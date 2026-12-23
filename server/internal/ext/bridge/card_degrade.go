@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
@@ -361,163 +362,77 @@ func buildPlaintextCommandBody(card *extsdk.AbstractCardIR, shortID string, cmds
 	return b.String()
 }
 
+// CardDialectRenderer renders an AbstractCardIR into a channel-native JSON card payload.
+type CardDialectRenderer func(card *extsdk.AbstractCardIR, pwaURL string) (json.RawMessage, error)
+
+// CardDialectRegistry maps CardDialect identifiers to pluggable native card renderers.
+// Any unregistered dialect falls back automatically to the universal AbstractCardIR generic renderer.
+type CardDialectRegistry struct {
+	mu        sync.RWMutex
+	renderers map[CardDialect]CardDialectRenderer
+}
+
+// NewCardDialectRegistry creates an empty CardDialectRegistry.
+func NewCardDialectRegistry() *CardDialectRegistry {
+	return &CardDialectRegistry{renderers: make(map[CardDialect]CardDialectRenderer)}
+}
+
+// Register binds renderer to dialect (overwriting any previous registration for dialect).
+func (r *CardDialectRegistry) Register(dialect CardDialect, renderer CardDialectRenderer) {
+	if r == nil || dialect == "" || renderer == nil {
+		return
+	}
+	r.mu.Lock()
+	r.renderers[CardDialect(strings.ToLower(strings.TrimSpace(string(dialect))))] = renderer
+	r.mu.Unlock()
+}
+
+// Unregister removes any custom renderer bound to dialect.
+func (r *CardDialectRegistry) Unregister(dialect CardDialect) {
+	if r == nil || dialect == "" {
+		return
+	}
+	r.mu.Lock()
+	delete(r.renderers, CardDialect(strings.ToLower(strings.TrimSpace(string(dialect)))))
+	r.mu.Unlock()
+}
+
+// Lookup returns the registered CardDialectRenderer for dialect, if any.
+func (r *CardDialectRegistry) Lookup(dialect CardDialect) (CardDialectRenderer, bool) {
+	if r == nil {
+		return nil, false
+	}
+	r.mu.RLock()
+	fn, ok := r.renderers[CardDialect(strings.ToLower(strings.TrimSpace(string(dialect))))]
+	r.mu.RUnlock()
+	return fn, ok
+}
+
+// Render invokes the registered renderer for dialect or falls back to renderGenericNativeCard.
+func (r *CardDialectRegistry) Render(dialect CardDialect, card *extsdk.AbstractCardIR, pwaURL string) (json.RawMessage, error) {
+	if fn, ok := r.Lookup(dialect); ok && fn != nil {
+		return fn(card, pwaURL)
+	}
+	return renderGenericNativeCard(card, pwaURL)
+}
+
+var defaultCardDialectRegistry = NewCardDialectRegistry()
+
+// DefaultCardDialectRegistry returns the process-wide pluggable CardDialectRegistry.
+func DefaultCardDialectRegistry() *CardDialectRegistry { return defaultCardDialectRegistry }
+
+// RegisterCardDialect registers a pluggable native card renderer on the default registry.
+func RegisterCardDialect(dialect CardDialect, renderer CardDialectRenderer) {
+	defaultCardDialectRegistry.Register(dialect, renderer)
+}
+
+// UnregisterCardDialect removes a native card renderer from the default registry.
+func UnregisterCardDialect(dialect CardDialect) {
+	defaultCardDialectRegistry.Unregister(dialect)
+}
+
 func renderNativeCard(card *extsdk.AbstractCardIR, dialect CardDialect, pwaURL string) (json.RawMessage, error) {
-	switch dialect {
-	case DialectFeishu:
-		return renderFeishuCard(card, pwaURL)
-	case DialectWeCom:
-		return renderWeComCard(card, pwaURL)
-	default:
-		return renderGenericNativeCard(card, pwaURL)
-	}
-}
-
-func renderFeishuCard(card *extsdk.AbstractCardIR, pwaURL string) (json.RawMessage, error) {
-	elements := make([]map[string]any, 0, len(card.Sections)*2+2)
-	if strings.TrimSpace(card.Summary) != "" {
-		elements = append(elements, map[string]any{
-			"tag":     "markdown",
-			"content": card.Summary,
-		})
-	}
-	for _, sec := range card.Sections {
-		var secLines []string
-		if strings.TrimSpace(sec.Heading) != "" {
-			secLines = append(secLines, "**"+strings.TrimSpace(sec.Heading)+"**")
-		}
-		if strings.TrimSpace(sec.Markdown) != "" && strings.TrimSpace(sec.Markdown) != strings.TrimSpace(card.Summary) {
-			secLines = append(secLines, strings.TrimSpace(sec.Markdown))
-		}
-		for _, k := range sortedKeys(sec.Fields) {
-			secLines = append(secLines, fmt.Sprintf("- **%s**: %s", k, sec.Fields[k]))
-		}
-		if len(secLines) > 0 {
-			elements = append(elements, map[string]any{
-				"tag":     "markdown",
-				"content": strings.Join(secLines, "\n"),
-			})
-		}
-	}
-
-	if len(card.Actions) > 0 {
-		btns := make([]map[string]any, 0, len(card.Actions))
-		for _, act := range card.Actions {
-			btnType := "default"
-			switch act.Style {
-			case "primary":
-				btnType = "primary"
-			case "danger":
-				btnType = "danger"
-			}
-			btns = append(btns, map[string]any{
-				"tag":  "button",
-				"type": btnType,
-				"text": map[string]any{
-					"tag":     "plain_text",
-					"content": act.Label,
-				},
-				"value": map[string]any{
-					"card_id":        card.CardID,
-					"action_id":      act.ID,
-					"callback_token": act.CallbackToken,
-				},
-			})
-		}
-		elements = append(elements, map[string]any{
-			"tag":     "action",
-			"actions": btns,
-		})
-	}
-
-	if pwaURL != "" {
-		elements = append(elements, map[string]any{
-			"tag":     "markdown",
-			"content": fmt.Sprintf("[Open in FDBase PWA](%s)", pwaURL),
-		})
-	}
-
-	template := "blue"
-	if len(card.Actions) == 0 {
-		template = "grey"
-	}
-
-	payload := map[string]any{
-		"schema": "2.0",
-		"config": map[string]any{
-			"wide_screen_mode": true,
-			"update_multi":     true,
-		},
-		"header": map[string]any{
-			"template": template,
-			"title": map[string]any{
-				"tag":     "plain_text",
-				"content": card.Title,
-			},
-		},
-		"body": map[string]any{
-			"elements": elements,
-		},
-	}
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return nil, fmt.Errorf("bridge: marshal feishu card: %w", err)
-	}
-	return raw, nil
-}
-
-func renderWeComCard(card *extsdk.AbstractCardIR, pwaURL string) (json.RawMessage, error) {
-	horiz := make([]map[string]any, 0)
-	for _, sec := range card.Sections {
-		for _, k := range sortedKeys(sec.Fields) {
-			horiz = append(horiz, map[string]any{
-				"keyname": k,
-				"value":   sec.Fields[k],
-			})
-		}
-	}
-
-	buttons := make([]map[string]any, 0, len(card.Actions))
-	for _, act := range card.Actions {
-		style := 2
-		switch act.Style {
-		case "primary":
-			style = 1
-		case "danger":
-			style = 3
-		}
-		buttons = append(buttons, map[string]any{
-			"text":  act.Label,
-			"style": style,
-			"key":   act.CallbackToken,
-		})
-	}
-
-	templateCard := map[string]any{
-		"card_type": "button_interaction",
-		"task_id":   card.CardID,
-		"main_title": map[string]any{
-			"title": card.Title,
-			"desc":  card.Summary,
-		},
-		"horizontal_content_list": horiz,
-		"button_list":             buttons,
-	}
-	if pwaURL != "" {
-		templateCard["card_action"] = map[string]any{
-			"type": 1,
-			"url":  pwaURL,
-		}
-	}
-
-	payload := map[string]any{
-		"msgtype":       "template_card",
-		"template_card": templateCard,
-	}
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return nil, fmt.Errorf("bridge: marshal wecom template_card: %w", err)
-	}
-	return raw, nil
+	return defaultCardDialectRegistry.Render(dialect, card, pwaURL)
 }
 
 func renderGenericNativeCard(card *extsdk.AbstractCardIR, pwaURL string) (json.RawMessage, error) {

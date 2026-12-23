@@ -348,6 +348,22 @@ func TestDualLedgerPG17(t *testing.T) {
 		t.Fatalf("seed audit_logs: %v", err)
 	}
 
+	// Register a VFS metric collector (simulating core/kb DI wiring in production).
+	svc.RegisterMetricCollector(DashboardMetricCollectorFunc{
+		Name: "vfs",
+		Fn: func(ctx context.Context, scope MetricScope) (ModuleMetricSnapshot, error) {
+			var cnt int64
+			err := pool.QueryRow(ctx, `
+				SELECT COUNT(*)::bigint
+				FROM space_files sf
+				JOIN spaces sp ON sp.id = sf.space_id
+				WHERE sp.org_id = $1::uuid AND sf.deleted_at IS NULL AND sf.updated_at >= $2
+				  AND sf.rel_path NOT LIKE '.meetings/%'
+			`, scope.OrgID, scope.Since).Scan(&cnt)
+			return ModuleMetricSnapshot{DocumentsProcessed: cnt}, err
+		},
+	})
+
 	report, err := svc.GetDualLedger(ctx, orgID, 7)
 	if err != nil {
 		t.Fatalf("GetDualLedger: %v", err)
@@ -447,6 +463,22 @@ func TestDualLedgerImpactRealReconciliationAndRejectedSecurityEventsPG17(t *test
 	`, now, orgID, spaceID); err != nil {
 		t.Fatalf("seed rejected audit_log: %v", err)
 	}
+
+	// Register a VFS metric collector (simulating core/kb DI wiring in production).
+	svc.RegisterMetricCollector(DashboardMetricCollectorFunc{
+		Name: "vfs",
+		Fn: func(ctx context.Context, scope MetricScope) (ModuleMetricSnapshot, error) {
+			var cnt int64
+			err := pool.QueryRow(ctx, `
+				SELECT COUNT(*)::bigint
+				FROM space_files sf
+				JOIN spaces sp ON sp.id = sf.space_id
+				WHERE sp.org_id = $1::uuid AND sf.deleted_at IS NULL AND sf.updated_at >= $2
+				  AND sf.rel_path NOT LIKE '.meetings/%'
+			`, scope.OrgID, scope.Since).Scan(&cnt)
+			return ModuleMetricSnapshot{DocumentsProcessed: cnt}, err
+		},
+	})
 
 	report, err := svc.GetDualLedger(ctx, orgID, 7)
 	if err != nil {

@@ -452,7 +452,7 @@ func BuildAIExtractSummary(mode string, docs []AIExtractSourceDoc, rowCount int,
 	return summary
 }
 
-// ParseChunkAnchorMeta extracts (page, bbox) from a document_chunks.anchor_meta JSONB payload.
+// ParseChunkAnchorMeta extracts (page, bbox) from a chunk anchor_meta JSONB payload.
 func ParseChunkAnchorMeta(raw []byte) (int, []float64) {
 	if len(raw) == 0 {
 		return 0, nil
@@ -495,7 +495,7 @@ func SplitTextIntoEvidenceChunks(txt string, maxRunes int) []string {
 }
 
 // CollectAIExtractEvidence gathers space-scoped evidence chunks from VFS files (preferring
-// refined document_chunks with page/bbox provenance), optional KB search, and pasted raw text.
+// refined chunks with page/bbox provenance when RAG indexing is active), optional KB search, and pasted raw text.
 func (s *Store) CollectAIExtractEvidence(
 	ctx context.Context,
 	spaceID, spaceSlug, tableID string,
@@ -555,35 +555,22 @@ func (s *Store) CollectAIExtractEvidence(
 			fileURI = fmt.Sprintf("fdb://%s/vfs/file/%s", spaceSlug, fileID)
 		}
 
-		// Prefer refined document_chunks (which include real PDF/DOCX/XLSX page numbers & bbox coordinates).
+		// Prefer refined chunks (which include real PDF/DOCX/XLSX page numbers & bbox coordinates) when RAG is active.
 		addedFromDB := 0
 		maxPage := 0
-		if s != nil && s.pooled != nil {
-			qRows, qErr := s.pooled.Query(ctx, `
-				SELECT content, source_uri, anchor_meta
-				FROM document_chunks
-				WHERE space_id = $1::uuid
-				  AND source_provider = 'vfs'
-				  AND (
-					($2 <> '' AND (source_uri LIKE '%' || $2 || '%' OR anchor_meta->>'file_id' = $2))
-					OR source_uri LIKE '%' || $3
-					OR anchor_meta->>'rel_path' = $3
-				  )
-				ORDER BY chunk_index ASC
-				LIMIT 12
-			`, spaceID, fileID, relPath)
-			if qErr == nil {
-				for qRows.Next() {
-					var content, srcURI string
-					var anchorRaw []byte
-					if qRows.Scan(&content, &srcURI, &anchorRaw) != nil {
-						continue
+		if ci := s.resolveChunkIndex(); ci != nil {
+			if recs, qErr := ci.ListVFSFileChunks(ctx, spaceID, fileID, relPath, 12); qErr == nil {
+				for _, rec := range recs {
+					var page int
+					var bbox []float64
+					if len(rec.AnchorMeta) > 0 {
+						page, _ = toIntFromAny(rec.AnchorMeta["page"])
+						bbox = extractFloatSlice(rec.AnchorMeta["bbox"])
 					}
-					page, bbox := ParseChunkAnchorMeta(anchorRaw)
 					if page > maxPage {
 						maxPage = page
 					}
-					useURI := strings.TrimSpace(srcURI)
+					useURI := strings.TrimSpace(rec.SourceURI)
 					if useURI == "" {
 						useURI = fileURI
 					}
@@ -594,12 +581,11 @@ func (s *Store) CollectAIExtractEvidence(
 						URI:         useURI,
 						Page:        page,
 						BBox:        bbox,
-						Content:     content,
+						Content:     rec.Content,
 					}) {
 						addedFromDB++
 					}
 				}
-				qRows.Close()
 			}
 		}
 

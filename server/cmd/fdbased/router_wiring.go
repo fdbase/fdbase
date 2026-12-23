@@ -60,7 +60,6 @@ import (
 	platformjobs "github.com/realchendahuang/fdbase/server/internal/platform/jobs"
 	"github.com/realchendahuang/fdbase/server/internal/server"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
 
 type controlPlaneRuntime struct {
@@ -106,8 +105,9 @@ type controlPlaneRuntime struct {
 	updateSvc      *coreops.UpdateService
 	haBus          *ha.ControlBus
 	jobPool        *platformjobs.WorkerPool
-	eventBus       drivers.EventBus
-	setSpacePolicy func(ctx context.Context, spaceID, policy string) error
+	eventBus             drivers.EventBus
+	setSpacePolicy       func(ctx context.Context, spaceID, policy string) error
+	includeAllForOpenAPI bool
 }
 
 func buildControlPlaneRouter(rt controlPlaneRuntime) (chi.Router, huma.API) {
@@ -181,44 +181,41 @@ func buildControlPlaneRouter(rt controlPlaneRuntime) (chi.Router, huma.API) {
 		}
 	}
 
-	// Cross-domain Compose services (zero pgxpool, zero huma/chi).
+	// Cross-domain Compose services (zero pgxpool, zero huma/chi, backed by Cordis lock-free registries).
 	dashboardSvc := &compose.DashboardService{
 		Auth:       rt.authSvc,
 		Store:      rt.store,
 		DualLedger: rt.dualLedger,
 		Jobs:       rt.jobPool,
 		Backups:    rt.backupMgr,
+		Container:  rt.cordisContainer,
 	}
 	searchSvc := &compose.SearchService{
 		Auth:          rt.authSvc,
 		Store:         rt.store,
-		KBVFS:         rt.kbVFS,
-		KBSearch:      rt.kbSearch,
-		KBEmbedder:    rt.kbEmbedder,
-		Tables:        rt.tablesStore,
-		Approvals:     rt.approvalSvc,
-		Conversations: rt.convSvc,
-		Projects:      rt.projectsSvc,
-		Meetings:      rt.meetingsSvc,
-		Workflows:     rt.wfSvc,
-		DevStudio:     rt.devStudioSvc,
 		Collab:        rt.collabSvc,
+		Meetings:      rt.meetingsSvc,
+		Conversations: rt.convSvc,
 		ExtRegistry:   rt.extRegistry,
 		Container:     rt.cordisContainer,
 	}
 	var toolReg *extruntime.ToolRegistry
+	var resolverReg *extruntime.ResolverRegistry
 	if rt.cordisContainer != nil {
 		toolReg = rt.cordisContainer.Tools()
+		resolverReg = rt.cordisContainer.Resolvers()
 	}
 	mcpSvc := compose.NewMCPService(compose.MCPService{
-		Auth:           rt.authSvc,
-		Store:          rt.store,
-		Gateway:        rt.gwStore,
-		KBSearch:       rt.kbSearch,
-		Tables:         rt.tablesStore,
-		Approvals:      rt.approvalSvc,
-		RunnerRegistry: rt.runnerRegistry,
-		ToolRegistry:   toolReg,
+		Auth:             rt.authSvc,
+		Store:            rt.store,
+		Gateway:          rt.gwStore,
+		KBSearch:         rt.kbSearch,
+		Tables:           rt.tablesStore,
+		Approvals:        rt.approvalSvc,
+		RunnerRegistry:   rt.runnerRegistry,
+		ToolRegistry:     toolReg,
+		ResolverRegistry: resolverReg,
+		Container:        rt.cordisContainer,
 	})
 	if rt.cordisContainer != nil {
 		rt.cordisContainer.RootScope().Defer(func(context.Context) error {
@@ -236,6 +233,7 @@ func buildControlPlaneRouter(rt controlPlaneRuntime) (chi.Router, huma.API) {
 		}
 	}
 
+	// Core microkernel HTTP adapters (always mounted).
 	registrars := []httpx.RouteRegistrar{
 		&apiauth.Handler{
 			SetupToken:        rt.cfg.SetupToken,
@@ -283,12 +281,6 @@ func buildControlPlaneRouter(rt controlPlaneRuntime) (chi.Router, huma.API) {
 				return apiprojects.CheckProjectIDAccess(ctx, rt.authSvc, rt.projectsSvc, projectID, spaceID)
 			},
 		},
-		&apiagentrooms.Handler{
-			Auth:          rt.authSvc,
-			Store:         rt.store,
-			AgentRooms:    rt.agentRoomsSvc,
-			Conversations: rt.convSvc,
-		},
 		&apispaces.Handler{
 			Auth:                rt.authSvc,
 			Store:               rt.store,
@@ -298,16 +290,6 @@ func buildControlPlaneRouter(rt controlPlaneRuntime) (chi.Router, huma.API) {
 			KBEmbedder:          rt.kbEmbedder,
 			Jobs:                rt.jobPool,
 			SetSpaceModelPolicy: rt.setSpacePolicy,
-		},
-		&apigitkb.Handler{
-			Auth:  rt.authSvc,
-			Store: rt.store,
-			GitKB: rt.gitKBSvc,
-		},
-		&apicloudassets.Handler{
-			Auth:        rt.authSvc,
-			Store:       rt.store,
-			CloudAssets: rt.cloudAssetsSvc,
 		},
 		&apitables.Handler{
 			Auth:     rt.authSvc,
@@ -328,54 +310,9 @@ func buildControlPlaneRouter(rt controlPlaneRuntime) (chi.Router, huma.API) {
 			HA:         rt.haBus,
 			Jobs:       rt.jobPool,
 		},
-		&apiworkflows.Handler{
-			Auth:      rt.authSvc,
-			Store:     rt.store,
-			Workflows: rt.wfSvc,
-			DevStudio: rt.devStudioSvc,
-		},
 		&apichannels.Handler{
 			Auth:     rt.authSvc,
 			Channels: rt.channelsSvc,
-		},
-		&apiprojects.Handler{
-			Auth:       rt.authSvc,
-			Store:      rt.store,
-			Projects:   rt.projectsSvc,
-			KBSearch:   rt.kbSearch,
-			KBEmbedder: rt.kbEmbedder,
-		},
-		&apimeetings.Handler{
-			Auth:     rt.authSvc,
-			Store:    rt.store,
-			Meetings: rt.meetingsSvc,
-			KBVFS:    rt.kbVFS,
-			Tables:   rt.tablesStore,
-			Projects: rt.projectsSvc,
-		},
-		&apicollab.Handler{
-			Auth:          rt.authSvc,
-			Store:         rt.store,
-			Collab:        rt.collabSvc,
-			Tables:        rt.tablesStore,
-			Conversations: rt.convSvc,
-			Approvals:     rt.approvalSvc,
-			CheckURIProjectAccess: func(ctx context.Context, rawURI string, write bool) error {
-				return apiprojects.CheckCollabURIProjectAccess(ctx, rt.authSvc, rt.projectsSvc, rawURI, write)
-			},
-			ResolveURITitle: func(ctx context.Context, parsed extsdk.ResourceURI) string {
-				if (parsed.Provider == "projects" || parsed.Provider == "ext:projects") && parsed.Kind == "project" && rt.projectsSvc != nil {
-					if proj, err := rt.projectsSvc.GetProject(ctx, parsed.ResourceID); err == nil {
-						return proj.Name
-					}
-				}
-				if (parsed.Provider == "meetings" || parsed.Provider == "ext:meetings") && parsed.Kind == "meeting" && rt.meetingsSvc != nil {
-					if m, err := rt.meetingsSvc.GetMeeting(ctx, parsed.ResourceID); err == nil {
-						return m.Title
-					}
-				}
-				return ""
-			},
 		},
 		&apiext.Handler{
 			Auth:            rt.authSvc,
@@ -387,15 +324,6 @@ func buildControlPlaneRouter(rt controlPlaneRuntime) (chi.Router, huma.API) {
 			Profile:         rt.cfg.Profile,
 			HasPGVector:     rt.hasPGVector,
 			RefineryEnabled: rt.refineryEnabled,
-		},
-		&apidevstudio.Handler{
-			PublicURL: rt.cfg.PublicURL,
-			Auth:      rt.authSvc,
-			Store:     rt.store,
-			DevStudio: rt.devStudioSvc,
-			Tables:    rt.tablesStore,
-			KBVFS:     rt.kbVFS,
-			Workflows: rt.wfSvc,
 		},
 		&apiops.Handler{
 			DataDir:       rt.cfg.DataDir,
@@ -417,6 +345,23 @@ func buildControlPlaneRouter(rt controlPlaneRuntime) (chi.Router, huma.API) {
 		},
 		&apisearch.Handler{Service: searchSvc},
 		&apimcp.Handler{Service: mcpSvc},
+	}
+
+	// Optional module HTTP adapters: dynamically injected ONLY from active Cordis plugin Scopes.
+	// When disabled in Profile/Patch, routes are never mounted and return 404 Not Found.
+	if rt.cordisContainer != nil {
+		registrars = append(registrars, extruntime.Lookup(rt.cordisContainer, CapRouteRegistrar)...)
+	} else if rt.includeAllForOpenAPI {
+		registrars = append(registrars,
+			&apiagentrooms.Handler{},
+			&apigitkb.Handler{},
+			&apicloudassets.Handler{},
+			&apiworkflows.Handler{},
+			&apiprojects.Handler{},
+			&apimeetings.Handler{},
+			&apicollab.Handler{},
+			&apidevstudio.Handler{},
+		)
 	}
 
 	var countPendingApprovals func(ctx context.Context, orgID string, allowedSpaceIDs []string, isAdmin bool) (int64, error)

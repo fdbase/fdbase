@@ -17,6 +17,7 @@ import (
 
 	"github.com/realchendahuang/fdbase/server/internal/core/kb"
 	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
+	_ "github.com/realchendahuang/fdbase/server/internal/modules/ragpgvector"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )

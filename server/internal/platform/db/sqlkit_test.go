@@ -71,6 +71,7 @@ func TestInlineEmbeddingModelLiteral(t *testing.T) {
 func TestBuildHNSWIndexDDL(t *testing.T) {
 	ddl, err := BuildHNSWIndexDDL(HNSWIndexSpec{
 		IndexName:      "idx_document_chunks_hnsw_bgem3_d1024",
+		TableName:      "document_chunks",
 		EmbeddingModel: "bge-m3",
 		EmbeddingDim:   1024,
 	})
@@ -93,6 +94,7 @@ func TestBuildHNSWIndexDDL(t *testing.T) {
 	// Reject out-of-range dimensions (>4000 or <=0)
 	if _, err := BuildHNSWIndexDDL(HNSWIndexSpec{
 		IndexName:      "idx_bad_dim",
+		TableName:      "document_chunks",
 		EmbeddingModel: "bge-m3",
 		EmbeddingDim:   4001,
 	}); !errors.Is(err, ErrInvalidEmbeddingDim) {
@@ -102,6 +104,7 @@ func TestBuildHNSWIndexDDL(t *testing.T) {
 	// Reject SQL injection in model name
 	if _, err := BuildHNSWIndexDDL(HNSWIndexSpec{
 		IndexName:      "idx_bad_model",
+		TableName:      "document_chunks",
 		EmbeddingModel: "bge-m3' OR 1=1--",
 		EmbeddingDim:   1024,
 	}); !errors.Is(err, ErrInvalidEmbeddingModel) {
@@ -111,6 +114,7 @@ func TestBuildHNSWIndexDDL(t *testing.T) {
 
 func TestBuildHybridSearchSQL(t *testing.T) {
 	sqlStr, err := BuildHybridSearchSQL(HybridSearchSpec{
+		TableName:      "document_chunks",
 		EmbeddingModel: "bge-m3",
 		EmbeddingDim:   1024,
 	})

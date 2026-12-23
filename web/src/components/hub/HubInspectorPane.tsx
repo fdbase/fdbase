@@ -26,6 +26,7 @@ import { ToneProse } from "@/components/ui/prose";
 import { ToneScrollArea } from "@/components/ui/scroll-area";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { SearchRadarIllustration } from "@/components/visuals/WorkspaceIllustrations";
+import { classifyHumanError } from "@/lib/human-error";
 import type { MarkdownArtifactOpenPayload } from "@/lib/markdown-code";
 import { type FdbNavigateHandler, parseFdbUri } from "@/lib/navigation";
 
@@ -138,6 +139,32 @@ function extractMarkdownOutline(markdown: string): ToneArtifactOutlineItem[] {
   return items;
 }
 
+function formatInspectorReadError(err: unknown, isZh: boolean): string {
+  const desc = classifyHumanError(err);
+  switch (desc.summaryKey) {
+    case "humanError.unauthorized":
+      return isZh
+        ? "登录已失效，请重新登录后查看文件。"
+        : "Session expired. Sign in again to view this file.";
+    case "humanError.forbidden":
+      return isZh ? "没有权限查看此文件。" : "You do not have permission to view this file.";
+    case "humanError.notFound":
+      return isZh
+        ? "未找到该文件，可能已被移动或删除。"
+        : "File not found. It may have been moved or deleted.";
+    case "humanError.offline":
+      return isZh ? "网络连接异常，请稍后重试。" : "Network connection failed. Please try again.";
+    case "humanError.timeout":
+      return isZh
+        ? "读取文件超时，请稍后重试。"
+        : "Timed out while loading the file. Please try again.";
+    case "humanError.serverBusy":
+      return isZh ? "服务暂时繁忙，请稍后重试。" : "Service is temporarily busy. Please try again.";
+    default:
+      return isZh ? "加载文件失败，请稍后重试。" : "Failed to load file. Please try again.";
+  }
+}
+
 export const HubInspectorPane = memo(function HubInspectorPane({
   target,
   locale,
@@ -190,7 +217,7 @@ export const HubInspectorPane = memo(function HubInspectorPane({
         setFileState({
           key,
           lines: null,
-          error: err instanceof Error ? err.message : isZh ? "加载文件失败" : "Failed to load file",
+          error: formatInspectorReadError(err, isZh),
         });
       });
     return () => {

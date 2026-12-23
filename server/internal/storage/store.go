@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/realchendahuang/fdbase/server/internal/platform/db"
 )
 
 var (
@@ -86,11 +89,37 @@ func ValidateSlug(slug string) error {
 // PostgresStore persists Spaces in PostgreSQL 17.
 type PostgresStore struct {
 	pool *pgxpool.Pool
+
+	extMu               sync.RWMutex
+	chunkIndex          db.ChunkIndexStore
+	chunkIndexSet       bool
+	tableRecordSearcher TableRecordSearcher
 }
 
 // NewPostgresStore wraps an initialized pgxpool.Pool.
 func NewPostgresStore(pool *pgxpool.Pool) *PostgresStore {
 	return &PostgresStore{pool: pool}
+}
+
+// SetChunkIndex attaches (or detaches when nil) an optional ChunkIndexStore backend for URI chunk lookups.
+func (s *PostgresStore) SetChunkIndex(store db.ChunkIndexStore) {
+	if s == nil {
+		return
+	}
+	s.extMu.Lock()
+	s.chunkIndex = store
+	s.chunkIndexSet = true
+	s.extMu.Unlock()
+}
+
+// SetTableRecordSearcher attaches an explicit table record search provider owned by core/tables.
+func (s *PostgresStore) SetTableRecordSearcher(fn TableRecordSearcher) {
+	if s == nil {
+		return
+	}
+	s.extMu.Lock()
+	s.tableRecordSearcher = fn
+	s.extMu.Unlock()
 }
 
 func (s *PostgresStore) BackendName() string { return "postgres" }

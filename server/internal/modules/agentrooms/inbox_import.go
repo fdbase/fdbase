@@ -59,7 +59,7 @@ type ImportResult struct {
 	ImportedSeqs      []int64  `json:"imported_seqs"`
 }
 
-// KBChunkInput is the polymorphic payload passed to KBChunkIndexer for document_chunks writes.
+// KBChunkInput is the polymorphic payload passed to KBChunkIndexer for optional RAG indexing.
 type KBChunkInput struct {
 	SpaceID        string         `json:"space_id"`
 	SpaceSlug      string         `json:"space_slug"`
@@ -86,7 +86,7 @@ func (f KBChunkIndexerFunc) UpsertChunk(ctx context.Context, in KBChunkInput) (s
 	return f(ctx, in)
 }
 
-// PromoteResult describes a promoted chat message written into polymorphic document_chunks.
+// PromoteResult describes a promoted chat message written into the optional RAG index.
 type PromoteResult struct {
 	ChunkID        string `json:"chunk_id"`
 	ConversationID string `json:"conversation_id"`
@@ -98,18 +98,25 @@ type PromoteResult struct {
 	SourceURI      string `json:"source_uri"`
 }
 
-// PGKBIndexer is the default PostgreSQL 17 implementation writing promoted chat messages
-// into microkernel `document_chunks` with dual-track CJK/English FTS tokens.
+// PGKBIndexer adapts db.ChunkIndexStore (resolved from the optional ext-rag-pgvector plugin)
+// to KBChunkIndexer without embedding any direct chunk-table SQL in mod-agent-rooms.
 type PGKBIndexer struct {
-	pool *pgxpool.Pool
+	pool  *pgxpool.Pool
+	store db.ChunkIndexStore
 }
 
-// NewPGKBIndexer constructs a PGKBIndexer backed by pgxpool.Pool.
+// NewPGKBIndexer constructs a PGKBIndexer backed by the optional ChunkIndexStore driver for pool.
 func NewPGKBIndexer(pool *pgxpool.Pool) *PGKBIndexer {
 	return &PGKBIndexer{pool: pool}
 }
 
-// UpsertChunk atomically upserts a single promoted chunk into microkernel `document_chunks`.
+// NewChunkStoreIndexer wraps an explicitly injected db.ChunkIndexStore as a KBChunkIndexer.
+func NewChunkStoreIndexer(store db.ChunkIndexStore) *PGKBIndexer {
+	return &PGKBIndexer{store: store}
+}
+
+// UpsertChunk delegates promoted-message indexing to the active ChunkIndexStore when enabled,
+// or gracefully returns an empty chunk ID (no-op) when RAG indexing is disabled.
 func (idx *PGKBIndexer) UpsertChunk(ctx context.Context, in KBChunkInput) (string, error) {
 	if _, err := uuid.Parse(strings.TrimSpace(in.SpaceID)); err != nil {
 		return "", fmt.Errorf("%w: invalid space_id", ErrInvalidInput)
@@ -117,44 +124,28 @@ func (idx *PGKBIndexer) UpsertChunk(ctx context.Context, in KBChunkInput) (strin
 	if _, err := extsdk.ParseURI(in.SourceURI); err != nil {
 		return "", fmt.Errorf("%w: invalid source_uri: %v", ErrInvalidInput, err)
 	}
-
-	anchorBytes, err := json.Marshal(in.AnchorMeta)
-	if err != nil {
-		return "", fmt.Errorf("agentrooms: marshal anchor_meta: %w", err)
+	store := idx.store
+	if store == nil {
+		store = db.OpenChunkIndex(idx.pool)
 	}
-	if len(anchorBytes) == 0 || string(anchorBytes) == "null" {
-		anchorBytes = []byte(`{}`)
+	if store == nil {
+		return "", nil
 	}
-
 	ftsSource := strings.TrimSpace(strings.Join([]string{in.HeadingPath, in.Content}, " "))
 	parts := db.SplitSearchQuery(ftsSource)
-
-	var chunkID string
-	err = idx.pool.QueryRow(ctx, `
-		INSERT INTO document_chunks (
-			space_id, source_provider, source_kind, source_uri, source_rev,
-			chunk_index, heading_path, content, anchor_meta, search_tokens
-		)
-		VALUES (
-			$1::uuid, $2, $3, $4, $5,
-			$6, $7, $8, $9::jsonb,
-			to_tsvector('simple', $10) || to_tsvector('english', $11)
-		)
-		ON CONFLICT (space_id, source_provider, source_uri, chunk_index)
-		DO UPDATE SET
-			source_kind = EXCLUDED.source_kind,
-			source_rev = EXCLUDED.source_rev,
-			heading_path = EXCLUDED.heading_path,
-			content = EXCLUDED.content,
-			anchor_meta = EXCLUDED.anchor_meta,
-			search_tokens = EXCLUDED.search_tokens,
-			created_at = now()
-		RETURNING id::text
-	`,
-		in.SpaceID, in.SourceProvider, in.SourceKind, in.SourceURI, in.SourceRev,
-		in.ChunkIndex, in.HeadingPath, in.Content, string(anchorBytes),
-		parts.SimpleTerms, parts.EnglishTerms,
-	).Scan(&chunkID)
+	chunkID, err := store.UpsertChunk(ctx, db.ChunkRecord{
+		SpaceID:        in.SpaceID,
+		SourceProvider: in.SourceProvider,
+		SourceKind:     in.SourceKind,
+		SourceURI:      in.SourceURI,
+		SourceRev:      in.SourceRev,
+		ChunkIndex:     in.ChunkIndex,
+		HeadingPath:    in.HeadingPath,
+		Content:        in.Content,
+		AnchorMeta:     in.AnchorMeta,
+		SimpleTerms:    parts.SimpleTerms,
+		EnglishTerms:   parts.EnglishTerms,
+	})
 	if err != nil {
 		return "", mapPGError(err)
 	}
@@ -217,7 +208,7 @@ type parsedChatArchive struct {
 // idempotently merges into microkernel `conversations` by (space_id, source_driver, external_thread_key),
 // and deduplicates rows in `conversation_messages` by (conversation_id, external_message_id).
 // Raw imported messages are indexed ONLY in conversation_messages.search_tokens (FTS) and NOT
-// vectorized into document_chunks by default.
+// sent to optional RAG vectorization by default.
 func (s *Service) ImportHistory(ctx context.Context, in ImportInput) (ImportResult, error) {
 
 	format := strings.ToLower(strings.TrimSpace(in.Format))
@@ -508,13 +499,13 @@ func (s *Service) ImportHistory(ctx context.Context, in ImportInput) (ImportResu
 	}, nil
 }
 
-// PromoteMessageToKB promotes a curated or pinned conversation message into polymorphic
-// microkernel `document_chunks` using:
+// PromoteMessageToKB promotes a curated or pinned conversation message into the optional
+// RAG knowledge base index using:
 //   - source_provider = "conv"
 //   - source_kind     = "chat"
 //   - source_uri      = "fdb://<space>/conv/msg/<conv_id>/<seq>"
 //
-// Raw chat messages are never vectorized automatically; only explicitly promoted messages enter document_chunks.
+// Raw chat messages are never vectorized automatically; only explicitly promoted messages are indexed.
 func (s *Service) PromoteMessageToKB(ctx context.Context, convID string, seq int64, kbIndexer KBChunkIndexer) (PromoteResult, error) {
 	convID = strings.TrimSpace(convID)
 	if _, err := uuid.Parse(convID); err != nil {
@@ -579,7 +570,7 @@ func (s *Service) PromoteMessageToKB(ctx context.Context, convID string, seq int
 
 	indexer := kbIndexer
 	if indexer == nil {
-		indexer = NewPGKBIndexer(s.pool)
+		indexer = s.resolveKBIndexer()
 	}
 
 	chunkID, err := indexer.UpsertChunk(ctx, KBChunkInput{

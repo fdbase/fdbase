@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -69,6 +70,14 @@ func WithSchemaCacheCapacity(capacity int) StoreOption {
 	}
 }
 
+// WithChunkIndex attaches an optional RAG ChunkIndexStore backend for refined file evidence lookups.
+func WithChunkIndex(store db.ChunkIndexStore) StoreOption {
+	return func(s *Store) {
+		s.chunkIndex = store
+		s.chunkIndexSet = true
+	}
+}
+
 // Store implements the 7-table PG17 multi-dimensional table engine with Pooled + Direct dual-pool support.
 type Store struct {
 	pooled            *pgxpool.Pool
@@ -79,6 +88,35 @@ type Store struct {
 	schemaCacheTTL    time.Duration
 	schemaCacheTTLSet bool
 	schemaCacheCap    int
+
+	chunkMu       sync.RWMutex
+	chunkIndex    db.ChunkIndexStore
+	chunkIndexSet bool
+}
+
+// SetChunkIndex attaches (or detaches when nil) an optional ChunkIndexStore backend.
+func (s *Store) SetChunkIndex(store db.ChunkIndexStore) {
+	if s == nil {
+		return
+	}
+	s.chunkMu.Lock()
+	s.chunkIndex = store
+	s.chunkIndexSet = true
+	s.chunkMu.Unlock()
+}
+
+func (s *Store) resolveChunkIndex() db.ChunkIndexStore {
+	if s == nil {
+		return nil
+	}
+	s.chunkMu.RLock()
+	ci := s.chunkIndex
+	set := s.chunkIndexSet
+	s.chunkMu.RUnlock()
+	if set {
+		return ci
+	}
+	return db.OpenChunkIndex(s.pooled)
 }
 
 // NewStore initializes a Store using pool for both transactional queries and direct DDL fallback.

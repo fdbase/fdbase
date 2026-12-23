@@ -7,10 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -19,8 +17,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/core/conversations"
 )
 
-// JSON-RPC 2.0 methods exchanged over `/api/v1/compute-nodes/{slug}/ws`
-// matching desktop/src/compute-node.ts ComputeNodeWSClient.
+// JSON-RPC 2.0 methods exchanged over `/api/v1/compute-nodes/{slug}/ws`.
 const (
 	MethodNodeRegisterCapabilities = "node.register_capabilities"
 	MethodRunDispatch              = "run.dispatch"
@@ -29,14 +26,13 @@ const (
 	MethodRunPermissionRequest     = "run.permission_request"
 	MethodLocalLLMProxy            = "local_llm.proxy"
 
-	// DefaultComputeNodeStaleTimeout enforces >15s disconnect/lid-close draining per INTELLIGENCE_FABRIC.md §3.6.
 	DefaultComputeNodeStaleTimeout = 15 * time.Second
 	DefaultComputeNodePingInterval = 5 * time.Second
 	DefaultComputeNodeWriteTimeout = 5 * time.Second
 	defaultComputeNodeReadLimit    = 4 << 20 // 4 MiB max WS frame
 	defaultComputeNodeQueueSize    = 128
 
-	// Terminal WebSocket close codes signaling Desktop to stop reconnecting and wipe local credentials.
+	// Terminal WebSocket close codes signaling Desktop to stop reconnecting and wipe credentials.
 	StatusCodeAuthRevoked  websocket.StatusCode = 4401
 	StatusCodeUserDisabled websocket.StatusCode = 4403
 )
@@ -48,15 +44,9 @@ var (
 	ErrComputeNodeStale        = errors.New("bridge: compute node heartbeat stale")
 )
 
-// ComputeNodeAuthVerifier authenticates an inbound Reverse WS upgrade request for a compute node
-// (typically verifying `Authorization: Bearer fdbnode_...` against mod-dev-studio).
 type ComputeNodeAuthVerifier func(ctx context.Context, slug string, r *http.Request) error
-
-// ComputeNodeAuthWithOwnerVerifier authenticates an inbound Reverse WS upgrade request and returns
-// the owning user ID (empty for organization-wide shared nodes) for per-user disconnection cascades.
 type ComputeNodeAuthWithOwnerVerifier func(ctx context.Context, slug string, r *http.Request) (ownerUserID string, err error)
 
-// NodeRPCError is a JSON-RPC 2.0 error object.
 type NodeRPCError struct {
 	Code    int             `json:"code"`
 	Message string          `json:"message"`
@@ -70,7 +60,6 @@ func (e *NodeRPCError) Error() string {
 	return fmt.Sprintf("node rpc error %d: %s", e.Code, e.Message)
 }
 
-// NodeRPCFrame is the JSON-RPC 2.0 wire envelope exchanged over `/api/v1/compute-nodes/{slug}/ws`.
 type NodeRPCFrame struct {
 	JSONRPC string          `json:"jsonrpc"`
 	ID      json.RawMessage `json:"id,omitempty"`
@@ -80,7 +69,6 @@ type NodeRPCFrame struct {
 	Error   *NodeRPCError   `json:"error,omitempty"`
 }
 
-// NodeCapabilitiesPayload matches `node.register_capabilities` params sent by ComputeNodeWSClient.
 type NodeCapabilitiesPayload struct {
 	Slug              string                               `json:"slug"`
 	Name              string                               `json:"name,omitempty"`
@@ -88,15 +76,13 @@ type NodeCapabilitiesPayload struct {
 	ProtocolVersion   string                               `json:"protocol_version,omitempty"`
 	MaxSlots          int                                  `json:"max_slots,omitempty"`
 	ActiveSlots       int                                  `json:"active_slots,omitempty"`
-	LocalCapabilities   map[string]bool                      `json:"local_capabilities,omitempty"`
+	LocalCapabilities map[string]bool                      `json:"local_capabilities,omitempty"`
 	Capabilities      map[string]any                       `json:"capabilities,omitempty"`
 	InstalledAgents   []conversations.RemoteInstalledAgent `json:"installed_agents,omitempty"`
 	LocalModels       []conversations.RemoteLocalModel     `json:"local_models,omitempty"`
 	AllowedRootsCount int                                  `json:"allowed_roots_count,omitempty"`
 }
 
-// LocalLLMProxyRequest is sent to a connected compute node via `local_llm.proxy`
-// to reach its loopback Ollama / LM Studio / MLX / vLLM inference engine.
 type LocalLLMProxyRequest struct {
 	RequestID string `json:"request_id,omitempty"`
 	Engine    string `json:"engine"`
@@ -106,17 +92,14 @@ type LocalLLMProxyRequest struct {
 	TimeoutMs int64  `json:"timeout_ms,omitempty"`
 }
 
-// LocalLLMProxyResponse is the result returned by a compute node for `local_llm.proxy`.
 type LocalLLMProxyResponse struct {
 	Status      int             `json:"status"`
 	ContentType string          `json:"content_type"`
 	Body        json.RawMessage `json:"body"`
 }
 
-// ComputeNodeHubOption configures a ComputeNodeWSHub.
 type ComputeNodeHubOption func(*ComputeNodeWSHub)
 
-// WithComputeNodeStaleTimeout overrides the >15s stale disconnect drain threshold.
 func WithComputeNodeStaleTimeout(d time.Duration) ComputeNodeHubOption {
 	return func(h *ComputeNodeWSHub) {
 		if d > 0 {
@@ -125,7 +108,6 @@ func WithComputeNodeStaleTimeout(d time.Duration) ComputeNodeHubOption {
 	}
 }
 
-// WithComputeNodePingInterval overrides the WebSocket ping interval (default 5s).
 func WithComputeNodePingInterval(d time.Duration) ComputeNodeHubOption {
 	return func(h *ComputeNodeWSHub) {
 		if d > 0 {
@@ -134,7 +116,6 @@ func WithComputeNodePingInterval(d time.Duration) ComputeNodeHubOption {
 	}
 }
 
-// WithComputeNodeWriteTimeout overrides the per-frame write timeout (default 5s).
 func WithComputeNodeWriteTimeout(d time.Duration) ComputeNodeHubOption {
 	return func(h *ComputeNodeWSHub) {
 		if d > 0 {
@@ -143,7 +124,6 @@ func WithComputeNodeWriteTimeout(d time.Duration) ComputeNodeHubOption {
 	}
 }
 
-// WithComputeNodeHITLTimeout overrides the hard ceiling for `run.permission_request` approval callbacks.
 func WithComputeNodeHITLTimeout(d time.Duration) ComputeNodeHubOption {
 	return func(h *ComputeNodeWSHub) {
 		if d > 0 && d <= conversations.DefaultACPHITLTimeout {
@@ -152,23 +132,14 @@ func WithComputeNodeHITLTimeout(d time.Duration) ComputeNodeHubOption {
 	}
 }
 
-// WithOnNodeCapabilities registers an observer invoked when a compute node reports capabilities.
 func WithOnNodeCapabilities(fn func(ctx context.Context, node conversations.OnlineComputeNode)) ComputeNodeHubOption {
-	return func(h *ComputeNodeWSHub) {
-		h.onCapabilities = fn
-	}
+	return func(h *ComputeNodeWSHub) { h.onCapabilities = fn }
 }
 
-// WithOnNodeOffline registers an observer invoked when a compute node disconnects or goes stale.
 func WithOnNodeOffline(fn func(slug, reason string)) ComputeNodeHubOption {
-	return func(h *ComputeNodeWSHub) {
-		h.onOffline = fn
-	}
+	return func(h *ComputeNodeWSHub) { h.onOffline = fn }
 }
 
-// ExternalRunEvent represents a live `run.event` frame received from a compute node for a run
-// not dispatched by the server (e.g. an `desktop_local` direct run), forwarded in-memory to
-// online SSE subscribers without writing to PostgreSQL.
 type ExternalRunEvent struct {
 	NodeSlug       string
 	RunID          string
@@ -179,12 +150,8 @@ type ExternalRunEvent struct {
 	Payload        json.RawMessage
 }
 
-// WithOnExternalRunEvent registers an optional in-memory observer invoked when `run.event`
-// arrives for a run not tracked in server-dispatched nc.runs (e.g. desktop_local runs).
 func WithOnExternalRunEvent(fn func(ev ExternalRunEvent)) ComputeNodeHubOption {
-	return func(h *ComputeNodeWSHub) {
-		h.onExternalRunEvent = fn
-	}
+	return func(h *ComputeNodeWSHub) { h.onExternalRunEvent = fn }
 }
 
 type nodeRunSession struct {
@@ -219,30 +186,13 @@ func (rs *nodeRunSession) finish(res conversations.RunResult, err error) {
 type computeNodeConn struct {
 	slug        string
 	ownerUserID string
-	conn        *websocket.Conn
-	sendCh      chan NodeRPCFrame
-	doneCh      chan struct{}
-	closeOnce   sync.Once
-	connectedAt time.Time
-	lastSeenNS  atomic.Int64
-	reqSeq      atomic.Int64
+	sess        *wsRPCSession
 
 	metaMu sync.RWMutex
 	info   conversations.OnlineComputeNode
 
-	pendingMu sync.Mutex
-	pending   map[string]chan NodeRPCFrame
-
 	runsMu sync.Mutex
 	runs   map[string]*nodeRunSession
-}
-
-func (nc *computeNodeConn) touch() {
-	nc.lastSeenNS.Store(time.Now().UTC().UnixNano())
-}
-
-func (nc *computeNodeConn) lastSeen() time.Time {
-	return time.Unix(0, nc.lastSeenNS.Load()).UTC()
 }
 
 func (nc *computeNodeConn) snapshot() conversations.OnlineComputeNode {
@@ -262,105 +212,37 @@ func (nc *computeNodeConn) snapshot() conversations.OnlineComputeNode {
 		cp.Capabilities = m
 	}
 	nc.metaMu.RUnlock()
-	cp.ConnectedAt = nc.connectedAt
-	cp.LastSeenAt = nc.lastSeen()
+	cp.ConnectedAt = nc.sess.connectedAt
+	cp.LastSeenAt = nc.sess.lastSeen()
 	return cp
 }
 
-func (nc *computeNodeConn) close(code websocket.StatusCode, reason string) {
-	nc.closeOnce.Do(func() {
-		close(nc.doneCh)
-		_ = nc.conn.Close(code, reason)
-
-		nc.pendingMu.Lock()
-		for k, ch := range nc.pending {
-			close(ch)
-			delete(nc.pending, k)
-		}
-		nc.pendingMu.Unlock()
-
-		nc.runsMu.Lock()
-		for id, rs := range nc.runs {
-			rs.finish(conversations.RunResult{}, fmt.Errorf("%w: %s", ErrComputeNodeNotConnected, reason))
-			delete(nc.runs, id)
-		}
-		nc.runsMu.Unlock()
-	})
+func (nc *computeNodeConn) failAllRuns(reason string) {
+	nc.runsMu.Lock()
+	for id, rs := range nc.runs {
+		rs.finish(conversations.RunResult{}, fmt.Errorf("%w: %s", ErrComputeNodeNotConnected, reason))
+		delete(nc.runs, id)
+	}
+	nc.runsMu.Unlock()
 }
 
-func (nc *computeNodeConn) enqueue(ctx context.Context, frame NodeRPCFrame) error {
-	select {
-	case <-nc.doneCh:
-		return ErrComputeNodeNotConnected
-	default:
-	}
-	select {
-	case nc.sendCh <- frame:
-		return nil
-	case <-nc.doneCh:
-		return ErrComputeNodeNotConnected
-	case <-ctx.Done():
-		return ctx.Err()
-	default:
-		return ErrComputeNodeQueueFull
-	}
+func (nc *computeNodeConn) close(code websocket.StatusCode, reason string) {
+	nc.sess.close(code, reason, func() { nc.failAllRuns(reason) })
 }
 
 func (nc *computeNodeConn) callRPC(ctx context.Context, method string, params any) (json.RawMessage, error) {
-	idStr := fmt.Sprintf("srv-%d-%s", nc.reqSeq.Add(1), uuid.NewString()[:8])
-	idRaw, _ := json.Marshal(idStr)
-	key := "s:" + idStr
-
-	paramsRaw, err := json.Marshal(params)
+	res, rpcErr, err := nc.sess.callRPC(ctx, method, params, nil)
 	if err != nil {
 		return nil, err
 	}
-
-	respCh := make(chan NodeRPCFrame, 1)
-	nc.pendingMu.Lock()
-	select {
-	case <-nc.doneCh:
-		nc.pendingMu.Unlock()
-		return nil, ErrComputeNodeNotConnected
-	default:
-		nc.pending[key] = respCh
+	if rpcErr != nil {
+		return nil, &NodeRPCError{Code: rpcErr.Code, Message: rpcErr.Message, Data: rpcErr.Data}
 	}
-	nc.pendingMu.Unlock()
-
-	if err := nc.enqueue(ctx, NodeRPCFrame{
-		JSONRPC: "2.0",
-		ID:      idRaw,
-		Method:  method,
-		Params:  paramsRaw,
-	}); err != nil {
-		nc.pendingMu.Lock()
-		delete(nc.pending, key)
-		nc.pendingMu.Unlock()
-		return nil, err
-	}
-
-	select {
-	case resp, ok := <-respCh:
-		if !ok {
-			return nil, ErrComputeNodeNotConnected
-		}
-		if resp.Error != nil {
-			return nil, resp.Error
-		}
-		return resp.Result, nil
-	case <-nc.doneCh:
-		return nil, ErrComputeNodeNotConnected
-	case <-ctx.Done():
-		nc.pendingMu.Lock()
-		delete(nc.pending, key)
-		nc.pendingMu.Unlock()
-		return nil, ctx.Err()
-	}
+	return res, nil
 }
 
 // ComputeNodeWSHub manages persistent Reverse WebSocket tunnels from distributed
-// compute nodes (`/api/v1/compute-nodes/{slug}/ws`), implementing conversations.NodeDispatchBridge
-// with >15s stale draining, bidirectional HITL approval callbacks, and local LLM tunneling.
+// compute nodes (`/api/v1/compute-nodes/{slug}/ws`), implementing conversations.NodeDispatchBridge.
 type ComputeNodeWSHub struct {
 	staleTimeout time.Duration
 	pingInterval time.Duration
@@ -376,10 +258,8 @@ type ComputeNodeWSHub struct {
 	conns  map[string]*computeNodeConn
 }
 
-// Compile-time check proving *ComputeNodeWSHub implements conversations.NodeDispatchBridge.
 var _ conversations.NodeDispatchBridge = (*ComputeNodeWSHub)(nil)
 
-// NewComputeNodeWSHub constructs a ComputeNodeWSHub with safe production defaults.
 func NewComputeNodeWSHub(opts ...ComputeNodeHubOption) *ComputeNodeWSHub {
 	h := &ComputeNodeWSHub{
 		staleTimeout: DefaultComputeNodeStaleTimeout,
@@ -394,14 +274,13 @@ func NewComputeNodeWSHub(opts ...ComputeNodeHubOption) *ComputeNodeWSHub {
 		}
 	}
 	if h.pingInterval > h.staleTimeout/2 {
-		if half := h.staleTimeout / 3; half > 0 {
-			h.pingInterval = half
+		if third := h.staleTimeout / 3; third > 0 {
+			h.pingInterval = third
 		}
 	}
 	return h
 }
 
-// SetOnExternalRunEvent attaches or replaces the external run event observer after construction.
 func (h *ComputeNodeWSHub) SetOnExternalRunEvent(fn func(ev ExternalRunEvent)) {
 	if h == nil {
 		return
@@ -411,8 +290,6 @@ func (h *ComputeNodeWSHub) SetOnExternalRunEvent(fn func(ev ExternalRunEvent)) {
 	h.mu.Unlock()
 }
 
-// AcceptNode authenticates and upgrades an incoming `/api/v1/compute-nodes/{slug}/ws` connection,
-// running bidirectional JSON-RPC 2.0 framing and >15s liveness enforcement until closed.
 func (h *ComputeNodeWSHub) AcceptNode(w http.ResponseWriter, r *http.Request, slug string, authVerifier ComputeNodeAuthVerifier) error {
 	var withOwner ComputeNodeAuthWithOwnerVerifier
 	if authVerifier != nil {
@@ -423,8 +300,6 @@ func (h *ComputeNodeWSHub) AcceptNode(w http.ResponseWriter, r *http.Request, sl
 	return h.AcceptNodeWithOwner(w, r, slug, withOwner)
 }
 
-// AcceptNodeWithOwner authenticates an incoming Reverse WS connection, binds its ownerUserID
-// for instant DisconnectUser cascades, and runs bidirectional JSON-RPC 2.0 framing until closed.
 func (h *ComputeNodeWSHub) AcceptNodeWithOwner(w http.ResponseWriter, r *http.Request, slug string, authVerifier ComputeNodeAuthWithOwnerVerifier) error {
 	slug = strings.TrimSpace(slug)
 	if slug == "" {
@@ -450,32 +325,25 @@ func (h *ComputeNodeWSHub) AcceptNodeWithOwner(w http.ResponseWriter, r *http.Re
 		}
 	}
 
-	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		InsecureSkipVerify: true,
-	})
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
 		return fmt.Errorf("bridge: compute node ws accept for %q: %w", slug, err)
 	}
 	conn.SetReadLimit(defaultComputeNodeReadLimit)
 
-	now := time.Now().UTC()
+	sess := newWSRPCSession(conn, defaultComputeNodeQueueSize, ErrComputeNodeNotConnected, ErrComputeNodeQueueFull)
 	nc := &computeNodeConn{
 		slug:        slug,
 		ownerUserID: strings.TrimSpace(ownerUserID),
-		conn:        conn,
-		sendCh:      make(chan NodeRPCFrame, defaultComputeNodeQueueSize),
-		doneCh:      make(chan struct{}),
-		connectedAt: now,
+		sess:        sess,
 		info: conversations.OnlineComputeNode{
 			Slug:        slug,
 			Name:        slug,
-			ConnectedAt: now,
-			LastSeenAt:  now,
+			ConnectedAt: sess.connectedAt,
+			LastSeenAt:  sess.connectedAt,
 		},
-		pending: make(map[string]chan NodeRPCFrame),
-		runs:    make(map[string]*nodeRunSession),
+		runs: make(map[string]*nodeRunSession),
 	}
-	nc.touch()
 
 	h.mu.Lock()
 	if h.closed {
@@ -491,140 +359,32 @@ func (h *ComputeNodeWSHub) AcceptNodeWithOwner(w http.ResponseWriter, r *http.Re
 		prev.close(websocket.StatusGoingAway, "replaced by new compute node connection")
 	}
 
-	disconnectReason := "connection ended"
-	defer func() {
-		removed := false
-		h.mu.Lock()
-		if cur, ok := h.conns[slug]; ok && cur == nc {
-			delete(h.conns, slug)
-			removed = true
-		}
-		h.mu.Unlock()
-		nc.close(websocket.StatusNormalClosure, disconnectReason)
-		if removed && h.onOffline != nil {
-			h.onOffline(slug, disconnectReason)
-		}
-	}()
+	reason, readErr := sess.serve(r.Context(), h.pingInterval, h.staleTimeout, h.writeTimeout,
+		func(ctx context.Context, frame wsRPCFrame) {
+			h.handleInboundFrame(ctx, nc, frame)
+		},
+		func() { nc.failAllRuns("connection ended") },
+	)
 
-	loopCtx, cancel := context.WithCancel(r.Context())
-	defer cancel()
-
-	var wg sync.WaitGroup
-	wg.Add(2)
-
-	// Writer goroutine.
-	go func() {
-		defer wg.Done()
-		defer cancel()
-		for {
-			select {
-			case <-loopCtx.Done():
-				return
-			case <-nc.doneCh:
-				return
-			case frame := <-nc.sendCh:
-				raw, err := json.Marshal(frame)
-				if err != nil {
-					continue
-				}
-				wctx, wcancel := context.WithTimeout(loopCtx, h.writeTimeout)
-				err = conn.Write(wctx, websocket.MessageText, raw)
-				wcancel()
-				if err != nil {
-					return
-				}
-			}
-		}
-	}()
-
-	// Liveness & >15s stale drain goroutine.
-	go func() {
-		defer wg.Done()
-		ticker := time.NewTicker(h.pingInterval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-loopCtx.Done():
-				return
-			case <-nc.doneCh:
-				return
-			case <-ticker.C:
-				if time.Since(nc.lastSeen()) > h.staleTimeout {
-					disconnectReason = "stale timeout exceeded"
-					nc.close(websocket.StatusGoingAway, disconnectReason)
-					cancel()
-					return
-				}
-				pingTimeout := h.writeTimeout
-				if h.staleTimeout < pingTimeout {
-					pingTimeout = h.staleTimeout
-				}
-				pctx, pcancel := context.WithTimeout(loopCtx, pingTimeout)
-				err := conn.Ping(pctx)
-				pcancel()
-				if err != nil {
-					disconnectReason = "ping failed"
-					nc.close(websocket.StatusGoingAway, disconnectReason)
-					cancel()
-					return
-				}
-				nc.touch()
-			}
-		}
-	}()
-
-	// Reader loop.
-	var readErr error
-	for {
-		msgType, data, err := conn.Read(loopCtx)
-		if err != nil {
-			readErr = err
-			break
-		}
-		nc.touch()
-		if msgType != websocket.MessageText && msgType != websocket.MessageBinary {
-			continue
-		}
-		var frame NodeRPCFrame
-		if err := json.Unmarshal(data, &frame); err != nil {
-			_ = nc.enqueue(loopCtx, NodeRPCFrame{
-				JSONRPC: "2.0",
-				Error:   &NodeRPCError{Code: -32700, Message: "parse error: " + err.Error()},
-			})
-			continue
-		}
-		h.handleInboundFrame(loopCtx, nc, frame)
+	removed := false
+	h.mu.Lock()
+	if cur, ok := h.conns[slug]; ok && cur == nc {
+		delete(h.conns, slug)
+		removed = true
 	}
-
-	cancel()
-	nc.close(websocket.StatusNormalClosure, disconnectReason)
-	wg.Wait()
-
-	if errors.Is(readErr, context.Canceled) ||
-		websocket.CloseStatus(readErr) == websocket.StatusNormalClosure ||
-		websocket.CloseStatus(readErr) == websocket.StatusGoingAway {
-		return nil
+	h.mu.Unlock()
+	if removed && h.onOffline != nil {
+		h.onOffline(slug, reason)
 	}
 	return readErr
 }
 
-func (h *ComputeNodeWSHub) handleInboundFrame(ctx context.Context, nc *computeNodeConn, frame NodeRPCFrame) {
+func (h *ComputeNodeWSHub) handleInboundFrame(ctx context.Context, nc *computeNodeConn, frame wsRPCFrame) {
 	hasMethod := strings.TrimSpace(frame.Method) != ""
-	hasID := len(frame.ID) > 0 && strings.TrimSpace(string(frame.ID)) != "null"
+	hasID := hasRPCID(frame.ID)
 
-	// Response to a server-initiated JSON-RPC request (run.dispatch, run.cancel, local_llm.proxy).
 	if !hasMethod && hasID {
-		key := canonicalNodeRPCID(frame.ID)
-		nc.pendingMu.Lock()
-		ch, ok := nc.pending[key]
-		if ok {
-			delete(nc.pending, key)
-		}
-		nc.pendingMu.Unlock()
-		if ok {
-			ch <- frame
-			close(ch)
-		}
+		nc.sess.resolvePending(frame)
 		return
 	}
 
@@ -633,21 +393,21 @@ func (h *ComputeNodeWSHub) handleInboundFrame(ctx context.Context, nc *computeNo
 		var payload NodeCapabilitiesPayload
 		if err := json.Unmarshal(frame.Params, &payload); err != nil {
 			if hasID {
-				_ = nc.enqueue(ctx, NodeRPCFrame{
-					JSONRPC: "2.0",
+				_ = nc.sess.enqueue(ctx, wsRPCFrame{
+					JSONRPC: JSONRPCVersion,
 					ID:      frame.ID,
-					Error:   &NodeRPCError{Code: -32602, Message: "invalid capabilities payload"},
+					Error:   &wsRPCError{Code: rpcCodeInvalidParams, Message: "invalid capabilities payload"},
 				})
 			}
 			return
 		}
 		nc.metaMu.Lock()
 		nc.info.Slug = nc.slug
-		if strings.TrimSpace(payload.Name) != "" {
-			nc.info.Name = strings.TrimSpace(payload.Name)
+		if v := strings.TrimSpace(payload.Name); v != "" {
+			nc.info.Name = v
 		}
-		if strings.TrimSpace(payload.Kind) != "" {
-			nc.info.Kind = strings.TrimSpace(payload.Kind)
+		if v := strings.TrimSpace(payload.Kind); v != "" {
+			nc.info.Kind = v
 		}
 		if payload.MaxSlots > 0 {
 			nc.info.MaxSlots = payload.MaxSlots
@@ -662,15 +422,8 @@ func (h *ComputeNodeWSHub) handleInboundFrame(ctx context.Context, nc *computeNo
 
 		snap := nc.snapshot()
 		if hasID {
-			resRaw, _ := json.Marshal(map[string]any{
-				"ok":   true,
-				"slug": nc.slug,
-			})
-			_ = nc.enqueue(ctx, NodeRPCFrame{
-				JSONRPC: "2.0",
-				ID:      frame.ID,
-				Result:  resRaw,
-			})
+			resRaw, _ := json.Marshal(map[string]any{"ok": true, "slug": nc.slug})
+			_ = nc.sess.enqueue(ctx, wsRPCFrame{JSONRPC: JSONRPCVersion, ID: frame.ID, Result: resRaw})
 		}
 		if h.onCapabilities != nil {
 			go func() {
@@ -689,10 +442,10 @@ func (h *ComputeNodeWSHub) handleInboundFrame(ctx context.Context, nc *computeNo
 
 	default:
 		if hasID {
-			_ = nc.enqueue(ctx, NodeRPCFrame{
-				JSONRPC: "2.0",
+			_ = nc.sess.enqueue(ctx, wsRPCFrame{
+				JSONRPC: JSONRPCVersion,
 				ID:      frame.ID,
-				Error:   &NodeRPCError{Code: -32601, Message: fmt.Sprintf("unknown method %q", frame.Method)},
+				Error:   &wsRPCError{Code: rpcCodeMethodNotFound, Message: fmt.Sprintf("unknown method %q", frame.Method)},
 			})
 		}
 	}
@@ -714,20 +467,8 @@ func (h *ComputeNodeWSHub) handleRunEvent(nc *computeNodeConn, params json.RawMe
 	var payloadMap map[string]any
 	_ = json.Unmarshal(ev.Payload, &payloadMap)
 
-	extractText := func() string {
-		if payloadMap != nil {
-			for _, k := range []string{"delta", "text", "content_md", "message"} {
-				if s, ok := payloadMap[k].(string); ok && s != "" {
-					return s
-				}
-			}
-		}
-		var plain string
-		if json.Unmarshal(ev.Payload, &plain) == nil {
-			return plain
-		}
-		return ""
-	}
+	text := extractRunEventText(payloadMap, ev.Payload)
+	builtEvent := buildBridgeRunEvent(kind, text, payloadMap, ev.Payload)
 
 	nc.runsMu.Lock()
 	rs, ok := nc.runs[ev.RunID]
@@ -739,82 +480,52 @@ func (h *ComputeNodeWSHub) handleRunEvent(nc *computeNodeConn, params json.RawMe
 		if obs == nil {
 			return
 		}
-		convID := firstNonEmptyBridge(strings.TrimSpace(ev.ConversationID), mapStr(payloadMap, "conversation_id"))
 		obs(ExternalRunEvent{
 			NodeSlug:       nc.slug,
 			RunID:          strings.TrimSpace(ev.RunID),
-			ConversationID: convID,
+			ConversationID: firstNonEmptyBridge(strings.TrimSpace(ev.ConversationID), mapStr(payloadMap, "conversation_id")),
 			Seq:            ev.Seq,
 			Kind:           kind,
-			Event:          buildBridgeRunEvent(kind, extractText(), payloadMap, ev.Payload),
+			Event:          builtEvent,
 			Payload:        ev.Payload,
 		})
 		return
 	}
 
 	switch kind {
-	case "text_delta", "agent_message_chunk":
-		delta := extractText()
-		if delta != "" {
-			rs.mu.Lock()
-			rs.content.WriteString(delta)
-			rs.mu.Unlock()
-			if rs.emit != nil {
-				rs.emit(conversations.RunEvent{Type: conversations.RunEventTextDelta, Delta: delta, Payload: ev.Payload})
-			}
-		}
-
-	case "thinking_delta", "agent_thought_chunk":
-		if rs.emit != nil {
-			rs.emit(conversations.RunEvent{Type: conversations.RunEventThinkingDelta, Delta: extractText(), Payload: ev.Payload})
-		}
-
-	case "tool_start", "tool_call":
-		if rs.emit != nil {
-			rs.emit(conversations.RunEvent{
-				Type:       conversations.RunEventToolStart,
-				ToolCallID: mapStr(payloadMap, "tool_call_id", "toolCallId"),
-				ToolName:   mapStr(payloadMap, "tool_name", "toolName", "name", "title"),
-				Payload:    ev.Payload,
-			})
-		}
-
-	case "tool_update", "tool_call_update":
-		if rs.emit != nil {
-			rs.emit(conversations.RunEvent{
-				Type:       conversations.RunEventToolUpdate,
-				ToolCallID: mapStr(payloadMap, "tool_call_id", "toolCallId"),
-				ToolName:   mapStr(payloadMap, "tool_name", "toolName", "name", "title"),
-				Payload:    ev.Payload,
-			})
-		}
-
-	case "tool_end", "tool_result":
-		if rs.emit != nil {
-			rs.emit(conversations.RunEvent{
-				Type:       conversations.RunEventToolEnd,
-				ToolCallID: mapStr(payloadMap, "tool_call_id", "toolCallId"),
-				ToolName:   mapStr(payloadMap, "tool_name", "toolName", "name", "title"),
-				Payload:    ev.Payload,
-			})
-		}
-
 	case "completed", "done":
-		content := extractText()
-		rs.finish(conversations.RunResult{ContentMD: content}, nil)
-
+		rs.finish(conversations.RunResult{ContentMD: text}, nil)
 	case "failed", "error":
-		msg := mapStr(payloadMap, "error", "message")
-		if msg == "" {
-			msg = "remote compute node run failed"
-		}
+		msg := firstNonEmptyBridge(mapStr(payloadMap, "error", "message"), "remote compute node run failed")
 		rs.finish(conversations.RunResult{}, errors.New(msg))
-
 	default:
+		if builtEvent.Type == conversations.RunEventTextDelta {
+			if builtEvent.Delta == "" {
+				return
+			}
+			rs.mu.Lock()
+			rs.content.WriteString(builtEvent.Delta)
+			rs.mu.Unlock()
+		}
 		if rs.emit != nil {
-			rs.emit(conversations.RunEvent{Type: conversations.RunEventStatus, Payload: ev.Payload})
+			rs.emit(builtEvent)
 		}
 	}
+}
+
+func extractRunEventText(payloadMap map[string]any, raw json.RawMessage) string {
+	if payloadMap != nil {
+		for _, k := range []string{"delta", "text", "content_md", "message"} {
+			if s, ok := payloadMap[k].(string); ok && s != "" {
+				return s
+			}
+		}
+	}
+	var plain string
+	if json.Unmarshal(raw, &plain) == nil {
+		return plain
+	}
+	return ""
 }
 
 func buildBridgeRunEvent(kind, text string, payloadMap map[string]any, rawPayload json.RawMessage) conversations.RunEvent {
@@ -884,11 +595,7 @@ func (h *ComputeNodeWSHub) handleRunPermissionRequest(ctx context.Context, nc *c
 			"approved":    approved,
 			"note":        note,
 		})
-		_ = nc.enqueue(ctx, NodeRPCFrame{
-			JSONRPC: "2.0",
-			ID:      id,
-			Result:  resRaw,
-		})
+		_ = nc.sess.enqueue(ctx, wsRPCFrame{JSONRPC: JSONRPCVersion, ID: id, Result: resRaw})
 	}
 
 	if approve == nil {
@@ -907,16 +614,14 @@ func (h *ComputeNodeWSHub) handleRunPermissionRequest(ctx context.Context, nc *c
 		Summary:        req.Summary,
 		Payload:        req.Payload,
 	}
-	decCh := make(chan struct {
+	type hitlOut struct {
 		dec conversations.HITLPermissionDecision
 		err error
-	}, 1)
+	}
+	decCh := make(chan hitlOut, 1)
 	go func() {
 		dec, err := approve(hctx, hitlReq)
-		decCh <- struct {
-			dec conversations.HITLPermissionDecision
-			err error
-		}{dec: dec, err: err}
+		decCh <- hitlOut{dec: dec, err: err}
 	}()
 
 	select {
@@ -927,9 +632,6 @@ func (h *ComputeNodeWSHub) handleRunPermissionRequest(ctx context.Context, nc *c
 	}
 }
 
-// DispatchRun sends a `run.dispatch` JSON-RPC 2.0 frame to the target online compute node,
-// streams inbound `run.event` frames via emit, handles `run.permission_request` via approve,
-// and waits for completion or context cancellation.
 func (h *ComputeNodeWSHub) DispatchRun(
 	ctx context.Context,
 	req conversations.RemoteDispatchRequest,
@@ -945,12 +647,7 @@ func (h *ComputeNodeWSHub) DispatchRun(
 		runID = uuid.NewString()
 	}
 
-	rs := &nodeRunSession{
-		runID:   runID,
-		emit:    emit,
-		approve: approve,
-		doneCh:  make(chan struct{}),
-	}
+	rs := &nodeRunSession{runID: runID, emit: emit, approve: approve, doneCh: make(chan struct{})}
 	nc.runsMu.Lock()
 	nc.runs[runID] = rs
 	nc.runsMu.Unlock()
@@ -987,8 +684,6 @@ func (h *ComputeNodeWSHub) DispatchRun(
 		return conversations.RunResult{}, err
 	}
 
-	// Inspect dispatch result: if the node returned status="dispatched", wait for terminal run.event;
-	// if it already returned synchronous output, finalize immediately.
 	var ack struct {
 		Status    string `json:"status"`
 		ContentMD string `json:"content_md"`
@@ -996,9 +691,7 @@ func (h *ComputeNodeWSHub) DispatchRun(
 	}
 	_ = json.Unmarshal(rawResult, &ack)
 	if !strings.EqualFold(strings.TrimSpace(ack.Status), "dispatched") {
-		rs.finish(conversations.RunResult{
-			ContentMD: firstNonEmptyBridge(ack.ContentMD, ack.Text),
-		}, nil)
+		rs.finish(conversations.RunResult{ContentMD: firstNonEmptyBridge(ack.ContentMD, ack.Text)}, nil)
 	}
 
 	select {
@@ -1007,7 +700,7 @@ func (h *ComputeNodeWSHub) DispatchRun(
 		res, rErr := rs.result, rs.err
 		rs.mu.Unlock()
 		return res, rErr
-	case <-nc.doneCh:
+	case <-nc.sess.doneCh:
 		return conversations.RunResult{}, ErrComputeNodeNotConnected
 	case <-ctx.Done():
 		cancelCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -1017,15 +710,12 @@ func (h *ComputeNodeWSHub) DispatchRun(
 	}
 }
 
-// CancelRun sends a `run.cancel` JSON-RPC 2.0 frame to nodeSlug for runID.
 func (h *ComputeNodeWSHub) CancelRun(ctx context.Context, nodeSlug, runID, reason string) error {
 	nc, err := h.getLiveConn(nodeSlug)
 	if err != nil {
 		return err
 	}
-	params := map[string]any{
-		"run_id": strings.TrimSpace(runID),
-	}
+	params := map[string]any{"run_id": strings.TrimSpace(runID)}
 	if strings.TrimSpace(reason) != "" {
 		params["reason"] = strings.TrimSpace(reason)
 	}
@@ -1033,8 +723,6 @@ func (h *ComputeNodeWSHub) CancelRun(ctx context.Context, nodeSlug, runID, reaso
 	return err
 }
 
-// ProxyLocalLLM tunnels an inference HTTP request through `local_llm.proxy` to a connected node's
-// loopback local model server (Ollama / LM Studio / MLX / vLLM).
 func (h *ComputeNodeWSHub) ProxyLocalLLM(ctx context.Context, nodeSlug string, req LocalLLMProxyRequest) (LocalLLMProxyResponse, error) {
 	nc, err := h.getLiveConn(nodeSlug)
 	if err != nil {
@@ -1054,13 +742,11 @@ func (h *ComputeNodeWSHub) ProxyLocalLLM(ctx context.Context, nodeSlug string, r
 	return resp, nil
 }
 
-// IsNodeOnline reports whether slug has a live, non-stale Reverse WS connection.
 func (h *ComputeNodeWSHub) IsNodeOnline(slug string) bool {
 	_, err := h.getLiveConn(slug)
 	return err == nil
 }
 
-// GetOnlineNode returns a snapshot of a connected compute node by slug.
 func (h *ComputeNodeWSHub) GetOnlineNode(slug string) (conversations.OnlineComputeNode, bool) {
 	nc, err := h.getLiveConn(slug)
 	if err != nil {
@@ -1069,7 +755,6 @@ func (h *ComputeNodeWSHub) GetOnlineNode(slug string) (conversations.OnlineCompu
 	return nc.snapshot(), true
 }
 
-// ListOnlineNodes returns a deterministic sorted snapshot of all live, non-stale compute nodes.
 func (h *ComputeNodeWSHub) ListOnlineNodes() []conversations.OnlineComputeNode {
 	h.mu.RLock()
 	conns := make([]*computeNodeConn, 0, len(h.conns))
@@ -1081,17 +766,14 @@ func (h *ComputeNodeWSHub) ListOnlineNodes() []conversations.OnlineComputeNode {
 	now := time.Now().UTC()
 	out := make([]conversations.OnlineComputeNode, 0, len(conns))
 	for _, nc := range conns {
-		if now.Sub(nc.lastSeen()) > h.staleTimeout {
-			continue
+		if now.Sub(nc.sess.lastSeen()) <= h.staleTimeout {
+			out = append(out, nc.snapshot())
 		}
-		out = append(out, nc.snapshot())
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Slug < out[j].Slug })
 	return out
 }
 
-// DisconnectNode immediately closes the active Reverse WS connection for slug with closeCode
-// (e.g., 4401) and reason, removing it from the hub. Returns true if an active connection was closed.
 func (h *ComputeNodeWSHub) DisconnectNode(slug string, closeCode int, reason string) bool {
 	if h == nil {
 		return false
@@ -1121,8 +803,6 @@ func (h *ComputeNodeWSHub) DisconnectNode(slug string, closeCode int, reason str
 	return true
 }
 
-// DisconnectUser immediately closes all active Reverse WS connections owned by userID with
-// closeCode (e.g., 4401 or 4403) and reason. Returns the number of connections terminated.
 func (h *ComputeNodeWSHub) DisconnectUser(userID string, closeCode int, reason string) int {
 	if h == nil {
 		return 0
@@ -1155,7 +835,6 @@ func (h *ComputeNodeWSHub) DisconnectUser(userID string, closeCode int, reason s
 	return len(targets)
 }
 
-// Close gracefully terminates all active compute node tunnels and marks the hub closed.
 func (h *ComputeNodeWSHub) Close() error {
 	h.mu.Lock()
 	h.closed = true
@@ -1187,23 +866,10 @@ func (h *ComputeNodeWSHub) getLiveConn(slug string) (*computeNodeConn, error) {
 	if !ok {
 		return nil, fmt.Errorf("%w: %s", ErrComputeNodeNotConnected, slug)
 	}
-	if time.Since(nc.lastSeen()) > h.staleTimeout {
+	if time.Since(nc.sess.lastSeen()) > h.staleTimeout {
 		return nil, fmt.Errorf("%w: %s", ErrComputeNodeStale, slug)
 	}
 	return nc, nil
-}
-
-func canonicalNodeRPCID(raw json.RawMessage) string {
-	trimmed := strings.TrimSpace(string(raw))
-	var s string
-	if json.Unmarshal([]byte(trimmed), &s) == nil {
-		return "s:" + s
-	}
-	var n int64
-	if json.Unmarshal([]byte(trimmed), &n) == nil {
-		return "n:" + strconv.FormatInt(n, 10)
-	}
-	return "r:" + trimmed
 }
 
 func mapStr(m map[string]any, keys ...string) string {

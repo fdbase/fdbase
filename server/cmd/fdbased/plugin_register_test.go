@@ -2,13 +2,21 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
+	apimeetings "github.com/realchendahuang/fdbase/server/internal/api/meetings"
+	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
 	"github.com/realchendahuang/fdbase/server/internal/config"
 	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
 	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
+	extwire "github.com/realchendahuang/fdbase/server/internal/ext/wire"
 	"github.com/realchendahuang/fdbase/server/internal/modules/agentrooms"
 	"github.com/realchendahuang/fdbase/server/internal/modules/cloudassets"
 	"github.com/realchendahuang/fdbase/server/internal/modules/collab"
@@ -166,5 +174,207 @@ func TestCordisContainer_RegistersAndDisposesAll8Modules(t *testing.T) {
 	}
 	if got := len(reg.List()); got != 0 {
 		t.Fatalf("expected 0 modules in extRegistry after Cordis Shutdown LIFO dispose, got %d", got)
+	}
+}
+
+func TestControlPlaneRouter_MinimalProfileReturns404ForDisabledModules(t *testing.T) {
+	c := extruntime.NewContainer()
+	reg := registry.New()
+
+	router, _ := buildControlPlaneRouter(controlPlaneRuntime{
+		cfg:             config.Config{Profile: config.ProfileMinimal},
+		extRegistry:     reg,
+		cordisContainer: c,
+	})
+
+	// Core health endpoint is active.
+	hRec := httptest.NewRecorder()
+	router.ServeHTTP(hRec, httptest.NewRequest(http.MethodGet, "/api/v1/health", nil))
+	if hRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /api/v1/health, got %d", hRec.Code)
+	}
+
+	// Disabled module routes are genuinely NOT mounted and return 404.
+	disabledPaths := []string{
+		"/api/v1/spaces/org-all/meetings",
+		"/api/v1/spaces/org-all/projects",
+		"/api/v1/spaces/org-all/workflows",
+		"/api/v1/agent-profiles",
+		"/api/v1/spaces/org-all/git/repositories",
+		"/api/v1/spaces/org-all/backlinks",
+		"/api/v1/spaces/org-all/cloud-assets",
+		"/api/v1/devstudio/apps",
+		"/api/v1/ext/routes/mod-meetings",
+	}
+	for _, p := range disabledPaths {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, p, nil))
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("minimal profile: expected 404 for disabled route %s, got %d (%s)", p, rec.Code, rec.Body.String())
+		}
+	}
+
+	// ui-manifest hides all disabled modules.
+	mRec := httptest.NewRecorder()
+	router.ServeHTTP(mRec, httptest.NewRequest(http.MethodGet, "/api/v1/extensions/ui-manifest", nil))
+	if mRec.Code != http.StatusOK {
+		t.Fatalf("ui-manifest status=%d", mRec.Code)
+	}
+	var payload httpx.UIManifestPayload
+	if err := json.Unmarshal(mRec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode ui-manifest: %v", err)
+	}
+	if len(payload.Extensions) != 0 {
+		t.Fatalf("minimal profile expected 0 active extensions in ui-manifest, got %+v", payload.Extensions)
+	}
+}
+
+func TestControlPlaneRouter_EnabledModuleMountsViaCordisScopeAndUnmounts404(t *testing.T) {
+	c := extruntime.NewContainer()
+	reg := registry.New()
+
+	modScope := c.RootScope().Fork("plugin:mod-meetings", extsdk.ScopeLevelHost)
+	modScope.MountRoute("/api/v1/ext/routes/mod-meetings", pluginStatusHandler("mod-meetings"))
+	extruntime.Provide(modScope, CapRouteRegistrar, httpx.RouteRegistrar(&apimeetings.Handler{}))
+
+	router, _ := buildControlPlaneRouter(controlPlaneRuntime{
+		cfg:             config.Config{Profile: config.ProfileEnterprise},
+		extRegistry:     reg,
+		cordisContainer: c,
+	})
+
+	// Active dynamic route returns 200.
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/ext/routes/mod-meetings", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"mod-meetings"`) {
+		t.Fatalf("expected 200 on active plugin dynamic route, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Dispose scope -> dynamic route immediately returns 404.
+	if err := modScope.Dispose(context.Background()); err != nil {
+		t.Fatalf("modScope.Dispose: %v", err)
+	}
+	rec2 := httptest.NewRecorder()
+	router.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/api/v1/ext/routes/mod-meetings", nil))
+	if rec2.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 after dynamic route unmount, got %d", rec2.Code)
+	}
+}
+
+func TestCordisWireHub_BindsAndDisposesExternalPlugin(t *testing.T) {
+	c := extruntime.NewContainer()
+	reg := registry.New()
+	hub := newCordisWireHub(c, reg)
+	defer func() { _ = hub.Close() }()
+
+	sockDir, err := os.MkdirTemp("/tmp", "fdbw-")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sockPath := filepath.Join(sockDir, "w.sock")
+	udsSrv, err := extwire.ListenUDS(sockPath, hub, extwire.PeerOptions{})
+	if err != nil {
+		t.Fatalf("ListenUDS: %v", err)
+	}
+	defer func() { _ = udsSrv.Close() }()
+
+	clientPeer, err := extwire.DialUDS(context.Background(), sockPath, extwire.PeerOptions{
+		Handler: func(_ context.Context, method string, _ json.RawMessage, _ []extwire.AttachmentRef) (json.RawMessage, []extwire.AttachmentRef, error) {
+			switch method {
+			case extwire.MethodToolInvoke:
+				raw, _ := json.Marshal(extsdk.ToolResult{Content: "wire-pong"})
+				return raw, nil, nil
+			case extwire.MethodSearchQuery:
+				raw, _ := json.Marshal(extsdk.SearchResponse{
+					Hits: []extsdk.SearchHit{{URI: "fdb://org-all/ref/doc/1", Title: "Ref Doc", Provider: "ref", Kind: "doc", SpaceSlug: "org-all"}},
+				})
+				return raw, nil, nil
+			case extwire.MethodResourceResolve:
+				raw, _ := json.Marshal(extsdk.ResolvedResource{URI: "fdb://org-all/ref/doc/1", Title: "Ref Doc", Provider: "ref", Kind: "doc", SpaceSlug: "org-all"})
+				return raw, nil, nil
+			case extwire.MethodPluginHealth:
+				raw, _ := json.Marshal(extsdk.HealthStatus{Healthy: true, State: "ready"})
+				return raw, nil, nil
+			default:
+				return nil, nil, &extwire.RPCError{Code: -32601, Message: "unknown method"}
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("DialUDS: %v", err)
+	}
+
+	regPayload, _ := json.Marshal(extwire.RegisterParams{
+		PluginSlug: "ext-ref",
+		Version:    "1.0.0",
+		Tools: []extsdk.ToolSpec{{
+			Name:        "ref_ping",
+			Description: "Wire v2 ping tool",
+			RiskLevel:   extsdk.RiskL0,
+		}},
+		SearchProvider:    "ref-search",
+		ResourceProviders: []string{"ref"},
+	})
+	if _, _, err := clientPeer.Call(context.Background(), extwire.MethodPluginRegister, regPayload); err != nil {
+		t.Fatalf("plugin.register: %v", err)
+	}
+
+	// Wait briefly for OnConnect Scope binding to complete.
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for !c.Search().Has("ref-search") && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// Execute remote tool, search, and resource resolve through Cordis registries.
+	tRes, err := c.Tools().Execute(context.Background(), extsdk.ToolInvocation{ToolName: "ref_ping"})
+	if err != nil || tRes.Content != "wire-pong" {
+		t.Fatalf("expected wire-pong from remote tool, got %+v err=%v", tRes, err)
+	}
+	sRes, err := c.Search().Search(context.Background(), extsdk.Principal{}, extsdk.SearchQuery{Query: "ref"})
+	if err != nil || len(sRes.Hits) != 1 || sRes.Hits[0].Title != "Ref Doc" {
+		t.Fatalf("expected 1 hit from remote search provider, got %+v err=%v", sRes, err)
+	}
+	rRes, err := c.Resolvers().Resolve(context.Background(), extsdk.Principal{}, extsdk.ResourceURI{Space: "org-all", Provider: "ref", Kind: "doc", ResourceID: "1"})
+	if err != nil || rRes.Title != "Ref Doc" {
+		t.Fatalf("expected Ref Doc from remote resolver, got %+v err=%v", rRes, err)
+	}
+
+	// Disconnect client -> Cordis Scope disposes atomically, removing tool/search/resolver.
+	_ = clientPeer.Close()
+	deadline = time.Now().Add(500 * time.Millisecond)
+	for (c.Search().Has("ref-search") || c.Resolvers().HasProvider("ref")) && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if c.Search().Has("ref-search") {
+		t.Fatalf("expected ref-search unregistered after disconnect")
+	}
+	if c.Resolvers().HasProvider("ref") {
+		t.Fatalf("expected ref resolver unregistered after disconnect")
+	}
+	if _, ok := c.Tools().Lookup("ref_ping"); ok {
+		t.Fatalf("expected ref_ping tool unregistered after disconnect")
+	}
+}
+
+func TestResolveRAGPluginEnabled_ProfilesAndPatch(t *testing.T) {
+	if on, err := resolveRAGPluginEnabled(config.Config{Profile: config.ProfileMinimal}, true); err != nil || on {
+		t.Fatalf("minimal profile must disable rag-pgvector even with pgvector: on=%v err=%v", on, err)
+	}
+	if on, err := resolveRAGPluginEnabled(config.Config{Profile: config.ProfileEnterprise}, false); err != nil || on {
+		t.Fatalf("enterprise without pgvector must not enable rag-pgvector by default: on=%v err=%v", on, err)
+	}
+	if on, err := resolveRAGPluginEnabled(config.Config{Profile: config.ProfileEnterprise}, true); err != nil || !on {
+		t.Fatalf("enterprise with pgvector must enable rag-pgvector: on=%v err=%v", on, err)
+	}
+	patchDisable := filepath.Join(t.TempDir(), "disable.yaml")
+	_ = os.WriteFile(patchDisable, []byte("profile: enterprise\ndisable:\n  - ext-rag-pgvector\n"), 0o600)
+	if on, err := resolveRAGPluginEnabled(config.Config{Profile: config.ProfileEnterprise, PatchFile: patchDisable}, true); err != nil || on {
+		t.Fatalf("patch disable must disable rag-pgvector: on=%v err=%v", on, err)
+	}
+	patchEnable := filepath.Join(t.TempDir(), "enable.yaml")
+	_ = os.WriteFile(patchEnable, []byte("profile: minimal\nenable:\n  - rag-pgvector\n"), 0o600)
+	if on, err := resolveRAGPluginEnabled(config.Config{Profile: config.ProfileMinimal, PatchFile: patchEnable}, false); err != nil || !on {
+		t.Fatalf("patch enable must enable rag-pgvector: on=%v err=%v", on, err)
 	}
 }

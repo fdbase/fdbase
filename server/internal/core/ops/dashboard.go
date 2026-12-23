@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -202,16 +203,23 @@ type ExecutiveBrief struct {
 }
 
 // DualLedgerService aggregates the executive Cost & Security + Impact dual ledger from PG17.
+// Business modules register optional DashboardMetricCollector implementations so core/ops
+// never queries business tables (`meetings`, `workflow_runs`, `space_files`) directly.
 type DualLedgerService struct {
 	pool *pgxpool.Pool
 	now  func() time.Time
+
+	collectorsMu sync.RWMutex
+	collectors   map[string]DashboardMetricCollector
+	explicitOnly bool
 }
 
 // NewDualLedgerService initializes a DualLedgerService backed by pool.
 func NewDualLedgerService(pool *pgxpool.Pool) *DualLedgerService {
 	return &DualLedgerService{
-		pool: pool,
-		now:  func() time.Time { return time.Now().UTC() },
+		pool:       pool,
+		now:        func() time.Time { return time.Now().UTC() },
+		collectors: make(map[string]DashboardMetricCollector),
 	}
 }
 
@@ -560,58 +568,25 @@ func (s *DualLedgerService) GetDualLedgerFiltered(ctx context.Context, orgID str
 		hoursSaved += float64(delta) * impactHoursPerRiskBlocked
 	}
 
-	var liveDocs int64
-	if tableExists(ctx, s.pool, "public.space_files") {
-		var fileCount int64
-		if err := s.pool.QueryRow(ctx, `
-			SELECT COUNT(*)::bigint
-			FROM space_files sf
-			JOIN spaces sp ON sp.id = sf.space_id
-			WHERE sp.org_id = $1::uuid
-			  AND sf.deleted_at IS NULL
-			  AND sf.updated_at >= $2
-			  AND sf.rel_path NOT LIKE '.meetings/%'
-			  AND ($3::uuid IS NULL OR sf.space_id = $3::uuid)
-		`, orgID, since, spaceParam).Scan(&fileCount); err == nil {
-			liveDocs += fileCount
-		}
-	}
-	if tableExists(ctx, s.pool, "public.meetings") {
-		var meetingCount int64
-		if err := s.pool.QueryRow(ctx, `
-			SELECT COUNT(*)::bigint
-			FROM meetings
-			WHERE org_id = $1::uuid
-			  AND updated_at >= $2
-			  AND ($3::uuid IS NULL OR space_id = $3::uuid)
-		`, orgID, since, spaceParam).Scan(&meetingCount); err == nil {
-			liveDocs += meetingCount
-		}
-	}
-	if liveDocs > report.ImpactLedger.DocumentsProcessed {
-		delta := liveDocs - report.ImpactLedger.DocumentsProcessed
-		report.ImpactLedger.DocumentsProcessed = liveDocs
+	modSnap := s.collectModuleMetrics(ctx, MetricScope{
+		OrgID:   orgID,
+		SpaceID: spaceID,
+		Since:   since,
+	})
+	if modSnap.DocumentsProcessed > report.ImpactLedger.DocumentsProcessed {
+		delta := modSnap.DocumentsProcessed - report.ImpactLedger.DocumentsProcessed
+		report.ImpactLedger.DocumentsProcessed = modSnap.DocumentsProcessed
 		hoursSaved += float64(delta) * impactHoursPerDocument
 	}
-
-	if tableExists(ctx, s.pool, "public.workflow_runs") {
-		var wfSucceeded int64
-		if err := s.pool.QueryRow(ctx, `
-			SELECT COUNT(*)::bigint
-			FROM workflow_runs
-			WHERE org_id = $1::uuid
-			  AND status = 'succeeded'
-			  AND COALESCE(finished_at, updated_at) >= $2
-			  AND ($3::uuid IS NULL OR space_id = $3::uuid)
-		`, orgID, since, spaceParam).Scan(&wfSucceeded); err == nil && wfSucceeded > auditWorkflowsDone {
-			hoursSaved += float64(wfSucceeded-auditWorkflowsDone) * impactHoursPerWorkflowRun
-		}
+	if modSnap.WorkflowsSucceeded > auditWorkflowsDone {
+		hoursSaved += float64(modSnap.WorkflowsSucceeded-auditWorkflowsDone) * impactHoursPerWorkflowRun
 	}
+	hoursSaved += modSnap.ExtraHoursSaved
 
 	report.ImpactLedger.EstimatedHoursSaved = math.Round(hoursSaved*100) / 100
 
 	// 4. Previous-period comparison + period-over-period percentage deltas.
-	prev := s.aggregatePreviousPeriod(ctx, orgID, prevSince, since, spaceParam)
+	prev := s.aggregatePreviousPeriod(ctx, orgID, spaceID, prevSince, since, spaceParam)
 	report.PreviousPeriod = &prev
 	report.Deltas = &MetricDeltas{
 		TotalCostPct:      pctDeltaInt(report.CostLedger.TotalCostCents, prev.TotalCostCents),
@@ -633,6 +608,7 @@ func (s *DualLedgerService) GetDualLedgerFiltered(ctx context.Context, orgID str
 func (s *DualLedgerService) aggregatePreviousPeriod(
 	ctx context.Context,
 	orgID string,
+	spaceID string,
 	prevSince, prevUntil time.Time,
 	spaceParam any,
 ) PreviousPeriodSummary {
@@ -722,33 +698,14 @@ func (s *DualLedgerService) aggregatePreviousPeriod(
 		}
 	}
 
-	var prevDocs int64
-	if tableExists(ctx, s.pool, "public.space_files") {
-		var fc int64
-		if err := s.pool.QueryRow(ctx, `
-			SELECT COUNT(*)::bigint
-			FROM space_files sf
-			JOIN spaces sp ON sp.id = sf.space_id
-			WHERE sp.org_id = $1::uuid AND sf.deleted_at IS NULL
-			  AND sf.updated_at >= $2 AND sf.updated_at < $3
-			  AND sf.rel_path NOT LIKE '.meetings/%'
-			  AND ($4::uuid IS NULL OR sf.space_id = $4::uuid)
-		`, orgID, prevSince, prevUntil, spaceParam).Scan(&fc); err == nil {
-			prevDocs += fc
-		}
-	}
-	if tableExists(ctx, s.pool, "public.meetings") {
-		var mc int64
-		if err := s.pool.QueryRow(ctx, `
-			SELECT COUNT(*)::bigint FROM meetings
-			WHERE org_id = $1::uuid AND updated_at >= $2 AND updated_at < $3
-			  AND ($4::uuid IS NULL OR space_id = $4::uuid)
-		`, orgID, prevSince, prevUntil, spaceParam).Scan(&mc); err == nil {
-			prevDocs += mc
-		}
-	}
-	if prevDocs > prev.DocumentsProcessed {
-		prev.DocumentsProcessed = prevDocs
+	prevModSnap := s.collectModuleMetrics(ctx, MetricScope{
+		OrgID:   orgID,
+		SpaceID: spaceID,
+		Since:   prevSince,
+		Until:   prevUntil,
+	})
+	if prevModSnap.DocumentsProcessed > prev.DocumentsProcessed {
+		prev.DocumentsProcessed = prevModSnap.DocumentsProcessed
 	}
 	if prevHours == 0 {
 		prevHours = float64(prev.DocumentsProcessed)*impactHoursPerDocument +
@@ -976,20 +933,14 @@ func (s *DualLedgerService) ListAuditEvents(ctx context.Context, filter AuditEve
 	return items, total, nil
 }
 
-// CountFailedWorkflowRuns24h safely counts recent workflow run failures via to_regclass (AST-safe).
+// CountFailedWorkflowRuns24h aggregates recent workflow failure counts from registered
+// DashboardMetricCollectors (returning 0 cleanly when mod-workflows is disabled in minimal profile).
 func (s *DualLedgerService) CountFailedWorkflowRuns24h(ctx context.Context, orgID string) int64 {
-	if s == nil || !tableExists(ctx, s.pool, "public.workflow_runs") {
+	if s == nil {
 		return 0
 	}
-	var cnt int64
-	_ = s.pool.QueryRow(ctx, `
-		SELECT COUNT(*)::bigint
-		FROM workflow_runs
-		WHERE org_id = $1::uuid
-		  AND status = 'failed'
-		  AND COALESCE(finished_at, updated_at) >= now() - interval '24 hours'
-	`, orgID).Scan(&cnt)
-	return cnt
+	snap := s.collectModuleMetrics(ctx, MetricScope{OrgID: orgID})
+	return snap.FailedWorkflowRuns24h
 }
 
 // BuildExecutiveBrief builds a deterministic zero-token executive briefing and anomaly radar.

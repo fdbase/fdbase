@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	platformcrypto "github.com/realchendahuang/fdbase/server/internal/platform/crypto"
+	"github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
@@ -30,9 +32,12 @@ type ServiceConfig struct {
 	Pool       *pgxpool.Pool
 	DirectPool *pgxpool.Pool
 	Vault      *platformcrypto.Vault
-	DataDir  string
-	EventBus drivers.EventBus
-	GitBin   string
+	DataDir    string
+	EventBus   drivers.EventBus
+	GitBin     string
+	// ChunkIndex optionally injects the first-party RAG chunk store (ext-rag-pgvector).
+	// When nil and no RAG plugin is active, Git KB operates purely over bare Git mirrors + git_issues.
+	ChunkIndex db.ChunkIndexStore
 
 	// AllowLAN permits RFC1918/ULA private addresses when binding/syncing LAN Git servers.
 	AllowLAN bool
@@ -40,8 +45,8 @@ type ServiceConfig struct {
 	AllowLocalForTest bool
 }
 
-// Service manages Git repository bindings, read-only bare mirrors, code/issue indexing into
-// polymorphic document_chunks, webhook signature verification, and cascading unbind cleanup.
+// Service manages Git repository bindings, read-only bare mirrors, optional RAG code/issue
+// indexing, webhook signature verification, and cascading unbind cleanup.
 type Service struct {
 	pool              *pgxpool.Pool
 	vault             *platformcrypto.Vault
@@ -50,6 +55,10 @@ type Service struct {
 	git               *GitExecutor
 	allowLAN          bool
 	allowLocalForTest bool
+
+	chunkMu       sync.RWMutex
+	chunkIndex    db.ChunkIndexStore
+	chunkIndexSet bool
 }
 
 // NewService constructs a mod-git-kb Service.
@@ -80,7 +89,34 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 		},
 		allowLAN:          cfg.AllowLAN,
 		allowLocalForTest: cfg.AllowLocalForTest,
+		chunkIndex:        cfg.ChunkIndex,
+		chunkIndexSet:     cfg.ChunkIndex != nil,
 	}, nil
+}
+
+// SetChunkIndex attaches (or detaches when nil) an optional ChunkIndexStore backend.
+func (s *Service) SetChunkIndex(store db.ChunkIndexStore) {
+	if s == nil {
+		return
+	}
+	s.chunkMu.Lock()
+	s.chunkIndex = store
+	s.chunkIndexSet = true
+	s.chunkMu.Unlock()
+}
+
+func (s *Service) resolveChunkIndex() db.ChunkIndexStore {
+	if s == nil {
+		return nil
+	}
+	s.chunkMu.RLock()
+	ci := s.chunkIndex
+	set := s.chunkIndexSet
+	s.chunkMu.RUnlock()
+	if set {
+		return ci
+	}
+	return db.OpenChunkIndex(s.pool)
 }
 
 // DataDir returns the resolved base data directory (<dataDir>/git/...).
@@ -319,8 +355,8 @@ func (s *Service) ListRepositoriesBySpaceSlug(ctx context.Context, spaceSlug str
 	return s.ListRepositories(ctx, spaceID)
 }
 
-// SyncRepository synchronizes the read-only bare mirror for repoID and incrementally indexes
-// changed code/doc files into polymorphic document_chunks while deleting removed/renamed paths.
+// SyncRepository synchronizes the read-only bare mirror for repoID and optionally projects
+// changed code/doc files into the configured ChunkIndexStore while removing deleted/renamed paths.
 func (s *Service) SyncRepository(ctx context.Context, repoID string, in SyncRepositoryInput) (*SyncRun, error) {
 	start := time.Now().UTC()
 
@@ -586,9 +622,10 @@ func (s *Service) applyIncrementalIndexTx(
 		}
 	}
 
-	// Purge explicitly deleted/renamed old paths in one set-based DELETE and count distinct deleted files.
-	if len(deleteURIs) > 0 {
-		deletedFiles, err := deleteChunkURIsTx(ctx, tx, repo.SpaceID, deleteURIs)
+	// Purge explicitly deleted/renamed old paths via optional RAG index.
+	ci := s.resolveChunkIndex()
+	if len(deleteURIs) > 0 && ci != nil {
+		deletedFiles, err := ci.DeleteByURIs(ctx, repo.SpaceID, SourceProvider, deleteURIs)
 		if err != nil {
 			return fmt.Errorf("gitkb: delete chunks for removed/renamed paths: %w", err)
 		}
@@ -663,7 +700,7 @@ func (s *Service) applyIncrementalIndexTx(
 	}
 
 	replaceURIs := make([]string, 0, len(targets))
-	pendingRows := make([]stagedChunkRow, 0)
+	pendingRows := make([]db.ChunkRecord, 0)
 
 	if len(targets) > 0 {
 		reader, err := s.git.OpenBatchBlobReader(ctx, mirrorDir)
@@ -693,10 +730,7 @@ func (s *Service) applyIncrementalIndexTx(
 				staleSkippedURIs = append(staleSkippedURIs, t.sourceURI)
 				continue
 			}
-			rows, rowErr := buildCodeChunkRows(repo.SpaceID, repo, ref, afterSHA, t.entry.Path, t.sourceURI, chunks)
-			if rowErr != nil {
-				return rowErr
-			}
+			rows := buildCodeChunkRecords(repo.SpaceID, repo, ref, afterSHA, t.entry.Path, t.sourceURI, chunks)
 			replaceURIs = append(replaceURIs, t.sourceURI)
 			pendingRows = append(pendingRows, rows...)
 			stats.FilesIndexed++
@@ -704,58 +738,23 @@ func (s *Service) applyIncrementalIndexTx(
 		_ = reader.Close()
 	}
 
-	if len(staleSkippedURIs) > 0 {
-		deletedFiles, err := deleteChunkURIsTx(ctx, tx, repo.SpaceID, staleSkippedURIs)
-		if err != nil {
-			return fmt.Errorf("gitkb: purge skipped path chunks: %w", err)
+	if ci != nil {
+		if len(staleSkippedURIs) > 0 {
+			deletedFiles, err := ci.DeleteByURIs(ctx, repo.SpaceID, SourceProvider, staleSkippedURIs)
+			if err != nil {
+				return fmt.Errorf("gitkb: purge skipped path chunks: %w", err)
+			}
+			stats.FilesDeleted += deletedFiles
 		}
-		stats.FilesDeleted += deletedFiles
-	}
-	if len(replaceURIs) > 0 {
-		if _, err := tx.Exec(ctx, `
-			DELETE FROM document_chunks
-			WHERE space_id = $1::uuid
-			  AND source_provider = $2
-			  AND source_uri = ANY($3::text[])
-		`, repo.SpaceID, SourceProvider, replaceURIs); err != nil {
-			return fmt.Errorf("gitkb: delete prior chunks for modified paths: %w", err)
+		if len(replaceURIs) > 0 || len(pendingRows) > 0 {
+			written, err := ci.BulkReplaceChunks(ctx, repo.SpaceID, SourceProvider, replaceURIs, pendingRows)
+			if err != nil {
+				return fmt.Errorf("gitkb: replace modified path chunks: %w", err)
+			}
+			stats.ChunksWritten += written
 		}
-	}
-	if len(pendingRows) > 0 {
-		written, err := copyStagedChunksTx(ctx, tx, pendingRows)
-		if err != nil {
-			return err
-		}
-		stats.ChunksWritten += written
 	}
 	return nil
-}
-
-func deleteChunkURIsTx(ctx context.Context, tx pgx.Tx, spaceID string, uris []string) (int, error) {
-	if len(uris) == 0 {
-		return 0, nil
-	}
-	rows, err := tx.Query(ctx, `
-		WITH deleted AS (
-			DELETE FROM document_chunks
-			WHERE space_id = $1::uuid
-			  AND source_provider = $2
-			  AND source_uri = ANY($3::text[])
-			RETURNING source_uri
-		)
-		SELECT COUNT(DISTINCT source_uri) FROM deleted
-	`, spaceID, SourceProvider, uris)
-	if err != nil {
-		return 0, err
-	}
-	defer rows.Close()
-	var distinctDeleted int
-	if rows.Next() {
-		if err := rows.Scan(&distinctDeleted); err != nil {
-			return 0, err
-		}
-	}
-	return distinctDeleted, rows.Err()
 }
 
 func (s *Service) applyFullIndexTx(
@@ -771,16 +770,13 @@ func (s *Service) applyFullIndexTx(
 		return err
 	}
 
-	// Delete all prior code chunks for this repo@ref so removed/excluded files leave 0 residue.
-	uriPrefix := fmt.Sprintf("fdb://%s/%s/%s/%s@%s:%%", repo.SpaceSlug, SourceProvider, SourceKindCode, repo.ID, ref)
-	if _, err := tx.Exec(ctx, `
-		DELETE FROM document_chunks
-		WHERE space_id = $1::uuid
-		  AND source_provider = $2
-		  AND source_kind = $3
-		  AND source_uri LIKE $4
-	`, repo.SpaceID, SourceProvider, SourceKindCode, uriPrefix); err != nil {
-		return fmt.Errorf("gitkb: purge prior ref chunks: %w", err)
+	// Purge prior code chunks for this repo@ref via optional RAG index.
+	ci := s.resolveChunkIndex()
+	if ci != nil {
+		uriPrefix := fmt.Sprintf("fdb://%s/%s/%s/%s@%s:%%", repo.SpaceSlug, SourceProvider, SourceKindCode, repo.ID, ref)
+		if err := ci.DeleteByURIPrefix(ctx, repo.SpaceID, SourceProvider, SourceKindCode, uriPrefix); err != nil {
+			return fmt.Errorf("gitkb: purge prior ref chunks: %w", err)
+		}
 	}
 
 	maxBytes := repo.IndexPolicy.MaxFileBytes
@@ -826,16 +822,18 @@ func (s *Service) applyFullIndexTx(
 	}
 	defer func() { _ = reader.Close() }()
 
-	pendingRows := make([]stagedChunkRow, 0, min(len(candidates)*2, copyChunkBatchFlushSize))
+	pendingRows := make([]db.ChunkRecord, 0, min(len(candidates)*2, copyChunkBatchFlushSize))
 	flushPending := func() error {
 		if len(pendingRows) == 0 {
 			return nil
 		}
-		written, copyErr := copyStagedChunksTx(ctx, tx, pendingRows)
-		if copyErr != nil {
-			return copyErr
+		if ci != nil {
+			written, copyErr := ci.BulkReplaceChunks(ctx, repo.SpaceID, SourceProvider, nil, pendingRows)
+			if copyErr != nil {
+				return copyErr
+			}
+			stats.ChunksWritten += written
 		}
-		stats.ChunksWritten += written
 		pendingRows = pendingRows[:0]
 		return nil
 	}
@@ -858,10 +856,7 @@ func (s *Service) applyFullIndexTx(
 			recordSkipped(stats, cand.entry.Path, "empty_chunks")
 			continue
 		}
-		rows, rowErr := buildCodeChunkRows(repo.SpaceID, repo, ref, afterSHA, cand.entry.Path, cand.sourceURI, chunks)
-		if rowErr != nil {
-			return rowErr
-		}
+		rows := buildCodeChunkRecords(repo.SpaceID, repo, ref, afterSHA, cand.entry.Path, cand.sourceURI, chunks)
 		pendingRows = append(pendingRows, rows...)
 		stats.FilesIndexed++
 
@@ -949,7 +944,7 @@ func (s *Service) ListSyncRuns(ctx context.Context, repoID string, limit int) ([
 	return runs, nil
 }
 
-// UpsertIssues mirrors issues into git_issues and indexes them into polymorphic document_chunks
+// UpsertIssues mirrors issues into git_issues and optionally projects them into the configured RAG index
 // with source_provider='ext:git-kb', source_kind='issue', and source_uri='fdb://<space>/ext:git-kb/issue/<repo_id>#<number>'.
 func (s *Service) UpsertIssues(ctx context.Context, repoID string, issues []IssueInput) ([]Issue, error) {
 	repo, _, _, err := s.loadRepositoryRow(ctx, repoID)
@@ -969,7 +964,7 @@ func (s *Service) UpsertIssues(ctx context.Context, repoID string, issues []Issu
 	now := time.Now().UTC()
 	out := make([]Issue, 0, len(issues))
 	var issueChunkURIs []string
-	var pendingIssueRows []stagedChunkRow
+	var pendingIssueRows []db.ChunkRecord
 
 	for _, item := range issues {
 		if item.Number <= 0 {
@@ -1069,10 +1064,7 @@ func (s *Service) UpsertIssues(ctx context.Context, repoID string, issues []Issu
 				AuthorExternal:   persisted.AuthorExternal,
 				URL:              persisted.URL,
 			})
-			rows, rowErr := buildIssueChunkRows(repo.SpaceID, repo, persisted, sourceURI, chunks)
-			if rowErr != nil {
-				return nil, rowErr
-			}
+			rows := buildIssueChunkRecords(repo.SpaceID, repo, persisted, sourceURI, chunks)
 			issueChunkURIs = append(issueChunkURIs, sourceURI)
 			pendingIssueRows = append(pendingIssueRows, rows...)
 		}
@@ -1080,24 +1072,14 @@ func (s *Service) UpsertIssues(ctx context.Context, repoID string, issues []Issu
 		out = append(out, persisted)
 	}
 
-	if len(issueChunkURIs) > 0 {
-		if _, err := tx.Exec(ctx, `
-			DELETE FROM document_chunks
-			WHERE space_id = $1::uuid
-			  AND source_provider = $2
-			  AND source_uri = ANY($3::text[])
-		`, repo.SpaceID, SourceProvider, issueChunkURIs); err != nil {
-			return nil, fmt.Errorf("gitkb: delete prior issue chunks: %w", err)
-		}
-	}
-	if len(pendingIssueRows) > 0 {
-		if _, err := copyStagedChunksTx(ctx, tx, pendingIssueRows); err != nil {
-			return nil, err
-		}
-	}
-
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("gitkb: commit upsert issues tx: %w", err)
+	}
+
+	if ci := s.resolveChunkIndex(); ci != nil && (len(issueChunkURIs) > 0 || len(pendingIssueRows) > 0) {
+		if _, err := ci.BulkReplaceChunks(ctx, repo.SpaceID, SourceProvider, issueChunkURIs, pendingIssueRows); err != nil {
+			return nil, fmt.Errorf("gitkb: index mirrored issues: %w", err)
+		}
 	}
 
 	if s.eventBus != nil {
@@ -1199,7 +1181,7 @@ func (s *Service) ListIssues(ctx context.Context, repoID string, filter ListIssu
 }
 
 // UnbindRepository deletes the repository binding, cascades git_sync_runs & git_issues,
-// purges ALL associated document_chunks rows for this repository, and removes the bare mirror directory.
+// purges associated RAG index entries (when active), and removes the bare mirror directory.
 func (s *Service) UnbindRepository(ctx context.Context, repoID string) error {
 	repo, _, _, err := s.loadRepositoryRow(ctx, repoID)
 	if err != nil {
@@ -1212,22 +1194,6 @@ func (s *Service) UnbindRepository(ctx context.Context, repoID string) error {
 	}
 	defer tx.Rollback(ctx)
 
-	codePrefix := fmt.Sprintf("fdb://%s/%s/%s/%s@%%", repo.SpaceSlug, SourceProvider, SourceKindCode, repo.ID)
-	issuePrefix := fmt.Sprintf("fdb://%s/%s/%s/%s#%%", repo.SpaceSlug, SourceProvider, SourceKindIssue, repo.ID)
-
-	if _, err := tx.Exec(ctx, `
-		DELETE FROM document_chunks
-		WHERE space_id = $1::uuid
-		  AND source_provider = $2
-		  AND (
-			source_uri LIKE $3
-			OR source_uri LIKE $4
-			OR anchor_meta->>'repo_id' = $5
-		  )
-	`, repo.SpaceID, SourceProvider, codePrefix, issuePrefix, repo.ID); err != nil {
-		return fmt.Errorf("gitkb: purge document_chunks on unbind: %w", err)
-	}
-
 	cmdTag, err := tx.Exec(ctx, `DELETE FROM git_repositories WHERE id = $1::uuid`, repo.ID)
 	if err != nil {
 		return fmt.Errorf("gitkb: delete git_repositories: %w", err)
@@ -1238,6 +1204,14 @@ func (s *Service) UnbindRepository(ctx context.Context, repoID string) error {
 
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("gitkb: commit unbind tx: %w", err)
+	}
+
+	if ci := s.resolveChunkIndex(); ci != nil {
+		codePrefix := fmt.Sprintf("fdb://%s/%s/%s/%s@%%", repo.SpaceSlug, SourceProvider, SourceKindCode, repo.ID)
+		issuePrefix := fmt.Sprintf("fdb://%s/%s/%s/%s#%%", repo.SpaceSlug, SourceProvider, SourceKindIssue, repo.ID)
+		if err := ci.DeleteByMeta(ctx, repo.SpaceID, SourceProvider, []string{codePrefix, issuePrefix}, "repo_id", repo.ID); err != nil {
+			return fmt.Errorf("gitkb: purge index chunks on unbind: %w", err)
+		}
 	}
 
 	// Remove bare mirror directory (<dataDir>/git/<space-slug>/<repo-slug>).

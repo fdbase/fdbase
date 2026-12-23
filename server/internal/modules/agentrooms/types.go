@@ -79,7 +79,7 @@ const (
 	DefaultKillSwitchTimeout        = 3 * time.Second
 )
 
-// Polymorphic document_chunks metadata for promoted chat messages.
+// Polymorphic RAG index metadata for promoted chat messages.
 const (
 	PromotedSourceProvider = "conv"
 	PromotedSourceKind     = "chat"

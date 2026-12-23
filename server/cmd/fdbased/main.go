@@ -32,7 +32,6 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/ext/bridge"
 	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
 	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
-	extwire "github.com/realchendahuang/fdbase/server/internal/ext/wire"
 	"github.com/realchendahuang/fdbase/server/internal/modules/agentrooms"
 	"github.com/realchendahuang/fdbase/server/internal/modules/cloudassets"
 	"github.com/realchendahuang/fdbase/server/internal/modules/collab"
@@ -40,6 +39,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/modules/gitkb"
 	"github.com/realchendahuang/fdbase/server/internal/modules/meetings"
 	"github.com/realchendahuang/fdbase/server/internal/modules/projects"
+	"github.com/realchendahuang/fdbase/server/internal/modules/ragpgvector"
 	"github.com/realchendahuang/fdbase/server/internal/modules/workflows"
 	platformcrypto "github.com/realchendahuang/fdbase/server/internal/platform/crypto"
 	platformdb "github.com/realchendahuang/fdbase/server/internal/platform/db"
@@ -94,8 +94,9 @@ func main() {
 
 	if *dumpOpenAPI {
 		_, api := buildControlPlaneRouter(controlPlaneRuntime{
-			cfg:      cfg,
-			brandMgr: brand.NewManager(""),
+			cfg:                  cfg,
+			brandMgr:             brand.NewManager(""),
+			includeAllForOpenAPI: true,
 		})
 		b, err := json.MarshalIndent(api.OpenAPI(), "", "  ")
 		if err != nil {
@@ -184,22 +185,19 @@ func main() {
 
 	// Probe optional PostgreSQL capabilities (pure PG17 without pgvector boots cleanly in native FTS/tool mode).
 	pgCaps := storage.DetectCapabilities(ctx, dbMgr.Pooled())
+	ragEnabled, ragErr := resolveRAGPluginEnabled(cfg, pgCaps.PGVector)
+	if ragErr != nil {
+		slog.Error("failed to resolve rag-pgvector activation state", "error", ragErr)
+		os.Exit(1)
+	}
+	// Gate implicit ChunkIndex auto-resolution strictly on rag-pgvector activation (0 document_chunks SQL when disabled).
+	platformdb.SetChunkIndexAutoResolveEnabled(ragEnabled)
 	var containerOpts []extruntime.ContainerOption
 	if pgCaps.PGVector {
 		containerOpts = append(containerOpts, extruntime.WithPGCapabilities("pg.extension:vector"))
 	}
 	cordisContainer := extruntime.NewContainer(containerOpts...)
-	wireHub := extwire.NewHub(extwire.HubOptions{
-		OnConnect: func(slug string, _ *extwire.Peer, _ *extwire.RegisterParams) {
-			slog.Info("ext/wire v2 plugin connected", "slug", slug)
-		},
-		OnHealth: func(slug string, _ *extwire.Peer, st extsdk.HealthStatus) {
-			slog.Debug("ext/wire v2 plugin health heartbeat", "slug", slug, "healthy", st.Healthy, "state", st.State)
-		},
-		OnDisconnect: func(slug string, _ *extwire.Peer) {
-			slog.Info("ext/wire v2 plugin disconnected", "slug", slug)
-		},
-	})
+	wireHub := newCordisWireHub(cordisContainer, extRegistry)
 	refineryEnabled := strings.TrimSpace(cfg.RefineryURL) != "" && cfg.Profile != config.ProfileMinimal
 
 	opsProbe.RegisterReadiness("postgres", func(pCtx context.Context) drivers.CheckResult {
@@ -250,36 +248,27 @@ func main() {
 		kbEmbedder        *kb.GatewayEmbedder
 		extRefinery       *kb.ExternalRefineryClient
 		asrClient         meetings.ASRClient
-		tablesStore       *tables.Store
-		approvalSvc       *approvals.Service
-		wfModule          *workflows.Module
-		wfSvc             *workflows.Service
-		projectsModule    *projects.Module
-		projectsSvc       *projects.Service
-		agentRoomsModule  *agentrooms.Module
-		agentRoomsSvc     *agentrooms.Service
-		gitKBModule       *gitkb.Module
-		gitKBSvc          *gitkb.Service
-		meetingsModule    *meetings.Module
-		meetingsSvc       *meetings.Service
-		collabModule      *collab.Module
-		collabSvc         *collab.Service
-		cloudAssetsModule *cloudassets.Module
-		cloudAssetsSvc    *cloudassets.Service
-		devStudioModule   *devstudio.Module
-		devStudioSvc      *devstudio.Service
-		channelsSvc       *channels.Service
-		wsHub             *bridge.ReverseWSHub
-		computeNodeHub    *bridge.ComputeNodeWSHub
-		runnerRegistry    *conversations.RunnerRegistry
-		dualLedgerSvc     *coreops.DualLedgerService
-		gdprSvc           *coreops.GDPRService
-		backupMgr         *coreops.BackupManager
-		updateSvc         *coreops.UpdateService
-		haBus             *platformha.ControlBus
-		jobPool           *platformjobs.WorkerPool
-		piRunner          *conversations.PiRPCRunner
-		stopSupervisor    func()
+		tablesStore    *tables.Store
+		approvalSvc    *approvals.Service
+		wfSvc          *workflows.Service
+		projectsSvc    *projects.Service
+		agentRoomsSvc  *agentrooms.Service
+		gitKBSvc       *gitkb.Service
+		meetingsSvc    *meetings.Service
+		collabSvc      *collab.Service
+		cloudAssetsSvc *cloudassets.Service
+		devStudioSvc   *devstudio.Service
+		channelsSvc    *channels.Service
+		wsHub          *bridge.ReverseWSHub
+		computeNodeHub *bridge.ComputeNodeWSHub
+		runnerRegistry *conversations.RunnerRegistry
+		dualLedgerSvc  *coreops.DualLedgerService
+		gdprSvc        *coreops.GDPRService
+		backupMgr      *coreops.BackupManager
+		updateSvc      *coreops.UpdateService
+		haBus          *platformha.ControlBus
+		jobPool        *platformjobs.WorkerPool
+		piRunner       *conversations.PiRPCRunner
 	)
 
 	devLogHub := devstudio.NewLogHub(devstudio.DefaultLogHubCapacity)
@@ -497,6 +486,9 @@ func main() {
 
 		kbSearch = kb.NewSearchService(dbMgr.Pooled())
 		tablesStore = tables.NewStoreWithPools(dbMgr.Pooled(), dbMgr.Direct(), tables.WithEventBus(eventBus))
+		if pgStore, ok := store.(*storage.PostgresStore); ok {
+			pgStore.SetTableRecordSearcher(tablesStore.SearchRecords)
+		}
 		approvalSvc = approvals.NewService(dbMgr.Pooled(), eventBus)
 
 		convStore := conversations.NewPGStore(dbMgr.Pooled())
@@ -809,190 +801,65 @@ func main() {
 			}()
 		})
 
-		// Helper to bind each active built-in module into Cordis Container + extRegistry (skipping duplicate Migrate).
-		skipMigrateCfg := map[string]any{"skip_migrate": true}
-		activateBuiltinModule := func(mod extsdk.Extension) {
-			if err := mod.Init(ctx, skipMigrateCfg); err != nil {
-				slog.Error("failed to initialize builtin module", "slug", mod.Manifest().Slug, "error", err)
-				os.Exit(1)
-			}
-			if err := mod.Start(ctx); err != nil {
-				slog.Error("failed to start builtin module", "slug", mod.Manifest().Slug, "error", err)
-				os.Exit(1)
-			}
-			modScope := cordisContainer.RootScope().Fork("module:"+mod.Manifest().Slug, extsdk.ScopeLevelHost)
-			if err := extRegistry.RegisterInScope(modScope, mod); err != nil {
-				slog.Error("failed to register builtin module in Cordis scope", "slug", mod.Manifest().Slug, "error", err)
-				os.Exit(1)
-			}
-			m := mod
-			modScope.Defer(func(dCtx context.Context) error {
-				return m.Stop(dCtx)
-			})
+		dualLedgerSvc = coreops.NewDualLedgerService(dbMgr.Pooled())
+		gdprSvc = coreops.NewGDPRService(dbMgr.Pooled(), eventBus)
+
+		// Invert ALL core capabilities and profile/patch-enabled built-in modules through Cordis plugin Scopes.
+		// Disabled modules never initialize, never mount HTTP routes (404), and never register tools/search/schedulers.
+		bootstrap := &builtinBootstrapState{
+			cfg:            cfg,
+			dbMgr:          dbMgr,
+			store:          store,
+			vault:          vault,
+			eventBus:       eventBus,
+			extRegistry:    extRegistry,
+			container:      cordisContainer,
+			authSvc:        authSvc,
+			gwStore:        gwStore,
+			convSvc:        convSvc,
+			convHub:        convHub,
+			runnerRegistry: runnerRegistry,
+			kbVFS:          kbVFS,
+			kbRefinery:     kbRefinery,
+			kbSearch:       kbSearch,
+			kbEmbedder:     kbEmbedder,
+			tablesStore:    tablesStore,
+			approvalSvc:    approvalSvc,
+			channelsSvc:    channelsSvc,
+			dualLedgerSvc:  dualLedgerSvc,
+			jobPool:        jobPool,
+			memAdmission:   memAdmission,
+			devLogHub:      devLogHub,
+			aiDeps:         aiDeps,
+			toolRegistry:   BuildToolRegistry(aiDeps),
+			ragEnabled:     ragEnabled,
+		}
+		if err := activateRAGPluginIfEnabled(ctx, bootstrap); err != nil {
+			slog.Error("failed to activate optional rag-pgvector plugin", "error", err)
+			os.Exit(1)
+		}
+		activateCoreCapabilities(bootstrap)
+		if err := registerAndBootBuiltinModules(ctx, bootstrap, enabledModules); err != nil {
+			slog.Error("failed to boot builtin modules in Cordis container", "error", err)
+			os.Exit(1)
 		}
 
-		// Initialize built-in module #3 (early): mod-agent-rooms
-		// Wired before mod-workflows so scheduled agent_prompt steps can target AI employee profiles.
-		if enabledModules[agentrooms.ModuleSlug] {
-			agentRoomsModule = agentrooms.NewModule(
-				dbMgr.Pooled(),
-				agentrooms.WithEventBus(eventBus),
-				agentrooms.WithTurnExecutor(BuildAgentRoomsTurnExecutor(aiDeps)),
-				agentrooms.WithMessageObserver(BuildAgentRoomsSSEObserver(convHub)),
-			)
-			agentRoomsModule.SetMigrationPool(dbMgr.Direct())
-			activateBuiltinModule(agentRoomsModule)
-			agentRoomsSvc = agentRoomsModule.Service()
-		}
-
-		// Initialize built-in module #1: mod-workflows (zero cross-module coupling).
-		// Hardened ActionExecutor (SSRF-safe webhooks, nil-safe sync agent prompts, KB search) wired in composition root.
-		if enabledModules[workflows.ModuleSlug] {
-			wfExecutor := BuildHardenedWorkflowExecutor(HardenedWorkflowExecutorDeps{
-				Approvals:     approvalSvc,
-				Tables:        tablesStore,
-				Conversations: convSvc,
-				AgentRooms:    agentRoomsSvc,
-				KBSearch:      kbSearch,
-				EventBus:      eventBus,
-				Channels:      channelsSvc,
-				PublicURL:     cfg.PublicURL,
-			})
-			wfModule = workflows.NewModule(dbMgr.Pooled(), wfExecutor, eventBus)
-			wfModule.SetMigrationPool(dbMgr.Direct())
-			activateBuiltinModule(wfModule)
-			wfSvc = wfModule.Service()
-			wfSvc.SetVault(vault)
-		}
-
-		// Initialize built-in module #2: mod-projects
-		// Subscribes to vfs.file.upserted & kb.source.indexed for automatic stale marking.
-		if enabledModules[projects.ModuleSlug] {
-			projectsModule = projects.NewModule(dbMgr.Pooled(), eventBus)
-			projectsModule.SetMigrationPool(dbMgr.Direct())
-			activateBuiltinModule(projectsModule)
-			projectsSvc = projectsModule.Service()
-		}
-
-		// Initialize built-in module #4: mod-git-kb
-		if enabledModules[gitkb.ModuleSlug] {
-			allowLANGit := parseEnvBool("FDBASE_GIT_ALLOW_LAN")
-			allowLocalGit := parseEnvBool("FDBASE_GIT_ALLOW_LOCAL_FOR_TEST")
-			gitKBModule, err = gitkb.NewModule(gitkb.ServiceConfig{
-				Pool:              dbMgr.Pooled(),
-				DirectPool:        dbMgr.Direct(),
-				Vault:             vault,
-				DataDir:           cfg.DataDir,
-				EventBus:          eventBus,
-				AllowLAN:          allowLANGit,
-				AllowLocalForTest: allowLocalGit,
-			})
-			if err != nil {
-				slog.Error("failed to construct mod-git-kb module", "error", err)
-				os.Exit(1)
-			}
-			gitKBModule.SetMigrationPool(dbMgr.Direct())
-			activateBuiltinModule(gitKBModule)
-			gitKBSvc = gitKBModule.Service()
-		}
-
-		// Initialize built-in module #5: mod-meetings
-		if enabledModules[meetings.ModuleSlug] {
-			var meetingOpts []meetings.ServiceOption
-			if gwStore != nil {
-				meetingOpts = append(meetingOpts,
-					meetings.WithEnhancer(BuildMeetingsLLMEnhancer(gwStore)),
-					meetings.WithASRResolver(BuildMeetingsASRResolver(gwStore)),
-				)
-			}
-			if kbVFS != nil {
-				meetingOpts = append(meetingOpts, meetings.WithAudioDeleter(BuildMeetingsAudioDeleter(dbMgr.Pooled(), kbVFS)))
-			}
-			if strings.TrimSpace(cfg.ASRURL) != "" {
-				asrClient, err = meetings.NewOpenAICompatibleASRClient(meetings.ASRConfig{
-					BaseURL: cfg.ASRURL,
-					APIKey:  cfg.ASRAPIKey,
-					Model:   cfg.ASRModel,
-				})
-				if err != nil {
-					slog.Error("failed to initialize meetings ASR client", "url", cfg.ASRURL, "model", cfg.ASRModel, "error", err)
-					os.Exit(1)
-				}
-				meetingOpts = append(meetingOpts, meetings.WithASRClient(asrClient))
-			}
-			meetingsModule = meetings.NewModule(dbMgr.Pooled(), eventBus, meetingOpts...)
-			meetingsModule.SetMigrationPool(dbMgr.Direct())
-			activateBuiltinModule(meetingsModule)
-			meetingsSvc = meetingsModule.Service()
-		}
-
-		// Initialize built-in module #6: mod-collab
-		if enabledModules[collab.ModuleSlug] {
-			collabModule = collab.NewModule(dbMgr.Pooled(), eventBus)
-			collabModule.SetMigrationPool(dbMgr.Direct())
-			activateBuiltinModule(collabModule)
-			collabSvc = collabModule.Service()
-		}
-
-		// Initialize built-in module #7: mod-cloud-assets
-		if enabledModules[cloudassets.ModuleSlug] {
-			cloudAssetsModule = cloudassets.NewModule(cloudassets.ServiceConfig{
-				Pool:       dbMgr.Pooled(),
-				DirectPool: dbMgr.Direct(),
-				Vault:      vault,
-				EventBus:   eventBus,
-				OnFileSynced: func(sCtx context.Context, ev cloudassets.FileSyncedEvent) {
-					if jobPool == nil || strings.TrimSpace(ev.SpaceSlug) == "" || strings.TrimSpace(ev.RelPath) == "" {
-						return
-					}
-					payload, _ := json.Marshal(map[string]any{
-						"space_slug": ev.SpaceSlug,
-						"space_id":   ev.SpaceID,
-						"rel_path":   ev.RelPath,
-						"file_id":    ev.FileID,
-					})
-					enqCtx, cancelEnq := context.WithTimeout(sCtx, 2*time.Second)
-					defer cancelEnq()
-					_, _ = jobPool.Enqueue(enqCtx, platformjobs.JobInput{
-						Queue:     platformjobs.QueueRefinery,
-						Kind:      "kb.refine_file",
-						Payload:   payload,
-						DedupeKey: fmt.Sprintf("cloud_refine:%s:%s:%s", ev.SpaceSlug, ev.RelPath, ev.ExternalRev),
-					})
-				},
-			})
-			cloudAssetsModule.SetMigrationPool(dbMgr.Direct())
-			activateBuiltinModule(cloudAssetsModule)
-			cloudAssetsSvc = cloudAssetsModule.Service()
-		}
-
-		// Initialize built-in module #8: mod-dev-studio
-		if enabledModules[devstudio.ModuleSlug] {
-			devStudioModule, err = devstudio.NewModule(devstudio.ServiceConfig{
-				Pool:         dbMgr.Pooled(),
-				DirectPool:   dbMgr.Direct(),
-				Vault:        vault,
-				EventBus:     eventBus,
-				ArtifactsDir: cfg.EffectiveAppsDir(),
-				LogHub:       devLogHub,
-			})
-			if err != nil {
-				slog.Error("failed to construct mod-dev-studio module", "error", err)
-				os.Exit(1)
-			}
-			devStudioModule.SetMigrationPool(dbMgr.Direct())
-			activateBuiltinModule(devStudioModule)
-			devStudioSvc = devStudioModule.Service()
-		}
+		agentRoomsSvc = bootstrap.agentRoomsSvc
+		wfSvc = bootstrap.wfSvc
+		projectsSvc = bootstrap.projectsSvc
+		gitKBSvc = bootstrap.gitKBSvc
+		meetingsSvc = bootstrap.meetingsSvc
+		asrClient = bootstrap.asrClient
+		collabSvc = bootstrap.collabSvc
+		cloudAssetsSvc = bootstrap.cloudAssetsSvc
+		devStudioSvc = bootstrap.devStudioSvc
 
 		// All core + auth/jobs + profile-enabled module initializations are complete.
 		opsProbe.SetMigrating(false)
 
-		// Attach optional & native modules to the smart AI conversation & O(1) tool runtime.
+		// Bind active optional & native modules onto AIWiringDeps (nil when disabled in Profile/Patch).
 		aiDeps.AttachModules(projectsSvc, meetingsSvc, wfSvc, devStudioSvc)
 		aiDeps.AttachNativeModules(gitKBSvc, collabSvc)
-		// Mirror newly attached native/module tools into the unified Cordis ToolRegistry.
-		_ = BuildToolRegistry(aiDeps)
 
 		// Register local embedded compute node heartbeat against the real primary organization.
 		if devStudioSvc != nil {
@@ -1024,17 +891,6 @@ func main() {
 			slog.Error("failed to start pg17 jobs worker pool", "error", err)
 			os.Exit(1)
 		}
-
-		// Start unified background scheduler supervisor (workflows schedules/digests, approvals expire, meetings purge, compute reaper).
-		stopSupervisor = StartBackgroundSupervisor(ctx, BackgroundSupervisorDeps{
-			Workflows: wfSvc,
-			Approvals: approvalSvc,
-			Meetings:  meetingsSvc,
-			DevStudio: devStudioSvc,
-		})
-
-		dualLedgerSvc = coreops.NewDualLedgerService(dbMgr.Pooled())
-		gdprSvc = coreops.NewGDPRService(dbMgr.Pooled(), eventBus)
 
 		backupDataDir := cfg.DataDir
 		if bDir := strings.TrimSpace(cfg.BackupsDir); bDir != "" && filepath.Base(filepath.Clean(bDir)) == "backups" {
@@ -1263,9 +1119,6 @@ func main() {
 		slog.Error("graceful shutdown failed", "error", err)
 		os.Exit(1)
 	}
-	if stopSupervisor != nil {
-		stopSupervisor()
-	}
 	if updateSvc != nil {
 		updateSvc.Stop()
 	}
@@ -1358,6 +1211,45 @@ func resolveEnabledBuiltinModules(cfg config.Config) (map[string]bool, error) {
 		}
 	}
 	return out, nil
+}
+
+// resolveRAGPluginEnabled determines whether the optional first-party ext-rag-pgvector plugin
+// should activate under FDBASE_PROFILE + FDBASE_PATCH_FILE + detected PG capabilities.
+// In minimal profile (or when explicitly disabled), rag-pgvector stays off and 0 document_chunks SQL runs.
+func resolveRAGPluginEnabled(cfg config.Config, hasPGVector bool) (bool, error) {
+	profile := extsdk.ProfileName(config.NormalizeProfile(cfg.Profile))
+	var patch extsdk.PatchConfig
+	if path := strings.TrimSpace(cfg.PatchFile); path != "" {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return false, fmt.Errorf("read patch file %q: %w", path, err)
+		}
+		parsed, err := extruntime.ParsePatchYAML(raw)
+		if err != nil {
+			return false, err
+		}
+		patch = parsed
+		if parsed.Profile != "" {
+			profile = parsed.Profile
+		}
+	}
+	isRAGSlug := func(s string) bool {
+		return s == ragpgvector.ModuleSlug || s == "ext-rag-pgvector"
+	}
+	for _, s := range patch.Disable {
+		if isRAGSlug(s) {
+			return false, nil
+		}
+	}
+	for _, s := range patch.Enable {
+		if isRAGSlug(s) {
+			return true, nil
+		}
+	}
+	if profile == extsdk.ProfileMinimal {
+		return false, nil
+	}
+	return hasPGVector, nil
 }
 
 func initStore(ctx context.Context, cfg config.Config) (storage.Store, *platformdb.Manager, func()) {

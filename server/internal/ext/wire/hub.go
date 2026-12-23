@@ -42,7 +42,9 @@ type Hub struct {
 	mu         sync.RWMutex
 	peers      map[string]*Peer // pluginSlug -> active Peer
 	allPeers   map[*Peer]struct{}
+	peerMeta   map[*Peer]*RegisterParams
 	lastHealth map[string]extsdk.HealthStatus
+	binding    *runtimeBinding
 	closed     bool
 }
 
@@ -55,6 +57,7 @@ func NewHub(opts HubOptions) *Hub {
 		onDisconnect: opts.OnDisconnect,
 		peers:        make(map[string]*Peer),
 		allPeers:     make(map[*Peer]struct{}),
+		peerMeta:     make(map[*Peer]*RegisterParams),
 		lastHealth:   make(map[string]extsdk.HealthStatus),
 	}
 }
@@ -121,22 +124,35 @@ func (h *Hub) handleRegister(peer *Peer, rawParams json.RawMessage) (json.RawMes
 			return nil, nil, &RPCError{Code: CodeInvalidParams, Message: "invalid register params"}
 		}
 	}
-	slug := params.PluginSlug
+	slug := params.ResolvedSlug()
 	if slug == "" && peer != nil {
 		slug = peer.PluginSlug()
 	}
 	if slug == "" {
 		return nil, nil, &RPCError{Code: CodeInvalidParams, Message: "plugin_slug is required"}
 	}
+	params.PluginSlug = slug
 
 	peer.SetPluginSlug(slug)
 
 	h.mu.Lock()
-	if prev, exists := h.peers[slug]; exists && prev != peer {
-		go func(old *Peer) { _ = old.Close() }(prev)
+	var prev *Peer
+	if old, exists := h.peers[slug]; exists && old != peer {
+		prev = old
 	}
 	h.peers[slug] = peer
+	paramsCopy := params
+	h.peerMeta[peer] = &paramsCopy
+	binding := h.binding
 	h.mu.Unlock()
+
+	if prev != nil {
+		go func(old *Peer) { _ = old.Close() }(prev)
+	}
+
+	if binding != nil {
+		binding.mountPeer(slug, peer, &paramsCopy)
+	}
 
 	if h.onConnect != nil {
 		h.onConnect(slug, peer, &params)
@@ -233,16 +249,38 @@ func (h *Hub) detachPeer(peer *Peer) {
 
 	h.mu.Lock()
 	delete(h.allPeers, peer)
+	delete(h.peerMeta, peer)
 	if slug != "" && h.peers[slug] == peer {
 		delete(h.peers, slug)
 		delete(h.lastHealth, slug)
 		wasCurrent = true
 	}
+	binding := h.binding
 	h.mu.Unlock()
+
+	if binding != nil {
+		binding.unmountPeer(peer)
+	}
 
 	if wasCurrent && h.onDisconnect != nil {
 		h.onDisconnect(slug, peer)
 	}
+}
+
+// PeerRegistration returns the last RegisterParams received for the active peer of slug.
+func (h *Hub) PeerRegistration(slug string) (RegisterParams, bool) {
+	h.mu.RLock()
+	p, ok := h.peers[slug]
+	if !ok {
+		h.mu.RUnlock()
+		return RegisterParams{}, false
+	}
+	meta, hasMeta := h.peerMeta[p]
+	h.mu.RUnlock()
+	if !hasMeta || meta == nil {
+		return RegisterParams{PluginSlug: slug}, true
+	}
+	return *meta, true
 }
 
 // GetPeer returns the active Peer for slug, if connected.
@@ -309,7 +347,7 @@ func (h *Hub) CheckHealth(ctx context.Context, slug string) extsdk.HealthStatus 
 	return st
 }
 
-// Close closes every connected Peer managed by this Hub.
+// Close closes every connected Peer managed by this Hub and disposes all bound Cordis Scopes.
 func (h *Hub) Close() error {
 	h.mu.Lock()
 	h.closed = true
@@ -319,12 +357,19 @@ func (h *Hub) Close() error {
 	}
 	h.peers = make(map[string]*Peer)
 	h.allPeers = make(map[*Peer]struct{})
+	h.peerMeta = make(map[*Peer]*RegisterParams)
 	h.lastHealth = make(map[string]extsdk.HealthStatus)
+	binding := h.binding
 	h.mu.Unlock()
 
 	var errs []error
 	for _, p := range peers {
 		if err := p.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if binding != nil {
+		if err := binding.closeAll(); err != nil {
 			errs = append(errs, err)
 		}
 	}

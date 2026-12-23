@@ -211,7 +211,7 @@ func isLocalFilesystemPath(raw string) bool {
 }
 
 // ShouldSkipFile runs the pre-index security, binary, LFS pointer, and default size (1 MiB) scan.
-// Skipped files are recorded in git_sync_runs.stats and never written to document_chunks.
+// Skipped files are recorded in git_sync_runs.stats and never sent to the RAG index.
 func ShouldSkipFile(filePath string, content []byte) (skip bool, reason string) {
 	return ShouldSkipFileWithLimit(filePath, content, DefaultMaxFileBytes)
 }

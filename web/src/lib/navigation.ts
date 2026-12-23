@@ -8,7 +8,8 @@ export type NavKey =
   | "approvals"
   | "workflows"
   | "dev_studio"
-  | "settings";
+  | "settings"
+  | (string & {});
 
 export type FdbNavigateHandler = (uri: string) => void;
 
@@ -48,7 +49,31 @@ export interface HashRoute {
   query?: Record<string, string>;
 }
 
-const VALID_NAV_SLUGS: Record<string, NavKey> = {
+export interface NavigationRegistryResolver {
+  resolveNavFromSlug: (slug: string) => NavKey | null;
+  getSlugForNav: (nav: NavKey) => string;
+  getHashFormatForNav: (nav: NavKey) => "standard" | "spaces" | "tables";
+  resolveRouteForFdbUri: (parsed: ParsedFdbUri, fallbackSpaceSlug?: string) => HashRoute | null;
+}
+
+let activeNavigationResolver: NavigationRegistryResolver | null = null;
+
+/**
+ * Connects `lib/navigation.ts` to the live `ShellPluginRegistry` without introducing circular imports.
+ * Returns a disposer for clean LIFO teardown in tests or hot reload.
+ */
+export function registerNavigationResolver(
+  resolver: NavigationRegistryResolver | null,
+): () => void {
+  activeNavigationResolver = resolver;
+  return () => {
+    if (activeNavigationResolver === resolver) {
+      activeNavigationResolver = null;
+    }
+  };
+}
+
+const FALLBACK_NAV_SLUGS: Record<string, NavKey> = {
   hub: "hub",
   spaces: "spaces",
   vault: "spaces",
@@ -64,7 +89,7 @@ const VALID_NAV_SLUGS: Record<string, NavKey> = {
   settings: "settings",
 };
 
-const NAV_TO_SLUG: Record<NavKey, string> = {
+const FALLBACK_NAV_TO_SLUG: Record<string, string> = {
   hub: "hub",
   spaces: "spaces",
   tables: "tables",
@@ -203,24 +228,6 @@ function normalizeKind(rawKind: string, provider?: string): FdbResourceKind {
 /**
  * Parses BOTH canonical 4-part `fdb://<space>/<provider>/<kind>/<resource-id>[#<anchor>]`
  * (per `server/pkg/extsdk/uri.go`) AND legacy 3-part `fdb://<space>/<kind>/<target>` URIs.
- *
- * Canonical 4-part examples:
- * - `fdb://org-all/vfs/file/sop/quote.md#p=2`
- * - `fdb://org-all/tables/table/tbl_123`
- * - `fdb://org-all/tables/record/tbl_123/rec_456`
- * - `fdb://org-all/projects/project/prj_1`
- * - `fdb://org-all/meetings/meeting/mtg_1#t=03:14`
- * - `fdb://org-all/ext:meetings/meeting/mtg_1#t=03:14`
- * - `fdb://org-all/approvals/approval/apr_1`
- * - `fdb://org-all/workflows/workflow/wf_1`
- * - `fdb://org-all/conversations/conversation/conv_1`
- * - `fdb://org-all/devstudio/app/app_1`
- *
- * Legacy 3-part examples:
- * - `fdb://org-all/file/sop/quote.md#p=2`
- * - `fdb://org-all/table/tbl_123/record/rec_456`
- * - `fdb://org-all/conversation?prompt=...`
- * - `fdb://org-all`
  */
 export function parseFdbUri(uri: string): ParsedFdbUri | null {
   const trimmed = uri.trim();
@@ -283,8 +290,6 @@ export function parseFdbUri(uri: string): ParsedFdbUri | null {
   const seg1 = safeDecode(segments[1]);
   const seg2 = segments.length >= 3 ? safeDecode(segments[2]) : "";
 
-  // Detect canonical 4-part URI: fdb://<space>/<provider>/<kind>/<resource-id...>
-  // Also accept 3-part provider+kind with empty id (e.g. fdb://org-all/tables/table)
   let provider: string | undefined;
   let kind: FdbResourceKind;
   let tail: string[];
@@ -292,7 +297,7 @@ export function parseFdbUri(uri: string): ParsedFdbUri | null {
   if (
     segments.length >= 4 &&
     isCanonicalProviderSegment(seg1) &&
-    normalizeKind(seg2, seg1) !== "unknown"
+    (normalizeKind(seg2, seg1) !== "unknown" || seg1.toLowerCase().startsWith("ext:"))
   ) {
     provider = seg1;
     kind = normalizeKind(seg2, seg1);
@@ -301,7 +306,6 @@ export function parseFdbUri(uri: string): ParsedFdbUri | null {
     segments.length === 3 &&
     isCanonicalProviderSegment(seg1) &&
     normalizeKind(seg2, seg1) !== "unknown" &&
-    // Guard against legacy 3-part `fdb://space/tables/<tableId>` where seg2 is a slug/id (not literal "table"/"record")
     [
       "file",
       "table",
@@ -423,10 +427,6 @@ function defaultProviderForKind(kind: FdbResourceKind): string {
   }
 }
 
-/**
- * Builds a canonical 4-part `fdb://<space>/<provider>/<kind>/<resource-id>[#<anchor>]` URI
- * compatible with `server/pkg/extsdk/uri.go` and `GET /api/v1/resources/resolve`.
- */
 export function buildFdbUri({
   spaceSlug,
   kind,
@@ -457,10 +457,9 @@ export function buildFdbUri({
       .filter(Boolean)
       .map((part) => encodeURIComponent(part))
       .join("/");
-    const kindSeg = kind === "code" ? "file" : "file";
     return encodedPath
-      ? `fdb://${safeSpace}/${resolvedProvider}/${kindSeg}/${encodedPath}${cleanFragment}`
-      : `fdb://${safeSpace}/${resolvedProvider}/${kindSeg}${cleanFragment}`;
+      ? `fdb://${safeSpace}/${resolvedProvider}/file/${encodedPath}${cleanFragment}`
+      : `fdb://${safeSpace}/${resolvedProvider}/file${cleanFragment}`;
   }
 
   if ((kind === "table" && subTarget) || kind === "record") {
@@ -502,10 +501,16 @@ export function parseHashRoute(hash: string): HashRoute {
 
   if (segments.length === 0) return { nav: "hub", query };
 
-  const nav = VALID_NAV_SLUGS[segments[0].toLowerCase()];
+  const rawSlug = segments[0].toLowerCase();
+  const nav =
+    activeNavigationResolver?.resolveNavFromSlug(rawSlug) ?? FALLBACK_NAV_SLUGS[rawSlug] ?? null;
   if (!nav) return { nav: "hub", query };
 
-  if (nav === "spaces") {
+  const format =
+    activeNavigationResolver?.getHashFormatForNav(nav) ??
+    (nav === "spaces" ? "spaces" : nav === "tables" ? "tables" : "standard");
+
+  if (format === "spaces") {
     const spaceSlug = segments[1];
     const target = segments.length > 2 ? segments.slice(2).join("/") : undefined;
     return { nav, spaceSlug, target, query };
@@ -519,7 +524,7 @@ export function parseHashRoute(hash: string): HashRoute {
     cleanQuery = Object.keys(restQuery).length > 0 ? restQuery : undefined;
   }
 
-  if (nav === "tables") {
+  if (format === "tables") {
     return {
       nav,
       spaceSlug: querySpace,
@@ -538,10 +543,17 @@ export function parseHashRoute(hash: string): HashRoute {
 }
 
 export function serializeHashRoute(route: HashRoute): string {
-  const baseSlug = NAV_TO_SLUG[route.nav] ?? "hub";
+  const baseSlug =
+    activeNavigationResolver?.getSlugForNav(route.nav) ??
+    FALLBACK_NAV_TO_SLUG[route.nav] ??
+    route.nav ??
+    "hub";
+  const format =
+    activeNavigationResolver?.getHashFormatForNav(route.nav) ??
+    (route.nav === "spaces" ? "spaces" : route.nav === "tables" ? "tables" : "standard");
   const parts: string[] = [baseSlug];
 
-  if (route.nav === "spaces") {
+  if (format === "spaces") {
     if (route.spaceSlug) {
       parts.push(encodeURIComponent(route.spaceSlug));
       if (route.target) {
@@ -554,7 +566,7 @@ export function serializeHashRoute(route: HashRoute): string {
         if (encodedPath) parts.push(encodedPath);
       }
     }
-  } else if (route.nav === "tables") {
+  } else if (format === "tables") {
     if (route.target) {
       parts.push(encodeURIComponent(route.target));
       if (route.subTarget) {
@@ -568,7 +580,7 @@ export function serializeHashRoute(route: HashRoute): string {
   let hash = `#/${parts.join("/")}`;
   const mergedQuery: Record<string, string> = { ...route.query };
   if (
-    route.nav !== "spaces" &&
+    format !== "spaces" &&
     route.spaceSlug &&
     route.spaceSlug !== "org-all" &&
     !mergedQuery.space
@@ -588,6 +600,10 @@ export function serializeHashRoute(route: HashRoute): string {
 export function fdbUriToHashRoute(uri: string, fallbackSpaceSlug?: string): HashRoute | null {
   const parsed = parseFdbUri(uri);
   if (!parsed) return null;
+
+  // Prefer dynamic ShellPluginRegistry route slots when registered
+  const dynamicRoute = activeNavigationResolver?.resolveRouteForFdbUri(parsed, fallbackSpaceSlug);
+  if (dynamicRoute) return dynamicRoute;
 
   const query = Object.keys(parsed.params).length > 0 ? parsed.params : undefined;
   const spaceSlug = parsed.spaceSlug || fallbackSpaceSlug;

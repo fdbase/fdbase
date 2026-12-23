@@ -311,6 +311,133 @@ func (s *Scope) RegisterUISlotE(slot extsdk.UISlotContribution) (extsdk.Disposer
 	return dispose, nil
 }
 
+// RegisterSearchProvider registers a federated SearchProvider on the Container's lock-free
+// SearchRegistry and removes it automatically when this Scope disposes.
+func (s *Scope) RegisterSearchProvider(p extsdk.SearchProvider, opts ...SearchOption) extsdk.Disposer {
+	disp, err := s.RegisterSearchProviderE(p, opts...)
+	if err != nil {
+		s.recordErr(err)
+	}
+	return disp
+}
+
+// RegisterSearchProviderE is like RegisterSearchProvider but returns any validation or conflict error.
+func (s *Scope) RegisterSearchProviderE(p extsdk.SearchProvider, opts ...SearchOption) (extsdk.Disposer, error) {
+	if s.container == nil {
+		return func() {}, errors.New("runtime: scope has no container")
+	}
+	id, err := s.container.search.Register(s.pluginSlug, p, opts...)
+	if err != nil {
+		return func() {}, err
+	}
+	var once sync.Once
+	dispose := func() {
+		once.Do(func() {
+			s.container.search.Unregister(id)
+		})
+	}
+	s.Defer(func(context.Context) error {
+		dispose()
+		return nil
+	})
+	return dispose, nil
+}
+
+// RegisterResolver registers an fdb:// ResourceResolver for the given provider keys in the
+// Container's O(1) lock-free ResolverRegistry and removes it automatically on Scope.Dispose.
+func (s *Scope) RegisterResolver(providers []string, r extsdk.ResourceResolver) extsdk.Disposer {
+	disp, err := s.RegisterResolverE(providers, r)
+	if err != nil {
+		s.recordErr(err)
+	}
+	return disp
+}
+
+// RegisterResolverE is like RegisterResolver but returns any validation error directly.
+func (s *Scope) RegisterResolverE(providers []string, r extsdk.ResourceResolver) (extsdk.Disposer, error) {
+	if s.container == nil {
+		return func() {}, errors.New("runtime: scope has no container")
+	}
+	id, err := s.container.resolvers.Register(s.pluginSlug, providers, r)
+	if err != nil {
+		return func() {}, err
+	}
+	var once sync.Once
+	dispose := func() {
+		once.Do(func() {
+			s.container.resolvers.Unregister(id)
+		})
+	}
+	s.Defer(func(context.Context) error {
+		dispose()
+		return nil
+	})
+	return dispose, nil
+}
+
+// RegisterScheduler launches a named periodic background job bound to this Scope's lifetime.
+// Disposing the Scope cancels the job context and blocks until its goroutine exits (zero leaks).
+func (s *Scope) RegisterScheduler(spec ScheduledJobSpec, fn ScheduledJobFunc) extsdk.Disposer {
+	disp, err := s.RegisterSchedulerE(spec, fn)
+	if err != nil {
+		s.recordErr(err)
+	}
+	return disp
+}
+
+// RegisterSchedulerE is like RegisterScheduler but returns any validation or conflict error.
+func (s *Scope) RegisterSchedulerE(spec ScheduledJobSpec, fn ScheduledJobFunc) (extsdk.Disposer, error) {
+	if s.container == nil {
+		return func() {}, errors.New("runtime: scope has no container")
+	}
+	id, err := s.container.schedulers.Register(s.ctx, s.pluginSlug, spec, fn)
+	if err != nil {
+		return func() {}, err
+	}
+	var once sync.Once
+	dispose := func() {
+		once.Do(func() {
+			s.container.schedulers.Unregister(id)
+		})
+	}
+	s.Defer(func(context.Context) error {
+		dispose()
+		return nil
+	})
+	return dispose, nil
+}
+
+// RegisterMetricProvider registers an optional dashboard MetricProvider bound to this Scope.
+func (s *Scope) RegisterMetricProvider(p MetricProvider) extsdk.Disposer {
+	disp, err := s.RegisterMetricProviderE(p)
+	if err != nil {
+		s.recordErr(err)
+	}
+	return disp
+}
+
+// RegisterMetricProviderE is like RegisterMetricProvider but returns any error directly.
+func (s *Scope) RegisterMetricProviderE(p MetricProvider) (extsdk.Disposer, error) {
+	if s.container == nil {
+		return func() {}, errors.New("runtime: scope has no container")
+	}
+	id, err := s.container.metrics.Register(s.pluginSlug, p)
+	if err != nil {
+		return func() {}, err
+	}
+	var once sync.Once
+	dispose := func() {
+		once.Do(func() {
+			s.container.metrics.Unregister(id)
+		})
+	}
+	s.Defer(func(context.Context) error {
+		dispose()
+		return nil
+	})
+	return dispose, nil
+}
+
 // Dispose recursively disposes all forked child Scopes (in LIFO order), executes this
 // Scope's disposers stack in strict LIFO order, and cancels the Scope context.
 // Calling Dispose multiple times is safe and idempotent.

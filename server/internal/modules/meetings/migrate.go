@@ -14,9 +14,9 @@ const (
 	ModuleSlug = "meetings"
 	// ModuleID is the globally unique extension ID declared in fdbase-extension.json.
 	ModuleID = "fdbase.meetings"
-	// SourceProvider is the polymorphic document_chunks provider identifier owned by mod-meetings.
+	// SourceProvider is the polymorphic provider identifier owned by mod-meetings.
 	SourceProvider = "ext:meetings"
-	// SourceKind is the polymorphic document_chunks kind identifier owned by mod-meetings.
+	// SourceKind is the polymorphic kind identifier owned by mod-meetings.
 	SourceKind = "meeting"
 )
 

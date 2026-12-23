@@ -877,7 +877,7 @@ func (s *VFSService) computeSpaceQuota(ctx context.Context, space spaceRecord) (
 
 // MoveEntry atomically moves or renames either a file or a folder (and its entire subtree)
 // in a single PostgreSQL transaction with cycle detection, prefix rewrites across
-// space_folders / space_files / document_chunks, os.Root.Rename, and vfs.entry.moved event publication.
+// space_folders / space_files, optional RAG index rel_path hooks, os.Root.Rename, and vfs.entry.moved event publication.
 func (s *VFSService) MoveEntry(ctx context.Context, spaceSlug, fromPath, toPath, actorID string) (*MoveEntryResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -955,16 +955,6 @@ func (s *VFSService) MoveEntry(ctx context.Context, spaceSlug, fromPath, toPath,
 			return nil, fmt.Errorf("kb: move space_files row: %w", err)
 		}
 
-		sourceURI := BuildFileSourceURI(space.Slug, sf.ID)
-		if _, err := tx.Exec(ctx, `
-			UPDATE document_chunks
-			SET anchor_meta = jsonb_set(COALESCE(anchor_meta, '{}'::jsonb), '{rel_path}', to_jsonb($3::text), true)
-			WHERE space_id = $1::uuid AND source_provider = $2
-			  AND (source_uri = $4 OR anchor_meta->>'rel_path' = $5)
-		`, space.ID, SourceProviderVFS, dstClean, sourceURI, srcClean); err != nil {
-			return nil, fmt.Errorf("kb: update document_chunks rel_path: %w", err)
-		}
-
 		if _, statErr := handle.root.Lstat(srcClean); statErr == nil {
 			if parent := path.Dir(dstClean); parent != "." && parent != "" {
 				if mkErr := handle.root.MkdirAll(parent, 0o755); mkErr != nil {
@@ -978,6 +968,13 @@ func (s *VFSService) MoveEntry(ctx context.Context, spaceSlug, fromPath, toPath,
 
 		if err := tx.Commit(ctx); err != nil {
 			return nil, fmt.Errorf("kb: commit file move tx: %w", err)
+		}
+
+		if ci := s.resolveChunkIndex(); ci != nil {
+			sourceURI := BuildFileSourceURI(space.Slug, sf.ID)
+			if err := ci.RewriteRelPath(ctx, space.ID, SourceProviderVFS, sourceURI, srcClean, dstClean); err != nil {
+				return nil, fmt.Errorf("kb: update index rel_path: %w", err)
+			}
 		}
 
 		res := &MoveEntryResult{
@@ -1108,22 +1105,6 @@ func (s *VFSService) MoveEntry(ctx context.Context, spaceSlug, fromPath, toPath,
 		return nil, fmt.Errorf("kb: rewrite space_files subtree: %w", err)
 	}
 
-	// Rewrite document_chunks anchor_meta.rel_path for the subtree.
-	if _, err := tx.Exec(ctx, `
-		UPDATE document_chunks
-		SET anchor_meta = jsonb_set(
-			COALESCE(anchor_meta, '{}'::jsonb),
-			'{rel_path}',
-			to_jsonb(($3 || substr(anchor_meta->>'rel_path', char_length($2) + 1))::text),
-			true
-		)
-		WHERE space_id = $1::uuid
-		  AND source_provider = $5
-		  AND (anchor_meta->>'rel_path' = $2 OR anchor_meta->>'rel_path' LIKE $4 ESCAPE '\')
-	`, space.ID, srcClean, dstClean, srcPrefixLike, SourceProviderVFS); err != nil {
-		return nil, fmt.Errorf("kb: rewrite document_chunks subtree: %w", err)
-	}
-
 	// Move physical directory via os.Root.Rename.
 	if diskExists {
 		if parent := path.Dir(dstClean); parent != "." && parent != "" {
@@ -1138,6 +1119,13 @@ func (s *VFSService) MoveEntry(ctx context.Context, spaceSlug, fromPath, toPath,
 
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("kb: commit folder move tx: %w", err)
+	}
+
+	// Rewrite optional RAG index rel_path metadata for the moved subtree.
+	if ci := s.resolveChunkIndex(); ci != nil {
+		if err := ci.RewriteRelPathSubtree(ctx, space.ID, SourceProviderVFS, srcClean, dstClean); err != nil {
+			return nil, fmt.Errorf("kb: rewrite index subtree rel_path: %w", err)
+		}
 	}
 
 	updatedCount := int(folderTag.RowsAffected() + fileTag.RowsAffected())
@@ -1240,7 +1228,7 @@ func (s *VFSService) SetEntryPinned(ctx context.Context, spaceSlug, relPath, kin
 }
 
 // SoftDeleteEntry soft-deletes either a single file or an entire folder subtree with a shared
-// trash_batch_id — eliminating ghost rows in space_files/document_chunks and never hard-deleting
+// trash_batch_id — eliminating ghost rows in space_files and optional RAG indexes without hard-deleting
 // folders via os.RemoveAll.
 func (s *VFSService) SoftDeleteEntry(ctx context.Context, spaceSlug, relPath, actorID string) (*TrashEntryResult, error) {
 	if err := ctx.Err(); err != nil {
@@ -1372,24 +1360,23 @@ func (s *VFSService) SoftDeleteEntry(ctx context.Context, spaceSlug, relPath, ac
 			deletedFileIDs = append(deletedFileIDs, fid)
 		}
 		rows.Close()
-
-		// Purge all document_chunks for every deleted file in the subtree.
-		if len(deletedFileIDs) > 0 {
-			uris := make([]string, len(deletedFileIDs))
-			for i, fid := range deletedFileIDs {
-				uris[i] = BuildFileSourceURI(space.Slug, fid)
-			}
-			if _, err := tx.Exec(ctx, `
-				DELETE FROM document_chunks
-				WHERE space_id = $1::uuid AND source_provider = $2 AND source_uri = ANY($3::text[])
-			`, space.ID, SourceProviderVFS, uris); err != nil {
-				return nil, fmt.Errorf("kb: purge subtree chunks: %w", err)
-			}
-		}
 	}
 
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("kb: commit folder soft delete tx: %w", err)
+	}
+
+	// Purge optional RAG index entries for every deleted file in the subtree.
+	if len(deletedFileIDs) > 0 {
+		if ci := s.resolveChunkIndex(); ci != nil {
+			uris := make([]string, len(deletedFileIDs))
+			for i, fid := range deletedFileIDs {
+				uris[i] = BuildFileSourceURI(space.Slug, fid)
+			}
+			if _, err := ci.DeleteByURIs(ctx, space.ID, SourceProviderVFS, uris); err != nil {
+				return nil, fmt.Errorf("kb: purge subtree chunks: %w", err)
+			}
+		}
 	}
 
 	// Move physical directory/file into .trash/<batchID>/tree via os.Root (never os.RemoveAll).

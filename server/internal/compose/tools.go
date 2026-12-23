@@ -109,6 +109,111 @@ func (r *CompositeToolRegistry) Register(p ToolProvider) {
 	}
 }
 
+// Unregister removes a ToolProvider by name and rebuilds the lock-free O(1) dispatch snapshot.
+func (r *CompositeToolRegistry) Unregister(name string) {
+	if r == nil || name == "" {
+		return
+	}
+	r.mu.Lock()
+	for i, existing := range r.providers {
+		if existing.Name() == name {
+			r.providers = append(r.providers[:i], r.providers[i+1:]...)
+			r.publishSnapLocked()
+			break
+		}
+	}
+	r.mu.Unlock()
+}
+
+// RegisterInScope registers a ToolProvider bound to Cordis Scope s, mirroring its static tools
+// into s.RegisterTool(...) so disposing s atomically removes the tools from both CompositeToolRegistry
+// and the unified Cordis ToolRegistry (and notifies MCP clients).
+func (r *CompositeToolRegistry) RegisterInScope(s *extruntime.Scope, p ToolProvider) extsdk.Disposer {
+	if r == nil || p == nil {
+		return func() {}
+	}
+	if s == nil {
+		r.Register(p)
+		return func() { r.Unregister(p.Name()) }
+	}
+	r.mu.Lock()
+	replaced := false
+	for i, existing := range r.providers {
+		if existing.Name() == p.Name() {
+			r.providers[i] = p
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		r.providers = append(r.providers, p)
+	}
+	r.publishSnapLocked()
+	r.mu.Unlock()
+
+	provider := p
+	var toolDisposers []extsdk.Disposer
+	for _, def := range provider.ListTools(context.Background(), conversations.RunRequest{}) {
+		if def.Name == "" {
+			continue
+		}
+		var schema map[string]any
+		if len(def.Parameters) > 0 {
+			_ = json.Unmarshal(def.Parameters, &schema)
+		}
+		pluginSlug := s.PluginSlug()
+		if pluginSlug == "" {
+			pluginSlug = "builtin-" + provider.Name()
+		}
+		spec := extsdk.ToolSpec{
+			Name:        def.Name,
+			Description: def.Description,
+			PluginSlug:  pluginSlug,
+			RiskLevel:   extsdk.RiskL0,
+			ReadOnly:    true,
+			InputSchema: schema,
+		}
+		toolName := def.Name
+		disp, err := s.RegisterToolE(spec, func(ctx context.Context, req extsdk.ToolInvocation) (*extsdk.ToolResult, error) {
+			res, execErr := provider.Execute(ctx, conversations.ToolInvocation{
+				OrgID:     req.Principal.OrgID,
+				SpaceSlug: req.SpaceSlug,
+				UserID:    req.Principal.UserID,
+				UserRole:  req.Principal.Role,
+				ToolName:  toolName,
+				Arguments: req.Arguments,
+			})
+			if execErr != nil {
+				return nil, execErr
+			}
+			return &extsdk.ToolResult{
+				Content: res.Content,
+				Data:    res.Data,
+				IsError: res.IsError,
+			}, nil
+		})
+		if err == nil && disp != nil {
+			toolDisposers = append(toolDisposers, disp)
+		}
+	}
+
+	name := p.Name()
+	var once sync.Once
+	dispose := func() {
+		once.Do(func() {
+			for i := len(toolDisposers) - 1; i >= 0; i-- {
+				toolDisposers[i]()
+			}
+			r.Unregister(name)
+		})
+	}
+	s.Defer(func(context.Context) error {
+		dispose()
+		return nil
+	})
+	return dispose
+}
+
 func (r *CompositeToolRegistry) publishSnapLocked() {
 	provs := make([]ToolProvider, len(r.providers))
 	copy(provs, r.providers)

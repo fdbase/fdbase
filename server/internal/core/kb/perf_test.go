@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestTreeBatchSQL_EliminatesToJsonbAndUsesAnyPaths(t *testing.T) {
@@ -55,16 +54,5 @@ func TestSearchService_NoPGVectorGracefulFallbackAndHNSWNoop(t *testing.T) {
 	}
 	if len(hits) != 0 {
 		t.Fatalf("expected 0 hits on empty lexical fallback, got %d", len(hits))
-	}
-
-	// Verify pgvector error classifier catches undefined type/guc errors cleanly.
-	if !isMissingPGVectorError(&pgconn.PgError{Code: "42704", Message: `type "halfvec" does not exist`}) {
-		t.Fatalf("expected missing halfvec type error to be detected")
-	}
-	if !isMissingPGVectorError(&pgconn.PgError{Code: "42704", Message: `unrecognized configuration parameter "hnsw.iterative_scan"`}) {
-		t.Fatalf("expected missing hnsw guc error to be detected")
-	}
-	if isMissingPGVectorError(&pgconn.PgError{Code: "42P01", Message: `relation "other_table" does not exist`}) {
-		t.Fatalf("unrelated relation error must not be misclassified as missing pgvector")
 	}
 }

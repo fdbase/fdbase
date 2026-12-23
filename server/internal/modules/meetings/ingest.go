@@ -798,7 +798,8 @@ func (s *Service) IngestTranscript(ctx context.Context, in IngestInput) (*Meetin
 
 // indexMeetingChunks writes a meeting's notes, enhanced summary, chapters, action items,
 // parsed attachments, and (if not purged) timestamped transcript into the microkernel polymorphic
-// `document_chunks` table with source_provider='ext:meetings', source_kind='meeting',
+// indexMeetingChunks projects structured meeting notes/transcripts to the optional
+// ChunkIndexStore (source_provider='ext:meetings', source_kind='meeting') when active.
 // millisecond timestamp anchors (`start_ms`/`end_ms`), and dual-track CJK+English tsvector.
 func (s *Service) indexMeetingChunks(ctx context.Context, m *Meeting) error {
 	if m == nil {
@@ -1006,56 +1007,28 @@ func (s *Service) indexMeetingChunks(ctx context.Context, m *Meeting) error {
 	}
 	sourceRev := hex.EncodeToString(hasher.Sum(nil))[:16]
 
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("meetings: begin document_chunks tx: %w", err)
-	}
-	defer tx.Rollback(ctx)
-
-	if _, err := tx.Exec(ctx, `
-		DELETE FROM document_chunks
-		WHERE space_id = $1::uuid AND source_provider = $2 AND source_uri = $3
-	`, m.SpaceID, SourceProvider, sourceURI); err != nil {
-		return fmt.Errorf("meetings: delete prior document_chunks: %w", err)
-	}
-
-	for idx, ch := range chunks {
-		tokenInput := strings.TrimSpace(ch.HeadingPath + " " + ch.Content)
-		parts := db.SplitSearchQuery(tokenInput)
-		anchorJSON, err := json.Marshal(ch.AnchorMeta)
-		if err != nil {
-			return fmt.Errorf("meetings: marshal chunk anchor_meta: %w", err)
+	if ci := s.resolveChunkIndex(); ci != nil {
+		records := make([]db.ChunkRecord, 0, len(chunks))
+		for idx, ch := range chunks {
+			tokenInput := strings.TrimSpace(ch.HeadingPath + " " + ch.Content)
+			parts := db.SplitSearchQuery(tokenInput)
+			records = append(records, db.ChunkRecord{
+				SpaceID:        m.SpaceID,
+				SourceProvider: SourceProvider,
+				SourceKind:     SourceKind,
+				SourceURI:      sourceURI,
+				SourceRev:      sourceRev,
+				ChunkIndex:     idx,
+				HeadingPath:    ch.HeadingPath,
+				Content:        ch.Content,
+				AnchorMeta:     ch.AnchorMeta,
+				SimpleTerms:    parts.SimpleTerms,
+				EnglishTerms:   parts.EnglishTerms,
+			})
 		}
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO document_chunks (
-				space_id, source_provider, source_kind, source_uri, source_rev,
-				chunk_index, heading_path, content, anchor_meta, search_tokens
-			)
-			VALUES (
-				$1::uuid, $2, $3, $4, $5,
-				$6, $7, $8, $9::jsonb,
-				to_tsvector('simple', $10) || to_tsvector('english', $11)
-			)
-			ON CONFLICT (space_id, source_provider, source_uri, chunk_index)
-			DO UPDATE SET
-				source_kind = EXCLUDED.source_kind,
-				source_rev = EXCLUDED.source_rev,
-				heading_path = EXCLUDED.heading_path,
-				content = EXCLUDED.content,
-				anchor_meta = EXCLUDED.anchor_meta,
-				search_tokens = EXCLUDED.search_tokens,
-				created_at = now()
-		`,
-			m.SpaceID, SourceProvider, SourceKind, sourceURI, sourceRev,
-			idx, ch.HeadingPath, ch.Content, string(anchorJSON),
-			parts.SimpleTerms, parts.EnglishTerms,
-		); err != nil {
-			return fmt.Errorf("meetings: upsert document_chunk %d: %w", idx, err)
+		if _, err := ci.ReplaceSourceChunks(ctx, m.SpaceID, SourceProvider, sourceURI, records); err != nil {
+			return fmt.Errorf("meetings: replace indexed chunks: %w", err)
 		}
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("meetings: commit document_chunks tx: %w", err)
 	}
 
 	s.publishEvent(ctx, extsdk.EventKBSourceIndexed, m.OrgID, m.SpaceID, sourceURI, map[string]any{

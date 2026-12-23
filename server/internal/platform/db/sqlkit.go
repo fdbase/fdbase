@@ -74,10 +74,10 @@ func ValidateEmbeddingDim(dim int) error {
 	return nil
 }
 
-// HNSWIndexSpec describes a model- and dimension-isolated partial HNSW index on document_chunks.
+// HNSWIndexSpec describes a model- and dimension-isolated partial HNSW index on a vector chunk table.
 type HNSWIndexSpec struct {
 	IndexName      string
-	TableName      string // Defaults to "document_chunks"
+	TableName      string // Required validated SQL table identifier
 	EmbeddingModel string
 	EmbeddingDim   int
 	M              int // Defaults to 16
@@ -90,10 +90,7 @@ func BuildHNSWIndexDDL(spec HNSWIndexSpec) (string, error) {
 	if err := ValidateIdentifier(spec.IndexName); err != nil {
 		return "", fmt.Errorf("index name: %w", err)
 	}
-	table := spec.TableName
-	if table == "" {
-		table = "document_chunks"
-	}
+	table := strings.TrimSpace(spec.TableName)
 	if err := ValidateIdentifier(table); err != nil {
 		return "", fmt.Errorf("table name: %w", err)
 	}
@@ -133,7 +130,7 @@ func BuildHNSWIndexDDL(spec HNSWIndexSpec) (string, error) {
 
 // HybridSearchSpec configures the permission-prefixed RRF hybrid search SQL statement.
 type HybridSearchSpec struct {
-	TableName      string // Defaults to "document_chunks"
+	TableName      string // Required validated SQL table identifier
 	EmbeddingModel string
 	EmbeddingDim   int
 	CandidateLimit int // Per-branch LIMIT before RRF fusion; defaults to 40
@@ -166,10 +163,7 @@ func HybridSearchPreamble(efSearch int) []string {
 //   - $4: final top_k limit
 //   - $5: english-dictionary query string (Latin/numeric terms with CJK stripped)
 func BuildHybridSearchSQL(spec HybridSearchSpec) (string, error) {
-	table := spec.TableName
-	if table == "" {
-		table = "document_chunks"
-	}
+	table := strings.TrimSpace(spec.TableName)
 	if err := ValidateIdentifier(table); err != nil {
 		return "", fmt.Errorf("table name: %w", err)
 	}

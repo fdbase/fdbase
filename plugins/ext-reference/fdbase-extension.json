@@ -1,0 +1,71 @@
+{
+  "schemaVersion": "fdbase.ext/v1",
+  "id": "fdbase.ext-reference",
+  "slug": "ext-reference",
+  "version": "0.3.0",
+  "name": {
+    "en": "FDBase Reference Sidecar Plugin",
+    "zh-CN": "FDBase 官方非通道参考插件"
+  },
+  "description": {
+    "en": "Zero-external-dependency Tier C non-channel reference sidecar plugin demonstrating tool.invoke, search.query, resource.resolve, event.deliver, plugin.health, and rpc.cancel over ext/wire v2 (Unix Domain Socket and Reverse WebSocket).",
+    "zh-CN": "零外部依赖的 Tier C 非通道参考 Sidecar 插件，演示如何通过 ext/wire v2（Unix Domain Socket 与 Reverse WebSocket）暴露 tool.invoke、search.query、resource.resolve、event.deliver、plugin.health 与 rpc.cancel 能力。"
+  },
+  "license": "Apache-2.0",
+  "runtime": {
+    "tier": "sidecar",
+    "transport": "unix_socket",
+    "endpoint": "unix:///tmp/fdbase-wire.sock",
+    "healthcheck": "/healthz"
+  },
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "namespace": {
+        "type": "string",
+        "default": "ext-reference",
+        "title": "Resource Provider Namespace",
+        "description": "Provider segment used in fdb://<space>/<provider>/doc/<id> URIs."
+      },
+      "api_token": {
+        "type": "string",
+        "title": "Optional Plugin Auth Token",
+        "description": "Bearer token sent in X-FDBase-Plugin-Token when connecting over Reverse WebSocket.",
+        "format": "password",
+        "writeOnly": true,
+        "x-secret": true
+      }
+    }
+  },
+  "contributes": {
+    "tools": [
+      {
+        "protocol": "cli",
+        "defaultRiskLevel": "L0"
+      }
+    ],
+    "sources": [
+      {
+        "provider": "ext:ext-reference",
+        "kinds": [
+          "doc"
+        ],
+        "supportsIncremental": false
+      }
+    ]
+  },
+  "events": {
+    "subscribes": [
+      "resource.upserted"
+    ],
+    "emits": [
+      "ext.ext-reference.indexed"
+    ]
+  },
+  "permissions": {
+    "requiredRole": "member",
+    "scopes": [
+      "space:read"
+    ]
+  }
+}

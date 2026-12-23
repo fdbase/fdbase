@@ -1,0 +1,208 @@
+{
+  "info": {
+    "id": "trade-quote-bilingual",
+    "name": "外贸全链路报价与单证（双语旗舰） / Global Trade Quote & PI Suite",
+    "name_zh": "外贸全链路报价与单证（双语旗舰）",
+    "name_en": "Global Trade Quote & PI Suite",
+    "description": "Zero-key bilingual sandbox: English RFQ + multi-currency factory cost CSV + trade_quotes table with FX() locked-rate margin formula, sensitive floor cost column, fdb:// provenance anchors, and low-margin HITL approval card.",
+    "description_zh": "零 API Key 开箱体验完整脊椎：英文客户询盘 + 多币种工厂底价表 + trade_quotes 多维表（含 FX() 锁汇率毛利公式、sensitive 工厂底价裁剪列、fdb:// 单元格溯源锚点）与低毛利特批审批卡。",
+    "description_en": "Experience the full FDBase spine in 10 seconds with zero API keys: English buyer RFQ, multi-currency factory cost sheet, trade_quotes base with FX() locked-rate margin formula, sensitive floor cost column, fdb:// cell provenance, and a live low-margin HITL approval card.",
+    "locales": ["zh-CN", "en"],
+    "requires_api_key": false,
+    "flagship": true,
+    "estimated_sec": 10,
+    "tags": ["bilingual", "global-trade", "fx", "hitl", "zero-key"],
+    "includes": {
+      "files": [
+        "inquiries/ACME-2026-RFQ-089.md",
+        "quotes/shenzhen-factory-cost-2026.csv",
+        "templates/proforma-invoice-en.md"
+      ],
+      "tables": ["trade_quotes"],
+      "approvals": 1
+    }
+  },
+  "aliases": ["trade-quote-starter"],
+  "low_margin_highlight": true,
+  "files": [
+    {
+      "rel_path": "inquiries/ACME-2026-RFQ-089.md",
+      "mime_type": "text/markdown",
+      "content": "# Request for Quotation — ACME-2026-RFQ-089\n\n<!-- anchor: page=1 -->\n\n- **Buyer**: ACME Industrial Corp (Chicago, IL, USA)\n- **Contact**: Sarah Lin, VP of Global Procurement (`s.lin@acme-industrial.example`)\n- **RFQ Date**: 2026-03-10\n- **Requested Delivery**: 28 calendar days from PO confirmation (Q2 2026 production wave)\n- **Incoterms**: FOB Shenzhen (primary) / CIF Chicago (optional comparison quote)\n- **Payment Terms**: 30% T/T deposit upon PI confirmation, 70% against copy of B/L\n- **Compliance**: CE, RoHS, UL 508C / IEC 61800-5-1 test report required prior to shipment\n\n## Line Item 1 — Brushless DC Motor Controller (48V / 20A)\n\n- **SKU**: `ACME-DRV-48V-20A`\n- **Quantity**: 2,500 pcs\n- **Target Unit Price**: **USD 30.00 / pc (FOB Shenzhen)**\n- **Total Target Order Value**: USD 75,000.00\n- **Technical Specs**:\n  - Rated Voltage: 48V DC (operating range 36V–60V)\n  - Continuous Current: 20A, Peak 40A (3s)\n  - Interface: CANopen + RS485 Modbus RTU, isolated 2500Vrms\n  - Operating Temperature: -20°C to +65°C, conformal coated PCB\n\n<!-- anchor: page=2 -->\n\n## Line Item 2 — Waterproof Aluminum Enclosure (IP67)\n\n- **SKU**: `ACME-ENC-IP67-M12`\n- **Quantity**: 2,500 pcs\n- **Target Unit Price**: **USD 16.80 / pc (FOB Shenzhen)**\n- **Total Target Order Value**: USD 42,000.00\n- **Technical Specs**:\n  - Material: 6063-T5 extruded aluminum, black hard anodizing\n  - Ingress Protection: IP67 with EPDM gasket and 2x M12 waterproof cable glands\n  - Packaging: Export 5-ply carton, max 18 kg/carton, ISPM-15 fumigated pallet\n\n## Commercial Notes\n\n1. Please lock the USD/CNY exchange rate on the quotation date (**2026-03-10**) for 30 days validity.\n2. Separate Proforma Invoice (PI) in English (US Letter / A4 PDF) must be issued after pricing approval.\n"
+    },
+    {
+      "rel_path": "quotes/shenzhen-factory-cost-2026.csv",
+      "mime_type": "text/csv",
+      "content": "Shenzhen HuaChuang Precision Manufacturing Co. Ltd. (深圳华创精密制造有限公司) - 2026 Q2 Factory Floor Price List,,,,,,\nEffective Date: 2026-03-10,Reference FX (CNY/USD): 7.25,CONFIDENTIAL: Factory Floor Cost (Internal Only),,,,\nSKU,Product Name (EN/ZH),Factory Floor Cost,Currency,MOQ,Lead Time (Days),Notes\nACME-DRV-48V-20A,Brushless DC Motor Controller 48V 20A / 无刷直流电机控制器,192.60,CNY,1000,22,Includes conformal coating & CANopen isolator\nACME-ENC-IP67-M12,IP67 Aluminum Enclosure M12 / IP67 防水铝外壳,84.00,CNY,1000,15,Black anodized + EPDM gasket + M12 glands\nNM-SENS-HALL-5V,Precision Hall-Effect Sensor 5V / 高精度霍尔传感模块,42.50,CNY,2000,14,CE/RoHS certified batch\nPR-HARN-CAN-3M,Shielded CAN-Bus Wire Harness 3m / 屏蔽 CAN 总线线束,65.00,CNY,500,12,UL-listed twisted pair + Deutsch connector\nSubtotal (4 SKUs Reference Avg),,,,4500,16,Internal baseline — do not share CNY floor cost with external buyers\n"
+    },
+    {
+      "rel_path": "templates/proforma-invoice-en.md",
+      "mime_type": "text/markdown",
+      "content": "# PROFORMA INVOICE (PI)\n\n| Field | Value |\n| :--- | :--- |\n| **PI Number** | `{{quote_no}}` |\n| **Issue Date / FX Lock Date** | `{{fx_lock_date}}` |\n| **Buyer** | `{{customer}}` |\n| **Incoterms** | FOB Shenzhen, China |\n| **Currency** | USD |\n\n## Line Items\n\n| Quote No | Product SKU | Unit Price (USD) | Status | Notes |\n| :--- | :--- | ---: | :--- | :--- |\n| `{{quote_no}}` | `{{product_sku}}` | `${{quote_price_usd}}` | `{{status}}` | `{{bilingual_note}}` |\n\n## Banking & Trade Terms\n\n- **Payment**: 30% T/T deposit upon signed PI; 70% balance against copy of Bill of Lading.\n- **Validity**: 30 days from FX lock date (`{{fx_lock_date}}`).\n- **Packing**: Export standard seaworthy cartons on ISPM-15 pallets.\n- **Compliance**: CE / RoHS / UL certificates provided with commercial shipping documents.\n\n---\n*Authorized Seller Signature / 卖方签章*: ___________________________\n"
+    }
+  ],
+  "table": {
+    "slug": "trade_quotes",
+    "name": "外贸报价台账 / Trade Quotes",
+    "description": "Multi-currency export quote ledger with FX() locked-rate gross margin, sensitive factory floor cost column, and fdb:// inquiry provenance.",
+    "approval_lock_fields": ["factory_cost_cny", "quote_price_usd", "fx_lock_date"],
+    "fields": [
+      {"field_key": "quote_no", "name": "Quote No / 报价单号", "type": "auto_number", "options": {"prefix": "QT-2026-"}, "position": 1},
+      {"field_key": "customer", "name": "Customer / 客户名称", "type": "text", "position": 2, "indexed": true},
+      {"field_key": "product_sku", "name": "Product SKU / 产品型号", "type": "text", "position": 3, "indexed": true},
+      {"field_key": "factory_cost_cny", "name": "Factory Floor Cost (CNY) / 工厂底价", "type": "currency", "options": {"currency": "CNY", "precision": 2}, "position": 4, "sensitive": true},
+      {"field_key": "quote_price_usd", "name": "Quote Price (USD) / 对外报价", "type": "currency", "options": {"currency": "USD", "precision": 2}, "position": 5},
+      {"field_key": "fx_lock_date", "name": "FX Lock Date / 锁汇日期", "type": "date", "options": {"format": "YYYY-MM-DD"}, "position": 6},
+      {"field_key": "margin_pct", "name": "Gross Margin (%) / 锁汇毛利率", "type": "formula", "options": {"expression": "IF(quote_price_usd > 0, ROUND((quote_price_usd - FX(factory_cost_cny, \"CNY\", \"USD\", fx_lock_date)) / quote_price_usd * 100, 1), 0)", "unit": "%", "precision": 1, "alert_below": 15.0}, "position": 7},
+      {"field_key": "bilingual_note", "name": "Bilingual Summary / 双语对照备注", "type": "ai", "ai_block_preset": "bilingual_summary", "options": {"source_locales": ["en", "zh-CN"]}, "position": 8},
+      {"field_key": "status", "name": "Status / 审批状态", "type": "single_select", "options": {"choices": [{"value": "draft", "label": "Draft / 草稿", "color": "sand"}, {"value": "pending_approval", "label": "Pending Approval / 待特批", "color": "amber"}, {"value": "approved", "label": "Approved / 已批准", "color": "green"}, {"value": "sent_pi", "label": "PI Sent / 已发 PI", "color": "blue"}, {"value": "rejected", "label": "Rejected / 已驳回", "color": "red"}]}, "position": 9, "indexed": true}
+    ],
+    "records": [
+      {
+        "data": {
+          "customer": "ACME Industrial Corp (USA)",
+          "product_sku": "ACME-DRV-48V-20A",
+          "factory_cost_cny": 192.60,
+          "quote_price_usd": 30.00,
+          "fx_lock_date": "2026-03-10",
+          "bilingual_note": "EN: Q2 volume order (2,500 pcs, FOB Shenzhen). Buyer target $30.00 breaches 15% margin floor (11.4%); escalated for executive HITL approval. | ZH: Q2 批量询盘（2,500 套，FOB 深圳），客户目标价 $30.00 跌破 15% 毛利红线（11.4%），已自动触发低毛利特批。",
+          "status": "pending_approval"
+        },
+        "computed": {"margin_pct": 11.4, "margin_alert": true},
+        "cell_sources": {
+          "quote_price_usd": {
+            "uri": "$uri:inquiries/ACME-2026-RFQ-089.md#page=1",
+            "file_id": "$file_id:inquiries/ACME-2026-RFQ-089.md",
+            "rel_path": "inquiries/ACME-2026-RFQ-089.md",
+            "page": 1,
+            "bbox": [72, 214, 520, 268],
+            "confidence": 0.96,
+            "excerpt": "ACME-DRV-48V-20A Target Unit Price: USD 30.00 (FOB Shenzhen, 2,500 pcs)"
+          },
+          "factory_cost_cny": {
+            "uri": "$uri:quotes/shenzhen-factory-cost-2026.csv#row=4",
+            "file_id": "$file_id:quotes/shenzhen-factory-cost-2026.csv",
+            "rel_path": "quotes/shenzhen-factory-cost-2026.csv",
+            "row": 4,
+            "confidence": 0.98,
+            "excerpt": "ACME-DRV-48V-20A ex-factory floor cost: CNY 192.60"
+          }
+        }
+      },
+      {
+        "data": {
+          "customer": "ACME Industrial Corp (USA)",
+          "product_sku": "ACME-ENC-IP67-M12",
+          "factory_cost_cny": 84.00,
+          "quote_price_usd": 16.80,
+          "fx_lock_date": "2026-03-10",
+          "bilingual_note": "EN: IP67 anodized aluminum enclosure (2,500 pcs, FOB Shenzhen). Healthy 31.0% margin; ready for PI bundling. | ZH: IP67 阳极氧化铝外壳（2,500 套，FOB 深圳），毛利率 31.0% 健康，可随主单合并出英文 PI。",
+          "status": "approved"
+        },
+        "computed": {"margin_pct": 31.0, "margin_alert": false},
+        "cell_sources": {
+          "quote_price_usd": {
+            "uri": "$uri:inquiries/ACME-2026-RFQ-089.md#page=2",
+            "file_id": "$file_id:inquiries/ACME-2026-RFQ-089.md",
+            "rel_path": "inquiries/ACME-2026-RFQ-089.md",
+            "page": 2,
+            "bbox": [72, 148, 520, 202],
+            "confidence": 0.97,
+            "excerpt": "ACME-ENC-IP67-M12 Target Unit Price: USD 16.80 (FOB Shenzhen, 2,500 pcs)"
+          },
+          "factory_cost_cny": {
+            "uri": "$uri:quotes/shenzhen-factory-cost-2026.csv#row=5",
+            "file_id": "$file_id:quotes/shenzhen-factory-cost-2026.csv",
+            "rel_path": "quotes/shenzhen-factory-cost-2026.csv",
+            "row": 5,
+            "confidence": 0.99
+          }
+        }
+      },
+      {
+        "data": {
+          "customer": "Nordic Motion GmbH (DE)",
+          "product_sku": "NM-SENS-HALL-5V",
+          "factory_cost_cny": 42.50,
+          "quote_price_usd": 8.20,
+          "fx_lock_date": "2026-03-11",
+          "bilingual_note": "EN: CE-certified Hall-effect sensor module (5,000 pcs, CIF Hamburg). PI issued; follow up on German business days. | ZH: CE 认证霍尔传感模块（5,000 件，CIF 汉堡），已发英文 PI，按德国工作日日历自动跟进。",
+          "status": "sent_pi"
+        },
+        "computed": {"margin_pct": 28.5, "margin_alert": false},
+        "cell_sources": {
+          "factory_cost_cny": {
+            "uri": "$uri:quotes/shenzhen-factory-cost-2026.csv#row=6",
+            "file_id": "$file_id:quotes/shenzhen-factory-cost-2026.csv",
+            "rel_path": "quotes/shenzhen-factory-cost-2026.csv",
+            "row": 6,
+            "confidence": 0.98
+          }
+        }
+      },
+      {
+        "data": {
+          "customer": "Pacific Robotics Inc. (US)",
+          "product_sku": "PR-HARN-CAN-3M",
+          "factory_cost_cny": 65.00,
+          "quote_price_usd": 12.50,
+          "fx_lock_date": "2026-03-12",
+          "bilingual_note": "EN: Shielded CAN-Bus 3m harness (1,200 pcs, FOB Shenzhen). Awaiting final connector UL confirmation. | ZH: 屏蔽 CAN 总线 3 米线束（1,200 条，FOB 深圳），待确认端子 UL 认证后转正式报价。",
+          "status": "draft"
+        },
+        "computed": {"margin_pct": 28.3, "margin_alert": false},
+        "cell_sources": {
+          "factory_cost_cny": {
+            "uri": "$uri:quotes/shenzhen-factory-cost-2026.csv#row=7",
+            "file_id": "$file_id:quotes/shenzhen-factory-cost-2026.csv",
+            "rel_path": "quotes/shenzhen-factory-cost-2026.csv",
+            "row": 7,
+            "confidence": 0.97
+          }
+        }
+      }
+    ]
+  },
+  "approval": {
+    "kind": "tool_l3",
+    "sample_key": "trade-quote-bilingual:low-margin-acme-drv-48v-20a",
+    "context_summary": {
+      "title": "Low Margin Quote Exception / 低毛利报价特批: ACME-DRV-48V-20A (11.4%)",
+      "title_en": "Low Margin Quote Exception: ACME-DRV-48V-20A (11.4%)",
+      "title_zh": "低毛利报价特批：ACME-DRV-48V-20A（毛利率 11.4%）",
+      "summary": "ACME Industrial Corp (USA) requested $30.00/unit (2,500 pcs, $75,000 USD total, FOB Shenzhen). Against historical factory floor cost ¥192.60 CNY ($26.57 USD @ 7.25 locked FX), projected margin is 11.4% — 3.6 pts below the 15.0% floor.",
+      "summary_zh": "客户 ACME Industrial Corp (USA) 目标单价 $30.00（2,500 套，总额 $75,000 USD，FOB 深圳）。按锁单汇率 7.25 与工厂历史底价 ¥192.60 核算，当前毛利率仅 11.4%，低于 15.0% 红线 3.6 个百分点，需拍板特批后方可发英文 PI。",
+      "customer": "ACME Industrial Corp (USA)",
+      "product_sku": "ACME-DRV-48V-20A",
+      "quantity": 2500,
+      "quote_price_usd": 30.00,
+      "historical_floor_cost_cny": 192.60,
+      "historical_floor_margin_pct": 15.0,
+      "current_margin_pct": 11.4,
+      "fx_lock_date": "2026-03-10",
+      "fx_rate_cny_per_usd": 7.25,
+      "impact_amount_usd": 75000.00,
+      "margin_gap_usd": -2700.00,
+      "incoterms": "FOB Shenzhen",
+      "source_uri": "$uri:inquiries/ACME-2026-RFQ-089.md#page=1",
+      "factory_cost_uri": "$uri:quotes/shenzhen-factory-cost-2026.csv#row=4",
+      "table_slug": "trade_quotes",
+      "table_id": "$table_id",
+      "record_id": "$low_margin_row_id"
+    },
+    "payload": {
+      "kit_id": "trade-quote-bilingual",
+      "action": "approve_low_margin_quote_and_release_pi",
+      "table_slug": "trade_quotes",
+      "table_id": "$table_id",
+      "record_id": "$low_margin_row_id",
+      "product_sku": "ACME-DRV-48V-20A",
+      "customer": "ACME Industrial Corp (USA)",
+      "template_path": "templates/proforma-invoice-en.md"
+    },
+    "impact_metrics": {
+      "documents_processed": 3,
+      "risk_blocked": 1
+    }
+  }
+}

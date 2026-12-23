@@ -57,10 +57,11 @@ type AIWiringDeps struct {
 	KBEmbedder     *kb.GatewayEmbedder
 	TablesStore    *tables.Store
 	ApprovalsSvc   *approvals.Service
-	ExtRegistry    *registry.Registry
-	Container      *extruntime.Container
-	ToolRegistry   *extruntime.ToolRegistry
-	EventBus       drivers.EventBus
+	ExtRegistry     *registry.Registry
+	Container       *extruntime.Container
+	ToolRegistry    *extruntime.ToolRegistry
+	CompositeTools  *compose.CompositeToolRegistry
+	EventBus        drivers.EventBus
 
 	// Optional Tier-B modules (may be supplied upfront or bound later via AttachModules / AttachNativeModules).
 	ProjectsSvc  *projects.Service
@@ -1176,10 +1177,13 @@ func isSlugWordByte(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
 }
 
-// BuildToolRegistry assembles FDBase's O(1) CompositeToolRegistry backed by Cordis ToolRegistry
-// with all 7 native knowledge tool categories (vfs, git, tables, meetings, conversations, projects, collab)
-// plus approvals, workflows, external MCP, and universal resource resolution.
+// BuildToolRegistry assembles FDBase's O(1) CompositeToolRegistry backed by Cordis ToolRegistry.
+// Core microkernel tools are registered immediately; optional module tools are registered ONLY when
+// their module plugin activates (either via Cordis plugin Scopes or when already present on deps).
 func BuildToolRegistry(deps *AIWiringDeps) *compose.CompositeToolRegistry {
+	if deps != nil && deps.CompositeTools != nil {
+		return deps.CompositeTools
+	}
 	reg := compose.NewCompositeToolRegistryWithRuntime(deps.runtimeToolRegistry())
 	if deps == nil {
 		return reg
@@ -1200,7 +1204,7 @@ func BuildToolRegistry(deps *AIWiringDeps) *compose.CompositeToolRegistry {
 		return normalizeVFSFileCitationURI(ctx, deps.Pool, rawURI, anchorMeta)
 	}
 
-	// 1. VFS / KB (works cleanly without pgvector via native PG FTS + direct file reads)
+	// Core microkernel tool providers (always available on pure PG17 without pgvector).
 	reg.Register(&toolproviders.KBProvider{
 		Search:           deps.KBSearch,
 		VFS:              deps.KBVFS,
@@ -1208,49 +1212,17 @@ func BuildToolRegistry(deps *AIWiringDeps) *compose.CompositeToolRegistry {
 		ResolveSpaceSlug: resolveSpaceSlug,
 		NormalizeURI:     normalizeURI,
 	})
-	// 2. Native Git (git ls-tree / show / grep / log — zero document_chunks dependency)
-	reg.Register(&toolproviders.GitProvider{
-		GetService:       func() *gitkb.Service { g, _ := deps.snapshotNativeModules(); return g },
-		ResolveSpaceSlug: resolveSpaceSlug,
-	})
-	// 3. Multi-dimensional Tables
 	reg.Register(&toolproviders.TablesProvider{
 		Store:            deps.TablesStore,
 		ResolveSpaceSlug: resolveSpaceSlug,
 	})
-	// 4. Meetings
-	reg.Register(&toolproviders.MeetingsProvider{
-		GetService:       func() *meetings.Service { _, m, _, _, _ := deps.snapshotModules(); return m },
-		ResolveSpaceSlug: resolveSpaceSlug,
-	})
-	// 5. Conversations
 	reg.Register(&toolproviders.ConversationsProvider{
 		Store:            deps.ConvStore,
 		ResolveSpaceSlug: resolveSpaceSlug,
 	})
-	// 6. Projects
-	reg.Register(&toolproviders.ProjectsProvider{
-		GetService:       func() *projects.Service { p, _, _, _, _ := deps.snapshotModules(); return p },
-		EvidenceFetcher:  deps.buildProjectEvidenceFetcher,
-		RenderPack:       renderContextPackMarkdown,
-		ResolveSpaceSlug: resolveSpaceSlug,
-	})
-	// 7. Collab (comments & backlink graph)
-	reg.Register(&toolproviders.CollabProvider{
-		GetService:       func() *collab.Service { _, c := deps.snapshotNativeModules(); return c },
-		ResolveSpaceSlug: resolveSpaceSlug,
-	})
-	// Microkernel HITL approvals, Workflows, External MCP & Universal fdb:// resolver
 	reg.Register(&toolproviders.ApprovalsProvider{
 		Service:          deps.ApprovalsSvc,
 		ResolveSpaceSlug: resolveSpaceSlug,
-	})
-	reg.Register(&toolproviders.WorkflowsProvider{
-		GetService:       func() *workflows.Service { _, _, w, _, _ := deps.snapshotModules(); return w },
-		ResolveSpaceSlug: resolveSpaceSlug,
-	})
-	reg.Register(&toolproviders.ExternalMCPProvider{
-		GetService: func() *devstudio.Service { _, _, _, ds, _ := deps.snapshotModules(); return ds },
 	})
 	reg.Register(&toolproviders.ResourceResolveProvider{
 		KBVFS:       deps.KBVFS,
@@ -1262,6 +1234,51 @@ func BuildToolRegistry(deps *AIWiringDeps) *compose.CompositeToolRegistry {
 		GetMeetings: func() *meetings.Service { _, m, _, _, _ := deps.snapshotModules(); return m },
 		GetWorkflow: func() *workflows.Service { _, _, w, _, _ := deps.snapshotModules(); return w },
 	})
+
+	// Optional module tool providers (registered here only if already attached outside Cordis plugin scopes).
+	projSvc, meetSvc, wfSvc, devSvc, _ := deps.snapshotModules()
+	gitSvc, collabSvc := deps.snapshotNativeModules()
+	if gitSvc != nil {
+		reg.Register(&toolproviders.GitProvider{
+			GetService:       func() *gitkb.Service { g, _ := deps.snapshotNativeModules(); return g },
+			ResolveSpaceSlug: resolveSpaceSlug,
+		})
+	}
+	if meetSvc != nil {
+		reg.Register(&toolproviders.MeetingsProvider{
+			GetService:       func() *meetings.Service { _, m, _, _, _ := deps.snapshotModules(); return m },
+			ResolveSpaceSlug: resolveSpaceSlug,
+		})
+	}
+	if projSvc != nil {
+		reg.Register(&toolproviders.ProjectsProvider{
+			GetService:       func() *projects.Service { p, _, _, _, _ := deps.snapshotModules(); return p },
+			EvidenceFetcher:  deps.buildProjectEvidenceFetcher,
+			RenderPack:       renderContextPackMarkdown,
+			ResolveSpaceSlug: resolveSpaceSlug,
+		})
+	}
+	if collabSvc != nil {
+		reg.Register(&toolproviders.CollabProvider{
+			GetService:       func() *collab.Service { _, c := deps.snapshotNativeModules(); return c },
+			ResolveSpaceSlug: resolveSpaceSlug,
+		})
+	}
+	if wfSvc != nil {
+		reg.Register(&toolproviders.WorkflowsProvider{
+			GetService:       func() *workflows.Service { _, _, w, _, _ := deps.snapshotModules(); return w },
+			ResolveSpaceSlug: resolveSpaceSlug,
+		})
+	}
+	if devSvc != nil {
+		reg.Register(&toolproviders.ExternalMCPProvider{
+			GetService: func() *devstudio.Service { _, _, _, ds, _ := deps.snapshotModules(); return ds },
+		})
+	}
+
+	deps.mu.Lock()
+	deps.CompositeTools = reg
+	deps.mu.Unlock()
 	return reg
 }
 

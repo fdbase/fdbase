@@ -15,42 +15,24 @@ import (
 	"testing"
 )
 
-// documentChunksSQLBaseline is a strict shrink-only ratchet of legacy non-test Go files
-// that currently contain SQL references to `document_chunks`.
-//
-// Rules:
-//   - NO new file may ever be added to this baseline.
-//   - As Stage 2 extracts each module to native tools / optional ext-rag-pgvector,
-//     delete files from this baseline until it reaches 0.
-//   - Only the dedicated vector RAG plugin package (`ext_rag_pgvector` / `rag_pgvector`)
-//     is permanently permitted to own `document_chunks` / `rag_chunks` SQL.
-var documentChunksSQLBaseline = map[string]bool{
-	"internal/core/kb/refinery.go":             true,
-	"internal/core/kb/search.go":               true,
-	"internal/core/kb/tree.go":                 true,
-	"internal/core/kb/vfs_service.go":          true,
-	"internal/core/tables/ai_extract.go":       true,
-	"internal/modules/agentrooms/inbox_import.go": true,
-	"internal/modules/gitkb/indexer.go":        true,
-	"internal/modules/gitkb/service.go":        true,
-	"internal/modules/meetings/ingest.go":      true,
-	"internal/modules/meetings/service.go":     true,
-	"internal/modules/meetings/service_v2.go":  true,
-	"internal/modules/projects/context_pack.go": true,
-	"internal/modules/workflows/engine.go":     true,
-	"internal/platform/db/sqlkit.go":           true,
-	"internal/storage/spaces_ext.go":           true,
-}
+// documentChunksSQLBaseline is permanently locked at ZERO files!
+// Only the designated optional RAG plugin (`internal/modules/ragpgvector/`) is permitted
+// to own and execute SQL referencing `document_chunks`.
+var documentChunksSQLBaseline = map[string]bool{}
 
 var (
 	// Matches SQL statements referencing document_chunks (FROM/INTO/UPDATE/JOIN/TABLE/TRUNCATE/DELETE/ALTER/INDEX)
 	// as well as bare table-name literals ("document_chunks").
 	reDocumentChunksSQL = regexp.MustCompile(`(?i)(?:^document_chunks$|\b(?:from|into|update|join|table|truncate|alter|reindex|on)\s+(?:[a-z0-9_]+\.)?document_chunks\b)`)
+
+	// Matches SQL DML/DDL table references in Go string literals.
+	reSQLTableRef = regexp.MustCompile(`(?i)\b(?:from|into|update|join|table|truncate|alter\s+table)\s+(?:only\s+)?(?:public\.)?([a-z][a-z0-9_]+)\b`)
 )
 
 func isDesignatedRAGOwner(relFile string) bool {
 	slashed := filepath.ToSlash(relFile)
-	return strings.HasPrefix(slashed, "internal/modules/rag_pgvector/") ||
+	return strings.HasPrefix(slashed, "internal/modules/ragpgvector/") ||
+		strings.HasPrefix(slashed, "internal/modules/rag_pgvector/") ||
 		strings.HasPrefix(slashed, "internal/plugins/ext_rag_pgvector/") ||
 		strings.HasPrefix(slashed, "internal/ext/rag_pgvector/")
 }
@@ -83,10 +65,210 @@ func fileContainsDocumentChunksSQL(fset *token.FileSet, filePath string, src any
 	return hits, nil
 }
 
-// TestDocumentChunksSQLOwnershipRatchet enforces the SQL table-ownership ratchet:
-// no new non-test Go file outside the designated RAG plugin may introduce SQL queries
-// or table references touching `document_chunks`.
+// knownDomainTables enumerates all FDBase application tables mapped to their canonical owner
+// so future physical schema separation (`mod_<slug>`) has an enforced, auditable contract.
+var knownDomainTables = map[string]string{
+	// RAG plugin (`ext-rag-pgvector`)
+	"document_chunks": "internal/modules/ragpgvector",
+
+	// Module: gitkb (`mod_git_kb`)
+	"git_repositories": "internal/modules/gitkb",
+	"git_sync_runs":    "internal/modules/gitkb",
+	"git_issues":       "internal/modules/gitkb",
+
+	// Module: meetings (`mod_meetings`)
+	"meetings":            "internal/modules/meetings",
+	"meeting_rules":       "internal/modules/meetings",
+	"meeting_attachments": "internal/modules/meetings",
+	"action_items":        "internal/modules/meetings",
+
+	// Module: workflows (`mod_workflows`)
+	"workflows":          "internal/modules/workflows",
+	"workflow_runs":      "internal/modules/workflows",
+	"workflow_node_runs": "internal/modules/workflows",
+	"workflow_schedules": "internal/modules/workflows",
+	"calendar_holidays":  "internal/modules/workflows",
+
+	// Module: projects (`mod_projects`)
+	"projects":        "internal/modules/projects",
+	"project_members": "internal/modules/projects",
+	"project_links":   "internal/modules/projects",
+	"project_memory":  "internal/modules/projects",
+
+	// Module: cloudassets (`mod_cloud_assets`)
+	"asset_stores":          "internal/modules/cloudassets",
+	"asset_store_sync_runs": "internal/modules/cloudassets",
+
+	// Module: collab (`mod_collab`)
+	"comments":          "internal/modules/collab",
+	"space_file_links":  "internal/modules/collab",
+	"dashboard_widgets": "internal/modules/collab",
+
+	// Module: devstudio (`mod_dev_studio`)
+	"skills":                 "internal/modules/devstudio",
+	"apps":                   "internal/modules/devstudio",
+	"mcp_servers":            "internal/modules/devstudio",
+	"compute_nodes":          "internal/modules/devstudio",
+	"dev_works":              "internal/modules/devstudio",
+	"external_db_connectors": "internal/modules/devstudio",
+
+	// Module: agentrooms (`mod_agent_rooms`)
+	"agent_profiles": "internal/modules/agentrooms",
+
+	// Core: kb (VFS)
+	"space_files":         "internal/core/kb",
+	"space_folders":       "internal/core/kb",
+	"space_file_versions": "internal/core/kb",
+
+	// Core: tables
+	"tables":                 "internal/core/tables",
+	"table_fields":           "internal/core/tables",
+	"table_views":            "internal/core/tables",
+	"table_records":          "internal/core/tables",
+	"table_record_links":     "internal/core/tables",
+	"table_record_revisions": "internal/core/tables",
+	"table_sequences":        "internal/core/tables",
+	"table_staged_batches":   "internal/core/tables",
+
+	// Core: conversations
+	"conversations":             "internal/core/conversations",
+	"conversation_participants": "internal/core/conversations",
+	"conversation_messages":     "internal/core/conversations",
+	"agent_runs":                "internal/core/conversations",
+
+	// Core: approvals & governance
+	"approval_requests": "internal/core/approvals",
+	"audit_logs":        "internal/core/approvals",
+
+	// Core: gateway
+	"model_providers": "internal/core/gateway",
+	"model_aliases":   "internal/core/gateway",
+	"llm_usage_logs":  "internal/core/gateway",
+
+	// Core: channels
+	"im_channels": "internal/core/channels",
+}
+
+// crossTableReadAllowlist is a strict shrink-only allowlist of legitimate cross-package SQL
+// reads (e.g. core/ops backup/audit/cost-ledger, core/approvals audit, or legacy read bridges).
+// NO new cross-module penetration may ever be added here.
+var crossTableReadAllowlist = map[string]map[string]bool{
+	// core/ops reads microkernel ledger/auth/gateway/channel tables for cost ledger, backup & support bundle.
+	// Strictly FORBIDDEN: meetings, workflow_runs, space_files, document_chunks, projects, git_*, asset_*.
+	"internal/core/ops": {
+		"approval_requests":         true,
+		"audit_logs":                true,
+		"llm_usage_logs":            true,
+		"model_providers":           true,
+		"model_aliases":             true,
+		"im_channels":               true,
+		"conversations":             true,
+		"conversation_participants": true,
+		"conversation_messages":     true,
+	},
+	// agentrooms orchestrates multi-agent rooms over core conversations tables.
+	"internal/modules/agentrooms": {
+		"conversations":             true,
+		"conversation_participants": true,
+		"conversation_messages":     true,
+	},
+	// projects read-only Context Pack joins linked space files, conversations, and approvals.
+	"internal/modules/projects": {
+		"space_files":       true,
+		"conversations":     true,
+		"approval_requests": true,
+	},
+	// storage/spaces_ext.go DeleteSpace & SpaceFile lookup (zero document_chunks, zero table_records!).
+	"internal/storage": {
+		"space_files":      true,
+		"asset_stores":     true,
+		"conversations":    true,
+		"git_repositories": true,
+		"meetings":         true,
+		"projects":         true,
+		"tables":           true,
+		"workflows":        true,
+	},
+}
+
+// perFileForbiddenTables enforces strict file-level invariants on sensitive decoupled boundaries.
+var perFileForbiddenTables = map[string]map[string]bool{
+	"internal/core/ops/dashboard.go": {
+		"meetings":        true,
+		"workflow_runs":   true,
+		"space_files":     true,
+		"document_chunks": true,
+	},
+	"internal/core/approvals/service.go": {
+		"meetings":        true,
+		"workflow_runs":   true,
+		"space_files":     true,
+		"document_chunks": true,
+	},
+	"internal/storage/spaces_ext.go": {
+		"document_chunks": true,
+		"table_records":   true,
+		"table_fields":    true,
+		"workflow_runs":   true,
+	},
+}
+
+func packageOwnershipKey(relFile string) string {
+	slashed := filepath.ToSlash(relFile)
+	parts := strings.Split(slashed, "/")
+	if len(parts) >= 3 && parts[0] == "internal" && (parts[1] == "core" || parts[1] == "modules") {
+		return strings.Join(parts[:3], "/")
+	}
+	if len(parts) >= 2 && parts[0] == "internal" {
+		return strings.Join(parts[:2], "/")
+	}
+	return slashed
+}
+
+func extractSQLReferencedTables(fset *token.FileSet, filePath string, src any) (map[string][]int, error) {
+	f, err := parser.ParseFile(fset, filePath, src, 0)
+	if err != nil {
+		return nil, err
+	}
+	refs := make(map[string][]int)
+	ast.Inspect(f, func(n ast.Node) bool {
+		lit, ok := n.(*ast.BasicLit)
+		if !ok || lit.Kind != token.STRING {
+			return true
+		}
+		val, err := strconv.Unquote(lit.Value)
+		if err != nil {
+			return true
+		}
+		upper := strings.ToUpper(val)
+		if !strings.Contains(upper, "SELECT ") &&
+			!strings.Contains(upper, "INSERT ") &&
+			!strings.Contains(upper, "UPDATE ") &&
+			!strings.Contains(upper, "DELETE ") &&
+			!strings.Contains(upper, "ALTER TABLE") &&
+			!strings.Contains(upper, "TRUNCATE ") {
+			return true
+		}
+		line := fset.Position(lit.Pos()).Line
+		for _, m := range reSQLTableRef.FindAllStringSubmatch(val, -1) {
+			tbl := strings.ToLower(m[1])
+			if _, tracked := knownDomainTables[tbl]; tracked {
+				refs[tbl] = append(refs[tbl], line)
+			}
+		}
+		return true
+	})
+	return refs, nil
+}
+
+// TestDocumentChunksSQLOwnershipRatchet enforces the permanent SQL table-ownership ratchet:
+// ZERO non-test Go files outside the designated RAG plugin (`internal/modules/ragpgvector/`)
+// may contain SQL queries or table references touching `document_chunks`.
 func TestDocumentChunksSQLOwnershipRatchet(t *testing.T) {
+	if len(documentChunksSQLBaseline) != 0 {
+		t.Fatalf("documentChunksSQLBaseline must remain permanently empty (0 files), got %d", len(documentChunksSQLBaseline))
+	}
+
 	serverRoot, err := filepath.Abs("..")
 	if err != nil {
 		t.Fatalf("resolve server root: %v", err)
@@ -136,7 +318,7 @@ func TestDocumentChunksSQLOwnershipRatchet(t *testing.T) {
 				return fmt.Errorf("parse %s: %w", relFile, err)
 			}
 			if len(hits) > 0 && !documentChunksSQLBaseline[relFile] {
-				violations = append(violations, fmt.Sprintf("%s (%s): forbidden new document_chunks SQL reference outside RAG owner / legacy baseline", relFile, strings.Join(hits, ", ")))
+				violations = append(violations, fmt.Sprintf("%s (%s): forbidden document_chunks SQL outside internal/modules/ragpgvector/", relFile, strings.Join(hits, ", ")))
 			}
 			return nil
 		})
@@ -151,6 +333,85 @@ func TestDocumentChunksSQLOwnershipRatchet(t *testing.T) {
 	if len(violations) > 0 {
 		sort.Strings(violations)
 		t.Fatalf("SQL ownership ratchet violations (%d):\n  - %s", len(violations), strings.Join(violations, "\n  - "))
+	}
+}
+
+// TestModuleSQLTableOwnershipRatchet enforces per-module and microkernel PG table ownership
+// across internal/core/*, internal/modules/*, and internal/storage/* with zero regressions.
+func TestModuleSQLTableOwnershipRatchet(t *testing.T) {
+	serverRoot, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatalf("resolve server root: %v", err)
+	}
+
+	scanRoots := []string{
+		filepath.Join(serverRoot, "internal", "core"),
+		filepath.Join(serverRoot, "internal", "modules"),
+		filepath.Join(serverRoot, "internal", "storage"),
+	}
+
+	fset := token.NewFileSet()
+	var violations []string
+	var filesScanned int
+
+	for _, root := range scanRoots {
+		if _, err := os.Stat(root); os.IsNotExist(err) {
+			continue
+		}
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if d.IsDir() {
+				if strings.HasPrefix(d.Name(), ".") || d.Name() == "testdata" {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if !strings.HasSuffix(d.Name(), ".go") || strings.HasSuffix(d.Name(), "_test.go") {
+				return nil
+			}
+
+			relFile, err := filepath.Rel(serverRoot, path)
+			if err != nil {
+				return err
+			}
+			relFile = filepath.ToSlash(relFile)
+			filesScanned++
+
+			pkgKey := packageOwnershipKey(relFile)
+			refs, err := extractSQLReferencedTables(fset, path, nil)
+			if err != nil {
+				return fmt.Errorf("parse %s: %w", relFile, err)
+			}
+
+			for tbl, lines := range refs {
+				if perFileForbiddenTables[relFile][tbl] {
+					violations = append(violations, fmt.Sprintf("%s (line %d): explicitly forbidden table %q", relFile, lines[0], tbl))
+					continue
+				}
+				owner := knownDomainTables[tbl]
+				if owner == "" || owner == pkgKey {
+					continue
+				}
+				if crossTableReadAllowlist[pkgKey][tbl] {
+					continue
+				}
+				violations = append(violations, fmt.Sprintf("%s (line %d): cross-owner SQL penetration into %q (owned by %s)", relFile, lines[0], tbl, owner))
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("walk %s: %v", root, err)
+		}
+	}
+
+	if filesScanned == 0 {
+		t.Fatalf("expected to scan Go source files under %s, scanned 0", serverRoot)
+	}
+	if len(violations) > 0 {
+		sort.Strings(violations)
+		t.Fatalf("module SQL table ownership violations (%d):\n  - %s", len(violations), strings.Join(violations, "\n  - "))
 	}
 }
 
@@ -187,5 +448,17 @@ func TestDocumentChunksRatchetDetectsSQLAndIgnoresComments(t *testing.T) {
 		if len(hits) > 0 {
 			t.Fatalf("benign case %d unexpectedly matched: %v", i, hits)
 		}
+	}
+}
+
+func TestModuleSQLTableOwnershipRatchetDetectsCrossOwnerSQL(t *testing.T) {
+	fset := token.NewFileSet()
+	src := "package cloudassets\nconst q = `UPDATE space_files SET sync_state = 'synced' WHERE id = $1`"
+	refs, err := extractSQLReferencedTables(fset, "bad_cloudassets.go", src)
+	if err != nil {
+		t.Fatalf("parse error: %v", err)
+	}
+	if len(refs["space_files"]) == 0 {
+		t.Fatalf("expected space_files table reference to be detected, got %+v", refs)
 	}
 }

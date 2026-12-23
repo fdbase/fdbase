@@ -541,6 +541,7 @@ func TestSidecarHealthAndHNSWIndexNameDDL(t *testing.T) {
 	idxName := HNSWIndexNameForModel("text-embedding-3-small", 1536)
 	ddl, err := db.BuildHNSWIndexDDL(db.HNSWIndexSpec{
 		IndexName:      idxName,
+		TableName:      "document_chunks",
 		EmbeddingModel: "text-embedding-3-small",
 		EmbeddingDim:   1536,
 	})

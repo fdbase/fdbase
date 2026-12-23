@@ -1,19 +1,98 @@
-import { useSyncExternalStore } from "react";
-import type { ReactNode } from "react";
+import {
+  type ComponentType,
+  type LazyExoticComponent,
+  type ReactNode,
+  useSyncExternalStore,
+} from "react";
 
 import type { UIManifestResponse, UIManifestSlotContribution } from "../api/shell.ts";
-import type { FdbNavigateHandler } from "../lib/navigation.ts";
+import type { TranslationKey } from "../lib/locales/zh-CN.ts";
+import type {
+  FdbNavigateHandler,
+  FdbResourceKind,
+  HashRoute,
+  NavKey,
+  ParsedFdbUri,
+} from "../lib/navigation.ts";
+import type {
+  AuthMeResponse,
+  AuthOrg,
+  AuthUser,
+  SpaceSummary,
+  SystemInfo,
+  SystemUpdateStatus,
+} from "../types.ts";
 
 export type ShellSlotKind =
   | "nav.workspace"
   | "nav.operations"
+  | "view.route"
   | "space.rightPanel"
   | "space.previewTab"
   | "space.fileBadge"
   | "space.fileAction"
   | "resource.drawer"
   | "hub.toolRenderer"
+  | "hub.contextProvider"
+  | "command.provider"
   | "settings.opsSection";
+
+export type ShellIconComponent = ComponentType<{
+  className?: string;
+  strokeWidth?: number;
+  absoluteStrokeWidth?: boolean;
+}>;
+
+export interface ShellNavBadgeContext {
+  pendingApprovalsCount: number;
+  showL0UpdateDot: boolean;
+  hasSecurityUpdateAlert: boolean;
+}
+
+export interface ShellViewRenderContext {
+  activeNav: NavKey;
+  spaces: SpaceSummary[];
+  currentSpace: SpaceSummary | undefined;
+  selectedSpaceSlug: string;
+  workspaceLoaded: boolean;
+  apiError: string | null;
+  auth: AuthMeResponse | null;
+  authDisabled: boolean;
+  canReadSystemInfo: boolean;
+  sysInfo: SystemInfo | null;
+  updateStatus: SystemUpdateStatus | null;
+  demoMode: boolean;
+  vaultTargetFile: string | null;
+  routeTargetId: string | null;
+  routeSubTarget: string | null;
+  routeQuery: Record<string, string> | null;
+  newChatCounter: number;
+  setSelectedSpaceSlug: (slug: string) => void;
+  setVaultTargetFile: (path: string | null) => void;
+  setRouteTargetId: (id: string | null) => void;
+  setRouteQuery: (query: Record<string, string> | null) => void;
+  setUpdateStatus: (status: SystemUpdateStatus | null) => void;
+  navigateTo: (
+    nav: NavKey,
+    opts?: {
+      spaceSlug?: string;
+      target?: string | null;
+      subTarget?: string | null;
+      query?: Record<string, string> | null;
+    },
+  ) => void;
+  syncHash: (route: HashRoute, opts?: { replace?: boolean }) => void;
+  onNavigateUri: FdbNavigateHandler;
+  onAuthRevoked: () => void;
+  onRefreshPendingApprovals: () => void;
+  onRefreshWorkspace: () => Promise<void>;
+  onWorkspaceChanged: () => void;
+  onOpenCreateSpace: () => void;
+  onSettingsSignOut: () => void;
+  onProvidersChanged: (count: number) => void;
+  onOrgUpdated: (org: AuthOrg) => void;
+  onUserUpdated: (user: AuthUser) => void;
+}
 
 export interface ShellSlotEntry<TPayload = unknown> {
   id: string;
@@ -22,13 +101,45 @@ export interface ShellSlotEntry<TPayload = unknown> {
   order: number;
   title?: string;
   titleZh?: string;
+  labelKey?: TranslationKey;
+  mobileLabelKey?: TranslationKey;
   icon?: string;
+  iconComponent?: ShellIconComponent;
   navKey?: string;
+  /** Canonical hash route slug first, followed by accepted aliases. */
+  routeSlugs?: ReadonlyArray<string>;
+  /** Hash segment format for `view.route` slots. */
+  hashFormat?: "standard" | "spaces" | "tables";
+  /** `fdb://` resource kinds routed to this view. */
+  uriKinds?: ReadonlyArray<FdbResourceKind>;
+  /** Canonical `fdb://` providers owned by this slot (e.g. `meetings`, `ext:crm`). */
+  uriProviders?: ReadonlyArray<string>;
+  /** Optional default query parameters appended per resource kind (e.g. `code -> { tab: "git" }`). */
+  uriKindQueryDefaults?: Readonly<
+    Partial<Record<FdbResourceKind, Readonly<Record<string, string>>>>
+  >;
   capability?: string;
+  /** Alias for `capability`; if set, the capability must be enabled in ui-manifest. */
+  requiredCapability?: string;
+  /** Extension slug that owns this slot (e.g. `mod-meetings`). */
+  extensionSlug?: string;
+  /** Alternative extension slugs recognized from ui-manifest (e.g. `ext-meetings`, `meetings`). */
+  extensionAliases?: ReadonlyArray<string>;
+  /** Core kernel slots (e.g. `hub`, `settings`) stay enabled even in `minimal` profile. */
+  alwaysEnabled?: boolean;
+  /** Layout hints for `view.route` slots. */
+  fullHeight?: boolean;
+  maxWidthClass?: string;
+  showHeaderSpaceContext?: boolean;
+  keepNavOnSpaceSwitch?: boolean;
   renderTier?: "builtin" | "l1_block" | "l2_iframe" | "l3_iframe" | string;
   entryUrl?: string;
   meta?: Record<string, unknown>;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  lazyComponent?: LazyExoticComponent<ComponentType<any>>;
   render?: (payload: TPayload) => ReactNode;
+  renderView?: (ctx: ShellViewRenderContext) => ReactNode;
+  resolveBadgeCount?: (ctx: ShellNavBadgeContext) => number | string | undefined;
 }
 
 export interface ShellPluginContext {
@@ -38,6 +149,11 @@ export interface ShellPluginContext {
   ): () => void;
   onDispose(fn: () => void): void;
   dispose(): void;
+}
+
+export interface ShellPluginDefinition {
+  id: string;
+  setup: (ctx: ShellPluginContext) => void;
 }
 
 export interface ResourceDrawerTarget {
@@ -58,23 +174,30 @@ export interface ShellCapabilitiesSnapshot {
   capabilities: Readonly<Record<string, boolean>>;
   /** Enabled extension slugs reported by ui-manifest. */
   enabledExtensions: ReadonlySet<string>;
+  /** Explicitly disabled extension slugs reported by ui-manifest (`enabled: false`). */
+  disabledExtensions: ReadonlySet<string>;
   /** Whether document refinery (parsed markdown / reindex / Kreuzberg ops card) is active. */
   refineryEnabled: boolean;
   /** Whether vector chunks RAG (chunks preview tab / semantic chunks) is active. */
   ragChunksEnabled: boolean;
   /** Whether a given nav key is enabled (all built-ins enabled unless manifest explicitly narrows). */
   isNavEnabled: (navKey: string) => boolean;
+  /** Whether a given extension slug is active under the current manifest. */
+  isExtensionEnabled: (slug: string, aliases?: ReadonlyArray<string>) => boolean;
 }
 
 const KNOWN_SLOT_KINDS = new Set<ShellSlotKind>([
   "nav.workspace",
   "nav.operations",
+  "view.route",
   "space.rightPanel",
   "space.previewTab",
   "space.fileBadge",
   "space.fileAction",
   "resource.drawer",
   "hub.toolRenderer",
+  "hub.contextProvider",
+  "command.provider",
   "settings.opsSection",
 ]);
 
@@ -106,12 +229,15 @@ export class ShellPluginRegistry {
   private readonly scopes = new Map<string, () => void>();
   private readonly listeners = new Set<() => void>();
   private readonly slotCache = new Map<ShellSlotKind, ReadonlyArray<ShellSlotEntry>>();
+  private readonly visibleSlotCache = new Map<ShellSlotKind, ReadonlyArray<ShellSlotEntry>>();
   private manifestScope: ShellPluginContext | null = null;
 
   private manifestLoaded = false;
   private profile = "";
   private capabilitiesMap: Record<string, boolean> = {};
   private enabledExtensions = new Set<string>();
+  private disabledExtensions = new Set<string>();
+  private manifestHasExtensionsList = false;
   private manifestNavKeys: Set<string> | null = null;
   private capabilitiesSnapshot: ShellCapabilitiesSnapshot;
 
@@ -124,6 +250,7 @@ export class ShellPluginRegistry {
 
   private emit(): void {
     this.slotCache.clear();
+    this.visibleSlotCache.clear();
     this.capabilitiesSnapshot = this.buildCapabilitiesSnapshot();
     for (const listener of this.listeners) {
       try {
@@ -197,6 +324,12 @@ export class ShellPluginRegistry {
     };
   }
 
+  registerPlugin(plugin: ShellPluginDefinition): () => void {
+    const ctx = this.createPluginContext(plugin.id);
+    plugin.setup(ctx);
+    return () => ctx.dispose();
+  }
+
   createPluginContext(pluginId: string): ShellPluginContext {
     // Dispose previous scope with the same pluginId to guarantee idempotent hot-reload
     this.scopes.get(pluginId)?.();
@@ -248,12 +381,230 @@ export class ShellPluginRegistry {
     this.scopes.get(pluginId)?.();
   }
 
+  hasPlugin(pluginId: string): boolean {
+    return this.scopes.has(pluginId);
+  }
+
   getSlots<TPayload = unknown>(slot: ShellSlotKind): ReadonlyArray<ShellSlotEntry<TPayload>> {
     const cached = this.slotCache.get(slot);
     if (cached) return cached as ReadonlyArray<ShellSlotEntry<TPayload>>;
     const list = Object.freeze([...(this.slots.get(slot) ?? [])]);
     this.slotCache.set(slot, list);
     return list as ReadonlyArray<ShellSlotEntry<TPayload>>;
+  }
+
+  /**
+   * Evaluates whether a registered slot entry is currently active under the loaded `ui-manifest`,
+   * profile (`minimal` vs `workspace`/`enterprise`), extension state, and capability flags.
+   */
+  isEntryEnabled(entry: ShellSlotEntry): boolean {
+    if (entry.alwaysEnabled) return true;
+    const navKey = entry.navKey?.trim();
+    if (navKey === "hub" || navKey === "settings") return true;
+
+    const cap = entry.requiredCapability ?? entry.capability;
+    if (cap) {
+      const capState = this.capabilitiesMap[cap];
+      if (capState === false) return false;
+      if (this.manifestLoaded && capState === undefined && !this.enabledExtensions.has(cap)) {
+        // Explicit capability requirement not satisfied when manifest is loaded
+        if (
+          cap === "refinery" ||
+          cap === "ext-refinery" ||
+          cap === "rag" ||
+          cap === "ext-rag-pgvector"
+        ) {
+          return false;
+        }
+      }
+    }
+
+    const candidates: string[] = [];
+    if (entry.extensionSlug) candidates.push(entry.extensionSlug);
+    if (entry.extensionAliases) candidates.push(...entry.extensionAliases);
+
+    if (candidates.length > 0) {
+      if (candidates.some((slug) => this.disabledExtensions.has(slug))) {
+        return false;
+      }
+    }
+
+    if (
+      (entry.slot === "nav.workspace" ||
+        entry.slot === "nav.operations" ||
+        entry.slot === "view.route") &&
+      navKey
+    ) {
+      // Remote manifest entries that explicitly contributed nav keys are visible if their extension isn't disabled
+      if (this.manifestNavKeys !== null) {
+        return this.manifestNavKeys.has(navKey);
+      }
+      // In `minimal` profile without explicit nav declarations, gate optional extensions strictly
+      if (this.manifestLoaded && this.profile === "minimal" && candidates.length > 0) {
+        const matchedExt = candidates.some((slug) => this.enabledExtensions.has(slug));
+        const matchedCap = Boolean(cap && this.capabilitiesMap[cap] === true);
+        return matchedExt || matchedCap;
+      }
+    }
+
+    if (
+      this.manifestLoaded &&
+      this.profile === "minimal" &&
+      candidates.length > 0 &&
+      this.manifestHasExtensionsList
+    ) {
+      return candidates.some((slug) => this.enabledExtensions.has(slug));
+    }
+
+    return true;
+  }
+
+  /**
+   * Returns deduplicated, capability-gated visible slots sorted by `order`.
+   * When both a builtin plugin and `manifest:remote` declare the same `navKey`,
+   * the builtin entry is kept (preserving its React icon/i18n/lazy loader) while merging remote order/meta overrides.
+   */
+  getVisibleSlots<TPayload = unknown>(
+    slot: ShellSlotKind,
+  ): ReadonlyArray<ShellSlotEntry<TPayload>> {
+    const cached = this.visibleSlotCache.get(slot);
+    if (cached) return cached as ReadonlyArray<ShellSlotEntry<TPayload>>;
+
+    const raw = this.slots.get(slot) ?? [];
+    const isNavOrView =
+      slot === "nav.workspace" || slot === "nav.operations" || slot === "view.route";
+
+    if (!isNavOrView) {
+      const visible = Object.freeze(raw.filter((entry) => this.isEntryEnabled(entry)));
+      this.visibleSlotCache.set(slot, visible);
+      return visible as ReadonlyArray<ShellSlotEntry<TPayload>>;
+    }
+
+    const byNavKey = new Map<string, ShellSlotEntry>();
+    const withoutNavKey: ShellSlotEntry[] = [];
+
+    for (const entry of raw) {
+      if (!this.isEntryEnabled(entry)) continue;
+      const nk = entry.navKey?.trim();
+      if (!nk) {
+        withoutNavKey.push(entry);
+        continue;
+      }
+      const existing = byNavKey.get(nk);
+      if (!existing) {
+        byNavKey.set(nk, entry);
+      } else if (existing.pluginId === "manifest:remote" && entry.pluginId !== "manifest:remote") {
+        // Prefer rich builtin/local entry while preserving remote metadata if needed
+        byNavKey.set(nk, {
+          ...entry,
+          order: entry.order,
+          title: entry.title ?? existing.title,
+          titleZh: entry.titleZh ?? existing.titleZh,
+          entryUrl: entry.entryUrl ?? existing.entryUrl,
+          meta: existing.meta ? { ...existing.meta, ...entry.meta } : entry.meta,
+        });
+      }
+    }
+
+    const merged = [...byNavKey.values(), ...withoutNavKey];
+    merged.sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
+    const frozen = Object.freeze(merged);
+    this.visibleSlotCache.set(slot, frozen);
+    return frozen as ReadonlyArray<ShellSlotEntry<TPayload>>;
+  }
+
+  getRouteEntry(navKey: string): ShellSlotEntry | undefined {
+    const visible = this.getVisibleSlots("view.route");
+    return visible.find((entry) => entry.navKey === navKey);
+  }
+
+  getAllRouteEntries(): ReadonlyArray<ShellSlotEntry> {
+    return this.getSlots("view.route");
+  }
+
+  resolveNavFromSlug(slug: string): NavKey | null {
+    const lower = slug.trim().toLowerCase();
+    if (!lower) return null;
+    for (const entry of this.getSlots("view.route")) {
+      if (entry.navKey && entry.navKey.toLowerCase() === lower) {
+        return entry.navKey as NavKey;
+      }
+      if (entry.routeSlugs?.some((s) => s.toLowerCase() === lower)) {
+        return (entry.navKey ?? entry.routeSlugs[0]) as NavKey;
+      }
+    }
+    return null;
+  }
+
+  getSlugForNav(navKey: NavKey): string {
+    for (const entry of this.getSlots("view.route")) {
+      if (entry.navKey === navKey && entry.routeSlugs && entry.routeSlugs.length > 0) {
+        return entry.routeSlugs[0];
+      }
+    }
+    return navKey === "dev_studio" ? "dev-studio" : navKey;
+  }
+
+  getHashFormatForNav(navKey: NavKey): "standard" | "spaces" | "tables" {
+    for (const entry of this.getSlots("view.route")) {
+      if (entry.navKey === navKey && entry.hashFormat) {
+        return entry.hashFormat;
+      }
+    }
+    if (navKey === "spaces") return "spaces";
+    if (navKey === "tables") return "tables";
+    return "standard";
+  }
+
+  resolveRouteForFdbUri(parsed: ParsedFdbUri, fallbackSpaceSlug?: string): HashRoute | null {
+    const query = Object.keys(parsed.params).length > 0 ? parsed.params : undefined;
+    const spaceSlug = parsed.spaceSlug || fallbackSpaceSlug;
+    const routes = this.getSlots("view.route");
+    if (routes.length === 0) return null;
+
+    // 1. Exact provider match first (supports custom third-party `ext:<slug>` providers)
+    const normalizedProvider = parsed.provider?.toLowerCase();
+    if (normalizedProvider) {
+      for (const entry of routes) {
+        if (
+          entry.navKey &&
+          entry.uriProviders?.some((p) => p.toLowerCase() === normalizedProvider)
+        ) {
+          const kindQuery = entry.uriKindQueryDefaults?.[parsed.kind];
+          const mergedQuery = kindQuery || query ? { ...query, ...kindQuery } : undefined;
+          return {
+            nav: entry.navKey as NavKey,
+            spaceSlug,
+            target:
+              parsed.kind === "space" || parsed.kind === "dashboard"
+                ? undefined
+                : parsed.target || undefined,
+            subTarget: parsed.subTarget,
+            query: mergedQuery,
+          };
+        }
+      }
+    }
+
+    // 2. Resource kind match across registered `view.route` slots
+    for (const entry of routes) {
+      if (entry.navKey && entry.uriKinds?.includes(parsed.kind)) {
+        const kindQuery = entry.uriKindQueryDefaults?.[parsed.kind];
+        const mergedQuery = kindQuery || query ? { ...query, ...kindQuery } : undefined;
+        return {
+          nav: entry.navKey as NavKey,
+          spaceSlug,
+          target:
+            parsed.kind === "space" || parsed.kind === "dashboard"
+              ? undefined
+              : parsed.target || undefined,
+          subTarget: parsed.subTarget,
+          query: mergedQuery,
+        };
+      }
+    }
+
+    return null;
   }
 
   getCapabilitiesSnapshot = (): ShellCapabilitiesSnapshot => {
@@ -275,34 +626,47 @@ export class ShellPluginRegistry {
 
     if (!manifest) {
       this.manifestLoaded = false;
+      this.profile = "";
+      this.enabledExtensions = new Set();
+      this.disabledExtensions = new Set();
+      this.manifestHasExtensionsList = false;
       this.manifestNavKeys = null;
       this.emit();
       return;
     }
 
     this.manifestLoaded = true;
-    this.profile = typeof manifest.profile === "string" ? manifest.profile.trim() : "";
+    this.profile =
+      typeof manifest.profile === "string" ? manifest.profile.trim().toLowerCase() : "";
     this.capabilitiesMap = {
       ...this.capabilitiesMap,
       ...normalizeCapabilities(manifest.capabilities),
     };
 
-    const nextExtensions = new Set<string>();
+    const nextEnabled = new Set<string>();
+    const nextDisabled = new Set<string>();
+    this.manifestHasExtensionsList = Array.isArray(manifest.extensions);
     if (Array.isArray(manifest.extensions)) {
       for (const ext of manifest.extensions) {
-        if (ext && typeof ext.slug === "string" && ext.enabled !== false) {
-          nextExtensions.add(ext.slug.trim());
-          if (Array.isArray(ext.capabilities)) {
-            for (const cap of ext.capabilities) {
-              if (typeof cap === "string" && cap.trim()) {
-                this.capabilitiesMap[cap.trim()] = true;
-              }
+        if (!ext || typeof ext.slug !== "string") continue;
+        const slug = ext.slug.trim();
+        if (!slug) continue;
+        if (ext.enabled === false) {
+          nextDisabled.add(slug);
+          continue;
+        }
+        nextEnabled.add(slug);
+        if (Array.isArray(ext.capabilities)) {
+          for (const cap of ext.capabilities) {
+            if (typeof cap === "string" && cap.trim()) {
+              this.capabilitiesMap[cap.trim()] = true;
             }
           }
         }
       }
     }
-    this.enabledExtensions = nextExtensions;
+    this.enabledExtensions = nextEnabled;
+    this.disabledExtensions = nextDisabled;
 
     const scope = this.createPluginContext("manifest:remote");
     this.manifestScope = scope;
@@ -316,12 +680,16 @@ export class ShellPluginRegistry {
     for (let i = 0; i < rawSlots.length; i++) {
       const s = rawSlots[i];
       if (!s || typeof s.slot !== "string" || !isShellSlotKind(s.slot)) continue;
+      const derivedNavKey =
+        typeof s.nav_key === "string" && s.nav_key.trim()
+          ? s.nav_key.trim()
+          : s.slot === "nav.workspace" || s.slot === "nav.operations"
+            ? s.id?.trim()
+            : undefined;
       if (s.slot === "nav.workspace" || s.slot === "nav.operations") {
         hasNavDeclaration = true;
-        if (typeof s.nav_key === "string" && s.nav_key.trim()) {
-          navKeys.add(s.nav_key.trim());
-        } else if (typeof s.id === "string" && s.id.trim()) {
-          navKeys.add(s.id.trim());
+        if (derivedNavKey) {
+          navKeys.add(derivedNavKey);
         }
       }
       scope.registerSlot({
@@ -331,8 +699,10 @@ export class ShellPluginRegistry {
         title: s.title,
         titleZh: s.title_zh,
         icon: s.icon,
-        navKey: s.nav_key,
+        navKey: derivedNavKey,
+        extensionSlug: s.extension,
         capability: s.capability,
+        requiredCapability: s.capability,
         renderTier: s.render_tier,
         entryUrl: s.entry_url,
         meta: s.meta,
@@ -352,6 +722,7 @@ export class ShellPluginRegistry {
   private buildCapabilitiesSnapshot(): ShellCapabilitiesSnapshot {
     const caps = Object.freeze({ ...this.capabilitiesMap });
     const exts = new Set(this.enabledExtensions);
+    const disabledExts = new Set(this.disabledExtensions);
 
     const explicitRefineryCap =
       caps["ext-refinery"] ??
@@ -397,10 +768,6 @@ export class ShellPluginRegistry {
     const hasRefineryExt = exts.has("ext-refinery") || exts.has("refinery");
     const hasRagExt = exts.has("ext-rag-pgvector") || exts.has("rag-pgvector");
 
-    // Strict zero-coupling rule:
-    // - When ui-manifest is loaded, Refinery / RAG are ONLY enabled if explicitly declared by extension/capability/slot.
-    // - When ui-manifest is absent (legacy pre-v2 backend returning 404), default to false if explicitly disabled,
-    //   or true only if legacy capabilities endpoint did not disable it.
     let refineryEnabled: boolean;
     let ragChunksEnabled: boolean;
 
@@ -413,11 +780,37 @@ export class ShellPluginRegistry {
       ragChunksEnabled = explicitRagCap !== undefined ? explicitRagCap : hasRagExt || hasRagSlot;
     }
 
-    const navKeys = this.manifestNavKeys;
+    const isExtensionEnabled = (slug: string, aliases?: ReadonlyArray<string>): boolean => {
+      const candidates = aliases ? [slug, ...aliases] : [slug];
+      if (candidates.some((s) => disabledExts.has(s))) return false;
+      if (!this.manifestLoaded) return true;
+      if (this.profile === "minimal" && this.manifestHasExtensionsList) {
+        return candidates.some((s) => exts.has(s));
+      }
+      return true;
+    };
+
     const isNavEnabled = (navKey: string): boolean => {
       if (navKey === "hub" || navKey === "settings") return true;
-      if (!navKeys) return true;
-      return navKeys.has(navKey);
+      // Check registered view.route or nav.* slots if present
+      const routeSlot = (this.slots.get("view.route") ?? []).find((e) => e.navKey === navKey);
+      if (routeSlot) {
+        return this.isEntryEnabled(routeSlot);
+      }
+      const navSlot = [
+        ...(this.slots.get("nav.workspace") ?? []),
+        ...(this.slots.get("nav.operations") ?? []),
+      ].find((e) => e.navKey === navKey);
+      if (navSlot) {
+        return this.isEntryEnabled(navSlot);
+      }
+      if (this.manifestNavKeys !== null) {
+        return this.manifestNavKeys.has(navKey);
+      }
+      if (this.manifestLoaded && this.profile === "minimal" && this.manifestHasExtensionsList) {
+        return exts.has(navKey) || exts.has(`mod-${navKey}`) || exts.has(`ext-${navKey}`);
+      }
+      return true;
     };
 
     return Object.freeze({
@@ -425,9 +818,11 @@ export class ShellPluginRegistry {
       profile: this.profile,
       capabilities: caps,
       enabledExtensions: exts,
+      disabledExtensions: disabledExts,
       refineryEnabled,
       ragChunksEnabled,
       isNavEnabled,
+      isExtensionEnabled,
     });
   }
 
@@ -442,6 +837,8 @@ export class ShellPluginRegistry {
     this.profile = "";
     this.capabilitiesMap = {};
     this.enabledExtensions = new Set();
+    this.disabledExtensions = new Set();
+    this.manifestHasExtensionsList = false;
     this.manifestNavKeys = null;
     this.drawerTarget = null;
     this.emit();
@@ -458,6 +855,16 @@ export function useShellSlots<TPayload = unknown>(
     shellPluginRegistry.subscribe,
     () => shellPluginRegistry.getSlots<TPayload>(slot),
     () => shellPluginRegistry.getSlots<TPayload>(slot),
+  );
+}
+
+export function useVisibleShellSlots<TPayload = unknown>(
+  slot: ShellSlotKind,
+): ReadonlyArray<ShellSlotEntry<TPayload>> {
+  return useSyncExternalStore(
+    shellPluginRegistry.subscribe,
+    () => shellPluginRegistry.getVisibleSlots<TPayload>(slot),
+    () => shellPluginRegistry.getVisibleSlots<TPayload>(slot),
   );
 }
 

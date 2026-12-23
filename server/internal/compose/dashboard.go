@@ -8,6 +8,7 @@ import (
 
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
 	coreops "github.com/realchendahuang/fdbase/server/internal/core/ops"
+	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
 	platformjobs "github.com/realchendahuang/fdbase/server/internal/platform/jobs"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 )
@@ -20,6 +21,8 @@ type DashboardService struct {
 	DualLedger *coreops.DualLedgerService
 	Jobs       *platformjobs.WorkerPool
 	Backups    *coreops.BackupManager
+	Container  *extruntime.Container
+	Metrics    *extruntime.DashboardMetricRegistry
 }
 
 // DashboardOverview bundles the executive dashboard payload.
@@ -91,7 +94,20 @@ func (s *DashboardService) CollectGovernanceHealth(ctx context.Context, orgID st
 			gov.DeadLetterJobs = snap.Total.Discarded
 		}
 	}
-	if s.DualLedger != nil {
+	// Prefer registry-driven module metrics (e.g. failed_workflow_runs_24h from ext-workflows)
+	// and fall back gracefully to DualLedger when no metric provider is registered.
+	metricReg := s.Metrics
+	if metricReg == nil && s.Container != nil {
+		metricReg = s.Container.Metrics()
+	}
+	if metricReg != nil && len(metricReg.Names()) > 0 {
+		collected := metricReg.Collect(ctx, orgID, "")
+		if v, ok := metricInt64(collected.Flat["failed_workflow_runs_24h"]); ok {
+			gov.FailedWorkflowRuns24h = v
+		} else if s.DualLedger != nil {
+			gov.FailedWorkflowRuns24h = s.DualLedger.CountFailedWorkflowRuns24h(ctx, orgID)
+		}
+	} else if s.DualLedger != nil {
 		gov.FailedWorkflowRuns24h = s.DualLedger.CountFailedWorkflowRuns24h(ctx, orgID)
 	}
 	if s.Backups != nil {
@@ -204,4 +220,17 @@ func (s *DashboardService) ListAuditEvents(ctx context.Context, orgID, spaceSlug
 		items = []coreops.AuditEventRecord{}
 	}
 	return items, total, nil
+}
+
+func metricInt64(v any) (int64, bool) {
+	switch n := v.(type) {
+	case int64:
+		return n, true
+	case int:
+		return int64(n), true
+	case float64:
+		return int64(n), true
+	default:
+		return 0, false
+	}
 }

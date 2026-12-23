@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -25,6 +26,10 @@ import (
 type Service struct {
 	pool *pgxpool.Pool
 	bus  drivers.EventBus
+
+	chunkMu       sync.RWMutex
+	chunkIndex    db.ChunkIndexStore
+	chunkIndexSet bool
 }
 
 // NewService constructs a mod-projects Service backed by PG17 and an optional CloudEvents bus.
@@ -33,6 +38,31 @@ func NewService(pool *pgxpool.Pool, bus drivers.EventBus) *Service {
 		pool: pool,
 		bus:  bus,
 	}
+}
+
+// SetChunkIndex attaches (or detaches when nil) an optional ChunkIndexStore backend.
+func (s *Service) SetChunkIndex(store db.ChunkIndexStore) {
+	if s == nil {
+		return
+	}
+	s.chunkMu.Lock()
+	s.chunkIndex = store
+	s.chunkIndexSet = true
+	s.chunkMu.Unlock()
+}
+
+func (s *Service) resolveChunkIndex() db.ChunkIndexStore {
+	if s == nil {
+		return nil
+	}
+	s.chunkMu.RLock()
+	ci := s.chunkIndex
+	set := s.chunkIndexSet
+	s.chunkMu.RUnlock()
+	if set {
+		return ci
+	}
+	return db.OpenChunkIndex(s.pool)
 }
 
 type resolvedSpace struct {

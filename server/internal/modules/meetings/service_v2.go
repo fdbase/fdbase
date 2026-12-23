@@ -99,7 +99,7 @@ func (s *Service) UpdateMeeting(ctx context.Context, id string, in UpdateMeeting
 	return updated, nil
 }
 
-// DeleteMeeting deletes a meeting, its polymorphic document_chunks, and soft-deletes stored raw audio/attachments.
+// DeleteMeeting deletes a meeting, purges optional RAG index entries, and soft-deletes stored raw audio/attachments.
 func (s *Service) DeleteMeeting(ctx context.Context, id string) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -124,11 +124,10 @@ func (s *Service) DeleteMeeting(ctx context.Context, id string) error {
 		}
 	}
 
-	if _, err := s.pool.Exec(ctx, `
-		DELETE FROM document_chunks
-		WHERE space_id = $1::uuid AND source_provider = $2 AND source_uri = $3
-	`, m.SpaceID, SourceProvider, m.SourceURI); err != nil {
-		return fmt.Errorf("meetings: delete document_chunks: %w", err)
+	if ci := s.resolveChunkIndex(); ci != nil {
+		if _, err := ci.DeleteByURIs(ctx, m.SpaceID, SourceProvider, []string{m.SourceURI}); err != nil {
+			return fmt.Errorf("meetings: delete indexed chunks: %w", err)
+		}
 	}
 
 	tag, err := s.pool.Exec(ctx, `DELETE FROM meetings WHERE id = $1::uuid`, m.ID)

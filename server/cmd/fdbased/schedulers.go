@@ -25,6 +25,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
 	"github.com/realchendahuang/fdbase/server/internal/core/kb"
 	"github.com/realchendahuang/fdbase/server/internal/core/tables"
+	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
 	"github.com/realchendahuang/fdbase/server/internal/modules/agentrooms"
 	"github.com/realchendahuang/fdbase/server/internal/modules/devstudio"
 	"github.com/realchendahuang/fdbase/server/internal/modules/meetings"
@@ -1021,13 +1022,8 @@ type BackgroundSupervisorDeps struct {
 	Logger *slog.Logger
 }
 
-// StartBackgroundSupervisor launches graceful, cancellable, panic-recovered periodic tickers for:
-//  1. Workflows due schedule claim & trigger (`ProcessDueSchedules`) + digest flush (`FlushDigests`)
-//  2. Approvals expiration sweep (`ExpirePending`)
-//  3. Meetings retention raw purge (`PurgeExpiredRaw`)
-//  4. DevStudio expired compute node lease reaper (`ReapExpiredNodes`)
-//
-// Call the returned stop function during server shutdown to cancel all loops and wait cleanly.
+// StartBackgroundSupervisor launches graceful, cancellable, panic-recovered periodic tickers
+// backed by Cordis runtime.SchedulerRegistry (guaranteed zero goroutine leak on stop).
 func StartBackgroundSupervisor(ctx context.Context, deps BackgroundSupervisorDeps) func() {
 	logger := deps.Logger
 	if logger == nil {
@@ -1055,48 +1051,22 @@ func StartBackgroundSupervisor(ctx context.Context, deps BackgroundSupervisorDep
 		reapInterval = 30 * time.Second
 	}
 
-	supCtx, cancel := context.WithCancel(ctx)
-	var wg sync.WaitGroup
-
-	spawnLoop := func(name string, interval time.Duration, tickTimeout time.Duration, fn func(context.Context)) {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			ticker := time.NewTicker(interval)
-			defer ticker.Stop()
-
-			runSafe := func() {
-				defer func() {
-					if r := recover(); r != nil {
-						logger.Error("background supervisor panic recovered", "job", name, "panic", r)
-					}
-				}()
-				tCtx, tCancel := context.WithTimeout(supCtx, tickTimeout)
-				defer tCancel()
-				fn(tCtx)
-			}
-
-			for {
-				select {
-				case <-supCtx.Done():
-					return
-				case <-ticker.C:
-					runSafe()
-				}
-			}
-		}()
-	}
+	reg := extruntime.NewSchedulerRegistry()
 
 	if deps.Workflows != nil {
 		wfSvc := deps.Workflows
-		spawnLoop("workflows.schedules", schedInterval, 45*time.Second, func(tCtx context.Context) {
+		_, _ = reg.Register(ctx, "mod-workflows", extruntime.ScheduledJobSpec{
+			Name: "workflows.schedules", Interval: schedInterval, TickTimeout: 45 * time.Second, Logger: logger,
+		}, func(tCtx context.Context) {
 			if n, err := wfSvc.ProcessDueSchedules(tCtx, time.Now().UTC(), 20); err != nil {
 				logger.Warn("workflows schedule sweep failed", "error", err)
 			} else if n > 0 {
 				logger.Info("workflows schedule sweep triggered runs", "count", n)
 			}
 		})
-		spawnLoop("workflows.digests", digestInterval, 20*time.Second, func(tCtx context.Context) {
+		_, _ = reg.Register(ctx, "mod-workflows", extruntime.ScheduledJobSpec{
+			Name: "workflows.digests", Interval: digestInterval, TickTimeout: 20 * time.Second, Logger: logger,
+		}, func(tCtx context.Context) {
 			if cards, err := wfSvc.FlushDigests(tCtx, true); err != nil {
 				logger.Warn("workflows digest flush failed", "error", err)
 			} else if len(cards) > 0 {
@@ -1107,7 +1077,9 @@ func StartBackgroundSupervisor(ctx context.Context, deps BackgroundSupervisorDep
 
 	if deps.Approvals != nil {
 		approvalSvc := deps.Approvals
-		spawnLoop("approvals.expire", approvalInterval, 20*time.Second, func(tCtx context.Context) {
+		_, _ = reg.Register(ctx, "core-approvals", extruntime.ScheduledJobSpec{
+			Name: "approvals.expire", Interval: approvalInterval, TickTimeout: 20 * time.Second, Logger: logger,
+		}, func(tCtx context.Context) {
 			if n, err := approvalSvc.ExpirePending(tCtx); err != nil {
 				logger.Warn("approvals expire sweep failed", "error", err)
 			} else if n > 0 {
@@ -1118,7 +1090,9 @@ func StartBackgroundSupervisor(ctx context.Context, deps BackgroundSupervisorDep
 
 	if deps.Meetings != nil {
 		meetingsSvc := deps.Meetings
-		spawnLoop("meetings.purge_raw", meetingInterval, 60*time.Second, func(tCtx context.Context) {
+		_, _ = reg.Register(ctx, "mod-meetings", extruntime.ScheduledJobSpec{
+			Name: "meetings.purge_raw", Interval: meetingInterval, TickTimeout: 60 * time.Second, Logger: logger,
+		}, func(tCtx context.Context) {
 			if res, err := meetingsSvc.PurgeExpiredRaw(tCtx, time.Now().UTC()); err != nil {
 				logger.Warn("meetings raw retention purge failed", "error", err)
 			} else if res != nil && res.PurgedCount > 0 {
@@ -1129,7 +1103,9 @@ func StartBackgroundSupervisor(ctx context.Context, deps BackgroundSupervisorDep
 
 	if deps.DevStudio != nil {
 		devSvc := deps.DevStudio
-		spawnLoop("devstudio.reap_nodes", reapInterval, 20*time.Second, func(tCtx context.Context) {
+		_, _ = reg.Register(ctx, "mod-dev-studio", extruntime.ScheduledJobSpec{
+			Name: "devstudio.reap_nodes", Interval: reapInterval, TickTimeout: 20 * time.Second, Logger: logger,
+		}, func(tCtx context.Context) {
 			if n, err := devSvc.ReapExpiredNodes(tCtx); err != nil {
 				logger.Warn("devstudio compute node reap failed", "error", err)
 			} else if n > 0 {
@@ -1141,8 +1117,7 @@ func StartBackgroundSupervisor(ctx context.Context, deps BackgroundSupervisorDep
 	var stopOnce sync.Once
 	return func() {
 		stopOnce.Do(func() {
-			cancel()
-			wg.Wait()
+			reg.StopAll()
 		})
 	}
 }

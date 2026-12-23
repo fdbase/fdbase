@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/realchendahuang/fdbase/server/internal/compose/providers"
 	"github.com/realchendahuang/fdbase/server/internal/config"
 	"github.com/realchendahuang/fdbase/server/internal/core/approvals"
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
@@ -28,15 +29,13 @@ import (
 )
 
 const (
-	MCPProtocolVersion  = "2025-03-26"
-	MCPSessionHeader    = "Mcp-Session-Id"
-	maxMCPRequestBytes  = 4 << 20 // 4 MiB
-	maxMCPTableLimit    = 100
-	defaultMCPListLimit = 25
-	defaultOrgID        = "00000000-0000-0000-0000-000000000001"
+	MCPProtocolVersion = "2025-03-26"
+	MCPSessionHeader   = "Mcp-Session-Id"
+	maxMCPRequestBytes = 4 << 20 // 4 MiB
+	defaultOrgID       = "00000000-0000-0000-0000-000000000001"
 )
 
-// MCPToolDef describes a built-in MCP tool for catalog metadata.
+// MCPToolDef describes an MCP tool for `/api/v1/mcp/catalog` metadata.
 type MCPToolDef struct {
 	Name        string         `json:"name"`
 	Description string         `json:"description"`
@@ -75,17 +74,19 @@ type mcpRuntimeState struct {
 	unsubToolsChanged extsdk.Disposer
 }
 
-// MCPService orchestrates FDBase's built-in singleton MCP Streamable HTTP Server powered by
-// the official `github.com/modelcontextprotocol/go-sdk/mcp` SDK and Cordis O(1) ToolRegistry.
+// MCPService is a thin Streamable HTTP MCP adapter directly projecting Cordis's unified
+// O(1) runtime.ToolRegistry (single source of truth for both Agent and MCP tools).
 type MCPService struct {
-	Auth           *auth.Service
-	Store          storage.Store
-	Gateway        *gateway.Store
-	KBSearch       *kb.SearchService
-	Tables         *tables.Store
-	Approvals      *approvals.Service
-	RunnerRegistry *conversations.RunnerRegistry
-	ToolRegistry   *extruntime.ToolRegistry
+	Auth             *auth.Service
+	Store            storage.Store
+	Gateway          *gateway.Store
+	KBSearch         *kb.SearchService
+	Tables           *tables.Store
+	Approvals        *approvals.Service
+	RunnerRegistry   *conversations.RunnerRegistry
+	ToolRegistry     *extruntime.ToolRegistry
+	ResolverRegistry *extruntime.ResolverRegistry
+	Container        *extruntime.Container
 
 	state *mcpRuntimeState
 }
@@ -116,8 +117,6 @@ func (s *MCPService) Close() {
 func (s *MCPService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.initHandlers()
 
-	// Ensure Accept and Content-Type headers are normalized so minimal JSON-RPC HTTP clients
-	// interoperate seamlessly with go-sdk's strict header validation.
 	needAccept := func() bool {
 		accept := strings.TrimSpace(r.Header.Get("Accept"))
 		return accept == "" || accept == "*/*" || !strings.Contains(accept, "application/json") || !strings.Contains(accept, "text/event-stream")
@@ -152,8 +151,6 @@ func (s *MCPService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 
 	case http.MethodPost:
-		// Peek body to determine whether this is a stateful session request (`initialize` or
-		// carries `Mcp-Session-Id`) or a one-shot stateless JSON-RPC call.
 		if strings.TrimSpace(r.Header.Get(MCPSessionHeader)) != "" {
 			s.state.statefulHandler.ServeHTTP(w, r)
 			return
@@ -188,7 +185,14 @@ func (s *MCPService) initHandlers() {
 	}
 	s.state.initOnce.Do(func() {
 		if s.ToolRegistry == nil {
-			s.ToolRegistry = extruntime.NewToolRegistry()
+			if s.Container != nil {
+				s.ToolRegistry = s.Container.Tools()
+			} else {
+				s.ToolRegistry = extruntime.NewToolRegistry()
+			}
+		}
+		if s.ResolverRegistry == nil && s.Container != nil {
+			s.ResolverRegistry = s.Container.Resolvers()
 		}
 		s.state.syncedToolNames = make(map[string]struct{})
 		s.state.sdkServer = s.buildSingletonSDKServer()
@@ -210,75 +214,6 @@ func (s *MCPService) initHandlers() {
 	})
 }
 
-func isMCPInitializePayload(raw []byte) bool {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
-		return false
-	}
-	var single struct {
-		Method string `json:"method"`
-	}
-	if json.Unmarshal(trimmed, &single) == nil && single.Method == "initialize" {
-		return true
-	}
-	return false
-}
-
-type statusOverrideWriter struct {
-	http.ResponseWriter
-	wroteHeader bool
-}
-
-func (w *statusOverrideWriter) WriteHeader(code int) {
-	if w.wroteHeader {
-		return
-	}
-	w.wroteHeader = true
-	if code == http.StatusOK || code == http.StatusNotFound {
-		w.ResponseWriter.WriteHeader(http.StatusNoContent)
-		return
-	}
-	w.ResponseWriter.WriteHeader(code)
-}
-
-func serveMCPKeepaliveSSE(w http.ResponseWriter, r *http.Request) {
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
-		return
-	}
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("X-Accel-Buffering", "no")
-	w.WriteHeader(http.StatusOK)
-	_, _ = fmt.Fprint(w, ": mcp stream ready\n\n")
-	flusher.Flush()
-
-	ticker := time.NewTicker(25 * time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-r.Context().Done():
-			return
-		case <-ticker.C:
-			if _, err := fmt.Fprint(w, ": keepalive\n\n"); err != nil {
-				return
-			}
-			flusher.Flush()
-		}
-	}
-}
-
-func writeMCPJSONRPCError(w http.ResponseWriter, status int, id json.RawMessage, code int, msg string) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"jsonrpc": "2.0",
-		"id":      id,
-		"error":   map[string]any{"code": code, "message": msg},
-	})
-}
-
 func (s *MCPService) buildSingletonSDKServer() *mcp.Server {
 	srv := mcp.NewServer(
 		&mcp.Implementation{
@@ -296,19 +231,23 @@ func (s *MCPService) buildSingletonSDKServer() *mcp.Server {
 		},
 	)
 
-	// Register all 8 built-in fdbase_* MCP tools into the unified O(1) ToolRegistry.
-	s.registerBuiltinToolsInRegistry()
+	// Ensure the 8 built-in `fdbase_*` tools are registered in the unified ToolRegistry (idempotent).
+	providers.RegisterMCPBuiltinTools(s.ToolRegistry, providers.MCPBuiltinDeps{
+		Auth:           s.Auth,
+		Store:          s.Store,
+		Gateway:        s.Gateway,
+		KBSearch:       s.KBSearch,
+		Tables:         s.Tables,
+		Approvals:      s.Approvals,
+		RunnerRegistry: s.RunnerRegistry,
+	})
 
-	// Sync initial ToolRegistry snapshot onto the singleton MCP server.
+	// Initial projection + live reactive sync for notifications/tools/list_changed.
 	s.syncToolsToServer(srv, s.ToolRegistry.List())
-
-	// Subscribe to dynamic ToolRegistry changes so adding/removing plugin tools updates
-	// the singleton MCP Server and pushes notifications/tools/list_changed to active sessions.
 	s.state.unsubToolsChanged = s.ToolRegistry.OnToolsChanged(func(_ uint64, specs []extsdk.ToolSpec) {
 		s.syncToolsToServer(srv, specs)
 	})
 
-	// Register URI template for arbitrary authorized fdb:// resource reads.
 	srv.AddResourceTemplate(&mcp.ResourceTemplate{
 		URITemplate: "fdb://{space}/{kind}/{id}",
 		Name:        "fdbase-resource",
@@ -321,10 +260,6 @@ func (s *MCPService) buildSingletonSDKServer() *mcp.Server {
 		return s.readResource(ctx, strings.TrimSpace(req.Params.URI))
 	})
 
-	// Dynamic per-request middleware:
-	// - resources/list: resolves authorized resources lazily ONLY on resources/list (zero DB scan on tool calls)
-	// - resources/read: resolves any fdb:// URI under caller RBAC
-	// - tools/list: filters visible tools in real time against the caller Principal's scopes
 	srv.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 			switch method {
@@ -375,41 +310,6 @@ func (s *MCPService) buildSingletonSDKServer() *mcp.Server {
 	return srv
 }
 
-func (s *MCPService) registerBuiltinToolsInRegistry() {
-	if s.ToolRegistry == nil {
-		return
-	}
-	for _, def := range MCPToolDefinitions() {
-		if _, exists := s.ToolRegistry.Lookup(def.Name); exists {
-			continue
-		}
-		toolName := def.Name
-		spec := extsdk.ToolSpec{
-			Name:        def.Name,
-			Description: def.Description,
-			PluginSlug:  "fdbase-mcp-builtin",
-			RiskLevel:   extsdk.RiskL0,
-			ReadOnly:    def.Name != "fdbase_propose_table_upsert",
-			InputSchema: def.InputSchema,
-		}
-		_, _ = s.ToolRegistry.Register(spec.PluginSlug, spec, func(ctx context.Context, req extsdk.ToolInvocation) (*extsdk.ToolResult, error) {
-			res := s.executeTool(ctx, toolName, req.Arguments)
-			out := &extsdk.ToolResult{
-				IsError: res.IsError,
-			}
-			if len(res.Content) > 0 {
-				if tc, ok := res.Content[0].(*mcp.TextContent); ok {
-					out.Content = tc.Text
-				}
-			}
-			if res.StructuredContent != nil {
-				out.Data, _ = json.Marshal(res.StructuredContent)
-			}
-			return out, nil
-		})
-	}
-}
-
 func (s *MCPService) syncToolsToServer(srv *mcp.Server, specs []extsdk.ToolSpec) {
 	if srv == nil || s.state == nil {
 		return
@@ -419,10 +319,9 @@ func (s *MCPService) syncToolsToServer(srv *mcp.Server, specs []extsdk.ToolSpec)
 
 	desired := make(map[string]extsdk.ToolSpec, len(specs))
 	for _, sp := range specs {
-		if sp.Name == "" {
-			continue
+		if sp.Name != "" {
+			desired[sp.Name] = sp
 		}
-		desired[sp.Name] = sp
 	}
 
 	var toRemove []string
@@ -460,18 +359,9 @@ func (s *MCPService) syncToolsToServer(srv *mcp.Server, specs []extsdk.ToolSpec)
 	}
 }
 
+// dispatchRegisteredTool executes EVERY MCP tool (built-in and plugin) through the single
+// lock-free O(1) runtime.ToolRegistry dispatch path with RBAC scope enforcement.
 func (s *MCPService) dispatchRegisteredTool(ctx context.Context, name string, rawArgs json.RawMessage) *mcp.CallToolResult {
-	// Fast path for the 8 built-in fdbase_* tools preserves exact StructuredContent + JSON shape.
-	if strings.HasPrefix(name, "fdbase_") {
-		if s.ToolRegistry != nil {
-			if spec, ok := s.ToolRegistry.Lookup(name); ok && len(spec.RequiredScopes) > 0 {
-				if !extsdkPrincipalFromContext(ctx, s.Auth).HasAllScopes(spec.RequiredScopes) {
-					return mcpSDKErrorResult(extruntime.ErrToolForbidden)
-				}
-			}
-		}
-		return s.executeTool(ctx, name, rawArgs)
-	}
 	if s.ToolRegistry == nil {
 		return mcpSDKErrorResult(fmt.Errorf("unknown tool: %s", name))
 	}
@@ -510,108 +400,49 @@ func (s *MCPService) dispatchRegisteredTool(ctx context.Context, name string, ra
 	}
 }
 
-// MCPToolDefinitions returns the canonical metadata for all built-in FDBase MCP tools.
+// MCPToolDefinitions returns the canonical metadata for all 8 built-in FDBase MCP tools.
 func MCPToolDefinitions() []MCPToolDef {
-	return []MCPToolDef{
-		{
-			Name:        "fdbase_list_spaces",
-			Description: "List spaces the caller is authorized to read.",
-			InputSchema: map[string]any{
-				"type":       "object",
-				"properties": map[string]any{},
-			},
-		},
-		{
-			Name:        "fdbase_search",
-			Description: "Permission-first search across authorized FDBase spaces and indexed knowledge chunks.",
-			InputSchema: map[string]any{
-				"type":     "object",
-				"required": []string{"query"},
-				"properties": map[string]any{
-					"query": map[string]any{"type": "string", "description": "Search query string"},
-					"space": map[string]any{"type": "string", "description": "Optional space slug filter"},
-					"limit": map[string]any{"type": "integer", "description": "Maximum results (default 10, max 50)"},
-				},
-			},
-		},
-		{
-			Name:        "fdbase_list_tables",
-			Description: "List multi-dimensional tables inside an authorized space.",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"space": map[string]any{"type": "string", "description": "Optional space slug"},
-				},
-			},
-		},
-		{
-			Name:        "fdbase_query_table",
-			Description: "Query table records under caller RBAC. Columns marked sensitive=true are physically omitted when the caller lacks sensitive access, and filtering on sensitive columns is rejected.",
-			InputSchema: map[string]any{
-				"type":     "object",
-				"required": []string{"table_id"},
-				"properties": map[string]any{
-					"table_id": map[string]any{"type": "string", "description": "Table UUID"},
-					"filter":   map[string]any{"type": "object", "description": "Optional exact-match field filter map"},
-					"limit":    map[string]any{"type": "integer", "description": "Maximum records (default 25, max 100)"},
-					"cursor":   map[string]any{"type": "string", "description": "Optional pagination cursor"},
-				},
-			},
-		},
-		{
-			Name:        "fdbase_propose_table_upsert",
-			Description: "Stage table row upserts for human-in-the-loop approval instead of mutating live records. Immediately returns status=pending_approval, approval_id, and action=suspend_turn so the agent can release compute resources.",
-			InputSchema: map[string]any{
-				"type":     "object",
-				"required": []string{"table_id", "rows"},
-				"properties": map[string]any{
-					"table_id": map[string]any{"type": "string", "description": "Target table UUID"},
-					"summary":  map[string]any{"type": "string", "description": "Human-readable change summary"},
-					"rows":     map[string]any{"type": "array", "items": map[string]any{"type": "object"}, "description": "Staged upsert row operations"},
-				},
-			},
-		},
-		{
-			Name:        "fdbase_read_resource",
-			Description: "Parse and resolve a canonical fdb:// resource URI under caller permissions.",
-			InputSchema: map[string]any{
-				"type":     "object",
-				"required": []string{"uri"},
-				"properties": map[string]any{
-					"uri": map[string]any{"type": "string", "description": "Canonical fdb:// URI"},
-				},
-			},
-		},
-		{
-			Name:        "fdbase_get_approval",
-			Description: "Check the current status and decision of a HITL approval request.",
-			InputSchema: map[string]any{
-				"type":     "object",
-				"required": []string{"approval_id"},
-				"properties": map[string]any{
-					"approval_id": map[string]any{"type": "string", "description": "Approval request UUID"},
-				},
-			},
-		},
-		{
-			Name:        "fdbase_list_runtimes",
-			Description: "List available execution runtimes and space local_only eligibility.",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"space": map[string]any{"type": "string", "description": "Optional space slug"},
-				},
-			},
-		},
+	specs := providers.MCPBuiltinSpecs()
+	out := make([]MCPToolDef, len(specs))
+	for i, sp := range specs {
+		out[i] = MCPToolDef{
+			Name:        sp.Name,
+			Description: sp.Description,
+			InputSchema: sp.InputSchema,
+		}
 	}
+	return out
 }
 
-// BuildCatalog constructs the `/api/v1/mcp/catalog` discovery response.
+// BuildCatalog constructs the `/api/v1/mcp/catalog` discovery response directly projected from ToolRegistry.
 func (s *MCPService) BuildCatalog(ctx context.Context, origin string) MCPCatalog {
+	s.initHandlers()
 	if strings.TrimSpace(origin) == "" {
 		origin = "http://localhost:8080"
 	}
 	endpointURL := strings.TrimRight(origin, "/") + "/api/v1/mcp"
+
+	principal := extsdkPrincipalFromContext(ctx, s.Auth)
+	var toolDefs []MCPToolDef
+	if s.ToolRegistry != nil {
+		specs := s.ToolRegistry.ListForPrincipal(principal)
+		toolDefs = make([]MCPToolDef, 0, len(specs))
+		for _, sp := range specs {
+			schema := sp.InputSchema
+			if len(schema) == 0 {
+				schema = map[string]any{"type": "object", "properties": map[string]any{}}
+			}
+			toolDefs = append(toolDefs, MCPToolDef{
+				Name:        sp.Name,
+				Description: sp.Description,
+				InputSchema: schema,
+			})
+		}
+	}
+	if len(toolDefs) == 0 {
+		toolDefs = MCPToolDefinitions()
+	}
+
 	return MCPCatalog{
 		ServerName:      "fdbase-mcp",
 		ServerVersion:   config.Version,
@@ -620,7 +451,7 @@ func (s *MCPService) BuildCatalog(ctx context.Context, origin string) MCPCatalog
 		EndpointPath:    "/api/v1/mcp",
 		EndpointURL:     endpointURL,
 		Capabilities:    []string{"tools", "resources"},
-		Tools:           MCPToolDefinitions(),
+		Tools:           toolDefs,
 		Resources:       s.ListResources(ctx),
 		ClientConfig: map[string]any{
 			"mcpServers": map[string]any{
@@ -636,365 +467,7 @@ func (s *MCPService) BuildCatalog(ctx context.Context, origin string) MCPCatalog
 	}
 }
 
-func (s *MCPService) executeTool(ctx context.Context, name string, rawArgs json.RawMessage) *mcp.CallToolResult {
-	switch name {
-	case "fdbase_list_spaces":
-		spaces, err := listAccessibleSpacesCompose(ctx, s.Auth, s.Store, auth.PermRead)
-		if err != nil {
-			return mcpSDKErrorResult(err)
-		}
-		return mcpSDKJSONResult(map[string]any{"items": spaces})
-
-	case "fdbase_search":
-		var args struct {
-			Query string `json:"query"`
-			Space string `json:"space"`
-			Limit int    `json:"limit"`
-		}
-		if err := decodeMCPArgs(rawArgs, &args); err != nil {
-			return mcpSDKErrorResult(err)
-		}
-		args.Query = strings.TrimSpace(args.Query)
-		if args.Query == "" {
-			return mcpSDKErrorResult(errors.New("query is required"))
-		}
-		limit := args.Limit
-		if limit <= 0 {
-			limit = 10
-		}
-		if limit > 50 {
-			limit = 50
-		}
-		if s.KBSearch == nil {
-			return mcpSDKJSONResult(map[string]any{"items": []any{}, "note": "kb search unavailable"})
-		}
-		var allowedIDs []string
-		if slug := strings.TrimSpace(args.Space); slug != "" {
-			if s.Store == nil {
-				return mcpSDKErrorResult(errors.New("space store unavailable"))
-			}
-			sp, err := s.Store.GetSpaceBySlug(ctx, slug)
-			if err != nil {
-				return mcpSDKErrorResult(err)
-			}
-			if err := checkSpacePermCompose(ctx, s.Auth, sp.ID, auth.PermRead); err != nil {
-				return mcpSDKErrorResult(err)
-			}
-			allowedIDs = []string{sp.ID}
-		} else {
-			spList, err := listAccessibleSpacesCompose(ctx, s.Auth, s.Store, auth.PermRead)
-			if err != nil {
-				return mcpSDKErrorResult(err)
-			}
-			for _, sp := range spList {
-				allowedIDs = append(allowedIDs, sp.ID)
-			}
-		}
-		if len(allowedIDs) == 0 {
-			return mcpSDKJSONResult(map[string]any{"items": []any{}})
-		}
-		res, err := s.KBSearch.Search(ctx, kb.SearchInput{
-			AllowedSpaceIDs: allowedIDs,
-			Query:           args.Query,
-			TopK:            limit,
-		})
-		if err != nil {
-			return mcpSDKErrorResult(err)
-		}
-		return mcpSDKJSONResult(res)
-
-	case "fdbase_list_tables":
-		var args struct {
-			Space string `json:"space"`
-		}
-		if err := decodeMCPArgs(rawArgs, &args); err != nil {
-			return mcpSDKErrorResult(err)
-		}
-		if s.Tables == nil {
-			return mcpSDKErrorResult(errors.New("tables service unavailable"))
-		}
-		spaceID := ""
-		if slug := strings.TrimSpace(args.Space); slug != "" {
-			if s.Store == nil {
-				return mcpSDKErrorResult(errors.New("space store unavailable"))
-			}
-			sp, err := s.Store.GetSpaceBySlug(ctx, slug)
-			if err != nil {
-				return mcpSDKErrorResult(err)
-			}
-			if err := checkSpacePermCompose(ctx, s.Auth, sp.ID, auth.PermRead); err != nil {
-				return mcpSDKErrorResult(err)
-			}
-			spaceID = sp.ID
-		}
-		items, err := s.Tables.ListTables(ctx, tables.ListTablesFilter{SpaceID: spaceID})
-		if err != nil {
-			return mcpSDKErrorResult(err)
-		}
-		if spaceID == "" {
-			filtered := make([]tables.Table, 0, len(items))
-			for _, tbl := range items {
-				if checkSpacePermCompose(ctx, s.Auth, tbl.SpaceID, auth.PermRead) == nil {
-					filtered = append(filtered, tbl)
-				}
-			}
-			items = filtered
-		}
-		return mcpSDKJSONResult(map[string]any{"items": items})
-
-	case "fdbase_query_table":
-		var args struct {
-			TableID string         `json:"table_id"`
-			Filter  map[string]any `json:"filter"`
-			Limit   int            `json:"limit"`
-			Cursor  string         `json:"cursor"`
-		}
-		if err := decodeMCPArgs(rawArgs, &args); err != nil {
-			return mcpSDKErrorResult(err)
-		}
-		args.TableID = strings.TrimSpace(args.TableID)
-		if args.TableID == "" {
-			return mcpSDKErrorResult(errors.New("table_id is required"))
-		}
-		if s.Tables == nil {
-			return mcpSDKErrorResult(errors.New("tables service unavailable"))
-		}
-		tws, err := s.Tables.GetTableWithSchema(ctx, args.TableID)
-		if err != nil {
-			return mcpSDKErrorResult(err)
-		}
-		if err := checkSpacePermCompose(ctx, s.Auth, tws.Table.SpaceID, auth.PermRead); err != nil {
-			return mcpSDKErrorResult(err)
-		}
-		limit := args.Limit
-		if limit <= 0 {
-			limit = defaultMCPListLimit
-		}
-		if limit > maxMCPTableLimit {
-			limit = maxMCPTableLimit
-		}
-		var filters []tables.QueryFilter
-		for k, v := range args.Filter {
-			filters = append(filters, tables.QueryFilter{Field: k, Op: "eq", Value: v})
-		}
-		canSensitive := canViewSensitiveCompose(ctx, s.Auth)
-		res, err := s.Tables.QueryRecords(ctx, args.TableID, tables.QueryRecordsInput{
-			Filters:          filters,
-			Limit:            limit,
-			Cursor:           strings.TrimSpace(args.Cursor),
-			CanViewSensitive: canSensitive,
-		})
-		if err != nil {
-			return mcpSDKErrorResult(err)
-		}
-		stripped := tables.StripSensitive(tws.Fields, res.Items, canSensitive)
-		if stripped == nil {
-			stripped = []tables.Record{}
-		}
-		return mcpSDKJSONResult(map[string]any{
-			"table_id":    tws.Table.ID,
-			"table_name":  tws.Table.Name,
-			"space_id":    tws.Table.SpaceID,
-			"records":     stripped,
-			"next_cursor": res.NextCursor,
-			"total":       res.Total,
-		})
-
-	case "fdbase_propose_table_upsert":
-		var args struct {
-			TableID string                 `json:"table_id"`
-			Summary string                 `json:"summary"`
-			Rows    []tables.BatchRowInput `json:"rows"`
-		}
-		if err := decodeMCPArgs(rawArgs, &args); err != nil {
-			return mcpSDKErrorResult(err)
-		}
-		args.TableID = strings.TrimSpace(args.TableID)
-		if args.TableID == "" {
-			return mcpSDKErrorResult(errors.New("table_id is required"))
-		}
-		if len(args.Rows) == 0 {
-			return mcpSDKErrorResult(errors.New("rows must contain at least one entry"))
-		}
-		if s.Tables == nil || s.Approvals == nil {
-			return mcpSDKErrorResult(errors.New("tables and approvals services are required"))
-		}
-		tws, err := s.Tables.GetTableWithSchema(ctx, args.TableID)
-		if err != nil {
-			return mcpSDKErrorResult(err)
-		}
-		if err := checkSpacePermCompose(ctx, s.Auth, tws.Table.SpaceID, auth.PermWrite); err != nil {
-			return mcpSDKErrorResult(err)
-		}
-		summaryText := strings.TrimSpace(args.Summary)
-		if summaryText == "" {
-			summaryText = fmt.Sprintf("MCP staged upsert of %d row(s) into table %s", len(args.Rows), tws.Table.Name)
-		}
-		prop, err := s.Tables.ProposeUpsertBatch(ctx, tws.Table.ID, currentTableActorCompose(ctx), args.Rows)
-		if err != nil {
-			return mcpSDKErrorResult(err)
-		}
-		proposalID := prop.ProposalID
-		if proposalID == "" {
-			proposalID = uuid.NewString()
-			prop.ProposalID = proposalID
-		}
-		if s.Tables.Pool() != nil {
-			_ = s.Tables.SaveStagedBatch(ctx, tables.StagedBatchRecord{
-				ID:          proposalID,
-				TableID:     tws.Table.ID,
-				SpaceID:     tws.Table.SpaceID,
-				SummaryText: summaryText,
-				ExtractMode: "mcp",
-				Rows:        args.Rows,
-				Proposal:    prop,
-				CreatedBy:   currentUserIDCompose(ctx),
-				CreatedAt:   time.Now().UTC(),
-				ExpiresAt:   time.Now().UTC().Add(24 * time.Hour),
-			})
-		}
-		payloadRaw, _ := json.Marshal(map[string]any{
-			"source":      "mcp",
-			"proposal_id": proposalID,
-			"table_id":    tws.Table.ID,
-			"table_name":  tws.Table.Name,
-			"rows":        args.Rows,
-		})
-		summaryRaw, _ := json.Marshal(map[string]any{
-			"action":    "table_upsert",
-			"summary":   summaryText,
-			"table_id":  tws.Table.ID,
-			"row_count": len(args.Rows),
-		})
-		created, err := s.Approvals.Create(ctx, approvals.CreateInput{
-			OrgID:          currentOrgIDCompose(ctx),
-			SpaceID:        tws.Table.SpaceID,
-			Kind:           approvals.KindExtractImport,
-			ContextSummary: summaryRaw,
-			Payload:        payloadRaw,
-			RequestedBy:    currentUserIDCompose(ctx),
-		})
-		if err != nil {
-			return mcpSDKErrorResult(err)
-		}
-		return mcpSDKJSONResult(map[string]any{
-			"status":      "pending_approval",
-			"approval_id": created.ID,
-			"proposal_id": proposalID,
-			"action":      "suspend_turn",
-			"table_id":    tws.Table.ID,
-			"row_count":   len(args.Rows),
-			"message":     "Staged for human approval; suspend turn to release compute resources (0 MB held).",
-		})
-
-	case "fdbase_read_resource":
-		var args struct {
-			URI string `json:"uri"`
-		}
-		if err := decodeMCPArgs(rawArgs, &args); err != nil {
-			return mcpSDKErrorResult(err)
-		}
-		parsed, err := extsdk.ParseURI(strings.TrimSpace(args.URI))
-		if err != nil {
-			return mcpSDKErrorResult(err)
-		}
-		if s.Store == nil {
-			return mcpSDKErrorResult(errors.New("space store unavailable"))
-		}
-		sp, err := s.Store.GetSpaceBySlug(ctx, parsed.Space)
-		if err != nil {
-			return mcpSDKErrorResult(err)
-		}
-		if err := checkSpacePermCompose(ctx, s.Auth, sp.ID, auth.PermRead); err != nil {
-			return mcpSDKErrorResult(err)
-		}
-		return mcpSDKJSONResult(map[string]any{
-			"uri":      parsed.String(),
-			"parsed":   parsed,
-			"space_id": sp.ID,
-			"space":    sp.Slug,
-		})
-
-	case "fdbase_get_approval":
-		var args struct {
-			ApprovalID string `json:"approval_id"`
-		}
-		if err := decodeMCPArgs(rawArgs, &args); err != nil {
-			return mcpSDKErrorResult(err)
-		}
-		args.ApprovalID = strings.TrimSpace(args.ApprovalID)
-		if args.ApprovalID == "" {
-			return mcpSDKErrorResult(errors.New("approval_id is required"))
-		}
-		if s.Approvals == nil {
-			return mcpSDKErrorResult(errors.New("approvals service unavailable"))
-		}
-		req, err := s.Approvals.Get(ctx, args.ApprovalID)
-		if err != nil {
-			return mcpSDKErrorResult(err)
-		}
-		if req.SpaceID != "" {
-			if err := checkSpacePermCompose(ctx, s.Auth, req.SpaceID, auth.PermRead); err != nil {
-				return mcpSDKErrorResult(err)
-			}
-		}
-		return mcpSDKJSONResult(req)
-
-	case "fdbase_list_runtimes":
-		var args struct {
-			Space string `json:"space"`
-		}
-		if err := decodeMCPArgs(rawArgs, &args); err != nil {
-			return mcpSDKErrorResult(err)
-		}
-		modelPolicy := conversations.SpaceModelPolicyAny
-		if slug := strings.TrimSpace(args.Space); slug != "" {
-			if s.Store == nil {
-				return mcpSDKErrorResult(errors.New("space store unavailable"))
-			}
-			sp, err := s.Store.GetSpaceBySlug(ctx, slug)
-			if err != nil {
-				return mcpSDKErrorResult(err)
-			}
-			if err := checkSpacePermCompose(ctx, s.Auth, sp.ID, auth.PermRead); err != nil {
-				return mcpSDKErrorResult(err)
-			}
-			modelPolicy = s.resolveSpaceModelPolicy(ctx, sp.ID)
-		}
-		var runtimes []conversations.RuntimeInfo
-		if s.RunnerRegistry != nil {
-			runtimes = s.RunnerRegistry.ListRuntimes(ctx, modelPolicy)
-		} else {
-			runtimes = []conversations.RuntimeInfo{}
-		}
-		return mcpSDKJSONResult(map[string]any{
-			"model_policy": modelPolicy,
-			"items":        runtimes,
-		})
-
-	default:
-		return mcpSDKErrorResult(fmt.Errorf("unknown tool: %s", name))
-	}
-}
-
-func (s *MCPService) resolveSpaceModelPolicy(ctx context.Context, spaceID string) string {
-	spaceID = strings.TrimSpace(spaceID)
-	if spaceID == "" {
-		return conversations.SpaceModelPolicyAny
-	}
-	if s.Gateway != nil {
-		if policy, err := s.Gateway.SpaceModelPolicy(ctx, spaceID); err == nil && strings.TrimSpace(policy) != "" {
-			return strings.TrimSpace(policy)
-		}
-	}
-	if ext, ok := s.Store.(storage.ExtendedStore); ok {
-		if policy, err := ext.GetSpaceModelPolicy(ctx, spaceID); err == nil && strings.TrimSpace(policy) != "" {
-			return strings.TrimSpace(policy)
-		}
-	}
-	return conversations.SpaceModelPolicyAny
-}
-
+// ListResources enumerates authorized Space and Table fdb:// resources.
 func (s *MCPService) ListResources(ctx context.Context) []MCPResourceItem {
 	out := make([]MCPResourceItem, 0, 16)
 	spaces, err := listAccessibleSpacesCompose(ctx, s.Auth, s.Store, auth.PermRead)
@@ -1059,6 +532,10 @@ func (s *MCPService) readResource(ctx context.Context, uri string) (*mcp.ReadRes
 		if tws, tErr := s.Tables.GetTableBySlug(ctx, sp.ID, parsed.ResourceID); tErr == nil {
 			payload["table"] = tws
 		}
+	} else if s.ResolverRegistry != nil {
+		if rr, rErr := s.ResolverRegistry.Resolve(ctx, extsdkPrincipalFromContext(ctx, s.Auth), parsed); rErr == nil && rr != nil {
+			payload["resource"] = rr
+		}
 	}
 	encoded, _ := json.Marshal(payload)
 	return &mcp.ReadResourceResult{
@@ -1072,12 +549,70 @@ func (s *MCPService) readResource(ctx context.Context, uri string) (*mcp.ReadRes
 	}, nil
 }
 
-func decodeMCPArgs(raw json.RawMessage, dst any) error {
-	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" || trimmed == "null" {
-		return nil
+func isMCPInitializePayload(raw []byte) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return false
 	}
-	return json.Unmarshal([]byte(trimmed), dst)
+	var single struct {
+		Method string `json:"method"`
+	}
+	return json.Unmarshal(trimmed, &single) == nil && single.Method == "initialize"
+}
+
+type statusOverrideWriter struct {
+	http.ResponseWriter
+	wroteHeader bool
+}
+
+func (w *statusOverrideWriter) WriteHeader(code int) {
+	if w.wroteHeader {
+		return
+	}
+	w.wroteHeader = true
+	if code == http.StatusOK || code == http.StatusNotFound {
+		w.ResponseWriter.WriteHeader(http.StatusNoContent)
+		return
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func serveMCPKeepaliveSSE(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	_, _ = fmt.Fprint(w, ": mcp stream ready\n\n")
+	flusher.Flush()
+
+	ticker := time.NewTicker(25 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-ticker.C:
+			if _, err := fmt.Fprint(w, ": keepalive\n\n"); err != nil {
+				return
+			}
+			flusher.Flush()
+		}
+	}
+}
+
+func writeMCPJSONRPCError(w http.ResponseWriter, status int, id json.RawMessage, code int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      id,
+		"error":   map[string]any{"code": code, "message": msg},
+	})
 }
 
 func mcpSDKJSONResult(v any) *mcp.CallToolResult {
@@ -1109,13 +644,6 @@ func currentOrgIDCompose(ctx context.Context) string {
 	return defaultOrgID
 }
 
-func currentUserIDCompose(ctx context.Context) string {
-	if p, ok := auth.PrincipalFromContext(ctx); ok && strings.TrimSpace(p.User.ID) != "" {
-		return p.User.ID
-	}
-	return ""
-}
-
 func canViewSensitiveCompose(ctx context.Context, authSvc *auth.Service) bool {
 	if authSvc == nil {
 		return true
@@ -1125,13 +653,6 @@ func canViewSensitiveCompose(ctx context.Context, authSvc *auth.Service) bool {
 		return false
 	}
 	return p.User.Role == auth.RoleOwner || p.User.Role == auth.RoleAdmin
-}
-
-func currentTableActorCompose(ctx context.Context) tables.Actor {
-	if p, ok := auth.PrincipalFromContext(ctx); ok {
-		return tables.Actor{Type: tables.ActorUser, ID: p.User.ID}
-	}
-	return tables.Actor{Type: tables.ActorUser, ID: "local-dev"}
 }
 
 func checkSpacePermCompose(ctx context.Context, authSvc *auth.Service, spaceID, requiredPerm string) error {

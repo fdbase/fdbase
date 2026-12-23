@@ -86,11 +86,15 @@ func WithPGCapabilities(caps ...string) ContainerOption {
 type Container struct {
 	kernel KernelFacade
 	root   *Scope
-	router *DynamicRouter
-	tools  *ToolRegistry
-	events *EventBus
-	jobs   *JobRegistry
-	ui     *UISlotRegistry
+	router     *DynamicRouter
+	tools      *ToolRegistry
+	search     *SearchRegistry
+	resolvers  *ResolverRegistry
+	schedulers *SchedulerRegistry
+	metrics    *DashboardMetricRegistry
+	events     *EventBus
+	jobs       *JobRegistry
+	ui         *UISlotRegistry
 
 	capMu        sync.RWMutex
 	nextCapID    uint64
@@ -111,6 +115,10 @@ func NewContainer(opts ...ContainerOption) *Container {
 	c := &Container{
 		router:         NewDynamicRouter(),
 		tools:          NewToolRegistry(),
+		search:         NewSearchRegistry(),
+		resolvers:      NewResolverRegistry(),
+		schedulers:     NewSchedulerRegistry(),
+		metrics:        NewDashboardMetricRegistry(),
 		events:         NewEventBus(),
 		jobs:           NewJobRegistry(nil),
 		ui:             NewUISlotRegistry(),
@@ -139,6 +147,18 @@ func (c *Container) Router() *DynamicRouter { return c.router }
 
 // Tools returns the unified O(1) Agent + MCP ToolRegistry.
 func (c *Container) Tools() *ToolRegistry { return c.tools }
+
+// Search returns the lock-free federated SearchRegistry.
+func (c *Container) Search() *SearchRegistry { return c.search }
+
+// Resolvers returns the lock-free O(1) fdb:// ResolverRegistry.
+func (c *Container) Resolvers() *ResolverRegistry { return c.resolvers }
+
+// Schedulers returns the Scope-bound periodic SchedulerRegistry.
+func (c *Container) Schedulers() *SchedulerRegistry { return c.schedulers }
+
+// Metrics returns the lock-free optional DashboardMetricRegistry.
+func (c *Container) Metrics() *DashboardMetricRegistry { return c.metrics }
 
 // Events returns the in-process CloudEvents v1.0 EventBus.
 func (c *Container) Events() *EventBus { return c.events }

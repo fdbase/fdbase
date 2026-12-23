@@ -27,6 +27,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/xuri/excelize/v2"
 
+	"github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/internal/platform/memory"
 )
@@ -52,6 +53,9 @@ type VFSConfig struct {
 	DiskBlockPct  float64
 	// DiskStatFn optionally overrides CheckDiskWatermark (primarily for deterministic testing).
 	DiskStatFn func(dataDir string) (DiskWatermark, error)
+	// ChunkIndex optionally injects the first-party RAG chunk store (ext-rag-pgvector).
+	// When nil and no RAG plugin is active, VFS operates with zero RAG SQL.
+	ChunkIndex db.ChunkIndexStore
 }
 
 type spaceHandle struct {
@@ -97,6 +101,10 @@ type VFSService struct {
 	cloudColsMu        sync.RWMutex
 	cloudColsCheckedAt time.Time
 	hasCloudCols       bool
+
+	chunkMu       sync.RWMutex
+	chunkIndex    db.ChunkIndexStore
+	chunkIndexSet bool
 }
 
 // NewVFSService constructs a production Space VFS service rooted at cfg.DataDir.
@@ -145,7 +153,34 @@ func NewVFSService(cfg VFSConfig) (*VFSService, error) {
 		handles:       make(map[string]*spaceHandle),
 		uploadLocks:   make(map[string]*sync.Mutex),
 		uploads:       make(map[string]*UploadSession),
+		chunkIndex:    cfg.ChunkIndex,
+		chunkIndexSet: cfg.ChunkIndex != nil,
 	}, nil
+}
+
+// SetChunkIndex attaches (or detaches when nil) an optional ChunkIndexStore backend.
+func (s *VFSService) SetChunkIndex(store db.ChunkIndexStore) {
+	if s == nil {
+		return
+	}
+	s.chunkMu.Lock()
+	s.chunkIndex = store
+	s.chunkIndexSet = true
+	s.chunkMu.Unlock()
+}
+
+func (s *VFSService) resolveChunkIndex() db.ChunkIndexStore {
+	if s == nil {
+		return nil
+	}
+	s.chunkMu.RLock()
+	ci := s.chunkIndex
+	set := s.chunkIndexSet
+	s.chunkMu.RUnlock()
+	if set {
+		return ci
+	}
+	return db.OpenChunkIndex(s.pool)
 }
 
 // DataDir returns the resolved FDBase data directory root.
@@ -874,8 +909,8 @@ func (s *VFSService) ServeDownload(w http.ResponseWriter, r *http.Request, space
 }
 
 // SoftDeleteFile marks the active space_files row deleted_at = now() (allowing immediate
-// re-upload at the same rel_path via partial unique index uq_space_files_path), purges its
-// document_chunks, and moves the physical payload into .trash/<file_id> via os.Root.
+// re-upload at the same rel_path via partial unique index uq_space_files_path), purges any
+// optional RAG index entries, and moves the physical payload into .trash/<file_id> via os.Root.
 func (s *VFSService) SoftDeleteFile(ctx context.Context, spaceSlug, relPath string, actorID string) (*SpaceFile, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -917,16 +952,15 @@ func (s *VFSService) SoftDeleteFile(ctx context.Context, spaceSlug, relPath stri
 		return nil, fmt.Errorf("kb: soft delete space_files: %w", err)
 	}
 
-	sourceURI := BuildFileSourceURI(space.Slug, sf.ID)
-	if _, err := tx.Exec(ctx, `
-		DELETE FROM document_chunks
-		WHERE space_id = $1::uuid AND source_provider = $2 AND source_uri = $3
-	`, space.ID, SourceProviderVFS, sourceURI); err != nil {
-		return nil, fmt.Errorf("kb: purge deleted file chunks: %w", err)
-	}
-
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("kb: commit soft delete: %w", err)
+	}
+
+	if ci := s.resolveChunkIndex(); ci != nil {
+		sourceURI := BuildFileSourceURI(space.Slug, sf.ID)
+		if _, err := ci.DeleteByURIs(ctx, space.ID, SourceProviderVFS, []string{sourceURI}); err != nil {
+			return nil, fmt.Errorf("kb: purge deleted file chunks: %w", err)
+		}
 	}
 
 	// Move physical file into .trash/<file_id> inside os.Root so re-uploading the same
@@ -1241,15 +1275,13 @@ func (s *VFSService) MoveFile(ctx context.Context, spaceSlug, fromPath, toPath, 
 		}
 	}
 
-	sourceURI := BuildFileSourceURI(space.Slug, sf.ID)
-	_, _ = tx.Exec(ctx, `
-		UPDATE document_chunks
-		SET anchor_meta = jsonb_set(COALESCE(anchor_meta, '{}'::jsonb), '{rel_path}', to_jsonb($3::text), true)
-		WHERE space_id = $1::uuid AND source_provider = $2 AND source_uri = $4
-	`, space.ID, SourceProviderVFS, dstClean, sourceURI)
-
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("kb: commit move tx: %w", err)
+	}
+
+	if ci := s.resolveChunkIndex(); ci != nil {
+		sourceURI := BuildFileSourceURI(space.Slug, sf.ID)
+		_ = ci.RewriteRelPath(ctx, space.ID, SourceProviderVFS, sourceURI, srcClean, dstClean)
 	}
 
 	s.publishFileEvent(ctx, "vfs.file.moved", space, sf, actorID)

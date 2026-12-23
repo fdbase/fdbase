@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
@@ -79,6 +80,47 @@ type Service struct {
 	executor        TurnExecutor
 	orchestrator    *Orchestrator
 	maxImportBytes  int64
+
+	kbMu       sync.RWMutex
+	kbIndexer  KBChunkIndexer
+	kbIdxSet   bool
+}
+
+// SetKBChunkIndexer attaches (or detaches when nil) an explicit KBChunkIndexer for promoted messages.
+func (s *Service) SetKBChunkIndexer(idx KBChunkIndexer) {
+	if s == nil {
+		return
+	}
+	s.kbMu.Lock()
+	s.kbIndexer = idx
+	s.kbIdxSet = true
+	s.kbMu.Unlock()
+}
+
+// SetChunkIndex attaches (or detaches when nil) an optional db.ChunkIndexStore for promoted messages.
+func (s *Service) SetChunkIndex(store db.ChunkIndexStore) {
+	if store == nil {
+		s.SetKBChunkIndexer(nil)
+		return
+	}
+	s.SetKBChunkIndexer(NewChunkStoreIndexer(store))
+}
+
+func (s *Service) resolveKBIndexer() KBChunkIndexer {
+	if s == nil {
+		return NewChunkStoreIndexer(nil)
+	}
+	s.kbMu.RLock()
+	idx := s.kbIndexer
+	set := s.kbIdxSet
+	s.kbMu.RUnlock()
+	if set {
+		if idx == nil {
+			return NewChunkStoreIndexer(nil)
+		}
+		return idx
+	}
+	return NewPGKBIndexer(s.pool)
 }
 
 // NewService constructs a mod-agent-rooms Service.

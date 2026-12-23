@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -16,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
@@ -26,16 +28,86 @@ type Service struct {
 	pool  *pgxpool.Pool
 	bus   drivers.EventBus
 	nowFn func() time.Time
+
+	collectorsMu sync.RWMutex
+	collectors   map[string]db.DashboardMetricCollector
+	explicitOnly bool
 }
 
 // NewService constructs an approvals Service backed directly by a pgxpool.Pool
 // and an optional CloudEvents EventBus (may be nil).
 func NewService(pool *pgxpool.Pool, bus drivers.EventBus) *Service {
 	return &Service{
-		pool:  pool,
-		bus:   bus,
-		nowFn: func() time.Time { return time.Now().UTC() },
+		pool:       pool,
+		bus:        bus,
+		nowFn:      func() time.Time { return time.Now().UTC() },
+		collectors: make(map[string]db.DashboardMetricCollector),
 	}
+}
+
+// RegisterMetricCollector attaches an optional module metric collector for Impact ROI reconciliation.
+func (s *Service) RegisterMetricCollector(c db.DashboardMetricCollector) func() {
+	if s == nil || c == nil {
+		return func() {}
+	}
+	name := strings.TrimSpace(c.CollectorName())
+	if name == "" {
+		return func() {}
+	}
+	s.collectorsMu.Lock()
+	if s.collectors == nil {
+		s.collectors = make(map[string]db.DashboardMetricCollector)
+	}
+	s.collectors[name] = c
+	s.collectorsMu.Unlock()
+	return func() {
+		s.collectorsMu.Lock()
+		delete(s.collectors, name)
+		s.collectorsMu.Unlock()
+	}
+}
+
+// SetExplicitCollectorsOnly restricts Impact ROI reconciliation to explicitly registered collectors.
+func (s *Service) SetExplicitCollectorsOnly(only bool) {
+	if s == nil {
+		return
+	}
+	s.collectorsMu.Lock()
+	s.explicitOnly = only
+	s.collectorsMu.Unlock()
+}
+
+func (s *Service) collectModuleMetrics(ctx context.Context, scope db.MetricScope) db.ModuleMetricSnapshot {
+	if s == nil {
+		return db.ModuleMetricSnapshot{}
+	}
+	s.collectorsMu.RLock()
+	explicitOnly := s.explicitOnly
+	list := make([]db.DashboardMetricCollector, 0, len(s.collectors))
+	explicitNames := make(map[string]struct{}, len(s.collectors))
+	for name, c := range s.collectors {
+		list = append(list, c)
+		explicitNames[name] = struct{}{}
+	}
+	s.collectorsMu.RUnlock()
+	if !explicitOnly && s.pool != nil {
+		list = append(list, db.OpenDefaultMetricCollectors(s.pool, explicitNames)...)
+	}
+	var total db.ModuleMetricSnapshot
+	for _, c := range list {
+		if c == nil {
+			continue
+		}
+		snap, err := c.CollectDashboardMetrics(ctx, scope)
+		if err != nil {
+			continue
+		}
+		total.DocumentsProcessed += snap.DocumentsProcessed
+		total.WorkflowsSucceeded += snap.WorkflowsSucceeded
+		total.FailedWorkflowRuns24h += snap.FailedWorkflowRuns24h
+		total.ExtraHoursSaved += snap.ExtraHoursSaved
+	}
+	return total
 }
 
 func (s *Service) now() time.Time {
@@ -969,50 +1041,20 @@ func (s *Service) ImpactSummary(ctx context.Context, orgID string, days int) (Im
 		hoursSaved += float64(delta) * defaultHoursPerRiskBlocked
 	}
 
-	// Reconcile processed documents & meetings and completed workflows via to_regclass for minimal microkernel safety.
-	var liveDocs int64
-	if tableExistsInPG(ctx, s.pool, "public.space_files") {
-		var fileCnt int64
-		if err := s.pool.QueryRow(ctx, `
-			SELECT COUNT(*)::bigint
-			FROM space_files sf
-			JOIN spaces sp ON sp.id = sf.space_id
-			WHERE sp.org_id = $1::uuid
-			  AND sf.deleted_at IS NULL
-			  AND sf.updated_at >= $2
-			  AND sf.rel_path NOT LIKE '.meetings/%'
-		`, orgID, since).Scan(&fileCnt); err == nil {
-			liveDocs += fileCnt
-		}
-	}
-	if tableExistsInPG(ctx, s.pool, "public.meetings") {
-		var meetCnt int64
-		if err := s.pool.QueryRow(ctx, `
-			SELECT COUNT(*)::bigint
-			FROM meetings
-			WHERE org_id = $1::uuid
-			  AND updated_at >= $2
-		`, orgID, since).Scan(&meetCnt); err == nil {
-			liveDocs += meetCnt
-		}
-	}
-	if liveDocs > summary.DocumentsProcessed {
-		delta := liveDocs - summary.DocumentsProcessed
-		summary.DocumentsProcessed = liveDocs
+	// Reconcile module-owned counters via registered DashboardMetricCollectors (zero foreign SQL).
+	modSnap := s.collectModuleMetrics(ctx, db.MetricScope{
+		OrgID: orgID,
+		Since: since,
+	})
+	if modSnap.DocumentsProcessed > summary.DocumentsProcessed {
+		delta := modSnap.DocumentsProcessed - summary.DocumentsProcessed
+		summary.DocumentsProcessed = modSnap.DocumentsProcessed
 		hoursSaved += float64(delta) * defaultHoursPerDocument
 	}
-	if tableExistsInPG(ctx, s.pool, "public.workflow_runs") {
-		var wfDone int64
-		if err := s.pool.QueryRow(ctx, `
-			SELECT COUNT(*)::bigint
-			FROM workflow_runs
-			WHERE org_id = $1::uuid
-			  AND status = 'succeeded'
-			  AND COALESCE(finished_at, updated_at) >= $2
-		`, orgID, since).Scan(&wfDone); err == nil && wfDone > auditWorkflowsDone {
-			hoursSaved += float64(wfDone-auditWorkflowsDone) * defaultHoursPerApproval
-		}
+	if modSnap.WorkflowsSucceeded > auditWorkflowsDone {
+		hoursSaved += float64(modSnap.WorkflowsSucceeded-auditWorkflowsDone) * defaultHoursPerApproval
 	}
+	hoursSaved += modSnap.ExtraHoursSaved
 
 	summary.EstimatedHoursSaved = math.Round(hoursSaved*100) / 100
 	return summary, nil
