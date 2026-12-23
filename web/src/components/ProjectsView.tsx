@@ -57,6 +57,7 @@ import { ToneInlineEdit } from "@/components/ui/inline-edit";
 import { ToneInput } from "@/components/ui/input";
 import { ToneInputGroup, ToneInputGroupAddon } from "@/components/ui/input-group";
 import { ToneLabel } from "@/components/ui/label";
+import { ToneL2Disclosure } from "@/components/ui/l2-disclosure";
 import { ToneListCell, ToneListGroup } from "@/components/ui/list-cell";
 import { TonePopover, TonePopoverBody } from "@/components/ui/popover";
 import { ToneProgressRing } from "@/components/ui/progress-ring";
@@ -85,6 +86,7 @@ import {
   SearchRadarIllustration,
 } from "@/components/visuals/WorkspaceIllustrations";
 import { apiData, type OrgUserSummary, useDataT } from "@/lib/api-data";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import type { ExtraDataKey } from "@/lib/locales/extra-data";
 import type { TranslationKey } from "@/lib/locales/zh-CN";
@@ -620,7 +622,7 @@ export function ProjectsView({
       })
       .catch((err: unknown) => {
         if (!active || isAbortError(err)) return;
-        setError(err instanceof Error ? err.message : tRef.current("projects.loadFailed"));
+        setError(formatHumanError(err, tRef.current, "projects.loadFailed").message);
         setProjects([]);
       })
       .finally(() => {
@@ -766,7 +768,7 @@ export function ProjectsView({
       })
       .catch((err: unknown) => {
         if (!active || isAbortError(err)) return;
-        setDetailError(err instanceof Error ? err.message : tRef.current("projects.loadFailed"));
+        setDetailError(formatHumanError(err, tRef.current, "projects.loadFailed").message);
       })
       .finally(() => {
         if (active) setLoadedDetailId(key);
@@ -901,7 +903,7 @@ export function ProjectsView({
       setCreateOpen(false);
       toneToast.success(t("projects.dialog.createdToast", { name: created.name }));
     } catch (err) {
-      setCreateError(err instanceof Error ? err.message : t("projects.loadFailed"));
+      setCreateError(formatHumanError(err, t, "projects.loadFailed").message);
     } finally {
       setCreatingProject(false);
     }
@@ -931,7 +933,7 @@ export function ProjectsView({
       setPendingDeleteProject(null);
       toneToast.success(td("projects.ext.projectDeletedToast"));
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t("projects.loadFailed");
+      const msg = formatHumanError(err, t, "projects.loadFailed").message;
       setDetailError(msg);
       toneToast.error(msg);
     } finally {
@@ -948,7 +950,7 @@ export function ProjectsView({
       setProjects((prev) => prev.map((p) => (p.id === updated.id ? { ...p, ...updated } : p)));
       toneToast.success(td("projects.ext.statusUpdatedToast"));
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t("projects.loadFailed");
+      const msg = formatHumanError(err, t, "projects.loadFailed").message;
       setDetailError(msg);
       toneToast.error(msg);
     } finally {
@@ -966,7 +968,7 @@ export function ProjectsView({
       toneToast.success(td("projects.ext.visibilityUpdatedToast"));
       loadProjectDetail();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t("projects.loadFailed");
+      const msg = formatHumanError(err, t, "projects.loadFailed").message;
       setDetailError(msg);
       toneToast.error(msg);
     } finally {
@@ -990,7 +992,7 @@ export function ProjectsView({
       setNewMemberUserId("");
       toneToast.success(td("projects.ext.memberAddedToast"));
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t("projects.loadFailed");
+      const msg = formatHumanError(err, t, "projects.loadFailed").message;
       setDetailError(msg);
       toneToast.error(msg);
     } finally {
@@ -1012,7 +1014,7 @@ export function ProjectsView({
       );
       toneToast.success(td("projects.ext.memberRoleUpdatedToast"));
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t("projects.loadFailed");
+      const msg = formatHumanError(err, t, "projects.loadFailed").message;
       setDetailError(msg);
       toneToast.error(msg);
     } finally {
@@ -1041,7 +1043,7 @@ export function ProjectsView({
                 ]);
               })
               .catch((err: unknown) => {
-                const msg = err instanceof Error ? err.message : t("projects.loadFailed");
+                const msg = formatHumanError(err, t, "projects.loadFailed").message;
                 setDetailError(msg);
                 toneToast.error(msg);
               });
@@ -1049,7 +1051,7 @@ export function ProjectsView({
         },
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t("projects.loadFailed");
+      const msg = formatHumanError(err, t, "projects.loadFailed").message;
       setDetailError(msg);
       toneToast.error(msg);
     } finally {
@@ -1070,7 +1072,7 @@ export function ProjectsView({
       );
       toneToast.success(t("projects.renamedToast"));
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t("projects.loadFailed");
+      const msg = formatHumanError(err, t, "projects.loadFailed").message;
       setDetailError(msg);
       toneToast.error(msg);
       throw err;
@@ -1135,7 +1137,7 @@ export function ProjectsView({
         kind: "error",
         uri,
         title,
-        message: err instanceof Error ? err.message : t("projects.loadFailed"),
+        message: formatHumanError(err, t, "projects.loadFailed").message,
       });
     }
   }
@@ -1155,7 +1157,7 @@ export function ProjectsView({
       setBriefMode("preview");
       toneToast.success(t("projects.briefSaved"));
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t("projects.briefSaveFailed");
+      const msg = formatHumanError(err, t, "projects.briefSaveFailed").message;
       setDetailError(msg);
       toneToast.error(msg);
     } finally {
@@ -1205,7 +1207,7 @@ export function ProjectsView({
       setNewLinkPinned(false);
       toneToast.success(t("projects.linkAddedToast"));
     } catch (err) {
-      const msg = err instanceof Error ? err.message : td("projects.ext.uriHttpsOnlyError");
+      const msg = formatHumanError(err, t, "projects.loadFailed").message;
       setDetailError(msg);
       toneToast.error(msg);
     } finally {
@@ -1225,7 +1227,7 @@ export function ProjectsView({
       setPackResult(null);
       toneToast.success(td("projects.ext.linkUpdatedToast"));
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t("projects.loadFailed");
+      const msg = formatHumanError(err, t, "projects.loadFailed").message;
       setDetailError(msg);
       toneToast.error(msg);
     } finally {
@@ -1255,7 +1257,7 @@ export function ProjectsView({
       setEditingLink(null);
       toneToast.success(td("projects.ext.linkUpdatedToast"));
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t("projects.loadFailed");
+      const msg = formatHumanError(err, t, "projects.loadFailed").message;
       setDetailError(msg);
       toneToast.error(msg);
     } finally {
@@ -1288,7 +1290,7 @@ export function ProjectsView({
                 setPackResult(null);
               })
               .catch((err: unknown) => {
-                const msg = err instanceof Error ? err.message : t("projects.loadFailed");
+                const msg = formatHumanError(err, t, "projects.loadFailed").message;
                 setDetailError(msg);
                 toneToast.error(msg);
               });
@@ -1296,7 +1298,7 @@ export function ProjectsView({
         },
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t("projects.loadFailed");
+      const msg = formatHumanError(err, t, "projects.loadFailed").message;
       setDetailError(msg);
       toneToast.error(msg);
     } finally {
@@ -1375,7 +1377,7 @@ export function ProjectsView({
       setMemSourceLinks("");
       toneToast.success(t("projects.memoryProposedToast"));
     } catch (err) {
-      setProposeError(err instanceof Error ? err.message : t("projects.loadFailed"));
+      setProposeError(formatHumanError(err, t, "projects.loadFailed").message);
     } finally {
       setProposingMemory(false);
     }
@@ -1404,7 +1406,7 @@ export function ProjectsView({
       setPackResult(null);
       toneToast.success(t("projects.memoryApprovedToast"));
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t("projects.loadFailed");
+      const msg = formatHumanError(err, t, "projects.loadFailed").message;
       setDetailError(msg);
       toneToast.error(msg);
     } finally {
@@ -1425,7 +1427,7 @@ export function ProjectsView({
       );
       toneToast.success(t("projects.memoryRejectedToast"));
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t("projects.loadFailed");
+      const msg = formatHumanError(err, t, "projects.loadFailed").message;
       setDetailError(msg);
       toneToast.error(msg);
     } finally {
@@ -1447,7 +1449,7 @@ export function ProjectsView({
       setPackResult(null);
       toneToast.success(td("projects.ext.memoryArchivedToast"));
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t("projects.loadFailed");
+      const msg = formatHumanError(err, t, "projects.loadFailed").message;
       setDetailError(msg);
       toneToast.error(msg);
     } finally {
@@ -1467,7 +1469,7 @@ export function ProjectsView({
       });
       setPackResult(res);
     } catch (err) {
-      setPackError(err instanceof Error ? err.message : t("projects.loadFailed"));
+      setPackError(formatHumanError(err, t, "projects.loadFailed").message);
     } finally {
       setPacking(false);
     }
@@ -3378,7 +3380,7 @@ export function ProjectsView({
             </ToneAlert>
           )}
 
-          <div className="grid gap-4 sm:grid-cols-2">
+          <div className="space-y-3">
             <ToneField
               htmlFor="proj-name"
               label={t("projects.dialog.name")}
@@ -3407,32 +3409,39 @@ export function ProjectsView({
               />
             </ToneField>
 
-            <ToneField
-              htmlFor="proj-slug"
-              label={t("projects.dialog.slug")}
-              optionalLabel={t("common.optional")}
-              description={td("projects.ext.slugAutoHint")}
-              invalid={Boolean(newSlug.trim() && !PROJECT_SLUG_RE.test(newSlug.trim()))}
+            <ToneL2Disclosure
+              label={t("l2.advancedIdentifier")}
+              count={slugTouched && newSlug.trim() ? 1 : undefined}
+              open={Boolean(newSlug.trim() && !PROJECT_SLUG_RE.test(newSlug.trim())) || undefined}
+              locale={toneLocale}
             >
-              <ToneInput
-                id="proj-slug"
-                value={newSlug}
-                onChange={(e) => {
-                  setSlugTouched(true);
-                  setNewSlug(e.target.value);
-                  if (createError) setCreateError(null);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !isImeComposing(e)) {
-                    e.preventDefault();
-                    void handleCreateProject();
-                  }
-                }}
-                placeholder={t("projects.dialog.slugPlaceholder")}
-                className="font-mono"
-                error={Boolean(newSlug.trim() && !PROJECT_SLUG_RE.test(newSlug.trim()))}
-              />
-            </ToneField>
+              <ToneField
+                htmlFor="proj-slug"
+                label={t("projects.dialog.slug")}
+                optionalLabel={t("common.optional")}
+                description={td("projects.ext.slugAutoHint")}
+                invalid={Boolean(newSlug.trim() && !PROJECT_SLUG_RE.test(newSlug.trim()))}
+              >
+                <ToneInput
+                  id="proj-slug"
+                  value={newSlug}
+                  onChange={(e) => {
+                    setSlugTouched(true);
+                    setNewSlug(e.target.value);
+                    if (createError) setCreateError(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !isImeComposing(e)) {
+                      e.preventDefault();
+                      void handleCreateProject();
+                    }
+                  }}
+                  placeholder={t("projects.dialog.slugPlaceholder")}
+                  className="font-mono"
+                  error={Boolean(newSlug.trim() && !PROJECT_SLUG_RE.test(newSlug.trim()))}
+                />
+              </ToneField>
+            </ToneL2Disclosure>
           </div>
 
           <div className="space-y-1.5">

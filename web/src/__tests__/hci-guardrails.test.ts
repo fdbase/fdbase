@@ -4,7 +4,7 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { ApiError } from "../lib/http.ts";
+import { ApiError, extractErrorMessage } from "../lib/http.ts";
 import {
   classifyHumanError,
   deriveSafeSlug,
@@ -83,6 +83,100 @@ describe("Human-Error Boundary (lib/human-error.ts)", () => {
     });
     assert.match(formatHumanError(errReq, tZh).message, /名称/);
     assert.match(formatHumanError(errReq, tEn).message, /Name is required/);
+
+    // End-to-end Huma 422 RFC 9457 JSON -> extractErrorMessage -> ApiError.validationErrors -> formatHumanError
+    const rawHuma422 = JSON.stringify({
+      title: "Unprocessable Entity",
+      status: 422,
+      detail: "validation failed",
+      errors: [
+        { location: "body.cron_expr", message: "expected pattern match", value: "bad-cron" },
+      ],
+    });
+    const extracted = extractErrorMessage(422, rawHuma422);
+    assert.equal(extracted.validationErrors?.length, 1);
+    assert.equal(extracted.validationErrors?.[0]?.location, "body.cron_expr");
+    assert.equal(extracted.validationErrors?.[0]?.value, "bad-cron");
+    const apiErr422 = new ApiError(
+      422,
+      extracted.message,
+      extracted.detail,
+      extracted.code,
+      extracted.params,
+      extracted.validationErrors,
+    );
+    assert.match(formatHumanError(apiErr422, tZh).message, /定时规则/);
+    assert.match(formatHumanError(apiErr422, tEn).message, /Schedule/);
+    assert.ok(formatHumanError(apiErr422, tZh).technicalDetail?.includes("body.cron_expr"));
+  });
+
+  it("maps stable Go httpx MapErrCode values (RFC 9457 code field) to precise human copy", () => {
+    const rawProblem = JSON.stringify({
+      title: "Conflict",
+      status: 409,
+      detail: "tables: record version mismatch",
+      code: "VERSION_CONFLICT",
+    });
+    const extracted = extractErrorMessage(409, rawProblem);
+    assert.equal(extracted.code, "VERSION_CONFLICT");
+
+    const versionErr = new ApiError(409, extracted.message, extracted.detail, extracted.code);
+    assert.equal(classifyHumanError(versionErr).summaryKey, "humanError.code.versionConflict");
+    assert.match(formatHumanError(versionErr, tZh).message, /已被他人更新/);
+    assert.match(formatHumanError(versionErr, tEn).message, /updated by someone else/i);
+
+    const codeCases: Array<{
+      status: number;
+      code: string;
+      expectedKey: TranslationKey;
+      retryable: boolean;
+    }> = [
+      {
+        status: 401,
+        code: "AUTH_INVALID_CREDENTIALS",
+        expectedKey: "humanError.code.invalidCredentials",
+        retryable: false,
+      },
+      {
+        status: 403,
+        code: "AUTH_CSRF_MISMATCH",
+        expectedKey: "humanError.code.csrfMismatch",
+        retryable: true,
+      },
+      {
+        status: 422,
+        code: "PII_BLOCKED",
+        expectedKey: "humanError.code.piiBlocked",
+        retryable: false,
+      },
+      {
+        status: 507,
+        code: "STORAGE_FULL",
+        expectedKey: "humanError.code.storageFull",
+        retryable: false,
+      },
+      {
+        status: 400,
+        code: "FORMULA_INVALID",
+        expectedKey: "humanError.code.formulaInvalid",
+        retryable: false,
+      },
+      {
+        status: 503,
+        code: "DATABASE_REQUIRED",
+        expectedKey: "humanError.code.databaseRequired",
+        retryable: false,
+      },
+    ];
+
+    for (const c of codeCases) {
+      const err = new ApiError(c.status, "raw backend detail", "raw backend detail", c.code);
+      const desc = classifyHumanError(err);
+      assert.equal(desc.summaryKey, c.expectedKey);
+      assert.equal(desc.retryable, c.retryable);
+      assert.equal(/raw backend detail/.test(formatHumanError(err, tZh).message), false);
+      assert.ok(formatHumanError(err, tZh).technicalDetail?.includes(c.code));
+    }
   });
 
   it("maps HTTP 401/403/404/409/413/429/5xx, timeout, offline, and abort errors cleanly", () => {
@@ -157,7 +251,7 @@ describe("Human-Error Boundary (lib/human-error.ts)", () => {
 
   it("protects lazy i18n chunks: human-error.ts stays light and never value-imports locale dicts", () => {
     const src = fs.readFileSync(path.join(SRC_DIR, "lib/human-error.ts"), "utf8");
-    assert.ok(src.length < 12_000, "human-error.ts must remain lightweight");
+    assert.ok(src.length < 16_000, "human-error.ts must remain lightweight");
     assert.equal(
       /import\s+(?!type\b)[^;]*locales\//.test(src),
       false,
@@ -285,10 +379,11 @@ describe("HCI Progressive Disclosure & Zero-Jargon Static Guardrails", () => {
       const src = fs.readFileSync(file, "utf8");
       total += src.match(rawErrPattern)?.length ?? 0;
     }
-    // Wave 1 baseline ceiling: 272 (down from 300+; ratchets strictly downward in Wave 2)
+    // Wave 2 tightened baseline ceiling: 6 (down from 272 in Wave 1; remaining 6 are in
+    // DashboardView.tsx, dashboard/AuditDrilldownSheet.tsx, and lib/markdown-artifact.tsx).
     assert.ok(
-      total <= 272,
-      `Raw err.message passthrough ratchet exceeded: found ${total}, max allowed is 272. Use formatHumanError() from @/lib/human-error.`,
+      total <= 6,
+      `Raw err.message passthrough ratchet exceeded: found ${total}, max allowed is 6. Use formatHumanError() from @/lib/human-error.`,
     );
   });
 

@@ -17,6 +17,7 @@ import { ToneStatefulButton } from "@/components/ui/stateful-button";
 import { toneToast } from "@/components/ui/toaster";
 import { useOpsT } from "@/lib/api-ops";
 import { formatRoleLabel, type OpsHealthOverview } from "@/lib/api-settings-ops";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import { detectBrowserTimezone } from "@/lib/locale-defaults";
 import type { AuthMeResponse, AuthOrg, OrgMode } from "@/types";
@@ -137,7 +138,7 @@ export function SettingsWorkspaceTab({
       onOrgUpdated?.(updated.org);
       toneToast.success(t("settings.account.prefsSaved"));
     } catch (err) {
-      setOrgPrefsError(err instanceof Error ? err.message : t("settings.saveFailed"));
+      setOrgPrefsError(formatHumanError(err, t, "settings.saveFailed").message);
     } finally {
       setSavingOrgPrefs(false);
     }

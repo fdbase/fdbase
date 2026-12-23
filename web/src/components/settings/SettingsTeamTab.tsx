@@ -34,6 +34,7 @@ import { ToneSwitch } from "@/components/ui/switch";
 import { toneToast } from "@/components/ui/toaster";
 import { apiOps, type OrgUserItem, type SpaceGrantItem, useOpsT } from "@/lib/api-ops";
 import { apiSettingsOps, formatRoleLabel, type OrgSessionItem } from "@/lib/api-settings-ops";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import { isImeComposing } from "@/lib/tone-runtime";
 import type { AuthMeResponse, SpaceSummary } from "@/types";
@@ -218,9 +219,7 @@ export function SettingsTeamTab({
               : spacesRes.status === "rejected"
                 ? spacesRes.reason
                 : null;
-          setTeamLoadError(
-            reason instanceof Error ? reason.message : tRef.current("settings.loadFailed"),
-          );
+          setTeamLoadError(formatHumanError(reason, tRef.current, "settings.loadFailed").message);
         } else {
           setTeamLoadError(null);
         }
@@ -255,9 +254,7 @@ export function SettingsTeamTab({
       .catch((err) => {
         if (active) {
           setSpaceGrants([]);
-          setTeamLoadError(
-            err instanceof Error ? err.message : tRef.current("settings.loadFailed"),
-          );
+          setTeamLoadError(formatHumanError(err, tRef.current, "settings.loadFailed").message);
         }
       });
     return () => {
@@ -273,13 +270,7 @@ export function SettingsTeamTab({
       const list = await apiSettingsOps.listUserSessions(user.id);
       setUserSessions(list);
     } catch (err) {
-      toneToast.error(
-        err instanceof Error
-          ? err.message
-          : isZh
-            ? "读取成员会话失败"
-            : "Failed to load member sessions",
-      );
+      toneToast.error(formatHumanError(err, t, "settings.loadFailed").message);
     } finally {
       setSessionsLoading(false);
     }
@@ -293,7 +284,7 @@ export function SettingsTeamTab({
       setUserSessions((prev) => prev.filter((s) => s.id !== sessionId));
       toneToast.success(isZh ? "已强制踢出该会话" : "Session revoked");
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : t("settings.deleteFailed"));
+      toneToast.error(formatHumanError(err, t, "settings.deleteFailed").message);
     } finally {
       setRevokingSessionId(null);
     }
@@ -311,7 +302,7 @@ export function SettingsTeamTab({
           : `Revoked ${res.revoked_sessions} session(s) for @${sessionsUser.username}`,
       );
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : t("settings.deleteFailed"));
+      toneToast.error(formatHumanError(err, t, "settings.deleteFailed").message);
     } finally {
       setRevokingAllSessions(false);
     }
@@ -331,7 +322,7 @@ export function SettingsTeamTab({
           : `Updated @${user.username} role to ${formatRoleLabel(nextRole, false)}`,
       );
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : t("settings.saveFailed"));
+      toneToast.error(formatHumanError(err, t, "settings.saveFailed").message);
       setRoleChangeTarget(null);
     } finally {
       setUpdatingRole(false);
@@ -371,7 +362,7 @@ export function SettingsTeamTab({
       setNewPassword("");
       toneToast.success(tOps("ops.settings.team.userCreatedToast", { username: created.username }));
     } catch (err) {
-      setUserFormError(err instanceof Error ? err.message : t("settings.saveFailed"));
+      setUserFormError(formatHumanError(err, t, "settings.saveFailed").message);
     } finally {
       setCreatingUser(false);
     }
@@ -389,7 +380,7 @@ export function SettingsTeamTab({
       setDisableUserTarget(null);
       toneToast.success(tOps("ops.settings.team.userDisabledToast", { username: target.username }));
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : t("settings.saveFailed"));
+      toneToast.error(formatHumanError(err, t, "settings.saveFailed").message);
       setDisableUserTarget(null);
     } finally {
       setDisablingUser(false);
@@ -406,7 +397,7 @@ export function SettingsTeamTab({
       );
       toneToast.success(tOps("ops.settings.team.userEnabledToast", { username: target.username }));
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : t("settings.saveFailed"));
+      toneToast.error(formatHumanError(err, t, "settings.saveFailed").message);
     } finally {
       setEnablingUserId(null);
     }
@@ -434,7 +425,7 @@ export function SettingsTeamTab({
       }
       toneToast.success(tOps("ops.settings.team.resetPasswordDone", { username: target.username }));
     } catch (err) {
-      setResetPwError(err instanceof Error ? err.message : t("settings.saveFailed"));
+      setResetPwError(formatHumanError(err, t, "settings.saveFailed").message);
     } finally {
       setResettingPw(false);
     }
@@ -457,7 +448,7 @@ export function SettingsTeamTab({
       });
       toneToast.success(tOps("ops.settings.grants.savedToast"));
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : t("settings.saveFailed"));
+      toneToast.error(formatHumanError(err, t, "settings.saveFailed").message);
     } finally {
       setSavingGrant(false);
     }
@@ -477,7 +468,7 @@ export function SettingsTeamTab({
       setRevokeGrantTarget(null);
       toneToast.success(isZh ? "已撤销空间访问授权" : "Space grant revoked");
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : t("settings.deleteFailed"));
+      toneToast.error(formatHumanError(err, t, "settings.deleteFailed").message);
       setRevokeGrantTarget(null);
     } finally {
       setRevokingGrant(false);

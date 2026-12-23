@@ -47,6 +47,7 @@ import {
 } from "@/components/visuals/WorkspaceIllustrations";
 import { apiOps } from "@/lib/api-ops";
 import { apiWorkflowsStudio, type WorkflowEventCatalogItem } from "@/lib/api-workflows-studio";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import { buildFdbUri, type FdbNavigateHandler } from "@/lib/navigation";
 import type {
@@ -187,7 +188,7 @@ export function WorkflowsView({
   onNavigateUri,
   initialTargetId,
 }: WorkflowsViewProps) {
-  const { toneLocale } = useI18n();
+  const { toneLocale, t } = useI18n();
   const isZh = toneLocale === "zh";
 
   const [workflows, setWorkflows] = useState<EnrichedWorkflow[]>([]);
@@ -269,7 +270,7 @@ export function WorkflowsView({
       })
       .catch((err) => {
         if (active && !isAbortError(err)) {
-          toneToast.error(err instanceof Error ? err.message : String(err));
+          toneToast.error(formatHumanError(err, t).message);
         }
       })
       .finally(() => {
@@ -278,7 +279,7 @@ export function WorkflowsView({
     return () => {
       active = false;
     };
-  }, [selectedSpaceSlug, spaces, reloadTick]);
+  }, [selectedSpaceSlug, spaces, reloadTick, t]);
 
   useEffect(() => {
     apiWorkflowsStudio
@@ -330,7 +331,7 @@ export function WorkflowsView({
             : `Paused: ${wf.name}`,
       );
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : String(err));
+      toneToast.error(formatHumanError(err, t).message);
     }
   };
 
@@ -379,7 +380,7 @@ export function WorkflowsView({
       closeEditor();
       await loadWorkflows();
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : String(err));
+      toneToast.error(formatHumanError(err, t).message);
     } finally {
       setSaving(false);
     }
@@ -394,7 +395,7 @@ export function WorkflowsView({
       setDeleteTarget(null);
       await loadWorkflows();
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : String(err));
+      toneToast.error(formatHumanError(err, t).message);
     } finally {
       setDeleting(false);
     }
@@ -406,7 +407,7 @@ export function WorkflowsView({
       const res = await api.checkHoliday(holidayCountry, holidayDate);
       setHolidayResult(res);
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : String(err));
+      toneToast.error(formatHumanError(err, t).message);
     } finally {
       setHolidayBusy(false);
     }
@@ -427,7 +428,7 @@ export function WorkflowsView({
       );
       setHolidayIcs("");
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : String(err));
+      toneToast.error(formatHumanError(err, t).message);
     } finally {
       setHolidayBusy(false);
     }

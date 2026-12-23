@@ -33,6 +33,8 @@ import { ToneField } from "@/components/ui/field";
 import { ToneSlideToConfirm } from "@/components/ui/glass";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
+import { ToneL2Disclosure } from "@/components/ui/l2-disclosure";
+import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/segmented-control";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneSpinner } from "@/components/ui/spinner";
 import { type ToneTabItem, ToneTabs } from "@/components/ui/tabs";
@@ -44,6 +46,7 @@ import { DevstudioBlocksIllustration } from "@/components/visuals/WorkspaceIllus
 import { useDataT } from "@/lib/api-data";
 import { useOpsT } from "@/lib/api-ops";
 import { apiWorkflowsStudio, type AppReleaseItem } from "@/lib/api-workflows-studio";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import type { TranslationKey } from "@/lib/locales/zh-CN";
 import type { FdbNavigateHandler } from "@/lib/navigation";
@@ -160,16 +163,23 @@ function extractL1DocFromApp(app: DevAppItem): ToneBlocksDocument {
   };
 }
 
-const STUDIO_TAB_ORDER: ReadonlyArray<StudioTab> = [
-  "plugins",
+type StudioScope = "extensions" | "developer";
+
+const EXTENSIONS_TABS: ReadonlyArray<StudioTab> = ["plugins", "skills_mcp"];
+const DEVELOPER_TABS: ReadonlyArray<StudioTab> = [
   "apps",
-  "skills_mcp",
-  "playground",
   "access",
+  "playground",
   "webhooks",
   "erp_compute",
   "sqpkg",
 ];
+
+const STUDIO_TAB_ORDER: ReadonlyArray<StudioTab> = [...EXTENSIONS_TABS, ...DEVELOPER_TABS];
+
+function resolveScopeForTab(t: StudioTab): StudioScope {
+  return EXTENSIONS_TABS.includes(t) ? "extensions" : "developer";
+}
 
 export function DevStudioView({
   spaces,
@@ -182,23 +192,45 @@ export function DevStudioView({
   const isZh = toneLocale === "zh";
   const tOps = useOpsT();
   const tData = useDataT();
+  const tRef = useRef(t);
+  useEffect(() => {
+    tRef.current = t;
+  }, [t]);
+
   const [tab, setTab] = useState<StudioTab>(initialTargetId ? "apps" : "plugins");
   const prevTabRef = useRef<StudioTab>(initialTargetId ? "apps" : "plugins");
+  const lastExtTabRef = useRef<StudioTab>("plugins");
+  const lastDevTabRef = useRef<StudioTab>("apps");
   const [tabDirection, setTabDirection] = useState(1);
   const [playgroundServerId, setPlaygroundServerId] = useState<string | undefined>(undefined);
+
+  const activeScope = resolveScopeForTab(tab);
 
   const handleTabChange = useCallback((next: StudioTab) => {
     const prevIdx = STUDIO_TAB_ORDER.indexOf(prevTabRef.current);
     const nextIdx = STUDIO_TAB_ORDER.indexOf(next);
     setTabDirection(nextIdx >= prevIdx ? 1 : -1);
     prevTabRef.current = next;
+    if (EXTENSIONS_TABS.includes(next)) {
+      lastExtTabRef.current = next;
+    } else {
+      lastDevTabRef.current = next;
+    }
     setTab(next);
   }, []);
+
+  const handleScopeChange = useCallback(
+    (nextScope: StudioScope) => {
+      if (nextScope === activeScope) return;
+      handleTabChange(nextScope === "extensions" ? lastExtTabRef.current : lastDevTabRef.current);
+    },
+    [activeScope, handleTabChange],
+  );
   const [dismissedTargetId, setDismissedTargetId] = useState<string | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
   const [drawerSyncTick, setDrawerSyncTick] = useState(0);
   const [loadedTick, setLoadedTick] = useState(-1);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ message: string; technicalDetail?: string } | null>(null);
   const loading = loadedTick !== refreshTick;
 
   // Data state
@@ -279,11 +311,11 @@ export function DevStudioView({
           (r): r is PromiseRejectedResult => r.status === "rejected",
         );
         if (firstRejected) {
-          setError(
-            firstRejected.reason instanceof Error
-              ? firstRejected.reason.message
-              : String(firstRejected.reason),
-          );
+          const presented = formatHumanError(firstRejected.reason, tRef.current);
+          setError({
+            message: presented.message,
+            technicalDetail: presented.technicalDetail,
+          });
         } else {
           setError(null);
         }
@@ -296,18 +328,30 @@ export function DevStudioView({
     };
   }, [refreshTick]);
 
-  const tabOptions = useMemo<ReadonlyArray<ToneTabItem<StudioTab>>>(
+  const scopeOptions = useMemo<ReadonlyArray<ToneSegmentedOption<StudioScope>>>(
     () => [
-      { value: "plugins", label: tData("ext.center.tabTitle") },
-      { value: "access", label: isZh ? "API 密钥" : "API Keys" },
-      { value: "playground", label: isZh ? "API & MCP 调试台" : "Playground" },
-      { value: "webhooks", label: "Webhooks" },
-      { value: "apps", label: t("devStudio.tab.apps") },
-      { value: "skills_mcp", label: t("devStudio.tab.skillsMcp") },
-      { value: "erp_compute", label: t("devStudio.tab.erpCompute") },
-      { value: "sqpkg", label: t("devStudio.tab.sqpkg") },
+      { value: "extensions", label: isZh ? "扩展与插件" : "Extensions" },
+      { value: "developer", label: isZh ? "开发者工具箱" : "Developer Toolbox" },
     ],
-    [t, tData, isZh],
+    [isZh],
+  );
+
+  const tabOptions = useMemo<ReadonlyArray<ToneTabItem<StudioTab>>>(
+    () =>
+      activeScope === "extensions"
+        ? [
+            { value: "plugins", label: tData("ext.center.tabTitle") },
+            { value: "skills_mcp", label: isZh ? "技能与工具" : "Skills & Tools" },
+          ]
+        : [
+            { value: "apps", label: t("devStudio.tab.apps") },
+            { value: "access", label: isZh ? "API 密钥" : "API Keys" },
+            { value: "playground", label: isZh ? "API & MCP 调试台" : "Playground" },
+            { value: "webhooks", label: "Webhooks" },
+            { value: "erp_compute", label: t("devStudio.tab.erpCompute") },
+            { value: "sqpkg", label: t("devStudio.tab.sqpkg") },
+          ],
+    [activeScope, t, tData, isZh],
   );
 
   async function openReleasesModal(app: DevAppItem) {
@@ -318,7 +362,7 @@ export function DevStudioView({
       const res = await apiWorkflowsStudio.listAppReleases(app.id);
       setReleasesList(res.items || []);
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : String(err));
+      toneToast.error(formatHumanError(err, t).message);
     } finally {
       setReleasesLoading(false);
     }
@@ -336,7 +380,7 @@ export function DevStudioView({
       setReleasesTarget(null);
       triggerReload();
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : String(err));
+      toneToast.error(formatHumanError(err, t).message);
     } finally {
       setRollingBackId(null);
     }
@@ -353,7 +397,7 @@ export function DevStudioView({
       setDeleteAppTarget(null);
       triggerReload();
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : String(err));
+      toneToast.error(formatHumanError(err, t).message);
     } finally {
       setDeletingApp(false);
     }
@@ -433,7 +477,7 @@ export function DevStudioView({
       setAppDialogOpen(false);
       toneToast.success(t("devStudio.apps.createdToast", { name: created.name }));
     } catch (err) {
-      setAppDialogError(err instanceof Error ? err.message : String(err));
+      setAppDialogError(formatHumanError(err, t).message);
     } finally {
       setCreatingApp(false);
     }
@@ -470,7 +514,7 @@ export function DevStudioView({
         }),
       );
     } catch (err) {
-      setPublishError(err instanceof Error ? err.message : String(err));
+      setPublishError(formatHumanError(err, t).message);
     } finally {
       setPublishingApp(false);
     }
@@ -497,9 +541,9 @@ export function DevStudioView({
       );
       triggerReload();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setError(msg);
-      toneToast.error(msg);
+      const presented = formatHumanError(err, t);
+      setError({ message: presented.message, technicalDetail: presented.technicalDetail });
+      toneToast.error(presented.message);
       setRollbackTarget(null);
     } finally {
       setRollingBackId(null);
@@ -525,25 +569,55 @@ export function DevStudioView({
   return (
     <div className="min-w-0 max-w-full space-y-5">
       <TonePageHeader
-        title={t("nav.devStudio")}
+        title={
+          activeScope === "extensions"
+            ? isZh
+              ? "扩展与插件"
+              : "Extensions & Plugins"
+            : isZh
+              ? "开发者工具箱"
+              : "Developer Toolbox"
+        }
         bordered={false}
         actions={
-          <ToneButton
-            variant="ghost"
-            size="icon-sm"
-            loading={loading}
-            onClick={triggerReload}
-            aria-label={t("common.refresh")}
-            className="tone-touch-target"
-          >
-            <RefreshCw className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-          </ToneButton>
+          <div className="flex flex-wrap items-center gap-2">
+            <ToneSegmentedControl<StudioScope>
+              size="sm"
+              options={scopeOptions}
+              value={activeScope}
+              onChange={handleScopeChange}
+              aria-label={isZh ? "切换扩展与开发者视野" : "Switch workspace scope"}
+              locale={toneLocale}
+            />
+            <ToneButton
+              variant="ghost"
+              size="icon-sm"
+              loading={loading}
+              onClick={triggerReload}
+              aria-label={t("common.refresh")}
+              className="tone-touch-target"
+            >
+              <RefreshCw
+                className="h-3.5 w-3.5"
+                strokeWidth={TONE_ICON_STROKE}
+                absoluteStrokeWidth
+              />
+            </ToneButton>
+          </div>
         }
       />
 
       <div className="tone-no-scrollbar min-w-0 max-w-full overflow-x-auto pb-1">
         <ToneTabs
-          aria-label={t("nav.devStudio")}
+          aria-label={
+            activeScope === "extensions"
+              ? isZh
+                ? "扩展与插件导航"
+                : "Extensions navigation"
+              : isZh
+                ? "开发者工具箱导航"
+                : "Developer toolbox navigation"
+          }
           size="sm"
           items={tabOptions}
           value={tab}
@@ -556,7 +630,15 @@ export function DevStudioView({
       {error && (
         <ToneAlert
           tone="destructive"
-          title={isZh ? "加载开发者工作台失败" : "Failed to load Dev Studio"}
+          title={
+            activeScope === "extensions"
+              ? isZh
+                ? "加载扩展列表失败"
+                : "Failed to load extensions"
+              : isZh
+                ? "加载开发者工具箱失败"
+                : "Failed to load developer toolbox"
+          }
           dismissible
           onDismiss={() => setError(null)}
           action={
@@ -565,7 +647,19 @@ export function DevStudioView({
             </ToneButton>
           }
         >
-          {error}
+          <div className="space-y-2">
+            <div>{error.message}</div>
+            {error.technicalDetail && (
+              <ToneL2Disclosure
+                label={t("l2.technicalDetails")}
+                copyValue={error.technicalDetail}
+                copyLabel={t("l2.copyDiagnostics")}
+                locale={toneLocale}
+              >
+                <code className="block break-all font-mono">{error.technicalDetail}</code>
+              </ToneL2Disclosure>
+            )}
+          </div>
         </ToneAlert>
       )}
 
@@ -616,8 +710,8 @@ export function DevStudioView({
             selectedSpaceSlug={selectedSpaceSlug}
             onSelectSpace={onSelectSpace}
             refreshTick={refreshTick}
-            onOpenSkillsMcp={() => setTab("skills_mcp")}
-            onOpenSqpkg={() => setTab("sqpkg")}
+            onOpenSkillsMcp={() => handleTabChange("skills_mcp")}
+            onOpenSqpkg={() => handleTabChange("sqpkg")}
             onWorkspaceChanged={onWorkspaceChanged}
           />
         )}
@@ -880,7 +974,7 @@ export function DevStudioView({
             onMcpServersChange={setMcpServers}
             onTestInPlayground={(serverId) => {
               setPlaygroundServerId(serverId);
-              setTab("playground");
+              handleTabChange("playground");
             }}
           />
         )}

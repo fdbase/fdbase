@@ -14,6 +14,7 @@ import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { toneToast } from "@/components/ui/toaster";
 import { useDataT } from "@/lib/api-data";
 import { apiWorkflowsStudio, type SQPKGInspectResult } from "@/lib/api-workflows-studio";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import type { SpaceSummary, SqpkgImportResponse } from "@/types";
 
@@ -118,7 +119,7 @@ export function SqpkgTab({
         },
       ]);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = formatHumanError(err, t).message;
       setSqpkgErrorKind("import");
       setSqpkgError(msg);
       setUploadFiles([
@@ -164,7 +165,7 @@ export function SqpkgTab({
       onImported();
       onWorkspaceChanged?.();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = formatHumanError(err, t).message;
       setSqpkgErrorKind("import");
       setSqpkgError(msg);
       toneToast.error(msg);
@@ -191,7 +192,7 @@ export function SqpkgTab({
       toneToast.success(t("devStudio.sqpkg.exportSuccess", { filename }));
     } catch (err) {
       setSqpkgErrorKind("export");
-      setSqpkgError(err instanceof Error ? err.message : String(err));
+      setSqpkgError(formatHumanError(err, t).message);
     } finally {
       setExportingSqpkg(false);
     }
@@ -230,7 +231,7 @@ export function SqpkgTab({
       onImported();
       onWorkspaceChanged?.();
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
+      const message = formatHumanError(err, t).message;
       setSqpkgErrorKind("import");
       setSqpkgError(message);
       setUploadFiles([

@@ -65,6 +65,7 @@ import {
   sanitizeCompatFlags,
   shouldCallParsePaste,
 } from "@/lib/gateway-presets";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import { toneCn } from "@/lib/tone-cn";
 import type {
@@ -212,7 +213,7 @@ export function SettingsIntelligenceGateway({
         );
       }
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : String(err));
+      toneToast.error(formatHumanError(err, t, "settings.asr.probeFailedToast").message);
     } finally {
       setTestingAsr(false);
     }

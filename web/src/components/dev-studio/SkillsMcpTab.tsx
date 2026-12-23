@@ -43,6 +43,7 @@ import { toneToast } from "@/components/ui/toaster";
 import { ToneTooltip } from "@/components/ui/tooltip";
 import { DevstudioBlocksIllustration } from "@/components/visuals/WorkspaceIllustrations";
 import { apiOps, type MCPProbeResult, useOpsT } from "@/lib/api-ops";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import type {
   MCPExposure,
@@ -433,7 +434,7 @@ export function SkillsMcpTab({
         }
       }
     } catch (err) {
-      setSkillError(err instanceof Error ? err.message : String(err));
+      setSkillError(formatHumanError(err, t).message);
     } finally {
       setScanningSkill(false);
     }
@@ -508,7 +509,7 @@ export function SkillsMcpTab({
       }
       setSkillDialogOpen(false);
     } catch (err) {
-      setSkillError(err instanceof Error ? err.message : String(err));
+      setSkillError(formatHumanError(err, t).message);
     } finally {
       setSavingSkill(false);
     }
@@ -526,7 +527,7 @@ export function SkillsMcpTab({
       );
       toneToast.success(tOps("ops.devStudio.skills.updatedToast", { slug: skill.slug }));
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : String(err));
+      toneToast.error(formatHumanError(err, t).message);
     } finally {
       setTogglingSkillId(null);
     }
@@ -542,7 +543,7 @@ export function SkillsMcpTab({
       setDeleteSkillTarget(null);
       toneToast.success(tOps("ops.devStudio.skills.deletedToast", { slug: target.slug }));
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : String(err));
+      toneToast.error(formatHumanError(err, t).message);
     } finally {
       setDeletingSkill(false);
     }
@@ -612,7 +613,7 @@ export function SkillsMcpTab({
       }
       setMcpDialogOpen(false);
     } catch (err) {
-      setMcpError(err instanceof Error ? err.message : String(err));
+      setMcpError(formatHumanError(err, t).message);
     } finally {
       setSavingMcp(false);
     }
@@ -628,7 +629,7 @@ export function SkillsMcpTab({
       );
       toneToast.success(tOps("ops.devStudio.mcp.updatedToast", { slug: srv.slug }));
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : String(err));
+      toneToast.error(formatHumanError(err, t).message);
     } finally {
       setTogglingMcpId(null);
     }
@@ -644,7 +645,7 @@ export function SkillsMcpTab({
       setDeleteMcpTarget(null);
       toneToast.success(tOps("ops.devStudio.mcp.deletedToast", { slug: target.slug }));
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : String(err));
+      toneToast.error(formatHumanError(err, t).message);
     } finally {
       setDeletingMcp(false);
     }
@@ -664,7 +665,7 @@ export function SkillsMcpTab({
         );
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = formatHumanError(err, t).message;
       setProbeResults((prev) => ({
         ...prev,
         [srv.id]: { ok: false, reachable: false, error: msg },

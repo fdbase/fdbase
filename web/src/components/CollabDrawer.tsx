@@ -30,13 +30,13 @@ import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCard, ToneCardContent } from "@/components/ui/card";
 import { ToneConfirmDialog } from "@/components/ui/confirm-dialog";
-import { ToneCopyButton } from "@/components/ui/copy-button";
 import { ToneEmptyState } from "@/components/ui/empty-state";
 import { ToneField } from "@/components/ui/field";
 import { ToneHoverHighlight } from "@/components/ui/hover-highlight";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInlineEdit } from "@/components/ui/inline-edit";
 import { ToneInput } from "@/components/ui/input";
+import { ToneL2Disclosure } from "@/components/ui/l2-disclosure";
 import { ToneListCell, ToneListGroup } from "@/components/ui/list-cell";
 import { ToneCollapse } from "@/components/ui/presence";
 import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/segmented-control";
@@ -55,6 +55,7 @@ import {
   type CollabGraphNode,
   type CollabMentionUser,
 } from "@/lib/api-gov-ops";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import {
   type FdbNavigateHandler,
@@ -112,6 +113,44 @@ function normalizeCollabTargetUri(raw: string, fallbackSpaceSlug: string): strin
   });
 }
 
+function formatEntityKindLabel(kind: string, isZh: boolean): string {
+  switch (kind.toLowerCase()) {
+    case "document":
+    case "documents":
+    case "file":
+      return isZh ? "文件" : "File";
+    case "table":
+    case "tables":
+      return isZh ? "业务表" : "Table";
+    case "project":
+    case "projects":
+      return isZh ? "项目" : "Project";
+    case "meeting":
+    case "meetings":
+      return isZh ? "会议" : "Meeting";
+    case "approval":
+    case "approvals":
+      return isZh ? "审批" : "Approval";
+    default:
+      return kind;
+  }
+}
+
+function formatRelationLabel(relation: string | undefined, isZh: boolean): string {
+  switch ((relation || "references").toLowerCase()) {
+    case "references":
+      return isZh ? "引用" : "References";
+    case "derived_from":
+      return isZh ? "衍生自" : "Derived from";
+    case "evidence":
+      return isZh ? "佐证" : "Evidence";
+    case "related":
+      return isZh ? "关联" : "Related";
+    default:
+      return relation || (isZh ? "关联" : "Related");
+  }
+}
+
 function formatAnchorLabel(anchor: Record<string, unknown> | null | undefined): string | null {
   if (!anchor) return null;
   const label = anchor.label ?? anchor.range ?? anchor.line ?? anchor.page;
@@ -151,7 +190,7 @@ function BacklinkMiniGraph({
       <ToneEmptyState
         compact
         illustration="inbox"
-        title={isZh ? "暂无关联图谱节点" : "No linked graph nodes yet"}
+        title={isZh ? "暂无关联内容" : "No linked items yet"}
       />
     );
   }
@@ -353,7 +392,7 @@ export function CollabDrawer({
       })
       .catch((err: unknown) => {
         if (!active || isAbortError(err)) return;
-        setError(err instanceof Error ? err.message : t("collab.loadFailed"));
+        setError(formatHumanError(err, t, "collab.loadFailed").message);
       })
       .finally(() => {
         if (active) setLoadedKey(currentKey);
@@ -532,7 +571,7 @@ export function CollabDrawer({
       toneToast.success(isZh ? "已创建双向关联" : "Backlink created");
       triggerReload();
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("collab.loadFailed"));
+      setError(formatHumanError(err, t, "collab.loadFailed").message);
     } finally {
       setAddingLink(false);
     }
@@ -562,7 +601,7 @@ export function CollabDrawer({
         },
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("collab.loadFailed"));
+      setError(formatHumanError(err, t, "collab.loadFailed").message);
     } finally {
       setDeletingLinkId(null);
     }
@@ -606,7 +645,7 @@ export function CollabDrawer({
       setReplyTarget(null);
       toneToast.success(isZh ? "评论已发布" : "Comment posted");
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("collab.loadFailed"));
+      setError(formatHumanError(err, t, "collab.loadFailed").message);
     } finally {
       setPostingComment(false);
     }
@@ -642,7 +681,7 @@ export function CollabDrawer({
             : "Discussion reopened",
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("collab.loadFailed"));
+      setError(formatHumanError(err, t, "collab.loadFailed").message);
     } finally {
       setResolvingId(null);
     }
@@ -671,7 +710,7 @@ export function CollabDrawer({
       setPendingDeleteComment(null);
       toneToast.success(isZh ? "评论已删除" : "Comment deleted");
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("collab.loadFailed"));
+      setError(formatHumanError(err, t, "collab.loadFailed").message);
     } finally {
       setDeletingCommentId(null);
     }
@@ -750,7 +789,7 @@ export function CollabDrawer({
           )}
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
-          <ToneBadge tone="neutral">{link.relation || "references"}</ToneBadge>
+          <ToneBadge tone="neutral">{formatRelationLabel(link.relation, isZh)}</ToneBadge>
           {link.id && (
             <ToneButton
               variant="ghost"
@@ -921,20 +960,10 @@ export function CollabDrawer({
     >
       <div className="space-y-4">
         <div className="space-y-2.5">
-          <div className="flex items-center justify-between gap-1.5">
-            <span
-              className="min-w-0 flex-1 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]"
-              title={targetUri}
-            >
-              {targetUri}
+          <div className="flex items-center justify-between gap-2">
+            <span className="min-w-0 flex-1 truncate text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)]">
+              {targetTitle || formatFdbUriLabel(targetUri)}
             </span>
-            <ToneCopyButton
-              value={targetUri}
-              variant="ghost"
-              size="icon-sm"
-              locale={toneLocale}
-              className="tone-touch-target shrink-0"
-            />
             <ToneButton
               variant="ghost"
               size="icon-sm"
@@ -950,6 +979,15 @@ export function CollabDrawer({
               />
             </ToneButton>
           </div>
+          <ToneL2Disclosure
+            label={t("l2.advancedIdentifier")}
+            copyValue={targetUri}
+            locale={toneLocale}
+          >
+            <code className="block break-all font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
+              {targetUri}
+            </code>
+          </ToneL2Disclosure>
           <ToneSeparator />
         </div>
 
@@ -1001,7 +1039,9 @@ export function CollabDrawer({
                           <span className="truncate text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)]">
                             {selectedEntity.title}
                           </span>
-                          <ToneBadge tone="neutral">{selectedEntity.kind}</ToneBadge>
+                          <ToneBadge tone="neutral">
+                            {formatEntityKindLabel(selectedEntity.kind, isZh)}
+                          </ToneBadge>
                         </div>
                         <ToneButton
                           variant="ghost"
@@ -1042,8 +1082,8 @@ export function CollabDrawer({
                         }}
                         placeholder={
                           isZh
-                            ? "跨空间搜索文件、业务表、会议、项目或粘贴 fdb://…"
-                            : "Search files, tables, meetings, projects or paste fdb://…"
+                            ? "跨空间搜索文件、业务表、会议或项目…"
+                            : "Search files, tables, meetings, or projects…"
                         }
                         aria-label={isZh ? "关联目标" : "Link target"}
                         leadingIcon={
@@ -1082,9 +1122,9 @@ export function CollabDrawer({
                             key={entity.uri}
                             title={entity.title}
                             value={
-                              <span className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                                {[entity.spaceSlug, entity.kind].filter(Boolean).join(" · ")}
-                              </span>
+                              <ToneBadge tone="neutral">
+                                {formatEntityKindLabel(entity.kind, isZh)}
+                              </ToneBadge>
                             }
                             leadingIcon={
                               entity.kind === "table" ? (
@@ -1175,7 +1215,7 @@ export function CollabDrawer({
                             strokeWidth={TONE_ICON_STROKE}
                             absoluteStrokeWidth
                           />
-                          {isZh ? `入链（引用${targetNoun}）` : `Inbound (links to ${targetNoun})`}
+                          {isZh ? `被以下内容引用` : `Linked to ${targetNoun}`}
                         </span>
                         <span className="tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
                           {inbound.length}
@@ -1202,7 +1242,7 @@ export function CollabDrawer({
                             strokeWidth={TONE_ICON_STROKE}
                             absoluteStrokeWidth
                           />
-                          {isZh ? `出链（${targetNoun}引用）` : `Outbound (${targetNoun} links to)`}
+                          {isZh ? `引用了以下内容` : `Links from ${targetNoun}`}
                         </span>
                         <span className="tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
                           {outbound.length}

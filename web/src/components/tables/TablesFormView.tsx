@@ -15,6 +15,7 @@ import { ToneLabel } from "@/components/ui/label";
 import { ToneCollapse } from "@/components/ui/presence";
 import { ToneTextarea } from "@/components/ui/textarea";
 import { toneToast } from "@/components/ui/toaster";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import type { TableField, TableRecord, TableView } from "@/types";
 import { isEmailField, isFormulaField, isUrlField, sanitizeExternalUrl } from "./table-format";
@@ -228,7 +229,7 @@ export function TablesFormView({
       toneToast.success(t("tables.recordCreatedToast"));
       onSubmitted(created);
     } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : t("tables.recordCreateFailed"));
+      setSubmitError(formatHumanError(err, t, "tables.recordCreateFailed").message);
     } finally {
       setSubmitting(false);
     }

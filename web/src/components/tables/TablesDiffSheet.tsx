@@ -22,6 +22,7 @@ import { ToneTabs } from "@/components/ui/tabs";
 import { ToneTimeline, type ToneTimelineItem } from "@/components/ui/timeline";
 import { ToneTransitionPanel } from "@/components/ui/transition-panel";
 import { apiData, type TableRevisionItem, useDataT } from "@/lib/api-data";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import { type AnomalyLevel, hasSourceAnchor } from "@/lib/tables-ux";
 import { toneCn } from "@/lib/tone-cn";
@@ -205,7 +206,7 @@ export function TablesDiffSheet({
       .catch((err: unknown) => {
         if (active && !isAbortError(err)) {
           setRevisions([]);
-          setRevisionsError(err instanceof Error ? err.message : tRef.current("tables.loadFailed"));
+          setRevisionsError(formatHumanError(err, tRef.current, "tables.loadFailed").message);
         }
       })
       .finally(() => {

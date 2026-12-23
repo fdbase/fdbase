@@ -1,10 +1,17 @@
 import { broadcastAuthRevoked, subscribeAuthRevoked } from "./sse-leader.ts";
 
+export interface ValidationErrorItem {
+  location?: string;
+  message?: string;
+  value?: unknown;
+}
+
 export class ApiError extends Error {
   status: number;
-  code?: string;
+  readonly code?: string;
   params?: Record<string, unknown>;
   detail?: string;
+  readonly validationErrors?: ReadonlyArray<ValidationErrorItem>;
 
   constructor(
     status: number,
@@ -12,6 +19,7 @@ export class ApiError extends Error {
     detail?: string,
     code?: string,
     params?: Record<string, unknown>,
+    validationErrors?: ReadonlyArray<ValidationErrorItem>,
   ) {
     super(message);
     this.name = "ApiError";
@@ -19,13 +27,22 @@ export class ApiError extends Error {
     this.code = code;
     this.params = params;
     this.detail = detail;
+    if (validationErrors && validationErrors.length > 0) {
+      this.validationErrors = validationErrors;
+    }
   }
 }
 
 export function extractErrorMessage(
   status: number,
   rawText: string,
-): { message: string; detail?: string; code?: string; params?: Record<string, unknown> } {
+): {
+  message: string;
+  detail?: string;
+  code?: string;
+  params?: Record<string, unknown>;
+  validationErrors?: ValidationErrorItem[];
+} {
   const trimmed = rawText.trim();
   if (!trimmed) return { message: `HTTP ${status}` };
   try {
@@ -37,9 +54,25 @@ export function extractErrorMessage(
       title?: string;
       message?: string;
       error?: string;
-      errors?: Array<{ message?: string; location?: string }>;
+      errors?: Array<{ message?: string; location?: string; value?: unknown }>;
     };
-    const firstErr = parsed.errors?.[0]?.message;
+    const validationErrors: ValidationErrorItem[] | undefined = Array.isArray(parsed.errors)
+      ? parsed.errors
+          .filter((item): item is { message?: string; location?: string; value?: unknown } =>
+            Boolean(item && typeof item === "object"),
+          )
+          .map((item) => ({
+            ...(typeof item.location === "string" && item.location.trim()
+              ? { location: item.location.trim() }
+              : {}),
+            ...(typeof item.message === "string" && item.message.trim()
+              ? { message: item.message.trim() }
+              : {}),
+            ...(item.value !== undefined ? { value: item.value } : {}),
+          }))
+          .filter((item) => Boolean(item.location || item.message))
+      : undefined;
+    const firstErr = validationErrors?.[0]?.message;
     const detail = parsed.detail || firstErr || parsed.message || parsed.error;
     const message = parsed.message || detail || parsed.title || `HTTP ${status}`;
     const code =
@@ -48,7 +81,13 @@ export function extractErrorMessage(
       parsed.params && typeof parsed.params === "object" && !Array.isArray(parsed.params)
         ? parsed.params
         : undefined;
-    return { message, detail, code, params };
+    return {
+      message,
+      detail,
+      code,
+      params,
+      ...(validationErrors && validationErrors.length > 0 ? { validationErrors } : {}),
+    };
   } catch {
     return { message: trimmed };
   }
@@ -282,8 +321,11 @@ export async function requestJSON<T>(
       }
     }
     const text = await res.text().catch(() => "");
-    const { message, detail, code, params } = extractErrorMessage(res.status, text);
-    throw new ApiError(res.status, message, detail, code, params);
+    const { message, detail, code, params, validationErrors } = extractErrorMessage(
+      res.status,
+      text,
+    );
+    throw new ApiError(res.status, message, detail, code, params, validationErrors);
   }
 
   if (res.status === 204) {

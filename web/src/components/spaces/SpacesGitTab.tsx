@@ -35,6 +35,7 @@ import { ToneTimeline, type ToneTimelineItem } from "@/components/ui/timeline";
 import { toneToast } from "@/components/ui/toaster";
 import { SpacesVaultIllustration } from "@/components/visuals/WorkspaceIllustrations";
 import { apiData, type GitFileBlob, useDataT } from "@/lib/api-data";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import type { TranslationKey } from "@/lib/locales/zh-CN";
 import type { FdbNavigateHandler } from "@/lib/navigation";
@@ -148,7 +149,7 @@ export function SpacesGitTab({ spaceSlug, onCountChange, onNavigateUri }: Spaces
       .catch((err: unknown) => {
         if (!active) return;
         setRepos([]);
-        setError(err instanceof Error ? err.message : tRef.current("vault.git.syncFailed"));
+        setError(formatHumanError(err, tRef.current, "vault.git.syncFailed").message);
       })
       .finally(() => {
         if (active) setLoadedKey(key);
@@ -213,7 +214,7 @@ export function SpacesGitTab({ spaceSlug, onCountChange, onNavigateUri }: Spaces
       setRepoAllowLan(false);
       toneToast.success(t("vault.git.boundToast", { name: created.name }));
     } catch (err) {
-      setBindError(err instanceof Error ? err.message : t("vault.git.syncFailed"));
+      setBindError(formatHumanError(err, t, "vault.git.syncFailed").message);
     } finally {
       setBindingRepo(false);
     }
@@ -235,7 +236,7 @@ export function SpacesGitTab({ spaceSlug, onCountChange, onNavigateUri }: Spaces
       );
     } catch (err) {
       setLastFailedSyncRepo(repo);
-      setError(err instanceof Error ? err.message : t("vault.git.syncFailed"));
+      setError(formatHumanError(err, t, "vault.git.syncFailed").message);
     } finally {
       setSyncingRepoId(null);
     }
@@ -256,7 +257,7 @@ export function SpacesGitTab({ spaceSlug, onCountChange, onNavigateUri }: Spaces
       setPendingUnbindRepo(null);
       toneToast.success(t("vault.git.unboundToast", { name: target.name }));
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("vault.deleteFailed"));
+      setError(formatHumanError(err, t, "vault.deleteFailed").message);
     } finally {
       setUnbindingRepo(false);
     }
@@ -271,7 +272,7 @@ export function SpacesGitTab({ spaceSlug, onCountChange, onNavigateUri }: Spaces
       const list = await api.listGitRepositoryIssues(repo.id);
       setIssuesList(list);
     } catch (err) {
-      setIssuesError(err instanceof Error ? err.message : t("vault.git.syncFailed"));
+      setIssuesError(formatHumanError(err, t, "vault.git.syncFailed").message);
     } finally {
       setLoadingIssues(false);
     }
@@ -287,7 +288,7 @@ export function SpacesGitTab({ spaceSlug, onCountChange, onNavigateUri }: Spaces
       setSyncRuns(list);
     } catch (err) {
       setSyncRuns([]);
-      setRunsError(err instanceof Error ? err.message : t("vault.git.syncFailed"));
+      setRunsError(formatHumanError(err, t, "vault.git.syncFailed").message);
     } finally {
       setLoadingRuns(false);
     }
@@ -304,7 +305,7 @@ export function SpacesGitTab({ spaceSlug, onCountChange, onNavigateUri }: Spaces
       setRecentBlobPaths((prev) => [cleanPath, ...prev.filter((p) => p !== cleanPath)].slice(0, 6));
     } catch (err) {
       setBlobData(null);
-      setBlobError(err instanceof Error ? err.message : t("vault.readFileFailed"));
+      setBlobError(formatHumanError(err, t, "vault.readFileFailed").message);
     } finally {
       setLoadingBlob(false);
     }

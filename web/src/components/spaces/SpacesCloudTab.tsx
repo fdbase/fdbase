@@ -33,6 +33,7 @@ import { ToneTimeline, type ToneTimelineItem } from "@/components/ui/timeline";
 import { toneToast } from "@/components/ui/toaster";
 import { SpacesVaultIllustration } from "@/components/visuals/WorkspaceIllustrations";
 import { apiData, type AssetConflictResolution, useDataT } from "@/lib/api-data";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import type { TranslationKey } from "@/lib/locales/zh-CN";
 import { shouldIgnoreEnterForIME } from "@/lib/tables-ux";
@@ -198,7 +199,7 @@ export function SpacesCloudTab({
         if (!active) return;
         setStores([]);
         setConflicts([]);
-        setError(err instanceof Error ? err.message : tRef.current("vault.cloud.syncFailed"));
+        setError(formatHumanError(err, tRef.current, "vault.cloud.syncFailed").message);
       })
       .finally(() => {
         if (active) setLoadedKey(key);
@@ -336,7 +337,7 @@ export function SpacesCloudTab({
       resetMountForm();
       toneToast.success(t("vault.cloud.mountedToast", { name: created.name }));
     } catch (err) {
-      setMountError(err instanceof Error ? err.message : t("vault.cloud.syncFailed"));
+      setMountError(formatHumanError(err, t, "vault.cloud.syncFailed").message);
     } finally {
       setMounting(false);
     }
@@ -360,7 +361,7 @@ export function SpacesCloudTab({
         );
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t("vault.cloud.syncFailed");
+      const msg = formatHumanError(err, t, "vault.cloud.syncFailed").message;
       setTestResults((prev) => ({ ...prev, [store.id]: { ok: false, error: msg } }));
       toneToast.error(t("vault.cloud.testFailed", { error: msg }));
     } finally {
@@ -384,7 +385,7 @@ export function SpacesCloudTab({
       );
     } catch (err) {
       setLastFailedSyncStore(store);
-      setError(err instanceof Error ? err.message : t("vault.cloud.syncFailed"));
+      setError(formatHumanError(err, t, "vault.cloud.syncFailed").message);
     } finally {
       setSyncingStoreId(null);
     }
@@ -405,7 +406,7 @@ export function SpacesCloudTab({
       setPendingDeleteStore(null);
       toneToast.success(td("vault.ext.storeDeletedToast", { name: target.name }));
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("vault.deleteFailed"));
+      setError(formatHumanError(err, t, "vault.deleteFailed").message);
     } finally {
       setDeletingStore(false);
     }
@@ -420,7 +421,7 @@ export function SpacesCloudTab({
       setConflicts((prev) => prev.filter((c) => c.id !== fileId));
       toneToast.success(td("vault.ext.conflictResolvedToast"));
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("vault.cloud.syncFailed"));
+      setError(formatHumanError(err, t, "vault.cloud.syncFailed").message);
     } finally {
       setResolvingConflictId(null);
     }
@@ -436,7 +437,7 @@ export function SpacesCloudTab({
       setSyncRuns(list);
     } catch (err) {
       setSyncRuns([]);
-      setRunsError(err instanceof Error ? err.message : t("vault.cloud.syncFailed"));
+      setRunsError(formatHumanError(err, t, "vault.cloud.syncFailed").message);
     } finally {
       setLoadingRuns(false);
     }

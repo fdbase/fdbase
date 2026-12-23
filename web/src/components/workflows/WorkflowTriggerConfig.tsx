@@ -25,6 +25,7 @@ import { ToneSegmentedControl } from "@/components/ui/segmented-control";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneSwitch } from "@/components/ui/switch";
 import { toneToast } from "@/components/ui/toaster";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import {
   apiWorkflowsStudio,
@@ -78,7 +79,7 @@ export function WorkflowTriggerConfig({
   tables,
   onWebhookRotated,
 }: WorkflowTriggerConfigProps) {
-  const { toneLocale } = useI18n();
+  const { toneLocale, t } = useI18n();
   const isZh = toneLocale === "zh";
 
   const [previewLoading, setPreviewLoading] = useState(false);
@@ -121,7 +122,7 @@ export function WorkflowTriggerConfig({
       });
       setPreviewOccurrences(res.occurrences || []);
     } catch (err) {
-      setPreviewErr(err instanceof Error ? err.message : String(err));
+      setPreviewErr(formatHumanError(err, t).message);
       setPreviewOccurrences([]);
     } finally {
       setPreviewLoading(false);
@@ -132,6 +133,7 @@ export function WorkflowTriggerConfig({
     draft.schedule.timezone,
     draft.schedule.workdays_only,
     draft.schedule.holiday_country,
+    t,
   ]);
 
   useEffect(() => {
@@ -175,7 +177,7 @@ export function WorkflowTriggerConfig({
         isZh ? "Webhook 密钥已轮换，请立即复制保存。" : "Webhook secret rotated. Copy it now.",
       );
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : String(err));
+      toneToast.error(formatHumanError(err, t).message);
     } finally {
       setRotatingHook(false);
     }

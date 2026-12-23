@@ -229,6 +229,180 @@ func GatewayErrorToHuma(ge *gateway.GatewayError) error {
 	}
 }
 
+// ProblemError extends Huma's RFC 9457 ErrorModel with a stable machine-readable error code
+// so frontends can map domain errors to localized human copy without parsing raw Go error strings.
+type ProblemError struct {
+	huma.ErrorModel
+	Code string `json:"code,omitempty"`
+}
+
+// MapErrCode maps core, platform, and gateway errors to stable machine-readable error codes.
+func MapErrCode(err error) string {
+	if err == nil {
+		return ""
+	}
+	var ge *gateway.GatewayError
+	if errors.As(err, &ge) && ge != nil && strings.TrimSpace(ge.Code) != "" {
+		return strings.TrimSpace(ge.Code)
+	}
+	switch {
+	case errors.Is(err, auth.ErrAlreadyInitialized):
+		return "ALREADY_INITIALIZED"
+	case errors.Is(err, auth.ErrInvalidCredentials):
+		return "AUTH_INVALID_CREDENTIALS"
+	case errors.Is(err, auth.ErrUserDisabled):
+		return "AUTH_USER_DISABLED"
+	case errors.Is(err, auth.ErrUnauthorized),
+		errors.Is(err, auth.ErrInvalidChallenge),
+		errors.Is(err, auth.ErrOIDCInvalidToken),
+		errors.Is(err, gateway.ErrRunTokenInvalid),
+		errors.Is(err, gateway.ErrRunTokenExpired),
+		errors.Is(err, gateway.ErrRunTokenRevoked),
+		errors.Is(err, bridge.ErrInvalidSignature),
+		errors.Is(err, bridge.ErrTimestampOutOfWindow):
+		return "AUTH_UNAUTHORIZED"
+	case errors.Is(err, auth.ErrPasswordChangeRequired):
+		return "AUTH_PASSWORD_CHANGE_REQUIRED"
+	case errors.Is(err, auth.ErrCSRFMismatch):
+		return "AUTH_CSRF_MISMATCH"
+	case errors.Is(err, auth.ErrOIDCProviderDisabled),
+		errors.Is(err, auth.ErrOIDCProvisionDisabled):
+		return "AUTH_OIDC_DISABLED"
+	case errors.Is(err, auth.ErrForbidden),
+		errors.Is(err, gateway.ErrLocalOnlyViolation),
+		errors.Is(err, gateway.ErrSSRFBlocked),
+		errors.Is(err, conversations.ErrLocalOnlyViolation),
+		errors.Is(err, tables.ErrForbidden):
+		return "FORBIDDEN"
+	case errors.Is(err, gateway.ErrQuotaExceeded):
+		return "QUOTA_EXCEEDED"
+	case errors.Is(err, gateway.ErrPIIBlocked):
+		return "PII_BLOCKED"
+	case errors.Is(err, gateway.ErrRateLimited),
+		errors.Is(err, auth.ErrRateLimited):
+		return "RATE_LIMITED"
+	case errors.Is(err, conversations.ErrHITLTimeout):
+		return "APPROVAL_TIMEOUT"
+	case errors.Is(err, storage.ErrNotFound),
+		errors.Is(err, os.ErrNotExist),
+		errors.Is(err, auth.ErrNotFound),
+		errors.Is(err, gateway.ErrNotFound),
+		errors.Is(err, gateway.ErrModelNotFound),
+		errors.Is(err, conversations.ErrNotFound),
+		errors.Is(err, kb.ErrSpaceNotFound),
+		errors.Is(err, kb.ErrFileNotFound),
+		errors.Is(err, kb.ErrUploadNotFound),
+		errors.Is(err, kb.ErrSheetNotFound),
+		errors.Is(err, tables.ErrNotFound),
+		errors.Is(err, approvals.ErrNotFound),
+		errors.Is(err, samples.ErrUnknownKit),
+		errors.Is(err, channels.ErrNotFound),
+		errors.Is(err, coreops.ErrNotFound),
+		errors.Is(err, platformjobs.ErrJobNotFound):
+		return "NOT_FOUND"
+	case errors.Is(err, tables.ErrVersionConflict):
+		return "VERSION_CONFLICT"
+	case errors.Is(err, tables.ErrFieldHasDependents):
+		return "FIELD_HAS_DEPENDENTS"
+	case errors.Is(err, tables.ErrRecordLocked):
+		return "RECORD_LOCKED"
+	case errors.Is(err, approvals.ErrAlreadyDecided):
+		return "APPROVAL_ALREADY_DECIDED"
+	case errors.Is(err, approvals.ErrExpired):
+		return "APPROVAL_EXPIRED"
+	case errors.Is(err, storage.ErrConflict),
+		errors.Is(err, auth.ErrConflict),
+		errors.Is(err, gateway.ErrConflict),
+		errors.Is(err, gateway.ErrSettingsConflict),
+		errors.Is(err, conversations.ErrConflict),
+		errors.Is(err, kb.ErrPathConflict),
+		errors.Is(err, tables.ErrConflict),
+		errors.Is(err, tables.ErrIndexLimitExceeded),
+		errors.Is(err, channels.ErrConflict),
+		errors.Is(err, bridge.ErrDuplicateDelivery),
+		errors.Is(err, platformjobs.ErrNotDiscarded),
+		errors.Is(err, platformjobs.ErrDuplicateJob):
+		return "CONFLICT"
+	case errors.Is(err, kb.ErrDiskFull),
+		errors.Is(err, kb.ErrQuotaExceeded):
+		return "STORAGE_FULL"
+	case errors.Is(err, kb.ErrTooLarge),
+		errors.Is(err, kb.ErrPartTooLarge),
+		errors.Is(err, tables.ErrCellValueTooLarge):
+		return "PAYLOAD_TOO_LARGE"
+	case errors.Is(err, kb.ErrUnsupportedFormat):
+		return "UNSUPPORTED_FORMAT"
+	case errors.Is(err, tables.ErrCyclicFormula),
+		errors.Is(err, tables.ErrFormulaInvalid),
+		errors.Is(err, tables.ErrFormulaTooComplex):
+		return "FORMULA_INVALID"
+	case errors.Is(err, channels.ErrRiskAckRequired):
+		return "RISK_ACK_REQUIRED"
+	case errors.Is(err, auth.ErrPasswordNotConfigured):
+		return "AUTH_PASSWORD_NOT_CONFIGURED"
+	case errors.Is(err, storage.ErrInvalid),
+		errors.Is(err, kb.ErrPathEscape),
+		errors.Is(err, kb.ErrIsDir),
+		errors.Is(err, auth.ErrInvalidInput),
+		errors.Is(err, auth.ErrOIDCInvalidState),
+		errors.Is(err, gateway.ErrInvalid),
+		errors.Is(err, conversations.ErrInvalid),
+		errors.Is(err, kb.ErrInvalidPath),
+		errors.Is(err, kb.ErrInvalidSpaceSlug),
+		errors.Is(err, kb.ErrInvalidPartIndex),
+		errors.Is(err, kb.ErrInvalidInput),
+		errors.Is(err, kb.ErrUploadIncomplete),
+		errors.Is(err, kb.ErrUploadSizeMismatch),
+		errors.Is(err, kb.ErrUnsafeRefineryURL),
+		errors.Is(err, tables.ErrInvalid),
+		errors.Is(err, approvals.ErrInvalidInput),
+		errors.Is(err, samples.ErrInvalidInput),
+		errors.Is(err, channels.ErrInvalidInput),
+		errors.Is(err, coreops.ErrInvalidInput),
+		errors.Is(err, platformjobs.ErrInvalidInput),
+		errors.Is(err, platformjobs.ErrInvalidChannel):
+		return "INVALID_INPUT"
+	case errors.Is(err, kb.ErrExternalRefineryFailed):
+		return "UPSTREAM_UNAVAILABLE"
+	case errors.Is(err, coreops.ErrDatabaseRequired),
+		errors.Is(err, platformjobs.ErrNilPool),
+		errors.Is(err, platformjobs.ErrNilTx),
+		errors.Is(err, platformjobs.ErrPoolClosed):
+		return "DATABASE_REQUIRED"
+	case errors.Is(err, conversations.ErrAdmissionDenied),
+		errors.Is(err, auth.ErrOIDCVaultRequired),
+		errors.Is(err, channels.ErrVaultRequired):
+		return "SERVICE_UNAVAILABLE"
+	}
+
+	return mapStatusToErrCode(MapErrStatus(err))
+}
+
+func mapStatusToErrCode(status int) string {
+	switch status {
+	case http.StatusUnauthorized:
+		return "AUTH_UNAUTHORIZED"
+	case http.StatusForbidden:
+		return "FORBIDDEN"
+	case http.StatusNotFound:
+		return "NOT_FOUND"
+	case http.StatusConflict:
+		return "CONFLICT"
+	case http.StatusRequestEntityTooLarge:
+		return "PAYLOAD_TOO_LARGE"
+	case http.StatusTooManyRequests:
+		return "RATE_LIMITED"
+	case http.StatusBadRequest, http.StatusUnprocessableEntity:
+		return "INVALID_INPUT"
+	case http.StatusBadGateway, http.StatusGatewayTimeout:
+		return "UPSTREAM_UNAVAILABLE"
+	case http.StatusServiceUnavailable:
+		return "SERVICE_UNAVAILABLE"
+	default:
+		return "INTERNAL_ERROR"
+	}
+}
+
 func MapErr(err error) error {
 	if err == nil {
 		return nil
@@ -238,7 +412,14 @@ func MapErr(err error) error {
 		return GatewayErrorToHuma(ge)
 	}
 	status := MapErrStatus(err)
-	return huma.NewError(status, err.Error())
+	return &ProblemError{
+		ErrorModel: huma.ErrorModel{
+			Title:  http.StatusText(status),
+			Status: status,
+			Detail: err.Error(),
+		},
+		Code: MapErrCode(err),
+	}
 }
 
 func MapGatewayErr(err error) error {
@@ -253,6 +434,7 @@ func MapGatewayErr(err error) error {
 
 func WriteRawErr(w http.ResponseWriter, err error) {
 	status := MapErrStatus(err)
+	code := MapErrCode(err)
 	msg := ""
 	if err != nil {
 		msg = err.Error()
@@ -262,7 +444,11 @@ func WriteRawErr(w http.ResponseWriter, err error) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
+	payload := map[string]string{"error": msg}
+	if code != "" {
+		payload["code"] = code
+	}
+	_ = json.NewEncoder(w).Encode(payload)
 }
 
 func WriteHumaOrPlainErr(w http.ResponseWriter, err error) {

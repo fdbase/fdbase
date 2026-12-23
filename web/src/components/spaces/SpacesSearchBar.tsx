@@ -16,6 +16,7 @@ import { ToneInputGroup, ToneInputGroupAddon } from "@/components/ui/input-group
 import { ToneTabs, type ToneTabItem } from "@/components/ui/tabs";
 import { ToneThinkingShimmer } from "@/components/ui/thinking-shimmer";
 import { SearchRadarIllustration } from "@/components/visuals/WorkspaceIllustrations";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import { useDataT } from "@/lib/api-data";
 import { type FdbNavigateHandler, buildFdbUri } from "@/lib/navigation";
@@ -99,7 +100,7 @@ export function SpacesSearchBar({
       const hits = await api.searchSpaceKB(spaceSlug, q, 12);
       setResults(hits);
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("vault.searchFailed"));
+      setError(formatHumanError(err, t, "vault.searchFailed").message);
       setResults([]);
     } finally {
       setSearching(false);

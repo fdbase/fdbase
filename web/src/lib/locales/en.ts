@@ -2459,6 +2459,48 @@ export const en: TranslationDict = {
   "humanError.validation.fieldMaxLength": "{{field}} must be at most {{count}} characters.",
   "humanError.validation.maxLength": "Input must be at most {{count}} characters.",
   "humanError.validation.fieldInvalid": "{{field}} format is invalid. Please review and try again.",
+  "humanError.validation.fieldRange":
+    "{{field}} is out of the allowed range. Adjust and try again.",
+  "humanError.validation.fieldOption":
+    "{{field}} has an unsupported selection. Choose another option.",
+  "humanError.code.invalidCredentials":
+    "Incorrect username or password. Check your details and try again.",
+  "humanError.code.userDisabled":
+    "This account has been disabled. Contact your administrator for help.",
+  "humanError.code.passwordChangeRequired": "Please update your password before continuing.",
+  "humanError.code.csrfMismatch": "Security verification expired. Refresh the page and try again.",
+  "humanError.code.oidcDisabled":
+    "This sign-in method is currently disabled. Contact your admin or sign in with password.",
+  "humanError.code.passwordNotConfigured":
+    "No password is set for this account. Use team sign-in or contact your admin.",
+  "humanError.code.alreadyInitialized":
+    "This workspace is already set up. You can sign in directly.",
+  "humanError.code.quotaExceeded":
+    "Usage budget has been reached. Try again later or ask an admin to adjust limits.",
+  "humanError.code.piiBlocked":
+    "Sensitive information was detected and blocked by workspace safety rules.",
+  "humanError.code.approvalTimeout":
+    "Waiting for approval timed out. Submit again or follow up with the approver.",
+  "humanError.code.approvalAlreadyDecided":
+    "This approval has already been processed. Refresh to see the latest status.",
+  "humanError.code.approvalExpired":
+    "This approval request has expired and can no longer be processed.",
+  "humanError.code.versionConflict":
+    "This item was updated by someone else. Refresh to get the latest version before saving.",
+  "humanError.code.fieldHasDependents":
+    "This field is referenced by formulas or settings. Remove references before deleting.",
+  "humanError.code.recordLocked": "This record is locked and cannot be edited right now.",
+  "humanError.code.storageFull":
+    "Storage space is full. Free up space or contact your administrator.",
+  "humanError.code.unsupportedFormat":
+    "This file format is not supported. Convert the file and try again.",
+  "humanError.code.formulaInvalid":
+    "The formula has a syntax issue or circular reference. Review and try again.",
+  "humanError.code.riskAckRequired": "Please confirm the risk notice before continuing.",
+  "humanError.code.upstreamUnavailable":
+    "The connected external service is not responding. Try again shortly.",
+  "humanError.code.databaseRequired":
+    "This feature requires the full data service, which is not enabled in this mode.",
   "humanError.field.name": "Name",
   "humanError.field.orgName": "Workspace name",
   "humanError.field.slug": "Identifier",
@@ -2471,6 +2513,11 @@ export const en: TranslationDict = {
   "humanError.field.url": "Address",
   "humanError.field.apiKey": "Provider key",
   "humanError.field.description": "Description",
+  "humanError.field.schedule": "Schedule",
+  "humanError.field.clientId": "App ID",
+  "humanError.field.clientSecret": "App secret",
+  "humanError.field.provider": "Provider",
+  "humanError.field.model": "Model",
   ...extraDataEn,
   ...extraOpsEn,
   "collab.ext.deleteBacklink": "Remove link",

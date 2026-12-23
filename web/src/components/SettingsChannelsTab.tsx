@@ -28,6 +28,7 @@ import { toneToast } from "@/components/ui/toaster";
 import { ChannelsBridgeIllustration } from "@/components/visuals/WorkspaceIllustrations";
 import { useOpsT } from "@/lib/api-ops";
 import type { ChannelDiagnosticSnapshot } from "@/lib/api-settings-ops";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import type { ExtraOpsKey } from "@/lib/locales/extra-ops";
 import type { TranslationKey } from "@/lib/locales/zh-CN";
@@ -375,7 +376,7 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
       })
       .catch((err: unknown) => {
         if (!active) return;
-        setError(err instanceof Error ? err.message : tRef.current("settings.loadFailed"));
+        setError(formatHumanError(err, tRef.current, "settings.loadFailed").message);
       })
       .finally(() => {
         if (active) setLoadedTick(tick);
@@ -697,7 +698,7 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
         await loadChannels();
       }
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : t("settings.saveFailed"));
+      setFormError(formatHumanError(err, t, "settings.saveFailed").message);
     } finally {
       setSaving(false);
     }
@@ -712,7 +713,7 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
       setChannels((prev) => prev.map((item) => (item.id === ch.id ? updated : item)));
       toneToast.success(tOps("ops.settings.channels.toggledToast", { name: ch.name || ch.slug }));
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t("settings.saveFailed");
+      const msg = formatHumanError(err, t, "settings.saveFailed").message;
       setError(msg);
       toneToast.error(msg);
     } finally {
@@ -737,7 +738,7 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
         );
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t("settings.loadFailed");
+      const msg = formatHumanError(err, t, "settings.loadFailed").message;
       setError(msg);
       toneToast.error(msg);
     } finally {
@@ -755,7 +756,7 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
       toneToast.success(t("settings.channels.deletedToast", { name: target.name || target.slug }));
       await loadChannels();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t("settings.deleteFailed");
+      const msg = formatHumanError(err, t, "settings.deleteFailed").message;
       setError(msg);
       toneToast.error(msg);
       setPendingDelete(null);

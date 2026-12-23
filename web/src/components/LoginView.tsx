@@ -18,6 +18,7 @@ import { toneToast } from "@/components/ui/toaster";
 import { ToneTransitionPanel } from "@/components/ui/transition-panel";
 import { apiGovOps, type PairCodePreviewResponse } from "@/lib/api-gov-ops";
 import { getDesktopBridge, isFDBaseDesktop, needsMacTrafficLightInset } from "@/lib/desktop-bridge";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import { toneCn } from "@/lib/tone-cn";
 import { isImeComposing } from "@/lib/tone-runtime";
@@ -164,11 +165,11 @@ export function LoginView({
         await completeAuthReload();
       } else {
         setShowManualOidc(true);
-        setError(res?.error || t("login.oidcFailed"));
+        setError(t("login.oidcFailed"));
       }
     } catch (err) {
       setShowManualOidc(true);
-      setError(err instanceof Error && err.message ? err.message : t("login.oidcFailed"));
+      setError(formatHumanError(err, t, "login.oidcFailed").message);
     } finally {
       setOidcLoadingSlug(null);
     }
@@ -187,10 +188,10 @@ export function LoginView({
         setShowManualOidc(false);
         await completeAuthReload();
       } else {
-        setError(res?.error || t("login.oidcFailed"));
+        setError(t("login.oidcFailed"));
       }
     } catch (err) {
-      setError(err instanceof Error && err.message ? err.message : t("login.oidcFailed"));
+      setError(formatHumanError(err, t, "login.oidcFailed").message);
     } finally {
       setRedeemingManualCode(false);
     }
@@ -205,13 +206,7 @@ export function LoginView({
       setPairPreview(res);
     } catch (err) {
       setPairPreview(null);
-      setError(
-        err instanceof Error
-          ? err.message
-          : isZh
-            ? "配对码无效或已过期"
-            : "Invalid or expired pair code",
-      );
+      setError(formatHumanError(err, t, "login.failed").message);
     }
   }
 
@@ -227,9 +222,7 @@ export function LoginView({
       await completeAuthReload();
     } catch (err) {
       setPairStatus("error");
-      setError(
-        err instanceof Error ? err.message : isZh ? "配对登录失败" : "Pair code sign-in failed",
-      );
+      setError(formatHumanError(err, t, "login.failed").message);
     } finally {
       setRedeemingPairCode(false);
     }
@@ -266,7 +259,7 @@ export function LoginView({
       if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
         setError(t("login.failed"));
       } else {
-        setError(err instanceof Error && err.message ? err.message : t("login.failed"));
+        setError(formatHumanError(err, t, "login.failed").message);
       }
     } finally {
       setSubmitting(false);
@@ -303,7 +296,9 @@ export function LoginView({
           >
             {instanceStatus === "offline" && (
               <div className="desktop-no-drag flex items-center gap-2">
-                <ToneBadge tone="destructive">{isZh ? "服务不可达" : "Unreachable"}</ToneBadge>
+                <ToneBadge tone="destructive">
+                  {isZh ? "暂时无法连接" : "Unable to connect"}
+                </ToneBadge>
               </div>
             )}
           </header>

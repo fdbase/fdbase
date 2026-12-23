@@ -58,6 +58,7 @@ import {
   SearchRadarIllustration,
 } from "@/components/visuals/WorkspaceIllustrations";
 import { useDataT } from "@/lib/api-data";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import { shellPluginRegistry } from "@/shell/plugin-registry";
 import type { TranslationKey } from "@/lib/locales/zh-CN";
@@ -311,7 +312,7 @@ export function MeetingsView({
       })
       .catch((err: unknown) => {
         if (!active || isAbortError(err)) return;
-        setError(err instanceof Error ? err.message : tRef.current("meetings.loadFailed"));
+        setError(formatHumanError(err, tRef.current, "meetings.loadFailed").message);
         setRetryAction(() => loadWorkspaceData);
         setMeetings([]);
       })
@@ -598,7 +599,7 @@ export function MeetingsView({
       upsertMeeting(updated);
       toneToast.success(t("meetings.notesSavedToast"));
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("meetings.loadFailed"));
+      setError(formatHumanError(err, t, "meetings.loadFailed").message);
       setRetryAction(() => () => void handleSaveNotes());
     } finally {
       setSavingNotes(false);
@@ -632,7 +633,7 @@ export function MeetingsView({
       setNotesDraft(nextNotes);
       toneToast.success(t("meetings.enhancedToast"));
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("meetings.loadFailed"));
+      setError(formatHumanError(err, t, "meetings.loadFailed").message);
       setRetryAction(() => () => void handleEnhanceMeeting());
     } finally {
       setEnhancing(false);
@@ -651,7 +652,7 @@ export function MeetingsView({
       upsertMeeting(updated);
       toneToast.success(td("meetings.ext.retryStartedToast"));
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("meetings.loadFailed"));
+      setError(formatHumanError(err, t, "meetings.loadFailed").message);
     } finally {
       setRetryingTranscribe(false);
     }
@@ -668,7 +669,7 @@ export function MeetingsView({
       upsertMeeting(updated);
       toneToast.success(td("meetings.ext.speakerRenamedToast", { name: input.to }));
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("meetings.loadFailed"));
+      setError(formatHumanError(err, t, "meetings.loadFailed").message);
     }
   }
 
@@ -681,7 +682,7 @@ export function MeetingsView({
       upsertMeeting(updated);
       toneToast.success(td("meetings.ext.segmentSavedToast"));
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("meetings.loadFailed"));
+      setError(formatHumanError(err, t, "meetings.loadFailed").message);
       throw err;
     }
   }
@@ -697,7 +698,7 @@ export function MeetingsView({
       upsertMeeting(updated);
       toneToast.success(td("meetings.ext.actionUpdatedToast"));
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("meetings.loadFailed"));
+      setError(formatHumanError(err, t, "meetings.loadFailed").message);
     } finally {
       setUpdatingActionKey(null);
     }
@@ -710,7 +711,7 @@ export function MeetingsView({
       upsertMeeting(updated);
       toneToast.success(td("meetings.ext.actionAddedToast"));
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("meetings.loadFailed"));
+      setError(formatHumanError(err, t, "meetings.loadFailed").message);
       throw err;
     }
   }
@@ -725,7 +726,7 @@ export function MeetingsView({
       upsertMeeting(updated);
       toneToast.success(td("meetings.ext.actionUpdatedToast"));
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("meetings.loadFailed"));
+      setError(formatHumanError(err, t, "meetings.loadFailed").message);
       throw err;
     }
   }
@@ -737,7 +738,7 @@ export function MeetingsView({
       upsertMeeting(updated);
       toneToast.success(td("meetings.ext.actionDeletedToast"));
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("meetings.loadFailed"));
+      setError(formatHumanError(err, t, "meetings.loadFailed").message);
     }
   }
 
@@ -770,7 +771,7 @@ export function MeetingsView({
       }
       toneToast.success(td("meetings.ext.attachmentUploadedToast", { name: file.name }));
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("meetings.loadFailed"));
+      setError(formatHumanError(err, t, "meetings.loadFailed").message);
     } finally {
       setUploadingAttachment(false);
     }
@@ -789,7 +790,7 @@ export function MeetingsView({
       );
       toneToast.success(td("meetings.ext.attachmentDeletedToast"));
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("meetings.loadFailed"));
+      setError(formatHumanError(err, t, "meetings.loadFailed").message);
     }
   }
 
@@ -809,7 +810,7 @@ export function MeetingsView({
       setDeleteConfirmOpen(false);
       toneToast.success(td("meetings.ext.deletedToast"));
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("meetings.loadFailed"));
+      setError(formatHumanError(err, t, "meetings.loadFailed").message);
     } finally {
       setDeletingMeeting(false);
     }

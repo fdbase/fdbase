@@ -11,12 +11,14 @@ import { ToneFileDropzone, type ToneUploadFile } from "@/components/ui/file-drop
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { ToneLabel } from "@/components/ui/label";
+import { ToneL2Disclosure } from "@/components/ui/l2-disclosure";
 import { TonePopover } from "@/components/ui/popover";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { ToneSwitch } from "@/components/ui/switch";
 import { ToneTextarea } from "@/components/ui/textarea";
 import { apiData, type TableFieldImpact, useDataT } from "@/lib/api-data";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import {
   deriveIdentifierFromName,
@@ -661,7 +663,7 @@ export function TableFieldModal({
           </ToneAlert>
         )}
 
-        <div className="grid gap-4 sm:grid-cols-2">
+        <div className="space-y-3">
           <div className="space-y-1.5">
             <ToneLabel htmlFor="tbl-field-name" required>
               {t("tables.fieldName")}
@@ -679,32 +681,40 @@ export function TableFieldModal({
             />
           </div>
 
-          <div className="space-y-1.5">
-            <ToneLabel
-              htmlFor="tbl-field-key"
-              optionalLabel={!isEdit ? t("common.optional") : undefined}
-            >
-              {t("tables.fieldKey")}
-            </ToneLabel>
-            <ToneInput
-              id="tbl-field-key"
-              value={fieldKey}
-              disabled={isEdit}
-              error={!keyValid ? td("tables.ext.fieldKeyInvalid") : undefined}
-              onChange={(e) => patchForm({ fieldKey: e.target.value })}
-              {...imeCompositionProps}
-              onKeyDown={(e) => {
-                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                handleFieldInputKeyDown(e);
-              }}
-              placeholder={
-                !isEdit
-                  ? deriveIdentifierFromName(name, "field_key") || td("tables.ext.fieldKeyAutoHint")
-                  : t("tables.fieldKeyPlaceholder")
-              }
-              className="font-mono"
-            />
-          </div>
+          <ToneL2Disclosure
+            label={t("l2.advancedIdentifier")}
+            count={!isEdit && fieldKey.trim() ? 1 : undefined}
+            open={!keyValid ? true : undefined}
+            locale={toneLocale}
+          >
+            <div className="space-y-1.5">
+              <ToneLabel
+                htmlFor="tbl-field-key"
+                optionalLabel={!isEdit ? t("common.optional") : undefined}
+              >
+                {t("tables.fieldKey")}
+              </ToneLabel>
+              <ToneInput
+                id="tbl-field-key"
+                value={fieldKey}
+                disabled={isEdit}
+                error={!keyValid ? td("tables.ext.fieldKeyInvalid") : undefined}
+                onChange={(e) => patchForm({ fieldKey: e.target.value })}
+                {...imeCompositionProps}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                  handleFieldInputKeyDown(e);
+                }}
+                placeholder={
+                  !isEdit
+                    ? deriveIdentifierFromName(name, "field_key") ||
+                      td("tables.ext.fieldKeyAutoHint")
+                    : t("tables.fieldKeyPlaceholder")
+                }
+                className="font-mono"
+              />
+            </div>
+          </ToneL2Disclosure>
         </div>
 
         {/* Field Type Selector (all 16 grouped types on create; safe promotions on edit) */}
@@ -1177,7 +1187,7 @@ export function DeleteFieldImpactModal({
           setImpactState({
             key: impactKey,
             data: null,
-            error: err instanceof Error ? err.message : tRef.current("tables.loadFailed"),
+            error: formatHumanError(err, tRef.current, "tables.loadFailed").message,
           });
         }
       });

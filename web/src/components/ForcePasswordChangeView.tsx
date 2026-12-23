@@ -13,6 +13,7 @@ import { ToneStatefulButton, type ToneStatefulButtonStatus } from "@/components/
 import { toneToast } from "@/components/ui/toaster";
 import type { AppLocale } from "@/lib/brand";
 import { isFDBaseDesktop, isMacDesktop } from "@/lib/desktop-bridge";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import { toneCn } from "@/lib/tone-cn";
 import { isImeComposing } from "@/lib/tone-runtime";
@@ -111,7 +112,7 @@ export function ForcePasswordChangeView({
       }
     } catch (err) {
       setSubmitStatus("error");
-      setError(err instanceof Error ? err.message : t("settings.saveFailed"));
+      setError(formatHumanError(err, t, "settings.saveFailed").message);
     } finally {
       setSubmitting(false);
     }

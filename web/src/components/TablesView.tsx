@@ -36,6 +36,7 @@ import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { ToneInputGroup, ToneInputGroupAddon } from "@/components/ui/input-group";
 import { ToneLabel } from "@/components/ui/label";
+import { ToneL2Disclosure } from "@/components/ui/l2-disclosure";
 import { TonePagination } from "@/components/ui/pagination";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneSkeleton } from "@/components/ui/skeleton";
@@ -51,6 +52,7 @@ import {
   type TableColumnSummary,
   useDataT,
 } from "@/lib/api-data";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import { type FdbNavigateHandler, buildFdbUri } from "@/lib/navigation";
 import {
@@ -533,7 +535,7 @@ export function TablesView({
         if (!active || isAbortError(err)) return;
         setTables([]);
         setSelectedTableId("");
-        setError(err instanceof Error ? err.message : tRef.current("tables.loadFailed"));
+        setError(formatHumanError(err, tRef.current, "tables.loadFailed").message);
       })
       .finally(() => {
         if (active) setLoadedSpaceKey(key);
@@ -593,7 +595,7 @@ export function TablesView({
       })
       .catch((err: unknown) => {
         if (!active || isAbortError(err)) return;
-        setError(err instanceof Error ? err.message : tRef.current("tables.loadFailed"));
+        setError(formatHumanError(err, tRef.current, "tables.loadFailed").message);
         setSchemaReadyTableId(selectedTableId);
       });
     return () => {
@@ -653,7 +655,7 @@ export function TablesView({
       })
       .catch((err: unknown) => {
         if (!active || isAbortError(err)) return;
-        setError(err instanceof Error ? err.message : tRef.current("tables.loadFailed"));
+        setError(formatHumanError(err, tRef.current, "tables.loadFailed").message);
       })
       .finally(() => {
         if (active) setLoadedTableKey(key);
@@ -1040,7 +1042,7 @@ export function TablesView({
         loadTablesForSpace(selectedSpaceSlug);
         onSampleInstalled?.();
       } catch (err) {
-        setError(err instanceof Error ? err.message : t("tables.sampleInstallFailed"));
+        setError(formatHumanError(err, t, "tables.sampleInstallFailed").message);
       } finally {
         setInstallingSampleKit(null);
       }
@@ -1083,7 +1085,7 @@ export function TablesView({
       setSavedViews((prev) => prev.map((v) => (v.id === updated.id ? updated : v)));
       toneToast.success(td("tables.ext.viewUpdatedToast"));
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t("tables.loadFailed");
+      const msg = formatHumanError(err, t, "tables.loadFailed").message;
       setError(msg);
       toneToast.error(msg);
     } finally {
@@ -1109,7 +1111,7 @@ export function TablesView({
       setSaveViewOpen(false);
       toneToast.success(td("tables.ext.viewSavedToast"));
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("tables.loadFailed"));
+      setError(formatHumanError(err, t, "tables.loadFailed").message);
     } finally {
       setSavingView(false);
     }
@@ -1122,7 +1124,7 @@ export function TablesView({
       setSavedViews((prev) => prev.map((v) => (v.id === updated.id ? updated : v)));
       toneToast.success(td("tables.ext.viewUpdatedToast"));
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : t("tables.loadFailed"));
+      toneToast.error(formatHumanError(err, t, "tables.loadFailed").message);
     }
   }
 
@@ -1138,7 +1140,7 @@ export function TablesView({
       applySavedView(created, selectedTableId);
       toneToast.success(td("tables.ext.viewSavedToast"));
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : t("tables.loadFailed"));
+      toneToast.error(formatHumanError(err, t, "tables.loadFailed").message);
     }
   }
 
@@ -1156,7 +1158,7 @@ export function TablesView({
       setPendingDeleteView(null);
       toneToast.success(td("tables.ext.viewDeletedToast"));
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : t("tables.loadFailed"));
+      toneToast.error(formatHumanError(err, t, "tables.loadFailed").message);
     } finally {
       setDeletingView(false);
     }
@@ -1218,7 +1220,7 @@ export function TablesView({
       toneToast.success(t("tables.tableCreatedToast", { name: created.name || name }));
       loadTablesForSpace(selectedSpaceSlug, created.id);
     } catch (err) {
-      setCreateTableErr(err instanceof Error ? err.message : t("tables.tableCreateFailed"));
+      setCreateTableErr(formatHumanError(err, t, "tables.tableCreateFailed").message);
     } finally {
       setCreatingTable(false);
     }
@@ -1238,7 +1240,7 @@ export function TablesView({
       setRenameTableOpen(false);
       toneToast.success(td("tables.ext.tableRenamedToast"));
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : t("tables.loadFailed"));
+      toneToast.error(formatHumanError(err, t, "tables.loadFailed").message);
     } finally {
       setRenamingTable(false);
     }
@@ -1254,7 +1256,7 @@ export function TablesView({
       toneToast.success(td("tables.ext.tableDeletedToast"));
       loadTablesForSpace(selectedSpaceSlug);
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("tables.loadFailed"));
+      setError(formatHumanError(err, t, "tables.loadFailed").message);
     } finally {
       setDeletingTable(false);
     }
@@ -1277,7 +1279,7 @@ export function TablesView({
       toneToast.success(t("tables.fieldCreatedToast", { name: payload.name }));
       loadSelectedTableData(selectedTableId);
     } catch (err) {
-      setFieldModalErr(err instanceof Error ? err.message : t("tables.fieldCreateFailed"));
+      setFieldModalErr(formatHumanError(err, t, "tables.fieldCreateFailed").message);
       throw err;
     } finally {
       setSavingField(false);
@@ -1304,7 +1306,7 @@ export function TablesView({
       toneToast.success(td("tables.ext.fieldUpdatedToast"));
       loadSelectedTableData(selectedTableId);
     } catch (err) {
-      setFieldModalErr(err instanceof Error ? err.message : t("tables.fieldCreateFailed"));
+      setFieldModalErr(formatHumanError(err, t, "tables.fieldCreateFailed").message);
     } finally {
       setSavingField(false);
     }
@@ -1320,7 +1322,7 @@ export function TablesView({
       toneToast.success(td("tables.ext.fieldDeletedToast"));
       loadSelectedTableData(selectedTableId);
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("tables.loadFailed"));
+      setError(formatHumanError(err, t, "tables.loadFailed").message);
     } finally {
       setDeletingField(false);
     }
@@ -1337,7 +1339,7 @@ export function TablesView({
       );
       toneToast.success(td("tables.ext.fieldIndexedToast"));
     } catch (err) {
-      setFieldModalErr(err instanceof Error ? err.message : t("tables.loadFailed"));
+      setFieldModalErr(formatHumanError(err, t, "tables.loadFailed").message);
     } finally {
       setSavingField(false);
     }
@@ -1406,7 +1408,7 @@ export function TablesView({
       toneToast.success(t("tables.recordCreatedToast"));
       loadSelectedTableData(selectedTableId, { recordsOnly: true });
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("tables.recordCreateFailed"));
+      setError(formatHumanError(err, t, "tables.recordCreateFailed").message);
     }
   }
 
@@ -1482,7 +1484,7 @@ export function TablesView({
       return true;
     } catch (err) {
       if (!handleVersionConflict(err)) {
-        const msg = err instanceof Error ? err.message : t("tables.saveCellFailed");
+        const msg = formatHumanError(err, t, "tables.saveCellFailed").message;
         setError(msg);
         toneToast.error(msg);
       }
@@ -1516,7 +1518,7 @@ export function TablesView({
       return true;
     } catch (err) {
       if (!handleVersionConflict(err)) {
-        toneToast.error(err instanceof Error ? err.message : t("tables.saveCellFailed"));
+        toneToast.error(formatHumanError(err, t, "tables.saveCellFailed").message);
       }
       return false;
     } finally {
@@ -1594,7 +1596,7 @@ export function TablesView({
       );
       loadSelectedTableData(selectedTableId, { recordsOnly: true });
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : t("tables.saveCellFailed"));
+      toneToast.error(formatHumanError(err, t, "tables.saveCellFailed").message);
     }
   }
 
@@ -1639,7 +1641,7 @@ export function TablesView({
       toneToast.success(td("tables.ext.clearedCells", { cells: clearedCells }));
       loadSelectedTableData(selectedTableId, { recordsOnly: true });
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : t("tables.saveCellFailed"));
+      toneToast.error(formatHumanError(err, t, "tables.saveCellFailed").message);
     }
   }
 
@@ -1662,7 +1664,7 @@ export function TablesView({
       );
     } catch (err) {
       if (!handleVersionConflict(err)) {
-        const msg = err instanceof Error ? err.message : t("tables.saveCellFailed");
+        const msg = formatHumanError(err, t, "tables.saveCellFailed").message;
         setError(msg);
         toneToast.error(msg);
       }
@@ -1690,7 +1692,7 @@ export function TablesView({
       toneToast.success(t("tables.cellSavedToast"));
     } catch (err) {
       if (!handleVersionConflict(err)) {
-        const msg = err instanceof Error ? err.message : t("tables.saveCellFailed");
+        const msg = formatHumanError(err, t, "tables.saveCellFailed").message;
         setDetailError(msg);
         toneToast.error(msg);
       }
@@ -1707,7 +1709,7 @@ export function TablesView({
       toneToast.success(td("tables.ext.rowDuplicatedToast"));
       loadSelectedTableData(selectedTableId, { recordsOnly: true });
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : t("tables.recordCreateFailed"));
+      toneToast.error(formatHumanError(err, t, "tables.recordCreateFailed").message);
     } finally {
       setDuplicatingDetail(false);
     }
@@ -1727,7 +1729,7 @@ export function TablesView({
       setDetailRecordId(null);
       toneToast.success(td("tables.ext.rowDeletedToast"));
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t("tables.loadFailed");
+      const msg = formatHumanError(err, t, "tables.loadFailed").message;
       setError(msg);
       setDetailError(msg);
       toneToast.error(msg);
@@ -1753,7 +1755,7 @@ export function TablesView({
       );
       loadSelectedTableData(selectedTableId, { recordsOnly: true });
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : t("tables.loadFailed"));
+      toneToast.error(formatHumanError(err, t, "tables.loadFailed").message);
     }
   }
 
@@ -1777,7 +1779,7 @@ export function TablesView({
       setBulkDeleteOpen(false);
       toneToast.success(td("tables.ext.bulkDeletedToast", { count: res.deleted || ids.length }));
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t("tables.loadFailed");
+      const msg = formatHumanError(err, t, "tables.loadFailed").message;
       setError(msg);
       toneToast.error(msg);
       setSelectedRowIds(new Set());
@@ -1859,7 +1861,7 @@ export function TablesView({
       toneToast.success(t("tables.diffCommittedToast"));
       loadSelectedTableData(selectedTableId);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t("tables.diffCommitFailed");
+      const msg = formatHumanError(err, t, "tables.diffCommitFailed").message;
       setDiffError(msg);
       toneToast.error(msg);
     } finally {
@@ -1903,7 +1905,7 @@ export function TablesView({
       loadSelectedTableData(selectedTableId, { recordsOnly: true });
       return true;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t("tables.undoFailed");
+      const msg = formatHumanError(err, t, "tables.undoFailed").message;
       setError(msg);
       setDiffError(msg);
       toneToast.error(msg);
@@ -3112,7 +3114,7 @@ export function TablesView({
               {createTableErr}
             </ToneAlert>
           )}
-          <div className="grid gap-4 sm:grid-cols-2">
+          <div className="space-y-3">
             <div className="space-y-1.5">
               <ToneLabel htmlFor="new-table-name" required>
                 {t("tables.tableName")}
@@ -3147,44 +3149,51 @@ export function TablesView({
                 placeholder={t("tables.tableNamePlaceholder")}
               />
             </div>
-            <div className="space-y-1.5">
-              <ToneLabel htmlFor="new-table-slug" optionalLabel={t("common.optional")}>
-                {t("tables.tableSlug")}
-              </ToneLabel>
-              <ToneInput
-                id="new-table-slug"
-                value={newTableSlug}
-                onCompositionStart={() => {
-                  imeComposingRef.current = true;
-                }}
-                onCompositionEnd={() => {
-                  imeComposingRef.current = false;
-                  imeLastEndAtRef.current = Date.now();
-                }}
-                onChange={(e) => {
-                  setNewTableSlug(e.target.value);
-                  setCreateTableErr(null);
-                }}
-                onKeyDown={(e) => {
-                  if (
-                    e.nativeEvent.isComposing ||
-                    e.keyCode === 229 ||
-                    shouldIgnoreEnterForIME(e, imeComposingRef.current, imeLastEndAtRef.current)
-                  ) {
-                    return;
+            <ToneL2Disclosure
+              label={t("l2.advancedIdentifier")}
+              count={newTableSlug.trim() ? 1 : undefined}
+              open={Boolean(createTableErr && newTableSlug.trim()) || undefined}
+              locale={toneLocale}
+            >
+              <div className="space-y-1.5">
+                <ToneLabel htmlFor="new-table-slug" optionalLabel={t("common.optional")}>
+                  {t("tables.tableSlug")}
+                </ToneLabel>
+                <ToneInput
+                  id="new-table-slug"
+                  value={newTableSlug}
+                  onCompositionStart={() => {
+                    imeComposingRef.current = true;
+                  }}
+                  onCompositionEnd={() => {
+                    imeComposingRef.current = false;
+                    imeLastEndAtRef.current = Date.now();
+                  }}
+                  onChange={(e) => {
+                    setNewTableSlug(e.target.value);
+                    setCreateTableErr(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (
+                      e.nativeEvent.isComposing ||
+                      e.keyCode === 229 ||
+                      shouldIgnoreEnterForIME(e, imeComposingRef.current, imeLastEndAtRef.current)
+                    ) {
+                      return;
+                    }
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      void handleCreateTable();
+                    }
+                  }}
+                  placeholder={
+                    deriveIdentifierFromName(newTableName, "slug") ||
+                    td("tables.ext.tableSlugAutoHint")
                   }
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    void handleCreateTable();
-                  }
-                }}
-                placeholder={
-                  deriveIdentifierFromName(newTableName, "slug") ||
-                  td("tables.ext.tableSlugAutoHint")
-                }
-                className="font-mono"
-              />
-            </div>
+                  className="font-mono"
+                />
+              </div>
+            </ToneL2Disclosure>
           </div>
           <div className="space-y-1.5">
             <ToneLabel htmlFor="new-table-desc" optionalLabel={t("common.optional")}>

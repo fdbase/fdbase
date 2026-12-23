@@ -17,7 +17,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { ApiError, api, isAbortError } from "@/api";
+import { api, isAbortError } from "@/api";
 import { ToneSettingsSection } from "@/components/tone/settings-section";
 import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge, type ToneBadgeTone } from "@/components/ui/badge";
@@ -41,6 +41,7 @@ import {
   ToneTableRow,
 } from "@/components/ui/table";
 import { toneToast } from "@/components/ui/toaster";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import type { TranslationKey } from "@/lib/locales/zh-CN";
 import {
@@ -283,9 +284,7 @@ export function SystemVersionTab({
         applyStatus(res);
       } catch (err) {
         if (isAbortError(err)) return;
-        setLoadError(
-          err instanceof Error && err.message ? err.message : t("update.error.loadFailed"),
-        );
+        setLoadError(formatHumanError(err, t, "update.error.loadFailed").message);
       } finally {
         setLoading(false);
       }
@@ -305,9 +304,7 @@ export function SystemVersionTab({
       })
       .catch((err: unknown) => {
         if (!active || isAbortError(err)) return;
-        setLoadError(
-          err instanceof Error && err.message ? err.message : t("update.error.loadFailed"),
-        );
+        setLoadError(formatHumanError(err, t, "update.error.loadFailed").message);
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -343,8 +340,7 @@ export function SystemVersionTab({
       applyStatus(res);
       setPlan(null);
     } catch (err) {
-      const msg = err instanceof ApiError ? err.message : err instanceof Error ? err.message : "";
-      setCheckError(msg || t("update.error.loadFailed"));
+      setCheckError(formatHumanError(err, t, "update.error.loadFailed").message);
       // Refresh cached status so cooldown_remaining_sec stays accurate on 429
       void fetchStatus();
     } finally {
@@ -363,7 +359,7 @@ export function SystemVersionTab({
         setPlan(null);
         toneToast.success(t("update.channel.switchedToast", { channel: nextChannel }));
       } catch (err) {
-        setCheckError(err instanceof Error ? err.message : t("update.error.loadFailed"));
+        setCheckError(formatHumanError(err, t, "update.error.loadFailed").message);
       } finally {
         setSwitchingChannel(false);
       }
@@ -377,7 +373,7 @@ export function SystemVersionTab({
       const nextPlan = await api.getSystemUpgradePlan(status?.latest_version);
       setPlan(nextPlan);
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : t("update.error.loadFailed"));
+      toneToast.error(formatHumanError(err, t, "update.error.loadFailed").message);
     } finally {
       setLoadingPlan(false);
     }
@@ -398,7 +394,7 @@ export function SystemVersionTab({
             : t("update.action.snoozedToast", { version, days }),
         );
       } catch (err) {
-        toneToast.error(err instanceof Error ? err.message : t("update.error.loadFailed"));
+        toneToast.error(formatHumanError(err, t, "update.error.loadFailed").message);
       } finally {
         setMutingAction(false);
       }
@@ -416,7 +412,7 @@ export function SystemVersionTab({
       await fetchStatus();
       toneToast.info(t("update.action.dismissedToast", { version }));
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : t("update.error.loadFailed"));
+      toneToast.error(formatHumanError(err, t, "update.error.loadFailed").message);
     } finally {
       setMutingAction(false);
     }
@@ -435,13 +431,7 @@ export function SystemVersionTab({
       setLastBackup(rec);
       toneToast.success(t("update.backup.successTitle"));
     } catch (err) {
-      const msg =
-        err instanceof ApiError
-          ? err.detail || err.message
-          : err instanceof Error
-            ? err.message
-            : t("update.backup.failedTitle");
-      setBackupError(msg);
+      setBackupError(formatHumanError(err, t, "update.backup.failedTitle").message);
     } finally {
       setCreatingBackup(false);
     }
@@ -476,7 +466,7 @@ export function SystemVersionTab({
           void fetchStatus();
         },
         onError: (err) => {
-          setStreamError(err.message);
+          setStreamError(formatHumanError(err, t, "update.error.loadFailed").message);
         },
         onComplete: () => {
           setStreamReconnectAttempt(0);
@@ -484,7 +474,7 @@ export function SystemVersionTab({
         },
       });
     },
-    [fetchStatus, status?.current_version, status?.latest_version],
+    [fetchStatus, status?.current_version, status?.latest_version, t],
   );
 
   const handleConfirmApply = useCallback(async () => {
@@ -503,7 +493,7 @@ export function SystemVersionTab({
       toneToast.success(t("update.console.jobAcceptedToast", { jobId: job.job_id }));
       startUpgradeStream(job.job_id, status.boot_id);
     } catch (err) {
-      setStreamError(err instanceof Error ? err.message : t("update.error.loadFailed"));
+      setStreamError(formatHumanError(err, t, "update.error.loadFailed").message);
     } finally {
       setSubmittingJob(false);
     }
@@ -519,7 +509,7 @@ export function SystemVersionTab({
       toneToast.info(t("update.console.rollbackAcceptedToast", { jobId: job.job_id }));
       startUpgradeStream(job.job_id, status?.boot_id);
     } catch (err) {
-      setStreamError(err instanceof Error ? err.message : t("update.error.loadFailed"));
+      setStreamError(formatHumanError(err, t, "update.error.loadFailed").message);
     } finally {
       setSubmittingJob(false);
     }
@@ -569,12 +559,7 @@ export function SystemVersionTab({
       }
       toneToast.success(t("update.offline.successTitle"));
     } catch (err) {
-      const msg =
-        err instanceof ApiError
-          ? err.detail || err.message
-          : err instanceof Error
-            ? err.message
-            : t("update.offline.failedTitle");
+      const msg = formatHumanError(err, t, "update.offline.failedTitle").message;
       setBundleError(msg);
       setUploadQueue((prev) =>
         prev.map((item) => ({ ...item, status: "error", progress: 0, error: msg })),

@@ -30,6 +30,7 @@ import { ToneTextarea } from "@/components/ui/textarea";
 import { toneToast } from "@/components/ui/toaster";
 import { ToneToolbar, ToneToolbarButton } from "@/components/ui/toolbar";
 import { useOpsT } from "@/lib/api-ops";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import type { DevAppItem } from "@/types";
 
@@ -359,7 +360,7 @@ export function L1BlockComposer({
       });
       setJsonError(null);
     } catch (err) {
-      setJsonError(err instanceof Error ? err.message : String(err));
+      setJsonError(formatHumanError(err, t, "humanError.validation.generic").message);
     }
   }
 

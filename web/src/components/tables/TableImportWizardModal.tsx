@@ -37,6 +37,7 @@ import {
   type TableImportCommitResponse,
   type TableImportPreviewResponse,
 } from "@/lib/api-data";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import { toneCn } from "@/lib/tone-cn";
 import type { TableField } from "@/types";
@@ -187,7 +188,7 @@ export function TableImportWizardModal({
       setColumnMapping(nextMap);
       setStep(1);
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("tables.loadFailed"));
+      setError(formatHumanError(err, t, "tables.loadFailed").message);
     } finally {
       setPreviewing(false);
     }
@@ -237,7 +238,7 @@ export function TableImportWizardModal({
         updated: res.updated ?? 0,
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("tables.loadFailed"));
+      setError(formatHumanError(err, t, "tables.loadFailed").message);
     } finally {
       setCommitting(false);
     }

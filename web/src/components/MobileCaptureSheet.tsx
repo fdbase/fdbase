@@ -30,6 +30,7 @@ import { ToneThinkingShimmer } from "@/components/ui/thinking-shimmer";
 import { toneToast } from "@/components/ui/toaster";
 import { MeetingsWaveIllustration } from "@/components/visuals/WorkspaceIllustrations";
 import { useDataT } from "@/lib/api-data";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import { toneCn } from "@/lib/tone-cn";
 import type { SpaceSummary } from "@/types";
@@ -238,13 +239,13 @@ export function MobileCaptureSheet({
       });
       setUploadPercent(100);
       setLastCreatedMeetingId(created.id);
-      setRecentFiles((prev) => [`meeting: ${created.title}`, ...prev].slice(0, 6));
+      setRecentFiles((prev) => [created.title, ...prev].slice(0, 6));
       toneToast.success(td("capture.ext.meetingCreatedToast"));
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = formatHumanError(err, t, "humanError.unknown").message;
       lastFailedUploadRef.current = { file, fileName, mimeType, asMeeting: true };
       setCanRetryUpload(true);
-      setError(t("capture.uploadFailed", { error: msg }));
+      setError(msg);
     } finally {
       setUploadingLabel(null);
       setUploadPercent(0);
@@ -277,13 +278,18 @@ export function MobileCaptureSheet({
 
       setUploadPercent(100);
       await api.completeUpload(activeSpaceSlug, initRes.upload_id);
-      setRecentFiles((prev) => [relPath, ...prev].slice(0, 6));
-      toneToast.success(t("capture.uploadSuccess", { name: fileName, space: activeSpaceSlug }));
+      setRecentFiles((prev) => [fileName, ...prev].slice(0, 6));
+      toneToast.success(
+        t("capture.uploadSuccess", {
+          name: fileName,
+          space: spaces.find((s) => s.slug === activeSpaceSlug)?.name || activeSpaceSlug,
+        }),
+      );
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = formatHumanError(err, t, "humanError.unknown").message;
       lastFailedUploadRef.current = { file, fileName, mimeType, asMeeting: false };
       setCanRetryUpload(true);
-      setError(t("capture.uploadFailed", { error: msg }));
+      setError(msg);
     } finally {
       setUploadingLabel(null);
       setUploadPercent(0);
@@ -383,7 +389,7 @@ export function MobileCaptureSheet({
       ) {
         setError(t("capture.micDenied"));
       } else {
-        setError(err instanceof Error ? err.message : t("capture.uploadFailed", { error: "mic" }));
+        setError(formatHumanError(err, t, "humanError.unknown").message);
       }
     }
   }
@@ -686,7 +692,7 @@ export function MobileCaptureSheet({
                   key={filePath}
                   leadingIcon={<ToneStatusIcon tone="success" size={14} block />}
                   title={
-                    <span className="font-mono text-[length:var(--tone-text-sm)] font-normal text-[var(--tone-ink-secondary)]">
+                    <span className="text-[length:var(--tone-text-sm)] font-normal text-[var(--tone-ink-secondary)]">
                       {filePath}
                     </span>
                   }

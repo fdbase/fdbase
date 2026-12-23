@@ -9,7 +9,6 @@ import {
   GitBranch,
   HardDrive,
   MessageSquare,
-  Mic,
   RefreshCw,
   Server,
   Shield,
@@ -25,12 +24,14 @@ import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCard } from "@/components/ui/card";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
+import { ToneL2Disclosure } from "@/components/ui/l2-disclosure";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneSidebarNav, type ToneSidebarNavGroup } from "@/components/ui/sidebar-nav";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { ToneTransitionPanel } from "@/components/ui/transition-panel";
 import { useOpsT } from "@/lib/api-ops";
 import { apiSettingsOps, type OpsHealthOverview } from "@/lib/api-settings-ops";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import type { FdbNavigateHandler } from "@/lib/navigation";
 import { shouldShowL0UpdateDot } from "@/lib/system-update";
@@ -115,16 +116,16 @@ export type SettingsTab =
   | "account";
 
 const SETTINGS_TAB_ORDER: ReadonlyArray<SettingsTab> = [
+  "workspace",
+  "team",
   "gateway",
-  "aliases",
-  "engines",
   "channels",
   "usage",
-  "team",
+  "version",
+  "aliases",
+  "engines",
   "audit",
   "ops",
-  "version",
-  "workspace",
   "account",
 ];
 
@@ -150,23 +151,25 @@ function resolveInitialTab(targetId?: string, tabQuery?: string): SettingsTab {
   return "gateway";
 }
 
-interface FormattedSettingsError {
+interface SettingsErrorState {
   tone: ToneAlertTone;
   title: string;
   description: string;
+  technicalDetail?: string;
   showGatewayShortcut?: boolean;
 }
 
-/**
- * Translate raw backend/crypto errors into calm, actionable Tone UI P1-10 notices
- * (never expose raw Go error chains or internal UUIDs as bare banners).
- */
-function formatSettingsError(raw: string, isZh: boolean): FormattedSettingsError {
-  const lower = raw.toLowerCase();
+function buildSettingsErrorState(
+  err: unknown,
+  t: Parameters<typeof formatHumanError>[1],
+  isZh: boolean,
+): SettingsErrorState {
+  const presented = formatHumanError(err, t, "settings.loadFailed");
+  const rawLower = (presented.technicalDetail ?? "").toLowerCase();
   if (
-    lower.includes("unknown key id") ||
-    lower.includes("decrypt provider") ||
-    lower.includes("credential_decrypt_failed")
+    rawLower.includes("unknown key id") ||
+    rawLower.includes("decrypt provider") ||
+    rawLower.includes("credential_decrypt_failed")
   ) {
     return {
       tone: "warning",
@@ -174,15 +177,15 @@ function formatSettingsError(raw: string, isZh: boolean): FormattedSettingsError
       description: isZh
         ? "实例主密钥已更换，旧密文无法读取。请前往模型网关重新填写受影响供应商的 API Key 或将其移除。"
         : "The instance master key changed and stored ciphertexts can no longer be decrypted. Re-enter or remove the affected provider in Model Gateway.",
+      technicalDetail: presented.technicalDetail,
       showGatewayShortcut: true,
     };
   }
   return {
     tone: "destructive",
-    title: isZh ? "无法加载模型网关配置" : "Failed to load gateway configuration",
-    description: isZh
-      ? "控制面暂时未返回供应商列表，请重试或稍后再试。"
-      : "The control plane did not return gateway settings. Retry in a moment.",
+    title: presented.title,
+    description: presented.message,
+    technicalDetail: presented.technicalDetail,
   };
 }
 
@@ -240,7 +243,7 @@ export function SettingsView({
   const [providers, setProviders] = useState<ModelProvider[]>([]);
   const [aliases, setAliases] = useState<ModelAlias[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<SettingsErrorState | null>(null);
   const [healthOverview, setHealthOverview] = useState<OpsHealthOverview | null>(null);
 
   const savedOrgCurrency = auth?.org.base_currency || "USD";
@@ -295,11 +298,7 @@ export function SettingsView({
         setError(null);
         onProvidersChangedRef.current?.(providersRes.value.length);
       } else if (!isAbortError(providersRes.reason)) {
-        setError(
-          providersRes.reason instanceof Error
-            ? providersRes.reason.message
-            : tRef.current("settings.loadFailed"),
-        );
+        setError(buildSettingsErrorState(providersRes.reason, tRef.current, isZh));
       }
 
       if (aliasesRes.status === "fulfilled") {
@@ -308,7 +307,7 @@ export function SettingsView({
 
       setLoading(false);
     },
-    [],
+    [isZh],
   );
 
   const loadGatewayData = useCallback(async () => {
@@ -349,7 +348,7 @@ export function SettingsView({
     loadHealthOverview();
   }, [loadHealthOverview, opsRefreshTick]);
 
-  // Official ToneSidebarNav groups (3 calm, balanced sections)
+  // Official ToneSidebarNav groups: clear mental hierarchy (Daily Management vs Advanced Ops & Engines vs Personal)
   const sidebarGroups = useMemo<ReadonlyArray<ToneSidebarNavGroup>>(() => {
     const iconProps = {
       size: 16,
@@ -357,48 +356,54 @@ export function SettingsView({
       absoluteStrokeWidth: true,
     } as const;
 
-    const groups: ToneSidebarNavGroup[] = [
-      {
-        label: isZh ? "智能与连接" : "AI & Connections",
-        items: [
-          {
-            id: "gateway",
-            label: t("settings.tab.gateway"),
-            icon: <Cpu {...iconProps} />,
-            badge: providers.length > 0 ? providers.length : undefined,
-          },
-          { id: "aliases", label: t("settings.tab.routing"), icon: <GitBranch {...iconProps} /> },
-          { id: "engines", label: t("settings.tab.engines"), icon: <Server {...iconProps} /> },
-          {
-            id: "channels",
-            label: t("settings.tab.channels"),
-            icon: <MessageSquare {...iconProps} />,
-          },
-          {
-            id: "usage",
-            label: isZh ? "用量与成本" : "Usage & Cost",
-            icon: <BarChart3 {...iconProps} />,
-          },
-        ],
-      },
-    ];
-
+    const dailyItems: ToneSidebarNavGroup["items"][number][] = [];
     if (canEditOrgPrefs) {
-      const orgItems: ToneSidebarNavGroup["items"][number][] = [
-        {
-          id: "workspace",
-          label: tOps("ops.settings.tab.workspace"),
-          icon: <Building2 {...iconProps} />,
-        },
-      ];
-      if (showTeamTab) {
-        orgItems.push({
-          id: "team",
-          label: tOps("ops.settings.tab.team"),
-          icon: <Users {...iconProps} />,
-        });
-      }
-      orgItems.push(
+      dailyItems.push({
+        id: "workspace",
+        label: tOps("ops.settings.tab.workspace"),
+        icon: <Building2 {...iconProps} />,
+      });
+    }
+    if (showTeamTab) {
+      dailyItems.push({
+        id: "team",
+        label: tOps("ops.settings.tab.team"),
+        icon: <Users {...iconProps} />,
+      });
+    }
+    dailyItems.push(
+      {
+        id: "gateway",
+        label: t("settings.tab.gateway"),
+        icon: <Cpu {...iconProps} />,
+        badge: providers.length > 0 ? providers.length : undefined,
+      },
+      {
+        id: "channels",
+        label: t("settings.tab.channels"),
+        icon: <MessageSquare {...iconProps} />,
+      },
+      {
+        id: "usage",
+        label: isZh ? "用量与成本" : "Usage & Cost",
+        icon: <BarChart3 {...iconProps} />,
+      },
+    );
+    if (canEditOrgPrefs) {
+      dailyItems.push({
+        id: "version",
+        label: t("settings.tab.version"),
+        icon: <ArrowUpCircle {...iconProps} />,
+        badge: shouldShowL0UpdateDot(updateStatus) ? "•" : undefined,
+      });
+    }
+
+    const advancedItems: ToneSidebarNavGroup["items"][number][] = [
+      { id: "aliases", label: t("settings.tab.routing"), icon: <GitBranch {...iconProps} /> },
+      { id: "engines", label: t("settings.tab.engines"), icon: <Server {...iconProps} /> },
+    ];
+    if (canEditOrgPrefs) {
+      advancedItems.push(
         {
           id: "audit",
           label: isZh ? "审计日志" : "Audit Logs",
@@ -413,29 +418,29 @@ export function SettingsView({
               ? healthOverview.subsystems.jobs_discarded
               : undefined,
         },
-        {
-          id: "version",
-          label: t("settings.tab.version"),
-          icon: <ArrowUpCircle {...iconProps} />,
-          badge: shouldShowL0UpdateDot(updateStatus) ? "•" : undefined,
-        },
       );
-      groups.push({
-        label: isZh ? "组织与运维" : "Workspace & Ops",
-        items: orgItems,
-      });
     }
 
-    groups.push({
-      label: isZh ? "个人" : "Personal",
-      items: [
-        {
-          id: "account",
-          label: tOps("ops.settings.tab.account"),
-          icon: <UserCircle2 {...iconProps} />,
-        },
-      ],
-    });
+    const groups: ToneSidebarNavGroup[] = [
+      {
+        label: isZh ? "日常管理" : "General",
+        items: dailyItems,
+      },
+      {
+        label: isZh ? "高级运维与引擎" : "Advanced Ops & Engines",
+        items: advancedItems,
+      },
+      {
+        label: isZh ? "个人" : "Personal",
+        items: [
+          {
+            id: "account",
+            label: tOps("ops.settings.tab.account"),
+            icon: <UserCircle2 {...iconProps} />,
+          },
+        ],
+      },
+    ];
 
     return groups;
   }, [canEditOrgPrefs, healthOverview, isZh, providers.length, showTeamTab, t, tOps, updateStatus]);
@@ -487,11 +492,24 @@ export function SettingsView({
     (p) => p.last_probe_error === "credential_decrypt_failed",
   ).length;
   const diskPct = healthOverview ? Math.round(healthOverview.storage.used_percent) : null;
-  const showInfraPosture = canEditOrgPrefs && activeTab !== "account";
-  const formattedError = useMemo(
-    () => (error ? formatSettingsError(error, isZh) : null),
-    [error, isZh],
+  const gatewayNeedsAttention =
+    !loading && (enabledProvidersCount === 0 || unreadableProvidersCount > 0);
+  const channelsDisconnected = Boolean(
+    healthOverview &&
+    healthOverview.subsystems.channels_total > 0 &&
+    healthOverview.subsystems.channels_connected < healthOverview.subsystems.channels_total,
   );
+  const storageNeedsAttention =
+    healthOverview?.overall_status === "critical" || healthOverview?.overall_status === "degraded";
+  const jobsNeedsAttention = Boolean(
+    healthOverview && healthOverview.subsystems.jobs_discarded > 0,
+  );
+  // Health-quiet, alert-only posture bar: stays hidden when all subsystems are healthy
+  const showInfraPosture =
+    canEditOrgPrefs &&
+    activeTab !== "account" &&
+    (gatewayNeedsAttention || channelsDisconnected || storageNeedsAttention || jobsNeedsAttention);
+  const formattedError = error;
 
   return (
     <div className="min-w-0 space-y-6">
@@ -565,100 +583,95 @@ export function SettingsView({
 
         {/* Active Panel Column */}
         <div className="min-w-0 max-w-[840px] space-y-6">
-          {/* Quiet borderless inline posture bar — strictly scoped to admin/infra tabs */}
+          {/* Health-quiet, alert-only posture bar — renders only when an actionable issue exists */}
           {showInfraPosture && (
             <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-[var(--tone-border-subtle)] pb-3">
-              <ToneButton
-                variant="ghost"
-                size="xs"
-                onClick={() => setActiveTab("gateway")}
-                className="text-[var(--tone-ink-secondary)]"
-              >
-                <Cpu
-                  className="h-3.5 w-3.5 text-[var(--tone-ink-muted)]"
-                  strokeWidth={TONE_ICON_STROKE}
-                  absoluteStrokeWidth
-                />
-                <span>{isZh ? "模型网关" : "Gateway"}</span>
-                {enabledProvidersCount > 0 && unreadableProvidersCount === 0 ? (
-                  <span className="tone-tabular font-mono text-[var(--tone-ink-muted)]">
-                    {enabledProvidersCount}/{providers.length}
-                  </span>
-                ) : (
+              {gatewayNeedsAttention && (
+                <ToneButton
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => setActiveTab("gateway")}
+                  className="text-[var(--tone-ink-secondary)]"
+                >
+                  <Cpu
+                    className="h-3.5 w-3.5 text-[var(--tone-ink-muted)]"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                  <span>{isZh ? "AI 模型" : "AI Models"}</span>
                   <ToneBadge tone="warning" className="tone-tabular">
-                    {enabledProvidersCount}/{providers.length}
+                    {unreadableProvidersCount > 0
+                      ? isZh
+                        ? "密钥需重填"
+                        : "Key Expired"
+                      : isZh
+                        ? "待配置"
+                        : "Unset"}
                   </ToneBadge>
-                )}
-              </ToneButton>
+                </ToneButton>
+              )}
 
-              <ToneButton
-                variant="ghost"
-                size="xs"
-                onClick={() => setActiveTab("gateway")}
-                className="text-[var(--tone-ink-secondary)]"
-              >
-                <Mic
-                  className="h-3.5 w-3.5 text-[var(--tone-ink-muted)]"
-                  strokeWidth={TONE_ICON_STROKE}
-                  absoluteStrokeWidth
-                />
-                <span>{isZh ? "语音转写" : "ASR"}</span>
-                <span className="text-[var(--tone-ink-muted)]">
-                  {healthOverview?.subsystems.asr_configured
-                    ? isZh
-                      ? "已配置"
-                      : "Ready"
-                    : isZh
-                      ? "未配置"
-                      : "Unset"}
-                </span>
-              </ToneButton>
+              {channelsDisconnected && healthOverview && (
+                <ToneButton
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => setActiveTab("channels")}
+                  className="text-[var(--tone-ink-secondary)]"
+                >
+                  <MessageSquare
+                    className="h-3.5 w-3.5 text-[var(--tone-ink-muted)]"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                  <span>{isZh ? "消息通道" : "Channels"}</span>
+                  <ToneBadge tone="warning" className="tone-tabular">
+                    {`${healthOverview.subsystems.channels_connected}/${healthOverview.subsystems.channels_total}`}
+                  </ToneBadge>
+                </ToneButton>
+              )}
 
-              <ToneButton
-                variant="ghost"
-                size="xs"
-                onClick={() => setActiveTab("channels")}
-                className="text-[var(--tone-ink-secondary)]"
-              >
-                <MessageSquare
-                  className="h-3.5 w-3.5 text-[var(--tone-ink-muted)]"
-                  strokeWidth={TONE_ICON_STROKE}
-                  absoluteStrokeWidth
-                />
-                <span>{isZh ? "消息通道" : "Channels"}</span>
-                <span className="tone-tabular font-mono text-[var(--tone-ink-muted)]">
-                  {healthOverview
-                    ? `${healthOverview.subsystems.channels_connected}/${healthOverview.subsystems.channels_total}`
-                    : "—"}
-                </span>
-              </ToneButton>
-
-              <ToneButton
-                variant="ghost"
-                size="xs"
-                onClick={() => setActiveTab("ops")}
-                className="text-[var(--tone-ink-secondary)]"
-              >
-                <HardDrive
-                  className="h-3.5 w-3.5 text-[var(--tone-ink-muted)]"
-                  strokeWidth={TONE_ICON_STROKE}
-                  absoluteStrokeWidth
-                />
-                <span>{isZh ? "存储" : "Disk"}</span>
-                {healthOverview?.overall_status === "critical" ||
-                healthOverview?.overall_status === "degraded" ? (
+              {storageNeedsAttention && healthOverview && (
+                <ToneButton
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => setActiveTab("ops")}
+                  className="text-[var(--tone-ink-secondary)]"
+                >
+                  <HardDrive
+                    className="h-3.5 w-3.5 text-[var(--tone-ink-muted)]"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                  <span>{isZh ? "存储空间" : "Storage"}</span>
                   <ToneBadge
                     tone={healthOverview.overall_status === "critical" ? "destructive" : "warning"}
                     className="tone-tabular"
                   >
                     {diskPct !== null ? `${diskPct}%` : isZh ? "异常" : "Alert"}
                   </ToneBadge>
-                ) : (
-                  <span className="tone-tabular font-mono text-[var(--tone-ink-muted)]">
-                    {diskPct !== null ? `${diskPct}%` : "—"}
-                  </span>
-                )}
-              </ToneButton>
+                </ToneButton>
+              )}
+
+              {jobsNeedsAttention && healthOverview && (
+                <ToneButton
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => setActiveTab("ops")}
+                  className="text-[var(--tone-ink-secondary)]"
+                >
+                  <Activity
+                    className="h-3.5 w-3.5 text-[var(--tone-ink-muted)]"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                  <span>{isZh ? "后台任务" : "Jobs"}</span>
+                  <ToneBadge tone="warning" className="tone-tabular">
+                    {isZh
+                      ? `${healthOverview.subsystems.jobs_discarded} 项异常`
+                      : `${healthOverview.subsystems.jobs_discarded} failed`}
+                  </ToneBadge>
+                </ToneButton>
+              )}
             </div>
           )}
 
@@ -692,7 +705,21 @@ export function SettingsView({
                 </>
               }
             >
-              {formattedError.description}
+              <div className="space-y-2">
+                <div>{formattedError.description}</div>
+                {formattedError.technicalDetail && (
+                  <ToneL2Disclosure
+                    label={t("l2.technicalDetails")}
+                    copyValue={formattedError.technicalDetail}
+                    copyLabel={t("l2.copyDiagnostics")}
+                    locale={toneLocale}
+                  >
+                    <code className="block break-all font-mono">
+                      {formattedError.technicalDetail}
+                    </code>
+                  </ToneL2Disclosure>
+                )}
+              </div>
             </ToneAlert>
           )}
 

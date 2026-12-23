@@ -37,6 +37,7 @@ import {
   type ERPSchemaTable,
   type TestERPConnectorResult,
 } from "@/lib/api-workflows-studio";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import type { TranslationKey } from "@/lib/locales/zh-CN";
 import type { ComputeNodeItem, ERPConnectorItem, ERPDriver, ERPQueryResponse } from "@/types";
@@ -126,7 +127,7 @@ export function ErpComputeTab({
         toneToast.error(res.error || "Connection failed");
       }
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : String(err));
+      toneToast.error(formatHumanError(err, t).message);
     } finally {
       setTestingErp(false);
     }
@@ -139,7 +140,7 @@ export function ErpComputeTab({
       const res = await apiWorkflowsStudio.inspectERPSchema(effectiveErpId);
       setErpSchemas(res.tables || []);
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : String(err));
+      toneToast.error(formatHumanError(err, t).message);
     } finally {
       setInspectingSchema(false);
     }
@@ -155,7 +156,7 @@ export function ErpComputeTab({
       setErpSchemas(null);
       toneToast.success(toneLocale === "zh" ? "ERP 连接器已删除" : "ERP connector deleted");
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : String(err));
+      toneToast.error(formatHumanError(err, t).message);
     }
   }
 
@@ -199,7 +200,7 @@ export function ErpComputeTab({
       setErpDsn("");
       toneToast.success(t("devStudio.erp.createdToast", { slug: created.slug }));
     } catch (err) {
-      setErpDialogError(err instanceof Error ? err.message : String(err));
+      setErpDialogError(formatHumanError(err, t).message);
     } finally {
       setCreatingErp(false);
     }
@@ -214,7 +215,7 @@ export function ErpComputeTab({
       setSqlResult(res);
     } catch (err) {
       setSqlResult(null);
-      setSqlError(err instanceof Error ? err.message : String(err));
+      setSqlError(formatHumanError(err, t).message);
     } finally {
       setRunningSql(false);
     }

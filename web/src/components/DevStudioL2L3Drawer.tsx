@@ -41,6 +41,7 @@ import {
 import { ToneTransitionPanel } from "@/components/ui/transition-panel";
 import { useOpsT } from "@/lib/api-ops";
 import { apiWorkflowsStudio, type ProbeL3HealthResult } from "@/lib/api-workflows-studio";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import { toneCn } from "@/lib/tone-cn";
 import type {
@@ -486,7 +487,7 @@ function DevStudioL2L3WorkbenchBody({
         toneToast.error(res.error || `HTTP ${res.status_code}`);
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = formatHumanError(err, t).message;
       setL3Error(msg);
       toneToast.error(msg);
     } finally {
@@ -601,7 +602,7 @@ button{margin-top:8px;padding:8px 14px;border:none;border-radius:8px;background:
       })
       .catch((err: unknown) => {
         if (!active || isAbortError(err)) return;
-        setLogError(err instanceof Error ? err.message : String(err));
+        setLogError(formatHumanError(err, t).message);
       })
       .finally(() => {
         if (active) setLogLoadedTick(tick);
@@ -610,7 +611,7 @@ button{margin-top:8px;padding:8px 14px;border:none;border-radius:8px;background:
       active = false;
       controller.abort();
     };
-  }, [appId, logRefreshTick]);
+  }, [appId, logRefreshTick, t]);
 
   const shouldStream = streamEnabled && typeof EventSource !== "undefined";
 
@@ -776,7 +777,7 @@ button{margin-top:8px;padding:8px 14px;border:none;border-radius:8px;background:
       );
       triggerLogReload();
     } catch (err) {
-      setL2Error(err instanceof Error ? err.message : String(err));
+      setL2Error(formatHumanError(err, t).message);
     } finally {
       setBuildingL2(false);
     }
@@ -814,7 +815,7 @@ button{margin-top:8px;padding:8px 14px;border:none;border-radius:8px;background:
       }
       triggerLogReload();
     } catch (err) {
-      setL3Error(err instanceof Error ? err.message : String(err));
+      setL3Error(formatHumanError(err, t).message);
     } finally {
       setDeployingL3(false);
     }

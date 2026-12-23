@@ -32,6 +32,7 @@ import {
   type WebhookDeliveryItem,
   type WebhookEndpointItem,
 } from "@/lib/api-workflows-studio";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 
 const SUBSCRIBABLE_EVENTS = [
@@ -44,7 +45,7 @@ const SUBSCRIBABLE_EVENTS = [
 ];
 
 export function WebhooksTab() {
-  const { toneLocale } = useI18n();
+  const { toneLocale, t } = useI18n();
   const isZh = toneLocale === "zh";
 
   const [endpoints, setEndpoints] = useState<WebhookEndpointItem[]>([]);
@@ -96,7 +97,7 @@ export function WebhooksTab() {
         setLoadError(null);
       })
       .catch((err) => {
-        if (active) setLoadError(err instanceof Error ? err.message : String(err));
+        if (active) setLoadError(formatHumanError(err, t).message);
       })
       .finally(() => {
         if (active) setLoadedKey(key);
@@ -104,7 +105,7 @@ export function WebhooksTab() {
     return () => {
       active = false;
     };
-  }, [dirFilter, statusFilter, reloadTick]);
+  }, [dirFilter, statusFilter, reloadTick, t]);
 
   const handleCreate = async () => {
     if (!epName.trim() || !epUrl.trim()) return;
@@ -127,7 +128,7 @@ export function WebhooksTab() {
       toneToast.success(isZh ? "出站 Webhook 端点已创建" : "Webhook endpoint created");
       await loadAll();
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : String(err));
+      toneToast.error(formatHumanError(err, t).message);
     } finally {
       setCreating(false);
     }
@@ -138,7 +139,7 @@ export function WebhooksTab() {
       await apiWorkflowsStudio.updateWebhookEndpoint(ep.id, { enabled });
       setEndpoints((prev) => prev.map((x) => (x.id === ep.id ? { ...x, enabled } : x)));
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : String(err));
+      toneToast.error(formatHumanError(err, t).message);
     }
   };
 
@@ -156,7 +157,7 @@ export function WebhooksTab() {
       );
       await loadAll();
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : String(err));
+      toneToast.error(formatHumanError(err, t).message);
     } finally {
       setBusyId(null);
     }
@@ -171,7 +172,7 @@ export function WebhooksTab() {
       }
       toneToast.success(isZh ? "签名密钥已轮换" : "Signing secret rotated");
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : String(err));
+      toneToast.error(formatHumanError(err, t).message);
     } finally {
       setBusyId(null);
     }
@@ -188,7 +189,7 @@ export function WebhooksTab() {
       );
       await loadAll();
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : String(err));
+      toneToast.error(formatHumanError(err, t).message);
     } finally {
       setBusyId(null);
     }
@@ -202,7 +203,7 @@ export function WebhooksTab() {
       toneToast.success(isZh ? "Webhook 端点已删除" : "Webhook endpoint deleted");
       await loadAll();
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : String(err));
+      toneToast.error(formatHumanError(err, t).message);
     }
   };
 

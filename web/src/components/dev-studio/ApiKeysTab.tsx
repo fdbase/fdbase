@@ -30,12 +30,13 @@ import {
   apiWorkflowsStudio,
   FALLBACK_API_TOKEN_SCOPES,
 } from "@/lib/api-workflows-studio";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 
 import { CodeSnippetPanel } from "./CodeSnippetPanel";
 
 export function ApiKeysTab() {
-  const { toneLocale } = useI18n();
+  const { toneLocale, t } = useI18n();
   const isZh = toneLocale === "zh";
 
   const [tokens, setTokens] = useState<ApiTokenItem[]>([]);
@@ -72,7 +73,7 @@ export function ApiKeysTab() {
         setNowMs(Date.now());
       })
       .catch((err) => {
-        if (active) setLoadError(err instanceof Error ? err.message : String(err));
+        if (active) setLoadError(formatHumanError(err, t).message);
       })
       .finally(() => {
         if (active) setLoadedTick(tick);
@@ -80,7 +81,7 @@ export function ApiKeysTab() {
     return () => {
       active = false;
     };
-  }, [reloadTick]);
+  }, [reloadTick, t]);
 
   const groupedScopes = useMemo(() => {
     const groups = new Map<string, ApiTokenScopeItem[]>();
@@ -115,7 +116,7 @@ export function ApiKeysTab() {
       toneToast.success(isZh ? "API Key 已签发，请立即复制保存" : "API Key created. Copy it now.");
       await loadData();
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : String(err));
+      toneToast.error(formatHumanError(err, t).message);
     } finally {
       setCreating(false);
     }
@@ -131,7 +132,7 @@ export function ApiKeysTab() {
       );
       await loadData();
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : String(err));
+      toneToast.error(formatHumanError(err, t).message);
     } finally {
       setRotatingId(null);
     }
@@ -145,7 +146,7 @@ export function ApiKeysTab() {
       setRevokeTarget(null);
       await loadData();
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : String(err));
+      toneToast.error(formatHumanError(err, t).message);
     }
   };
 

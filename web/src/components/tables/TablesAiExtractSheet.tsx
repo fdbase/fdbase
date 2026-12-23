@@ -34,6 +34,7 @@ import { ToneThinkingShimmer } from "@/components/ui/thinking-shimmer";
 import { toneToast } from "@/components/ui/toaster";
 import { ToneTransitionPanel } from "@/components/ui/transition-panel";
 import { apiData, type TableAiExtractResponse } from "@/lib/api-data";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import { toneCn } from "@/lib/tone-cn";
 import type { TableField } from "@/types";
@@ -260,7 +261,7 @@ export function TablesAiExtractSheet({
       toneToast.success(t("tables.extract.successToast", { count: rowCount }));
       onProposalCreated(res);
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("tables.extract.failed"));
+      setError(formatHumanError(err, t, "tables.extract.failed").message);
     } finally {
       setExtracting(false);
     }

@@ -16,6 +16,7 @@ import {
   type TableFormulaFunctionInfo,
   type TableFormulaPreviewResponse,
 } from "@/lib/api-data";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import type { TableField } from "@/types";
 
@@ -142,7 +143,7 @@ export function TableFormulaComposer({
             expr: trimmed,
             loading: false,
             data: null,
-            error: err instanceof Error ? err.message : t("tables.formula.invalid"),
+            error: formatHumanError(err, t, "tables.formula.invalid").message,
           });
         });
     }, 320);

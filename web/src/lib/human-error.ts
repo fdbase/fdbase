@@ -1,4 +1,4 @@
-import { ApiError, isAbortError } from "./http.ts";
+import { ApiError, isAbortError, type ValidationErrorItem } from "./http.ts";
 import type { TranslationKey } from "./locales/zh-CN.ts";
 
 export type HumanErrorTranslateFn = (
@@ -6,10 +6,7 @@ export type HumanErrorTranslateFn = (
   vars?: Record<string, string | number>,
 ) => string;
 
-export interface HumaValidationIssue {
-  location?: string;
-  message?: string;
-}
+export type HumaValidationIssue = ValidationErrorItem;
 
 export interface HumanErrorDescriptor {
   titleKey: TranslationKey;
@@ -29,9 +26,16 @@ export interface PresentedHumanError {
 const VALIDATION_FIELD_KEYS: Record<string, TranslationKey> = {
   name: "humanError.field.name",
   display_name: "humanError.field.name",
+  displayname: "humanError.field.name",
   org_name: "humanError.field.orgName",
   slug: "humanError.field.slug",
   space_slug: "humanError.field.slug",
+  table_slug: "humanError.field.slug",
+  channel_slug: "humanError.field.slug",
+  node_slug: "humanError.field.slug",
+  field_key: "humanError.field.slug",
+  key: "humanError.field.slug",
+  alias: "humanError.field.slug",
   username: "humanError.field.username",
   password: "humanError.field.password",
   current_password: "humanError.field.currentPassword",
@@ -41,9 +45,82 @@ const VALIDATION_FIELD_KEYS: Record<string, TranslationKey> = {
   url: "humanError.field.url",
   base_url: "humanError.field.url",
   remote_url: "humanError.field.url",
+  issuer_url: "humanError.field.url",
+  webhook_url: "humanError.field.url",
   api_key: "humanError.field.apiKey",
   description: "humanError.field.description",
+  cron_expr: "humanError.field.schedule",
+  client_id: "humanError.field.clientId",
+  client_secret: "humanError.field.clientSecret",
+  provider: "humanError.field.provider",
+  model: "humanError.field.model",
 };
+
+type CodeEntry = readonly [
+  (
+    | "network"
+    | "auth"
+    | "permission"
+    | "notFound"
+    | "conflict"
+    | "validation"
+    | "rateLimit"
+    | "server"
+  ),
+  string,
+  boolean,
+];
+
+const ERROR_CODE_MAP: Record<string, CodeEntry> = {
+  AUTH_INVALID_CREDENTIALS: ["auth", "code.invalidCredentials", false],
+  AUTH_USER_DISABLED: ["permission", "code.userDisabled", false],
+  AUTH_UNAUTHORIZED: ["auth", "unauthorized", false],
+  AUTH_PASSWORD_CHANGE_REQUIRED: ["auth", "code.passwordChangeRequired", false],
+  AUTH_CSRF_MISMATCH: ["auth", "code.csrfMismatch", true],
+  AUTH_OIDC_DISABLED: ["permission", "code.oidcDisabled", false],
+  AUTH_PASSWORD_NOT_CONFIGURED: ["auth", "code.passwordNotConfigured", false],
+  ALREADY_INITIALIZED: ["conflict", "code.alreadyInitialized", false],
+  FORBIDDEN: ["permission", "forbidden", false],
+  QUOTA_EXCEEDED: ["rateLimit", "code.quotaExceeded", false],
+  PII_BLOCKED: ["permission", "code.piiBlocked", false],
+  RATE_LIMITED: ["rateLimit", "rateLimited", true],
+  APPROVAL_TIMEOUT: ["network", "code.approvalTimeout", true],
+  APPROVAL_ALREADY_DECIDED: ["conflict", "code.approvalAlreadyDecided", false],
+  APPROVAL_EXPIRED: ["conflict", "code.approvalExpired", false],
+  NOT_FOUND: ["notFound", "notFound", false],
+  VERSION_CONFLICT: ["conflict", "code.versionConflict", false],
+  FIELD_HAS_DEPENDENTS: ["conflict", "code.fieldHasDependents", false],
+  RECORD_LOCKED: ["permission", "code.recordLocked", false],
+  CONFLICT: ["conflict", "conflict", false],
+  STORAGE_FULL: ["server", "code.storageFull", false],
+  PAYLOAD_TOO_LARGE: ["validation", "payloadTooLarge", false],
+  UNSUPPORTED_FORMAT: ["validation", "code.unsupportedFormat", false],
+  FORMULA_INVALID: ["validation", "code.formulaInvalid", false],
+  RISK_ACK_REQUIRED: ["validation", "code.riskAckRequired", false],
+  INVALID_INPUT: ["validation", "validation.generic", false],
+  UPSTREAM_UNAVAILABLE: ["server", "code.upstreamUnavailable", true],
+  DATABASE_REQUIRED: ["server", "code.databaseRequired", false],
+  SERVICE_UNAVAILABLE: ["server", "serverBusy", true],
+  INTERNAL_ERROR: ["server", "serverBusy", true],
+};
+
+const HTTP_STATUS_MAP: Record<number, CodeEntry> = {
+  401: ["auth", "unauthorized", false],
+  403: ["permission", "forbidden", false],
+  404: ["notFound", "notFound", false],
+  409: ["conflict", "conflict", false],
+  413: ["validation", "payloadTooLarge", false],
+  429: ["rateLimit", "rateLimited", true],
+};
+
+function descriptorFromEntry(entry: CodeEntry, technicalDetail?: string): HumanErrorDescriptor {
+  return {
+    titleKey: `humanError.title.${entry[0]}` as TranslationKey,
+    summaryKey: `humanError.${entry[1]}` as TranslationKey,
+    retryable: entry[2],
+    technicalDetail,
+  };
+}
 
 function isNetworkFailure(err: unknown): boolean {
   if (typeof navigator !== "undefined" && navigator.onLine === false) return true;
@@ -70,13 +147,21 @@ function isTimeoutFailure(err: unknown): boolean {
 
 function extractHumaIssues(err: unknown): HumaValidationIssue[] {
   if (!err || typeof err !== "object") return [];
+  if (err instanceof ApiError && err.validationErrors && err.validationErrors.length > 0) {
+    return [...err.validationErrors];
+  }
   const rec = err as {
+    validationErrors?: unknown;
     errors?: unknown;
     params?: Record<string, unknown>;
   };
-  const direct = Array.isArray(rec.errors) ? rec.errors : undefined;
-  const fromParams = Array.isArray(rec.params?.errors) ? rec.params.errors : undefined;
-  const rawList = direct ?? fromParams;
+  const rawList = Array.isArray(rec.validationErrors)
+    ? rec.validationErrors
+    : Array.isArray(rec.errors)
+      ? rec.errors
+      : Array.isArray(rec.params?.errors)
+        ? rec.params.errors
+        : undefined;
   if (!rawList) return [];
   const issues: HumaValidationIssue[] = [];
   for (const item of rawList) {
@@ -84,7 +169,13 @@ function extractHumaIssues(err: unknown): HumaValidationIssue[] {
     const entry = item as Record<string, unknown>;
     const location = typeof entry.location === "string" ? entry.location.trim() : undefined;
     const message = typeof entry.message === "string" ? entry.message.trim() : undefined;
-    if (location || message) issues.push({ location, message });
+    if (location || message) {
+      issues.push({
+        location,
+        message,
+        ...(entry.value !== undefined ? { value: entry.value } : {}),
+      });
+    }
   }
   return issues;
 }
@@ -164,6 +255,24 @@ export function parseHumaValidationIssue(err: unknown): ParsedValidationSummary 
     };
   }
 
+  if (lower.includes("expected one of") || lower.includes("enum")) {
+    return {
+      fieldKey,
+      summaryKey: fieldKey ? "humanError.validation.fieldOption" : "humanError.validation.generic",
+    };
+  }
+
+  if (
+    /expected\s+number\s*(?:>=|<=|>|<)/.test(lower) ||
+    lower.includes("out of range") ||
+    lower.includes("must be between")
+  ) {
+    return {
+      fieldKey,
+      summaryKey: fieldKey ? "humanError.validation.fieldRange" : "humanError.validation.generic",
+    };
+  }
+
   if (
     lower.includes("pattern") ||
     lower.includes("format") ||
@@ -191,9 +300,15 @@ export function extractTechnicalDetail(err: unknown): string | undefined {
     const parts: string[] = [];
     if (err.status) parts.push(`HTTP ${err.status}`);
     if (err.code) parts.push(err.code);
+    const firstIssue = err.validationErrors?.[0];
+    if (firstIssue?.location || firstIssue?.message) {
+      parts.push([firstIssue.location, firstIssue.message].filter(Boolean).join(": "));
+    }
     const detail =
       err.detail && err.detail !== err.message ? `${err.message} (${err.detail})` : err.message;
-    if (detail && detail !== `HTTP ${err.status}`) parts.push(detail);
+    if (detail && detail !== `HTTP ${err.status}` && !parts.some((p) => p.includes(detail))) {
+      parts.push(detail);
+    }
     return parts.length > 0 ? parts.join(" | ") : undefined;
   }
   if (err instanceof Error) {
@@ -243,53 +358,33 @@ export function classifyHumanError(
   }
 
   if (err instanceof ApiError) {
-    if (err.status === 401) {
-      return {
-        titleKey: "humanError.title.auth",
-        summaryKey: "humanError.unauthorized",
-        retryable: false,
-        technicalDetail,
-      };
+    const hasExplicitValidation =
+      Boolean(err.validationErrors && err.validationErrors.length > 0) ||
+      (err.status === 422 && err.code !== "PII_BLOCKED");
+    if (hasExplicitValidation) {
+      const parsed = parseHumaValidationIssue(err);
+      if (parsed) {
+        return {
+          titleKey: "humanError.title.validation",
+          summaryKey: parsed.summaryKey,
+          summaryVars: {
+            ...(parsed.fieldKey ? { __fieldKey: parsed.fieldKey } : {}),
+            ...(parsed.limit !== undefined ? { count: parsed.limit } : {}),
+          },
+          retryable: false,
+          technicalDetail,
+        };
+      }
     }
-    if (err.status === 403) {
-      return {
-        titleKey: "humanError.title.permission",
-        summaryKey: "humanError.forbidden",
-        retryable: false,
-        technicalDetail,
-      };
+
+    const normalizedCode = err.code?.trim().toUpperCase();
+    if (normalizedCode && ERROR_CODE_MAP[normalizedCode]) {
+      return descriptorFromEntry(ERROR_CODE_MAP[normalizedCode], technicalDetail);
     }
-    if (err.status === 404) {
-      return {
-        titleKey: "humanError.title.notFound",
-        summaryKey: "humanError.notFound",
-        retryable: false,
-        technicalDetail,
-      };
-    }
-    if (err.status === 409) {
-      return {
-        titleKey: "humanError.title.conflict",
-        summaryKey: "humanError.conflict",
-        retryable: false,
-        technicalDetail,
-      };
-    }
-    if (err.status === 413) {
-      return {
-        titleKey: "humanError.title.validation",
-        summaryKey: "humanError.payloadTooLarge",
-        retryable: false,
-        technicalDetail,
-      };
-    }
-    if (err.status === 429) {
-      return {
-        titleKey: "humanError.title.rateLimit",
-        summaryKey: "humanError.rateLimited",
-        retryable: true,
-        technicalDetail,
-      };
+
+    const byStatus = HTTP_STATUS_MAP[err.status];
+    if (byStatus) {
+      return descriptorFromEntry(byStatus, technicalDetail);
     }
     if (err.status === 422 || err.status === 400) {
       const parsed = parseHumaValidationIssue(err);
@@ -305,20 +400,10 @@ export function classifyHumanError(
           technicalDetail,
         };
       }
-      return {
-        titleKey: "humanError.title.validation",
-        summaryKey: "humanError.validation.generic",
-        retryable: false,
-        technicalDetail,
-      };
+      return descriptorFromEntry(["validation", "validation.generic", false], technicalDetail);
     }
     if (err.status >= 500) {
-      return {
-        titleKey: "humanError.title.server",
-        summaryKey: "humanError.serverBusy",
-        retryable: true,
-        technicalDetail,
-      };
+      return descriptorFromEntry(["server", "serverBusy", true], technicalDetail);
     }
   }
 

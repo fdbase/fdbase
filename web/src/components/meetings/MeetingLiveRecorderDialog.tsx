@@ -25,6 +25,7 @@ import {
   getDesktopBridge,
   isFDBaseDesktop,
 } from "@/lib/desktop-bridge";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import { toneCn } from "@/lib/tone-cn";
 import type { ToneLocale } from "@/lib/tone-format";
@@ -384,7 +385,7 @@ export function MeetingLiveRecorderDialog({
         nativeRecordingRef.current = false;
         cleanupMedia();
         setPhase("idle");
-        setError(err instanceof Error ? err.message : t("meetings.loadFailed"));
+        setError(formatHumanError(err, t, "meetings.loadFailed").message);
         return;
       }
     }
@@ -455,7 +456,7 @@ export function MeetingLiveRecorderDialog({
       ) {
         setError(t("capture.micDenied"));
       } else {
-        setError(err instanceof Error ? err.message : t("meetings.loadFailed"));
+        setError(formatHumanError(err, t, "meetings.loadFailed").message);
       }
     }
   }
@@ -493,7 +494,7 @@ export function MeetingLiveRecorderDialog({
         elapsedMsRef.current = 0;
         await refreshSpooledRecordings();
       } catch (err) {
-        setError(err instanceof Error ? err.message : t("meetings.loadFailed"));
+        setError(formatHumanError(err, t, "meetings.loadFailed").message);
         setPhase("idle");
       }
       return;
@@ -572,7 +573,7 @@ export function MeetingLiveRecorderDialog({
       onCreated(created);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("meetings.loadFailed"));
+      setError(formatHumanError(err, t, "meetings.loadFailed").message);
       setPhase("idle");
       await refreshSpooledRecordings();
     }
@@ -601,7 +602,7 @@ export function MeetingLiveRecorderDialog({
       }
       await refreshSpooledRecordings();
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("meetings.loadFailed"));
+      setError(formatHumanError(err, t, "meetings.loadFailed").message);
     } finally {
       setRetryingSpoolId(null);
     }

@@ -39,6 +39,7 @@ import { toneToast } from "@/components/ui/toaster";
 import { ToneToolTrace, type ToneToolTraceStep } from "@/components/ui/tool-trace";
 import { apiOps } from "@/lib/api-ops";
 import { apiWorkflowsStudio, type WorkflowRunDetailV2 } from "@/lib/api-workflows-studio";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import { buildFdbUri, type FdbNavigateHandler } from "@/lib/navigation";
 import { toneCn } from "@/lib/tone-cn";
@@ -90,7 +91,7 @@ export function WorkflowRunTraceSheet({
   onNavigateUri,
   onRunsChanged,
 }: WorkflowRunTraceSheetProps) {
-  const { toneLocale } = useI18n();
+  const { toneLocale, t } = useI18n();
   const isZh = toneLocale === "zh";
 
   const [runs, setRuns] = useState<WorkflowRunDetailV2[]>([]);
@@ -126,7 +127,7 @@ export function WorkflowRunTraceSheet({
         setRuns(list);
       })
       .catch((err) => {
-        if (active) toneToast.error(err instanceof Error ? err.message : String(err));
+        if (active) toneToast.error(formatHumanError(err, t).message);
       })
       .finally(() => {
         if (active) setLoadedRunsKey(key);
@@ -134,7 +135,7 @@ export function WorkflowRunTraceSheet({
     return () => {
       active = false;
     };
-  }, [workflowId, reloadTick]);
+  }, [workflowId, reloadTick, t]);
 
   const effectiveSelectedRunId = useMemo(() => {
     if (!workflowId || runs.length === 0) return "";
@@ -200,7 +201,7 @@ export function WorkflowRunTraceSheet({
       setLoadedDetailId(retried.id);
       onRunsChanged?.();
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : String(err));
+      toneToast.error(formatHumanError(err, t).message);
     } finally {
       setRetrying(false);
     }

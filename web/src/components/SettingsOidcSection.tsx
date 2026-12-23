@@ -21,6 +21,7 @@ import { ToneSwitch } from "@/components/ui/switch";
 import { toneToast } from "@/components/ui/toaster";
 import { useOpsT } from "@/lib/api-ops";
 import { apiSettingsOps, type OIDCDiscoveryTestResult } from "@/lib/api-settings-ops";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import type { OIDCProviderItem } from "@/types";
 
@@ -120,7 +121,7 @@ export function SettingsOidcSection({ refreshTick = 0 }: SettingsOidcSectionProp
       })
       .catch((err) => {
         if (active) {
-          setError(err instanceof Error ? err.message : String(err));
+          setError(formatHumanError(err, t, "settings.loadFailed").message);
         }
       })
       .finally(() => {
@@ -129,7 +130,7 @@ export function SettingsOidcSection({ refreshTick = 0 }: SettingsOidcSectionProp
     return () => {
       active = false;
     };
-  }, [effectiveTick]);
+  }, [effectiveTick, t]);
 
   function openNewOidcDialog() {
     setEditingProvider(null);
@@ -195,7 +196,7 @@ export function SettingsOidcSection({ refreshTick = 0 }: SettingsOidcSectionProp
         latency_ms: 0,
         jwks_key_count: 0,
         pkce_s256_supported: false,
-        error: err instanceof Error ? err.message : String(err),
+        error: formatHumanError(err, t).message,
       });
     } finally {
       setTestingDialogOidc(false);
@@ -216,7 +217,7 @@ export function SettingsOidcSection({ refreshTick = 0 }: SettingsOidcSectionProp
         toneToast.error(res.error || (isZh ? "连接校验失败" : "Verification failed"));
       }
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : String(err));
+      toneToast.error(formatHumanError(err, t).message);
     } finally {
       setTestingRowSlug(null);
     }
@@ -276,7 +277,7 @@ export function SettingsOidcSection({ refreshTick = 0 }: SettingsOidcSectionProp
       setOidcDialogOpen(false);
       toneToast.success(t("settings.ops.oidc.savedToast", { name: saved.display_name }));
     } catch (err) {
-      setOidcFormError(err instanceof Error ? err.message : String(err));
+      setOidcFormError(formatHumanError(err, t, "settings.saveFailed").message);
     } finally {
       setSavingOidc(false);
     }
@@ -300,7 +301,7 @@ export function SettingsOidcSection({ refreshTick = 0 }: SettingsOidcSectionProp
       setOidcProviders((prev) => prev.map((p) => (p.slug === provider.slug ? updated : p)));
       toneToast.success(t("settings.ops.oidc.toggledToast", { name: updated.display_name }));
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(formatHumanError(err, t, "settings.saveFailed").message);
     } finally {
       setTogglingOidcSlug(null);
     }
@@ -318,7 +319,7 @@ export function SettingsOidcSection({ refreshTick = 0 }: SettingsOidcSectionProp
       );
       setDeleteOidcTarget(null);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = formatHumanError(err, t, "settings.deleteFailed").message;
       setError(msg);
       toneToast.error(msg);
       setDeleteOidcTarget(null);

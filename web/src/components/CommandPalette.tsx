@@ -197,7 +197,7 @@ function labelForHitType(type: string, isZh: boolean): string {
     case "skill":
       return isZh ? "技能" : "Skill";
     case "mcp_server":
-      return "MCP";
+      return isZh ? "扩展" : "Extension";
     case "comment":
       return isZh ? "评论" : "Comment";
     default:
@@ -392,8 +392,8 @@ export function CommandPalette({
         group: "fdb://",
         label: res?.title || formatFdbUriLabel(uri),
         subtitle: res
-          ? `${res.space_name || res.space_slug} · ${isZh ? "反链" : "Links"} ${res.backlinks_count ?? 0} · ${isZh ? "评论" : "Comments"} ${res.comments_count ?? 0}`
-          : uri,
+          ? `${res.space_name || res.space_slug} · ${isZh ? "关联" : "Links"} ${res.backlinks_count ?? 0}`
+          : formatFdbUriLabel(uri),
         badge: res?.kind ? labelForHitType(res.kind, isZh) : "URI",
         icon: res?.kind ? iconForHitType(res.kind) : Link2,
         onSelect: () =>
@@ -524,7 +524,7 @@ export function CommandPalette({
           id: "act:new-workflow",
           label: isZh ? "新建自动流程" : "New Automation Workflow",
           subtitle: isZh
-            ? "编排定时、事件或 Webhook 触发流程"
+            ? "编排定时、事件或外部触发流程"
             : "Build a scheduled or event-driven workflow",
           icon: Workflow,
           keywords: "new workflow automation cron webhook 新建 自动流程 工作流",
@@ -680,7 +680,6 @@ export function CommandPalette({
             id: `space:${sp.id}`,
             group: isZh ? "切换工作空间" : "Spaces",
             label: sp.name,
-            subtitle: sp.slug,
             icon: FolderKanban,
             onSelect: () => runAndClose(() => onSelectSpace(sp.slug)),
           });
@@ -807,7 +806,7 @@ export function CommandPalette({
       },
       {
         value: "skills",
-        label: isZh ? "技能/MCP" : "Skills",
+        label: isZh ? "技能与扩展" : "Skills",
         icon: <Cpu className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />,
       },
       {
@@ -891,8 +890,8 @@ export function CommandPalette({
                       onChange={(e) => setQuery(e.target.value)}
                       placeholder={
                         isZh
-                          ? "搜索会议、业务表、项目、文档、技能、审批或粘贴 fdb://…"
-                          : "Search meetings, tables, projects, docs, skills, approvals or fdb://…"
+                          ? "搜索会议、业务表、项目、文档、技能或审批…"
+                          : "Search meetings, tables, projects, docs, skills, or approvals…"
                       }
                       aria-label={isZh ? "全局命令与搜索" : "Global command & search"}
                       className="h-auto px-0 py-0 text-[length:max(16px,var(--tone-text-sm))] sm:text-[length:var(--tone-text-sm)]"
@@ -957,8 +956,8 @@ export function CommandPalette({
                       >
                         {spaceScoped
                           ? isZh
-                            ? `仅 ${selectedSpaceSlug}`
-                            : `Space: ${selectedSpaceSlug}`
+                            ? `仅 ${spaces.find((s) => s.slug === selectedSpaceSlug)?.name || selectedSpaceSlug}`
+                            : `Space: ${spaces.find((s) => s.slug === selectedSpaceSlug)?.name || selectedSpaceSlug}`
                           : isZh
                             ? "全组织"
                             : "All Org"}
@@ -996,9 +995,7 @@ export function CommandPalette({
                         searching ? (
                           <div className="flex items-center justify-center gap-2 py-10 text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
                             <ToneSpinner size="sm" locale={toneLocale} />
-                            <span>
-                              {isZh ? "正在全库并发检索…" : "Searching across workspace…"}
-                            </span>
+                            <span>{isZh ? "正在全库搜索…" : "Searching across workspace…"}</span>
                           </div>
                         ) : (
                           <ToneEmptyState
@@ -1130,7 +1127,7 @@ export function CommandPalette({
                       </span>
                     </div>
                     <span>
-                      {isZh ? "支持粘贴 fdb:// 直达资源" : "Paste fdb:// URI to jump directly"}
+                      {isZh ? "按分类筛选或直接输入关键词" : "Filter by category or type to search"}
                     </span>
                   </div>
                 </ToneGlassSurfaceProvider>

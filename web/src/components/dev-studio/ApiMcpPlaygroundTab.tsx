@@ -25,6 +25,7 @@ import {
   type MCPCatalogResponse,
   type MCPCatalogTool,
 } from "@/lib/api-workflows-studio";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import type { ExtensionConfigSchema, MCPServerItem } from "@/types";
 
@@ -71,7 +72,7 @@ function parseOpenAPIEndpoints(spec: Record<string, unknown>): OpenAPIEndpoint[]
 }
 
 export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlaygroundTabProps) {
-  const { toneLocale } = useI18n();
+  const { toneLocale, t } = useI18n();
   const isZh = toneLocale === "zh";
 
   const [mode, setMode] = useState<"mcp" | "rest">("mcp");
@@ -127,7 +128,7 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
         setMcpCatalog(cat);
       })
       .catch((err) => {
-        if (active) toneToast.error(err instanceof Error ? err.message : String(err));
+        if (active) toneToast.error(formatHumanError(err, t).message);
       })
       .finally(() => {
         if (active) setCatalogLoadedTick(tick);
@@ -135,7 +136,7 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
     return () => {
       active = false;
     };
-  }, [catalogReloadTick]);
+  }, [catalogReloadTick, t]);
 
   useEffect(() => {
     if (mode !== "rest" || openapiLoaded) return;
@@ -249,7 +250,7 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
       try {
         argsToSend = JSON.parse(mcpRawArgs || "{}") as Record<string, unknown>;
       } catch (err) {
-        toneToast.error(err instanceof Error ? err.message : "Invalid JSON arguments");
+        toneToast.error(formatHumanError(err, t, "humanError.validation.generic").message);
         return;
       }
     }
@@ -282,7 +283,7 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
       setMcpResponse({
         latency_ms: 0,
         isError: true,
-        body: { error: err instanceof Error ? err.message : String(err) },
+        body: { error: formatHumanError(err, t).message },
       });
     } finally {
       setMcpRunning(false);
@@ -295,7 +296,7 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
       const res = await apiWorkflowsStudio.callBuiltinMCP("resources/list", {});
       setMcpResponse({ latency_ms: res.latency_ms, isError: false, body: res.raw });
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : String(err));
+      toneToast.error(formatHumanError(err, t).message);
     } finally {
       setMcpRunning(false);
     }
@@ -326,7 +327,7 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
         status: 0,
         statusText: "Network Error",
         latency_ms: 0,
-        bodyText: err instanceof Error ? err.message : String(err),
+        bodyText: formatHumanError(err, t).message,
       });
     } finally {
       setRestRunning(false);

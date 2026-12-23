@@ -10,6 +10,7 @@ import { ToneInput } from "@/components/ui/input";
 import { ToneLabel } from "@/components/ui/label";
 import { ToneSelect } from "@/components/ui/select";
 import { ToneTextarea } from "@/components/ui/textarea";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import type { WorkflowEventCatalogItem } from "@/lib/api-workflows-studio";
 import type { AgentProfile, ChannelItem, TableSummary } from "@/types";
@@ -67,7 +68,7 @@ export function WorkflowStepInspector({
   channels,
   tables,
 }: WorkflowStepInspectorProps) {
-  const { toneLocale } = useI18n();
+  const { toneLocale, t } = useI18n();
   const isZh = toneLocale === "zh";
 
   const cfg = (step.config && typeof step.config === "object" ? step.config : {}) as Record<
@@ -721,7 +722,9 @@ export function WorkflowStepInspector({
                   setWebhookBodyErr("");
                   onUpdateConfig({ body: parsed });
                 } catch (err) {
-                  setWebhookBodyErr(err instanceof Error ? err.message : "Invalid JSON");
+                  setWebhookBodyErr(
+                    formatHumanError(err, t, "humanError.validation.generic").message,
+                  );
                 }
               }}
               className="font-mono sm:text-xs"

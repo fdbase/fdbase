@@ -28,6 +28,7 @@ import { ToneDialog } from "@/components/ui/dialog";
 import { ToneField } from "@/components/ui/field";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
+import { ToneL2Disclosure } from "@/components/ui/l2-disclosure";
 import { ToneListCell } from "@/components/ui/list-cell";
 import { ToneNumberField } from "@/components/ui/number-field";
 import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/segmented-control";
@@ -37,6 +38,7 @@ import { apiOps, type PersonalAccessTokenItem, useOpsT } from "@/lib/api-ops";
 import { formatRoleLabel } from "@/lib/api-settings-ops";
 import type { AppLocale } from "@/lib/brand";
 import { isFDBaseDesktop } from "@/lib/desktop-bridge";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import { buildTimezoneOptions } from "@/lib/locale-defaults";
 import { type ColorModePreference, useToneColorMode } from "@/lib/theme";
@@ -222,9 +224,7 @@ export function AccountSecurityView({
         setTokensError(null);
       } else {
         setTokensError(
-          tokensRes.reason instanceof Error
-            ? tokensRes.reason.message
-            : tRef.current("settings.loadFailed"),
+          formatHumanError(tokensRes.reason, tRef.current, "settings.loadFailed").message,
         );
       }
     });
@@ -278,7 +278,7 @@ export function AccountSecurityView({
       onUserUpdated?.(res.user);
       toneToast.success(t("account.savedToast"));
     } catch (err) {
-      setProfileError(err instanceof Error ? err.message : t("settings.saveFailed"));
+      setProfileError(formatHumanError(err, t, "settings.saveFailed").message);
     } finally {
       setSavingProfile(false);
     }
@@ -321,7 +321,7 @@ export function AccountSecurityView({
         setPwDialogOpen(false);
         return;
       }
-      setPwError(err instanceof Error ? err.message : t("settings.saveFailed"));
+      setPwError(formatHumanError(err, t, "settings.saveFailed").message);
     } finally {
       setChangingPassword(false);
     }
@@ -337,7 +337,7 @@ export function AccountSecurityView({
       setRevokeSessionTarget(null);
       toneToast.success(t("account.sessionRevokedToast"));
     } catch (err) {
-      setSecurityError(err instanceof Error ? err.message : t("settings.deleteFailed"));
+      setSecurityError(formatHumanError(err, t, "settings.deleteFailed").message);
       setRevokeSessionTarget(null);
     } finally {
       setRevokingSessionId(null);
@@ -354,7 +354,7 @@ export function AccountSecurityView({
       setConfirmRevokeOthersOpen(false);
       toneToast.success(t("account.otherSessionsRevokedToast"));
     } catch (err) {
-      setSecurityError(err instanceof Error ? err.message : t("settings.deleteFailed"));
+      setSecurityError(formatHumanError(err, t, "settings.deleteFailed").message);
       setConfirmRevokeOthersOpen(false);
     } finally {
       setRevokingOthers(false);
@@ -372,7 +372,7 @@ export function AccountSecurityView({
       setDisconnectTarget(null);
       toneToast.success(t("account.deviceRemovedToast", { name: target.name || target.slug }));
     } catch (err) {
-      setSecurityError(err instanceof Error ? err.message : t("settings.deleteFailed"));
+      setSecurityError(formatHumanError(err, t, "settings.deleteFailed").message);
       setDisconnectTarget(null);
     } finally {
       setDisconnectingDevice(false);
@@ -390,7 +390,7 @@ export function AccountSecurityView({
         window.location.assign(created.pair_uri);
       }
     } catch (err) {
-      setSecurityError(err instanceof Error ? err.message : t("settings.saveFailed"));
+      setSecurityError(formatHumanError(err, t, "settings.saveFailed").message);
     } finally {
       setCreatingPair(false);
     }
@@ -415,7 +415,7 @@ export function AccountSecurityView({
       setTokenName("");
       toneToast.success(tOps("ops.settings.tokens.createdToast"));
     } catch (err) {
-      setTokenFormError(err instanceof Error ? err.message : t("settings.saveFailed"));
+      setTokenFormError(formatHumanError(err, t, "settings.saveFailed").message);
     } finally {
       setCreatingToken(false);
     }
@@ -429,7 +429,7 @@ export function AccountSecurityView({
       setTokens((prev) => prev.filter((item) => item.id !== id));
       toneToast.success(tOps("ops.settings.tokens.revokedToast"));
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t("settings.deleteFailed");
+      const msg = formatHumanError(err, t, "settings.deleteFailed").message;
       setTokensError(msg);
       toneToast.error(msg);
     } finally {
@@ -923,12 +923,14 @@ export function AccountSecurityView({
                             {online ? t("account.online") : t("account.offline")}
                           </ToneBadge>
                         </div>
-                        <div className="mt-0.5 break-words font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                          @{node.slug}
-                          {node.last_heartbeat_at
-                            ? ` · ${formatTimestamp(node.last_heartbeat_at)}`
-                            : ""}
-                        </div>
+                        {node.last_heartbeat_at && (
+                          <div
+                            title={`@${node.slug}`}
+                            className="tone-tabular mt-0.5 break-words text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]"
+                          >
+                            {formatTimestamp(node.last_heartbeat_at)}
+                          </div>
+                        )}
                       </div>
                     </div>
                     <div className="flex shrink-0 justify-end">
@@ -954,30 +956,32 @@ export function AccountSecurityView({
         </ToneSettingsSection>
       )}
 
-      {/* 5. Personal Access Tokens */}
+      {/* 5. Personal Access Tokens (L2 Developer / External Tool Keys — collapsed by default) */}
       {!authDisabled && (
-        <ToneSettingsSection
-          title={tOps("ops.settings.tokens.title")}
-          surface={false}
-          bordered
-          action={
-            <ToneButton
-              variant="secondary"
-              size="sm"
-              onClick={() => {
-                setTokenFormError(null);
-                setTokenName("");
-                setTokenScope("cli_mcp");
-                setTokenExpiryDays("90");
-                setTokenDialogOpen(true);
-              }}
-            >
-              <Plus className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-              {tOps("ops.settings.tokens.newBtn")}
-            </ToneButton>
-          }
+        <ToneL2Disclosure
+          variant="bordered"
+          label={tOps("ops.settings.tokens.title")}
+          count={tokens.length > 0 ? tokens.length : undefined}
+          defaultOpen={Boolean(newRawToken || tokensError)}
+          locale={toneLocale}
         >
-          <div className="space-y-3">
+          <div className="space-y-3 pt-1">
+            <div className="flex justify-end">
+              <ToneButton
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  setTokenFormError(null);
+                  setTokenName("");
+                  setTokenScope("cli_mcp");
+                  setTokenExpiryDays("90");
+                  setTokenDialogOpen(true);
+                }}
+              >
+                <Plus className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+                {tOps("ops.settings.tokens.newBtn")}
+              </ToneButton>
+            </div>
             {tokensError && (
               <ToneAlert
                 tone="destructive"
@@ -1029,7 +1033,7 @@ export function AccountSecurityView({
               locale={toneLocale}
             />
           </div>
-        </ToneSettingsSection>
+        </ToneL2Disclosure>
       )}
 
       {/* Change Password Dialog */}

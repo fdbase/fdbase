@@ -12,6 +12,7 @@ import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneSegmentedControl } from "@/components/ui/segmented-control";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { WorkflowsFlowIllustration } from "@/components/visuals/WorkspaceIllustrations";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import { apiWorkflowsStudio, type WorkflowTemplate } from "@/lib/api-workflows-studio";
 
@@ -37,7 +38,7 @@ export function WorkflowTemplateGallery({
   onOpenChange,
   onApplyTemplate,
 }: WorkflowTemplateGalleryProps) {
-  const { toneLocale } = useI18n();
+  const { toneLocale, t } = useI18n();
   const isZh = toneLocale === "zh";
 
   const [templates, setTemplates] = useState<WorkflowTemplate[]>([]);
@@ -58,7 +59,7 @@ export function WorkflowTemplateGallery({
       })
       .catch((err) => {
         if (!active) return;
-        setError(err instanceof Error ? err.message : String(err));
+        setError(formatHumanError(err, t).message);
       })
       .finally(() => {
         if (active) setFetched(true);
@@ -66,7 +67,7 @@ export function WorkflowTemplateGallery({
     return () => {
       active = false;
     };
-  }, [open, fetched]);
+  }, [open, fetched, t]);
 
   const filtered = useMemo(() => {
     if (category === "all") return templates;

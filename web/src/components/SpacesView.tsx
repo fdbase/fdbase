@@ -39,6 +39,7 @@ import {
   type KBTreeEntry,
   apiKb,
 } from "@/lib/api-kb";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import type { FdbNavigateHandler } from "@/lib/navigation";
 import { shouldIgnoreEnterForIME } from "@/lib/tables-ux";
@@ -388,7 +389,7 @@ export function SpacesView({
         setLoadedSpaceSlug(space.slug);
       } catch (err) {
         if (!active || isAbortError(err)) return;
-        setError(err instanceof Error ? err.message : tRef.current("vault.loadDirFailed"));
+        setError(formatHumanError(err, tRef.current, "vault.loadDirFailed").message);
         loadedSpaceSlugRef.current = space.slug;
         setLoadedSpaceSlug(space.slug);
       }
@@ -450,7 +451,7 @@ export function SpacesView({
           setQuota(res.quota);
         }
       } catch (err) {
-        setError(err instanceof Error ? err.message : tRef.current("vault.loadDirFailed"));
+        setError(formatHumanError(err, tRef.current, "vault.loadDirFailed").message);
       } finally {
         setLoadingDirs((prev) => {
           const next = new Set(prev);
@@ -541,7 +542,7 @@ export function SpacesView({
           setMountProjectId(usable[0]?.id ?? "");
         })
         .catch((err: unknown) => {
-          setMountError(err instanceof Error ? err.message : tRef.current("projects.loadFailed"));
+          setMountError(formatHumanError(err, tRef.current, "projects.loadFailed").message);
           setSpaceProjects([]);
           setMountProjectId("");
         })
@@ -570,7 +571,7 @@ export function SpacesView({
         td("projects.ext.mountToProjectSuccess", { name: proj?.name ?? mountProjectId }),
       );
     } catch (err) {
-      setMountError(err instanceof Error ? err.message : t("projects.linkRequiredError"));
+      setMountError(formatHumanError(err, t, "projects.linkRequiredError").message);
     } finally {
       setMountingToProject(false);
     }
@@ -600,7 +601,7 @@ export function SpacesView({
         setPreview({ kind: "sheet", entry, data, offset, sha256, refineryStatus });
       } catch (err) {
         if (isAbortError(err) || controller.signal.aborted) return;
-        setError(err instanceof Error ? err.message : tRef.current("vault.sheetLoadFailed"));
+        setError(formatHumanError(err, tRef.current, "vault.sheetLoadFailed").message);
         setPreview({ kind: "binary", entry, sha256, refineryStatus });
       } finally {
         if (previewAbortRef.current === controller) {
@@ -677,7 +678,7 @@ export function SpacesView({
           sha256: entry.sha256,
           refineryStatus: entry.refinery_status,
         });
-        setError(err instanceof Error ? err.message : tRef.current("vault.readFileFailed"));
+        setError(formatHumanError(err, tRef.current, "vault.readFileFailed").message);
       } finally {
         if (previewAbortRef.current === controller) {
           setLoadingPreview(false);
@@ -788,7 +789,7 @@ export function SpacesView({
         } catch (err) {
           if (!active || isAbortError(err)) return;
           setPreview({ kind: "binary", entry: syntheticEntry });
-          setError(err instanceof Error ? err.message : tRef.current("vault.sheetLoadFailed"));
+          setError(formatHumanError(err, tRef.current, "vault.sheetLoadFailed").message);
         }
       } else if (
         kind === "image" ||
@@ -809,7 +810,7 @@ export function SpacesView({
         } catch (err) {
           if (!active || isAbortError(err)) return;
           setPreview({ kind: "binary", entry: syntheticEntry });
-          setError(err instanceof Error ? err.message : tRef.current("vault.readFileFailed"));
+          setError(formatHumanError(err, tRef.current, "vault.readFileFailed").message);
         }
       }
       if (active) onInitialFileHandled?.();
@@ -839,13 +840,7 @@ export function SpacesView({
         });
         setGitTreeByKey((prev) => ({ ...prev, [key]: res.entries }));
       } catch (err) {
-        toneToast.error(
-          err instanceof Error
-            ? err.message
-            : isZh
-              ? "读取 Git 目录树失败"
-              : "Failed to load Git tree",
-        );
+        toneToast.error(formatHumanError(err, tRef.current, "vault.loadDirFailed").message);
       } finally {
         setLoadingGitKeys((prev) => {
           const next = new Set(prev);
@@ -854,7 +849,7 @@ export function SpacesView({
         });
       }
     },
-    [gitTreeByKey, isZh, loadingGitKeys],
+    [gitTreeByKey, loadingGitKeys],
   );
 
   const handleOpenGitBlob = useCallback(
@@ -875,13 +870,7 @@ export function SpacesView({
           })
           .catch((err: unknown) => {
             if (controller.signal.aborted) return;
-            setError(
-              err instanceof Error
-                ? err.message
-                : isZh
-                  ? "读取 Git 文件失败"
-                  : "Failed to read Git file",
-            );
+            setError(formatHumanError(err, tRef.current, "vault.readFileFailed").message);
           })
           .finally(() => {
             if (previewAbortRef.current === controller) {
@@ -890,7 +879,7 @@ export function SpacesView({
           });
       });
     },
-    [guardDirtyNavigation, isZh],
+    [guardDirtyNavigation],
   );
 
   // Chunked 5MB upload (supports targetDir for drag-to-folder upload!)
@@ -983,7 +972,7 @@ export function SpacesView({
           toneToast.success(t("vault.uploadSuccess", { name: file.name }));
         } catch (err) {
           failedFiles.push(file);
-          const msg = err instanceof Error ? err.message : String(err);
+          const msg = formatHumanError(err, t, "humanError.unknown").message;
           setUploadQueue((prev) =>
             prev.map((q) => (q.id === itemId ? { ...q, status: "error", error: msg } : q)),
           );
@@ -1091,7 +1080,7 @@ export function SpacesView({
         await openByRelPath(createdDocPath, { enterEdit: true, skipDirtyCheck: true });
       }
     } catch (err) {
-      setCreateError(err instanceof Error ? err.message : t("vault.createFailed"));
+      setCreateError(formatHumanError(err, t, "vault.createFailed").message);
     } finally {
       setCreatingItem(false);
     }
@@ -1129,7 +1118,7 @@ export function SpacesView({
       refreshTree();
       toneToast.success(t("vault.savedToast"));
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("vault.saveFailed"));
+      setError(formatHumanError(err, t, "vault.saveFailed").message);
     } finally {
       setSaving(false);
     }
@@ -1155,7 +1144,7 @@ export function SpacesView({
       refreshTree();
       toneToast.success(t("vault.deletedToast", { name: target.name }));
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("vault.deleteFailed"));
+      setError(formatHumanError(err, t, "vault.deleteFailed").message);
     } finally {
       setDeleting(false);
     }
@@ -1187,7 +1176,7 @@ export function SpacesView({
         }
         return true;
       } catch (err) {
-        setError(err instanceof Error ? err.message : tRef.current("vault.saveFailed"));
+        setError(formatHumanError(err, tRef.current, "vault.saveFailed").message);
         return false;
       }
     },
@@ -1239,7 +1228,7 @@ export function SpacesView({
         if (cleanDir) handleExpandDir(cleanDir);
         refreshTree();
       } catch (err) {
-        setError(err instanceof Error ? err.message : tRef.current("vault.saveFailed"));
+        setError(formatHumanError(err, tRef.current, "vault.saveFailed").message);
       }
     },
     [handleExpandDir, isZh, refreshTree, space.slug, td],
@@ -1278,7 +1267,7 @@ export function SpacesView({
         setMoveTargetInput("");
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("vault.saveFailed"));
+      setError(formatHumanError(err, t, "vault.saveFailed").message);
     } finally {
       setMoving(false);
     }
@@ -1304,9 +1293,7 @@ export function SpacesView({
         );
         refreshTree();
       } catch (err) {
-        toneToast.error(
-          err instanceof Error ? err.message : isZh ? "更新置顶状态失败" : "Failed to update pin",
-        );
+        toneToast.error(formatHumanError(err, tRef.current, "vault.saveFailed").message);
       }
     },
     [isZh, refreshTree, space.slug],
@@ -1331,7 +1318,7 @@ export function SpacesView({
         }
         refreshTree();
       } catch (err) {
-        setError(err instanceof Error ? err.message : tRef.current("vault.searchFailed"));
+        setError(formatHumanError(err, tRef.current, "vault.searchFailed").message);
       }
     },
     [isZh, refreshTree, space.slug, td],
@@ -1367,7 +1354,7 @@ export function SpacesView({
         }
         refreshTree();
       } catch (err) {
-        setError(err instanceof Error ? err.message : tRef.current("vault.deleteFailed"));
+        setError(formatHumanError(err, tRef.current, "vault.deleteFailed").message);
       }
     },
     [isZh, preview, refreshTree, space.slug],
@@ -1391,7 +1378,7 @@ export function SpacesView({
     } catch (err) {
       if (reqSeq !== versionsReqSeqRef.current || isAbortError(err)) return;
       setVersionsList([]);
-      setVersionsError(err instanceof Error ? err.message : t("vault.readFileFailed"));
+      setVersionsError(formatHumanError(err, t, "vault.readFileFailed").message);
     } finally {
       if (reqSeq === versionsReqSeqRef.current) {
         setLoadingVersions(false);
@@ -1410,7 +1397,7 @@ export function SpacesView({
       await openByRelPath(versionsPath);
       refreshTree();
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("vault.saveFailed"));
+      setError(formatHumanError(err, t, "vault.saveFailed").message);
     } finally {
       setRestoringVersionId(null);
     }
@@ -1425,7 +1412,7 @@ export function SpacesView({
       setTrashedFiles(list);
     } catch (err) {
       setTrashedFiles([]);
-      setTrashError(err instanceof Error ? err.message : t("vault.loadDirFailed"));
+      setTrashError(formatHumanError(err, t, "vault.loadDirFailed").message);
     } finally {
       setLoadingTrash(false);
     }
@@ -1454,7 +1441,7 @@ export function SpacesView({
         await openByRelPath(item.rel_path, { skipDirtyCheck: true });
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("vault.saveFailed"));
+      setError(formatHumanError(err, t, "vault.saveFailed").message);
     } finally {
       setRestoringTrashId(null);
     }
@@ -1471,7 +1458,7 @@ export function SpacesView({
       toneToast.success(td("vault.ext.reindexedToast"));
       refreshTree();
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("vault.searchFailed"));
+      setError(formatHumanError(err, t, "vault.searchFailed").message);
     }
   }
 

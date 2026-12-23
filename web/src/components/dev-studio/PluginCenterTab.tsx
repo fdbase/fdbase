@@ -36,6 +36,7 @@ import { toneToast } from "@/components/ui/toaster";
 import { DevstudioBlocksIllustration } from "@/components/visuals/WorkspaceIllustrations";
 import { useDataT } from "@/lib/api-data";
 import { apiWorkflowsStudio, type ExtensionScaffoldResponse } from "@/lib/api-workflows-studio";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import type {
   ExtensionCatalogItem,
@@ -315,7 +316,7 @@ export function PluginCenterTab({
       });
       setScaffoldResult(res);
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : String(err));
+      toneToast.error(formatHumanError(err, t).message);
     } finally {
       setScaffoldLoading(false);
     }
@@ -345,7 +346,7 @@ export function PluginCenterTab({
       })
       .catch((err: unknown) => {
         if (!active || isAbortError(err)) return;
-        setError(err instanceof Error ? err.message : String(err));
+        setError(formatHumanError(err, t).message);
       })
       .finally(() => {
         if (active) setLoadedKey(key);
@@ -354,7 +355,7 @@ export function PluginCenterTab({
       active = false;
       controller.abort();
     };
-  }, [refreshTick, localTick]);
+  }, [refreshTick, localTick, t]);
 
   const items = useMemo(() => catalog?.items ?? [], [catalog]);
 
@@ -458,7 +459,7 @@ export function PluginCenterTab({
       setConfigTarget(null);
       reloadCatalog();
     } catch (err) {
-      setConfigError(err instanceof Error ? err.message : String(err));
+      setConfigError(formatHumanError(err, t).message);
     } finally {
       setSavingConfig(false);
     }
@@ -480,7 +481,7 @@ export function PluginCenterTab({
       reloadCatalog();
       onWorkspaceChanged?.();
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : String(err));
+      toneToast.error(formatHumanError(err, t).message);
     } finally {
       setInstallingPackSlug(null);
     }
@@ -499,7 +500,7 @@ export function PluginCenterTab({
     } catch (err) {
       setValidationRes({
         valid: false,
-        errors: [err instanceof Error ? err.message : String(err)],
+        errors: [formatHumanError(err, t, "humanError.validation.generic").message],
       });
     } finally {
       setValidating(false);
@@ -543,7 +544,7 @@ export function PluginCenterTab({
       setValidateOpen(false);
       reloadCatalog();
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : String(err));
+      toneToast.error(formatHumanError(err, t).message);
     } finally {
       setRegisteringCustom(false);
     }

@@ -53,6 +53,7 @@ import {
   type NormalizedOpsJobsSnapshot,
   type OpsHealthOverview,
 } from "@/lib/api-settings-ops";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import type {
   AuthMeResponse,
@@ -261,9 +262,7 @@ export function SettingsOpsTab({
         );
         if (firstRejected) {
           setError(
-            firstRejected.reason instanceof Error
-              ? firstRejected.reason.message
-              : tRef.current("settings.loadFailed"),
+            formatHumanError(firstRejected.reason, tRef.current, "settings.loadFailed").message,
           );
         }
       })
@@ -291,7 +290,7 @@ export function SettingsOpsTab({
       );
       toneToast.success(tOps("ops.settings.jobs.retriedToast"));
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(formatHumanError(err, t).message);
     } finally {
       setRetryingJobId(null);
     }
@@ -324,7 +323,7 @@ export function SettingsOpsTab({
         );
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(formatHumanError(err, t).message);
     } finally {
       setCopyingSnapshot(false);
     }
@@ -344,7 +343,7 @@ export function SettingsOpsTab({
           : `Deleted backup ${target.label || target.id}`,
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(formatHumanError(err, t, "settings.deleteFailed").message);
       setDeleteBackupTarget(null);
     } finally {
       setDeletingBackup(false);
@@ -366,7 +365,7 @@ export function SettingsOpsTab({
       window.setTimeout(() => URL.revokeObjectURL(url), 5000);
       toneToast.success(t("dashboard.ops.bundleReady", { filename }));
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("dashboard.ops.bundleFailed"));
+      setError(formatHumanError(err, t, "dashboard.ops.bundleFailed").message);
     } finally {
       setDownloadingBundle(false);
     }
@@ -381,7 +380,7 @@ export function SettingsOpsTab({
       triggerJsonDownload(data);
       toneToast.success(t("settings.ops.exportedToast"));
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("settings.ops.exportFailed"));
+      setError(formatHumanError(err, t, "settings.ops.exportFailed").message);
     } finally {
       setExportingDsar(false);
     }
@@ -397,7 +396,7 @@ export function SettingsOpsTab({
       setEraseConfirmOpen(false);
       toneToast.success(t("settings.ops.erasedToast", { id: cert.certificate_id }));
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t("settings.ops.eraseFailed");
+      const msg = formatHumanError(err, t, "settings.ops.eraseFailed").message;
       setError(msg);
       toneToast.error(msg);
       setEraseConfirmOpen(false);
@@ -418,7 +417,7 @@ export function SettingsOpsTab({
       setBackupLabel("");
       toneToast.success(t("settings.ops.backup.createdToast", { id: created.id || "snapshot" }));
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(formatHumanError(err, t).message);
     } finally {
       setCreatingBackup(false);
     }
@@ -441,7 +440,7 @@ export function SettingsOpsTab({
         );
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(formatHumanError(err, t).message);
     } finally {
       setVerifyingBackupId(null);
     }
@@ -462,7 +461,7 @@ export function SettingsOpsTab({
         );
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(formatHumanError(err, t).message);
     } finally {
       setDryRunningBackupId(null);
     }

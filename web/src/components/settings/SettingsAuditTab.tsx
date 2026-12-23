@@ -30,6 +30,7 @@ import {
   type AuditLogItem,
   type AuditLogQueryParams,
 } from "@/lib/api-settings-ops";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 
 export interface SettingsAuditTabProps {
@@ -148,13 +149,7 @@ export function SettingsAuditTab({ refreshTick = 0 }: SettingsAuditTabProps) {
       })
       .catch((err) => {
         if (!active) return;
-        setError(
-          err instanceof Error
-            ? err.message
-            : isZh
-              ? "加载审计日志失败"
-              : "Failed to load audit logs",
-        );
+        setError(formatHumanError(err, t, "settings.loadFailed").message);
       })
       .finally(() => {
         if (active) setLoadedKey(key);
@@ -162,7 +157,7 @@ export function SettingsAuditTab({ refreshTick = 0 }: SettingsAuditTabProps) {
     return () => {
       active = false;
     };
-  }, [buildFilter, queryKey, isZh]);
+  }, [buildFilter, queryKey, t]);
 
   async function handleLoadMore() {
     if (!hasMore || !nextCursor || loadingMore) return;
@@ -173,9 +168,7 @@ export function SettingsAuditTab({ refreshTick = 0 }: SettingsAuditTabProps) {
       setNextCursor(res.next_cursor);
       setHasMore(Boolean(res.has_more));
     } catch (err) {
-      toneToast.error(
-        err instanceof Error ? err.message : isZh ? "加载更多失败" : "Failed to load more",
-      );
+      toneToast.error(formatHumanError(err, t, "settings.loadFailed").message);
     } finally {
       setLoadingMore(false);
     }
@@ -198,7 +191,7 @@ export function SettingsAuditTab({ refreshTick = 0 }: SettingsAuditTabProps) {
         isZh ? `已导出脱敏审计日志：${filename}` : `Exported redacted audit logs: ${filename}`,
       );
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : isZh ? "导出失败" : "Export failed");
+      toneToast.error(formatHumanError(err, t, "settings.ops.exportFailed").message);
     } finally {
       setExporting(null);
     }

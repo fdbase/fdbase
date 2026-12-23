@@ -16,6 +16,7 @@ import { ToneTextarea } from "@/components/ui/textarea";
 import { ToneThinkingShimmer } from "@/components/ui/thinking-shimmer";
 import { toneToast } from "@/components/ui/toaster";
 import { ToneToolTrace, type ToneToolTraceStep } from "@/components/ui/tool-trace";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import { apiWorkflowsStudio, type WorkflowRunDetailV2 } from "@/lib/api-workflows-studio";
 
@@ -63,7 +64,7 @@ export function WorkflowDryRunModal({
   initialPayload,
   onRunCompleted,
 }: WorkflowDryRunModalProps) {
-  const { toneLocale } = useI18n();
+  const { toneLocale, t } = useI18n();
   const isZh = toneLocale === "zh";
 
   const defaultSeedText = useMemo(() => {
@@ -101,7 +102,7 @@ export function WorkflowDryRunModal({
       return parsed as Record<string, unknown>;
     } catch (err) {
       setShowPayloadEditor(true);
-      setParseErr(err instanceof Error ? err.message : "Invalid JSON");
+      setParseErr(formatHumanError(err, t, "humanError.validation.generic").message);
       return null;
     }
   };
@@ -133,7 +134,7 @@ export function WorkflowDryRunModal({
         isZh ? "模拟运行完成，未产生外部变更" : "Simulation completed with no side effects",
       );
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : String(err));
+      toneToast.error(formatHumanError(err, t).message);
     } finally {
       setRunningMode(null);
     }
@@ -150,7 +151,7 @@ export function WorkflowDryRunModal({
       onRunCompleted?.();
       toneToast.success(isZh ? "真实执行已触发" : "Real workflow execution triggered");
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : String(err));
+      toneToast.error(formatHumanError(err, t).message);
     } finally {
       setRunningMode(null);
     }

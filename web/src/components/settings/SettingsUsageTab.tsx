@@ -27,6 +27,7 @@ import {
   type DailyUsagePoint,
   type UsageSummaryExtended,
 } from "@/lib/api-settings-ops";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import type { SpaceSummary } from "@/types";
 
@@ -152,7 +153,7 @@ function DailyTrendSvg({
 }
 
 export function SettingsUsageTab({ spaces = [], refreshTick = 0 }: SettingsUsageTabProps) {
-  const { locale, toneLocale } = useI18n();
+  const { locale, toneLocale, t } = useI18n();
   const isZh = locale === "zh-CN";
 
   const [days, setDays] = useState<WindowDays>("7");
@@ -192,9 +193,7 @@ export function SettingsUsageTab({ spaces = [], refreshTick = 0 }: SettingsUsage
       })
       .catch((err) => {
         if (!active) return;
-        setError(
-          err instanceof Error ? err.message : isZh ? "加载用量数据失败" : "Failed to load usage",
-        );
+        setError(formatHumanError(err, t, "settings.loadFailed").message);
       })
       .finally(() => {
         if (active) setLoadedKey(key);
@@ -202,7 +201,7 @@ export function SettingsUsageTab({ spaces = [], refreshTick = 0 }: SettingsUsage
     return () => {
       active = false;
     };
-  }, [days, queryKey, isZh]);
+  }, [days, queryKey, t]);
 
   const currency = report?.base_currency || "USD";
   const cacheHitRate =

@@ -37,6 +37,7 @@ import { ToneTimeline, type ToneTimelineItem } from "@/components/ui/timeline";
 import { toneToast } from "@/components/ui/toaster";
 import { ToneTransitionPanel } from "@/components/ui/transition-panel";
 import { apiData, type TableRevisionItem, useDataT } from "@/lib/api-data";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import { type FdbNavigateHandler, buildFdbUri, formatFdbUriLabel } from "@/lib/navigation";
 import {
@@ -221,7 +222,7 @@ export function TablesRecordDrawer({
       .catch((err: unknown) => {
         if (active && !isAbortError(err)) {
           setRevisions([]);
-          setRevError(err instanceof Error ? err.message : tRef.current("tables.loadFailed"));
+          setRevError(formatHumanError(err, tRef.current, "tables.loadFailed").message);
         }
       })
       .finally(() => {
@@ -253,7 +254,7 @@ export function TablesRecordDrawer({
       })
       .catch((err: unknown) => {
         if (active && !isAbortError(err)) {
-          setCollabError(err instanceof Error ? err.message : tRef.current("collab.loadFailed"));
+          setCollabError(formatHumanError(err, tRef.current, "collab.loadFailed").message);
         }
       })
       .finally(() => {
@@ -326,7 +327,7 @@ export function TablesRecordDrawer({
       setCommentBody("");
       toneToast.success(t("collab.commentPostedToast"));
     } catch (err) {
-      setCollabError(err instanceof Error ? err.message : t("collab.loadFailed"));
+      setCollabError(formatHumanError(err, t, "collab.loadFailed").message);
     } finally {
       setPostingComment(false);
     }
@@ -346,7 +347,7 @@ export function TablesRecordDrawer({
       );
       toneToast.success(t("collab.resolvedToast"));
     } catch (err) {
-      setCollabError(err instanceof Error ? err.message : t("collab.loadFailed"));
+      setCollabError(formatHumanError(err, t, "collab.loadFailed").message);
     } finally {
       setResolvingId(null);
     }

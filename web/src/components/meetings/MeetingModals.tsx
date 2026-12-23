@@ -27,6 +27,7 @@ import { ToneTextarea } from "@/components/ui/textarea";
 import { ToneThinkingShimmer } from "@/components/ui/thinking-shimmer";
 import { toneToast } from "@/components/ui/toaster";
 import { apiData, type MeetingRecipeRunResult, useDataT } from "@/lib/api-data";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import type { TranslationKey } from "@/lib/locales/zh-CN";
 import type { FdbNavigateHandler } from "@/lib/navigation";
@@ -326,7 +327,7 @@ export function MeetingModals({
       ]);
       setImportError(null);
     } catch (err) {
-      setImportError(err instanceof Error ? err.message : t("meetings.loadFailed"));
+      setImportError(formatHumanError(err, t, "meetings.loadFailed").message);
     }
   }
 
@@ -364,7 +365,7 @@ export function MeetingModals({
       setImpConsentAck(false);
       toneToast.success(t("meetings.importDialog.createdToast", { title: created.title }));
     } catch (err) {
-      setImportError(err instanceof Error ? err.message : t("meetings.loadFailed"));
+      setImportError(formatHumanError(err, t, "meetings.loadFailed").message);
     } finally {
       setImporting(false);
     }
@@ -415,7 +416,7 @@ export function MeetingModals({
         toneToast.success(t("meetings.transcribeDialog.successToast", { title: created.title }));
       }
     } catch (err) {
-      setTranscribeError(err instanceof Error ? err.message : t("meetings.loadFailed"));
+      setTranscribeError(formatHumanError(err, t, "meetings.loadFailed").message);
     } finally {
       setTranscribing(false);
     }
@@ -441,7 +442,7 @@ export function MeetingModals({
       setRulePrompt("");
       toneToast.success(t("meetings.rulesDialog.createdToast", { name: created.name }));
     } catch (err) {
-      setRulesError(err instanceof Error ? err.message : t("meetings.loadFailed"));
+      setRulesError(formatHumanError(err, t, "meetings.loadFailed").message);
     } finally {
       setCreatingRule(false);
     }
@@ -462,7 +463,7 @@ export function MeetingModals({
       if (res.target_table_id) setRecipeTableId(res.target_table_id);
       toneToast.success(td("meetings.ext.recipeSuccess"));
     } catch (err) {
-      setRecipeError(err instanceof Error ? err.message : t("meetings.loadFailed"));
+      setRecipeError(formatHumanError(err, t, "meetings.loadFailed").message);
     } finally {
       setRunningRecipe(false);
     }
@@ -483,7 +484,7 @@ export function MeetingModals({
       );
       handleCloseRecipeDialog();
     } catch (err) {
-      setRecipeError(err instanceof Error ? err.message : t("meetings.loadFailed"));
+      setRecipeError(formatHumanError(err, t, "meetings.loadFailed").message);
     } finally {
       setCommittingRecipeRows(false);
     }
@@ -501,7 +502,7 @@ export function MeetingModals({
       toneToast.success(td("meetings.ext.renamedToast"));
       handleCloseRenameDialog();
     } catch (err) {
-      setRenameError(err instanceof Error ? err.message : t("meetings.loadFailed"));
+      setRenameError(formatHumanError(err, t, "meetings.loadFailed").message);
     } finally {
       setRenaming(false);
     }
@@ -522,7 +523,7 @@ export function MeetingModals({
       toneToast.success(td("meetings.ext.pushSuccessToast"));
       handleClosePushDialog();
     } catch (err) {
-      setPushError(err instanceof Error ? err.message : t("meetings.loadFailed"));
+      setPushError(formatHumanError(err, t, "meetings.loadFailed").message);
     } finally {
       setPushingAction(false);
     }

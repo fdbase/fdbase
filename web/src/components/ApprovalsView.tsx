@@ -46,6 +46,7 @@ import {
   type StagedBatchInboxItem,
 } from "@/lib/api-gov-ops";
 import { apiOps } from "@/lib/api-ops";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import type { FdbNavigateHandler } from "@/lib/navigation";
 import { toneCn } from "@/lib/tone-cn";
@@ -225,13 +226,7 @@ export function ApprovalsView({
       })
       .catch((err: unknown) => {
         if (!active || isAbortError(err)) return;
-        setError(
-          err instanceof Error
-            ? err.message
-            : isZh
-              ? "加载审批列表失败"
-              : "Failed to load approvals",
-        );
+        setError(formatHumanError(err, t, "humanError.unknown").message);
       })
       .finally(() => {
         if (active) setLoadedKey(queryKey);
@@ -251,6 +246,7 @@ export function ApprovalsView({
     sortMode,
     spaceFilter,
     statusFilter,
+    t,
   ]);
 
   const activeItem = useMemo(
@@ -338,19 +334,13 @@ export function ApprovalsView({
           triggerReload();
           onApprovalsChanged?.();
         } else {
-          setError(
-            err instanceof Error
-              ? err.message
-              : isZh
-                ? "审批提交失败"
-                : "Failed to submit decision",
-          );
+          setError(formatHumanError(err, t, "humanError.unknown").message);
         }
       } finally {
         setSubmittingId(null);
       }
     },
-    [batchBusy, isZh, notes, onApprovalsChanged, submittingId, triggerReload],
+    [batchBusy, isZh, notes, onApprovalsChanged, submittingId, t, triggerReload],
   );
 
   const requestDecide = useCallback(
@@ -408,14 +398,12 @@ export function ApprovalsView({
         setRefreshTick((n) => n + 1);
       } catch (err) {
         setBatchFeedback({ decision, status: "error" });
-        setError(
-          err instanceof Error ? err.message : isZh ? "批量处理失败" : "Batch decision failed",
-        );
+        setError(formatHumanError(err, t, "humanError.unknown").message);
       } finally {
         setBatchBusy(false);
       }
     },
-    [batchBusy, batchNote, isZh, onApprovalsChanged, selectedIds],
+    [batchBusy, batchNote, isZh, onApprovalsChanged, selectedIds, t],
   );
 
   const handleCancel = useCallback(
@@ -430,14 +418,12 @@ export function ApprovalsView({
         onApprovalsChanged?.();
         setRefreshTick((n) => n + 1);
       } catch (err) {
-        setError(
-          err instanceof Error ? err.message : isZh ? "撤销失败" : "Failed to cancel request",
-        );
+        setError(formatHumanError(err, t, "humanError.unknown").message);
       } finally {
         setSubmittingId(null);
       }
     },
-    [batchBusy, isZh, onApprovalsChanged, submittingId],
+    [batchBusy, isZh, onApprovalsChanged, submittingId, t],
   );
 
   const handleConfirmPendingAction = useCallback(async () => {

@@ -3,7 +3,9 @@ package httpx_test
 import (
 	"bytes"
 	"compress/gzip"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -11,10 +13,17 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/danielgtaylor/huma/v2"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
 	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
+	"github.com/realchendahuang/fdbase/server/internal/core/approvals"
+	"github.com/realchendahuang/fdbase/server/internal/core/auth"
+	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
+	"github.com/realchendahuang/fdbase/server/internal/core/kb"
+	coreops "github.com/realchendahuang/fdbase/server/internal/core/ops"
+	"github.com/realchendahuang/fdbase/server/internal/core/tables"
 )
 
 func captureSlogJSON(t *testing.T, fn func()) string {
@@ -149,5 +158,96 @@ func TestWriteRawErr_FallbackLogsWithoutMiddleware(t *testing.T) {
 	})
 	if !strings.Contains(logs, `"status":500`) || !strings.Contains(logs, `db connection dropped`) {
 		t.Fatalf("expected fallback 500 log, got:\n%s", logs)
+	}
+}
+
+func TestMapErrCode_CoreSentinelsAndStatusFallback(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"nil", nil, ""},
+		{"invalid_credentials", fmt.Errorf("login: %w", auth.ErrInvalidCredentials), "AUTH_INVALID_CREDENTIALS"},
+		{"user_disabled", auth.ErrUserDisabled, "AUTH_USER_DISABLED"},
+		{"unauthorized", auth.ErrUnauthorized, "AUTH_UNAUTHORIZED"},
+		{"forbidden", auth.ErrForbidden, "FORBIDDEN"},
+		{"rate_limited", auth.ErrRateLimited, "RATE_LIMITED"},
+		{"not_found", kb.ErrSpaceNotFound, "NOT_FOUND"},
+		{"version_conflict", tables.ErrVersionConflict, "VERSION_CONFLICT"},
+		{"record_locked", tables.ErrRecordLocked, "RECORD_LOCKED"},
+		{"approval_expired", approvals.ErrExpired, "APPROVAL_EXPIRED"},
+		{"storage_full", kb.ErrDiskFull, "STORAGE_FULL"},
+		{"payload_too_large", kb.ErrTooLarge, "PAYLOAD_TOO_LARGE"},
+		{"formula_invalid", tables.ErrCyclicFormula, "FORMULA_INVALID"},
+		{"invalid_input", kb.ErrInvalidSpaceSlug, "INVALID_INPUT"},
+		{"upstream_unavailable", kb.ErrExternalRefineryFailed, "UPSTREAM_UNAVAILABLE"},
+		{"database_required", coreops.ErrDatabaseRequired, "DATABASE_REQUIRED"},
+		{"gateway_error", &gateway.GatewayError{Code: "UPSTREAM_AUTH_FAILED", Message: "bad key"}, "UPSTREAM_AUTH_FAILED"},
+		{"unknown_internal", errors.New("unexpected failure"), "INTERNAL_ERROR"},
+	}
+	for _, tc := range cases {
+		if got := httpx.MapErrCode(tc.err); got != tc.want {
+			t.Errorf("MapErrCode(%s) = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestMapErr_RFC9457ProblemWithCode(t *testing.T) {
+	err := httpx.MapErr(fmt.Errorf("space lookup: %w", kb.ErrSpaceNotFound))
+
+	var se huma.StatusError
+	if !errors.As(err, &se) {
+		t.Fatalf("expected huma.StatusError, got %T", err)
+	}
+	if se.GetStatus() != http.StatusNotFound {
+		t.Fatalf("expected 404, got %d", se.GetStatus())
+	}
+
+	var ctf huma.ContentTypeFilter
+	if !errors.As(err, &ctf) {
+		t.Fatalf("expected huma.ContentTypeFilter, got %T", err)
+	}
+	if ct := ctf.ContentType("application/json"); ct != "application/problem+json" {
+		t.Fatalf("expected application/problem+json, got %q", ct)
+	}
+
+	raw, marshalErr := json.Marshal(err)
+	if marshalErr != nil {
+		t.Fatalf("marshal ProblemError: %v", marshalErr)
+	}
+	var payload map[string]any
+	if unmarshalErr := json.Unmarshal(raw, &payload); unmarshalErr != nil {
+		t.Fatalf("unmarshal ProblemError: %v", unmarshalErr)
+	}
+	if payload["title"] != "Not Found" {
+		t.Errorf("expected title=Not Found, got %v", payload["title"])
+	}
+	if payload["status"] != float64(http.StatusNotFound) {
+		t.Errorf("expected status=404, got %v", payload["status"])
+	}
+	if !strings.Contains(fmt.Sprint(payload["detail"]), "space lookup") {
+		t.Errorf("expected detail to preserve wrapped error, got %v", payload["detail"])
+	}
+	if payload["code"] != "NOT_FOUND" {
+		t.Errorf("expected code=NOT_FOUND, got %v", payload["code"])
+	}
+}
+
+func TestWriteRawErr_IncludesStableCode(t *testing.T) {
+	rec := httptest.NewRecorder()
+	httpx.WriteRawErr(rec, tables.ErrVersionConflict)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409, got %d", rec.Code)
+	}
+	var payload map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("unmarshal WriteRawErr body: %v", err)
+	}
+	if payload["code"] != "VERSION_CONFLICT" {
+		t.Fatalf("expected code=VERSION_CONFLICT, got %q", payload["code"])
+	}
+	if payload["error"] == "" {
+		t.Fatalf("expected backward-compatible error field to be populated")
 	}
 }
