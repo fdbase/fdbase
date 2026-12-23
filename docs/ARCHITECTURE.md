@@ -1,0 +1,158 @@
+# FDBase 顶层系统架构总纲（三层自由度定界与积木化基座宪法）
+
+> **文档定位**：本文件是 `fdbase` 的**全局架构第一入口（Top-Level Architectural Master Blueprint）**，用一页篇幅讲清整个系统的物种定位、自由与稳固的精确边界、全栈所有组件的归位抽屉、物理代码依赖法则，以及自底向上逐层封版的 TDD 工程方法论。
+> **配套阅读**：历史拍板总账见 [DECISIONS.md](DECISIONS.md)（特别是 `#1`、`#8`、`#10`、`#11` 及 [ADR-0002](adr/ADR-0002-three-tier-freedom-and-tdd-sealing.md)）；插件协议与知识库减法下钻细节见 [PLUGIN_ARCHITECTURE.md](PLUGIN_ARCHITECTURE.md)；前端交互准则见 [FRONTEND_DESIGN_PRINCIPLES.md](FRONTEND_DESIGN_PRINCIPLES.md)；实时施工任务单运行 `make board` 查看 GitHub Issues。
+
+---
+
+## 第 1 章：物种定位与架构第一性原理
+
+### 1.1 FDBase 是什么？
+
+FDBase 是面向 **FDE（Forward Deployed Engineering，前线交付工程）与企业私有化场景** 的开源操作系统级 AI 基座：
+
+> **FDBase = DeepSeek Harness (`dsh`) / Cordis 的「万物皆积木自由组合能力」 × 企业多租户操作系统的「零信任稳固安全微核」。**
+
+用建筑工程作最直白的对位：
+- **地基与承重墙（微核与标准水电插座）**：由 FDBase 核心死死夯牢。哪怕一块业务积木都不装，地基自身就能安全通水通电（多租户鉴权、空间隔离、密钥保险箱、大模型网关、高危人工审批、不可篡改审计、签名安全升级）。
+- **基础毛坯 / 行业精装 / 客户软装（同构标准积木）**：在代码机制上**不搞三套异构系统**——无论是官方自带的基础功能（文件、多维表、对话）、外部 FDE 施工队在独立仓库开发的行业套件（外贸、金融、律所、制造、ERP 连接器），还是终端客户入住后自助调整的配置与微应用，**底层全都是插在同一套标准卡扣上的无特权积木（Plugins & Overlay Bundles）**。
+  - **毛坯房** = 稳固底板 + 官方默认勾选的一组通用工作台积木；
+  - **行业精装房** = 外部施工队**零修改、零重编译 `fdbased` 核心二进制**，在独立仓库按国家水电标准交付的行业积木包（`.fdbpkg` / Sidecar）；
+  - **客户软装** = 客户入住后在顶层租户差量层（Tenant Overlay / `ForkScope`）自由增删的小积木，底层毛坯与中层精装升级时**永不覆盖客户软装**。
+
+### 1.2 为什么必须严格控制“自由度预算”？
+
+如果一个系统追求“数据库也能换、存储 SDK 也能换、权限核也能换、UI 框架也能换”，它的测试组合复杂度会按 $2^N$ 指数爆炸，最终死在兼容性泥潭里；反之，如果全部焊死成大单体，每接一个行业客户就要 Fork 一份源码砸墙改水电，做 10 个客户就会裂变成 10 个无法升级的烂尾分支。
+
+因此，FDBase 采用**“外松内紧”的窄腰沙漏架构**，将全系统严格划分为**三层自由度边界**：
+1. **🔴 第一层：锁死稳固层（0% 替换自由，100% 专制与 TDD 焊死）** —— 动了就会地动山摇的地基与安全承重墙；
+2. **🟡 第二层：锁死协议层（代码只维护 1 套标准协议，100% 放开背后供应商与实现语言）** —— 四两拨千斤的极窄标准腰身；
+3. **🟢 第三层：完全自由积木层（100% 可插拔、可裁剪、可外部独立仓并行开发）** —— 在安全围栏内无限生长的乐高生态。
+
+---
+
+## 第 2 章：三层自由度定界模型与全系统归位总表
+
+```text
+┌──────────────────────────────────────────────────────────────────────────────┐
+│ 🟢 第三层：完全自由积木层（100% Pluggable & Composable Bricks）               │
+│  · 装配图纸与叠层 : Base Profile(毛坯) ← Fit-Out Bundle(精装) ← Tenant Patch │
+│  · 通用工作台积木 : ext-vfs · ext-tables · ext-conversations · ext-projects  │
+│                     ext-collab · ext-workflows · ext-devstudio               │
+│  · 可选增强积木   : ext-gitkb · ext-meetings · ext-cloudassets · ext-refinery│
+│                     ext-rag-pgvector(唯一含 pgvector) · 全平权 channel-*     │
+│  · 外部行业生态   : 独立仓行业包(.fdbpkg) · Go/Py/TS 进程外积木 · Creator微应用│
+│  ★ 铁律：每块积木垂直自包含(DB+逻辑+API+Tool+UI)；积木间【零互引、零跨表SQL】│
+├──────────────────────────────────────────────────────────────────────────────┤
+│ 🟡 第二层：锁死协议层（Protocol-Locked, Implementation-Free · 极窄标准插座） │
+│  · 基础设施协议   : 标准 S3 API(默认送 RustFS，可换 OSS/COS/AWS/Ceph/local)  │
+│                     网关标准推理协议(可换任意 LLM) · 标准 OIDC(可接任意 SSO) │
+│  · 积木卡扣协议   : fdb:// 统一门牌 · ManifestV2(provides/requires) ·        │
+│                     Resolver/Search/Tool(MCP合一)/CloudEvents/DeleteHook     │
+│                     ext/wire v2(跨语言 JSON-RPC 总线) · Harness & Node 协议  │
+│  · 界面与验房协议 : ui-manifest 12 槽位 + L1 Tone IR / L2 iframe + brand白标 │
+│                     OpenAPI 3.1(天然支持 Headless 无头换壳) · conformance验房│
+├──────────────────────────────────────────────────────────────────────────────┤
+│ 🔴 第一层：锁死稳固层（The Locked Solid Core · 承重墙 · 100% TDD 焊死）      │
+│  · 数据与物理基石 : 标准 PostgreSQL 17(双DSN，零pgvector强依赖) · os.Root沙箱│
+│  · 安全与隔离总闸 : Auth/RBAC · Space ACL · .master.key Vault · 双UID 10001/2│
+│                     netsec 防 SSRF & 出网白名单总闸                          │
+│  · AI治理与运维核 : LLM Gateway(RunToken/预算/local_only) · HITL 审批总闸 ·  │
+│                     不可篡改审计账本 · 双层 Ed25519 签名更新控制面            │
+│  · 积木母板与主壳 : Cordis Container/Scope(LIFO回收)/Token · 动态前缀路由 ·  │
+│                     官方 Tone UI 安全主壳核 · Electron 防RCE薄壳(零内嵌DB)   │
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+
+### 2.1 🔴 第一层：锁死稳固层（承重墙清单 —— 严禁插件覆写或绕过）
+
+这一层**绝不允许认识任何上层具体业务积木**；哪怕第三层是空的（0 块业务积木），第一层也能独立编译、独立启动、独立完成多租户安全治理。
+
+| 子域 | 锁死的具体组件与代码归属 | 为什么必须专制锁死 |
+| :--- | :--- | :--- |
+| **数据与本地物理基石** | • **标准 PostgreSQL 17**（`platform/db` 双 DSN，`storage/preflight.go`、`schema_guard.go`；利用原生事务、`JSONB`、`tsvector`、`LISTEN/NOTIFY`、`SKIP LOCKED`）<br>• **安全目录根**：Go `os.Root` 防穿越沙箱与本地 LRU 热缓存目录 | 锁死 PG17 才能用「1 个 Go 二进制 + 1 个 PG + 1 个 S3」替代传统的微服务+MySQL+Redis+MQ+ES 重型全家桶；不做多数据库兼容，彻底杜绝抽象降级。 |
+| **多租户信任与隔离总闸** | • **身份与空间围栏**：`core/auth`（Org/User/RBAC/Session/PAT/吊销广播）+ 核心 `spaces` / `space_grants`<br>• **密钥保险箱**：`platform/crypto`（`.master.key` `0600` 信封加密、`x-secret` 代托管代注入）<br>• **进程与网络围栏**：双 UID（`10001`/`10002`）、`cap_drop: [ALL]`、`platform/netsec` 防 SSRF 与 `egressDomains` 拦截 | 守住多租户私有部署底线：任何积木拿不到明文主密钥与第三方凭据，跨不出被授权的 Space，也无法探测宿主机内网。 |
+| **AI 治理、审批与审计核** | • **模型网关核**：`core/gateway`（短期 `RunToken`、`local_only` 隐私红线、Token 计量与预算熔断）<br>• **HITL 审批总闸**：`core/approvals`（`L0–L3` 高危动作挂起裁决、CLI 退出码 `10`）<br>• **审计与升级核**：`core/ops`（不可篡改 `audit_logs`、备份恢复、GDPR）+ `platform/updater`（双层 Ed25519 验签） | 确保所有大模型消耗可记账熔断、所有高危写操作/外发动作强制经过人工确认总闸、所有系统升级防供应链投毒与防回滚写坏库。 |
+| **Cordis 积木母板运行时** | • **容器引擎**：`ext/runtime` + `ext/registry`（`Container`、三级 `Scope` 与 **LIFO 逆序副作用自动回收**、泛型 `Token[T]` DI、Kahn DAG 拓扑排序、无锁 `DynamicRouter`） | 提供稳定可靠的插拔母板：积木停用或外部边车崩溃时，其挂载的路由、工具、事件监听与定时任务 100% 自动清零，绝不留僵尸状态。 |
+| **客户端安全主壳** | • **Web 安全壳核**：`web/src/shell` 主框架、登录/Setup/安全页、HITL 审批确认窗、Tone UI v1.3 原语、`lib/human-error.ts`<br>• **桌面安全壳**：`desktop/src`（`<3k LOC` 防 RCE Electron 薄壳 + 本地 Edge 监督器，**零内嵌 PG**） | 防止恶意或劣质插件伪造审批弹窗、劫持登录态或把企业工作台劣化成拼凑界面；保证全系统交互一致性与首帧零闪烁。 |
+
+### 2.2 🟡 第二层：锁死协议层（标准插座清单 —— 维护 1 套协议，通吃万千实现）
+
+| 协议插座类别 | 我们锁死的唯一协议契约（代码只写 1 套） | 客户与生态获得的 100% 替换自由 |
+| :--- | :--- | :--- |
+| **对象存储协议** | `platform/drivers.BlobStore`：**标准 S3 API**（基于 `aws-sdk-go-v2` + SSRF 防护）+ `LocalCAS` 本地盘兜底；**零厂商私有 SDK** | 默认编排自带 **RustFS**（Apache-2.0）开箱即用；客户不想用 RustFS 时，改环境变量即可无缝切换 **阿里云 OSS / 腾讯云 COS / AWS S3 / R2 / Ceph / MinIO** 或退回 `local` 本地盘。 |
+| **模型与身份协议** | LLM Gateway 统一推理/Embedding 契约；Auth 标准 **OIDC / OAuth2** 契约 | 背后可随时切换 DeepSeek / OpenAI / Claude / Gemini / 本地 vLLM / Ollama；登录零代码对接飞书 / 企微 / 钉钉 / Okta / Keycloak。 |
+| **积木标准卡扣协议** | `pkg/extsdk`：**`fdb://<space>/<provider>/<kind>/<id>[#<anchor>]` 统一门牌** + `ManifestV2`（`provides`/`requires`）+ 6 大一等契约（`ResourceResolver` / `SearchProvider` / `ToolProvider`[MCP 合一] / `CloudEvents v1.0` / `ApprovalHook` / `SpaceDeleteHook`） | 官方内置积木与外部施工队积木使用完全相同的卡扣；新行业对象只要实现 `fdb://` 解析器，自动获得 `@` 引用、`⌘K` 全局搜索、反链与权限保护。 |
+| **跨语言进程外总线** | `ext/wire` v2：基于 Reverse WebSocket / Unix Domain Socket / Streamable HTTP 的 **JSON-RPC 2.0 通用插件总线**与心跳断连契约 | 彻底解放开发语言：内置积木用 Go，外部行业连接器/AI 算子可用 **Python / TypeScript / Rust / Go** 独立仓库开发，插上即用，拔掉自动 LIFO 回滚。 |
+| **Harness 与算力节点协议** | Agent 执行器监督契约（`RunToken` + Append-Only `SessionEvent` 轨迹流）+ 远端/端侧算力节点接入协议 | 自由挂载 `pi_rpc`、`codex_app_server`、`claude_byok`、`acp_stdio` 以及跨平台 Rust `edge/` 本地硬件与音频算力节点。 |
+| **UI 扩展与无头消费协议** | • 壳内协议：`GET /api/v1/extensions/ui-manifest` **12 标准槽位** + `brand.json` 白标 + **L1 Tone IR 声明式积木** + **L2 Sandboxed iframe RPC**<br>• 壳外协议：**OpenAPI 3.1**（[openapi.json](openapi.json)）+ SSE + MCP + `cmd/fdbase` 纯 HTTP CLI | • 90% 定制需求在官方壳内通过白标 + 槽位裁剪 + L1 声明式积木零前端编译完成；<br>• 10% 想彻底换自家 ERP/App 前端壳的重度客户，直接把 FDBase 当 **Headless 无头内核**调标准 OpenAPI（官方绝不维护第二套 UI 壳）。 |
+| **强制自动验房协议** | `cmd/fdbase-conformance`（仅依赖协议契约层的独立静态二进制） | 对裸底板（Core Profile）与外部行业精装包（Manifest / Fit-out Profile）执行机器强制验房，不过检不准交付上线。 |
+
+### 2.3 🟢 第三层：完全自由积木层（乐高积木库与三层叠合装配）
+
+所有第三层积木地位 100% 平权，按职责分为四组，均可按需勾选或彻底拔除：
+
+1. **通用工作台积木族（默认组合成“标准毛坯房”）**：
+   - `ext-vfs`（纯文件空间、目录树与版本，不绑 OCR/向量）、`ext-tables`（强类型多维表与公式）、`ext-conversations`（会话工作台与多 Agent 协同）、`ext-projects`（项目上下文包与 `.fdbase/MEMORY.md` 白盒记忆）、`ext-collab`（`fdb://` 反链与锚点评论）、`ext-workflows`（自动化编排）、`ext-devstudio`（Skill / 外部 MCP / 沙箱应用门户）。
+2. **可选垂直与下游增强积木族（单向订阅事件，不装零痕迹、零报错）**：
+   - `ext-gitkb`（Git 镜像与原生代码检索工具）、`ext-meetings`（录音、逐字稿与纪要）、`ext-cloudassets`（外部云存储映射）；
+   - `ext-refinery`（对接 Kreuzberg / Docling 做 PDF/Office OCR 版面解析，与 `ext-vfs` 彻底解耦）；
+   - `ext-rag-pgvector`（**全系统唯一接触 `pgvector` 与 `document_chunks` 的可选索引积木**，不装时全系统在纯标准 PG17 上 100% 依靠原生精确工具运行；亦可被第三方 `ext-rag-*` 平替）。
+3. **全渠道连接积木族（无内置特权）**：
+   - Slack、Telegram、钉钉、微信 ClawBot、Discord、WhatsApp Cloud、Teams，以及统一同协议化的飞书、企微、邮件驱动。
+4. **FDE 行业精装包与客户软装叠层（`Base ← Fit-Out Bundle ← Tenant Overlay`）**：
+   - **行业精装包（外部独立仓库 `.fdbpkg`）**：FDE 施工队在不碰 `fdbase` 主仓源码的前提下，通过 Tier A 声明式套件（固定 `fld_*` 多维表 + Skill + Workflow + L1 Tone IR 视图）或 Tier C/D 进程外积木（强制限定在 `app_<slug>` 独立 PG Schema + 独立受限 PG Role 下）交付行业解决方案。
+   - **客户软装层（Tenant Patch & 治理版 Creator Mode）**：客户入住后的开关裁剪、字段微调以及 Agent 生成（经第一层 HITL 审批签发）的微应用，全部只以差量记录在顶层租户 Overlay（`ForkScope`）中。**底层毛坯热升级、中层精装包升版时，顶层客户软装自动叠合、永不被覆盖冲毁。**
+
+---
+
+## 第 3 章：物理代码分层、流量包络与跨积木通信铁律
+
+### 3.1 下水平打地基，上垂直切积木（告别散弹式修改）
+
+- **下半身（第一层 + 第二层）采用严格水平单向依赖**：
+  `pkg/extsdk & config`（零内部依赖） ← `internal/platform`（纯技术驱动） ← `internal/ext/{runtime,manifest,registry,wire}`（纯插拔母板） ← `internal/core & storage & ext/bridge & server`（安全微核与鉴权网关壳）。由 [arch_boundary_test.go](../server/internal/arch_boundary_test.go) Go AST 静态门禁焊死。
+- **上半身（第三层积木）严禁横切大饼，必须采用「垂直自包含切片（Vertical Slice）」**：
+  每块积木必须在自身边界内完整收拢 **`[专属表迁移 + 领域 Service + HTTP 路由处理器 + Agent Tool + Search/Resolver + SpaceDeleteHook + 前端懒加载 Slot]`**，对外只交出唯一标准入口 `NewPlugin()`（或通过 `ext/wire` 连入）。最顶层 `cmd/fdbased` 与 `web/src/App.tsx` 只保留极薄的声明式勾选引导壳，严禁编写业务逻辑。
+
+### 3.2 编译依赖方向 vs 运行时流量包络
+
+- **编译依赖上**：安全微核（`core`/`server`）向下依赖容器母板（`ext/runtime`），保持容器引擎纯粹零业务耦合。
+- **运行时请求流量上**：**第一层安全微核必须像城墙一样严密包裹第二层容器入口**。任何外部 HTTP 请求、MCP 调用、Wire 消息与 Agent Tool 执行，第一跳必须强制穿过第一层的鉴权中间件、Space ACL 门禁、审计记账与 HITL 审批拦截器，签发不可伪造的 `Principal + SpaceScope` 后，才交由容器分发至第三层积木。
+
+### 3.3 第三层积木间的“零粘连 + 三条阳光通道”
+
+积木 A 与积木 B 之间**严禁直接 Go `import`、严禁跨积木数据库外键（`REFERENCES`）、严禁跨积木直接读写对方私有表**（由 [sql_ownership_lint_test.go](../server/internal/sql_ownership_lint_test.go) 静态守卫）。跨积木业务联动**只允许走第二层的 3 条标准阳光通道**：
+1. **跨积木资源引用与读取** → 存储规范 `fdb://` URI，运行时调容器 `ResolverRegistry.Resolve(ctx, uri)` 或 `SearchRegistry`（天然受 Space 权限保护）；
+2. **异步状态通知与下游精炼/索引** → 上游单向发布标准 `CloudEvents`（`resource.upserted` / `resource.deleted`），下游按需订阅，缺席零报错；
+3. **跨积木受控动作调用** → 调用容器 `ToolRegistry.Invoke`（天然经过 RBAC 与 HITL 审批总闸）或注入在 `pkg/extsdk` 中立定义的极薄能力 `Token[T]`。
+
+---
+
+## 第 4 章：刻在墙上的 4 条反目标（Anti-Goals —— 明确不做什么）
+
+1. **坚决不拆分布式微服务**：始终坚守「单个 `CGO_ENABLED=0` 静态 Go 二进制 + 标准 PG17 + 标准 S3 对象存储」，四态（Docker Compose / `systemd`+Pigsty / K8s Helm / OEM）同源交付，支持无状态多副本 HA，绝不强塞 Redis / Kafka / Elasticsearch 运维包袱。
+2. **坚决不做多数据库兼容，也不在现阶段强推内置模块的跨 Schema 物理搬表**：锁死标准 PostgreSQL 17；官方内置积木依托 `sql_ownership_lint_test` 静态门禁实现零跨表穿透，物理独立 Schema（`app_<slug>` + 独立 PG Role）聚焦于外部精装包与 Creator Mode 应用。
+3. **坚决不在官方仓维护第二套对象存储协议或第二套前端 UI 框架**：存储代码只维护标准 S3（+ `local`）；前端官方只维护一套 Tone UI v1.3 安全主壳（重度换壳需求一律走标准 OpenAPI 无头模式由外部自行维护）。
+4. **坚决不在主二进制内引入动态 `.so` 加载，也绝不在卸载积木时自动 `DROP TABLE`**：杜绝 C/Go 动态库内存崩溃风险；积木停用仅按 LIFO 回收运行时挂载，客户已落库的业务数据主权神圣不可侵犯。
+
+---
+
+## 第 5 章：自底向上逐层封版 TDD 方法论与当前归位靶心
+
+在既有代码基线上，我们**绝不推倒重写**，而是执行 **「自底向上逐层契约封版 TDD（Bottom-Up Layer Sealing）」**——打牢一层、用自动化测试焊死一层，再往上走：
+
+1. **第一步：TDD 焊死「第一层 + 第二层 · 裸底板」（`TestBareKernel` 标尺）**
+   - 协议与驱动层（`extsdk` / `platform` / `ext/runtime` / `ext/wire`）：纯函数 Fuzz 测试、驱动契约套件（同一套测试同时验 `LocalCAS` 与 S3）、容器并发 `-race` 与断连 LIFO 零残留测试。
+   - 安全微核裸核验收（**`TestBareKernel`**）：**一块第三层业务积木都不挂载**，单独启动底板，100% 跑通初始化、登录/OIDC、Space 创建与越权 403 拦截、LLM 网关 `RunToken` 代理与预算/隐私拦截、HITL 审批挂起放行、不可篡改审计落盘及 `fdbase-conformance` 核心认证。
+2. **第二步：单积木隔离沙箱 TDD（`NewTestKernel` 标尺）与并行标准化**
+   - 提供仅含第一、二层底板的轻量测试宿主 `NewTestKernel(t)`；开发或整修任意第三层积木时，**测试中只挂载当前这一块积木**（不启动其余十几个模块），实现亚秒级 TDD 反馈，且任何隐式跨模块依赖当场暴露；多块积木之间可由多名工程师或多路 AI 100% 并行推进、零冲突。
+
+### 附：当前代码基线向理想三层收敛的 5 个精确归位靶心
+
+对照本总纲，当前代码库 90% 已就位，后续架构整修严格聚焦以下 **5 项归位任务**（具体任务卡与实时进度见 `make board` GitHub Issues）：
+1. **底板去业务感知**：清除 `internal/api/httpx` 对业务模块包的直接引用（改为错误映射注册接口），并将 `internal/storage/spaces_ext.go` 删除 Space 时的业务表直查改为 `Scope` 托管的 `SpaceDeleteHook`。
+2. **算力节点归位底板**：将 `compute_nodes`（桌面/边缘算力节点管理）从第三层 `modules/devstudio` 沉回第一/二层安全内核与 Harness 接入协议层。
+3. **文件与精炼彻底分家**：将 `modules/kb` 拆分为纯粹的 `ext-vfs`（基础文件空间）与独立的 `ext-refinery`（可选文档 OCR 解析积木）。
+4. **清零积木间跨表粘连**：消除 `agentrooms` 对 `conversations` 私有表的跨包直写（收拢合并或纯走协议 Token）、软化 `meetings` 迁移中的跨模块物理外键为 `fdb://` 逻辑引用、收敛 `projects` 上下文聚合至标准 Resolver 接口。
+5. **积木身体垂直收拢与启动壳瘦身**：将散落在 `internal/compose`、`internal/api/<mod>` 与 `cmd/fdbased` 中的各模块胶水收拢回各积木自身的 `NewPlugin()`，使 `cmd/fdbased` 退化为纯粹的声明式积木装配薄壳。

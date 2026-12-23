@@ -1,4 +1,4 @@
-.PHONY: env-up dev-db dev-server dev-web build-server build-cli build-conformance build-updater build-plugins build-web build test-server check-arch check-web check doctor openapi conformance sync-deploy verify-deploy release yank docker-up docker-down board
+.PHONY: env-up dev-db dev-server dev-web build-server build-cli build-conformance build-updater build-plugins build-web build test-server check-arch check-docs check-web check doctor openapi conformance sync-deploy verify-deploy release yank docker-up docker-down board
 
 VERSION ?= $(shell tr -d '[:space:]' < VERSION)
 COMMIT ?= $(shell git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
@@ -68,10 +68,13 @@ test-server:
 check-arch:
 	cd server && go test -v -run TestArchitectureBoundary ./internal
 
+check-docs:
+	python3 scripts/check-docs.py
+
 check-web:
 	pnpm --dir web check
 
-check: test-server check-arch check-web
+check: check-docs test-server check-arch check-web
 
 doctor:
 	cd server && go run -ldflags="$(GO_VERSION_LDFLAGS)" ./cmd/fdbase doctor

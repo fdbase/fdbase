@@ -1,9 +1,9 @@
 # FDBase 开放基座与插件化架构宪法
 
-> **文档定位**：本文件是 `fdbase` 仓库的**最高架构真源（Architectural Constitution）**，统筹定义服务端（`server/`）、前端（`web/`）、插件生态（`plugins/`）、桌面端（`desktop/`）、端侧引擎（`edge/`）及多形态交付的边界纪律。
+> **文档定位**：本文件是 `fdbase` 插件开放协议、Cordis 容器机制与知识库减法革命的**领域专题架构宪法**。**全系统顶层「三层自由度定界模型（锁死稳固 · 锁死协议 · 自由积木）」、组件归位总表与自底向上 TDD 封版路线，请优先阅读全局总纲 [docs/ARCHITECTURE.md](ARCHITECTURE.md) 与 [ADR-0002](adr/ADR-0002-three-tier-freedom-and-tdd-sealing.md)。**
 >
-> **状态声明（诚实基线）**：本文档严格区分 **「现网实况（v0.3.0）」** 与 **「目标宪法终态 / 分波次演进（Wave 0 → Wave 3）」**。凡标注为“演进/目标/Wave 1+”的条目均为架构目标与施工蓝图，不得被表述为已完成状态。
-> 配套工程与发版规则见 [AGENTS.md](../AGENTS.md)、[docs/DEV_AND_RELEASE.md](DEV_AND_RELEASE.md) 与 [plugins/README.md](../plugins/README.md)。
+> **状态声明（演进对齐）**：下文中标注“现网实况（v0.3.0）”的章节保留了重构前的对照基线；其中 **Wave 1–Wave 2 核心目标（标准 PG17 优先、微核 5 原语锁定、Cordis `Token[T]`/`Scope`、中立 `BlobStore`/RustFS、前端 `ui-manifest` 裁剪）已在 `main` 收口**（详见 [docs/DECISIONS.md](DECISIONS.md) `#8`、`#10`、`#11`），剩余归位与 TDD 封版施工进度统一以 `make board`（GitHub Issues）为准。
+> 配套工程与发版规则见 [AGENTS.md](../AGENTS.md)、[docs/README.md](README.md)、[docs/DEV_AND_RELEASE.md](DEV_AND_RELEASE.md) 与 [plugins/README.md](../plugins/README.md)。
 
 ---
 

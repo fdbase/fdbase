@@ -15,8 +15,8 @@
 
 | 层级 | 文件位置 | 存放内容 | 变更纪律 | 体积与保鲜约束 |
 | :--- | :--- | :--- | :--- | :--- |
-| **L0 常驻入口** | [AGENTS.md](../AGENTS.md) | 不可变基础设施红线、本地开发命令、部署联动清单、提交前门禁、文档索引路由 | 仅在核心红线或路由变化时通过 PR 调整；重大变更先记 `DECISIONS.md` | 保持极薄（≤ 100 行）；严禁写临时任务流水、日期进度或个人本机路径 |
-| **L1 架构宪法与决策账本** | [docs/DECISIONS.md](DECISIONS.md)、[docs/adr/](adr/)、`docs/*ARCHITECTURE*.md`、`docs/FRONTEND_DESIGN_PRINCIPLES.md` | 长期架构公理、已拍板的 Append-Only 决策记录、深度 ADR、前后端宪法 | `DECISIONS.md` 只追加不改旧行，推翻旧决策用新条目显式标注 `取代 #N` | 任何 AI 做架构设计或大重构前，必先扫读 `DECISIONS.md` |
+| **L0 常驻入口** | [AGENTS.md](../AGENTS.md)、[CLAUDE.md](../CLAUDE.md) | 不可变基础设施红线、本地开发命令、部署联动清单、提交前门禁、文档索引路由 | 仅在核心红线或路由变化时通过 PR 调整；重大变更先记 `DECISIONS.md` | 保持极薄（≤ 100 行 / ≤ 8 KB）；严禁写临时任务流水、日期进度或个人本机路径 |
+| **L1 架构宪法与决策账本** | [docs/ARCHITECTURE.md](ARCHITECTURE.md)、[docs/DECISIONS.md](DECISIONS.md)、[docs/adr/](adr/README.md)、`docs/*ARCHITECTURE*.md`、`docs/FRONTEND_DESIGN_PRINCIPLES.md` | 顶层三层架构总纲、已拍板的 Append-Only 决策记录、深度 ADR、领域与前后端宪法（总目录见 [docs/README.md](README.md)） | `DECISIONS.md` 只追加不改旧行，推翻旧决策用新条目显式标注 `取代 #N` | 任何 AI 做架构设计或大重构前，必先扫读 `ARCHITECTURE.md` 与 `DECISIONS.md` |
 | **L2 工程契约与接口真源** | `docs/openapi.json`、`docs/DEV_AND_RELEASE.md`、`server/internal/arch_boundary_test.go`、`plugins/README.md` | OpenAPI 3.1 契约、发版 SOP、Go AST 边界守卫、Conformance 协议 | 随对应代码 PR 同步更新（如改路由必跑 `make openapi`） | 机器校验优先于口头约定，能写进测试/Lint 的红线不靠人记 |
 | **L3 动态协作与运行态** | GitHub Issues / PRs、Release Notes、CI 日志 | 当前在做什么、谁在等谁、RFC 讨论过程、验收证据与测试输出 | 在 GitHub 实时流转，**不手抄进 L0/L1 文档** | 一卡一事；超过 3 天做不完的大任务按波次拆分子 Issue |
 | **L4 个人私有与本地态** | 各人本地 `.dotbox/`、本地草稿、个人 Prompt 笔记 | 个人环境配置、私人待办、本地实验日志 | 不提交至公开 Git 仓库 | 影响项目方向或他人的结论，必须脱敏提炼后写回 L1/L3 |

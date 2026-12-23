@@ -22,9 +22,10 @@
   <a href="https://fdbase.com"><strong>Website</strong></a> &middot;
   <a href="https://box.fdbase.com"><strong>Live Workspace</strong></a> &middot;
   <a href="https://learn.fdbase.com"><strong>FDE Courses</strong></a> &middot;
-  <a href="docs/PLUGIN_ARCHITECTURE.md"><strong>Plugin Architecture</strong></a> &middot;
+  <a href="docs/ARCHITECTURE.md"><strong>Architecture</strong></a> &middot;
+  <a href="docs/PLUGIN_ARCHITECTURE.md"><strong>Plugin Constitution</strong></a> &middot;
   <a href="plugins/README.md"><strong>Plugins</strong></a> &middot;
-  <a href="docs/DEV_AND_RELEASE.md"><strong>Docs</strong></a> &middot;
+  <a href="docs/README.md"><strong>Docs</strong></a> &middot;
   <a href="docs/openapi.json"><strong>OpenAPI 3.1</strong></a> &middot;
   <a href="README.zh-CN.md"><strong>简体中文</strong></a>
 </p>

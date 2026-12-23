@@ -22,9 +22,10 @@
   <a href="https://fdbase.com"><strong>官方网站</strong></a> &middot;
   <a href="https://box.fdbase.com"><strong>在线工作台</strong></a> &middot;
   <a href="https://learn.fdbase.com"><strong>FDE 课程中心</strong></a> &middot;
-  <a href="docs/PLUGIN_ARCHITECTURE.md"><strong>插件化架构宪法</strong></a> &middot;
+  <a href="docs/ARCHITECTURE.md"><strong>顶层系统架构</strong></a> &middot;
+  <a href="docs/PLUGIN_ARCHITECTURE.md"><strong>插件化宪法</strong></a> &middot;
   <a href="plugins/README.md"><strong>官方插件</strong></a> &middot;
-  <a href="docs/DEV_AND_RELEASE.md"><strong>运维与开发文档</strong></a> &middot;
+  <a href="docs/README.md"><strong>文档目录</strong></a> &middot;
   <a href="docs/openapi.json"><strong>OpenAPI 3.1</strong></a> &middot;
   <a href="README.md"><strong>English</strong></a>
 </p>

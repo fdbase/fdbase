@@ -1,14 +1,25 @@
 # Default repository maintainer
 * @realchendahuang
 
-# Immutable security microkernel, CI/workflows, and release supply chain
+# Governance, architecture constitution & CI supply chain
 /.github/ @realchendahuang
 /AGENTS.md @realchendahuang
+/CLAUDE.md @realchendahuang
+/docs/ARCHITECTURE.md @realchendahuang
 /docs/DECISIONS.md @realchendahuang
 /docs/adr/ @realchendahuang
-/server/internal/core/auth/ @realchendahuang
-/server/internal/core/approvals/ @realchendahuang
-/server/internal/core/gateway/ @realchendahuang
-/server/internal/platform/crypto/ @realchendahuang
-/server/internal/platform/netsec/ @realchendahuang
+/scripts/ @realchendahuang
 /deploy/ @realchendahuang
+
+# Layer 1 (Locked Solid Core) & Layer 2 (Locked Protocols) — see docs/ARCHITECTURE.md
+/server/pkg/extsdk/ @realchendahuang
+/server/internal/core/ @realchendahuang
+/server/internal/platform/ @realchendahuang
+/server/internal/storage/ @realchendahuang
+/server/internal/ext/runtime/ @realchendahuang
+/server/internal/ext/registry/ @realchendahuang
+/server/internal/ext/wire/ @realchendahuang
+/server/internal/arch_boundary_test.go @realchendahuang
+/server/internal/sql_ownership_lint_test.go @realchendahuang
+/web/src/shell/ @realchendahuang
+/desktop/src/security.ts @realchendahuang
