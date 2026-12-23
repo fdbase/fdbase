@@ -55,6 +55,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/modules/meetings"
 	"github.com/realchendahuang/fdbase/server/internal/modules/projects"
 	"github.com/realchendahuang/fdbase/server/internal/modules/workflows"
+	"github.com/realchendahuang/fdbase/server/internal/platform/compute"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/internal/platform/ha"
 	platformjobs "github.com/realchendahuang/fdbase/server/internal/platform/jobs"
@@ -79,6 +80,7 @@ type TestDeps struct {
 	GatewayProxy        *gateway.ProxyHandler
 	Conversations       *conversations.Service
 	RunnerRegistry      *conversations.RunnerRegistry
+	Compute             *compute.Service
 	ComputeNodeHub      *bridge.ComputeNodeWSHub
 	LocalModelProbe     func(ctx context.Context) []conversations.RemoteLocalModel
 	KBVFS               *kb.VFSService
@@ -173,6 +175,14 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 		}
 	}
 
+	computeSvc := d.Compute
+	if computeSvc == nil && d.DevStudio != nil {
+		computeSvc = d.DevStudio.Compute()
+	}
+	if computeSvc == nil && pool != nil {
+		computeSvc = compute.NewService(compute.Config{Pool: pool, EventBus: d.EventBus})
+	}
+
 	revokeUserNodes := func(ctx context.Context, orgID, userID, reason string, closeCode int) {
 		userID = strings.TrimSpace(userID)
 		if userID == "" {
@@ -181,8 +191,8 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 		if d.RunTokens != nil {
 			d.RunTokens.RevokeUser(userID)
 		}
-		if d.DevStudio != nil {
-			if _, err := d.DevStudio.RevokeNodesByOwner(ctx, orgID, userID); err != nil {
+		if computeSvc != nil {
+			if _, err := computeSvc.RevokeNodesByOwner(ctx, orgID, userID); err != nil {
 				slog.Warn("failed to revoke user compute nodes during auth cascade", "user_id", userID, "error", err)
 			}
 		}
@@ -212,17 +222,17 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 	}
 
 	var enrollPairNode func(ctx context.Context, in apiauth.EnrollPairNodeInput) (*apiauth.EnrollPairNodeResult, error)
-	if d.DevStudio != nil {
+	if computeSvc != nil {
 		enrollPairNode = func(ctx context.Context, in apiauth.EnrollPairNodeInput) (*apiauth.EnrollPairNodeResult, error) {
-			res, err := d.DevStudio.EnrollComputeNode(ctx, devstudio.EnrollComputeNodeInput{
+			res, err := computeSvc.EnrollComputeNode(ctx, compute.EnrollComputeNodeInput{
 				OrgID:        in.OrgID,
 				ActorUserID:  in.ActorUserID,
 				ActorRole:    in.ActorRole,
-				Scope:        devstudio.NodeScopePersonal,
+				Scope:        compute.NodeScopePersonal,
 				Slug:         in.Slug,
 				Name:         in.Name,
-				Kind:         "desktop_local",
-				Transport:    "reverse_ws",
+				Kind:         compute.NodeKindDesktopLocal,
+				Transport:    compute.NodeTransportReverseWS,
 				Capabilities: in.Capabilities,
 			})
 			if err != nil {
@@ -317,7 +327,7 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 			Auth:            d.Auth,
 			Store:           d.Store,
 			Gateway:         d.Gateway,
-			DevStudio:       d.DevStudio,
+			Compute:         computeSvc,
 			RunnerRegistry:  d.RunnerRegistry,
 			ComputeNodeHub:  d.ComputeNodeHub,
 			LocalModelProbe: d.LocalModelProbe,
@@ -329,7 +339,7 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 			Gateway:       d.Gateway,
 			Conversations: d.Conversations,
 			AgentRooms:    d.AgentRooms,
-			DevStudio:     d.DevStudio,
+			Compute:       computeSvc,
 			HA:            d.HA,
 			CheckProjectAccess: func(ctx context.Context, projectID, spaceID string) error {
 				return apiprojects.CheckProjectIDAccess(ctx, d.Auth, d.Projects, projectID, spaceID)
@@ -498,11 +508,11 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 					d.Conversations.BroadcastAuthRevoked(sig.UserID)
 				}
 				authEvents.BroadcastAuthRevoked(sig.UserID, sig.Reason)
-				if d.DevStudio != nil {
+				if computeSvc != nil {
 					go func(orgID, userID string) {
 						rCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 						defer cancel()
-						_, _ = d.DevStudio.RevokeNodesByOwner(rCtx, orgID, userID)
+						_, _ = computeSvc.RevokeNodesByOwner(rCtx, orgID, userID)
 					}(sig.OrgID, sig.UserID)
 				}
 				if d.ComputeNodeHub != nil {

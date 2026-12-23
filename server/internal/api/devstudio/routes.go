@@ -433,12 +433,6 @@ type ERPQueryOutput struct {
 	Body moddevstudio.ERPQueryResult
 }
 
-type ListComputeNodesOutput struct {
-	Body struct {
-		Items []moddevstudio.ComputeNode `json:"items"`
-	}
-}
-
 type HeartbeatComputeNodeBodyInput struct {
 	Body struct {
 		Slug            string                              `json:"slug" minLength:"1"`
@@ -1470,36 +1464,15 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		return out, nil
 	})
 
+	// Legacy DevStudio-prefixed compute-node heartbeat alias (canonical /api/v1/compute-nodes*
+	// routes are always mounted by Layer 1/2 api/fabric, even when mod-dev-studio is disabled).
 	huma.Register(api, huma.Operation{
-		OperationID: "list-compute-nodes",
-		Method:      http.MethodGet,
-		Path:        "/api/v1/compute-nodes",
-		Summary:     "List heterogeneous compute nodes with heartbeat lease status",
+		OperationID: "heartbeat-devstudio-compute-node",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/devstudio/compute-nodes/heartbeat",
+		Summary:     "Alias for registering or renewing a heterogeneous compute node heartbeat lease",
 		Tags:        []string{"DevStudio"},
-	}, func(ctx context.Context, _ *struct{}) (*ListComputeNodesOutput, error) {
-		out := &ListComputeNodesOutput{}
-		out.Body.Items = []moddevstudio.ComputeNode{}
-		if h.DevStudio == nil {
-			return out, nil
-		}
-		filter := moddevstudio.ListNodesFilter{OrgID: httpx.CurrentOrgID(ctx)}
-		if h.Auth != nil {
-			if p, ok := auth.PrincipalFromContext(ctx); ok && p.User.Role != auth.RoleOwner && p.User.Role != auth.RoleAdmin {
-				filter.OwnerUserID = p.User.ID
-				filter.IncludeOrgWide = true
-			}
-		}
-		items, err := h.DevStudio.ListNodes(ctx, filter)
-		if err != nil {
-			return nil, httpx.MapErr(err)
-		}
-		if items != nil {
-			out.Body.Items = items
-		}
-		return out, nil
-	})
-
-	heartbeatHandler := func(ctx context.Context, in *HeartbeatComputeNodeBodyInput) (*ComputeNodeOutput, error) {
+	}, func(ctx context.Context, in *HeartbeatComputeNodeBodyInput) (*ComputeNodeOutput, error) {
 		if h.DevStudio == nil {
 			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
 		}
@@ -1561,23 +1534,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			return nil, httpx.MapErr(err)
 		}
 		return &ComputeNodeOutput{Body: *node}, nil
-	}
-
-	huma.Register(api, huma.Operation{
-		OperationID: "heartbeat-compute-node",
-		Method:      http.MethodPost,
-		Path:        "/api/v1/compute-nodes/heartbeat",
-		Summary:     "Register or renew a heterogeneous compute node heartbeat lease (accepts Admin/Owner or Bearer node_token)",
-		Tags:        []string{"DevStudio"},
-	}, heartbeatHandler)
-
-	huma.Register(api, huma.Operation{
-		OperationID: "heartbeat-devstudio-compute-node",
-		Method:      http.MethodPost,
-		Path:        "/api/v1/devstudio/compute-nodes/heartbeat",
-		Summary:     "Alias for registering or renewing a heterogeneous compute node heartbeat lease",
-		Tags:        []string{"DevStudio"},
-	}, heartbeatHandler)
+	})
 }
 
 func (h *Handler) registerDevStudioP2Routes(api huma.API) {

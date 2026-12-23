@@ -335,7 +335,7 @@ func adminResetPasswordPG(ctx context.Context, pool *pgxpool.Pool, channel strin
 		return adminResetPasswordResult{}, fmt.Errorf("revoke sessions: %w", err)
 	}
 
-	// Best-effort wipe of personal compute_nodes tokens when mod-dev-studio schema is present.
+	// Best-effort wipe of personal compute_nodes tokens when compute_nodes table is present.
 	var cnTable *string
 	if err := tx.QueryRow(opCtx, `SELECT to_regclass('compute_nodes')::text`).Scan(&cnTable); err == nil && cnTable != nil && *cnTable != "" {
 		_, _ = tx.Exec(opCtx, `

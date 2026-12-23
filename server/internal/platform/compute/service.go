@@ -1,4 +1,4 @@
-package fabric
+package compute
 
 import (
 	"context"
@@ -20,7 +20,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 )
 
-// Config configures the compute node fabric Service.
+// Config configures the Layer 1 compute node Service.
 type Config struct {
 	Pool     *pgxpool.Pool
 	EventBus drivers.EventBus
@@ -33,7 +33,7 @@ type Service struct {
 	bus  drivers.EventBus
 }
 
-// NewService constructs a compute node fabric Service.
+// NewService constructs a compute node Service.
 func NewService(cfg Config) *Service {
 	return &Service{
 		pool: cfg.Pool,
@@ -53,7 +53,7 @@ func isAdminOrOwnerRole(role string) bool {
 func generateNodeToken() (rawToken string, hash []byte, err error) {
 	var buf [32]byte
 	if _, err := rand.Read(buf[:]); err != nil {
-		return "", nil, fmt.Errorf("fabric: generate random node token: %w", err)
+		return "", nil, fmt.Errorf("compute: generate random node token: %w", err)
 	}
 	rawToken = NodeTokenPrefix + hex.EncodeToString(buf[:])
 	sum := sha256.Sum256([]byte(rawToken))
@@ -65,6 +65,9 @@ func generateNodeToken() (rawToken string, hash []byte, err error) {
 // Regular members may enroll personal nodes bound to their own user ID; only Admin/Owner may
 // enroll organization-wide shared nodes (owner_user_id IS NULL) or re-enroll another user's node.
 func (s *Service) EnrollComputeNode(ctx context.Context, in EnrollComputeNodeInput) (*EnrollComputeNodeResult, error) {
+	if s == nil || s.pool == nil {
+		return nil, ErrDatabaseRequired
+	}
 	orgID := strings.TrimSpace(in.OrgID)
 	if _, err := uuid.Parse(orgID); err != nil {
 		return nil, fmt.Errorf("%w: valid org_id is required", ErrInvalidInput)
@@ -241,6 +244,9 @@ func (s *Service) EnrollComputeNode(ctx context.Context, in EnrollComputeNodeInp
 // using SHA-256 lookup + constant-time hash comparison. When slug is non-empty, it also enforces
 // exact slug binding so one node's token cannot impersonate another slug.
 func (s *Service) VerifyNodeToken(ctx context.Context, slug, rawToken string) (*ComputeNode, error) {
+	if s == nil || s.pool == nil {
+		return nil, ErrDatabaseRequired
+	}
 	rawToken = strings.TrimSpace(rawToken)
 	if !strings.HasPrefix(rawToken, NodeTokenPrefix) || len(rawToken) <= len(NodeTokenPrefix)+16 {
 		return nil, ErrInvalidNodeToken
@@ -302,6 +308,9 @@ func (s *Service) VerifyNodeToken(ctx context.Context, slug, rawToken string) (*
 
 // GetNodeBySlug fetches a single compute node by slug (optionally scoped to orgID).
 func (s *Service) GetNodeBySlug(ctx context.Context, orgID, slug string) (*ComputeNode, error) {
+	if s == nil || s.pool == nil {
+		return nil, ErrDatabaseRequired
+	}
 	slug = strings.ToLower(strings.TrimSpace(slug))
 	if slug == "" {
 		return nil, fmt.Errorf("%w: slug is required", ErrInvalidInput)
@@ -334,6 +343,9 @@ func (s *Service) GetNodeBySlug(ctx context.Context, orgID, slug string) (*Compu
 // UpdateNodeCapabilities updates a connected compute node's reported installed_agents,
 // local_models, transport, slots, and heartbeat lease in PostgreSQL.
 func (s *Service) UpdateNodeCapabilities(ctx context.Context, slug string, in UpdateNodeCapabilitiesInput) (*ComputeNode, error) {
+	if s == nil || s.pool == nil {
+		return nil, ErrDatabaseRequired
+	}
 	slug = strings.ToLower(strings.TrimSpace(slug))
 	if slug == "" {
 		return nil, fmt.Errorf("%w: slug is required", ErrInvalidInput)
@@ -441,6 +453,9 @@ func (s *Service) UpdateNodeCapabilities(ctx context.Context, slug string, in Up
 // RevokeNodesByOwner wipes node_token_hash and marks all personal compute nodes owned by
 // userID as offline, returning the revoked node slugs so callers can disconnect active WS sessions.
 func (s *Service) RevokeNodesByOwner(ctx context.Context, orgID, userID string) ([]string, error) {
+	if s == nil || s.pool == nil {
+		return nil, ErrDatabaseRequired
+	}
 	userID = strings.TrimSpace(userID)
 	if _, err := uuid.Parse(userID); err != nil {
 		return nil, fmt.Errorf("%w: invalid owner_user_id", ErrInvalidInput)
@@ -496,6 +511,9 @@ func (s *Service) RevokeNodesByOwner(ctx context.Context, orgID, userID string) 
 // DeleteNode revokes and removes a compute node by slug.
 // Personal nodes may be deleted by their owner or an org admin/owner; org-wide nodes require admin/owner.
 func (s *Service) DeleteNode(ctx context.Context, orgID, actorUserID, actorRole, slug string) error {
+	if s == nil || s.pool == nil {
+		return ErrDatabaseRequired
+	}
 	orgID = strings.TrimSpace(orgID)
 	if _, err := uuid.Parse(orgID); err != nil {
 		return fmt.Errorf("%w: valid org_id is required", ErrInvalidInput)
@@ -540,6 +558,9 @@ func (s *Service) DeleteNode(ctx context.Context, orgID, actorUserID, actorRole,
 
 // HeartbeatNode registers a compute node or renews its active heartbeat lease.
 func (s *Service) HeartbeatNode(ctx context.Context, in HeartbeatNodeInput) (*ComputeNode, error) {
+	if s == nil || s.pool == nil {
+		return nil, ErrDatabaseRequired
+	}
 	orgID := strings.TrimSpace(in.OrgID)
 	if _, err := uuid.Parse(orgID); err != nil {
 		return nil, fmt.Errorf("%w: valid org_id is required", ErrInvalidInput)
@@ -689,6 +710,9 @@ func (s *Service) HeartbeatNode(ctx context.Context, in HeartbeatNodeInput) (*Co
 
 // ListNodes returns compute nodes matching filter. Always returns a non-nil slice.
 func (s *Service) ListNodes(ctx context.Context, filter ListNodesFilter) ([]ComputeNode, error) {
+	if s == nil || s.pool == nil {
+		return nil, ErrDatabaseRequired
+	}
 	limit := clampLimit(filter.Limit, 50, 200)
 
 	args := make([]any, 0, 4)
@@ -725,7 +749,7 @@ func (s *Service) ListNodes(ctx context.Context, filter ListNodesFilter) ([]Comp
 
 	rows, err := s.pool.Query(ctx, q, args...)
 	if err != nil {
-		return nil, fmt.Errorf("fabric: list compute_nodes: %w", err)
+		return nil, fmt.Errorf("compute: list compute_nodes: %w", err)
 	}
 	defer rows.Close()
 
@@ -733,12 +757,12 @@ func (s *Service) ListNodes(ctx context.Context, filter ListNodesFilter) ([]Comp
 	for rows.Next() {
 		node, err := scanComputeNode(rows)
 		if err != nil {
-			return nil, fmt.Errorf("fabric: scan compute_node: %w", err)
+			return nil, fmt.Errorf("compute: scan compute_node: %w", err)
 		}
 		out = append(out, *node)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("fabric: iterate compute_nodes: %w", err)
+		return nil, fmt.Errorf("compute: iterate compute_nodes: %w", err)
 	}
 	return out, nil
 }
@@ -756,6 +780,9 @@ func (s *Service) ReapExpiredNodes(ctx context.Context) (int, error) {
 // ReapStaleNodes transitions all non-offline compute nodes whose `lease_expires_at <= now`
 // to `offline` and reclaims their `active_slots` back to 0.
 func (s *Service) ReapStaleNodes(ctx context.Context, now time.Time) ([]ComputeNode, error) {
+	if s == nil || s.pool == nil {
+		return nil, ErrDatabaseRequired
+	}
 	if now.IsZero() {
 		now = time.Now().UTC()
 	} else {
@@ -772,7 +799,7 @@ func (s *Service) ReapStaleNodes(ctx context.Context, now time.Time) ([]ComputeN
 		RETURNING `+computeNodeSelectCols+`
 	`, now)
 	if err != nil {
-		return nil, fmt.Errorf("fabric: reap stale compute_nodes: %w", err)
+		return nil, fmt.Errorf("compute: reap stale compute_nodes: %w", err)
 	}
 	defer rows.Close()
 
@@ -780,17 +807,17 @@ func (s *Service) ReapStaleNodes(ctx context.Context, now time.Time) ([]ComputeN
 	for rows.Next() {
 		node, err := scanComputeNode(rows)
 		if err != nil {
-			return nil, fmt.Errorf("fabric: scan reaped compute_node: %w", err)
+			return nil, fmt.Errorf("compute: scan reaped compute_node: %w", err)
 		}
 		reaped = append(reaped, *node)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("fabric: iterate reaped compute_nodes: %w", err)
+		return nil, fmt.Errorf("compute: iterate reaped compute_nodes: %w", err)
 	}
 
 	for _, node := range reaped {
-		s.emitEvent(ctx, "ext.dev-studio.compute_node.reaped", node.OrgID, "",
-			fmt.Sprintf("fdb://org/ext:dev-studio/compute_node/%s", node.Slug),
+		s.emitEvent(ctx, EventComputeNodeReaped, node.OrgID, "",
+			fmt.Sprintf("fdb://org/compute/node/%s", node.Slug),
 			map[string]any{"node_id": node.ID, "slug": node.Slug, "kind": node.Kind})
 	}
 	return reaped, nil
@@ -873,7 +900,7 @@ func mapPGError(err error, entity string) error {
 			return fmt.Errorf("%w: constraint violation on %s (%s)", ErrInvalidInput, entity, pgErr.ConstraintName)
 		}
 	}
-	return fmt.Errorf("fabric: %s: %w", entity, err)
+	return fmt.Errorf("compute: %s: %w", entity, err)
 }
 
 func (s *Service) emitEvent(ctx context.Context, evtType, orgID, spaceID, subjectURI string, data map[string]any) {
@@ -885,7 +912,7 @@ func (s *Service) emitEvent(ctx context.Context, evtType, orgID, spaceID, subjec
 		SpecVersion: "1.0",
 		ID:          uuid.NewString(),
 		Type:        evtType,
-		Source:      "ext:dev-studio",
+		Source:      "fdbase/platform/compute",
 		OrgID:       orgID,
 		SpaceID:     spaceID,
 		SubjectURI:  subjectURI,

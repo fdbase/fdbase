@@ -30,6 +30,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/modules/devstudio"
 	"github.com/realchendahuang/fdbase/server/internal/modules/meetings"
 	"github.com/realchendahuang/fdbase/server/internal/modules/workflows"
+	"github.com/realchendahuang/fdbase/server/internal/platform/compute"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
@@ -1011,6 +1012,7 @@ type BackgroundSupervisorDeps struct {
 	Workflows *workflows.Service
 	Approvals *approvals.Service
 	Meetings  *meetings.Service
+	Compute   *compute.Service
 	DevStudio *devstudio.Service
 
 	WorkflowScheduleInterval time.Duration // default 15s
@@ -1101,13 +1103,16 @@ func StartBackgroundSupervisor(ctx context.Context, deps BackgroundSupervisorDep
 		})
 	}
 
-	if deps.DevStudio != nil {
-		devSvc := deps.DevStudio
-		_, _ = reg.Register(ctx, "mod-dev-studio", extruntime.ScheduledJobSpec{
-			Name: "devstudio.reap_nodes", Interval: reapInterval, TickTimeout: 20 * time.Second, Logger: logger,
+	computeSvc := deps.Compute
+	if computeSvc == nil && deps.DevStudio != nil {
+		computeSvc = deps.DevStudio.Compute()
+	}
+	if computeSvc != nil {
+		_, _ = reg.Register(ctx, "platform-compute", extruntime.ScheduledJobSpec{
+			Name: "compute.reap_nodes", Interval: reapInterval, TickTimeout: 20 * time.Second, Logger: logger,
 		}, func(tCtx context.Context) {
-			if n, err := devSvc.ReapExpiredNodes(tCtx); err != nil {
-				logger.Warn("devstudio compute node reap failed", "error", err)
+			if n, err := computeSvc.ReapExpiredNodes(tCtx); err != nil {
+				logger.Warn("compute node reap failed", "error", err)
 			} else if n > 0 {
 				logger.Info("reaped expired compute nodes", "count", n)
 			}

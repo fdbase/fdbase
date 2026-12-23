@@ -1,7 +1,7 @@
-// Package fabric manages FDBase's heterogeneous compute node pool: enrollment with
+// Package compute manages FDBase's Layer 1 heterogeneous compute node pool: enrollment with
 // per-node authentication tokens, capability & local-model reporting, heartbeat leases,
 // ownership-scoped revocation, and stale lease reaping.
-package fabric
+package compute
 
 import (
 	"errors"
@@ -31,7 +31,7 @@ const (
 	NodeStatusDraining = "draining"
 	NodeStatusOffline  = "offline"
 
-	// Compute node transport modes matching 0002_mod_dev_studio_fabric.sql CHECK constraint.
+	// Compute node transport modes matching chk_compute_nodes_transport CHECK constraint.
 	NodeTransportHeartbeatOnly = "heartbeat_only"
 	NodeTransportReverseWS     = "reverse_ws"
 	NodeTransportNetmeshHTTP   = "netmesh_http"
@@ -45,15 +45,19 @@ const (
 
 	// DefaultComputeLeaseTTL is the default heartbeat lease duration for compute nodes.
 	DefaultComputeLeaseTTL = 30 * time.Second
+
+	// EventComputeNodeReaped is published when an expired compute node lease is reaped.
+	EventComputeNodeReaped = "compute.node.reaped"
 )
 
-// Sentinel errors returned by fabric.Service.
+// Sentinel errors returned by compute.Service.
 var (
-	ErrNotFound         = errors.New("fabric: not found")
-	ErrInvalidInput     = errors.New("fabric: invalid input")
-	ErrConflict         = errors.New("fabric: conflict")
-	ErrPermissionDenied = errors.New("fabric: permission denied")
-	ErrInvalidNodeToken = errors.New("fabric: invalid or revoked compute node token")
+	ErrNotFound         = errors.New("compute: not found")
+	ErrInvalidInput     = errors.New("compute: invalid input")
+	ErrConflict         = errors.New("compute: conflict")
+	ErrPermissionDenied = errors.New("compute: permission denied")
+	ErrInvalidNodeToken = errors.New("compute: invalid or revoked compute node token")
+	ErrDatabaseRequired = errors.New("compute: postgresql pool is required")
 )
 
 // InstalledAgentInfo describes a compliant BYOS/BYOK CLI agent discovered on a compute node.

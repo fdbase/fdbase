@@ -27,13 +27,14 @@ import (
 	coreops "github.com/realchendahuang/fdbase/server/internal/core/ops"
 	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
 	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
+	"github.com/realchendahuang/fdbase/server/internal/platform/compute"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/internal/platform/ha"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 )
 
-// nodeTokenPrefix matches devstudio.NodeTokenPrefix without importing optional modules into internal/server.
-const nodeTokenPrefix = "fdbnode_"
+// nodeTokenPrefix references Layer 1 compute.NodeTokenPrefix (zero optional module imports).
+const nodeTokenPrefix = compute.NodeTokenPrefix
 
 // HarnessProbeStatus describes local pi runtime availability for /api/v1/system/info.
 type HarnessProbeStatus struct {
