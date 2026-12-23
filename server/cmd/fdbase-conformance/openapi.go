@@ -3,7 +3,9 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -16,6 +18,7 @@ type openAPIValidationStats struct {
 	OperationCount int
 	RefCount       int
 	RequiredCount  int
+	SecurityCount  int
 }
 
 var validOpenAPIHTTPMethods = map[string]bool{
@@ -27,6 +30,14 @@ var validOpenAPIHTTPMethods = map[string]bool{
 	"head":    true,
 	"patch":   true,
 	"trace":   true,
+}
+
+var validOpenAPISecuritySchemeTypes = map[string]bool{
+	"http":          true,
+	"apiKey":        true,
+	"oauth2":        true,
+	"openIdConnect": true,
+	"mutualTLS":     true,
 }
 
 func runOpenAPIFileSuite(path, profile string) *Report {
@@ -74,13 +85,15 @@ func runOpenAPIBytesCheck(body []byte, profile string) CheckResult {
 		return res
 	}
 	res.Status = StatusPass
-	res.Detail = fmt.Sprintf("OpenAPI %s (%q v%s, %d paths, %d ops, %d refs verified, %d/%d %s paths present)",
-		stats.OpenAPIVersion, stats.Title, stats.Version, stats.PathCount, stats.OperationCount, stats.RefCount, stats.RequiredCount, stats.RequiredCount, profile)
+	res.Detail = fmt.Sprintf("OpenAPI %s (%q v%s, %d paths, %d ops, %d refs, %d securitySchemes verified, %d/%d %s paths present)",
+		stats.OpenAPIVersion, stats.Title, stats.Version, stats.PathCount, stats.OperationCount, stats.RefCount, stats.SecurityCount, stats.RequiredCount, stats.RequiredCount, profile)
 	return res
 }
 
-// validateOpenAPISpecBytes verifies OpenAPI 3.1 required fields, operation/response
-// integrity, zero broken internal JSON Pointer $refs, and required Headless endpoints.
+// validateOpenAPISpecBytes verifies OpenAPI 3.1 required fields, securitySchemes,
+// operation/response integrity, unique operationIds, declared {param} path parameters,
+// zero broken internal JSON Pointer $refs (with RFC 6901 array indices & %XX decoding),
+// and required Headless endpoints.
 func validateOpenAPISpecBytes(body []byte, profile string) (openAPIValidationStats, error) {
 	var doc map[string]any
 	if err := json.Unmarshal(body, &doc); err != nil {
@@ -98,6 +111,11 @@ func validateOpenAPISpecBytes(body []byte, profile string) (openAPIValidationSta
 	version, _ := infoObj["version"].(string)
 	if strings.TrimSpace(title) == "" || strings.TrimSpace(version) == "" {
 		return openAPIValidationStats{}, fmt.Errorf("OpenAPI info.title and info.version are required")
+	}
+
+	secCount, secErr := validateOpenAPISecuritySchemes(doc)
+	if secErr != nil {
+		return openAPIValidationStats{}, secErr
 	}
 
 	pathsObj, ok := doc["paths"].(map[string]any)
@@ -120,6 +138,7 @@ func validateOpenAPISpecBytes(body []byte, profile string) (openAPIValidationSta
 	}
 
 	opCount := 0
+	seenOpIDs := make(map[string]string, len(pathsObj))
 	for pathKey, rawItem := range pathsObj {
 		if !strings.HasPrefix(pathKey, "/") {
 			return openAPIValidationStats{}, fmt.Errorf("OpenAPI path %q must start with '/'", pathKey)
@@ -131,6 +150,13 @@ func validateOpenAPISpecBytes(body []byte, profile string) (openAPIValidationSta
 		if _, hasRef := item["$ref"].(string); hasRef {
 			continue
 		}
+
+		placeholders, phErr := extractPathPlaceholders(pathKey)
+		if phErr != nil {
+			return openAPIValidationStats{}, fmt.Errorf("OpenAPI path %q: %w", pathKey, phErr)
+		}
+		itemPathParams := collectPathParamNames(doc, item["parameters"])
+
 		pathOps := 0
 		for methodKey, rawOp := range item {
 			if !validOpenAPIHTTPMethods[strings.ToLower(methodKey)] {
@@ -143,6 +169,24 @@ func validateOpenAPISpecBytes(body []byte, profile string) (openAPIValidationSta
 			responses, ok := opObj["responses"].(map[string]any)
 			if !ok || len(responses) == 0 {
 				return openAPIValidationStats{}, fmt.Errorf("OpenAPI operation %s %s missing non-empty responses", strings.ToUpper(methodKey), pathKey)
+			}
+			if opID, ok := opObj["operationId"].(string); ok {
+				opID = strings.TrimSpace(opID)
+				if opID != "" {
+					opDesc := strings.ToUpper(methodKey) + " " + pathKey
+					if prev, dup := seenOpIDs[opID]; dup {
+						return openAPIValidationStats{}, fmt.Errorf("duplicate OpenAPI operationId %q on %s and %s", opID, prev, opDesc)
+					}
+					seenOpIDs[opID] = opDesc
+				}
+			}
+			if len(placeholders) > 0 {
+				opPathParams := collectPathParamNames(doc, opObj["parameters"])
+				for _, ph := range placeholders {
+					if !itemPathParams[ph] && !opPathParams[ph] {
+						return openAPIValidationStats{}, fmt.Errorf("OpenAPI operation %s %s missing path parameter declaration for {%s}", strings.ToUpper(methodKey), pathKey, ph)
+					}
+				}
 			}
 			pathOps++
 			opCount++
@@ -165,7 +209,103 @@ func validateOpenAPISpecBytes(body []byte, profile string) (openAPIValidationSta
 		OperationCount: opCount,
 		RefCount:       refCount,
 		RequiredCount:  len(expectedPaths),
+		SecurityCount:  secCount,
 	}, nil
+}
+
+func validateOpenAPISecuritySchemes(doc map[string]any) (int, error) {
+	components, ok := doc["components"].(map[string]any)
+	if !ok {
+		return 0, fmt.Errorf("OpenAPI components.securitySchemes is required")
+	}
+	schemes, ok := components["securitySchemes"].(map[string]any)
+	if !ok || len(schemes) == 0 {
+		return 0, fmt.Errorf("OpenAPI components.securitySchemes must define at least one authentication scheme")
+	}
+	validCount := 0
+	for name, rawScheme := range schemes {
+		if strings.TrimSpace(name) == "" {
+			return 0, fmt.Errorf("OpenAPI securityScheme name must not be empty")
+		}
+		schemeObj, ok := rawScheme.(map[string]any)
+		if !ok {
+			return 0, fmt.Errorf("OpenAPI securityScheme %q must be an object", name)
+		}
+		if _, hasRef := schemeObj["$ref"].(string); hasRef {
+			validCount++
+			continue
+		}
+		typ, _ := schemeObj["type"].(string)
+		if !validOpenAPISecuritySchemeTypes[typ] {
+			return 0, fmt.Errorf("OpenAPI securityScheme %q has invalid type %q", name, typ)
+		}
+		if typ == "http" {
+			if sc, _ := schemeObj["scheme"].(string); strings.TrimSpace(sc) == "" {
+				return 0, fmt.Errorf("OpenAPI http securityScheme %q requires non-empty scheme", name)
+			}
+		}
+		if typ == "apiKey" {
+			inVal, _ := schemeObj["in"].(string)
+			keyName, _ := schemeObj["name"].(string)
+			if strings.TrimSpace(keyName) == "" || (inVal != "header" && inVal != "query" && inVal != "cookie") {
+				return 0, fmt.Errorf("OpenAPI apiKey securityScheme %q requires name and in=header|query|cookie", name)
+			}
+		}
+		validCount++
+	}
+	return validCount, nil
+}
+
+func extractPathPlaceholders(pathKey string) ([]string, error) {
+	var out []string
+	rem := pathKey
+	for len(rem) > 0 {
+		open := strings.IndexByte(rem, '{')
+		if open < 0 {
+			if strings.IndexByte(rem, '}') >= 0 {
+				return nil, fmt.Errorf("unmatched '}' in path template")
+			}
+			break
+		}
+		closeIdx := strings.IndexByte(rem[open+1:], '}')
+		if closeIdx < 0 {
+			return nil, fmt.Errorf("unclosed '{' in path template")
+		}
+		name := strings.TrimSpace(rem[open+1 : open+1+closeIdx])
+		if name == "" || strings.ContainsAny(name, "{}/") {
+			return nil, fmt.Errorf("invalid path parameter placeholder %q", name)
+		}
+		out = append(out, name)
+		rem = rem[open+1+closeIdx+1:]
+	}
+	return out, nil
+}
+
+func collectPathParamNames(root map[string]any, rawParams any) map[string]bool {
+	out := make(map[string]bool)
+	arr, ok := rawParams.([]any)
+	if !ok {
+		return out
+	}
+	for _, elem := range arr {
+		m, ok := elem.(map[string]any)
+		if !ok {
+			continue
+		}
+		if ref, hasRef := m["$ref"].(string); hasRef && strings.HasPrefix(ref, "#/") {
+			if resolved, ok := resolveJSONPointerValue(root, ref[2:]); ok {
+				if rm, ok := resolved.(map[string]any); ok {
+					m = rm
+				}
+			}
+		}
+		if inVal, _ := m["in"].(string); inVal == "path" {
+			if name, _ := m["name"].(string); strings.TrimSpace(name) != "" {
+				out[strings.TrimSpace(name)] = true
+			}
+		}
+	}
+	return out
 }
 
 func verifyInternalJSONRefs(root map[string]any, node any) (int, error) {
@@ -209,6 +349,13 @@ func verifyInternalJSONRefs(root map[string]any, node any) (int, error) {
 }
 
 func resolveJSONPointer(root map[string]any, ptr string) bool {
+	_, ok := resolveJSONPointerValue(root, ptr)
+	return ok
+}
+
+// resolveJSONPointerValue evaluates an RFC 6901 URI fragment JSON Pointer against root,
+// supporting %XX percent-decoding, ~1/~0 unescaping, object members, and array indices.
+func resolveJSONPointerValue(root map[string]any, ptr string) (any, bool) {
 	var cur any = root
 	for len(ptr) > 0 {
 		var token string
@@ -219,19 +366,55 @@ func resolveJSONPointer(root map[string]any, ptr string) bool {
 			token = ptr
 			ptr = ""
 		}
+		if strings.IndexByte(token, '%') >= 0 {
+			decoded, err := url.PathUnescape(token)
+			if err != nil {
+				return nil, false
+			}
+			token = decoded
+		}
 		if strings.IndexByte(token, '~') >= 0 {
 			token = strings.ReplaceAll(token, "~1", "/")
 			token = strings.ReplaceAll(token, "~0", "~")
 		}
-		m, ok := cur.(map[string]any)
-		if !ok {
-			return false
+		switch node := cur.(type) {
+		case map[string]any:
+			next, exists := node[token]
+			if !exists {
+				return nil, false
+			}
+			cur = next
+		case []any:
+			idx, ok := parseRFC6901ArrayIndex(token)
+			if !ok || idx < 0 || idx >= len(node) {
+				return nil, false
+			}
+			cur = node[idx]
+		default:
+			return nil, false
 		}
-		next, exists := m[token]
-		if !exists {
-			return false
-		}
-		cur = next
 	}
-	return true
+	return cur, true
+}
+
+func parseRFC6901ArrayIndex(token string) (int, bool) {
+	if token == "" {
+		return 0, false
+	}
+	if token == "0" {
+		return 0, true
+	}
+	if token[0] < '1' || token[0] > '9' {
+		return 0, false
+	}
+	for i := 1; i < len(token); i++ {
+		if token[i] < '0' || token[i] > '9' {
+			return 0, false
+		}
+	}
+	n, err := strconv.Atoi(token)
+	if err != nil {
+		return 0, false
+	}
+	return n, true
 }

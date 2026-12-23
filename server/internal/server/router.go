@@ -105,6 +105,8 @@ type ShellConfig struct {
 	CountPendingApprovals func(ctx context.Context, orgID string, allowedSpaceIDs []string, isAdmin bool) (int64, error)
 	HasPGVector           bool
 	RefineryEnabled       bool
+	AllowedEntryOrigins   []string
+	StrictSlots           bool
 }
 
 // --- System & Brand Schemas ---
@@ -266,6 +268,23 @@ func NewRouter(cfg ShellConfig, registrars ...httpx.RouteRegistrar) (chi.Router,
 
 		humaCfg := huma.DefaultConfig("FDBase Control Plane API", config.Version)
 		humaCfg.Info.Description = "The Open-Source AI Box for FDB, FDO & FDE."
+		if humaCfg.Components == nil {
+			humaCfg.Components = &huma.Components{}
+		}
+		humaCfg.Components.SecuritySchemes = map[string]*huma.SecurityScheme{
+			"bearerAuth": {
+				Type:         "http",
+				Scheme:       "bearer",
+				BearerFormat: "FDBase API Token (fdb_...)",
+				Description:  "Personal Access Token (PAT) or Run Token supplied via Authorization: Bearer <token>",
+			},
+			"cookieAuth": {
+				Type:        "apiKey",
+				In:          "cookie",
+				Name:        auth.SessionCookieName,
+				Description: "HttpOnly SameSite session cookie issued by /api/v1/auth/login or OIDC callback",
+			},
+		}
 		api = humachi.New(apiRouter, humaCfg)
 
 		registerSystemRoutes(api, cfg, probe)

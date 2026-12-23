@@ -137,13 +137,24 @@ func startMockHost(t *testing.T, opts mockHostOptions) *httptest.Server {
 			if p == opts.omitOpenAPIPath {
 				continue
 			}
-			paths[p] = map[string]any{"get": map[string]any{"summary": "ok"}}
+			paths[p] = map[string]any{
+				"get": map[string]any{
+					"summary":   "ok",
+					"responses": map[string]any{"200": map[string]any{"description": "ok"}},
+				},
+			}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"openapi": opts.openAPIVersion,
 			"info":    map[string]any{"title": "FDBase Control Plane API", "version": "1.0.0"},
-			"paths":   paths,
+			"components": map[string]any{
+				"securitySchemes": map[string]any{
+					"bearerAuth": map[string]any{"type": "http", "scheme": "bearer"},
+					"cookieAuth": map[string]any{"type": "apiKey", "in": "cookie", "name": "fdbase_session"},
+				},
+			},
+			"paths": paths,
 		})
 	})
 	mux.HandleFunc("/api/v1/brand", func(w http.ResponseWriter, r *http.Request) {
@@ -214,6 +225,49 @@ func startMockHost(t *testing.T, opts mockHostOptions) *httptest.Server {
 			"extensions":   []any{},
 			"slots":        []any{},
 		})
+	})
+	mux.HandleFunc("/api/v1/shell/bootstrap", func(w http.ResponseWriter, r *http.Request) {
+		bootETag := `"sha256:flagshipboot0001"`
+		w.Header().Set("ETag", bootETag)
+		if r.Header.Get("If-None-Match") == bootETag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"profile":     "enterprise",
+			"ui_manifest": map[string]any{"profile": "enterprise", "etag": opts.uiManifestETag, "slots": []any{}, "extensions": []any{}},
+		})
+	})
+	mux.HandleFunc("/api/v1/ext/wire/ws", func(w http.ResponseWriter, r *http.Request) {
+		if !isAuthed(r) {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.WriteHeader(http.StatusUpgradeRequired)
+	})
+	mux.HandleFunc("/api/v1/ext/wire/stream", func(w http.ResponseWriter, r *http.Request) {
+		if !isAuthed(r) {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	mux.HandleFunc("/api/v1/mcp", func(w http.ResponseWriter, r *http.Request) {
+		if !isAuthed(r) {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}}`))
+	})
+	mux.HandleFunc("/api/v1/resources/resolve", func(w http.ResponseWriter, r *http.Request) {
+		if !isAuthed(r) {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"uri":"fdb://demo/vfs/file/readme.md"}`))
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" {
@@ -732,7 +786,7 @@ func TestManifestConformanceNegativeCases(t *testing.T) {
 			name: "wrong schemaVersion",
 			build: func() *extsdk.Manifest {
 				m := sampleGoldManifest()
-				m.SchemaVersion = "fdbase.ext/v2"
+				m.SchemaVersion = "fdbase.ext/v99"
 				return m
 			},
 			wantFailID: "manifest.schema_version",
@@ -891,28 +945,30 @@ func TestHostConformance_CoreProfileMinimalPG17(t *testing.T) {
 	})
 	mux.HandleFunc("/openapi.json", func(w http.ResponseWriter, _ *http.Request) {
 		// Intentionally omit /api/v1/spaces and /api/v1/conversations to verify core profile passes minimal hosts.
+		paths := map[string]any{}
+		for _, p := range requiredCoreOpenAPIPaths {
+			paths[p] = map[string]any{"get": map[string]any{"responses": map[string]any{"200": map[string]any{"description": "ok"}}}}
+		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{
-			"openapi":"3.1.0",
-			"info":{"title":"FDBase Minimal Core","version":"0.3.0"},
-			"paths":{
-				"/api/v1/brand":{},
-				"/api/v1/setup/status":{},
-				"/api/v1/auth/me":{},
-				"/api/v1/system/info":{},
-				"/api/v1/approvals":{},
-				"/api/v1/extensions":{},
-				"/api/v1/extensions/ui-manifest":{}
-			}
-		}`))
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"openapi": "3.1.0",
+			"info":    map[string]any{"title": "FDBase Minimal Core", "version": "0.3.0"},
+			"components": map[string]any{
+				"securitySchemes": map[string]any{
+					"bearerAuth": map[string]any{"type": "http", "scheme": "bearer"},
+					"cookieAuth": map[string]any{"type": "apiKey", "in": "cookie", "name": "fdbase_session"},
+				},
+			},
+			"paths": paths,
+		})
 	})
 	mux.HandleFunc("/api/v1/brand", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"schemaVersion":"1","brandName":"FDBase","defaultLocale":"en","tagline":"Minimal Kernel","locales":{"en":{"brandName":"FDBase","tagline":"Minimal Kernel"},"zh-CN":{"brandName":"FDBase","tagline":"微核"}},"designSystem":{"id":"tone","name":"Tone UI"},"palette":{"accentColor":"#000000"}}`))
 	})
+	// Headless microkernel without WebDistDir: GET / returns 404 (core profile MUST pass!).
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/html")
-		_, _ = w.Write([]byte(`<html><head><script>window.__FDBASE_BRAND__={};</script></head><body>ok</body></html>`))
+		http.NotFound(w, nil)
 	})
 	mux.HandleFunc("/api/v1/setup/status", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -942,6 +998,28 @@ func TestHostConformance_CoreProfileMinimalPG17(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"profile":"minimal","etag":` + strconv.Quote(etag) + `,"capabilities":{"fts":true,"pgvector":false},"extensions":[],"slots":[]}`))
+	})
+	mux.HandleFunc("/api/v1/shell/bootstrap", func(w http.ResponseWriter, r *http.Request) {
+		bootETag := `"sha256:coreboot0001"`
+		w.Header().Set("ETag", bootETag)
+		if r.Header.Get("If-None-Match") == bootETag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"profile":"minimal","ui_manifest":{"profile":"minimal","etag":` + strconv.Quote(etag) + `,"slots":[],"extensions":[]}}`))
+	})
+	mux.HandleFunc("/api/v1/ext/wire/ws", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	})
+	mux.HandleFunc("/api/v1/ext/wire/stream", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	})
+	mux.HandleFunc("/api/v1/mcp", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	})
+	mux.HandleFunc("/api/v1/resources/resolve", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
 	})
 
 	ts := httptest.NewServer(mux)

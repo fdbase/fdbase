@@ -85,23 +85,25 @@ func runManifestBytesSuite(target string, data []byte) *Report {
 		DurationMS: time.Since(parseStart).Milliseconds(),
 	})
 
-	// 2. SchemaVersion contract.
+	// 2. SchemaVersion contract (supports both canonical fdbase.ext/v2 and legacy fdbase.ext/v1).
 	svStart := time.Now()
-	if rawManifest.SchemaVersion != extsdk.SchemaVersionV1 {
+	isV2 := rawManifest.SchemaVersion == extsdk.SchemaVersionV2
+	isV1 := rawManifest.SchemaVersion == extsdk.SchemaVersionV1
+	if !isV1 && !isV2 {
 		rep.addCheck(CheckResult{
 			ID:         "manifest.schema_version",
 			Category:   "manifest",
-			Name:       "Schema Version (fdbase.ext/v1)",
+			Name:       "Schema Version (fdbase.ext/v2 or fdbase.ext/v1)",
 			Status:     StatusFail,
 			Required:   true,
-			Detail:     fmt.Sprintf("unsupported schemaVersion %q; expected %q", rawManifest.SchemaVersion, extsdk.SchemaVersionV1),
+			Detail:     fmt.Sprintf("unsupported schemaVersion %q; expected %q or %q", rawManifest.SchemaVersion, extsdk.SchemaVersionV2, extsdk.SchemaVersionV1),
 			DurationMS: time.Since(svStart).Milliseconds(),
 		})
 	} else {
 		rep.addCheck(CheckResult{
 			ID:         "manifest.schema_version",
 			Category:   "manifest",
-			Name:       "Schema Version (fdbase.ext/v1)",
+			Name:       "Schema Version (fdbase.ext/v2 or fdbase.ext/v1)",
 			Status:     StatusPass,
 			Required:   true,
 			Detail:     fmt.Sprintf("schemaVersion=%q", rawManifest.SchemaVersion),
@@ -109,49 +111,104 @@ func runManifestBytesSuite(target string, data []byte) *Report {
 		})
 	}
 
-	// 3. Canonical extsdk.ParseManifest + Validate().
+	// 3. Canonical extsdk.ParseManifestV2 / extsdk.ParseManifest + Validate().
 	sdkStart := time.Now()
-	parsed, parseErr := extsdk.ParseManifest(data)
-	if parseErr != nil {
-		rep.addCheck(CheckResult{
-			ID:         "manifest.sdk_validate",
-			Category:   "manifest",
-			Name:       "extsdk.ParseManifest & Validate()",
-			Status:     StatusFail,
-			Required:   true,
-			Detail:     parseErr.Error(),
-			DurationMS: time.Since(sdkStart).Milliseconds(),
-		})
+	var parsedV2 *extsdk.ManifestV2
+	var parsedV1 *extsdk.Manifest
+	if isV2 {
+		var parseErr error
+		parsedV2, parseErr = extsdk.ParseManifestV2(data)
+		if parseErr != nil {
+			rep.addCheck(CheckResult{
+				ID:         "manifest.sdk_validate",
+				Category:   "manifest",
+				Name:       "extsdk.ParseManifestV2 & Validate()",
+				Status:     StatusFail,
+				Required:   true,
+				Detail:     parseErr.Error(),
+				DurationMS: time.Since(sdkStart).Milliseconds(),
+			})
+		} else {
+			rep.addCheck(CheckResult{
+				ID:         "manifest.sdk_validate",
+				Category:   "manifest",
+				Name:       "extsdk.ParseManifestV2 & Validate()",
+				Status:     StatusPass,
+				Required:   true,
+				Detail:     fmt.Sprintf("manifest %q (%s@%s) passed extsdk.ManifestV2.Validate()", parsedV2.ID, parsedV2.Slug, parsedV2.Version),
+				DurationMS: time.Since(sdkStart).Milliseconds(),
+			})
+			parsedV1 = parsedV2.ToManifestV1()
+		}
 	} else {
-		rep.addCheck(CheckResult{
-			ID:         "manifest.sdk_validate",
-			Category:   "manifest",
-			Name:       "extsdk.ParseManifest & Validate()",
-			Status:     StatusPass,
-			Required:   true,
-			Detail:     fmt.Sprintf("manifest %q (%s@%s) passed extsdk.Manifest.Validate()", parsed.ID, parsed.Slug, parsed.Version),
-			DurationMS: time.Since(sdkStart).Milliseconds(),
-		})
+		var parseErr error
+		parsedV1, parseErr = extsdk.ParseManifest(data)
+		if parseErr != nil {
+			rep.addCheck(CheckResult{
+				ID:         "manifest.sdk_validate",
+				Category:   "manifest",
+				Name:       "extsdk.ParseManifest & Validate()",
+				Status:     StatusFail,
+				Required:   true,
+				Detail:     parseErr.Error(),
+				DurationMS: time.Since(sdkStart).Milliseconds(),
+			})
+		} else {
+			rep.addCheck(CheckResult{
+				ID:         "manifest.sdk_validate",
+				Category:   "manifest",
+				Name:       "extsdk.ParseManifest & Validate()",
+				Status:     StatusPass,
+				Required:   true,
+				Detail:     fmt.Sprintf("manifest %q (%s@%s) passed extsdk.Manifest.Validate()", parsedV1.ID, parsedV1.Slug, parsedV1.Version),
+				DurationMS: time.Since(sdkStart).Milliseconds(),
+			})
+		}
 	}
 
 	m := &rawManifest
-	if parsed != nil {
-		m = parsed
+	if parsedV1 != nil {
+		m = parsedV1
 	}
-	slots := m.ContributedSlots()
-	slotNames := make([]string, len(slots))
-	for i, s := range slots {
-		slotNames[i] = string(s)
-	}
-	rep.Metadata["id"] = m.ID
-	rep.Metadata["slug"] = m.Slug
-	rep.Metadata["version"] = m.Version
-	rep.Metadata["tier"] = m.Runtime.Tier
-	rep.Metadata["license"] = m.License
-	rep.Metadata["slots"] = slotNames
+	var slotNames []string
+	if isV2 {
+		var rawV2 extsdk.ManifestV2
+		if parsedV2 != nil {
+			rawV2 = *parsedV2
+		} else {
+			_ = json.Unmarshal(data, &rawV2)
+		}
+		slotNames = append([]string(nil), rawV2.Provides...)
+		for _, u := range rawV2.UISlots {
+			slotNames = append(slotNames, "ui:"+u.Slot)
+		}
+		rep.Metadata["schema_version"] = extsdk.SchemaVersionV2
+		rep.Metadata["id"] = rawV2.ID
+		rep.Metadata["slug"] = rawV2.Slug
+		rep.Metadata["version"] = rawV2.Version
+		rep.Metadata["tier"] = rawV2.Runtime.Tier
+		rep.Metadata["license"] = rawV2.License
+		rep.Metadata["slots"] = slotNames
 
-	// 4. 8-slot contract (at least one slot, no duplicate contribution identifiers, safe entry paths).
-	rep.addCheck(checkManifestSlots(m, slotNames))
+		// 4. V2 capability & 12-slot UI contract.
+		rep.addCheck(checkManifestV2Slots(&rawV2))
+	} else {
+		slots := m.ContributedSlots()
+		slotNames = make([]string, len(slots))
+		for i, s := range slots {
+			slotNames[i] = string(s)
+		}
+		rep.Metadata["schema_version"] = extsdk.SchemaVersionV1
+		rep.Metadata["id"] = m.ID
+		rep.Metadata["slug"] = m.Slug
+		rep.Metadata["version"] = m.Version
+		rep.Metadata["tier"] = m.Runtime.Tier
+		rep.Metadata["license"] = m.License
+		rep.Metadata["slots"] = slotNames
+
+		// 4. 8-slot contract (at least one slot, no duplicate contribution identifiers, safe entry paths).
+		rep.addCheck(checkManifestSlots(m, slotNames))
+	}
 
 	// 5. URI Pattern security check (panels, actions, and local fdb:// traversal baseline).
 	rep.addCheck(checkManifestURIPatterns(m))
@@ -340,21 +397,53 @@ func checkManifestSlots(m *extsdk.Manifest, slotNames []string) CheckResult {
 	return res
 }
 
-func isSafeRelativeEntry(entry string) bool {
-	e := strings.TrimSpace(entry)
-	if e == "" {
-		return true
+func checkManifestV2Slots(m *extsdk.ManifestV2) CheckResult {
+	start := time.Now()
+	res := CheckResult{
+		ID:       "manifest.slots_contract",
+		Category: "slots",
+		Name:     "ManifestV2 Capabilities & 12-Slot UI Contract",
+		Required: true,
 	}
-	if strings.Contains(e, "..") || strings.IndexByte(e, '\\') >= 0 {
-		return false
+	if len(m.Provides) == 0 && len(m.UISlots) == 0 {
+		res.Status = StatusFail
+		res.Detail = "ManifestV2 must declare at least one capability in provides or at least one uiSlots contribution"
+		res.DurationMS = time.Since(start).Milliseconds()
+		return res
 	}
-	if strings.IndexByte(e, ':') >= 0 {
-		lower := strings.ToLower(e)
-		if strings.HasPrefix(lower, "javascript:") || strings.HasPrefix(lower, "data:") || strings.HasPrefix(lower, "vbscript:") || strings.HasPrefix(lower, "blob:") || strings.HasPrefix(lower, "file:") {
-			return false
+	seenIDs := make(map[string]bool, len(m.UISlots))
+	for i, sl := range m.UISlots {
+		if !extsdk.IsStandardUISlot(sl.Slot) {
+			res.Status = StatusFail
+			res.Detail = fmt.Sprintf("uiSlots[%d] (%s): non-standard UI slot %q", i, sl.ID, sl.Slot)
+			res.DurationMS = time.Since(start).Milliseconds()
+			return res
+		}
+		if seenIDs[sl.ID] {
+			res.Status = StatusFail
+			res.Detail = fmt.Sprintf("uiSlots[%d]: duplicate ui slot identifier %q", i, sl.ID)
+			res.DurationMS = time.Since(start).Milliseconds()
+			return res
+		}
+		seenIDs[sl.ID] = true
+		if strings.TrimSpace(sl.Entry) != "" && !isSafeFitoutEntryURL(sl.Entry) {
+			res.Status = StatusFail
+			res.Detail = fmt.Sprintf("uiSlots[%d] (%s): unsafe entry %q", i, sl.ID, sl.Entry)
+			res.DurationMS = time.Since(start).Milliseconds()
+			return res
 		}
 	}
-	return true
+	res.Status = StatusPass
+	res.Detail = fmt.Sprintf("provides=%d capability token(s), uiSlots=%d within 12-slot contract", len(m.Provides), len(m.UISlots))
+	res.DurationMS = time.Since(start).Milliseconds()
+	return res
+}
+
+func isSafeRelativeEntry(entry string) bool {
+	if entry == "" {
+		return true
+	}
+	return isSafeRelativeEntryStrict(entry)
 }
 
 func checkManifestURIPatterns(m *extsdk.Manifest) CheckResult {

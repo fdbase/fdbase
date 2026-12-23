@@ -1,0 +1,209 @@
+{
+  "standard_ui_slots": [
+    "nav.workspace",
+    "nav.operations",
+    "view.route",
+    "space.rightPanel",
+    "space.previewTab",
+    "space.fileBadge",
+    "space.fileAction",
+    "resource.drawer",
+    "hub.toolRenderer",
+    "hub.contextProvider",
+    "command.provider",
+    "settings.opsSection"
+  ],
+  "non_standard_ui_slots": [
+    "space.sourceTree",
+    "resource.viewer",
+    "hub.inspectorTab",
+    "hub.chatMode",
+    "sidebar.nav",
+    "shell.adminOverride",
+    ""
+  ],
+  "standard_tone_block_types": [
+    "AppPage",
+    "SplitMasterDetail",
+    "TabsContainer",
+    "PropertyDrawer",
+    "MetricStrip",
+    "ChartBlock",
+    "DataGridBlock",
+    "KanbanBlock",
+    "FilterBarBlock",
+    "FormBlock",
+    "DiffReviewBlock",
+    "ApprovalActionCard",
+    "ExportDocButton",
+    "RunAgentButton"
+  ],
+  "disallowed_tone_block_types": [
+    "DetailCard",
+    "CalloutBanner",
+    "MarkdownBlock",
+    "RawHTMLScript",
+    ""
+  ],
+  "standard_tone_chart_types": [
+    "LineArea",
+    "Bar",
+    "Combo",
+    "Donut",
+    "Funnel",
+    "Heatmap",
+    "MatrixHeatmap",
+    "RadialGauge",
+    "BreakdownBar"
+  ],
+  "allowed_entry_origins": [
+    "https://plugins.corp.example",
+    "https://port.corp.example:8443"
+  ],
+  "entry_url_cases": [
+    { "url": "/apps/quote-calc/", "valid": true },
+    { "url": "/apps/crm/index.html?tab=1#top", "valid": true },
+    { "url": "/api/v1/ext/my-ext/ui/index.html", "valid": true },
+    { "url": "https://plugins.corp.example/app/index.html", "valid": true },
+    { "url": "https://plugins.corp.example:443/app/index.html", "valid": true },
+    { "url": "https://PLUGINS.CORP.EXAMPLE:443/app/", "valid": true },
+    { "url": "https://port.corp.example:8443/view", "valid": true },
+    { "url": "", "valid": false },
+    { "url": " /apps/demo/", "valid": false },
+    { "url": "/apps/demo/ ", "valid": false },
+    { "url": "/apps/demo\u0085/index.html", "valid": false },
+    { "url": "/apps/demo\u009f/index.html", "valid": false },
+    { "url": "https://plugins.corp.example/app/../secret", "valid": false },
+    { "url": "https://plugins.corp.example/app/./secret", "valid": false },
+    { "url": "https://plugins.corp.example/app/%2e%2e/secret", "valid": false },
+    { "url": "https://plugins.corp.example/app\\evil", "valid": false },
+    { "url": "https://port.corp.example/view", "valid": false },
+    { "url": "https://user:pass@plugins.corp.example/app", "valid": false },
+    { "url": "http://plugins.corp.example/app", "valid": false },
+    { "url": "//plugins.corp.example/app", "valid": false },
+    { "url": "javascript:alert(1)", "valid": false },
+    { "url": "data:text/html,<script>alert(1)</script>", "valid": false },
+    { "url": "blob:https://plugins.corp.example/123", "valid": false },
+    { "url": "vbscript:msgbox(1)", "valid": false },
+    { "url": "file:///etc/passwd", "valid": false },
+    { "url": "/apps/../etc/passwd", "valid": false },
+    { "url": "/apps/%2e%2e/secret", "valid": false },
+    { "url": "/ext/unallowlisted/index.html", "valid": false }
+  ],
+  "fdb_uri_cases": [
+    { "uri": "fdb://sales/vfs/file/spec.md", "valid": true },
+    { "uri": "fdb://ops/ext:crm/deal/deal_99#section=2", "valid": true },
+    { "uri": "fdb://sales/git/file/repo@main:src/main.go", "valid": true },
+    { "uri": "fdb://sales/vfs/file/../etc/passwd", "valid": false },
+    { "uri": "fdb://sales/vfs/file/%2e%2e/secret", "valid": false },
+    { "uri": "fdb://sales/vfs/file/%2f/secret", "valid": false },
+    { "uri": "fdb://sales/vfs/file/a\\b", "valid": false },
+    { "uri": "fdb://sales/git/file/a:b:..", "valid": false },
+    { "uri": "fdb://sales/git/file/a:..:b", "valid": false },
+    { "uri": "fdb://sales/vfs/file/ok#a#b", "valid": false },
+    { "uri": "javascript:alert(1)", "valid": false },
+    { "uri": "fdb://sales/vfs/file/ok?q=1", "valid": false }
+  ],
+  "tone_ir_cases": [
+    {
+      "name": "valid_property_drawer_and_diff_review",
+      "doc": {
+        "schema_version": "tone.blocks/v1",
+        "title": "Review Workbench",
+        "root": {
+          "id": "root-1",
+          "type": "AppPage",
+          "children": [
+            {
+              "id": "p1",
+              "type": "PropertyDrawer",
+              "title": "Properties"
+            },
+            {
+              "id": "d1",
+              "type": "DiffReviewBlock",
+              "title": "Diff Review",
+              "action": { "context_fields": ["fld_margin_pct"] }
+            },
+            {
+              "id": "c1",
+              "type": "ChartBlock",
+              "chart": { "chart_type": "LineArea" },
+              "binding": { "x_field_key": "fld_date", "y_field_key": "fld_total_usd" }
+            }
+          ]
+        }
+      },
+      "valid": true
+    },
+    {
+      "name": "valid_wrapped_tone_ir_flat",
+      "doc": {
+        "render_tier": "l1_block",
+        "tone_ir": {
+          "title": "KPIs",
+          "blocks": [
+            { "type": "MetricStrip", "title": "Revenue" },
+            { "type": "ApprovalActionCard", "title": "Approve" }
+          ]
+        }
+      },
+      "valid": true
+    },
+    {
+      "name": "reject_removed_detail_card",
+      "doc": { "blocks": [{ "type": "DetailCard", "title": "Removed" }] },
+      "valid": false
+    },
+    {
+      "name": "reject_invalid_chart_type",
+      "doc": {
+        "root": {
+          "id": "c1",
+          "type": "ChartBlock",
+          "chart": { "chart_type": "Unsupported3D" }
+        }
+      },
+      "valid": false
+    },
+    {
+      "name": "reject_nested_props_bad_field_key",
+      "doc": {
+        "root": {
+          "id": "g1",
+          "type": "DataGridBlock",
+          "props": { "nested": { "field_key": "display_name" } }
+        }
+      },
+      "valid": false
+    },
+    {
+      "name": "reject_xss_svg",
+      "doc": {
+        "blocks": [{ "type": "MetricStrip", "title": "<svg onload=alert(1)>" }]
+      },
+      "valid": false
+    },
+    {
+      "name": "reject_xss_onclick",
+      "doc": {
+        "blocks": [{ "type": "MetricStrip", "title": "btn onclick=alert(1)" }]
+      },
+      "valid": false
+    },
+    {
+      "name": "reject_xss_data_html",
+      "doc": {
+        "blocks": [{ "type": "MetricStrip", "title": "data:text/html,<b>x</b>" }]
+      },
+      "valid": false
+    },
+    {
+      "name": "reject_xss_json_key",
+      "doc": {
+        "blocks": [{ "type": "MetricStrip", "<script>x()</script>": "ok" }]
+      },
+      "valid": false
+    }
+  ]
+}

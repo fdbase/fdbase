@@ -445,11 +445,24 @@ func checkPathSegmentsNoTraversal(path string) error {
 		if seg == "." || seg == ".." {
 			return fmt.Errorf("path traversal segment %q is forbidden", seg)
 		}
-		// Also guard against embedded colon-delimited traversal like repo@main:../secret.
-		if cidx := strings.IndexByte(seg, ':'); cidx >= 0 {
-			afterColon := seg[cidx+1:]
-			if afterColon == "." || afterColon == ".." {
-				return fmt.Errorf("path traversal segment %q is forbidden", seg)
+		// Also guard against embedded colon-delimited traversal like repo@main:../secret or a:b:..
+		if strings.IndexByte(seg, ':') >= 0 {
+			subRem := seg
+			for {
+				var sub string
+				if cidx := strings.IndexByte(subRem, ':'); cidx >= 0 {
+					sub = subRem[:cidx]
+					subRem = subRem[cidx+1:]
+				} else {
+					sub = subRem
+					subRem = ""
+				}
+				if sub == "." || sub == ".." {
+					return fmt.Errorf("path traversal segment %q is forbidden", seg)
+				}
+				if len(subRem) == 0 {
+					break
+				}
 			}
 		}
 		if len(rem) == 0 {
