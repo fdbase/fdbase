@@ -718,10 +718,15 @@ func bindHAControlHandlers(cfg ShellConfig) {
 	nodeID := cfg.HA.NodeID()
 
 	cfg.HA.Subscribe(ha.EventAuthRevoked, func(_ context.Context, sig ha.ControlSignal) {
-		if sig.UserID == "" || cfg.HACallbacks.OnAuthRevoked == nil {
+		if sig.UserID == "" {
 			return
 		}
-		cfg.HACallbacks.OnAuthRevoked(sig)
+		if cfg.Auth != nil {
+			cfg.Auth.InvalidateUser(sig.UserID)
+		}
+		if cfg.HACallbacks.OnAuthRevoked != nil {
+			cfg.HACallbacks.OnAuthRevoked(sig)
+		}
 	})
 
 	cfg.HA.Subscribe(ha.EventNodeRevoked, func(_ context.Context, sig ha.ControlSignal) {

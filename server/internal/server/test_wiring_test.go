@@ -238,6 +238,19 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 			if err != nil {
 				return nil, err
 			}
+			if res.TokenRotated && res.Node != nil {
+				if d.ComputeNodeHub != nil {
+					d.ComputeNodeHub.DisconnectNode(res.Node.Slug, int(bridge.StatusCodeAuthRevoked), "node_token_rotated")
+				}
+				if d.HA != nil {
+					_ = d.HA.Publish(ctx, ha.ControlSignal{
+						Type:     ha.EventNodeRevoked,
+						OrgID:    in.OrgID,
+						NodeSlug: res.Node.Slug,
+						Reason:   "node_token_rotated",
+					})
+				}
+			}
 			return &apiauth.EnrollPairNodeResult{
 				Node:      res.Node,
 				NodeToken: res.NodeToken,

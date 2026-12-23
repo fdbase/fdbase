@@ -19,6 +19,7 @@ func TestComputeErrorMapperParity(t *testing.T) {
 	}{
 		{"invalid node token", fmt.Errorf("wrap: %w", compute.ErrInvalidNodeToken), http.StatusUnauthorized},
 		{"permission denied", fmt.Errorf("wrap: %w", compute.ErrPermissionDenied), http.StatusForbidden},
+		{"quota exceeded", fmt.Errorf("wrap: %w", compute.ErrQuotaExceeded), http.StatusTooManyRequests},
 		{"not found", fmt.Errorf("wrap: %w", compute.ErrNotFound), http.StatusNotFound},
 		{"conflict", fmt.Errorf("wrap: %w", compute.ErrConflict), http.StatusConflict},
 		{"invalid input", fmt.Errorf("wrap: %w", compute.ErrInvalidInput), http.StatusBadRequest},

@@ -1,9 +1,13 @@
 package ha
 
 import (
+	"bytes"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
+	"io"
 	"net/http"
 	"net/url"
 	"sort"
@@ -20,9 +24,19 @@ const (
 	HeaderClusterNode = "X-FDBase-Cluster-Node"
 	// HeaderClusterTimestamp carries the Unix timestamp (seconds) covered by HeaderClusterSig.
 	HeaderClusterTimestamp = "X-FDBase-Cluster-Timestamp"
+	// HeaderClusterNonce carries a unique per-request random nonce to block replays inside the skew window.
+	HeaderClusterNonce = "X-FDBase-Cluster-Nonce"
+	// HeaderClusterBodySHA256 carries the hex-encoded SHA-256 digest of the raw request body.
+	HeaderClusterBodySHA256 = "X-FDBase-Cluster-Body-SHA256"
 
 	// DefaultSignatureMaxSkew bounds acceptable clock skew / replay window for cluster HMAC auth.
 	DefaultSignatureMaxSkew = 5 * time.Minute
+
+	// MaxSignedBodyBytes caps the request body size buffered for cluster HMAC body signing/verification.
+	MaxSignedBodyBytes = 16 << 20
+
+	emptyBodySHA256Hex = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+	maxReplayEntries   = 65536
 )
 
 // PeerInfo describes a node known to the cluster peer registry (safe for sanitized admin APIs).
@@ -251,7 +265,65 @@ func (r *PeerRegistry) Snapshot() []PeerInfo {
 	return items
 }
 
-// SignRequest attaches HMAC-SHA256 inter-node authentication headers to req.
+type clusterReplayCache struct {
+	mu      sync.Mutex
+	entries map[string]time.Time
+}
+
+var defaultReplayCache = &clusterReplayCache{
+	entries: make(map[string]time.Time),
+}
+
+func (c *clusterReplayCache) checkAndRecord(key string, now time.Time, ttl time.Duration) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = make(map[string]time.Time)
+	}
+	if exp, exists := c.entries[key]; exists && !now.After(exp) {
+		return false
+	}
+	if len(c.entries) >= 1024 {
+		for k, exp := range c.entries {
+			if now.After(exp) {
+				delete(c.entries, k)
+			}
+		}
+	}
+	if len(c.entries) >= maxReplayEntries {
+		return false
+	}
+	c.entries[key] = now.Add(ttl)
+	return true
+}
+
+func readAndRestoreBody(req *http.Request) ([]byte, bool) {
+	if req == nil || req.Body == nil || req.Body == http.NoBody {
+		return nil, true
+	}
+	raw, err := io.ReadAll(io.LimitReader(req.Body, MaxSignedBodyBytes+1))
+	_ = req.Body.Close()
+	if err != nil || len(raw) > MaxSignedBodyBytes {
+		return nil, false
+	}
+	req.Body = io.NopCloser(bytes.NewReader(raw))
+	req.ContentLength = int64(len(raw))
+	req.GetBody = func() (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(raw)), nil
+	}
+	return raw, true
+}
+
+func sha256Hex(raw []byte) string {
+	if len(raw) == 0 {
+		return emptyBodySHA256Hex
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+// SignRequest attaches HMAC-SHA256 inter-node authentication headers to req,
+// binding method, path, query, node ID, timestamp, random replay nonce, and SHA-256(body).
 func SignRequest(req *http.Request, nodeID, secret string, now time.Time) {
 	if req == nil {
 		return
@@ -264,16 +336,31 @@ func SignRequest(req *http.Request, nodeID, secret string, now time.Time) {
 	if secret == "" {
 		return
 	}
+	rawBody, ok := readAndRestoreBody(req)
+	if !ok {
+		return
+	}
+	var nonceBuf [16]byte
+	if _, err := rand.Read(nonceBuf[:]); err != nil {
+		return
+	}
+	nonce := hex.EncodeToString(nonceBuf[:])
+	bodyHash := sha256Hex(rawBody)
+
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
 	ts := strconv.FormatInt(now.UTC().Unix(), 10)
 	req.Header.Set(HeaderClusterTimestamp, ts)
-	sig := computeRequestHMAC(req.Method, req.URL.Path, req.URL.RawQuery, nodeID, ts, secret)
+	req.Header.Set(HeaderClusterNonce, nonce)
+	req.Header.Set(HeaderClusterBodySHA256, bodyHash)
+	sig := computeRequestHMAC(req.Method, req.URL.Path, req.URL.RawQuery, nodeID, ts, nonce, bodyHash, secret)
 	req.Header.Set(HeaderClusterSig, sig)
 }
 
-// VerifyRequest validates the HMAC-SHA256 inter-node authentication headers on req.
+// VerifyRequest validates the HMAC-SHA256 inter-node authentication headers on req,
+// verifying SHA-256(body), timestamp skew, HMAC signature, and single-use replay nonce.
+// Restores req.Body on success so downstream handlers can read the verified payload.
 // Returns the authenticated source node_id and true on success.
 func VerifyRequest(req *http.Request, secret string, now time.Time, maxSkew time.Duration) (string, bool) {
 	if req == nil {
@@ -285,8 +372,10 @@ func VerifyRequest(req *http.Request, secret string, now time.Time, maxSkew time
 	}
 	nodeID := strings.TrimSpace(req.Header.Get(HeaderClusterNode))
 	tsRaw := strings.TrimSpace(req.Header.Get(HeaderClusterTimestamp))
+	nonce := strings.TrimSpace(req.Header.Get(HeaderClusterNonce))
+	gotBodyHash := strings.ToLower(strings.TrimSpace(req.Header.Get(HeaderClusterBodySHA256)))
 	gotSig := strings.TrimSpace(req.Header.Get(HeaderClusterSig))
-	if nodeID == "" || tsRaw == "" || gotSig == "" {
+	if nodeID == "" || tsRaw == "" || len(nonce) < 16 || len(nonce) > 128 || len(gotBodyHash) != 64 || gotSig == "" {
 		return "", false
 	}
 
@@ -308,14 +397,28 @@ func VerifyRequest(req *http.Request, secret string, now time.Time, maxSkew time
 		return "", false
 	}
 
-	expected := computeRequestHMAC(req.Method, req.URL.Path, req.URL.RawQuery, nodeID, tsRaw, secret)
+	rawBody, ok := readAndRestoreBody(req)
+	if !ok {
+		return "", false
+	}
+	actualBodyHash := sha256Hex(rawBody)
+	if subtle.ConstantTimeCompare([]byte(gotBodyHash), []byte(actualBodyHash)) != 1 {
+		return "", false
+	}
+
+	expected := computeRequestHMAC(req.Method, req.URL.Path, req.URL.RawQuery, nodeID, tsRaw, nonce, actualBodyHash, secret)
 	if !hmac.Equal([]byte(gotSig), []byte(expected)) {
+		return "", false
+	}
+
+	replayKey := nodeID + "\x00" + tsRaw + "\x00" + nonce
+	if !defaultReplayCache.checkAndRecord(replayKey, now.UTC(), maxSkew) {
 		return "", false
 	}
 	return nodeID, true
 }
 
-func computeRequestHMAC(method, path, rawQuery, nodeID, ts, secret string) string {
+func computeRequestHMAC(method, path, rawQuery, nodeID, ts, nonce, bodyHash, secret string) string {
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write([]byte(strings.ToUpper(strings.TrimSpace(method))))
 	mac.Write([]byte("\n"))
@@ -326,6 +429,10 @@ func computeRequestHMAC(method, path, rawQuery, nodeID, ts, secret string) strin
 	mac.Write([]byte(nodeID))
 	mac.Write([]byte("\n"))
 	mac.Write([]byte(ts))
+	mac.Write([]byte("\n"))
+	mac.Write([]byte(nonce))
+	mac.Write([]byte("\n"))
+	mac.Write([]byte(bodyHash))
 	return hex.EncodeToString(mac.Sum(nil))
 }
 

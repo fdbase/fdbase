@@ -184,6 +184,19 @@ func buildControlPlaneRouter(rt controlPlaneRuntime) (chi.Router, huma.API) {
 			if err != nil {
 				return nil, err
 			}
+			if res.TokenRotated && res.Node != nil {
+				if rt.computeNodeHub != nil {
+					rt.computeNodeHub.DisconnectNode(res.Node.Slug, int(bridge.StatusCodeAuthRevoked), "node_token_rotated")
+				}
+				if rt.haBus != nil {
+					_ = rt.haBus.Publish(ctx, ha.ControlSignal{
+						Type:     ha.EventNodeRevoked,
+						OrgID:    in.OrgID,
+						NodeSlug: res.Node.Slug,
+						Reason:   "node_token_rotated",
+					})
+				}
+			}
 			return &apiauth.EnrollPairNodeResult{
 				Node:      res.Node,
 				NodeToken: res.NodeToken,
