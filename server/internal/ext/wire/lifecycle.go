@@ -72,27 +72,120 @@ func (h *Hub) BindRuntime(opts BindOptions) {
 	h.mu.Unlock()
 }
 
-func (b *runtimeBinding) mountPeer(slug string, peer *Peer, params *RegisterParams) {
+func isAllowedWireProvider(slug, provider string) bool {
+	norm := strings.ToLower(strings.TrimSpace(provider))
+	if norm == "" {
+		return false
+	}
+	if norm == "ext:"+slug {
+		return true
+	}
+	if strings.HasPrefix(slug, "ext-") && norm == slug {
+		return true
+	}
+	return false
+}
+
+func validateRegisterParams(slug string, params *RegisterParams, requireManifest bool) error {
+	if params == nil {
+		return errors.New("register params are required")
+	}
+	if params.Manifest != nil {
+		if err := params.Manifest.Validate(); err != nil {
+			return fmt.Errorf("invalid manifest v2: %w", err)
+		}
+		if params.Manifest.Slug != slug {
+			return fmt.Errorf("manifest slug %q does not match plugin_slug %q", params.Manifest.Slug, slug)
+		}
+	}
+	if params.LegacyManifest != nil {
+		if err := params.LegacyManifest.Validate(); err != nil {
+			return fmt.Errorf("invalid legacy manifest: %w", err)
+		}
+		if params.LegacyManifest.Slug != slug {
+			return fmt.Errorf("legacy manifest slug %q does not match plugin_slug %q", params.LegacyManifest.Slug, slug)
+		}
+	}
+	if requireManifest && params.Manifest == nil && params.LegacyManifest == nil {
+		return errors.New("validated manifest is required for runtime mounting")
+	}
+
+	if sp := strings.TrimSpace(params.SearchProvider); sp != "" {
+		if !isAllowedWireProvider(slug, sp) {
+			return fmt.Errorf("search_provider %q is outside allowed ext:%s namespace", sp, slug)
+		}
+	}
+	for _, rp := range params.ResourceProviders {
+		if k := strings.ToLower(strings.TrimSpace(rp)); k != "" && !isAllowedWireProvider(slug, k) {
+			return fmt.Errorf("resource_provider %q is outside allowed ext:%s namespace", rp, slug)
+		}
+	}
+	if params.LegacyManifest != nil {
+		for _, src := range params.LegacyManifest.Contributes.Sources {
+			if k := strings.ToLower(strings.TrimSpace(src.Provider)); k != "" && !isAllowedWireProvider(slug, k) {
+				return fmt.Errorf("legacy manifest source provider %q is outside allowed ext:%s namespace", src.Provider, slug)
+			}
+		}
+	}
+	for i, spec := range params.Tools {
+		if err := spec.Validate(); err != nil {
+			return fmt.Errorf("tools[%d]: %w", i, err)
+		}
+	}
+	for _, pat := range collectEventSubscriptions(params) {
+		trimmed := strings.TrimSpace(pat)
+		if trimmed == "" {
+			continue
+		}
+		if strings.Contains(trimmed, "*") {
+			return fmt.Errorf("wildcard event subscription %q is forbidden for out-of-process plugins", pat)
+		}
+		if extruntime.IsReservedEventPattern(trimmed) {
+			return fmt.Errorf("event subscription %q targets host-reserved namespace", pat)
+		}
+	}
+	return nil
+}
+
+func (b *runtimeBinding) mountPeer(slug string, peer *Peer, params *RegisterParams) error {
 	if b == nil || b.container == nil || peer == nil || slug == "" {
-		return
+		return nil
+	}
+	if err := validateRegisterParams(slug, params, true); err != nil {
+		return err
 	}
 
 	// Replace any previous scope on the same peer (e.g., re-register).
 	b.unmountPeer(peer)
 
-	scope := b.container.RootScope().Fork("wire:"+slug, extsdk.ScopeLevelHost)
+	// hostScope owns host-level CapSearchProvider/CapResourceResolver tokens while
+	// pluginScope enforces pluginSlug stamping, ManifestV2 permissions, and containment.
+	hostScope := b.container.RootScope().Fork("wire-host:"+slug, extsdk.ScopeLevelHost)
+	var manifestV2 *extsdk.ManifestV2
+	if params != nil && params.Manifest != nil {
+		mCopy := *params.Manifest
+		manifestV2 = &mCopy
+	}
+	pluginScope := hostScope.ForkPlugin("wire:"+slug, slug, extsdk.ScopeLevelHost, manifestV2)
 
 	b.mu.Lock()
-	b.scopes[peer] = &peerScopeEntry{slug: slug, scope: scope}
+	b.scopes[peer] = &peerScopeEntry{slug: slug, scope: hostScope}
 	b.mu.Unlock()
+
+	rollback := func(err error) error {
+		b.unmountPeer(peer)
+		return err
+	}
 
 	// 1. Register manifest + live health probe into ext/registry (if configured).
 	if b.reg != nil {
 		m := resolveV1Manifest(slug, peer, params)
 		if m != nil {
-			_ = b.reg.UpsertManifestInScope(scope, m, func(ctx context.Context) extsdk.HealthStatus {
+			if err := b.reg.UpsertManifestInScope(pluginScope, m, func(ctx context.Context) extsdk.HealthStatus {
 				return checkPeerHealth(ctx, peer)
-			})
+			}); err != nil {
+				return rollback(fmt.Errorf("wire: register manifest in registry: %w", err))
+			}
 		}
 	}
 
@@ -100,10 +193,10 @@ func (b *runtimeBinding) mountPeer(slug string, peer *Peer, params *RegisterPara
 	if params != nil && params.Manifest != nil {
 		for _, slot := range params.Manifest.UISlots {
 			slotCopy := slot
-			if slotCopy.PluginSlug == "" {
-				slotCopy.PluginSlug = slug
+			slotCopy.PluginSlug = slug
+			if _, err := pluginScope.RegisterUISlotE(slotCopy); err != nil {
+				return rollback(fmt.Errorf("wire: register ui slot %q: %w", slotCopy.ID, err))
 			}
-			_, _ = scope.RegisterUISlotE(slotCopy)
 		}
 	}
 
@@ -111,23 +204,30 @@ func (b *runtimeBinding) mountPeer(slug string, peer *Peer, params *RegisterPara
 	tools := collectPeerTools(peer, params, b.toolListTimeout)
 	for _, spec := range tools {
 		toolSpec := spec
-		if toolSpec.PluginSlug == "" {
-			toolSpec.PluginSlug = slug
-		}
-		_, _ = scope.RegisterToolE(toolSpec, func(ctx context.Context, req extsdk.ToolInvocation) (*extsdk.ToolResult, error) {
+		toolSpec.PluginSlug = slug
+		if _, err := pluginScope.RegisterToolE(toolSpec, func(ctx context.Context, req extsdk.ToolInvocation) (*extsdk.ToolResult, error) {
 			return invokePeerTool(ctx, peer, req)
-		})
+		}); err != nil {
+			return rollback(fmt.Errorf("wire: register tool %q: %w", toolSpec.Name, err))
+		}
 	}
 
 	// 4. Provide remote SearchProvider (`search.query`) on Cordis SearchRegistry & CapSearchProvider.
 	if hasSearchCapability(params) {
-		name := slug
+		name := "ext:" + slug
+		if strings.HasPrefix(slug, "ext-") {
+			name = slug
+		}
 		if params != nil && strings.TrimSpace(params.SearchProvider) != "" {
 			name = strings.TrimSpace(params.SearchProvider)
 		}
 		sp := &RemoteSearchProvider{name: name, peer: peer}
-		scope.RegisterSearchProvider(sp)
-		extruntime.Provide(scope, extruntime.CapSearchProvider, extsdk.SearchProvider(sp))
+		if _, err := pluginScope.RegisterSearchProviderE(sp); err != nil {
+			return rollback(fmt.Errorf("wire: register search provider %q: %w", name, err))
+		}
+		if _, err := extruntime.ProvideE(hostScope, extruntime.CapSearchProvider, extsdk.SearchProvider(sp)); err != nil {
+			return rollback(err)
+		}
 	}
 
 	// 5. Provide remote ResourceResolver (`resource.resolve`) on Cordis ResolverRegistry & CapResourceResolver.
@@ -137,20 +237,31 @@ func (b *runtimeBinding) mountPeer(slug string, peer *Peer, params *RegisterPara
 		for p := range providers {
 			providerList = append(providerList, p)
 		}
-		scope.RegisterResolver(providerList, rr)
-		extruntime.Provide(scope, extruntime.CapResourceResolver, extsdk.ResourceResolver(rr))
+		if _, err := pluginScope.RegisterResolverE(providerList, rr); err != nil {
+			return rollback(fmt.Errorf("wire: register resource resolver: %w", err))
+		}
+		if _, err := extruntime.ProvideE(hostScope, extruntime.CapResourceResolver, extsdk.ResourceResolver(rr)); err != nil {
+			return rollback(err)
+		}
 	}
 
-	// 6. Subscribe declared event patterns and forward via `event.deliver`.
+	// 6. Subscribe manifest-declared non-wildcard event patterns and forward via `event.deliver`.
 	for _, pat := range collectEventSubscriptions(params) {
-		scope.OnEvent(pat, func(ctx context.Context, evt *extsdk.DomainEvent) error {
+		trimmed := strings.TrimSpace(pat)
+		if trimmed == "" {
+			continue
+		}
+		if _, err := pluginScope.OnEventE(trimmed, func(ctx context.Context, evt *extsdk.DomainEvent) error {
 			return deliverPeerEvent(ctx, peer, evt)
-		})
+		}); err != nil {
+			return rollback(fmt.Errorf("wire: subscribe event %q: %w", trimmed, err))
+		}
 	}
 
 	if b.onMount != nil {
-		b.onMount(slug, scope, params)
+		b.onMount(slug, pluginScope, params)
 	}
+	return nil
 }
 
 func (b *runtimeBinding) unmountPeer(peer *Peer) {
@@ -464,7 +575,11 @@ func collectResourceProviders(slug string, params *RegisterParams) map[string]bo
 		}
 	}
 	if len(out) == 0 && hasCapTag(params, MethodResourceResolve, "resource.resolver", "resolver") {
-		out[strings.ToLower(strings.TrimSpace(slug))] = true
+		if strings.HasPrefix(slug, "ext-") {
+			out[strings.ToLower(strings.TrimSpace(slug))] = true
+		} else {
+			out["ext:"+strings.ToLower(strings.TrimSpace(slug))] = true
+		}
 	}
 	return out
 }

@@ -281,7 +281,11 @@ func NewRouter(cfg ShellConfig, registrars ...httpx.RouteRegistrar) (chi.Router,
 
 	// Dynamic Cordis plugin HTTP routes mounted via Scope.MountRoute (unmounting immediately returns 404).
 	if cfg.Container != nil {
-		r.Handle("/api/v1/ext/routes/*", cfg.Container.Router())
+		var extHandler http.Handler = cfg.Container.Router()
+		if cfg.Auth != nil {
+			extHandler = auth.RequireAuth(cfg.Auth, cfg.Config.PublicURL)(extHandler)
+		}
+		r.Handle("/api/v1/ext/routes/*", extHandler)
 	}
 
 	mountProviderIcons(r, cfg.Config.WebDistDir)

@@ -3,6 +3,7 @@ package extensions
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -193,24 +194,70 @@ func (h *Handler) handleUIManifest(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) authenticateWireWS(r *http.Request) (string, error) {
-	slug := strings.TrimSpace(r.URL.Query().Get("slug"))
-	if slug == "" {
-		slug = strings.TrimSpace(r.Header.Get("X-FDBase-Plugin-Slug"))
+	reqSlug := strings.TrimSpace(r.URL.Query().Get("slug"))
+	if reqSlug == "" {
+		reqSlug = strings.TrimSpace(r.Header.Get("X-FDBase-Plugin-Slug"))
+	}
+	if reqSlug != "" && (strings.Contains(reqSlug, "..") || strings.ContainsAny(reqSlug, "/\\ \t\r\n")) {
+		return "", fmt.Errorf("%w: invalid plugin slug %q", extwire.ErrForbidden, reqSlug)
 	}
 	if h.Auth == nil {
-		return slug, nil
+		return reqSlug, nil
 	}
 	tok := extwire.ExtractPluginToken(r)
 	if tok == "" {
 		tok = httpx.ExtractBearerToken(r)
 	}
 	if tok == "" {
-		return "", http.ErrNoCookie
+		return "", fmt.Errorf("%w: missing plugin token", extwire.ErrUnauthorized)
 	}
-	if _, err := h.Auth.AuthenticateAPIToken(r.Context(), tok); err != nil {
-		return "", err
+	p, err := h.Auth.AuthenticateAPIToken(r.Context(), tok)
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", extwire.ErrUnauthorized, err)
 	}
-	return slug, nil
+	if p.User.Status != coreauth.StatusActive {
+		return "", fmt.Errorf("%w: user account disabled", extwire.ErrUnauthorized)
+	}
+	if p.User.MustChangePassword {
+		return "", fmt.Errorf("%w: password change required", extwire.ErrForbidden)
+	}
+	if p.User.Role != coreauth.RoleOwner && p.User.Role != coreauth.RoleAdmin {
+		return "", fmt.Errorf("%w: owner or admin role required for wire ws", extwire.ErrForbidden)
+	}
+
+	hasGlobalManage := false
+	var boundSlugs []string
+	for _, rawScope := range p.Scopes {
+		sc := strings.TrimSpace(rawScope)
+		switch {
+		case sc == "*" || sc == "ext:manage":
+			hasGlobalManage = true
+		case strings.HasPrefix(sc, "ext:manage:"):
+			if s := strings.TrimSpace(strings.TrimPrefix(sc, "ext:manage:")); s != "" {
+				boundSlugs = append(boundSlugs, s)
+			}
+		}
+	}
+	if !hasGlobalManage && len(boundSlugs) == 0 {
+		return "", fmt.Errorf("%w: token lacks ext:manage scope", extwire.ErrForbidden)
+	}
+
+	if len(boundSlugs) > 0 && !hasGlobalManage {
+		if reqSlug == "" {
+			if len(boundSlugs) == 1 {
+				return boundSlugs[0], nil
+			}
+			return "", fmt.Errorf("%w: plugin slug required for multi-bound token", extwire.ErrForbidden)
+		}
+		for _, allowed := range boundSlugs {
+			if allowed == reqSlug {
+				return reqSlug, nil
+			}
+		}
+		return "", fmt.Errorf("%w: token not authorized for plugin slug %q", extwire.ErrForbidden, reqSlug)
+	}
+
+	return reqSlug, nil
 }
 
 func (h *Handler) registerRawOpenAPIOperations(api huma.API) {

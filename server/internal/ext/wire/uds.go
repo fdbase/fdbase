@@ -2,6 +2,7 @@ package wire
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -15,11 +16,14 @@ import (
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
 
+const udsInlineAllocThreshold = 64 * 1024
+
 // udsTransport implements length-prefixed Framed JSON-RPC 2.0 over a local Unix Domain Socket.
 // Wire format: 4-byte big-endian uint32 frame length followed by raw UTF-8 JSON bytes.
 type udsTransport struct {
-	conn     net.Conn
-	maxBytes uint32
+	conn        net.Conn
+	maxBytes    uint32
+	readTimeout time.Duration
 
 	readMu  sync.Mutex
 	r       *bufio.Reader
@@ -29,15 +33,19 @@ type udsTransport struct {
 	rdHdr   [4]byte
 }
 
-func newUDSTransport(conn net.Conn, maxBytes uint32) *udsTransport {
+func newUDSTransport(conn net.Conn, maxBytes uint32, readTimeout time.Duration) *udsTransport {
 	if maxBytes == 0 {
 		maxBytes = DefaultMaxFrameBytes
 	}
+	if readTimeout <= 0 {
+		readTimeout = defaultReadTimeout
+	}
 	return &udsTransport{
-		conn:     conn,
-		maxBytes: maxBytes,
-		r:        bufio.NewReaderSize(conn, 64*1024),
-		w:        bufio.NewWriterSize(conn, 64*1024),
+		conn:        conn,
+		maxBytes:    maxBytes,
+		readTimeout: readTimeout,
+		r:           bufio.NewReaderSize(conn, 64*1024),
+		w:           bufio.NewWriterSize(conn, 64*1024),
 	}
 }
 
@@ -45,22 +53,67 @@ func (t *udsTransport) Kind() extsdk.TransportType {
 	return extsdk.TransportUnixSocket
 }
 
-func (t *udsTransport) ReadFrame(_ context.Context) ([]byte, error) {
+func (t *udsTransport) ReadFrame(ctx context.Context) ([]byte, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	t.readMu.Lock()
 	defer t.readMu.Unlock()
 
+	stopCancel := context.AfterFunc(ctx, func() {
+		_ = t.conn.SetReadDeadline(time.Now())
+	})
+	defer stopCancel()
+
+	// Wait for the 4-byte length header honoring ctx deadline/cancellation.
+	if dl, ok := ctx.Deadline(); ok {
+		_ = t.conn.SetReadDeadline(dl)
+	} else {
+		_ = t.conn.SetReadDeadline(time.Time{})
+	}
 	if _, err := io.ReadFull(t.r, t.rdHdr[:]); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, err
 	}
 	size := binary.BigEndian.Uint32(t.rdHdr[:])
 	if size == 0 || size > t.maxBytes {
 		return nil, fmt.Errorf("wire/uds: invalid frame size %d (max %d)", size, t.maxBytes)
 	}
-	buf := make([]byte, size)
-	if _, err := io.ReadFull(t.r, buf); err != nil {
+
+	// Enforce strict bounded frame-body read deadline to prevent slowloris pinning.
+	bodyDeadline := time.Now().Add(t.readTimeout)
+	if dl, ok := ctx.Deadline(); ok && dl.Before(bodyDeadline) {
+		bodyDeadline = dl
+	}
+	_ = t.conn.SetReadDeadline(bodyDeadline)
+	defer func() { _ = t.conn.SetReadDeadline(time.Time{}) }()
+
+	if size <= udsInlineAllocThreshold {
+		buf := make([]byte, size)
+		if _, err := io.ReadFull(t.r, buf); err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, err
+		}
+		return buf, nil
+	}
+
+	// Large frames: read incrementally so a forged 16 MiB header cannot pin 16 MiB before data arrives.
+	var buf bytes.Buffer
+	if _, err := io.CopyN(&buf, t.r, int64(size)); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, err
 	}
-	return buf, nil
+	return buf.Bytes(), nil
 }
 
 func (t *udsTransport) WriteFrame(ctx context.Context, payload []byte) error {
@@ -136,7 +189,7 @@ func (s *UDSServer) acceptLoop() {
 		if err != nil {
 			return
 		}
-		s.hub.AttachTransport(newUDSTransport(conn, DefaultMaxFrameBytes), s.opts)
+		s.hub.AttachTransport(newUDSTransport(conn, DefaultMaxFrameBytes, s.opts.ReadTimeout), s.opts)
 	}
 }
 
@@ -161,5 +214,5 @@ func DialUDS(ctx context.Context, socketPath string, opts PeerOptions) (*Peer, e
 	if err != nil {
 		return nil, fmt.Errorf("wire/uds: dial %q: %w", socketPath, err)
 	}
-	return NewPeer(newUDSTransport(conn, DefaultMaxFrameBytes), opts), nil
+	return NewPeer(newUDSTransport(conn, DefaultMaxFrameBytes, opts.ReadTimeout), opts), nil
 }

@@ -38,8 +38,9 @@ const (
 	DefaultPluginWriteTimeout      = 5 * time.Second
 	DefaultPluginRPCTimeout        = 15 * time.Second
 
-	defaultReadLimitBytes    = 4 << 20 // 4 MiB max WS frame size
-	defaultOutboundQueueSize = 128
+	defaultReadLimitBytes       = 4 << 20 // 4 MiB max WS frame size
+	defaultOutboundQueueSize    = 128
+	defaultMaxConcurrentInbound = 32
 
 	rpcCodeParseError     = extwire.CodeParseError
 	rpcCodeInvalidRequest = extwire.CodeInvalidRequest
@@ -310,6 +311,9 @@ type pluginConn struct {
 	slug string
 	sess *wsRPCSession
 
+	inboundSem chan struct{}
+	inFlightWG sync.WaitGroup
+
 	metaMu      sync.RWMutex
 	info        ConnectedPluginInfo
 	adapterCaps map[string]CardCapability
@@ -364,6 +368,7 @@ type ReverseWSHub struct {
 	inboundHandler ChannelInboundHandler
 	onRegister     ChannelRegisterObserver
 	onDisconnect   ChannelDisconnectObserver
+	wg             sync.WaitGroup
 }
 
 // NewReverseWSHub constructs a JSON-RPC 2.0 Reverse WebSocket Hub with production defaults.
@@ -447,8 +452,9 @@ func (h *ReverseWSHub) AcceptPlugin(w http.ResponseWriter, r *http.Request, slug
 
 	sess := newWSRPCSession(conn, defaultOutboundQueueSize, ErrPluginNotConnected, ErrOutboundQueueFull)
 	pc := &pluginConn{
-		slug: slug,
-		sess: sess,
+		slug:       slug,
+		sess:       sess,
+		inboundSem: make(chan struct{}, defaultMaxConcurrentInbound),
 		info: ConnectedPluginInfo{
 			Slug:        slug,
 			CardCap:     ResolveCardCapabilityFromTags(nil),
@@ -466,7 +472,9 @@ func (h *ReverseWSHub) AcceptPlugin(w http.ResponseWriter, r *http.Request, slug
 	}
 	prev := h.conns[slug]
 	h.conns[slug] = pc
+	h.wg.Add(1)
 	h.mu.Unlock()
+	defer h.wg.Done()
 
 	if prev != nil {
 		prev.sess.close(websocket.StatusGoingAway, "replaced by new plugin connection", nil)
@@ -488,6 +496,9 @@ func (h *ReverseWSHub) AcceptPlugin(w http.ResponseWriter, r *http.Request, slug
 		},
 		nil,
 	)
+
+	// Drain all bounded in-flight inbound handler goroutines before finishing session teardown.
+	pc.inFlightWG.Wait()
 
 	removed := false
 	h.mu.Lock()
@@ -528,7 +539,23 @@ func (h *ReverseWSHub) handleInboundFrame(ctx context.Context, pc *pluginConn, f
 			_ = pc.sess.enqueue(ctx, wsRPCFrame{JSONRPC: JSONRPCVersion, ID: frame.ID, Result: resRaw})
 		}
 	case MethodChannelInbound:
-		go h.handleChannelInbound(ctx, pc, frame.ID, hasID, frame.Params)
+		select {
+		case pc.inboundSem <- struct{}{}:
+			pc.inFlightWG.Add(1)
+			go func() {
+				defer pc.inFlightWG.Done()
+				defer func() { <-pc.inboundSem }()
+				h.handleChannelInbound(ctx, pc, frame.ID, hasID, frame.Params)
+			}()
+		default:
+			if hasID {
+				_ = pc.sess.enqueue(ctx, wsRPCFrame{
+					JSONRPC: JSONRPCVersion,
+					ID:      frame.ID,
+					Error:   &wsRPCError{Code: rpcCodeInternalError, Message: "too many concurrent inbound requests"},
+				})
+			}
+		}
 	default:
 		if hasID {
 			_ = pc.sess.enqueue(ctx, wsRPCFrame{
@@ -572,7 +599,6 @@ func (h *ReverseWSHub) handleChannelRegister(ctx context.Context, pc *pluginConn
 		if key != "" {
 			cap := ResolveCardCapabilityFromTags(tags)
 			pc.adapterCaps[key] = cap
-			RegisterAdapterCardCapability(key, cap)
 		}
 	}
 	pc.metaMu.Unlock()
@@ -681,7 +707,9 @@ func (h *ReverseWSHub) handleChannelInbound(ctx context.Context, pc *pluginConn,
 		_ = pc.sess.enqueue(ctx, wsRPCFrame{JSONRPC: JSONRPCVersion, ID: id, Result: resRaw})
 	}
 	if afterRespond != nil {
+		pc.inFlightWG.Add(1)
 		go func() {
+			defer pc.inFlightWG.Done()
 			defer func() { _ = recover() }()
 			afterRespond()
 		}()
@@ -869,6 +897,7 @@ func (h *ReverseWSHub) Close() error {
 	for _, pc := range conns {
 		pc.sess.close(websocket.StatusGoingAway, "hub shutting down", nil)
 	}
+	h.wg.Wait()
 	return nil
 }
 

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -13,6 +14,12 @@ import (
 
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
+
+var reWirePluginSlug = regexp.MustCompile(`^[a-z][a-z0-9-]{0,46}[a-z0-9]$|^[a-z]$`)
+
+func isValidWireSlug(slug string) bool {
+	return slug != "" && !strings.Contains(slug, "--") && reWirePluginSlug.MatchString(slug)
+}
 
 var (
 	// ErrPluginOffline is returned when no active wire Peer is connected for the target slug.
@@ -124,18 +131,49 @@ func (h *Hub) handleRegister(peer *Peer, rawParams json.RawMessage) (json.RawMes
 			return nil, nil, &RPCError{Code: CodeInvalidParams, Message: "invalid register params"}
 		}
 	}
-	slug := params.ResolvedSlug()
-	if slug == "" && peer != nil {
-		slug = peer.PluginSlug()
+
+	reqSlug := params.ResolvedSlug()
+	pinned := ""
+	if peer != nil {
+		pinned = strings.TrimSpace(peer.PinnedSlug())
 	}
-	if slug == "" {
-		return nil, nil, &RPCError{Code: CodeInvalidParams, Message: "plugin_slug is required"}
+
+	var slug string
+	if pinned != "" {
+		if reqSlug != "" && reqSlug != pinned {
+			return nil, nil, &RPCError{
+				Code:    CodeInvalidParams,
+				Message: fmt.Sprintf("plugin_slug %q does not match pinned slug %q", reqSlug, pinned),
+			}
+		}
+		slug = pinned
+	} else {
+		slug = reqSlug
+		if slug == "" && peer != nil {
+			slug = strings.TrimSpace(peer.PluginSlug())
+		}
+	}
+	if !isValidWireSlug(slug) {
+		return nil, nil, &RPCError{Code: CodeInvalidParams, Message: fmt.Sprintf("invalid plugin_slug %q", slug)}
 	}
 	params.PluginSlug = slug
 
-	peer.SetPluginSlug(slug)
+	h.mu.RLock()
+	binding := h.binding
+	h.mu.RUnlock()
+
+	if err := validateRegisterParams(slug, &params, binding != nil); err != nil {
+		return nil, nil, &RPCError{Code: CodeInvalidParams, Message: err.Error()}
+	}
+	if peer != nil && !peer.PinPluginSlug(slug) {
+		return nil, nil, &RPCError{Code: CodeInvalidParams, Message: fmt.Sprintf("plugin_slug %q does not match pinned slug", slug)}
+	}
 
 	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return nil, nil, &RPCError{Code: CodeInternalError, Message: "wire hub closed"}
+	}
 	var prev *Peer
 	if old, exists := h.peers[slug]; exists && old != peer {
 		prev = old
@@ -143,15 +181,26 @@ func (h *Hub) handleRegister(peer *Peer, rawParams json.RawMessage) (json.RawMes
 	h.peers[slug] = peer
 	paramsCopy := params
 	h.peerMeta[peer] = &paramsCopy
-	binding := h.binding
+	binding = h.binding
 	h.mu.Unlock()
 
 	if prev != nil {
+		if binding != nil {
+			binding.unmountPeer(prev)
+		}
 		go func(old *Peer) { _ = old.Close() }(prev)
 	}
 
 	if binding != nil {
-		binding.mountPeer(slug, peer, &paramsCopy)
+		if err := binding.mountPeer(slug, peer, &paramsCopy); err != nil {
+			h.mu.Lock()
+			if h.peers[slug] == peer {
+				delete(h.peers, slug)
+			}
+			delete(h.peerMeta, peer)
+			h.mu.Unlock()
+			return nil, nil, &RPCError{Code: CodeInvalidParams, Message: err.Error()}
+		}
 	}
 
 	if h.onConnect != nil {
@@ -175,9 +224,20 @@ func (h *Hub) handleHealthReport(peer *Peer, rawParams json.RawMessage) (json.Ra
 		}
 	}
 
-	slug := strings.TrimSpace(params.PluginSlug)
-	if slug == "" && peer != nil {
-		slug = strings.TrimSpace(peer.PluginSlug())
+	peerSlug := ""
+	if peer != nil {
+		peerSlug = strings.TrimSpace(peer.PluginSlug())
+		if peerSlug == "" {
+			peerSlug = strings.TrimSpace(peer.PinnedSlug())
+		}
+	}
+	reqSlug := strings.TrimSpace(params.PluginSlug)
+	if peerSlug != "" && reqSlug != "" && reqSlug != peerSlug {
+		return nil, nil, &RPCError{Code: CodeInvalidParams, Message: fmt.Sprintf("health plugin_slug %q does not match registered slug %q", reqSlug, peerSlug)}
+	}
+	slug := peerSlug
+	if slug == "" {
+		slug = reqSlug
 	}
 
 	now := time.Now().UTC()

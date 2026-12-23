@@ -106,6 +106,7 @@ type Container struct {
 	plugins        map[string]*pluginRecord // slug -> record
 	byID           map[string]string        // manifest.ID -> slug
 	active         map[string]*activePlugin // slug -> active
+	activating     map[string]chan struct{} // slug -> done channel for in-flight ActivatePlugin
 	bootOrder      []string
 	pluginConfigs  map[string]map[string]any
 }
@@ -128,6 +129,7 @@ func NewContainer(opts ...ContainerOption) *Container {
 		plugins:        make(map[string]*pluginRecord),
 		byID:           make(map[string]string),
 		active:         make(map[string]*activePlugin),
+		activating:     make(map[string]chan struct{}),
 		pluginConfigs:  make(map[string]map[string]any),
 	}
 	for _, opt := range opts {
@@ -438,31 +440,68 @@ func (c *Container) activateBatch(ctx context.Context, order []string) error {
 // ActivatePlugin activates a single registered plugin, checking PG capabilities and
 // verifying that all hard Requires are already satisfied by currently active plugins.
 func (c *Container) ActivatePlugin(ctx context.Context, slug string) error {
-	c.mu.Lock()
-	if _, already := c.active[slug]; already {
-		c.mu.Unlock()
-		return nil
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	rec, ok := c.plugins[slug]
-	if !ok {
-		c.mu.Unlock()
-		return fmt.Errorf("%w: %q", ErrPluginNotFound, slug)
-	}
-	for _, pgCap := range rec.manifest.PGCapabilities {
-		if !c.pgCapabilities[pgCap] {
-			c.mu.Unlock()
-			return fmt.Errorf("%w: plugin %q requires %q", ErrMissingPGCapability, slug, pgCap)
-		}
-	}
-	for _, req := range rec.manifest.Requires {
-		if !c.isRequirementSatisfiedLocked(req) {
-			c.mu.Unlock()
-			return fmt.Errorf("%w: plugin %q requires active capability %q", ErrMissingDependency, slug, req)
-		}
-	}
-	c.mu.Unlock()
 
-	pluginScope := c.root.forkWithSlug("plugin:"+slug, slug, extsdk.ScopeLevelHost)
+	var rec *pluginRecord
+	var doneCh chan struct{}
+	for {
+		c.mu.Lock()
+		if waitCh, inFlight := c.activating[slug]; inFlight {
+			c.mu.Unlock()
+			select {
+			case <-waitCh:
+				continue
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		if _, already := c.active[slug]; already {
+			c.mu.Unlock()
+			return nil
+		}
+		var ok bool
+		rec, ok = c.plugins[slug]
+		if !ok {
+			c.mu.Unlock()
+			return fmt.Errorf("%w: %q", ErrPluginNotFound, slug)
+		}
+		for _, pgCap := range rec.manifest.PGCapabilities {
+			if !c.pgCapabilities[pgCap] {
+				c.mu.Unlock()
+				return fmt.Errorf("%w: plugin %q requires %q", ErrMissingPGCapability, slug, pgCap)
+			}
+		}
+		for _, req := range rec.manifest.Requires {
+			if !c.isRequirementSatisfiedLocked(req) {
+				c.mu.Unlock()
+				return fmt.Errorf("%w: plugin %q requires active capability %q", ErrMissingDependency, slug, req)
+			}
+		}
+		doneCh = make(chan struct{})
+		c.activating[slug] = doneCh
+		c.mu.Unlock()
+		break
+	}
+
+	finished := false
+	releaseActivating := func() {
+		if finished {
+			return
+		}
+		finished = true
+		c.mu.Lock()
+		if cur, ok := c.activating[slug]; ok && cur == doneCh {
+			delete(c.activating, slug)
+			close(doneCh)
+		}
+		c.mu.Unlock()
+	}
+	defer releaseActivating()
+
+	manifestCopy := rec.manifest
+	pluginScope := c.root.forkWithSlug("plugin:"+slug, slug, extsdk.ScopeLevelHost, &manifestCopy)
 
 	// Automatically register static ManifestV2 UISlots on this plugin's Scope.
 	for _, slot := range rec.manifest.UISlots {
@@ -472,9 +511,17 @@ func (c *Container) ActivatePlugin(ctx context.Context, slug string) error {
 		}
 	}
 
-	if err := rec.plugin.Apply(pluginScope); err != nil {
+	applyErr := func() (err error) {
+		defer func() {
+			if r := recover(); r != nil {
+				err = fmt.Errorf("plugin apply panicked: %v", r)
+			}
+		}()
+		return rec.plugin.Apply(pluginScope)
+	}()
+	if applyErr != nil {
 		_ = pluginScope.Dispose(ctx)
-		return fmt.Errorf("runtime: apply plugin %q: %w", slug, err)
+		return fmt.Errorf("runtime: apply plugin %q: %w", slug, applyErr)
 	}
 	if err := pluginScope.Err(); err != nil {
 		_ = pluginScope.Dispose(ctx)
@@ -482,12 +529,43 @@ func (c *Container) ActivatePlugin(ctx context.Context, slug string) error {
 	}
 
 	c.mu.Lock()
+	if _, already := c.active[slug]; already {
+		delete(c.activating, slug)
+		close(doneCh)
+		finished = true
+		c.mu.Unlock()
+		_ = pluginScope.Dispose(ctx)
+		return nil
+	}
+	for _, pgCap := range rec.manifest.PGCapabilities {
+		if !c.pgCapabilities[pgCap] {
+			delete(c.activating, slug)
+			close(doneCh)
+			finished = true
+			c.mu.Unlock()
+			_ = pluginScope.Dispose(ctx)
+			return fmt.Errorf("%w: plugin %q requires %q", ErrMissingPGCapability, slug, pgCap)
+		}
+	}
+	for _, req := range rec.manifest.Requires {
+		if !c.isRequirementSatisfiedLocked(req) {
+			delete(c.activating, slug)
+			close(doneCh)
+			finished = true
+			c.mu.Unlock()
+			_ = pluginScope.Dispose(ctx)
+			return fmt.Errorf("%w: plugin %q requires active capability %q", ErrMissingDependency, slug, req)
+		}
+	}
 	c.active[slug] = &activePlugin{
 		slug:     slug,
 		manifest: rec.manifest,
 		scope:    pluginScope,
 	}
 	c.bootOrder = append(c.bootOrder, slug)
+	delete(c.activating, slug)
+	close(doneCh)
+	finished = true
 	c.mu.Unlock()
 	return nil
 }

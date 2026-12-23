@@ -11,6 +11,13 @@ import (
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
 
+var (
+	// ErrUnauthorized indicates missing or invalid Reverse WS credentials (HTTP 401).
+	ErrUnauthorized = errors.New("wire: unauthorized")
+	// ErrForbidden indicates authenticated Reverse WS caller lacks required role or scope (HTTP 403).
+	ErrForbidden = errors.New("wire: forbidden")
+)
+
 // wsTransport implements Framed JSON-RPC 2.0 over Reverse WebSocket (for NAT/container/remote plugins).
 type wsTransport struct {
 	conn *websocket.Conn
@@ -37,6 +44,10 @@ func (t *wsTransport) WriteFrame(ctx context.Context, payload []byte) error {
 	return t.conn.Write(ctx, websocket.MessageText, payload)
 }
 
+func (t *wsTransport) Ping(ctx context.Context) error {
+	return t.conn.Ping(ctx)
+}
+
 func (t *wsTransport) Close() error {
 	return t.conn.CloseNow()
 }
@@ -53,14 +64,24 @@ func WSHandler(hub *Hub, auth WSAuthFunc, opts PeerOptions) http.Handler {
 			return
 		}
 		peerOpts := opts
+		if peerOpts.PingInterval == 0 {
+			peerOpts.PingInterval = defaultWSPingInterval
+		}
+		if peerOpts.StaleTimeout == 0 {
+			peerOpts.StaleTimeout = defaultWSStaleTimeout
+		}
 		if auth != nil {
 			slug, err := auth(r)
 			if err != nil {
-				http.Error(w, err.Error(), http.StatusUnauthorized)
+				status := http.StatusUnauthorized
+				if errors.Is(err, ErrForbidden) {
+					status = http.StatusForbidden
+				}
+				http.Error(w, err.Error(), status)
 				return
 			}
 			if slug != "" {
-				peerOpts.PluginSlug = slug
+				peerOpts.PinnedSlug = slug
 			}
 		}
 

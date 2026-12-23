@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"sync"
@@ -16,6 +17,8 @@ var (
 	ErrInvalidResolver = errors.New("runtime: resource resolver must not be nil")
 	// ErrResolverNotFound is returned when no active resolver matches an fdb:// URI.
 	ErrResolverNotFound = errors.New("runtime: resource resolver not found")
+	// ErrResolverConflict is returned when a plugin attempts to shadow a provider owned by another plugin or host.
+	ErrResolverConflict = errors.New("runtime: resource resolver provider already owned")
 )
 
 type registeredResolver struct {
@@ -78,6 +81,21 @@ func (rr *ResolverRegistry) Register(pluginSlug string, providers []string, r ex
 
 	rr.mu.Lock()
 	defer rr.mu.Unlock()
+
+	if pluginSlug != "" {
+		for _, p := range normProviders {
+			for _, existing := range rr.byID {
+				if existing.pluginSlug == pluginSlug {
+					continue
+				}
+				for _, ep := range existing.providers {
+					if ep == p {
+						return 0, fmt.Errorf("%w: %q (owned by %q)", ErrResolverConflict, p, existing.pluginSlug)
+					}
+				}
+			}
+		}
+	}
 
 	rr.nextID++
 	id := rr.nextID
