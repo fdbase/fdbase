@@ -266,6 +266,8 @@ export function LoginView({
     { value: "pair_code", label: isZh ? "配对码登录" : "Pair Code" },
   ];
 
+  const showHeader = instanceStatus === "offline" || inDesktop;
+
   return (
     <div
       data-tone-density="default"
@@ -278,47 +280,35 @@ export function LoginView({
         className="rounded-none border-0 border-r border-[var(--tone-border)] lg:col-span-6 lg:min-h-0"
       />
 
-      <div className="flex min-h-dvh flex-1 flex-col lg:col-span-6 lg:h-full lg:min-h-0">
-        <header
+      <div className="flex min-h-dvh flex-1 flex-col lg:col-span-6 lg:h-full lg:min-h-0 lg:overflow-y-auto">
+        {showHeader && (
+          <header
+            className={toneCn(
+              "flex items-center justify-end gap-2 px-4 pt-3.5 sm:px-6 lg:px-10",
+              inDesktop && "desktop-drag-region min-h-10",
+              macDesktop ? "pl-[84px] lg:pt-8" : "lg:pt-6",
+            )}
+          >
+            {instanceStatus === "offline" && (
+              <div className="desktop-no-drag flex items-center gap-2">
+                <ToneBadge tone="destructive">{isZh ? "服务不可达" : "Unreachable"}</ToneBadge>
+              </div>
+            )}
+          </header>
+        )}
+
+        <main
           className={toneCn(
-            "flex items-center justify-between gap-2 px-4 py-3.5 sm:px-6 lg:justify-end lg:px-10",
-            inDesktop && "desktop-drag-region",
-            macDesktop ? "pl-[84px] lg:pt-8" : "lg:pt-6",
-            instanceStatus !== "offline" && "lg:hidden",
+            "flex flex-1 items-start justify-center px-4 pb-10 sm:px-6 lg:px-12 lg:pt-[18vh] lg:pb-16",
+            showHeader ? "pt-4 sm:pt-8" : "pt-10 sm:pt-14",
           )}
         >
-          <div className="flex items-center gap-2 lg:hidden">
-            <div className="flex h-8 w-8 items-center justify-center rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] text-[var(--tone-ink)]">
-              <FdbaseMark size={18} />
-            </div>
-            <span className="text-[length:var(--tone-text-base)] font-semibold tracking-[var(--tone-tracking-heading)] text-[var(--tone-ink)]">
-              {brandName}
-            </span>
-          </div>
-
-          {instanceStatus === "offline" && (
-            <div className="desktop-no-drag flex items-center gap-2">
-              <ToneBadge tone="destructive">{isZh ? "服务不可达" : "Unreachable"}</ToneBadge>
-            </div>
-          )}
-        </header>
-
-        <main className="flex flex-1 items-center justify-center px-4 pb-8 sm:px-6 lg:px-12 lg:pb-16">
-          <div className="w-full max-w-md space-y-4">
-            {/* Compact Mobile Brand Strip (h-20 keeps submit button visible when keyboard opens) */}
-            <div className="relative h-20 overflow-hidden rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] lg:hidden">
-              <img
-                src="/brand-hero-light.jpg"
-                alt=""
-                aria-hidden="true"
-                className="h-full w-full object-cover object-center dark:hidden"
-              />
-              <img
-                src="/brand-hero-dark.jpg"
-                alt=""
-                aria-hidden="true"
-                className="hidden h-full w-full object-cover object-center dark:block"
-              />
+          <div className="w-full max-w-md">
+            <div className="mb-6 flex items-center gap-2.5 lg:hidden">
+              <FdbaseMark size={26} tone="ink" />
+              <span className="text-[length:var(--tone-text-lg)] font-semibold tracking-[var(--tone-tracking-heading)] text-[var(--tone-ink)]">
+                {brandName}
+              </span>
             </div>
 
             <ToneCard>

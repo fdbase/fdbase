@@ -124,10 +124,8 @@ export function ForcePasswordChangeView({
           macDesktop && "pl-[84px]",
         )}
       >
-        <div className="flex items-center gap-2">
-          <div className="flex h-8 w-8 items-center justify-center rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] text-[var(--tone-ink)]">
-            <FdbaseMark size={18} />
-          </div>
+        <div className="flex items-center gap-2.5">
+          <FdbaseMark size={22} tone="ink" />
           <span className="text-[length:var(--tone-text-base)] font-semibold tracking-[var(--tone-tracking-heading)] text-[var(--tone-ink)]">
             {brandName}
           </span>
@@ -150,7 +148,7 @@ export function ForcePasswordChangeView({
         </div>
       </header>
 
-      <main className="flex flex-1 items-center justify-center px-4 pb-12 sm:px-6">
+      <main className="flex flex-1 items-start justify-center px-4 pt-6 pb-12 sm:px-6 sm:pt-12 lg:pt-[14vh]">
         <div className="w-full max-w-md">
           <ToneCard>
             <ToneCardContent className="space-y-5 p-6 sm:p-7">
