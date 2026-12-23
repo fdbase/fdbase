@@ -707,18 +707,7 @@ export function App() {
         setPendingApprovalsCount(nextCount);
 
         if (prevCount !== null && nextCount > prevCount) {
-          const notifyNative = (
-            window as unknown as {
-              fdbaseDesktop?: {
-                notifyNative?: (p: {
-                  title: string;
-                  body: string;
-                  routePath?: string;
-                  tag?: string;
-                }) => Promise<boolean>;
-              };
-            }
-          ).fdbaseDesktop?.notifyNative;
+          const notifyNative = getDesktopBridge()?.notifyNative;
           if (typeof notifyNative === "function") {
             const delta = nextCount - prevCount;
             const isZh = localeRef.current.toLowerCase().startsWith("zh");
