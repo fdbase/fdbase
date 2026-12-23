@@ -140,15 +140,15 @@ type ComputeNodeOutput struct {
 	Body compute.ComputeNode
 }
 
-func (h *Handler) isSystemUninitialized(ctx context.Context) bool {
-	if h.Auth == nil {
-		return false
+func filterLocalOnlyRuntimes(runtimes []drivers.RuntimeInfo) []drivers.RuntimeInfo {
+	safe := make([]drivers.RuntimeInfo, 0, len(runtimes))
+	for _, rt := range runtimes {
+		if rt.Locality == drivers.LocalityRemoteNode || rt.NodeSlug != "" {
+			continue
+		}
+		safe = append(safe, rt)
 	}
-	st, err := h.Auth.SetupStatus(ctx)
-	if err != nil {
-		return false
-	}
-	return !st.Initialized
+	return safe
 }
 
 func (h *Handler) resolveSpaceModelPolicy(ctx context.Context, spaceID string) string {
@@ -183,7 +183,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		if h.Auth == nil {
 			authenticated = true
 		}
-		if !authenticated && !h.isSystemUninitialized(ctx) {
+		if !authenticated && !httpx.IsSystemUninitialized(ctx, h.Auth) {
 			return nil, httpx.NewCodedError(http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "authentication required")
 		}
 
@@ -233,58 +233,38 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			}
 		}
 
-		if !authenticated {
-			// Uninitialized setup mode: return only safe host-local read-only probes & built-in pi,
-			// never exposing remote compute nodes or organization metadata.
-			safe := make([]drivers.RuntimeInfo, 0, len(runtimes))
+		if !authenticated || (h.Auth != nil && h.Compute == nil) {
+			// Uninitialized setup mode or missing compute node ACL storage: fail closed and
+			// return only host-local runtimes, never exposing remote compute nodes.
+			runtimes = filterLocalOnlyRuntimes(runtimes)
+		} else if h.Auth != nil {
+			// Enforce per-org / personal node visibility for remote compute nodes without 50-node truncation.
+			filter := compute.ListNodesFilter{
+				OrgID:   p.Org.ID,
+				NoLimit: true,
+			}
+			if !httpx.IsAdminRole(p.User.Role) {
+				filter.OwnerUserID = p.User.ID
+				filter.IncludeOrgWide = true
+			}
+			visibleNodes, err := h.Compute.ListNodes(ctx, filter)
+			if err != nil {
+				return nil, httpx.MapErr(err)
+			}
+			allowedSlugs := make(map[string]struct{}, len(visibleNodes))
+			for _, n := range visibleNodes {
+				allowedSlugs[strings.ToLower(strings.TrimSpace(n.Slug))] = struct{}{}
+			}
+			filtered := make([]drivers.RuntimeInfo, 0, len(runtimes))
 			for _, rt := range runtimes {
 				if rt.Locality == drivers.LocalityRemoteNode || rt.NodeSlug != "" {
-					continue
-				}
-				safe = append(safe, rt)
-			}
-			runtimes = safe
-		} else if h.Auth != nil {
-			if h.Compute == nil {
-				// Fail closed: without compute node ACL storage, never expose remote nodes.
-				safe := make([]drivers.RuntimeInfo, 0, len(runtimes))
-				for _, rt := range runtimes {
-					if rt.Locality == drivers.LocalityRemoteNode || rt.NodeSlug != "" {
+					if _, ok := allowedSlugs[strings.ToLower(strings.TrimSpace(rt.NodeSlug))]; !ok {
 						continue
 					}
-					safe = append(safe, rt)
 				}
-				runtimes = safe
-			} else {
-				// Enforce per-org / personal node visibility for remote compute nodes without 50-node truncation.
-				isAdmin := p.User.Role == auth.RoleOwner || p.User.Role == auth.RoleAdmin
-				filter := compute.ListNodesFilter{
-					OrgID:   p.Org.ID,
-					NoLimit: true,
-				}
-				if !isAdmin {
-					filter.OwnerUserID = p.User.ID
-					filter.IncludeOrgWide = true
-				}
-				visibleNodes, err := h.Compute.ListNodes(ctx, filter)
-				if err != nil {
-					return nil, httpx.MapErr(err)
-				}
-				allowedSlugs := make(map[string]struct{}, len(visibleNodes))
-				for _, n := range visibleNodes {
-					allowedSlugs[strings.ToLower(strings.TrimSpace(n.Slug))] = struct{}{}
-				}
-				filtered := make([]drivers.RuntimeInfo, 0, len(runtimes))
-				for _, rt := range runtimes {
-					if rt.Locality == drivers.LocalityRemoteNode || rt.NodeSlug != "" {
-						if _, ok := allowedSlugs[strings.ToLower(strings.TrimSpace(rt.NodeSlug))]; !ok {
-							continue
-						}
-					}
-					filtered = append(filtered, rt)
-				}
-				runtimes = filtered
+				filtered = append(filtered, rt)
 			}
+			runtimes = filtered
 		}
 
 		if runtimes == nil {
@@ -323,7 +303,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		}
 		filter := compute.ListNodesFilter{OrgID: httpx.CurrentOrgID(ctx)}
 		if h.Auth != nil {
-			if p, ok := auth.PrincipalFromContext(ctx); ok && p.User.Role != auth.RoleOwner && p.User.Role != auth.RoleAdmin {
+			if p, ok := auth.PrincipalFromContext(ctx); ok && !httpx.IsAdminRole(p.User.Role) {
 				filter.OwnerUserID = p.User.ID
 				filter.IncludeOrgWide = true
 			}
@@ -346,7 +326,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Fabric"},
 	}, func(ctx context.Context, in *HeartbeatComputeNodeBodyInput) (*ComputeNodeOutput, error) {
 		if h.Compute == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "compute node service unavailable")
+			return nil, httpx.ErrServiceUnavailable("compute node service")
 		}
 
 		meta := httpx.MetaFromContext(ctx)
@@ -396,7 +376,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, in *EnrollComputeNodeBodyInput) (*EnrollComputeNodeOutput, error) {
 		if h.Compute == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "compute node service unavailable")
+			return nil, httpx.ErrServiceUnavailable("compute node service")
 		}
 
 		orgID := httpx.CurrentOrgID(ctx)
@@ -478,7 +458,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Fabric"},
 	}, func(ctx context.Context, in *SpaceSlugPathInput) (*httpx.DeletedOutput, error) {
 		if h.Compute == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "compute node service unavailable")
+			return nil, httpx.ErrServiceUnavailable("compute node service")
 		}
 		orgID := httpx.CurrentOrgID(ctx)
 		actorUserID := httpx.CurrentUserID(ctx)

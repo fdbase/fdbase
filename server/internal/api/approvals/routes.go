@@ -196,14 +196,8 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Summary:     "List unified 0-memory HITL approval requests",
 		Tags:        []string{"Approvals"},
 	}, func(ctx context.Context, in *ListApprovalsInput) (*ListApprovalsOutput, error) {
-		canDecide := true
+		canDecide := httpx.IsAdminOrOwner(ctx, h.Auth)
 		callerID := httpx.CurrentUserID(ctx)
-		if h.Auth != nil {
-			canDecide = false
-			if p, ok := auth.PrincipalFromContext(ctx); ok && (p.User.Role == auth.RoleOwner || p.User.Role == auth.RoleAdmin) {
-				canDecide = true
-			}
-		}
 		if h.Approvals == nil {
 			out := &ListApprovalsOutput{}
 			out.Body.Items = []approvals.ApprovalRequest{}
@@ -211,11 +205,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			return out, nil
 		}
 		if slug := strings.TrimSpace(in.SpaceSlug); slug != "" && h.Auth != nil && h.Store != nil {
-			sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), slug)
-			if err != nil {
-				return nil, httpx.MapErr(err)
-			}
-			if err := httpx.CheckSpacePermission(ctx, h.Auth, sp.ID, auth.PermRead); err != nil {
+			if _, err := httpx.CheckSpaceSlugPermission(ctx, h.Auth, h.Store, slug, auth.PermRead); err != nil {
 				return nil, err
 			}
 		}
@@ -268,11 +258,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			return out, nil
 		}
 		if slug := strings.TrimSpace(in.SpaceSlug); slug != "" && h.Auth != nil && h.Store != nil {
-			sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), slug)
-			if err != nil {
-				return nil, httpx.MapErr(err)
-			}
-			if err := httpx.CheckSpacePermission(ctx, h.Auth, sp.ID, auth.PermRead); err != nil {
+			if _, err := httpx.CheckSpaceSlugPermission(ctx, h.Auth, h.Store, slug, auth.PermRead); err != nil {
 				return nil, err
 			}
 		}
@@ -322,14 +308,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 	}, func(ctx context.Context, _ *struct{}) (*ApprovalInboxSummaryOutput, error) {
 		out := &ApprovalInboxSummaryOutput{}
 		out.Body.StagedBatches = []StagedBatchInboxItem{}
-		canDecide := true
-		if h.Auth != nil {
-			canDecide = false
-			if p, ok := auth.PrincipalFromContext(ctx); ok && (p.User.Role == auth.RoleOwner || p.User.Role == auth.RoleAdmin) {
-				canDecide = true
-			}
-		}
-		out.Body.CanDecide = canDecide
+		out.Body.CanDecide = httpx.IsAdminOrOwner(ctx, h.Auth)
 		orgID := httpx.CurrentOrgID(ctx)
 		if h.Approvals != nil {
 			restrictSpaces, allowedSpaceIDs, err := h.resolveSpaceAccessFilter(ctx)
@@ -376,15 +355,8 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
-		if h.Auth != nil {
-			if req.OrgID != "" && req.OrgID != httpx.CurrentOrgID(ctx) {
-				return nil, httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "approval not found")
-			}
-			if req.SpaceID != "" {
-				if err := httpx.CheckSpacePermission(ctx, h.Auth, req.SpaceID, auth.PermRead); err != nil {
-					return nil, err
-				}
-			}
+		if err := h.verifyApprovalReadAccess(ctx, req); err != nil {
+			return nil, err
 		}
 		events, err := h.Approvals.GetTimeline(ctx, req.OrgID, req.ID)
 		if err != nil {
@@ -406,21 +378,14 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Approvals"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*ApprovalOutput, error) {
 		if h.Approvals == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "approvals service unavailable")
+			return nil, httpx.ErrServiceUnavailable("approvals service")
 		}
 		req, err := h.Approvals.Get(ctx, in.ID)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
-		if h.Auth != nil {
-			if req.OrgID != "" && req.OrgID != httpx.CurrentOrgID(ctx) {
-				return nil, httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "approval not found")
-			}
-			if req.SpaceID != "" {
-				if err := httpx.CheckSpacePermission(ctx, h.Auth, req.SpaceID, auth.PermRead); err != nil {
-					return nil, err
-				}
-			}
+		if err := h.verifyApprovalReadAccess(ctx, req); err != nil {
+			return nil, err
 		}
 		return &ApprovalOutput{Body: req}, nil
 	})
@@ -434,7 +399,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		DefaultStatus: http.StatusAccepted,
 	}, func(ctx context.Context, in *CreateApprovalInput) (*CreateApprovalOutput, error) {
 		if h.Approvals == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "approvals service requires PostgreSQL backend")
+			return nil, httpx.ErrDatabaseRequired("approvals service")
 		}
 		kind := strings.TrimSpace(in.Body.Kind)
 		if !approvals.IsValidKind(kind) {
@@ -519,7 +484,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Approvals"},
 	}, func(ctx context.Context, in *DecideApprovalInput) (*DecideApprovalOutput, error) {
 		if h.Approvals == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "approvals service requires PostgreSQL backend")
+			return nil, httpx.ErrDatabaseRequired("approvals service")
 		}
 		p, err := httpx.RequireAdminOrOwner(ctx, h.Auth)
 		if err != nil {
@@ -565,7 +530,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Approvals"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*DecideApprovalOutput, error) {
 		if h.Approvals == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "approvals service requires PostgreSQL backend")
+			return nil, httpx.ErrDatabaseRequired("approvals service")
 		}
 		existing, err := h.Approvals.Get(ctx, in.ID)
 		if err != nil {
@@ -579,9 +544,8 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			if existing.OrgID != "" && existing.OrgID != p.Org.ID {
 				return nil, httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "approval not found")
 			}
-			isAdmin := p.User.Role == auth.RoleOwner || p.User.Role == auth.RoleAdmin
 			isRequester := existing.RequestedBy != "" && existing.RequestedBy == p.User.ID
-			if !isAdmin && !isRequester {
+			if !httpx.IsAdminRole(p.User.Role) && !isRequester {
 				return nil, httpx.NewCodedError(http.StatusForbidden, "FORBIDDEN", "only the requester or an admin/owner may cancel this approval")
 			}
 		}
@@ -605,7 +569,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Approvals"},
 	}, func(ctx context.Context, in *BatchDecideApprovalsInput) (*BatchDecideApprovalsOutput, error) {
 		if h.Approvals == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "approvals service requires PostgreSQL backend")
+			return nil, httpx.ErrDatabaseRequired("approvals service")
 		}
 		p, err := httpx.RequireAdminOrOwner(ctx, h.Auth)
 		if err != nil {
@@ -641,10 +605,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Summary:     "Aggregate boss ROI / Business Impact metrics from partitioned audit_logs",
 		Tags:        []string{"Approvals"},
 	}, func(ctx context.Context, in *ImpactSummaryInput) (*ImpactSummaryOutput, error) {
-		days := in.Days
-		if days <= 0 {
-			days = 7
-		}
+		days := httpx.DefaultDays(in.Days, 7)
 		out := &ImpactSummaryOutput{}
 		if h.Approvals == nil {
 			out.Body.OrgID = httpx.CurrentOrgID(ctx)
@@ -676,12 +637,25 @@ func (h *Handler) RegisterHuma(api huma.API) {
 	})
 }
 
+func (h *Handler) verifyApprovalReadAccess(ctx context.Context, req approvals.ApprovalRequest) error {
+	if h.Auth == nil {
+		return nil
+	}
+	if req.OrgID != "" && req.OrgID != httpx.CurrentOrgID(ctx) {
+		return httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "approval not found")
+	}
+	if req.SpaceID != "" {
+		return httpx.CheckSpacePermission(ctx, h.Auth, req.SpaceID, auth.PermRead)
+	}
+	return nil
+}
+
 func (h *Handler) resolveSpaceAccessFilter(ctx context.Context) (bool, []string, error) {
 	if h.Auth == nil || h.Store == nil {
 		return false, nil, nil
 	}
 	p, ok := auth.PrincipalFromContext(ctx)
-	if !ok || p.User.Role == auth.RoleOwner || p.User.Role == auth.RoleAdmin {
+	if !ok || httpx.IsAdminRole(p.User.Role) {
 		return false, nil, nil
 	}
 	accessible, err := httpx.ListAccessibleSpaces(ctx, h.Auth, h.Store, auth.PermRead)

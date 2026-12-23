@@ -49,21 +49,34 @@ func (s *PostgresStore) RegisterSpaceInUseGuard(name string, guard SpaceInUseGua
 	s.extMu.Lock()
 	s.nextHookID++
 	id := s.nextHookID
-	s.spaceInUseGuards = append(s.spaceInUseGuards, spaceInUseGuardEntry{
+	var cur []spaceInUseGuardEntry
+	if p := s.spaceInUseGuards.Load(); p != nil {
+		cur = *p
+	}
+	next := make([]spaceInUseGuardEntry, len(cur)+1)
+	copy(next, cur)
+	next[len(cur)] = spaceInUseGuardEntry{
 		id:   id,
 		name: trimmed,
 		fn:   guard,
-	})
+	}
+	s.spaceInUseGuards.Store(&next)
 	s.extMu.Unlock()
 
 	var once sync.Once
 	return func() {
 		once.Do(func() {
 			s.extMu.Lock()
-			for i, e := range s.spaceInUseGuards {
-				if e.id == id {
-					s.spaceInUseGuards = append(s.spaceInUseGuards[:i], s.spaceInUseGuards[i+1:]...)
-					break
+			if p := s.spaceInUseGuards.Load(); p != nil {
+				cur := *p
+				for i, e := range cur {
+					if e.id == id {
+						next := make([]spaceInUseGuardEntry, 0, len(cur)-1)
+						next = append(next, cur[:i]...)
+						next = append(next, cur[i+1:]...)
+						s.spaceInUseGuards.Store(&next)
+						break
+					}
 				}
 			}
 			s.extMu.Unlock()
@@ -77,12 +90,11 @@ func (s *PostgresStore) RegisteredSpaceInUseGuards() []string {
 	if s == nil {
 		return nil
 	}
-	s.extMu.RLock()
-	out := make([]string, len(s.spaceInUseGuards))
-	for i, e := range s.spaceInUseGuards {
+	guards := s.activeSpaceInUseGuards()
+	out := make([]string, len(guards))
+	for i, e := range guards {
 		out[i] = e.name
 	}
-	s.extMu.RUnlock()
 	return out
 }
 
@@ -98,21 +110,34 @@ func (s *PostgresStore) RegisterSpaceDeleteHook(name string, hook SpaceDeleteHoo
 	s.extMu.Lock()
 	s.nextHookID++
 	id := s.nextHookID
-	s.spaceDeleteHooks = append(s.spaceDeleteHooks, spaceDeleteHookEntry{
+	var cur []spaceDeleteHookEntry
+	if p := s.spaceDeleteHooks.Load(); p != nil {
+		cur = *p
+	}
+	next := make([]spaceDeleteHookEntry, len(cur)+1)
+	copy(next, cur)
+	next[len(cur)] = spaceDeleteHookEntry{
 		id:   id,
 		name: trimmed,
 		fn:   hook,
-	})
+	}
+	s.spaceDeleteHooks.Store(&next)
 	s.extMu.Unlock()
 
 	var once sync.Once
 	return func() {
 		once.Do(func() {
 			s.extMu.Lock()
-			for i, e := range s.spaceDeleteHooks {
-				if e.id == id {
-					s.spaceDeleteHooks = append(s.spaceDeleteHooks[:i], s.spaceDeleteHooks[i+1:]...)
-					break
+			if p := s.spaceDeleteHooks.Load(); p != nil {
+				cur := *p
+				for i, e := range cur {
+					if e.id == id {
+						next := make([]spaceDeleteHookEntry, 0, len(cur)-1)
+						next = append(next, cur[:i]...)
+						next = append(next, cur[i+1:]...)
+						s.spaceDeleteHooks.Store(&next)
+						break
+					}
 				}
 			}
 			s.extMu.Unlock()
@@ -126,12 +151,11 @@ func (s *PostgresStore) RegisteredSpaceDeleteHooks() []string {
 	if s == nil {
 		return nil
 	}
-	s.extMu.RLock()
-	out := make([]string, len(s.spaceDeleteHooks))
-	for i, e := range s.spaceDeleteHooks {
+	hooks := s.activeSpaceDeleteHooks()
+	out := make([]string, len(hooks))
+	for i, e := range hooks {
 		out[i] = e.name
 	}
-	s.extMu.RUnlock()
 	return out
 }
 
@@ -139,22 +163,22 @@ func (s *PostgresStore) activeSpaceInUseGuards() []spaceInUseGuardEntry {
 	if s == nil {
 		return nil
 	}
-	s.extMu.RLock()
-	out := make([]spaceInUseGuardEntry, len(s.spaceInUseGuards))
-	copy(out, s.spaceInUseGuards)
-	s.extMu.RUnlock()
-	return out
+	p := s.spaceInUseGuards.Load()
+	if p == nil {
+		return nil
+	}
+	return *p
 }
 
 func (s *PostgresStore) activeSpaceDeleteHooks() []spaceDeleteHookEntry {
 	if s == nil {
 		return nil
 	}
-	s.extMu.RLock()
-	out := make([]spaceDeleteHookEntry, len(s.spaceDeleteHooks))
-	copy(out, s.spaceDeleteHooks)
-	s.extMu.RUnlock()
-	return out
+	p := s.spaceDeleteHooks.Load()
+	if p == nil {
+		return nil
+	}
+	return *p
 }
 
 // SpaceDetail extends Space with space-level governance policy fields.

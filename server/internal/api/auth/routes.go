@@ -415,7 +415,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, in *SetupBootstrapInput) (*SetupBootstrapOutput, error) {
 		if h.Auth == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "auth service requires PostgreSQL backend")
+			return nil, httpx.ErrDatabaseRequired("auth service")
 		}
 		meta := httpx.MetaFromContext(ctx)
 		if allowed, retryAfter := h.Auth.RateLimiter().AllowIP(meta.ClientIP); !allowed {
@@ -527,7 +527,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Auth"},
 	}, func(ctx context.Context, in *LoginInput) (*LoginOutput, error) {
 		if h.Auth == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "auth service requires PostgreSQL backend")
+			return nil, httpx.ErrDatabaseRequired("auth service")
 		}
 		meta := httpx.MetaFromContext(ctx)
 		res, err := h.Auth.LoginWithUserAgent(ctx, in.Body.Username, in.Body.Password, meta.ClientIP, meta.UserAgent)
@@ -693,7 +693,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 
 	listAPITokensHandler := func(ctx context.Context, _ *struct{}) (*ListAPITokensOutput, error) {
 		if h.Auth == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "auth service unavailable")
+			return nil, httpx.ErrServiceUnavailable("auth service")
 		}
 		p, ok := coreauth.PrincipalFromContext(ctx)
 		if !ok {
@@ -756,7 +756,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 
 	createAPITokenHandler := func(ctx context.Context, in *CreateAPITokenInput) (*CreateAPITokenOutput, error) {
 		if h.Auth == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "auth service unavailable")
+			return nil, httpx.ErrServiceUnavailable("auth service")
 		}
 		p, err := httpx.RequireSessionCookie(ctx, h.Auth)
 		if err != nil {
@@ -807,7 +807,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 
 	rotateAPITokenHandler := func(ctx context.Context, in *RotateAPITokenInput) (*CreateAPITokenOutput, error) {
 		if h.Auth == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "auth service unavailable")
+			return nil, httpx.ErrServiceUnavailable("auth service")
 		}
 		p, err := httpx.RequireSessionCookie(ctx, h.Auth)
 		if err != nil {
@@ -855,7 +855,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 
 	revokeAPITokenHandler := func(ctx context.Context, in *httpx.IDPathInput) (*httpx.DeletedOutput, error) {
 		if h.Auth == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "auth service unavailable")
+			return nil, httpx.ErrServiceUnavailable("auth service")
 		}
 		p, ok := coreauth.PrincipalFromContext(ctx)
 		if !ok {
@@ -902,7 +902,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Users"},
 	}, func(ctx context.Context, _ *struct{}) (*ListUsersOutput, error) {
 		if h.Auth == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "auth service unavailable")
+			return nil, httpx.ErrServiceUnavailable("auth service")
 		}
 		p, err := httpx.RequireAdminOrOwner(ctx, h.Auth)
 		if err != nil {
@@ -929,7 +929,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, in *CreateUserInput) (*UserOutput, error) {
 		if h.Auth == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "auth service unavailable")
+			return nil, httpx.ErrServiceUnavailable("auth service")
 		}
 		if _, err := httpx.RequireSessionCookie(ctx, h.Auth); err != nil {
 			return nil, err
@@ -966,7 +966,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Users"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*DisableUserOutput, error) {
 		if h.Auth == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "auth service unavailable")
+			return nil, httpx.ErrServiceUnavailable("auth service")
 		}
 		if _, err := httpx.RequireSessionCookie(ctx, h.Auth); err != nil {
 			return nil, err
@@ -1011,7 +1011,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Spaces"},
 	}, func(ctx context.Context, in *SpaceSlugPathInput) (*ListSpaceGrantsOutput, error) {
 		if h.Auth == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "auth service unavailable")
+			return nil, httpx.ErrServiceUnavailable("auth service")
 		}
 		sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), in.Slug)
 		if err != nil {
@@ -1042,7 +1042,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Spaces"},
 	}, func(ctx context.Context, in *UpsertSpaceGrantInput) (*SpaceGrantOutput, error) {
 		if h.Auth == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "auth service unavailable")
+			return nil, httpx.ErrServiceUnavailable("auth service")
 		}
 		p, ok := coreauth.PrincipalFromContext(ctx)
 		if !ok {
@@ -1088,7 +1088,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Spaces"},
 	}, func(ctx context.Context, in *DeleteSpaceGrantInput) (*httpx.DeletedOutput, error) {
 		if h.Auth == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "auth service unavailable")
+			return nil, httpx.ErrServiceUnavailable("auth service")
 		}
 		p, ok := coreauth.PrincipalFromContext(ctx)
 		if !ok {
@@ -1180,7 +1180,7 @@ func (h *Handler) registerOIDCRoutes(api huma.API) {
 			return nil, err
 		}
 		if h.OIDC == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "oidc service requires PostgreSQL backend")
+			return nil, httpx.ErrDatabaseRequired("oidc service")
 		}
 		p, err := h.OIDC.UpsertProvider(ctx, coreauth.UpsertOIDCProviderInput{
 			OrgID:             httpx.CurrentOrgID(ctx),
@@ -1231,7 +1231,7 @@ func (h *Handler) registerOIDCRoutes(api huma.API) {
 			return nil, err
 		}
 		if h.OIDC == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "oidc service requires PostgreSQL backend")
+			return nil, httpx.ErrDatabaseRequired("oidc service")
 		}
 		res := h.OIDC.TestDiscovery(ctx, in.Body.IssuerURL)
 		return &TestOIDCProviderOutput{Body: res}, nil
@@ -1268,7 +1268,7 @@ func (h *Handler) registerOIDCRoutes(api huma.API) {
 			return nil, err
 		}
 		if h.OIDC == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "oidc service requires PostgreSQL backend")
+			return nil, httpx.ErrDatabaseRequired("oidc service")
 		}
 		if err := h.OIDC.DeleteProvider(ctx, p.Org.ID, in.Slug); err != nil {
 			return nil, httpx.MapErr(err)

@@ -265,13 +265,69 @@ func (r *PeerRegistry) Snapshot() []PeerInfo {
 	return items
 }
 
+type replayExpiryItem struct {
+	key string
+	exp time.Time
+}
+
 type clusterReplayCache struct {
 	mu      sync.Mutex
 	entries map[string]time.Time
+	heap    []replayExpiryItem
 }
 
-var defaultReplayCache = &clusterReplayCache{
-	entries: make(map[string]time.Time),
+var (
+	defaultReplayCache = &clusterReplayCache{
+		entries: make(map[string]time.Time),
+	}
+	emptyBodySHA256Bytes = sha256.Sum256(nil)
+	haScratchPool        = sync.Pool{
+		New: func() any {
+			b := make([]byte, 0, 512)
+			return &b
+		},
+	}
+)
+
+func (c *clusterReplayCache) pushMin(item replayExpiryItem) {
+	c.heap = append(c.heap, item)
+	i := len(c.heap) - 1
+	for i > 0 {
+		parent := (i - 1) / 2
+		if !c.heap[i].exp.Before(c.heap[parent].exp) {
+			break
+		}
+		c.heap[i], c.heap[parent] = c.heap[parent], c.heap[i]
+		i = parent
+	}
+}
+
+func (c *clusterReplayCache) popMin() replayExpiryItem {
+	last := len(c.heap) - 1
+	minItem := c.heap[0]
+	if last > 0 {
+		c.heap[0] = c.heap[last]
+	}
+	c.heap[last] = replayExpiryItem{}
+	c.heap = c.heap[:last]
+	n := len(c.heap)
+	i := 0
+	for {
+		left := 2*i + 1
+		if left >= n {
+			break
+		}
+		smallest := left
+		if right := left + 1; right < n && c.heap[right].exp.Before(c.heap[left].exp) {
+			smallest = right
+		}
+		if !c.heap[smallest].exp.Before(c.heap[i].exp) {
+			break
+		}
+		c.heap[i], c.heap[smallest] = c.heap[smallest], c.heap[i]
+		i = smallest
+	}
+	return minItem
 }
 
 func (c *clusterReplayCache) checkAndRecord(key string, now time.Time, ttl time.Duration) bool {
@@ -280,20 +336,30 @@ func (c *clusterReplayCache) checkAndRecord(key string, now time.Time, ttl time.
 	if c.entries == nil {
 		c.entries = make(map[string]time.Time)
 	}
-	if exp, exists := c.entries[key]; exists && !now.After(exp) {
-		return false
+	// Evict only genuinely expired entries from the expiry min-heap (O(1) when none expired).
+	for len(c.heap) > 0 && now.After(c.heap[0].exp) {
+		item := c.popMin()
+		if curExp, ok := c.entries[item.key]; ok && curExp.Equal(item.exp) {
+			delete(c.entries, item.key)
+		}
 	}
-	if len(c.entries) >= 1024 {
+	// Fallback sweep ONLY if entries were injected directly into the map bypassing checkAndRecord.
+	if len(c.entries) >= 1024 && len(c.entries) > len(c.heap) {
 		for k, exp := range c.entries {
 			if now.After(exp) {
 				delete(c.entries, k)
 			}
 		}
 	}
+	if exp, exists := c.entries[key]; exists && !now.After(exp) {
+		return false
+	}
 	if len(c.entries) >= maxReplayEntries {
 		return false
 	}
-	c.entries[key] = now.Add(ttl)
+	exp := now.Add(ttl)
+	c.entries[key] = exp
+	c.pushMin(replayExpiryItem{key: key, exp: exp})
 	return true
 }
 
@@ -301,7 +367,28 @@ func readAndRestoreBody(req *http.Request) ([]byte, bool) {
 	if req == nil || req.Body == nil || req.Body == http.NoBody {
 		return nil, true
 	}
-	raw, err := io.ReadAll(io.LimitReader(req.Body, MaxSignedBodyBytes+1))
+	var raw []byte
+	var err error
+	if req.ContentLength > 0 && req.ContentLength <= 64<<10 {
+		buf := make([]byte, int(req.ContentLength)+1)
+		n, rErr := io.ReadFull(req.Body, buf)
+		switch {
+		case rErr == nil:
+			// Body exceeded declared ContentLength; drain remaining up to cap.
+			rest, tailErr := io.ReadAll(io.LimitReader(req.Body, MaxSignedBodyBytes-int64(n)+1))
+			if tailErr != nil {
+				err = tailErr
+			} else {
+				raw = append(buf[:n], rest...)
+			}
+		case rErr == io.EOF || rErr == io.ErrUnexpectedEOF:
+			raw = buf[:n]
+		default:
+			err = rErr
+		}
+	} else {
+		raw, err = io.ReadAll(io.LimitReader(req.Body, MaxSignedBodyBytes+1))
+	}
 	_ = req.Body.Close()
 	if err != nil || len(raw) > MaxSignedBodyBytes {
 		return nil, false
@@ -314,12 +401,21 @@ func readAndRestoreBody(req *http.Request) ([]byte, bool) {
 	return raw, true
 }
 
+func sha256Raw(raw []byte) [sha256.Size]byte {
+	if len(raw) == 0 {
+		return emptyBodySHA256Bytes
+	}
+	return sha256.Sum256(raw)
+}
+
 func sha256Hex(raw []byte) string {
 	if len(raw) == 0 {
 		return emptyBodySHA256Hex
 	}
 	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:])
+	var hexBuf [sha256.Size * 2]byte
+	hex.Encode(hexBuf[:], sum[:])
+	return string(hexBuf[:])
 }
 
 // SignRequest attaches HMAC-SHA256 inter-node authentication headers to req,
@@ -344,7 +440,9 @@ func SignRequest(req *http.Request, nodeID, secret string, now time.Time) {
 	if _, err := rand.Read(nonceBuf[:]); err != nil {
 		return
 	}
-	nonce := hex.EncodeToString(nonceBuf[:])
+	var nonceHex [32]byte
+	hex.Encode(nonceHex[:], nonceBuf[:])
+	nonce := string(nonceHex[:])
 	bodyHash := sha256Hex(rawBody)
 
 	if now.IsZero() {
@@ -373,9 +471,9 @@ func VerifyRequest(req *http.Request, secret string, now time.Time, maxSkew time
 	nodeID := strings.TrimSpace(req.Header.Get(HeaderClusterNode))
 	tsRaw := strings.TrimSpace(req.Header.Get(HeaderClusterTimestamp))
 	nonce := strings.TrimSpace(req.Header.Get(HeaderClusterNonce))
-	gotBodyHash := strings.ToLower(strings.TrimSpace(req.Header.Get(HeaderClusterBodySHA256)))
+	gotBodyHash := strings.TrimSpace(req.Header.Get(HeaderClusterBodySHA256))
 	gotSig := strings.TrimSpace(req.Header.Get(HeaderClusterSig))
-	if nodeID == "" || tsRaw == "" || len(nonce) < 16 || len(nonce) > 128 || len(gotBodyHash) != 64 || gotSig == "" {
+	if nodeID == "" || tsRaw == "" || len(nonce) < 16 || len(nonce) > 128 || len(gotBodyHash) != 64 || len(gotSig) != 64 {
 		return "", false
 	}
 
@@ -399,17 +497,31 @@ func VerifyRequest(req *http.Request, secret string, now time.Time, maxSkew time
 		return "", false
 	}
 
+	var gotBodyHexIn [64]byte
+	copy(gotBodyHexIn[:], gotBodyHash)
+	var gotBodySum [sha256.Size]byte
+	if _, decErr := hex.Decode(gotBodySum[:], gotBodyHexIn[:]); decErr != nil {
+		return "", false
+	}
+
 	rawBody, ok := readAndRestoreBody(req)
 	if !ok {
 		return "", false
 	}
-	actualBodyHash := sha256Hex(rawBody)
-	if subtle.ConstantTimeCompare([]byte(gotBodyHash), []byte(actualBodyHash)) != 1 {
+	actualBodySum := sha256Raw(rawBody)
+	if subtle.ConstantTimeCompare(gotBodySum[:], actualBodySum[:]) != 1 {
 		return "", false
 	}
 
-	expected := computeRequestHMAC(req.Method, req.URL.Path, req.URL.RawQuery, nodeID, tsRaw, nonce, actualBodyHash, secret)
-	if !hmac.Equal([]byte(gotSig), []byte(expected)) {
+	var actualBodyHex [64]byte
+	hex.Encode(actualBodyHex[:], actualBodySum[:])
+
+	expectedRaw := computeRequestHMACBytes(req.Method, req.URL.Path, req.URL.RawQuery, nodeID, tsRaw, nonce, actualBodyHex[:], secret)
+	var expectedHex [64]byte
+	hex.Encode(expectedHex[:], expectedRaw[:])
+	var gotSigBuf [64]byte
+	copy(gotSigBuf[:], gotSig)
+	if subtle.ConstantTimeCompare(gotSigBuf[:], expectedHex[:]) != 1 {
 		return "", false
 	}
 
@@ -427,21 +539,53 @@ func VerifyRequest(req *http.Request, secret string, now time.Time, maxSkew time
 }
 
 func computeRequestHMAC(method, path, rawQuery, nodeID, ts, nonce, bodyHash, secret string) string {
+	sum := computeRequestHMACBytes(method, path, rawQuery, nodeID, ts, nonce, []byte(bodyHash), secret)
+	var hexBuf [sha256.Size * 2]byte
+	hex.Encode(hexBuf[:], sum[:])
+	return string(hexBuf[:])
+}
+
+func computeRequestHMACBytes(method, path, rawQuery, nodeID, ts, nonce string, bodyHash []byte, secret string) [sha256.Size]byte {
+	trimmedMethod := strings.TrimSpace(method)
+	needLen := len(trimmedMethod) + len(path) + len(rawQuery) + len(nodeID) + len(ts) + len(nonce) + len(bodyHash) + 6
+
+	bp := haScratchPool.Get().(*[]byte)
+	buf := *bp
+	if cap(buf) < needLen {
+		buf = make([]byte, 0, needLen)
+	} else {
+		buf = buf[:0]
+	}
+	for i := 0; i < len(trimmedMethod); i++ {
+		c := trimmedMethod[i]
+		if c >= 'a' && c <= 'z' {
+			c -= 'a' - 'A'
+		}
+		buf = append(buf, c)
+	}
+	buf = append(buf, '\n')
+	buf = append(buf, path...)
+	buf = append(buf, '\n')
+	buf = append(buf, rawQuery...)
+	buf = append(buf, '\n')
+	buf = append(buf, nodeID...)
+	buf = append(buf, '\n')
+	buf = append(buf, ts...)
+	buf = append(buf, '\n')
+	buf = append(buf, nonce...)
+	buf = append(buf, '\n')
+	buf = append(buf, bodyHash...)
+
 	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write([]byte(strings.ToUpper(strings.TrimSpace(method))))
-	mac.Write([]byte("\n"))
-	mac.Write([]byte(path))
-	mac.Write([]byte("\n"))
-	mac.Write([]byte(rawQuery))
-	mac.Write([]byte("\n"))
-	mac.Write([]byte(nodeID))
-	mac.Write([]byte("\n"))
-	mac.Write([]byte(ts))
-	mac.Write([]byte("\n"))
-	mac.Write([]byte(nonce))
-	mac.Write([]byte("\n"))
-	mac.Write([]byte(bodyHash))
-	return hex.EncodeToString(mac.Sum(nil))
+	_, _ = mac.Write(buf)
+
+	if cap(buf) <= 16<<10 {
+		*bp = buf[:0]
+		haScratchPool.Put(bp)
+	}
+	var sum [sha256.Size]byte
+	mac.Sum(sum[:0])
+	return sum
 }
 
 func normalizePeerURL(raw string) string {

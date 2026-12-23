@@ -13,7 +13,9 @@ import (
 	"os"
 	"path"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
@@ -64,6 +66,17 @@ type BlobStore interface {
 	Close() error
 }
 
+type writerOnly struct {
+	io.Writer
+}
+
+var blobCopyBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 32<<10)
+		return &b
+	},
+}
+
 // CASBlobKey builds the canonical content-addressed object key:
 //
 //	blobs/<orgSegment>/<sha256[0:2]>/<sha256>
@@ -72,18 +85,48 @@ func CASBlobKey(orgID, sha256Hex string) string {
 	if orgSeg == "" {
 		orgSeg = "global"
 	}
-	orgSeg = strings.Map(func(r rune) rune {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
-			return r
-		}
-		return '_'
-	}, orgSeg)
-
-	digest := strings.ToLower(strings.TrimSpace(sha256Hex))
-	if len(digest) >= 2 {
-		return "blobs/" + orgSeg + "/" + digest[:2] + "/" + digest
+	digestRaw := strings.TrimSpace(sha256Hex)
+	extra := 0
+	if len(digestRaw) >= 2 {
+		extra = 3
 	}
-	return "blobs/" + orgSeg + "/" + digest
+	var stack [256]byte
+	needLen := len("blobs/") + len(orgSeg) + 1 + extra + len(digestRaw)
+	var buf []byte
+	if needLen <= len(stack) {
+		buf = stack[:0]
+	} else {
+		buf = make([]byte, 0, needLen)
+	}
+	buf = append(buf, "blobs/"...)
+	for i := 0; i < len(orgSeg); i++ {
+		c := orgSeg[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+			buf = append(buf, c)
+		} else if c < 0x80 {
+			buf = append(buf, '_')
+		} else {
+			// Non-ASCII rune: map whole rune to single '_' preserving strings.Map semantics.
+			_, size := utf8.DecodeRuneInString(orgSeg[i:])
+			buf = append(buf, '_')
+			i += size - 1
+		}
+	}
+	buf = append(buf, '/')
+	if len(digestRaw) >= 2 {
+		buf = append(buf, lowerASCIIByte(digestRaw[0]), lowerASCIIByte(digestRaw[1]), '/')
+	}
+	for i := 0; i < len(digestRaw); i++ {
+		buf = append(buf, lowerASCIIByte(digestRaw[i]))
+	}
+	return string(buf)
+}
+
+func lowerASCIIByte(c byte) byte {
+	if c >= 'A' && c <= 'Z' {
+		return c + ('a' - 'A')
+	}
+	return c
 }
 
 // ============================================================================
@@ -151,18 +194,20 @@ func (cr *ctxReader) Read(p []byte) (int, error) {
 }
 
 func rejectSymlinkInRoot(root *os.Root, clean string) error {
-	parts := strings.Split(clean, "/")
-	cur := ""
-	for _, seg := range parts {
-		if seg == "" || seg == "." {
+	for i := 0; i < len(clean); {
+		slash := strings.IndexByte(clean[i:], '/')
+		var prefix string
+		if slash < 0 {
+			prefix = clean
+			i = len(clean)
+		} else {
+			prefix = clean[:i+slash]
+			i += slash + 1
+		}
+		if prefix == "" || prefix == "." {
 			continue
 		}
-		if cur == "" {
-			cur = seg
-		} else {
-			cur = cur + "/" + seg
-		}
-		info, err := root.Lstat(cur)
+		info, err := root.Lstat(prefix)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
 				return nil
@@ -170,7 +215,7 @@ func rejectSymlinkInRoot(root *os.Root, clean string) error {
 			return err
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("%w: symlink rejected at %s", ErrInvalidPath, cur)
+			return fmt.Errorf("%w: symlink rejected at %s", ErrInvalidPath, prefix)
 		}
 	}
 	return nil
@@ -205,7 +250,9 @@ func (s *LocalCASBlobStore) Put(ctx context.Context, key string, r io.Reader, _ 
 	if _, err := rand.Read(rnd[:]); err != nil {
 		return BlobInfo{}, fmt.Errorf("blobstore: temp name: %w", err)
 	}
-	tmpName := ".fdbase-tmp-" + hex.EncodeToString(rnd[:])
+	var rndHex [16]byte
+	hex.Encode(rndHex[:], rnd[:])
+	tmpName := ".fdbase-tmp-" + string(rndHex[:])
 	if parent != "." && parent != "" {
 		tmpName = parent + "/" + tmpName
 	}
@@ -223,7 +270,9 @@ func (s *LocalCASBlobStore) Put(ctx context.Context, key string, r io.Reader, _ 
 		return BlobInfo{}, err
 	}
 
-	written, err := io.Copy(f, &ctxReader{ctx: ctx, r: r})
+	bufPtr := blobCopyBufPool.Get().(*[]byte)
+	written, err := io.CopyBuffer(writerOnly{f}, &ctxReader{ctx: ctx, r: r}, *bufPtr)
+	blobCopyBufPool.Put(bufPtr)
 	if err != nil {
 		cleanup()
 		return BlobInfo{}, err
