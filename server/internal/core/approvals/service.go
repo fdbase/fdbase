@@ -928,7 +928,11 @@ func (s *Service) GetTimeline(ctx context.Context, orgID, approvalID string) ([]
 			COALESCE(NULLIF(u.display_name, ''), u.username, '') AS actor_name,
 			l.detail, l.created_at
 		FROM audit_logs l
-		LEFT JOIN users u ON l.actor_type = 'user' AND l.actor_id ~ '^[0-9a-fA-F-]{36}$' AND u.id = l.actor_id::uuid
+		LEFT JOIN users u ON u.id = CASE
+			WHEN l.actor_type = 'user' AND l.actor_id ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+			THEN l.actor_id::uuid
+			ELSE NULL
+		END
 		WHERE l.org_id = $1::uuid
 		  AND l.target_id = $2
 		  AND (l.target_type = 'approval_request' OR l.action LIKE 'approval.%')

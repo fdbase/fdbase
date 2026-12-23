@@ -636,7 +636,7 @@ func parseEnvPaste(raw string) (PasteParseResult, bool) {
 			continue
 		}
 		key := strings.ToUpper(strings.TrimSpace(m[1]))
-		val := unquoteSimple(strings.TrimSpace(m[2]))
+		val := unquoteSimple(stripInlineComment(strings.TrimSpace(m[2])))
 		if val == "" {
 			continue
 		}

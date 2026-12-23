@@ -903,7 +903,7 @@ func (s *DualLedgerService) ListAuditEvents(ctx context.Context, filter AuditEve
 			l.created_at
 		FROM audit_logs l
 		LEFT JOIN spaces sp ON sp.id = l.space_id
-		LEFT JOIN users u ON l.actor_type = 'user' AND l.actor_id ~ '^[0-9a-fA-F-]{36}$' AND u.id = l.actor_id::uuid
+		LEFT JOIN users u ON l.actor_type = 'user' AND l.actor_id = u.id::text
 		WHERE %s
 		ORDER BY l.created_at DESC, l.id DESC
 		LIMIT $%d OFFSET $%d
