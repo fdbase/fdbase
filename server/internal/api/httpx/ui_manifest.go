@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 
@@ -52,12 +53,66 @@ type UIManifestPayload struct {
 
 // UIManifestOptions carries host runtime state for computing a dynamic, RBAC-filtered UIManifestPayload.
 type UIManifestOptions struct {
-	Profile         string
-	Container       *extruntime.Container
-	ExtRegistry     *registry.Registry
-	HasPGVector     bool
-	RefineryEnabled bool
-	Principal       extsdk.Principal
+	Profile             string
+	Container           *extruntime.Container
+	ExtRegistry         *registry.Registry
+	HasPGVector         bool
+	RefineryEnabled     bool
+	Principal           extsdk.Principal
+	AllowedEntryOrigins []string
+}
+
+// ValidateUIEntryURL validates L2/L3 plugin iframe entry_url values against a strict allowlist:
+// same-origin relative paths under /apps/ or /api/v1/ext/, or explicitly allowlisted HTTPS origins.
+// Rejects javascript:, data:, blob:, vbscript:, file:, protocol-relative //, path traversal, and arbitrary origins.
+func ValidateUIEntryURL(raw string, allowedOrigins ...string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed != raw {
+		return "", false
+	}
+	for i := 0; i < len(trimmed); i++ {
+		if trimmed[i] <= 0x20 || trimmed[i] == 0x7f || trimmed[i] == '\\' {
+			return "", false
+		}
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.Contains(lower, "%2e") || strings.Contains(lower, "%5c") || strings.Contains(lower, "%00") {
+		return "", false
+	}
+	if strings.HasPrefix(trimmed, "/") {
+		if strings.HasPrefix(trimmed, "//") {
+			return "", false
+		}
+		parsed, err := url.Parse(trimmed)
+		if err != nil || parsed.Scheme != "" || parsed.Host != "" {
+			return "", false
+		}
+		if !strings.HasPrefix(parsed.Path, "/apps/") && !strings.HasPrefix(parsed.Path, "/api/v1/ext/") {
+			return "", false
+		}
+		for _, seg := range strings.Split(parsed.Path, "/") {
+			if seg == ".." || seg == "." {
+				return "", false
+			}
+		}
+		return trimmed, true
+	}
+
+	parsed, err := url.Parse(trimmed)
+	if err != nil || !strings.EqualFold(parsed.Scheme, "https") || parsed.User != nil || parsed.Host == "" {
+		return "", false
+	}
+	candidateOrigin := "https://" + strings.ToLower(parsed.Host)
+	for _, ao := range allowedOrigins {
+		au, aErr := url.Parse(strings.TrimSpace(ao))
+		if aErr != nil || !strings.EqualFold(au.Scheme, "https") || au.User != nil || au.Host == "" {
+			continue
+		}
+		if "https://"+strings.ToLower(au.Host) == candidateOrigin {
+			return trimmed, true
+		}
+	}
+	return "", false
 }
 
 // BuildUIManifest assembles the live UI slot & capability manifest with a deterministic SHA-256 ETag.
@@ -140,6 +195,15 @@ func BuildUIManifest(ctx context.Context, opts UIManifestOptions) UIManifestPayl
 		sort.Strings(slotKeys)
 		for _, k := range slotKeys {
 			for _, c := range rtManifest.Slots[k] {
+				entryURL := ""
+				if strings.TrimSpace(c.Entry) != "" {
+					safeEntry, ok := ValidateUIEntryURL(c.Entry, opts.AllowedEntryOrigins...)
+					if !ok {
+						// Drop unsafe entry_url slots completely so untrusted schemes/origins never reach the Web Shell.
+						continue
+					}
+					entryURL = safeEntry
+				}
 				item := UIManifestSlotContribution{
 					ID:        c.ID,
 					Slot:      c.Slot,
@@ -148,7 +212,7 @@ func BuildUIManifest(ctx context.Context, opts UIManifestOptions) UIManifestPayl
 					TitleZH:   c.Title["zh-CN"],
 					Icon:      c.Icon,
 					Order:     c.Order,
-					EntryURL:  c.Entry,
+					EntryURL:  entryURL,
 					Meta:      c.Props,
 				}
 				if item.Title == "" {

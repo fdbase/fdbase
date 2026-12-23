@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -77,7 +79,10 @@ func NewManager(ctx context.Context, cfg Config) (*Manager, error) {
 		minMax = DefaultMinMaxConns
 	}
 
-	pooledCfg, err := parsePoolConfig(pooledDSN, minMax)
+	directDSN := strings.TrimSpace(cfg.DirectURL)
+	split := directDSN != "" && directDSN != pooledDSN
+
+	pooledCfg, err := parsePoolConfig(pooledDSN, minMax, split)
 	if err != nil {
 		return nil, fmt.Errorf("db: parse pooled dsn: %w", err)
 	}
@@ -86,8 +91,7 @@ func NewManager(ctx context.Context, cfg Config) (*Manager, error) {
 		return nil, fmt.Errorf("db: create pooled pool: %w", err)
 	}
 
-	directDSN := strings.TrimSpace(cfg.DirectURL)
-	if directDSN == "" || directDSN == pooledDSN {
+	if !split {
 		return &Manager{
 			pooled: pooled,
 			direct: pooled,
@@ -95,7 +99,7 @@ func NewManager(ctx context.Context, cfg Config) (*Manager, error) {
 		}, nil
 	}
 
-	directCfg, err := parsePoolConfig(directDSN, minMax)
+	directCfg, err := parsePoolConfig(directDSN, minMax, false)
 	if err != nil {
 		pooled.Close()
 		return nil, fmt.Errorf("db: parse direct dsn: %w", err)
@@ -193,10 +197,16 @@ func (m *Manager) Close() {
 	})
 }
 
-func parsePoolConfig(dsn string, minMaxConns int32) (*pgxpool.Config, error) {
+func parsePoolConfig(dsn string, minMaxConns int32, pgbouncerSafe bool) (*pgxpool.Config, error) {
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		return nil, err
+	}
+	if pgbouncerSafe && !hasExplicitQueryExecMode(dsn) {
+		// PgBouncer transaction pooling (pool_mode=transaction) breaks server-side named
+		// prepared statements (stmtcache_* -> SQLSTATE 42P05/26000). Use CacheDescribe
+		// (unnamed prepared statements with client-side describe cache) by default.
+		cfg.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeCacheDescribe
 	}
 	if cfg.MaxConns < minMaxConns {
 		cfg.MaxConns = minMaxConns
@@ -205,6 +215,27 @@ func parsePoolConfig(dsn string, minMaxConns int32) (*pgxpool.Config, error) {
 		cfg.HealthCheckPeriod = 30 * time.Second
 	}
 	return cfg, nil
+}
+
+func hasExplicitQueryExecMode(dsn string) bool {
+	trimmed := strings.TrimSpace(dsn)
+	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(lower, "postgres://") || strings.HasPrefix(lower, "postgresql://") {
+		if u, err := url.Parse(trimmed); err == nil {
+			for k := range u.Query() {
+				if strings.EqualFold(strings.TrimSpace(k), "default_query_exec_mode") {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	for _, field := range strings.Fields(lower) {
+		if strings.HasPrefix(field, "default_query_exec_mode=") {
+			return true
+		}
+	}
+	return false
 }
 
 func firstNonEmpty(vals ...string) string {

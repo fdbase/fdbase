@@ -106,8 +106,9 @@ RUN /usr/local/bin/fdbased --init-dirs --data-dir /data \
     && mkdir -p /data/cache/updates \
     && chown -R fdbased:fdbased /data \
     && chown fdbased:fdbase-agent /data/spaces /data/sessions /data/runtime /data/runtime/sessions /data/runtime/tokens /data/shared-cache /data/skills \
-    && chmod 0750 /data/backups /data/cache /data/cache/updates /data/git /data/runtime/tokens \
-    && chmod 0775 /data/spaces /data/sessions /data/runtime/sessions
+    && chmod 0700 /data/backups /data/blobs /data/meetings /data/agents /data/refinery /data/refinery/.cache /data/cache/assets /data/cache/blobs \
+    && chmod 0750 /data/cache /data/cache/updates /data/git /data/runtime /data/runtime/tokens /data/runtime/git /data/runtime/pids /data/shared-cache /data/skills /data/brand /data/apps \
+    && chmod 0770 /data/spaces /data/sessions /data/runtime/sessions
 
 ENV FDBASE_PORT=8080 \
     FDBASE_DATA_DIR=/data \
@@ -187,8 +188,9 @@ RUN /usr/local/bin/fdbased --init-dirs --data-dir /data \
     && mkdir -p /data/cache/updates \
     && chown -R fdbased:fdbased /data \
     && chown fdbased:fdbase-agent /data/spaces /data/sessions /data/runtime /data/runtime/sessions /data/runtime/tokens /data/shared-cache /data/skills \
-    && chmod 0750 /data/backups /data/cache /data/cache/updates /data/git /data/runtime/tokens \
-    && chmod 0775 /data/spaces /data/sessions /data/runtime/sessions
+    && chmod 0700 /data/backups /data/blobs /data/meetings /data/agents /data/refinery /data/refinery/.cache /data/cache/assets /data/cache/blobs \
+    && chmod 0750 /data/cache /data/cache/updates /data/git /data/runtime /data/runtime/tokens /data/runtime/git /data/runtime/pids /data/shared-cache /data/skills /data/brand /data/apps \
+    && chmod 0770 /data/spaces /data/sessions /data/runtime/sessions
 
 ENV FDBASE_PORT=8080 \
     FDBASE_DATA_DIR=/data \

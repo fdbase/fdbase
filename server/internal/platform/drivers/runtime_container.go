@@ -54,15 +54,21 @@ var (
 	// ErrForbiddenImage is returned when the requested container image is not in AllowedImages.
 	ErrForbiddenImage = errors.New("runtime: container image is not permitted by allowlist")
 
-	// containerForbiddenEnvKeys strictly extends forbiddenChildEnvKeys with control-plane cluster secrets.
+	// containerForbiddenEnvKeys strictly mirrors forbiddenChildEnvKeys with all control-plane secrets.
 	containerForbiddenEnvKeys = map[string]struct{}{
-		"FDBASE_MASTER_KEY":          {},
-		"FDBASE_MASTER_KEY_PREV":     {},
-		"DATABASE_URL":               {},
-		"DATABASE_DIRECT_URL":        {},
-		"FDBASE_DATABASE_URL":        {},
-		"FDBASE_DATABASE_DIRECT_URL": {},
-		"FDBASE_CLUSTER_SECRET":      {},
+		"FDBASE_MASTER_KEY":           {},
+		"FDBASE_MASTER_KEY_PREV":      {},
+		"DATABASE_URL":                {},
+		"DATABASE_DIRECT_URL":         {},
+		"FDBASE_DATABASE_URL":         {},
+		"FDBASE_DATABASE_DIRECT_URL":  {},
+		"FDBASE_S3_SECRET_KEY":        {},
+		"FDBASE_S3_SECRET_ACCESS_KEY": {},
+		"FDBASE_CLUSTER_SECRET":       {},
+		"FDBASE_SETUP_TOKEN":          {},
+		"FDBASE_BOOTSTRAP_TOKEN":      {},
+		"FDBASE_REFINERY_API_KEY":     {},
+		"FDBASE_ASR_API_KEY":          {},
 	}
 
 	// forbiddenHostMountPrefixes are unconditionally blocked even if misconfigured.

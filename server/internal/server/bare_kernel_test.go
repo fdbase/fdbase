@@ -377,6 +377,7 @@ func bootBareKernel(t *testing.T, baseDSN string, oidcHTTPClient *http.Client) *
 		&apispaces.Handler{
 			Auth:  authSvc,
 			Store: pgStore,
+			Audit: auditSvc,
 			SetSpaceModelPolicy: func(pCtx context.Context, spaceID, policy string) error {
 				_, uErr := pgStore.UpdateSpace(pCtx, spaceID, storage.UpdateSpaceInput{
 					ModelPolicy: &policy,
@@ -418,6 +419,7 @@ func bootBareKernel(t *testing.T, baseDSN string, oidcHTTPClient *http.Client) *
 			Auth:           authSvc,
 			Store:          pgStore,
 			Gateway:        gwStore,
+			Audit:          auditSvc,
 			Compute:        computeSvc,
 			ComputeNodeHub: computeNodeHub,
 		},

@@ -111,69 +111,13 @@ func NewVerifier(cfg VerifierConfig) *Verifier {
 // release key certificate against a trusted Root key, enforces key revocation, anti-rollback
 // (seq >= lastSeenSeq), and anti-freeze (expires_at > now), and parses the verified Manifest.
 func (v *Verifier) VerifyManifest(manifestBytes, sigBytes []byte) (*Manifest, error) {
-	if len(manifestBytes) == 0 || len(sigBytes) == 0 {
-		return nil, ErrMissingSignature
-	}
-
-	var env SignatureEnvelope
-	if err := json.Unmarshal(sigBytes, &env); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidEnvelope, err)
-	}
-	if env.SchemaVersion != 0 && env.SchemaVersion != ManifestSchemaVersionV1 {
-		return nil, fmt.Errorf("%w: unsupported signature schema_version %d", ErrInvalidEnvelope, env.SchemaVersion)
-	}
-	if env.KeyCert == nil {
-		return nil, fmt.Errorf("%w: missing key_cert", ErrInvalidEnvelope)
+	env, err := v.verifyEnvelopeAndPayload(manifestBytes, sigBytes, nil)
+	if err != nil {
+		return nil, err
 	}
 	keyID := strings.TrimSpace(env.KeyID)
-	certKeyID := strings.TrimSpace(env.KeyCert.KeyID)
-	if keyID == "" || certKeyID == "" || keyID != certKeyID {
-		return nil, fmt.Errorf("%w: key_id mismatch (%q vs %q)", ErrInvalidEnvelope, keyID, certKeyID)
-	}
-	if v.revokedKeys[keyID] {
-		return nil, fmt.Errorf("%w: %s", ErrRevokedKey, keyID)
-	}
-
-	// Tier 1: Verify Root -> Release key certificate.
 	rootID := strings.TrimSpace(env.KeyCert.RootKeyID)
-	rootPub, ok := v.rootKeys[rootID]
-	if !ok {
-		return nil, fmt.Errorf("%w: %q", ErrUnknownRootKey, rootID)
-	}
-	if v.revokedKeys[rootID] {
-		return nil, fmt.Errorf("%w: root %s", ErrRevokedKey, rootID)
-	}
-	releasePub, err := decodeKeyOrSig(env.KeyCert.PublicKey, ed25519.PublicKeySize)
-	if err != nil {
-		return nil, fmt.Errorf("%w: invalid release public_key: %v", ErrInvalidKeyCert, err)
-	}
-	rootSig, err := decodeKeyOrSig(env.KeyCert.RootSignature, ed25519.SignatureSize)
-	if err != nil {
-		return nil, fmt.Errorf("%w: invalid root_signature: %v", ErrInvalidKeyCert, err)
-	}
-	certPayload := CanonicalKeyCertPayload(*env.KeyCert)
-	if !ed25519.Verify(rootPub, certPayload, rootSig) {
-		return nil, ErrInvalidKeyCert
-	}
-
 	now := v.nowFn().UTC()
-	if !env.KeyCert.NotBefore.IsZero() && now.Before(env.KeyCert.NotBefore.UTC()) {
-		return nil, fmt.Errorf("%w: certificate not valid before %s", ErrKeyCertExpired, env.KeyCert.NotBefore.UTC().Format(time.RFC3339))
-	}
-	if !v.allowExpired {
-		if env.KeyCert.NotAfter.IsZero() || now.After(env.KeyCert.NotAfter.UTC()) {
-			return nil, fmt.Errorf("%w: certificate expired at %s", ErrKeyCertExpired, env.KeyCert.NotAfter.UTC().Format(time.RFC3339))
-		}
-	}
-
-	// Tier 2: Verify Release key signature over the exact raw manifest bytes.
-	manifestSig, err := decodeKeyOrSig(env.Signature, ed25519.SignatureSize)
-	if err != nil {
-		return nil, fmt.Errorf("%w: invalid signature encoding: %v", ErrInvalidSignature, err)
-	}
-	if !ed25519.Verify(ed25519.PublicKey(releasePub), manifestBytes, manifestSig) {
-		return nil, ErrInvalidSignature
-	}
 
 	// Parse manifest ONLY after signature verification succeeds.
 	var m Manifest
@@ -190,8 +134,9 @@ func (v *Verifier) VerifyManifest(manifestBytes, sigBytes []byte) (*Manifest, er
 		return nil, fmt.Errorf("%w: manifest signing_key_id %q != envelope key_id %q", ErrInvalidManifest, m.SigningKeyID, keyID)
 	}
 	for _, rev := range m.RevokedKeyIDs {
-		if strings.TrimSpace(rev) == keyID {
-			return nil, fmt.Errorf("%w: %s listed in manifest revoked_key_ids", ErrRevokedKey, keyID)
+		revID := strings.TrimSpace(rev)
+		if revID == keyID || revID == rootID {
+			return nil, fmt.Errorf("%w: %s listed in manifest revoked_key_ids", ErrRevokedKey, revID)
 		}
 	}
 
@@ -214,6 +159,117 @@ func (v *Verifier) VerifyManifest(manifestBytes, sigBytes []byte) (*Manifest, er
 		m.PublishedAt = m.GeneratedAt
 	}
 	return &m, nil
+}
+
+// VerifyDetachedFile verifies a detached two-tier Ed25519 signature envelope over arbitrary payload bytes
+// (such as SHA256SUMS + SHA256SUMS.sig) against the verifier's pinned Root keys and revocation list.
+func (v *Verifier) VerifyDetachedFile(payloadBytes, sigBytes []byte) (*SignatureEnvelope, error) {
+	return v.verifyEnvelopeAndPayload(payloadBytes, sigBytes, nil)
+}
+
+// VerifyDetachedFileWithRevoked verifies a detached signature while additionally enforcing extraRevoked key IDs
+// (for example, manifest.RevokedKeyIDs when verifying SHA256SUMS.sig inside a .fdbpkg bundle).
+func (v *Verifier) VerifyDetachedFileWithRevoked(payloadBytes, sigBytes []byte, extraRevoked []string) (*SignatureEnvelope, error) {
+	return v.verifyEnvelopeAndPayload(payloadBytes, sigBytes, extraRevoked)
+}
+
+func (v *Verifier) verifyEnvelopeAndPayload(payloadBytes, sigBytes []byte, extraRevoked []string) (*SignatureEnvelope, error) {
+	if len(payloadBytes) == 0 || len(sigBytes) == 0 {
+		return nil, ErrMissingSignature
+	}
+
+	var env SignatureEnvelope
+	if err := json.Unmarshal(sigBytes, &env); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidEnvelope, err)
+	}
+	if env.SchemaVersion != 0 && env.SchemaVersion != ManifestSchemaVersionV1 {
+		return nil, fmt.Errorf("%w: unsupported signature schema_version %d", ErrInvalidEnvelope, env.SchemaVersion)
+	}
+	if env.KeyCert == nil {
+		return nil, fmt.Errorf("%w: missing key_cert", ErrInvalidEnvelope)
+	}
+	keyID := strings.TrimSpace(env.KeyID)
+	certKeyID := strings.TrimSpace(env.KeyCert.KeyID)
+	if keyID == "" || certKeyID == "" || keyID != certKeyID {
+		return nil, fmt.Errorf("%w: key_id mismatch (%q vs %q)", ErrInvalidEnvelope, keyID, certKeyID)
+	}
+	isRevoked := func(id string) bool {
+		if v.revokedKeys[id] {
+			return true
+		}
+		for _, r := range extraRevoked {
+			if strings.TrimSpace(r) == id {
+				return true
+			}
+		}
+		return false
+	}
+	if isRevoked(keyID) {
+		return nil, fmt.Errorf("%w: %s", ErrRevokedKey, keyID)
+	}
+
+	// Tier 1: Verify Root -> Release key certificate.
+	rootID := strings.TrimSpace(env.KeyCert.RootKeyID)
+	rootPub, ok := v.rootKeys[rootID]
+	if !ok {
+		return nil, fmt.Errorf("%w: %q", ErrUnknownRootKey, rootID)
+	}
+	if isRevoked(rootID) {
+		return nil, fmt.Errorf("%w: root %s", ErrRevokedKey, rootID)
+	}
+	releasePub, err := decodeKeyOrSig(env.KeyCert.PublicKey, ed25519.PublicKeySize)
+	if err != nil {
+		return nil, fmt.Errorf("%w: invalid release public_key: %v", ErrInvalidKeyCert, err)
+	}
+	rootSig, err := decodeKeyOrSig(env.KeyCert.RootSignature, ed25519.SignatureSize)
+	if err != nil {
+		return nil, fmt.Errorf("%w: invalid root_signature: %v", ErrInvalidKeyCert, err)
+	}
+	certPayload := CanonicalKeyCertPayload(*env.KeyCert)
+	if !ed25519.Verify(rootPub, certPayload, rootSig) {
+		return nil, ErrInvalidKeyCert
+	}
+
+	if env.KeyCert.NotBefore.IsZero() || env.KeyCert.NotAfter.IsZero() || env.KeyCert.NotAfter.Before(env.KeyCert.NotBefore) {
+		return nil, fmt.Errorf("%w: certificate missing or inverted validity window", ErrKeyCertExpired)
+	}
+	notBefore := env.KeyCert.NotBefore.UTC()
+	notAfter := env.KeyCert.NotAfter.UTC()
+	now := v.nowFn().UTC()
+
+	if now.Before(notBefore) {
+		return nil, fmt.Errorf("%w: certificate not valid before %s", ErrKeyCertExpired, notBefore.Format(time.RFC3339))
+	}
+	if !v.allowExpired {
+		if now.After(notAfter) {
+			return nil, fmt.Errorf("%w: certificate expired at %s", ErrKeyCertExpired, notAfter.Format(time.RFC3339))
+		}
+		if !env.SignedAt.IsZero() {
+			signedAt := env.SignedAt.UTC()
+			if signedAt.Before(notBefore) || signedAt.After(notAfter) {
+				return nil, fmt.Errorf("%w: signed_at %s outside certificate window [%s, %s]", ErrKeyCertExpired, signedAt.Format(time.RFC3339), notBefore.Format(time.RFC3339), notAfter.Format(time.RFC3339))
+			}
+		}
+	} else {
+		// Air-gap mode: signing time MUST fall inside [KeyCert.NotBefore, KeyCert.NotAfter] (fail-closed).
+		if env.SignedAt.IsZero() {
+			return nil, fmt.Errorf("%w: signed_at is required in air-gap mode", ErrKeyCertExpired)
+		}
+		signedAt := env.SignedAt.UTC()
+		if signedAt.Before(notBefore) || signedAt.After(notAfter) {
+			return nil, fmt.Errorf("%w: signed_at %s outside certificate window [%s, %s]", ErrKeyCertExpired, signedAt.Format(time.RFC3339), notBefore.Format(time.RFC3339), notAfter.Format(time.RFC3339))
+		}
+	}
+
+	// Tier 2: Verify Release key signature over the exact raw payload bytes.
+	payloadSig, err := decodeKeyOrSig(env.Signature, ed25519.SignatureSize)
+	if err != nil {
+		return nil, fmt.Errorf("%w: invalid signature encoding: %v", ErrInvalidSignature, err)
+	}
+	if !ed25519.Verify(ed25519.PublicKey(releasePub), payloadBytes, payloadSig) {
+		return nil, ErrInvalidSignature
+	}
+	return &env, nil
 }
 
 // SignKeyCert signs a ReleaseKeyCert using an offline Root Ed25519 private key.

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 )
 
 func TestConfigFromEnvPrecedence(t *testing.T) {
@@ -109,4 +111,49 @@ func TestNewManagerFromPoolsNilGuard(t *testing.T) {
 		t.Fatalf("expected error pinging nil manager")
 	}
 	m.Close() // should not panic
+}
+
+func TestNewManagerPgBouncerDefaultQueryExecMode(t *testing.T) {
+	ctx := context.Background()
+	pooledDSN := "postgres://fdbase:secret@127.0.0.1:6432/fdbase?sslmode=disable"
+	directDSN := "postgres://fdbase:secret@127.0.0.1:5432/fdbase?sslmode=disable"
+
+	// 1. Split Pooled/Direct DSN must disable named prepared statements on Pooled() for PgBouncer transaction pooling.
+	mSplit, err := NewManager(ctx, Config{PooledURL: pooledDSN, DirectURL: directDSN})
+	if err != nil {
+		t.Fatalf("NewManager split: %v", err)
+	}
+	defer mSplit.Close()
+
+	pooledMode := mSplit.Pooled().Config().ConnConfig.DefaultQueryExecMode
+	if pooledMode == pgx.QueryExecModeCacheStatement {
+		t.Fatalf("split Pooled() DefaultQueryExecMode must not use named prepared statements (QueryExecModeCacheStatement); got %v", pooledMode)
+	}
+	if pooledMode != pgx.QueryExecModeCacheDescribe && pooledMode != pgx.QueryExecModeExec && pooledMode != pgx.QueryExecModeSimpleProtocol {
+		t.Fatalf("unexpected split Pooled() DefaultQueryExecMode: %v", pooledMode)
+	}
+	if directMode := mSplit.Direct().Config().ConnConfig.DefaultQueryExecMode; directMode != pgx.QueryExecModeCacheStatement {
+		t.Fatalf("split Direct() DefaultQueryExecMode = %v, want QueryExecModeCacheStatement", directMode)
+	}
+
+	// 2. Explicit default_query_exec_mode in Pooled DSN must be honored.
+	explicitPooled := pooledDSN + "&default_query_exec_mode=simple_protocol"
+	mExplicit, err := NewManager(ctx, Config{PooledURL: explicitPooled, DirectURL: directDSN})
+	if err != nil {
+		t.Fatalf("NewManager explicit mode: %v", err)
+	}
+	defer mExplicit.Close()
+	if got := mExplicit.Pooled().Config().ConnConfig.DefaultQueryExecMode; got != pgx.QueryExecModeSimpleProtocol {
+		t.Fatalf("explicit Pooled() DefaultQueryExecMode = %v, want QueryExecModeSimpleProtocol", got)
+	}
+
+	// 3. Unsplit single DSN keeps pgx default QueryExecModeCacheStatement.
+	mSingle, err := NewManager(ctx, Config{PooledURL: directDSN})
+	if err != nil {
+		t.Fatalf("NewManager single: %v", err)
+	}
+	defer mSingle.Close()
+	if got := mSingle.Pooled().Config().ConnConfig.DefaultQueryExecMode; got != pgx.QueryExecModeCacheStatement {
+		t.Fatalf("single DSN DefaultQueryExecMode = %v, want QueryExecModeCacheStatement", got)
+	}
 }

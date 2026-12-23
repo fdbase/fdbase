@@ -83,7 +83,8 @@ export const BUILTIN_SHELL_PLUGINS: ReadonlyArray<ShellPluginDefinition> = [
         titleZh: "中枢",
         icon: "bot",
         iconComponent: Bot,
-        alwaysEnabled: true,
+        extensionSlug: "ext-conversations",
+        extensionAliases: ["mod-conversations", "conversations", "hub"],
         renderTier: "builtin",
       });
       ctx.registerSlot({
@@ -96,7 +97,8 @@ export const BUILTIN_SHELL_PLUGINS: ReadonlyArray<ShellPluginDefinition> = [
         hashFormat: "standard",
         uriKinds: ["conversation"],
         uriProviders: ["conversations", "chat"],
-        alwaysEnabled: true,
+        extensionSlug: "ext-conversations",
+        extensionAliases: ["mod-conversations", "conversations", "hub"],
         fullHeight: true,
         keepNavOnSpaceSwitch: true,
         renderTier: "builtin",
@@ -137,7 +139,8 @@ export const BUILTIN_SHELL_PLUGINS: ReadonlyArray<ShellPluginDefinition> = [
         labelKey: "nav.hub",
         title: "New Chat",
         titleZh: "新建对话",
-        alwaysEnabled: true,
+        extensionSlug: "ext-conversations",
+        extensionAliases: ["mod-conversations", "conversations", "hub"],
         renderTier: "builtin",
       });
     },
@@ -406,8 +409,7 @@ export const BUILTIN_SHELL_PLUGINS: ReadonlyArray<ShellPluginDefinition> = [
         titleZh: "待我拍板",
         icon: "check-square",
         iconComponent: CheckSquare,
-        extensionSlug: "mod-approvals",
-        extensionAliases: ["ext-approvals", "approvals"],
+        alwaysEnabled: true,
         renderTier: "builtin",
         resolveBadgeCount: ({ pendingApprovalsCount }) =>
           pendingApprovalsCount > 0 ? pendingApprovalsCount : undefined,
@@ -422,8 +424,7 @@ export const BUILTIN_SHELL_PLUGINS: ReadonlyArray<ShellPluginDefinition> = [
         hashFormat: "standard",
         uriKinds: ["approval"],
         uriProviders: ["approvals", "ext:approvals"],
-        extensionSlug: "mod-approvals",
-        extensionAliases: ["ext-approvals", "approvals"],
+        alwaysEnabled: true,
         keepNavOnSpaceSwitch: false,
         renderTier: "builtin",
         lazyComponent: ApprovalsView,
@@ -544,8 +545,7 @@ export const BUILTIN_SHELL_PLUGINS: ReadonlyArray<ShellPluginDefinition> = [
         titleZh: "概览",
         icon: "bar-chart-3",
         iconComponent: BarChart3,
-        extensionSlug: "mod-dashboard",
-        extensionAliases: ["ext-dashboard", "dashboard"],
+        alwaysEnabled: true,
         renderTier: "builtin",
       });
       ctx.registerSlot({
@@ -558,8 +558,7 @@ export const BUILTIN_SHELL_PLUGINS: ReadonlyArray<ShellPluginDefinition> = [
         hashFormat: "standard",
         uriKinds: ["dashboard"],
         keepNavOnSpaceSwitch: false,
-        extensionSlug: "mod-dashboard",
-        extensionAliases: ["ext-dashboard", "dashboard"],
+        alwaysEnabled: true,
         renderTier: "builtin",
         lazyComponent: DashboardView,
         renderView: (viewCtx: ShellViewRenderContext) =>
@@ -670,7 +669,7 @@ export function registerBuiltinShellPlugins(
 export function ensureBuiltinShellPlugins(
   registry: ShellPluginRegistry = shellPluginRegistry,
 ): void {
-  if (!registry.hasPlugin("builtin:hub")) {
+  if (!registry.hasPlugin("builtin:settings")) {
     registerBuiltinShellPlugins(registry, { connectNavigation: registry === shellPluginRegistry });
   }
 }

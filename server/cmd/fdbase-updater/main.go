@@ -22,31 +22,66 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
 )
 
+type cliConfig struct {
+	socketPath       string
+	socketActivation bool
+	optDir           string
+	dataDir          string
+	readyzURL        string
+	serviceName      string
+	avahiFile        string
+	fdbasedUID       uint
+	fdbasedGID       uint
+	idleTimeout      time.Duration
+	healthTimeout    time.Duration
+	externalDBBackup bool
+}
+
+func parseCLIArgs(args []string) (cliConfig, error) {
+	fs := flag.NewFlagSet("fdbase-updater", flag.ContinueOnError)
+	var cfg cliConfig
+	envExtBackup := strings.EqualFold(strings.TrimSpace(os.Getenv("FDBASE_EXTERNAL_DB_BACKUP")), "true") ||
+		strings.TrimSpace(os.Getenv("FDBASE_EXTERNAL_DB_BACKUP")) == "1"
+
+	fs.StringVar(&cfg.socketPath, "socket", "/run/fdbase-updater/updater.sock", "Unix domain socket path (ignored when systemd socket-activated via LISTEN_FDS)")
+	fs.BoolVar(&cfg.socketActivation, "socket-activation", false, "Require systemd socket activation via LISTEN_PID/LISTEN_FDS (FD 3)")
+	fs.StringVar(&cfg.optDir, "opt-dir", "/opt/fdbase", "Release installation root containing releases/, current, previous")
+	fs.StringVar(&cfg.dataDir, "data-dir", "/var/lib/fdbase", "FDBase data directory (writes cache/updates/upgrade-events.jsonl)")
+	fs.StringVar(&cfg.readyzURL, "readyz-url", "http://127.0.0.1:8080/api/v1/readyz", "Local fdbased /api/v1/readyz URL for post-upgrade watchdog")
+	fs.StringVar(&cfg.serviceName, "service", "fdbased.service", "systemd unit name to restart")
+	fs.StringVar(&cfg.avahiFile, "avahi-file", "/etc/avahi/services/fdbase.service", "Optional Avahi mDNS service file for TXT version refresh")
+	fs.UintVar(&cfg.fdbasedUID, "fdbased-uid", defaultFDBasedUID, "Allowed peer UID and unprivileged execution UID")
+	fs.UintVar(&cfg.fdbasedGID, "fdbased-gid", defaultFDBasedGID, "Unprivileged execution GID")
+	fs.DurationVar(&cfg.idleTimeout, "idle-timeout", defaultIdleTimeout, "Auto-exit after this idle duration (0 disables)")
+	fs.DurationVar(&cfg.healthTimeout, "health-timeout", defaultHealthTimeout, "Watchdog timeout waiting for /api/v1/readyz")
+	fs.BoolVar(&cfg.externalDBBackup, "external-db-backup", envExtBackup, "Acknowledge external PostgreSQL backup management (or set FDBASE_EXTERNAL_DB_BACKUP=true)")
+
+	if err := fs.Parse(args); err != nil {
+		return cliConfig{}, err
+	}
+	return cfg, nil
+}
+
 func main() {
-	var (
-		socketPath    = flag.String("socket", "/run/fdbase-updater/updater.sock", "Unix domain socket path (ignored when systemd socket-activated via LISTEN_FDS)")
-		optDir        = flag.String("opt-dir", "/opt/fdbase", "Release installation root containing releases/, current, previous")
-		dataDir       = flag.String("data-dir", "/var/lib/fdbase", "FDBase data directory (writes cache/updates/upgrade-events.jsonl)")
-		readyzURL     = flag.String("readyz-url", "http://127.0.0.1:8080/api/v1/readyz", "Local fdbased /api/v1/readyz URL for post-upgrade watchdog")
-		serviceName   = flag.String("service", "fdbased.service", "systemd unit name to restart")
-		avahiFile     = flag.String("avahi-file", "/etc/avahi/services/fdbase.service", "Optional Avahi mDNS service file for TXT version refresh")
-		fdbasedUID    = flag.Uint("fdbased-uid", defaultFDBasedUID, "Allowed peer UID and unprivileged execution UID")
-		fdbasedGID    = flag.Uint("fdbased-gid", defaultFDBasedGID, "Unprivileged execution GID")
-		idleTimeout   = flag.Duration("idle-timeout", defaultIdleTimeout, "Auto-exit after this idle duration (0 disables)")
-		healthTimeout = flag.Duration("health-timeout", defaultHealthTimeout, "Watchdog timeout waiting for /api/v1/readyz")
-	)
-	flag.Parse()
+	cli, err := parseCLIArgs(os.Args[1:])
+	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			os.Exit(0)
+		}
+		os.Exit(2)
+	}
 
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	ln, cleanupSock, err := acquireUnixListener(*socketPath)
+	ln, cleanupSock, err := acquireUnixListener(cli.socketPath, cli.socketActivation)
 	if err != nil {
 		logger.Error("failed to acquire unix listener", "error", err)
 		os.Exit(1)
@@ -54,23 +89,24 @@ func main() {
 	defer cleanupSock()
 
 	if err := runDaemon(ctx, ln, EngineConfig{
-		OptDir:        *optDir,
-		DataDir:       *dataDir,
-		ReadyzURL:     *readyzURL,
-		ServiceName:   *serviceName,
-		AvahiFile:     *avahiFile,
-		FDBasedUID:    uint32(*fdbasedUID),
-		FDBasedGID:    uint32(*fdbasedGID),
-		HealthTimeout: *healthTimeout,
-	}, *idleTimeout, logger); err != nil {
+		OptDir:           cli.optDir,
+		DataDir:          cli.dataDir,
+		ReadyzURL:        cli.readyzURL,
+		ServiceName:      cli.serviceName,
+		AvahiFile:        cli.avahiFile,
+		FDBasedUID:       uint32(cli.fdbasedUID),
+		FDBasedGID:       uint32(cli.fdbasedGID),
+		HealthTimeout:    cli.healthTimeout,
+		ExternalDBBackup: cli.externalDBBackup,
+	}, cli.idleTimeout, logger); err != nil {
 		logger.Error("fdbase-updater exited with error", "error", err)
 		os.Exit(1)
 	}
 }
 
 // acquireUnixListener adopts systemd socket activation FD 3 when LISTEN_PID/LISTEN_FDS are set,
-// otherwise creates a fresh Unix domain socket at socketPath (0660).
-func acquireUnixListener(socketPath string) (net.Listener, func(), error) {
+// otherwise creates a fresh Unix domain socket at socketPath (0660) unless requireSocketActivation is true.
+func acquireUnixListener(socketPath string, requireSocketActivation bool) (net.Listener, func(), error) {
 	if pidStr := os.Getenv("LISTEN_PID"); pidStr != "" {
 		if pid, err := strconv.Atoi(pidStr); err == nil && pid == os.Getpid() {
 			if fds, err := strconv.Atoi(os.Getenv("LISTEN_FDS")); err == nil && fds >= 1 {
@@ -84,6 +120,9 @@ func acquireUnixListener(socketPath string) (net.Listener, func(), error) {
 				}
 			}
 		}
+	}
+	if requireSocketActivation {
+		return nil, func() {}, errors.New("--socket-activation enabled but no valid systemd LISTEN_PID/LISTEN_FDS socket was passed")
 	}
 
 	if err := os.MkdirAll(filepath.Dir(socketPath), 0o755); err != nil {
@@ -105,16 +144,21 @@ func acquireUnixListener(socketPath string) (net.Listener, func(), error) {
 type peerCredListener struct {
 	net.Listener
 	allowedUID uint32
+	verifyFn   func(net.Conn, uint32) error
 	logger     *slog.Logger
 }
 
 func (l *peerCredListener) Accept() (net.Conn, error) {
+	verify := l.verifyFn
+	if verify == nil {
+		verify = verifyUnixPeerCred
+	}
 	for {
 		conn, err := l.Listener.Accept()
 		if err != nil {
 			return nil, err
 		}
-		if err := verifyUnixPeerCred(conn, l.allowedUID); err != nil {
+		if err := verify(conn, l.allowedUID); err != nil {
 			if l.logger != nil {
 				l.logger.Warn("rejected unauthorized unix socket peer", "error", err)
 			}
@@ -152,6 +196,7 @@ func runDaemon(ctx context.Context, ln net.Listener, cfg EngineConfig, idleTimeo
 	wrappedLn := &peerCredListener{
 		Listener:   ln,
 		allowedUID: engine.cfg.FDBasedUID,
+		verifyFn:   engine.cfg.PeerCredVerifier,
 		logger:     logger,
 	}
 

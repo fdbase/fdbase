@@ -75,7 +75,8 @@ type DismissUpdateInput struct {
 
 type ApplyUpdateInput struct {
 	Body struct {
-		TargetVersion string `json:"target_version"`
+		TargetVersion string `json:"target_version,omitempty"`
+		BundleID      string `json:"bundle_id,omitempty"`
 		BundlePath    string `json:"bundle_path,omitempty"`
 		ManifestPath  string `json:"manifest_path,omitempty"`
 		SigPath       string `json:"sig_path,omitempty"`
@@ -244,15 +245,21 @@ func (h *Handler) registerUpdateHumaRoutes(api huma.API) {
 		if h.Updates == nil {
 			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "system update service unavailable")
 		}
+		// Never forward raw caller-controlled filesystem paths to the privileged root updater!
+		if strings.TrimSpace(in.Body.BundlePath) != "" || strings.TrimSpace(in.Body.ManifestPath) != "" || strings.TrimSpace(in.Body.SigPath) != "" {
+			return nil, httpx.NewCodedError(http.StatusBadRequest, "INVALID_INPUT", "raw filesystem paths (bundle_path, manifest_path, sig_path) are forbidden; use bundle_id from /api/v1/system/update/import")
+		}
+		externalBackup := h.Updates.ExternalDBBackup() || (h.Backups != nil && h.Backups.ExternalDBBackup())
+		if in.Body.SkipBackup && !externalBackup {
+			return nil, httpx.NewCodedError(http.StatusBadRequest, "INVALID_INPUT", "skip_backup=true is only permitted when FDBASE_EXTERNAL_DB_BACKUP=true")
+		}
 		req := coreops.UpdaterUpgradeRequest{
 			TargetVersion: strings.TrimSpace(in.Body.TargetVersion),
-			BundlePath:    strings.TrimSpace(in.Body.BundlePath),
-			ManifestPath:  strings.TrimSpace(in.Body.ManifestPath),
-			SigPath:       strings.TrimSpace(in.Body.SigPath),
+			BundleID:      strings.TrimSpace(in.Body.BundleID),
 			SkipBackup:    in.Body.SkipBackup,
 		}
-		if req.TargetVersion == "" && req.BundlePath == "" {
-			return nil, httpx.NewCodedError(http.StatusBadRequest, "INVALID_INPUT", "target_version or bundle_path is required")
+		if req.TargetVersion == "" && req.BundleID == "" {
+			return nil, httpx.NewCodedError(http.StatusBadRequest, "INVALID_INPUT", "target_version or bundle_id is required")
 		}
 		resp, err := h.Updates.TriggerUpgrade(ctx, req)
 		if err != nil {
@@ -261,7 +268,7 @@ func (h *Handler) registerUpdateHumaRoutes(api huma.API) {
 		h.recordUpdateAudit(ctx, "system.update_apply_triggered", map[string]any{
 			"job_id":         resp.JobID,
 			"target_version": req.TargetVersion,
-			"bundle_path":    req.BundlePath,
+			"bundle_id":      req.BundleID,
 			"skip_backup":    req.SkipBackup,
 		})
 		return &UpdaterJobOutput{Body: *resp}, nil
@@ -448,6 +455,7 @@ func (h *Handler) handleImportOfflineBundle(w http.ResponseWriter, r *http.Reque
 		"ok":              true,
 		"manifest_seq":    res.Manifest.Seq,
 		"version":         stagedVersion,
+		"bundle_id":       filepath.Base(res.StagingDir),
 		"staging_dir":     res.StagingDir,
 		"extracted_files": res.ExtractedFiles,
 		"total_bytes":     res.TotalBytes,

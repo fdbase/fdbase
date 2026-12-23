@@ -307,6 +307,7 @@ func TestHTTPFetcher_ZeroTelemetryETagAndMirrorFallback(t *testing.T) {
 		MirrorURL:       mirrorSrv.URL + "/releases/manifest.json",
 		DisableFallback: true,
 		Timeout:         3 * time.Second,
+		HTTPClient:      mirrorSrv.Client(),
 	})
 
 	res, err := fetcher.Fetch(context.Background(), "")

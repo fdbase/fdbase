@@ -108,8 +108,8 @@ type BatchDecideResult struct {
 }
 
 // BatchDecide atomically decides multiple pending approvals belonging to OrgID.
-// By default (AllowHighRisk=false), high-risk approvals are rejected from batch execution
-// and require individual human review.
+// High-risk and critical approvals are ALWAYS rejected from batch execution
+// (in.AllowHighRisk is ignored) and require individual human review.
 func (s *Service) BatchDecide(ctx context.Context, in BatchDecideInput) (BatchDecideResult, error) {
 	decision := strings.ToLower(strings.TrimSpace(in.Decision))
 	switch decision {
@@ -169,7 +169,7 @@ func (s *Service) BatchDecide(ctx context.Context, in BatchDecideInput) (BatchDe
 		}
 
 		risk := ClassifyRisk(req)
-		if IsHighRisk(risk) && !in.AllowHighRisk {
+		if IsHighRisk(risk) {
 			out.Failed++
 			out.Results = append(out.Results, BatchDecideItemResult{
 				ID:     id,

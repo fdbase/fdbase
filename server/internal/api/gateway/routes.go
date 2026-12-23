@@ -896,6 +896,23 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			return nil, httpx.MapGatewayErr(err)
 		}
 		verified, _ := h.RunTokens.Verify(tok)
+		h.Audit.Record(ctx, coreops.AuditWriteInput{
+			OrgID:      orgID,
+			SpaceID:    spaceID,
+			ActorType:  "user",
+			ActorID:    userID,
+			Action:     "gateway.runtoken_issued",
+			TargetType: "run_token",
+			TargetID:   runID,
+			Detail: map[string]any{
+				"run_id":       runID,
+				"space_slug":   spaceSlug,
+				"model_policy": policy,
+				"scopes":       validatedScopes,
+				"expires_at":   verified.ExpiresAt,
+			},
+			IPAddr: httpx.MetaFromContext(ctx).ClientIP,
+		})
 		out := &IssueRunTokenOutput{}
 		out.Body.Token = tok
 		out.Body.RunID = runID

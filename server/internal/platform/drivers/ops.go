@@ -8,6 +8,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/realchendahuang/fdbase/server/internal/config"
 )
 
 // ProbeStatus represents the health state of a probe check or aggregated report.
@@ -34,6 +36,8 @@ type CheckResult struct {
 type ProbeReport struct {
 	Status    ProbeStatus   `json:"status"`
 	Ready     bool          `json:"ready"`
+	Version   string        `json:"version,omitempty"`
+	BootID    string        `json:"boot_id,omitempty"`
 	Migrating bool          `json:"migrating,omitempty"`
 	Timestamp time.Time     `json:"timestamp"`
 	Checks    []CheckResult `json:"checks"`
@@ -119,6 +123,8 @@ func (p *StandardOpsProbe) Healthz(ctx context.Context) ProbeReport {
 	return ProbeReport{
 		Status:    status,
 		Ready:     healthy,
+		Version:   config.Version,
+		BootID:    config.CurrentBootID(),
 		Migrating: p.migrating.Load(),
 		Timestamp: time.Now().UTC(),
 		Checks:    results,
@@ -130,6 +136,8 @@ func (p *StandardOpsProbe) Readyz(ctx context.Context) ProbeReport {
 		return ProbeReport{
 			Status:    StatusDegraded,
 			Ready:     false,
+			Version:   config.Version,
+			BootID:    config.CurrentBootID(),
 			Migrating: true,
 			Timestamp: time.Now().UTC(),
 			Checks: []CheckResult{
@@ -155,6 +163,8 @@ func (p *StandardOpsProbe) Readyz(ctx context.Context) ProbeReport {
 	return ProbeReport{
 		Status:    status,
 		Ready:     ready,
+		Version:   config.Version,
+		BootID:    config.CurrentBootID(),
 		Timestamp: time.Now().UTC(),
 		Checks:    results,
 	}

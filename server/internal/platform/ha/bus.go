@@ -386,17 +386,33 @@ func (b *ControlBus) runListenLoop(ctx context.Context) {
 	}
 }
 
-func (b *ControlBus) listenOnce(ctx context.Context) (bool, error) {
+func (b *ControlBus) listenOnce(ctx context.Context) (connectedOnce bool, retErr error) {
 	conn, err := b.pool.Acquire(ctx)
 	if err != nil {
 		return false, err
 	}
-	defer conn.Release()
+	listened := false
+	defer func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		needClose := conn.Conn().IsClosed() ||
+			(retErr != nil && !errors.Is(retErr, context.Canceled) && !errors.Is(retErr, context.DeadlineExceeded))
+		if listened && !needClose {
+			if _, unlistenErr := conn.Exec(cleanupCtx, "UNLISTEN *"); unlistenErr != nil {
+				needClose = true
+			}
+		}
+		if needClose {
+			_ = conn.Conn().Close(cleanupCtx)
+		}
+		conn.Release()
+	}()
 
 	// b.channel was strictly validated as an ASCII SQL identifier by validateChannel.
 	if _, err := conn.Exec(ctx, "LISTEN "+b.channel); err != nil {
 		return false, err
 	}
+	listened = true
 
 	b.connected.Store(true)
 	b.readyOnce.Do(func() { close(b.readyCh) })

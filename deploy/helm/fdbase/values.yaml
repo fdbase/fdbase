@@ -58,6 +58,8 @@ storage:
     bucket: "fdbase"
     prefix: ""
     usePathStyle: true
+    # Explicit opt-in for in-cluster/private-LAN S3/RustFS endpoints (IMDS is always blocked)
+    allowPrivateLan: true
     # Existing Secret containing FDBASE_S3_ACCESS_KEY and FDBASE_S3_SECRET_KEY (recommended for external S3/R2/OSS/COS)
     existingSecret: ""
     accessKeyKey: FDBASE_S3_ACCESS_KEY

@@ -18,12 +18,28 @@ func NewAuditService(pool *pgxpool.Pool) *AuditService {
 	return &AuditService{pool: pool}
 }
 
-// Record persists a sanitized audit entry into partitioned audit_logs.
+// Record persists a sanitized audit entry into partitioned audit_logs (errors are logged and counted).
 func (s *AuditService) Record(ctx context.Context, in AuditWriteInput) {
 	if s == nil || s.pool == nil {
 		return
 	}
-	RecordAudit(ctx, s.pool, in)
+	_ = RecordAudit(ctx, s.pool, in)
+}
+
+// RecordStrict persists a sanitized audit entry and returns any validation or DB error for critical L1 writes.
+func (s *AuditService) RecordStrict(ctx context.Context, in AuditWriteInput) error {
+	if s == nil || s.pool == nil {
+		return nil
+	}
+	return RecordAudit(ctx, s.pool, in)
+}
+
+// VerifyChain checks the tamper-evident SHA-256 hash chain for orgID.
+func (s *AuditService) VerifyChain(ctx context.Context, orgID string) (AuditChainVerification, error) {
+	if s == nil || s.pool == nil {
+		return AuditChainVerification{OrgID: orgID, Valid: false}, ErrDatabaseRequired
+	}
+	return VerifyAuditChain(ctx, s.pool, orgID)
 }
 
 // List queries paginated audit entries matching filter.

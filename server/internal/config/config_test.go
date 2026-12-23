@@ -180,6 +180,112 @@ func TestEnsureDataDirs(t *testing.T) {
 	}
 }
 
+func TestEnsureDataDirsPreservesStrictPermissions(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "fdbase")
+	cfg := Config{DataDir: root}
+
+	if err := cfg.EnsureDataDirs(); err != nil {
+		t.Fatalf("EnsureDataDirs initial: %v", err)
+	}
+	// Run a second time to verify idempotent restart never loosens 0700/0750 back to 0755.
+	if err := cfg.EnsureDataDirs(); err != nil {
+		t.Fatalf("EnsureDataDirs restart: %v", err)
+	}
+
+	strictControlPlaneOnly := []string{
+		"blobs",
+		"backups",
+		"meetings",
+		"agents",
+		"refinery",
+		"refinery/.cache",
+		"cache/assets",
+		"cache/blobs",
+	}
+	for _, sub := range strictControlPlaneOnly {
+		info, err := os.Stat(filepath.Join(root, sub))
+		if err != nil {
+			t.Fatalf("stat %s: %v", sub, err)
+		}
+		if perm := info.Mode().Perm(); perm != 0o700 {
+			t.Fatalf("sensitive dir %s perm = %04o, want 0700", sub, perm)
+		}
+	}
+
+	groupScoped0750 := []string{
+		"git",
+		"cache",
+		"cache/updates",
+		"runtime",
+		"runtime/tokens",
+		"runtime/git",
+		"runtime/pids",
+		"shared-cache",
+		"skills",
+	}
+	for _, sub := range groupScoped0750 {
+		info, err := os.Stat(filepath.Join(root, sub))
+		if err != nil {
+			t.Fatalf("stat %s: %v", sub, err)
+		}
+		if perm := info.Mode().Perm(); perm != 0o750 {
+			t.Fatalf("group-scoped dir %s perm = %04o, want 0750", sub, perm)
+		}
+	}
+
+	agentShared0770 := []string{
+		"spaces",
+		"sessions",
+		"runtime/sessions",
+	}
+	for _, sub := range agentShared0770 {
+		info, err := os.Stat(filepath.Join(root, sub))
+		if err != nil {
+			t.Fatalf("stat %s: %v", sub, err)
+		}
+		if perm := info.Mode().Perm(); perm != 0o770 {
+			t.Fatalf("agent-shared dir %s perm = %04o, want 0770", sub, perm)
+		}
+	}
+}
+
+func TestConfigS3AllowPrivateLANAndDualUIDSettings(t *testing.T) {
+	clearConfigEnv(t)
+	t.Setenv("FDBASE_S3_ALLOW_PRIVATE_LAN", "")
+	t.Setenv("FDBASE_AGENT_SUPERVISOR_SOCKET", "")
+	t.Setenv("FDBASE_REQUIRE_DUAL_UID", "")
+
+	cfg := Load()
+	if cfg.S3AllowPrivateLAN {
+		t.Fatalf("expected S3AllowPrivateLAN default false")
+	}
+	if cfg.AgentSupervisorSocket != "" {
+		t.Fatalf("expected AgentSupervisorSocket default empty, got %q", cfg.AgentSupervisorSocket)
+	}
+	if cfg.EffectiveRequireDualUID() {
+		t.Fatalf("expected binary dev mode EffectiveRequireDualUID()=false by default")
+	}
+
+	t.Setenv("FDBASE_DEPLOY_MODE", "docker")
+	t.Setenv("FDBASE_S3_ALLOW_PRIVATE_LAN", "true")
+	t.Setenv("FDBASE_AGENT_SUPERVISOR_SOCKET", "/run/fdbase-agent/supervisor.sock")
+	cfgProd := Load()
+	if !cfgProd.S3AllowPrivateLAN {
+		t.Fatalf("expected S3AllowPrivateLAN true")
+	}
+	if cfgProd.AgentSupervisorSocket != "/run/fdbase-agent/supervisor.sock" {
+		t.Fatalf("unexpected AgentSupervisorSocket: %q", cfgProd.AgentSupervisorSocket)
+	}
+	if !cfgProd.EffectiveRequireDualUID() {
+		t.Fatalf("expected production docker mode EffectiveRequireDualUID()=true by default")
+	}
+
+	t.Setenv("FDBASE_REQUIRE_DUAL_UID", "false")
+	if Load().EffectiveRequireDualUID() {
+		t.Fatalf("expected explicit FDBASE_REQUIRE_DUAL_UID=false override to be honored")
+	}
+}
+
 func TestBootIDAndBuildMetadata(t *testing.T) {
 	if len(BootID) != 36 || BootID != CurrentBootID() {
 		t.Fatalf("expected valid UUIDv4 BootID, got %q", BootID)

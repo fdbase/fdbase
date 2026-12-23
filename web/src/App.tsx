@@ -228,7 +228,9 @@ export function App() {
         query?: Record<string, string> | null;
       },
     ) => {
-      const resolvedNav: NavKey = shellCapabilities.isNavEnabled(nav) ? nav : "hub";
+      const resolvedNav: NavKey = shellCapabilities.isNavEnabled(nav)
+        ? nav
+        : shellCapabilities.defaultNav;
       const nextSpace = opts?.spaceSlug ?? selectedSpaceSlug;
       if (opts?.spaceSlug) setSelectedSpaceSlug(opts.spaceSlug);
       setCreateOpen(false);
@@ -258,7 +260,7 @@ export function App() {
 
   const effectiveNav: NavKey =
     shellCapabilities.manifestLoaded && !shellCapabilities.isNavEnabled(activeNav)
-      ? "hub"
+      ? shellCapabilities.defaultNav
       : activeNav;
 
   // Keep external URL hash synchronized when ui-manifest disables the requested route

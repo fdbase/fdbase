@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -37,6 +38,7 @@ var (
 	ErrEmptyAAD          = errors.New("crypto: row-level AAD is required and must not be empty")
 	ErrEmptyDomain       = errors.New("crypto: HKDF domain must not be empty")
 	ErrInvalidMasterKey  = errors.New("crypto: master key must decode to 32 bytes")
+	ErrInsecureMasterKey = errors.New("crypto: master key file must be a regular 0600 file (no symlinks)")
 	ErrInvalidCiphertext = errors.New("crypto: malformed ciphertext envelope")
 	ErrUnknownKeyID      = errors.New("crypto: unknown key id")
 	ErrDecryptFailed     = errors.New("crypto: authentication failed (bad key, ciphertext, or AAD)")
@@ -358,14 +360,56 @@ func makeKeyEntry(raw []byte) keyEntry {
 	}
 }
 
-func loadOrCreateKeyFile(path string) ([]byte, error) {
-	if data, err := os.ReadFile(path); err == nil {
-		return ParseMasterKey(data)
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("crypto: read master key file: %w", err)
+func readVerifiedKeyFile(path string) ([]byte, error) {
+	dir := filepath.Dir(path)
+	base := filepath.Base(path)
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+
+	linfo, err := root.Lstat(base)
+	if err != nil {
+		return nil, err
+	}
+	if linfo.Mode()&os.ModeSymlink != 0 || !linfo.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: %s is not a regular file", ErrInsecureMasterKey, base)
+	}
+	if perm := linfo.Mode().Perm(); perm&0o077 != 0 {
+		return nil, fmt.Errorf("%w: %s has overly permissive mode %04o (want 0600)", ErrInsecureMasterKey, base, perm)
 	}
 
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	f, err := root.Open(base)
+	if err != nil {
+		return nil, fmt.Errorf("crypto: open master key file: %w", err)
+	}
+	defer f.Close()
+
+	finfo, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("crypto: stat master key file: %w", err)
+	}
+	if !finfo.Mode().IsRegular() || finfo.Mode().Perm()&0o077 != 0 {
+		return nil, fmt.Errorf("%w: %s mode changed to %04o", ErrInsecureMasterKey, base, finfo.Mode().Perm())
+	}
+
+	data, err := io.ReadAll(io.LimitReader(f, 4096))
+	if err != nil {
+		return nil, fmt.Errorf("crypto: read master key file: %w", err)
+	}
+	return ParseMasterKey(data)
+}
+
+func loadOrCreateKeyFile(path string) ([]byte, error) {
+	if key, err := readVerifiedKeyFile(path); err == nil {
+		return key, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("crypto: create master key dir: %w", err)
 	}
 
@@ -374,34 +418,40 @@ func loadOrCreateKeyFile(path string) ([]byte, error) {
 		return nil, fmt.Errorf("crypto: generate random master key: %w", err)
 	}
 
-	// Atomically create with strict 0600 permissions; handle race if another process won.
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	// Write complete 32-byte key to a 0600 temp file, fsync, and publish atomically via os.Link
+	// so concurrent HA replicas NEVER observe a 0-byte or partial .master.key.
+	tmp, err := os.CreateTemp(dir, ".master.key.tmp-*")
 	if err != nil {
+		return nil, fmt.Errorf("crypto: create temp master key file: %w", err)
+	}
+	tmpPath := tmp.Name()
+	defer func() { _ = os.Remove(tmpPath) }()
+
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return nil, fmt.Errorf("crypto: chmod temp master key file: %w", err)
+	}
+	if _, err := tmp.Write(raw); err != nil {
+		_ = tmp.Close()
+		return nil, fmt.Errorf("crypto: write temp master key file: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return nil, fmt.Errorf("crypto: sync temp master key file: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return nil, fmt.Errorf("crypto: close temp master key file: %w", err)
+	}
+	if err := os.Chmod(tmpPath, 0o600); err != nil {
+		return nil, fmt.Errorf("crypto: enforce 0600 on temp master key file: %w", err)
+	}
+
+	if err := os.Link(tmpPath, path); err != nil {
 		if errors.Is(err, os.ErrExist) {
-			data, readErr := os.ReadFile(path)
-			if readErr != nil {
-				return nil, fmt.Errorf("crypto: read existing master key file: %w", readErr)
-			}
-			return ParseMasterKey(data)
+			// Another HA node atomically published a complete 0600 .master.key first.
+			return readVerifiedKeyFile(path)
 		}
-		return nil, fmt.Errorf("crypto: create master key file: %w", err)
+		return nil, fmt.Errorf("crypto: publish master key file: %w", err)
 	}
-	_, writeErr := f.Write(raw)
-	syncErr := f.Sync()
-	closeErr := f.Close()
-	if writeErr != nil {
-		_ = os.Remove(path)
-		return nil, fmt.Errorf("crypto: write master key file: %w", writeErr)
-	}
-	if syncErr != nil {
-		_ = os.Remove(path)
-		return nil, fmt.Errorf("crypto: sync master key file: %w", syncErr)
-	}
-	if closeErr != nil {
-		_ = os.Remove(path)
-		return nil, fmt.Errorf("crypto: close master key file: %w", closeErr)
-	}
-	// Explicitly enforce 0600 in case umask interfered.
-	_ = os.Chmod(path, 0o600)
 	return raw, nil
 }

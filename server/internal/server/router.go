@@ -2,7 +2,9 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -675,6 +677,12 @@ func hasCachedDesktopReleases(cfg config.Config) bool {
 	if dir == "" {
 		return false
 	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return false
+	}
+	defer root.Close()
+
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return false
@@ -684,7 +692,7 @@ func hasCachedDesktopReleases(cfg config.Config) bool {
 		if entry.IsDir() || strings.HasPrefix(name, ".") || !validateDesktopReleaseFilename(name) {
 			continue
 		}
-		if info, statErr := os.Lstat(filepath.Join(dir, name)); statErr == nil && info.Mode().IsRegular() {
+		if info, statErr := root.Lstat(name); statErr == nil && info.Mode()&os.ModeSymlink == 0 && info.Mode().IsRegular() {
 			return true
 		}
 	}
@@ -716,24 +724,27 @@ func desktopReleaseProxyHandler(cfg config.Config) http.HandlerFunc {
 			httpx.WriteJSONStatusError(w, http.StatusNotFound, "desktop release artifact not found")
 			return
 		}
-		absDir, err := filepath.Abs(dir)
+		root, err := os.OpenRoot(dir)
 		if err != nil {
 			httpx.WriteJSONStatusError(w, http.StatusNotFound, "desktop release artifact not found")
 			return
 		}
-		target := filepath.Join(absDir, filename)
-		absTarget, err := filepath.Abs(target)
+		defer root.Close()
+
+		linfo, err := root.Lstat(filename)
+		if err != nil || linfo.Mode()&os.ModeSymlink != 0 || !linfo.Mode().IsRegular() {
+			httpx.WriteJSONStatusError(w, http.StatusNotFound, "desktop release artifact not found")
+			return
+		}
+		f, err := root.Open(filename)
 		if err != nil {
 			httpx.WriteJSONStatusError(w, http.StatusNotFound, "desktop release artifact not found")
 			return
 		}
-		rel, err := filepath.Rel(absDir, absTarget)
-		if err != nil || rel != filename {
-			httpx.WriteJSONStatusError(w, http.StatusBadRequest, "invalid desktop release filename")
-			return
-		}
-		info, err := os.Lstat(absTarget)
-		if err != nil || !info.Mode().IsRegular() {
+		defer f.Close()
+
+		finfo, err := f.Stat()
+		if err != nil || !finfo.Mode().IsRegular() {
 			httpx.WriteJSONStatusError(w, http.StatusNotFound, "desktop release artifact not found")
 			return
 		}
@@ -745,7 +756,7 @@ func desktopReleaseProxyHandler(cfg config.Config) http.HandlerFunc {
 		} else {
 			w.Header().Set("Cache-Control", "public, max-age=86400")
 		}
-		http.ServeFile(w, req, absTarget)
+		http.ServeContent(w, req, filename, finfo.ModTime(), f)
 	}
 }
 
@@ -858,7 +869,7 @@ func mountProviderIcons(r chi.Router, distDir string) {
 
 	r.Get("/provider-icons/*", func(w http.ResponseWriter, req *http.Request) {
 		rel := strings.TrimPrefix(req.URL.Path, "/provider-icons/")
-		if rel == "" || strings.Contains(rel, "/") || strings.Contains(rel, "\\") || strings.Contains(rel, "..") {
+		if rel == "" || strings.Contains(rel, "/") || strings.Contains(rel, "\\") || strings.Contains(rel, "..") || strings.ContainsRune(rel, '\x00') {
 			http.NotFound(w, req)
 			return
 		}
@@ -867,15 +878,33 @@ func mountProviderIcons(r chi.Router, distDir string) {
 			http.NotFound(w, req)
 			return
 		}
-		target := filepath.Join(iconDir, rel)
-		info, err := os.Stat(target)
-		if err != nil || info.IsDir() {
+		root, err := os.OpenRoot(iconDir)
+		if err != nil {
+			http.NotFound(w, req)
+			return
+		}
+		defer root.Close()
+
+		linfo, err := root.Lstat(rel)
+		if err != nil || linfo.Mode()&os.ModeSymlink != 0 || !linfo.Mode().IsRegular() {
+			http.NotFound(w, req)
+			return
+		}
+		f, err := root.Open(rel)
+		if err != nil {
+			http.NotFound(w, req)
+			return
+		}
+		defer f.Close()
+
+		finfo, err := f.Stat()
+		if err != nil || !finfo.Mode().IsRegular() {
 			http.NotFound(w, req)
 			return
 		}
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		http.ServeFile(w, req, target)
+		http.ServeContent(w, req, rel, finfo.ModTime(), f)
 	})
 }
 
@@ -927,6 +956,37 @@ func mountSPA(r chi.Router, distDir string, brandMgr *brand.Manager) {
 		return raw, nil
 	}
 
+	generateCSPNonce := func() string {
+		var buf [16]byte
+		if _, err := rand.Read(buf[:]); err != nil {
+			return ""
+		}
+		return base64.RawStdEncoding.EncodeToString(buf[:])
+	}
+
+	setSPASecurityHeaders := func(w http.ResponseWriter, nonce string) {
+		h := w.Header()
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		if nonce != "" {
+			h.Set("Content-Security-Policy",
+				"default-src 'self'; "+
+					"script-src 'self' 'nonce-"+nonce+"'; "+
+					"style-src 'self' 'nonce-"+nonce+"'; "+
+					"style-src-attr 'unsafe-inline'; "+
+					"img-src 'self' data: blob:; "+
+					"font-src 'self' data:; "+
+					"connect-src 'self' ws: wss:; "+
+					"media-src 'self' blob:; "+
+					"frame-src 'self'; "+
+					"object-src 'none'; "+
+					"base-uri 'self'; "+
+					"form-action 'self'; "+
+					"frame-ancestors 'none'")
+		}
+	}
+
 	serveIndex := func(w http.ResponseWriter, req *http.Request) {
 		rawHTML, readErr := loadIndexHTML()
 		if readErr != nil {
@@ -937,12 +997,14 @@ func mountSPA(r chi.Router, distDir string, brandMgr *brand.Manager) {
 		if locale == "" {
 			locale = brand.LocaleFromAcceptLanguage(req.Header.Get("Accept-Language"))
 		}
+		nonce := generateCSPNonce()
 		var rendered []byte
 		if brandMgr != nil {
-			rendered = brandMgr.InjectHTML(rawHTML, locale)
+			rendered = brandMgr.InjectHTMLWithNonce(rawHTML, locale, nonce)
 		} else {
-			rendered = brand.InjectHTML(brand.DefaultConfig(), rawHTML, locale)
+			rendered = brand.InjectHTMLWithNonce(brand.DefaultConfig(), rawHTML, locale, nonce)
 		}
+		setSPASecurityHeaders(w, nonce)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-cache")
 		w.WriteHeader(http.StatusOK)
@@ -952,6 +1014,7 @@ func mountSPA(r chi.Router, distDir string, brandMgr *brand.Manager) {
 	compressStatic := middleware.Compress(5)
 	fileServer := http.FileServer(http.Dir(absDist))
 	compressedFileServer := compressStatic(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		setSPASecurityHeaders(w, "")
 		if strings.HasPrefix(req.URL.Path, "/assets/") {
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		} else {

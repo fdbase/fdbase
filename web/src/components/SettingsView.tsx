@@ -35,6 +35,7 @@ import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import type { FdbNavigateHandler } from "@/lib/navigation";
 import { shouldShowL0UpdateDot } from "@/lib/system-update";
+import { useShellCapabilities } from "@/shell/plugin-registry";
 import type {
   AuthMeResponse,
   AuthOrg,
@@ -216,6 +217,11 @@ export function SettingsView({
   const { locale, toneLocale, t } = useI18n();
   const isZh = locale === "zh-CN";
   const tOps = useOpsT();
+  const shellCapabilities = useShellCapabilities();
+  const channelsEnabled = shellCapabilities.isExtensionEnabled("ext-channels", [
+    "mod-channels",
+    "channels",
+  ]);
 
   const tRef = useRef(t);
   useEffect(() => {
@@ -270,6 +276,9 @@ export function SettingsView({
     }
     if (rawActiveTab === "team" && isOpcMode) {
       return "workspace";
+    }
+    if (rawActiveTab === "channels" && !channelsEnabled) {
+      return "gateway";
     }
     return rawActiveTab;
   })();
@@ -371,24 +380,24 @@ export function SettingsView({
         icon: <Users {...iconProps} />,
       });
     }
-    dailyItems.push(
-      {
-        id: "gateway",
-        label: t("settings.tab.gateway"),
-        icon: <Cpu {...iconProps} />,
-        badge: providers.length > 0 ? providers.length : undefined,
-      },
-      {
+    dailyItems.push({
+      id: "gateway",
+      label: t("settings.tab.gateway"),
+      icon: <Cpu {...iconProps} />,
+      badge: providers.length > 0 ? providers.length : undefined,
+    });
+    if (channelsEnabled) {
+      dailyItems.push({
         id: "channels",
         label: t("settings.tab.channels"),
         icon: <MessageSquare {...iconProps} />,
-      },
-      {
-        id: "usage",
-        label: isZh ? "用量与成本" : "Usage & Cost",
-        icon: <BarChart3 {...iconProps} />,
-      },
-    );
+      });
+    }
+    dailyItems.push({
+      id: "usage",
+      label: isZh ? "用量与成本" : "Usage & Cost",
+      icon: <BarChart3 {...iconProps} />,
+    });
     if (canEditOrgPrefs) {
       dailyItems.push({
         id: "version",
@@ -443,7 +452,17 @@ export function SettingsView({
     ];
 
     return groups;
-  }, [canEditOrgPrefs, healthOverview, isZh, providers.length, showTeamTab, t, tOps, updateStatus]);
+  }, [
+    canEditOrgPrefs,
+    channelsEnabled,
+    healthOverview,
+    isZh,
+    providers.length,
+    showTeamTab,
+    t,
+    tOps,
+    updateStatus,
+  ]);
 
   const mobileSelectOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
     () =>
@@ -495,6 +514,7 @@ export function SettingsView({
   const gatewayNeedsAttention =
     !loading && (enabledProvidersCount === 0 || unreadableProvidersCount > 0);
   const channelsDisconnected = Boolean(
+    channelsEnabled &&
     healthOverview &&
     healthOverview.subsystems.channels_total > 0 &&
     healthOverview.subsystems.channels_connected < healthOverview.subsystems.channels_total,
@@ -762,7 +782,7 @@ export function SettingsView({
               </Suspense>
             )}
 
-            {activeTab === "channels" && (
+            {activeTab === "channels" && channelsEnabled && (
               <Suspense fallback={<PanelFallback />}>
                 <LazySettingsChannelsTab refreshTick={channelsRefreshTick} />
               </Suspense>

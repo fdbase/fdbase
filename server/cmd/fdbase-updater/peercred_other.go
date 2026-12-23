@@ -2,10 +2,13 @@
 
 package main
 
-import "net"
+import (
+	"fmt"
+	"net"
+	"runtime"
+)
 
-// verifyUnixPeerCred is a non-Linux build stub so `go test ./...` compiles and runs on macOS/other OSes.
-// Production OEM/systemd deployments run on Linux where peercred_linux.go enforces kernel SO_PEERCRED.
+// verifyUnixPeerCred fails closed on non-Linux platforms where Linux SO_PEERCRED is unavailable.
 func verifyUnixPeerCred(_ net.Conn, _ uint32) error {
-	return nil
+	return fmt.Errorf("SO_PEERCRED peer authentication is unsupported on %s (fail-closed)", runtime.GOOS)
 }

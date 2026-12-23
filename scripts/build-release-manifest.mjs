@@ -5,12 +5,14 @@
  * Zero external npm dependencies — uses Node 22 built-in `node:crypto` (Ed25519 & SHA-256).
  *
  * Subcommands:
- *   generate   Build/update manifest.json (+ optional manifest.json.sig, atom.xml, security-atom.xml)
- *   yank       Mark a release yanked=true, roll back affected channels, increment seq, re-sign
- *   heartbeat  Refresh generated_at & expires_at (+ttl-days), increment seq, re-sign
- *   verify     Verify manifest.json signature, schema_version, seq anti-rollback, and expiry
- *   sign-file  Sign any release file (e.g. SHA256SUMS) with Ed25519 -> <file>.sig
- *   --self-test Run end-to-end cryptographic & state-machine self-tests in a temp directory
+ *   generate       Build/update manifest.json (+ manifest.json.sig, atom.xml, security-atom.xml)
+ *   yank           Mark a release yanked=true, roll back affected channels, increment seq, re-sign
+ *   heartbeat      Refresh generated_at & expires_at (+ttl-days), increment seq, re-sign
+ *   verify         Fail-closed two-tier Ed25519 verification of manifest.json + manifest.json.sig
+ *   sign-file      Sign any release file (e.g. SHA256SUMS) with Ed25519 + key_cert -> <file>.sig
+ *   verify-file    Fail-closed two-tier Ed25519 verification of a signed file + <file>.sig
+ *   sign-key-cert  Mint a Root-signed ReleaseKeyCert JSON delegating a short-lived CI release key
+ *   --self-test    Run end-to-end cryptographic & state-machine self-tests in a temp directory
  */
 
 import crypto from "node:crypto";
@@ -27,6 +29,13 @@ const DEFAULT_MIRRORS = {
   github: "https://github.com/realchendahuang/fdbase/releases/download",
 };
 
+// Pinned offline Ed25519 Root public keys — MUST stay byte-for-byte identical to
+// server/internal/platform/updater/verify.go DefaultRootKeys().
+const DEFAULT_ROOT_KEYS = Object.freeze({
+  "fdbase-root-2026-primary": "3f3ca1221b09df4f3fff51bc1aeee9de6e1c2ba4ac955f0571778e15fc43adc4",
+  "fdbase-root-2026-backup": "7c7875767cc310245dfc9188404cdbae62d8e2594bc021626d27c51a4f2d9812",
+});
+
 // Standard ASN.1 DER prefixes for raw 32-byte Ed25519 keys (RFC 8410).
 const ED25519_PKCS8_PREFIX = Buffer.from("302e020100300506032b657004220420", "hex");
 const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
@@ -38,8 +47,10 @@ Usage:
   node scripts/build-release-manifest.mjs generate [options]
   node scripts/build-release-manifest.mjs yank --existing <manifest.json> --version <ver> --reason <msg> [options]
   node scripts/build-release-manifest.mjs heartbeat --existing <manifest.json> [options]
-  node scripts/build-release-manifest.mjs verify --manifest <manifest.json> --sig <manifest.json.sig> --public-key <key> [options]
-  node scripts/build-release-manifest.mjs sign-file --file <path> [--out <path.sig>] [--private-key <key>]
+  node scripts/build-release-manifest.mjs verify --manifest <manifest.json> --sig <manifest.json.sig> [options]
+  node scripts/build-release-manifest.mjs sign-file --file <path> --key-cert <cert.json> [--out <path.sig>] [--private-key <key>]
+  node scripts/build-release-manifest.mjs verify-file --file <path> --sig <path.sig> [options]
+  node scripts/build-release-manifest.mjs sign-key-cert --root-key-id <id> --root-private-key <key> --key-id <id> --public-key <key> --not-before <iso> --not-after <iso> [--out <cert.json>]
   node scripts/build-release-manifest.mjs --self-test
 
 Common Options:
@@ -66,15 +77,24 @@ Common Options:
   --now <iso8601>         Deterministic UTC timestamp override
   --key-id <id>           Signing key ID (default: ${DEFAULT_KEY_ID})
   --private-key <val>     Ed25519 private key (file path, PEM, or raw base64/hex; fallback env FDBASE_RELEASE_ED25519_KEY)
-  --public-key <val>      Ed25519 public key (file path, PEM, or raw base64/hex; fallback env FDBASE_RELEASE_ED25519_PUB)
-  --key-cert <path>       Optional JSON release key certificate signed by offline Root key
+  --public-key <val>      Optional release public key pin (file path, PEM, or raw base64/hex)
+  --key-cert <path>       Root-signed ReleaseKeyCert JSON (required when signing; fallback env FDBASE_RELEASE_KEY_CERT)
+  --root-key <id=hex>     Pinned root key override (repeatable; defaults to compiled-in FDBase production root keys)
+  --root-keys-json <path> JSON map/array of pinned root keys (fallback env FDBASE_ROOT_KEYS_JSON)
   --dry-run               Generate and verify without writing files to --out-dir
   --self-test             Run built-in end-to-end cryptographic self-test
 `);
 }
 
 function parseArgs(argv) {
-  const args = { _: [] };
+  const args = { _: [], "root-key": [] };
+  const assign = (key, val) => {
+    if (key === "root-key") {
+      args["root-key"].push(val);
+    } else {
+      args[key] = val;
+    }
+  };
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
     if (token === "-h" || token === "--help") {
@@ -87,13 +107,13 @@ function parseArgs(argv) {
       const key = token.slice(2);
       const eq = key.indexOf("=");
       if (eq >= 0) {
-        args[key.slice(0, eq)] = key.slice(eq + 1);
+        assign(key.slice(0, eq), key.slice(eq + 1));
       } else {
         const next = argv[i + 1];
         if (next === undefined || next.startsWith("--")) {
-          args[key] = true;
+          assign(key, true);
         } else {
-          args[key] = next;
+          assign(key, next);
           i += 1;
         }
       }
@@ -199,46 +219,242 @@ function loadEd25519PublicKey(rawInput) {
   return crypto.createPublicKey({ key: buf, format: "der", type: "spki" });
 }
 
-function exportRawPublicKeyBase64(publicKeyObj) {
+function exportRawPublicKeyBuffer(publicKeyObj) {
   const spki = publicKeyObj.export({ format: "der", type: "spki" });
-  return Buffer.from(spki).subarray(spki.length - 32).toString("base64");
+  return Buffer.from(spki).subarray(spki.length - 32);
 }
 
-function signBytes(payloadBytes, privateKeyObj, keyId, signedAt, keyCert = null) {
-  const sig = crypto.sign(null, payloadBytes, privateKeyObj);
+function exportRawPublicKeyHex(publicKeyObj) {
+  return exportRawPublicKeyBuffer(publicKeyObj).toString("hex");
+}
+
+function decodeHexOrBase64(raw, expectedLen) {
+  const s = String(raw || "").trim();
+  if (!s) {
+    throw new Error(`Empty value (expected ${expectedLen} bytes)`);
+  }
+  if (/^[0-9a-fA-F]+$/.test(s) && s.length === expectedLen * 2) {
+    return Buffer.from(s, "hex");
+  }
+  const b = Buffer.from(s, "base64");
+  if (b.length === expectedLen) {
+    return b;
+  }
+  throw new Error(`Invalid encoding: expected ${expectedLen}-byte hex or base64`);
+}
+
+function formatRFC3339UTC(raw) {
+  const d = raw instanceof Date ? raw : new Date(String(raw || ""));
+  if (Number.isNaN(d.getTime())) {
+    throw new Error(`Invalid RFC3339 timestamp: ${raw}`);
+  }
+  return d.toISOString().replace(/\.\d{3}Z$/, "Z");
+}
+
+// MUST match Go's updater.CanonicalKeyCertPayload(cert) byte-for-byte (struct field order, compact JSON).
+function canonicalKeyCertPayload(cert) {
+  const payload = {
+    domain: "fdbase-release-key-cert-v1",
+    key_id: String(cert.key_id || "").trim(),
+    public_key: String(cert.public_key || "").trim().toLowerCase(),
+    not_before: formatRFC3339UTC(cert.not_before),
+    not_after: formatRFC3339UTC(cert.not_after),
+    root_key_id: String(cert.root_key_id || "").trim(),
+  };
+  return Buffer.from(JSON.stringify(payload), "utf8");
+}
+
+function signKeyCert(rootKeyId, rootPrivObj, certInput) {
+  const cert = {
+    key_id: String(certInput.key_id || "").trim(),
+    public_key: String(certInput.public_key || "").trim().toLowerCase(),
+    not_before: formatRFC3339UTC(certInput.not_before),
+    not_after: formatRFC3339UTC(certInput.not_after),
+    root_key_id: String(rootKeyId || "").trim(),
+  };
+  if (!cert.key_id || !cert.root_key_id || !/^[0-9a-f]{64}$/.test(cert.public_key)) {
+    throw new Error("signKeyCert requires non-empty key_id, root_key_id, and 32-byte hex public_key");
+  }
+  const sig = crypto.sign(null, canonicalKeyCertPayload(cert), rootPrivObj);
+  return {
+    ...cert,
+    root_signature: sig.toString("hex"),
+  };
+}
+
+function loadPinnedRootKeys(args) {
+  const roots = new Map();
+  const addEntry = (id, rawKey) => {
+    const cleanId = String(id || "").trim();
+    if (!cleanId) throw new Error("Pinned root key id must be non-empty");
+    const pubObj = loadEd25519PublicKey(rawKey);
+    if (!pubObj) throw new Error(`Invalid pinned root public key for ${cleanId}`);
+    roots.set(cleanId, pubObj);
+  };
+
+  const cliRoots = Array.isArray(args["root-key"]) ? args["root-key"] : args["root-key"] ? [args["root-key"]] : [];
+  const jsonInput = args["root-keys-json"] || process.env.FDBASE_ROOT_KEYS_JSON;
+
+  if (cliRoots.length > 0 || jsonInput) {
+    for (const entry of cliRoots) {
+      for (const part of String(entry).split(",")) {
+        const trimmed = part.trim();
+        if (!trimmed) continue;
+        const eq = trimmed.indexOf("=");
+        if (eq <= 0) {
+          throw new Error(`Invalid --root-key format (expected <id>=<hex|base64|path>): ${trimmed}`);
+        }
+        addEntry(trimmed.slice(0, eq), trimmed.slice(eq + 1));
+      }
+    }
+    if (jsonInput) {
+      const raw = resolveKeyInput(jsonInput);
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          addEntry(item.id || item.root_key_id, item.public_key || item.key);
+        }
+      } else if (parsed && typeof parsed === "object") {
+        for (const [id, val] of Object.entries(parsed)) {
+          addEntry(id, val);
+        }
+      } else {
+        throw new Error("Invalid --root-keys-json format");
+      }
+    }
+    return roots;
+  }
+
+  for (const [id, hexPub] of Object.entries(DEFAULT_ROOT_KEYS)) {
+    addEntry(id, hexPub);
+  }
+  return roots;
+}
+
+function signBytes(payloadBytes, privateKeyObj, keyId, signedAt, keyCert) {
+  if (!keyCert || typeof keyCert !== "object") {
+    throw new Error("Fail-closed: --key-cert (or FDBASE_RELEASE_KEY_CERT) is required when signing with Ed25519");
+  }
   const pubObj = crypto.createPublicKey(privateKeyObj);
-  const envelope = {
+  const derivedPubHex = exportRawPublicKeyHex(pubObj);
+  const certPubHex = decodeHexOrBase64(keyCert.public_key, 32).toString("hex");
+  if (derivedPubHex !== certPubHex) {
+    throw new Error(`Key mismatch: private key public key (${derivedPubHex}) != key_cert.public_key (${certPubHex})`);
+  }
+  if (String(keyCert.key_id || "").trim() !== String(keyId || "").trim()) {
+    throw new Error(`Key ID mismatch: --key-id (${keyId}) != key_cert.key_id (${keyCert.key_id})`);
+  }
+  const sig = crypto.sign(null, payloadBytes, privateKeyObj);
+  return {
     schema_version: 1,
     algorithm: "ed25519",
-    key_id: keyId,
-    public_key: exportRawPublicKeyBase64(pubObj),
-    signed_at: signedAt,
+    key_id: String(keyId).trim(),
+    signed_at: formatRFC3339UTC(signedAt),
     payload_sha256: sha256Buffer(payloadBytes),
-    signature: sig.toString("base64"),
+    key_cert: {
+      key_id: String(keyCert.key_id).trim(),
+      public_key: certPubHex,
+      not_before: formatRFC3339UTC(keyCert.not_before),
+      not_after: formatRFC3339UTC(keyCert.not_after),
+      root_key_id: String(keyCert.root_key_id).trim(),
+      root_signature: decodeHexOrBase64(keyCert.root_signature, 64).toString("hex"),
+    },
+    signature: sig.toString("hex"),
   };
-  if (keyCert) {
-    envelope.key_cert = keyCert;
-  }
-  return envelope;
 }
 
-function verifySignatureBytes(payloadBytes, envelope, publicKeyObj) {
-  if (!envelope || envelope.algorithm !== "ed25519") {
-    throw new Error("Unsupported or missing signature algorithm (expected ed25519)");
+function verifyEnvelopeChain(payloadBytes, envelope, { rootKeys, nowDate, ignoreExpiry = false, revokedKeyIds = [], pinnedReleasePub = null }) {
+  if (!envelope || typeof envelope !== "object") {
+    throw new Error("Invalid or empty signature envelope");
   }
+  if (envelope.schema_version && envelope.schema_version !== 1) {
+    throw new Error(`Unsupported signature schema_version: ${envelope.schema_version}`);
+  }
+  if (envelope.algorithm && envelope.algorithm !== "ed25519") {
+    throw new Error(`Unsupported signature algorithm: ${envelope.algorithm}`);
+  }
+  if (!envelope.key_cert || typeof envelope.key_cert !== "object") {
+    throw new Error("Fail-closed: signature envelope missing required Root-signed key_cert");
+  }
+  const keyId = String(envelope.key_id || "").trim();
+  const certKeyId = String(envelope.key_cert.key_id || "").trim();
+  if (!keyId || !certKeyId || keyId !== certKeyId) {
+    throw new Error(`Signature key_id mismatch (${keyId} vs ${certKeyId})`);
+  }
+
+  const revokedSet = new Set((revokedKeyIds || []).map((k) => String(k || "").trim()).filter(Boolean));
+  if (revokedSet.has(keyId)) {
+    throw new Error(`Signing key ${keyId} is revoked`);
+  }
+
+  // Tier 1: Verify Root -> Release key_cert against pinned Root keys (NEVER trust envelope.public_key!).
+  const rootKeyId = String(envelope.key_cert.root_key_id || "").trim();
+  const rootPubObj = rootKeys.get(rootKeyId);
+  if (!rootPubObj) {
+    throw new Error(`Fail-closed: untrusted or unknown root_key_id ${JSON.stringify(rootKeyId)}`);
+  }
+  if (revokedSet.has(rootKeyId)) {
+    throw new Error(`Root key ${rootKeyId} is revoked`);
+  }
+  const releasePubRaw = decodeHexOrBase64(envelope.key_cert.public_key, 32);
+  const rootSigRaw = decodeHexOrBase64(envelope.key_cert.root_signature, 64);
+  const certPayload = canonicalKeyCertPayload(envelope.key_cert);
+  if (!crypto.verify(null, certPayload, rootPubObj, rootSigRaw)) {
+    throw new Error("Fail-closed: key_cert root_signature verification FAILED");
+  }
+
+  // Enforce key_cert validity window.
+  const notBefore = new Date(String(envelope.key_cert.not_before || ""));
+  const notAfter = new Date(String(envelope.key_cert.not_after || ""));
+  if (Number.isNaN(notBefore.getTime()) || Number.isNaN(notAfter.getTime()) || notAfter.getTime() < notBefore.getTime()) {
+    throw new Error("Fail-closed: key_cert has invalid or inverted not_before/not_after window");
+  }
+  if (nowDate.getTime() < notBefore.getTime()) {
+    throw new Error(`Fail-closed: key_cert not valid before ${envelope.key_cert.not_before}`);
+  }
+  if (!ignoreExpiry) {
+    if (nowDate.getTime() > notAfter.getTime()) {
+      throw new Error(`Fail-closed: key_cert expired at ${envelope.key_cert.not_after}`);
+    }
+    if (envelope.signed_at) {
+      const signedAt = new Date(String(envelope.signed_at));
+      if (Number.isNaN(signedAt.getTime()) || signedAt.getTime() < notBefore.getTime() || signedAt.getTime() > notAfter.getTime()) {
+        throw new Error(`Fail-closed: signed_at ${envelope.signed_at} outside key_cert validity window`);
+      }
+    }
+  } else {
+    if (!envelope.signed_at) {
+      throw new Error("Fail-closed: signed_at is required in --ignore-expiry mode");
+    }
+    const signedAt = new Date(String(envelope.signed_at));
+    if (Number.isNaN(signedAt.getTime()) || signedAt.getTime() < notBefore.getTime() || signedAt.getTime() > notAfter.getTime()) {
+      throw new Error(`Fail-closed: signed_at ${envelope.signed_at} outside key_cert validity window`);
+    }
+  }
+
+  // Optional extra pin on release public key (never bypasses key_cert chain).
+  if (pinnedReleasePub) {
+    const pinnedHex = exportRawPublicKeyHex(pinnedReleasePub);
+    if (pinnedHex !== releasePubRaw.toString("hex")) {
+      throw new Error("Fail-closed: key_cert.public_key does not match --public-key pin");
+    }
+  }
+
+  // Tier 2: Verify Release key signature over raw payload bytes.
   const actualSha = sha256Buffer(payloadBytes);
   if (envelope.payload_sha256 && envelope.payload_sha256 !== actualSha) {
     throw new Error(`Payload SHA-256 mismatch: expected ${envelope.payload_sha256}, got ${actualSha}`);
   }
-  const sigBytes = Buffer.from(envelope.signature || "", "base64");
-  if (sigBytes.length !== 64) {
-    throw new Error(`Invalid Ed25519 signature length: ${sigBytes.length}`);
+  const sigBytes = decodeHexOrBase64(envelope.signature, 64);
+  const releasePubObj = crypto.createPublicKey({
+    key: Buffer.concat([ED25519_SPKI_PREFIX, releasePubRaw]),
+    format: "der",
+    type: "spki",
+  });
+  if (!crypto.verify(null, payloadBytes, releasePubObj, sigBytes)) {
+    throw new Error("Fail-closed: Ed25519 payload signature verification FAILED");
   }
-  const ok = crypto.verify(null, payloadBytes, publicKeyObj, sigBytes);
-  if (!ok) {
-    throw new Error("Ed25519 signature verification FAILED");
-  }
-  return true;
+  return { keyId, rootKeyId, releasePubHex: releasePubRaw.toString("hex") };
 }
 
 function sortKeysDeep(value) {
@@ -415,8 +631,19 @@ function loadKeyCert(rawInput) {
   const input = resolveKeyInput(rawInput);
   if (!input) return null;
   const parsed = JSON.parse(input);
-  if (!parsed || typeof parsed !== "object" || !parsed.key_id || !parsed.root_key_id || !parsed.root_signature) {
-    throw new Error("Invalid release key certificate JSON (expected key_id, public_key, root_key_id, root_signature)");
+  if (
+    !parsed ||
+    typeof parsed !== "object" ||
+    !parsed.key_id ||
+    !parsed.public_key ||
+    !parsed.not_before ||
+    !parsed.not_after ||
+    !parsed.root_key_id ||
+    !parsed.root_signature
+  ) {
+    throw new Error(
+      "Invalid release key certificate JSON (expected key_id, public_key, not_before, not_after, root_key_id, root_signature)",
+    );
   }
   return parsed;
 }
@@ -427,6 +654,9 @@ function maybeSignManifest(manifest, args, signedAt) {
     return null;
   }
   const keyCert = loadKeyCert(args["key-cert"] || process.env.FDBASE_RELEASE_KEY_CERT);
+  if (!keyCert) {
+    throw new Error("Fail-closed: FDBASE_RELEASE_KEY_CERT / --key-cert is required when signing manifest");
+  }
   const manifestBytes = Buffer.from(canonicalJson(manifest), "utf8");
   return signBytes(manifestBytes, privKey, manifest.signing_key_id, signedAt, keyCert);
 }
@@ -664,14 +894,47 @@ function cmdVerify(args) {
   if (!manifestPath || !fs.existsSync(manifestPath)) {
     throw new Error(`Manifest file not found: ${manifestPath}`);
   }
-  const payloadBytes = fs.readFileSync(manifestPath);
-  const manifest = JSON.parse(payloadBytes.toString("utf8"));
+  const sigPath = String(args.sig || `${manifestPath}.sig`);
+  if (!fs.existsSync(sigPath)) {
+    throw new Error(`Fail-closed: signature file missing at ${sigPath}`);
+  }
 
+  const payloadBytes = fs.readFileSync(manifestPath);
+  const envelope = JSON.parse(fs.readFileSync(sigPath, "utf8"));
+  const nowDate = args.now ? new Date(args.now) : new Date();
+  if (Number.isNaN(nowDate.getTime())) {
+    throw new Error(`Invalid --now timestamp: ${args.now}`);
+  }
+
+  const rootKeys = loadPinnedRootKeys(args);
+  const pinnedReleasePub = args["public-key"] ? loadEd25519PublicKey(args["public-key"]) : null;
+  const extraRevoked = args["revoked-key-ids"]
+    ? String(args["revoked-key-ids"]).split(",").map((s) => s.trim()).filter(Boolean)
+    : [];
+
+  // Verify Ed25519 two-tier trust chain BEFORE trusting manifest JSON contents!
+  const verified = verifyEnvelopeChain(payloadBytes, envelope, {
+    rootKeys,
+    nowDate,
+    ignoreExpiry: Boolean(args["ignore-expiry"]),
+    revokedKeyIds: extraRevoked,
+    pinnedReleasePub,
+  });
+
+  const manifest = JSON.parse(payloadBytes.toString("utf8"));
   if (manifest.schema_version !== 1) {
     throw new Error(`Unsupported schema_version: ${manifest.schema_version}`);
   }
   if (!Number.isInteger(manifest.seq) || manifest.seq < 1) {
     throw new Error(`Invalid seq: ${manifest.seq}`);
+  }
+  if (manifest.signing_key_id && String(manifest.signing_key_id).trim() !== verified.keyId) {
+    throw new Error(`Manifest signing_key_id (${manifest.signing_key_id}) != envelope key_id (${verified.keyId})`);
+  }
+  if (Array.isArray(manifest.revoked_key_ids)) {
+    if (manifest.revoked_key_ids.includes(verified.keyId) || manifest.revoked_key_ids.includes(verified.rootKeyId)) {
+      throw new Error(`Signing key ${verified.keyId} (or root ${verified.rootKeyId}) is listed in manifest revoked_key_ids`);
+    }
   }
   if (args["min-seq"] !== undefined) {
     const minSeq = Number.parseInt(String(args["min-seq"]), 10);
@@ -680,7 +943,6 @@ function cmdVerify(args) {
     }
   }
 
-  const nowDate = args.now ? new Date(args.now) : new Date();
   const expiresDate = new Date(manifest.expires_at);
   if (Number.isNaN(expiresDate.getTime())) {
     throw new Error(`Invalid expires_at: ${manifest.expires_at}`);
@@ -689,23 +951,66 @@ function cmdVerify(args) {
     throw new Error(`Manifest expired at ${manifest.expires_at}`);
   }
 
-  const sigPath = String(args.sig || `${manifestPath}.sig`);
-  const pubKeyInput = args["public-key"] || process.env.FDBASE_RELEASE_ED25519_PUB;
-  if (fs.existsSync(sigPath)) {
-    const envelope = JSON.parse(fs.readFileSync(sigPath, "utf8"));
-    const pubKey = loadEd25519PublicKey(pubKeyInput || envelope.public_key);
-    if (!pubKey) {
-      throw new Error("Public key required to verify signature");
-    }
-    if (Array.isArray(manifest.revoked_key_ids) && manifest.revoked_key_ids.includes(envelope.key_id)) {
-      throw new Error(`Signing key ${envelope.key_id} is revoked`);
-    }
-    verifySignatureBytes(payloadBytes, envelope, pubKey);
-    console.log(`VERIFY OK: schema=v1 seq=${manifest.seq} key_id=${envelope.key_id} expires_at=${manifest.expires_at}`);
-  } else if (pubKeyInput) {
+  console.log(
+    `VERIFY OK: schema=v1 seq=${manifest.seq} key_id=${verified.keyId} root_key_id=${verified.rootKeyId} expires_at=${manifest.expires_at}`,
+  );
+}
+
+function cmdVerifyFile(args) {
+  const filePath = String(args.file || "");
+  if (!filePath || !fs.existsSync(filePath)) {
+    throw new Error(`File not found: ${filePath}`);
+  }
+  const sigPath = String(args.sig || `${filePath}.sig`);
+  if (!fs.existsSync(sigPath)) {
     throw new Error(`Fail-closed: signature file missing at ${sigPath}`);
+  }
+  const payloadBytes = fs.readFileSync(filePath);
+  const envelope = JSON.parse(fs.readFileSync(sigPath, "utf8"));
+  const nowDate = args.now ? new Date(args.now) : new Date();
+  if (Number.isNaN(nowDate.getTime())) {
+    throw new Error(`Invalid --now timestamp: ${args.now}`);
+  }
+  const rootKeys = loadPinnedRootKeys(args);
+  const pinnedReleasePub = args["public-key"] ? loadEd25519PublicKey(args["public-key"]) : null;
+  const extraRevoked = args["revoked-key-ids"]
+    ? String(args["revoked-key-ids"]).split(",").map((s) => s.trim()).filter(Boolean)
+    : [];
+
+  const verified = verifyEnvelopeChain(payloadBytes, envelope, {
+    rootKeys,
+    nowDate,
+    ignoreExpiry: Boolean(args["ignore-expiry"]),
+    revokedKeyIds: extraRevoked,
+    pinnedReleasePub,
+  });
+  console.log(`VERIFY-FILE OK: file=${path.basename(filePath)} key_id=${verified.keyId} root_key_id=${verified.rootKeyId}`);
+}
+
+function cmdSignKeyCert(args) {
+  const rootKeyId = String(args["root-key-id"] || "").trim();
+  const keyId = String(args["key-id"] || "").trim();
+  const rootPriv = loadEd25519PrivateKey(args["root-private-key"] || process.env.FDBASE_ROOT_ED25519_KEY);
+  const relPub = loadEd25519PublicKey(args["public-key"]);
+  if (!rootKeyId || !keyId || !rootPriv || !relPub) {
+    throw new Error("sign-key-cert requires --root-key-id, --root-private-key, --key-id, and --public-key");
+  }
+  const nowDate = args.now ? new Date(args.now) : new Date();
+  const notBefore = args["not-before"] || nowDate.toISOString();
+  const notAfter = args["not-after"] || new Date(nowDate.getTime() + 180 * 24 * 60 * 60 * 1000).toISOString();
+  const cert = signKeyCert(rootKeyId, rootPriv, {
+    key_id: keyId,
+    public_key: exportRawPublicKeyHex(relPub),
+    not_before: notBefore,
+    not_after: notAfter,
+  });
+  const jsonText = `${JSON.stringify(cert, null, 2)}\n`;
+  if (args.out) {
+    fs.mkdirSync(path.dirname(path.resolve(args.out)), { recursive: true });
+    fs.writeFileSync(args.out, jsonText, "utf8");
+    console.log(`Signed ReleaseKeyCert key_id=${keyId} root_key_id=${rootKeyId} -> ${args.out}`);
   } else {
-    console.log(`SCHEMA OK (unsigned): schema=v1 seq=${manifest.seq} expires_at=${manifest.expires_at}`);
+    process.stdout.write(jsonText);
   }
 }
 
@@ -718,10 +1023,14 @@ function cmdSignFile(args) {
   if (!privKey) {
     throw new Error("Ed25519 private key not provided (--private-key or FDBASE_RELEASE_ED25519_KEY)");
   }
+  const keyCert = loadKeyCert(args["key-cert"] || process.env.FDBASE_RELEASE_KEY_CERT);
+  if (!keyCert) {
+    throw new Error("Fail-closed: --key-cert (or FDBASE_RELEASE_KEY_CERT) is required for sign-file");
+  }
   const payloadBytes = fs.readFileSync(filePath);
   const { generatedAt } = computeTimestamps(args);
-  const keyId = String(args["key-id"] || DEFAULT_KEY_ID);
-  const envelope = signBytes(payloadBytes, privKey, keyId, generatedAt);
+  const keyId = String(args["key-id"] || keyCert.key_id || DEFAULT_KEY_ID);
+  const envelope = signBytes(payloadBytes, privKey, keyId, generatedAt, keyCert);
   const outPath = String(args.out || `${filePath}.sig`);
 
   if (args.dryRun) {
@@ -729,15 +1038,27 @@ function cmdSignFile(args) {
     return;
   }
   fs.writeFileSync(outPath, canonicalJson(envelope), "utf8");
-  console.log(`Signed ${filePath} -> ${outPath} (key_id=${keyId})`);
+  console.log(`Signed ${filePath} -> ${outPath} (key_id=${keyId}, root_key_id=${keyCert.root_key_id})`);
 }
 
 function runSelfTest() {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fdbase-manifest-test-"));
   try {
-    const { privateKey, publicKey } = crypto.generateKeyPairSync("ed25519");
-    const privPem = privateKey.export({ format: "pem", type: "pkcs8" }).toString();
-    const pubRawB64 = exportRawPublicKeyBase64(publicKey);
+    const rootKP = crypto.generateKeyPairSync("ed25519");
+    const relKP = crypto.generateKeyPairSync("ed25519");
+    const rootPubHex = exportRawPublicKeyHex(rootKP.publicKey);
+    const relPrivPem = relKP.privateKey.export({ format: "pem", type: "pkcs8" }).toString();
+    const relPubHex = exportRawPublicKeyHex(relKP.publicKey);
+
+    const keyCert = signKeyCert("fdbase-root-selftest", rootKP.privateKey, {
+      key_id: DEFAULT_KEY_ID,
+      public_key: relPubHex,
+      not_before: "2026-05-01T00:00:00Z",
+      not_after: "2026-12-01T00:00:00Z",
+    });
+    const keyCertPath = path.join(tmpDir, "key-cert.json");
+    fs.writeFileSync(keyCertPath, JSON.stringify(keyCert, null, 2));
+    const rootPin = [`fdbase-root-selftest=${rootPubHex}`];
 
     // 1. Seed release 0.3.0
     const distDir = path.join(tmpDir, "dist");
@@ -751,18 +1072,48 @@ function runSelfTest() {
       channel: "stable",
       "dist-dir": distDir,
       "out-dir": outDir,
-      "private-key": privPem,
+      "private-key": relPrivPem,
+      "key-cert": keyCertPath,
       now: "2026-06-01T00:00:00Z",
     });
 
-    // Verify 0.3.0
+    // Verify 0.3.0 against pinned root key
     cmdVerify({
       manifest: path.join(outDir, "manifest.json"),
       sig: path.join(outDir, "manifest.json.sig"),
-      "public-key": pubRawB64,
+      "root-key": rootPin,
       "min-seq": 1,
       now: "2026-06-05T00:00:00Z",
     });
+
+    // Verify fail-closed on missing .sig
+    const unsignedPath = path.join(tmpDir, "unsigned-manifest.json");
+    fs.copyFileSync(path.join(outDir, "manifest.json"), unsignedPath);
+    let unsignedCaught = false;
+    try {
+      cmdVerify({ manifest: unsignedPath, "root-key": rootPin, now: "2026-06-05T00:00:00Z" });
+    } catch {
+      unsignedCaught = true;
+    }
+    if (!unsignedCaught) {
+      throw new Error("Self-test failed: missing .sig was NOT rejected!");
+    }
+
+    // Verify fail-closed on untrusted root key (default production root keys must reject selftest root)
+    let untrustedRootCaught = false;
+    try {
+      cmdVerify({
+        manifest: path.join(outDir, "manifest.json"),
+        sig: path.join(outDir, "manifest.json.sig"),
+        "root-key": [],
+        now: "2026-06-05T00:00:00Z",
+      });
+    } catch {
+      untrustedRootCaught = true;
+    }
+    if (!untrustedRootCaught) {
+      throw new Error("Self-test failed: untrusted root key was NOT rejected!");
+    }
 
     // 2. Add release 0.4.0 with 25% rollout
     cmdGenerate({
@@ -772,7 +1123,8 @@ function runSelfTest() {
       "rollout-percent": "25",
       "migration-risk": "backup_recommended",
       "out-dir": outDir,
-      "private-key": privPem,
+      "private-key": relPrivPem,
+      "key-cert": keyCertPath,
       now: "2026-06-10T00:00:00Z",
     });
 
@@ -792,7 +1144,7 @@ function runSelfTest() {
       cmdVerify({
         manifest: tamperedPath,
         sig: path.join(outDir, "manifest.json.sig"),
-        "public-key": pubRawB64,
+        "root-key": rootPin,
         now: "2026-06-11T00:00:00Z",
       });
     } catch {
@@ -808,7 +1160,8 @@ function runSelfTest() {
       version: "0.4.0",
       reason: "Regression in test",
       "out-dir": outDir,
-      "private-key": privPem,
+      "private-key": relPrivPem,
+      "key-cert": keyCertPath,
       now: "2026-06-12T00:00:00Z",
     });
     const m3 = JSON.parse(fs.readFileSync(path.join(outDir, "manifest.json"), "utf8"));
@@ -821,25 +1174,45 @@ function runSelfTest() {
       existing: path.join(outDir, "manifest.json"),
       "ttl-days": "30",
       "out-dir": outDir,
-      "private-key": privPem,
+      "private-key": relPrivPem,
+      "key-cert": keyCertPath,
       now: "2026-06-20T00:00:00Z",
     });
     cmdVerify({
       manifest: path.join(outDir, "manifest.json"),
       sig: path.join(outDir, "manifest.json.sig"),
-      "public-key": pubRawB64,
+      "root-key": rootPin,
       "min-seq": 4,
       now: "2026-07-01T00:00:00Z",
     });
 
-    // 6. Verify Atom feeds exist and contain expected tags
+    // 6. Test sign-file & verify-file with key_cert
+    const sumsPath = path.join(tmpDir, "SHA256SUMS");
+    fs.writeFileSync(sumsPath, `${"a".repeat(64)}  fdbase_0.4.0_linux_amd64.tar.gz\n`);
+    cmdSignFile({
+      file: sumsPath,
+      "private-key": relPrivPem,
+      "key-cert": keyCertPath,
+      "key-id": DEFAULT_KEY_ID,
+      now: "2026-06-20T00:00:00Z",
+    });
+    cmdVerifyFile({
+      file: sumsPath,
+      sig: `${sumsPath}.sig`,
+      "root-key": rootPin,
+      now: "2026-07-01T00:00:00Z",
+    });
+
+    // 7. Verify Atom feeds exist and contain expected tags
     const atom = fs.readFileSync(path.join(outDir, "atom.xml"), "utf8");
     const secAtom = fs.readFileSync(path.join(outDir, "security-atom.xml"), "utf8");
     if (!atom.includes("<feed ") || !secAtom.includes("[YANKED]")) {
       throw new Error("Self-test failed: Atom feeds malformed");
     }
 
-    console.log("SELF-TEST PASSED: generate, Ed25519 sign/verify, 1-bit tamper rejection, yank rollback, heartbeat renewal, Atom feeds.");
+    console.log(
+      "SELF-TEST PASSED: two-tier Root->KeyCert->Release Ed25519 sign/verify, fail-closed missing-sig/untrusted-root, 1-bit tamper rejection, sign-file/verify-file, yank rollback, heartbeat renewal, Atom feeds.",
+    );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -870,8 +1243,14 @@ try {
     case "verify":
       cmdVerify(args);
       break;
+    case "verify-file":
+      cmdVerifyFile(args);
+      break;
     case "sign-file":
       cmdSignFile(args);
+      break;
+    case "sign-key-cert":
+      cmdSignKeyCert(args);
       break;
     default:
       throw new Error(`Unknown subcommand: ${subcmd}`);

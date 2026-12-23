@@ -202,13 +202,14 @@ export function ShellWorkspace({
   const visibleRouteSlots = useVisibleShellSlots("view.route");
 
   const mobileBottomTabItems = useMemo<ReadonlyArray<ToneBottomTabItem>>(() => {
-    const items: ToneBottomTabItem[] = [
-      {
+    const items: ToneBottomTabItem[] = [];
+    if (shellCapabilities.isNavEnabled("hub")) {
+      items.push({
         id: "hub",
         label: t("nav.hub"),
         icon: <Bot className="h-5 w-5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />,
-      },
-    ];
+      });
+    }
     if (shellCapabilities.isNavEnabled("approvals")) {
       items.push({
         id: "approvals",
@@ -220,11 +221,17 @@ export function ShellWorkspace({
           badgeContext.pendingApprovalsCount > 0 ? badgeContext.pendingApprovalsCount : undefined,
       });
     }
-    items.push({
-      id: "capture",
-      label: t("nav.mobile.capture"),
-      icon: <Camera className="h-5 w-5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />,
-    });
+    if (
+      shellCapabilities.isNavEnabled("spaces") ||
+      shellCapabilities.isNavEnabled("hub") ||
+      shellCapabilities.isNavEnabled("meetings")
+    ) {
+      items.push({
+        id: "capture",
+        label: t("nav.mobile.capture"),
+        icon: <Camera className="h-5 w-5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />,
+      });
+    }
     if (shellCapabilities.isNavEnabled("spaces") || shellCapabilities.isNavEnabled("tables")) {
       items.push({
         id: "vault",
@@ -239,6 +246,13 @@ export function ShellWorkspace({
         id: "dashboard",
         label: t("nav.mobile.dashboard"),
         icon: <BarChart3 className="h-5 w-5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />,
+      });
+    }
+    if (!shellCapabilities.isNavEnabled("hub") && shellCapabilities.isNavEnabled("settings")) {
+      items.push({
+        id: "settings",
+        label: t("nav.settings"),
+        icon: <Settings className="h-5 w-5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />,
       });
     }
     return items;
@@ -636,7 +650,7 @@ export function ShellWorkspace({
                 retryLabel={t("errorBoundary.retry")}
                 homeLabel={t("errorBoundary.goHome")}
                 locale={toneLocale}
-                onGoHome={() => onNavigateTo("hub")}
+                onGoHome={() => onNavigateTo(shellCapabilities.defaultNav)}
               >
                 <ShellViewHost context={viewRenderContext} />
               </ErrorBoundary>
@@ -665,7 +679,7 @@ export function ShellWorkspace({
                     ? "spaces"
                     : shellCapabilities.isNavEnabled("tables")
                       ? "tables"
-                      : "hub";
+                      : shellCapabilities.defaultNav;
                 onNavigateTo(targetVaultNav);
               }
             } else {
@@ -689,9 +703,12 @@ export function ShellWorkspace({
             selectedSpaceSlug={selectedSpaceSlug}
             onNavigateNav={(nav) => onNavigateTo(nav)}
             onSelectSpace={(slug) =>
-              onNavigateTo(shellCapabilities.isNavEnabled("spaces") ? "spaces" : "hub", {
-                spaceSlug: slug,
-              })
+              onNavigateTo(
+                shellCapabilities.isNavEnabled("spaces") ? "spaces" : shellCapabilities.defaultNav,
+                {
+                  spaceSlug: slug,
+                },
+              )
             }
             onNavigateUri={onNavigateUri}
             onCreateSpace={onOpenCreateDialog}

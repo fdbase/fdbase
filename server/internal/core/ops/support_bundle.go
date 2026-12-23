@@ -3,6 +3,8 @@ package ops
 import (
 	"archive/zip"
 	"context"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -16,6 +18,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	platformcrypto "github.com/realchendahuang/fdbase/server/internal/platform/crypto"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/internal/platform/memory"
 )
@@ -30,7 +33,7 @@ var (
 	rePrivateKeyBlock = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
 	reConnURI         = regexp.MustCompile(`(?i)\b(postgres(?:ql)?|mysql|mariadb|redis|rediss|mongodb(?:\+srv)?|amqps?)://[^\s"'` + "`" + `<>\)\}\]]+`)
 	reHTTPUserInfo    = regexp.MustCompile(`(?i)\b(https?://)[^:\s/@"'` + "`" + `]+:[^@\s"'` + "`" + `]+@`)
-	reEnvSecretAssign = regexp.MustCompile(`(?i)\b(FDBASE_MASTER_KEY(?:_PREV)?|FDBASE_DATABASE(?:_DIRECT)?_URL|DATABASE(?:_DIRECT)?_URL|OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY|DEEPSEEK_API_KEY|OPENROUTER_API_KEY|AWS_SECRET_ACCESS_KEY|POSTGRES_PASSWORD|PGPASSWORD|FDBASE_BOOTSTRAP_ADMIN_PASSWORD)\s*([:=])\s*("[^"]*"|'[^']*'|[^\s,;\}\]]+)`)
+	reEnvSecretAssign = regexp.MustCompile(`(?i)\b(FDBASE_MASTER_KEY(?:_PREV)?|FDBASE_DATABASE(?:_DIRECT)?_URL|DATABASE(?:_DIRECT)?_URL|FDBASE_S3_SECRET(?:_ACCESS)?_KEY|FDBASE_CLUSTER_SECRET|FDBASE_SETUP_TOKEN|FDBASE_BOOTSTRAP_TOKEN|FDBASE_REFINERY_API_KEY|FDBASE_ASR_API_KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY|DEEPSEEK_API_KEY|OPENROUTER_API_KEY|AWS_SECRET_ACCESS_KEY|POSTGRES_PASSWORD|PGPASSWORD|FDBASE_BOOTSTRAP_ADMIN_PASSWORD)\s*([:=])\s*("[^"]*"|'[^']*'|[^\s,;\}\]]+)`)
 	reEncCiphertext   = regexp.MustCompile(`\benc:v1:[A-Za-z0-9_.:+/-]+`)
 	reSKAPIKey        = regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{8,}`)
 	reFDBToken        = regexp.MustCompile(`\bfdb_[A-Za-z0-9_-]{6,}`)
@@ -138,13 +141,7 @@ func GenerateSupportBundle(ctx context.Context, w io.Writer, cfg SupportBundleCo
 
 	extraSecrets := collectRuntimeSecrets(cfg.DataDir, cfg.ExtraSecrets)
 	scrub := func(s string) string {
-		res := RedactSensitiveText(s)
-		for _, sec := range extraSecrets {
-			if len(sec) >= 6 {
-				res = strings.ReplaceAll(res, sec, "[REDACTED]")
-			}
-		}
-		return res
+		return redactWithSecrets(s, extraSecrets)
 	}
 
 	zw := zip.NewWriter(w)
@@ -573,6 +570,16 @@ func buildRecentAudit(ctx context.Context, pool *pgxpool.Pool, orgID string, lim
 	return out
 }
 
+func redactWithSecrets(s string, secrets []string) string {
+	out := RedactSensitiveText(s)
+	for _, secret := range secrets {
+		if len(secret) >= 6 {
+			out = strings.ReplaceAll(out, secret, "[REDACTED]")
+		}
+	}
+	return out
+}
+
 func collectRuntimeSecrets(dataDir string, extra []string) []string {
 	seen := make(map[string]struct{})
 	var out []string
@@ -587,6 +594,16 @@ func collectRuntimeSecrets(dataDir string, extra []string) []string {
 		seen[v] = struct{}{}
 		out = append(out, v)
 	}
+	addKeyEncodings := func(raw []byte) {
+		add(string(raw))
+		if keyBytes, err := platformcrypto.ParseMasterKey(raw); err == nil {
+			add(hex.EncodeToString(keyBytes))
+			add(base64.StdEncoding.EncodeToString(keyBytes))
+			add(base64.RawStdEncoding.EncodeToString(keyBytes))
+			add(base64.URLEncoding.EncodeToString(keyBytes))
+			add(base64.RawURLEncoding.EncodeToString(keyBytes))
+		}
+	}
 
 	for _, s := range extra {
 		add(s)
@@ -599,14 +616,26 @@ func collectRuntimeSecrets(dataDir string, extra []string) []string {
 		"FDBASE_DATABASE_DIRECT_URL",
 		"DATABASE_URL",
 		"DATABASE_DIRECT_URL",
+		"FDBASE_S3_SECRET_KEY",
+		"FDBASE_S3_SECRET_ACCESS_KEY",
+		"FDBASE_CLUSTER_SECRET",
+		"FDBASE_SETUP_TOKEN",
+		"FDBASE_BOOTSTRAP_TOKEN",
+		"FDBASE_REFINERY_API_KEY",
+		"FDBASE_ASR_API_KEY",
 	}
 	for _, k := range envSecretKeys {
-		add(os.Getenv(k))
+		val := os.Getenv(k)
+		if k == "FDBASE_MASTER_KEY" || k == "FDBASE_MASTER_KEY_PREV" {
+			addKeyEncodings([]byte(val))
+		} else {
+			add(val)
+		}
 	}
 
 	if strings.TrimSpace(dataDir) != "" {
 		if raw, err := os.ReadFile(filepath.Join(dataDir, ".master.key")); err == nil {
-			add(string(raw))
+			addKeyEncodings(raw)
 		}
 	}
 	return out

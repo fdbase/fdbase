@@ -449,6 +449,7 @@ jobs:
         env:
           FDBASE_RELEASE_ED25519_KEY: ${{ secrets.FDBASE_RELEASE_ED25519_KEY }}
           FDBASE_RELEASE_KEY_ID: ${{ vars.FDBASE_RELEASE_KEY_ID || 'fdbase-rel-2026-q1' }}
+          FDBASE_RELEASE_KEY_CERT: ${{ vars.FDBASE_RELEASE_KEY_CERT || '' }}
         run: |
           set -euo pipefail
           if [[ -n "${FDBASE_RELEASE_ED25519_KEY}" ]]; then
@@ -456,6 +457,9 @@ jobs:
               --file dist/release/SHA256SUMS \
               --out dist/release/SHA256SUMS.sig \
               --key-id "${FDBASE_RELEASE_KEY_ID}"
+            node scripts/build-release-manifest.mjs verify-file \
+              --file dist/release/SHA256SUMS \
+              --sig dist/release/SHA256SUMS.sig
           else
             echo "::notice::FDBASE_RELEASE_ED25519_KEY secret not configured; skipping SHA256SUMS.sig Ed25519 signing."
           fi

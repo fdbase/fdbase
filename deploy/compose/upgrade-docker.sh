@@ -50,6 +50,12 @@ SKIP_BACKUP=false
 IMAGE_REPO="${FDBASE_IMAGE_REPO:-ghcr.io/realchendahuang/fdbase}"
 IMAGE_VARIANT=""
 EXPECTED_DIGEST="${FDBASE_IMAGE_DIGEST:-}"
+MANIFEST_FILE="${FDBASE_MANIFEST_FILE:-}"
+MANIFEST_SIG_FILE="${FDBASE_MANIFEST_SIG_FILE:-}"
+MANIFEST_URL="${FDBASE_MANIFEST_URL:-https://fdbase.com/releases/manifest.json}"
+MANIFEST_FALLBACK_URL="${FDBASE_MANIFEST_FALLBACK_URL:-https://github.com/realchendahuang/fdbase/releases/download/release-manifest/manifest.json}"
+ROOT_KEY_OVERRIDE="${FDBASE_ROOT_KEY:-}"
+VERIFY_MANIFEST_ONLY=false
 READYZ_URL="${FDBASE_READYZ_URL:-}"
 WATCHDOG_TIMEOUT="${FDBASE_UPGRADE_TIMEOUT:-60}"
 MIN_DISK_MB=500
@@ -75,7 +81,11 @@ Options:
   --env-file <path>      Optional .env / .env.prod file to atomically update & back up
   --ha                   Rolling upgrade node-by-node for --profile ha (fdbase-a -> fdbase-b)
   --variant <full|slim>  Image variant suffix (auto-detected if omitted)
-  --digest <sha256:...>  Verify pulled image matches expected OCI sha256 digest (fail-closed)
+  --digest <sha256:...>  Pin expected OCI sha256 digest (cross-checked against signed manifest)
+  --manifest <path>      Local signed manifest.json path (for air-gapped / deterministic verification)
+  --sig <path>           Local detached manifest.json.sig path (defaults to <manifest>.sig)
+  --manifest-url <url>   Signed manifest.json URL (default: https://fdbase.com/releases/manifest.json)
+  --root-key <id=hex>    Override pinned Ed25519 root public key (defaults to compiled-in FDBase roots)
   --readyz-url <url>     Override /api/v1/readyz URL for standalone watchdog probe
   --timeout <seconds>    Watchdog timeout in seconds (default: 60)
   --skip-backup          Explicitly skip pre-upgrade pg_dump (NOT recommended; prints warning)
@@ -152,6 +162,30 @@ parse_args() {
         [[ $# -ge 2 ]] || die "--digest requires a sha256:... value"
         EXPECTED_DIGEST="$2"
         shift 2
+        ;;
+      --manifest)
+        [[ $# -ge 2 ]] || die "--manifest requires a file path"
+        MANIFEST_FILE="$2"
+        shift 2
+        ;;
+      --sig)
+        [[ $# -ge 2 ]] || die "--sig requires a file path"
+        MANIFEST_SIG_FILE="$2"
+        shift 2
+        ;;
+      --manifest-url)
+        [[ $# -ge 2 ]] || die "--manifest-url requires a URL"
+        MANIFEST_URL="$2"
+        shift 2
+        ;;
+      --root-key)
+        [[ $# -ge 2 ]] || die "--root-key requires <id=hex>"
+        ROOT_KEY_OVERRIDE="$2"
+        shift 2
+        ;;
+      --verify-manifest-only)
+        VERIFY_MANIFEST_ONLY=true
+        shift
         ;;
       --readyz-url)
         [[ $# -ge 2 ]] || die "--readyz-url requires a URL"
@@ -376,30 +410,244 @@ backup_database() {
   fi
 }
 
-pull_and_verify_image() {
-  log "Phase 3/6: Pulling target image ${TARGET_IMAGE}"
-  run_cmd docker pull "$TARGET_IMAGE"
+# Fail-closed two-tier Ed25519 verification of manifest.json + manifest.json.sig against
+# pinned FDBase Root keys, returning the signed OCI image digest for (target_semver, variant).
+verify_manifest_and_extract_digest() {
+  local manifest_path="$1"
+  local sig_path="$2"
+  local target_ver="$3"
+  local variant="$4"
 
-  if [[ -n "$EXPECTED_DIGEST" ]]; then
-    if [[ "$DRY_RUN" == "true" ]]; then
-      printf '[dry-run] verify docker image inspect %s RepoDigests contains %s\n' "$TARGET_IMAGE" "$EXPECTED_DIGEST"
-    else
-      local repo_digests
-      repo_digests="$(docker image inspect --format='{{json .RepoDigests}}' "$TARGET_IMAGE" 2>/dev/null || true)"
-      if [[ "$repo_digests" != *"$EXPECTED_DIGEST"* ]]; then
-        die "Digest verification FAILED (fail-closed): image ${TARGET_IMAGE} digests=${repo_digests}, expected=${EXPECTED_DIGEST}"
-      fi
-      log "Verified OCI image digest: ${EXPECTED_DIGEST}"
-    fi
+  [[ -f "$manifest_path" ]] || die "Signed manifest file missing: ${manifest_path}"
+  [[ -f "$sig_path" ]] || die "Manifest Ed25519 signature missing (fail-closed): ${sig_path}"
+
+  local default_roots="fdbase-root-2026-primary=3f3ca1221b09df4f3fff51bc1aeee9de6e1c2ba4ac955f0571778e15fc43adc4,fdbase-root-2026-backup=7c7875767cc310245dfc9188404cdbae62d8e2594bc021626d27c51a4f2d9812"
+  local roots_spec="${ROOT_KEY_OVERRIDE:-$default_roots}"
+
+  if command -v node >/dev/null 2>&1; then
+    node - "$manifest_path" "$sig_path" "$roots_spec" "$target_ver" "$variant" <<'NODE'
+const crypto = require("node:crypto");
+const fs = require("node:fs");
+const [mPath, sPath, rootsSpec, targetVer, variant] = process.argv.slice(2);
+const SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
+const decodeKeyOrSig = (raw, len) => {
+  const s = String(raw || "").trim();
+  if (/^[0-9a-fA-F]+$/.test(s) && s.length === len * 2) return Buffer.from(s, "hex");
+  const b = Buffer.from(s, "base64");
+  if (b.length === len) return b;
+  throw new Error(`expected ${len}-byte hex or base64`);
+};
+const fmtRFC3339 = (raw) => {
+  const d = new Date(String(raw || ""));
+  if (Number.isNaN(d.getTime())) throw new Error(`invalid timestamp: ${raw}`);
+  return d.toISOString().replace(/\.\d{3}Z$/, "Z");
+};
+const roots = new Map();
+for (const entry of rootsSpec.split(",")) {
+  const t = entry.trim();
+  if (!t) continue;
+  const eq = t.indexOf("=");
+  if (eq <= 0) throw new Error(`invalid root key spec: ${t}`);
+  roots.set(t.slice(0, eq).trim(), decodeKeyOrSig(t.slice(eq + 1), 32));
+}
+const mBytes = fs.readFileSync(mPath);
+const env = JSON.parse(fs.readFileSync(sPath, "utf8"));
+if (!env || typeof env !== "object" || !env.key_cert) throw new Error("missing key_cert");
+if (!env.key_id || env.key_id !== env.key_cert.key_id) throw new Error("key_id mismatch");
+const rootId = String(env.key_cert.root_key_id || "").trim();
+const rootRaw = roots.get(rootId);
+if (!rootRaw) throw new Error(`untrusted root_key_id: ${rootId}`);
+const relPubRaw = decodeKeyOrSig(env.key_cert.public_key, 32);
+const rootSigRaw = decodeKeyOrSig(env.key_cert.root_signature, 64);
+const certPayload = Buffer.from(JSON.stringify({
+  domain: "fdbase-release-key-cert-v1",
+  key_id: String(env.key_cert.key_id).trim(),
+  public_key: relPubRaw.toString("hex"),
+  not_before: fmtRFC3339(env.key_cert.not_before),
+  not_after: fmtRFC3339(env.key_cert.not_after),
+  root_key_id: rootId,
+}), "utf8");
+const rootPub = crypto.createPublicKey({ key: Buffer.concat([SPKI_PREFIX, rootRaw]), format: "der", type: "spki" });
+if (!crypto.verify(null, certPayload, rootPub, rootSigRaw)) throw new Error("key_cert root_signature verification failed");
+const now = Date.now();
+const nb = Date.parse(env.key_cert.not_before);
+const na = Date.parse(env.key_cert.not_after);
+if (Number.isNaN(nb) || Number.isNaN(na) || na < nb || now < nb || now > na) throw new Error("key_cert expired or not yet valid");
+const relPub = crypto.createPublicKey({ key: Buffer.concat([SPKI_PREFIX, relPubRaw]), format: "der", type: "spki" });
+if (!crypto.verify(null, mBytes, relPub, decodeKeyOrSig(env.signature, 64))) throw new Error("manifest Ed25519 signature verification failed");
+const manifest = JSON.parse(mBytes.toString("utf8"));
+if (manifest.schema_version !== 1) throw new Error(`unsupported schema_version: ${manifest.schema_version}`);
+if (manifest.signing_key_id && manifest.signing_key_id !== env.key_id) throw new Error("signing_key_id mismatch");
+if (Array.isArray(manifest.revoked_key_ids) && (manifest.revoked_key_ids.includes(env.key_id) || manifest.revoked_key_ids.includes(rootId))) {
+  throw new Error("signing key is revoked");
+}
+const exp = Date.parse(manifest.expires_at);
+if (Number.isNaN(exp) || exp <= now) throw new Error(`manifest expired at ${manifest.expires_at}`);
+const rel = manifest.releases && manifest.releases[targetVer];
+if (!rel) throw new Error(`release ${targetVer} not found in verified manifest`);
+if (rel.yanked) throw new Error(`release ${targetVer} is yanked: ${rel.yank_reason || "yanked"}`);
+const dockerArt = rel.artifacts && rel.artifacts.docker && rel.artifacts.docker[variant];
+const digest = dockerArt && String(dockerArt.digest || "").trim();
+if (!digest || !digest.startsWith("sha256:")) throw new Error(`verified manifest missing sha256 docker digest for ${targetVer} (${variant})`);
+process.stdout.write(digest);
+NODE
+    return $?
+  fi
+
+  if command -v python3 >/dev/null 2>&1 && command -v openssl >/dev/null 2>&1; then
+    python3 - "$manifest_path" "$sig_path" "$roots_spec" "$target_ver" "$variant" <<'PY'
+import base64, datetime, json, os, subprocess, sys, tempfile
+m_path, s_path, roots_spec, target_ver, variant = sys.argv[1:6]
+SPKI_PREFIX = bytes.fromhex("302a300506032b6570032100")
+
+def decode_key_or_sig(raw, expected):
+    s = str(raw or "").strip()
+    if len(s) == expected * 2:
+        try:
+            return bytes.fromhex(s)
+        except ValueError:
+            pass
+    b = base64.b64decode(s)
+    if len(b) != expected:
+        raise ValueError(f"expected {expected} bytes")
+    return b
+
+def parse_utc(raw):
+    return datetime.datetime.fromisoformat(str(raw).replace("Z", "+00:00")).astimezone(datetime.timezone.utc)
+
+def fmt_rfc3339(raw):
+    return parse_utc(raw).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+def verify_ed25519(pub_raw, msg_bytes, sig_bytes):
+    with tempfile.TemporaryDirectory() as td:
+        pub_p, msg_p, sig_p = os.path.join(td, "p.der"), os.path.join(td, "m.bin"), os.path.join(td, "s.bin")
+        open(pub_p, "wb").write(SPKI_PREFIX + pub_raw)
+        open(msg_p, "wb").write(msg_bytes)
+        open(sig_p, "wb").write(sig_bytes)
+        r = subprocess.run(
+            ["openssl", "pkeyutl", "-verify", "-rawin", "-pubin", "-keyform", "DER", "-inkey", pub_p, "-sigfile", sig_p, "-in", msg_p],
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE
+        )
+        if r.returncode != 0:
+            raise SystemExit(f"openssl ed25519 verify failed: {r.stderr.decode(errors='replace')}")
+
+roots = {}
+for item in roots_spec.split(","):
+    item = item.strip()
+    if not item:
+        continue
+    rid, rkey = item.split("=", 1)
+    roots[rid.strip()] = decode_key_or_sig(rkey, 32)
+
+m_bytes = open(m_path, "rb").read()
+env = json.loads(open(s_path, "r", encoding="utf-8").read())
+cert = env.get("key_cert")
+if not cert or env.get("key_id") != cert.get("key_id"):
+    raise SystemExit("missing key_cert or key_id mismatch")
+root_id = str(cert.get("root_key_id", "")).strip()
+if root_id not in roots:
+    raise SystemExit(f"untrusted root_key_id: {root_id}")
+rel_pub = decode_key_or_sig(cert["public_key"], 32)
+cert_payload = json.dumps({
+    "domain": "fdbase-release-key-cert-v1",
+    "key_id": str(cert["key_id"]).strip(),
+    "public_key": rel_pub.hex(),
+    "not_before": fmt_rfc3339(cert["not_before"]),
+    "not_after": fmt_rfc3339(cert["not_after"]),
+    "root_key_id": root_id,
+}, separators=(",", ":")).encode("utf-8")
+verify_ed25519(roots[root_id], cert_payload, decode_key_or_sig(cert["root_signature"], 64))
+now = datetime.datetime.now(datetime.timezone.utc)
+nb, na = parse_utc(cert["not_before"]), parse_utc(cert["not_after"])
+if na < nb or now < nb or now > na:
+    raise SystemExit("key_cert expired or not yet valid")
+verify_ed25519(rel_pub, m_bytes, decode_key_or_sig(env["signature"], 64))
+manifest = json.loads(m_bytes.decode("utf-8"))
+if manifest.get("schema_version") != 1:
+    raise SystemExit("unsupported schema_version")
+if manifest.get("signing_key_id") and manifest["signing_key_id"] != env["key_id"]:
+    raise SystemExit("signing_key_id mismatch")
+revoked = set(manifest.get("revoked_key_ids") or [])
+if env["key_id"] in revoked or root_id in revoked:
+    raise SystemExit("signing key revoked")
+if parse_utc(manifest["expires_at"]) <= now:
+    raise SystemExit("manifest expired")
+rel = (manifest.get("releases") or {}).get(target_ver)
+if not rel:
+    raise SystemExit(f"release {target_ver} not found in verified manifest")
+if rel.get("yanked"):
+    raise SystemExit(f"release {target_ver} is yanked")
+digest = str(((rel.get("artifacts") or {}).get("docker") or {}).get(variant, {}).get("digest") or "").strip()
+if not digest.startswith("sha256:"):
+    raise SystemExit(f"verified manifest missing sha256 docker digest for {target_ver} ({variant})")
+sys.stdout.write(digest)
+PY
+    return $?
+  fi
+
+  die "Ed25519 manifest verification requires 'node' or 'python3'+'openssl' (fail-closed)"
+}
+
+resolve_verified_digest() {
+  local eff_variant="full"
+  if [[ "$IMAGE_VARIANT" == "slim" || "$TARGET_TAG" == *-slim ]]; then
+    eff_variant="slim"
+  fi
+
+  local m_file="$MANIFEST_FILE"
+  local s_file="$MANIFEST_SIG_FILE"
+  local tmpdir=""
+  if [[ -n "$m_file" ]]; then
+    [[ -n "$s_file" ]] || s_file="${m_file}.sig"
   else
-    if [[ "$DRY_RUN" == "true" ]]; then
-      printf '[dry-run] record pulled RepoDigest for %s\n' "$TARGET_IMAGE"
-    else
-      local actual_digest
-      actual_digest="$(docker image inspect --format='{{index .RepoDigests 0}}' "$TARGET_IMAGE" 2>/dev/null || echo "local")"
-      log "Pulled image digest: ${actual_digest}"
+    tmpdir="$(mktemp -d)"
+    trap 'rm -rf "$tmpdir"' RETURN
+    m_file="${tmpdir}/manifest.json"
+    s_file="${tmpdir}/manifest.json.sig"
+    local fetched=false
+    for url in "$MANIFEST_URL" "$MANIFEST_FALLBACK_URL"; do
+      [[ -n "$url" ]] || continue
+      if curl -fsSL --max-time 15 "$url" -o "$m_file" && curl -fsSL --max-time 15 "${url}.sig" -o "$s_file"; then
+        fetched=true
+        break
+      fi
+    done
+    if [[ "$fetched" != "true" ]]; then
+      die "Failed to fetch signed release manifest + .sig from ${MANIFEST_URL} (fail-closed)"
     fi
   fi
+
+  local signed_digest
+  signed_digest="$(verify_manifest_and_extract_digest "$m_file" "$s_file" "$TARGET_SEMVER" "$eff_variant")" \
+    || die "Ed25519 manifest signature verification FAILED for v${TARGET_SEMVER} (${eff_variant})"
+
+  if [[ -n "$EXPECTED_DIGEST" && "$EXPECTED_DIGEST" != "$signed_digest" ]]; then
+    die "Digest mismatch: --digest (${EXPECTED_DIGEST}) != Ed25519-signed manifest digest (${signed_digest})"
+  fi
+  EXPECTED_DIGEST="$signed_digest"
+  log "Verified Ed25519 manifest & pinned OCI digest for v${TARGET_SEMVER} (${eff_variant}): ${EXPECTED_DIGEST}"
+}
+
+pull_and_verify_image() {
+  log "Phase 3/6: Verifying Ed25519 release manifest & pulling target image ${TARGET_IMAGE}"
+
+  if [[ "$DRY_RUN" == "true" ]]; then
+    printf '[dry-run] fetch & verify Ed25519 Root->KeyCert->Release signature on manifest.json + manifest.json.sig\n'
+    printf '[dry-run] extract signed OCI sha256 digest for %s and fail-closed verify RepoDigests\n' "$TARGET_IMAGE"
+    run_cmd docker pull "$TARGET_IMAGE"
+    return 0
+  fi
+
+  resolve_verified_digest
+  [[ -n "$EXPECTED_DIGEST" ]] || die "Fail-closed: expected OCI digest could not be verified from signed manifest"
+
+  run_cmd docker pull "$TARGET_IMAGE"
+  local repo_digests
+  repo_digests="$(docker image inspect --format='{{json .RepoDigests}}' "$TARGET_IMAGE" 2>/dev/null || true)"
+  if [[ "$repo_digests" != *"$EXPECTED_DIGEST"* ]]; then
+    die "Digest verification FAILED (fail-closed): image ${TARGET_IMAGE} digests=${repo_digests}, expected=${EXPECTED_DIGEST}"
+  fi
+  log "Verified OCI image digest: ${EXPECTED_DIGEST}"
 }
 
 run_migrations() {
@@ -622,6 +870,10 @@ deploy_and_verify() {
 
 main() {
   parse_args "$@"
+  if [[ "$VERIFY_MANIFEST_ONLY" == "true" ]]; then
+    resolve_verified_digest
+    return 0
+  fi
   preflight_checks
   backup_database
   pull_and_verify_image

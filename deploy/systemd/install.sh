@@ -36,6 +36,9 @@ SKIP_BACKUP=false
 ENABLE_UPDATER=false
 VERSION="${FDBASE_VERSION:-0.3.0}"
 RELEASE_BASE_URL="${FDBASE_RELEASE_BASE_URL:-https://github.com/realchendahuang/fdbase/releases/download}"
+ROOT_KEY_OVERRIDE="${FDBASE_ROOT_KEY:-}"
+VERIFY_FILE=""
+VERIFY_SIG=""
 FROM_LOCAL=""
 WEB_DIST_SRC=""
 RESTORE_FILE=""
@@ -79,6 +82,7 @@ Options:
   --data-dir <dir>         Data directory (default: /var/lib/fdbase)
   --config-dir <dir>       Config directory (default: /etc/fdbase)
   --timeout <seconds>      Watchdog /api/v1/readyz timeout in seconds (default: 60)
+  --root-key <id=hex>      Override pinned Ed25519 root public key (defaults to compiled-in FDBase roots)
   --skip-backup            Skip pre-upgrade pg_dump snapshot (upgrade only; NOT recommended)
   --enable-updater         Enable socket-activated fdbase-updater.socket for Web 1-Click upgrades
   -h, --help               Show this help message
@@ -173,6 +177,18 @@ parse_args() {
         [[ $# -ge 2 ]] || die "--timeout requires a positive integer"
         WATCHDOG_TIMEOUT="$2"
         shift 2
+        ;;
+      --root-key)
+        [[ $# -ge 2 ]] || die "--root-key requires <id=hex>"
+        ROOT_KEY_OVERRIDE="$2"
+        shift 2
+        ;;
+      --verify-sig)
+        [[ $# -ge 3 ]] || die "--verify-sig requires <payload-file> <sig-file>"
+        ACTION="verify-sig"
+        VERIFY_FILE="$2"
+        VERIFY_SIG="$3"
+        shift 3
         ;;
       -h|--help)
         usage
@@ -352,6 +368,157 @@ atomic_symlink() {
   ln -sfn "$target" "$link_path"
 }
 
+# Fail-closed two-tier Ed25519 verification (Root -> ReleaseKeyCert -> Detached Signature).
+# Pinned root keys MUST match server/internal/platform/updater/verify.go DefaultRootKeys().
+verify_ed25519_detached_file() {
+  local payload_file="$1"
+  local sig_file="$2"
+  [[ -f "$payload_file" ]] || die "Signed payload file missing: ${payload_file}"
+  [[ -f "$sig_file" ]] || die "Ed25519 signature file missing (fail-closed): ${sig_file}"
+
+  local default_roots="fdbase-root-2026-primary=3f3ca1221b09df4f3fff51bc1aeee9de6e1c2ba4ac955f0571778e15fc43adc4,fdbase-root-2026-backup=7c7875767cc310245dfc9188404cdbae62d8e2594bc021626d27c51a4f2d9812"
+  local roots_spec="${ROOT_KEY_OVERRIDE:-$default_roots}"
+
+  if command -v node >/dev/null 2>&1; then
+    node - "$payload_file" "$sig_file" "$roots_spec" <<'NODE' || die "Ed25519 signature verification FAILED for ${payload_file}"
+const crypto = require("node:crypto");
+const fs = require("node:fs");
+const [payloadPath, sigPath, rootsSpec] = process.argv.slice(2);
+const SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
+const decodeKeyOrSig = (raw, len) => {
+  const s = String(raw || "").trim();
+  if (/^[0-9a-fA-F]+$/.test(s) && s.length === len * 2) return Buffer.from(s, "hex");
+  const b = Buffer.from(s, "base64");
+  if (b.length === len) return b;
+  throw new Error(`expected ${len}-byte hex or base64`);
+};
+const fmtRFC3339 = (raw) => {
+  const d = new Date(String(raw || ""));
+  if (Number.isNaN(d.getTime())) throw new Error(`invalid timestamp: ${raw}`);
+  return d.toISOString().replace(/\.\d{3}Z$/, "Z");
+};
+const roots = new Map();
+for (const entry of rootsSpec.split(",")) {
+  const t = entry.trim();
+  if (!t) continue;
+  const eq = t.indexOf("=");
+  if (eq <= 0) throw new Error(`invalid root key spec: ${t}`);
+  roots.set(t.slice(0, eq).trim(), decodeKeyOrSig(t.slice(eq + 1), 32));
+}
+const payload = fs.readFileSync(payloadPath);
+const env = JSON.parse(fs.readFileSync(sigPath, "utf8"));
+if (!env || typeof env !== "object" || !env.key_cert) throw new Error("missing key_cert");
+if (!env.key_id || env.key_id !== env.key_cert.key_id) throw new Error("key_id mismatch");
+const rootRaw = roots.get(String(env.key_cert.root_key_id || "").trim());
+if (!rootRaw) throw new Error(`untrusted root_key_id: ${env.key_cert.root_key_id}`);
+const relPubRaw = decodeKeyOrSig(env.key_cert.public_key, 32);
+const rootSigRaw = decodeKeyOrSig(env.key_cert.root_signature, 64);
+const certPayload = Buffer.from(JSON.stringify({
+  domain: "fdbase-release-key-cert-v1",
+  key_id: String(env.key_cert.key_id).trim(),
+  public_key: relPubRaw.toString("hex"),
+  not_before: fmtRFC3339(env.key_cert.not_before),
+  not_after: fmtRFC3339(env.key_cert.not_after),
+  root_key_id: String(env.key_cert.root_key_id).trim(),
+}), "utf8");
+const rootPub = crypto.createPublicKey({ key: Buffer.concat([SPKI_PREFIX, rootRaw]), format: "der", type: "spki" });
+if (!crypto.verify(null, certPayload, rootPub, rootSigRaw)) throw new Error("root_signature verification failed");
+const nb = Date.parse(env.key_cert.not_before);
+const na = Date.parse(env.key_cert.not_after);
+const now = Date.now();
+if (Number.isNaN(nb) || Number.isNaN(na) || na < nb || now < nb || now > na) throw new Error("key_cert expired or not yet valid");
+if (env.payload_sha256) {
+  const actual = crypto.createHash("sha256").update(payload).digest("hex");
+  if (actual !== env.payload_sha256) throw new Error("payload_sha256 mismatch");
+}
+const relPub = crypto.createPublicKey({ key: Buffer.concat([SPKI_PREFIX, relPubRaw]), format: "der", type: "spki" });
+const sigRaw = decodeKeyOrSig(env.signature, 64);
+if (!crypto.verify(null, payload, relPub, sigRaw)) throw new Error("ed25519 signature verification failed");
+NODE
+    return 0
+  fi
+
+  if command -v python3 >/dev/null 2>&1 && command -v openssl >/dev/null 2>&1; then
+    python3 - "$payload_file" "$sig_file" "$roots_spec" <<'PY' || die "Ed25519 signature verification FAILED for ${payload_file}"
+import base64, datetime, hashlib, json, os, subprocess, sys, tempfile
+payload_path, sig_path, roots_spec = sys.argv[1:4]
+SPKI_PREFIX = bytes.fromhex("302a300506032b6570032100")
+
+def decode_key_or_sig(raw, expected):
+    s = str(raw or "").strip()
+    if len(s) == expected * 2:
+        try:
+            return bytes.fromhex(s)
+        except ValueError:
+            pass
+    b = base64.b64decode(s)
+    if len(b) != expected:
+        raise ValueError(f"expected {expected} bytes")
+    return b
+
+def parse_utc(raw):
+    dt = datetime.datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+    return dt.astimezone(datetime.timezone.utc)
+
+def fmt_rfc3339(raw):
+    return parse_utc(raw).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+def verify_ed25519(pub_raw, msg_bytes, sig_bytes):
+    with tempfile.TemporaryDirectory() as td:
+        pub_p = os.path.join(td, "pub.der")
+        msg_p = os.path.join(td, "msg.bin")
+        sig_p = os.path.join(td, "sig.bin")
+        open(pub_p, "wb").write(SPKI_PREFIX + pub_raw)
+        open(msg_p, "wb").write(msg_bytes)
+        open(sig_p, "wb").write(sig_bytes)
+        r = subprocess.run(
+            ["openssl", "pkeyutl", "-verify", "-rawin", "-pubin", "-keyform", "DER", "-inkey", pub_p, "-sigfile", sig_p, "-in", msg_p],
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE
+        )
+        if r.returncode != 0:
+            raise SystemExit(f"openssl ed25519 verify failed: {r.stderr.decode(errors='replace')}")
+
+roots = {}
+for item in roots_spec.split(","):
+    item = item.strip()
+    if not item:
+        continue
+    rid, rkey = item.split("=", 1)
+    roots[rid.strip()] = decode_key_or_sig(rkey, 32)
+
+payload = open(payload_path, "rb").read()
+env = json.loads(open(sig_path, "r", encoding="utf-8").read())
+cert = env.get("key_cert")
+if not cert or env.get("key_id") != cert.get("key_id"):
+    raise SystemExit("missing key_cert or key_id mismatch")
+root_id = str(cert.get("root_key_id", "")).strip()
+if root_id not in roots:
+    raise SystemExit(f"untrusted root_key_id: {root_id}")
+rel_pub = decode_key_or_sig(cert["public_key"], 32)
+root_sig = decode_key_or_sig(cert["root_signature"], 64)
+cert_payload = json.dumps({
+    "domain": "fdbase-release-key-cert-v1",
+    "key_id": str(cert["key_id"]).strip(),
+    "public_key": rel_pub.hex(),
+    "not_before": fmt_rfc3339(cert["not_before"]),
+    "not_after": fmt_rfc3339(cert["not_after"]),
+    "root_key_id": root_id,
+}, separators=(",", ":")).encode("utf-8")
+verify_ed25519(roots[root_id], cert_payload, root_sig)
+now = datetime.datetime.now(datetime.timezone.utc)
+nb, na = parse_utc(cert["not_before"]), parse_utc(cert["not_after"])
+if na < nb or now < nb or now > na:
+    raise SystemExit("key_cert expired or not yet valid")
+if env.get("payload_sha256") and hashlib.sha256(payload).hexdigest() != env["payload_sha256"]:
+    raise SystemExit("payload_sha256 mismatch")
+verify_ed25519(rel_pub, payload, decode_key_or_sig(env["signature"], 64))
+PY
+    return 0
+  fi
+
+  die "Ed25519 signature verification requires 'node' or 'python3'+'openssl' (fail-closed)"
+}
+
 stage_release() {
   local ver="$1"
   local release_dir="${RELEASE_ROOT}/releases/${ver}"
@@ -377,9 +544,11 @@ stage_release() {
     local tarball="fdbase_${VERSION}_linux_${ARCH}.tar.gz"
     local url="${RELEASE_BASE_URL}/v${ver}/${tarball}"
     local sums_url="${RELEASE_BASE_URL}/v${ver}/SHA256SUMS"
+    local sums_sig_url="${RELEASE_BASE_URL}/v${ver}/SHA256SUMS.sig"
     if [[ "$DRY_RUN" == "true" ]]; then
       printf '[dry-run] curl -fsSL %s -o /tmp/%s\n' "$url" "$tarball"
-      printf '[dry-run] curl -fsSL %s -o /tmp/SHA256SUMS && verify sha256 of %s\n' "$sums_url" "$tarball"
+      printf '[dry-run] curl -fsSL %s -o /tmp/SHA256SUMS && curl -fsSL %s -o /tmp/SHA256SUMS.sig\n' "$sums_url" "$sums_sig_url"
+      printf '[dry-run] verify Ed25519 Root->KeyCert->Release signature on SHA256SUMS.sig, then verify sha256 of %s\n' "$tarball"
       printf '[dry-run] tar -xzf /tmp/%s -C /tmp/fdbase-release && install -m 0755 fdbased fdbase fdbase-conformance fdbase-channel-plugin %s/\n' "$tarball" "$rel_bin"
       printf '[dry-run] sync bundled web/dist -> %s (if --web-dist not set)\n' "$rel_web"
     else
@@ -389,6 +558,9 @@ stage_release() {
       curl -fsSL "$url" -o "${tmpdir}/${tarball}"
       if command -v sha256sum >/dev/null 2>&1; then
         curl -fsSL "$sums_url" -o "${tmpdir}/SHA256SUMS"
+        curl -fsSL "$sums_sig_url" -o "${tmpdir}/SHA256SUMS.sig" \
+          || die "Failed to download Ed25519 signature ${sums_sig_url} (fail-closed)"
+        verify_ed25519_detached_file "${tmpdir}/SHA256SUMS" "${tmpdir}/SHA256SUMS.sig"
         (cd "$tmpdir" && grep "  ${tarball}\$" SHA256SUMS | sha256sum -c -) \
           || die "SHA256SUMS verification failed for ${tarball}"
       else
@@ -528,14 +700,29 @@ prepare_directories_and_master_key() {
     "${DATA_DIR}/runtime/tokens" \
     "${DATA_DIR}/shared-cache" \
     "${DATA_DIR}/skills"
-  # Strictly isolate cache/updates (0750 fdbased:fdbased) from fdbase-agent (GID 10002)
-  run_cmd chmod 0750 \
+  # Strictly isolate control-plane dirs (0700 fdbased:fdbased) & group-scoped dirs (0750/0770, zero world bits)
+  run_cmd chmod 0700 \
     "${DATA_DIR}/backups" \
+    "${DATA_DIR}/blobs" \
+    "${DATA_DIR}/meetings" \
+    "${DATA_DIR}/agents" \
+    "${DATA_DIR}/refinery" \
+    "${DATA_DIR}/refinery/.cache" \
+    "${DATA_DIR}/cache/assets" \
+    "${DATA_DIR}/cache/blobs"
+  run_cmd chmod 0750 \
     "${DATA_DIR}/cache" \
     "${DATA_DIR}/cache/updates" \
     "${DATA_DIR}/git" \
-    "${DATA_DIR}/runtime/tokens"
-  run_cmd chmod 0775 "${DATA_DIR}/spaces" "${DATA_DIR}/sessions" "${DATA_DIR}/runtime/sessions"
+    "${DATA_DIR}/runtime" \
+    "${DATA_DIR}/runtime/tokens" \
+    "${DATA_DIR}/runtime/git" \
+    "${DATA_DIR}/runtime/pids" \
+    "${DATA_DIR}/shared-cache" \
+    "${DATA_DIR}/skills" \
+    "${DATA_DIR}/brand" \
+    "${DATA_DIR}/apps"
+  run_cmd chmod 0770 "${DATA_DIR}/spaces" "${DATA_DIR}/sessions" "${DATA_DIR}/runtime/sessions"
 
   local key_file="${DATA_DIR}/.master.key"
   if [[ "$DRY_RUN" == "true" ]]; then
@@ -648,8 +835,41 @@ take_pre_upgrade_pg_dump() {
 
   mkdir -p "${DATA_DIR}/backups"
   log "Taking verified PG17 pg_dump snapshot -> ${dump_file}"
-  pg_dump --format=custom --no-owner --no-privileges --file="$dump_file" "$dsn" \
-    || die "pg_dump failed! Upgrade aborted with active release untouched."
+  local pgpass_file="" safe_dsn="$dsn" pg_user="" pg_pass=""
+  if [[ "$dsn" == postgres://* || "$dsn" == postgresql://* ]]; then
+    local scheme="${dsn%%://*}"
+    local rest="${dsn#*://}"
+    if [[ "$rest" == *@* ]]; then
+      local userinfo="${rest%%@*}"
+      local hostpart="${rest#*@}"
+      safe_dsn="${scheme}://${hostpart}"
+      if [[ "$userinfo" == *:* ]]; then
+        pg_user="${userinfo%%:*}"
+        pg_pass="${userinfo#*:}"
+      else
+        pg_user="$userinfo"
+      fi
+    fi
+  fi
+  local rc=0
+  if [[ -n "$pg_pass" ]]; then
+    local old_umask
+    old_umask="$(umask)"
+    umask 0177
+    pgpass_file="$(mktemp "${DATA_DIR}/backups/.pgpass-XXXXXX")"
+    local esc_pass="${pg_pass//\\/\\\\}"
+    esc_pass="${esc_pass//:/\\:}"
+    printf '*:*:*:*:%s\n' "$esc_pass" > "$pgpass_file"
+    chmod 0600 "$pgpass_file"
+    umask "$old_umask"
+    PGPASSFILE="$pgpass_file" PGDATABASE="$safe_dsn" PGUSER="$pg_user" \
+      pg_dump --format=custom --no-owner --no-privileges --file="$dump_file" || rc=$?
+    rm -f "$pgpass_file"
+  else
+    PGDATABASE="$safe_dsn" PGUSER="$pg_user" \
+      pg_dump --format=custom --no-owner --no-privileges --file="$dump_file" || rc=$?
+  fi
+  [[ "$rc" -eq 0 ]] || die "pg_dump failed! Upgrade aborted with active release untouched."
   [[ -s "$dump_file" ]] || die "pg_dump produced an empty file (${dump_file})"
   if command -v sha256sum >/dev/null 2>&1; then
     sha256sum "$dump_file" > "${dump_file}.sha256"
@@ -870,6 +1090,11 @@ do_restore() {
 
 main() {
   parse_args "$@"
+  if [[ "$ACTION" == "verify-sig" ]]; then
+    verify_ed25519_detached_file "$VERIFY_FILE" "$VERIFY_SIG"
+    log "Ed25519 signature verified: ${VERIFY_FILE}"
+    return 0
+  fi
   detect_platform
   require_root
   case "$ACTION" in
