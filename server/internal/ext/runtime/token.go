@@ -35,6 +35,7 @@ var (
 	CapToolProvider     = Token[extsdk.ToolProvider]{ID: "fdb.tool.provider", Version: "v2"}
 	CapContextProvider  = Token[extsdk.ContextProvider]{ID: "fdb.context.provider", Version: "v2"}
 	CapApprovalHook     = Token[extsdk.ApprovalHook]{ID: "fdb.approval.hook", Version: "v2"}
+	CapSpaceDeleteHook  = Token[extsdk.SpaceDeleteHook]{ID: "fdb.space.delete_hook", Version: "v2"}
 	CapChannelDriver    = Token[extsdk.ChannelDriver]{ID: "fdb.channel.driver", Version: "v2"}
 	CapTextProjection   = Token[extsdk.TextProjector]{ID: "fdb.text.projector", Version: "v2"}
 	CapUISlot           = Token[extsdk.UISlotContributor]{ID: "fdb.ui.slot", Version: "v2"}

@@ -543,6 +543,70 @@ func (s *Scope) RegisterMetricProviderE(p MetricProvider) (extsdk.Disposer, erro
 	return dispose, nil
 }
 
+// RegisterApprovalHook registers a first-class HITL ApprovalHook on the Container's
+// lock-free ApprovalHookRegistry and removes it automatically on Scope.Dispose.
+func (s *Scope) RegisterApprovalHook(h extsdk.ApprovalHook) extsdk.Disposer {
+	disp, err := s.RegisterApprovalHookE(h)
+	if err != nil {
+		s.recordErr(err)
+	}
+	return disp
+}
+
+// RegisterApprovalHookE is like RegisterApprovalHook but returns any validation error directly.
+func (s *Scope) RegisterApprovalHookE(h extsdk.ApprovalHook) (extsdk.Disposer, error) {
+	if s.container == nil {
+		return func() {}, errors.New("runtime: scope has no container")
+	}
+	id, err := s.container.approvalHooks.Register(s.pluginSlug, h)
+	if err != nil {
+		return func() {}, err
+	}
+	var once sync.Once
+	dispose := func() {
+		once.Do(func() {
+			s.container.approvalHooks.Unregister(id)
+		})
+	}
+	s.Defer(func(context.Context) error {
+		dispose()
+		return nil
+	})
+	return dispose, nil
+}
+
+// RegisterSpaceDeleteHook registers a first-class SpaceDeleteHook on the Container's
+// lock-free SpaceDeleteHookRegistry and removes it automatically on Scope.Dispose.
+func (s *Scope) RegisterSpaceDeleteHook(h extsdk.SpaceDeleteHook) extsdk.Disposer {
+	disp, err := s.RegisterSpaceDeleteHookE(h)
+	if err != nil {
+		s.recordErr(err)
+	}
+	return disp
+}
+
+// RegisterSpaceDeleteHookE is like RegisterSpaceDeleteHook but returns any validation or conflict error directly.
+func (s *Scope) RegisterSpaceDeleteHookE(h extsdk.SpaceDeleteHook) (extsdk.Disposer, error) {
+	if s.container == nil {
+		return func() {}, errors.New("runtime: scope has no container")
+	}
+	id, err := s.container.spaceDeleteHooks.Register(s.pluginSlug, h)
+	if err != nil {
+		return func() {}, err
+	}
+	var once sync.Once
+	dispose := func() {
+		once.Do(func() {
+			s.container.spaceDeleteHooks.Unregister(id)
+		})
+	}
+	s.Defer(func(context.Context) error {
+		dispose()
+		return nil
+	})
+	return dispose, nil
+}
+
 // Dispose recursively disposes all forked child Scopes (in LIFO order), executes this
 // Scope's disposers stack in strict LIFO order, and cancels the Scope context.
 // Calling Dispose multiple times is safe and idempotent.
