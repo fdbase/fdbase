@@ -24,6 +24,7 @@ import { ToneAnimatedItem, ToneAnimatedList } from "@/components/ui/animated-lis
 import { ToneBadge, type ToneBadgeTone } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCard, ToneCardContent } from "@/components/ui/card";
+import { ToneCollapsible } from "@/components/ui/collapsible";
 import { ToneConfirmDialog } from "@/components/ui/confirm-dialog";
 import { ToneDialog } from "@/components/ui/dialog";
 import { ToneEmptyState } from "@/components/ui/empty-state";
@@ -123,6 +124,59 @@ function runStatusTone(status?: string): ToneBadgeTone {
     default:
       return "neutral";
   }
+}
+
+function formatRunStatusLabel(status: string | undefined, isZh: boolean): string {
+  switch ((status || "").toLowerCase()) {
+    case "succeeded":
+      return isZh ? "已成功" : "Succeeded";
+    case "failed":
+      return isZh ? "执行失败" : "Failed";
+    case "waiting_approval":
+      return isZh ? "等待审批" : "Awaiting Approval";
+    case "running":
+      return isZh ? "运行中" : "Running";
+    case "queued":
+      return isZh ? "排队中" : "Queued";
+    case "cancelled":
+      return isZh ? "已取消" : "Cancelled";
+    case "skipped":
+      return isZh ? "已跳过" : "Skipped";
+    default:
+      return status || (isZh ? "未知状态" : "Unknown");
+  }
+}
+
+const WEEKDAY_NAMES_ZH = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+const WEEKDAY_NAMES_EN = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+function formatCronHuman(expr: string | undefined, isZh: boolean): string {
+  const raw = (expr || "").trim();
+  if (!raw) return isZh ? "定时执行" : "Scheduled";
+  const parts = raw.split(/\s+/);
+  if (parts.length !== 5) return isZh ? "定时执行" : "Scheduled";
+  const [min, hour, dom, mon, dow] = parts;
+  if (dom === "*" && mon === "*") {
+    const everyMin = min.match(/^\*\/(\d+)$/);
+    if (everyMin && hour === "*" && dow === "*") {
+      return isZh ? `每 ${everyMin[1]} 分钟` : `Every ${everyMin[1]}m`;
+    }
+    if (min === "0" && hour === "*" && dow === "*") {
+      return isZh ? "每小时整点" : "Hourly";
+    }
+    if (/^\d{1,2}$/.test(min) && /^\d{1,2}$/.test(hour)) {
+      const hhmm = `${hour.padStart(2, "0")}:${min.padStart(2, "0")}`;
+      if (dow === "*") return isZh ? `每天 ${hhmm}` : `Daily ${hhmm}`;
+      if (dow === "1-5") return isZh ? `工作日 ${hhmm}` : `Weekdays ${hhmm}`;
+      if (/^[0-6]$/.test(dow)) {
+        const dayIdx = Number(dow);
+        return isZh
+          ? `每${WEEKDAY_NAMES_ZH[dayIdx]} ${hhmm}`
+          : `Every ${WEEKDAY_NAMES_EN[dayIdx]} ${hhmm}`;
+      }
+    }
+  }
+  return isZh ? "自定义定时" : "Custom Schedule";
 }
 
 export function WorkflowsView({
@@ -480,7 +534,7 @@ export function WorkflowsView({
                 className="min-w-0 p-3 sm:p-[var(--tone-card-p)]"
               />
               <ToneKpiCard
-                label={isZh ? "自动触发 (定时/事件/Hook)" : "Automated Triggers"}
+                label={isZh ? "自动触发" : "Automated"}
                 value={stats.automated}
                 locale={toneLocale}
                 className="min-w-0 p-3 sm:p-[var(--tone-card-p)]"
@@ -507,9 +561,9 @@ export function WorkflowsView({
                 className="w-max"
                 options={[
                   { value: "all", label: isZh ? "全部" : "All" },
-                  { value: "event", label: isZh ? "领域事件" : "Event" },
-                  { value: "schedule", label: isZh ? "定时调度" : "Schedule" },
-                  { value: "webhook", label: "Webhook" },
+                  { value: "event", label: isZh ? "事件触发" : "Event" },
+                  { value: "schedule", label: isZh ? "定时执行" : "Schedule" },
+                  { value: "webhook", label: isZh ? "外部触发" : "External" },
                   { value: "manual", label: isZh ? "手动" : "Manual" },
                 ]}
               />
@@ -645,10 +699,13 @@ export function WorkflowsView({
                                   icon={
                                     <Clock strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
                                   }
-                                  className="max-w-full font-mono"
+                                  className="max-w-full"
                                 >
-                                  <span className="truncate">
-                                    {wf.schedule?.cron_expr || "schedule"}
+                                  <span
+                                    className="truncate"
+                                    title={wf.schedule?.cron_expr || undefined}
+                                  >
+                                    {formatCronHuman(wf.schedule?.cron_expr, isZh)}
                                   </span>
                                 </ToneBadge>
                               )}
@@ -658,11 +715,26 @@ export function WorkflowsView({
                                   icon={
                                     <Radio strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
                                   }
-                                  className="max-w-full font-mono"
+                                  className="max-w-full"
                                 >
-                                  <span className="truncate">
-                                    {String(triggerCfg.event_type || "event")}
-                                  </span>
+                                  {(() => {
+                                    const rawType = String(triggerCfg.event_type || "");
+                                    const matched = eventCatalog.find(
+                                      (ev) => ev.event_type === rawType,
+                                    );
+                                    const humanLabel = matched
+                                      ? isZh
+                                        ? matched.label_zh
+                                        : matched.label_en
+                                      : isZh
+                                        ? "事件触发"
+                                        : "Event Trigger";
+                                    return (
+                                      <span className="truncate" title={rawType || undefined}>
+                                        {humanLabel}
+                                      </span>
+                                    );
+                                  })()}
                                 </ToneBadge>
                               )}
                               {wf.trigger_type === "webhook" && (
@@ -671,9 +743,8 @@ export function WorkflowsView({
                                   icon={
                                     <Webhook strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
                                   }
-                                  className="font-mono"
                                 >
-                                  Webhook
+                                  {isZh ? "外部触发" : "External Trigger"}
                                 </ToneBadge>
                               )}
                               {wf.trigger_type === "manual" && (
@@ -739,8 +810,8 @@ export function WorkflowsView({
                             {lastRun ? (
                               <>
                                 <ToneBadge tone={runStatusTone(lastRun.status)} className="text-xs">
-                                  {isZh ? "最近执行: " : "Last: "}
-                                  {lastRun.status}
+                                  {isZh ? "最近执行：" : "Last: "}
+                                  {formatRunStatusLabel(lastRun.status, isZh)}
                                 </ToneBadge>
                                 <span className="tone-tabular text-xs">
                                   {new Date(lastRun.started_at).toLocaleString()}
@@ -942,11 +1013,11 @@ export function WorkflowsView({
         onClose={() => setHolidayOpen(false)}
         maxWidth="md"
         locale={toneLocale}
-        title={isZh ? "多国节假日校验与 ICS 导入" : "Global Holiday Check & ICS Import"}
+        title={isZh ? "节假日与工作日日历" : "Holiday & Workday Calendar"}
         description={
           isZh
-            ? "校验指定日期是否为工作日（支持中国调休补班），或粘贴标准 .ics 日历覆盖企业自定义假期。"
-            : "Verify whether a date is a workday or import custom .ics organization holiday overrides."
+            ? "查询指定日期是否为工作日（支持中国调休补班），也可按需导入企业自定义假期。"
+            : "Verify whether a date is a workday, or optionally import custom organization holidays."
         }
       >
         <div className="space-y-4">
@@ -1006,28 +1077,38 @@ export function WorkflowsView({
           )}
 
           <ToneSeparator decorative />
-          <div className="space-y-1.5">
-            <ToneLabel>
-              {isZh ? "粘贴标准 .ics 日历导入自定义假期" : "Import Custom .ics Calendar"}
-            </ToneLabel>
-            <ToneTextarea
-              rows={4}
-              value={holidayIcs}
-              onChange={(e) => setHolidayIcs(e.target.value)}
-              placeholder="BEGIN:VCALENDAR&#10;..."
-              className="font-mono sm:text-xs"
-            />
-            <div className="flex justify-end">
-              <ToneButton
-                size="sm"
-                variant="secondary"
-                onClick={handleImportIcs}
-                disabled={holidayBusy || !holidayIcs.trim()}
-              >
-                {isZh ? "导入 ICS" : "Import ICS"}
-              </ToneButton>
+          <ToneCollapsible
+            trigger={
+              <span className="text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-secondary)]">
+                {isZh
+                  ? "高级：导入企业自定义假期（.ics 日历）"
+                  : "Advanced: Import Custom Holidays (.ics)"}
+              </span>
+            }
+          >
+            <div className="space-y-2 pt-1.5">
+              <ToneLabel>
+                {isZh ? "粘贴标准 .ics 日历内容" : "Paste .ics Calendar Content"}
+              </ToneLabel>
+              <ToneTextarea
+                rows={4}
+                value={holidayIcs}
+                onChange={(e) => setHolidayIcs(e.target.value)}
+                placeholder="BEGIN:VCALENDAR&#10;..."
+                className="font-mono sm:text-xs"
+              />
+              <div className="flex justify-end">
+                <ToneButton
+                  size="sm"
+                  variant="secondary"
+                  onClick={handleImportIcs}
+                  disabled={holidayBusy || !holidayIcs.trim()}
+                >
+                  {isZh ? "导入自定义假期" : "Import ICS"}
+                </ToneButton>
+              </div>
             </div>
-          </div>
+          </ToneCollapsible>
         </div>
       </ToneDialog>
     </div>

@@ -32,6 +32,7 @@ import { ToneEmptyState } from "@/components/ui/empty-state";
 import { type FileIconStatus, FileTypeIcon } from "@/components/ui/file-type-icon";
 import { TONE_ICON_STROKE } from "@/components/ui/icon-constants";
 import { ToneLightbox } from "@/components/ui/lightbox";
+import { ToneL2Disclosure } from "@/components/ui/l2-disclosure";
 import { TonePagination } from "@/components/ui/pagination";
 import { ToneProse } from "@/components/ui/prose";
 import { ToneScrollArea } from "@/components/ui/scroll-area";
@@ -52,6 +53,7 @@ import { SpacesVaultIllustration } from "@/components/visuals/WorkspaceIllustrat
 import { type GitFileBlob, useDataT } from "@/lib/api-data";
 import { type KBRefinedResponse, type KBReindexRequest, apiKb } from "@/lib/api-kb";
 import { getDesktopBridge } from "@/lib/desktop-bridge";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import { SafeMarkdown } from "@/lib/markdown";
 import type { FdbNavigateHandler } from "@/lib/navigation";
@@ -260,12 +262,7 @@ export function SpacesFilePreview({
         setRefinedState((prev) => ({
           key,
           data: prev.key.startsWith(`${spaceSlug}:${relPath}:`) ? prev.data : null,
-          error:
-            err instanceof Error
-              ? err.message
-              : isZh
-                ? "加载解析结果失败"
-                : "Failed to load parsed view",
+          error: formatHumanError(err, t, "humanError.unknown").message,
         }));
       });
 
@@ -273,7 +270,7 @@ export function SpacesFilePreview({
       active = false;
       controller.abort();
     };
-  }, [currentRefinedKey, isZh, refinedFormat, relPath, shouldLoadRefined, spaceSlug]);
+  }, [currentRefinedKey, refinedFormat, relPath, shouldLoadRefined, spaceSlug, t]);
 
   const refinedLoading = Boolean(shouldLoadRefined && refinedState.key !== currentRefinedKey);
   const refinedData =
@@ -330,17 +327,11 @@ export function SpacesFilePreview({
         sha256: fileSha256,
       });
     } catch (err) {
-      toneToast.error(
-        err instanceof Error
-          ? err.message
-          : isZh
-            ? "无法调用本机应用打开文件"
-            : "Failed to open file in native app",
-      );
+      toneToast.error(formatHumanError(err, t, "humanError.unknown").message);
     } finally {
       setNativeOpening(false);
     }
-  }, [canNativeOpen, desktopBridge, downloadUrl, fileName, fileSha256, isZh, nativeOpening]);
+  }, [canNativeOpen, desktopBridge, downloadUrl, fileName, fileSha256, nativeOpening, t]);
 
   const handleReindexWithTier = useCallback(
     async (tier: KBReindexRequest["tier"], ocr?: boolean) => {
@@ -365,22 +356,22 @@ export function SpacesFilePreview({
     () => [
       {
         id: "tier-auto",
-        label: isZh ? "自动选择档位 (Auto)" : "Auto Tier",
+        label: isZh ? "自动识别（推荐）" : "Automatic (Recommended)",
         onSelect: () => void handleReindexWithTier("auto"),
       },
       {
         id: "tier-builtin",
-        label: isZh ? "内置快速解析 (Tier 0)" : "Builtin Fast (Tier 0)",
+        label: isZh ? "快速文本提取" : "Fast text extraction",
         onSelect: () => void handleReindexWithTier("tier0_builtin"),
       },
       {
         id: "tier-sidecar",
-        label: isZh ? "高精度 Refinery (Tier 1)" : "High-Precision Refinery (Tier 1)",
+        label: isZh ? "高精度扫描件识别" : "High-precision scan recognition",
         onSelect: () => void handleReindexWithTier("tier1_sidecar", true),
       },
       {
         id: "tier-vlm",
-        label: isZh ? "多模态 VLM 增强 (Tier 2)" : "Multimodal VLM (Tier 2)",
+        label: isZh ? "深度图文识别" : "Deep visual document recognition",
         onSelect: () => void handleReindexWithTier("tier2_vlm", true),
       },
     ],
@@ -524,13 +515,10 @@ export function SpacesFilePreview({
       { value: "original", label: isZh ? "原文" : "Original" },
     ];
     if (refineryEnabled) {
-      opts.push({ value: "parsed", label: isZh ? "解析 Markdown" : "Parsed" });
-    }
-    if (ragChunksEnabled) {
-      opts.push({ value: "chunks", label: isZh ? "分块溯源" : "Chunks" });
+      opts.push({ value: "parsed", label: isZh ? "纯文本内容" : "Extracted text" });
     }
     return opts;
-  }, [isZh, ragChunksEnabled, refineryEnabled]);
+  }, [isZh, refineryEnabled]);
 
   if (loading) {
     return (
@@ -762,14 +750,67 @@ export function SpacesFilePreview({
         </div>
       </div>
 
-      {/* Parse Status / Engine / Warnings Diagnostic Bar */}
+      {/* L0 Human-Friendly Actionable Notices (only when attention is needed) */}
+      {showDiagnosticBar &&
+        (refinedData?.needs_ocr ||
+          refinedData?.refinery_error ||
+          effectiveRefineryStatus === "failed") && (
+          <ToneCard
+            variant="subtle"
+            radius="md"
+            className="flex flex-wrap items-center justify-between gap-2 border border-[var(--tone-warning-border)] px-3 py-2 text-[length:var(--tone-text-xs)]"
+          >
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <AlertTriangle
+                className="h-3.5 w-3.5 shrink-0 text-[var(--tone-warning)]"
+                strokeWidth={TONE_ICON_STROKE}
+                absoluteStrokeWidth
+              />
+              <span className="font-medium text-[var(--tone-ink)]">
+                {refinedData?.needs_ocr
+                  ? isZh
+                    ? "检测到该文件可能是扫描图片，可启用高精度文字识别"
+                    : "This file looks like a scanned image — run text recognition for better search"
+                  : isZh
+                    ? "文件内容提取未完成，可重新尝试"
+                    : "Document text extraction did not finish. Try re-extracting."}
+              </span>
+            </div>
+            {refinedData?.needs_ocr ? (
+              <ToneButton
+                variant="secondary"
+                size="xs"
+                loading={reindexing}
+                onClick={() => void handleReindexWithTier("tier1_sidecar", true)}
+              >
+                {isZh ? "识别扫描件文字" : "Extract scanned text"}
+              </ToneButton>
+            ) : (
+              <ToneButton
+                variant="secondary"
+                size="xs"
+                loading={reindexing}
+                onClick={() => void handleReindexWithTier("auto")}
+              >
+                {isZh ? "重新提取" : "Retry extraction"}
+              </ToneButton>
+            )}
+          </ToneCard>
+        )}
+
+      {/* L2 Technical Parsing & Index Details (Collapsed by default) */}
       {showDiagnosticBar && (
-        <ToneCard
-          variant="subtle"
-          radius="md"
-          className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-[length:var(--tone-text-xs)]"
+        <ToneL2Disclosure
+          label={isZh ? "解析与索引技术详情" : "Parsing & index details"}
+          copyValue={
+            refinedData?.refinery_error ||
+            (refinedData?.refinery_warnings?.length
+              ? refinedData.refinery_warnings.join("\n")
+              : undefined)
+          }
+          locale={toneLocale}
         >
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {effectiveRefineryStatus && (
               <ToneBadge tone={mapRefineryBadgeTone(effectiveRefineryStatus)}>
                 {effectiveRefineryStatus}
@@ -786,7 +827,7 @@ export function SpacesFilePreview({
                   />
                 )}
                 {refinedData.refinery_tier
-                  ? `${refinedData.refinery_tier} · ${refinedData.refinery_engine}`
+                  ? `${refinedData.refinery_tier} / ${refinedData.refinery_engine}`
                   : refinedData.refinery_engine}
               </span>
             )}
@@ -797,49 +838,46 @@ export function SpacesFilePreview({
             )}
             {typeof refinedData?.chunks_count === "number" && refinedData.chunks_count > 0 && (
               <span className="tone-tabular text-[var(--tone-ink-muted)]">
-                {isZh ? `${refinedData.chunks_count} 分块` : `${refinedData.chunks_count} chunks`}
-              </span>
-            )}
-            {refinedData?.ocr_applied && <ToneBadge tone="ai">OCR</ToneBadge>}
-            {refinedData?.needs_ocr && (
-              <span className="inline-flex items-center gap-1 font-medium text-[var(--tone-warning-ink)]">
-                <AlertTriangle
-                  className="h-3.5 w-3.5"
-                  strokeWidth={TONE_ICON_STROKE}
-                  absoluteStrokeWidth
-                />
                 {isZh
-                  ? "疑似扫描件，建议高精度 Refinery 重解析"
-                  : "Scan detected — run High-Precision Refinery"}
+                  ? `${refinedData.chunks_count} 段索引`
+                  : `${refinedData.chunks_count} segments`}
               </span>
             )}
-            {refinedData?.refinery_error && (
-              <span className="truncate text-[var(--tone-danger-ink)]">
-                {refinedData.refinery_error}
-              </span>
+            {refinedData?.ocr_applied && (
+              <ToneBadge tone="ai">{isZh ? "已启用文字识别" : "Text recognition"}</ToneBadge>
             )}
-            {!refinedData?.refinery_error &&
-              refinedData?.refinery_warnings &&
-              refinedData.refinery_warnings.length > 0 && (
-                <span className="truncate text-[var(--tone-warning-ink)]">
-                  {refinedData.refinery_warnings.join(" · ")}
-                </span>
-              )}
+            {ragChunksEnabled && (
+              <ToneButton
+                variant="ghost"
+                size="xs"
+                onClick={() => setViewTab(viewTab === "chunks" ? "parsed" : "chunks")}
+              >
+                {viewTab === "chunks"
+                  ? isZh
+                    ? "返回纯文本"
+                    : "Back to text"
+                  : isZh
+                    ? "查看索引片段"
+                    : "Inspect segments"}
+              </ToneButton>
+            )}
           </div>
-          {refinedData?.needs_ocr && (
-            <ToneButton
-              variant="secondary"
-              size="xs"
-              loading={reindexing}
-              onClick={() => void handleReindexWithTier("tier1_sidecar", true)}
-            >
-              {isZh ? "高精度 OCR 重解析" : "Reindex with OCR"}
-            </ToneButton>
+          {refinedData?.refinery_error && (
+            <p className="break-words font-mono text-[var(--tone-danger-ink)]">
+              {refinedData.refinery_error}
+            </p>
           )}
-        </ToneCard>
+          {!refinedData?.refinery_error &&
+            refinedData?.refinery_warnings &&
+            refinedData.refinery_warnings.length > 0 && (
+              <p className="break-words text-[var(--tone-warning-ink)]">
+                {refinedData.refinery_warnings.join("；")}
+              </p>
+            )}
+        </ToneL2Disclosure>
       )}
 
-      {/* Parsed Markdown View */}
+      {/* Extracted Text View */}
       {!isGitBlob && viewTab === "parsed" ? (
         refinedLoading && !refinedData ? (
           <div className="space-y-2.5 py-4">
@@ -872,8 +910,13 @@ export function SpacesFilePreview({
                 />
               }
               title={
-                refinedError ||
-                (isZh ? "尚未生成解析后的 Markdown 内容" : "No parsed Markdown available yet")
+                refinedError
+                  ? isZh
+                    ? "暂时无法提取文件文本"
+                    : "Could not extract document text"
+                  : isZh
+                    ? "尚未提取纯文本内容"
+                    : "No extracted text available yet"
               }
               action={
                 <ToneButton
@@ -887,21 +930,21 @@ export function SpacesFilePreview({
                     strokeWidth={TONE_ICON_STROKE}
                     absoluteStrokeWidth
                   />
-                  {isZh ? "立即解析" : "Parse Now"}
+                  {isZh ? "立即提取" : "Extract Now"}
                 </ToneButton>
               }
             />
           </div>
         )
       ) : !isGitBlob && viewTab === "chunks" ? (
-        /* Chunks Provenance View */
+        /* L2 Indexed Segments Provenance View */
         refinedLoading && !refinedData?.chunks ? (
           <div className="space-y-2.5 py-4">
             <ToneSkeleton className="h-5 w-1/3" />
             <ToneSkeleton variant="text" lines={6} />
           </div>
         ) : refinedData?.chunks && refinedData.chunks.length > 0 ? (
-          <div className="flex min-h-0 flex-1 flex-col gap-2.5">
+          <div data-hci-layer="l2" className="flex min-h-0 flex-1 flex-col gap-2.5">
             {chunkProvenance.sources.length > 0 && (
               <ToneSourcesBar
                 sources={chunkProvenance.sources}
@@ -915,7 +958,7 @@ export function SpacesFilePreview({
               <ToneContextTray
                 items={chunkProvenance.contextItems}
                 maxTokens={32000}
-                title={isZh ? "文档分块上下文水位" : "Indexed Chunk Context"}
+                title={isZh ? "文档索引片段概览" : "Indexed Segment Overview"}
                 locale={toneLocale}
               />
             )}
@@ -1253,7 +1296,7 @@ export function SpacesFilePreview({
             )}
             {refinedData?.markdown && (
               <ToneButton variant="secondary" size="sm" onClick={() => setViewTab("parsed")}>
-                {isZh ? "查看解析 Markdown" : "View Parsed Markdown"}
+                {isZh ? "查看纯文本内容" : "View Extracted Text"}
               </ToneButton>
             )}
             {canNativeOpen && (

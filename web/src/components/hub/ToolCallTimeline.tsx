@@ -13,6 +13,7 @@ import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCard } from "@/components/ui/card";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
+import { ToneL2Disclosure } from "@/components/ui/l2-disclosure";
 import { ToneCollapse } from "@/components/ui/presence";
 import { ToneToolTrace, type ToneToolTraceStep } from "@/components/ui/tool-trace";
 import { toneCn } from "@/lib/tone-cn";
@@ -260,54 +261,78 @@ function parseSimpleDiffHunks(diffText: string): ToneDiffHunk[] {
   return hunks;
 }
 
-function summarizeToolKinds(toolCalls: ReadonlyArray<ToolCallView>, isZh: boolean): string {
+function humanizeToolAction(toolName: string, isZh: boolean): string {
+  const lower = toolName.toLowerCase();
+  if (lower.startsWith("mcp__") || lower.includes("mcp_")) {
+    return isZh ? "调用外部工具" : "External tool";
+  }
+  if (/(kb_search|vector_search|rag_search|search_files|search_docs)/.test(lower)) {
+    return isZh ? "检索资料库" : "Search workspace";
+  }
+  if (/(web_search|internet|browse|fetch_url)/.test(lower)) {
+    return isZh ? "搜索网络资料" : "Web search";
+  }
+  if (/(read_file|get_file|file_read|open_file|cat_file)/.test(lower)) {
+    return isZh ? "阅读文件" : "Read file";
+  }
+  if (/(edit|patch|replace|write_file|update_file|create_file)/.test(lower)) {
+    return isZh ? "更新文档" : "Update file";
+  }
+  if (/(table_|sql|postgres|sqlite|db_query|query_db)/.test(lower)) {
+    return isZh ? "查询业务表" : "Query table";
+  }
+  if (/(meeting|transcript)/.test(lower)) {
+    return isZh ? "查阅会议记录" : "Check meeting";
+  }
+  if (/(approval|approve)/.test(lower)) {
+    return isZh ? "提交审批请求" : "Request approval";
+  }
+  if (/(bash|shell|exec|terminal|command|sh$|run_cmd)/.test(lower)) {
+    return isZh ? "运行辅助命令" : "Run command";
+  }
+  if (/(screenshot|browser|snapshot|page_capture)/.test(lower)) {
+    return isZh ? "查看网页内容" : "Inspect page";
+  }
+  if (/(search|retrieve|lookup|resource_resolve)/.test(lower)) {
+    return isZh ? "查找相关内容" : "Search content";
+  }
+  return isZh ? "执行助手操作" : "Assistant action";
+}
+
+function summarizeHumanActions(toolCalls: ReadonlyArray<ToolCallView>, isZh: boolean): string {
   const counts = new Map<string, number>();
   for (const tc of toolCalls) {
     const kind = inferToolCallKind(tc.tool_name);
     const label =
       kind === "search"
         ? isZh
-          ? "检索"
-          : "Search"
+          ? "查阅资料"
+          : "Lookups"
         : kind === "sql"
           ? isZh
-            ? "表格/SQL"
-            : "Table/SQL"
+            ? "查询业务表"
+            : "Table queries"
           : kind === "terminal"
             ? isZh
-              ? "终端"
-              : "Shell"
+              ? "运行命令"
+              : "Commands"
             : kind === "screenshot"
               ? isZh
-                ? "浏览器"
-                : "Browser"
+                ? "查看网页"
+                : "Web checks"
               : extractFileDiffInfo(tc)
                 ? isZh
-                  ? "变更"
-                  : "Edit"
+                  ? "编辑文档"
+                  : "Edits"
                 : isZh
-                  ? "工具"
-                  : "Tools";
+                  ? "辅助操作"
+                  : "Actions";
     counts.set(label, (counts.get(label) ?? 0) + 1);
   }
   return Array.from(counts.entries())
-    .slice(0, 3)
-    .map(([label, n]) => `${label}×${n}`)
-    .join(" · ");
-}
-
-function formatTotalDuration(toolCalls: ReadonlyArray<ToolCallView>): string | null {
-  let total = 0;
-  let hasAny = false;
-  for (const tc of toolCalls) {
-    if (typeof tc.duration_ms === "number" && Number.isFinite(tc.duration_ms)) {
-      total += tc.duration_ms;
-      hasAny = true;
-    }
-  }
-  if (!hasAny) return null;
-  if (total >= 1000) return `${(total / 1000).toFixed(1)}s`;
-  return `${Math.round(total)}ms`;
+    .slice(0, 2)
+    .map(([label, n]) => (isZh ? `${label} ${n} 次` : `${n} ${label.toLowerCase()}`))
+    .join(isZh ? "、" : ", ");
 }
 
 function SingleToolCallView({
@@ -348,12 +373,11 @@ function SingleToolCallView({
   );
 
   return (
-    <div className="min-w-0 max-w-full space-y-1.5">
+    <div data-tool-name={tc.tool_name} className="min-w-0 max-w-full space-y-1.5">
       <ToneToolCallCard
         kind={kind}
-        toolName={tc.tool_name}
+        toolName={humanizeToolAction(tc.tool_name, isZh)}
         status={mapToolStatus(tc.status)}
-        durationMs={tc.duration_ms}
         command={command}
         exitCode={exitCode}
         logs={tc.logs}
@@ -420,7 +444,9 @@ export interface ToolCallTimelineProps {
 
 export function mapToolCallsToTraceSteps(
   toolCalls: ReadonlyArray<ToolCallView>,
+  locale: "zh" | "en" = "zh",
 ): ToneToolTraceStep[] {
+  const isZh = locale === "zh";
   return toolCalls.map((tc, idx) => {
     const kind = inferToolCallKind(tc.tool_name);
     const hint =
@@ -457,12 +483,12 @@ export function mapToolCallsToTraceSteps(
           ]
       : undefined;
 
+    const actionLabel = humanizeToolAction(tc.tool_name, isZh);
     return {
       id: tc.tool_call_id || `tool-step-${idx + 1}`,
       tool: tc.tool_name,
-      label: hint ? `${tc.tool_name} · ${hint.slice(0, 64)}` : tc.tool_name,
+      label: hint ? `${actionLabel}：${hint.slice(0, 56)}` : actionLabel,
       status: tc.status === "running" ? "running" : tc.status === "error" ? "error" : "done",
-      durationMs: tc.duration_ms,
       input: tc.args,
       output: tc.error ?? tc.result ?? tc.logs,
       diff: traceDiff && traceDiff.length > 0 ? traceDiff : undefined,
@@ -480,7 +506,10 @@ export const ToolCallTimeline = memo(function ToolCallTimeline({
   const hasError = toolCalls.some((tc) => tc.status === "error");
   const [showCards, setShowCards] = useState(false);
 
-  const traceSteps = useMemo(() => mapToolCallsToTraceSteps(toolCalls), [toolCalls]);
+  const traceSteps = useMemo(
+    () => mapToolCallsToTraceSteps(toolCalls, locale),
+    [locale, toolCalls],
+  );
   const diffCalls = useMemo(
     () =>
       toolCalls
@@ -505,15 +534,14 @@ export const ToolCallTimeline = memo(function ToolCallTimeline({
     );
   }
 
-  const kindSummary = summarizeToolKinds(toolCalls, isZh);
-  const totalDuration = formatTotalDuration(toolCalls);
-  const traceTitle = [
-    isZh ? `执行轨迹 · ${toolCalls.length} 步` : `Tool trace · ${toolCalls.length} steps`,
-    kindSummary || null,
-    totalDuration || null,
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  const actionSummary = summarizeHumanActions(toolCalls, isZh);
+  const traceTitle = isZh
+    ? actionSummary
+      ? `执行轨迹（${actionSummary}）`
+      : `执行轨迹（${toolCalls.length} 步）`
+    : actionSummary
+      ? `Activity (${actionSummary})`
+      : `Activity (${toolCalls.length} steps)`;
 
   return (
     <div className="min-w-0 max-w-full space-y-2">
@@ -559,11 +587,11 @@ export const ToolCallTimeline = memo(function ToolCallTimeline({
             <span>
               {showCards
                 ? isZh
-                  ? "收起详卡"
-                  : "Hide cards"
+                  ? "收起详细步骤"
+                  : "Hide details"
                 : isZh
-                  ? "查看工具详卡"
-                  : "Tool cards"}
+                  ? "查看详细步骤"
+                  : "Step details"}
             </span>
             <ChevronDown
               className={toneCn(
@@ -579,7 +607,7 @@ export const ToolCallTimeline = memo(function ToolCallTimeline({
       </div>
 
       <ToneCollapse open={showCards} unmountOnExit>
-        <div className="space-y-2">
+        <div className="space-y-2" data-hci-layer="l2">
           {toolCalls.map((tc, idx) => (
             <SingleToolCallView
               key={tc.tool_call_id || `${idx}`}
@@ -605,7 +633,6 @@ export const RunManifestChip = memo(function RunManifestChip({
   locale,
 }: RunManifestChipProps) {
   const isZh = locale === "zh";
-  const [open, setOpen] = useState(false);
 
   const skillsActivated = manifest.skills_activated ?? [];
   const mcpUsed = manifest.mcp_servers_used ?? [];
@@ -620,57 +647,48 @@ export const RunManifestChip = memo(function RunManifestChip({
 
   if (!hasDetails) return null;
 
-  const summaryParts: string[] = [];
-  if (manifest.agent_profile_name) summaryParts.push(manifest.agent_profile_name);
-  if (manifest.engine) summaryParts.push(manifest.engine);
-  if (skillsActivated.length > 0) {
-    summaryParts.push(isZh ? `${skillsActivated.length} 技能` : `${skillsActivated.length} skills`);
-  }
-  if (typeof manifest.estimated_tokens === "number" && manifest.estimated_tokens > 0) {
-    summaryParts.push(`${Math.round(manifest.estimated_tokens)} tok`);
-  }
-  if (manifest.compacted) {
-    summaryParts.push(isZh ? "已压缩上下文" : "Compacted");
-  }
+  const triggerLabel = manifest.agent_profile_name
+    ? isZh
+      ? `${manifest.agent_profile_name}（运行详情）`
+      : `${manifest.agent_profile_name} (Details)`
+    : isZh
+      ? "查看运行详情"
+      : "Run details";
 
   return (
     <div className="mt-2">
-      <ToneButton
-        variant="ghost"
-        size="xs"
-        aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
-        className="h-6 max-w-full border border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)] px-2 text-[length:var(--tone-text-xs)] font-normal text-[var(--tone-ink-muted)] hover:border-[var(--tone-border)] hover:text-[var(--tone-ink)]"
+      <ToneL2Disclosure
+        label={
+          <span className="inline-flex items-center gap-1.5">
+            <Cpu
+              className="h-3 w-3 shrink-0"
+              strokeWidth={TONE_ICON_STROKE}
+              absoluteStrokeWidth
+              aria-hidden="true"
+            />
+            <span>{triggerLabel}</span>
+          </span>
+        }
+        locale={locale}
       >
-        <Cpu
-          className="h-3 w-3 shrink-0"
-          strokeWidth={TONE_ICON_STROKE}
-          absoluteStrokeWidth
-          aria-hidden="true"
-        />
-        <span className="tone-tabular truncate">
-          {summaryParts.join(" · ") || (isZh ? "运行装配" : "Run trace")}
-        </span>
-        <ChevronDown
-          className={toneCn(
-            "h-3 w-3 shrink-0 transition-transform duration-[var(--tone-dur-micro)]",
-            open && "rotate-180",
-          )}
-          strokeWidth={TONE_ICON_STROKE}
-          absoluteStrokeWidth
-          aria-hidden="true"
-        />
-      </ToneButton>
-
-      <ToneCollapse open={open} unmountOnExit>
         <ToneCard
           variant="subtle"
           radius="md"
-          className="mt-1.5 flex flex-wrap items-center gap-1.5 px-2.5 py-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]"
+          className="flex flex-wrap items-center gap-1.5 px-2.5 py-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]"
         >
+          {manifest.engine && (
+            <ToneBadge tone="neutral" className="font-mono">
+              {manifest.engine}
+            </ToneBadge>
+          )}
           {manifest.model_alias && (
             <ToneBadge tone="neutral" className="font-mono">
               {manifest.model_alias}
+            </ToneBadge>
+          )}
+          {typeof manifest.estimated_tokens === "number" && manifest.estimated_tokens > 0 && (
+            <ToneBadge tone="neutral" className="tone-tabular">
+              {Math.round(manifest.estimated_tokens)} tok
             </ToneBadge>
           )}
           {manifest.approval_mode && (
@@ -683,6 +701,9 @@ export const RunManifestChip = memo(function RunManifestChip({
               {isZh ? `${manifest.tools_count} 工具` : `${manifest.tools_count} tools`}
             </ToneBadge>
           )}
+          {manifest.compacted && (
+            <ToneBadge tone="neutral">{isZh ? "已整理上下文" : "Compacted"}</ToneBadge>
+          )}
           {skillsActivated.map((slug) => (
             <ToneBadge key={slug} tone="ai" className="font-mono">
               /{slug}
@@ -694,10 +715,10 @@ export const RunManifestChip = memo(function RunManifestChip({
             </ToneBadge>
           ))}
           {manifest.project_pack_injected && (
-            <ToneBadge tone="info">{isZh ? "项目上下文包" : "Project Pack"}</ToneBadge>
+            <ToneBadge tone="info">{isZh ? "项目资料" : "Project Context"}</ToneBadge>
           )}
         </ToneCard>
-      </ToneCollapse>
+      </ToneL2Disclosure>
     </div>
   );
 });

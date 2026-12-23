@@ -48,7 +48,7 @@ export function GovernanceHealthStrip({
     {
       key: "sla",
       icon: Clock,
-      label: isZh ? "审批 SLA 水位" : "Approval SLA",
+      label: isZh ? "审批时效" : "Approval Timeliness",
       value:
         health.overdue_approvals > 0
           ? isZh
@@ -56,48 +56,52 @@ export function GovernanceHealthStrip({
             : `${health.overdue_approvals} overdue`
           : health.expiring_soon_approvals > 0
             ? isZh
-              ? `${health.expiring_soon_approvals} 项 24h 内到期`
-              : `${health.expiring_soon_approvals} due <24h`
-            : isZh
-              ? `${health.pending_approvals} 项正常待审`
-              : `${health.pending_approvals} pending`,
+              ? `${health.expiring_soon_approvals} 项即将到期`
+              : `${health.expiring_soon_approvals} due soon`
+            : health.pending_approvals > 0
+              ? isZh
+                ? `${health.pending_approvals} 项待处理`
+                : `${health.pending_approvals} pending`
+              : isZh
+                ? "均按时处理"
+                : "On track",
       warn: health.overdue_approvals > 0 || health.expiring_soon_approvals > 0,
       to: "#/approvals",
     },
     {
       key: "jobs",
       icon: Activity,
-      label: isZh ? "后台死信队列" : "Dead-Letter Jobs",
+      label: isZh ? "后台任务" : "Background Tasks",
       value:
         health.dead_letter_jobs > 0
           ? isZh
-            ? `${health.dead_letter_jobs} 个异常任务`
-            : `${health.dead_letter_jobs} discarded`
+            ? `${health.dead_letter_jobs} 项需要排查`
+            : `${health.dead_letter_jobs} need attention`
           : isZh
-            ? "0 积压异常"
-            : "0 discarded",
+            ? "运行正常"
+            : "Running normally",
       warn: health.dead_letter_jobs > 0,
       to: "#/settings?tab=ops",
     },
     {
       key: "workflows",
       icon: Workflow,
-      label: isZh ? "自动流程 (24h)" : "Workflows (24h)",
+      label: isZh ? "自动流程（24 小时）" : "Automations (24h)",
       value:
         health.failed_workflow_runs_24h > 0
           ? isZh
-            ? `${health.failed_workflow_runs_24h} 次失败`
+            ? `${health.failed_workflow_runs_24h} 次执行失败`
             : `${health.failed_workflow_runs_24h} failed`
           : isZh
-            ? "全部成功"
-            : "All passing",
+            ? "全部正常"
+            : "All running",
       warn: health.failed_workflow_runs_24h > 0,
       to: "#/workflows",
     },
     {
       key: "backup",
       icon: Database,
-      label: isZh ? "PG17 备份状态" : "PG17 Backup",
+      label: isZh ? "数据备份" : "Data Backup",
       value: backupText,
       warn: health.backup_status === "stale" || health.backup_status === "none",
       to: "#/settings?tab=ops",

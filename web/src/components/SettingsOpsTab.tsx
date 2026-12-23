@@ -21,6 +21,7 @@ import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge, type ToneBadgeTone } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCallout } from "@/components/ui/callout";
+import { ToneCollapsible } from "@/components/ui/collapsible";
 import { ToneConfirmDialog } from "@/components/ui/confirm-dialog";
 import { ToneCopyButton } from "@/components/ui/copy-button";
 import { ToneDescriptions } from "@/components/ui/descriptions";
@@ -119,6 +120,10 @@ export function SettingsOpsTab({
   const [section, setSection] = useState<OpsSection>(isAdmin ? "health" : "diagnostics");
   const [healthOverview, setHealthOverview] = useState<OpsHealthOverview | null>(null);
   const [copyingSnapshot, setCopyingSnapshot] = useState(false);
+  const [showHealthDiagnostics, setShowHealthDiagnostics] = useState(false);
+  const [showBackupTechDetails, setShowBackupTechDetails] = useState(false);
+  const [showQueueBreakdown, setShowQueueBreakdown] = useState(false);
+  const [showMetricsEndpoint, setShowMetricsEndpoint] = useState(false);
 
   const [downloadingBundle, setDownloadingBundle] = useState(false);
   const [targetUserIdDraft, setTargetUserIdDraft] = useState<string | null>(null);
@@ -474,8 +479,8 @@ export function SettingsOpsTab({
     const opts: ToneSelectOption[] = gdprUsers.map((u) => ({
       value: u.id,
       label: u.display_name
-        ? `${u.display_name} (@${u.username})${u.email ? ` · ${u.email}` : ""}`
-        : `@${u.username}${u.email ? ` · ${u.email}` : ""}`,
+        ? `${u.display_name} (@${u.username})${u.email ? ` — ${u.email}` : ""}`
+        : `@${u.username}${u.email ? ` — ${u.email}` : ""}`,
     }));
     opts.push({ value: "__custom__", label: tOps("ops.settings.ops.gdprCustomUuid") });
     return opts;
@@ -542,27 +547,33 @@ export function SettingsOpsTab({
       {/* SECTION 0: Real-time System Health & Storage Watermark */}
       {section === "health" && isAdmin && (
         <div className="space-y-5">
+          {/* L0 Summary KPIs: calm, human-readable operational posture */}
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             <ToneKpiCard
-              label={isZh ? "PG17 数据库" : "PostgreSQL 17"}
+              label={isZh ? "核心服务" : "Core Service"}
               value={
                 healthOverview?.database.connected
-                  ? `${healthOverview.database.latency_ms} ms`
+                  ? isZh
+                    ? "运行正常"
+                    : "Healthy"
                   : isZh
-                    ? "未连接"
+                    ? "连接中断"
                     : "Offline"
               }
               comparison={
-                healthOverview?.database.pg_version
-                  ? `v${healthOverview.database.pg_version.split(" ")[0]}`
-                  : undefined
+                healthOverview?.overall_status === "critical" ||
+                healthOverview?.overall_status === "degraded"
+                  ? formatStatusLabel(healthOverview.overall_status, isZh)
+                  : isZh
+                    ? "数据库在线"
+                    : "Database online"
               }
               icon={
                 <Database className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
               }
             />
             <ToneKpiCard
-              label={isZh ? "磁盘使用率" : "Disk Used"}
+              label={isZh ? "存储空间" : "Storage"}
               value={
                 healthOverview && healthOverview.storage.total_bytes > 0
                   ? `${healthOverview.storage.used_percent.toFixed(1)}%`
@@ -570,7 +581,7 @@ export function SettingsOpsTab({
               }
               comparison={
                 healthOverview && healthOverview.storage.free_bytes > 0
-                  ? `${isZh ? "剩余" : "Free"} ${formatBytes(healthOverview.storage.free_bytes)}`
+                  ? `${isZh ? "可用" : "Free"} ${formatBytes(healthOverview.storage.free_bytes)}`
                   : undefined
               }
               icon={
@@ -578,34 +589,60 @@ export function SettingsOpsTab({
               }
             />
             <ToneKpiCard
-              label={isZh ? "运行时内存" : "Go Heap"}
-              value={healthOverview ? `${healthOverview.runtime.heap_alloc_mb.toFixed(1)} MB` : "—"}
+              label={isZh ? "数据备份" : "Backups"}
+              value={
+                backups.length > 0
+                  ? `${backups.length} ${isZh ? "份" : ""}`.trim()
+                  : isZh
+                    ? "暂无"
+                    : "None"
+              }
               comparison={
-                healthOverview ? `${healthOverview.runtime.goroutines} goroutines` : undefined
+                backups.length > 0
+                  ? formatBytes(totalBackupBytes)
+                  : isZh
+                    ? "建议定期备份"
+                    : "Create a backup"
               }
               icon={
-                <Activity className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+                <DatabaseBackup
+                  className="h-4 w-4"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
               }
             />
             <ToneKpiCard
-              label={isZh ? "安全基线" : "Security Posture"}
+              label={isZh ? "后台任务与安全" : "Jobs & Security"}
               value={
-                healthOverview?.security.master_key_secure
+                failedJobsCount > 0
                   ? isZh
-                    ? "合规"
-                    : "Hardened"
-                  : healthOverview?.security.master_key_present
+                    ? `${failedJobsCount} 项异常`
+                    : `${failedJobsCount} Failed`
+                  : healthOverview?.security.master_key_secure
                     ? isZh
-                      ? "待收紧"
-                      : "Check perms"
-                    : isZh
-                      ? "环境密钥"
-                      : "Env Key"
+                      ? "一切正常"
+                      : "All Clear"
+                    : healthOverview?.security.master_key_present
+                      ? isZh
+                        ? "权限待收紧"
+                        : "Check Perms"
+                      : isZh
+                        ? "运行正常"
+                        : "Healthy"
               }
               comparison={
-                healthOverview
-                  ? `UID ${healthOverview.security.process_uid}${healthOverview.security.master_key_mode ? ` · ${healthOverview.security.master_key_mode}` : ""}`
-                  : undefined
+                failedJobsCount > 0
+                  ? isZh
+                    ? "前往后台任务处理"
+                    : "Review in Jobs tab"
+                  : backlogJobsCount > 0
+                    ? isZh
+                      ? `${backlogJobsCount} 项排队中`
+                      : `${backlogJobsCount} queued`
+                    : isZh
+                      ? "无异常积压"
+                      : "No backlog"
               }
               icon={
                 <ShieldCheck
@@ -619,7 +656,7 @@ export function SettingsOpsTab({
 
           {healthOverview && (
             <ToneSettingsSection
-              title={isZh ? "存储水位与连接池" : "Storage Watermark & Connection Pool"}
+              title={isZh ? "存储空间概览" : "Storage Overview"}
               status={
                 <ToneBadge
                   tone={
@@ -659,126 +696,182 @@ export function SettingsOpsTab({
                     max={healthOverview.storage.total_bytes}
                     tone="usage"
                     size="sm"
-                    label={isZh ? "数据卷存储水位" : "Data Volume Storage"}
+                    label={isZh ? "数据卷存储占用" : "Data Volume Storage"}
                     formatValue={() =>
                       `${formatBytes(healthOverview.storage.used_bytes)} / ${formatBytes(healthOverview.storage.total_bytes)} (${healthOverview.storage.used_percent.toFixed(1)}%)`
                     }
                     locale={toneLocale}
                   />
                 )}
-                {healthOverview.database.max_conns > 0 && (
-                  <ToneMeter
-                    value={healthOverview.database.acquired_conns}
-                    min={0}
-                    max={healthOverview.database.max_conns}
-                    tone="usage"
-                    size="sm"
-                    label={isZh ? "PG17 连接池占用" : "PG17 Pool Utilization"}
-                    formatValue={() =>
-                      `${healthOverview.database.acquired_conns} / ${healthOverview.database.max_conns} (${isZh ? "空闲" : "idle"} ${healthOverview.database.idle_conns})`
-                    }
-                    locale={toneLocale}
-                  />
-                )}
-                <ToneDescriptions
-                  bordered={false}
-                  columns={4}
-                  items={[
-                    {
-                      id: "ver",
-                      label: isZh ? "服务版本" : "Version",
-                      value: healthOverview.runtime.version,
-                      mono: true,
-                    },
-                    {
-                      id: "go",
-                      label: "Go Runtime",
-                      value: healthOverview.runtime.go_version,
-                      mono: true,
-                    },
-                    {
-                      id: "bk",
-                      label: isZh ? "备份占用" : "Backups Size",
-                      value: `${formatBytes(healthOverview.storage.backups_bytes)} (${healthOverview.storage.backups_count})`,
-                      mono: true,
-                    },
-                    {
-                      id: "ha",
-                      label: isZh ? "集群节点" : "HA Nodes",
-                      value: `${healthOverview.subsystems.ha_nodes_online} ${isZh ? "在线" : "online"}`,
-                    },
-                  ]}
-                />
               </div>
             </ToneSettingsSection>
           )}
 
-          {/* Document Refinery (Kreuzberg MIT / Tier-0 Builtin) — only rendered when ext-refinery capability is active */}
-          {refineryEnabled && (
-            <ToneSettingsSection
-              title={isZh ? "文档精炼引擎 (Refinery · Kreuzberg)" : "Document Refinery (Kreuzberg)"}
-              hint={
-                isZh
-                  ? "默认内置纯 Go Tier-0 文本/HTML/PDF 提取；可选配无状态 Kreuzberg MIT 边车（FDBASE_REFINERY_ENGINE=kreuzberg / FDBASE_REFINERY_URL）开启高精度 OCR 与版面解析。"
-                  : "Uses built-in pure-Go Tier-0 extraction by default; configure stateless Kreuzberg MIT sidecar (FDBASE_REFINERY_ENGINE=kreuzberg, FDBASE_REFINERY_URL) for high-precision OCR & layout parsing."
-              }
-              status={
-                refineryStatus ? (
-                  <ToneBadge
-                    tone={
-                      refineryStatus.sidecar_configured
-                        ? refineryStatus.sidecar_healthy
-                          ? "success"
-                          : "warning"
-                        : "neutral"
-                    }
-                  >
-                    {refineryStatus.sidecar_configured
-                      ? refineryStatus.sidecar_healthy
-                        ? isZh
-                          ? "Kreuzberg 边车在线"
-                          : "Kreuzberg Sidecar Online"
-                        : isZh
-                          ? "Kreuzberg 边车降级"
-                          : "Kreuzberg Sidecar Degraded"
-                      : isZh
-                        ? "Tier-0 内置模式"
-                        : "Tier-0 Built-in"}
-                  </ToneBadge>
-                ) : undefined
+          {/* L2 Collapsible: Full Engineering Diagnostics & Infrastructure Internals */}
+          {(healthOverview || refineryEnabled) && (
+            <ToneCollapsible
+              variant="bordered"
+              open={showHealthDiagnostics}
+              onOpenChange={setShowHealthDiagnostics}
+              trigger={
+                <span className="inline-flex items-center gap-2 text-[length:var(--tone-text-caption)] font-medium text-[var(--tone-ink-secondary)]">
+                  <Activity
+                    className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                  <span>
+                    {isZh
+                      ? "系统诊断与底层参数（数据库、运行时、安全权限与文档解析引擎）"
+                      : "System Diagnostics & Technical Details (Database, Runtime, Security & Refinery)"}
+                  </span>
+                </span>
               }
             >
-              <ToneDescriptions
-                bordered={false}
-                columns={4}
-                items={[
-                  {
-                    id: "refinery-engine",
-                    label: isZh ? "推荐边车引擎" : "Default Sidecar",
-                    value: "kreuzberg (MIT)",
-                    mono: true,
-                  },
-                  {
-                    id: "refinery-env",
-                    label: isZh ? "配置环境变量" : "Config Env",
-                    value: "FDBASE_REFINERY_URL",
-                    mono: true,
-                  },
-                  {
-                    id: "refinery-indexed",
-                    label: isZh ? "已索引文件" : "Indexed Files",
-                    value: String(refineryStatus?.counts.indexed ?? 0),
-                    mono: true,
-                  },
-                  {
-                    id: "refinery-pending",
-                    label: isZh ? "排队 / 异常" : "Queued / Failed",
-                    value: `${(refineryStatus?.counts.queued ?? 0) + (refineryStatus?.counts.parsing ?? 0)} / ${refineryStatus?.counts.failed ?? 0}`,
-                    mono: true,
-                  },
-                ]}
-              />
-            </ToneSettingsSection>
+              <div className="space-y-5 pt-2">
+                {healthOverview && (
+                  <div className="space-y-4">
+                    <ToneDescriptions
+                      bordered={false}
+                      columns={4}
+                      items={[
+                        {
+                          id: "pg-latency",
+                          label: isZh ? "PG17 数据库" : "PostgreSQL 17",
+                          value: healthOverview.database.connected
+                            ? `${healthOverview.database.latency_ms} ms${healthOverview.database.pg_version ? ` (v${healthOverview.database.pg_version.split(" ")[0]})` : ""}`
+                            : isZh
+                              ? "未连接"
+                              : "Offline",
+                          mono: true,
+                        },
+                        {
+                          id: "go-heap",
+                          label: isZh ? "Go 堆内存 / 协程" : "Go Heap / Goroutines",
+                          value: `${healthOverview.runtime.heap_alloc_mb.toFixed(1)} MB (${healthOverview.runtime.goroutines} goroutines)`,
+                          mono: true,
+                        },
+                        {
+                          id: "sec-uid",
+                          label: isZh ? "进程权限与密钥模式" : "Process UID & Key Mode",
+                          value: `UID ${healthOverview.security.process_uid}${healthOverview.security.master_key_mode ? ` (${healthOverview.security.master_key_mode})` : ""}`,
+                          mono: true,
+                        },
+                        {
+                          id: "ver",
+                          label: isZh ? "服务版本" : "Version",
+                          value: healthOverview.runtime.version,
+                          mono: true,
+                        },
+                        {
+                          id: "go",
+                          label: "Go Runtime",
+                          value: healthOverview.runtime.go_version,
+                          mono: true,
+                        },
+                        {
+                          id: "bk",
+                          label: isZh ? "备份占用" : "Backups Size",
+                          value: `${formatBytes(healthOverview.storage.backups_bytes)} (${healthOverview.storage.backups_count})`,
+                          mono: true,
+                        },
+                        {
+                          id: "ha",
+                          label: isZh ? "集群节点" : "HA Nodes",
+                          value: `${healthOverview.subsystems.ha_nodes_online} ${isZh ? "在线" : "online"}`,
+                        },
+                      ]}
+                    />
+
+                    {healthOverview.database.max_conns > 0 && (
+                      <ToneMeter
+                        value={healthOverview.database.acquired_conns}
+                        min={0}
+                        max={healthOverview.database.max_conns}
+                        tone="usage"
+                        size="sm"
+                        label={isZh ? "PG17 连接池占用" : "PG17 Pool Utilization"}
+                        formatValue={() =>
+                          `${healthOverview.database.acquired_conns} / ${healthOverview.database.max_conns} (${isZh ? "空闲" : "idle"} ${healthOverview.database.idle_conns})`
+                        }
+                        locale={toneLocale}
+                      />
+                    )}
+                  </div>
+                )}
+
+                {/* Document Refinery (Kreuzberg MIT / Tier-0 Builtin) — only rendered when ext-refinery capability is active */}
+                {refineryEnabled && (
+                  <div className="space-y-3 border-t border-[var(--tone-border-subtle)] pt-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[length:var(--tone-text-caption)] font-semibold text-[var(--tone-ink)]">
+                        {isZh
+                          ? "文档精炼引擎 (Refinery / Kreuzberg)"
+                          : "Document Refinery (Kreuzberg)"}
+                      </span>
+                      {refineryStatus && (
+                        <ToneBadge
+                          tone={
+                            refineryStatus.sidecar_configured
+                              ? refineryStatus.sidecar_healthy
+                                ? "success"
+                                : "warning"
+                              : "neutral"
+                          }
+                        >
+                          {refineryStatus.sidecar_configured
+                            ? refineryStatus.sidecar_healthy
+                              ? isZh
+                                ? "Kreuzberg 边车在线"
+                                : "Kreuzberg Sidecar Online"
+                              : isZh
+                                ? "Kreuzberg 边车降级"
+                                : "Kreuzberg Sidecar Degraded"
+                            : isZh
+                              ? "Tier-0 内置模式"
+                              : "Tier-0 Built-in"}
+                        </ToneBadge>
+                      )}
+                    </div>
+                    <p className="text-[length:var(--tone-text-caption)] leading-relaxed text-[var(--tone-ink-muted)]">
+                      {isZh
+                        ? "默认内置纯 Go Tier-0 文本/HTML/PDF 提取；可选配无状态 Kreuzberg MIT 边车（FDBASE_REFINERY_ENGINE=kreuzberg / FDBASE_REFINERY_URL）开启高精度 OCR 与版面解析。"
+                        : "Uses built-in pure-Go Tier-0 extraction by default; configure stateless Kreuzberg MIT sidecar (FDBASE_REFINERY_ENGINE=kreuzberg, FDBASE_REFINERY_URL) for high-precision OCR & layout parsing."}
+                    </p>
+                    <ToneDescriptions
+                      bordered={false}
+                      columns={4}
+                      items={[
+                        {
+                          id: "refinery-engine",
+                          label: isZh ? "推荐边车引擎" : "Default Sidecar",
+                          value: "kreuzberg (MIT)",
+                          mono: true,
+                        },
+                        {
+                          id: "refinery-env",
+                          label: isZh ? "配置环境变量" : "Config Env",
+                          value: "FDBASE_REFINERY_URL",
+                          mono: true,
+                        },
+                        {
+                          id: "refinery-indexed",
+                          label: isZh ? "已索引文件" : "Indexed Files",
+                          value: String(refineryStatus?.counts.indexed ?? 0),
+                          mono: true,
+                        },
+                        {
+                          id: "refinery-pending",
+                          label: isZh ? "排队 / 异常" : "Queued / Failed",
+                          value: `${(refineryStatus?.counts.queued ?? 0) + (refineryStatus?.counts.parsing ?? 0)} / ${refineryStatus?.counts.failed ?? 0}`,
+                          mono: true,
+                        },
+                      ]}
+                    />
+                  </div>
+                )}
+              </div>
+            </ToneCollapsible>
           )}
         </div>
       )}
@@ -829,7 +922,7 @@ export function SettingsOpsTab({
                   size="sm"
                   label={tOps("ops.settings.ops.backupWatermark")}
                   formatValue={(val) =>
-                    `${formatBytes(val)} · ${backups.length} ${isZh ? "份快照" : "snapshots"}`
+                    `${formatBytes(val)} (${backups.length} ${isZh ? "份快照" : "snapshots"})`
                   }
                   locale={toneLocale}
                 />
@@ -837,28 +930,33 @@ export function SettingsOpsTab({
                   {backups.map((b) => {
                     const verify = verifyResults[b.id];
                     const dryRun = dryRunResults[b.id];
+                    const createdDisplay = b.created_at
+                      ? Number.isFinite(new Date(b.created_at).getTime())
+                        ? new Date(b.created_at).toLocaleString(isZh ? "zh-CN" : "en-US")
+                        : b.created_at
+                      : "";
                     return (
                       <div key={b.id} className="space-y-2.5 py-3">
                         <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
                           <div className="min-w-0 flex-1 space-y-0.5">
                             <div className="flex flex-wrap items-center gap-2">
-                              <span className="break-all font-mono text-[length:var(--tone-text-caption)] font-semibold text-[var(--tone-ink)]">
-                                {b.label || b.id}
+                              <span className="break-words text-[length:var(--tone-text-caption)] font-semibold text-[var(--tone-ink)]">
+                                {b.label || (isZh ? "手动备份快照" : "Backup Snapshot")}
                               </span>
                               <span className="tone-tabular text-[length:var(--tone-text-xs)] font-normal text-[var(--tone-ink-muted)]">
                                 {formatBytes(b.size_bytes)}
                                 {typeof b.table_count === "number"
-                                  ? ` · ${t("settings.ops.backup.tablesCount", {
+                                  ? ` (${t("settings.ops.backup.tablesCount", {
                                       count: String(b.table_count),
-                                    })}`
+                                    })})`
                                   : ""}
                               </span>
                             </div>
-                            <div className="tone-tabular break-all font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)] sm:break-words">
-                              {b.id}
-                              {b.sha256 ? ` · sha256:${b.sha256.slice(0, 10)}` : ""}
-                              {b.created_at ? ` · ${b.created_at}` : ""}
-                            </div>
+                            {createdDisplay && (
+                              <div className="tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                                {createdDisplay}
+                              </div>
+                            )}
                           </div>
                           <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
                             <ToneButton
@@ -942,6 +1040,29 @@ export function SettingsOpsTab({
                     );
                   })}
                 </div>
+                <ToneCollapsible
+                  open={showBackupTechDetails}
+                  onOpenChange={setShowBackupTechDetails}
+                  trigger={
+                    <span className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
+                      {isZh
+                        ? "查看备份标识与校验指纹 (ID / SHA-256)"
+                        : "Inspect Snapshot IDs & SHA-256 Checksums"}
+                    </span>
+                  }
+                >
+                  <div className="space-y-1.5 pt-1 font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                    {backups.map((b) => (
+                      <div
+                        key={`meta-${b.id}`}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] px-3 py-1.5"
+                      >
+                        <span className="break-all text-[var(--tone-ink)]">{b.id}</span>
+                        {b.sha256 && <span className="break-all">sha256:{b.sha256}</span>}
+                      </div>
+                    ))}
+                  </div>
+                </ToneCollapsible>
               </>
             )}
           </div>
@@ -1029,12 +1150,13 @@ export function SettingsOpsTab({
             hint={
               jobsSnapshot ? (
                 <span className="tone-tabular">
-                  {Object.entries(jobsSnapshot.queues)
-                    .map(([q, st]) => {
-                      const activeCnt = st.pending + st.running + st.retryable;
-                      return `${q}: ${activeCnt}/${st.total}`;
-                    })
-                    .join(" · ") || `${isZh ? "总计" : "Total"}: ${totalJobsCount}`}
+                  {failedJobsCount > 0
+                    ? isZh
+                      ? `共 ${totalJobsCount} 项任务，其中 ${failedJobsCount} 项异常待处理`
+                      : `${totalJobsCount} total jobs, ${failedJobsCount} failed`
+                    : isZh
+                      ? `共 ${totalJobsCount} 项任务，队列运行平稳`
+                      : `${totalJobsCount} total jobs, queue healthy`}
                 </span>
               ) : undefined
             }
@@ -1067,31 +1189,46 @@ export function SettingsOpsTab({
                     locale={toneLocale}
                   />
                 </div>
-                {Object.keys(jobsSnapshot.queues).length > 0 && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {Object.entries(jobsSnapshot.queues).map(([qName, st]) => (
-                        <ToneBadge
-                          key={qName}
-                          tone={st.discarded > 0 ? "warning" : "neutral"}
-                          className="tone-tabular font-mono"
-                        >
-                          {qName} · {isZh ? "待" : "P"}:{st.pending} {isZh ? "行" : "R"}:
-                          {st.running} {isZh ? "死" : "D"}:{st.discarded}
-                        </ToneBadge>
-                      ))}
-                    </div>
-                    <div className="w-full sm:w-[150px]">
-                      <ToneSelect
-                        size="sm"
-                        value={jobStateFilter}
-                        onValueChange={setJobStateFilter}
-                        options={jobStateFilterOptions}
-                        aria-label={isZh ? "按状态筛选任务" : "Filter jobs by state"}
-                      />
-                    </div>
+                <div className="flex flex-wrap items-start justify-between gap-2 pt-1">
+                  {Object.keys(jobsSnapshot.queues).length > 0 ? (
+                    <ToneCollapsible
+                      open={showQueueBreakdown}
+                      onOpenChange={setShowQueueBreakdown}
+                      className="min-w-0 flex-1"
+                      trigger={
+                        <span className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
+                          {isZh
+                            ? `查看各队列底层分布（${Object.keys(jobsSnapshot.queues).length} 个队列）`
+                            : `Queue Breakdown (${Object.keys(jobsSnapshot.queues).length} queues)`}
+                        </span>
+                      }
+                    >
+                      <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                        {Object.entries(jobsSnapshot.queues).map(([qName, st]) => (
+                          <ToneBadge
+                            key={qName}
+                            tone={st.discarded > 0 ? "warning" : "neutral"}
+                            className="tone-tabular font-mono"
+                          >
+                            {qName} ({isZh ? "待" : "P"}:{st.pending} {isZh ? "行" : "R"}:
+                            {st.running} {isZh ? "死" : "D"}:{st.discarded})
+                          </ToneBadge>
+                        ))}
+                      </div>
+                    </ToneCollapsible>
+                  ) : (
+                    <span />
+                  )}
+                  <div className="w-full sm:w-[150px]">
+                    <ToneSelect
+                      size="sm"
+                      value={jobStateFilter}
+                      onValueChange={setJobStateFilter}
+                      options={jobStateFilterOptions}
+                      aria-label={isZh ? "按状态筛选任务" : "Filter jobs by state"}
+                    />
                   </div>
-                )}
+                </div>
               </div>
             )}
 
@@ -1138,8 +1275,11 @@ export function SettingsOpsTab({
                               {formatStatusLabel(job.state, isZh)}
                             </ToneBadge>
                           </ToneTableCell>
-                          <ToneTableCell className="tone-tabular font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                            {job.queue} · {job.attempt}/{job.max_attempts}
+                          <ToneTableCell className="tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                            <span className="font-mono">{job.queue}</span>
+                            <span className="ml-2">
+                              ({job.attempt}/{job.max_attempts})
+                            </span>
                           </ToneTableCell>
                           <ToneTableCell className="text-right">
                             {canRetry && (
@@ -1173,21 +1313,14 @@ export function SettingsOpsTab({
       {section === "diagnostics" && (
         <div className="space-y-6">
           <ToneSettingsSection
-            title={t("settings.ops.metricsTitle")}
+            title={isZh ? "诊断快照与排查工具" : "Diagnostics & Support Bundle"}
+            hint={
+              isZh
+                ? "遇到异常时，可一键下载脱敏排障包或复制诊断摘要发送给技术支持。"
+                : "Download a redacted support bundle or copy a diagnostics snapshot when troubleshooting."
+            }
             footer={
               <div className="flex w-full flex-wrap items-center justify-end gap-2">
-                <ToneButton
-                  variant="secondary"
-                  size="sm"
-                  render={<a href="/metrics" target="_blank" rel="noreferrer" />}
-                >
-                  {t("settings.ops.openMetrics")}
-                  <ExternalLink
-                    className="h-3.5 w-3.5"
-                    strokeWidth={TONE_ICON_STROKE}
-                    absoluteStrokeWidth
-                  />
-                </ToneButton>
                 {isAdmin && (
                   <ToneButton
                     variant="secondary"
@@ -1221,25 +1354,51 @@ export function SettingsOpsTab({
               </div>
             }
           >
-            <div className="space-y-2.5">
-              <div className="flex min-w-0 items-center justify-between gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3.5 py-2.5">
-                <code className="min-w-0 flex-1 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink)]">
-                  {metricsUrl}
-                </code>
-                <div className="shrink-0">
-                  <ToneCopyButton
-                    value={metricsUrl}
-                    label={t("settings.ops.copy")}
-                    copiedLabel={t("settings.ops.copied")}
-                    size="sm"
-                    locale={toneLocale}
-                  />
+            <ToneCollapsible
+              open={showMetricsEndpoint}
+              onOpenChange={setShowMetricsEndpoint}
+              trigger={
+                <span className="text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-secondary)]">
+                  {t("settings.ops.metricsTitle")}
+                </span>
+              }
+            >
+              <div className="space-y-2.5 pt-2">
+                <div className="flex min-w-0 items-center justify-between gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3.5 py-2.5">
+                  <code className="min-w-0 flex-1 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink)]">
+                    {metricsUrl}
+                  </code>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <ToneCopyButton
+                      value={metricsUrl}
+                      label={t("settings.ops.copy")}
+                      copiedLabel={t("settings.ops.copied")}
+                      size="sm"
+                      locale={toneLocale}
+                    />
+                    <ToneButton
+                      variant="secondary"
+                      size="xs"
+                      render={<a href="/metrics" target="_blank" rel="noreferrer" />}
+                    >
+                      {t("settings.ops.openMetrics")}
+                      <ExternalLink
+                        className="h-3.5 w-3.5"
+                        strokeWidth={TONE_ICON_STROKE}
+                        absoluteStrokeWidth
+                      />
+                    </ToneButton>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {METRIC_HIGHLIGHTS.map((metric) => (
+                    <ToneBadge key={metric} tone="neutral" className="font-mono">
+                      {metric}
+                    </ToneBadge>
+                  ))}
                 </div>
               </div>
-              <div className="break-words font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                {METRIC_HIGHLIGHTS.join(" · ")}
-              </div>
-            </div>
+            </ToneCollapsible>
           </ToneSettingsSection>
 
           <ToneSettingsSection title={t("settings.ops.gdprTitle")} bordered>

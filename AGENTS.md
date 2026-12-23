@@ -1,7 +1,7 @@
 # FDBase 项目工程与基础设施规则
 
 > 本文件是 `fdbase` 仓库内面向所有团队成员与 AI 编程助手的**强制性基础设施、架构边界、开发调试与发版红线**。
-> 最高架构宪法见 [docs/PLUGIN_ARCHITECTURE.md](docs/PLUGIN_ARCHITECTURE.md)，前端设计原则见 [docs/FRONTEND_DESIGN_PRINCIPLES.md](docs/FRONTEND_DESIGN_PRINCIPLES.md)，完整操作手册见 [docs/DEV_AND_RELEASE.md](docs/DEV_AND_RELEASE.md)，接口契约见 [docs/openapi.json](docs/openapi.json)。
+> 最高架构宪法见 [docs/PLUGIN_ARCHITECTURE.md](docs/PLUGIN_ARCHITECTURE.md)，前端与人机交互宪法（v2.0）见 [docs/FRONTEND_DESIGN_PRINCIPLES.md](docs/FRONTEND_DESIGN_PRINCIPLES.md)，完整操作手册见 [docs/DEV_AND_RELEASE.md](docs/DEV_AND_RELEASE.md)，接口契约见 [docs/openapi.json](docs/openapi.json)。
 
 ---
 
@@ -34,7 +34,7 @@
 ## 3. 代码、前端与部署联动规范
 
 1. **接口契约同步**：修改 `server/` 下的 HTTP 路由或 OpenAPI Schema 后，必须运行 `make openapi` 同步更新 `docs/openapi.json`。
-2. **前端设计原则、Tone UI 与体积红线**：所有 `web/` 与 `desktop/` 界面改动必须严格遵循 [docs/FRONTEND_DESIGN_PRINCIPLES.md](docs/FRONTEND_DESIGN_PRINCIPLES.md)——坚持**渐进式披露**（首层界面严禁裸露 `localhost`、端口、内部进程名、延迟毫秒数或原始报错，技术参数按需下沉到详情/悬停/设置页）、**减法两行原则**（禁止用 `·` 拼接一串小字、禁止重复状态绿点与多余装饰图标）、**Tone UI v1.3 对齐**（零硬编码色值、字号 ≥ 12px、零卡片嵌套、静息态零空闲动效、Tab 切换零布局偏移、Zero-FOUC 深浅色首帧同步，改动过 `tone.mjs audit`）；`web/` 严禁引入 `@radix-ui`（必须使用 `@base-ui/react`），严禁使用 `transition-all`，生产主 JS 包 gzip 体积必须 ≤ 200 KB。
+2. **前端与人机交互宪法（v2.0）、Tone UI 与规模红线**：所有 `web/`、`desktop/`、`site/` 界面与 Go 错误出口改动必须严格遵循 [docs/FRONTEND_DESIGN_PRINCIPLES.md](docs/FRONTEND_DESIGN_PRINCIPLES.md)——落实 **L0/L1/L2 三层渐进式披露**（L0 严禁裸露技术黑话、`localhost`/端口/协议头/毫秒延迟/原始枚举与必填 `slug`；非开发者表单 L0 ≤ 4 项；专业参数 100% 完整保留在 L2 折叠区）、**全栈 Error-to-Human 边界**（禁止 `err.message`/原始报错直透 UI，Web 走 `lib/human-error.ts` 并完整解析 Huma 422 字段校验且保护 i18n 懒加载）、**硬件化单信号与减法克制**（默认即正常、禁止多段 `·` 串烧与重复圆点）、**Tone UI v1.3 对齐**（零硬编码 `#hex`、字号 ≥ 12px、零卡片嵌套/粉红柔底/粗左彩条、静息态零 `infinite` 动效、Tab 零偏移、Zero-FOUC 首帧同步，且通过 `tone.mjs audit`）；`web/` 严禁引入 `@radix-ui`（必须使用 `@base-ui/react`）、严禁 `transition-all`、生产主 JS 包 gzip ≤ 200 KB；`desktop/src/*.ts`（不含测试）严格 `< 3,000 LOC`（Wave 2 原生 ESM 拆分前必须先完成 `fdb-app://shell` 同源 `corsEnabled` 安全验证）；Wave 1 已落地 `web/src/__tests__/hci-guardrails.test.ts` 与 `desktop/src/__tests__/hci-guardrails.test.ts` 棘轮静态门禁（随既有 `pnpm test` 自动运行，零运行时开销）。
 3. **部署配置四态联动**：凡新增必需环境变量、健康检查路径、数据子目录或运行时依赖，必须同步检查并更新以下全部真源（不遗漏任意一种交付形态）：
    - `.env.example` 与 `docker-compose.yml`
    - `Dockerfile` 与 `deploy/compose/docker-compose.prod.yml`（及 `.env.prod.example`）

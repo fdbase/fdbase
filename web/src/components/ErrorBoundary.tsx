@@ -1,9 +1,13 @@
 import { RotateCcw } from "lucide-react";
-import { Component, type ErrorInfo, type ReactNode } from "react";
+import { Component, Suspense, lazy, type ErrorInfo, type ReactNode } from "react";
 
 import { TONE_ICON_STROKE } from "@/components/ui/icon-constants";
 import { ToneStatusView } from "@/components/ui/status-view";
 import type { ToneLocale } from "@/lib/tone-format";
+
+const LazyToneL2Disclosure = lazy(() =>
+  import("@/components/ui/l2-disclosure").then((m) => ({ default: m.ToneL2Disclosure })),
+);
 
 export interface ErrorBoundaryProps {
   children: ReactNode;
@@ -52,23 +56,26 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
     const isZh = this.props.locale === "zh";
     const {
-      title = isZh ? "当前视图渲染遇到异常" : "Something went wrong",
-      description,
+      title = isZh ? "页面暂时无法显示" : "This page ran into a problem",
+      description = isZh
+        ? "请尝试重新加载，或返回首页继续工作。"
+        : "Try reloading this page, or return to the home workspace.",
       retryLabel = isZh ? "重新加载" : "Reload view",
       homeLabel = isZh ? "返回 AI 指挥中心" : "Back to AI Hub",
       locale,
       onGoHome,
     } = this.props;
-    const errorDetail = error.message || String(error);
+    const errorDetail = [error.name, error.message].filter(Boolean).join(": ") || String(error);
+    const diagnosticText = error.stack ? `${errorDetail}\n\n${error.stack}` : errorDetail;
 
     return (
-      <div className="mx-auto my-8 max-w-lg">
+      <div className="mx-auto my-8 max-w-lg space-y-3">
         <ToneStatusView
           status="500"
           code=""
           locale={locale}
           title={title}
-          description={description ?? errorDetail}
+          description={description}
           primaryAction={{
             label: retryLabel,
             onClick: this.handleReset,
@@ -93,13 +100,22 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
               : undefined
           }
         />
-        {description && errorDetail && (
-          <p
-            title={errorDetail}
-            className="mt-2 line-clamp-3 break-words px-4 text-center font-mono text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]"
-          >
-            {errorDetail}
-          </p>
+        {errorDetail && (
+          <Suspense fallback={null}>
+            <LazyToneL2Disclosure
+              variant="bordered"
+              label={
+                isZh ? "查看技术详情（供管理员排障）" : "Technical details (for troubleshooting)"
+              }
+              copyValue={diagnosticText}
+              copyLabel={isZh ? "复制诊断信息" : "Copy diagnostics"}
+              locale={locale}
+            >
+              <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                {errorDetail}
+              </pre>
+            </LazyToneL2Disclosure>
+          </Suspense>
         )}
       </div>
     );

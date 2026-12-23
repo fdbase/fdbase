@@ -87,6 +87,7 @@ import { ToneFileDropzone, type ToneUploadFile } from "@/components/ui/file-drop
 import { TONE_ICON_STROKE } from "@/components/ui/icon-constants";
 import { ToneInlineEdit } from "@/components/ui/inline-edit";
 import { ToneInput } from "@/components/ui/input";
+import { ToneL2Disclosure } from "@/components/ui/l2-disclosure";
 import type { ToneModelOption, ToneModelParams } from "@/components/ui/model-switcher";
 import { TonePopover } from "@/components/ui/popover";
 import {
@@ -110,6 +111,7 @@ import {
   SearchRadarIllustration,
 } from "@/components/visuals/WorkspaceIllustrations";
 import { useDataT } from "@/lib/api-data";
+import { deriveSafeSlug, formatHumanError, isConflictError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import {
   type DesktopDiscoveredCliAgent,
@@ -820,8 +822,8 @@ const InlineApprovalWidget = memo(function InlineApprovalWidget({
       });
       setStatus(decision);
       toneToast.success(decision === "approved" ? approvedToast : rejectedToast);
-    } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : failFallback);
+    } catch {
+      toneToast.error(failFallback);
     } finally {
       setSubmitting(false);
     }
@@ -1875,7 +1877,7 @@ export function HubView({
             // Offline fallback handled cleanly.
           }
         } else {
-          setError(err instanceof Error ? err.message : tRef.current("hub.loadConvFailed"));
+          setError(formatHumanError(err, tRef.current, "hub.loadConvFailed").message);
           setRetryIntent({ kind: "list" });
         }
       } finally {
@@ -2480,7 +2482,7 @@ export function HubView({
         });
         setPendingLocalPermission(null);
       } catch (err) {
-        setError(err instanceof Error ? err.message : tRef.current("hub.sendFailed"));
+        setError(formatHumanError(err, tRef.current, "hub.sendFailed").message);
       } finally {
         setRespondingPermission(false);
       }
@@ -2558,7 +2560,7 @@ export function HubView({
           attachEventStream(chat.id, "sessions", chat.lastSeq);
         }
       } catch (err) {
-        setError(err instanceof Error ? err.message : tRef.current("hub.loadConvFailed"));
+        setError(formatHumanError(err, tRef.current, "hub.loadConvFailed").message);
         setRetryIntent({ kind: "select", item });
       }
     },
@@ -2775,7 +2777,7 @@ export function HubView({
         }
         setFilesLoadedForSpace(null);
       } catch (err) {
-        toneToast.error(err instanceof Error ? err.message : t("hub.sendFailed"));
+        toneToast.error(formatHumanError(err, t, "hub.sendFailed").message);
       } finally {
         setUploadingAttachment(false);
         if (attachmentInputRef.current) {
@@ -2816,7 +2818,7 @@ export function HubView({
     try {
       await renameConversationById(item.id, item.title, draft);
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("hub.loadConvFailed"));
+      setError(formatHumanError(err, t, "hub.loadConvFailed").message);
     }
   }
 
@@ -2839,7 +2841,7 @@ export function HubView({
       toneToast.success(t("hub.deletedToast"));
     } catch (err) {
       setDeletingItem(null);
-      setError(err instanceof Error ? err.message : t("hub.loadConvFailed"));
+      setError(formatHumanError(err, t, "hub.loadConvFailed").message);
       setRetryIntent({ kind: "deleteConv", item: target });
     } finally {
       setDeletingConv(false);
@@ -2851,9 +2853,9 @@ export function HubView({
 
   async function handleSaveProfile() {
     if (creatingProfile) return;
-    const slug = profSlug.trim();
+    const manualSlug = profSlug.trim();
     const name = profName.trim();
-    if ((!editingProfileId && !slug) || !name) {
+    if (!name) {
       setProfileError(t("hub.profileDialog.requiredError"));
       return;
     }
@@ -2894,17 +2896,31 @@ export function HubView({
         setProfAllowedTools([]);
         toneToast.success(t("hub.room.profileUpdatedToast", { name: updated.name }));
       } else {
-        const created = await api.createAgentProfile({
-          slug,
-          name,
-          kind: profKind,
-          engine: resolvedEngine,
-          model_alias: profModelAlias.trim() || "default",
-          persona_md: profPersona.trim() || undefined,
-          tool_scope: toolScope,
-          default_policy: defaultPolicy,
-          space_id: selectedSpaceId,
-        });
+        let created: AgentProfile | null = null;
+        const maxAttempts = manualSlug ? 1 : 3;
+        for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+          const candidateSlug = manualSlug || deriveSafeSlug(name, "agent", attempt);
+          try {
+            created = await api.createAgentProfile({
+              slug: candidateSlug,
+              name,
+              kind: profKind,
+              engine: resolvedEngine,
+              model_alias: profModelAlias.trim() || "default",
+              persona_md: profPersona.trim() || undefined,
+              tool_scope: toolScope,
+              default_policy: defaultPolicy,
+              space_id: selectedSpaceId,
+            });
+            break;
+          } catch (createErr) {
+            if (!manualSlug && isConflictError(createErr) && attempt < maxAttempts - 1) {
+              continue;
+            }
+            throw createErr;
+          }
+        }
+        if (!created) return;
         setAgentProfiles((prev) => [created, ...prev]);
         setSelectedAgentSlugs((prev) =>
           prev.includes(created.slug) ? prev : [...prev, created.slug],
@@ -2919,7 +2935,7 @@ export function HubView({
         toneToast.success(t("hub.profileDialog.createdToast", { name: created.name }));
       }
     } catch (err) {
-      setProfileError(err instanceof Error ? err.message : t("hub.sendFailed"));
+      setProfileError(formatHumanError(err, t, "hub.sendFailed").message);
     } finally {
       setCreatingProfile(false);
     }
@@ -2962,7 +2978,7 @@ export function HubView({
       toneToast.success(t("hub.room.profileDeletedToast", { name: target.name }));
     } catch (err) {
       setDeletingProfile(null);
-      setError(err instanceof Error ? err.message : t("hub.sendFailed"));
+      setError(formatHumanError(err, t, "hub.sendFailed").message);
       setRetryIntent({ kind: "deleteProfile", profile: target });
     } finally {
       setDeletingProf(false);
@@ -2992,7 +3008,7 @@ export function HubView({
             : undefined,
         );
       } catch (err) {
-        setError(err instanceof Error ? err.message : t("hub.saveToKbFailed"));
+        setError(formatHumanError(err, t, "hub.saveToKbFailed").message);
         setRetryIntent({ kind: "promote", seq });
       } finally {
         setPromotingTarget(null);
@@ -3031,7 +3047,7 @@ export function HubView({
       ]);
       setImportError(null);
     } catch (err) {
-      setImportError(err instanceof Error ? err.message : t("hub.loadConvFailed"));
+      setImportError(formatHumanError(err, t, "hub.loadConvFailed").message);
     }
   }
 
@@ -3077,7 +3093,7 @@ export function HubView({
         });
       }
     } catch (err) {
-      setImportError(err instanceof Error ? err.message : t("hub.loadConvFailed"));
+      setImportError(formatHumanError(err, t, "hub.loadConvFailed").message);
     } finally {
       setImportingChat(false);
     }
@@ -3428,7 +3444,7 @@ export function HubView({
               if (activeLocalRunRef.current?.runId === runId) {
                 activeLocalRunRef.current = null;
               }
-              const errMsg = startErr instanceof Error ? startErr.message : t("hub.sendFailed");
+              const errMsg = formatHumanError(startErr, t, "hub.sendFailed").message;
               void flushLocalRunSync(localRun, "final", "failed", errMsg);
               throw startErr;
             }
@@ -3556,7 +3572,7 @@ export function HubView({
               : prev,
           );
         }
-        setError(err instanceof Error ? err.message : t("hub.sendFailed"));
+        setError(formatHumanError(err, t, "hub.sendFailed").message);
         setRetryIntent({ kind: "submit", text });
       } finally {
         setSubmitting(false);
@@ -3639,7 +3655,7 @@ export function HubView({
         toneToast.info(t("hub.abortedToast"));
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("hub.abortFailed"));
+      setError(formatHumanError(err, t, "hub.abortFailed").message);
     }
   }, [activeChat, flushLocalRunSync, isMultiAiRoomTurn, mainOwnsLocalSync, t]);
 
@@ -3706,7 +3722,7 @@ export function HubView({
         setActiveChat((prev) =>
           prev && prev.id === item.id ? { ...prev, pinned: !nextPinned } : prev,
         );
-        toneToast.error(err instanceof Error ? err.message : t("hub.loadConvFailed"));
+        toneToast.error(formatHumanError(err, t, "hub.loadConvFailed").message);
       }
     },
     [t],
@@ -3728,7 +3744,7 @@ export function HubView({
         toneToast.info(t("hub.compact.noopToast"));
       }
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : t("hub.compact.failedToast"));
+      toneToast.error(formatHumanError(err, t, "hub.compact.failedToast").message);
     } finally {
       setCompacting(false);
     }
@@ -4023,8 +4039,8 @@ export function HubView({
       items.push({
         id: `manifest-mcp:${mcpSlug}`,
         category: "tool",
-        label: `MCP:${mcpSlug}`,
-        detail: isZh ? "工具上下文" : "MCP tool schema",
+        label: isZh ? `外部工具：${mcpSlug}` : `External tool: ${mcpSlug}`,
+        detail: isZh ? "本轮已连接扩展" : "Connected tool",
         tokens: 420,
         enabled: true,
         pinned: true,
@@ -5466,17 +5482,6 @@ export function HubView({
                             <span className="max-w-[200px] truncate font-medium text-[var(--tone-ink-secondary)]">
                               {activeModelOption?.label ?? activeModelValue}
                             </span>
-                            {sysInfo?.harness?.engine && hasBuiltinLogo(sysInfo.harness.engine) && (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                <EcosystemLogo
-                                  tool={sysInfo.harness.engine}
-                                  size={13}
-                                  variant="duotone"
-                                />
-                                <span className="font-mono">{sysInfo.harness.engine}</span>
-                              </>
-                            )}
                           </div>
                         )}
 
@@ -5543,14 +5548,14 @@ export function HubView({
                                       }}
                                       className="tone-card-interactive tone-pressable h-auto w-full flex-col items-start gap-1 whitespace-normal rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] px-3.5 py-2.5 text-left font-normal shadow-none hover:border-[var(--tone-border-strong)] hover:bg-[var(--tone-bg-hover)]"
                                     >
-                                      <span className="flex items-center gap-1.5 font-mono text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink)]">
+                                      <span className="flex items-center gap-1.5 text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink)]">
                                         <Cpu
                                           className="h-3.5 w-3.5 shrink-0 text-[var(--tone-accent)]"
                                           strokeWidth={TONE_ICON_STROKE}
                                           absoluteStrokeWidth
                                           aria-hidden="true"
                                         />
-                                        <span className="truncate">/{skill.slug}</span>
+                                        <span className="truncate">{skill.name || skill.slug}</span>
                                       </span>
                                       <span className="line-clamp-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
                                         {desc}
@@ -5977,10 +5982,11 @@ export function HubView({
                                     />
                                   )}
                                   <span className="truncate">
-                                    {t("hub.exec.localPrefix")} ·{" "}
-                                    {execTarget.slice("local:".length)}
+                                    {desktopHarnesses.find(
+                                      (h) => h.id === execTarget.slice("local:".length),
+                                    )?.display_name || execTarget.slice("local:".length)}
                                     {selectedWorkDir
-                                      ? ` · ${formatDesktopPathTail(selectedWorkDir)}`
+                                      ? ` (${formatDesktopPathTail(selectedWorkDir)})`
                                       : ""}
                                   </span>
                                 </>
@@ -6052,7 +6058,7 @@ export function HubView({
                                         />
                                       )}
                                       <span className="truncate">
-                                        {t("hub.exec.localPrefix")} · {agent.id}
+                                        {agent.display_name || agent.id}
                                       </span>
                                     </span>
                                     {active && (
@@ -6462,191 +6468,25 @@ export function HubView({
             </ToneAlert>
           )}
 
-          <div className="grid gap-4 sm:grid-cols-2">
-            <ToneField htmlFor="prof-slug" label={t("hub.profileDialog.slug")} required>
-              <ToneInput
-                id="prof-slug"
-                value={profSlug}
-                disabled={Boolean(editingProfileId)}
-                onChange={(e) => {
-                  setProfSlug(e.target.value);
-                  if (profileError) setProfileError(null);
-                }}
-                onKeyDown={(e) => {
-                  if (isImeComposing(e)) return;
-                  if (e.key === "Enter" && !creatingProfile) {
-                    e.preventDefault();
-                    void handleSaveProfile();
-                  }
-                }}
-                placeholder={t("hub.profileDialog.slugPlaceholder")}
-                className="font-mono"
-              />
-            </ToneField>
-
-            <ToneField htmlFor="prof-name" label={t("hub.profileDialog.name")} required>
-              <ToneInput
-                id="prof-name"
-                value={profName}
-                onChange={(e) => {
-                  setProfName(e.target.value);
-                  if (profileError) setProfileError(null);
-                }}
-                onKeyDown={(e) => {
-                  if (isImeComposing(e)) return;
-                  if (e.key === "Enter" && !creatingProfile) {
-                    e.preventDefault();
-                    void handleSaveProfile();
-                  }
-                }}
-                placeholder={t("hub.profileDialog.namePlaceholder")}
-              />
-            </ToneField>
-          </div>
-
-          <div className="grid gap-4 sm:grid-cols-2">
-            <ToneField htmlFor="prof-kind" label={t("hub.profileDialog.kind")}>
-              <ToneSelect
-                id="prof-kind"
-                value={profKind}
-                onValueChange={(v) => setProfKind(v as AgentProfileKind)}
-                options={profileKindOptions}
-                aria-label={t("hub.profileDialog.kind")}
-              />
-            </ToneField>
-
-            <ToneField htmlFor="prof-alias" label={t("hub.profileDialog.modelAlias")}>
-              <ToneSelect
-                id="prof-alias"
-                value={profModelAlias || "default"}
-                onValueChange={setProfModelAlias}
-                options={profileModelAliasOptions}
-                aria-label={t("hub.profileDialog.modelAlias")}
-              />
-            </ToneField>
-          </div>
-
-          <div className="grid gap-4 sm:grid-cols-3">
-            <ToneField htmlFor="prof-engine" label={t("hub.profileDialog.engine")}>
-              <ToneSelect
-                id="prof-engine"
-                value={profEngine || "__default__"}
-                onValueChange={setProfEngine}
-                options={profEngineOptions}
-                aria-label={t("hub.profileDialog.engine")}
-              />
-            </ToneField>
-
-            <ToneField htmlFor="prof-approval" label={t("hub.profileDialog.approvalMode")}>
-              <ToneSelect
-                id="prof-approval"
-                value={profApprovalMode}
-                onValueChange={(v) => setProfApprovalMode(v as AgentApprovalMode)}
-                options={approvalModeOptions}
-                aria-label={t("hub.profileDialog.approvalMode")}
-              />
-            </ToneField>
-
-            <ToneField htmlFor="prof-turns" label={t("hub.profileDialog.maxTurns")}>
-              <ToneInput
-                id="prof-turns"
-                type="number"
-                min={1}
-                max={12}
-                value={profMaxTurns}
-                onChange={(e) => setProfMaxTurns(e.target.value)}
-                className="tone-tabular"
-              />
-            </ToneField>
-          </div>
-
-          <div className="space-y-1.5">
-            <div className="text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-secondary)]">
-              {t("hub.profileDialog.skills")}
-            </div>
-            {enabledSkills.length === 0 ? (
-              <div className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                {t("hub.profileDialog.skillsEmpty")}
-              </div>
-            ) : (
-              <div className="flex flex-wrap gap-1.5">
-                {enabledSkills.map((sk) => {
-                  const selected = profSkillSlugs.includes(sk.slug);
-                  return (
-                    <ToneButton
-                      key={sk.id}
-                      type="button"
-                      variant={selected ? "secondary" : "ghost"}
-                      size="xs"
-                      aria-pressed={selected}
-                      onClick={() =>
-                        setProfSkillSlugs((prev) =>
-                          prev.includes(sk.slug)
-                            ? prev.filter((s) => s !== sk.slug)
-                            : [...prev, sk.slug],
-                        )
-                      }
-                      className={toneCn(
-                        "font-mono",
-                        selected && "border-[var(--tone-accent)] bg-[var(--tone-bg-selected)]",
-                      )}
-                    >
-                      {selected && (
-                        <Check
-                          className="h-3 w-3 text-[var(--tone-accent-ink)]"
-                          strokeWidth={TONE_ICON_STROKE}
-                          absoluteStrokeWidth
-                          aria-hidden="true"
-                        />
-                      )}
-                      <span>/{sk.slug}</span>
-                    </ToneButton>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
-          <div className="space-y-1.5">
-            <div className="text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-secondary)]">
-              {t("hub.profileDialog.tools")}
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              {BUILTIN_AGENT_TOOLS.map((toolName) => {
-                const selected = profAllowedTools.includes(toolName);
-                return (
-                  <ToneButton
-                    key={toolName}
-                    type="button"
-                    variant={selected ? "secondary" : "ghost"}
-                    size="xs"
-                    aria-pressed={selected}
-                    onClick={() =>
-                      setProfAllowedTools((prev) =>
-                        prev.includes(toolName)
-                          ? prev.filter((item) => item !== toolName)
-                          : [...prev, toolName],
-                      )
-                    }
-                    className={toneCn(
-                      "font-mono",
-                      selected && "border-[var(--tone-accent)] bg-[var(--tone-bg-selected)]",
-                    )}
-                  >
-                    {selected && (
-                      <Check
-                        className="h-3 w-3 text-[var(--tone-accent-ink)]"
-                        strokeWidth={TONE_ICON_STROKE}
-                        absoluteStrokeWidth
-                        aria-hidden="true"
-                      />
-                    )}
-                    <span>{toolName}</span>
-                  </ToneButton>
-                );
-              })}
-            </div>
-          </div>
+          <ToneField htmlFor="prof-name" label={t("hub.profileDialog.name")} required>
+            <ToneInput
+              id="prof-name"
+              value={profName}
+              autoFocus
+              onChange={(e) => {
+                setProfName(e.target.value);
+                if (profileError) setProfileError(null);
+              }}
+              onKeyDown={(e) => {
+                if (isImeComposing(e)) return;
+                if (e.key === "Enter" && !creatingProfile) {
+                  e.preventDefault();
+                  void handleSaveProfile();
+                }
+              }}
+              placeholder={t("hub.profileDialog.namePlaceholder")}
+            />
+          </ToneField>
 
           <ToneField
             htmlFor="prof-persona"
@@ -6668,6 +6508,193 @@ export function HubView({
               placeholder={t("hub.profileDialog.personaPlaceholder")}
             />
           </ToneField>
+
+          <ToneL2Disclosure
+            label={t("l2.advancedConfig")}
+            count={
+              (profSlug.trim() && !editingProfileId ? 1 : 0) +
+              (profKind !== "internal" ? 1 : 0) +
+              (profEngine && profEngine !== "__default__" ? 1 : 0) +
+              (profModelAlias && profModelAlias !== "default" ? 1 : 0) +
+              profSkillSlugs.length +
+              profAllowedTools.length
+            }
+            locale={toneLocale}
+          >
+            <div className="space-y-4 pt-1">
+              <ToneField
+                htmlFor="prof-slug"
+                label={t("hub.profileDialog.slug")}
+                optionalLabel={t("common.optional")}
+              >
+                <ToneInput
+                  id="prof-slug"
+                  value={profSlug}
+                  disabled={Boolean(editingProfileId)}
+                  onChange={(e) => {
+                    setProfSlug(e.target.value);
+                    if (profileError) setProfileError(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (isImeComposing(e)) return;
+                    if (e.key === "Enter" && !creatingProfile) {
+                      e.preventDefault();
+                      void handleSaveProfile();
+                    }
+                  }}
+                  placeholder={
+                    profName.trim()
+                      ? deriveSafeSlug(profName, "agent")
+                      : t("hub.profileDialog.slugPlaceholder")
+                  }
+                  className="font-mono"
+                />
+              </ToneField>
+
+              <div className="grid gap-4 sm:grid-cols-2">
+                <ToneField htmlFor="prof-kind" label={t("hub.profileDialog.kind")}>
+                  <ToneSelect
+                    id="prof-kind"
+                    value={profKind}
+                    onValueChange={(v) => setProfKind(v as AgentProfileKind)}
+                    options={profileKindOptions}
+                    aria-label={t("hub.profileDialog.kind")}
+                  />
+                </ToneField>
+
+                <ToneField htmlFor="prof-alias" label={t("hub.profileDialog.modelAlias")}>
+                  <ToneSelect
+                    id="prof-alias"
+                    value={profModelAlias || "default"}
+                    onValueChange={setProfModelAlias}
+                    options={profileModelAliasOptions}
+                    aria-label={t("hub.profileDialog.modelAlias")}
+                  />
+                </ToneField>
+              </div>
+
+              <div className="grid gap-4 sm:grid-cols-3">
+                <ToneField htmlFor="prof-engine" label={t("hub.profileDialog.engine")}>
+                  <ToneSelect
+                    id="prof-engine"
+                    value={profEngine || "__default__"}
+                    onValueChange={setProfEngine}
+                    options={profEngineOptions}
+                    aria-label={t("hub.profileDialog.engine")}
+                  />
+                </ToneField>
+
+                <ToneField htmlFor="prof-approval" label={t("hub.profileDialog.approvalMode")}>
+                  <ToneSelect
+                    id="prof-approval"
+                    value={profApprovalMode}
+                    onValueChange={(v) => setProfApprovalMode(v as AgentApprovalMode)}
+                    options={approvalModeOptions}
+                    aria-label={t("hub.profileDialog.approvalMode")}
+                  />
+                </ToneField>
+
+                <ToneField htmlFor="prof-turns" label={t("hub.profileDialog.maxTurns")}>
+                  <ToneInput
+                    id="prof-turns"
+                    type="number"
+                    min={1}
+                    max={12}
+                    value={profMaxTurns}
+                    onChange={(e) => setProfMaxTurns(e.target.value)}
+                    className="tone-tabular"
+                  />
+                </ToneField>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-secondary)]">
+                  {t("hub.profileDialog.skills")}
+                </div>
+                {enabledSkills.length === 0 ? (
+                  <div className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                    {t("hub.profileDialog.skillsEmpty")}
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5">
+                    {enabledSkills.map((sk) => {
+                      const selected = profSkillSlugs.includes(sk.slug);
+                      return (
+                        <ToneButton
+                          key={sk.id}
+                          type="button"
+                          variant={selected ? "secondary" : "ghost"}
+                          size="xs"
+                          aria-pressed={selected}
+                          onClick={() =>
+                            setProfSkillSlugs((prev) =>
+                              prev.includes(sk.slug)
+                                ? prev.filter((s) => s !== sk.slug)
+                                : [...prev, sk.slug],
+                            )
+                          }
+                          className={toneCn(
+                            selected && "border-[var(--tone-accent)] bg-[var(--tone-bg-selected)]",
+                          )}
+                        >
+                          {selected && (
+                            <Check
+                              className="h-3 w-3 text-[var(--tone-accent-ink)]"
+                              strokeWidth={TONE_ICON_STROKE}
+                              absoluteStrokeWidth
+                              aria-hidden="true"
+                            />
+                          )}
+                          <span>{sk.name || sk.slug}</span>
+                        </ToneButton>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-secondary)]">
+                  {t("hub.profileDialog.tools")}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {BUILTIN_AGENT_TOOLS.map((toolName) => {
+                    const selected = profAllowedTools.includes(toolName);
+                    return (
+                      <ToneButton
+                        key={toolName}
+                        type="button"
+                        variant={selected ? "secondary" : "ghost"}
+                        size="xs"
+                        aria-pressed={selected}
+                        onClick={() =>
+                          setProfAllowedTools((prev) =>
+                            prev.includes(toolName)
+                              ? prev.filter((item) => item !== toolName)
+                              : [...prev, toolName],
+                          )
+                        }
+                        className={toneCn(
+                          "font-mono",
+                          selected && "border-[var(--tone-accent)] bg-[var(--tone-bg-selected)]",
+                        )}
+                      >
+                        {selected && (
+                          <Check
+                            className="h-3 w-3 text-[var(--tone-accent-ink)]"
+                            strokeWidth={TONE_ICON_STROKE}
+                            absoluteStrokeWidth
+                            aria-hidden="true"
+                          />
+                        )}
+                        <span>{toolName}</span>
+                      </ToneButton>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          </ToneL2Disclosure>
         </div>
       </ToneDialog>
 

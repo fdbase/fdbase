@@ -6,7 +6,6 @@ import {
   Camera,
   CheckSquare,
   ChevronsUpDown,
-  ExternalLink,
   FolderKanban,
   Globe,
   Keyboard,
@@ -60,6 +59,7 @@ import {
   needsMacTrafficLightInset,
 } from "@/lib/desktop-bridge";
 import { ApiError, clearEtagCache, isAbortError } from "@/lib/http";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import {
   type FdbNavigateHandler,
@@ -866,7 +866,7 @@ export function App() {
         handleAuthRevoked();
         return;
       }
-      setApiError(err instanceof Error ? err.message : tRef.current("nav.connecting"));
+      setApiError(formatHumanError(err, tRef.current, "nav.bootstrapFailedDesc").message);
     } finally {
       setWorkspaceLoaded(true);
       setRetryingWorkspace(false);
@@ -1035,7 +1035,9 @@ export function App() {
             setAuthDisabled(true);
             setGate("ready");
           } else {
-            setBootstrapError(err instanceof Error ? err.message : tRef.current("nav.connecting"));
+            setBootstrapError(
+              formatHumanError(err, tRef.current, "nav.bootstrapFailedDesc").message,
+            );
           }
         }
       } catch (err) {
@@ -1045,7 +1047,7 @@ export function App() {
           setGate("ready");
           return;
         }
-        setBootstrapError(err instanceof Error ? err.message : tRef.current("nav.connecting"));
+        setBootstrapError(formatHumanError(err, tRef.current, "nav.bootstrapFailedDesc").message);
       }
     }
 
@@ -1296,7 +1298,7 @@ export function App() {
           handleAuthRevoked();
           return;
         }
-        setApiError(err instanceof Error ? err.message : tRef.current("nav.connecting"));
+        setApiError(formatHumanError(err, tRef.current, "nav.bootstrapFailedDesc").message);
       })
       .finally(() => {
         if (active) setWorkspaceLoaded(true);
@@ -1603,27 +1605,6 @@ export function App() {
         onSelect: () => {
           navigateTo("settings");
           setMobileNavOpen(false);
-        },
-      },
-      {
-        id: "api-docs",
-        label: t("common.apiDocs"),
-        icon: (
-          <ExternalLink
-            className="h-3.5 w-3.5"
-            strokeWidth={TONE_ICON_STROKE}
-            absoluteStrokeWidth
-          />
-        ),
-        onSelect: () => {
-          const docsUrl =
-            typeof window !== "undefined" ? new URL("/docs", window.location.origin).href : "/docs";
-          const bridge = getDesktopBridge();
-          if (bridge && typeof bridge.openExternal === "function") {
-            void bridge.openExternal(docsUrl);
-            return;
-          }
-          window.open(docsUrl, "_blank", "noopener,noreferrer");
         },
       },
     ];
@@ -2318,17 +2299,6 @@ export function App() {
                   className="tone-focus inline-flex items-center gap-1.5 rounded-[var(--tone-radius-sm)] font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)] transition-colors duration-[var(--tone-dur-micro)] hover:text-[var(--tone-ink)]"
                 >
                   <span className="tone-tabular">v{appVersionDisplay}</span>
-                  {showL0UpdateDot && (
-                    <span
-                      aria-hidden="true"
-                      className={toneCn(
-                        "inline-block h-1.5 w-1.5 rounded-full",
-                        hasSecurityUpdateAlert
-                          ? "bg-[var(--tone-danger)]"
-                          : "bg-[var(--tone-accent)]",
-                      )}
-                    />
-                  )}
                 </button>
               ) : (
                 <span className="tone-tabular font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
@@ -2595,7 +2565,7 @@ export function App() {
                 </ToneButton>
               }
             >
-              {t("nav.disconnected", { error: apiError })}
+              {apiError}
             </LazyToneBanner>
           </Suspense>
         )}
@@ -2754,7 +2724,7 @@ export function App() {
                           status="offline"
                           locale={toneLocale}
                           title={t("nav.disconnectedTitle")}
-                          description={t("nav.disconnected", { error: apiError })}
+                          description={apiError}
                           primaryAction={{
                             label: t("nav.retryConnect"),
                             onClick: () => void refreshWorkspace(),

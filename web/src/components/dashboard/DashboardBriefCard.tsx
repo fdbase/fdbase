@@ -112,8 +112,12 @@ export function DashboardBriefCard({
               <div
                 key={alert.id}
                 className={toneCn(
-                  "flex min-w-0 flex-col gap-2 rounded-[var(--tone-radius-md)] px-3 py-2.5 sm:flex-row sm:items-start sm:justify-between sm:gap-2.5",
-                  isCrit ? "bg-[var(--tone-danger-soft)]/55" : "bg-[var(--tone-bg-subtle)]",
+                  "flex min-w-0 flex-col gap-2 rounded-[var(--tone-radius-md)] border px-3 py-2.5 sm:flex-row sm:items-start sm:justify-between sm:gap-2.5",
+                  isCrit
+                    ? "border-[var(--tone-danger-border)] bg-[var(--tone-bg-subtle)]"
+                    : isWarn
+                      ? "border-[var(--tone-warning-border)] bg-[var(--tone-bg-subtle)]"
+                      : "border-transparent bg-[var(--tone-bg-subtle)]",
                 )}
               >
                 <div className="flex min-w-0 flex-1 items-start gap-2">

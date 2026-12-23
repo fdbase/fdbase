@@ -16,6 +16,7 @@ import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCodeBlock } from "@/components/ui/code-block";
+import { ToneCollapsible } from "@/components/ui/collapsible";
 import { ToneCopyButton } from "@/components/ui/copy-button";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
@@ -89,6 +90,10 @@ export function WorkflowTriggerConfig({
   const [rotatedResult, setRotatedResult] = useState<RotateWorkflowWebhookResult | null>(null);
   const [matchKey, setMatchKey] = useState("");
   const [matchVal, setMatchVal] = useState("");
+  const [showScheduleAdvanced, setShowScheduleAdvanced] = useState(false);
+  const [showEventAdvanced, setShowEventAdvanced] = useState(false);
+  const [showWebhookAdvanced, setShowWebhookAdvanced] = useState(false);
+  const [showGuardrailsAdvanced, setShowGuardrailsAdvanced] = useState(false);
 
   const triggerCards: Array<{
     type: WorkflowTriggerType;
@@ -96,10 +101,10 @@ export function WorkflowTriggerConfig({
     zh: string;
     en: string;
   }> = [
-    { type: "manual", icon: Play, zh: "手动触发", en: "Manual" },
-    { type: "schedule", icon: Clock, zh: "定时调度", en: "Schedule" },
-    { type: "event", icon: Radio, zh: "领域事件", en: "Event" },
-    { type: "webhook", icon: Webhook, zh: "入站 Webhook", en: "Webhook" },
+    { type: "manual", icon: Play, zh: "手动运行", en: "Manual" },
+    { type: "schedule", icon: Clock, zh: "定时执行", en: "Schedule" },
+    { type: "event", icon: Radio, zh: "事件触发", en: "Event" },
+    { type: "webhook", icon: Webhook, zh: "外部触发", en: "External" },
   ];
 
   const loadSchedulePreview = useCallback(async () => {
@@ -247,20 +252,6 @@ curl -X POST "${webhookUrl}" \\
 
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             <div className="space-y-1">
-              <ToneLabel>{isZh ? "Cron 表达式 (5段)" : "Cron Expression"}</ToneLabel>
-              <ToneInput
-                value={draft.schedule.cron_expr}
-                onChange={(e) =>
-                  onChange((prev) => ({
-                    ...prev,
-                    schedule: { ...prev.schedule, cron_expr: e.target.value },
-                  }))
-                }
-                placeholder="0 9 * * 1-5"
-                className="font-mono sm:text-xs"
-              />
-            </div>
-            <div className="space-y-1">
               <ToneLabel>{isZh ? "时区" : "Timezone"}</ToneLabel>
               <ToneSelect
                 value={draft.schedule.timezone}
@@ -273,6 +264,21 @@ curl -X POST "${webhookUrl}" \\
                 options={[...TIMEZONE_OPTIONS]}
               />
             </div>
+            {draft.schedule.workdays_only && (
+              <div className="space-y-1">
+                <ToneLabel>{isZh ? "国家/地区节假日库" : "Holiday Country"}</ToneLabel>
+                <ToneSelect
+                  value={draft.schedule.holiday_country || "CN"}
+                  onValueChange={(v) =>
+                    onChange((prev) => ({
+                      ...prev,
+                      schedule: { ...prev.schedule, holiday_country: v },
+                    }))
+                  }
+                  options={[...HOLIDAY_COUNTRIES]}
+                />
+              </div>
+            )}
           </div>
 
           <div className="flex items-center justify-between gap-3 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-surface)] px-3 py-2.5">
@@ -297,45 +303,58 @@ curl -X POST "${webhookUrl}" \\
             />
           </div>
 
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-            {draft.schedule.workdays_only && (
+          {/* L2 Collapsible: Custom Cron Expression & Misfire Policy */}
+          <ToneCollapsible
+            variant="bordered"
+            open={showScheduleAdvanced}
+            onOpenChange={setShowScheduleAdvanced}
+            trigger={
+              <span className="text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-secondary)]">
+                {isZh
+                  ? "高级调度参数（自定义 Cron 表达式与停机补发策略）"
+                  : "Advanced Schedule Settings (Cron Expression & Misfire Policy)"}
+              </span>
+            }
+          >
+            <div className="grid grid-cols-1 gap-2.5 pt-1.5 sm:grid-cols-2">
               <div className="space-y-1">
-                <ToneLabel>{isZh ? "国家/地区节假日库" : "Holiday Country"}</ToneLabel>
+                <ToneLabel>{isZh ? "Cron 表达式 (5段)" : "Cron Expression"}</ToneLabel>
+                <ToneInput
+                  value={draft.schedule.cron_expr}
+                  onChange={(e) =>
+                    onChange((prev) => ({
+                      ...prev,
+                      schedule: { ...prev.schedule, cron_expr: e.target.value },
+                    }))
+                  }
+                  placeholder="0 9 * * 1-5"
+                  className="font-mono sm:text-xs"
+                />
+              </div>
+              <div className="space-y-1">
+                <ToneLabel>{isZh ? "停机补发策略 (Misfire)" : "Misfire Policy"}</ToneLabel>
                 <ToneSelect
-                  value={draft.schedule.holiday_country || "CN"}
+                  value={draft.schedule.misfire_policy || "skip"}
                   onValueChange={(v) =>
                     onChange((prev) => ({
                       ...prev,
-                      schedule: { ...prev.schedule, holiday_country: v },
+                      schedule: {
+                        ...prev.schedule,
+                        misfire_policy: v === "fire_once" ? "fire_once" : "skip",
+                      },
                     }))
                   }
-                  options={[...HOLIDAY_COUNTRIES]}
+                  options={[
+                    { value: "skip", label: isZh ? "错过后跳过 (skip)" : "Skip missed (skip)" },
+                    {
+                      value: "fire_once",
+                      label: isZh ? "错过后补发一次 (fire_once)" : "Fire once (fire_once)",
+                    },
+                  ]}
                 />
               </div>
-            )}
-            <div className="space-y-1">
-              <ToneLabel>{isZh ? "停机补发策略 (Misfire)" : "Misfire Policy"}</ToneLabel>
-              <ToneSelect
-                value={draft.schedule.misfire_policy || "skip"}
-                onValueChange={(v) =>
-                  onChange((prev) => ({
-                    ...prev,
-                    schedule: {
-                      ...prev.schedule,
-                      misfire_policy: v === "fire_once" ? "fire_once" : "skip",
-                    },
-                  }))
-                }
-                options={[
-                  { value: "skip", label: isZh ? "跳过错过窗口 (skip)" : "Skip missed (skip)" },
-                  {
-                    value: "fire_once",
-                    label: isZh ? "补发一次 (fire_once)" : "Fire once (fire_once)",
-                  },
-                ]}
-              />
             </div>
-          </div>
+          </ToneCollapsible>
 
           <div className="space-y-1.5 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-surface)] p-3">
             <div className="flex items-center justify-between">
@@ -359,7 +378,7 @@ curl -X POST "${webhookUrl}" \\
             {previewErr ? (
               <ToneAlert
                 tone="destructive"
-                title={isZh ? "Cron 预览计算失败" : "Schedule Preview Failed"}
+                title={isZh ? "执行时间预览计算失败" : "Schedule Preview Failed"}
                 action={
                   <ToneButton size="xs" variant="secondary" onClick={loadSchedulePreview}>
                     {isZh ? "重试" : "Retry"}
@@ -370,7 +389,7 @@ curl -X POST "${webhookUrl}" \\
               </ToneAlert>
             ) : previewOccurrences.length === 0 ? (
               <p className="text-sm text-[var(--tone-ink-muted)]">
-                {isZh ? "输入有效 Cron 后自动计算" : "Enter a valid cron expression to preview"}
+                {isZh ? "选择执行频率后自动预览" : "Select a frequency to preview next runs"}
               </p>
             ) : (
               <div className="space-y-1">
@@ -404,7 +423,7 @@ curl -X POST "${webhookUrl}" \\
       {draft.trigger_type === "event" && (
         <div className="space-y-3 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3.5">
           <div className="space-y-1">
-            <ToneLabel>{isZh ? "订阅领域事件" : "Domain Event"}</ToneLabel>
+            <ToneLabel>{isZh ? "触发事件" : "Trigger Event"}</ToneLabel>
             <ToneSelect
               value={String(draft.trigger_config.event_type || "")}
               onValueChange={(v) => {
@@ -415,10 +434,10 @@ curl -X POST "${webhookUrl}" \\
                   sample_trigger_event: found?.sample_payload || prev.sample_trigger_event,
                 }));
               }}
-              placeholder={isZh ? "选择系统或插件领域事件..." : "Select a domain event..."}
+              placeholder={isZh ? "选择业务触发事件..." : "Select an event..."}
               options={eventCatalog.map((ev) => ({
                 value: ev.event_type,
-                label: `${isZh ? ev.label_zh : ev.label_en} (${ev.event_type})`,
+                label: isZh ? ev.label_zh : ev.label_en,
               }))}
             />
             {selectedEvent && (
@@ -430,7 +449,9 @@ curl -X POST "${webhookUrl}" \\
 
           {String(draft.trigger_config.event_type || "").startsWith("base.") && (
             <div className="space-y-1">
-              <ToneLabel>{isZh ? "限定业务表（可选）" : "Filter Table Slug (Optional)"}</ToneLabel>
+              <ToneLabel>
+                {isZh ? "限定业务表（可选）" : "Filter Business Table (Optional)"}
+              </ToneLabel>
               <ToneSelect
                 value={String(draft.trigger_config.table_slug || "__all__")}
                 onValueChange={(v) =>
@@ -444,7 +465,7 @@ curl -X POST "${webhookUrl}" \\
                 }
                 options={[
                   { value: "__all__", label: isZh ? "全部业务表" : "All Tables" },
-                  ...tables.map((t) => ({ value: t.slug, label: `${t.name} (${t.slug})` })),
+                  ...tables.map((t) => ({ value: t.slug, label: t.name })),
                 ]}
               />
             </div>
@@ -453,7 +474,7 @@ curl -X POST "${webhookUrl}" \\
           {String(draft.trigger_config.event_type || "").startsWith("vfs.") && (
             <div className="space-y-1">
               <ToneLabel>
-                {isZh ? "路径前缀过滤（可选）" : "Path Prefix Filter (Optional)"}
+                {isZh ? "限定文件夹路径（可选）" : "Folder Path Prefix (Optional)"}
               </ToneLabel>
               <ToneInput
                 value={String(draft.trigger_config.path_prefix || "")}
@@ -469,102 +490,95 @@ curl -X POST "${webhookUrl}" \\
             </div>
           )}
 
-          <div className="space-y-1.5">
-            <ToneLabel>
-              {isZh ? "事件载荷字段过滤 (match)" : "Payload Field Filters (match)"}
-            </ToneLabel>
-            <div className="flex flex-wrap gap-1.5">
-              {Object.entries(matchMap).map(([k, v]) => (
-                <ToneBadge key={k} tone="info" className="gap-1 font-mono text-xs">
-                  <span>
-                    {k}={String(v)}
-                  </span>
-                  <ToneButton
-                    variant="ghost"
-                    size="icon-sm"
-                    className="h-4 w-4 p-0 text-[var(--tone-ink-muted)] hover:text-[var(--tone-danger)]"
-                    aria-label={isZh ? `移除过滤字段 ${k}` : `Remove filter ${k}`}
-                    onClick={() => {
-                      const next = { ...matchMap };
-                      delete next[k];
-                      onChange((prev) => ({
-                        ...prev,
-                        trigger_config: { ...prev.trigger_config, match: next },
-                      }));
-                    }}
-                  >
-                    <X className="h-3 w-3" strokeWidth={TONE_ICON_STROKE} />
-                  </ToneButton>
-                </ToneBadge>
-              ))}
+          <ToneCollapsible
+            variant="bordered"
+            open={showEventAdvanced}
+            onOpenChange={setShowEventAdvanced}
+            trigger={
+              <span className="text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-secondary)]">
+                {Object.keys(matchMap).length > 0
+                  ? isZh
+                    ? `高级字段过滤条件（已配置 ${Object.keys(matchMap).length} 项）`
+                    : `Advanced Field Filters (${Object.keys(matchMap).length})`
+                  : isZh
+                    ? "高级字段过滤条件（按事件载荷 match 匹配）"
+                    : "Advanced Field Filters (Payload match)"}
+              </span>
+            }
+          >
+            <div className="space-y-1.5 pt-1.5">
+              <ToneLabel>
+                {isZh ? "事件载荷字段过滤 (match)" : "Payload Field Filters (match)"}
+              </ToneLabel>
+              <div className="flex flex-wrap gap-1.5">
+                {Object.entries(matchMap).map(([k, v]) => (
+                  <ToneBadge key={k} tone="info" className="gap-1 font-mono text-xs">
+                    <span>
+                      {k}={String(v)}
+                    </span>
+                    <ToneButton
+                      variant="ghost"
+                      size="icon-sm"
+                      className="h-4 w-4 p-0 text-[var(--tone-ink-muted)] hover:text-[var(--tone-danger)]"
+                      aria-label={isZh ? `移除过滤字段 ${k}` : `Remove filter ${k}`}
+                      onClick={() => {
+                        const next = { ...matchMap };
+                        delete next[k];
+                        onChange((prev) => ({
+                          ...prev,
+                          trigger_config: { ...prev.trigger_config, match: next },
+                        }));
+                      }}
+                    >
+                      <X className="h-3 w-3" strokeWidth={TONE_ICON_STROKE} />
+                    </ToneButton>
+                  </ToneBadge>
+                ))}
+              </div>
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                <ToneInput
+                  value={matchKey}
+                  onChange={(e) => setMatchKey(e.target.value)}
+                  placeholder={isZh ? "字段名，如 category" : "field key"}
+                  className="sm:text-xs"
+                />
+                <ToneInput
+                  value={matchVal}
+                  onChange={(e) => setMatchVal(e.target.value)}
+                  placeholder={isZh ? "匹配值，如 exec" : "expected value"}
+                  className="sm:text-xs"
+                />
+                <ToneButton
+                  size="sm"
+                  variant="secondary"
+                  className="min-h-[44px] shrink-0 sm:min-h-0"
+                  onClick={() => {
+                    if (!matchKey.trim()) return;
+                    onChange((prev) => ({
+                      ...prev,
+                      trigger_config: {
+                        ...prev.trigger_config,
+                        match: { ...matchMap, [matchKey.trim()]: matchVal.trim() },
+                      },
+                    }));
+                    setMatchKey("");
+                    setMatchVal("");
+                  }}
+                >
+                  {isZh ? "添加" : "Add"}
+                </ToneButton>
+              </div>
             </div>
-            <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-              <ToneInput
-                value={matchKey}
-                onChange={(e) => setMatchKey(e.target.value)}
-                placeholder={isZh ? "字段名，如 category" : "field key"}
-                className="sm:text-xs"
-              />
-              <ToneInput
-                value={matchVal}
-                onChange={(e) => setMatchVal(e.target.value)}
-                placeholder={isZh ? "匹配值，如 exec" : "expected value"}
-                className="sm:text-xs"
-              />
-              <ToneButton
-                size="sm"
-                variant="secondary"
-                className="min-h-[44px] shrink-0 sm:min-h-0"
-                onClick={() => {
-                  if (!matchKey.trim()) return;
-                  onChange((prev) => ({
-                    ...prev,
-                    trigger_config: {
-                      ...prev.trigger_config,
-                      match: { ...matchMap, [matchKey.trim()]: matchVal.trim() },
-                    },
-                  }));
-                  setMatchKey("");
-                  setMatchVal("");
-                }}
-              >
-                {isZh ? "添加" : "Add"}
-              </ToneButton>
-            </div>
-          </div>
+          </ToneCollapsible>
         </div>
       )}
 
       {/* WEBHOOK TRIGGER */}
       {draft.trigger_type === "webhook" && (
         <div className="min-w-0 max-w-full space-y-3 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3.5">
-          <div className="flex items-center justify-between gap-2">
-            <div className="min-w-0 flex-1">
-              <p className="text-sm font-medium text-[var(--tone-ink)]">
-                {isZh
-                  ? "强制 HMAC-SHA256 签名与 ±300s 防重放"
-                  : "Enforce HMAC-SHA256 & ±300s Replay Check"}
-              </p>
-              <p className="text-sm text-[var(--tone-ink-muted)]">
-                {isZh
-                  ? "校检 X-FDBase-Signature 与 X-FDBase-Timestamp 请求头"
-                  : "Verifies X-FDBase-Signature and X-FDBase-Timestamp"}
-              </p>
-            </div>
-            <ToneSwitch
-              checked={draft.trigger_config.require_signature !== false}
-              onCheckedChange={(checked) =>
-                onChange((prev) => ({
-                  ...prev,
-                  trigger_config: { ...prev.trigger_config, require_signature: checked },
-                }))
-              }
-            />
-          </div>
-
           {webhookUrl ? (
-            <div className="min-w-0 max-w-full space-y-2">
-              <ToneLabel>{isZh ? "入站 Webhook 地址" : "Inbound Webhook URL"}</ToneLabel>
+            <div className="min-w-0 max-w-full space-y-2.5">
+              <ToneLabel>{isZh ? "外部触发专用地址" : "External Trigger URL"}</ToneLabel>
               <div className="flex min-w-0 items-center gap-1.5">
                 <div className="min-w-0 flex-1">
                   <ToneInput value={webhookUrl} readOnly className="font-mono sm:text-xs" />
@@ -580,7 +594,7 @@ curl -X POST "${webhookUrl}" \\
                   disabled={rotatingHook}
                 >
                   <KeyRound className="mr-1.5 h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} />
-                  {isZh ? "轮换地址与签名密钥" : "Rotate Token & Secret"}
+                  {isZh ? "重新生成地址与密钥" : "Rotate URL & Secret"}
                 </ToneButton>
               </div>
               {rotatedResult && (
@@ -600,72 +614,127 @@ curl -X POST "${webhookUrl}" \\
                   </div>
                 </ToneAlert>
               )}
-              <div className="min-w-0 max-w-full overflow-x-auto">
-                <ToneCodeBlock
-                  title={isZh ? "签名调用 cURL 示例" : "Signed cURL Example"}
-                  language="bash"
-                  code={webhookCurl}
-                  showLineNumbers={false}
-                  maxHeight={160}
-                  locale={toneLocale}
-                  className="min-w-0 max-w-full"
-                />
-              </div>
             </div>
           ) : (
             <ToneAlert
               tone="info"
-              title={isZh ? "保存后自动签发 Webhook 地址" : "Webhook URL Issued on Save"}
+              title={isZh ? "保存流程后自动生成触发地址" : "Trigger URL Issued on Save"}
             >
               {isZh
-                ? "点击右上角保存流程后，系统将自动生成高熵入站令牌与 Vault 加密的 HMAC 签名密钥。"
-                : "Save this workflow to provision a high-entropy inbound token and Vault-encrypted HMAC secret."}
+                ? "点击右上角保存流程后，系统将自动生成专属的外部触发地址与加密校验密钥。"
+                : "Save this workflow to generate its dedicated external trigger URL and signing secret."}
             </ToneAlert>
           )}
+
+          {/* L2 Collapsible: HMAC Security & cURL Example */}
+          <ToneCollapsible
+            variant="bordered"
+            open={showWebhookAdvanced}
+            onOpenChange={setShowWebhookAdvanced}
+            trigger={
+              <span className="text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-secondary)]">
+                {isZh
+                  ? "高级接入参数（HMAC 签名校验与 cURL 调用示例）"
+                  : "Advanced Integration (HMAC Signing & cURL Example)"}
+              </span>
+            }
+          >
+            <div className="min-w-0 max-w-full space-y-3 pt-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-medium text-[var(--tone-ink)]">
+                    {isZh
+                      ? "强制 HMAC-SHA256 签名与 ±300s 防重放"
+                      : "Enforce HMAC-SHA256 & ±300s Replay Check"}
+                  </p>
+                  <p className="text-sm text-[var(--tone-ink-muted)]">
+                    {isZh
+                      ? "校检 X-FDBase-Signature 与 X-FDBase-Timestamp 请求头"
+                      : "Verifies X-FDBase-Signature and X-FDBase-Timestamp"}
+                  </p>
+                </div>
+                <ToneSwitch
+                  checked={draft.trigger_config.require_signature !== false}
+                  onCheckedChange={(checked) =>
+                    onChange((prev) => ({
+                      ...prev,
+                      trigger_config: { ...prev.trigger_config, require_signature: checked },
+                    }))
+                  }
+                />
+              </div>
+
+              {webhookCurl && (
+                <div className="min-w-0 max-w-full overflow-x-auto">
+                  <ToneCodeBlock
+                    title={isZh ? "签名调用 cURL 示例" : "Signed cURL Example"}
+                    language="bash"
+                    code={webhookCurl}
+                    showLineNumbers={false}
+                    maxHeight={160}
+                    locale={toneLocale}
+                    className="min-w-0 max-w-full"
+                  />
+                </div>
+              )}
+            </div>
+          </ToneCollapsible>
         </div>
       )}
 
-      {/* COMMON GUARDRAILS */}
-      <div className="space-y-2.5 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3.5">
-        <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--tone-ink)]">
-          <ShieldCheck
-            className="h-3.5 w-3.5 text-[var(--tone-accent)]"
-            strokeWidth={TONE_ICON_STROKE}
-          />
-          {isZh ? "执行身份与防风暴护栏" : "Identity & Anti-Storm Guardrails"}
-        </div>
-        <div className="flex items-center justify-between gap-2">
-          <span className="min-w-0 flex-1 text-xs text-[var(--tone-ink-muted)]">
-            {isZh
-              ? "使用空间服务主体执行 (Run as Service Principal)"
-              : "Run as Space Service Principal"}
+      {/* L2 Collapsible: COMMON GUARDRAILS (Service Principal & Dedupe Window) */}
+      <ToneCollapsible
+        variant="bordered"
+        open={showGuardrailsAdvanced}
+        onOpenChange={setShowGuardrailsAdvanced}
+        trigger={
+          <span className="inline-flex items-center gap-1.5 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-secondary)]">
+            <ShieldCheck
+              className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
+              strokeWidth={TONE_ICON_STROKE}
+            />
+            <span>
+              {isZh
+                ? "高级调度与接入参数（执行身份与防重复触发）"
+                : "Advanced Execution Settings (Service Principal & Deduplication)"}
+            </span>
           </span>
-          <ToneSwitch
-            checked={draft.run_as_service_principal}
-            onCheckedChange={(checked) =>
-              onChange((prev) => ({ ...prev, run_as_service_principal: checked }))
-            }
-          />
+        }
+      >
+        <div className="space-y-2.5 pt-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="min-w-0 flex-1 text-xs text-[var(--tone-ink-muted)]">
+              {isZh
+                ? "使用空间服务主体执行 (Run as Service Principal)"
+                : "Run as Space Service Principal"}
+            </span>
+            <ToneSwitch
+              checked={draft.run_as_service_principal}
+              onCheckedChange={(checked) =>
+                onChange((prev) => ({ ...prev, run_as_service_principal: checked }))
+              }
+            />
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <ToneLabel className="min-w-0 flex-1 text-xs text-[var(--tone-ink-muted)]">
+              {isZh ? "幂等去重窗口（秒，0=关闭）" : "Dedupe Window (sec, 0=off)"}
+            </ToneLabel>
+            <ToneInput
+              type="number"
+              min={0}
+              max={86400}
+              value={String(draft.dedupe_window_seconds || 0)}
+              onChange={(e) =>
+                onChange((prev) => ({
+                  ...prev,
+                  dedupe_window_seconds: Math.max(0, Number(e.target.value) || 0),
+                }))
+              }
+              className="w-24 text-right font-mono tone-tabular sm:text-xs"
+            />
+          </div>
         </div>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <ToneLabel className="min-w-0 flex-1 text-xs text-[var(--tone-ink-muted)]">
-            {isZh ? "幂等去重窗口（秒，0=关闭）" : "Dedupe Window (sec, 0=off)"}
-          </ToneLabel>
-          <ToneInput
-            type="number"
-            min={0}
-            max={86400}
-            value={String(draft.dedupe_window_seconds || 0)}
-            onChange={(e) =>
-              onChange((prev) => ({
-                ...prev,
-                dedupe_window_seconds: Math.max(0, Number(e.target.value) || 0),
-              }))
-            }
-            className="w-24 text-right font-mono tone-tabular sm:text-xs"
-          />
-        </div>
-      </div>
+      </ToneCollapsible>
     </div>
   );
 }

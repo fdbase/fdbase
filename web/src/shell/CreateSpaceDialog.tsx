@@ -6,8 +6,10 @@ import { ToneButton } from "@/components/ui/button";
 import { ToneDialog } from "@/components/ui/dialog";
 import { ToneField } from "@/components/ui/field";
 import { ToneInput } from "@/components/ui/input";
+import { ToneL2Disclosure } from "@/components/ui/l2-disclosure";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { toneToast } from "@/components/ui/toaster";
+import { deriveSafeSlug, formatHumanError, isConflictError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import { isImeComposing } from "@/lib/tone-runtime";
 import type { SpaceKind, SpaceSummary } from "@/types";
@@ -25,12 +27,15 @@ export interface CreateSpaceDialogProps {
  */
 export function CreateSpaceDialog({ open, onClose, onCreated }: CreateSpaceDialogProps) {
   const { t, toneLocale } = useI18n();
-  const [newSlug, setNewSlug] = useState("");
   const [newName, setNewName] = useState("");
+  const [customSlug, setCustomSlug] = useState("");
   const [newKind, setNewKind] = useState<SpaceKind>("department");
   const [newDesc, setNewDesc] = useState("");
   const [creatingSpace, setCreatingSpace] = useState(false);
-  const [createError, setCreateError] = useState<string | null>(null);
+  const [createError, setCreateError] = useState<{
+    message: string;
+    technicalDetail?: string;
+  } | null>(null);
 
   const spaceKindOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
     () => [
@@ -42,24 +47,43 @@ export function CreateSpaceDialog({ open, onClose, onCreated }: CreateSpaceDialo
     [t],
   );
 
+  const autoSlugPreview = useMemo(
+    () => (newName.trim() ? deriveSafeSlug(newName, "space") : ""),
+    [newName],
+  );
+
   async function handleCreateSpace() {
     if (creatingSpace) return;
-    const slug = newSlug.trim();
     const name = newName.trim();
-    if (!slug || !name) {
-      setCreateError(t("space.dialog.requiredError"));
+    const manualSlug = customSlug.trim();
+    if (!name) {
+      setCreateError({ message: t("space.dialog.requiredError") });
       return;
     }
     setCreatingSpace(true);
     setCreateError(null);
     try {
-      const created = await shellApi.createSpace({
-        slug,
-        name,
-        kind: newKind,
-        description: newDesc.trim(),
-      });
-      setNewSlug("");
+      let created: SpaceSummary | null = null;
+      const maxAttempts = manualSlug ? 1 : 3;
+      for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+        const candidateSlug = manualSlug || deriveSafeSlug(name, "space", attempt);
+        try {
+          created = await shellApi.createSpace({
+            slug: candidateSlug,
+            name,
+            kind: newKind,
+            description: newDesc.trim(),
+          });
+          break;
+        } catch (err) {
+          if (!manualSlug && isConflictError(err) && attempt < maxAttempts - 1) {
+            continue;
+          }
+          throw err;
+        }
+      }
+      if (!created) return;
+      setCustomSlug("");
       setNewName("");
       setNewDesc("");
       setNewKind("department");
@@ -67,7 +91,11 @@ export function CreateSpaceDialog({ open, onClose, onCreated }: CreateSpaceDialo
       await onCreated(created);
       toneToast.success(t("space.dialog.createdToast", { name: created.name }));
     } catch (err) {
-      setCreateError(err instanceof Error ? err.message : t("space.dialog.createFailed"));
+      const presented = formatHumanError(err, t, "space.dialog.createFailed");
+      setCreateError({
+        message: presented.message,
+        technicalDetail: presented.technicalDetail,
+      });
     } finally {
       setCreatingSpace(false);
     }
@@ -119,60 +147,48 @@ export function CreateSpaceDialog({ open, onClose, onCreated }: CreateSpaceDialo
             dismissible
             onDismiss={() => setCreateError(null)}
           >
-            {createError}
+            <div className="space-y-2">
+              <p>{createError.message}</p>
+              {createError.technicalDetail && (
+                <ToneL2Disclosure
+                  label={t("l2.technicalDetails")}
+                  copyValue={createError.technicalDetail}
+                  copyLabel={t("l2.copyDiagnostics")}
+                  locale={toneLocale}
+                >
+                  <pre className="whitespace-pre-wrap break-words font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                    {createError.technicalDetail}
+                  </pre>
+                </ToneL2Disclosure>
+              )}
+            </div>
           </ToneAlert>
         )}
 
-        <div className="grid gap-4 sm:grid-cols-2">
-          <ToneField
-            htmlFor="space-slug"
-            label={t("space.dialog.slug")}
-            required
-            invalid={Boolean(createError && !newSlug.trim())}
-          >
-            <ToneInput
-              id="space-slug"
-              value={newSlug}
-              onChange={(e) => {
-                setNewSlug(e.target.value);
-                if (createError) setCreateError(null);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !isImeComposing(e)) {
-                  e.preventDefault();
-                  void handleCreateSpace();
-                }
-              }}
-              placeholder={t("space.dialog.slugPlaceholder")}
-              className="font-mono"
-              error={Boolean(createError && !newSlug.trim())}
-            />
-          </ToneField>
-
-          <ToneField
-            htmlFor="space-name"
-            label={t("space.dialog.name")}
-            required
-            invalid={Boolean(createError && !newName.trim())}
-          >
-            <ToneInput
-              id="space-name"
-              value={newName}
-              onChange={(e) => {
-                setNewName(e.target.value);
-                if (createError) setCreateError(null);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !isImeComposing(e)) {
-                  e.preventDefault();
-                  void handleCreateSpace();
-                }
-              }}
-              placeholder={t("space.dialog.namePlaceholder")}
-              error={Boolean(createError && !newName.trim())}
-            />
-          </ToneField>
-        </div>
+        <ToneField
+          htmlFor="space-name"
+          label={t("space.dialog.name")}
+          required
+          invalid={Boolean(createError && !newName.trim())}
+        >
+          <ToneInput
+            id="space-name"
+            value={newName}
+            autoFocus
+            onChange={(e) => {
+              setNewName(e.target.value);
+              if (createError) setCreateError(null);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !isImeComposing(e)) {
+                e.preventDefault();
+                void handleCreateSpace();
+              }
+            }}
+            placeholder={t("space.dialog.namePlaceholder")}
+            error={Boolean(createError && !newName.trim())}
+          />
+        </ToneField>
 
         <ToneField htmlFor="space-kind" label={t("space.dialog.kind")}>
           <ToneSelect
@@ -202,6 +218,35 @@ export function CreateSpaceDialog({ open, onClose, onCreated }: CreateSpaceDialo
             placeholder={t("space.dialog.descPlaceholder")}
           />
         </ToneField>
+
+        <ToneL2Disclosure
+          label={t("l2.advancedIdentifier")}
+          count={customSlug.trim() ? 1 : undefined}
+          locale={toneLocale}
+        >
+          <ToneField
+            htmlFor="space-slug"
+            label={t("space.dialog.slug")}
+            optionalLabel={t("common.optional")}
+          >
+            <ToneInput
+              id="space-slug"
+              value={customSlug}
+              onChange={(e) => {
+                setCustomSlug(e.target.value);
+                if (createError) setCreateError(null);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !isImeComposing(e)) {
+                  e.preventDefault();
+                  void handleCreateSpace();
+                }
+              }}
+              placeholder={autoSlugPreview || t("space.dialog.slugPlaceholder")}
+              className="font-mono"
+            />
+          </ToneField>
+        </ToneL2Disclosure>
       </div>
     </ToneDialog>
   );

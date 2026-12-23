@@ -6,6 +6,7 @@ import { ToneAgentPlanCard, type ToneAgentPlanStep } from "@/components/tone/age
 import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
+import { ToneCollapsible } from "@/components/ui/collapsible";
 import { ToneDialog } from "@/components/ui/dialog";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneLabel } from "@/components/ui/label";
@@ -19,6 +20,27 @@ import { useI18n } from "@/lib/i18n";
 import { apiWorkflowsStudio, type WorkflowRunDetailV2 } from "@/lib/api-workflows-studio";
 
 import { STEP_TYPE_META, type WorkflowDraft } from "./workflow-types";
+
+function formatRunStatusLabel(status: string | undefined, isZh: boolean): string {
+  switch ((status || "").toLowerCase()) {
+    case "succeeded":
+      return isZh ? "已成功" : "Succeeded";
+    case "failed":
+      return isZh ? "执行失败" : "Failed";
+    case "waiting_approval":
+      return isZh ? "等待审批" : "Awaiting Approval";
+    case "running":
+      return isZh ? "运行中" : "Running";
+    case "queued":
+      return isZh ? "排队中" : "Queued";
+    case "cancelled":
+      return isZh ? "已取消" : "Cancelled";
+    case "skipped":
+      return isZh ? "已跳过" : "Skipped";
+    default:
+      return status || (isZh ? "未知状态" : "Unknown");
+  }
+}
 
 export interface WorkflowDryRunModalProps {
   open: boolean;
@@ -53,12 +75,16 @@ export function WorkflowDryRunModal({
   const [payloadDraft, setPayloadDraft] = useState<string | null>(null);
   const payloadText = payloadDraft ?? defaultSeedText;
   const [parseErr, setParseErr] = useState("");
+  const [showPayloadEditor, setShowPayloadEditor] = useState(false);
+  const [showRunJsonDetails, setShowRunJsonDetails] = useState(false);
   const [runningMode, setRunningMode] = useState<"dry" | "real" | null>(null);
   const [result, setResult] = useState<WorkflowRunDetailV2 | null>(null);
 
   const handleClose = () => {
     setPayloadDraft(null);
     setParseErr("");
+    setShowPayloadEditor(false);
+    setShowRunJsonDetails(false);
     setResult(null);
     onOpenChange(false);
   };
@@ -67,12 +93,14 @@ export function WorkflowDryRunModal({
     try {
       const parsed = JSON.parse(payloadText || "{}");
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-        setParseErr(isZh ? "触发数据必须是 JSON 对象" : "Trigger payload must be a JSON object");
+        setShowPayloadEditor(true);
+        setParseErr(isZh ? "模拟输入数据必须是 JSON 对象" : "Test input must be a JSON object");
         return null;
       }
       setParseErr("");
       return parsed as Record<string, unknown>;
     } catch (err) {
+      setShowPayloadEditor(true);
       setParseErr(err instanceof Error ? err.message : "Invalid JSON");
       return null;
     }
@@ -102,7 +130,7 @@ export function WorkflowDryRunModal({
       setResult(run);
       onRunCompleted?.();
       toneToast.success(
-        isZh ? "模拟试跑完成（零外部副作用）" : "Dry-run completed with 0 side effects",
+        isZh ? "模拟运行完成，未产生外部变更" : "Simulation completed with no side effects",
       );
     } catch (err) {
       toneToast.error(err instanceof Error ? err.message : String(err));
@@ -138,7 +166,7 @@ export function WorkflowDryRunModal({
         return {
           id: node.id || `dry-plan-${idx}`,
           title: `#${node.step_index + 1} ${label}`,
-          detail: node.error || node.status,
+          detail: node.error || formatRunStatusLabel(node.status, isZh),
           status:
             node.status === "succeeded"
               ? "done"
@@ -186,40 +214,53 @@ export function WorkflowDryRunModal({
       locale={toneLocale}
       title={
         isZh
-          ? `试跑与调试：${workflowName || "未命名流程"}`
-          : `Test & Dry-Run: ${workflowName || "Untitled Workflow"}`
+          ? `模拟运行：${workflowName || "未命名流程"}`
+          : `Test Run: ${workflowName || "Untitled Workflow"}`
       }
       description={
         isZh
-          ? "Dry-Run 模拟模式会真实渲染变量与条件分支，绝不发送外部通知、Webhook 或写入业务表。"
-          : "Dry-Run evaluates templates and condition branches faithfully without sending webhooks, notifications, or mutating tables."
+          ? "模拟运行会真实检验流程条件与步骤，但不会发送外部消息、调用外部接口或修改业务表。"
+          : "Simulates conditions and steps faithfully without sending notifications, calling external webhooks, or mutating tables."
       }
     >
       <div className="min-w-0 max-w-full space-y-4">
-        <div className="space-y-1.5">
-          <ToneLabel>
-            {isZh ? "模拟触发载荷 (trigger_event JSON)" : "Mock Trigger Event (JSON)"}
-          </ToneLabel>
-          <ToneTextarea
-            rows={6}
-            value={payloadText}
-            onChange={(e) => {
-              setPayloadDraft(e.target.value);
-              setParseErr("");
-            }}
-            className="font-mono sm:text-xs"
-          />
-          {parseErr && (
-            <ToneAlert
-              tone="destructive"
-              title={isZh ? "JSON 载荷格式有误" : "Invalid JSON Payload"}
-              dismissible
-              onDismiss={() => setParseErr("")}
-            >
-              {parseErr}
-            </ToneAlert>
-          )}
-        </div>
+        <ToneCollapsible
+          variant="bordered"
+          open={showPayloadEditor}
+          onOpenChange={setShowPayloadEditor}
+          trigger={
+            <span className="text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-secondary)]">
+              {isZh
+                ? "自定义模拟输入数据（高级 JSON，已预填示例）"
+                : "Customize Test Input (Advanced JSON, pre-filled)"}
+            </span>
+          }
+        >
+          <div className="space-y-1.5 pt-1.5">
+            <ToneLabel>
+              {isZh ? "模拟触发载荷 (trigger_event JSON)" : "Mock Trigger Event (JSON)"}
+            </ToneLabel>
+            <ToneTextarea
+              rows={6}
+              value={payloadText}
+              onChange={(e) => {
+                setPayloadDraft(e.target.value);
+                setParseErr("");
+              }}
+              className="font-mono sm:text-xs"
+            />
+            {parseErr && (
+              <ToneAlert
+                tone="destructive"
+                title={isZh ? "JSON 输入格式有误" : "Invalid JSON Input"}
+                dismissible
+                onDismiss={() => setParseErr("")}
+              >
+                {parseErr}
+              </ToneAlert>
+            )}
+          </div>
+        </ToneCollapsible>
 
         <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-end">
           <ToneStatefulButton
@@ -231,8 +272,8 @@ export function WorkflowDryRunModal({
             onClick={handleDryRun}
             disabled={runningMode !== null && runningMode !== "dry"}
             idleIcon={<FlaskConical className="h-4 w-4 shrink-0" strokeWidth={TONE_ICON_STROKE} />}
-            idleLabel={isZh ? "一键 Dry-Run 模拟（零副作用）" : "Run Dry-Run (0 Side Effects)"}
-            loadingLabel={isZh ? "模拟中..." : "Simulating..."}
+            idleLabel={isZh ? "开始模拟运行（不产生实际变更）" : "Run Simulation (No Side Effects)"}
+            loadingLabel={isZh ? "模拟运行中..." : "Simulating..."}
           />
           {workflowId && !draft && (
             <ToneStatefulButton
@@ -244,8 +285,8 @@ export function WorkflowDryRunModal({
               onClick={handleRealRun}
               disabled={runningMode !== null && runningMode !== "real"}
               idleIcon={<Play className="h-4 w-4 shrink-0" strokeWidth={TONE_ICON_STROKE} />}
-              idleLabel={isZh ? "执行真实试跑" : "Run Live"}
-              loadingLabel={isZh ? "执行中..." : "Running..."}
+              idleLabel={isZh ? "正式运行一次" : "Run Live"}
+              loadingLabel={isZh ? "运行中..." : "Running..."}
             />
           )}
         </div>
@@ -256,10 +297,10 @@ export function WorkflowDryRunModal({
               text={
                 runningMode === "dry"
                   ? isZh
-                    ? "正在执行 Dry-Run 模拟推演…"
-                    : "Simulating workflow dry-run…"
+                    ? "正在模拟运行流程步骤…"
+                    : "Simulating workflow steps…"
                   : isZh
-                    ? "正在触发工作流执行…"
+                    ? "正在运行流程…"
                     : "Executing workflow…"
               }
             />
@@ -280,22 +321,21 @@ export function WorkflowDryRunModal({
                         : "warning"
                   }
                 >
-                  {result.status}
+                  {formatRunStatusLabel(result.status, isZh)}
                 </ToneBadge>
-                {result.is_dry_run && <ToneBadge tone="info">DRY-RUN</ToneBadge>}
-                <span className="break-all font-mono text-xs text-[var(--tone-ink-muted)]">
-                  {result.id}
-                </span>
+                {result.is_dry_run && (
+                  <ToneBadge tone="info">{isZh ? "模拟运行" : "Simulated"}</ToneBadge>
+                )}
               </div>
               <span className="tone-tabular text-xs text-[var(--tone-ink-muted)]">
-                {nodes.length} {isZh ? "步轨迹" : "steps traced"}
+                {nodes.length} {isZh ? "个步骤" : "steps"}
               </span>
             </div>
 
             {result.error && (
               <ToneAlert
                 tone="destructive"
-                title={isZh ? "执行报错" : "Execution Error"}
+                title={isZh ? "运行出现异常" : "Execution Error"}
                 action={
                   <ToneButton
                     size="xs"
@@ -303,7 +343,7 @@ export function WorkflowDryRunModal({
                     onClick={handleDryRun}
                     disabled={runningMode !== null}
                   >
-                    {isZh ? "重新模拟" : "Retry Dry-Run"}
+                    {isZh ? "重新模拟" : "Retry Simulation"}
                   </ToneButton>
                 }
               >
@@ -314,19 +354,40 @@ export function WorkflowDryRunModal({
             <div className="max-h-80 space-y-3 overflow-y-auto pr-1">
               {dryRunPlanSteps.length > 0 && (
                 <ToneAgentPlanCard
-                  title={isZh ? "模拟执行计划" : "Simulated Execution Plan"}
+                  title={isZh ? "模拟运行步骤" : "Simulated Execution Plan"}
                   steps={dryRunPlanSteps}
                   locale={toneLocale}
                 />
               )}
-              {dryRunTraceSteps.length > 0 && (
-                <ToneToolTrace
-                  title={isZh ? "步骤输入 / 输出轨迹" : "Step I/O Trace"}
-                  steps={dryRunTraceSteps}
-                  defaultOpen
-                  locale={toneLocale}
-                />
-              )}
+
+              {/* L2 Collapsible: Run UUID & Raw Step I/O JSON */}
+              <ToneCollapsible
+                variant="bordered"
+                open={showRunJsonDetails}
+                onOpenChange={setShowRunJsonDetails}
+                trigger={
+                  <span className="text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-secondary)]">
+                    {isZh
+                      ? "查看运行详情（JSON 与步骤输入输出）"
+                      : "Inspect Run Details (JSON & Step Trace)"}
+                  </span>
+                }
+              >
+                <div className="space-y-3 pt-1.5">
+                  <div className="break-all font-mono text-xs text-[var(--tone-ink-muted)]">
+                    {isZh ? "运行编号：" : "Run ID: "}
+                    {result.id}
+                  </div>
+                  {dryRunTraceSteps.length > 0 && (
+                    <ToneToolTrace
+                      title={isZh ? "步骤输入 / 输出轨迹" : "Step I/O Trace"}
+                      steps={dryRunTraceSteps}
+                      defaultOpen
+                      locale={toneLocale}
+                    />
+                  )}
+                </div>
+              </ToneCollapsible>
             </div>
           </div>
         )}
