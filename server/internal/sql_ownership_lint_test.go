@@ -108,9 +108,11 @@ var knownDomainTables = map[string]string{
 	"skills":                 "internal/modules/devstudio",
 	"apps":                   "internal/modules/devstudio",
 	"mcp_servers":            "internal/modules/devstudio",
-	"compute_nodes":          "internal/modules/devstudio",
 	"dev_works":              "internal/modules/devstudio",
 	"external_db_connectors": "internal/modules/devstudio",
+
+	// Platform: compute (Layer 1 heterogeneous compute node pool)
+	"compute_nodes": "internal/platform/compute",
 
 	// Module: agentrooms (`mod_agent_rooms`)
 	"agent_profiles": "internal/modules/agentrooms",
@@ -216,7 +218,7 @@ var perFileForbiddenTables = map[string]map[string]bool{
 func packageOwnershipKey(relFile string) string {
 	slashed := filepath.ToSlash(relFile)
 	parts := strings.Split(slashed, "/")
-	if len(parts) >= 3 && parts[0] == "internal" && (parts[1] == "core" || parts[1] == "modules") {
+	if len(parts) >= 3 && parts[0] == "internal" && (parts[1] == "core" || parts[1] == "modules" || parts[1] == "platform") {
 		return strings.Join(parts[:3], "/")
 	}
 	if len(parts) >= 2 && parts[0] == "internal" {

@@ -20,7 +20,7 @@ import (
 	coreconv "github.com/realchendahuang/fdbase/server/internal/modules/conversations"
 	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
 	modagentrooms "github.com/realchendahuang/fdbase/server/internal/modules/agentrooms"
-	moddevstudio "github.com/realchendahuang/fdbase/server/internal/modules/devstudio"
+	"github.com/realchendahuang/fdbase/server/internal/platform/compute"
 	"github.com/realchendahuang/fdbase/server/internal/platform/ha"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 )
@@ -32,7 +32,7 @@ type Handler struct {
 	Gateway            *gateway.Store
 	Conversations      *coreconv.Service
 	AgentRooms         *modagentrooms.Service
-	DevStudio          *moddevstudio.Service
+	Compute            *compute.Service
 	HA                 *ha.ControlBus
 	CheckProjectAccess func(ctx context.Context, projectID, spaceID string) error
 }
@@ -641,8 +641,8 @@ func (h *Handler) RegisterHuma(api huma.API) {
 					computeNodeSlug = computeNodeID
 				}
 				computeNodeID = ""
-			} else if computeNodeSlug == "" && h.DevStudio != nil {
-				if nodes, nErr := h.DevStudio.ListNodes(ctx, moddevstudio.ListNodesFilter{OrgID: orgID}); nErr == nil {
+			} else if computeNodeSlug == "" && h.Compute != nil {
+				if nodes, nErr := h.Compute.ListNodes(ctx, compute.ListNodesFilter{OrgID: orgID}); nErr == nil {
 					for _, n := range nodes {
 						if n.ID == computeNodeID {
 							computeNodeSlug = n.Slug
@@ -652,8 +652,8 @@ func (h *Handler) RegisterHuma(api huma.API) {
 				}
 			}
 		}
-		if computeNodeID == "" && computeNodeSlug != "" && h.DevStudio != nil {
-			if node, nErr := h.DevStudio.GetNodeBySlug(ctx, orgID, computeNodeSlug); nErr == nil && node != nil {
+		if computeNodeID == "" && computeNodeSlug != "" && h.Compute != nil {
+			if node, nErr := h.Compute.GetNodeBySlug(ctx, orgID, computeNodeSlug); nErr == nil && node != nil {
 				computeNodeID = node.ID
 			}
 		}

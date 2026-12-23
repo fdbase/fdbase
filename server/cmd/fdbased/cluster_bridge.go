@@ -11,10 +11,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
 	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
 	"github.com/realchendahuang/fdbase/server/internal/ext/bridge"
-	"github.com/realchendahuang/fdbase/server/internal/modules/devstudio"
+	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
+	"github.com/realchendahuang/fdbase/server/internal/platform/compute"
 	platformha "github.com/realchendahuang/fdbase/server/internal/platform/ha"
 )
 
@@ -24,7 +24,7 @@ import (
 // fdbased peers — never through PG17 LISTEN/NOTIFY.
 type clusterComputeNodeBridge struct {
 	local     *bridge.ComputeNodeWSHub
-	getNode   func(ctx context.Context, slug string) (*devstudio.ComputeNode, error)
+	getNode   func(ctx context.Context, slug string) (*compute.ComputeNode, error)
 	getHABus  func() *platformha.ControlBus
 	nodeID    string
 	httpCli   *http.Client
@@ -38,7 +38,7 @@ var (
 
 func newClusterComputeNodeBridge(
 	local *bridge.ComputeNodeWSHub,
-	getNode func(ctx context.Context, slug string) (*devstudio.ComputeNode, error),
+	getNode func(ctx context.Context, slug string) (*compute.ComputeNode, error),
 	getHABus func() *platformha.ControlBus,
 	nodeID string,
 ) *clusterComputeNodeBridge {
@@ -208,7 +208,7 @@ func (b *clusterComputeNodeBridge) resolveRemotePeer(ctx context.Context, slug s
 	lCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	node, err := b.getNode(lCtx, strings.ToLower(strings.TrimSpace(slug)))
-	if err != nil || node == nil || !strings.EqualFold(node.Status, devstudio.NodeStatusOnline) {
+	if err != nil || node == nil || !strings.EqualFold(node.Status, compute.NodeStatusOnline) {
 		return "", "", false
 	}
 	rawOwner, _ := node.Labels["connected_control_node"].(string)

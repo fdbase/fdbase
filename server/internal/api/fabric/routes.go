@@ -3,6 +3,7 @@ package fabric
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -14,22 +15,43 @@ import (
 
 	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
-	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
 	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
 	"github.com/realchendahuang/fdbase/server/internal/ext/bridge"
-	"github.com/realchendahuang/fdbase/server/internal/modules/devstudio"
+	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
+	"github.com/realchendahuang/fdbase/server/internal/platform/compute"
 	"github.com/realchendahuang/fdbase/server/internal/platform/ha"
 	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 )
 
-// Handler exposes Unified Intelligence Fabric (Runtimes, Compute Node Enrollment, Reverse WS & HA Node Bridge) endpoints.
+func init() {
+	httpx.RegisterErrorMapper(func(err error) int {
+		switch {
+		case errors.Is(err, compute.ErrInvalidNodeToken):
+			return http.StatusUnauthorized
+		case errors.Is(err, compute.ErrPermissionDenied):
+			return http.StatusForbidden
+		case errors.Is(err, compute.ErrNotFound):
+			return http.StatusNotFound
+		case errors.Is(err, compute.ErrConflict):
+			return http.StatusConflict
+		case errors.Is(err, compute.ErrInvalidInput):
+			return http.StatusBadRequest
+		case errors.Is(err, compute.ErrDatabaseRequired):
+			return http.StatusServiceUnavailable
+		default:
+			return 0
+		}
+	})
+}
+
+// Handler exposes Unified Intelligence Fabric (Runtimes, Compute Nodes, Reverse WS & HA Node Bridge) endpoints.
 type Handler struct {
 	Port            string
 	Auth            *auth.Service
 	Store           storage.Store
 	Gateway         *gateway.Store
-	DevStudio       *devstudio.Service
+	Compute         *compute.Service
 	RunnerRegistry  *conversations.RunnerRegistry
 	ComputeNodeHub  *bridge.ComputeNodeWSHub
 	LocalModelProbe func(ctx context.Context) []conversations.RemoteLocalModel
@@ -81,7 +103,36 @@ type EnrollComputeNodeBodyInput struct {
 }
 
 type EnrollComputeNodeOutput struct {
-	Body devstudio.EnrollComputeNodeResult
+	Body compute.EnrollComputeNodeResult
+}
+
+type ListComputeNodesOutput struct {
+	Body struct {
+		Items []compute.ComputeNode `json:"items"`
+	}
+}
+
+type HeartbeatComputeNodeBodyInput struct {
+	Body struct {
+		Slug            string                         `json:"slug" minLength:"1"`
+		Name            string                         `json:"name,omitempty"`
+		Kind            string                         `json:"kind,omitempty"`
+		RuntimeDriver   string                         `json:"runtime_driver,omitempty"`
+		Transport       string                         `json:"transport,omitempty"`
+		Labels          map[string]any                 `json:"labels,omitempty"`
+		Capabilities    map[string]any                 `json:"capabilities,omitempty"`
+		InstalledAgents []compute.InstalledAgentInfo   `json:"installed_agents,omitempty"`
+		LocalModels     []compute.LocalModelServerInfo `json:"local_models,omitempty"`
+		MaxSlots        int                            `json:"max_slots,omitempty"`
+		ActiveSlots     int                            `json:"active_slots,omitempty"`
+		EndpointURL     string                         `json:"endpoint_url,omitempty"`
+		Status          string                         `json:"status,omitempty"`
+		LeaseTTLSec     int                            `json:"lease_ttl_sec,omitempty"`
+	}
+}
+
+type ComputeNodeOutput struct {
+	Body compute.ComputeNode
 }
 
 func (h *Handler) isSystemUninitialized(ctx context.Context) bool {
@@ -168,17 +219,17 @@ func (h *Handler) RegisterHuma(api huma.API) {
 				safe = append(safe, rt)
 			}
 			runtimes = safe
-		} else if h.Auth != nil && h.DevStudio != nil {
+		} else if h.Auth != nil && h.Compute != nil {
 			// Enforce per-org / personal node visibility for remote compute nodes.
 			isAdmin := p.User.Role == auth.RoleOwner || p.User.Role == auth.RoleAdmin
-			filter := devstudio.ListNodesFilter{
+			filter := compute.ListNodesFilter{
 				OrgID: p.Org.ID,
 			}
 			if !isAdmin {
 				filter.OwnerUserID = p.User.ID
 				filter.IncludeOrgWide = true
 			}
-			if visibleNodes, err := h.DevStudio.ListNodes(ctx, filter); err == nil {
+			if visibleNodes, err := h.Compute.ListNodes(ctx, filter); err == nil {
 				allowedSlugs := make(map[string]struct{}, len(visibleNodes))
 				for _, n := range visibleNodes {
 					allowedSlugs[strings.ToLower(strings.TrimSpace(n.Slug))] = struct{}{}
@@ -219,6 +270,105 @@ func (h *Handler) RegisterHuma(api huma.API) {
 	})
 
 	huma.Register(api, huma.Operation{
+		OperationID: "list-compute-nodes",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/compute-nodes",
+		Summary:     "List heterogeneous compute nodes with heartbeat lease status",
+		Tags:        []string{"Fabric"},
+	}, func(ctx context.Context, _ *struct{}) (*ListComputeNodesOutput, error) {
+		out := &ListComputeNodesOutput{}
+		out.Body.Items = []compute.ComputeNode{}
+		if h.Compute == nil {
+			return out, nil
+		}
+		filter := compute.ListNodesFilter{OrgID: httpx.CurrentOrgID(ctx)}
+		if h.Auth != nil {
+			if p, ok := auth.PrincipalFromContext(ctx); ok && p.User.Role != auth.RoleOwner && p.User.Role != auth.RoleAdmin {
+				filter.OwnerUserID = p.User.ID
+				filter.IncludeOrgWide = true
+			}
+		}
+		items, err := h.Compute.ListNodes(ctx, filter)
+		if err != nil {
+			return nil, httpx.MapErr(err)
+		}
+		if items != nil {
+			out.Body.Items = items
+		}
+		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "heartbeat-compute-node",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/compute-nodes/heartbeat",
+		Summary:     "Register or renew a heterogeneous compute node heartbeat lease (accepts Admin/Owner or Bearer node_token)",
+		Tags:        []string{"Fabric"},
+	}, func(ctx context.Context, in *HeartbeatComputeNodeBodyInput) (*ComputeNodeOutput, error) {
+		if h.Compute == nil {
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "compute node service unavailable")
+		}
+
+		orgID := httpx.CurrentOrgID(ctx)
+		ownerUserID := ""
+		kind := strings.TrimSpace(in.Body.Kind)
+		name := strings.TrimSpace(in.Body.Name)
+		runtimeDriver := strings.TrimSpace(in.Body.RuntimeDriver)
+		maxSlots := in.Body.MaxSlots
+		meta := httpx.MetaFromContext(ctx)
+		if strings.HasPrefix(meta.BearerToken, compute.NodeTokenPrefix) {
+			verified, err := h.Compute.VerifyNodeToken(ctx, in.Body.Slug, meta.BearerToken)
+			if err != nil {
+				return nil, httpx.MapErr(err)
+			}
+			orgID = verified.OrgID
+			ownerUserID = verified.OwnerUserID
+			if kind == "" {
+				kind = verified.Kind
+			}
+			if name == "" {
+				name = verified.Name
+			}
+			if runtimeDriver == "" {
+				runtimeDriver = verified.RuntimeDriver
+			}
+			if maxSlots <= 0 {
+				maxSlots = verified.MaxSlots
+			}
+		} else {
+			p, err := httpx.RequireAdminOrOwner(ctx, h.Auth)
+			if err != nil {
+				return nil, err
+			}
+			orgID = p.Org.ID
+		}
+
+		lease := time.Duration(in.Body.LeaseTTLSec) * time.Second
+		node, err := h.Compute.HeartbeatNode(ctx, compute.HeartbeatNodeInput{
+			OrgID:           orgID,
+			OwnerUserID:     ownerUserID,
+			Slug:            in.Body.Slug,
+			Name:            name,
+			Kind:            kind,
+			RuntimeDriver:   runtimeDriver,
+			Transport:       in.Body.Transport,
+			Labels:          in.Body.Labels,
+			Capabilities:    in.Body.Capabilities,
+			InstalledAgents: in.Body.InstalledAgents,
+			LocalModels:     in.Body.LocalModels,
+			MaxSlots:        maxSlots,
+			ActiveSlots:     in.Body.ActiveSlots,
+			EndpointURL:     in.Body.EndpointURL,
+			Status:          in.Body.Status,
+			LeaseTTL:        lease,
+		})
+		if err != nil {
+			return nil, httpx.MapErr(err)
+		}
+		return &ComputeNodeOutput{Body: *node}, nil
+	})
+
+	huma.Register(api, huma.Operation{
 		OperationID:   "enroll-compute-node",
 		Method:        http.MethodPost,
 		Path:          "/api/v1/compute-nodes/enroll",
@@ -226,8 +376,8 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:          []string{"Fabric"},
 		DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, in *EnrollComputeNodeBodyInput) (*EnrollComputeNodeOutput, error) {
-		if h.DevStudio == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
+		if h.Compute == nil {
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "compute node service unavailable")
 		}
 
 		orgID := httpx.CurrentOrgID(ctx)
@@ -243,7 +393,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			actorRole = p.User.Role
 		}
 
-		res, err := h.DevStudio.EnrollComputeNode(ctx, devstudio.EnrollComputeNodeInput{
+		res, err := h.Compute.EnrollComputeNode(ctx, compute.EnrollComputeNodeInput{
 			OrgID:         orgID,
 			ActorUserID:   actorUserID,
 			ActorRole:     actorRole,
@@ -271,8 +421,8 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Summary:     "Revoke and delete a compute node (owner of personal node or org admin/owner) and disconnect its Reverse WS tunnel with 4401",
 		Tags:        []string{"Fabric"},
 	}, func(ctx context.Context, in *SpaceSlugPathInput) (*httpx.DeletedOutput, error) {
-		if h.DevStudio == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
+		if h.Compute == nil {
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "compute node service unavailable")
 		}
 		orgID := httpx.CurrentOrgID(ctx)
 		actorUserID := httpx.CurrentUserID(ctx)
@@ -287,7 +437,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			actorRole = p.User.Role
 		}
 		slug := strings.ToLower(strings.TrimSpace(in.Slug))
-		if err := h.DevStudio.DeleteNode(ctx, orgID, actorUserID, actorRole, slug); err != nil {
+		if err := h.Compute.DeleteNode(ctx, orgID, actorUserID, actorRole, slug); err != nil {
 			return nil, httpx.MapErr(err)
 		}
 		if h.ComputeNodeHub != nil {
@@ -308,15 +458,15 @@ func (h *Handler) RegisterHuma(api huma.API) {
 }
 
 // handleComputeNodeWS handles `GET /api/v1/compute-nodes/{slug}/ws`, authenticating the
-// inbound node via `Authorization: Bearer <node_token>` against devstudio.VerifyNodeToken
+// inbound node via `Authorization: Bearer <node_token>` against compute.VerifyNodeToken
 // before handing off the WebSocket connection to bridge.ComputeNodeWSHub.AcceptNodeWithOwner.
 func (h *Handler) handleComputeNodeWS(w http.ResponseWriter, r *http.Request) {
 	if h.ComputeNodeHub == nil {
 		http.Error(w, "compute node hub unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	if h.DevStudio == nil {
-		http.Error(w, "dev-studio module unavailable", http.StatusServiceUnavailable)
+	if h.Compute == nil {
+		http.Error(w, "compute node service unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	slug := strings.TrimSpace(chi.URLParam(r, "slug"))
@@ -325,7 +475,7 @@ func (h *Handler) handleComputeNodeWS(w http.ResponseWriter, r *http.Request) {
 		if rawToken == "" {
 			return "", bridge.ErrComputeNodeAuthFailed
 		}
-		node, err := h.DevStudio.VerifyNodeToken(ctx, targetSlug, rawToken)
+		node, err := h.Compute.VerifyNodeToken(ctx, targetSlug, rawToken)
 		if err != nil {
 			return "", fmt.Errorf("%w: %v", bridge.ErrComputeNodeAuthFailed, err)
 		}

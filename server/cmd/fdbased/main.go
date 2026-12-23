@@ -41,6 +41,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/modules/projects"
 	"github.com/realchendahuang/fdbase/server/internal/modules/ragpgvector"
 	"github.com/realchendahuang/fdbase/server/internal/modules/workflows"
+	"github.com/realchendahuang/fdbase/server/internal/platform/compute"
 	platformcrypto "github.com/realchendahuang/fdbase/server/internal/platform/crypto"
 	platformdb "github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
@@ -260,6 +261,7 @@ func main() {
 		devStudioSvc   *devstudio.Service
 		channelsSvc    *channels.Service
 		wsHub          *bridge.ReverseWSHub
+		computeSvc     *compute.Service
 		computeNodeHub *bridge.ComputeNodeWSHub
 		runnerRegistry *conversations.RunnerRegistry
 		dualLedgerSvc  *coreops.DualLedgerService
@@ -287,14 +289,19 @@ func main() {
 		effectiveNodeID = "fdbase-node-local"
 	}
 
+	computeSvc = compute.NewService(compute.Config{
+		Pool:     dbMgr.Pooled(),
+		EventBus: eventBus,
+	})
+
 	computeNodeHub = bridge.NewComputeNodeWSHub(
 		bridge.WithOnNodeCapabilities(func(nCtx context.Context, node conversations.OnlineComputeNode) {
-			if devStudioSvc == nil {
+			if computeSvc == nil {
 				return
 			}
-			agents := make([]devstudio.InstalledAgentInfo, 0, len(node.InstalledAgents))
+			agents := make([]compute.InstalledAgentInfo, 0, len(node.InstalledAgents))
 			for _, ag := range node.InstalledAgents {
-				agents = append(agents, devstudio.InstalledAgentInfo{
+				agents = append(agents, compute.InstalledAgentInfo{
 					ID:           ag.ID,
 					DisplayName:  ag.DisplayName,
 					Binary:       ag.Binary,
@@ -305,9 +312,9 @@ func main() {
 					Capabilities: append([]string(nil), ag.Capabilities...),
 				})
 			}
-			models := make([]devstudio.LocalModelServerInfo, 0, len(node.LocalModels))
+			models := make([]compute.LocalModelServerInfo, 0, len(node.LocalModels))
 			for _, lm := range node.LocalModels {
-				models = append(models, devstudio.LocalModelServerInfo{
+				models = append(models, compute.LocalModelServerInfo{
 					Engine:    lm.Engine,
 					BaseURL:   lm.BaseURL,
 					ProbeURL:  lm.ProbeURL,
@@ -318,31 +325,31 @@ func main() {
 				})
 			}
 			connNode := effectiveNodeID
-			if _, err := devStudioSvc.UpdateNodeCapabilities(nCtx, node.Slug, devstudio.UpdateNodeCapabilitiesInput{
+			if _, err := computeSvc.UpdateNodeCapabilities(nCtx, node.Slug, compute.UpdateNodeCapabilitiesInput{
 				Name:                 node.Name,
 				Kind:                 node.Kind,
-				Transport:            devstudio.NodeTransportReverseWS,
+				Transport:            compute.NodeTransportReverseWS,
 				Capabilities:         node.Capabilities,
 				InstalledAgents:      agents,
 				LocalModels:          models,
 				MaxSlots:             node.MaxSlots,
 				ActiveSlots:          node.ActiveSlots,
-				Status:               devstudio.NodeStatusOnline,
+				Status:               compute.NodeStatusOnline,
 				ConnectedControlNode: &connNode,
 			}); err != nil {
-				slog.Warn("failed to sync compute node capabilities to devstudio", "slug", node.Slug, "error", err)
+				slog.Warn("failed to sync compute node capabilities", "slug", node.Slug, "error", err)
 			}
 		}),
 		bridge.WithOnNodeOffline(func(slug, reason string) {
-			if devStudioSvc == nil {
+			if computeSvc == nil {
 				return
 			}
 			offCtx, cancelOff := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancelOff()
 			clearNode := ""
-			if _, err := devStudioSvc.UpdateNodeCapabilities(offCtx, slug, devstudio.UpdateNodeCapabilitiesInput{
-				Transport:            devstudio.NodeTransportReverseWS,
-				Status:               devstudio.NodeStatusOffline,
+			if _, err := computeSvc.UpdateNodeCapabilities(offCtx, slug, compute.UpdateNodeCapabilitiesInput{
+				Transport:            compute.NodeTransportReverseWS,
+				Status:               compute.NodeStatusOffline,
 				ConnectedControlNode: &clearNode,
 				ClearIfControlNode:   effectiveNodeID,
 			}); err != nil {
@@ -353,11 +360,11 @@ func main() {
 
 	clusterBridge := newClusterComputeNodeBridge(
 		computeNodeHub,
-		func(nCtx context.Context, slug string) (*devstudio.ComputeNode, error) {
-			if devStudioSvc == nil {
-				return nil, devstudio.ErrNotFound
+		func(nCtx context.Context, slug string) (*compute.ComputeNode, error) {
+			if computeSvc == nil {
+				return nil, compute.ErrNotFound
 			}
-			return devStudioSvc.GetNodeBySlug(nCtx, "", slug)
+			return computeSvc.GetNodeBySlug(nCtx, "", slug)
 		},
 		func() *platformha.ControlBus { return haBus },
 		effectiveNodeID,
@@ -850,6 +857,7 @@ func main() {
 			convSvc:        convSvc,
 			convHub:        convHub,
 			runnerRegistry: runnerRegistry,
+			computeSvc:     computeSvc,
 			kbVFS:          kbVFS,
 			kbRefinery:     kbRefinery,
 			kbSearch:       kbSearch,
@@ -899,21 +907,21 @@ func main() {
 		aiDeps.AttachNativeModules(gitKBSvc, collabSvc)
 
 		// Register local embedded compute node heartbeat against the real primary organization.
-		if devStudioSvc != nil {
+		if computeSvc != nil {
 			var primaryOrgID string
 			if orgErr := dbMgr.Pooled().QueryRow(ctx, `SELECT id::text FROM organizations ORDER BY created_at ASC LIMIT 1`).Scan(&primaryOrgID); orgErr != nil {
 				slog.Warn("skipping embedded compute node heartbeat: failed to lookup primary organization", "error", orgErr)
 			} else if primaryOrgID != "" {
-				if _, hbErr := devStudioSvc.HeartbeatNode(ctx, devstudio.HeartbeatNodeInput{
+				if _, hbErr := computeSvc.HeartbeatNode(ctx, compute.HeartbeatNodeInput{
 					OrgID:         primaryOrgID,
 					Slug:          "fdbased-embedded",
 					Name:          "FDBase Embedded Control Node",
-					Kind:          devstudio.NodeKindEmbedded,
+					Kind:          compute.NodeKindEmbedded,
 					RuntimeDriver: computeRuntimeLabel,
 					MaxSlots:      4,
 					ActiveSlots:   0,
 					EndpointURL:   cfg.PublicURL,
-					Status:        devstudio.NodeStatusOnline,
+					Status:        compute.NodeStatusOnline,
 					LeaseTTL:      10 * time.Minute,
 				}); hbErr != nil {
 					slog.Warn("failed to register embedded compute node heartbeat", "org_id", primaryOrgID, "error", hbErr)
@@ -1014,9 +1022,9 @@ func main() {
 				if authEvents != nil {
 					authEvents.BroadcastAuthRevoked(payload.UserID, payload.Reason)
 				}
-				if devStudioSvc != nil {
+				if computeSvc != nil {
 					rCtx, cancelR := context.WithTimeout(context.Background(), 3*time.Second)
-					if _, rErr := devStudioSvc.RevokeNodesByOwner(rCtx, payload.OrgID, payload.UserID); rErr != nil {
+					if _, rErr := computeSvc.RevokeNodesByOwner(rCtx, payload.OrgID, payload.UserID); rErr != nil {
 						slog.Warn("failed to revoke user compute nodes on auth.revoked", "user_id", payload.UserID, "error", rErr)
 					}
 					cancelR()
@@ -1061,6 +1069,7 @@ func main() {
 		gwProxy:        gwProxy,
 		convSvc:        convSvc,
 		runnerRegistry: runnerRegistry,
+		computeSvc:     computeSvc,
 		computeNodeHub: computeNodeHub,
 		kbVFS:          kbVFS,
 		kbRefinery:     kbRefinery,
@@ -1839,7 +1848,7 @@ func parseEnvBool(key string) bool {
 func initRuntimeDriver(cfg config.Config) (drivers.RuntimeDriver, string, error) {
 	mode := strings.ToLower(strings.TrimSpace(cfg.RuntimeDriver))
 	if mode == "" || mode == drivers.DriverProcess {
-		return drivers.NewProcessRuntime(cfg.AgentUID, cfg.AgentGID), devstudio.RuntimeDriverProcess, nil
+		return drivers.NewProcessRuntime(cfg.AgentUID, cfg.AgentGID), compute.RuntimeDriverProcess, nil
 	}
 
 	switch mode {
@@ -1873,12 +1882,12 @@ func initRuntimeDriver(cfg config.Config) (drivers.RuntimeDriver, string, error)
 			DefaultOOMScoreAdj:   drivers.DefaultChildOOMScoreAdj,
 			Runtime:              ociRuntime,
 		})
-		label := devstudio.RuntimeDriverDocker
+		label := compute.RuntimeDriverDocker
 		switch cr.Name() {
 		case drivers.DriverPodman:
-			label = devstudio.RuntimeDriverPodman
+			label = compute.RuntimeDriverPodman
 		case drivers.DriverRunsc:
-			label = devstudio.RuntimeDriverRunsc
+			label = compute.RuntimeDriverRunsc
 		}
 		return cr, label, nil
 	default:

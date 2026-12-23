@@ -21,7 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/realchendahuang/fdbase/server/internal/modules/devstudio/fabric"
+	"github.com/realchendahuang/fdbase/server/internal/platform/compute"
 	"github.com/realchendahuang/fdbase/server/internal/platform/crypto"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/internal/platform/webhooks"
@@ -37,11 +37,12 @@ type ServiceConfig struct {
 	LogHub               *LogHub
 	AllowSelfDBERP       bool
 	AllowPrivateWebhooks bool
+	Compute              *compute.Service
 }
 
 // Service implements mod-dev-studio business logic:
 // L1/L2/L3 app hosting, isolated PG17 role provisioning, immutable releases & 1s rollback,
-// dev works, vetted AI skills, MCP connectors, read-only ERP SQL queries, SQPKG, and compute nodes.
+// dev works, vetted AI skills, MCP connectors, read-only ERP SQL queries, and SQPKG.
 type Service struct {
 	pool           *pgxpool.Pool
 	directPool     *pgxpool.Pool
@@ -51,7 +52,7 @@ type Service struct {
 	logHub         *LogHub
 	allowSelfDBERP bool
 	webhooks       *webhooks.Service
-	fabric         *fabric.Service
+	compute        *compute.Service
 	deployMu       sync.Mutex
 	esbuildLookup  func(string) (string, error)
 }
@@ -77,10 +78,13 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 		AllowPrivateWebhooks: allowPrivateWebhooks,
 		AllowLoopback:        allowPrivateWebhooks || cfg.AllowSelfDBERP,
 	})
-	fabricSvc := fabric.NewService(fabric.Config{
-		Pool:     cfg.Pool,
-		EventBus: cfg.EventBus,
-	})
+	computeSvc := cfg.Compute
+	if computeSvc == nil {
+		computeSvc = compute.NewService(compute.Config{
+			Pool:     cfg.Pool,
+			EventBus: cfg.EventBus,
+		})
+	}
 	return &Service{
 		pool:           cfg.Pool,
 		directPool:     direct,
@@ -90,7 +94,7 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 		logHub:         logHub,
 		allowSelfDBERP: cfg.AllowSelfDBERP,
 		webhooks:       whSvc,
-		fabric:         fabricSvc,
+		compute:        computeSvc,
 	}, nil
 }
 

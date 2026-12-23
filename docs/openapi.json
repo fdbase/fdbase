@@ -9282,6 +9282,9 @@
       "FileVersion": {
         "additionalProperties": false,
         "properties": {
+          "blob_key": {
+            "type": "string"
+          },
           "created_at": {
             "format": "date-time",
             "type": "string"
@@ -20613,6 +20616,12 @@
             "readOnly": true,
             "type": "string"
           },
+          "blob_key": {
+            "type": "string"
+          },
+          "cache_state": {
+            "type": "string"
+          },
           "chunks_count": {
             "format": "int64",
             "type": "integer"
@@ -20627,6 +20636,12 @@
           },
           "disk_warning": {
             "type": "boolean"
+          },
+          "external_id": {
+            "type": "string"
+          },
+          "external_rev": {
+            "type": "string"
           },
           "id": {
             "type": "string"
@@ -20692,6 +20707,9 @@
             "type": "string"
           },
           "space_slug": {
+            "type": "string"
+          },
+          "storage_id": {
             "type": "string"
           },
           "trash_batch_id": {
@@ -28410,7 +28428,7 @@
         },
         "summary": "List heterogeneous compute nodes with heartbeat lease status",
         "tags": [
-          "DevStudio"
+          "Fabric"
         ]
       }
     },
@@ -28492,7 +28510,7 @@
         },
         "summary": "Register or renew a heterogeneous compute node heartbeat lease (accepts Admin/Owner or Bearer node_token)",
         "tags": [
-          "DevStudio"
+          "Fabric"
         ]
       }
     },
@@ -30517,7 +30535,7 @@
             "description": "Error"
           }
         },
-        "summary": "List all registered FDBase Extension Architecture v1.0 modules with manifests and live health",
+        "summary": "List all registered FDBase Extension Architecture modules with manifests and live health",
         "tags": [
           "Extensions"
         ]
@@ -30548,7 +30566,7 @@
             "description": "Error"
           }
         },
-        "summary": "Return unified Plugin \u0026 Extension Center catalog (8 builtin modules, 7 official channel plugins with full configSchema, 2 official packs, and live org runtime stats)",
+        "summary": "Return unified Plugin \u0026 Extension Center catalog backed by live extRegistry, WireHub, and discovered plugins/ manifests",
         "tags": [
           "Extensions"
         ]
@@ -30589,7 +30607,7 @@
             "description": "Error"
           }
         },
-        "summary": "Generate a validated fdbase.ext/v1 manifest scaffold and runtime conformance checklist",
+        "summary": "Generate a validated fdbase.ext/v2 or fdbase.ext/v1 manifest scaffold and conformance checklist",
         "tags": [
           "Extensions"
         ]
@@ -30647,7 +30665,7 @@
             "description": "Error"
           }
         },
-        "summary": "Validate an fdbase-extension.json (fdbase.ext/v1) manifest and extract slots, permissions, and x-secret fields",
+        "summary": "Validate an fdbase-extension.json (fdbase.ext/v2 or fdbase.ext/v1) manifest and extract slots, permissions, and x-secret fields",
         "tags": [
           "Extensions"
         ]

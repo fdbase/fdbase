@@ -41,6 +41,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/modules/projects"
 	"github.com/realchendahuang/fdbase/server/internal/modules/ragpgvector"
 	"github.com/realchendahuang/fdbase/server/internal/modules/workflows"
+	"github.com/realchendahuang/fdbase/server/internal/platform/compute"
 	platformcrypto "github.com/realchendahuang/fdbase/server/internal/platform/crypto"
 	platformdb "github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
@@ -117,6 +118,7 @@ type builtinBootstrapState struct {
 	convSvc        *conversations.Service
 	convHub        *conversations.Hub
 	runnerRegistry *conversations.RunnerRegistry
+	computeSvc     *compute.Service
 	kbVFS          *kb.VFSService
 	kbRefinery     *kb.RefineryService
 	kbSearch       *kb.SearchService
@@ -188,6 +190,20 @@ func activateCoreCapabilities(st *builtinBootstrapState) {
 				slog.Warn("approvals expire sweep failed", "error", err)
 			} else if n > 0 {
 				slog.Info("expired pending approvals", "count", n)
+			}
+		})
+	}
+	if st.computeSvc != nil {
+		computeSvc := st.computeSvc
+		coreScope.RegisterScheduler(extruntime.ScheduledJobSpec{
+			Name:        "compute.reap_nodes",
+			Interval:    30 * time.Second,
+			TickTimeout: 20 * time.Second,
+		}, func(tCtx context.Context) {
+			if n, err := computeSvc.ReapExpiredNodes(tCtx); err != nil {
+				slog.Warn("compute node reap failed", "error", err)
+			} else if n > 0 {
+				slog.Info("reaped expired compute nodes", "count", n)
 			}
 		})
 	}
@@ -785,6 +801,7 @@ func registerAndBootBuiltinModules(ctx context.Context, st *builtinBootstrapStat
 					EventBus:     st.eventBus,
 					ArtifactsDir: st.cfg.EffectiveAppsDir(),
 					LogHub:       st.devLogHub,
+					Compute:      st.computeSvc,
 				})
 				if err != nil {
 					return err
@@ -803,17 +820,6 @@ func registerAndBootBuiltinModules(ctx context.Context, st *builtinBootstrapStat
 						GetService: func() *devstudio.Service { return svc },
 					})
 				}
-				s.RegisterScheduler(extruntime.ScheduledJobSpec{
-					Name:        "devstudio.reap_nodes",
-					Interval:    30 * time.Second,
-					TickTimeout: 20 * time.Second,
-				}, func(tCtx context.Context) {
-					if n, err := svc.ReapExpiredNodes(tCtx); err != nil {
-						slog.Warn("devstudio compute node reap failed", "error", err)
-					} else if n > 0 {
-						slog.Info("reaped expired compute nodes", "count", n)
-					}
-				})
 				devHandler := &apidevstudio.Handler{
 					PublicURL: st.cfg.PublicURL,
 					Auth:      st.authSvc,
