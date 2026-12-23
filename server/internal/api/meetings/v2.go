@@ -19,7 +19,7 @@ import (
 
 	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
-	"github.com/realchendahuang/fdbase/server/internal/core/tables"
+	"github.com/realchendahuang/fdbase/server/internal/modules/tables"
 	modmeetings "github.com/realchendahuang/fdbase/server/internal/modules/meetings"
 	modprojects "github.com/realchendahuang/fdbase/server/internal/modules/projects"
 )

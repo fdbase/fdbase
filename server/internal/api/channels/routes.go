@@ -12,7 +12,7 @@ import (
 
 	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
-	corechannels "github.com/realchendahuang/fdbase/server/internal/core/channels"
+	corechannels "github.com/realchendahuang/fdbase/server/internal/modules/channels"
 	"github.com/realchendahuang/fdbase/server/internal/ext/bridge"
 )
 

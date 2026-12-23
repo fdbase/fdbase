@@ -23,12 +23,12 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/core/approvals"
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
 	"github.com/realchendahuang/fdbase/server/internal/core/brand"
-	"github.com/realchendahuang/fdbase/server/internal/core/channels"
-	"github.com/realchendahuang/fdbase/server/internal/core/conversations"
+	"github.com/realchendahuang/fdbase/server/internal/modules/channels"
+	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
 	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
-	"github.com/realchendahuang/fdbase/server/internal/core/kb"
+	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
 	coreops "github.com/realchendahuang/fdbase/server/internal/core/ops"
-	"github.com/realchendahuang/fdbase/server/internal/core/tables"
+	"github.com/realchendahuang/fdbase/server/internal/modules/tables"
 	"github.com/realchendahuang/fdbase/server/internal/ext/bridge"
 	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
 	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
@@ -470,7 +470,7 @@ func main() {
 		}
 		defer func() { _ = kbVFS.Close() }()
 
-		if strings.TrimSpace(cfg.RefineryURL) != "" {
+		if cfg.Profile != config.ProfileMinimal && strings.TrimSpace(cfg.RefineryURL) != "" {
 			extRefinery, err = kb.NewExternalRefineryClient(kb.ExternalRefineryConfig{
 				BaseURL:              cfg.RefineryURL,
 				APIKey:               cfg.RefineryAPIKey,
@@ -498,20 +498,22 @@ func main() {
 		kbEmbedder = BuildKBEmbedder(aiDeps)
 		aiDeps.SetKBEmbedder(kbEmbedder)
 
-		kbRefinery, err = kb.NewRefineryService(kb.RefineryConfig{
-			DataDir:        cfg.DataDir,
-			Pool:           dbMgr.Pooled(),
-			VFS:            kbVFS,
-			EventBus:       eventBus,
-			Admission:      memAdmission,
-			ExternalClient: extRefinery,
-			Embedder:       kbEmbedder,
-		})
-		if err != nil {
-			slog.Error("failed to initialize kb refinery service", "error", err)
-			os.Exit(1)
+		if cfg.Profile != config.ProfileMinimal {
+			kbRefinery, err = kb.NewRefineryService(kb.RefineryConfig{
+				DataDir:        cfg.DataDir,
+				Pool:           dbMgr.Pooled(),
+				VFS:            kbVFS,
+				EventBus:       eventBus,
+				Admission:      memAdmission,
+				ExternalClient: extRefinery,
+				Embedder:       kbEmbedder,
+			})
+			if err != nil {
+				slog.Error("failed to initialize kb refinery service", "error", err)
+				os.Exit(1)
+			}
+			defer func() { _ = kbRefinery.Close() }()
 		}
-		defer func() { _ = kbRefinery.Close() }()
 
 		kbSearch = kb.NewSearchService(dbMgr.Pooled())
 		tablesStore = tables.NewStoreWithPools(dbMgr.Pooled(), dbMgr.Direct(), tables.WithEventBus(eventBus))
@@ -862,26 +864,32 @@ func main() {
 			aiDeps:         aiDeps,
 			toolRegistry:   BuildToolRegistry(aiDeps),
 			ragEnabled:     ragEnabled,
+			refineryActive: cfg.Profile != config.ProfileMinimal,
 		}
 		if err := activateRAGPluginIfEnabled(ctx, bootstrap); err != nil {
 			slog.Error("failed to activate optional rag-pgvector plugin", "error", err)
 			os.Exit(1)
 		}
+		if err := activateRefineryPluginIfEnabled(ctx, bootstrap); err != nil {
+			slog.Error("failed to activate optional ext-refinery plugin", "error", err)
+			os.Exit(1)
+		}
+		kbRefinery, _ = extruntime.LookupOne(cordisContainer, CapRefineryService)
 		activateCoreCapabilities(bootstrap)
 		if err := registerAndBootBuiltinModules(ctx, bootstrap, enabledModules); err != nil {
 			slog.Error("failed to boot builtin modules in Cordis container", "error", err)
 			os.Exit(1)
 		}
 
-		agentRoomsSvc = bootstrap.agentRoomsSvc
-		wfSvc = bootstrap.wfSvc
-		projectsSvc = bootstrap.projectsSvc
-		gitKBSvc = bootstrap.gitKBSvc
-		meetingsSvc = bootstrap.meetingsSvc
-		asrClient = bootstrap.asrClient
-		collabSvc = bootstrap.collabSvc
-		cloudAssetsSvc = bootstrap.cloudAssetsSvc
-		devStudioSvc = bootstrap.devStudioSvc
+		agentRoomsSvc, _ = extruntime.LookupOne(cordisContainer, CapAgentRoomsService)
+		wfSvc, _ = extruntime.LookupOne(cordisContainer, CapWorkflowsService)
+		projectsSvc, _ = extruntime.LookupOne(cordisContainer, CapProjectsService)
+		gitKBSvc, _ = extruntime.LookupOne(cordisContainer, CapGitKBService)
+		meetingsSvc, _ = extruntime.LookupOne(cordisContainer, CapMeetingsService)
+		asrClient, _ = extruntime.LookupOne(cordisContainer, CapMeetingsASRClient)
+		collabSvc, _ = extruntime.LookupOne(cordisContainer, CapCollabService)
+		cloudAssetsSvc, _ = extruntime.LookupOne(cordisContainer, CapCloudAssetsService)
+		devStudioSvc, _ = extruntime.LookupOne(cordisContainer, CapDevStudioService)
 
 		// All core + auth/jobs + profile-enabled module initializations are complete.
 		opsProbe.SetMigrating(false)

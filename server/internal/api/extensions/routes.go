@@ -11,7 +11,7 @@ import (
 
 	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
 	coreauth "github.com/realchendahuang/fdbase/server/internal/core/auth"
-	corechannels "github.com/realchendahuang/fdbase/server/internal/core/channels"
+	corechannels "github.com/realchendahuang/fdbase/server/internal/modules/channels"
 	extmanifest "github.com/realchendahuang/fdbase/server/internal/ext/manifest"
 	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
 	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"

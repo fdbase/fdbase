@@ -1,6 +1,6 @@
 //go:build unix
 
-package kb
+package drivers
 
 import (
 	"fmt"
@@ -10,16 +10,36 @@ import (
 	"syscall"
 )
 
+const (
+	// DefaultDiskWarnPercent triggers an administrator warning when host disk usage reaches 85%.
+	DefaultDiskWarnPercent float64 = 85.0
+	// DefaultDiskBlockPercent rejects new writes at >= 95% disk usage to protect PostgreSQL WAL.
+	DefaultDiskBlockPercent float64 = 95.0
+)
+
+// DiskWatermark reports host filesystem utilization for disk self-protection (85% warn / 95% block).
+type DiskWatermark struct {
+	Path        string  `json:"path"`
+	TotalBytes  uint64  `json:"total_bytes"`
+	FreeBytes   uint64  `json:"free_bytes"`
+	AvailBytes  uint64  `json:"avail_bytes"`
+	UsedBytes   uint64  `json:"used_bytes"`
+	UsedPercent float64 `json:"used_percent"`
+	Warning     bool    `json:"warning"`
+	Blocked     bool    `json:"blocked"`
+	Status      string  `json:"status"` // ok | warning | blocked
+}
+
 // CheckDiskWatermark inspects the host filesystem containing dataDir via syscall.Statfs
-// and classifies utilization against the 85% warning and 95% upload-block thresholds.
+// and classifies utilization against the 85% warning and 95% write-block thresholds.
 func CheckDiskWatermark(dataDir string) (DiskWatermark, error) {
 	target := strings.TrimSpace(dataDir)
 	if target == "" {
-		return DiskWatermark{}, fmt.Errorf("%w: empty dataDir", ErrInvalidInput)
+		return DiskWatermark{}, fmt.Errorf("%w: empty dataDir", ErrInvalidPath)
 	}
 	absPath, err := filepath.Abs(target)
 	if err != nil {
-		return DiskWatermark{}, fmt.Errorf("kb: resolve dataDir: %w", err)
+		return DiskWatermark{}, fmt.Errorf("drivers: resolve dataDir: %w", err)
 	}
 
 	probe := absPath
@@ -36,10 +56,10 @@ func CheckDiskWatermark(dataDir string) (DiskWatermark, error) {
 
 	var st syscall.Statfs_t
 	if err := syscall.Statfs(probe, &st); err != nil {
-		return DiskWatermark{}, fmt.Errorf("kb: statfs %s: %w", probe, err)
+		return DiskWatermark{}, fmt.Errorf("drivers: statfs %s: %w", probe, err)
 	}
 	if st.Bsize <= 0 {
-		return DiskWatermark{}, fmt.Errorf("kb: invalid filesystem block size %d", st.Bsize)
+		return DiskWatermark{}, fmt.Errorf("drivers: invalid filesystem block size %d", st.Bsize)
 	}
 
 	bsize := uint64(st.Bsize)

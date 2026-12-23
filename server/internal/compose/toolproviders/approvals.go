@@ -8,7 +8,7 @@ import (
 
 	"github.com/realchendahuang/fdbase/server/internal/compose"
 	"github.com/realchendahuang/fdbase/server/internal/core/approvals"
-	"github.com/realchendahuang/fdbase/server/internal/core/conversations"
+	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
 )
 
 // ApprovalsProvider exposes `approval_request`.

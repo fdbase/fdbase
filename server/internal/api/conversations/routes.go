@@ -17,7 +17,7 @@ import (
 
 	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
-	coreconv "github.com/realchendahuang/fdbase/server/internal/core/conversations"
+	coreconv "github.com/realchendahuang/fdbase/server/internal/modules/conversations"
 	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
 	modagentrooms "github.com/realchendahuang/fdbase/server/internal/modules/agentrooms"
 	moddevstudio "github.com/realchendahuang/fdbase/server/internal/modules/devstudio"

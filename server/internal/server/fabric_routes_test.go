@@ -21,7 +21,7 @@ import (
 
 	"github.com/realchendahuang/fdbase/server/internal/config"
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
-	"github.com/realchendahuang/fdbase/server/internal/core/conversations"
+	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
 	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
 	"github.com/realchendahuang/fdbase/server/internal/ext/bridge"
 	"github.com/realchendahuang/fdbase/server/internal/modules/devstudio"

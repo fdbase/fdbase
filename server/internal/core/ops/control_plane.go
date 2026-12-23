@@ -16,7 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/realchendahuang/fdbase/server/internal/core/kb"
+	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/internal/platform/memory"
 )
 
@@ -559,7 +559,7 @@ func BuildHealthOverview(ctx context.Context, in HealthOverviewInput) HealthOver
 
 	// 2. Real storage watermark + backup archive bytes
 	if strings.TrimSpace(in.DataDir) != "" {
-		wm, err := kb.CheckDiskWatermark(in.DataDir)
+		wm, err := drivers.CheckDiskWatermark(in.DataDir)
 		if err != nil {
 			out.Storage.Error = RedactSensitiveText(err.Error())
 		} else {

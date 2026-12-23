@@ -7,68 +7,25 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 )
 
 // RemoteInstalledAgent mirrors a discovered CLI agent reported by a connected ComputeNode.
-type RemoteInstalledAgent struct {
-	ID           string   `json:"id"`
-	DisplayName  string   `json:"display_name,omitempty"`
-	Binary       string   `json:"binary,omitempty"`
-	Available    bool     `json:"available"`
-	Version      string   `json:"version,omitempty"`
-	Protocol     string   `json:"protocol,omitempty"`
-	AuthReady    bool     `json:"auth_ready"`
-	Capabilities []string `json:"capabilities,omitempty"`
-}
+type RemoteInstalledAgent = drivers.RemoteInstalledAgent
 
 // RemoteLocalModel mirrors a loopback inference engine (Ollama / LM Studio / MLX / vLLM)
 // reported by a connected ComputeNode.
-type RemoteLocalModel struct {
-	Engine    string   `json:"engine"`
-	BaseURL   string   `json:"base_url,omitempty"`
-	ProbeURL  string   `json:"probe_url,omitempty"`
-	Protocol  string   `json:"protocol,omitempty"`
-	Status    string   `json:"status"`
-	LatencyMs int64    `json:"latency_ms,omitempty"`
-	Models    []string `json:"models"`
-}
+type RemoteLocalModel = drivers.RemoteLocalModel
 
 // OnlineComputeNode is the live snapshot of a ComputeNode connected over Reverse WS.
-type OnlineComputeNode struct {
-	Slug            string                 `json:"slug"`
-	Name            string                 `json:"name,omitempty"`
-	Kind            string                 `json:"kind,omitempty"`
-	MaxSlots        int                    `json:"max_slots,omitempty"`
-	ActiveSlots     int                    `json:"active_slots,omitempty"`
-	Capabilities    map[string]any         `json:"capabilities,omitempty"`
-	InstalledAgents []RemoteInstalledAgent `json:"installed_agents,omitempty"`
-	LocalModels     []RemoteLocalModel     `json:"local_models,omitempty"`
-	ConnectedAt     time.Time              `json:"connected_at"`
-	LastSeenAt      time.Time              `json:"last_seen_at"`
-}
+type OnlineComputeNode = drivers.OnlineComputeNode
 
 // RemoteDispatchRequest is handed to NodeDispatchBridge to execute an agent run on a remote node.
-type RemoteDispatchRequest struct {
-	NodeSlug       string            `json:"node_slug"`
-	RunID          string            `json:"run_id"`
-	ConversationID string            `json:"conversation_id"`
-	SpaceID        string            `json:"space_id"`
-	Engine         string            `json:"engine"`
-	Args           []string          `json:"args,omitempty"`
-	WorkDir        string            `json:"cwd,omitempty"`
-	Prompt         string            `json:"prompt,omitempty"`
-	Env            map[string]string `json:"env,omitempty"`
-	Timeout        time.Duration     `json:"timeout,omitempty"`
-}
+type RemoteDispatchRequest = drivers.RemoteDispatchRequest
 
-// NodeDispatchBridge decouples core/conversations from ext/bridge (ComputeNodeWSHub) so the
-// microkernel stays free of WebSocket transport dependencies while remaining strictly unidirectional.
-type NodeDispatchBridge interface {
-	DispatchRun(ctx context.Context, req RemoteDispatchRequest, emit func(RunEvent), approve HITLApprovalFunc) (RunResult, error)
-	CancelRun(ctx context.Context, nodeSlug, runID, reason string) error
-	IsNodeOnline(slug string) bool
-	ListOnlineNodes() []OnlineComputeNode
-}
+// NodeDispatchBridge decouples agent harness modules from ext/bridge (ComputeNodeWSHub).
+type NodeDispatchBridge = drivers.NodeDispatchBridge
 
 // RemoteNodeRunnerConfig configures a RemoteNodeRunner.
 type RemoteNodeRunnerConfig struct {

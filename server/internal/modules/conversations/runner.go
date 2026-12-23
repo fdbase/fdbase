@@ -3,7 +3,6 @@ package conversations
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -12,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 )
 
 // Execution locality and billing mode constants aligned with 0005_intelligence_fabric.sql.
@@ -30,7 +31,7 @@ const (
 
 	// DefaultACPHITLTimeout is the hard upper bound for waiting on an interactive
 	// Tier A permission callback before automatically denying to prevent hung subprocesses.
-	DefaultACPHITLTimeout = 5 * time.Minute
+	DefaultACPHITLTimeout = drivers.DefaultACPHITLTimeout
 
 	defaultCLIProbeTimeout = 1500 * time.Millisecond
 )
@@ -64,24 +65,13 @@ type ProbeResult struct {
 
 // HITLPermissionRequest represents an interactive Tier A tool/permission approval prompt
 // raised by an ACP subprocess or remote compute node during an active turn.
-type HITLPermissionRequest struct {
-	RunID          string          `json:"run_id"`
-	ConversationID string          `json:"conversation_id"`
-	SpaceID        string          `json:"space_id"`
-	ToolName       string          `json:"tool_name"`
-	Summary        string          `json:"summary"`
-	Payload        json.RawMessage `json:"payload"`
-}
+type HITLPermissionRequest = drivers.HITLPermissionRequest
 
 // HITLPermissionDecision is the human/policy decision returned to an awaiting runner.
-type HITLPermissionDecision struct {
-	ApprovalID string `json:"approval_id"`
-	Approved   bool   `json:"approved"`
-	Note       string `json:"note,omitempty"`
-}
+type HITLPermissionDecision = drivers.HITLPermissionDecision
 
 // HITLApprovalFunc handles Tier A permission callbacks for ACP and remote-node runners.
-type HITLApprovalFunc func(ctx context.Context, req HITLPermissionRequest) (HITLPermissionDecision, error)
+type HITLApprovalFunc = drivers.HITLApprovalFunc
 
 // AgentRunner embeds the existing Runner interface for zero breaking changes while
 // adding engine identity, capability introspection, and live availability probing.

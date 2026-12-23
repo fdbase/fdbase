@@ -8,9 +8,9 @@ import (
 
 	"github.com/realchendahuang/fdbase/server/internal/compose"
 	"github.com/realchendahuang/fdbase/server/internal/core/approvals"
-	"github.com/realchendahuang/fdbase/server/internal/core/conversations"
-	"github.com/realchendahuang/fdbase/server/internal/core/kb"
-	"github.com/realchendahuang/fdbase/server/internal/core/tables"
+	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
+	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
+	"github.com/realchendahuang/fdbase/server/internal/modules/tables"
 	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
 	"github.com/realchendahuang/fdbase/server/internal/modules/meetings"
 	"github.com/realchendahuang/fdbase/server/internal/modules/projects"

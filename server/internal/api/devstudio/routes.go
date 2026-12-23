@@ -15,8 +15,8 @@ import (
 
 	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
-	"github.com/realchendahuang/fdbase/server/internal/core/kb"
-	"github.com/realchendahuang/fdbase/server/internal/core/tables"
+	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
+	"github.com/realchendahuang/fdbase/server/internal/modules/tables"
 	"github.com/realchendahuang/fdbase/server/internal/ext/manifest"
 	moddevstudio "github.com/realchendahuang/fdbase/server/internal/modules/devstudio"
 	modworkflows "github.com/realchendahuang/fdbase/server/internal/modules/workflows"

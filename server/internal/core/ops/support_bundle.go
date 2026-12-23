@@ -16,7 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/realchendahuang/fdbase/server/internal/core/kb"
+	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/internal/platform/memory"
 )
 
@@ -399,7 +399,7 @@ func buildMemorySnapshot(admission *memory.Admission) memoryBundleSnapshot {
 }
 
 type diskBundleSnapshot struct {
-	Watermark *kb.DiskWatermark `json:"watermark,omitempty"`
+	Watermark *drivers.DiskWatermark `json:"watermark,omitempty"`
 	Error     string            `json:"error,omitempty"`
 }
 
@@ -407,7 +407,7 @@ func buildDiskSnapshot(dataDir string) diskBundleSnapshot {
 	if strings.TrimSpace(dataDir) == "" {
 		return diskBundleSnapshot{Error: "data_dir not configured"}
 	}
-	wm, err := kb.CheckDiskWatermark(dataDir)
+	wm, err := drivers.CheckDiskWatermark(dataDir)
 	if err != nil {
 		return diskBundleSnapshot{Error: RedactSensitiveText(err.Error())}
 	}

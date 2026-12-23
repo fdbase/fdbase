@@ -246,23 +246,16 @@ func checkImportViolation(srcPkg, importPath string) string {
 	return ""
 }
 
-// coreSubpackageAllowlist locks the set of permitted direct subpackages under server/internal/core/.
-// Ratchet rule: business packages may be REMOVED as they migrate into plugins, but NO new
-// subpackage may ever be added to internal/core/.
+// coreSubpackageAllowlist locks server/internal/core/ permanently to the 5 immutable
+// security microkernel primitives defined in docs/PLUGIN_ARCHITECTURE.md §3.1.
+// All business modules (kb, tables, channels, samples, conversations, etc.) now live
+// under server/internal/modules/ as zero-privilege first-party plugins.
 var coreSubpackageAllowlist = map[string]bool{
-	// Permanent immutable security microkernel primitives (target final 5):
 	"approvals": true,
 	"auth":      true,
 	"brand":     true,
 	"gateway":   true,
 	"ops":       true,
-
-	// Legacy business packages slated for migration out of internal/core/ (shrink-only ratchet):
-	"channels":      true,
-	"conversations": true,
-	"kb":            true,
-	"samples":       true,
-	"tables":        true,
 }
 
 // TestCoreSubpackageAllowlist enforces that server/internal/core/ can only shrink
@@ -314,13 +307,13 @@ func TestArchitectureBoundaryRulesCatchViolations(t *testing.T) {
 		imp    string
 	}{
 		{"core imports modules", "internal/core/auth", modulePrefix + "internal/modules/gitkb"},
-		{"core imports compose", "internal/core/kb", modulePrefix + "internal/compose"},
-		{"core imports huma", "internal/core/tables", "github.com/danielgtaylor/huma/v2"},
+		{"core imports compose", "internal/core/ops", modulePrefix + "internal/compose"},
+		{"core imports huma", "internal/core/gateway", "github.com/danielgtaylor/huma/v2"},
 		{"core imports chi", "internal/core/ops", "github.com/go-chi/chi/v5"},
 		{"platform imports modules", "internal/platform/db", modulePrefix + "internal/modules/projects"},
 		{"platform imports core", "internal/platform/crypto", modulePrefix + "internal/core/auth"},
 		{"platform imports compose", "internal/platform/webhooks", modulePrefix + "internal/compose"},
-		{"platform ha imports core", "internal/platform/ha", modulePrefix + "internal/core/conversations"},
+		{"platform ha imports core", "internal/platform/ha", modulePrefix + "internal/core/approvals"},
 		{"platform ha imports server", "internal/platform/ha", modulePrefix + "internal/server"},
 		{"platform jobs imports core", "internal/platform/jobs", modulePrefix + "internal/core/approvals"},
 		{"platform jobs imports modules", "internal/platform/jobs", modulePrefix + "internal/modules/workflows"},
@@ -328,9 +321,11 @@ func TestArchitectureBoundaryRulesCatchViolations(t *testing.T) {
 		{"platform jobs imports ext", "internal/platform/jobs", modulePrefix + "internal/ext/registry"},
 		{"platform imports ext", "internal/platform/drivers", modulePrefix + "internal/ext/registry"},
 		{"ext imports modules", "internal/ext/registry", modulePrefix + "internal/modules/workflows"},
+		{"ext bridge imports conversations module", "internal/ext/bridge", modulePrefix + "internal/modules/conversations"},
 		{"ext imports compose", "internal/ext/bridge", modulePrefix + "internal/compose"},
 		{"extsdk imports internal", "pkg/extsdk", modulePrefix + "internal/ext/manifest"},
 		{"module imports sibling module", "internal/modules/projects/service", modulePrefix + "internal/modules/gitkb"},
+		{"module cloudassets imports sibling kb", "internal/modules/cloudassets", modulePrefix + "internal/modules/kb"},
 		{"module imports compose", "internal/modules/devstudio", modulePrefix + "internal/compose"},
 		{"module imports huma", "internal/modules/workflows", "github.com/danielgtaylor/huma/v2"},
 		{"cli imports pgx", "cmd/fdbase", "github.com/jackc/pgx/v5/pgxpool"},
@@ -344,13 +339,13 @@ func TestArchitectureBoundaryRulesCatchViolations(t *testing.T) {
 		{"Rule 8: api imports pgxpool", "internal/api/tables", "github.com/jackc/pgx/v5/pgxpool"},
 		{"Rule 8: api imports server", "internal/api/auth", modulePrefix + "internal/server"},
 		{"Rule 9: ext/runtime imports core/auth", "internal/ext/runtime", modulePrefix + "internal/core/auth"},
-		{"Rule 9: ext/runtime imports core/kb", "internal/ext/runtime", modulePrefix + "internal/core/kb"},
+		{"Rule 9: ext/runtime imports core/ops", "internal/ext/runtime", modulePrefix + "internal/core/ops"},
 		{"Rule 9: ext/runtime imports modules", "internal/ext/runtime", modulePrefix + "internal/modules/gitkb"},
 		{"Rule 9: ext/runtime imports compose", "internal/ext/runtime", modulePrefix + "internal/compose"},
 		{"Rule 9: ext/runtime imports api", "internal/ext/runtime", modulePrefix + "internal/api/extensions"},
 		{"Rule 9: ext/runtime imports server", "internal/ext/runtime", modulePrefix + "internal/server"},
 		{"Rule 9: ext/runtime imports storage", "internal/ext/runtime", modulePrefix + "internal/storage"},
-		{"Rule 9: ext/wire imports core/conversations", "internal/ext/wire", modulePrefix + "internal/core/conversations"},
+		{"Rule 9: ext/wire imports modules/conversations", "internal/ext/wire", modulePrefix + "internal/modules/conversations"},
 		{"Rule 9: ext/wire imports core/auth", "internal/ext/wire", modulePrefix + "internal/core/auth"},
 		{"Rule 9: ext/wire imports modules", "internal/ext/wire", modulePrefix + "internal/modules/devstudio"},
 		{"Rule 9: ext/wire imports compose", "internal/ext/wire", modulePrefix + "internal/compose"},
@@ -375,8 +370,8 @@ func TestArchitectureBoundaryRulesCatchViolations(t *testing.T) {
 		{"module imports extsdk", "internal/modules/gitkb", modulePrefix + "pkg/extsdk"},
 		{"ext imports core", "internal/ext/bridge", modulePrefix + "internal/core/auth"},
 		{"ext imports platform", "internal/ext/bridge", modulePrefix + "internal/platform/crypto"},
-		{"core imports platform", "internal/core/kb", modulePrefix + "internal/platform/drivers"},
-		{"compose imports core", "internal/compose", modulePrefix + "internal/core/tables"},
+		{"core imports platform", "internal/core/ops", modulePrefix + "internal/platform/drivers"},
+		{"compose imports modules tables", "internal/compose", modulePrefix + "internal/modules/tables"},
 		{"compose imports modules", "internal/compose", modulePrefix + "internal/modules/projects"},
 		{"api imports compose", "internal/api/search", modulePrefix + "internal/compose"},
 		{"api imports httpx", "internal/api/tables", modulePrefix + "internal/api/httpx"},

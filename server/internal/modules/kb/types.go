@@ -3,6 +3,8 @@ package kb
 import (
 	"errors"
 	"time"
+
+	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 )
 
 const (
@@ -94,16 +96,11 @@ var (
 )
 
 // DiskWatermark reports host filesystem utilization for disk self-protection (85% warn / 95% block).
-type DiskWatermark struct {
-	Path        string  `json:"path"`
-	TotalBytes  uint64  `json:"total_bytes"`
-	FreeBytes   uint64  `json:"free_bytes"`
-	AvailBytes  uint64  `json:"avail_bytes"`
-	UsedBytes   uint64  `json:"used_bytes"`
-	UsedPercent float64 `json:"used_percent"`
-	Warning     bool    `json:"warning"`
-	Blocked     bool    `json:"blocked"`
-	Status      string  `json:"status"` // ok | warning | blocked
+type DiskWatermark = drivers.DiskWatermark
+
+// CheckDiskWatermark inspects the host filesystem containing dataDir and classifies utilization.
+func CheckDiskWatermark(dataDir string) (DiskWatermark, error) {
+	return drivers.CheckDiskWatermark(dataDir)
 }
 
 // SpaceFile represents a persisted metadata record in space_files.

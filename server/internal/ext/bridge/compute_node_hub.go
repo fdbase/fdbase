@@ -14,7 +14,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
 
-	"github.com/realchendahuang/fdbase/server/internal/core/conversations"
+	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 )
 
 // JSON-RPC 2.0 methods exchanged over `/api/v1/compute-nodes/{slug}/ws`.
@@ -78,8 +78,8 @@ type NodeCapabilitiesPayload struct {
 	ActiveSlots       int                                  `json:"active_slots,omitempty"`
 	LocalCapabilities map[string]bool                      `json:"local_capabilities,omitempty"`
 	Capabilities      map[string]any                       `json:"capabilities,omitempty"`
-	InstalledAgents   []conversations.RemoteInstalledAgent `json:"installed_agents,omitempty"`
-	LocalModels       []conversations.RemoteLocalModel     `json:"local_models,omitempty"`
+	InstalledAgents   []drivers.RemoteInstalledAgent `json:"installed_agents,omitempty"`
+	LocalModels       []drivers.RemoteLocalModel     `json:"local_models,omitempty"`
 	AllowedRootsCount int                                  `json:"allowed_roots_count,omitempty"`
 }
 
@@ -126,13 +126,13 @@ func WithComputeNodeWriteTimeout(d time.Duration) ComputeNodeHubOption {
 
 func WithComputeNodeHITLTimeout(d time.Duration) ComputeNodeHubOption {
 	return func(h *ComputeNodeWSHub) {
-		if d > 0 && d <= conversations.DefaultACPHITLTimeout {
+		if d > 0 && d <= drivers.DefaultACPHITLTimeout {
 			h.hitlTimeout = d
 		}
 	}
 }
 
-func WithOnNodeCapabilities(fn func(ctx context.Context, node conversations.OnlineComputeNode)) ComputeNodeHubOption {
+func WithOnNodeCapabilities(fn func(ctx context.Context, node drivers.OnlineComputeNode)) ComputeNodeHubOption {
 	return func(h *ComputeNodeWSHub) { h.onCapabilities = fn }
 }
 
@@ -146,7 +146,7 @@ type ExternalRunEvent struct {
 	ConversationID string
 	Seq            int64
 	Kind           string
-	Event          conversations.RunEvent
+	Event          drivers.RunEvent
 	Payload        json.RawMessage
 }
 
@@ -156,18 +156,18 @@ func WithOnExternalRunEvent(fn func(ev ExternalRunEvent)) ComputeNodeHubOption {
 
 type nodeRunSession struct {
 	runID   string
-	emit    func(conversations.RunEvent)
-	approve conversations.HITLApprovalFunc
+	emit    func(drivers.RunEvent)
+	approve drivers.HITLApprovalFunc
 
 	mu      sync.Mutex
 	content strings.Builder
 	done    bool
 	doneCh  chan struct{}
-	result  conversations.RunResult
+	result  drivers.RunResult
 	err     error
 }
 
-func (rs *nodeRunSession) finish(res conversations.RunResult, err error) {
+func (rs *nodeRunSession) finish(res drivers.RunResult, err error) {
 	rs.mu.Lock()
 	if rs.done {
 		rs.mu.Unlock()
@@ -189,20 +189,20 @@ type computeNodeConn struct {
 	sess        *wsRPCSession
 
 	metaMu sync.RWMutex
-	info   conversations.OnlineComputeNode
+	info   drivers.OnlineComputeNode
 
 	runsMu sync.Mutex
 	runs   map[string]*nodeRunSession
 }
 
-func (nc *computeNodeConn) snapshot() conversations.OnlineComputeNode {
+func (nc *computeNodeConn) snapshot() drivers.OnlineComputeNode {
 	nc.metaMu.RLock()
 	cp := nc.info
 	if len(nc.info.InstalledAgents) > 0 {
-		cp.InstalledAgents = append([]conversations.RemoteInstalledAgent(nil), nc.info.InstalledAgents...)
+		cp.InstalledAgents = append([]drivers.RemoteInstalledAgent(nil), nc.info.InstalledAgents...)
 	}
 	if len(nc.info.LocalModels) > 0 {
-		cp.LocalModels = append([]conversations.RemoteLocalModel(nil), nc.info.LocalModels...)
+		cp.LocalModels = append([]drivers.RemoteLocalModel(nil), nc.info.LocalModels...)
 	}
 	if len(nc.info.Capabilities) > 0 {
 		m := make(map[string]any, len(nc.info.Capabilities))
@@ -220,7 +220,7 @@ func (nc *computeNodeConn) snapshot() conversations.OnlineComputeNode {
 func (nc *computeNodeConn) failAllRuns(reason string) {
 	nc.runsMu.Lock()
 	for id, rs := range nc.runs {
-		rs.finish(conversations.RunResult{}, fmt.Errorf("%w: %s", ErrComputeNodeNotConnected, reason))
+		rs.finish(drivers.RunResult{}, fmt.Errorf("%w: %s", ErrComputeNodeNotConnected, reason))
 		delete(nc.runs, id)
 	}
 	nc.runsMu.Unlock()
@@ -242,14 +242,14 @@ func (nc *computeNodeConn) callRPC(ctx context.Context, method string, params an
 }
 
 // ComputeNodeWSHub manages persistent Reverse WebSocket tunnels from distributed
-// compute nodes (`/api/v1/compute-nodes/{slug}/ws`), implementing conversations.NodeDispatchBridge.
+// compute nodes (`/api/v1/compute-nodes/{slug}/ws`), implementing drivers.NodeDispatchBridge.
 type ComputeNodeWSHub struct {
 	staleTimeout time.Duration
 	pingInterval time.Duration
 	writeTimeout time.Duration
 	hitlTimeout  time.Duration
 
-	onCapabilities     func(ctx context.Context, node conversations.OnlineComputeNode)
+	onCapabilities     func(ctx context.Context, node drivers.OnlineComputeNode)
 	onOffline          func(slug, reason string)
 	onExternalRunEvent func(ev ExternalRunEvent)
 
@@ -258,14 +258,14 @@ type ComputeNodeWSHub struct {
 	conns  map[string]*computeNodeConn
 }
 
-var _ conversations.NodeDispatchBridge = (*ComputeNodeWSHub)(nil)
+var _ drivers.NodeDispatchBridge = (*ComputeNodeWSHub)(nil)
 
 func NewComputeNodeWSHub(opts ...ComputeNodeHubOption) *ComputeNodeWSHub {
 	h := &ComputeNodeWSHub{
 		staleTimeout: DefaultComputeNodeStaleTimeout,
 		pingInterval: DefaultComputeNodePingInterval,
 		writeTimeout: DefaultComputeNodeWriteTimeout,
-		hitlTimeout:  conversations.DefaultACPHITLTimeout,
+		hitlTimeout:  drivers.DefaultACPHITLTimeout,
 		conns:        make(map[string]*computeNodeConn),
 	}
 	for _, opt := range opts {
@@ -336,7 +336,7 @@ func (h *ComputeNodeWSHub) AcceptNodeWithOwner(w http.ResponseWriter, r *http.Re
 		slug:        slug,
 		ownerUserID: strings.TrimSpace(ownerUserID),
 		sess:        sess,
-		info: conversations.OnlineComputeNode{
+		info: drivers.OnlineComputeNode{
 			Slug:        slug,
 			Name:        slug,
 			ConnectedAt: sess.connectedAt,
@@ -416,8 +416,8 @@ func (h *ComputeNodeWSHub) handleInboundFrame(ctx context.Context, nc *computeNo
 		if payload.Capabilities != nil {
 			nc.info.Capabilities = payload.Capabilities
 		}
-		nc.info.InstalledAgents = append([]conversations.RemoteInstalledAgent(nil), payload.InstalledAgents...)
-		nc.info.LocalModels = append([]conversations.RemoteLocalModel(nil), payload.LocalModels...)
+		nc.info.InstalledAgents = append([]drivers.RemoteInstalledAgent(nil), payload.InstalledAgents...)
+		nc.info.LocalModels = append([]drivers.RemoteLocalModel(nil), payload.LocalModels...)
 		nc.metaMu.Unlock()
 
 		snap := nc.snapshot()
@@ -494,12 +494,12 @@ func (h *ComputeNodeWSHub) handleRunEvent(nc *computeNodeConn, params json.RawMe
 
 	switch kind {
 	case "completed", "done":
-		rs.finish(conversations.RunResult{ContentMD: text}, nil)
+		rs.finish(drivers.RunResult{ContentMD: text}, nil)
 	case "failed", "error":
 		msg := firstNonEmptyBridge(mapStr(payloadMap, "error", "message"), "remote compute node run failed")
-		rs.finish(conversations.RunResult{}, errors.New(msg))
+		rs.finish(drivers.RunResult{}, errors.New(msg))
 	default:
-		if builtEvent.Type == conversations.RunEventTextDelta {
+		if builtEvent.Type == drivers.RunEventTextDelta {
 			if builtEvent.Delta == "" {
 				return
 			}
@@ -528,35 +528,35 @@ func extractRunEventText(payloadMap map[string]any, raw json.RawMessage) string 
 	return ""
 }
 
-func buildBridgeRunEvent(kind, text string, payloadMap map[string]any, rawPayload json.RawMessage) conversations.RunEvent {
+func buildBridgeRunEvent(kind, text string, payloadMap map[string]any, rawPayload json.RawMessage) drivers.RunEvent {
 	switch kind {
 	case "text_delta", "agent_message_chunk":
-		return conversations.RunEvent{Type: conversations.RunEventTextDelta, Delta: text, Payload: rawPayload}
+		return drivers.RunEvent{Type: drivers.RunEventTextDelta, Delta: text, Payload: rawPayload}
 	case "thinking_delta", "agent_thought_chunk":
-		return conversations.RunEvent{Type: conversations.RunEventThinkingDelta, Delta: text, Payload: rawPayload}
+		return drivers.RunEvent{Type: drivers.RunEventThinkingDelta, Delta: text, Payload: rawPayload}
 	case "tool_start", "tool_call":
-		return conversations.RunEvent{
-			Type:       conversations.RunEventToolStart,
+		return drivers.RunEvent{
+			Type:       drivers.RunEventToolStart,
 			ToolCallID: mapStr(payloadMap, "tool_call_id", "toolCallId"),
 			ToolName:   mapStr(payloadMap, "tool_name", "toolName", "name", "title"),
 			Payload:    rawPayload,
 		}
 	case "tool_update", "tool_call_update":
-		return conversations.RunEvent{
-			Type:       conversations.RunEventToolUpdate,
+		return drivers.RunEvent{
+			Type:       drivers.RunEventToolUpdate,
 			ToolCallID: mapStr(payloadMap, "tool_call_id", "toolCallId"),
 			ToolName:   mapStr(payloadMap, "tool_name", "toolName", "name", "title"),
 			Payload:    rawPayload,
 		}
 	case "tool_end", "tool_result":
-		return conversations.RunEvent{
-			Type:       conversations.RunEventToolEnd,
+		return drivers.RunEvent{
+			Type:       drivers.RunEventToolEnd,
 			ToolCallID: mapStr(payloadMap, "tool_call_id", "toolCallId"),
 			ToolName:   mapStr(payloadMap, "tool_name", "toolName", "name", "title"),
 			Payload:    rawPayload,
 		}
 	default:
-		return conversations.RunEvent{Type: conversations.RunEventStatus, Delta: text, Payload: rawPayload}
+		return drivers.RunEvent{Type: drivers.RunEventStatus, Delta: text, Payload: rawPayload}
 	}
 }
 
@@ -575,12 +575,12 @@ func (h *ComputeNodeWSHub) handleRunPermissionRequest(ctx context.Context, nc *c
 	rs := nc.runs[strings.TrimSpace(req.RunID)]
 	nc.runsMu.Unlock()
 
-	var approve conversations.HITLApprovalFunc
+	var approve drivers.HITLApprovalFunc
 	if rs != nil {
 		approve = rs.approve
 	}
 
-	reply := func(dec conversations.HITLPermissionDecision, err error) {
+	reply := func(dec drivers.HITLPermissionDecision, err error) {
 		approved := err == nil && dec.Approved
 		note := dec.Note
 		if !approved && note == "" {
@@ -599,14 +599,14 @@ func (h *ComputeNodeWSHub) handleRunPermissionRequest(ctx context.Context, nc *c
 	}
 
 	if approve == nil {
-		reply(conversations.HITLPermissionDecision{Approved: false, Note: "no HITL approval handler registered"}, nil)
+		reply(drivers.HITLPermissionDecision{Approved: false, Note: "no HITL approval handler registered"}, nil)
 		return
 	}
 
 	hctx, cancel := context.WithTimeout(ctx, h.hitlTimeout)
 	defer cancel()
 
-	hitlReq := conversations.HITLPermissionRequest{
+	hitlReq := drivers.HITLPermissionRequest{
 		RunID:          req.RunID,
 		ConversationID: req.ConversationID,
 		SpaceID:        req.SpaceID,
@@ -615,7 +615,7 @@ func (h *ComputeNodeWSHub) handleRunPermissionRequest(ctx context.Context, nc *c
 		Payload:        req.Payload,
 	}
 	type hitlOut struct {
-		dec conversations.HITLPermissionDecision
+		dec drivers.HITLPermissionDecision
 		err error
 	}
 	decCh := make(chan hitlOut, 1)
@@ -628,19 +628,19 @@ func (h *ComputeNodeWSHub) handleRunPermissionRequest(ctx context.Context, nc *c
 	case out := <-decCh:
 		reply(out.dec, out.err)
 	case <-hctx.Done():
-		reply(conversations.HITLPermissionDecision{Approved: false, Note: "denied (timeout)"}, conversations.ErrHITLTimeout)
+		reply(drivers.HITLPermissionDecision{Approved: false, Note: "denied (timeout)"}, drivers.ErrHITLTimeout)
 	}
 }
 
 func (h *ComputeNodeWSHub) DispatchRun(
 	ctx context.Context,
-	req conversations.RemoteDispatchRequest,
-	emit func(conversations.RunEvent),
-	approve conversations.HITLApprovalFunc,
-) (conversations.RunResult, error) {
+	req drivers.RemoteDispatchRequest,
+	emit func(drivers.RunEvent),
+	approve drivers.HITLApprovalFunc,
+) (drivers.RunResult, error) {
 	nc, err := h.getLiveConn(req.NodeSlug)
 	if err != nil {
-		return conversations.RunResult{}, err
+		return drivers.RunResult{}, err
 	}
 	runID := strings.TrimSpace(req.RunID)
 	if runID == "" {
@@ -679,9 +679,9 @@ func (h *ComputeNodeWSHub) DispatchRun(
 			cancelCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			_ = h.CancelRun(cancelCtx, nc.slug, runID, "context canceled")
 			cancel()
-			return conversations.RunResult{}, ctx.Err()
+			return drivers.RunResult{}, ctx.Err()
 		}
-		return conversations.RunResult{}, err
+		return drivers.RunResult{}, err
 	}
 
 	var ack struct {
@@ -691,7 +691,7 @@ func (h *ComputeNodeWSHub) DispatchRun(
 	}
 	_ = json.Unmarshal(rawResult, &ack)
 	if !strings.EqualFold(strings.TrimSpace(ack.Status), "dispatched") {
-		rs.finish(conversations.RunResult{ContentMD: firstNonEmptyBridge(ack.ContentMD, ack.Text)}, nil)
+		rs.finish(drivers.RunResult{ContentMD: firstNonEmptyBridge(ack.ContentMD, ack.Text)}, nil)
 	}
 
 	select {
@@ -701,12 +701,12 @@ func (h *ComputeNodeWSHub) DispatchRun(
 		rs.mu.Unlock()
 		return res, rErr
 	case <-nc.sess.doneCh:
-		return conversations.RunResult{}, ErrComputeNodeNotConnected
+		return drivers.RunResult{}, ErrComputeNodeNotConnected
 	case <-ctx.Done():
 		cancelCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		_ = h.CancelRun(cancelCtx, nc.slug, runID, "context canceled")
 		cancel()
-		return conversations.RunResult{}, ctx.Err()
+		return drivers.RunResult{}, ctx.Err()
 	}
 }
 
@@ -747,15 +747,15 @@ func (h *ComputeNodeWSHub) IsNodeOnline(slug string) bool {
 	return err == nil
 }
 
-func (h *ComputeNodeWSHub) GetOnlineNode(slug string) (conversations.OnlineComputeNode, bool) {
+func (h *ComputeNodeWSHub) GetOnlineNode(slug string) (drivers.OnlineComputeNode, bool) {
 	nc, err := h.getLiveConn(slug)
 	if err != nil {
-		return conversations.OnlineComputeNode{}, false
+		return drivers.OnlineComputeNode{}, false
 	}
 	return nc.snapshot(), true
 }
 
-func (h *ComputeNodeWSHub) ListOnlineNodes() []conversations.OnlineComputeNode {
+func (h *ComputeNodeWSHub) ListOnlineNodes() []drivers.OnlineComputeNode {
 	h.mu.RLock()
 	conns := make([]*computeNodeConn, 0, len(h.conns))
 	for _, nc := range h.conns {
@@ -764,7 +764,7 @@ func (h *ComputeNodeWSHub) ListOnlineNodes() []conversations.OnlineComputeNode {
 	h.mu.RUnlock()
 
 	now := time.Now().UTC()
-	out := make([]conversations.OnlineComputeNode, 0, len(conns))
+	out := make([]drivers.OnlineComputeNode, 0, len(conns))
 	for _, nc := range conns {
 		if now.Sub(nc.sess.lastSeen()) <= h.staleTimeout {
 			out = append(out, nc.snapshot())

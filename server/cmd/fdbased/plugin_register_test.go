@@ -22,9 +22,11 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/modules/collab"
 	"github.com/realchendahuang/fdbase/server/internal/modules/devstudio"
 	"github.com/realchendahuang/fdbase/server/internal/modules/gitkb"
+	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
 	"github.com/realchendahuang/fdbase/server/internal/modules/meetings"
 	"github.com/realchendahuang/fdbase/server/internal/modules/projects"
 	"github.com/realchendahuang/fdbase/server/internal/modules/workflows"
+	platformdb "github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
 
@@ -376,5 +378,60 @@ func TestResolveRAGPluginEnabled_ProfilesAndPatch(t *testing.T) {
 	_ = os.WriteFile(patchEnable, []byte("profile: minimal\nenable:\n  - rag-pgvector\n"), 0o600)
 	if on, err := resolveRAGPluginEnabled(config.Config{Profile: config.ProfileMinimal, PatchFile: patchEnable}, false); err != nil || !on {
 		t.Fatalf("patch enable must enable rag-pgvector: on=%v err=%v", on, err)
+	}
+}
+
+type noopChunkIndexStore struct {
+	platformdb.ChunkIndexStore
+}
+
+func TestRefineryPluginActivation_MinimalVsEnterpriseAndReactiveChunkIndex(t *testing.T) {
+	ctx := context.Background()
+	refSvc, err := kb.NewRefineryService(kb.RefineryConfig{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("kb.NewRefineryService: %v", err)
+	}
+	t.Cleanup(func() { _ = refSvc.Close() })
+
+	// 1. Minimal profile (refineryActive=false) must NOT activate ext-refinery or provide CapRefineryService.
+	minContainer := extruntime.NewContainer()
+	defer func() { _ = minContainer.Shutdown(ctx) }()
+	if err := activateRefineryPluginIfEnabled(ctx, &builtinBootstrapState{
+		container:      minContainer,
+		kbRefinery:     refSvc,
+		refineryActive: false,
+	}); err != nil {
+		t.Fatalf("minimal activateRefineryPluginIfEnabled: %v", err)
+	}
+	if _, ok := extruntime.LookupOne(minContainer, CapRefineryService); ok {
+		t.Fatalf("minimal profile must not provide CapRefineryService")
+	}
+
+	// 2. Enterprise profile activates ext-refinery, provides CapRefineryService, and reactively binds CapChunkIndex.
+	entContainer := extruntime.NewContainer()
+	defer func() { _ = entContainer.Shutdown(ctx) }()
+	if err := activateRefineryPluginIfEnabled(ctx, &builtinBootstrapState{
+		container:      entContainer,
+		kbRefinery:     refSvc,
+		refineryActive: true,
+	}); err != nil {
+		t.Fatalf("enterprise activateRefineryPluginIfEnabled: %v", err)
+	}
+	got, ok := extruntime.LookupOne(entContainer, CapRefineryService)
+	if !ok || got != refSvc {
+		t.Fatalf("expected CapRefineryService to resolve to refSvc, got ok=%v ptr=%p", ok, got)
+	}
+
+	// Provide CapChunkIndex from a sibling scope and verify reactive injection + LIFO teardown.
+	ragScope := entContainer.RootScope().Fork("plugin:test-rag", extsdk.ScopeLevelHost)
+	extruntime.Provide(ragScope, CapChunkIndex, platformdb.ChunkIndexStore(noopChunkIndexStore{}))
+	if ci, ok := extruntime.LookupOne(entContainer, CapChunkIndex); !ok || ci == nil {
+		t.Fatalf("expected CapChunkIndex to be registered in Cordis container")
+	}
+	if err := ragScope.Dispose(ctx); err != nil {
+		t.Fatalf("ragScope.Dispose: %v", err)
+	}
+	if _, ok := extruntime.LookupOne(entContainer, CapChunkIndex); ok {
+		t.Fatalf("expected CapChunkIndex to be removed after scope dispose")
 	}
 }

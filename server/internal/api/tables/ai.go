@@ -14,8 +14,8 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
 	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
-	"github.com/realchendahuang/fdbase/server/internal/core/kb"
-	coretables "github.com/realchendahuang/fdbase/server/internal/core/tables"
+	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
+	coretables "github.com/realchendahuang/fdbase/server/internal/modules/tables"
 )
 
 type AIExtractTableInput struct {

@@ -115,26 +115,26 @@ var knownDomainTables = map[string]string{
 	// Module: agentrooms (`mod_agent_rooms`)
 	"agent_profiles": "internal/modules/agentrooms",
 
-	// Core: kb (VFS)
-	"space_files":         "internal/core/kb",
-	"space_folders":       "internal/core/kb",
-	"space_file_versions": "internal/core/kb",
+	// Module: kb (VFS & optional refinery)
+	"space_files":         "internal/modules/kb",
+	"space_folders":       "internal/modules/kb",
+	"space_file_versions": "internal/modules/kb",
 
-	// Core: tables
-	"tables":                 "internal/core/tables",
-	"table_fields":           "internal/core/tables",
-	"table_views":            "internal/core/tables",
-	"table_records":          "internal/core/tables",
-	"table_record_links":     "internal/core/tables",
-	"table_record_revisions": "internal/core/tables",
-	"table_sequences":        "internal/core/tables",
-	"table_staged_batches":   "internal/core/tables",
+	// Module: tables
+	"tables":                 "internal/modules/tables",
+	"table_fields":           "internal/modules/tables",
+	"table_views":            "internal/modules/tables",
+	"table_records":          "internal/modules/tables",
+	"table_record_links":     "internal/modules/tables",
+	"table_record_revisions": "internal/modules/tables",
+	"table_sequences":        "internal/modules/tables",
+	"table_staged_batches":   "internal/modules/tables",
 
-	// Core: conversations
-	"conversations":             "internal/core/conversations",
-	"conversation_participants": "internal/core/conversations",
-	"conversation_messages":     "internal/core/conversations",
-	"agent_runs":                "internal/core/conversations",
+	// Module: conversations
+	"conversations":             "internal/modules/conversations",
+	"conversation_participants": "internal/modules/conversations",
+	"conversation_messages":     "internal/modules/conversations",
+	"agent_runs":                "internal/modules/conversations",
 
 	// Core: approvals & governance
 	"approval_requests": "internal/core/approvals",
@@ -145,8 +145,8 @@ var knownDomainTables = map[string]string{
 	"model_aliases":   "internal/core/gateway",
 	"llm_usage_logs":  "internal/core/gateway",
 
-	// Core: channels
-	"im_channels": "internal/core/channels",
+	// Module: channels
+	"im_channels": "internal/modules/channels",
 }
 
 // crossTableReadAllowlist is a strict shrink-only allowlist of legitimate cross-package SQL

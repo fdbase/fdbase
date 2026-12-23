@@ -6,8 +6,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/realchendahuang/fdbase/server/internal/core/conversations"
-	"github.com/realchendahuang/fdbase/server/internal/core/tables"
+	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
+	"github.com/realchendahuang/fdbase/server/internal/modules/tables"
 )
 
 // SpaceSlugResolver resolves the canonical space slug for a tool invocation.

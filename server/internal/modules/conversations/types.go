@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"time"
+
+	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 )
 
 // DefaultInternalAgentID is the deterministic UUID used for the built-in FDBase
@@ -25,7 +27,7 @@ var (
 	ErrAdmissionDenied    = errors.New("conversations: memory admission denied")
 	ErrRunnerUnavailable  = errors.New("conversations: runner unavailable")
 	ErrLocalOnlyViolation = errors.New("conversations: local_only space policy violation")
-	ErrHITLTimeout        = errors.New("conversations: hitl permission request timed out")
+	ErrHITLTimeout        = drivers.ErrHITLTimeout
 	ErrLeaseStale         = errors.New("conversations: run lease epoch is stale")
 )
 
@@ -509,37 +511,22 @@ type RunRequest struct {
 }
 
 // RunEventType enumerates incremental events emitted by a Runner.
-type RunEventType string
+type RunEventType = drivers.RunEventType
 
 const (
-	RunEventThinkingDelta RunEventType = EventThinkingDelta
-	RunEventTextDelta     RunEventType = EventTextDelta
-	RunEventToolStart     RunEventType = EventToolStart
-	RunEventToolUpdate    RunEventType = EventToolUpdate
-	RunEventToolEnd       RunEventType = EventToolEnd
-	RunEventStatus        RunEventType = EventStatus
+	RunEventThinkingDelta = drivers.RunEventThinkingDelta
+	RunEventTextDelta     = drivers.RunEventTextDelta
+	RunEventToolStart     = drivers.RunEventToolStart
+	RunEventToolUpdate    = drivers.RunEventToolUpdate
+	RunEventToolEnd       = drivers.RunEventToolEnd
+	RunEventStatus        = drivers.RunEventStatus
 )
 
 // RunEvent is an incremental update emitted by Runner while executing a run.
-type RunEvent struct {
-	Type       RunEventType    `json:"type"`
-	Delta      string          `json:"delta,omitempty"`
-	ToolCallID string          `json:"tool_call_id,omitempty"`
-	ToolName   string          `json:"tool_name,omitempty"`
-	Payload    json.RawMessage `json:"payload,omitempty"`
-}
+type RunEvent = drivers.RunEvent
 
 // RunResult is the terminal output returned by Runner.Run upon completion.
-type RunResult struct {
-	ContentMD       string          `json:"content_md"`
-	ContentJSON     json.RawMessage `json:"content_json,omitempty"`
-	ToolMeta        json.RawMessage `json:"tool_meta,omitempty"`
-	Citations       json.RawMessage `json:"citations,omitempty"`
-	TokenUsage      json.RawMessage `json:"token_usage,omitempty"`
-	SessionDir      string          `json:"session_dir,omitempty"`
-	SummaryText     string          `json:"summary_text,omitempty"`
-	ContextManifest json.RawMessage `json:"context_manifest,omitempty"`
-}
+type RunResult = drivers.RunResult
 
 // Runner abstracts the underlying agent execution engine (e.g. harness.Manager + RunTokenManager).
 // Implementations MUST honor ctx cancellation promptly so AbortConversation and KillSwitchAll

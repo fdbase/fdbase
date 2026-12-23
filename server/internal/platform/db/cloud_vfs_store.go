@@ -1,4 +1,4 @@
-package kb
+package db
 
 import (
 	"context"
@@ -11,6 +11,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+// ErrCloudFileNotFound is returned when a cloud-synchronized file record cannot be located.
+var ErrCloudFileNotFound = errors.New("db: cloud file not found")
 
 // CloudFileRow represents a cloud-synchronized file record managed in space_files.
 type CloudFileRow struct {
@@ -71,8 +74,8 @@ type CloudStorageEntry struct {
 	ModifiedAt  time.Time
 }
 
-// CloudFileWriter is the clean VFS boundary owned by core/kb so external storage modules
-// (such as mod-cloud-assets) never issue direct SQL against space_files or space_file_versions.
+// CloudFileWriter is the clean platform/db boundary so external storage modules
+// (such as mod-cloud-assets) never import sibling VFS modules or issue direct SQL against space_files.
 type CloudFileWriter interface {
 	MarkLocalModified(ctx context.Context, fileID, newSHA256 string, newSizeBytes int64) (bool, error)
 	LookupByExternalTx(ctx context.Context, tx pgx.Tx, storeID, externalID string) (CloudFileRow, bool, error)
@@ -90,12 +93,12 @@ type CloudFileWriter interface {
 	StatCloudEntry(ctx context.Context, externalID string) (*CloudStorageEntry, error)
 }
 
-// PGCloudFileWriter is the PostgreSQL 17 implementation of CloudFileWriter owned by core/kb.
+// PGCloudFileWriter is the PostgreSQL 17 implementation of CloudFileWriter.
 type PGCloudFileWriter struct {
 	pool *pgxpool.Pool
 }
 
-// NewPGCloudFileWriter constructs a core/kb-owned CloudFileWriter backed by pool.
+// NewPGCloudFileWriter constructs a CloudFileWriter backed by pool.
 func NewPGCloudFileWriter(pool *pgxpool.Pool) *PGCloudFileWriter {
 	return &PGCloudFileWriter{pool: pool}
 }
@@ -119,7 +122,7 @@ func (w *PGCloudFileWriter) MarkLocalModified(ctx context.Context, fileID, newSH
 		WHERE id = $1::uuid AND deleted_at IS NULL
 	`, fileID, shaParam, newSizeBytes)
 	if err != nil {
-		return false, fmt.Errorf("kb: mark local modified: %w", err)
+		return false, fmt.Errorf("db: mark local modified: %w", err)
 	}
 	return tag.RowsAffected() > 0, nil
 }
@@ -262,7 +265,7 @@ func (w *PGCloudFileWriter) AppendCloudFileVersionTx(ctx context.Context, tx pgx
 		FROM space_file_versions
 		WHERE file_id = $1::uuid
 	`, fileID).Scan(&nextVer); err != nil {
-		return fmt.Errorf("kb: next file version: %w", err)
+		return fmt.Errorf("db: next file version: %w", err)
 	}
 	var shaParam, revParam any
 	if strings.TrimSpace(sha) != "" {
@@ -275,7 +278,7 @@ func (w *PGCloudFileWriter) AppendCloudFileVersionTx(ctx context.Context, tx pgx
 		INSERT INTO space_file_versions (file_id, version_no, sha256, external_rev, size_bytes, note)
 		VALUES ($1::uuid, $2, $3, $4, $5, $6)
 	`, fileID, nextVer, shaParam, revParam, sizeBytes, note); err != nil {
-		return fmt.Errorf("kb: insert file version: %w", err)
+		return fmt.Errorf("db: insert file version: %w", err)
 	}
 	return nil
 }
@@ -359,7 +362,7 @@ func (w *PGCloudFileWriter) ListCloudEntries(ctx context.Context, prefix string,
 
 func (w *PGCloudFileWriter) StatCloudEntry(ctx context.Context, externalID string) (*CloudStorageEntry, error) {
 	if w == nil || w.pool == nil {
-		return nil, ErrFileNotFound
+		return nil, ErrCloudFileNotFound
 	}
 	var e CloudStorageEntry
 	err := w.pool.QueryRow(ctx, `
@@ -372,7 +375,7 @@ func (w *PGCloudFileWriter) StatCloudEntry(ctx context.Context, externalID strin
 	`, externalID).Scan(&e.ExternalID, &e.ExternalRev, &e.RelPath, &e.SizeBytes, &e.SHA256, &e.MimeType, &e.ModifiedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, ErrFileNotFound
+			return nil, ErrCloudFileNotFound
 		}
 		return nil, err
 	}

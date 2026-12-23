@@ -24,12 +24,12 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/config"
 	"github.com/realchendahuang/fdbase/server/internal/core/approvals"
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
-	"github.com/realchendahuang/fdbase/server/internal/core/channels"
-	"github.com/realchendahuang/fdbase/server/internal/core/conversations"
+	"github.com/realchendahuang/fdbase/server/internal/modules/channels"
+	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
 	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
-	"github.com/realchendahuang/fdbase/server/internal/core/kb"
+	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
 	coreops "github.com/realchendahuang/fdbase/server/internal/core/ops"
-	"github.com/realchendahuang/fdbase/server/internal/core/tables"
+	"github.com/realchendahuang/fdbase/server/internal/modules/tables"
 	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
 	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
 	"github.com/realchendahuang/fdbase/server/internal/modules/agentrooms"
@@ -50,12 +50,21 @@ import (
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
 
-// CapRouteRegistrar is the Cordis capability token through which activated built-in modules
-// publish their HTTP route adapters to buildControlPlaneRouter. Modules disabled in Profile/Patch
-// never activate and never provide this capability, so their HTTP routes return 404.
+// Typed Cordis capability tokens decoupling built-in first-party plugins from centralized bootstrap fields.
+// Modules disabled in Profile/Patch never activate and never provide these tokens (HTTP routes return 404).
 var (
-	CapRouteRegistrar   = extruntime.NewToken[httpx.RouteRegistrar]("fdb.http.route_registrar", "v2")
-	capWorkflowsService = extruntime.NewToken[*workflows.Service]("fdb.svc.workflows", "v2")
+	CapRouteRegistrar     = extruntime.NewToken[httpx.RouteRegistrar]("fdb.http.route_registrar", "v2")
+	CapChunkIndex         = extruntime.NewToken[platformdb.ChunkIndexStore]("fdb.svc.chunk_index", "v2")
+	CapRefineryService    = extruntime.NewToken[*kb.RefineryService]("fdb.svc.refinery", "v2")
+	CapAgentRoomsService  = extruntime.NewToken[*agentrooms.Service]("fdb.svc.agentrooms", "v2")
+	CapWorkflowsService   = extruntime.NewToken[*workflows.Service]("fdb.svc.workflows", "v2")
+	CapProjectsService    = extruntime.NewToken[*projects.Service]("fdb.svc.projects", "v2")
+	CapGitKBService       = extruntime.NewToken[*gitkb.Service]("fdb.svc.gitkb", "v2")
+	CapMeetingsService    = extruntime.NewToken[*meetings.Service]("fdb.svc.meetings", "v2")
+	CapMeetingsASRClient  = extruntime.NewToken[meetings.ASRClient]("fdb.svc.meetings_asr", "v2")
+	CapCollabService      = extruntime.NewToken[*collab.Service]("fdb.svc.collab", "v2")
+	CapCloudAssetsService = extruntime.NewToken[*cloudassets.Service]("fdb.svc.cloudassets", "v2")
+	CapDevStudioService   = extruntime.NewToken[*devstudio.Service]("fdb.svc.devstudio", "v2")
 )
 
 type builtinPlugin struct {
@@ -121,19 +130,8 @@ type builtinBootstrapState struct {
 	devLogHub      *devstudio.LogHub
 	aiDeps         *AIWiringDeps
 	toolRegistry   *compose.CompositeToolRegistry
-	chunkIndex     platformdb.ChunkIndexStore
 	ragEnabled     bool
-
-	// Populated only when the corresponding module plugin activates in cordisContainer.
-	agentRoomsSvc  *agentrooms.Service
-	wfSvc          *workflows.Service
-	projectsSvc    *projects.Service
-	gitKBSvc       *gitkb.Service
-	meetingsSvc    *meetings.Service
-	asrClient      meetings.ASRClient
-	collabSvc      *collab.Service
-	cloudAssetsSvc *cloudassets.Service
-	devStudioSvc   *devstudio.Service
+	refineryActive bool
 }
 
 // activateCoreCapabilities binds core microkernel search providers, resource resolvers,
@@ -164,7 +162,8 @@ func activateCoreCapabilities(st *builtinBootstrapState) {
 		Approvals:     st.approvalSvc,
 		Conversations: st.convSvc,
 		CheckProjectIDAccess: func(ctx context.Context, projectID string) error {
-			return providers.CheckProjectIDAccess(ctx, st.authSvc, st.projectsSvc, projectID, false)
+			projSvc, _ := extruntime.LookupOne(st.container, CapProjectsService)
+			return providers.CheckProjectIDAccess(ctx, st.authSvc, projSvc, projectID, false)
 		},
 	})
 
@@ -279,12 +278,9 @@ func activateRAGPluginIfEnabled(ctx context.Context, st *builtinBootstrapState) 
 			s.MountRoute("/api/v1/ext/routes/"+ragpgvector.ModuleSlug, pluginStatusHandler(ragpgvector.ModuleSlug))
 
 			chunkStore := mod.Store()
-			st.chunkIndex = chunkStore
+			extruntime.Provide(s, CapChunkIndex, platformdb.ChunkIndexStore(chunkStore))
 			if st.kbVFS != nil {
 				st.kbVFS.SetChunkIndex(chunkStore)
-			}
-			if st.kbRefinery != nil {
-				st.kbRefinery.SetChunkIndex(chunkStore)
 			}
 			if st.kbSearch != nil {
 				st.kbSearch.SetChunkIndex(chunkStore)
@@ -296,12 +292,8 @@ func activateRAGPluginIfEnabled(ctx context.Context, st *builtinBootstrapState) 
 				pgStore.SetChunkIndex(chunkStore)
 			}
 			s.Defer(func(context.Context) error {
-				st.chunkIndex = nil
 				if st.kbVFS != nil {
 					st.kbVFS.SetChunkIndex(nil)
-				}
-				if st.kbRefinery != nil {
-					st.kbRefinery.SetChunkIndex(nil)
 				}
 				if st.kbSearch != nil {
 					st.kbSearch.SetChunkIndex(nil)
@@ -321,6 +313,34 @@ func activateRAGPluginIfEnabled(ctx context.Context, st *builtinBootstrapState) 
 		return err
 	}
 	return st.container.ActivatePlugin(ctx, ragpgvector.ModuleSlug)
+}
+
+// activateRefineryPluginIfEnabled registers the optional first-party document refinery plugin
+// ("ext-refinery") in Cordis and activates it only when refineryActive is true (disabled in minimal profile).
+func activateRefineryPluginIfEnabled(ctx context.Context, st *builtinBootstrapState) error {
+	if st == nil || st.container == nil || st.kbRefinery == nil || !st.refineryActive {
+		return nil
+	}
+	refinerySvc := st.kbRefinery
+	refPlugin := builtinPlugin{
+		manifest: builtinPluginManifest("ext-refinery", "Document Refinery", "文档精炼解析", []string{"cap.refinery"}),
+		apply: func(s *extruntime.Scope) error {
+			extruntime.Provide(s, CapRefineryService, refinerySvc)
+			extruntime.Inject(s, CapChunkIndex, func(child *extruntime.Scope, ci platformdb.ChunkIndexStore) error {
+				refinerySvc.SetChunkIndex(ci)
+				child.Defer(func(context.Context) error {
+					refinerySvc.SetChunkIndex(nil)
+					return nil
+				})
+				return nil
+			})
+			return nil
+		},
+	}
+	if err := st.container.Register(refPlugin); err != nil {
+		return err
+	}
+	return st.container.ActivatePlugin(ctx, "ext-refinery")
 }
 
 // registerAndBootBuiltinModules registers all 8 optional built-in modules as Cordis Plugins
@@ -382,14 +402,17 @@ func registerAndBootBuiltinModules(ctx context.Context, st *builtinBootstrapStat
 				if err := bindModuleLifecycle(s, mod); err != nil {
 					return err
 				}
-				st.agentRoomsSvc = mod.Service()
-				if st.chunkIndex != nil {
-					st.agentRoomsSvc.SetChunkIndex(st.chunkIndex)
-				}
+				svc := mod.Service()
+				extruntime.Inject(s, CapChunkIndex, func(child *extruntime.Scope, ci platformdb.ChunkIndexStore) error {
+					svc.SetChunkIndex(ci)
+					child.Defer(func(context.Context) error { svc.SetChunkIndex(nil); return nil })
+					return nil
+				})
+				extruntime.Provide(s, CapAgentRoomsService, svc)
 				extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(&apiagentrooms.Handler{
 					Auth:          st.authSvc,
 					Store:         st.store,
-					AgentRooms:    st.agentRoomsSvc,
+					AgentRooms:    svc,
 					Conversations: st.convSvc,
 				}))
 				return nil
@@ -400,11 +423,12 @@ func registerAndBootBuiltinModules(ctx context.Context, st *builtinBootstrapStat
 		builtinPlugin{
 			manifest: builtinPluginManifest(workflows.ModuleSlug, "Workflows", "自动化工作流", []string{"cap.workflows"}),
 			apply: func(s *extruntime.Scope) error {
+				arSvc, _ := extruntime.LookupOne(st.container, CapAgentRoomsService)
 				wfExecutor := BuildHardenedWorkflowExecutor(HardenedWorkflowExecutorDeps{
 					Approvals:     st.approvalSvc,
 					Tables:        st.tablesStore,
 					Conversations: st.convSvc,
-					AgentRooms:    st.agentRoomsSvc,
+					AgentRooms:    arSvc,
 					KBSearch:      st.kbSearch,
 					EventBus:      st.eventBus,
 					Channels:      st.channelsSvc,
@@ -417,10 +441,11 @@ func registerAndBootBuiltinModules(ctx context.Context, st *builtinBootstrapStat
 				}
 				svc := mod.Service()
 				svc.SetVault(st.vault)
-				if st.chunkIndex != nil {
-					svc.SetChunkIndex(st.chunkIndex)
-				}
-				st.wfSvc = svc
+				extruntime.Inject(s, CapChunkIndex, func(child *extruntime.Scope, ci platformdb.ChunkIndexStore) error {
+					svc.SetChunkIndex(ci)
+					child.Defer(func(context.Context) error { svc.SetChunkIndex(nil); return nil })
+					return nil
+				})
 
 				registerDashboardCollectorInScope(s, st.dualLedgerSvc, st.approvalSvc, svc)
 
@@ -465,13 +490,18 @@ func registerAndBootBuiltinModules(ctx context.Context, st *builtinBootstrapStat
 						},
 					})
 				}
-				extruntime.Provide(s, capWorkflowsService, svc)
-				extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(&apiworkflows.Handler{
+				extruntime.Provide(s, CapWorkflowsService, svc)
+				wfHandler := &apiworkflows.Handler{
 					Auth:      st.authSvc,
 					Store:     st.store,
 					Workflows: svc,
-					DevStudio: st.devStudioSvc,
-				}))
+				}
+				extruntime.Inject(s, CapDevStudioService, func(child *extruntime.Scope, ds *devstudio.Service) error {
+					wfHandler.DevStudio = ds
+					child.Defer(func(context.Context) error { wfHandler.DevStudio = nil; return nil })
+					return nil
+				})
+				extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(wfHandler))
 				return nil
 			},
 		},
@@ -486,10 +516,12 @@ func registerAndBootBuiltinModules(ctx context.Context, st *builtinBootstrapStat
 					return err
 				}
 				svc := mod.Service()
-				if st.chunkIndex != nil {
-					svc.SetChunkIndex(st.chunkIndex)
-				}
-				st.projectsSvc = svc
+				extruntime.Inject(s, CapChunkIndex, func(child *extruntime.Scope, ci platformdb.ChunkIndexStore) error {
+					svc.SetChunkIndex(ci)
+					child.Defer(func(context.Context) error { svc.SetChunkIndex(nil); return nil })
+					return nil
+				})
+				extruntime.Provide(s, CapProjectsService, svc)
 
 				s.RegisterSearchProvider(&providers.ProjectsSearchProvider{Auth: st.authSvc, Projects: svc}, extruntime.WithSearchKinds("projects"), extruntime.WithSearchPriority(78))
 				s.RegisterResolver([]string{"projects", "ext:projects"}, &providers.ProjectsResolver{Store: st.store, Auth: st.authSvc, Projects: svc})
@@ -533,10 +565,12 @@ func registerAndBootBuiltinModules(ctx context.Context, st *builtinBootstrapStat
 					return err
 				}
 				svc := mod.Service()
-				if st.chunkIndex != nil {
-					svc.SetChunkIndex(st.chunkIndex)
-				}
-				st.gitKBSvc = svc
+				extruntime.Inject(s, CapChunkIndex, func(child *extruntime.Scope, ci platformdb.ChunkIndexStore) error {
+					svc.SetChunkIndex(ci)
+					child.Defer(func(context.Context) error { svc.SetChunkIndex(nil); return nil })
+					return nil
+				})
+				extruntime.Provide(s, CapGitKBService, svc)
 
 				if st.toolRegistry != nil {
 					st.toolRegistry.RegisterInScope(s, &toolproviders.GitProvider{
@@ -576,7 +610,7 @@ func registerAndBootBuiltinModules(ctx context.Context, st *builtinBootstrapStat
 					if err != nil {
 						return fmt.Errorf("init meetings ASR client: %w", err)
 					}
-					st.asrClient = asrClient
+					extruntime.Provide(s, CapMeetingsASRClient, meetings.ASRClient(asrClient))
 					meetingOpts = append(meetingOpts, meetings.WithASRClient(asrClient))
 				}
 				mod := meetings.NewModule(st.dbMgr.Pooled(), st.eventBus, meetingOpts...)
@@ -585,10 +619,12 @@ func registerAndBootBuiltinModules(ctx context.Context, st *builtinBootstrapStat
 					return err
 				}
 				svc := mod.Service()
-				if st.chunkIndex != nil {
-					svc.SetChunkIndex(st.chunkIndex)
-				}
-				st.meetingsSvc = svc
+				extruntime.Inject(s, CapChunkIndex, func(child *extruntime.Scope, ci platformdb.ChunkIndexStore) error {
+					svc.SetChunkIndex(ci)
+					child.Defer(func(context.Context) error { svc.SetChunkIndex(nil); return nil })
+					return nil
+				})
+				extruntime.Provide(s, CapMeetingsService, svc)
 
 				registerDashboardCollectorInScope(s, st.dualLedgerSvc, st.approvalSvc, svc)
 
@@ -611,14 +647,19 @@ func registerAndBootBuiltinModules(ctx context.Context, st *builtinBootstrapStat
 						slog.Info("purged expired raw meetings", "purged", res.PurgedCount, "audio_deleted", res.AudioFilesDeleted)
 					}
 				})
-				extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(&apimeetings.Handler{
+				meetingsHandler := &apimeetings.Handler{
 					Auth:     st.authSvc,
 					Store:    st.store,
 					Meetings: svc,
 					KBVFS:    st.kbVFS,
 					Tables:   st.tablesStore,
-					Projects: st.projectsSvc,
-				}))
+				}
+				extruntime.Inject(s, CapProjectsService, func(child *extruntime.Scope, ps *projects.Service) error {
+					meetingsHandler.Projects = ps
+					child.Defer(func(context.Context) error { meetingsHandler.Projects = nil; return nil })
+					return nil
+				})
+				extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(meetingsHandler))
 				return nil
 			},
 		},
@@ -633,12 +674,13 @@ func registerAndBootBuiltinModules(ctx context.Context, st *builtinBootstrapStat
 					return err
 				}
 				svc := mod.Service()
-				st.collabSvc = svc
+				extruntime.Provide(s, CapCollabService, svc)
 
 				s.RegisterSearchProvider(&providers.CollabCommentsSearchProvider{
 					Collab: svc,
 					CheckURIProjectAccess: func(cCtx context.Context, rawURI string, write bool) error {
-						return providers.CheckCollabURIProjectAccess(cCtx, st.authSvc, st.projectsSvc, rawURI, write)
+						projSvc, _ := extruntime.LookupOne(st.container, CapProjectsService)
+						return providers.CheckCollabURIProjectAccess(cCtx, st.authSvc, projSvc, rawURI, write)
 					},
 				}, extruntime.WithSearchKinds("comments"), extruntime.WithSearchPriority(50))
 				if st.toolRegistry != nil {
@@ -655,17 +697,22 @@ func registerAndBootBuiltinModules(ctx context.Context, st *builtinBootstrapStat
 					Conversations: st.convSvc,
 					Approvals:     st.approvalSvc,
 					CheckURIProjectAccess: func(cCtx context.Context, rawURI string, write bool) error {
-						return apiprojects.CheckCollabURIProjectAccess(cCtx, st.authSvc, st.projectsSvc, rawURI, write)
+						projSvc, _ := extruntime.LookupOne(st.container, CapProjectsService)
+						return apiprojects.CheckCollabURIProjectAccess(cCtx, st.authSvc, projSvc, rawURI, write)
 					},
 					ResolveURITitle: func(rCtx context.Context, parsed extsdk.ResourceURI) string {
-						if (parsed.Provider == "projects" || parsed.Provider == "ext:projects") && parsed.Kind == "project" && st.projectsSvc != nil {
-							if proj, err := st.projectsSvc.GetProject(rCtx, parsed.ResourceID); err == nil {
-								return proj.Name
+						if parsed.Provider == "projects" || parsed.Provider == "ext:projects" {
+							if projSvc, ok := extruntime.LookupOne(st.container, CapProjectsService); ok && projSvc != nil && parsed.Kind == "project" {
+								if proj, err := projSvc.GetProject(rCtx, parsed.ResourceID); err == nil {
+									return proj.Name
+								}
 							}
 						}
-						if (parsed.Provider == "meetings" || parsed.Provider == "ext:meetings") && parsed.Kind == "meeting" && st.meetingsSvc != nil {
-							if m, err := st.meetingsSvc.GetMeeting(rCtx, parsed.ResourceID); err == nil {
-								return m.Title
+						if parsed.Provider == "meetings" || parsed.Provider == "ext:meetings" {
+							if mtgSvc, ok := extruntime.LookupOne(st.container, CapMeetingsService); ok && mtgSvc != nil && parsed.Kind == "meeting" {
+								if m, err := mtgSvc.GetMeeting(rCtx, parsed.ResourceID); err == nil {
+									return m.Title
+								}
 							}
 						}
 						return ""
@@ -709,7 +756,7 @@ func registerAndBootBuiltinModules(ctx context.Context, st *builtinBootstrapStat
 					return err
 				}
 				svc := mod.Service()
-				st.cloudAssetsSvc = svc
+				extruntime.Provide(s, CapCloudAssetsService, svc)
 				if st.kbVFS != nil {
 					vfsSvc := st.kbVFS
 					vfsSvc.SetCloudAssetFetcher(svc)
@@ -747,7 +794,7 @@ func registerAndBootBuiltinModules(ctx context.Context, st *builtinBootstrapStat
 					return err
 				}
 				svc := mod.Service()
-				st.devStudioSvc = svc
+				extruntime.Provide(s, CapDevStudioService, svc)
 
 				s.RegisterSearchProvider(&providers.DevStudioSearchProvider{DevStudio: svc}, extruntime.WithSearchKinds("apps", "skills", "mcp_servers"), extruntime.WithSearchPriority(55))
 				s.RegisterResolver([]string{"devstudio", "apps"}, &providers.DevStudioResolver{Store: st.store, DevStudio: svc})
@@ -775,7 +822,7 @@ func registerAndBootBuiltinModules(ctx context.Context, st *builtinBootstrapStat
 					Tables:    st.tablesStore,
 					KBVFS:     st.kbVFS,
 				}
-				extruntime.Inject(s, capWorkflowsService, func(child *extruntime.Scope, wf *workflows.Service) error {
+				extruntime.Inject(s, CapWorkflowsService, func(child *extruntime.Scope, wf *workflows.Service) error {
 					devHandler.Workflows = wf
 					child.Defer(func(context.Context) error {
 						devHandler.Workflows = nil

@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	"github.com/realchendahuang/fdbase/server/internal/compose"
-	"github.com/realchendahuang/fdbase/server/internal/core/conversations"
+	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
 )
 
 // ConversationsProvider exposes native conversation browsing and recent-message recall tools

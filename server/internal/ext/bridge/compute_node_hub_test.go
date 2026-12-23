@@ -13,7 +13,7 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/realchendahuang/fdbase/server/internal/core/conversations"
+	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 )
 
 func startTestComputeNodeServer(t *testing.T, hub *ComputeNodeWSHub, auth ComputeNodeAuthVerifier) *httptest.Server {
@@ -80,9 +80,9 @@ func readNodeFrame(t *testing.T, conn *websocket.Conn) NodeRPCFrame {
 }
 
 func TestComputeNodeWSHub_AuthAndRegisterCapabilities(t *testing.T) {
-	capSeen := make(chan conversations.OnlineComputeNode, 1)
+	capSeen := make(chan drivers.OnlineComputeNode, 1)
 	hub := NewComputeNodeWSHub(
-		WithOnNodeCapabilities(func(_ context.Context, node conversations.OnlineComputeNode) {
+		WithOnNodeCapabilities(func(_ context.Context, node drivers.OnlineComputeNode) {
 			capSeen <- node
 		}),
 	)
@@ -116,10 +116,10 @@ func TestComputeNodeWSHub_AuthAndRegisterCapabilities(t *testing.T) {
 			Kind:            "desktop_local",
 			ProtocolVersion: "1.0",
 			MaxSlots:        4,
-			InstalledAgents: []conversations.RemoteInstalledAgent{
+			InstalledAgents: []drivers.RemoteInstalledAgent{
 				{ID: "opencode", DisplayName: "OpenCode", Available: true, AuthReady: true, Version: "1.2.0"},
 			},
-			LocalModels: []conversations.RemoteLocalModel{
+			LocalModels: []drivers.RemoteLocalModel{
 				{Engine: "ollama", Status: "online", Models: []string{"qwen2.5:14b"}},
 			},
 		},
@@ -260,25 +260,25 @@ func TestComputeNodeWSHub_DispatchStreamPermissionAndLocalLLMProxy(t *testing.T)
 	)
 	res, err := hub.DispatchRun(
 		context.Background(),
-		conversations.RemoteDispatchRequest{
+		drivers.RemoteDispatchRequest{
 			NodeSlug: "gpu-box",
 			RunID:    "run-ws-1",
 			Engine:   "opencode",
 			WorkDir:  "/workspace",
 			Prompt:   "hi",
 		},
-		func(ev conversations.RunEvent) {
-			if ev.Type == conversations.RunEventTextDelta {
+		func(ev drivers.RunEvent) {
+			if ev.Type == drivers.RunEventTextDelta {
 				mu.Lock()
 				deltas = append(deltas, ev.Delta)
 				mu.Unlock()
 			}
 		},
-		func(_ context.Context, req conversations.HITLPermissionRequest) (conversations.HITLPermissionDecision, error) {
+		func(_ context.Context, req drivers.HITLPermissionRequest) (drivers.HITLPermissionDecision, error) {
 			if req.ToolName != "write_file" {
-				return conversations.HITLPermissionDecision{Approved: false}, nil
+				return drivers.HITLPermissionDecision{Approved: false}, nil
 			}
-			return conversations.HITLPermissionDecision{ApprovalID: "appr-ws-1", Approved: true}, nil
+			return drivers.HITLPermissionDecision{ApprovalID: "appr-ws-1", Approved: true}, nil
 		},
 	)
 	if err != nil {
@@ -341,19 +341,14 @@ func TestComputeNodeWSHub_CancelAndStaleDraining(t *testing.T) {
 }
 
 func TestComputeNodeWSHub_ExternalRunEventObserver(t *testing.T) {
-	convHub := conversations.NewHub(conversations.DefaultReplayBufferBytes)
 	seen := make(chan ExternalRunEvent, 4)
+	mirrored := make(chan ExternalRunEvent, 4)
 
 	hub := NewComputeNodeWSHub(
 		WithOnExternalRunEvent(func(ev ExternalRunEvent) {
 			seen <- ev
 			if ev.ConversationID != "" {
-				convHub.Publish(ev.ConversationID, string(ev.Event.Type), map[string]any{
-					"run_id":       ev.RunID,
-					"delta":        ev.Event.Delta,
-					"tool_call_id": ev.Event.ToolCallID,
-					"tool_name":    ev.Event.ToolName,
-				})
+				mirrored <- ev
 			}
 		}),
 	)
@@ -367,9 +362,6 @@ func TestComputeNodeWSHub_ExternalRunEventObserver(t *testing.T) {
 	if !hub.IsNodeOnline("desk-m4-pro") {
 		t.Fatal("desk-m4-pro failed to come online")
 	}
-
-	_, sseCh, cancelSub := convHub.Subscribe("conv-live-watch", 0)
-	defer cancelSub()
 
 	// Emit run.event for an desktop_local run NOT present in nc.runs (not server-dispatched).
 	writeNodeJSON(t, conn, map[string]any{
@@ -417,7 +409,7 @@ func TestComputeNodeWSHub_ExternalRunEventObserver(t *testing.T) {
 		if ev.NodeSlug != "desk-m4-pro" || ev.RunID != "ext-run-77" || ev.ConversationID != "conv-live-watch" {
 			t.Fatalf("unexpected first external run event: %+v", ev)
 		}
-		if ev.Event.Type != conversations.RunEventTextDelta || ev.Event.Delta != "Streaming from MacBook" {
+		if ev.Event.Type != drivers.RunEventTextDelta || ev.Event.Delta != "Streaming from MacBook" {
 			t.Fatalf("unexpected parsed text_delta event: %+v", ev.Event)
 		}
 	case <-time.After(2 * time.Second):
@@ -426,7 +418,7 @@ func TestComputeNodeWSHub_ExternalRunEventObserver(t *testing.T) {
 
 	select {
 	case ev := <-seen:
-		if ev.ConversationID != "conv-live-watch" || ev.Event.Type != conversations.RunEventToolStart || ev.Event.ToolName != "edit_file" {
+		if ev.ConversationID != "conv-live-watch" || ev.Event.Type != drivers.RunEventToolStart || ev.Event.ToolName != "edit_file" {
 			t.Fatalf("unexpected second external run event: %+v", ev)
 		}
 	case <-time.After(2 * time.Second):
@@ -435,20 +427,20 @@ func TestComputeNodeWSHub_ExternalRunEventObserver(t *testing.T) {
 
 	select {
 	case ev := <-seen:
-		if ev.ConversationID != "conv-live-watch" || ev.Event.Type != conversations.RunEventToolEnd || ev.Event.ToolCallID != "tc-10" || ev.Event.ToolName != "bash_exec" {
+		if ev.ConversationID != "conv-live-watch" || ev.Event.Type != drivers.RunEventToolEnd || ev.Event.ToolCallID != "tc-10" || ev.Event.ToolName != "bash_exec" {
 			t.Fatalf("unexpected camelCase tool_result external run event: %+v", ev)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for third external run event")
 	}
 
-	// Verify mobile PWA SSE subscriber received the mirrored in-memory stream events.
+	// Verify observer mirrored the external run stream events for downstream SSE fan-out.
 	select {
-	case sseEv := <-sseCh:
-		if sseEv.Type != conversations.EventTextDelta || !strings.Contains(string(sseEv.Data), "Streaming from MacBook") {
-			t.Fatalf("unexpected SSE event 1: %+v", sseEv)
+	case mEv := <-mirrored:
+		if mEv.Event.Type != drivers.RunEventTextDelta || mEv.Event.Delta != "Streaming from MacBook" {
+			t.Fatalf("unexpected mirrored event 1: %+v", mEv)
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for mirrored SSE event 1")
+		t.Fatal("timed out waiting for mirrored event 1")
 	}
 }

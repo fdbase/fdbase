@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"github.com/realchendahuang/fdbase/server/internal/compose"
-	"github.com/realchendahuang/fdbase/server/internal/core/conversations"
-	"github.com/realchendahuang/fdbase/server/internal/core/tables"
+	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
+	"github.com/realchendahuang/fdbase/server/internal/modules/tables"
 )
 
 // TablesProvider exposes `table_list`, `table_query`, `table_aggregate`, and `table_propose_upsert`.

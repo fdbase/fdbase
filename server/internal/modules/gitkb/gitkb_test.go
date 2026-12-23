@@ -22,7 +22,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/realchendahuang/fdbase/server/internal/core/kb"
+	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
 	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
 	_ "github.com/realchendahuang/fdbase/server/internal/modules/ragpgvector"
 	platformcrypto "github.com/realchendahuang/fdbase/server/internal/platform/crypto"

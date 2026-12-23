@@ -18,7 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/realchendahuang/fdbase/server/internal/config"
-	"github.com/realchendahuang/fdbase/server/internal/core/kb"
+	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/internal/platform/memory"
 )
 
@@ -382,7 +382,7 @@ func (c *MetricsCollector) Render(ctx context.Context) string {
 	// 8. Disk usage ratio gauge.
 	diskRatio := 0.0
 	if c.dataDir != "" {
-		if wm, err := kb.CheckDiskWatermark(c.dataDir); err == nil {
+		if wm, err := drivers.CheckDiskWatermark(c.dataDir); err == nil {
 			diskRatio = wm.UsedPercent / 100.0
 			if diskRatio < 0 {
 				diskRatio = 0
