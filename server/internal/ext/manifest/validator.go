@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"fmt"
+	"reflect"
 	"sort"
 	"strings"
 
@@ -80,6 +81,67 @@ func matchesAppSchemaName(schemaName, slug string) bool {
 	return true
 }
 
+// invalidSecretSchemaType validates that an x-secret JSON Schema node uses type "string"
+// (or a nullable string type array like ["string", "null"]). Returns the offending type description
+// if invalid, or "" when valid/unspecified.
+func invalidSecretSchemaType(node map[string]any) string {
+	rawType, ok := node["type"]
+	if !ok || rawType == nil {
+		return ""
+	}
+	switch tv := rawType.(type) {
+	case string:
+		if tv != "" && tv != "string" {
+			return tv
+		}
+		return ""
+	case []any:
+		if len(tv) == 0 {
+			return "[]"
+		}
+		hasString := false
+		for _, item := range tv {
+			s, ok := item.(string)
+			if !ok {
+				return fmt.Sprint(tv)
+			}
+			if s == "string" {
+				hasString = true
+				continue
+			}
+			if s == "null" {
+				continue
+			}
+			return s
+		}
+		if !hasString {
+			return fmt.Sprint(tv)
+		}
+		return ""
+	case []string:
+		if len(tv) == 0 {
+			return "[]"
+		}
+		hasString := false
+		for _, s := range tv {
+			if s == "string" {
+				hasString = true
+				continue
+			}
+			if s == "null" {
+				continue
+			}
+			return s
+		}
+		if !hasString {
+			return fmt.Sprint(tv)
+		}
+		return ""
+	default:
+		return fmt.Sprint(rawType)
+	}
+}
+
 // findInvalidSecretFieldType walks a JSON Schema with zero allocations on the valid path,
 // constructing the dotted field path lazily only when an invalid non-string x-secret is found.
 func findInvalidSecretFieldType(node map[string]any) (badPath, badType string) {
@@ -93,8 +155,8 @@ func findInvalidSecretFieldType(node map[string]any) (badPath, badType string) {
 				continue
 			}
 			if isSecretNode(child) {
-				if typ, _ := child["type"].(string); typ != "" && typ != "string" {
-					return key, typ
+				if bad := invalidSecretSchemaType(child); bad != "" {
+					return key, bad
 				}
 			}
 			if subPath, typ := findInvalidSecretFieldType(child); typ != "" {
@@ -106,6 +168,11 @@ func findInvalidSecretFieldType(node map[string]any) (badPath, badType string) {
 		}
 	}
 	if items, ok := node["items"].(map[string]any); ok {
+		if isSecretNode(items) {
+			if bad := invalidSecretSchemaType(items); bad != "" {
+				return "[]", bad
+			}
+		}
 		if subPath, typ := findInvalidSecretFieldType(items); typ != "" {
 			if strings.HasPrefix(subPath, "[]") {
 				return "[]" + subPath, typ
@@ -140,7 +207,7 @@ func ExtractSecretFields(configSchema map[string]any) []SecretField {
 	if len(out) <= 1 {
 		return out
 	}
-	sort.Slice(out, func(i, j int) bool {
+	sort.SliceStable(out, func(i, j int) bool {
 		return out[i].Path < out[j].Path
 	})
 	// Deduplicate by Path (last write wins among combinators, deterministic order).
@@ -185,11 +252,21 @@ func walkSchemaSlice(prefix string, node map[string]any, out *[]SecretField) {
 		}
 	}
 
-	// Inspect array item schemas (e.g., accounts[].api_key).
+	// Inspect array item schemas (e.g., accounts[].api_key or api_keys[]).
 	if items, ok := node["items"].(map[string]any); ok {
 		itemPrefix := "[]"
 		if prefix != "" {
 			itemPrefix = prefix + "[]"
+		}
+		if isSecretNode(items) {
+			typ, _ := items["type"].(string)
+			title, _ := items["title"].(string)
+			*out = append(*out, SecretField{
+				Path:  itemPrefix,
+				Key:   "[]",
+				Type:  typ,
+				Title: title,
+			})
 		}
 		walkSchemaSlice(itemPrefix, items, out)
 	}
@@ -232,6 +309,9 @@ func collectSecretPaths(prefix string, node map[string]any, secretSet map[string
 		itemPrefix := "[]"
 		if prefix != "" {
 			itemPrefix = prefix + "[]"
+		}
+		if isSecretNode(items) {
+			secretSet[itemPrefix] = struct{}{}
 		}
 		collectSecretPaths(itemPrefix, items, secretSet)
 	}
@@ -284,26 +364,75 @@ func redactMap(prefix string, src map[string]any, secretSet map[string]struct{})
 				continue
 			}
 		}
-		switch typed := v.(type) {
-		case map[string]any:
-			dst[k] = redactMap(p, typed, secretSet)
-		case []any:
-			arr := make([]any, len(typed))
-			elemPrefix := ""
-			if hasSecrets {
-				elemPrefix = p + "[]"
-			}
-			for i, elem := range typed {
-				if m, ok := elem.(map[string]any); ok {
-					arr[i] = redactMap(elemPrefix, m, secretSet)
-				} else {
-					arr[i] = elem
-				}
-			}
-			dst[k] = arr
-		default:
-			dst[k] = v
-		}
+		dst[k] = redactValue(p, v, secretSet)
 	}
 	return dst
+}
+
+func redactValue(path string, v any, secretSet map[string]struct{}) any {
+	hasSecrets := len(secretSet) > 0
+	if hasSecrets {
+		if _, isSec := secretSet[path]; isSec {
+			return "[REDACTED]"
+		}
+	}
+	switch typed := v.(type) {
+	case map[string]any:
+		return redactMap(path, typed, secretSet)
+	case []any:
+		arr := make([]any, len(typed))
+		elemPath := ""
+		if hasSecrets {
+			elemPath = path + "[]"
+		}
+		for i, elem := range typed {
+			arr[i] = redactValue(elemPath, elem, secretSet)
+		}
+		return arr
+	case []string:
+		arr := make([]string, len(typed))
+		elemPath := ""
+		if hasSecrets {
+			elemPath = path + "[]"
+		}
+		_, elemIsSec := secretSet[elemPath]
+		if hasSecrets && elemIsSec {
+			for i := range arr {
+				arr[i] = "[REDACTED]"
+			}
+		} else {
+			copy(arr, typed)
+		}
+		return arr
+	case []map[string]any:
+		arr := make([]map[string]any, len(typed))
+		elemPath := ""
+		if hasSecrets {
+			elemPath = path + "[]"
+		}
+		for i, elem := range typed {
+			if elem == nil {
+				continue
+			}
+			arr[i] = redactMap(elemPath, elem, secretSet)
+		}
+		return arr
+	default:
+		if v == nil {
+			return nil
+		}
+		rv := reflect.ValueOf(v)
+		if rv.Kind() == reflect.Slice {
+			elemPath := ""
+			if hasSecrets {
+				elemPath = path + "[]"
+			}
+			arr := make([]any, rv.Len())
+			for i := 0; i < rv.Len(); i++ {
+				arr[i] = redactValue(elemPath, rv.Index(i).Interface(), secretSet)
+			}
+			return arr
+		}
+		return v
+	}
 }

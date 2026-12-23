@@ -383,15 +383,18 @@ func recordUsageDetached(reqCtx context.Context, backend ProxyBackend, logger *s
 	}
 }
 
+const maxSSEUsageLineBytes = 1 << 20 // 1 MiB cap prevents OOM on newline-free SSE streams
+
 // usageTracker side-channel parses OpenAI, Responses, Anthropic, and Gemini SSE or JSON payloads
 // for 6-dimensional token usage without buffering or delaying response chunks.
 type usageTracker struct {
 	protocol string
 	isSSE    bool
 
-	lineBuf      bytes.Buffer
-	jsonBuf      bytes.Buffer
-	currentEvent string
+	lineBuf       bytes.Buffer
+	lineTruncated bool
+	jsonBuf       bytes.Buffer
+	currentEvent  string
 
 	metrics        UsageMetrics
 	anthroSawStart bool
@@ -418,38 +421,52 @@ func (u *usageTracker) Write(p []byte) {
 		return
 	}
 
-	if u.lineBuf.Len() == 0 {
-		for len(p) > 0 {
-			idx := bytes.IndexByte(p, '\n')
+	for len(p) > 0 {
+		idx := bytes.IndexByte(p, '\n')
+		if u.lineTruncated {
 			if idx < 0 {
-				u.lineBuf.Write(p)
 				return
 			}
-			line := p[:idx]
-			if len(line) > 0 && line[len(line)-1] == '\r' {
-				line = line[:len(line)-1]
-			}
-			u.processSSELineBytes(line)
+			u.lineTruncated = false
 			p = p[idx+1:]
+			continue
 		}
-		return
-	}
-
-	u.lineBuf.Write(p)
-	for {
-		data := u.lineBuf.Bytes()
-		idx := bytes.IndexByte(data, '\n')
 		if idx < 0 {
-			break
+			if u.lineBuf.Len()+len(p) > maxSSEUsageLineBytes {
+				u.lineBuf.Reset()
+				u.lineTruncated = true
+				return
+			}
+			u.lineBuf.Write(p)
+			return
 		}
-		line := bytes.TrimRight(data[:idx], "\r")
-		u.processSSELineBytes(line)
-		u.lineBuf.Next(idx + 1)
+		seg := p[:idx]
+		if u.lineBuf.Len() == 0 {
+			if len(seg) <= maxSSEUsageLineBytes {
+				if len(seg) > 0 && seg[len(seg)-1] == '\r' {
+					seg = seg[:len(seg)-1]
+				}
+				u.processSSELineBytes(seg)
+			}
+		} else {
+			if u.lineBuf.Len()+len(seg) <= maxSSEUsageLineBytes {
+				u.lineBuf.Write(seg)
+				line := bytes.TrimRight(u.lineBuf.Bytes(), "\r")
+				u.processSSELineBytes(line)
+			}
+			u.lineBuf.Reset()
+		}
+		p = p[idx+1:]
 	}
 }
 
 func (u *usageTracker) Finish() {
 	if u.isSSE {
+		if u.lineTruncated {
+			u.lineBuf.Reset()
+			u.lineTruncated = false
+			return
+		}
 		if u.lineBuf.Len() > 0 {
 			line := bytes.TrimRight(u.lineBuf.Bytes(), "\r\n")
 			u.processSSELineBytes(line)
@@ -474,39 +491,232 @@ var (
 	jsonKeyDeltaToolCalls = []byte(`"tool_calls"`)
 )
 
-// scanSimpleJSONStringLen finds the single JSON string value immediately following keyToken inside raw
-// and returns its exact unescaped byte length without allocating. Returns (0, false) if keyToken is
-// absent, the value contains escapes/control chars, or multiple occurrences exist so callers fall back
-// to json.Unmarshal.
-func scanSimpleJSONStringLen(raw, keyToken []byte) (int, bool) {
-	idx := bytes.Index(raw, keyToken)
-	if idx < 0 {
+// scanOpenAIChoiceDeltaContentLen strictly walks top-level JSON structure to extract the exact
+// unescaped byte length of choices[*].delta.content without allocating. Any nesting spoofing,
+// sibling/unknown usage/reasoning/tool_calls fields, unicode escapes, or malformed JSON returns
+// (0, false) so callers fall back to json.Unmarshal.
+func scanOpenAIChoiceDeltaContentLen(raw []byte) (int, bool) {
+	i := skipJSONWS(raw, 0)
+	if i >= len(raw) || raw[i] != '{' {
 		return 0, false
 	}
-	i := idx + len(keyToken)
-	for i < len(raw) && (raw[i] == ' ' || raw[i] == '\t') {
+	i++
+	totalContent := 0
+	foundChoices := false
+	firstTop := true
+	for {
+		i = skipJSONWS(raw, i)
+		if i >= len(raw) {
+			return 0, false
+		}
+		if raw[i] == '}' {
+			i = skipJSONWS(raw, i+1)
+			return totalContent, foundChoices && i == len(raw)
+		}
+		if !firstTop {
+			if raw[i] != ',' {
+				return 0, false
+			}
+			i = skipJSONWS(raw, i+1)
+		}
+		firstTop = false
+		key, next, ok := scanJSONSimpleKey(raw, i)
+		if !ok {
+			return 0, false
+		}
+		i = skipJSONWS(raw, next)
+		if i >= len(raw) || raw[i] != ':' {
+			return 0, false
+		}
+		i = skipJSONWS(raw, i+1)
+		switch string(key) {
+		case "usage", "usageMetadata", "response":
+			return 0, false
+		case "choices":
+			if foundChoices || i >= len(raw) || raw[i] != '[' {
+				return 0, false
+			}
+			foundChoices = true
+			i++
+			firstChoice := true
+			for {
+				i = skipJSONWS(raw, i)
+				if i >= len(raw) {
+					return 0, false
+				}
+				if raw[i] == ']' {
+					i++
+					break
+				}
+				if !firstChoice {
+					if raw[i] != ',' {
+						return 0, false
+					}
+					i = skipJSONWS(raw, i+1)
+				}
+				firstChoice = false
+				n, nextIdx, ok := scanOpenAIChoiceObject(raw, i)
+				if !ok {
+					return 0, false
+				}
+				totalContent += n
+				i = nextIdx
+			}
+		default:
+			nextIdx, ok := skipJSONValue(raw, i)
+			if !ok {
+				return 0, false
+			}
+			i = nextIdx
+		}
+	}
+}
+
+func scanOpenAIChoiceObject(raw []byte, i int) (int, int, bool) {
+	if i >= len(raw) || raw[i] != '{' {
+		return 0, 0, false
+	}
+	i++
+	contentLen := 0
+	first := true
+	for {
+		i = skipJSONWS(raw, i)
+		if i >= len(raw) {
+			return 0, 0, false
+		}
+		if raw[i] == '}' {
+			return contentLen, i + 1, true
+		}
+		if !first {
+			if raw[i] != ',' {
+				return 0, 0, false
+			}
+			i = skipJSONWS(raw, i+1)
+		}
+		first = false
+		key, next, ok := scanJSONSimpleKey(raw, i)
+		if !ok {
+			return 0, 0, false
+		}
+		i = skipJSONWS(raw, next)
+		if i >= len(raw) || raw[i] != ':' {
+			return 0, 0, false
+		}
+		i = skipJSONWS(raw, i+1)
+		if string(key) == "delta" {
+			n, nextIdx, ok := scanOpenAIDeltaObject(raw, i)
+			if !ok {
+				return 0, 0, false
+			}
+			contentLen += n
+			i = nextIdx
+		} else {
+			nextIdx, ok := skipJSONValue(raw, i)
+			if !ok {
+				return 0, 0, false
+			}
+			i = nextIdx
+		}
+	}
+}
+
+func scanOpenAIDeltaObject(raw []byte, i int) (int, int, bool) {
+	if i >= len(raw) || raw[i] != '{' {
+		return 0, 0, false
+	}
+	i++
+	contentLen := 0
+	first := true
+	for {
+		i = skipJSONWS(raw, i)
+		if i >= len(raw) {
+			return 0, 0, false
+		}
+		if raw[i] == '}' {
+			return contentLen, i + 1, true
+		}
+		if !first {
+			if raw[i] != ',' {
+				return 0, 0, false
+			}
+			i = skipJSONWS(raw, i+1)
+		}
+		first = false
+		key, next, ok := scanJSONSimpleKey(raw, i)
+		if !ok {
+			return 0, 0, false
+		}
+		i = skipJSONWS(raw, next)
+		if i >= len(raw) || raw[i] != ':' {
+			return 0, 0, false
+		}
+		i = skipJSONWS(raw, i+1)
+		switch string(key) {
+		case "content":
+			if i+4 <= len(raw) && bytes.Equal(raw[i:i+4], []byte("null")) {
+				i += 4
+				continue
+			}
+			n, nextIdx, ok := scanJSONStringByteLen(raw, i)
+			if !ok {
+				return 0, 0, false
+			}
+			contentLen += n
+			i = nextIdx
+		case "reasoning_content", "reasoning", "tool_calls":
+			return 0, 0, false
+		default:
+			nextIdx, ok := skipJSONValue(raw, i)
+			if !ok {
+				return 0, 0, false
+			}
+			i = nextIdx
+		}
+	}
+}
+
+func skipJSONWS(raw []byte, i int) int {
+	for i < len(raw) && (raw[i] == ' ' || raw[i] == '\t' || raw[i] == '\r' || raw[i] == '\n') {
 		i++
 	}
+	return i
+}
+
+func scanJSONSimpleKey(raw []byte, i int) ([]byte, int, bool) {
 	if i >= len(raw) || raw[i] != '"' {
-		return 0, false
+		return nil, 0, false
+	}
+	start := i + 1
+	for j := start; j < len(raw); j++ {
+		c := raw[j]
+		if c == '\\' || c < 0x20 {
+			return nil, 0, false
+		}
+		if c == '"' {
+			return raw[start:j], j + 1, true
+		}
+	}
+	return nil, 0, false
+}
+
+func scanJSONStringByteLen(raw []byte, i int) (int, int, bool) {
+	if i >= len(raw) || raw[i] != '"' {
+		return 0, 0, false
 	}
 	i++
 	n := 0
 	for i < len(raw) {
 		c := raw[i]
 		if c == '"' {
-			if bytes.Index(raw[i+1:], keyToken) >= 0 {
-				return 0, false
-			}
-			return n, true
+			return n, i + 1, true
 		}
 		if c < 0x20 {
-			return 0, false
+			return 0, 0, false
 		}
 		if c == '\\' {
 			i++
 			if i >= len(raw) || raw[i] == 'u' {
-				return 0, false
+				return 0, 0, false
 			}
 			n++
 			i++
@@ -515,7 +725,72 @@ func scanSimpleJSONStringLen(raw, keyToken []byte) (int, bool) {
 		n++
 		i++
 	}
-	return 0, false
+	return 0, 0, false
+}
+
+func skipJSONValue(raw []byte, i int) (int, bool) {
+	i = skipJSONWS(raw, i)
+	if i >= len(raw) {
+		return 0, false
+	}
+	switch raw[i] {
+	case '"':
+		i++
+		for i < len(raw) {
+			c := raw[i]
+			if c == '"' {
+				return i + 1, true
+			}
+			if c == '\\' {
+				i += 2
+				continue
+			}
+			if c < 0x20 {
+				return 0, false
+			}
+			i++
+		}
+		return 0, false
+	case '{', '[':
+		depth := 0
+		inStr := false
+		for i < len(raw) {
+			c := raw[i]
+			if inStr {
+				if c == '\\' {
+					i += 2
+					continue
+				}
+				if c == '"' {
+					inStr = false
+				}
+				i++
+				continue
+			}
+			switch c {
+			case '"':
+				inStr = true
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
+				if depth == 0 {
+					return i + 1, true
+				}
+			}
+			i++
+		}
+		return 0, false
+	default:
+		start := i
+		for i < len(raw) && raw[i] != ',' && raw[i] != '}' && raw[i] != ']' && raw[i] != ' ' && raw[i] != '\t' && raw[i] != '\r' && raw[i] != '\n' {
+			i++
+		}
+		if i == start {
+			return 0, false
+		}
+		return i, true
+	}
 }
 
 func (u *usageTracker) processSSELineBytes(line []byte) {
@@ -538,16 +813,14 @@ func (u *usageTracker) processSSELineBytes(line []byte) {
 		return
 	}
 	// Ultra-fast zero-allocation path strictly for valid OpenAI Chat Completions text delta chunks.
-	// Any Responses API frame (no "choices"), spaced key ("content" : ...), reasoning/tool_calls,
-	// usage chunk, or malformed JSON falls back to parseJSONPayload for exact unmarshal semantics.
+	// Walks exact JSON depth (choices[*].delta.content) so nested/sibling fields cannot spoof OutputBytes.
 	if u.isSSE && u.protocol == ProtocolOpenAI &&
 		bytes.Contains(raw, jsonKeyChoices) &&
 		!bytes.Contains(raw, jsonKeyUsage) &&
 		!bytes.Contains(raw, jsonKeyDeltaReasoning) &&
 		!bytes.Contains(raw, jsonKeyDeltaToolCalls) &&
-		!bytes.Contains(raw, jsonKeyUsageMetadata) &&
-		json.Valid(raw) {
-		if n, ok := scanSimpleJSONStringLen(raw, jsonKeyDeltaContent); ok {
+		!bytes.Contains(raw, jsonKeyUsageMetadata) {
+		if n, ok := scanOpenAIChoiceDeltaContentLen(raw); ok {
 			u.metrics.OutputBytes += n
 			return
 		}
@@ -890,6 +1163,9 @@ func (p *parsedRequestBody) prepareOutbound(
 	}
 
 	// Same-protocol native passthrough.
+	if targetProtocol == ProtocolGemini && cand.UpstreamModel != "" {
+		out.targetSuffix = rewriteGeminiModelSuffix(out.targetSuffix, cand.UpstreamModel)
+	}
 	if len(bytes.TrimSpace(p.raw)) == 0 {
 		out.rawBytes = p.raw
 		return out, nil
@@ -1004,4 +1280,30 @@ func cloneJSONValue(v any) any {
 	default:
 		return v
 	}
+}
+
+// rewriteGeminiModelSuffix rewrites `/models/<alias>:generateContent` (or `/models/<alias>...`)
+// to use the resolved upstreamModel while preserving any prefix and `:action` suffix.
+func rewriteGeminiModelSuffix(suffix, upstreamModel string) string {
+	cleanModel := strings.TrimPrefix(strings.TrimSpace(upstreamModel), "models/")
+	if cleanModel == "" {
+		return suffix
+	}
+	const marker = "/models/"
+	idx := strings.Index(suffix, marker)
+	if idx < 0 {
+		return suffix
+	}
+	rest := suffix[idx+len(marker):]
+	if rest == "" {
+		return suffix
+	}
+	end := len(rest)
+	for i := 0; i < len(rest); i++ {
+		if rest[i] == ':' || rest[i] == '/' || rest[i] == '?' {
+			end = i
+			break
+		}
+	}
+	return suffix[:idx+len(marker)] + cleanModel + rest[end:]
 }

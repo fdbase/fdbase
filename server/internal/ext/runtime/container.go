@@ -101,8 +101,8 @@ type Container struct {
 
 	capMu        sync.RWMutex
 	nextCapID    uint64
-	capProviders map[string][]*capProviderEntry
-	capWatchers  map[string][]*capWatcherEntry
+	capProviders map[capTokenKey][]*capProviderEntry
+	capWatchers  map[capTokenKey][]*capWatcherEntry
 	capSnap      atomic.Pointer[map[capTokenKey][]*capProviderEntry]
 
 	mu             sync.RWMutex
@@ -129,8 +129,8 @@ func NewContainer(opts ...ContainerOption) *Container {
 		ui:               NewUISlotRegistry(),
 		approvalHooks:    NewApprovalHookRegistry(),
 		spaceDeleteHooks: NewSpaceDeleteHookRegistry(),
-		capProviders:   make(map[string][]*capProviderEntry),
-		capWatchers:    make(map[string][]*capWatcherEntry),
+		capProviders:   make(map[capTokenKey][]*capProviderEntry),
+		capWatchers:    make(map[capTokenKey][]*capWatcherEntry),
 		pgCapabilities: make(map[string]bool),
 		plugins:        make(map[string]*pluginRecord),
 		byID:           make(map[string]string),
@@ -251,6 +251,22 @@ func (c *Container) RegisterSDKPlugin(p extsdk.Plugin) error {
 		return errors.New("runtime: cannot register nil sdk plugin")
 	}
 	return c.Register(FromSDKPlugin(p))
+}
+
+// Unregister removes an inactive plugin registration so it can be re-registered or re-mounted.
+func (c *Container) Unregister(slug string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, active := c.active[slug]; active {
+		return fmt.Errorf("runtime: cannot unregister active plugin %q", slug)
+	}
+	rec, ok := c.plugins[slug]
+	if !ok {
+		return nil
+	}
+	delete(c.plugins, slug)
+	delete(c.byID, rec.manifest.ID)
+	return nil
 }
 
 // ParsePatchYAML parses a YAML PatchConfig (e.g. fdbase.patch.yaml) and validates it.
@@ -589,22 +605,28 @@ func (c *Container) ActivatePlugin(ctx context.Context, slug string) error {
 // reverse dependency order), followed by slug itself. Unrelated plugins remain completely
 // unaffected (and optional Inject[T] watchers only dispose their forked child scopes).
 func (c *Container) DeactivatePlugin(ctx context.Context, slug string) error {
-	drainOrder := c.computeCascadeDrainOrder(slug)
+	// Atomically compute the full cascade drain set AND detach every draining plugin from
+	// c.active under a single write lock so no concurrent ActivatePlugin of a dependent can
+	// slip between RLock and Lock and remain orphaned after its provider deactivates.
+	c.mu.Lock()
+	drainOrder := c.computeCascadeDrainOrderLocked(slug)
 	if len(drainOrder) == 0 {
+		c.mu.Unlock()
 		return nil
 	}
-
-	var errs []error
+	toDispose := make([]*activePlugin, 0, len(drainOrder))
 	for _, target := range drainOrder {
-		c.mu.Lock()
-		ap, ok := c.active[target]
-		if ok {
+		if ap, ok := c.active[target]; ok {
 			delete(c.active, target)
 			c.removeFromBootOrderLocked(target)
+			toDispose = append(toDispose, ap)
 		}
-		c.mu.Unlock()
+	}
+	c.mu.Unlock()
 
-		if ok && ap.scope != nil {
+	var errs []error
+	for _, ap := range toDispose {
+		if ap != nil && ap.scope != nil {
 			if err := ap.scope.Dispose(ctx); err != nil {
 				errs = append(errs, err)
 			}
@@ -618,7 +640,10 @@ func (c *Container) DeactivatePlugin(ctx context.Context, slug string) error {
 func (c *Container) computeCascadeDrainOrder(targetSlug string) []string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+	return c.computeCascadeDrainOrderLocked(targetSlug)
+}
 
+func (c *Container) computeCascadeDrainOrderLocked(targetSlug string) []string {
 	if _, ok := c.active[targetSlug]; !ok {
 		return nil
 	}

@@ -225,6 +225,7 @@ func TestOIDC_UnitVerificationAndHelpers(t *testing.T) {
 			"iss":   srv.URL,
 			"sub":   "sub-123",
 			"aud":   []string{"other-client", "cid"},
+			"azp":   "cid",
 			"exp":   now.Add(5 * time.Minute).Unix(),
 			"nbf":   now.Add(-time.Minute).Unix(),
 			"iat":   now.Unix(),
@@ -512,7 +513,7 @@ func TestOIDC_DesktopFlowDeleteProviderAndLegacyAAD_PG(t *testing.T) {
 	}
 
 	// Full Desktop OIDC PKCE flow: StartLoginWithOptions -> HandleCallbackWithMeta -> ExchangeDesktopCode.
-	desktopVerifier := "desktop-pkce-verifier-0123456789abcdef"
+	desktopVerifier := "desktop-pkce-verifier-0123456789abcdef0123456"
 	desktopChallenge := pkceChallengeS256(desktopVerifier)
 	startRes, err := oidcSvc.StartLoginWithOptions(ctx, "corp-sso", "https://app.example.com/oidc/cb", OIDCStartOptions{
 		Client:        "desktop",

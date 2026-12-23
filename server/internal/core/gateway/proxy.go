@@ -792,7 +792,7 @@ func (h *ProxyHandler) streamCommittedResponse(
 			return
 		}
 		if len(restoreMap) > 0 {
-			translated = []byte(RestoreRedactedText(string(translated), restoreMap))
+			translated = restoreRedactedJSON(translated, restoreMap)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(resp.StatusCode)
@@ -820,7 +820,7 @@ func (h *ProxyHandler) streamCommittedResponse(
 				tracker.Write(rawResp)
 			}
 			tracker.Finish()
-			restored := []byte(RestoreRedactedText(string(rawResp), restoreMap))
+			restored := restoreRedactedJSON(rawResp, restoreMap)
 			w.Header().Set("Content-Length", strconv.Itoa(len(restored)))
 			w.WriteHeader(resp.StatusCode)
 			_, writeErr := w.Write(restored)
@@ -839,7 +839,15 @@ func (h *ProxyHandler) streamCommittedResponse(
 	}
 
 	tracker := newUsageTracker(targetProtocol, isSSE)
-	piiRestorer := newStreamingPIIRestorer(restoreMap)
+	var sseRestorer *ssePassthroughPIIRestorer
+	var piiRestorer *streamingPIIRestorer
+	if len(restoreMap) > 0 {
+		if isSSE {
+			sseRestorer = newSSEPassthroughPIIRestorer(targetProtocol, restoreMap)
+		} else {
+			piiRestorer = newStreamingPIIRestorer(restoreMap)
+		}
+	}
 	bufPtr := proxyStreamBufPool.Get().(*[]byte)
 	defer proxyStreamBufPool.Put(bufPtr)
 	buf := *bufPtr
@@ -852,7 +860,9 @@ func (h *ProxyHandler) streamCommittedResponse(
 			chunk := buf[:n]
 			tracker.Write(chunk)
 			outChunk := chunk
-			if piiRestorer != nil {
+			if sseRestorer != nil {
+				outChunk = sseRestorer.Write(chunk)
+			} else if piiRestorer != nil {
 				outChunk = piiRestorer.Write(chunk)
 			}
 			if len(outChunk) > 0 {
@@ -873,8 +883,14 @@ func (h *ProxyHandler) streamCommittedResponse(
 			break
 		}
 	}
-	if piiRestorer != nil && !writeFailed {
-		if tail := piiRestorer.Flush(); len(tail) > 0 {
+	if !writeFailed {
+		var tail []byte
+		if sseRestorer != nil {
+			tail = sseRestorer.Flush()
+		} else if piiRestorer != nil {
+			tail = piiRestorer.Flush()
+		}
+		if len(tail) > 0 {
 			if _, writeErr := w.Write(tail); writeErr != nil {
 				aborted = true
 			} else if hasFlusher {

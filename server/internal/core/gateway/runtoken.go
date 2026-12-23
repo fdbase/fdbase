@@ -161,8 +161,8 @@ func (m *RunTokenManager) AttachPool(ctx context.Context, pool *pgxpool.Pool) er
 	return rows.Err()
 }
 
-// SetControlBus wires an HA ControlBus so RevokeRun broadcasts EventRunRevoked across peers
-// and incoming EventRunRevoked signals immediately revoke tokens locally without echo loops.
+// SetControlBus wires an HA ControlBus so RevokeRun and RevokeUser broadcast EventRunRevoked
+// and EventUserRevoked across peers, and incoming signals immediately revoke tokens locally without echo loops.
 func (m *RunTokenManager) SetControlBus(bus *platformha.ControlBus) {
 	if m == nil {
 		return
@@ -174,11 +174,27 @@ func (m *RunTokenManager) SetControlBus(bus *platformha.ControlBus) {
 	}
 	m.haBus = bus
 	if bus != nil {
-		m.unsubHA = bus.Subscribe(platformha.EventRunRevoked, func(_ context.Context, sig platformha.ControlSignal) {
+		unsubRun := bus.Subscribe(platformha.EventRunRevoked, func(_ context.Context, sig platformha.ControlSignal) {
 			if strings.TrimSpace(sig.RunID) != "" {
 				m.RevokeRunLocal(sig.RunID)
 			}
 		})
+		unsubUser := bus.Subscribe(platformha.EventUserRevoked, func(_ context.Context, sig platformha.ControlSignal) {
+			if strings.TrimSpace(sig.UserID) == "" {
+				return
+			}
+			var payload struct {
+				CutoffNS int64 `json:"cutoff_ns"`
+			}
+			if len(sig.Data) > 0 {
+				_ = json.Unmarshal(sig.Data, &payload)
+			}
+			m.revokeUserLocalAt(sig.UserID, payload.CutoffNS)
+		})
+		m.unsubHA = func() {
+			unsubRun()
+			unsubUser()
+		}
 	}
 	m.mu.Unlock()
 }
@@ -401,8 +417,46 @@ func (m *RunTokenManager) RevokeRun(runID string) {
 	}
 }
 
-// RevokeUser immediately revokes all currently issued tokens for userID in memory (effective in <=1ms)
-// and persists the monotonic cutoff watermark when a PG pool is attached.
+// RevokeUserLocal immediately revokes all currently issued tokens for userID in local memory
+// without persisting to PostgreSQL or broadcasting over HA.
+func (m *RunTokenManager) RevokeUserLocal(userID string) {
+	m.revokeUserLocalAt(userID, 0)
+}
+
+func (m *RunTokenManager) revokeUserLocalAt(userID string, remoteCutoffNano int64) {
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return
+	}
+	m.mu.Lock()
+	now := m.now().UTC()
+	ns := now.UnixNano()
+	if ns < m.lastNano {
+		ns = m.lastNano
+	}
+	if remoteCutoffNano > ns {
+		ns = remoteCutoffNano
+	}
+	if cur, ok := m.revokedUsers[userID]; ok && cur.cutoffNano > ns {
+		ns = cur.cutoffNano
+	}
+	if ns > m.lastNano {
+		m.lastNano = ns
+	}
+	until := now.Add(MaxRunTokenTTL)
+	if cur, ok := m.revokedUsers[userID]; ok && cur.expiresAt.After(until) {
+		until = cur.expiresAt
+	}
+	m.revokedUsers[userID] = userRevocationEntry{
+		cutoffNano: ns,
+		expiresAt:  until,
+	}
+	m.gcLocked(now)
+	m.mu.Unlock()
+}
+
+// RevokeUser immediately revokes all currently issued tokens for userID in memory (effective in <=1ms),
+// persists the monotonic cutoff watermark when a PG pool is attached, and broadcasts EventUserRevoked over HA.
 func (m *RunTokenManager) RevokeUser(userID string) {
 	userID = strings.TrimSpace(userID)
 	if userID == "" {
@@ -422,6 +476,7 @@ func (m *RunTokenManager) RevokeUser(userID string) {
 	}
 	m.gcLocked(now)
 	pool := m.pool
+	bus := m.haBus
 	m.mu.Unlock()
 
 	if pool != nil {
@@ -434,6 +489,18 @@ func (m *RunTokenManager) RevokeUser(userID string) {
 				expires_at = GREATEST(run_token_revocations.expires_at, EXCLUDED.expires_at)
 		`, userID, ns, until); err != nil {
 			slog.Warn("gateway failed to persist user token revocation", "user_id", userID, "error", err)
+		}
+		cancel()
+	}
+	if bus != nil {
+		bCtx, cancel := context.WithTimeout(context.Background(), revocationDBTimeout)
+		data := json.RawMessage(fmt.Sprintf(`{"cutoff_ns":%d}`, ns))
+		if err := bus.Publish(bCtx, platformha.ControlSignal{
+			Type:   platformha.EventUserRevoked,
+			UserID: userID,
+			Data:   data,
+		}); err != nil {
+			slog.Warn("gateway failed to broadcast user_revoked signal", "user_id", userID, "error", err)
 		}
 		cancel()
 	}

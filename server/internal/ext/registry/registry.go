@@ -292,6 +292,24 @@ func (r *Registry) Unregister(slug string) error {
 	return nil
 }
 
+func cloneEntrySnapshot(es EntrySnapshot) EntrySnapshot {
+	if len(es.Slots) > 0 {
+		es.Slots = append([]extsdk.SlotType(nil), es.Slots...)
+	}
+	return es
+}
+
+func cloneEntrySnapshots(src []EntrySnapshot) []EntrySnapshot {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]EntrySnapshot, len(src))
+	for i := range src {
+		out[i] = cloneEntrySnapshot(src[i])
+	}
+	return out
+}
+
 // Get returns a snapshot and the optional Go Extension handle (nil for manifest-registered external plugins).
 func (r *Registry) Get(slug string) (EntrySnapshot, extsdk.Extension, bool) {
 	snap := r.snap.Load()
@@ -299,48 +317,38 @@ func (r *Registry) Get(slug string) (EntrySnapshot, extsdk.Extension, bool) {
 	if !ok {
 		return EntrySnapshot{}, nil, false
 	}
-	return se.snap, se.ext, true
+	return cloneEntrySnapshot(se.snap), se.ext, true
 }
 
 // List returns snapshots of all registered entries sorted deterministically by slug.
 func (r *Registry) List() []EntrySnapshot {
 	snap := r.snap.Load()
-	out := make([]EntrySnapshot, len(snap.ordered))
-	copy(out, snap.ordered)
-	return out
+	if len(snap.ordered) == 0 {
+		return []EntrySnapshot{}
+	}
+	return cloneEntrySnapshots(snap.ordered)
 }
 
 // ListExternal returns snapshots of standalone external plugins (sidecar, container, declarative),
 // excluding in-process builtin modules.
 func (r *Registry) ListExternal() []EntrySnapshot {
 	snap := r.snap.Load()
-	out := make([]EntrySnapshot, len(snap.external))
-	copy(out, snap.external)
-	return out
+	if len(snap.external) == 0 {
+		return []EntrySnapshot{}
+	}
+	return cloneEntrySnapshots(snap.external)
 }
 
 // ListByTier returns snapshots of all entries matching the requested RuntimeTier.
 func (r *Registry) ListByTier(tier extsdk.RuntimeTier) []EntrySnapshot {
 	snap := r.snap.Load()
-	src := snap.byTier[tier]
-	if len(src) == 0 {
-		return nil
-	}
-	out := make([]EntrySnapshot, len(src))
-	copy(out, src)
-	return out
+	return cloneEntrySnapshots(snap.byTier[tier])
 }
 
 // BySlot returns snapshots of all registered entries contributing to the requested orthogonal slot.
 func (r *Registry) BySlot(slot extsdk.SlotType) []EntrySnapshot {
 	snap := r.snap.Load()
-	src := snap.bySlot[slot]
-	if len(src) == 0 {
-		return nil
-	}
-	out := make([]EntrySnapshot, len(src))
-	copy(out, src)
-	return out
+	return cloneEntrySnapshots(snap.bySlot[slot])
 }
 
 // Storages returns all contributions in the "storage" slot.
@@ -553,7 +561,12 @@ func (r *Registry) SubscribersForEvent(eventType string) []EventSubscriber {
 	snap := r.snap.Load()
 	if subs, ok := snap.exactEventSubs[eventType]; ok {
 		out := make([]EventSubscriber, len(subs))
-		copy(out, subs)
+		for i := range subs {
+			out[i] = subs[i]
+			if len(subs[i].Patterns) > 0 {
+				out[i].Patterns = append([]string(nil), subs[i].Patterns...)
+			}
+		}
 		return out
 	}
 
@@ -756,8 +769,11 @@ func (r *Registry) rebuildSnapshotLocked() {
 			for _, c := range e.manifest.Contributes.Storages {
 				item := RegisteredStorage{Slug: slug, Contribution: c, Extension: e.ext, Impl: impl}
 				snap.storages = append(snap.storages, item)
-				if _, exists := snap.byStorageProv[c.Provider]; !exists {
-					snap.byStorageProv[c.Provider] = item
+				key := strings.TrimSpace(c.Provider)
+				if key != "" {
+					if _, exists := snap.byStorageProv[key]; !exists {
+						snap.byStorageProv[key] = item
+					}
 				}
 			}
 		}
@@ -767,7 +783,9 @@ func (r *Registry) rebuildSnapshotLocked() {
 			for _, c := range e.manifest.Contributes.Sources {
 				item := RegisteredSource{Slug: slug, Contribution: c, Extension: e.ext, Impl: impl}
 				snap.sources = append(snap.sources, item)
-				snap.bySourceProv[c.Provider] = item
+				if key := strings.TrimSpace(c.Provider); key != "" {
+					snap.bySourceProv[key] = item
+				}
 			}
 		}
 
@@ -776,8 +794,11 @@ func (r *Registry) rebuildSnapshotLocked() {
 			for _, c := range e.manifest.Contributes.Operators {
 				item := RegisteredOperator{Slug: slug, Contribution: c, Extension: e.ext, Impl: impl}
 				snap.operators = append(snap.operators, item)
-				if _, exists := snap.byOperatorID[c.ID]; !exists {
-					snap.byOperatorID[c.ID] = item
+				key := strings.TrimSpace(c.ID)
+				if key != "" {
+					if _, exists := snap.byOperatorID[key]; !exists {
+						snap.byOperatorID[key] = item
+					}
 				}
 			}
 		}
@@ -787,9 +808,11 @@ func (r *Registry) rebuildSnapshotLocked() {
 			for _, c := range e.manifest.Contributes.Harnesses {
 				item := RegisteredHarness{Slug: slug, Contribution: c, Extension: e.ext, Impl: impl}
 				snap.harnesses = append(snap.harnesses, item)
-				key := strings.ToLower(c.Engine)
-				if _, exists := snap.byHarnessEngine[key]; !exists {
-					snap.byHarnessEngine[key] = item
+				key := strings.ToLower(strings.TrimSpace(c.Engine))
+				if key != "" {
+					if _, exists := snap.byHarnessEngine[key]; !exists {
+						snap.byHarnessEngine[key] = item
+					}
 				}
 			}
 		}
@@ -805,9 +828,11 @@ func (r *Registry) rebuildSnapshotLocked() {
 					Impl:         impl,
 				}
 				snap.channels = append(snap.channels, item)
-				key := strings.ToLower(c.Driver)
-				if _, exists := snap.byChannelDriver[key]; !exists {
-					snap.byChannelDriver[key] = item
+				key := strings.ToLower(strings.TrimSpace(c.Driver))
+				if key != "" {
+					if _, exists := snap.byChannelDriver[key]; !exists {
+						snap.byChannelDriver[key] = item
+					}
 				}
 			}
 		}
@@ -938,7 +963,7 @@ func snapshotOf(e *entry) EntrySnapshot {
 		Tier:         e.manifest.Runtime.Tier,
 		Transport:    e.manifest.Runtime.Transport,
 		External:     e.manifest.Runtime.Tier != extsdk.TierInProcess,
-		Slots:        e.slots,
+		Slots:        append([]extsdk.SlotType(nil), e.slots...),
 		Manifest:     e.manifest,
 		Health:       e.health,
 		RegisteredAt: e.registeredAt,

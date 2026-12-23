@@ -70,6 +70,7 @@ func TestCordisScopeDisposeZeroLeak(t *testing.T) {
 
 	m := baseManifest("ext-test")
 	m.Provides = []string{"fdb.test.ping"}
+	m.Events = &extsdk.EventHooks{Subscribes: []string{"resource.*"}}
 	plug := funcPlugin{
 		manifest: m,
 		apply: func(s *runtime.Scope) error {

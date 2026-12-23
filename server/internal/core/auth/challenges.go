@@ -268,11 +268,40 @@ func (s *Service) ExchangeWebSessionTicket(ctx context.Context, rawTicket, ip, u
 	return s.CreateSessionForUser(ctx, ch.UserID, ip, userAgent)
 }
 
-// VerifyPKCES256 validates a raw PKCE code_verifier against an S256 code_challenge.
+// isValidPKCEVerifier checks RFC 7636 §4.1: length [43..128] and unreserved charset [A-Za-z0-9\-._~].
+func isValidPKCEVerifier(v string) bool {
+	if len(v) < 43 || len(v) > 128 {
+		return false
+	}
+	for i := 0; i < len(v); i++ {
+		c := v[i]
+		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+			c == '-' || c == '.' || c == '_' || c == '~' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// isValidPKCES256Challenge checks RFC 7636 §4.2: exact 43-char unpadded base64url SHA-256 digest.
+func isValidPKCES256Challenge(c string) bool {
+	if len(c) != 43 {
+		return false
+	}
+	for i := 0; i < len(c); i++ {
+		b := c[i]
+		if (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// VerifyPKCES256 validates a raw PKCE code_verifier against an S256 code_challenge per RFC 7636 §4.1-4.6.
 func VerifyPKCES256(codeVerifier, expectedChallenge string) bool {
-	codeVerifier = strings.TrimSpace(codeVerifier)
-	expectedChallenge = strings.TrimSpace(expectedChallenge)
-	if codeVerifier == "" || expectedChallenge == "" {
+	if !isValidPKCEVerifier(codeVerifier) || !isValidPKCES256Challenge(expectedChallenge) {
 		return false
 	}
 	computed := pkceChallengeS256(codeVerifier)
