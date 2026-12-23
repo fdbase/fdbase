@@ -146,9 +146,10 @@ func runMCPStdioBridge(
 	// piped/non-interactive stdin EOF never closes remoteConn before queued responses are
 	// flushed to stdout.
 	var (
-		pendingMu sync.Mutex
-		pending   = make(map[jsonrpc.ID]int)
-		drainedCh = make(chan struct{}, 1)
+		pendingMu  sync.Mutex
+		pending    = make(map[jsonrpc.ID]int)
+		drainedCh  = make(chan struct{}, 1)
+		resolvedCh = make(chan struct{}, 1)
 	)
 	signalDrainedIfEmpty := func() {
 		if len(pending) == 0 {
@@ -171,7 +172,16 @@ func runMCPStdioBridge(
 			pending[id] = n - 1
 		}
 		signalDrainedIfEmpty()
+		select {
+		case resolvedCh <- struct{}{}:
+		default:
+		}
 		pendingMu.Unlock()
+	}
+	isPendingID := func(id jsonrpc.ID) bool {
+		pendingMu.Lock()
+		defer pendingMu.Unlock()
+		return pending[id] > 0
 	}
 	hasPending := func() bool {
 		pendingMu.Lock()
@@ -233,6 +243,28 @@ func runMCPStdioBridge(
 				continue
 			}
 			fmt.Fprintf(errOut, "fdbase mcp: upstream write: %v\n", wErr)
+			continue
+		}
+		// Ensure MCP initialize handshake completes (establishing Mcp-Session-Id and
+		// emitting the initialize response first) before forwarding subsequent pipelined
+		// messages from stdin.
+		if trackID && req.Method == "initialize" {
+			initTimer := time.NewTimer(5 * time.Second)
+			for isPendingID(req.ID) {
+				select {
+				case <-resolvedCh:
+				case <-remoteDone:
+					initTimer.Stop()
+					return ExitOK
+				case <-initTimer.C:
+					goto endInitWait
+				case <-ctx.Done():
+					initTimer.Stop()
+					goto closeRemote
+				}
+			}
+		endInitWait:
+			initTimer.Stop()
 		}
 	}
 

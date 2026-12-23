@@ -43,6 +43,7 @@ func run(ctx context.Context, args []string, env cliEnv) int {
 
 	// Support global flags before subcommand (e.g., --json host --url ...).
 	globalJSON := false
+	globalMD := false
 	for len(args) > 0 && strings.HasPrefix(args[0], "-") {
 		switch args[0] {
 		case "-h", "--help":
@@ -53,6 +54,9 @@ func run(ctx context.Context, args []string, env cliEnv) int {
 			return exitPass
 		case "--json":
 			globalJSON = true
+			args = args[1:]
+		case "--markdown", "--md":
+			globalMD = true
 			args = args[1:]
 		default:
 			fmt.Fprintf(env.stderr, "error: unknown global flag %q\n\n", args[0])
@@ -77,9 +81,13 @@ func run(ctx context.Context, args []string, env cliEnv) int {
 		fmt.Fprintf(env.stdout, "fdbase-conformance %s\n", config.Version)
 		return exitPass
 	case "host":
-		return runHostCommand(ctx, subArgs, globalJSON, env)
+		return runHostCommand(ctx, subArgs, globalJSON, globalMD, env)
 	case "manifest":
-		return runManifestCommand(subArgs, globalJSON, env)
+		return runManifestCommand(subArgs, globalJSON, globalMD, env)
+	case "fitout":
+		return runFitoutCommand(subArgs, globalJSON, globalMD, env)
+	case "openapi":
+		return runOpenAPICommand(subArgs, globalJSON, globalMD, env)
 	default:
 		fmt.Fprintf(env.stderr, "error: unknown subcommand %q\n\n", subcmd)
 		printUsage(env.stderr)
@@ -87,7 +95,25 @@ func run(ctx context.Context, args []string, env cliEnv) int {
 	}
 }
 
-func runHostCommand(ctx context.Context, args []string, globalJSON bool, env cliEnv) int {
+func emitReport(env cliEnv, rep *Report, jsonOut, mdOut bool) int {
+	switch {
+	case jsonOut:
+		if err := writeReportJSON(env.stdout, rep); err != nil {
+			fmt.Fprintf(env.stderr, "error: encode json report: %v\n", err)
+			return exitFail
+		}
+	case mdOut:
+		writeReportMarkdown(env.stdout, rep)
+	default:
+		writeReportTable(env.stdout, rep)
+	}
+	if rep.Passed {
+		return exitPass
+	}
+	return exitFail
+}
+
+func runHostCommand(ctx context.Context, args []string, globalJSON, globalMD bool, env cliEnv) int {
 	fs := flag.NewFlagSet("host", flag.ContinueOnError)
 	fs.SetOutput(env.stderr)
 
@@ -99,6 +125,7 @@ func runHostCommand(ctx context.Context, args []string, globalJSON bool, env cli
 		timeout       time.Duration
 		minExtensions int
 		jsonOut       bool
+		mdOut         bool
 	)
 	fs.StringVar(&rawURL, "url", "", "Target FDBase host base URL (e.g. http://127.0.0.1:8080)")
 	fs.StringVar(&token, "token", "", "Bearer API token (fdb_...) for authenticated checks")
@@ -107,6 +134,8 @@ func runHostCommand(ctx context.Context, args []string, globalJSON bool, env cli
 	fs.DurationVar(&timeout, "timeout", 15*time.Second, "HTTP request timeout")
 	fs.IntVar(&minExtensions, "min-extensions", 0, "Minimum number of valid registered external extensions expected on /api/v1/extensions (default 0)")
 	fs.BoolVar(&jsonOut, "json", globalJSON, "Emit machine-readable JSON conformance report")
+	fs.BoolVar(&mdOut, "markdown", globalMD, "Emit Markdown certification report")
+	fs.BoolVar(&mdOut, "md", globalMD, "Alias for --markdown")
 
 	normalizedArgs := reorderFlagsFirst(args, map[string]bool{
 		"--url": true, "-url": true,
@@ -124,6 +153,9 @@ func runHostCommand(ctx context.Context, args []string, globalJSON bool, env cli
 	}
 	if globalJSON {
 		jsonOut = true
+	}
+	if globalMD {
+		mdOut = true
 	}
 
 	if rawURL == "" && fs.NArg() > 0 {
@@ -151,27 +183,17 @@ func runHostCommand(ctx context.Context, args []string, globalJSON bool, env cli
 		HTTPClient:    env.httpClient,
 	})
 
-	if jsonOut {
-		if err := writeReportJSON(env.stdout, rep); err != nil {
-			fmt.Fprintf(env.stderr, "error: encode json report: %v\n", err)
-			return exitFail
-		}
-	} else {
-		writeReportTable(env.stdout, rep)
-	}
-
-	if rep.Passed {
-		return exitPass
-	}
-	return exitFail
+	return emitReport(env, rep, jsonOut, mdOut)
 }
 
-func runManifestCommand(args []string, globalJSON bool, env cliEnv) int {
+func runManifestCommand(args []string, globalJSON, globalMD bool, env cliEnv) int {
 	fs := flag.NewFlagSet("manifest", flag.ContinueOnError)
 	fs.SetOutput(env.stderr)
 
-	var jsonOut bool
+	var jsonOut, mdOut bool
 	fs.BoolVar(&jsonOut, "json", globalJSON, "Emit machine-readable JSON certification report")
+	fs.BoolVar(&mdOut, "markdown", globalMD, "Emit Markdown certification report")
+	fs.BoolVar(&mdOut, "md", globalMD, "Alias for --markdown")
 
 	normalizedArgs := reorderFlagsFirst(args, nil)
 	if err := fs.Parse(normalizedArgs); err != nil {
@@ -183,6 +205,9 @@ func runManifestCommand(args []string, globalJSON bool, env cliEnv) int {
 	if globalJSON {
 		jsonOut = true
 	}
+	if globalMD {
+		mdOut = true
+	}
 
 	if fs.NArg() != 1 {
 		fmt.Fprintln(env.stderr, "error: manifest requires exactly one path argument: fdbase-conformance manifest <path/to/fdbase-extension.json>")
@@ -190,19 +215,83 @@ func runManifestCommand(args []string, globalJSON bool, env cliEnv) int {
 	}
 
 	rep := runManifestFileSuite(fs.Arg(0))
-	if jsonOut {
-		if err := writeReportJSON(env.stdout, rep); err != nil {
-			fmt.Fprintf(env.stderr, "error: encode json report: %v\n", err)
-			return exitFail
+	return emitReport(env, rep, jsonOut, mdOut)
+}
+
+func runFitoutCommand(args []string, globalJSON, globalMD bool, env cliEnv) int {
+	fs := flag.NewFlagSet("fitout", flag.ContinueOnError)
+	fs.SetOutput(env.stderr)
+
+	var jsonOut, mdOut bool
+	fs.BoolVar(&jsonOut, "json", globalJSON, "Emit machine-readable JSON certification report")
+	fs.BoolVar(&mdOut, "markdown", globalMD, "Emit Markdown certification report")
+	fs.BoolVar(&mdOut, "md", globalMD, "Alias for --markdown")
+
+	normalizedArgs := reorderFlagsFirst(args, nil)
+	if err := fs.Parse(normalizedArgs); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return exitPass
 		}
-	} else {
-		writeReportTable(env.stdout, rep)
+		return exitFail
+	}
+	if globalJSON {
+		jsonOut = true
+	}
+	if globalMD {
+		mdOut = true
 	}
 
-	if rep.Passed {
-		return exitPass
+	if fs.NArg() != 1 {
+		fmt.Fprintln(env.stderr, "error: fitout requires exactly one path argument: fdbase-conformance fitout <bundle-dir|path/to/fdbase-extension.json>")
+		return exitFail
 	}
-	return exitFail
+
+	rep := runFitoutBundleSuite(fs.Arg(0))
+	return emitReport(env, rep, jsonOut, mdOut)
+}
+
+func runOpenAPICommand(args []string, globalJSON, globalMD bool, env cliEnv) int {
+	fs := flag.NewFlagSet("openapi", flag.ContinueOnError)
+	fs.SetOutput(env.stderr)
+
+	var (
+		profile string
+		jsonOut bool
+		mdOut   bool
+	)
+	fs.StringVar(&profile, "profile", HostProfileFlagship, "OpenAPI conformance profile: core or flagship (default)")
+	fs.BoolVar(&jsonOut, "json", globalJSON, "Emit machine-readable JSON certification report")
+	fs.BoolVar(&mdOut, "markdown", globalMD, "Emit Markdown certification report")
+	fs.BoolVar(&mdOut, "md", globalMD, "Alias for --markdown")
+
+	normalizedArgs := reorderFlagsFirst(args, map[string]bool{
+		"--profile": true, "-profile": true,
+	})
+	if err := fs.Parse(normalizedArgs); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return exitPass
+		}
+		return exitFail
+	}
+	if globalJSON {
+		jsonOut = true
+	}
+	if globalMD {
+		mdOut = true
+	}
+
+	normProfile, pErr := normalizeHostProfile(profile)
+	if pErr != nil {
+		fmt.Fprintf(env.stderr, "error: %v\n", pErr)
+		return exitFail
+	}
+	if fs.NArg() != 1 {
+		fmt.Fprintln(env.stderr, "error: openapi requires exactly one path argument: fdbase-conformance openapi <path/to/openapi.json>")
+		return exitFail
+	}
+
+	rep := runOpenAPIFileSuite(fs.Arg(0), normProfile)
+	return emitReport(env, rep, jsonOut, mdOut)
 }
 
 // reorderFlagsFirst moves flags before positional arguments so callers can pass
@@ -232,8 +321,10 @@ func printUsage(w io.Writer) {
 	fmt.Fprint(w, `fdbase-conformance — FDBase Open Standard Automated Conformance Suite
 
 Usage:
-  fdbase-conformance host --url <baseURL> [--profile core|flagship] [--token <api_token>] [--cookie <cookie>] [--min-extensions <n>] [--timeout 15s] [--json]
-  fdbase-conformance manifest <path/to/fdbase-extension.json> [--json]
+  fdbase-conformance host --url <baseURL> [--profile core|flagship] [--token <api_token>] [--cookie <cookie>] [--min-extensions <n>] [--timeout 15s] [--json|--markdown]
+  fdbase-conformance manifest <path/to/fdbase-extension.json> [--json|--markdown]
+  fdbase-conformance fitout <bundle-dir|path/to/fdbase-extension.json> [--json|--markdown]
+  fdbase-conformance openapi <path/to/openapi.json> [--profile core|flagship] [--json|--markdown]
   fdbase-conformance version
 
 Suites:
