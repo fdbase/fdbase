@@ -89,13 +89,13 @@ func (e *DomainEvent) Validate() error {
 	if e.SpecVersion != CloudEventsSpecVersion {
 		return fmt.Errorf("invalid specversion %q: expected %q", e.SpecVersion, CloudEventsSpecVersion)
 	}
-	if strings.TrimSpace(e.ID) == "" {
+	if isBlank(e.ID) {
 		return errors.New("event id is required")
 	}
-	if !reEventName.MatchString(e.Type) || strings.HasSuffix(e.Type, ".*") {
+	if !isValidEventName(e.Type, false) {
 		return fmt.Errorf("invalid event type %q", e.Type)
 	}
-	if strings.TrimSpace(e.Source) == "" {
+	if isBlank(e.Source) {
 		return errors.New("event source is required")
 	}
 	if e.OccurredAt.IsZero() && (e.Time == nil || e.Time.IsZero()) {
@@ -119,8 +119,8 @@ func MatchEventPattern(pattern, eventType string) bool {
 		return eventType != ""
 	}
 	if strings.HasSuffix(pattern, ".*") {
-		prefix := strings.TrimSuffix(pattern, "*")
-		return strings.HasPrefix(eventType, prefix) && len(eventType) > len(prefix)
+		prefix := pattern[:len(pattern)-1]
+		return len(eventType) > len(prefix) && strings.HasPrefix(eventType, prefix)
 	}
 	return pattern == eventType
 }

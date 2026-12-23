@@ -188,7 +188,14 @@ func (rr *ResolverRegistry) Resolve(
 // HasProvider reports whether at least one active resolver handles provider (lock-free).
 func (rr *ResolverRegistry) HasProvider(provider string) bool {
 	snap := rr.snap.Load()
-	return len(snap.byProvider[strings.ToLower(strings.TrimSpace(provider))]) > 0
+	if len(snap.byProvider[provider]) > 0 {
+		return true
+	}
+	norm := strings.ToLower(strings.TrimSpace(provider))
+	if norm == provider {
+		return false
+	}
+	return len(snap.byProvider[norm]) > 0
 }
 
 // Providers returns the sorted list of explicitly registered fdb:// provider keys (lock-free).

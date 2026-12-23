@@ -198,6 +198,9 @@ func parseInterspersedFlags(fs *flag.FlagSet, args []string) ([]string, error) {
 }
 
 func run(ctx context.Context, args []string, env cliEnv) int {
+	if env.getenv == nil {
+		env.getenv = os.Getenv
+	}
 	if env.httpClient == nil {
 		env.httpClient = &http.Client{Timeout: 30 * time.Second}
 	}
@@ -382,6 +385,9 @@ Exit Codes:
 }
 
 func resolveGatewayURL(override string, getenv func(string) string) string {
+	if getenv == nil {
+		getenv = func(string) string { return "" }
+	}
 	for _, v := range []string{
 		override,
 		getenv("FDBASE_GATEWAY_URL"),
@@ -437,6 +443,9 @@ func readDesktopActiveServerURL(getenv func(string) string) string {
 }
 
 func resolveToken(getenv func(string) string) (token string, source string, err error) {
+	if getenv == nil {
+		return "", "none", nil
+	}
 	if path := strings.TrimSpace(getenv("FDBASE_RUN_TOKEN_FILE")); path != "" {
 		b, readErr := os.ReadFile(path)
 		if readErr != nil {
@@ -1273,36 +1282,87 @@ func performRequest(ctx context.Context, env cliEnv, method, targetURL, token st
 }
 
 func performRawRequest(ctx context.Context, env cliEnv, method, targetURL, token, contentType, accept string, reqBody []byte) (int, []byte, error) {
-	var bodyReader io.Reader
-	if reqBody != nil {
-		bodyReader = bytes.NewReader(reqBody)
+	client := env.httpClient
+	if client == nil {
+		client = &http.Client{Timeout: 30 * time.Second}
 	}
-	req, err := http.NewRequestWithContext(ctx, method, targetURL, bodyReader)
-	if err != nil {
-		return 0, nil, err
-	}
-	if accept != "" {
-		req.Header.Set("Accept", accept)
-	}
-	req.Header.Set("X-FDBase-Client", "fdbase-cli/"+config.Version)
-	if contentType != "" {
-		req.Header.Set("Content-Type", contentType)
-	}
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
+	maxAttempts := 1
+	if method == http.MethodGet || method == http.MethodHead {
+		maxAttempts = 2
 	}
 
-	resp, err := env.httpClient.Do(req)
-	if err != nil {
-		return 0, nil, err
-	}
-	defer resp.Body.Close()
+	var (
+		lastStatus int
+		lastData   []byte
+	)
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		var bodyReader io.Reader
+		if reqBody != nil {
+			bodyReader = bytes.NewReader(reqBody)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, targetURL, bodyReader)
+		if err != nil {
+			return 0, nil, err
+		}
+		if accept != "" {
+			req.Header.Set("Accept", accept)
+		}
+		req.Header.Set("X-FDBase-Client", "fdbase-cli/"+config.Version)
+		if contentType != "" {
+			req.Header.Set("Content-Type", contentType)
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
 
-	data, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return resp.StatusCode, nil, err
+		resp, err := client.Do(req)
+		if err != nil {
+			return 0, nil, err
+		}
+		data, readErr := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if readErr != nil {
+			return resp.StatusCode, nil, readErr
+		}
+		lastStatus = resp.StatusCode
+		lastData = data
+
+		if attempt+1 < maxAttempts && (resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusTooManyRequests) {
+			delay := parseRetryDelay(resp.Header.Get("Retry-After"))
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return 0, nil, ctx.Err()
+			case <-timer.C:
+			}
+			continue
+		}
+		return lastStatus, lastData, nil
 	}
-	return resp.StatusCode, data, nil
+	return lastStatus, lastData, nil
+}
+
+func parseRetryDelay(retryAfter string) time.Duration {
+	const (
+		defaultDelay = 15 * time.Millisecond
+		maxDelay     = 250 * time.Millisecond
+	)
+	s := strings.TrimSpace(retryAfter)
+	if s == "" {
+		return defaultDelay
+	}
+	if secs, err := strconv.Atoi(s); err == nil {
+		if secs <= 0 {
+			return defaultDelay
+		}
+		d := time.Duration(secs) * time.Second
+		if d > maxDelay {
+			return maxDelay
+		}
+		return d
+	}
+	return defaultDelay
 }
 
 func renderTable(headers []string, rows [][]string) []byte {
@@ -1469,6 +1529,9 @@ func probeCommand(ctx context.Context, bin string, args ...string) (string, erro
 }
 
 func truncateString(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
 	if len(s) <= maxBytes {
 		return s
 	}

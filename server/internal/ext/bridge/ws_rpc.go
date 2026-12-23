@@ -1,12 +1,12 @@
 package bridge
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -43,6 +43,7 @@ type wsRPCSession struct {
 	lastSeenNS   atomic.Int64
 	lastPongNS   atomic.Int64
 	reqSeq       atomic.Int64
+	idPrefix     string
 	errClosed    error
 	errQueueFull error
 
@@ -56,6 +57,7 @@ func newWSRPCSession(conn *websocket.Conn, queueSize int, errClosed, errQueueFul
 		sendCh:       make(chan wsRPCFrame, queueSize),
 		doneCh:       make(chan struct{}),
 		connectedAt:  time.Now().UTC(),
+		idPrefix:     uuid.NewString()[:8],
 		errClosed:    errClosed,
 		errQueueFull: errQueueFull,
 		pending:      make(map[string]chan wsRPCFrame),
@@ -151,9 +153,19 @@ func (s *wsRPCSession) resolvePending(frame wsRPCFrame) bool {
 }
 
 func (s *wsRPCSession) callRPC(ctx context.Context, method string, params any, timeoutErr error) (json.RawMessage, *wsRPCError, error) {
-	idStr := fmt.Sprintf("srv-%d-%s", s.reqSeq.Add(1), uuid.NewString()[:8])
-	idRaw, _ := json.Marshal(idStr)
-	key := "s:" + idStr
+	seq := s.reqSeq.Add(1)
+	var idBuf [40]byte
+	b := append(idBuf[:0], '"', 's', 'r', 'v', '-')
+	b = strconv.AppendInt(b, seq, 10)
+	b = append(b, '-')
+	b = append(b, s.idPrefix...)
+	b = append(b, '"')
+	idRaw := make(json.RawMessage, len(b))
+	copy(idRaw, b)
+	var keyBuf [42]byte
+	kb := append(keyBuf[:0], 's', ':')
+	kb = append(kb, b[1:len(b)-1]...)
+	key := string(kb)
 
 	var paramsRaw json.RawMessage
 	if params != nil {
@@ -335,19 +347,40 @@ func (s *wsRPCSession) serve(
 }
 
 func hasRPCID(raw json.RawMessage) bool {
-	trimmed := strings.TrimSpace(string(raw))
-	return trimmed != "" && trimmed != "null"
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null"))
 }
 
 func canonicalWSRPCID(raw json.RawMessage) string {
-	trimmed := strings.TrimSpace(string(raw))
-	var s string
-	if json.Unmarshal([]byte(trimmed), &s) == nil {
-		return "s:" + s
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return "r:"
 	}
-	var n int64
-	if json.Unmarshal([]byte(trimmed), &n) == nil {
-		return "n:" + strconv.FormatInt(n, 10)
+	if len(trimmed) >= 2 && trimmed[0] == '"' && trimmed[len(trimmed)-1] == '"' {
+		inner := trimmed[1 : len(trimmed)-1]
+		if bytes.IndexByte(inner, '\\') == -1 {
+			var buf [64]byte
+			if len(inner)+2 <= len(buf) {
+				buf[0] = 's'
+				buf[1] = ':'
+				copy(buf[2:], inner)
+				return string(buf[:2+len(inner)])
+			}
+			return "s:" + string(inner)
+		}
+		var s string
+		if json.Unmarshal(trimmed, &s) == nil {
+			return "s:" + s
+		}
 	}
-	return "r:" + trimmed
+	if trimmed[0] == '-' || (trimmed[0] >= '0' && trimmed[0] <= '9') {
+		if n, err := strconv.ParseInt(string(trimmed), 10, 64); err == nil {
+			var buf [24]byte
+			buf[0] = 'n'
+			buf[1] = ':'
+			out := strconv.AppendInt(buf[:2], n, 10)
+			return string(out)
+		}
+	}
+	return "r:" + string(trimmed)
 }

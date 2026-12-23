@@ -16,7 +16,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
 
-const udsInlineAllocThreshold = 64 * 1024
+const udsInlineAllocThreshold = 128 * 1024
 
 // udsTransport implements length-prefixed Framed JSON-RPC 2.0 over a local Unix Domain Socket.
 // Wire format: 4-byte big-endian uint32 frame length followed by raw UTF-8 JSON bytes.
@@ -121,17 +121,26 @@ func (t *udsTransport) ReadFrame(ctx context.Context) ([]byte, error) {
 }
 
 func (t *udsTransport) WriteFrame(ctx context.Context, payload []byte) error {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	var dl time.Time
+	if ctx != nil {
+		dl, _ = ctx.Deadline()
+	}
+	return t.WriteFrameDeadline(dl, payload)
+}
+
+func (t *udsTransport) WriteFrameDeadline(deadline time.Time, payload []byte) error {
 	if uint32(len(payload)) > t.maxBytes {
 		return fmt.Errorf("wire/uds: frame exceeds max bytes (%d > %d)", len(payload), t.maxBytes)
 	}
 	t.writeMu.Lock()
 	defer t.writeMu.Unlock()
 
-	if deadline, ok := ctx.Deadline(); ok {
-		_ = t.conn.SetWriteDeadline(deadline)
-	} else {
-		_ = t.conn.SetWriteDeadline(time.Time{})
-	}
+	_ = t.conn.SetWriteDeadline(deadline)
 	binary.BigEndian.PutUint32(t.hdrBuf[:], uint32(len(payload)))
 	if _, err := t.w.Write(t.hdrBuf[:]); err != nil {
 		return err
@@ -193,7 +202,7 @@ func (s *UDSServer) acceptLoop() {
 		if err != nil {
 			return
 		}
-		s.hub.AttachTransport(newUDSTransport(conn, DefaultMaxFrameBytes, s.opts.ReadTimeout), s.opts)
+		s.hub.AttachTransport(newUDSTransport(conn, s.opts.MaxFrameBytes, s.opts.ReadTimeout), s.opts)
 	}
 }
 
@@ -218,5 +227,5 @@ func DialUDS(ctx context.Context, socketPath string, opts PeerOptions) (*Peer, e
 	if err != nil {
 		return nil, fmt.Errorf("wire/uds: dial %q: %w", socketPath, err)
 	}
-	return NewPeer(newUDSTransport(conn, DefaultMaxFrameBytes, opts.ReadTimeout), opts), nil
+	return NewPeer(newUDSTransport(conn, opts.MaxFrameBytes, opts.ReadTimeout), opts), nil
 }

@@ -36,6 +36,7 @@ const (
 	MethodResourceResolve = "resource.resolve"
 	MethodSearchQuery     = "search.query"
 	MethodEventDeliver    = "event.deliver"
+	MethodHTTPInvoke      = "http.invoke"
 	MethodRPCCancel       = "rpc.cancel"
 )
 
@@ -72,6 +73,7 @@ var canonicalPrimitives = map[string]bool{
 	MethodResourceResolve: true,
 	MethodSearchQuery:     true,
 	MethodEventDeliver:    true,
+	MethodHTTPInvoke:      true,
 	MethodRPCCancel:       true,
 }
 
@@ -86,11 +88,12 @@ func CanonicalPrimitives() []string {
 		MethodResourceResolve,
 		MethodSearchQuery,
 		MethodEventDeliver,
+		MethodHTTPInvoke,
 		MethodRPCCancel,
 	}
 }
 
-// IsSupportedMethod reports whether method is one of the 8 canonical wire v2 primitives
+// IsSupportedMethod reports whether method is one of the canonical wire v2 primitives
 // or belongs to the backward-compatible `channel.*` or `node.*` namespaces.
 func IsSupportedMethod(method string) bool {
 	switch method {
@@ -102,6 +105,7 @@ func IsSupportedMethod(method string) bool {
 		MethodResourceResolve,
 		MethodSearchQuery,
 		MethodEventDeliver,
+		MethodHTTPInvoke,
 		MethodRPCCancel:
 		return true
 	}
@@ -242,6 +246,304 @@ func isSimpleASCIIJSONString(s string) bool {
 	return true
 }
 
+// unmarshalFrame fast-decodes common JSON-RPC 2.0 wire frames without reflection or copying
+// params/result payloads, falling back to encoding/json.Unmarshal for any complex, error,
+// attachment, escaped, or invalid input so decoding semantics remain 100% identical.
+func unmarshalFrame(raw []byte, dst *Frame) error {
+	if dst == nil {
+		return json.Unmarshal(raw, dst)
+	}
+	if unmarshalFrameFast(raw, dst) {
+		return nil
+	}
+	*dst = Frame{}
+	return json.Unmarshal(raw, dst)
+}
+
+func skipJSONWS(b []byte, i int) int {
+	for i < len(b) {
+		switch b[i] {
+		case ' ', '\t', '\r', '\n':
+			i++
+		default:
+			return i
+		}
+	}
+	return i
+}
+
+func scanSimpleJSONStringBytes(b []byte, i int) (val []byte, next int, ok bool) {
+	if i >= len(b) || b[i] != '"' {
+		return nil, 0, false
+	}
+	i++
+	start := i
+	for i < len(b) {
+		c := b[i]
+		if c == '"' {
+			return b[start:i], i + 1, true
+		}
+		if c < 0x20 || c == '\\' || c >= 0x80 {
+			return nil, 0, false
+		}
+		i++
+	}
+	return nil, 0, false
+}
+
+func internWireString(b []byte) string {
+	switch string(b) {
+	case JSONRPCVersion:
+		return JSONRPCVersion
+	case MethodPluginRegister:
+		return MethodPluginRegister
+	case MethodPluginHealth:
+		return MethodPluginHealth
+	case MethodToolList:
+		return MethodToolList
+	case MethodToolInvoke:
+		return MethodToolInvoke
+	case MethodToolCall:
+		return MethodToolCall
+	case MethodResourceResolve:
+		return MethodResourceResolve
+	case MethodSearchQuery:
+		return MethodSearchQuery
+	case MethodEventDeliver:
+		return MethodEventDeliver
+	case MethodHTTPInvoke:
+		return MethodHTTPInvoke
+	case MethodRPCCancel:
+		return MethodRPCCancel
+	default:
+		return string(b)
+	}
+}
+
+func scanJSONUint64(b []byte, i int) (val uint64, next int, ok bool) {
+	if i >= len(b) {
+		return 0, 0, false
+	}
+	c := b[i]
+	if c < '0' || c > '9' {
+		return 0, 0, false
+	}
+	if c == '0' {
+		// Leading zero must be single digit (e.g. 0), not 01 or 0.5.
+		i++
+		if i < len(b) && ((b[i] >= '0' && b[i] <= '9') || b[i] == '.' || b[i] == 'e' || b[i] == 'E') {
+			return 0, 0, false
+		}
+		return 0, i, true
+	}
+	var n uint64
+	for i < len(b) {
+		c = b[i]
+		if c < '0' || c > '9' {
+			break
+		}
+		d := uint64(c - '0')
+		if n > (^uint64(0)-d)/10 {
+			return 0, 0, false
+		}
+		n = n*10 + d
+		i++
+	}
+	if i < len(b) && (b[i] == '.' || b[i] == 'e' || b[i] == 'E') {
+		return 0, 0, false
+	}
+	return n, i, true
+}
+
+func scanJSONRawValue(b []byte, i int) (start, end int, ok bool) {
+	if i >= len(b) {
+		return 0, 0, false
+	}
+	start = i
+	switch b[i] {
+	case '{', '[':
+		depth := 0
+		for i < len(b) {
+			c := b[i]
+			switch c {
+			case '"':
+				i++
+				for i < len(b) {
+					sc := b[i]
+					if sc == '"' {
+						break
+					}
+					if sc == '\\' {
+						i += 2
+						continue
+					}
+					i++
+				}
+				if i >= len(b) {
+					return 0, 0, false
+				}
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
+				if depth == 0 {
+					end = i + 1
+					if !json.Valid(b[start:end]) {
+						return 0, 0, false
+					}
+					return start, end, true
+				}
+			}
+			i++
+		}
+		return 0, 0, false
+	case '"':
+		i++
+		escaped := false
+		for i < len(b) {
+			c := b[i]
+			if escaped {
+				escaped = false
+			} else if c == '\\' {
+				escaped = true
+			} else if c == '"' {
+				end = i + 1
+				if !json.Valid(b[start:end]) {
+					return 0, 0, false
+				}
+				return start, end, true
+			}
+			i++
+		}
+		return 0, 0, false
+	default:
+		for i < len(b) {
+			switch b[i] {
+			case ',', '}', ']', ' ', '\t', '\r', '\n':
+				end = i
+				if end == start || !json.Valid(b[start:end]) {
+					return 0, 0, false
+				}
+				return start, end, true
+			}
+			i++
+		}
+		return 0, 0, false
+	}
+}
+
+func unmarshalFrameFast(raw []byte, dst *Frame) bool {
+	n := len(raw)
+	i := skipJSONWS(raw, 0)
+	if i >= n || raw[i] != '{' {
+		return false
+	}
+	i = skipJSONWS(raw, i+1)
+	var out Frame
+	if i < n && raw[i] == '}' {
+		i = skipJSONWS(raw, i+1)
+		if i != n {
+			return false
+		}
+		*dst = out
+		return true
+	}
+
+	var seenMask uint8
+	for {
+		key, next, ok := scanSimpleJSONStringBytes(raw, i)
+		if !ok {
+			return false
+		}
+		i = skipJSONWS(raw, next)
+		if i >= n || raw[i] != ':' {
+			return false
+		}
+		i = skipJSONWS(raw, i+1)
+		if i >= n {
+			return false
+		}
+
+		switch string(key) {
+		case "jsonrpc":
+			if seenMask&1 != 0 {
+				return false
+			}
+			seenMask |= 1
+			v, nextPos, ok := scanSimpleJSONStringBytes(raw, i)
+			if !ok {
+				return false
+			}
+			out.JSONRPC = internWireString(v)
+			i = nextPos
+		case "id":
+			if seenMask&2 != 0 {
+				return false
+			}
+			seenMask |= 2
+			v, nextPos, ok := scanJSONUint64(raw, i)
+			if !ok {
+				return false
+			}
+			out.ID = v
+			i = nextPos
+		case "method":
+			if seenMask&4 != 0 {
+				return false
+			}
+			seenMask |= 4
+			v, nextPos, ok := scanSimpleJSONStringBytes(raw, i)
+			if !ok {
+				return false
+			}
+			out.Method = internWireString(v)
+			i = nextPos
+		case "params":
+			if seenMask&8 != 0 {
+				return false
+			}
+			seenMask |= 8
+			s, e, ok := scanJSONRawValue(raw, i)
+			if !ok {
+				return false
+			}
+			out.Params = raw[s:e]
+			i = e
+		case "result":
+			if seenMask&16 != 0 {
+				return false
+			}
+			seenMask |= 16
+			s, e, ok := scanJSONRawValue(raw, i)
+			if !ok {
+				return false
+			}
+			out.Result = raw[s:e]
+			i = e
+		default:
+			return false
+		}
+
+		i = skipJSONWS(raw, i)
+		if i >= n {
+			return false
+		}
+		if raw[i] == ',' {
+			i = skipJSONWS(raw, i+1)
+			continue
+		}
+		if raw[i] == '}' {
+			i = skipJSONWS(raw, i+1)
+			if i != n {
+				return false
+			}
+			*dst = out
+			return true
+		}
+		return false
+	}
+}
+
 // RegisterParams is the payload for `plugin.register` (and `channel.register`/`node.register`).
 type RegisterParams struct {
 	PluginSlug          string              `json:"plugin_slug,omitempty"`
@@ -282,6 +584,23 @@ type ResourceResolveParams struct {
 // EventDeliverParams is the wire v2 RPC payload for `event.deliver`.
 type EventDeliverParams struct {
 	Event *extsdk.DomainEvent `json:"event"`
+}
+
+// HTTPInvokeParams is the wire v2 RPC payload for `http.invoke` (plugin HTTP route invocation).
+type HTTPInvokeParams struct {
+	Principal extsdk.Principal  `json:"principal,omitempty"`
+	Method    string            `json:"method"`
+	Path      string            `json:"path"`
+	Query     string            `json:"query,omitempty"`
+	Headers   map[string]string `json:"headers,omitempty"`
+	Body      json.RawMessage   `json:"body,omitempty"`
+}
+
+// HTTPInvokeResult is the wire v2 RPC response for `http.invoke`.
+type HTTPInvokeResult struct {
+	StatusCode int               `json:"status_code"`
+	Headers    map[string]string `json:"headers,omitempty"`
+	Body       json.RawMessage   `json:"body,omitempty"`
 }
 
 // RegisterResult acknowledges a successful `plugin.register` handshake.

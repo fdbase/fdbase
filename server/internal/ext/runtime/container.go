@@ -93,9 +93,11 @@ type Container struct {
 	resolvers  *ResolverRegistry
 	schedulers *SchedulerRegistry
 	metrics    *DashboardMetricRegistry
-	events     *EventBus
-	jobs       *JobRegistry
-	ui         *UISlotRegistry
+	events           *EventBus
+	jobs             *JobRegistry
+	ui               *UISlotRegistry
+	approvalHooks    *ApprovalHookRegistry
+	spaceDeleteHooks *SpaceDeleteHookRegistry
 
 	capMu        sync.RWMutex
 	nextCapID    uint64
@@ -122,9 +124,11 @@ func NewContainer(opts ...ContainerOption) *Container {
 		resolvers:      NewResolverRegistry(),
 		schedulers:     NewSchedulerRegistry(),
 		metrics:        NewDashboardMetricRegistry(),
-		events:         NewEventBus(),
-		jobs:           NewJobRegistry(nil),
-		ui:             NewUISlotRegistry(),
+		events:           NewEventBus(),
+		jobs:             NewJobRegistry(nil),
+		ui:               NewUISlotRegistry(),
+		approvalHooks:    NewApprovalHookRegistry(),
+		spaceDeleteHooks: NewSpaceDeleteHookRegistry(),
 		capProviders:   make(map[string][]*capProviderEntry),
 		capWatchers:    make(map[string][]*capWatcherEntry),
 		pgCapabilities: make(map[string]bool),
@@ -171,6 +175,12 @@ func (c *Container) Events() *EventBus { return c.events }
 
 // Jobs returns the namespaced plugin JobRegistry.
 func (c *Container) Jobs() *JobRegistry { return c.jobs }
+
+// ApprovalHooks returns the lock-free first-class ApprovalHookRegistry.
+func (c *Container) ApprovalHooks() *ApprovalHookRegistry { return c.approvalHooks }
+
+// SpaceDeleteHooks returns the lock-free first-class SpaceDeleteHookRegistry.
+func (c *Container) SpaceDeleteHooks() *SpaceDeleteHookRegistry { return c.spaceDeleteHooks }
 
 // UIManifest builds the RBAC/scope-filtered UI slot manifest with a deterministic SHA-256 ETag.
 func (c *Container) UIManifest(ctx context.Context, principal extsdk.Principal) UIManifest {

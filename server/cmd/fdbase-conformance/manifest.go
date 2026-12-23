@@ -345,12 +345,14 @@ func isSafeRelativeEntry(entry string) bool {
 	if e == "" {
 		return true
 	}
-	lower := strings.ToLower(e)
-	if strings.Contains(e, "..") || strings.Contains(e, "\\") {
+	if strings.Contains(e, "..") || strings.IndexByte(e, '\\') >= 0 {
 		return false
 	}
-	if strings.HasPrefix(lower, "javascript:") || strings.HasPrefix(lower, "data:") || strings.HasPrefix(lower, "vbscript:") {
-		return false
+	if strings.IndexByte(e, ':') >= 0 {
+		lower := strings.ToLower(e)
+		if strings.HasPrefix(lower, "javascript:") || strings.HasPrefix(lower, "data:") || strings.HasPrefix(lower, "vbscript:") || strings.HasPrefix(lower, "blob:") || strings.HasPrefix(lower, "file:") {
+			return false
+		}
 	}
 	return true
 }

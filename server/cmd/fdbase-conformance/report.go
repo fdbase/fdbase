@@ -2,10 +2,9 @@ package main
 
 import (
 	"encoding/json"
-	"fmt"
 	"io"
+	"strconv"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/realchendahuang/fdbase/server/internal/config"
@@ -116,6 +115,25 @@ func (r *Report) finalizeManifest(started time.Time) {
 	}
 }
 
+func (r *Report) finalizeFitout(started time.Time) {
+	r.DurationMS = time.Since(started).Milliseconds()
+	r.computeSummary()
+	switch {
+	case r.Summary.Failed > 0:
+		r.Passed = false
+		r.Certification = TierFail
+		r.Badge = "FDBase Fit-Out Certified (Fail)"
+	case r.Summary.Warned > 0:
+		r.Passed = true
+		r.Certification = TierSilver
+		r.Badge = "FDBase Fit-Out Certified (Silver)"
+	default:
+		r.Passed = true
+		r.Certification = TierGold
+		r.Badge = "FDBase Fit-Out Certified (Gold)"
+	}
+}
+
 func (r *Report) computeSummary() {
 	var s ReportSummary
 	s.Total = len(r.Checks)
@@ -138,22 +156,170 @@ func writeReportJSON(w io.Writer, rep *Report) error {
 	return enc.Encode(rep)
 }
 
-func writeReportTable(w io.Writer, rep *Report) {
-	fmt.Fprintf(w, "FDBase Conformance Report — %s (%s)\n", rep.Standard, rep.Suite)
-	fmt.Fprintf(w, "Target: %s\n", rep.Target)
-	fmt.Fprintf(w, "Result: %s | Certification: %s | Duration: %dms\n", rep.Badge, rep.Certification, rep.DurationMS)
-	fmt.Fprintln(w, strings.Repeat("-", 92))
+const tablePadSpaces = "                                                                "
 
-	tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
-	fmt.Fprintln(tw, "STATUS\tCHECK ID\tTIME\tDETAIL")
-	for _, c := range rep.Checks {
-		badge := strings.ToUpper(string(c.Status))
-		detail := strings.ReplaceAll(strings.TrimSpace(c.Detail), "\n", " ")
-		fmt.Fprintf(tw, "[%s]\t%s\t%dms\t%s\n", badge, c.ID, c.DurationMS, detail)
+func writePaddedCol(b *strings.Builder, s string, width int) {
+	b.WriteString(s)
+	pad := width - len(s)
+	for pad > 0 {
+		if pad > len(tablePadSpaces) {
+			b.WriteString(tablePadSpaces)
+			pad -= len(tablePadSpaces)
+		} else {
+			b.WriteString(tablePadSpaces[:pad])
+			break
+		}
 	}
-	_ = tw.Flush()
+}
 
-	fmt.Fprintln(w, strings.Repeat("-", 92))
-	fmt.Fprintf(w, "Summary: %d total | %d passed | %d failed | %d warnings\n",
-		rep.Summary.Total, rep.Summary.Passed, rep.Summary.Failed, rep.Summary.Warned)
+func writeReportTable(w io.Writer, rep *Report) {
+	var b strings.Builder
+	b.Grow(320 + len(rep.Checks)*96)
+	var numBuf [24]byte
+
+	b.WriteString("FDBase Conformance Report — ")
+	b.WriteString(rep.Standard)
+	b.WriteString(" (")
+	b.WriteString(rep.Suite)
+	b.WriteString(")\nTarget: ")
+	b.WriteString(rep.Target)
+	b.WriteString("\nResult: ")
+	b.WriteString(rep.Badge)
+	b.WriteString(" | Certification: ")
+	b.WriteString(string(rep.Certification))
+	b.WriteString(" | Duration: ")
+	b.Write(strconv.AppendInt(numBuf[:0], rep.DurationMS, 10))
+	b.WriteString("ms\n--------------------------------------------------------------------------------------------\n")
+
+	statusW := len("STATUS")
+	idW := len("CHECK ID")
+	timeW := len("TIME")
+	for _, c := range rep.Checks {
+		if sw := len(statusBadgeUpper(c.Status)) + 2; sw > statusW {
+			statusW = sw
+		}
+		if len(c.ID) > idW {
+			idW = len(c.ID)
+		}
+		if tw := len(strconv.AppendInt(numBuf[:0], c.DurationMS, 10)) + 2; tw > timeW {
+			timeW = tw
+		}
+	}
+	statusW += 2
+	idW += 2
+	timeW += 2
+
+	writePaddedCol(&b, "STATUS", statusW)
+	writePaddedCol(&b, "CHECK ID", idW)
+	writePaddedCol(&b, "TIME", timeW)
+	b.WriteString("DETAIL\n")
+
+	for _, c := range rep.Checks {
+		badge := "[" + statusBadgeUpper(c.Status) + "]"
+		timeStr := string(append(strconv.AppendInt(numBuf[:0], c.DurationMS, 10), 'm', 's'))
+		writePaddedCol(&b, badge, statusW)
+		writePaddedCol(&b, c.ID, idW)
+		writePaddedCol(&b, timeStr, timeW)
+		b.WriteString(collapseNewlines(strings.TrimSpace(c.Detail)))
+		b.WriteByte('\n')
+	}
+
+	b.WriteString("--------------------------------------------------------------------------------------------\nSummary: ")
+	b.Write(strconv.AppendInt(numBuf[:0], int64(rep.Summary.Total), 10))
+	b.WriteString(" total | ")
+	b.Write(strconv.AppendInt(numBuf[:0], int64(rep.Summary.Passed), 10))
+	b.WriteString(" passed | ")
+	b.Write(strconv.AppendInt(numBuf[:0], int64(rep.Summary.Failed), 10))
+	b.WriteString(" failed | ")
+	b.Write(strconv.AppendInt(numBuf[:0], int64(rep.Summary.Warned), 10))
+	b.WriteString(" warnings\n")
+	_, _ = io.WriteString(w, b.String())
+}
+
+// writeReportMarkdown emits a clean GitHub-flavored Markdown Gold/Silver/Fail certification report.
+// Uses direct buffer writes (zero fmt.Fprintf interface boxing) on the hot path.
+func writeReportMarkdown(w io.Writer, rep *Report) {
+	var b strings.Builder
+	b.Grow(320 + len(rep.Checks)*112)
+	var numBuf [24]byte
+
+	b.WriteString("# FDBase Conformance Report — ")
+	b.WriteString(rep.Standard)
+	b.WriteString("\n\n- **Suite**: `")
+	b.WriteString(rep.Suite)
+	b.WriteString("`\n- **Target**: `")
+	b.WriteString(escapeMarkdownCode(rep.Target))
+	b.WriteString("`\n- **Badge**: **")
+	b.WriteString(rep.Badge)
+	b.WriteString("**\n- **Certification**: `")
+	b.WriteString(string(rep.Certification))
+	b.WriteString("` (passed=")
+	if rep.Passed {
+		b.WriteString("true")
+	} else {
+		b.WriteString("false")
+	}
+	b.WriteString(")\n- **Summary**: ")
+	b.Write(strconv.AppendInt(numBuf[:0], int64(rep.Summary.Total), 10))
+	b.WriteString(" total | ")
+	b.Write(strconv.AppendInt(numBuf[:0], int64(rep.Summary.Passed), 10))
+	b.WriteString(" passed | ")
+	b.Write(strconv.AppendInt(numBuf[:0], int64(rep.Summary.Failed), 10))
+	b.WriteString(" failed | ")
+	b.Write(strconv.AppendInt(numBuf[:0], int64(rep.Summary.Warned), 10))
+	b.WriteString(" warnings (")
+	b.Write(strconv.AppendInt(numBuf[:0], rep.DurationMS, 10))
+	b.WriteString("ms)\n\n| Status | Check ID | Category | Time | Detail |\n| :--- | :--- | :--- | ---: | :--- |\n")
+
+	for _, c := range rep.Checks {
+		b.WriteString("| `")
+		b.WriteString(statusBadgeUpper(c.Status))
+		b.WriteString("` | `")
+		b.WriteString(c.ID)
+		b.WriteString("` | `")
+		b.WriteString(c.Category)
+		b.WriteString("` | ")
+		b.Write(strconv.AppendInt(numBuf[:0], c.DurationMS, 10))
+		b.WriteString("ms | ")
+		b.WriteString(escapeMarkdownCell(c.Detail))
+		b.WriteString(" |\n")
+	}
+	_, _ = io.WriteString(w, b.String())
+}
+
+func statusBadgeUpper(s CheckStatus) string {
+	switch s {
+	case StatusPass:
+		return "PASS"
+	case StatusFail:
+		return "FAIL"
+	case StatusWarn:
+		return "WARN"
+	default:
+		return strings.ToUpper(string(s))
+	}
+}
+
+func collapseNewlines(s string) string {
+	if strings.IndexByte(s, '\n') < 0 && strings.IndexByte(s, '\r') < 0 {
+		return s
+	}
+	s = strings.ReplaceAll(s, "\r\n", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	return strings.ReplaceAll(s, "\r", " ")
+}
+
+func escapeMarkdownCell(s string) string {
+	s = collapseNewlines(strings.TrimSpace(s))
+	if strings.IndexByte(s, '|') >= 0 {
+		s = strings.ReplaceAll(s, "|", `\|`)
+	}
+	return s
+}
+
+func escapeMarkdownCode(s string) string {
+	if strings.IndexByte(s, '`') >= 0 {
+		return strings.ReplaceAll(s, "`", "'")
+	}
+	return s
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -12,7 +11,24 @@ import (
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
 
-var reJobNamespaceSegment = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
+// isValidJobNamespaceSegment matches ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$ with zero allocations.
+func isValidJobNamespaceSegment(s string) bool {
+	n := len(s)
+	if n == 0 || n > 64 {
+		return false
+	}
+	c0 := s[0]
+	if !((c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z') || (c0 >= '0' && c0 <= '9')) {
+		return false
+	}
+	for i := 1; i < n; i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
 
 var (
 	// ErrInvalidJobNamespace is returned when a job queue suffix or kind is empty or unsafe.
@@ -66,7 +82,7 @@ func NewJobRegistry(backend JobBackend) *JobRegistry {
 func NamespaceQueue(pluginSlug, queueSuffix string) (string, error) {
 	slug := strings.TrimSpace(pluginSlug)
 	suffix := strings.TrimSpace(queueSuffix)
-	if !reJobNamespaceSegment.MatchString(slug) || !reJobNamespaceSegment.MatchString(suffix) {
+	if !isValidJobNamespaceSegment(slug) || !isValidJobNamespaceSegment(suffix) {
 		return "", fmt.Errorf("%w: slug=%q suffix=%q", ErrInvalidJobNamespace, pluginSlug, queueSuffix)
 	}
 	return "ext." + slug + "." + suffix, nil

@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"net/http"
 	"os"
 	"path"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -80,18 +82,21 @@ var blobCopyBufPool = sync.Pool{
 // CASBlobKey builds the canonical content-addressed object key:
 //
 //	blobs/<orgSegment>/<sha256[0:2]>/<sha256>
+//
+// Both orgID and sha256Hex are strictly sanitized so the returned key can never contain
+// path traversal (".."), slashes, backslashes, or NUL bytes.
 func CASBlobKey(orgID, sha256Hex string) string {
 	orgSeg := strings.TrimSpace(orgID)
 	if orgSeg == "" {
 		orgSeg = "global"
 	}
 	digestRaw := strings.TrimSpace(sha256Hex)
-	extra := 0
-	if len(digestRaw) >= 2 {
-		extra = 3
+	if digestRaw == "" {
+		digestRaw = "empty"
 	}
 	var stack [256]byte
-	needLen := len("blobs/") + len(orgSeg) + 1 + extra + len(digestRaw)
+	// Over-estimate slightly to guarantee single buffer when <= 256 bytes.
+	needLen := len("blobs/") + len(orgSeg) + 1 + 3 + len(digestRaw)
 	var buf []byte
 	if needLen <= len(stack) {
 		buf = stack[:0]
@@ -113,20 +118,94 @@ func CASBlobKey(orgID, sha256Hex string) string {
 		}
 	}
 	buf = append(buf, '/')
-	if len(digestRaw) >= 2 {
-		buf = append(buf, lowerASCIIByte(digestRaw[0]), lowerASCIIByte(digestRaw[1]), '/')
+
+	// Sanitize digest into a scratch slice so shard prefix and digest body agree on exact runes.
+	var digestStack [128]byte
+	var digestBuf []byte
+	if len(digestRaw) <= len(digestStack) {
+		digestBuf = digestStack[:0]
+	} else {
+		digestBuf = make([]byte, 0, len(digestRaw))
 	}
 	for i := 0; i < len(digestRaw); i++ {
-		buf = append(buf, lowerASCIIByte(digestRaw[i]))
+		c := digestRaw[i]
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+			digestBuf = append(digestBuf, c)
+		} else if c >= 'A' && c <= 'Z' {
+			digestBuf = append(digestBuf, c+('a'-'A'))
+		} else if c < 0x80 {
+			digestBuf = append(digestBuf, '_')
+		} else {
+			_, size := utf8.DecodeRuneInString(digestRaw[i:])
+			digestBuf = append(digestBuf, '_')
+			i += size - 1
+		}
 	}
+	if len(digestBuf) >= 2 {
+		buf = append(buf, digestBuf[0], digestBuf[1], '/')
+	}
+	buf = append(buf, digestBuf...)
 	return string(buf)
 }
 
-func lowerASCIIByte(c byte) byte {
-	if c >= 'A' && c <= 'Z' {
-		return c + ('a' - 'A')
+// parseHTTPByteRange parses a single RFC 9110 HTTP Range header ("bytes=start-end",
+// "bytes=start-", or suffix "bytes=-N") against an object of total size bytes.
+// Returns (start, end, true, nil) with inclusive [start, end] on success, (0, 0, false, nil)
+// if header is empty, or ErrRangeNotSatisfiable for malformed/unsatisfiable ranges.
+func parseHTTPByteRange(header string, size int64) (start, end int64, hasRange bool, err error) {
+	raw := strings.TrimSpace(header)
+	if raw == "" {
+		return 0, 0, false, nil
 	}
-	return c
+	if size < 0 {
+		return 0, 0, true, ErrRangeNotSatisfiable
+	}
+	if len(raw) < len("bytes=") || !strings.EqualFold(raw[:6], "bytes=") {
+		return 0, 0, true, ErrRangeNotSatisfiable
+	}
+	spec := strings.TrimSpace(raw[6:])
+	// Multi-range requests (comma-separated) are not supported on single-stream GetRange.
+	if spec == "" || strings.IndexByte(spec, ',') >= 0 {
+		return 0, 0, true, ErrRangeNotSatisfiable
+	}
+	dash := strings.IndexByte(spec, '-')
+	if dash < 0 || strings.IndexByte(spec[dash+1:], '-') >= 0 {
+		return 0, 0, true, ErrRangeNotSatisfiable
+	}
+	if size == 0 {
+		return 0, 0, true, ErrRangeNotSatisfiable
+	}
+	left := strings.TrimSpace(spec[:dash])
+	right := strings.TrimSpace(spec[dash+1:])
+	if left == "" {
+		// Suffix byte range: bytes=-N
+		if right == "" {
+			return 0, 0, true, ErrRangeNotSatisfiable
+		}
+		suffixLen, parseErr := strconv.ParseInt(right, 10, 64)
+		if parseErr != nil || suffixLen <= 0 {
+			return 0, 0, true, ErrRangeNotSatisfiable
+		}
+		if suffixLen >= size {
+			return 0, size - 1, true, nil
+		}
+		return size - suffixLen, size - 1, true, nil
+	}
+	parsedStart, parseErr := strconv.ParseInt(left, 10, 64)
+	if parseErr != nil || parsedStart < 0 || parsedStart >= size {
+		return 0, 0, true, ErrRangeNotSatisfiable
+	}
+	if right == "" {
+		return parsedStart, size - 1, true, nil
+	}
+	parsedEnd, parseErr := strconv.ParseInt(right, 10, 64)
+	if parseErr != nil || parsedEnd < parsedStart {
+		return 0, 0, true, ErrRangeNotSatisfiable
+	}
+	if parsedEnd >= size {
+		parsedEnd = size - 1
+	}
+	return parsedStart, parsedEnd, true, nil
 }
 
 // ============================================================================
@@ -193,13 +272,18 @@ func (cr *ctxReader) Read(p []byte) (int, error) {
 	return cr.r.Read(p)
 }
 
-func rejectSymlinkInRoot(root *os.Root, clean string) error {
+// rejectSymlinkInRoot verifies no path component in clean is a symlink and returns
+// the Lstat FileInfo of the final component (if it exists) and immediate parent (if any)
+// so callers avoid redundant Lstat syscalls.
+func rejectSymlinkInRoot(root *os.Root, clean string) (lastInfo fs.FileInfo, parentInfo fs.FileInfo, err error) {
 	for i := 0; i < len(clean); {
 		slash := strings.IndexByte(clean[i:], '/')
 		var prefix string
+		isLast := false
 		if slash < 0 {
 			prefix = clean
 			i = len(clean)
+			isLast = true
 		} else {
 			prefix = clean[:i+slash]
 			i += slash + 1
@@ -207,18 +291,23 @@ func rejectSymlinkInRoot(root *os.Root, clean string) error {
 		if prefix == "" || prefix == "." {
 			continue
 		}
-		info, err := root.Lstat(prefix)
-		if err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
-				return nil
+		info, lstatErr := root.Lstat(prefix)
+		if lstatErr != nil {
+			if errors.Is(lstatErr, fs.ErrNotExist) {
+				return nil, parentInfo, nil
 			}
-			return err
+			return nil, nil, lstatErr
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("%w: symlink rejected at %s", ErrInvalidPath, prefix)
+			return nil, nil, fmt.Errorf("%w: symlink rejected at %s", ErrInvalidPath, prefix)
+		}
+		if isLast {
+			lastInfo = info
+		} else if strings.IndexByte(clean[i:], '/') < 0 {
+			parentInfo = info
 		}
 	}
-	return nil
+	return lastInfo, parentInfo, nil
 }
 
 func (s *LocalCASBlobStore) Put(ctx context.Context, key string, r io.Reader, _ int64, contentType string) (BlobInfo, error) {
@@ -235,15 +324,23 @@ func (s *LocalCASBlobStore) Put(ctx context.Context, key string, r io.Reader, _ 
 	if err != nil {
 		return BlobInfo{}, err
 	}
-	if err := rejectSymlinkInRoot(s.root, clean); err != nil {
+	if strings.TrimSpace(contentType) == "" {
+		contentType = "application/octet-stream"
+	}
+	_, parentInfo, err := rejectSymlinkInRoot(s.root, clean)
+	if err != nil {
 		return BlobInfo{}, err
 	}
 	parent := path.Dir(clean)
 	if parent != "." && parent != "" {
-		if err := s.root.MkdirAll(parent, 0o700); err != nil {
-			return BlobInfo{}, err
+		if parentInfo == nil || !parentInfo.IsDir() {
+			if err := s.root.MkdirAll(parent, 0o700); err != nil {
+				return BlobInfo{}, err
+			}
+			_ = s.root.Chmod(parent, 0o700)
+		} else if parentInfo.Mode().Perm() != 0o700 {
+			_ = s.root.Chmod(parent, 0o700)
 		}
-		_ = s.root.Chmod(parent, 0o700)
 	}
 
 	var rnd [8]byte
@@ -252,10 +349,24 @@ func (s *LocalCASBlobStore) Put(ctx context.Context, key string, r io.Reader, _ 
 	}
 	var rndHex [16]byte
 	hex.Encode(rndHex[:], rnd[:])
-	tmpName := ".fdbase-tmp-" + string(rndHex[:])
+	var tmpStack [256]byte
+	var tmpBuf []byte
+	needTmp := len(".fdbase-tmp-") + len(rndHex)
 	if parent != "." && parent != "" {
-		tmpName = parent + "/" + tmpName
+		needTmp += len(parent) + 1
 	}
+	if needTmp <= len(tmpStack) {
+		tmpBuf = tmpStack[:0]
+	} else {
+		tmpBuf = make([]byte, 0, needTmp)
+	}
+	if parent != "." && parent != "" {
+		tmpBuf = append(tmpBuf, parent...)
+		tmpBuf = append(tmpBuf, '/')
+	}
+	tmpBuf = append(tmpBuf, ".fdbase-tmp-"...)
+	tmpBuf = append(tmpBuf, rndHex[:]...)
+	tmpName := string(tmpBuf)
 
 	f, err := s.root.OpenFile(tmpName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
@@ -285,22 +396,21 @@ func (s *LocalCASBlobStore) Put(ctx context.Context, key string, r io.Reader, _ 
 		cleanup()
 		return BlobInfo{}, err
 	}
+	modTime := time.Now().UTC()
+	if st, statErr := f.Stat(); statErr == nil && st != nil {
+		modTime = st.ModTime().UTC()
+	}
 	if err := f.Close(); err != nil {
 		_ = s.root.Remove(tmpName)
 		return BlobInfo{}, err
 	}
-	if err := rejectSymlinkInRoot(s.root, clean); err != nil {
+	if _, _, err := rejectSymlinkInRoot(s.root, clean); err != nil {
 		_ = s.root.Remove(tmpName)
 		return BlobInfo{}, err
 	}
 	if err := s.root.Rename(tmpName, clean); err != nil {
 		_ = s.root.Remove(tmpName)
 		return BlobInfo{}, err
-	}
-	info, _ := s.root.Lstat(clean)
-	modTime := time.Now().UTC()
-	if info != nil {
-		modTime = info.ModTime().UTC()
 	}
 	return BlobInfo{
 		Key:         clean,
@@ -321,15 +431,12 @@ func (s *LocalCASBlobStore) Get(ctx context.Context, key string) (io.ReadCloser,
 	if err != nil {
 		return nil, BlobInfo{}, err
 	}
-	if err := rejectSymlinkInRoot(s.root, clean); err != nil {
+	linfo, _, err := rejectSymlinkInRoot(s.root, clean)
+	if err != nil {
 		return nil, BlobInfo{}, err
 	}
-	linfo, err := s.root.Lstat(clean)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, BlobInfo{}, fmt.Errorf("%w: %s", ErrBlobNotFound, clean)
-		}
-		return nil, BlobInfo{}, err
+	if linfo == nil {
+		return nil, BlobInfo{}, fmt.Errorf("%w: %s", ErrBlobNotFound, clean)
 	}
 	if linfo.Mode()&os.ModeSymlink != 0 || !linfo.Mode().IsRegular() {
 		return nil, BlobInfo{}, fmt.Errorf("%w: non-regular blob path %s", ErrInvalidPath, clean)
@@ -413,15 +520,12 @@ func (s *LocalCASBlobStore) Stat(ctx context.Context, key string) (BlobInfo, err
 	if err != nil {
 		return BlobInfo{}, err
 	}
-	if err := rejectSymlinkInRoot(s.root, clean); err != nil {
+	info, _, err := rejectSymlinkInRoot(s.root, clean)
+	if err != nil {
 		return BlobInfo{}, err
 	}
-	info, err := s.root.Lstat(clean)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return BlobInfo{}, fmt.Errorf("%w: %s", ErrBlobNotFound, clean)
-		}
-		return BlobInfo{}, err
+	if info == nil {
+		return BlobInfo{}, fmt.Errorf("%w: %s", ErrBlobNotFound, clean)
 	}
 	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
 		return BlobInfo{}, fmt.Errorf("%w: non-regular blob path %s", ErrInvalidPath, clean)
@@ -444,7 +548,7 @@ func (s *LocalCASBlobStore) Delete(ctx context.Context, key string) error {
 	if err != nil {
 		return err
 	}
-	if err := rejectSymlinkInRoot(s.root, clean); err != nil {
+	if _, _, err := rejectSymlinkInRoot(s.root, clean); err != nil {
 		return err
 	}
 	if err := s.root.Remove(clean); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -600,17 +704,28 @@ func (s *S3BlobStore) Name() string { return "s3" }
 
 func (s *S3BlobStore) Close() error { return nil }
 
-func (s *S3BlobStore) fullKey(key string) (string, error) {
-	clean, err := sanitizeRelPath(key, false)
+func (s *S3BlobStore) resolveKey(key string) (clean, full string, err error) {
+	clean, err = sanitizeRelPath(key, false)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	return s.prefix + clean, nil
+	if s.prefix == "" {
+		return clean, clean, nil
+	}
+	return clean, s.prefix + clean, nil
+}
+
+func (s *S3BlobStore) fullKey(key string) (string, error) {
+	_, full, err := s.resolveKey(key)
+	return full, err
 }
 
 // EnsureReady verifies bucket connectivity and automatically creates the bucket if absent (404),
 // enabling zero-configuration out-of-the-box startup with bundled RustFS.
 func (s *S3BlobStore) EnsureReady(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	_, err := s.client.HeadBucket(ctx, &s3.HeadBucketInput{
 		Bucket: aws.String(s.bucket),
 	})
@@ -634,14 +749,57 @@ func (s *S3BlobStore) EnsureReady(ctx context.Context) error {
 	return nil
 }
 
+// readUpTo reads at most limit bytes from r into a preallocated buffer (when capHint > 0)
+// without io.ReadAll's repeated slice-doubling overhead.
+func readUpTo(r io.Reader, limit, capHint int64) ([]byte, error) {
+	if capHint < 0 {
+		capHint = 0
+	}
+	if capHint > limit {
+		capHint = limit
+	}
+	if capHint == 0 {
+		// Small default initial capacity to avoid wasting multi-MiB when size==0 is genuinely empty/tiny.
+		capHint = min(limit, 4096)
+	}
+	buf := make([]byte, 0, capHint)
+	for int64(len(buf)) < limit {
+		if len(buf) == cap(buf) {
+			nextCap := int64(cap(buf)) * 2
+			if nextCap > limit {
+				nextCap = limit
+			}
+			grown := make([]byte, len(buf), nextCap)
+			copy(grown, buf)
+			buf = grown
+		}
+		maxRead := int64(cap(buf))
+		if maxRead > limit {
+			maxRead = limit
+		}
+		n, err := r.Read(buf[len(buf):maxRead])
+		buf = buf[:len(buf)+n]
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return buf, nil
+			}
+			return buf, err
+		}
+	}
+	return buf, nil
+}
+
 // Put uploads a blob using bounded-memory single-part PutObject when the actual stream fits
 // within partSizeBytes, otherwise promotes automatically to S3 Multipart Upload with dynamic
-// part sizing (>50 GiB safe) and automatic AbortMultipartUpload on failure.
+// part sizing (>50 GiB safe), single-buffer part reuse, and automatic AbortMultipartUpload on failure.
 func (s *S3BlobStore) Put(ctx context.Context, key string, r io.Reader, size int64, contentType string) (BlobInfo, error) {
+	if err := ctx.Err(); err != nil {
+		return BlobInfo{}, err
+	}
 	if r == nil {
 		return BlobInfo{}, errors.New("blobstore: nil reader")
 	}
-	fullKey, err := s.fullKey(key)
+	cleanKey, fullKey, err := s.resolveKey(key)
 	if err != nil {
 		return BlobInfo{}, err
 	}
@@ -654,69 +812,71 @@ func (s *S3BlobStore) Put(ctx context.Context, key string, r io.Reader, size int
 		return BlobInfo{}, err
 	}
 
+	cr := &ctxReader{ctx: ctx, r: r}
 	var (
-		firstChunk []byte
-		remainder  io.Reader
+		partBuf    []byte
+		hasSpill   bool
+		spillByte  byte
+		singleData []byte
 	)
 
 	// Fast path for small declared sizes (including size == 0): strictly cap memory at partSize+1
 	// so a lying/zero size hint with a multi-GiB stream can NEVER OOM fdbased.
-	if size >= 0 && size < partSize {
-		data, readErr := io.ReadAll(io.LimitReader(r, partSize+1))
+	if size >= 0 && size <= partSize {
+		capHint := size + 1
+		if size == 0 {
+			capHint = 0
+		}
+		data, readErr := readUpTo(cr, partSize+1, capHint)
 		if readErr != nil {
 			return BlobInfo{}, fmt.Errorf("blobstore: read put payload: %w", readErr)
 		}
 		if int64(len(data)) <= partSize {
-			out, putErr := s.client.PutObject(ctx, &s3.PutObjectInput{
-				Bucket:        aws.String(s.bucket),
-				Key:           aws.String(fullKey),
-				Body:          bytes.NewReader(data),
-				ContentLength: aws.Int64(int64(len(data))),
-				ContentType:   aws.String(contentType),
-			})
-			if putErr != nil {
-				return BlobInfo{}, fmt.Errorf("blobstore: s3 put %q: %w", fullKey, putErr)
-			}
-			return BlobInfo{
-				Key:         key,
-				SizeBytes:   int64(len(data)),
-				ContentType: contentType,
-				ETag:        trimBlobETag(aws.ToString(out.ETag)),
-				ModTime:     time.Now().UTC(),
-			}, nil
+			singleData = data
+		} else {
+			// Stream exceeded partSize despite small/zero size hint: promote seamlessly to multipart.
+			spillByte = data[partSize]
+			hasSpill = true
+			partBuf = data[:partSize]
 		}
-		// Stream exceeded partSize despite small/zero size hint: promote seamlessly to multipart.
-		firstChunk = data[:partSize]
-		remainder = io.MultiReader(bytes.NewReader(data[partSize:]), r)
 	} else {
-		// Streaming path: read first chunk up to partSize to decide single PutObject vs Multipart.
-		buf := make([]byte, partSize)
-		n, readErr := io.ReadFull(r, buf)
+		// Streaming path: allocate ONE partSize+1 buffer to detect exact-partSize single PutObject
+		// vs multipart promotion while reusing the same buffer across all parts (zero second buffer alloc).
+		probeBuf := make([]byte, partSize+1)
+		n, readErr := io.ReadFull(cr, probeBuf)
 		if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
 			return BlobInfo{}, fmt.Errorf("blobstore: read first chunk: %w", readErr)
 		}
-		if errors.Is(readErr, io.EOF) || errors.Is(readErr, io.ErrUnexpectedEOF) {
-			chunk := buf[:n]
-			out, putErr := s.client.PutObject(ctx, &s3.PutObjectInput{
-				Bucket:        aws.String(s.bucket),
-				Key:           aws.String(fullKey),
-				Body:          bytes.NewReader(chunk),
-				ContentLength: aws.Int64(int64(len(chunk))),
-				ContentType:   aws.String(contentType),
-			})
-			if putErr != nil {
-				return BlobInfo{}, fmt.Errorf("blobstore: s3 put %q: %w", fullKey, putErr)
-			}
-			return BlobInfo{
-				Key:         key,
-				SizeBytes:   int64(len(chunk)),
-				ContentType: contentType,
-				ETag:        trimBlobETag(aws.ToString(out.ETag)),
-				ModTime:     time.Now().UTC(),
-			}, nil
+		if int64(n) <= partSize {
+			singleData = probeBuf[:n]
+		} else {
+			spillByte = probeBuf[partSize]
+			hasSpill = true
+			partBuf = probeBuf[:partSize]
 		}
-		firstChunk = buf[:n]
-		remainder = r
+	}
+
+	if singleData != nil {
+		if err := ctx.Err(); err != nil {
+			return BlobInfo{}, err
+		}
+		out, putErr := s.client.PutObject(ctx, &s3.PutObjectInput{
+			Bucket:        aws.String(s.bucket),
+			Key:           aws.String(fullKey),
+			Body:          bytes.NewReader(singleData),
+			ContentLength: aws.Int64(int64(len(singleData))),
+			ContentType:   aws.String(contentType),
+		})
+		if putErr != nil {
+			return BlobInfo{}, fmt.Errorf("blobstore: s3 put %q: %w", fullKey, putErr)
+		}
+		return BlobInfo{
+			Key:         cleanKey,
+			SizeBytes:   int64(len(singleData)),
+			ContentType: contentType,
+			ETag:        trimBlobETag(aws.ToString(out.ETag)),
+			ModTime:     time.Now().UTC(),
+		}, nil
 	}
 
 	// Promote to streaming S3 Multipart Upload.
@@ -773,16 +933,23 @@ func (s *S3BlobStore) Put(ctx context.Context, key string, r io.Reader, size int
 		return nil
 	}
 
-	if err := uploadChunk(firstChunk); err != nil {
+	if err := uploadChunk(partBuf); err != nil {
 		abort()
 		return BlobInfo{}, err
 	}
 
-	buf := make([]byte, partSize)
+	// Reuse partBuf for all subsequent parts (safe because UploadPart completed synchronously).
 	for {
-		n, readErr := io.ReadFull(remainder, buf)
-		if n > 0 {
-			if err := uploadChunk(buf[:n]); err != nil {
+		offset := 0
+		if hasSpill {
+			partBuf[0] = spillByte
+			hasSpill = false
+			offset = 1
+		}
+		n, readErr := io.ReadFull(cr, partBuf[offset:])
+		filled := offset + n
+		if filled > 0 {
+			if err := uploadChunk(partBuf[:filled]); err != nil {
 				abort()
 				return BlobInfo{}, err
 			}
@@ -810,7 +977,7 @@ func (s *S3BlobStore) Put(ctx context.Context, key string, r io.Reader, size int
 	}
 
 	return BlobInfo{
-		Key:         key,
+		Key:         cleanKey,
 		SizeBytes:   totalBytes,
 		ContentType: contentType,
 		ETag:        trimBlobETag(aws.ToString(compOut.ETag)),
@@ -822,6 +989,20 @@ func (s *S3BlobStore) Get(ctx context.Context, key string) (io.ReadCloser, BlobI
 	return s.getWithRange(ctx, key, "")
 }
 
+func formatByteRangeHeader(offset, length int64) string {
+	if length <= 0 && offset <= 0 {
+		return ""
+	}
+	var stack [64]byte
+	buf := append(stack[:0], "bytes="...)
+	buf = strconv.AppendInt(buf, offset, 10)
+	buf = append(buf, '-')
+	if length > 0 && length-1 <= math.MaxInt64-offset {
+		buf = strconv.AppendInt(buf, offset+length-1, 10)
+	}
+	return string(buf)
+}
+
 func (s *S3BlobStore) GetRange(ctx context.Context, key string, offset, length int64) (io.ReadCloser, BlobInfo, error) {
 	if offset < 0 {
 		return nil, BlobInfo{}, fmt.Errorf("%w: negative offset %d", ErrInvalidPath, offset)
@@ -829,17 +1010,14 @@ func (s *S3BlobStore) GetRange(ctx context.Context, key string, offset, length i
 	if length < 0 {
 		return nil, BlobInfo{}, fmt.Errorf("%w: negative length %d", ErrInvalidPath, length)
 	}
-	rng := ""
-	if length > 0 {
-		rng = fmt.Sprintf("bytes=%d-%d", offset, offset+length-1)
-	} else if offset > 0 {
-		rng = fmt.Sprintf("bytes=%d-", offset)
-	}
-	return s.getWithRange(ctx, key, rng)
+	return s.getWithRange(ctx, key, formatByteRangeHeader(offset, length))
 }
 
 func (s *S3BlobStore) getWithRange(ctx context.Context, key, rng string) (io.ReadCloser, BlobInfo, error) {
-	fullKey, err := s.fullKey(key)
+	if err := ctx.Err(); err != nil {
+		return nil, BlobInfo{}, err
+	}
+	cleanKey, fullKey, err := s.resolveKey(key)
 	if err != nil {
 		return nil, BlobInfo{}, err
 	}
@@ -854,10 +1032,10 @@ func (s *S3BlobStore) getWithRange(ctx context.Context, key, rng string) (io.Rea
 	if err != nil {
 		if st, ok := blobS3HTTPStatus(err); ok {
 			if st == http.StatusNotFound {
-				return nil, BlobInfo{}, fmt.Errorf("%w: %s", ErrBlobNotFound, key)
+				return nil, BlobInfo{}, fmt.Errorf("%w: %s", ErrBlobNotFound, cleanKey)
 			}
 			if st == http.StatusRequestedRangeNotSatisfiable {
-				return nil, BlobInfo{}, fmt.Errorf("%w: %s", ErrRangeNotSatisfiable, key)
+				return nil, BlobInfo{}, fmt.Errorf("%w: %s", ErrRangeNotSatisfiable, cleanKey)
 			}
 		}
 		return nil, BlobInfo{}, fmt.Errorf("blobstore: s3 get %q: %w", fullKey, err)
@@ -867,7 +1045,7 @@ func (s *S3BlobStore) getWithRange(ctx context.Context, key, rng string) (io.Rea
 		mod = out.LastModified.UTC()
 	}
 	return out.Body, BlobInfo{
-		Key:         key,
+		Key:         cleanKey,
 		SizeBytes:   aws.ToInt64(out.ContentLength),
 		ContentType: aws.ToString(out.ContentType),
 		ETag:        trimBlobETag(aws.ToString(out.ETag)),
@@ -876,7 +1054,10 @@ func (s *S3BlobStore) getWithRange(ctx context.Context, key, rng string) (io.Rea
 }
 
 func (s *S3BlobStore) Stat(ctx context.Context, key string) (BlobInfo, error) {
-	fullKey, err := s.fullKey(key)
+	if err := ctx.Err(); err != nil {
+		return BlobInfo{}, err
+	}
+	cleanKey, fullKey, err := s.resolveKey(key)
 	if err != nil {
 		return BlobInfo{}, err
 	}
@@ -886,7 +1067,7 @@ func (s *S3BlobStore) Stat(ctx context.Context, key string) (BlobInfo, error) {
 	})
 	if err != nil {
 		if st, ok := blobS3HTTPStatus(err); ok && st == http.StatusNotFound {
-			return BlobInfo{}, fmt.Errorf("%w: %s", ErrBlobNotFound, key)
+			return BlobInfo{}, fmt.Errorf("%w: %s", ErrBlobNotFound, cleanKey)
 		}
 		return BlobInfo{}, fmt.Errorf("blobstore: s3 stat %q: %w", fullKey, err)
 	}
@@ -895,7 +1076,7 @@ func (s *S3BlobStore) Stat(ctx context.Context, key string) (BlobInfo, error) {
 		mod = out.LastModified.UTC()
 	}
 	return BlobInfo{
-		Key:         key,
+		Key:         cleanKey,
 		SizeBytes:   aws.ToInt64(out.ContentLength),
 		ContentType: aws.ToString(out.ContentType),
 		ETag:        trimBlobETag(aws.ToString(out.ETag)),
@@ -904,7 +1085,10 @@ func (s *S3BlobStore) Stat(ctx context.Context, key string) (BlobInfo, error) {
 }
 
 func (s *S3BlobStore) Delete(ctx context.Context, key string) error {
-	fullKey, err := s.fullKey(key)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	_, fullKey, err := s.resolveKey(key)
 	if err != nil {
 		return err
 	}
