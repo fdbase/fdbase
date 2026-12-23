@@ -170,8 +170,13 @@ func (s *Scope) Fork(name string, level extsdk.ScopeLevel) *Scope {
 }
 
 // ForkPlugin creates a child Scope bound to a concrete pluginSlug and optional ManifestV2 policy.
-// Disposing the parent recursively disposes the child Scope first.
+// Only host scopes (s.pluginSlug == "") may assign or change pluginSlug/manifest; if s is already
+// plugin-bound, the child inherits s.pluginSlug and s.manifest unconditionally so plugins cannot
+// escape containment via ForkPlugin.
 func (s *Scope) ForkPlugin(name, pluginSlug string, level extsdk.ScopeLevel, manifest *extsdk.ManifestV2) *Scope {
+	if s.pluginSlug != "" {
+		return s.forkWithSlug(name, s.pluginSlug, level, s.manifest)
+	}
 	return s.forkWithSlug(name, pluginSlug, level, manifest)
 }
 

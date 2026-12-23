@@ -215,6 +215,13 @@ func (h *Handler) authenticateWireWS(r *http.Request) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("%w: %v", extwire.ErrUnauthorized, err)
 	}
+	return authorizeWireWSPrincipal(p, reqSlug)
+}
+
+func authorizeWireWSPrincipal(p coreauth.Principal, reqSlug string) (string, error) {
+	if reqSlug != "" && (strings.Contains(reqSlug, "..") || strings.ContainsAny(reqSlug, "/\\ \t\r\n")) {
+		return "", fmt.Errorf("%w: invalid plugin slug %q", extwire.ErrForbidden, reqSlug)
+	}
 	if p.User.Status != coreauth.StatusActive {
 		return "", fmt.Errorf("%w: user account disabled", extwire.ErrUnauthorized)
 	}

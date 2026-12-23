@@ -131,6 +131,25 @@ func TestIssue12_CordisExtRoutesAndWireWS_AuthAndRBAC_PG17(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create member PAT: %v", err)
 	}
+	viewerScopePAT, err := authSvc.CreateAPIToken(ctx, memberUser, "viewer-read-pat", []string{"read"}, nil)
+	if err != nil {
+		t.Fatalf("create viewer read-only PAT: %v", err)
+	}
+	fdeUser, err := authSvc.CreateUser(ctx, bootOut.User, auth.CreateUserInput{
+		OrgID:       bootOut.User.OrgID,
+		Username:    "fde12",
+		Email:       "fde12@example.test",
+		DisplayName: "FDE 12",
+		Role:        auth.RoleFDE,
+		Password:    "FdeStrongPassword!12",
+	})
+	if err != nil {
+		t.Fatalf("create fde user: %v", err)
+	}
+	fdePAT, err := authSvc.CreateAPIToken(ctx, fdeUser, "fde-pat", []string{"*", "ext:manage"}, nil)
+	if err != nil {
+		t.Fatalf("create fde PAT: %v", err)
+	}
 	ownerReadOnlyPAT, err := authSvc.CreateAPIToken(ctx, bootOut.User, "owner-ro", []string{"read"}, nil)
 	if err != nil {
 		t.Fatalf("create owner read-only PAT: %v", err)
@@ -199,11 +218,17 @@ func TestIssue12_CordisExtRoutesAndWireWS_AuthAndRBAC_PG17(t *testing.T) {
 			t.Fatalf("expected 401 for missing token on wire WS, got resp=%v err=%v", resp, err)
 		}
 
-		// 2. Non-admin member PAT (even with '*' scope) -> 403 Forbidden.
-		if _, resp, err := websocket.Dial(ctx, wsBase+"?slug=ext-alpha", &websocket.DialOptions{
-			HTTPHeader: http.Header{extwire.HeaderPluginToken: []string{memberPAT.RawToken}},
-		}); err == nil || resp == nil || (resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusUnauthorized) {
-			t.Fatalf("expected 401/403 for member PAT on wire WS, got resp=%v err=%v", resp, err)
+		// 2. Non-admin member/viewer-scoped/fde PATs -> 403 Forbidden.
+		for label, rawTok := range map[string]string{
+			"member_wildcard_pat": memberPAT.RawToken,
+			"viewer_readonly_pat": viewerScopePAT.RawToken,
+			"fde_manage_pat":      fdePAT.RawToken,
+		} {
+			if _, resp, err := websocket.Dial(ctx, wsBase+"?slug=ext-alpha", &websocket.DialOptions{
+				HTTPHeader: http.Header{extwire.HeaderPluginToken: []string{rawTok}},
+			}); err == nil || resp == nil || resp.StatusCode != http.StatusForbidden {
+				t.Fatalf("expected 403 for %s on wire WS, got resp=%v err=%v", label, resp, err)
+			}
 		}
 
 		// 3. Owner read-only PAT (lacking ext:manage or *) -> 403 Forbidden.

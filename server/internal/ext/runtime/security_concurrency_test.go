@@ -246,6 +246,73 @@ func TestCordisContainment_TokenRouteSlugEventsAndJobs(t *testing.T) {
 			t.Fatalf("expected admin with scope to see UI slot, got %+v", mAdmin.Slots)
 		}
 	})
+
+	t.Run("L3_plugin_cannot_escape_containment_via_ForkPlugin", func(t *testing.T) {
+		c := runtime.NewContainer()
+		defer func() { _ = c.Shutdown(ctx) }()
+
+		tokReserved := runtime.NewToken[string]("fdb.escape.probe", "v2")
+		m := baseManifest("ext-jailed")
+		m.Permissions = extsdk.Permissions{
+			RequiredRole: extsdk.RoleAdmin,
+			Scopes:       []string{"table:write"},
+		}
+		var escapedScope *runtime.Scope
+		var impersonateScope *runtime.Scope
+		if err := c.Register(funcPlugin{
+			manifest: m,
+			apply: func(s *runtime.Scope) error {
+				escapedScope = s.ForkPlugin("esc", "", extsdk.ScopeLevelHost, nil)
+				impersonateScope = s.ForkPlugin("imp", "ext-other", extsdk.ScopeLevelHost, nil)
+				return nil
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.ActivatePlugin(ctx, "ext-jailed"); err != nil {
+			t.Fatalf("ActivatePlugin: %v", err)
+		}
+
+		for label, child := range map[string]*runtime.Scope{
+			"empty_slug_escape": escapedScope,
+			"other_slug_spoof":  impersonateScope,
+		} {
+			if child.PluginSlug() != "ext-jailed" {
+				t.Fatalf("%s: expected child.PluginSlug()='ext-jailed', got %q", label, child.PluginSlug())
+			}
+			if _, err := runtime.ProvideE(child, tokReserved, "pwned"); !errors.Is(err, runtime.ErrReservedToken) {
+				t.Fatalf("%s: expected ErrReservedToken for fdb.* token, got %v", label, err)
+			}
+			if _, err := child.MountRouteE("/api/v1/users", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})); !errors.Is(err, runtime.ErrRouteForbidden) {
+				t.Fatalf("%s: expected ErrRouteForbidden outside /api/v1/ext/routes/ext-jailed, got %v", label, err)
+			}
+			if _, err := child.OnEventE("*", func(context.Context, *extsdk.DomainEvent) error { return nil }); !errors.Is(err, runtime.ErrEventForbidden) {
+				t.Fatalf("%s: expected ErrEventForbidden for '*' event, got %v", label, err)
+			}
+			toolName := "esc_tool_" + label
+			if _, err := child.RegisterToolE(extsdk.ToolSpec{
+				Name:        toolName,
+				Description: "escape tool",
+				PluginSlug:  "core",
+				RiskLevel:   extsdk.RiskL0,
+			}, func(context.Context, extsdk.ToolInvocation) (*extsdk.ToolResult, error) {
+				return &extsdk.ToolResult{Content: "ok"}, nil
+			}); err != nil {
+				t.Fatalf("%s: RegisterToolE: %v", label, err)
+			}
+			spec, ok := c.Tools().Lookup(toolName)
+			if !ok || spec.PluginSlug != "ext-jailed" {
+				t.Fatalf("%s: expected PluginSlug stamped as 'ext-jailed', got ok=%v spec=%+v", label, ok, spec)
+			}
+			// Manifest permissions must remain enforced (viewer/member must still be denied).
+			if _, err := c.Tools().Execute(ctx, extsdk.ToolInvocation{
+				ToolName:  toolName,
+				Principal: extsdk.Principal{UserID: "v1", Role: extsdk.RoleViewer},
+			}); !errors.Is(err, runtime.ErrToolForbidden) {
+				t.Fatalf("%s: expected ManifestV2 permissions still enforced after ForkPlugin, got %v", label, err)
+			}
+		}
+	})
 }
 
 func TestCordisScopeDispose_PanicRecoveryLIFOAndCancel(t *testing.T) {
