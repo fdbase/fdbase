@@ -37,6 +37,12 @@ type Transport interface {
 	Close() error
 }
 
+// deadlineWriter is optionally implemented by transports that can apply a write deadline
+// directly without allocating a per-frame context.WithTimeout timer.
+type deadlineWriter interface {
+	WriteFrameDeadline(deadline time.Time, payload []byte) error
+}
+
 // Pinger is optionally implemented by transports supporting transport-level ping/pong (e.g. Reverse WS).
 type Pinger interface {
 	Ping(ctx context.Context) error
@@ -52,6 +58,7 @@ type PeerOptions struct {
 	PluginSlug            string
 	PinnedSlug            string
 	OutboundQueueSize     int
+	MaxFrameBytes         uint32
 	WriteTimeout          time.Duration
 	ReadTimeout           time.Duration
 	DefaultRPCTimeout     time.Duration
@@ -63,6 +70,7 @@ type PeerOptions struct {
 }
 
 type inFlightEntry struct {
+	seq    uint64
 	cancel context.CancelFunc
 }
 
@@ -96,8 +104,9 @@ type Peer struct {
 	pendingMu sync.Mutex
 	pending   map[uint64]chan rpcOutcome
 
-	inFlightMu sync.Mutex
-	inFlight   map[uint64]*inFlightEntry
+	inFlightMu  sync.Mutex
+	inFlight    map[uint64]inFlightEntry
+	inFlightSeq uint64
 
 	reqSem    chan struct{}
 	sendCh    chan []byte
@@ -151,7 +160,7 @@ func newPeer(transport Transport, opts PeerOptions) *Peer {
 		pluginSlug:     opts.PluginSlug,
 		pinnedSlug:     pinned,
 		pending:        make(map[uint64]chan rpcOutcome),
-		inFlight:       make(map[uint64]*inFlightEntry),
+		inFlight:       make(map[uint64]inFlightEntry),
 		reqSem:         make(chan struct{}, maxConc),
 		sendCh:         make(chan []byte, qSize),
 		closed:         make(chan struct{}),
@@ -418,7 +427,7 @@ func (p *Peer) Close() error {
 		// Cancel all active incoming handlers.
 		p.inFlightMu.Lock()
 		for id, entry := range p.inFlight {
-			if entry != nil && entry.cancel != nil {
+			if entry.cancel != nil {
 				entry.cancel()
 			}
 			delete(p.inFlight, id)
@@ -449,19 +458,29 @@ func (p *Peer) closeAsync() {
 
 func (p *Peer) writerLoop() {
 	defer p.wg.Done()
+	dw, hasDW := p.transport.(deadlineWriter)
 	for {
 		select {
 		case <-p.closed:
 			return
 		case payload := <-p.sendCh:
-			writeCtx := p.ctx
-			var cancel context.CancelFunc
-			if p.writeTimeout > 0 {
-				writeCtx, cancel = context.WithTimeout(p.ctx, p.writeTimeout)
-			}
-			err := p.transport.WriteFrame(writeCtx, payload)
-			if cancel != nil {
-				cancel()
+			var err error
+			if hasDW {
+				var dl time.Time
+				if p.writeTimeout > 0 {
+					dl = time.Now().Add(p.writeTimeout)
+				}
+				err = dw.WriteFrameDeadline(dl, payload)
+			} else {
+				writeCtx := p.ctx
+				var cancel context.CancelFunc
+				if p.writeTimeout > 0 {
+					writeCtx, cancel = context.WithTimeout(p.ctx, p.writeTimeout)
+				}
+				err = p.transport.WriteFrame(writeCtx, payload)
+				if cancel != nil {
+					cancel()
+				}
 			}
 			if err != nil {
 				p.closeAsync()
@@ -482,7 +501,7 @@ func (p *Peer) readerLoop() {
 		p.touchApp()
 
 		var frame Frame
-		if err := json.Unmarshal(raw, &frame); err != nil {
+		if err := unmarshalFrame(raw, &frame); err != nil {
 			// Best-effort non-blocking JSON-RPC parse error reply (never deadlock readerLoop).
 			errFrame, _ := json.Marshal(Frame{
 				JSONRPC: JSONRPCVersion,
@@ -498,14 +517,19 @@ func (p *Peer) readerLoop() {
 			continue
 		}
 
+		// Ignore id-less frames with no method (e.g., parse error replies from remote peer).
+		if frame.Method == "" {
+			continue
+		}
+
 		// Cancellation notification: immediately cancel matching in-flight handler context.
 		if frame.Method == MethodRPCCancel {
 			var cp CancelParams
 			if err := json.Unmarshal(frame.Params, &cp); err == nil && cp.ID != 0 {
 				p.inFlightMu.Lock()
-				entry := p.inFlight[cp.ID]
+				entry, ok := p.inFlight[cp.ID]
 				p.inFlightMu.Unlock()
-				if entry != nil && entry.cancel != nil {
+				if ok && entry.cancel != nil {
 					entry.cancel()
 				}
 			}
@@ -559,7 +583,6 @@ func (p *Peer) handleRequest(frame Frame) {
 
 	reqCtx, reqCancel := context.WithCancel(p.ctx)
 	if frame.ID != 0 {
-		entry := &inFlightEntry{cancel: reqCancel}
 		p.inFlightMu.Lock()
 		if _, dup := p.inFlight[frame.ID]; dup {
 			p.inFlightMu.Unlock()
@@ -574,11 +597,13 @@ func (p *Peer) handleRequest(frame Frame) {
 			}
 			return
 		}
+		p.inFlightSeq++
+		entry := inFlightEntry{seq: p.inFlightSeq, cancel: reqCancel}
 		p.inFlight[frame.ID] = entry
 		p.inFlightMu.Unlock()
 		defer func() {
 			p.inFlightMu.Lock()
-			if cur, ok := p.inFlight[frame.ID]; ok && cur == entry {
+			if cur, ok := p.inFlight[frame.ID]; ok && cur.seq == entry.seq {
 				delete(p.inFlight, frame.ID)
 			}
 			p.inFlightMu.Unlock()
@@ -638,7 +663,14 @@ func (p *Peer) handleRequest(frame Frame) {
 	}
 	raw, err := marshalFrame(resp)
 	if err != nil {
-		return
+		raw, err = json.Marshal(Frame{
+			JSONRPC: JSONRPCVersion,
+			ID:      frame.ID,
+			Error:   &RPCError{Code: CodeInternalError, Message: fmt.Sprintf("marshal response failed: %v", err)},
+		})
+		if err != nil {
+			return
+		}
 	}
 	_ = p.enqueue(p.ctx, raw)
 }

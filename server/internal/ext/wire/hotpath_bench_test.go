@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"net"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -67,6 +69,77 @@ func BenchmarkPeerUDSRoundTrip(b *testing.B) {
 		res, _, err := clientPeer.Call(ctx, MethodToolInvoke, params)
 		if err != nil || len(res) == 0 {
 			b.Fatalf("call failed: %v", err)
+		}
+	}
+}
+
+func BenchmarkUnmarshalFrameFastVsStd(b *testing.B) {
+	payload := json.RawMessage(`{"data":"` + strings.Repeat("x", 16*1024) + `"}`)
+	raw, err := marshalFrame(Frame{
+		JSONRPC: JSONRPCVersion,
+		ID:      12345,
+		Method:  MethodToolInvoke,
+		Params:  payload,
+	})
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	b.Run("unmarshalFrame_16KB", func(b *testing.B) {
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			var f Frame
+			if err := unmarshalFrame(raw, &f); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("jsonUnmarshal_16KB", func(b *testing.B) {
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			var f Frame
+			if err := json.Unmarshal(raw, &f); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+}
+
+func BenchmarkWireV2_HTTPStream_1KB(b *testing.B) {
+	ctx := context.Background()
+	hub := NewHub(HubOptions{})
+	defer hub.Close()
+
+	ts := httptest.NewServer(HTTPStreamHandler(hub, nil, PeerOptions{}))
+	defer ts.Close()
+
+	client, err := DialHTTPStream(ctx, ts.URL, "", PeerOptions{
+		Handler: func(_ context.Context, _ string, params json.RawMessage, _ []AttachmentRef) (json.RawMessage, []AttachmentRef, error) {
+			return params, nil, nil
+		},
+	})
+	if err != nil {
+		b.Fatalf("DialHTTPStream: %v", err)
+	}
+	defer client.Close()
+
+	regPayload, _ := json.Marshal(RegisterParams{PluginSlug: "bench-http"})
+	if _, _, err := client.Call(ctx, MethodPluginRegister, regPayload); err != nil {
+		b.Fatalf("register: %v", err)
+	}
+
+	payload := json.RawMessage(`{"data":"` + strings.Repeat("x", 1012) + `"}`)
+	if _, _, err := hub.Call(ctx, "bench-http", MethodToolCall, payload); err != nil {
+		b.Fatalf("warmup: %v", err)
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, _, err := hub.Call(ctx, "bench-http", MethodToolCall, payload); err != nil {
+			b.Fatalf("call: %v", err)
 		}
 	}
 }
