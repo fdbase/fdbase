@@ -129,6 +129,25 @@ func TestMinimalBoot_RealFdbasedBinary_ZeroL3Migrations_And_CoreOps_PG17(t *test
 	_ = ln.Close()
 
 	dataDir := t.TempDir()
+	webDistDir := t.TempDir()
+	stubIndexHTML := `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <!--FDBASE_BRAND-->
+    <title>FDBase</title>
+    <script src="/theme-init.js"></script>
+  </head>
+  <body><div id="root"></div></body>
+</html>
+`
+	if err := os.WriteFile(filepath.Join(webDistDir, "index.html"), []byte(stubIndexHTML), 0o644); err != nil {
+		t.Fatalf("write stub index.html: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(webDistDir, "theme-init.js"), []byte("window.__FDBASE_THEME_INIT__=true;\n"), 0o644); err != nil {
+		t.Fatalf("write stub theme-init.js: %v", err)
+	}
+
 	baseURL := fmt.Sprintf("http://127.0.0.1:%d", port)
 
 	var stdoutBuf, stderrBuf bytes.Buffer
@@ -140,6 +159,7 @@ func TestMinimalBoot_RealFdbasedBinary_ZeroL3Migrations_And_CoreOps_PG17(t *test
 		"DATABASE_URL="+dsn,
 		"FDBASE_DATABASE_URL="+dsn,
 		"FDBASE_DATA_DIR="+dataDir,
+		"FDBASE_WEB_DIST_DIR="+webDistDir,
 		"FDBASE_OFFLINE_MODE=true",
 		"FDBASE_UPDATE_CHECK_ENABLED=false",
 		"FDBASE_PUBLIC_URL="+baseURL,
@@ -354,6 +374,72 @@ func TestMinimalBoot_RealFdbasedBinary_ZeroL3Migrations_And_CoreOps_PG17(t *test
 	}
 	if len(zr.File) == 0 {
 		t.Fatalf("expected non-empty support bundle zip")
+	}
+
+	// 6. Assert Zero-FOUC SPA HTML + strict CSP headers directly from the real fdbased minimal binary.
+	spaResp, spaBytes := authedGet("/")
+	if spaResp.StatusCode != http.StatusOK {
+		t.Fatalf("real minimal fdbased GET / expected 200, got %d: %s", spaResp.StatusCode, string(spaBytes))
+	}
+	if strings.Contains(string(spaBytes), "<!--FDBASE_BRAND-->") || !strings.Contains(string(spaBytes), "window.__FDBASE_BRAND__") {
+		t.Fatalf("real minimal fdbased GET / missing Zero-FOUC brand injection: %s", string(spaBytes))
+	}
+	if csp := spaResp.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "script-src 'self' 'nonce-") || !strings.Contains(csp, "object-src 'none'") {
+		t.Fatalf("real minimal fdbased GET / missing strict CSP header: %q", csp)
+	}
+
+	// 7. Build and execute the real fdbase-conformance CLI (--profile core) directly against the live minimal fdbased process!
+	confBin := filepath.Join(t.TempDir(), "fdbase-conformance")
+	confBuild := exec.CommandContext(ctx, "go", "build", "-o", confBin, "../fdbase-conformance")
+	if out, err := confBuild.CombinedOutput(); err != nil {
+		t.Fatalf("go build cmd/fdbase-conformance failed: %v\n%s", err, string(out))
+	}
+
+	confRun := exec.CommandContext(ctx, confBin,
+		"host",
+		"--url", baseURL,
+		"--profile", "core",
+		"--cookie", auth.SessionCookieName+"="+sessionCookie.Value,
+		"--min-extensions", "0",
+		"--json",
+	)
+	confOut, confErr := confRun.CombinedOutput()
+	if confErr != nil {
+		t.Fatalf("fdbase-conformance host --profile core against real minimal fdbased failed: %v\n%s", confErr, string(confOut))
+	}
+	var confRep struct {
+		Standard string         `json:"standard"`
+		Passed   bool           `json:"passed"`
+		Metadata map[string]any `json:"metadata"`
+		Checks   []struct {
+			ID     string `json:"id"`
+			Status string `json:"status"`
+			Detail string `json:"detail"`
+		} `json:"checks"`
+	}
+	if err := json.Unmarshal(confOut, &confRep); err != nil {
+		t.Fatalf("decode conformance core JSON report: %v\n%s", err, string(confOut))
+	}
+	if !confRep.Passed || confRep.Standard != "FDBase Core Compatible" || confRep.Metadata["profile"] != "core" {
+		t.Fatalf("unexpected real minimal fdbased conformance report: passed=%v standard=%q meta=%+v", confRep.Passed, confRep.Standard, confRep.Metadata)
+	}
+	for _, chk := range confRep.Checks {
+		if !strings.EqualFold(chk.Status, "pass") {
+			t.Errorf("real minimal fdbased conformance check %s did not pass: status=%s detail=%s", chk.ID, chk.Status, chk.Detail)
+		}
+	}
+
+	// Confirm --profile flagship fails on the real minimal fdbased process (L3 routes absent).
+	flagshipRun := exec.CommandContext(ctx, confBin,
+		"host",
+		"--url", baseURL,
+		"--profile", "flagship",
+		"--cookie", auth.SessionCookieName+"="+sessionCookie.Value,
+		"--min-extensions", "0",
+		"--json",
+	)
+	if flagshipOut, flagshipErr := flagshipRun.CombinedOutput(); flagshipErr == nil {
+		t.Fatalf("expected fdbase-conformance --profile flagship to FAIL on real minimal fdbased, but it passed:\n%s", string(flagshipOut))
 	}
 }
 

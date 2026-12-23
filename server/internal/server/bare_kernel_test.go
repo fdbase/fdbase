@@ -1,27 +1,40 @@
 package server_test
 
 import (
+	"archive/zip"
 	"bufio"
 	"bytes"
 	"context"
+	"crypto"
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	apiapprovals "github.com/realchendahuang/fdbase/server/internal/api/approvals"
@@ -44,10 +57,14 @@ import (
 	extwire "github.com/realchendahuang/fdbase/server/internal/ext/wire"
 	"github.com/realchendahuang/fdbase/server/internal/platform/compute"
 	platformcrypto "github.com/realchendahuang/fdbase/server/internal/platform/crypto"
+	platformdb "github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	platformjobs "github.com/realchendahuang/fdbase/server/internal/platform/jobs"
+	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
+	"github.com/realchendahuang/fdbase/server/internal/platform/updater"
 	"github.com/realchendahuang/fdbase/server/internal/server"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
+	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
 
 const (
@@ -59,23 +76,256 @@ const (
 // with ONLY core migrations, ZERO Layer 3 module tables, ZERO pgvector dependency,
 // and ZERO Layer 3 business plugins/routes mounted.
 type bareKernelEnv struct {
-	ts             *httptest.Server
-	baseDSN        string
-	pool           *pgxpool.Pool
-	dataDir        string
-	vault          *platformcrypto.Vault
-	store          *storage.PostgresStore
-	authSvc        *auth.Service
-	oidcSvc        *auth.OIDCService
-	gwStore        *gateway.Store
-	runTokens      *gateway.RunTokenManager
-	gwProxy        *gateway.ProxyHandler
-	approvalsSvc   *approvals.Service
-	auditSvc       *coreops.AuditService
-	container      *extruntime.Container
-	extRegistry    *registry.Registry
-	computeSvc     *compute.Service
-	computeNodeHub *bridge.ComputeNodeWSHub
+	ts               *httptest.Server
+	baseDSN          string
+	dbDSN            string
+	pool             *pgxpool.Pool
+	dataDir          string
+	webDistDir       string
+	vault            *platformcrypto.Vault
+	store            *storage.PostgresStore
+	authSvc          *auth.Service
+	oidcSvc          *auth.OIDCService
+	gwStore          *gateway.Store
+	runTokens        *gateway.RunTokenManager
+	gwProxy          *gateway.ProxyHandler
+	approvalsSvc     *approvals.Service
+	auditSvc         *coreops.AuditService
+	dualLedgerSvc    *coreops.DualLedgerService
+	gdprSvc          *coreops.GDPRService
+	backupMgr        *coreops.BackupManager
+	supportBundleSvc *coreops.SupportBundleService
+	updateSvc        *coreops.UpdateService
+	updateFetcher    *bkStubManifestFetcher
+	updateClockMu    sync.Mutex
+	updateNow        time.Time
+	updateRelPriv    ed25519.PrivateKey
+	updateCert       updater.ReleaseKeyCert
+	container        *extruntime.Container
+	extRegistry      *registry.Registry
+	computeSvc       *compute.Service
+	computeNodeHub   *bridge.ComputeNodeWSHub
+}
+
+type bkStubManifestFetcher struct {
+	mu     sync.Mutex
+	result *updater.FetchResult
+	err    error
+}
+
+func (f *bkStubManifestFetcher) setResult(res *updater.FetchResult, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.result = res
+	f.err = err
+}
+
+func (f *bkStubManifestFetcher) Fetch(_ context.Context, _ string) (*updater.FetchResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.result, nil
+}
+
+func bkCreateStubWebDistDir(t *testing.T) string {
+	t.Helper()
+	distDir := t.TempDir()
+	indexHTML := `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <!--FDBASE_BRAND-->
+    <title>FDBase</title>
+    <script src="/theme-init.js"></script>
+  </head>
+  <body>
+    <div id="root"></div>
+  </body>
+</html>
+`
+	if err := os.WriteFile(filepath.Join(distDir, "index.html"), []byte(indexHTML), 0o644); err != nil {
+		t.Fatalf("write stub index.html: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(distDir, "theme-init.js"), []byte("window.__FDBASE_THEME_INIT__=true;\n"), 0o644); err != nil {
+		t.Fatalf("write stub theme-init.js: %v", err)
+	}
+	iconDir := filepath.Join(distDir, "provider-icons")
+	if err := os.MkdirAll(iconDir, 0o755); err != nil {
+		t.Fatalf("mkdir stub provider-icons: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(iconDir, "openai.svg"), []byte("<svg>openai-ok</svg>"), 0o644); err != nil {
+		t.Fatalf("write stub openai.svg: %v", err)
+	}
+	return distDir
+}
+
+type bkMockOIDCIdP struct {
+	server *httptest.Server
+
+	rsaKey   *rsa.PrivateKey
+	rogueKey *rsa.PrivateKey
+	kid      string
+
+	mu                sync.Mutex
+	expectedClientID  string
+	expectedSecret    string
+	expectedChallenge string
+	forceBadSig       bool
+	forceAlgNone      bool
+	forcePKCEReject   bool
+	nextSub           string
+	nextEmail         string
+	nextUsername      string
+	nextDisplayName   string
+	lastCodeVerifier  string
+	tokenHits         int
+}
+
+func newBKMockOIDCIdP(t *testing.T) *bkMockOIDCIdP {
+	t.Helper()
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate RSA key for mock OIDC IdP: %v", err)
+	}
+	rogueKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate rogue RSA key for mock OIDC IdP: %v", err)
+	}
+
+	idp := &bkMockOIDCIdP{
+		rsaKey:          rsaKey,
+		rogueKey:        rogueKey,
+		kid:             "bk-key-1",
+		nextSub:         "oidc-sub-seal-001",
+		nextEmail:       "oidc.seal@seal.test",
+		nextUsername:    "oidc_seal",
+		nextDisplayName: "OIDC Seal User",
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"issuer":                           idp.server.URL,
+			"authorization_endpoint":           idp.server.URL + "/authorize",
+			"token_endpoint":                   idp.server.URL + "/token",
+			"jwks_uri":                         idp.server.URL + "/jwks.json",
+			"code_challenge_methods_supported": []string{"S256"},
+		})
+	})
+	mux.HandleFunc("/jwks.json", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"keys": []any{map[string]any{
+				"kty": "RSA",
+				"use": "sig",
+				"alg": "RS256",
+				"kid": idp.kid,
+				"n":   base64.RawURLEncoding.EncodeToString(idp.rsaKey.PublicKey.N.Bytes()),
+				"e":   base64.RawURLEncoding.EncodeToString(big.NewInt(int64(idp.rsaKey.PublicKey.E)).Bytes()),
+			}},
+		})
+	})
+	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "bad form", http.StatusBadRequest)
+			return
+		}
+		code := r.FormValue("code")
+		clientID := r.FormValue("client_id")
+		clientSecret := r.FormValue("client_secret")
+		codeVerifier := r.FormValue("code_verifier")
+
+		idp.mu.Lock()
+		idp.tokenHits++
+		idp.lastCodeVerifier = codeVerifier
+		expClientID := idp.expectedClientID
+		expSecret := idp.expectedSecret
+		expChallenge := idp.expectedChallenge
+		forceBadSig := idp.forceBadSig
+		forceAlgNone := idp.forceAlgNone
+		forcePKCEReject := idp.forcePKCEReject
+		sub := idp.nextSub
+		email := idp.nextEmail
+		username := idp.nextUsername
+		displayName := idp.nextDisplayName
+		issuer := idp.server.URL
+		idp.mu.Unlock()
+
+		if expClientID != "" && clientID != expClientID {
+			http.Error(w, `{"error":"invalid_client"}`, http.StatusUnauthorized)
+			return
+		}
+		if expSecret != "" && clientSecret != expSecret {
+			http.Error(w, `{"error":"invalid_client"}`, http.StatusUnauthorized)
+			return
+		}
+		if forcePKCEReject {
+			http.Error(w, `{"error":"invalid_grant","error_description":"pkce mismatch"}`, http.StatusBadRequest)
+			return
+		}
+		if expChallenge != "" {
+			sum := sha256.Sum256([]byte(codeVerifier))
+			gotChallenge := base64.RawURLEncoding.EncodeToString(sum[:])
+			if gotChallenge != expChallenge {
+				http.Error(w, `{"error":"invalid_grant","error_description":"pkce challenge mismatch"}`, http.StatusBadRequest)
+				return
+			}
+		}
+
+		nonce := strings.TrimPrefix(code, "code:")
+		now := time.Now().Unix()
+		claims := map[string]any{
+			"iss":                issuer,
+			"sub":                sub,
+			"aud":                clientID,
+			"exp":                now + 300,
+			"iat":                now,
+			"nonce":              nonce,
+			"email":              email,
+			"email_verified":     true,
+			"preferred_username": username,
+			"name":               displayName,
+		}
+
+		var idToken string
+		switch {
+		case forceAlgNone:
+			hdr, _ := json.Marshal(map[string]any{"alg": "none", "typ": "JWT"})
+			pld, _ := json.Marshal(claims)
+			idToken = base64.RawURLEncoding.EncodeToString(hdr) + "." + base64.RawURLEncoding.EncodeToString(pld) + ".fake"
+		case forceBadSig:
+			idToken = bkSignRS256JWT(t, idp.rogueKey, idp.kid, claims)
+		default:
+			idToken = bkSignRS256JWT(t, idp.rsaKey, idp.kid, claims)
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token": "mock-bk-access-token",
+			"token_type":   "Bearer",
+			"id_token":     idToken,
+		})
+	})
+
+	idp.server = httptest.NewServer(mux)
+	t.Cleanup(idp.server.Close)
+	return idp
+}
+
+func bkSignRS256JWT(t *testing.T, key *rsa.PrivateKey, kid string, claims map[string]any) string {
+	t.Helper()
+	hdrBytes, _ := json.Marshal(map[string]any{"alg": "RS256", "typ": "JWT", "kid": kid})
+	pldBytes, _ := json.Marshal(claims)
+	signingInput := base64.RawURLEncoding.EncodeToString(hdrBytes) + "." + base64.RawURLEncoding.EncodeToString(pldBytes)
+	digest := sha256.Sum256([]byte(signingInput))
+	sig, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, digest[:])
+	if err != nil {
+		t.Fatalf("sign RS256 JWT: %v", err)
+	}
+	return signingInput + "." + base64.RawURLEncoding.EncodeToString(sig)
 }
 
 // resolveBareKernelPGDSN discovers a reachable PostgreSQL 17 DSN without ever hardcoding
@@ -243,16 +493,31 @@ func runBareKernelCoreMigrations(t *testing.T, ctx context.Context, pool *pgxpoo
 	}
 }
 
-func bootBareKernel(t *testing.T, baseDSN string, oidcHTTPClient *http.Client) *bareKernelEnv {
+func bootBareKernel(t *testing.T, baseDSN string) *bareKernelEnv {
 	t.Helper()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 
 	pool, _ := bkCreateTempPGDB(t, baseDSN, "fdbase_barekernel")
+	dbDSN := pool.Config().ConnString()
 	runBareKernelCoreMigrations(t, ctx, pool)
 
 	dataDir := t.TempDir()
+	webDistDir := bkCreateStubWebDistDir(t)
+
+	cfg := config.Config{
+		Profile:                config.ProfileMinimal,
+		DataDir:                dataDir,
+		WebDistDir:             webDistDir,
+		SetupToken:             bareKernelSetupToken,
+		DatabaseURL:            dbDSN,
+		GatewayAllowPrivateLAN: true,
+	}
+	if err := cfg.EnsureDataDirs(); err != nil {
+		t.Fatalf("cfg.EnsureDataDirs: %v", err)
+	}
+
 	vault, err := platformcrypto.NewVault(platformcrypto.VaultConfig{
 		DataDir:    dataDir,
 		DisableEnv: true,
@@ -276,14 +541,21 @@ func bootBareKernel(t *testing.T, baseDSN string, oidcHTTPClient *http.Client) *
 	})
 
 	pgStore := storage.NewPostgresStore(pool)
+	if guards := pgStore.RegisteredSpaceInUseGuards(); len(guards) != 0 {
+		t.Fatalf("bare kernel PostgresStore must start with 0 implicit SpaceInUseGuards, got %v", guards)
+	}
+	if hooks := pgStore.RegisteredSpaceDeleteHooks(); len(hooks) != 0 {
+		t.Fatalf("bare kernel PostgresStore must start with 0 implicit SpaceDeleteHooks, got %v", hooks)
+	}
+
 	authSvc := auth.NewService(pool, bus)
 	authEvents := auth.NewEventHub()
 
-	var oidcOpts []auth.OIDCOption
-	if oidcHTTPClient != nil {
-		oidcOpts = append(oidcOpts, auth.WithOIDCHTTPClient(oidcHTTPClient))
-	}
-	oidcSvc := auth.NewOIDCService(pool, authSvc, vault, oidcOpts...)
+	// Keep netsec active on OIDCService (blocks IMDS, NAT64, cross-origin redirects),
+	// allowing only loopback for the in-process mock OIDC IdP.
+	oidcSvc := auth.NewOIDCService(pool, authSvc, vault, auth.WithOIDCNetsecPolicy(netsec.Policy{
+		AllowLoopback: true,
+	}))
 	brandMgr := brand.NewManager(dataDir)
 
 	gwStore, err := gateway.NewStore(pool, vault)
@@ -294,10 +566,16 @@ func bootBareKernel(t *testing.T, baseDSN string, oidcHTTPClient *http.Client) *
 	if err != nil {
 		t.Fatalf("gateway.NewRunTokenManager: %v", err)
 	}
+	// Use netsec-hardened safe transport (AllowPrivateLocal for local mock upstreams;
+	// strict AllowPrivateLAN=false SSRF checks are sealed in 10_NetsecSSRFProtection).
 	gwProxy, err := gateway.NewProxyHandler(
 		runTokens,
 		gwStore,
-		gateway.WithHTTPClient(&http.Client{}),
+		gateway.WithHTTPClient(netsec.NewSafeHTTPClient(netsec.Policy{
+			AllowLoopback:     true,
+			AllowPrivateLocal: true,
+			DisableProxy:      true,
+		}, 0)),
 		gateway.WithSyncUsage(true),
 	)
 	if err != nil {
@@ -305,8 +583,94 @@ func bootBareKernel(t *testing.T, baseDSN string, oidcHTTPClient *http.Client) *
 	}
 
 	approvalsSvc := approvals.NewService(pool, bus)
+	approvalsSvc.SetExplicitCollectorsOnly(true)
+
 	auditSvc := coreops.NewAuditService(pool)
 	dualLedgerSvc := coreops.NewDualLedgerService(pool)
+	dualLedgerSvc.SetExplicitCollectorsOnly(true)
+	if cols := dualLedgerSvc.RegisteredCollectorNames(); len(cols) != 0 {
+		t.Fatalf("bare kernel DualLedgerService must start with 0 implicit collectors, got %v", cols)
+	}
+
+	gdprSvc := coreops.NewGDPRService(pool, bus)
+	backupMgr, err := coreops.NewBackupManager(coreops.BackupConfig{
+		DataDir:   dataDir,
+		Pool:      pool,
+		DirectDSN: dbDSN,
+	})
+	if err != nil {
+		t.Fatalf("coreops.NewBackupManager: %v", err)
+	}
+	supportBundleSvc := coreops.NewSupportBundleService(coreops.SupportBundleConfig{
+		Pool:      pool,
+		DataDir:   dataDir,
+		Version:   config.Version,
+		StartedAt: time.Now().Add(-time.Minute),
+	})
+
+	// Wire real Ed25519 UpdateService with an isolated test root keypair so tamper/rollback
+	// verification is exercised through real /api/v1/system/update* HTTP routes.
+	updateNow := time.Date(2026, 6, 20, 12, 0, 0, 0, time.UTC)
+	rootPub, rootPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate updater root key: %v", err)
+	}
+	relPub, relPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate updater release key: %v", err)
+	}
+	relCert, err := updater.SignKeyCert("bk-root-1", rootPriv, updater.ReleaseKeyCert{
+		KeyID:     "bk-rel-2026",
+		PublicKey: hex.EncodeToString(relPub),
+		NotBefore: updateNow.Add(-time.Hour),
+		NotAfter:  updateNow.Add(90 * 24 * time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("sign updater key cert: %v", err)
+	}
+	updateFetcher := &bkStubManifestFetcher{}
+	env := &bareKernelEnv{
+		baseDSN:          baseDSN,
+		dbDSN:            dbDSN,
+		pool:             pool,
+		dataDir:          dataDir,
+		webDistDir:       webDistDir,
+		vault:            vault,
+		store:            pgStore,
+		authSvc:          authSvc,
+		oidcSvc:          oidcSvc,
+		gwStore:          gwStore,
+		runTokens:        runTokens,
+		gwProxy:          gwProxy,
+		approvalsSvc:     approvalsSvc,
+		auditSvc:         auditSvc,
+		dualLedgerSvc:    dualLedgerSvc,
+		gdprSvc:          gdprSvc,
+		backupMgr:        backupMgr,
+		supportBundleSvc: supportBundleSvc,
+		updateFetcher:    updateFetcher,
+		updateNow:        updateNow,
+		updateRelPriv:    relPriv,
+		updateCert:       relCert,
+	}
+	updateSvc, err := coreops.NewUpdateService(coreops.UpdateServiceConfig{
+		DataDir:            dataDir,
+		CurrentVersion:     "0.3.0",
+		UpdateCheckEnabled: true,
+		ManualCooldown:     time.Second,
+		Fetcher:            updateFetcher,
+		RootKeys:           []updater.RootKey{{ID: "bk-root-1", PublicKey: rootPub}},
+		Now: func() time.Time {
+			env.updateClockMu.Lock()
+			defer env.updateClockMu.Unlock()
+			return env.updateNow
+		},
+	})
+	if err != nil {
+		t.Fatalf("coreops.NewUpdateService: %v", err)
+	}
+	env.updateSvc = updateSvc
+
 	metrics := coreops.NewMetricsCollector(coreops.MetricsConfig{DataDir: dataDir})
 
 	// Empty Cordis container & registry: ZERO Layer 3 plugins registered.
@@ -340,15 +704,6 @@ func bootBareKernel(t *testing.T, baseDSN string, oidcHTTPClient *http.Client) *
 			Node:      res.Node,
 			NodeToken: res.NodeToken,
 		}, nil
-	}
-
-	var ts *httptest.Server
-	cfg := config.Config{
-		Profile:                config.ProfileMinimal,
-		DataDir:                dataDir,
-		SetupToken:             bareKernelSetupToken,
-		DatabaseURL:            baseDSN,
-		GatewayAllowPrivateLAN: true,
 	}
 
 	// Mount ONLY Layer 1 Core registrars (ZERO Layer 3 module registrars:
@@ -391,12 +746,16 @@ func bootBareKernel(t *testing.T, baseDSN string, oidcHTTPClient *http.Client) *
 			Approvals: approvalsSvc,
 		},
 		&apiops.Handler{
-			DataDir:    dataDir,
-			Auth:       authSvc,
-			Audit:      auditSvc,
-			DualLedger: dualLedgerSvc,
-			Gateway:    gwStore,
-			RunTokens:  runTokens,
+			DataDir:       dataDir,
+			Auth:          authSvc,
+			Audit:         auditSvc,
+			DualLedger:    dualLedgerSvc,
+			GDPR:          gdprSvc,
+			Backups:       backupMgr,
+			Updates:       updateSvc,
+			SupportBundle: supportBundleSvc,
+			Gateway:       gwStore,
+			RunTokens:     runTokens,
 		},
 		&apiext.Handler{
 			Auth:            authSvc,
@@ -426,6 +785,7 @@ func bootBareKernel(t *testing.T, baseDSN string, oidcHTTPClient *http.Client) *
 		Brand:           brandMgr,
 		GatewayProxy:    gwProxy,
 		Metrics:         metrics,
+		Updates:         updateSvc,
 		EventBus:        bus,
 		Approvals:       approvalsSvc,
 		ExtRegistry:     extRegistry,
@@ -434,28 +794,15 @@ func bootBareKernel(t *testing.T, baseDSN string, oidcHTTPClient *http.Client) *
 		RefineryEnabled: false,
 	}, coreRegistrars...)
 
-	ts = httptest.NewServer(router)
+	ts := httptest.NewServer(router)
 	t.Cleanup(ts.Close)
 
-	return &bareKernelEnv{
-		ts:             ts,
-		baseDSN:        baseDSN,
-		pool:           pool,
-		dataDir:        dataDir,
-		vault:          vault,
-		store:          pgStore,
-		authSvc:        authSvc,
-		oidcSvc:        oidcSvc,
-		gwStore:        gwStore,
-		runTokens:      runTokens,
-		gwProxy:        gwProxy,
-		approvalsSvc:   approvalsSvc,
-		auditSvc:       auditSvc,
-		container:      container,
-		extRegistry:    extRegistry,
-		computeSvc:     computeSvc,
-		computeNodeHub: computeNodeHub,
-	}
+	env.ts = ts
+	env.container = container
+	env.extRegistry = extRegistry
+	env.computeSvc = computeSvc
+	env.computeNodeHub = computeNodeHub
+	return env
 }
 
 func bkDoJSON(t *testing.T, method, rawURL string, cookie *http.Cookie, bearer string, extraHeaders map[string]string, body any) (*http.Response, []byte) {
@@ -520,40 +867,9 @@ func bkSessionCookie(resp *http.Response) *http.Cookie {
 func TestBareKernel(t *testing.T) {
 	baseDSN := resolveBareKernelPGDSN(t)
 
-	// Spin up an in-process mock OIDC IdP (RS256 + PKCE S256) for OIDC contract checks.
-	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("generate RSA key for mock OIDC IdP: %v", err)
-	}
-	var mockIDP *httptest.Server
-	idpMux := http.NewServeMux()
-	idpMux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"issuer":                           mockIDP.URL,
-			"authorization_endpoint":           mockIDP.URL + "/authorize",
-			"token_endpoint":                   mockIDP.URL + "/token",
-			"jwks_uri":                         mockIDP.URL + "/jwks.json",
-			"code_challenge_methods_supported": []string{"S256"},
-		})
-	})
-	idpMux.HandleFunc("/jwks.json", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"keys": []any{map[string]any{
-				"kty": "RSA",
-				"use": "sig",
-				"alg": "RS256",
-				"kid": "bk-key-1",
-				"n":   base64.RawURLEncoding.EncodeToString(rsaKey.PublicKey.N.Bytes()),
-				"e":   base64.RawURLEncoding.EncodeToString(big.NewInt(int64(rsaKey.PublicKey.E)).Bytes()),
-			}},
-		})
-	})
-	mockIDP = httptest.NewServer(idpMux)
-	t.Cleanup(mockIDP.Close)
-
-	env := bootBareKernel(t, baseDSN, mockIDP.Client())
+	// Spin up an in-process mock OIDC IdP (RS256 + PKCE S256 + /token) for full OIDC contract checks.
+	mockIDP := newBKMockOIDCIdP(t)
+	env := bootBareKernel(t, baseDSN)
 
 	// Shared actors and fixtures populated progressively across ordered sealing invariants.
 	var (
@@ -572,7 +888,7 @@ func TestBareKernel(t *testing.T) {
 	t.Run("01_BareKernelBootAndHealth", func(t *testing.T) {
 		ctx := context.Background()
 
-		// Confirm core migration recorded and ZERO Layer 3 module tables exist.
+		// Confirm core migration recorded and ZERO Layer 3 tables (all 18 purged L3 tables + all 24 module tables) exist.
 		var coreMigrated bool
 		if err := env.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = '0001_init.sql')`).Scan(&coreMigrated); err != nil {
 			t.Fatalf("query schema_migrations: %v", err)
@@ -582,6 +898,13 @@ func TestBareKernel(t *testing.T) {
 		}
 
 		forbiddenL3ModuleTables := []string{
+			// All 18 Layer 3 tables purged from core migrations (Issue #17/#19):
+			"space_folders", "space_files", "space_file_versions", "share_links", "document_chunks",
+			"im_channels",
+			"conversations", "conversation_participants", "agent_runs", "conversation_messages",
+			"tables", "table_fields", "table_views", "table_records",
+			"table_record_revisions", "table_record_links", "table_sequences", "table_staged_batches",
+			// All remaining Layer 3 module tables:
 			"projects", "project_members", "project_links", "project_memory",
 			"meetings", "meeting_rules", "action_items",
 			"workflows", "workflow_runs", "workflow_node_runs",
@@ -597,8 +920,89 @@ func TestBareKernel(t *testing.T) {
 				t.Fatalf("check table %s: %v", tbl, err)
 			}
 			if reg != nil && *reg != "" {
-				t.Errorf("bare kernel DB must NOT contain Layer 3 module table public.%s", tbl)
+				t.Errorf("bare kernel DB must NOT contain Layer 3 table public.%s", tbl)
 			}
+		}
+
+		// Confirm pgvector extension is NOT installed on bare kernel DB.
+		var hasPGVector bool
+		if err := env.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_extension WHERE extname = 'vector')`).Scan(&hasPGVector); err != nil {
+			t.Fatalf("check pg_extension('vector'): %v", err)
+		}
+		if hasPGVector {
+			t.Fatalf("bare kernel DB must NOT install pgvector extension")
+		}
+
+		// Confirm storage.MigrateCheck passes with ZERO pgvector warnings on bare kernel DB.
+		migRep, err := storage.MigrateCheck(ctx, env.pool, storage.MigrateCheckOptions{CurrentVersion: config.Version})
+		if err != nil || !migRep.OK {
+			t.Fatalf("storage.MigrateCheck on bare kernel failed: ok=%v err=%v warnings=%v", migRep.OK, err, migRep.Warnings)
+		}
+		for _, w := range migRep.Warnings {
+			if strings.Contains(strings.ToLower(w), "vector") {
+				t.Errorf("unexpected pgvector warning from bare kernel MigrateCheck: %q", w)
+			}
+		}
+
+		// Verify Zero-FOUC SPA HTML & strict per-request CSP nonce security headers on GET /.
+		spaResp1, spaBody1 := bkDoJSON(t, http.MethodGet, env.ts.URL+"/", nil, "", nil, nil)
+		if spaResp1.StatusCode != http.StatusOK {
+			t.Fatalf("GET / expected 200, got %d: %s", spaResp1.StatusCode, spaBody1)
+		}
+		html1 := string(spaBody1)
+		if strings.Contains(html1, brand.BrandPlaceholder) || !strings.Contains(html1, "window.__FDBASE_BRAND__") {
+			t.Fatalf("GET / missing Zero-FOUC brand injection: %s", html1)
+		}
+		if !strings.Contains(html1, `/theme-init.js`) {
+			t.Fatalf("GET / missing /theme-init.js script reference: %s", html1)
+		}
+		csp1 := spaResp1.Header.Get("Content-Security-Policy")
+		for _, wantDirective := range []string{
+			"default-src 'self'",
+			"script-src 'self' 'nonce-",
+			"style-src 'self' 'nonce-",
+			"object-src 'none'",
+			"frame-ancestors 'none'",
+		} {
+			if !strings.Contains(csp1, wantDirective) {
+				t.Errorf("GET / CSP missing %q; got %q", wantDirective, csp1)
+			}
+		}
+		if got := spaResp1.Header.Get("X-Frame-Options"); got != "DENY" {
+			t.Errorf("GET / X-Frame-Options = %q, want DENY", got)
+		}
+		if got := spaResp1.Header.Get("X-Content-Type-Options"); got != "nosniff" {
+			t.Errorf("GET / X-Content-Type-Options = %q, want nosniff", got)
+		}
+		if got := spaResp1.Header.Get("Referrer-Policy"); got != "strict-origin-when-cross-origin" {
+			t.Errorf("GET / Referrer-Policy = %q, want strict-origin-when-cross-origin", got)
+		}
+		// Extract CSP nonce and assert it matches inline script tag and rotates per request.
+		extractNonce := func(csp string) string {
+			const marker = "'nonce-"
+			i := strings.Index(csp, marker)
+			if i < 0 {
+				return ""
+			}
+			rest := csp[i+len(marker):]
+			j := strings.IndexByte(rest, '\'')
+			if j < 0 {
+				return ""
+			}
+			return rest[:j]
+		}
+		nonce1 := extractNonce(csp1)
+		if nonce1 == "" || !strings.Contains(html1, `nonce="`+nonce1+`"`) {
+			t.Fatalf("GET / CSP nonce %q not reflected in injected HTML script tag", nonce1)
+		}
+		spaResp2, _ := bkDoJSON(t, http.MethodGet, env.ts.URL+"/", nil, "", nil, nil)
+		nonce2 := extractNonce(spaResp2.Header.Get("Content-Security-Policy"))
+		if nonce2 == "" || nonce2 == nonce1 {
+			t.Fatalf("GET / CSP nonce must rotate per request: nonce1=%q nonce2=%q", nonce1, nonce2)
+		}
+		themeResp, themeBody := bkDoJSON(t, http.MethodGet, env.ts.URL+"/theme-init.js", nil, "", nil, nil)
+		if themeResp.StatusCode != http.StatusOK || !strings.Contains(string(themeBody), "__FDBASE_THEME_INIT__") {
+			t.Fatalf("GET /theme-init.js expected 200, got %d: %s", themeResp.StatusCode, themeBody)
 		}
 
 		// /api/v1/health, /api/v1/healthz, /api/v1/readyz
@@ -817,7 +1221,7 @@ func TestBareKernel(t *testing.T) {
 			{http.MethodGet, "/api/v1/ops/audit-logs", nil},
 			{http.MethodPost, "/api/v1/spaces", map[string]any{"slug": "illegal-space", "name": "Illegal"}},
 			{http.MethodPost, "/api/v1/auth/oidc/providers", map[string]any{
-				"slug": "evil-idp", "display_name": "Evil", "issuer_url": mockIDP.URL, "client_id": "x",
+				"slug": "evil-idp", "display_name": "Evil", "issuer_url": mockIDP.server.URL, "client_id": "x",
 			}},
 			{http.MethodGet, "/api/v1/auth/oidc/providers?all=1", nil},
 		}
@@ -828,10 +1232,28 @@ func TestBareKernel(t *testing.T) {
 			}
 		}
 
+		// Verify /api/v1/system/info reports ONLY the 6 Layer 1 core modules (0 L3 modules).
+		resp, raw = bkDoJSON(t, http.MethodGet, env.ts.URL+"/api/v1/system/info", ownerCookie, "", nil, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET /api/v1/system/info expected 200, got %d: %s", resp.StatusCode, raw)
+		}
+		var sysInfo struct {
+			Modules []string `json:"modules"`
+		}
+		if err := json.Unmarshal(raw, &sysInfo); err != nil {
+			t.Fatalf("decode /api/v1/system/info: %v", err)
+		}
+		gotMods := append([]string(nil), sysInfo.Modules...)
+		sort.Strings(gotMods)
+		wantMods := []string{"approvals", "auth", "brand", "gateway", "ops", "spaces"}
+		if strings.Join(gotMods, ",") != strings.Join(wantMods, ",") {
+			t.Fatalf("/api/v1/system/info modules = %v, want strictly Layer 1 core %v (0 L3 modules)", gotMods, wantMods)
+		}
+
 		// OIDC Discovery & Configuration Contract:
 		// 1. Admin probes discovery + JWKS + PKCE S256 without persisting secrets.
 		resp, raw = bkDoJSON(t, http.MethodPost, env.ts.URL+"/api/v1/auth/oidc/providers/test", ownerCookie, "", nil, map[string]any{
-			"issuer_url": mockIDP.URL,
+			"issuer_url": mockIDP.server.URL,
 		})
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("POST /api/v1/auth/oidc/providers/test expected 200, got %d: %s", resp.StatusCode, raw)
@@ -845,10 +1267,15 @@ func TestBareKernel(t *testing.T) {
 		}
 
 		// 2. Admin persists OIDC provider; plaintext client_secret must NEVER echo back.
+		mockIDP.mu.Lock()
+		mockIDP.expectedClientID = "fdbase-seal-client"
+		mockIDP.expectedSecret = oidcSecret
+		mockIDP.mu.Unlock()
+
 		resp, raw = bkDoJSON(t, http.MethodPost, env.ts.URL+"/api/v1/auth/oidc/providers", ownerCookie, "", nil, map[string]any{
 			"slug":           "corp-sso",
 			"display_name":   "Corp SSO",
-			"issuer_url":     mockIDP.URL,
+			"issuer_url":     mockIDP.server.URL,
 			"client_id":      "fdbase-seal-client",
 			"client_secret":  oidcSecret,
 			"auto_provision": true,
@@ -872,14 +1299,102 @@ func TestBareKernel(t *testing.T) {
 			t.Fatalf("expected capabilities oidc_enabled=true after OIDC setup, got %d %s", resp.StatusCode, raw)
 		}
 
-		// 4. OIDC login initiates PKCE S256 302 redirect to IdP authorization endpoint.
-		resp, _ = bkDoJSON(t, http.MethodGet, env.ts.URL+"/api/v1/auth/oidc/corp-sso/login", nil, "", nil, nil)
-		if resp.StatusCode != http.StatusFound {
-			t.Fatalf("GET /api/v1/auth/oidc/corp-sso/login expected 302, got %d", resp.StatusCode)
+		// 4. Full OIDC PKCE S256 /login -> /callback + RS256 JWKS verification + negative tests + user auto-provisioning.
+		startOIDCLogin := func() (state, nonce, challenge string) {
+			t.Helper()
+			r, _ := bkDoJSON(t, http.MethodGet, env.ts.URL+"/api/v1/auth/oidc/corp-sso/login", nil, "", nil, nil)
+			if r.StatusCode != http.StatusFound {
+				t.Fatalf("GET /api/v1/auth/oidc/corp-sso/login expected 302, got %d", r.StatusCode)
+			}
+			loc := r.Header.Get("Location")
+			u, uErr := url.Parse(loc)
+			if uErr != nil || !strings.HasPrefix(loc, mockIDP.server.URL+"/authorize") {
+				t.Fatalf("unexpected OIDC authorization redirect Location: %q (err=%v)", loc, uErr)
+			}
+			q := u.Query()
+			if q.Get("code_challenge_method") != "S256" || q.Get("code_challenge") == "" || q.Get("state") == "" || q.Get("nonce") == "" {
+				t.Fatalf("OIDC redirect missing S256 PKCE/state/nonce params: %q", loc)
+			}
+			return q.Get("state"), q.Get("nonce"), q.Get("code_challenge")
 		}
-		loc := resp.Header.Get("Location")
-		if !strings.HasPrefix(loc, mockIDP.URL+"/authorize") || !strings.Contains(loc, "code_challenge_method=S256") || !strings.Contains(loc, "state=") {
-			t.Fatalf("unexpected OIDC authorization redirect Location: %q", loc)
+
+		// 4a. Unknown/tampered state MUST be rejected without setting session cookie.
+		resp, _ = bkDoJSON(t, http.MethodGet, env.ts.URL+"/api/v1/auth/oidc/corp-sso/callback?code=code:fake&state=tampered-invalid-state", nil, "", nil, nil)
+		if bkSessionCookie(resp) != nil {
+			t.Fatalf("SECURITY BUG: OIDC callback with unknown state issued session cookie")
+		}
+		if resp.StatusCode == http.StatusOK {
+			t.Fatalf("OIDC callback with unknown state must fail, got 200")
+		}
+
+		// 4b. PKCE rejection at IdP token endpoint MUST be rejected without issuing session cookie.
+		stPKCE, noncePKCE, _ := startOIDCLogin()
+		mockIDP.mu.Lock()
+		mockIDP.forcePKCEReject = true
+		mockIDP.mu.Unlock()
+		resp, _ = bkDoJSON(t, http.MethodGet, fmt.Sprintf("%s/api/v1/auth/oidc/corp-sso/callback?code=%s&state=%s",
+			env.ts.URL, url.QueryEscape("code:"+noncePKCE), url.QueryEscape(stPKCE)), nil, "", nil, nil)
+		mockIDP.mu.Lock()
+		mockIDP.forcePKCEReject = false
+		mockIDP.mu.Unlock()
+		if bkSessionCookie(resp) != nil {
+			t.Fatalf("SECURITY BUG: OIDC callback with PKCE failure issued session cookie")
+		}
+
+		// 4c. Rogue-signed RS256 id_token (not matching JWKS) MUST be rejected without session cookie.
+		stBadSig, nonceBadSig, chBadSig := startOIDCLogin()
+		mockIDP.mu.Lock()
+		mockIDP.expectedChallenge = chBadSig
+		mockIDP.forceBadSig = true
+		mockIDP.mu.Unlock()
+		resp, _ = bkDoJSON(t, http.MethodGet, fmt.Sprintf("%s/api/v1/auth/oidc/corp-sso/callback?code=%s&state=%s",
+			env.ts.URL, url.QueryEscape("code:"+nonceBadSig), url.QueryEscape(stBadSig)), nil, "", nil, nil)
+		mockIDP.mu.Lock()
+		mockIDP.forceBadSig = false
+		mockIDP.mu.Unlock()
+		if bkSessionCookie(resp) != nil {
+			t.Fatalf("SECURITY BUG: OIDC callback accepted rogue-signed RS256 id_token")
+		}
+
+		// 4d. alg:none JWT MUST be rejected without session cookie.
+		stAlgNone, nonceAlgNone, chAlgNone := startOIDCLogin()
+		mockIDP.mu.Lock()
+		mockIDP.expectedChallenge = chAlgNone
+		mockIDP.forceAlgNone = true
+		mockIDP.mu.Unlock()
+		resp, _ = bkDoJSON(t, http.MethodGet, fmt.Sprintf("%s/api/v1/auth/oidc/corp-sso/callback?code=%s&state=%s",
+			env.ts.URL, url.QueryEscape("code:"+nonceAlgNone), url.QueryEscape(stAlgNone)), nil, "", nil, nil)
+		mockIDP.mu.Lock()
+		mockIDP.forceAlgNone = false
+		mockIDP.mu.Unlock()
+		if bkSessionCookie(resp) != nil {
+			t.Fatalf("SECURITY BUG: OIDC callback accepted alg:none id_token")
+		}
+
+		// 4e. Valid PKCE S256 + RS256 JWKS callback auto-provisions user & issues HttpOnly session cookie.
+		stOK, nonceOK, chOK := startOIDCLogin()
+		mockIDP.mu.Lock()
+		mockIDP.expectedChallenge = chOK
+		mockIDP.mu.Unlock()
+		cbURL := fmt.Sprintf("%s/api/v1/auth/oidc/corp-sso/callback?code=%s&state=%s",
+			env.ts.URL, url.QueryEscape("code:"+nonceOK), url.QueryEscape(stOK))
+		resp, raw = bkDoJSON(t, http.MethodGet, cbURL, nil, "", nil, nil)
+		if resp.StatusCode != http.StatusFound {
+			t.Fatalf("valid OIDC callback expected 302 redirect, got %d: %s", resp.StatusCode, raw)
+		}
+		oidcCookie := bkSessionCookie(resp)
+		if oidcCookie == nil {
+			t.Fatalf("valid OIDC callback did not set %s session cookie", auth.SessionCookieName)
+		}
+		resp, raw = bkDoJSON(t, http.MethodGet, env.ts.URL+"/api/v1/auth/me", oidcCookie, "", nil, nil)
+		if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"oidc.seal@seal.test"`) || !strings.Contains(string(raw), `"member"`) {
+			t.Fatalf("auto-provisioned OIDC user /auth/me mismatch: status=%d body=%s", resp.StatusCode, raw)
+		}
+
+		// 4f. Replaying the consumed state MUST be rejected (single-use state).
+		resp, _ = bkDoJSON(t, http.MethodGet, cbURL, nil, "", nil, nil)
+		if bkSessionCookie(resp) != nil {
+			t.Fatalf("SECURITY BUG: replayed OIDC callback state issued a second session cookie")
 		}
 	})
 
@@ -997,28 +1512,28 @@ func TestBareKernel(t *testing.T) {
 			}
 		})
 
-		// True Red-Green TDD seal for Scope #2 (storage-hooks):
-		// Verify DeleteSpace, ReconcilePlaceholderPersonalSpace, LookupSpaceFile, and
-		// ResolveSpaceFilePathByID against a PG17 database containing LITERALLY ZERO
-		// Layer 3 business tables (not even space_files, conversations, or tables!).
+		// True Red-Green TDD seal: verify DeleteSpace and ReconcilePlaceholderPersonalSpace
+		// against a fresh core-migrated PG17 database containing LITERALLY ZERO Layer 3
+		// business tables (no DROP TABLE hack — core migrations themselves create 0 L3 tables!).
 		t.Run("ZeroL3Tables_DeleteSpaceAndReconcilePlaceholderPersonalSpace", func(t *testing.T) {
 			ctx := context.Background()
 			purePool, _ := bkCreateTempPGDB(t, baseDSN, "fdbase_pure_l1")
 			runBareKernelCoreMigrations(t, ctx, purePool)
 
-			// Drop all legacy Layer 3 tables bundled in baseline 0001_init.sql so ONLY
-			// Layer 1 Solid Core tables remain in the database.
-			dropL3Tables := `
-				DROP TABLE IF EXISTS
-					space_file_versions, space_files, space_folders, document_chunks,
-					table_staged_batches, table_sequences, table_record_links, table_record_revisions,
-					table_records, table_views, table_fields, tables,
-					conversation_messages, agent_runs, conversation_participants, conversations,
-					im_channels
-				CASCADE;
-			`
-			if _, err := purePool.Exec(ctx, dropL3Tables); err != nil {
-				t.Fatalf("drop legacy L3 tables from pure-L1 test DB: %v", err)
+			// Assert core migrations themselves created 0 of the 18 L3 tables (zero DROP TABLE needed).
+			for _, tbl := range []string{
+				"space_folders", "space_files", "space_file_versions", "share_links", "document_chunks",
+				"im_channels", "conversations", "conversation_participants", "agent_runs", "conversation_messages",
+				"tables", "table_fields", "table_views", "table_records", "table_record_revisions",
+				"table_record_links", "table_sequences", "table_staged_batches",
+			} {
+				var reg *string
+				if err := purePool.QueryRow(ctx, `SELECT to_regclass($1)::text`, "public."+tbl).Scan(&reg); err != nil {
+					t.Fatalf("probe pure-L1 table %s: %v", tbl, err)
+				}
+				if reg != nil && *reg != "" {
+					t.Fatalf("core migrations leaked L3 table public.%s in pure-L1 DB", tbl)
+				}
 			}
 
 			pureStore := storage.NewPostgresStore(purePool)
@@ -1405,6 +1920,195 @@ func TestBareKernel(t *testing.T) {
 		if usageRows != 2 {
 			t.Fatalf("expected exactly 2 metered llm_usage_logs rows (1 cloud Space A + 1 local Space B), got %d", usageRows)
 		}
+
+		// 4. Multi-protocol prefixes (/gateway/anthropic/v1 & /gateway/gemini/v1beta) + forbidden path rejection.
+		var anthropicHits, geminiHits atomic.Int64
+		anthropicUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			anthropicHits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":          "msg_bk_01",
+				"type":        "message",
+				"role":        "assistant",
+				"model":       "claude-bk-mock",
+				"stop_reason": "end_turn",
+				"content":     []any{map[string]any{"type": "text", "text": "ok-from-anthropic"}},
+				"usage":       map[string]any{"input_tokens": 8, "output_tokens": 4},
+			})
+		}))
+		t.Cleanup(anthropicUpstream.Close)
+
+		geminiUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			geminiHits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"candidates": []any{map[string]any{
+					"content": map[string]any{
+						"role":  "model",
+						"parts": []any{map[string]any{"text": "ok-from-gemini"}},
+					},
+					"finishReason": "STOP",
+				}},
+				"usageMetadata": map[string]any{
+					"promptTokenCount":     6,
+					"candidatesTokenCount": 3,
+					"totalTokenCount":      9,
+				},
+			})
+		}))
+		t.Cleanup(geminiUpstream.Close)
+
+		resp, raw = bkDoJSON(t, http.MethodPost, env.ts.URL+"/api/v1/gateway/providers", ownerCookie, "", nil, map[string]any{
+			"slug":     "anthropic-mock",
+			"name":     "Anthropic Mock Provider",
+			"protocol": gateway.ProtocolAnthropic,
+			"base_url": anthropicUpstream.URL + "/v1",
+			"api_key":  "sk-ant-mock-key",
+			"is_local": false,
+		})
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("create anthropic-mock provider expected 201, got %d: %s", resp.StatusCode, raw)
+		}
+		var anthroProv gateway.Provider
+		_ = json.Unmarshal(raw, &anthroProv)
+
+		resp, raw = bkDoJSON(t, http.MethodPost, env.ts.URL+"/api/v1/gateway/providers", ownerCookie, "", nil, map[string]any{
+			"slug":     "gemini-mock",
+			"name":     "Gemini Mock Provider",
+			"protocol": gateway.ProtocolGemini,
+			"base_url": geminiUpstream.URL + "/v1beta",
+			"api_key":  "AIza-gemini-mock-key",
+			"is_local": false,
+		})
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("create gemini-mock provider expected 201, got %d: %s", resp.StatusCode, raw)
+		}
+		var gemProv gateway.Provider
+		_ = json.Unmarshal(raw, &gemProv)
+
+		for _, aliasBody := range []map[string]any{
+			{"alias": "anthropic-chat", "provider_id": anthroProv.ID, "upstream_model": "claude-bk-mock"},
+			{"alias": "gemini-chat", "provider_id": gemProv.ID, "upstream_model": "gemini-2.5-flash"},
+		} {
+			r, b := bkDoJSON(t, http.MethodPut, env.ts.URL+"/api/v1/gateway/aliases", ownerCookie, "", nil, aliasBody)
+			if r.StatusCode != http.StatusOK {
+				t.Fatalf("upsert alias %v expected 200, got %d: %s", aliasBody["alias"], r.StatusCode, b)
+			}
+		}
+
+		// Issue fresh Space A RunToken for Anthropic, Gemini, and forbidden-route tests.
+		resp, raw = bkDoJSON(t, http.MethodPost, env.ts.URL+"/api/v1/gateway/runtokens", aliceCookie, "", nil, map[string]any{
+			"space_slug": "space-alpha",
+			"scopes":     []string{"llm:chat"},
+		})
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("issue multi-proto RunToken expected 201, got %d: %s", resp.StatusCode, raw)
+		}
+		var rtMulti struct {
+			Token string `json:"token"`
+		}
+		_ = json.Unmarshal(raw, &rtMulti)
+
+		// Anthropic native prefix (/gateway/anthropic/v1/messages)
+		resp, raw = bkDoJSON(t, http.MethodPost, env.ts.URL+gateway.AnthropicGatewayPrefix+"/messages", nil, "", map[string]string{
+			"x-api-key": rtMulti.Token,
+		}, map[string]any{
+			"model":      "anthropic-chat",
+			"max_tokens": 128,
+			"messages":   []any{map[string]any{"role": "user", "content": "hi"}},
+		})
+		if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), "ok-from-anthropic") || anthropicHits.Load() != 1 {
+			t.Fatalf("Anthropic prefix expected 200 + ok-from-anthropic (hits=%d), got %d: %s", anthropicHits.Load(), resp.StatusCode, raw)
+		}
+
+		// Gemini native prefix (/gateway/gemini/v1beta/models/gemini-chat:generateContent)
+		resp, raw = bkDoJSON(t, http.MethodPost, env.ts.URL+gateway.GeminiGatewayPrefix+"/models/gemini-chat:generateContent", nil, "", map[string]string{
+			"x-goog-api-key": rtMulti.Token,
+		}, map[string]any{
+			"contents": []any{map[string]any{
+				"role":  "user",
+				"parts": []any{map[string]any{"text": "hi"}},
+			}},
+		})
+		if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), "ok-from-gemini") || geminiHits.Load() != 1 {
+			t.Fatalf("Gemini prefix expected 200 + ok-from-gemini (hits=%d), got %d: %s", geminiHits.Load(), resp.StatusCode, raw)
+		}
+
+		// Forbidden gateway methods, management endpoints, and path traversals MUST be blocked (403/404, 0 upstream hits).
+		cBefore, aBefore, gBefore := cloudHits.Load(), anthropicHits.Load(), geminiHits.Load()
+		for _, tc := range []struct {
+			method string
+			path   string
+			body   any
+		}{
+			{http.MethodGet, gateway.OpenAIGatewayPrefix + "/organization/api_keys", nil},
+			{http.MethodDelete, gateway.OpenAIGatewayPrefix + "/files/file-123", nil},
+			{http.MethodPost, gateway.OpenAIGatewayPrefix + "/%2e%2e/organization/api_keys", cloudReq},
+			{http.MethodGet, gateway.AnthropicGatewayPrefix + "/models", nil},
+			{http.MethodPost, gateway.GeminiGatewayPrefix + "/models/gemini-chat/..:generateContent", map[string]any{}},
+		} {
+			r, b := bkDoJSON(t, tc.method, env.ts.URL+tc.path, nil, rtMulti.Token, nil, tc.body)
+			if r.StatusCode != http.StatusForbidden && r.StatusCode != http.StatusNotFound {
+				t.Errorf("forbidden gateway path %s %s expected 403/404, got %d: %s", tc.method, tc.path, r.StatusCode, b)
+			}
+		}
+		if cloudHits.Load() != cBefore || anthropicHits.Load() != aBefore || geminiHits.Load() != gBefore {
+			t.Fatalf("SECURITY BUG: forbidden gateway path contacted upstream (cloud=%d/%d anthro=%d/%d gemini=%d/%d)",
+				cloudHits.Load(), cBefore, anthropicHits.Load(), aBefore, geminiHits.Load(), gBefore)
+		}
+
+		// 5. Gateway budget circuit-breaker (including sub-cent accumulation) -> 429 ErrCodeQuotaExceeded.
+		resp, raw = bkDoJSON(t, http.MethodPost, env.ts.URL+"/api/v1/spaces", ownerCookie, "", nil, map[string]any{
+			"slug":         "space-budget-cap",
+			"name":         "Budget Cap Space",
+			"kind":         "department",
+			"model_policy": "any",
+		})
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("create space-budget-cap expected 201, got %d: %s", resp.StatusCode, raw)
+		}
+		var budgetSpace storage.Space
+		_ = json.Unmarshal(raw, &budgetSpace)
+
+		// Set monthly_budget_cents = 1 (10,000 micros) and record 3 sub-cent calls of 4,000 micros each
+		// (each rounds to 0 cents individually, but sum = 12,000 micros >= 10,000 micros).
+		if _, err := env.pool.Exec(context.Background(), `UPDATE spaces SET monthly_budget_cents = 1 WHERE id = $1::uuid`, budgetSpace.ID); err != nil {
+			t.Fatalf("set monthly_budget_cents=1: %v", err)
+		}
+		micros4k := int64(4_000)
+		for i := 0; i < 3; i++ {
+			if err := env.gwStore.RecordUsage(context.Background(), gateway.UsageRecord{
+				OrgID:            orgID,
+				SpaceID:          budgetSpace.ID,
+				ProviderID:       cloudProv.ID,
+				Model:            "gpt-cloud-mock",
+				OriginalCurrency: "USD",
+				CostMicros:       &micros4k,
+			}); err != nil {
+				t.Fatalf("RecordUsage sub-cent #%d: %v", i, err)
+			}
+		}
+
+		resp, raw = bkDoJSON(t, http.MethodPost, env.ts.URL+"/api/v1/gateway/runtokens", ownerCookie, "", nil, map[string]any{
+			"space_slug": "space-budget-cap",
+			"scopes":     []string{"llm:chat"},
+		})
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("issue budget-cap RunToken expected 201, got %d: %s", resp.StatusCode, raw)
+		}
+		var rtBudget struct {
+			Token string `json:"token"`
+		}
+		_ = json.Unmarshal(raw, &rtBudget)
+
+		hitsBeforeBudget := cloudHits.Load()
+		resp, raw = bkDoJSON(t, http.MethodPost, chatURL, nil, rtBudget.Token, nil, cloudReq)
+		if (resp.StatusCode != http.StatusPaymentRequired && resp.StatusCode != http.StatusTooManyRequests) || !strings.Contains(string(raw), gateway.ErrCodeQuotaExceeded) {
+			t.Fatalf("sub-cent budget circuit-breaker expected 402/429 %s, got %d: %s", gateway.ErrCodeQuotaExceeded, resp.StatusCode, raw)
+		}
+		if cloudHits.Load() != hitsBeforeBudget {
+			t.Fatalf("SECURITY BUG: over-budget request reached cloud upstream!")
+		}
 	})
 
 	// -------------------------------------------------------------------------
@@ -1507,7 +2211,7 @@ func TestBareKernel(t *testing.T) {
 			}
 		}
 
-		// Immutability check: audit_logs exposes NO DELETE/PUT/PATCH endpoints.
+		// Immutability check: audit_logs exposes NO DELETE/PUT/PATCH HTTP endpoints.
 		for _, mut := range []struct {
 			method string
 			path   string
@@ -1521,6 +2225,36 @@ func TestBareKernel(t *testing.T) {
 			if r.StatusCode != http.StatusNotFound && r.StatusCode != http.StatusMethodNotAllowed {
 				t.Errorf("audit log immutability violation: %s %s expected 404/405, got %d", mut.method, mut.path, r.StatusCode)
 			}
+		}
+
+		// DB-level audit_logs immutability: PostgreSQL trigger MUST block UPDATE, DELETE, and TRUNCATE (SQLSTATE 42501).
+		ctx := context.Background()
+		var auditRowID int64
+		var auditOrgID string
+		if err := env.pool.QueryRow(ctx, `SELECT id, org_id::text FROM audit_logs ORDER BY id ASC LIMIT 1`).Scan(&auditRowID, &auditOrgID); err != nil {
+			t.Fatalf("lookup audit_logs row for DB immutability check: %v", err)
+		}
+		assertDBImmutable := func(op string, err error) {
+			t.Helper()
+			if err == nil {
+				t.Fatalf("SECURITY VIOLATION: %s succeeded on audit_logs; DB trigger must reject it", op)
+			}
+			var pgErr *pgconn.PgError
+			if !errors.As(err, &pgErr) || pgErr.Code != "42501" {
+				t.Fatalf("%s expected SQLSTATE 42501 (insufficient_privilege), got %v", op, err)
+			}
+		}
+		_, err := env.pool.Exec(ctx, `UPDATE audit_logs SET action = 'tampered' WHERE id = $1`, auditRowID)
+		assertDBImmutable("UPDATE audit_logs", err)
+		_, err = env.pool.Exec(ctx, `DELETE FROM audit_logs WHERE id = $1`, auditRowID)
+		assertDBImmutable("DELETE audit_logs", err)
+		_, err = env.pool.Exec(ctx, `TRUNCATE TABLE audit_logs`)
+		assertDBImmutable("TRUNCATE audit_logs", err)
+
+		// Verify tamper-evident audit hash chain integrity across all recorded bare-kernel events.
+		chainRes, err := coreops.VerifyAuditChain(ctx, env.pool, auditOrgID)
+		if err != nil || !chainRes.Valid || chainRes.CheckedEntries == 0 {
+			t.Fatalf("VerifyAuditChain failed on bare kernel: res=%+v err=%v", chainRes, err)
 		}
 	})
 
@@ -1673,5 +2407,660 @@ func TestBareKernel(t *testing.T) {
 				t.Fatalf("Layer 1 leak detected: pair-code redeem with enroll_node=true failed to enroll compute node in bare kernel (still depends on devstudio): %s", raw)
 			}
 		})
+	})
+
+	// -------------------------------------------------------------------------
+	// 9. Core Ops (GDPR DSAR Export/Erase, SupportBundle, Backup, Dashboard) on 0-L3-Table DB
+	// -------------------------------------------------------------------------
+	t.Run("09_CoreOpsOnZeroL3TablesDB", func(t *testing.T) {
+		// 1. Dashboard endpoints operate cleanly with 0 L3 collectors and 0 L3 tables.
+		for _, dashPath := range []string{
+			"/api/v1/dashboard/dual-ledger?days=7",
+			"/api/v1/dashboard/overview?days=7",
+			"/api/v1/dashboard/governance-health?days=7",
+		} {
+			resp, raw := bkDoJSON(t, http.MethodGet, env.ts.URL+dashPath, ownerCookie, "", nil, nil)
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("GET %s on 0-L3-table DB expected 200, got %d: %s", dashPath, resp.StatusCode, raw)
+			}
+		}
+
+		// 2. GDPR DSAR Export & Erase via real HTTP endpoints on 0-L3-table DB.
+		resp, raw := bkDoJSON(t, http.MethodPost, env.ts.URL+"/api/v1/users", ownerCookie, "", nil, map[string]any{
+			"username":     "dsar_subject",
+			"email":        "dsar.subject@seal.test",
+			"display_name": "DSAR Subject",
+			"role":         "member",
+			"password":     "DsarStrongPass!2026",
+		})
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("create dsar_subject expected 201, got %d: %s", resp.StatusCode, raw)
+		}
+		var dsarUser auth.User
+		_ = json.Unmarshal(raw, &dsarUser)
+
+		resp, raw = bkDoJSON(t, http.MethodPost, env.ts.URL+"/api/v1/gdpr/dsar/export", ownerCookie, "", nil, map[string]any{
+			"user_id": dsarUser.ID,
+		})
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("POST /api/v1/gdpr/dsar/export on 0-L3-table DB expected 200, got %d: %s", resp.StatusCode, raw)
+		}
+		var dsarExp coreops.DSARExport
+		if err := json.Unmarshal(raw, &dsarExp); err != nil || dsarExp.SubjectID != dsarUser.ID {
+			t.Fatalf("unexpected DSAR export: err=%v body=%s", err, raw)
+		}
+		if strings.Contains(string(raw), "DsarStrongPass!2026") {
+			t.Fatalf("SECURITY LEAK: raw password leaked in DSAR export")
+		}
+
+		resp, raw = bkDoJSON(t, http.MethodPost, env.ts.URL+"/api/v1/gdpr/dsar/erase", ownerCookie, "", nil, map[string]any{
+			"user_id": dsarUser.ID,
+		})
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("POST /api/v1/gdpr/dsar/erase on 0-L3-table DB expected 200, got %d: %s", resp.StatusCode, raw)
+		}
+		var dsarCert coreops.DSAREraseCertificate
+		if err := json.Unmarshal(raw, &dsarCert); err != nil || dsarCert.TargetUserID != dsarUser.ID {
+			t.Fatalf("unexpected DSAR erase certificate: err=%v body=%s", err, raw)
+		}
+
+		// 3. SupportBundle ZIP via real HTTP endpoint on 0-L3-table DB: valid ZIP + zero secret leaks.
+		resp, raw = bkDoJSON(t, http.MethodGet, env.ts.URL+"/api/v1/ops/support-bundle", ownerCookie, "", nil, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET /api/v1/ops/support-bundle on 0-L3-table DB expected 200, got %d: %s", resp.StatusCode, raw)
+		}
+		zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+		if err != nil || len(zr.File) == 0 {
+			t.Fatalf("invalid support bundle zip: files=%d err=%v", len(zr.File), err)
+		}
+		for _, f := range zr.File {
+			rc, oErr := f.Open()
+			if oErr != nil {
+				t.Fatalf("open support bundle entry %s: %v", f.Name, oErr)
+			}
+			entryBytes, _ := io.ReadAll(rc)
+			_ = rc.Close()
+			text := string(entryBytes)
+			if strings.Contains(text, gwSecret) || strings.Contains(text, oidcSecret) {
+				t.Fatalf("SECURITY LEAK: secret leaked into support bundle entry %s", f.Name)
+			}
+		}
+
+		// 4. Backup create -> list -> verify -> dry-run-restore via real HTTP endpoints on 0-L3-table DB.
+		resp, raw = bkDoJSON(t, http.MethodPost, env.ts.URL+"/api/v1/ops/backups", ownerCookie, "", nil, map[string]any{
+			"label": "bare-kernel-seal",
+		})
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("POST /api/v1/ops/backups expected 201, got %d: %s", resp.StatusCode, raw)
+		}
+		var backupRec coreops.BackupRecord
+		if err := json.Unmarshal(raw, &backupRec); err != nil || backupRec.ID == "" || backupRec.SHA256 == "" {
+			t.Fatalf("unexpected backup record: err=%v body=%s", err, raw)
+		}
+
+		resp, raw = bkDoJSON(t, http.MethodGet, env.ts.URL+"/api/v1/ops/backups", ownerCookie, "", nil, nil)
+		if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), backupRec.ID) {
+			t.Fatalf("GET /api/v1/ops/backups missing %s: %d %s", backupRec.ID, resp.StatusCode, raw)
+		}
+
+		resp, raw = bkDoJSON(t, http.MethodPost, env.ts.URL+"/api/v1/ops/backups/"+backupRec.ID+"/verify", ownerCookie, "", nil, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("POST /verify expected 200, got %d: %s", resp.StatusCode, raw)
+		}
+		var verifyRes coreops.BackupVerifyResult
+		if err := json.Unmarshal(raw, &verifyRes); err != nil || !verifyRes.Valid || !verifyRes.SHA256Match {
+			t.Fatalf("backup verify failed: %+v", verifyRes)
+		}
+
+		resp, raw = bkDoJSON(t, http.MethodPost, env.ts.URL+"/api/v1/ops/backups/"+backupRec.ID+"/dry-run-restore", ownerCookie, "", nil, nil)
+		if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"compatible":true`) {
+			t.Fatalf("backup dry-run-restore expected compatible=true, got %d: %s", resp.StatusCode, raw)
+		}
+	})
+
+	// -------------------------------------------------------------------------
+	// 10. netsec SSRF Rejection (AllowPrivateLAN=false across Gateway, OIDC, BlobStore, Updater)
+	// -------------------------------------------------------------------------
+	t.Run("10_NetsecSSRFProtection", func(t *testing.T) {
+		ctx := context.Background()
+
+		// Redirect trap targeting cloud IMDS (169.254.169.254).
+		redirectToIMDS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "http://169.254.169.254/latest/meta-data/", http.StatusFound)
+		}))
+		t.Cleanup(redirectToIMDS.Close)
+
+		// 1. Core netsec policy blocks IMDS, loopback, RFC1918, NAT64, and cross-origin redirect.
+		strictPolicy := netsec.PolicyForProvider(false, false)
+		for _, ipStr := range []string{"169.254.169.254", "127.0.0.1", "10.0.0.1", "192.168.1.5", "64:ff9b::a9fe:a9fe", "64:ff9b::7f00:1"} {
+			if err := strictPolicy.ValidateAddr(netip.MustParseAddr(ipStr)); !errors.Is(err, netsec.ErrSSRFBlocked) {
+				t.Errorf("strict netsec Policy must block %s with ErrSSRFBlocked, got %v", ipStr, err)
+			}
+		}
+		strictClient := netsec.NewSafeHTTPClient(strictPolicy, 2*time.Second)
+		if resp, err := strictClient.Get(redirectToIMDS.URL); !errors.Is(err, netsec.ErrSSRFBlocked) {
+			if resp != nil {
+				_ = resp.Body.Close()
+			}
+			t.Fatalf("strict netsec HTTP client must block loopback/redirect target, got err=%v", err)
+		}
+
+		// 2. Gateway handler with AllowPrivateLAN=false rejects IMDS/loopback/NAT64 probes and proxy egress.
+		strictGWRouter, _ := server.NewRouter(server.ShellConfig{
+			Config: config.Config{Profile: config.ProfileMinimal, DataDir: env.dataDir, GatewayAllowPrivateLAN: false},
+			Store:  env.store,
+			Auth:   env.authSvc,
+		}, &apigateway.Handler{
+			Auth:            env.authSvc,
+			Store:           env.store,
+			Gateway:         env.gwStore,
+			RunTokens:       env.runTokens,
+			Audit:           env.auditSvc,
+			AllowPrivateLAN: false,
+		})
+		strictGWServer := httptest.NewServer(strictGWRouter)
+		t.Cleanup(strictGWServer.Close)
+
+		for _, evilURL := range []string{
+			"http://169.254.169.254/latest/meta-data/v1",
+			"http://127.0.0.1:9999/v1",
+			"http://[64:ff9b::a9fe:a9fe]/v1",
+			redirectToIMDS.URL + "/v1",
+		} {
+			r, b := bkDoJSON(t, http.MethodPost, strictGWServer.URL+"/api/v1/gateway/providers/probe", ownerCookie, "", nil, map[string]any{
+				"protocol": "openai",
+				"base_url": evilURL,
+				"model":    "gpt-4.1",
+				"is_local": false,
+			})
+			if r.StatusCode == http.StatusOK && strings.Contains(string(b), `"ok":true`) {
+				t.Fatalf("SECURITY BUG: strict Gateway (AllowPrivateLAN=false) probed SSRF target %s: %s", evilURL, b)
+			}
+		}
+
+		// 3. OIDC default service (without AllowLoopback) rejects IMDS, NAT64, loopback, and 302 -> IMDS.
+		strictOIDC := auth.NewOIDCService(nil, nil, nil)
+		for _, evilIssuer := range []string{
+			"http://169.254.169.254",
+			"http://[64:ff9b::a9fe:a9fe]",
+			redirectToIMDS.URL,
+		} {
+			if _, err := strictOIDC.Discover(ctx, evilIssuer); err == nil ||
+				(!errors.Is(err, netsec.ErrSSRFBlocked) && !errors.Is(err, netsec.ErrCrossOriginRedirect)) {
+				t.Fatalf("strict OIDC Discover(%s) expected netsec SSRF/redirect error, got %v", evilIssuer, err)
+			}
+		}
+
+		// 4. BlobStore (S3) rejects IMDS, loopback (default), private LAN (default), and non-HTTP schemes.
+		for _, evilS3 := range []string{
+			"http://169.254.169.254",
+			"http://metadata.google.internal",
+			"http://127.0.0.1:9000",
+			"http://10.0.0.5:9000",
+			"file:///etc/passwd",
+		} {
+			if _, err := drivers.NewS3BlobStore(drivers.S3BlobStoreConfig{
+				Endpoint:        evilS3,
+				Bucket:          "fdbase",
+				AccessKeyID:     "ak",
+				SecretAccessKey: "sk",
+			}); err == nil {
+				t.Fatalf("SECURITY BUG: NewS3BlobStore accepted SSRF/forbidden endpoint %s", evilS3)
+			}
+		}
+
+		// 5. Updater HTTPFetcher rejects IMDS, NAT64, loopback, and 302 -> IMDS.
+		for _, evilManifest := range []string{
+			"http://169.254.169.254/manifest.json",
+			"http://[64:ff9b::a9fe:a9fe]/manifest.json",
+			redirectToIMDS.URL + "/manifest.json",
+		} {
+			fetcher := updater.NewHTTPFetcher(updater.HTTPFetcherConfig{
+				PrimaryURL:      evilManifest,
+				DisableFallback: true,
+				Timeout:         2 * time.Second,
+			})
+			if _, err := fetcher.Fetch(ctx, ""); err == nil ||
+				(!errors.Is(err, netsec.ErrSSRFBlocked) &&
+					!errors.Is(err, netsec.ErrCrossOriginRedirect) &&
+					!strings.Contains(strings.ToLower(err.Error()), "ssrf") &&
+					!strings.Contains(strings.ToLower(err.Error()), "redirect")) {
+				t.Fatalf("Updater HTTPFetcher(%s) expected netsec SSRF/redirect block, got %v", evilManifest, err)
+			}
+		}
+	})
+
+	// -------------------------------------------------------------------------
+	// 11. Core L1 Primitives: Dual-DSN, os.Root, BlobStore, Ed25519 Updater, Cordis LIFO, Dual-UID
+	// -------------------------------------------------------------------------
+	t.Run("11_CoreL1PrimitivesAndCordisLIFO", func(t *testing.T) {
+		ctx := context.Background()
+
+		// 1. Dual-DSN platform/db.NewManager (PgBouncer QueryExecModeCacheDescribe on Pooled, CacheStatement on Direct).
+		t.Run("DualDSN_PgBouncerExecMode", func(t *testing.T) {
+			sep := "?"
+			if strings.Contains(env.dbDSN, "?") {
+				sep = "&"
+			}
+			pooledDSN := env.dbDSN + sep + "application_name=bk_pooled"
+			directDSN := env.dbDSN + sep + "application_name=bk_direct"
+
+			mgr, err := platformdb.NewManager(ctx, platformdb.Config{
+				PooledURL: pooledDSN,
+				DirectURL: directDSN,
+			})
+			if err != nil {
+				t.Fatalf("platformdb.NewManager(split): %v", err)
+			}
+			defer mgr.Close()
+
+			if !mgr.IsSplit() || mgr.Pooled() == mgr.Direct() {
+				t.Fatalf("expected split Dual-DSN pools")
+			}
+			if got := mgr.Pooled().Config().ConnConfig.DefaultQueryExecMode; got != pgx.QueryExecModeCacheDescribe {
+				t.Fatalf("split Pooled() DefaultQueryExecMode = %v, want QueryExecModeCacheDescribe (PgBouncer transaction-pool safe)", got)
+			}
+			if got := mgr.Direct().Config().ConnConfig.DefaultQueryExecMode; got != pgx.QueryExecModeCacheStatement {
+				t.Fatalf("split Direct() DefaultQueryExecMode = %v, want QueryExecModeCacheStatement", got)
+			}
+			if err := mgr.Pooled().Ping(ctx); err != nil {
+				t.Fatalf("Pooled().Ping failed: %v", err)
+			}
+			if err := mgr.Direct().Ping(ctx); err != nil {
+				t.Fatalf("Direct().Ping failed: %v", err)
+			}
+		})
+
+		// 2. os.Root symlink & path-traversal sandbox on live bare kernel HTTP endpoints.
+		t.Run("OSRoot_SymlinkAndTraversalRejection", func(t *testing.T) {
+			outsideSecret := filepath.Join(t.TempDir(), "host-secret.txt")
+			if err := os.WriteFile(outsideSecret, []byte("BARE_KERNEL_OUTSIDE_SECRET_999"), 0o600); err != nil {
+				t.Fatalf("write outside secret: %v", err)
+			}
+			relCacheDir := filepath.Join(env.dataDir, "cache", "updates", "desktop")
+			if err := os.MkdirAll(relCacheDir, 0o750); err != nil {
+				t.Fatalf("mkdir desktop releases cache: %v", err)
+			}
+			if err := os.Symlink(outsideSecret, filepath.Join(relCacheDir, "latest-mac.yml")); err != nil {
+				t.Fatalf("create escaping release symlink: %v", err)
+			}
+			if err := os.WriteFile(filepath.Join(relCacheDir, "latest.yml"), []byte("version: 0.5.0\n"), 0o644); err != nil {
+				t.Fatalf("write regular latest.yml: %v", err)
+			}
+			if err := os.Symlink(outsideSecret, filepath.Join(env.webDistDir, "provider-icons", "evil.svg")); err != nil {
+				t.Fatalf("create escaping icon symlink: %v", err)
+			}
+
+			for _, evilPath := range []string{
+				"/api/v1/desktop/releases/latest-mac.yml",
+				"/api/v1/desktop/releases/..%2f.master.key",
+				"/provider-icons/evil.svg",
+			} {
+				r, b := bkDoJSON(t, http.MethodGet, env.ts.URL+evilPath, nil, "", nil, nil)
+				if r.StatusCode != http.StatusNotFound && r.StatusCode != http.StatusBadRequest {
+					t.Errorf("os.Root escape check %s expected 400/404, got %d: %s", evilPath, r.StatusCode, b)
+				}
+				if strings.Contains(string(b), "BARE_KERNEL_OUTSIDE_SECRET_999") {
+					t.Fatalf("SECURITY BUG: os.Root escape leaked outside file on %s", evilPath)
+				}
+			}
+
+			// Regular artifacts inside sandboxed roots still serve cleanly.
+			r, b := bkDoJSON(t, http.MethodGet, env.ts.URL+"/api/v1/desktop/releases/latest.yml", nil, "", nil, nil)
+			if r.StatusCode != http.StatusOK || !strings.Contains(string(b), "version: 0.5.0") {
+				t.Fatalf("regular desktop release artifact failed: %d %s", r.StatusCode, b)
+			}
+			r, b = bkDoJSON(t, http.MethodGet, env.ts.URL+"/provider-icons/openai.svg", nil, "", nil, nil)
+			if r.StatusCode != http.StatusOK || !strings.Contains(string(b), "openai-ok") {
+				t.Fatalf("regular provider icon failed: %d %s", r.StatusCode, b)
+			}
+		})
+
+		// 3. BlobStore contract: LocalCAS round-trip + traversal rejection, and S3 contract round-trip.
+		t.Run("BlobStore_LocalCASAndS3Contract", func(t *testing.T) {
+			cas, err := drivers.NewLocalCASBlobStore(filepath.Join(env.dataDir, "blobs"))
+			if err != nil {
+				t.Fatalf("NewLocalCASBlobStore: %v", err)
+			}
+			defer cas.Close()
+			if err := cas.EnsureReady(ctx); err != nil {
+				t.Fatalf("LocalCAS.EnsureReady: %v", err)
+			}
+			key := drivers.CASBlobKey("org-seal", "deadbeef01234567")
+			payload := []byte("0123456789-bare-kernel-cas-blob")
+			if _, err := cas.Put(ctx, key, bytes.NewReader(payload), int64(len(payload)), "text/plain"); err != nil {
+				t.Fatalf("LocalCAS.Put: %v", err)
+			}
+			rc, _, err := cas.Get(ctx, key)
+			if err != nil {
+				t.Fatalf("LocalCAS.Get: %v", err)
+			}
+			got, _ := io.ReadAll(rc)
+			_ = rc.Close()
+			if !bytes.Equal(got, payload) {
+				t.Fatalf("LocalCAS.Get mismatch: got %q want %q", got, payload)
+			}
+			rngRC, _, err := cas.GetRange(ctx, key, 2, 5)
+			if err != nil {
+				t.Fatalf("LocalCAS.GetRange: %v", err)
+			}
+			rngBytes, _ := io.ReadAll(rngRC)
+			_ = rngRC.Close()
+			if string(rngBytes) != "23456" {
+				t.Fatalf("LocalCAS.GetRange = %q, want 23456", rngBytes)
+			}
+			if _, err := cas.Put(ctx, "../escape.bin", bytes.NewReader([]byte("x")), 1, "application/octet-stream"); !errors.Is(err, drivers.ErrInvalidPath) {
+				t.Fatalf("LocalCAS traversal expected ErrInvalidPath, got %v", err)
+			}
+			if err := cas.Delete(ctx, key); err != nil {
+				t.Fatalf("LocalCAS.Delete: %v", err)
+			}
+			if _, err := cas.Stat(ctx, key); !errors.Is(err, drivers.ErrBlobNotFound) {
+				t.Fatalf("LocalCAS.Stat after delete expected ErrBlobNotFound, got %v", err)
+			}
+
+			// Minimal in-process S3 mock verifying S3BlobStore Put/Stat/Get/PresignGet/Delete contract.
+			var s3Mu sync.Mutex
+			s3Objs := map[string][]byte{}
+			mockS3 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				trimmed := strings.TrimPrefix(r.URL.Path, "/")
+				if trimmed == "bk-bucket" || trimmed == "bk-bucket/" {
+					w.WriteHeader(http.StatusOK)
+					return
+				}
+				objKey := strings.TrimPrefix(trimmed, "bk-bucket/")
+				s3Mu.Lock()
+				defer s3Mu.Unlock()
+				switch r.Method {
+				case http.MethodPut:
+					b, _ := io.ReadAll(r.Body)
+					s3Objs[objKey] = b
+					w.Header().Set("ETag", `"bk-etag"`)
+					w.WriteHeader(http.StatusOK)
+				case http.MethodHead:
+					b, ok := s3Objs[objKey]
+					if !ok {
+						http.NotFound(w, r)
+						return
+					}
+					w.Header().Set("Content-Length", fmt.Sprintf("%d", len(b)))
+					w.WriteHeader(http.StatusOK)
+				case http.MethodGet:
+					b, ok := s3Objs[objKey]
+					if !ok {
+						http.NotFound(w, r)
+						return
+					}
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write(b)
+				case http.MethodDelete:
+					delete(s3Objs, objKey)
+					w.WriteHeader(http.StatusNoContent)
+				}
+			}))
+			t.Cleanup(mockS3.Close)
+
+			s3Store, err := drivers.NewS3BlobStore(drivers.S3BlobStoreConfig{
+				Endpoint:        mockS3.URL,
+				PublicEndpoint:  mockS3.URL,
+				Bucket:          "bk-bucket",
+				AccessKeyID:     "bk-ak",
+				SecretAccessKey: "bk-sk",
+				AllowLoopback:   true,
+			})
+			if err != nil {
+				t.Fatalf("NewS3BlobStore: %v", err)
+			}
+			s3Key := drivers.CASBlobKey("org-seal", "cafebabe01234567")
+			s3Data := []byte("s3-bare-kernel-payload")
+			if _, err := s3Store.Put(ctx, s3Key, bytes.NewReader(s3Data), int64(len(s3Data)), "text/plain"); err != nil {
+				t.Fatalf("S3.Put: %v", err)
+			}
+			if _, err := s3Store.Stat(ctx, s3Key); err != nil {
+				t.Fatalf("S3.Stat: %v", err)
+			}
+			s3RC, _, err := s3Store.Get(ctx, s3Key)
+			if err != nil {
+				t.Fatalf("S3.Get: %v", err)
+			}
+			gotS3, _ := io.ReadAll(s3RC)
+			_ = s3RC.Close()
+			if !bytes.Equal(gotS3, s3Data) {
+				t.Fatalf("S3.Get mismatch: got %q want %q", gotS3, s3Data)
+			}
+			presigned, err := s3Store.PresignGet(ctx, s3Key, time.Minute)
+			if err != nil || !strings.Contains(presigned, "X-Amz-Signature=") {
+				t.Fatalf("S3.PresignGet failed: url=%q err=%v", presigned, err)
+			}
+			if err := s3Store.Delete(ctx, s3Key); err != nil {
+				t.Fatalf("S3.Delete: %v", err)
+			}
+		})
+
+		// 4. Ed25519 Updater verification via real /api/v1/system/update* endpoints (valid, tamper, downgrade, offline).
+		t.Run("Ed25519Updater_VerifyTamperAndDowngradeRejection", func(t *testing.T) {
+			signManifest := func(seq uint64, ver string) ([]byte, []byte) {
+				m := updater.Manifest{
+					SchemaVersion: updater.ManifestSchemaVersionV1,
+					Seq:           seq,
+					SigningKeyID:  env.updateCert.KeyID,
+					PublishedAt:   env.updateNow.Add(-time.Hour),
+					ExpiresAt:     env.updateNow.Add(48 * time.Hour),
+					Channels:      map[string]updater.ChannelInfo{"stable": {Latest: ver}},
+					Releases: map[string]updater.ReleaseInfo{
+						ver: {Version: ver, Channel: "stable", MigrationRisk: updater.MigrationRiskSafe},
+					},
+				}
+				mBytes, err := json.Marshal(m)
+				if err != nil {
+					t.Fatalf("marshal manifest: %v", err)
+				}
+				sigBytes, err := updater.SignManifest(mBytes, env.updateRelPriv, env.updateCert, env.updateNow)
+				if err != nil {
+					t.Fatalf("SignManifest: %v", err)
+				}
+				return mBytes, sigBytes
+			}
+
+			// 4a. Valid Ed25519-signed manifest (seq=10, v0.5.0) succeeds via HTTP /api/v1/system/update/check.
+			m10, sig10 := signManifest(10, "0.5.0")
+			env.updateFetcher.setResult(&updater.FetchResult{
+				ManifestBytes: m10,
+				SigBytes:      sig10,
+				ETag:          `"bk-seq-10"`,
+				SourceURL:     "https://fdbase.com/releases/manifest.json",
+				FetchedAt:     env.updateNow,
+			}, nil)
+			resp, raw := bkDoJSON(t, http.MethodPost, env.ts.URL+"/api/v1/system/update/check", ownerCookie, "", nil, nil)
+			if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"0.5.0"`) {
+				t.Fatalf("valid Ed25519 update check expected 200 with 0.5.0, got %d: %s", resp.StatusCode, raw)
+			}
+
+			advanceUpdateClock := func(d time.Duration) time.Time {
+				env.updateClockMu.Lock()
+				defer env.updateClockMu.Unlock()
+				env.updateNow = env.updateNow.Add(d)
+				return env.updateNow
+			}
+
+			// 4b. Tampered manifest bytes with original signature MUST be rejected with ErrInvalidSignature.
+			tampered := append([]byte(nil), m10...)
+			tampered = bytes.Replace(tampered, []byte("0.5.0"), []byte("9.9.9"), 1)
+			t2 := advanceUpdateClock(2 * time.Minute)
+			env.updateFetcher.setResult(&updater.FetchResult{
+				ManifestBytes: tampered,
+				SigBytes:      sig10,
+				ETag:          `"bk-tampered"`,
+				SourceURL:     "https://fdbase.com/releases/manifest.json",
+				FetchedAt:     t2,
+			}, nil)
+			if _, err := env.updateSvc.CheckNow(ctx); !errors.Is(err, updater.ErrInvalidSignature) {
+				t.Fatalf("SECURITY BUG: tampered manifest expected ErrInvalidSignature, got %v", err)
+			}
+
+			// 4c. Validly signed downgrade/rollback manifest (seq=5 < 10) MUST be rejected with ErrRollbackDetected.
+			m5, sig5 := signManifest(5, "0.4.0")
+			t3 := advanceUpdateClock(2 * time.Minute)
+			env.updateFetcher.setResult(&updater.FetchResult{
+				ManifestBytes: m5,
+				SigBytes:      sig5,
+				ETag:          `"bk-seq-5"`,
+				SourceURL:     "https://fdbase.com/releases/manifest.json",
+				FetchedAt:     t3,
+			}, nil)
+			if _, err := env.updateSvc.CheckNow(ctx); !errors.Is(err, updater.ErrRollbackDetected) {
+				t.Fatalf("SECURITY BUG: rollback manifest (seq=5 < 10) expected ErrRollbackDetected, got %v", err)
+			}
+
+			// 4d. Offline mode strictly returns NoopFetcher (zero network I/O).
+			if _, err := updater.NewFetcher(true, updater.HTTPFetcherConfig{}).Fetch(ctx, ""); !errors.Is(err, updater.ErrOfflineMode) {
+				t.Fatalf("offline fetcher expected ErrOfflineMode, got %v", err)
+			}
+		})
+
+		// 5. Cordis Scope.MountRoute HTTP auth + LIFO unmount (401 -> 403 CSRF -> 200 -> LIFO Dispose -> 404).
+		t.Run("CordisScope_HTTPAuthAndLIFOUnmount", func(t *testing.T) {
+			scope := env.container.RootScope().Fork("plugin:bk-lifo", extsdk.ScopeLevelHost)
+			var disposeOrder []string
+			scope.Defer(func(context.Context) error {
+				disposeOrder = append(disposeOrder, "first")
+				return nil
+			})
+			scope.Defer(func(context.Context) error {
+				disposeOrder = append(disposeOrder, "second")
+				return nil
+			})
+			scope.MountRoute("/api/v1/ext/routes/bk-lifo", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				p, ok := auth.PrincipalFromContext(r.Context())
+				if !ok {
+					http.Error(w, "missing principal", http.StatusInternalServerError)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "role": p.User.Role})
+			}))
+
+			routeURL := env.ts.URL + "/api/v1/ext/routes/bk-lifo/ping"
+
+			// 401 unauthenticated
+			r, _ := bkDoJSON(t, http.MethodGet, routeURL, nil, "", nil, nil)
+			if r.StatusCode != http.StatusUnauthorized {
+				t.Fatalf("unauthenticated Cordis route expected 401, got %d", r.StatusCode)
+			}
+			// 403 cross-origin CSRF cookie POST
+			r, _ = bkDoJSON(t, http.MethodPost, routeURL, ownerCookie, "", map[string]string{"Origin": "https://evil.example"}, map[string]any{"x": 1})
+			if r.StatusCode != http.StatusForbidden {
+				t.Fatalf("cross-origin Cordis route POST expected 403, got %d", r.StatusCode)
+			}
+			// 200 authenticated GET with principal
+			r, b := bkDoJSON(t, http.MethodGet, routeURL, ownerCookie, "", nil, nil)
+			if r.StatusCode != http.StatusOK || !strings.Contains(string(b), `"owner"`) {
+				t.Fatalf("authenticated Cordis route expected 200 owner, got %d: %s", r.StatusCode, b)
+			}
+
+			// Dispose executes Defer callbacks in strict LIFO order and immediately unmounts route to 404.
+			if err := scope.Dispose(ctx); err != nil {
+				t.Fatalf("scope.Dispose: %v", err)
+			}
+			if strings.Join(disposeOrder, ",") != "second,first" {
+				t.Fatalf("Cordis Scope.Dispose LIFO violation: got %v, want [second first]", disposeOrder)
+			}
+			r, _ = bkDoJSON(t, http.MethodGet, routeURL, ownerCookie, "", nil, nil)
+			if r.StatusCode != http.StatusNotFound {
+				t.Fatalf("Cordis route after Dispose expected 404, got %d", r.StatusCode)
+			}
+		})
+
+		// 6. Dual-UID (10001/10002) permission & fail-closed invariants.
+		t.Run("DualUID_PermissionAndFailClosedInvariants", func(t *testing.T) {
+			if config.DefaultAgentUID != 10002 || config.DefaultAgentGID != 10002 {
+				t.Fatalf("unexpected default Agent UID/GID: %d/%d", config.DefaultAgentUID, config.DefaultAgentGID)
+			}
+			// Control-plane exclusive directories must have 0700 (zero group/world access for UID 10002).
+			for _, exclDir := range []string{"blobs", "backups", "agents", "cache/blobs"} {
+				info, err := os.Stat(filepath.Join(env.dataDir, exclDir))
+				if err != nil {
+					t.Fatalf("stat %s: %v", exclDir, err)
+				}
+				if perm := info.Mode().Perm(); perm&0o077 != 0 {
+					t.Errorf("Dual-UID violation: control-plane dir %s perm=%04o leaks group/world bits", exclDir, perm)
+				}
+			}
+			// Non-root ProcessRuntime with RequireDualUID=true must fail closed with ErrDualUIDViolation.
+			if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+				rt := drivers.NewProcessRuntime(config.DefaultAgentUID, config.DefaultAgentGID)
+				pCfg := drivers.DefaultProcessConfig("/bin/sh", []string{"-c", "echo hi"}, t.TempDir())
+				pCfg.RequireDualUID = true
+				if _, err := rt.Spawn(ctx, pCfg); !errors.Is(err, drivers.ErrDualUIDViolation) {
+					t.Fatalf("RequireDualUID=true non-root expected ErrDualUIDViolation, got %v", err)
+				}
+			}
+		})
+	})
+
+	// -------------------------------------------------------------------------
+	// 12. fdbase-conformance host --profile core against running bare kernel
+	// -------------------------------------------------------------------------
+	t.Run("12_ConformanceHostCoreProfile", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+
+		confBin := filepath.Join(t.TempDir(), "fdbase-conformance")
+		buildCmd := exec.CommandContext(ctx, "go", "build", "-o", confBin, "../../cmd/fdbase-conformance")
+		if out, err := buildCmd.CombinedOutput(); err != nil {
+			t.Fatalf("go build cmd/fdbase-conformance failed: %v\n%s", err, string(out))
+		}
+
+		// 1. --profile core MUST PASS 100% against the running bare kernel.
+		runCore := exec.CommandContext(ctx, confBin,
+			"host",
+			"--url", env.ts.URL,
+			"--profile", "core",
+			"--cookie", auth.SessionCookieName+"="+ownerCookie.Value,
+			"--min-extensions", "0",
+			"--json",
+		)
+		coreOut, coreErr := runCore.CombinedOutput()
+		if coreErr != nil {
+			t.Fatalf("fdbase-conformance host --profile core failed: %v\n%s", coreErr, string(coreOut))
+		}
+		var rep struct {
+			Standard string         `json:"standard"`
+			Passed   bool           `json:"passed"`
+			Metadata map[string]any `json:"metadata"`
+			Checks   []struct {
+				ID     string `json:"id"`
+				Status string `json:"status"`
+				Detail string `json:"detail"`
+			} `json:"checks"`
+		}
+		if err := json.Unmarshal(coreOut, &rep); err != nil {
+			t.Fatalf("decode conformance core JSON report: %v\n%s", err, string(coreOut))
+		}
+		if !rep.Passed || rep.Standard != "FDBase Core Compatible" || rep.Metadata["profile"] != "core" {
+			t.Fatalf("unexpected core conformance report: passed=%v standard=%q meta=%+v", rep.Passed, rep.Standard, rep.Metadata)
+		}
+		if len(rep.Checks) == 0 {
+			t.Fatalf("expected non-empty conformance check list")
+		}
+		for _, chk := range rep.Checks {
+			if !strings.EqualFold(chk.Status, "pass") {
+				t.Errorf("core conformance check %s did not PASS: status=%s detail=%s", chk.ID, chk.Status, chk.Detail)
+			}
+		}
+
+		// 2. --profile flagship MUST FAIL against the bare kernel (proving L3 routes like /api/v1/conversations are genuinely absent).
+		runFlagship := exec.CommandContext(ctx, confBin,
+			"host",
+			"--url", env.ts.URL,
+			"--profile", "flagship",
+			"--cookie", auth.SessionCookieName+"="+ownerCookie.Value,
+			"--min-extensions", "0",
+			"--json",
+		)
+		flagshipOut, flagshipErr := runFlagship.CombinedOutput()
+		if flagshipErr == nil {
+			t.Fatalf("expected fdbase-conformance host --profile flagship to FAIL on bare kernel, but it passed:\n%s", string(flagshipOut))
+		}
 	})
 }

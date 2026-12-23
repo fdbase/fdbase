@@ -94,10 +94,11 @@ conformance: build-conformance
 		fi; \
 	fi; \
 	if [ -n "$${FDBASE_CONFORMANCE_URL:-}" ]; then \
-		echo "==> fdbase-conformance host --url $$FDBASE_CONFORMANCE_URL --min-extensions 0"; \
-		./server/bin/fdbase-conformance host --url "$$FDBASE_CONFORMANCE_URL" --min-extensions 0; \
+		PROFILE="$${FDBASE_CONFORMANCE_PROFILE:-flagship}"; \
+		echo "==> fdbase-conformance host --url $$FDBASE_CONFORMANCE_URL --profile $$PROFILE --min-extensions 0"; \
+		./server/bin/fdbase-conformance host --url "$$FDBASE_CONFORMANCE_URL" --profile "$$PROFILE" --min-extensions 0; \
 	else \
-		echo "Tip: set FDBASE_CONFORMANCE_URL=http://127.0.0.1:8080 to also run live host conformance."; \
+		echo "Tip: set FDBASE_CONFORMANCE_URL=http://127.0.0.1:8080 [FDBASE_CONFORMANCE_PROFILE=core|flagship] to also run live host conformance."; \
 	fi
 
 sync-deploy:
