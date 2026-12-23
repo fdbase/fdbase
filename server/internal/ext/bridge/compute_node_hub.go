@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -35,9 +36,10 @@ const (
 	defaultComputeNodeReadLimit               = 4 << 20 // 4 MiB max WS frame
 	defaultComputeNodeQueueSize               = 128
 
-	// Terminal WebSocket close codes signaling Desktop to stop reconnecting and wipe credentials.
-	StatusCodeAuthRevoked  websocket.StatusCode = 4401
-	StatusCodeUserDisabled websocket.StatusCode = 4403
+	// Terminal WebSocket close codes signaling Desktop/Node to stop reconnecting and wipe credentials.
+	StatusCodeAuthRevoked    websocket.StatusCode = 4401
+	StatusCodeUserDisabled   websocket.StatusCode = 4403
+	StatusCodeTLSPinMismatch websocket.StatusCode = 4495
 )
 
 var (
@@ -413,6 +415,16 @@ func (h *ComputeNodeWSHub) AcceptNodeWithOwner(w http.ResponseWriter, r *http.Re
 
 	reason, readErr := sess.serve(r.Context(), h.pingInterval, h.staleTimeout, h.writeTimeout,
 		func(ctx context.Context, frame wsRPCFrame) {
+			if frame.JSONRPC != "" && frame.JSONRPC != JSONRPCVersion {
+				if hasRPCID(frame.ID) {
+					_ = sess.enqueue(ctx, wsRPCFrame{
+						JSONRPC: JSONRPCVersion,
+						ID:      frame.ID,
+						Error:   &wsRPCError{Code: rpcCodeInvalidRequest, Message: fmt.Sprintf("unsupported jsonrpc version %q", frame.JSONRPC)},
+					})
+				}
+				return
+			}
 			h.handleInboundFrame(ctx, nc, frame)
 		},
 		func() { nc.failAllRuns("connection ended") },
@@ -512,6 +524,60 @@ func (h *ComputeNodeWSHub) handleInboundFrame(ctx context.Context, nc *computeNo
 	}
 }
 
+type runEventPayload struct {
+	Delta           string `json:"delta"`
+	Text            string `json:"text"`
+	ContentMD       string `json:"content_md"`
+	Message         string `json:"message"`
+	Error           string `json:"error"`
+	ConversationID  string `json:"conversation_id"`
+	ToolCallID      string `json:"tool_call_id"`
+	ToolCallIDCamel string `json:"toolCallId"`
+	ToolName        string `json:"tool_name"`
+	ToolNameCamel   string `json:"toolName"`
+	Name            string `json:"name"`
+	Title           string `json:"title"`
+}
+
+func (p *runEventPayload) text(raw json.RawMessage) string {
+	if p.Delta != "" {
+		return p.Delta
+	}
+	if p.Text != "" {
+		return p.Text
+	}
+	if p.ContentMD != "" {
+		return p.ContentMD
+	}
+	if p.Message != "" {
+		return p.Message
+	}
+	if trimmed := bytes.TrimSpace(raw); len(trimmed) >= 2 && trimmed[0] == '"' {
+		var plain string
+		if json.Unmarshal(trimmed, &plain) == nil {
+			return plain
+		}
+	}
+	return ""
+}
+
+func (p *runEventPayload) toolCallID() string {
+	return firstTrimmedNonEmpty(p.ToolCallID, p.ToolCallIDCamel)
+}
+
+func (p *runEventPayload) toolName() string {
+	return firstTrimmedNonEmpty(p.ToolName, p.ToolNameCamel, p.Name, p.Title)
+}
+
+func firstTrimmedNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
 func (h *ComputeNodeWSHub) handleRunEvent(nc *computeNodeConn, params json.RawMessage) {
 	var ev struct {
 		RunID          string          `json:"run_id"`
@@ -525,11 +591,13 @@ func (h *ComputeNodeWSHub) handleRunEvent(nc *computeNodeConn, params json.RawMe
 	}
 
 	kind := strings.ToLower(strings.TrimSpace(ev.Kind))
-	var payloadMap map[string]any
-	_ = json.Unmarshal(ev.Payload, &payloadMap)
+	var parsed runEventPayload
+	if trimmed := bytes.TrimSpace(ev.Payload); len(trimmed) > 0 && trimmed[0] == '{' {
+		_ = json.Unmarshal(trimmed, &parsed)
+	}
 
-	text := extractRunEventText(payloadMap, ev.Payload)
-	builtEvent := buildBridgeRunEvent(kind, text, payloadMap, ev.Payload)
+	text := parsed.text(ev.Payload)
+	builtEvent := buildBridgeRunEventParsed(kind, text, &parsed, ev.Payload)
 
 	nc.runsMu.Lock()
 	rs, ok := nc.runs[ev.RunID]
@@ -544,7 +612,7 @@ func (h *ComputeNodeWSHub) handleRunEvent(nc *computeNodeConn, params json.RawMe
 		obs(ExternalRunEvent{
 			NodeSlug:       nc.slug,
 			RunID:          strings.TrimSpace(ev.RunID),
-			ConversationID: firstNonEmptyBridge(strings.TrimSpace(ev.ConversationID), mapStr(payloadMap, "conversation_id")),
+			ConversationID: firstTrimmedNonEmpty(ev.ConversationID, parsed.ConversationID),
 			Seq:            ev.Seq,
 			Kind:           kind,
 			Event:          builtEvent,
@@ -557,7 +625,10 @@ func (h *ComputeNodeWSHub) handleRunEvent(nc *computeNodeConn, params json.RawMe
 	case "completed", "done":
 		rs.finish(drivers.RunResult{ContentMD: text}, nil)
 	case "failed", "error":
-		msg := firstNonEmptyBridge(mapStr(payloadMap, "error", "message"), "remote compute node run failed")
+		msg := firstTrimmedNonEmpty(parsed.Error, parsed.Message)
+		if msg == "" {
+			msg = "remote compute node run failed"
+		}
 		rs.finish(drivers.RunResult{}, errors.New(msg))
 	default:
 		if builtEvent.Type == drivers.RunEventTextDelta {
@@ -582,22 +653,7 @@ func (h *ComputeNodeWSHub) handleRunEvent(nc *computeNodeConn, params json.RawMe
 	}
 }
 
-func extractRunEventText(payloadMap map[string]any, raw json.RawMessage) string {
-	if payloadMap != nil {
-		for _, k := range []string{"delta", "text", "content_md", "message"} {
-			if s, ok := payloadMap[k].(string); ok && s != "" {
-				return s
-			}
-		}
-	}
-	var plain string
-	if json.Unmarshal(raw, &plain) == nil {
-		return plain
-	}
-	return ""
-}
-
-func buildBridgeRunEvent(kind, text string, payloadMap map[string]any, rawPayload json.RawMessage) drivers.RunEvent {
+func buildBridgeRunEventParsed(kind, text string, p *runEventPayload, rawPayload json.RawMessage) drivers.RunEvent {
 	switch kind {
 	case "text_delta", "agent_message_chunk":
 		return drivers.RunEvent{Type: drivers.RunEventTextDelta, Delta: text, Payload: rawPayload}
@@ -606,22 +662,22 @@ func buildBridgeRunEvent(kind, text string, payloadMap map[string]any, rawPayloa
 	case "tool_start", "tool_call":
 		return drivers.RunEvent{
 			Type:       drivers.RunEventToolStart,
-			ToolCallID: mapStr(payloadMap, "tool_call_id", "toolCallId"),
-			ToolName:   mapStr(payloadMap, "tool_name", "toolName", "name", "title"),
+			ToolCallID: p.toolCallID(),
+			ToolName:   p.toolName(),
 			Payload:    rawPayload,
 		}
 	case "tool_update", "tool_call_update":
 		return drivers.RunEvent{
 			Type:       drivers.RunEventToolUpdate,
-			ToolCallID: mapStr(payloadMap, "tool_call_id", "toolCallId"),
-			ToolName:   mapStr(payloadMap, "tool_name", "toolName", "name", "title"),
+			ToolCallID: p.toolCallID(),
+			ToolName:   p.toolName(),
 			Payload:    rawPayload,
 		}
 	case "tool_end", "tool_result":
 		return drivers.RunEvent{
 			Type:       drivers.RunEventToolEnd,
-			ToolCallID: mapStr(payloadMap, "tool_call_id", "toolCallId"),
-			ToolName:   mapStr(payloadMap, "tool_name", "toolName", "name", "title"),
+			ToolCallID: p.toolCallID(),
+			ToolName:   p.toolName(),
 			Payload:    rawPayload,
 		}
 	default:
@@ -943,18 +999,6 @@ func (h *ComputeNodeWSHub) getLiveConn(slug string) (*computeNodeConn, error) {
 		return nil, fmt.Errorf("%w: %s", ErrComputeNodeStale, slug)
 	}
 	return nc, nil
-}
-
-func mapStr(m map[string]any, keys ...string) string {
-	if m == nil {
-		return ""
-	}
-	for _, k := range keys {
-		if v, ok := m[k].(string); ok && strings.TrimSpace(v) != "" {
-			return strings.TrimSpace(v)
-		}
-	}
-	return ""
 }
 
 func firstNonEmptyBridge(vals ...string) string {
