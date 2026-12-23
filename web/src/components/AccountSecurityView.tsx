@@ -518,11 +518,7 @@ export function AccountSecurityView({
         action={
           !authDisabled ? (
             <ToneButton variant="ghost" size="sm" onClick={onSignOut}>
-              <LogOut
-                className="h-3.5 w-3.5"
-                strokeWidth={TONE_ICON_STROKE}
-                absoluteStrokeWidth
-              />
+              <LogOut className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
               {t("common.signOut")}
             </ToneButton>
           ) : undefined
@@ -597,12 +593,7 @@ export function AccountSecurityView({
                     if (profileError) setProfileError(null);
                   }}
                   onKeyDown={(e) => {
-                    if (
-                      e.key === "Enter" &&
-                      !isImeComposing(e) &&
-                      profileDirty &&
-                      !savingProfile
-                    ) {
+                    if (e.key === "Enter" && !isImeComposing(e) && profileDirty && !savingProfile) {
                       e.preventDefault();
                       void handleSaveProfile();
                     }
@@ -667,7 +658,11 @@ export function AccountSecurityView({
 
       {/* 2. Password & Login Security */}
       {!authDisabled && auth && (
-        <ToneSettingsSection title={t("account.securityTitle")} bordered contentClassName="px-5 py-3.5">
+        <ToneSettingsSection
+          title={t("account.securityTitle")}
+          bordered
+          contentClassName="px-5 py-3.5"
+        >
           {isSsoOnly ? (
             <div className="flex items-center gap-2 text-[length:var(--tone-text-caption)] text-[var(--tone-ink-secondary)]">
               <Shield
