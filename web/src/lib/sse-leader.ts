@@ -70,15 +70,17 @@ function notifyLocalAuthRevoked(): void {
   });
 }
 
-export function broadcastAuthRevoked(): void {
-  const bc = ensureGlobalChannel();
-  if (bc) {
-    try {
-      bc.postMessage({ kind: "auth_revoked" } satisfies SyncBroadcastPayload);
-    } catch {
-      // Ignore closed channel errors.
-    }
+function postSyncMessage(bc: BroadcastChannel | null, payload: SyncBroadcastPayload): void {
+  if (!bc) return;
+  try {
+    bc.postMessage(payload);
+  } catch {
+    // Ignore closed channel errors.
   }
+}
+
+export function broadcastAuthRevoked(): void {
+  postSyncMessage(ensureGlobalChannel(), { kind: "auth_revoked" });
   notifyLocalAuthRevoked();
 }
 
@@ -124,16 +126,8 @@ export function openLeaderEventStream(options: LeaderStreamOptions): () => void 
   const emitState = (next: LeaderStreamState, broadcastAsLeader = false) => {
     if (currentState === next) return;
     currentState = next;
-    if (broadcastAsLeader && bc && !closed) {
-      try {
-        bc.postMessage({
-          kind: "sse_state",
-          channelKey,
-          state: next,
-        } satisfies SyncBroadcastPayload);
-      } catch {
-        // Ignore broadcast post errors if channel closed.
-      }
+    if (broadcastAsLeader && !closed) {
+      postSyncMessage(bc, { kind: "sse_state", channelKey, state: next });
     }
     onStateChange?.(next);
   };
@@ -214,18 +208,14 @@ export function openLeaderEventStream(options: LeaderStreamOptions): () => void 
       if (seq > lastSeenSeq) {
         lastSeenSeq = seq;
       }
-      if (asLeader && bc) {
-        try {
-          bc.postMessage({
-            kind: "sse_event",
-            channelKey,
-            eventType,
-            data: raw,
-            ...(seq > 0 ? { seq } : {}),
-          } satisfies SyncBroadcastPayload);
-        } catch {
-          // Ignore broadcast post errors if channel closed.
-        }
+      if (asLeader) {
+        postSyncMessage(bc, {
+          kind: "sse_event",
+          channelKey,
+          eventType,
+          data: raw,
+          ...(seq > 0 ? { seq } : {}),
+        });
       }
       onEvent(eventType, raw);
     };

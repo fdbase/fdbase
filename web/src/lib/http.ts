@@ -56,22 +56,21 @@ export function extractErrorMessage(
       error?: string;
       errors?: Array<{ message?: string; location?: string; value?: unknown }>;
     };
-    const validationErrors: ValidationErrorItem[] | undefined = Array.isArray(parsed.errors)
-      ? parsed.errors
-          .filter((item): item is { message?: string; location?: string; value?: unknown } =>
-            Boolean(item && typeof item === "object"),
-          )
-          .map((item) => ({
-            ...(typeof item.location === "string" && item.location.trim()
-              ? { location: item.location.trim() }
-              : {}),
-            ...(typeof item.message === "string" && item.message.trim()
-              ? { message: item.message.trim() }
-              : {}),
-            ...(item.value !== undefined ? { value: item.value } : {}),
-          }))
-          .filter((item) => Boolean(item.location || item.message))
-      : undefined;
+    let validationErrors: ValidationErrorItem[] | undefined;
+    if (Array.isArray(parsed.errors)) {
+      for (const item of parsed.errors) {
+        if (!item || typeof item !== "object") continue;
+        const loc = typeof item.location === "string" ? item.location.trim() : "";
+        const msg = typeof item.message === "string" ? item.message.trim() : "";
+        if (!loc && !msg) continue;
+        validationErrors ??= [];
+        validationErrors.push({
+          ...(loc ? { location: loc } : {}),
+          ...(msg ? { message: msg } : {}),
+          ...(item.value !== undefined ? { value: item.value } : {}),
+        });
+      }
+    }
     const firstErr = validationErrors?.[0]?.message;
     const detail = parsed.detail || firstErr || parsed.message || parsed.error;
     const message = parsed.message || detail || parsed.title || `HTTP ${status}`;
@@ -128,6 +127,7 @@ const PERSISTENT_ETAG_PATHS = new Set<string>([
 ]);
 const etagCache = new Map<string, ETagCacheEntry>();
 let authRevokedCacheSyncBound = false;
+let sharedTextEncoder: TextEncoder | undefined;
 
 function isPersistableEtagUrl(url: string): boolean {
   return PERSISTENT_ETAG_PATHS.has(url);
@@ -156,8 +156,9 @@ function readSessionEtagEntry(url: string): ETagCacheEntry | undefined {
   if (!isPersistableEtagUrl(url)) return undefined;
   const storage = getSessionStorageSafe();
   if (!storage) return undefined;
+  const key = `${SESSION_ETAG_STORAGE_PREFIX}${url}`;
   try {
-    const raw = storage.getItem(`${SESSION_ETAG_STORAGE_PREFIX}${url}`);
+    const raw = storage.getItem(key);
     if (!raw) return undefined;
     const parsed = JSON.parse(raw) as Partial<ETagCacheEntry> | null;
     if (
@@ -174,7 +175,7 @@ function readSessionEtagEntry(url: string): ETagCacheEntry | undefined {
     }
   } catch {
     try {
-      storage.removeItem(`${SESSION_ETAG_STORAGE_PREFIX}${url}`);
+      storage.removeItem(key);
     } catch {
       // Ignore cleanup errors.
     }
@@ -191,7 +192,7 @@ function writeSessionEtagEntry(url: string, entry: ETagCacheEntry): void {
     const serialized = JSON.stringify({ etag: entry.etag, value: entry.value });
     const byteLength =
       typeof TextEncoder !== "undefined"
-        ? new TextEncoder().encode(serialized).byteLength
+        ? (sharedTextEncoder ??= new TextEncoder()).encode(serialized).byteLength
         : serialized.length * 2;
     if (byteLength > MAX_PERSISTENT_ETAG_BYTES) {
       storage.removeItem(key);
@@ -281,24 +282,23 @@ export async function requestJSON<T>(
   const useEtag = Boolean(options?.etag) && method === "GET";
   const cached = useEtag ? getEtagCacheEntry(url) : undefined;
 
-  const mergedHeaders: Record<string, string> = {};
-  if (init?.body) {
-    mergedHeaders["Content-Type"] = "application/json";
-  }
-  if (cached?.etag) {
-    mergedHeaders["If-None-Match"] = cached.etag;
-  }
-  if (init?.headers) {
-    if (init.headers instanceof Headers) {
-      init.headers.forEach((v, k) => {
-        mergedHeaders[k] = v;
-      });
-    } else if (Array.isArray(init.headers)) {
-      for (const [k, v] of init.headers) {
-        mergedHeaders[k] = v;
+  let mergedHeaders: Record<string, string> | undefined;
+  if (init?.body || cached?.etag || init?.headers) {
+    mergedHeaders = {};
+    if (init?.body) mergedHeaders["Content-Type"] = "application/json";
+    if (cached?.etag) mergedHeaders["If-None-Match"] = cached.etag;
+    if (init?.headers) {
+      if (init.headers instanceof Headers) {
+        init.headers.forEach((v, k) => {
+          mergedHeaders![k] = v;
+        });
+      } else if (Array.isArray(init.headers)) {
+        for (const [k, v] of init.headers) {
+          mergedHeaders[k] = v;
+        }
+      } else {
+        Object.assign(mergedHeaders, init.headers);
       }
-    } else {
-      Object.assign(mergedHeaders, init.headers);
     }
   }
 
@@ -306,7 +306,7 @@ export async function requestJSON<T>(
     credentials: "include",
     ...init,
     ...(options?.signal && !init?.signal ? { signal: options.signal } : {}),
-    headers: mergedHeaders,
+    headers: mergedHeaders ?? {},
   });
 
   if (res.status === 304 && cached !== undefined) {

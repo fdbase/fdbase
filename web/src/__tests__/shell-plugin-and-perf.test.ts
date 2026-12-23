@@ -565,4 +565,69 @@ describe("O(1) HubStreamingStore & frontend shell architecture guardrails", () =
       "SpacesView tree useEffect must not depend on loadedSpaceSlug (double-fetch bug)",
     );
   });
+
+  it("coalesces multi-slot plugin/manifest mutations into single listener emit and caches stable snapshot getters", () => {
+    const registry = new ShellPluginRegistry();
+    let notifications = 0;
+    const unsub = registry.subscribe(() => {
+      notifications += 1;
+    });
+
+    try {
+      const disposePlugin = registry.registerPlugin({
+        id: "ext:batch-test",
+        setup(ctx) {
+          ctx.registerSlot({ id: "nav.a", slot: "nav.workspace", navKey: "alpha", order: 10 });
+          ctx.registerSlot({ id: "nav.b", slot: "nav.operations", navKey: "beta", order: 20 });
+          ctx.registerSlot({ id: "route.a", slot: "view.route", navKey: "alpha", order: 10 });
+        },
+      });
+      assert.equal(
+        notifications,
+        1,
+        "registerPlugin must coalesce all slot registrations into 1 emit",
+      );
+
+      notifications = 0;
+      registry.applyUIManifest({
+        profile: "enterprise",
+        extensions: [{ slug: "ext-batch", enabled: true }],
+        slots: [
+          { id: "m.1", slot: "nav.workspace", nav_key: "alpha", order: 10 },
+          { id: "m.2", slot: "nav.operations", nav_key: "beta", order: 20 },
+          { id: "m.3", slot: "space.rightPanel", order: 30 },
+        ],
+      });
+      assert.equal(notifications, 1, "applyUIManifest must emit strictly once");
+
+      notifications = 0;
+      disposePlugin();
+      assert.equal(notifications, 1, "plugin LIFO dispose must coalesce into 1 emit");
+
+      // Stable snapshot getters & shared frozen empty slots
+      assert.equal(
+        registry.getSnapshotGetter("nav.workspace", false),
+        registry.getSnapshotGetter("nav.workspace", false),
+      );
+      assert.equal(
+        registry.getSnapshotGetter("nav.workspace", true),
+        registry.getSnapshotGetter("nav.workspace", true),
+      );
+      assert.equal(
+        registry.getSnapshotGetter("nav.workspace", false)(),
+        registry.getSlots("nav.workspace"),
+      );
+      assert.equal(
+        registry.getSnapshotGetter("nav.workspace", true)(),
+        registry.getVisibleSlots("nav.workspace"),
+      );
+      assert.equal(registry.getSlots("command.provider"), registry.getSlots("hub.toolRenderer"));
+
+      notifications = 0;
+      registry.reset();
+      assert.equal(notifications, 1, "reset must coalesce into 1 emit");
+    } finally {
+      unsub();
+    }
+  });
 });
