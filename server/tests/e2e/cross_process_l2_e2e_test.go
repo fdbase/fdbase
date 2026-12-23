@@ -645,8 +645,7 @@ func TestCrossProcess_Layer2Seal_FullStackE2E(t *testing.T) {
 			t.Cleanup(func() { stopProcessCleanly(chanProc) })
 
 			chanRegistered := false
-			pendingIssue35 := false
-			chanDeadline := time.Now().Add(8 * time.Second)
+			chanDeadline := time.Now().Add(15 * time.Second)
 			for time.Now().Before(chanDeadline) {
 				code, stdout, _, _ := runBinary(ctx, h.fdbaseBin, []string{
 					"ext", "list", "--url", h.baseURL, "--token", h.conformancePAT,
@@ -655,35 +654,61 @@ func TestCrossProcess_Layer2Seal_FullStackE2E(t *testing.T) {
 					chanRegistered = true
 					break
 				}
-				if strings.Contains(chanErr.String(), "validated manifest is required for runtime mounting") {
-					pendingIssue35 = true
-					break
-				}
 				time.Sleep(200 * time.Millisecond)
 			}
 			if !chanRegistered {
-				if pendingIssue35 {
-					t.Log("fdbase-channel-plugin (--protocol wire_v2) rejected on pre-merge baseline missing manifest in plugin.register (activates automatically once Issue #35 merges)")
-				} else {
-					t.Fatalf("fdbase-channel-plugin (--protocol wire_v2) did not register on live fdbased.\nSTDOUT:\n%s\nSTDERR:\n%s", chanOut.String(), chanErr.String())
-				}
+				t.Fatalf("fdbase-channel-plugin (--protocol wire_v2) did not register on live fdbased.\nSTDOUT:\n%s\nSTDERR:\n%s", chanOut.String(), chanErr.String())
 			}
 		}
 
-		// Hook for Issue #34 Streamable HTTP Wire v2 endpoint (/api/v1/ext/wire/stream):
-		// automatically validates once #34 is integrated; cleanly logs when unmounted on baseline.
-		streamReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, h.baseURL+"/api/v1/ext/wire/stream",
-			strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"plugin.health","params":{}}`))
-		streamReq.Header.Set("Content-Type", "application/json")
-		streamReq.Header.Set("Authorization", "Bearer "+h.conformancePAT)
-		if resp, rErr := h.httpClient.Do(streamReq); rErr == nil {
-			_, _ = io.Copy(io.Discard, resp.Body)
-			_ = resp.Body.Close()
-			if resp.StatusCode == http.StatusNotFound {
-				t.Log("Wire v2 Streamable HTTP (/api/v1/ext/wire/stream) not mounted on this commit (activates automatically once #34 merges)")
-			} else if resp.StatusCode >= 500 {
-				t.Fatalf("unexpected 5xx on /api/v1/ext/wire/stream: %d", resp.StatusCode)
+		// Cleanly stop the Reverse WS ext-reference process (verifying Cordis LIFO unmount releases
+		// its tool "ext_ref_echo"), then connect ext-reference over Wire v2 Streamable HTTP (/api/v1/ext/wire/stream).
+		stopProcessCleanly(extProc)
+		unmounted := false
+		unmountDeadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(unmountDeadline) {
+			code, stdout, _, _ := runBinary(ctx, h.fdbaseBin, []string{
+				"ext", "list", "--url", h.baseURL, "--token", h.conformancePAT,
+			}, cliEnv, nil)
+			if code == 0 && !strings.Contains(stdout, `"ext-reference"`) {
+				unmounted = true
+				break
 			}
+			time.Sleep(150 * time.Millisecond)
+		}
+		if !unmounted {
+			t.Fatalf("ext-reference did not unmount cleanly after SIGTERM")
+		}
+
+		var streamOut, streamErr lockedBuffer
+		streamProc := exec.CommandContext(ctx, extRefBin,
+			"--transport", "streamable_http",
+			"--endpoint", h.baseURL+"/api/v1/ext/wire/stream",
+			"--token", h.conformancePAT,
+			"--slug", "ext-ref-stream",
+			"--heartbeat", "2s",
+		)
+		streamProc.Stdout = &streamOut
+		streamProc.Stderr = &streamErr
+		if err := streamProc.Start(); err != nil {
+			t.Fatalf("start ext-reference (streamable_http): %v", err)
+		}
+		t.Cleanup(func() { stopProcessCleanly(streamProc) })
+
+		streamRegistered := false
+		streamDeadline := time.Now().Add(15 * time.Second)
+		for time.Now().Before(streamDeadline) {
+			code, stdout, _, _ := runBinary(ctx, h.fdbaseBin, []string{
+				"ext", "list", "--url", h.baseURL, "--token", h.conformancePAT,
+			}, cliEnv, nil)
+			if code == 0 && strings.Contains(stdout, `"ext-ref-stream"`) {
+				streamRegistered = true
+				break
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+		if !streamRegistered {
+			t.Fatalf("ext-reference (streamable_http) did not register on live fdbased via /api/v1/ext/wire/stream.\nSTDOUT:\n%s\nSTDERR:\n%s", streamOut.String(), streamErr.String())
 		}
 	})
 
@@ -798,8 +823,8 @@ func findOrBuildRustNodeBinary(t *testing.T, ctx context.Context, repoRoot strin
 	}
 	edgeRoot := filepath.Join(repoRoot, "edge")
 	for _, rel := range []string{
-		filepath.Join("target", "debug", "fdbase-node"),
 		filepath.Join("target", "release", "fdbase-node"),
+		filepath.Join("target", "debug", "fdbase-node"),
 	} {
 		cand := filepath.Join(edgeRoot, rel)
 		if _, err := os.Stat(cand); err == nil {
