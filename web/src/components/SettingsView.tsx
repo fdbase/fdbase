@@ -285,11 +285,12 @@ export function SettingsView({
     loadHealthOverview();
   }, [loadHealthOverview, opsRefreshTick]);
 
+  // 3 calm, balanced groups (P0-01 Occam's Razor: eliminates orphan single-item admin groups)
   const navGroups = useMemo<NavGroup[]>(() => {
     const groups: NavGroup[] = [
       {
         id: "intelligence",
-        label: isZh ? "智能与模型" : "Intelligence",
+        label: isZh ? "智能与连接" : "AI & Connections",
         items: [
           {
             value: "gateway",
@@ -299,55 +300,48 @@ export function SettingsView({
           },
           { value: "aliases", label: t("settings.tab.routing"), icon: GitBranch },
           { value: "engines", label: t("settings.tab.engines"), icon: Server },
+          { value: "channels", label: t("settings.tab.channels"), icon: MessageSquare },
           { value: "usage", label: isZh ? "用量与成本" : "Usage & Cost", icon: BarChart3 },
         ],
-      },
-      {
-        id: "connectivity",
-        label: isZh ? "连接与通道" : "Connectivity",
-        items: [{ value: "channels", label: t("settings.tab.channels"), icon: MessageSquare }],
       },
     ];
 
     if (canEditOrgPrefs) {
-      const govItems: NavGroup["items"] = [];
+      const orgItems: NavGroup["items"] = [
+        { value: "workspace", label: tOps("ops.settings.tab.workspace"), icon: Building2 },
+      ];
       if (showTeamTab) {
-        govItems.push({ value: "team", label: tOps("ops.settings.tab.team"), icon: Users });
+        orgItems.push({ value: "team", label: tOps("ops.settings.tab.team"), icon: Users });
       }
-      govItems.push({
-        value: "audit",
-        label: isZh ? "审计日志" : "Audit Logs",
-        icon: FileSearch,
-      });
+      orgItems.push(
+        {
+          value: "audit",
+          label: isZh ? "审计日志" : "Audit Logs",
+          icon: FileSearch,
+        },
+        {
+          value: "ops",
+          label: t("settings.tab.ops"),
+          icon: Activity,
+          badge:
+            healthOverview && healthOverview.subsystems.jobs_discarded > 0
+              ? String(healthOverview.subsystems.jobs_discarded)
+              : undefined,
+        },
+      );
       groups.push({
-        id: "governance",
-        label: isZh ? "成员与安全" : "Access & Security",
-        items: govItems,
-      });
-
-      groups.push({
-        id: "platform",
-        label: isZh ? "平台运维" : "Platform Ops",
-        items: [
-          {
-            value: "ops",
-            label: t("settings.tab.ops"),
-            icon: Activity,
-            badge:
-              healthOverview && healthOverview.subsystems.jobs_discarded > 0
-                ? String(healthOverview.subsystems.jobs_discarded)
-                : undefined,
-          },
-          { value: "workspace", label: tOps("ops.settings.tab.workspace"), icon: Building2 },
-        ],
+        id: "organization",
+        label: isZh ? "组织与运维" : "Workspace & Ops",
+        items: orgItems,
       });
     }
 
     groups.push({
       id: "personal",
-      label: isZh ? "个人安全" : "Personal",
+      label: isZh ? "个人" : "Personal",
       items: [{ value: "account", label: tOps("ops.settings.tab.account"), icon: UserCircle2 }],
     });
+
     return groups;
   }, [canEditOrgPrefs, healthOverview, isZh, providers.length, showTeamTab, t, tOps]);
 
@@ -393,22 +387,25 @@ export function SettingsView({
 
   const enabledProvidersCount = providers.filter((p) => p.enabled).length;
   const diskPct = healthOverview ? Math.round(healthOverview.storage.used_percent) : null;
+  const showInfraPosture = canEditOrgPrefs && activeTab !== "account";
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-6">
       <TonePageHeader
         title={t("nav.settings")}
-        bordered={false}
+        bordered
         actions={
           <>
-            <ToneButton variant="ghost" size="sm" onClick={handleOpenDashboard}>
-              {tOps("ops.settings.openUsageDashboard")}
-              <ArrowUpRight
-                className="h-3.5 w-3.5"
-                strokeWidth={TONE_ICON_STROKE}
-                absoluteStrokeWidth
-              />
-            </ToneButton>
+            {activeTab === "usage" && (
+              <ToneButton variant="ghost" size="sm" onClick={handleOpenDashboard}>
+                {tOps("ops.settings.openUsageDashboard")}
+                <ArrowUpRight
+                  className="h-3.5 w-3.5"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+              </ToneButton>
+            )}
             <ToneButton
               variant="ghost"
               size="icon-sm"
@@ -426,116 +423,7 @@ export function SettingsView({
         }
       />
 
-      {/* Enterprise Control Plane Health Strip (Admin/Owner) */}
-      {canEditOrgPrefs && (
-        <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-          <button
-            type="button"
-            onClick={() => setActiveTab("gateway")}
-            className="tone-focus flex items-center justify-between gap-2 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] px-3.5 py-2.5 text-left hover:bg-[var(--tone-bg-subtle)]"
-          >
-            <span className="flex min-w-0 items-center gap-2">
-              <Cpu
-                className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
-                strokeWidth={TONE_ICON_STROKE}
-                absoluteStrokeWidth
-              />
-              <span className="truncate text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink)]">
-                {isZh ? "模型网关" : "Model Gateway"}
-              </span>
-            </span>
-            {enabledProvidersCount > 0 ? (
-              <span className="tone-tabular shrink-0 font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                {enabledProvidersCount}/{providers.length}
-              </span>
-            ) : (
-              <ToneBadge tone="warning" className="tone-tabular shrink-0">
-                {enabledProvidersCount}/{providers.length}
-              </ToneBadge>
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab("gateway")}
-            className="tone-focus flex items-center justify-between gap-2 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] px-3.5 py-2.5 text-left hover:bg-[var(--tone-bg-subtle)]"
-          >
-            <span className="flex min-w-0 items-center gap-2">
-              <Mic
-                className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
-                strokeWidth={TONE_ICON_STROKE}
-                absoluteStrokeWidth
-              />
-              <span className="truncate text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink)]">
-                {isZh ? "语音转写 ASR" : "Voice ASR"}
-              </span>
-            </span>
-            <span className="shrink-0 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-              {healthOverview?.subsystems.asr_configured
-                ? isZh
-                  ? "已配置"
-                  : "Configured"
-                : isZh
-                  ? "未配置"
-                  : "Unset"}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab("channels")}
-            className="tone-focus flex items-center justify-between gap-2 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] px-3.5 py-2.5 text-left hover:bg-[var(--tone-bg-subtle)]"
-          >
-            <span className="flex min-w-0 items-center gap-2">
-              <MessageSquare
-                className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
-                strokeWidth={TONE_ICON_STROKE}
-                absoluteStrokeWidth
-              />
-              <span className="truncate text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink)]">
-                {isZh ? "消息通道" : "Channels"}
-              </span>
-            </span>
-            <span className="tone-tabular shrink-0 font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-              {healthOverview
-                ? `${healthOverview.subsystems.channels_connected}/${healthOverview.subsystems.channels_total}`
-                : "—"}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab("ops")}
-            className="tone-focus flex items-center justify-between gap-2 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] px-3.5 py-2.5 text-left hover:bg-[var(--tone-bg-subtle)]"
-          >
-            <span className="flex min-w-0 items-center gap-2">
-              <HardDrive
-                className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
-                strokeWidth={TONE_ICON_STROKE}
-                absoluteStrokeWidth
-              />
-              <span className="truncate text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink)]">
-                {isZh ? "系统与存储" : "System & Disk"}
-              </span>
-            </span>
-            {healthOverview?.overall_status === "critical" ||
-            healthOverview?.overall_status === "degraded" ? (
-              <ToneBadge
-                tone={healthOverview.overall_status === "critical" ? "destructive" : "warning"}
-                className="tone-tabular shrink-0"
-              >
-                {diskPct !== null ? `${diskPct}%` : isZh ? "异常" : "Alert"}
-              </ToneBadge>
-            ) : (
-              <span className="tone-tabular shrink-0 font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                {diskPct !== null ? `${diskPct}%` : "—"}
-              </span>
-            )}
-          </button>
-        </div>
-      )}
-
-      {/* Mobile Grouped Selector (eliminates hidden overflow tabs on 390px screens) */}
+      {/* Mobile Grouped Selector */}
       <div className="lg:hidden">
         <ToneSelect
           size="sm"
@@ -552,15 +440,15 @@ export function SettingsView({
         </ToneAlert>
       )}
 
-      {/* Desktop Enterprise Control Plane Two-Column Shell */}
-      <div className="grid gap-5 lg:grid-cols-[216px_minmax(0,1fr)] lg:items-start">
+      {/* Calm Two-Column Settings Shell: borderless quiet rail + spacious reading column */}
+      <div className="grid gap-8 lg:grid-cols-[204px_minmax(0,1fr)] lg:items-start">
         <nav
           aria-label={t("nav.settings")}
-          className="hidden space-y-4 rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] p-3 lg:sticky lg:top-4 lg:block"
+          className="hidden space-y-5 lg:sticky lg:top-4 lg:block lg:border-r lg:border-[var(--tone-border-subtle)] lg:pr-5"
         >
           {navGroups.map((group) => (
-            <div key={group.id} className="space-y-1">
-              <div className="px-2.5 pb-0.5 text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink-muted)]">
+            <div key={group.id} className="space-y-0.5">
+              <div className="px-2.5 pb-1 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-muted)]">
                 {group.label}
               </div>
               {group.items.map((item) => {
@@ -573,13 +461,13 @@ export function SettingsView({
                     aria-current={active ? "page" : undefined}
                     onClick={() => setActiveTab(item.value)}
                     className={toneCn(
-                      "tone-focus flex w-full items-center justify-between gap-2 rounded-[var(--tone-radius-md)] px-2.5 py-2 text-left text-[length:var(--tone-text-caption)]",
+                      "tone-focus flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--tone-radius-md)] px-2.5 py-2 text-left text-[length:var(--tone-text-caption)] transition-colors duration-[var(--tone-dur-micro)]",
                       active
-                        ? "bg-[var(--tone-bg-selected)] font-semibold text-[var(--tone-ink)]"
-                        : "font-medium text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-subtle)] hover:text-[var(--tone-ink)]",
+                        ? "bg-[var(--tone-bg-selected)] font-medium text-[var(--tone-ink)]"
+                        : "font-normal text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]",
                     )}
                   >
-                    <span className="flex min-w-0 items-center gap-2">
+                    <span className="flex min-w-0 items-center gap-2.5">
                       <Icon
                         className={toneCn(
                           "h-4 w-4 shrink-0",
@@ -591,7 +479,7 @@ export function SettingsView({
                       <span className="truncate">{item.label}</span>
                     </span>
                     {item.badge && (
-                      <span className="tone-tabular rounded-[var(--tone-radius-pill)] bg-[var(--tone-bg-subtle)] px-1.5 py-0.5 font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                      <span className="tone-tabular font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
                         {item.badge}
                       </span>
                     )}
@@ -600,8 +488,9 @@ export function SettingsView({
               })}
             </div>
           ))}
+
           {canEditOrgPrefs && healthOverview?.security && !healthOverview.security.auth_enabled && (
-            <div className="border-t border-[var(--tone-border-subtle)] px-2.5 pt-2.5 text-[length:var(--tone-text-xs)] text-[var(--tone-warning-ink)]">
+            <div className="border-t border-[var(--tone-border-subtle)] px-2.5 pt-3 text-[length:var(--tone-text-xs)] text-[var(--tone-warning-ink)]">
               <span className="inline-flex items-center gap-1.5">
                 <Shield
                   className="h-3.5 w-3.5 shrink-0"
@@ -614,8 +503,105 @@ export function SettingsView({
           )}
         </nav>
 
-        {/* Active Control Plane Panel */}
-        <div className="min-w-0">
+        {/* Active Panel Column */}
+        <div className="min-w-0 max-w-[840px] space-y-6">
+          {/* Quiet borderless inline posture bar — strictly scoped to admin/infra tabs (P0-02 / P0-04) */}
+          {showInfraPosture && (
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-[var(--tone-border-subtle)] pb-3">
+              <ToneButton
+                variant="ghost"
+                size="xs"
+                onClick={() => setActiveTab("gateway")}
+                className="text-[var(--tone-ink-secondary)]"
+              >
+                <Cpu
+                  className="h-3.5 w-3.5 text-[var(--tone-ink-muted)]"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+                <span>{isZh ? "模型网关" : "Gateway"}</span>
+                {enabledProvidersCount > 0 ? (
+                  <span className="tone-tabular font-mono text-[var(--tone-ink-muted)]">
+                    {enabledProvidersCount}/{providers.length}
+                  </span>
+                ) : (
+                  <ToneBadge tone="warning" className="tone-tabular">
+                    {enabledProvidersCount}/{providers.length}
+                  </ToneBadge>
+                )}
+              </ToneButton>
+
+              <ToneButton
+                variant="ghost"
+                size="xs"
+                onClick={() => setActiveTab("gateway")}
+                className="text-[var(--tone-ink-secondary)]"
+              >
+                <Mic
+                  className="h-3.5 w-3.5 text-[var(--tone-ink-muted)]"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+                <span>{isZh ? "语音转写" : "ASR"}</span>
+                <span className="text-[var(--tone-ink-muted)]">
+                  {healthOverview?.subsystems.asr_configured
+                    ? isZh
+                      ? "已配置"
+                      : "Ready"
+                    : isZh
+                      ? "未配置"
+                      : "Unset"}
+                </span>
+              </ToneButton>
+
+              <ToneButton
+                variant="ghost"
+                size="xs"
+                onClick={() => setActiveTab("channels")}
+                className="text-[var(--tone-ink-secondary)]"
+              >
+                <MessageSquare
+                  className="h-3.5 w-3.5 text-[var(--tone-ink-muted)]"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+                <span>{isZh ? "消息通道" : "Channels"}</span>
+                <span className="tone-tabular font-mono text-[var(--tone-ink-muted)]">
+                  {healthOverview
+                    ? `${healthOverview.subsystems.channels_connected}/${healthOverview.subsystems.channels_total}`
+                    : "—"}
+                </span>
+              </ToneButton>
+
+              <ToneButton
+                variant="ghost"
+                size="xs"
+                onClick={() => setActiveTab("ops")}
+                className="text-[var(--tone-ink-secondary)]"
+              >
+                <HardDrive
+                  className="h-3.5 w-3.5 text-[var(--tone-ink-muted)]"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+                <span>{isZh ? "存储" : "Disk"}</span>
+                {healthOverview?.overall_status === "critical" ||
+                healthOverview?.overall_status === "degraded" ? (
+                  <ToneBadge
+                    tone={healthOverview.overall_status === "critical" ? "destructive" : "warning"}
+                    className="tone-tabular"
+                  >
+                    {diskPct !== null ? `${diskPct}%` : isZh ? "异常" : "Alert"}
+                  </ToneBadge>
+                ) : (
+                  <span className="tone-tabular font-mono text-[var(--tone-ink-muted)]">
+                    {diskPct !== null ? `${diskPct}%` : "—"}
+                  </span>
+                )}
+              </ToneButton>
+            </div>
+          )}
+
           {activeTab === "gateway" && (
             <Suspense fallback={<PanelFallback />}>
               <LazySettingsIntelligenceGateway

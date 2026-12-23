@@ -5,12 +5,14 @@
 import * as React from "react";
 
 export interface ToneSettingsSectionProps {
-  /** Group heading rendered on the left column (desktop) or top (mobile) */
+  /** Group heading rendered cleanly above the content surface */
   title: React.ReactNode;
   /** Optional concise operational hint or policy summary */
   hint?: React.ReactNode;
   /** Optional status pill or metadata next to the section title */
   status?: React.ReactNode;
+  /** Optional trailing section-level action aligned with the heading */
+  action?: React.ReactNode;
   /** Optional footer bar inside the card surface (e.g. save action + updated time) */
   footer?: React.ReactNode;
   /** Wrap children in the default `.tone-card` surface (default `true`) */
@@ -26,6 +28,7 @@ export function ToneSettingsSection({
   title,
   hint,
   status,
+  action,
   footer,
   surface = true,
   bordered = false,
@@ -35,39 +38,49 @@ export function ToneSettingsSection({
 }: ToneSettingsSectionProps) {
   return (
     <section
-      style={{
-        paddingTop: bordered ? "var(--tone-gap-section)" : undefined,
-      }}
       className={[
-        "grid grid-cols-1 gap-[var(--tone-space-4)] md:grid-cols-12 md:gap-[var(--tone-gap-section)]",
-        bordered ? "border-t border-[var(--tone-border)]" : "",
+        "space-y-3",
+        bordered ? "border-t border-[var(--tone-border-subtle)] pt-6" : "",
         className,
-      ].join(" ")}
+      ]
+        .filter(Boolean)
+        .join(" ")}
     >
-      <div className="min-w-0 space-y-[var(--tone-space-1-5)] md:col-span-4">
-        <div style={{ gap: "var(--tone-gap-inline)" }} className="flex flex-wrap items-center">
-          <h2
-            style={{ fontSize: "var(--tone-text-base)" }}
-            className="font-semibold tracking-[var(--tone-tracking-heading)] text-[var(--tone-ink)]"
-          >
-            {title}
-          </h2>
-          {status && <span className="shrink-0">{status}</span>}
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        <div className="min-w-0 space-y-0.5">
+          <div style={{ gap: "var(--tone-gap-inline)" }} className="flex flex-wrap items-center">
+            <h2
+              style={{ fontSize: "var(--tone-text-base)" }}
+              className="font-semibold tracking-[var(--tone-tracking-heading)] text-[var(--tone-ink)]"
+            >
+              {title}
+            </h2>
+            {status && <span className="shrink-0">{status}</span>}
+          </div>
+          {hint && (
+            <p
+              style={{ fontSize: "var(--tone-text-caption)" }}
+              className="tone-wrap-phrase leading-relaxed text-[var(--tone-ink-muted)]"
+            >
+              {hint}
+            </p>
+          )}
         </div>
-        {hint && (
-          <p
-            style={{ fontSize: "var(--tone-text-caption)" }}
-            className="tone-wrap-phrase leading-relaxed text-[var(--tone-ink-muted)]"
-          >
-            {hint}
-          </p>
-        )}
+
+        {action && <div className="flex shrink-0 flex-wrap items-center gap-2">{action}</div>}
       </div>
 
-      <div className="min-w-0 md:col-span-8">
+      <div className="min-w-0">
         {surface ? (
           <div className="tone-card overflow-hidden">
-            <div style={{ padding: "var(--tone-card-p)" }} className={contentClassName}>
+            <div
+              style={
+                /\b(?:p|px|py|pt|pr|pb|pl)-/.test(contentClassName)
+                  ? undefined
+                  : { padding: "var(--tone-card-p)" }
+              }
+              className={contentClassName}
+            >
               {children}
             </div>
             {footer && (

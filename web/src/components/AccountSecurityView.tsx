@@ -504,7 +504,7 @@ export function AccountSecurityView({
   const newPasswordMet = newPassword.length >= MIN_PASSWORD_LENGTH;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-7">
       {/* 1. Profile & Roaming Preferences */}
       <ToneSettingsSection
         title={t("account.profileTitle")}
@@ -515,107 +515,139 @@ export function AccountSecurityView({
             <ToneBadge tone="neutral">{formatRoleLabel(auth.user.role, isZh)}</ToneBadge>
           ) : undefined
         }
+        action={
+          !authDisabled ? (
+            <ToneButton variant="ghost" size="sm" onClick={onSignOut}>
+              <LogOut
+                className="h-3.5 w-3.5"
+                strokeWidth={TONE_ICON_STROKE}
+                absoluteStrokeWidth
+              />
+              {t("common.signOut")}
+            </ToneButton>
+          ) : undefined
+        }
+        contentClassName="p-0"
         footer={
-          <div className="flex w-full flex-wrap items-center justify-between gap-2">
-            {!authDisabled ? (
-              <ToneButton variant="ghost" size="sm" onClick={onSignOut}>
-                <LogOut
-                  className="h-3.5 w-3.5"
-                  strokeWidth={TONE_ICON_STROKE}
-                  absoluteStrokeWidth
-                />
-                {t("common.signOut")}
+          auth && !authDisabled && profileDirty ? (
+            <div className="flex w-full items-center justify-end gap-2">
+              <ToneButton
+                variant="ghost"
+                size="sm"
+                disabled={savingProfile}
+                onClick={() => {
+                  setDisplayNameDraft(null);
+                  setTimezoneDraft(null);
+                  setProfileError(null);
+                }}
+              >
+                {t("common.cancel")}
               </ToneButton>
-            ) : (
-              <span />
-            )}
-            {auth && !authDisabled && (
               <ToneButton
                 variant="primary"
                 size="sm"
                 loading={savingProfile}
-                disabled={!profileDirty}
                 onClick={() => void handleSaveProfile()}
               >
                 <Save className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
                 {t("common.save")}
               </ToneButton>
-            )}
-          </div>
+            </div>
+          ) : undefined
         }
       >
-        <div className="space-y-4">
+        <div className="divide-y divide-[var(--tone-border-subtle)]">
           {profileError && (
-            <ToneAlert tone="destructive" dismissible onDismiss={() => setProfileError(null)}>
-              {profileError}
-            </ToneAlert>
+            <div className="p-5 pb-4">
+              <ToneAlert tone="destructive" dismissible onDismiss={() => setProfileError(null)}>
+                {profileError}
+              </ToneAlert>
+            </div>
           )}
 
           {auth && (
-            <div className="flex flex-wrap items-center gap-4">
-              <ToneAvatar
-                name={displayName || auth.user.username}
-                seed={auth.user.username}
-                size="lg"
-              />
-              <div className="min-w-0 flex-1">
-                <ToneField controlId="account-display-name" label={t("account.displayName")}>
-                  <ToneInput
-                    id="account-display-name"
-                    size="sm"
-                    value={displayName}
-                    onChange={(e) => {
-                      setDisplayNameDraft(e.target.value);
-                      if (profileError) setProfileError(null);
-                    }}
-                    onKeyDown={(e) => {
-                      if (
-                        e.key === "Enter" &&
-                        !isImeComposing(e) &&
-                        profileDirty &&
-                        !savingProfile
-                      ) {
-                        e.preventDefault();
-                        void handleSaveProfile();
-                      }
-                    }}
-                    placeholder={auth.user.username}
-                  />
-                </ToneField>
-                <div className="mt-1 font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                  @{auth.user.username}
-                  {auth.user.email ? ` · ${auth.user.email}` : ""}
+            <div className="flex flex-col gap-4 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex min-w-0 items-center gap-3.5">
+                <ToneAvatar
+                  name={displayName || auth.user.username}
+                  seed={auth.user.username}
+                  size="lg"
+                />
+                <div className="min-w-0">
+                  <label
+                    htmlFor="account-display-name"
+                    className="block text-[length:var(--tone-text-caption)] font-medium text-[var(--tone-ink)]"
+                  >
+                    {t("account.displayName")}
+                  </label>
+                  <div className="mt-0.5 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                    @{auth.user.username}
+                    {auth.user.email ? ` · ${auth.user.email}` : ""}
+                  </div>
                 </div>
+              </div>
+
+              <div className="w-full sm:w-[280px]">
+                <ToneInput
+                  id="account-display-name"
+                  size="sm"
+                  value={displayName}
+                  onChange={(e) => {
+                    setDisplayNameDraft(e.target.value);
+                    if (profileError) setProfileError(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (
+                      e.key === "Enter" &&
+                      !isImeComposing(e) &&
+                      profileDirty &&
+                      !savingProfile
+                    ) {
+                      e.preventDefault();
+                      void handleSaveProfile();
+                    }
+                  }}
+                  placeholder={auth.user.username}
+                />
               </div>
             </div>
           )}
 
-          <div className="grid gap-4 sm:grid-cols-3">
-            <ToneField label={tOps("ops.settings.appearance.theme")}>
-              <ToneSegmentedControl
-                size="sm"
-                options={themeOptions}
-                value={colorMode}
-                onChange={setColorMode}
-                aria-label={tOps("ops.settings.appearance.theme")}
-              />
-            </ToneField>
+          <div className="flex flex-col gap-2 px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+            <span className="text-[length:var(--tone-text-caption)] font-medium text-[var(--tone-ink)]">
+              {tOps("ops.settings.appearance.theme")}
+            </span>
+            <ToneSegmentedControl
+              size="sm"
+              options={themeOptions}
+              value={colorMode}
+              onChange={setColorMode}
+              aria-label={tOps("ops.settings.appearance.theme")}
+            />
+          </div>
 
-            <ToneField label={tOps("ops.settings.appearance.language")}>
-              <ToneSegmentedControl
-                size="sm"
-                options={LOCALE_OPTIONS}
-                value={locale}
-                onChange={(next) => void handleLocaleChange(next)}
-                aria-label={tOps("ops.settings.appearance.language")}
-              />
-            </ToneField>
+          <div className="flex flex-col gap-2 px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+            <span className="text-[length:var(--tone-text-caption)] font-medium text-[var(--tone-ink)]">
+              {tOps("ops.settings.appearance.language")}
+            </span>
+            <ToneSegmentedControl
+              size="sm"
+              options={LOCALE_OPTIONS}
+              value={locale}
+              onChange={(next) => void handleLocaleChange(next)}
+              aria-label={tOps("ops.settings.appearance.language")}
+            />
+          </div>
 
-            {auth && !authDisabled && (
-              <ToneField
-                controlId="account-timezone"
-                label={isZh ? "个人时区" : "Personal Timezone"}
+          {auth && !authDisabled && (
+            <div className="flex flex-col gap-2 px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+              <label
+                htmlFor="account-timezone"
+                className="text-[length:var(--tone-text-caption)] font-medium text-[var(--tone-ink)]"
               >
+                {isZh ? "个人时区" : "Personal Timezone"}
+              </label>
+              <div className="w-full sm:w-[280px]">
                 <ToneSelect
                   id="account-timezone"
                   size="sm"
@@ -627,15 +659,15 @@ export function AccountSecurityView({
                   options={timezoneOptions}
                   aria-label={isZh ? "个人时区" : "Personal Timezone"}
                 />
-              </ToneField>
-            )}
-          </div>
+              </div>
+            </div>
+          )}
         </div>
       </ToneSettingsSection>
 
       {/* 2. Password & Login Security */}
       {!authDisabled && auth && (
-        <ToneSettingsSection title={t("account.securityTitle")} bordered>
+        <ToneSettingsSection title={t("account.securityTitle")} bordered contentClassName="px-5 py-3.5">
           {isSsoOnly ? (
             <div className="flex items-center gap-2 text-[length:var(--tone-text-caption)] text-[var(--tone-ink-secondary)]">
               <Shield
@@ -646,9 +678,9 @@ export function AccountSecurityView({
               <span>{t("auth.ssoManagedPassword")}</span>
             </div>
           ) : (
-            <div className="flex items-center justify-between gap-3">
-              <span className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink)]">
-                {t("login.password")}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <span className="text-[length:var(--tone-text-caption)] font-medium text-[var(--tone-ink)]">
+                {isZh ? "本地账号密码" : "Local password"}
               </span>
               <ToneButton
                 variant="secondary"
@@ -674,19 +706,19 @@ export function AccountSecurityView({
         </ToneSettingsSection>
       )}
 
-      {/* 3. Active Sessions & My Devices */}
+      {/* 3. Active Sessions */}
       {!authDisabled && (
         <ToneSettingsSection
           title={t("account.sessionsTitle")}
           bordered
           contentClassName="p-0"
-          footer={
+          action={
             otherSessionsCount > 0 || !inDesktop ? (
-              <div className="flex w-full flex-wrap items-center justify-between gap-2">
-                {!inDesktop ? (
+              <>
+                {!inDesktop && (
                   <ToneButton
                     variant="secondary"
-                    size="sm"
+                    size="xs"
                     loading={creatingPair}
                     onClick={() => void handleOpenInDesktop()}
                   >
@@ -697,13 +729,11 @@ export function AccountSecurityView({
                     />
                     {t("account.openInDesktop")}
                   </ToneButton>
-                ) : (
-                  <span />
                 )}
                 {otherSessionsCount > 0 && (
                   <ToneButton
                     variant="ghost"
-                    size="sm"
+                    size="xs"
                     loading={revokingOthers}
                     className="text-[var(--tone-danger-ink)] hover:bg-[var(--tone-danger-soft)]"
                     onClick={() => setConfirmRevokeOthersOpen(true)}
@@ -711,7 +741,7 @@ export function AccountSecurityView({
                     {t("account.revokeOthers")}
                   </ToneButton>
                 )}
-              </div>
+              </>
             ) : undefined
           }
         >
@@ -888,7 +918,27 @@ export function AccountSecurityView({
 
       {/* 5. Personal Access Tokens */}
       {!authDisabled && (
-        <ToneSettingsSection title={tOps("ops.settings.tokens.title")} surface={false} bordered>
+        <ToneSettingsSection
+          title={tOps("ops.settings.tokens.title")}
+          surface={false}
+          bordered
+          action={
+            <ToneButton
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                setTokenFormError(null);
+                setTokenName("");
+                setTokenScope("cli_mcp");
+                setTokenExpiryDays("90");
+                setTokenDialogOpen(true);
+              }}
+            >
+              <Plus className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+              {tOps("ops.settings.tokens.newBtn")}
+            </ToneButton>
+          }
+        >
           <div className="space-y-3">
             {tokensError && (
               <ToneAlert
@@ -936,23 +986,6 @@ export function AccountSecurityView({
               onRevoke={(id) => void handleRevokeTokenById(id)}
               locale={toneLocale}
             />
-
-            <div className="flex justify-end">
-              <ToneButton
-                variant="secondary"
-                size="sm"
-                onClick={() => {
-                  setTokenFormError(null);
-                  setTokenName("");
-                  setTokenScope("cli_mcp");
-                  setTokenExpiryDays("90");
-                  setTokenDialogOpen(true);
-                }}
-              >
-                <Plus className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-                {tOps("ops.settings.tokens.newBtn")}
-              </ToneButton>
-            </div>
           </div>
         </ToneSettingsSection>
       )}
