@@ -468,28 +468,27 @@ var (
 	sseDoneBytes          = []byte("[DONE]")
 	jsonKeyUsage          = []byte(`"usage"`)
 	jsonKeyUsageMetadata  = []byte(`"usageMetadata"`)
+	jsonKeyChoices        = []byte(`"choices"`)
 	jsonKeyDeltaContent   = []byte(`"content":`)
 	jsonKeyDeltaReasoning = []byte(`"reasoning`)
 	jsonKeyDeltaToolCalls = []byte(`"tool_calls"`)
 )
 
 // scanSimpleJSONStringLen finds the single JSON string value immediately following keyToken inside raw
-// and returns its exact unescaped byte length without allocating. Returns (0, false) if the
-// value contains unicode escapes or multiple occurrences exist.
+// and returns its exact unescaped byte length without allocating. Returns (0, false) if keyToken is
+// absent, the value contains escapes/control chars, or multiple occurrences exist so callers fall back
+// to json.Unmarshal.
 func scanSimpleJSONStringLen(raw, keyToken []byte) (int, bool) {
 	idx := bytes.Index(raw, keyToken)
 	if idx < 0 {
-		return 0, true
+		return 0, false
 	}
 	i := idx + len(keyToken)
 	for i < len(raw) && (raw[i] == ' ' || raw[i] == '\t') {
 		i++
 	}
-	if i >= len(raw) {
+	if i >= len(raw) || raw[i] != '"' {
 		return 0, false
-	}
-	if raw[i] != '"' {
-		return 0, true
 	}
 	i++
 	n := 0
@@ -500,6 +499,9 @@ func scanSimpleJSONStringLen(raw, keyToken []byte) (int, bool) {
 				return 0, false
 			}
 			return n, true
+		}
+		if c < 0x20 {
+			return 0, false
 		}
 		if c == '\\' {
 			i++
@@ -535,12 +537,16 @@ func (u *usageTracker) processSSELineBytes(line []byte) {
 	if len(raw) == 0 || bytes.Equal(raw, sseDoneBytes) {
 		return
 	}
-	// Ultra-fast 2-scan zero-allocation path for standard OpenAI streaming text delta chunks.
+	// Ultra-fast zero-allocation path strictly for valid OpenAI Chat Completions text delta chunks.
+	// Any Responses API frame (no "choices"), spaced key ("content" : ...), reasoning/tool_calls,
+	// usage chunk, or malformed JSON falls back to parseJSONPayload for exact unmarshal semantics.
 	if u.isSSE && u.protocol == ProtocolOpenAI &&
+		bytes.Contains(raw, jsonKeyChoices) &&
 		!bytes.Contains(raw, jsonKeyUsage) &&
 		!bytes.Contains(raw, jsonKeyDeltaReasoning) &&
 		!bytes.Contains(raw, jsonKeyDeltaToolCalls) &&
-		!bytes.Contains(raw, jsonKeyUsageMetadata) {
+		!bytes.Contains(raw, jsonKeyUsageMetadata) &&
+		json.Valid(raw) {
 		if n, ok := scanSimpleJSONStringLen(raw, jsonKeyDeltaContent); ok {
 			u.metrics.OutputBytes += n
 			return

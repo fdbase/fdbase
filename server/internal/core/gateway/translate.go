@@ -825,13 +825,15 @@ func appendOpenAIUsageFields(b []byte, u *openAIStreamUsage) []byte {
 }
 
 var (
-	anthroTextDeltaMarker = []byte(`"type":"text_delta"`)
-	anthroTextKeyMarker   = []byte(`"text":"`)
-	anthroEvBlockDelta    = []byte("content_block_delta")
+	anthroBlockDeltaPrefix = []byte(`{"type":"content_block_delta",`)
+	anthroTextDeltaMarker  = []byte(`"type":"text_delta"`)
+	anthroTextKeyMarker    = []byte(`"text":"`)
+	anthroEvBlockDelta     = []byte("content_block_delta")
 )
 
-// extractSimpleJSONBytesAfter extracts an unescaped JSON string literal slice starting right after marker.
-// Returns (nil, false) if the literal contains backslash escapes so callers fall back to json.Unmarshal.
+// extractSimpleJSONBytesAfter extracts a unique unescaped RFC 8259 JSON string literal slice
+// starting right after marker. Returns (nil, false) if the literal contains backslash escapes,
+// unescaped control chars (< 0x20), or multiple occurrences so callers fall back to json.Unmarshal.
 func extractSimpleJSONBytesAfter(raw, marker []byte) ([]byte, bool) {
 	idx := bytes.Index(raw, marker)
 	if idx < 0 {
@@ -840,10 +842,13 @@ func extractSimpleJSONBytesAfter(raw, marker []byte) ([]byte, bool) {
 	start := idx + len(marker)
 	for i := start; i < len(raw); i++ {
 		c := raw[i]
-		if c == '\\' {
+		if c == '\\' || c < 0x20 {
 			return nil, false
 		}
 		if c == '"' {
+			if bytes.Index(raw[i+1:], marker) >= 0 {
+				return nil, false
+			}
 			return raw[start:i], true
 		}
 	}
@@ -915,9 +920,13 @@ func StreamAnthropicToOpenAIChat(
 	}
 
 	err := scanSSEEventBytes(nil, r, func(currentEvent, data []byte) (bool, error) {
-		// Ultra-fast zero-reflection, zero-allocation path for plain text_delta chunks (90%+ of real streams).
+		// Ultra-fast zero-reflection, zero-allocation path strictly for valid top-level
+		// content_block_delta text_delta frames; malformed, non-content_block_delta, or escaped
+		// frames always fall back to json.Unmarshal for exact parity.
 		if (len(currentEvent) == 0 || bytes.Equal(currentEvent, anthroEvBlockDelta)) &&
-			bytes.Contains(data, anthroTextDeltaMarker) {
+			bytes.HasPrefix(data, anthroBlockDeltaPrefix) &&
+			bytes.Contains(data, anthroTextDeltaMarker) &&
+			json.Valid(data) {
 			if txtBytes, ok := extractSimpleJSONBytesAfter(data, anthroTextKeyMarker); ok {
 				if len(txtBytes) == 0 {
 					return false, nil

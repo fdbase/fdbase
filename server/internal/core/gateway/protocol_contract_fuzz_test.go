@@ -398,6 +398,62 @@ func TestGateway_InferenceAndEmbeddingProtocolContract(t *testing.T) {
 			t.Fatalf("expected truncated error body for >300 bytes, got %v", err)
 		}
 	})
+
+	t.Run("FastPath_SemanticParity_Regressions", func(t *testing.T) {
+		// 1. usageTracker(ProtocolOpenAI, true) MUST count OutputBytes on /v1/responses SSE deltas (no "choices", no "content":).
+		trResp := newUsageTracker(ProtocolOpenAI, true)
+		trResp.Write([]byte("event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"hello world\"}\n\n"))
+		trResp.Finish()
+		if got := trResp.Metrics().OutputBytes; got != len("hello world") {
+			t.Fatalf("usageTracker /v1/responses OutputBytes = %d, want %d", got, len("hello world"))
+		}
+
+		// 2. usageTracker(ProtocolOpenAI, true) MUST count OutputBytes when JSON has whitespace before colon (`"content" : "..."`).
+		trSpaced := newUsageTracker(ProtocolOpenAI, true)
+		trSpaced.Write([]byte("data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"content\" : \"spaced text\"}}]}\n\n"))
+		trSpaced.Finish()
+		if got := trSpaced.Metrics().OutputBytes; got != len("spaced text") {
+			t.Fatalf("usageTracker spaced content OutputBytes = %d, want %d", got, len("spaced text"))
+		}
+
+		// 3. usageTracker MUST ignore truncated/malformed JSON frames instead of counting bogus bytes.
+		trBad := newUsageTracker(ProtocolOpenAI, true)
+		trBad.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"bogus\"}\n\n"))
+		trBad.Finish()
+		if got := trBad.Metrics().OutputBytes; got != 0 {
+			t.Fatalf("usageTracker malformed JSON OutputBytes = %d, want 0", got)
+		}
+
+		// 4. StreamAnthropicToOpenAIChat MUST NOT emit text from truncated JSON, raw control chars (<0x20),
+		//    or non-content_block_delta frames containing `"type":"text_delta"`.
+		badAnthroSSE := strings.Join([]string{
+			`data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"truncated"`,
+			``,
+			"data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"bad\x01ctrl\"}}",
+			``,
+			`data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"ok"}}`,
+			``,
+		}, "\n")
+		var outBuf bytes.Buffer
+		if _, err := StreamAnthropicToOpenAIChat(strings.NewReader(badAnthroSSE), &outBuf, nil, "claude-sonnet-4", nil, nil); err != nil {
+			t.Fatalf("StreamAnthropicToOpenAIChat unexpected err: %v", err)
+		}
+		txt, _, _, _ := collectOpenAISSE(t, outBuf.Bytes())
+		if txt != "ok" {
+			t.Fatalf("expected only valid frame 'ok', got %q (raw=%s)", txt, outBuf.String())
+		}
+
+		// 5. Non-content_block_delta error frame containing `"type":"text_delta"` MUST propagate error, NOT emit text!
+		spoofErrSSE := `data: {"type":"error","error":{"type":"text_delta","message":"real error","text":"spoof"}}` + "\n\n"
+		var spoofOut bytes.Buffer
+		_, err := StreamAnthropicToOpenAIChat(strings.NewReader(spoofErrSSE), &spoofOut, nil, "claude-sonnet-4", nil, nil)
+		if err == nil || !strings.Contains(err.Error(), "real error") {
+			t.Fatalf("expected error propagation 'real error', got err=%v out=%s", err, spoofOut.String())
+		}
+		if strings.Contains(spoofOut.String(), "spoof") {
+			t.Fatalf("error frame leaked spoofed text: %s", spoofOut.String())
+		}
+	})
 }
 
 func collectOpenAISSE(t *testing.T, raw []byte) (text, thinking, toolArgs, finishReason string) {
