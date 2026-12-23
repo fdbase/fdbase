@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -274,5 +275,6 @@ func VerifyPKCES256(codeVerifier, expectedChallenge string) bool {
 	if codeVerifier == "" || expectedChallenge == "" {
 		return false
 	}
-	return pkceChallengeS256(codeVerifier) == expectedChallenge
+	computed := pkceChallengeS256(codeVerifier)
+	return subtle.ConstantTimeCompare([]byte(computed), []byte(expectedChallenge)) == 1
 }

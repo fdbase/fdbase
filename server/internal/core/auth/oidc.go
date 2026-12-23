@@ -647,6 +647,15 @@ func (s *OIDCService) Discover(ctx context.Context, issuerURL string) (OIDCDisco
 	if err := s.validateOutboundURL(doc.JWKSURI, "jwks_uri"); err != nil {
 		return OIDCDiscoveryDoc{}, err
 	}
+	if _, err := normalizeOIDCURL(doc.AuthorizationEndpoint, "authorization_endpoint"); err != nil {
+		return OIDCDiscoveryDoc{}, fmt.Errorf("%w: invalid authorization_endpoint: %v", ErrOIDCInvalidToken, err)
+	}
+	if _, err := normalizeOIDCURL(doc.TokenEndpoint, "token_endpoint"); err != nil {
+		return OIDCDiscoveryDoc{}, fmt.Errorf("%w: invalid token_endpoint: %v", ErrOIDCInvalidToken, err)
+	}
+	if _, err := normalizeOIDCURL(doc.JWKSURI, "jwks_uri"); err != nil {
+		return OIDCDiscoveryDoc{}, fmt.Errorf("%w: invalid jwks_uri: %v", ErrOIDCInvalidToken, err)
+	}
 
 	s.mu.Lock()
 	s.discoveryCache[normIssuer] = cachedDiscovery{
@@ -1037,9 +1046,10 @@ func (s *OIDCService) exchangeCode(ctx context.Context, tokenEndpoint, clientID,
 }
 
 type jwtHeader struct {
-	Alg string `json:"alg"`
-	Kid string `json:"kid"`
-	Typ string `json:"typ"`
+	Alg  string   `json:"alg"`
+	Kid  string   `json:"kid"`
+	Typ  string   `json:"typ"`
+	Crit []string `json:"crit,omitempty"`
 }
 
 type oidcIDTokenClaims struct {
@@ -1072,6 +1082,9 @@ func (s *OIDCService) verifyIDToken(ctx context.Context, doc OIDCDiscoveryDoc, c
 	var hdr jwtHeader
 	if err := json.Unmarshal(headerBytes, &hdr); err != nil {
 		return oidcIDTokenClaims{}, fmt.Errorf("%w: parse header: %v", ErrOIDCInvalidToken, err)
+	}
+	if len(hdr.Crit) > 0 {
+		return oidcIDTokenClaims{}, fmt.Errorf("%w: unsupported JWS critical header extensions %v", ErrOIDCInvalidToken, hdr.Crit)
 	}
 	if hdr.Alg != "RS256" && hdr.Alg != "ES256" {
 		return oidcIDTokenClaims{}, fmt.Errorf("%w: unsupported JWS alg %q (only RS256 and ES256 are accepted)", ErrOIDCInvalidToken, hdr.Alg)
