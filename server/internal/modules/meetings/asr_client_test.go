@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
+	"github.com/realchendahuang/fdbase/server/internal/modules/ragpgvector"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 )
 
@@ -221,7 +222,9 @@ func TestServiceTranscribeAndIngestComplianceAndPolymorphicSearch(t *testing.T) 
 		t.Fatalf("NewOpenAICompatibleASRClient: %v", err)
 	}
 
+	chunkIdx := ragpgvector.NewStore(fx.pool, nil)
 	svc := NewService(fx.pool, bus)
+	svc.SetChunkIndex(chunkIdx)
 	svc.SetASRClient(asrClient)
 
 	sampleAudio := []byte("ID3\x04\x00\x00\x00\x00\x00\x00MOCK_MP3_MEETING_RECORDING")
@@ -316,7 +319,7 @@ func TestServiceTranscribeAndIngestComplianceAndPolymorphicSearch(t *testing.T) 
 
 	// 5. Verify polymorphic document_chunks (`ext:meetings` / `meeting`) are searchable in personal space
 	//    and isolated from other spaces!
-	searchSvc := kb.NewSearchService(fx.pool)
+	searchSvc := kb.NewSearchServiceWithIndex(fx.pool, chunkIdx)
 	hits, err := searchSvc.Search(ctx, kb.SearchInput{
 		AllowedSpaceIDs: []string{fx.persSpaceID},
 		Query:           "QuantumBatteryPack99",

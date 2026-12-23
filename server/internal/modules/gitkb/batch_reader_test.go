@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/realchendahuang/fdbase/server/internal/modules/ragpgvector"
 	"github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 )
@@ -173,6 +174,7 @@ func TestPG17_CopyFromFullIncrementalAndIssuesSync(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
+	svc.SetChunkIndex(ragpgvector.NewStore(pool, nil))
 
 	srcDir := filepath.Join(t.TempDir(), "repo")
 	if err := os.MkdirAll(srcDir, 0o755); err != nil {

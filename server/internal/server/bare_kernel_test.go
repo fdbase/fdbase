@@ -22,7 +22,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	apiapprovals "github.com/realchendahuang/fdbase/server/internal/api/approvals"
@@ -45,7 +44,6 @@ import (
 	extwire "github.com/realchendahuang/fdbase/server/internal/ext/wire"
 	"github.com/realchendahuang/fdbase/server/internal/platform/compute"
 	platformcrypto "github.com/realchendahuang/fdbase/server/internal/platform/crypto"
-	platformdb "github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	platformjobs "github.com/realchendahuang/fdbase/server/internal/platform/jobs"
 	"github.com/realchendahuang/fdbase/server/internal/server"
@@ -253,12 +251,6 @@ func bootBareKernel(t *testing.T, baseDSN string, oidcHTTPClient *http.Client) *
 
 	pool, _ := bkCreateTempPGDB(t, baseDSN, "fdbase_barekernel")
 	runBareKernelCoreMigrations(t, ctx, pool)
-
-	// Explicitly disable implicit pgvector/document_chunks auto-resolution in bare kernel,
-	// restoring the prior process-wide setting on cleanup so sibling tests stay isolated.
-	prevChunkAutoResolve := platformdb.IsChunkIndexAutoResolveEnabled()
-	platformdb.SetChunkIndexAutoResolveEnabled(false)
-	t.Cleanup(func() { platformdb.SetChunkIndexAutoResolveEnabled(prevChunkAutoResolve) })
 
 	dataDir := t.TempDir()
 	vault, err := platformcrypto.NewVault(platformcrypto.VaultConfig{
@@ -1054,15 +1046,7 @@ func TestBareKernel(t *testing.T) {
 				t.Fatalf("DeleteSpace failed in pure-L1 DB (zero L3 tables): %v", err)
 			}
 
-			// 2. LookupSpaceFile & ResolveSpaceFilePathByID must degrade cleanly without error/panic.
-			if rel, ok := pureStore.ResolveSpaceFilePathByID(ctx, tmpSpace.ID, uuid.NewString()); ok || rel != "" {
-				t.Fatalf("expected ResolveSpaceFilePathByID=(\"\", false) with no VFS brick, got (%q, %v)", rel, ok)
-			}
-			if meta, ok := pureStore.LookupSpaceFile(ctx, tmpSpace.ID, uuid.NewString()); ok || meta != nil {
-				t.Fatalf("expected LookupSpaceFile=(nil, false) with no VFS brick, got (%+v, %v)", meta, ok)
-			}
-
-			// 3. ReconcilePlaceholderPersonalSpace MUST delete the seeded empty placeholder 'personal'
+			// 2. ReconcilePlaceholderPersonalSpace MUST delete the seeded empty placeholder 'personal'
 			// space cleanly with ZERO Layer 3 tables (space_files / conversations / tables absent!).
 			var existsBefore bool
 			if err := purePool.QueryRow(ctx, `

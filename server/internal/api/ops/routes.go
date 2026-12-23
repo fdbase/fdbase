@@ -14,11 +14,8 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
-	"github.com/realchendahuang/fdbase/server/internal/compose"
 	"github.com/realchendahuang/fdbase/server/internal/config"
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
-	"github.com/realchendahuang/fdbase/server/internal/modules/channels"
-	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
 	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
 	coreops "github.com/realchendahuang/fdbase/server/internal/core/ops"
 	"github.com/realchendahuang/fdbase/server/internal/platform/ha"
@@ -28,13 +25,36 @@ import (
 // ASRStatusProbe abstracts optional meetings ASR status lookup so api/ops stays decoupled from modules/meetings.
 type ASRStatusProbe func(ctx context.Context, orgID string) (configured bool, source, model string)
 
+// ChannelDiagSummary is a secret-free channel diagnostic entry supplied by optional mod-channels.
+type ChannelDiagSummary struct {
+	Slug           string `json:"slug"`
+	Driver         string `json:"driver"`
+	Transport      string `json:"transport"`
+	Enabled        bool   `json:"enabled"`
+	HasCredentials bool   `json:"has_credentials"`
+	Connected      bool   `json:"connected"`
+	LastCheck      any    `json:"last_check,omitempty"`
+}
+
+// ChannelStatusProbe abstracts optional mod-channels status & diagnostics lookup.
+type ChannelStatusProbe func(ctx context.Context, orgID string) ([]ChannelDiagSummary, error)
+
+// DashboardProvider abstracts cross-domain executive dashboard aggregation (implemented by compose.DashboardService)
+// so Layer 1/2 api/ops never imports internal/compose directly.
+type DashboardProvider interface {
+	GetOverview(ctx context.Context, orgID string, days int, spaceSlug string) (coreops.DashboardOverview, error)
+	GetGovernanceHealth(ctx context.Context, orgID string, days int, spaceSlug string) (coreops.GovernanceHealthSummary, error)
+	GetBrief(ctx context.Context, orgID string, days int, spaceSlug string) (coreops.ExecutiveBrief, error)
+	ListAuditEvents(ctx context.Context, orgID, spaceSlug, category string, days, limit, offset int) ([]coreops.AuditEventRecord, int64, error)
+}
+
 // Handler exposes Ops, Backups, Audit Logs, GDPR DSAR, Support Bundle, and Dashboard v2 endpoints.
 type Handler struct {
 	DataDir       string
 	Auth          *auth.Service
 	Audit         *coreops.AuditService
 	DualLedger    *coreops.DualLedgerService
-	Dashboard     *compose.DashboardService
+	Dashboard     DashboardProvider
 	GDPR          *coreops.GDPRService
 	Backups       *coreops.BackupManager
 	Updates       *coreops.UpdateService
@@ -43,8 +63,8 @@ type Handler struct {
 	HA            *ha.ControlBus
 	Gateway       *gateway.Store
 	RunTokens     *gateway.RunTokenManager
-	Conversations *conversations.Service
-	Channels      *channels.Service
+	OnAuthRevoked func(userID string)
+	ProbeChannels ChannelStatusProbe
 	ProbeASR      ASRStatusProbe
 }
 
@@ -213,7 +233,7 @@ type DashboardOverviewInput struct {
 }
 
 type DashboardOverviewOutput struct {
-	Body compose.DashboardOverview
+	Body coreops.DashboardOverview
 }
 
 type DashboardAuditEventsInput struct {
@@ -428,8 +448,8 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		if h.RunTokens != nil {
 			h.RunTokens.RevokeUser(targetUserID)
 		}
-		if h.Conversations != nil {
-			h.Conversations.BroadcastAuthRevoked(targetUserID)
+		if h.OnAuthRevoked != nil {
+			h.OnAuthRevoked(targetUserID)
 		}
 		if h.HA != nil && targetUserID != "" {
 			if pubErr := h.HA.Publish(ctx, ha.ControlSignal{
@@ -827,8 +847,8 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		}
 
 		channelSummaries := make([]map[string]any, 0)
-		if h.Channels != nil && h.Channels.Store() != nil {
-			if chs, err := h.Channels.Store().List(ctx, orgID); err == nil {
+		if h.ProbeChannels != nil {
+			if chs, err := h.ProbeChannels(ctx, orgID); err == nil {
 				for _, ch := range chs {
 					channelSummaries = append(channelSummaries, map[string]any{
 						"slug":            ch.Slug,
@@ -873,16 +893,139 @@ func (h *Handler) RegisterHuma(api huma.API) {
 	h.registerUpdateHumaRoutes(api)
 }
 
-func (h *Handler) dashboard() *compose.DashboardService {
+func (h *Handler) dashboard() DashboardProvider {
 	if h.Dashboard != nil {
 		return h.Dashboard
 	}
-	return &compose.DashboardService{
-		Auth:       h.Auth,
-		DualLedger: h.DualLedger,
-		Jobs:       h.Jobs,
-		Backups:    h.Backups,
+	return &coreFallbackDashboard{
+		dualLedger: h.DualLedger,
+		jobs:       h.Jobs,
+		backups:    h.Backups,
 	}
+}
+
+type coreFallbackDashboard struct {
+	dualLedger *coreops.DualLedgerService
+	jobs       *platformjobs.WorkerPool
+	backups    *coreops.BackupManager
+}
+
+func (f *coreFallbackDashboard) loadLedger(ctx context.Context, orgID string, days int) (coreops.DualLedgerReport, error) {
+	if days <= 0 {
+		days = 7
+	}
+	if f.dualLedger == nil {
+		now := time.Now().UTC()
+		return coreops.DualLedgerReport{
+			OrgID:        orgID,
+			BaseCurrency: "USD",
+			Days:         days,
+			Since:        now.AddDate(0, 0, -days),
+			GeneratedAt:  now,
+			CostLedger: coreops.CostLedger{
+				BySpace: []coreops.SpaceCostItem{},
+				ByModel: []coreops.ModelCostItem{},
+			},
+			DailySeries: []coreops.DailyMetricPoint{},
+		}, nil
+	}
+	return f.dualLedger.GetDualLedgerFiltered(ctx, orgID, days, "")
+}
+
+func (f *coreFallbackDashboard) collectGov(ctx context.Context, orgID string, rep coreops.DualLedgerReport) coreops.GovernanceHealthSummary {
+	gov := coreops.GovernanceHealthSummary{
+		Status:                "healthy",
+		PendingApprovals:      rep.ImpactLedger.PendingApprovals,
+		ExpiringSoonApprovals: rep.ImpactLedger.ExpiringSoonApprovals,
+		OverdueApprovals:      rep.ImpactLedger.OverdueApprovals,
+		SecurityEvents7d:      rep.CostLedger.SecurityEvents,
+		BackupStatus:          "unavailable",
+	}
+	if f.jobs != nil {
+		if snap, err := f.jobs.Stats(ctx); err == nil {
+			gov.DeadLetterJobs = snap.Total.Discarded
+		}
+	}
+	if f.dualLedger != nil {
+		gov.FailedWorkflowRuns24h = f.dualLedger.CountFailedWorkflowRuns24h(ctx, orgID)
+	}
+	if f.backups != nil {
+		if items, err := f.backups.ListBackups(ctx); err == nil {
+			if len(items) == 0 {
+				gov.BackupStatus = "none"
+			} else {
+				latest := items[0].CreatedAt
+				for _, b := range items[1:] {
+					if b.CreatedAt.After(latest) {
+						latest = b.CreatedAt
+					}
+				}
+				age := time.Since(latest).Hours()
+				if age < 0 {
+					age = 0
+				}
+				gov.LatestBackupAt = &latest
+				gov.BackupAgeHours = &age
+				if age <= 24 {
+					gov.BackupStatus = "fresh"
+				} else {
+					gov.BackupStatus = "stale"
+				}
+			}
+		}
+	}
+	switch {
+	case gov.OverdueApprovals > 0 || gov.DeadLetterJobs > 0 || gov.FailedWorkflowRuns24h > 0:
+		gov.Status = "critical"
+	case gov.ExpiringSoonApprovals > 0 || gov.BackupStatus == "stale" || gov.BackupStatus == "none":
+		gov.Status = "attention"
+	default:
+		gov.Status = "healthy"
+	}
+	return gov
+}
+
+func (f *coreFallbackDashboard) GetOverview(ctx context.Context, orgID string, days int, _ string) (coreops.DashboardOverview, error) {
+	rep, err := f.loadLedger(ctx, orgID, days)
+	if err != nil {
+		return coreops.DashboardOverview{}, err
+	}
+	gov := f.collectGov(ctx, orgID, rep)
+	return coreops.DashboardOverview{
+		Ledger:           rep,
+		GovernanceHealth: gov,
+		Brief:            coreops.BuildExecutiveBrief(rep, gov),
+	}, nil
+}
+
+func (f *coreFallbackDashboard) GetGovernanceHealth(ctx context.Context, orgID string, days int, _ string) (coreops.GovernanceHealthSummary, error) {
+	rep, err := f.loadLedger(ctx, orgID, days)
+	if err != nil {
+		return coreops.GovernanceHealthSummary{}, err
+	}
+	return f.collectGov(ctx, orgID, rep), nil
+}
+
+func (f *coreFallbackDashboard) GetBrief(ctx context.Context, orgID string, days int, _ string) (coreops.ExecutiveBrief, error) {
+	rep, err := f.loadLedger(ctx, orgID, days)
+	if err != nil {
+		return coreops.ExecutiveBrief{}, err
+	}
+	gov := f.collectGov(ctx, orgID, rep)
+	return coreops.BuildExecutiveBrief(rep, gov), nil
+}
+
+func (f *coreFallbackDashboard) ListAuditEvents(ctx context.Context, orgID, _, category string, days, limit, offset int) ([]coreops.AuditEventRecord, int64, error) {
+	if f.dualLedger == nil {
+		return []coreops.AuditEventRecord{}, 0, nil
+	}
+	return f.dualLedger.ListAuditEvents(ctx, coreops.AuditEventsFilter{
+		OrgID:    orgID,
+		Category: category,
+		Days:     days,
+		Limit:    limit,
+		Offset:   offset,
+	})
 }
 
 func (h *Handler) buildHealthOverview(ctx context.Context) HealthOverviewResponse {
@@ -907,16 +1050,13 @@ func (h *Handler) buildHealthOverview(ctx context.Context) HealthOverviewRespons
 			}
 		}
 	}
-	if h.Channels != nil && h.Channels.Store() != nil {
-		if chs, err := h.Channels.Store().List(ctx, orgID); err == nil {
+	if h.ProbeChannels != nil {
+		if chs, err := h.ProbeChannels(ctx, orgID); err == nil {
 			sub.ChannelsTotal = len(chs)
-			hub := h.Channels.Hub()
 			for _, ch := range chs {
 				if ch.Enabled {
 					sub.ChannelsEnabled++
-					if ch.Transport == "reverse_ws" && hub != nil && hub.IsConnected(ch.Slug) {
-						sub.ChannelsConnected++
-					} else if ch.Transport != "reverse_ws" {
+					if ch.Connected || ch.Transport != "reverse_ws" {
 						sub.ChannelsConnected++
 					}
 				}

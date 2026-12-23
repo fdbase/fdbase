@@ -1,4 +1,4 @@
-package spaces_test
+package kb_test
 
 import (
 	"fmt"
@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
-	_ "github.com/realchendahuang/fdbase/server/internal/api/spaces"
+	_ "github.com/realchendahuang/fdbase/server/internal/api/kb"
 	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
 )
 

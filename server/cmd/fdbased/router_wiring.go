@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -24,10 +25,12 @@ import (
 	apigateway "github.com/realchendahuang/fdbase/server/internal/api/gateway"
 	apigitkb "github.com/realchendahuang/fdbase/server/internal/api/gitkb"
 	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
+	apikb "github.com/realchendahuang/fdbase/server/internal/api/kb"
 	apimcp "github.com/realchendahuang/fdbase/server/internal/api/mcp"
 	apimeetings "github.com/realchendahuang/fdbase/server/internal/api/meetings"
 	apiops "github.com/realchendahuang/fdbase/server/internal/api/ops"
 	apiprojects "github.com/realchendahuang/fdbase/server/internal/api/projects"
+	apisamples "github.com/realchendahuang/fdbase/server/internal/api/samples"
 	apisearch "github.com/realchendahuang/fdbase/server/internal/api/search"
 	apispaces "github.com/realchendahuang/fdbase/server/internal/api/spaces"
 	apitables "github.com/realchendahuang/fdbase/server/internal/api/tables"
@@ -262,7 +265,7 @@ func buildControlPlaneRouter(rt controlPlaneRuntime) (chi.Router, huma.API) {
 		})
 	}
 
-	// Assemble all 20 domain HTTP adapters explicitly (no God Struct).
+	// Optional Layer 3 callbacks projected cleanly onto Layer 1 core HTTP adapters (nil when disabled).
 	var probeASR apiops.ASRStatusProbe
 	if rt.meetingsSvc != nil {
 		probeASR = func(ctx context.Context, orgID string) (bool, string, string) {
@@ -270,25 +273,195 @@ func buildControlPlaneRouter(rt controlPlaneRuntime) (chi.Router, huma.API) {
 			return st.Configured, st.Source, st.Model
 		}
 	}
+	var onSpaceProvisioned func(ctx context.Context, mountPath, orgID, spaceID, slug, name, description string)
+	var onSpaceCreated func(ctx context.Context, sp storage.Space) error
+	if rt.kbVFS != nil {
+		vfs := rt.kbVFS
+		onSpaceProvisioned = func(_ context.Context, mountPath, orgID, spaceID, slug, name, description string) {
+			_, _ = vfs.EnsureSpaceRootForMount(mountPath, orgID, spaceID, slug, name, description)
+		}
+		onSpaceCreated = func(_ context.Context, sp storage.Space) error {
+			_, err := vfs.EnsureSpaceRootForMount(sp.MountPath, sp.OrgID, sp.ID, sp.Slug, sp.Name, sp.Description)
+			return err
+		}
+	}
+	var listStagedBatches apiapprovals.StagedBatchLister
+	if rt.tablesStore != nil {
+		tblStore := rt.tablesStore
+		listStagedBatches = func(ctx context.Context, orgID string, spaceByID map[string]string, limit int) []apiapprovals.StagedBatchInboxItem {
+			if limit <= 0 {
+				limit = 20
+			}
+			var items []apiapprovals.StagedBatchInboxItem
+			tbls, err := tblStore.ListTables(ctx, tables.ListTablesFilter{OrgID: orgID})
+			if err != nil {
+				return nil
+			}
+			for _, tbl := range tbls {
+				spSlug, ok := spaceByID[tbl.SpaceID]
+				if !ok {
+					continue
+				}
+				batches, bErr := tblStore.ListStagedBatches(ctx, tbl.ID)
+				if bErr != nil {
+					continue
+				}
+				for _, b := range batches {
+					items = append(items, apiapprovals.StagedBatchInboxItem{
+						ID:          b.ID,
+						TableID:     tbl.ID,
+						TableName:   tbl.Name,
+						TableSlug:   tbl.Slug,
+						SpaceID:     tbl.SpaceID,
+						SpaceSlug:   spSlug,
+						SummaryText: b.SummaryText,
+						ExtractMode: b.ExtractMode,
+						RowCount:    len(b.Rows),
+						CreatedAt:   b.CreatedAt,
+						ExpiresAt:   b.ExpiresAt,
+						URI:         fmt.Sprintf("fdb://%s/tables/table/%s", spSlug, tbl.ID),
+					})
+					if len(items) >= limit {
+						return items
+					}
+				}
+			}
+			return items
+		}
+	}
+	var onOpsAuthRevoked func(userID string)
+	if rt.convSvc != nil {
+		cs := rt.convSvc
+		onOpsAuthRevoked = func(userID string) { _ = cs.BroadcastAuthRevoked(userID) }
+	}
+	var probeChannels apiops.ChannelStatusProbe
+	var listExtChannels func(ctx context.Context, orgID string) ([]apiext.ChannelCatalogEntry, error)
+	if rt.channelsSvc != nil && rt.channelsSvc.Store() != nil {
+		chSvc := rt.channelsSvc
+		probeChannels = func(ctx context.Context, orgID string) ([]apiops.ChannelDiagSummary, error) {
+			chs, err := chSvc.Store().List(ctx, orgID)
+			if err != nil {
+				return nil, err
+			}
+			hub := chSvc.Hub()
+			out := make([]apiops.ChannelDiagSummary, 0, len(chs))
+			for _, ch := range chs {
+				connected := hub != nil && hub.IsConnected(ch.Slug)
+				out = append(out, apiops.ChannelDiagSummary{
+					Slug:           ch.Slug,
+					Driver:         ch.Driver,
+					Transport:      ch.Transport,
+					Enabled:        ch.Enabled,
+					HasCredentials: ch.HasCredentials,
+					Connected:      connected,
+					LastCheck:      ch.LastCheck,
+				})
+			}
+			return out, nil
+		}
+		listExtChannels = func(ctx context.Context, orgID string) ([]apiext.ChannelCatalogEntry, error) {
+			chs, err := chSvc.Store().List(ctx, orgID)
+			if err != nil {
+				return nil, err
+			}
+			hub := chSvc.Hub()
+			out := make([]apiext.ChannelCatalogEntry, 0, len(chs))
+			for _, ch := range chs {
+				out = append(out, apiext.ChannelCatalogEntry{
+					Slug:         ch.Slug,
+					Enabled:      ch.Enabled,
+					Connected:    hub != nil && hub.IsConnected(ch.Slug),
+					ManifestJSON: ch.ManifestJSON,
+				})
+			}
+			return out, nil
+		}
+	}
+	var listExtDevStudio func(ctx context.Context, orgID string) (apiext.DevStudioCatalogSnapshot, error)
+	if rt.devStudioSvc != nil {
+		ds := rt.devStudioSvc
+		listExtDevStudio = func(ctx context.Context, orgID string) (apiext.DevStudioCatalogSnapshot, error) {
+			var snap apiext.DevStudioCatalogSnapshot
+			if skList, err := ds.ListSkills(ctx, devstudio.ListSkillsFilter{OrgID: orgID, Limit: 200}); err == nil {
+				snap.SkillsCount = len(skList)
+				for _, sk := range skList {
+					if sk.Enabled {
+						snap.SkillsEnabled++
+					}
+					name := strings.TrimSpace(sk.Name)
+					if name == "" {
+						name = sk.Slug
+					}
+					snap.Items = append(snap.Items, apiext.ExtensionCatalogItem{
+						Slug:         sk.Slug,
+						ID:           sk.ID,
+						Name:         name,
+						NameZH:       name,
+						Description:  sk.Description,
+						Version:      sk.Version,
+						Category:     "skill",
+						Tier:         "declarative",
+						Slots:        []string{"tool"},
+						Permissions:  []string{},
+						SecretFields: []string{},
+						Installed:    true,
+						Enabled:      sk.Enabled,
+					})
+				}
+			}
+			if mcpList, err := ds.ListMCPServers(ctx, devstudio.ListMCPServersFilter{OrgID: orgID, Limit: 200}); err == nil {
+				snap.MCPCount = len(mcpList)
+				for _, srv := range mcpList {
+					if srv.Enabled {
+						snap.MCPEnabled++
+					}
+					name := strings.TrimSpace(srv.Name)
+					if name == "" {
+						name = srv.Slug
+					}
+					snap.Items = append(snap.Items, apiext.ExtensionCatalogItem{
+						Slug:         srv.Slug,
+						ID:           srv.ID,
+						Name:         name,
+						NameZH:       name,
+						Description:  srv.EndpointURL,
+						Version:      "1.0.0",
+						Category:     "mcp",
+						Tier:         "sidecar",
+						Transport:    srv.Transport,
+						Slots:        []string{"tool"},
+						Permissions:  []string{},
+						SecretFields: []string{},
+						Installed:    true,
+						Enabled:      srv.Enabled,
+					})
+				}
+			}
+			if appList, err := ds.ListApps(ctx, devstudio.ListAppsFilter{OrgID: orgID}); err == nil {
+				snap.AppsCount = len(appList)
+			}
+			return snap, nil
+		}
+	}
 
-	// Core microkernel HTTP adapters (always mounted).
+	// Core Layer 1/2 microkernel HTTP adapters (always mounted; ZERO L3 business routes).
 	registrars := []httpx.RouteRegistrar{
 		&apiauth.Handler{
-			SetupToken:        rt.cfg.SetupToken,
-			PublicURL:         rt.cfg.PublicURL,
-			TrustedProxies:    rt.cfg.TrustedProxies,
-			Auth:              rt.authSvc,
-			AuthEvents:        authEvents,
-			OIDC:              rt.oidcSvc,
-			Brand:             rt.brandMgr,
-			Store:             rt.store,
-			KBVFS:             rt.kbVFS,
-			Gateway:           rt.gwStore,
-			Audit:             auditSvc,
-			OnRevokeUser:      revokeUserCascade,
-			OnRevokeUserNodes: revokeUserNodes,
-			OnRoleUpdated:     broadcastRoleUpdated,
-			EnrollPairNode:    enrollPairNode,
+			SetupToken:         rt.cfg.SetupToken,
+			PublicURL:          rt.cfg.PublicURL,
+			TrustedProxies:     rt.cfg.TrustedProxies,
+			Auth:               rt.authSvc,
+			AuthEvents:         authEvents,
+			OIDC:               rt.oidcSvc,
+			Brand:              rt.brandMgr,
+			Store:              rt.store,
+			OnSpaceProvisioned: onSpaceProvisioned,
+			Gateway:            rt.gwStore,
+			Audit:              auditSvc,
+			OnRevokeUser:       revokeUserCascade,
+			OnRevokeUserNodes:  revokeUserNodes,
+			OnRoleUpdated:      broadcastRoleUpdated,
+			EnrollPairNode:     enrollPairNode,
 		},
 		&apigateway.Handler{
 			Auth:            rt.authSvc,
@@ -311,60 +484,29 @@ func buildControlPlaneRouter(rt controlPlaneRuntime) (chi.Router, huma.API) {
 			ComputeNodeHub: rt.computeNodeHub,
 			HA:             rt.haBus,
 		},
-		&apiconv.Handler{
-			Auth:          rt.authSvc,
-			Store:         rt.store,
-			Gateway:       rt.gwStore,
-			Audit:         auditSvc,
-			Conversations: rt.convSvc,
-			AgentRooms:    rt.agentRoomsSvc,
-			Compute:       computeSvc,
-			HA:            rt.haBus,
-			CheckProjectAccess: func(ctx context.Context, projectID, spaceID string) error {
-				return apiprojects.CheckProjectIDAccess(ctx, rt.authSvc, rt.projectsSvc, projectID, spaceID)
-			},
-		},
 		&apispaces.Handler{
 			Auth:                rt.authSvc,
 			Store:               rt.store,
 			Audit:               auditSvc,
-			KBVFS:               rt.kbVFS,
-			KBRefinery:          rt.kbRefinery,
-			KBSearch:            rt.kbSearch,
-			KBEmbedder:          rt.kbEmbedder,
-			Jobs:                rt.jobPool,
 			SetSpaceModelPolicy: rt.setSpacePolicy,
-		},
-		&apitables.Handler{
-			Auth:     rt.authSvc,
-			Store:    rt.store,
-			Tables:   rt.tablesStore,
-			Gateway:  rt.gwStore,
-			KBVFS:    rt.kbVFS,
-			KBSearch: rt.kbSearch,
+			OnSpaceCreated:      onSpaceCreated,
 		},
 		&apiapprovals.Handler{
-			PublicURL:  rt.cfg.PublicURL,
-			Auth:       rt.authSvc,
-			Store:      rt.store,
-			Approvals:  rt.approvalSvc,
-			Tables:     rt.tablesStore,
-			KBVFS:      rt.kbVFS,
-			KBRefinery: rt.kbRefinery,
-			HA:         rt.haBus,
-			Jobs:       rt.jobPool,
-		},
-		&apichannels.Handler{
-			Auth:     rt.authSvc,
-			Channels: rt.channelsSvc,
+			PublicURL:         rt.cfg.PublicURL,
+			Auth:              rt.authSvc,
+			Store:             rt.store,
+			Approvals:         rt.approvalSvc,
+			ListStagedBatches: listStagedBatches,
+			HA:                rt.haBus,
+			Jobs:              rt.jobPool,
 		},
 		&apiext.Handler{
 			Auth:            rt.authSvc,
 			ExtRegistry:     rt.extRegistry,
 			Container:       rt.cordisContainer,
 			WireHub:         rt.wireHub,
-			Channels:        rt.channelsSvc,
-			DevStudio:       rt.devStudioSvc,
+			ListChannels:    listExtChannels,
+			ListDevStudio:   listExtDevStudio,
 			Profile:         rt.cfg.Profile,
 			HasPGVector:     rt.hasPGVector,
 			RefineryEnabled: rt.refineryEnabled,
@@ -383,20 +525,26 @@ func buildControlPlaneRouter(rt controlPlaneRuntime) (chi.Router, huma.API) {
 			HA:            rt.haBus,
 			Gateway:       rt.gwStore,
 			RunTokens:     rt.runTokens,
-			Conversations: rt.convSvc,
-			Channels:      rt.channelsSvc,
+			OnAuthRevoked: onOpsAuthRevoked,
+			ProbeChannels: probeChannels,
 			ProbeASR:      probeASR,
 		},
 		&apisearch.Handler{Service: searchSvc},
 		&apimcp.Handler{Service: mcpSvc},
 	}
 
-	// Optional module HTTP adapters: dynamically injected ONLY from active Cordis plugin Scopes.
-	// When disabled in Profile/Patch, routes are never mounted and return 404 Not Found.
+	// ALL Layer 3 module HTTP adapters (kb, tables, conversations, channels, samples, + 8 vertical modules)
+	// are dynamically injected ONLY from active Cordis plugin Scopes.
+	// When disabled in Profile/Patch (e.g. FDBASE_PROFILE=minimal), routes are never mounted and return 404 Not Found.
 	if rt.cordisContainer != nil {
 		registrars = append(registrars, extruntime.Lookup(rt.cordisContainer, CapRouteRegistrar)...)
 	} else if rt.includeAllForOpenAPI {
 		registrars = append(registrars,
+			&apikb.Handler{},
+			&apitables.Handler{},
+			&apiconv.Handler{},
+			&apichannels.Handler{},
+			&apisamples.Handler{},
 			&apiagentrooms.Handler{},
 			&apigitkb.Handler{},
 			&apicloudassets.Handler{},
@@ -409,25 +557,8 @@ func buildControlPlaneRouter(rt controlPlaneRuntime) (chi.Router, huma.API) {
 	}
 
 	var countPendingApprovals func(ctx context.Context, orgID string, allowedSpaceIDs []string, isAdmin bool) (int64, error)
-	if rt.pool != nil {
-		countPendingApprovals = func(ctx context.Context, orgID string, allowedSpaceIDs []string, isAdmin bool) (int64, error) {
-			var count int64
-			if isAdmin {
-				err := rt.pool.QueryRow(ctx, `
-					SELECT COUNT(*) FROM approval_requests
-					WHERE org_id = $1::uuid AND status = 'pending'
-				`, orgID).Scan(&count)
-				return count, err
-			}
-			if len(allowedSpaceIDs) == 0 {
-				return 0, nil
-			}
-			err := rt.pool.QueryRow(ctx, `
-				SELECT COUNT(*) FROM approval_requests
-				WHERE org_id = $1::uuid AND status = 'pending' AND space_id = ANY($2::uuid[])
-			`, orgID, allowedSpaceIDs).Scan(&count)
-			return count, err
-		}
+	if rt.approvalSvc != nil {
+		countPendingApprovals = rt.approvalSvc.CountPending
 	}
 
 	shellCfg := server.ShellConfig{

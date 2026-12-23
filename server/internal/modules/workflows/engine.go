@@ -162,12 +162,8 @@ func (s *Service) resolveChunkIndex() db.ChunkIndexStore {
 	}
 	s.chunkMu.RLock()
 	ci := s.chunkIndex
-	set := s.chunkIndexSet
 	s.chunkMu.RUnlock()
-	if set {
-		return ci
-	}
-	return db.OpenChunkIndex(s.pool)
+	return ci
 }
 
 // NewService constructs a workflows Service. If executor is nil, ActionExecutorFuncs{} is used.

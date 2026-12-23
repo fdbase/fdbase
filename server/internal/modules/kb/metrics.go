@@ -11,19 +11,6 @@ import (
 
 var _ db.DashboardMetricCollector = (*VFSService)(nil)
 
-func init() {
-	// Register core VFS space_files counter for legacy standalone tests that construct
-	// DualLedgerService without Cordis Scope wiring. Minimal/DI hosts disable auto-resolve.
-	db.RegisterDefaultMetricCollectorFactory("vfs", func(pool *pgxpool.Pool) db.DashboardMetricCollector {
-		return db.DashboardMetricCollectorFunc{
-			Name: "vfs",
-			Fn: func(ctx context.Context, scope db.MetricScope) (db.ModuleMetricSnapshot, error) {
-				return collectSpaceFilesMetrics(ctx, pool, scope)
-			},
-		}
-	})
-}
-
 // CollectorName identifies the core VFS dashboard metric collector.
 func (s *VFSService) CollectorName() string { return "vfs" }
 

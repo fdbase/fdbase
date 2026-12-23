@@ -126,9 +126,6 @@ func (idx *PGKBIndexer) UpsertChunk(ctx context.Context, in KBChunkInput) (strin
 	}
 	store := idx.store
 	if store == nil {
-		store = db.OpenChunkIndex(idx.pool)
-	}
-	if store == nil {
 		return "", nil
 	}
 	ftsSource := strings.TrimSpace(strings.Join([]string{in.HeadingPath, in.Content}, " "))

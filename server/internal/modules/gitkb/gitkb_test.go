@@ -24,7 +24,7 @@ import (
 
 	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
 	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
-	_ "github.com/realchendahuang/fdbase/server/internal/modules/ragpgvector"
+	"github.com/realchendahuang/fdbase/server/internal/modules/ragpgvector"
 	platformcrypto "github.com/realchendahuang/fdbase/server/internal/platform/crypto"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
@@ -520,6 +520,8 @@ func TestEndToEndPG17BareMirrorSyncIncrementalSearchIssuesAndUnbind(t *testing.T
 	if err != nil {
 		t.Fatalf("NewService failed: %v", err)
 	}
+	chunkIdx := ragpgvector.NewStore(fx.pool, nil)
+	svc.SetChunkIndex(chunkIdx)
 
 	// 2. Verify SSRF hard-blocks 169.254.169.254 even on BindRepository.
 	if _, err := svc.BindRepository(ctx, BindRepositoryInput{
@@ -708,7 +710,7 @@ func OldNameBeforeRename() string {
 	}
 
 	// Verify microkernel unified kb.SearchService finds both English camelCase subwords & CJK markdown!
-	searchSvc := kb.NewSearchService(fx.pool)
+	searchSvc := kb.NewSearchServiceWithIndex(fx.pool, chunkIdx)
 	codeHits, err := searchSvc.Search(ctx, kb.SearchInput{
 		AllowedSpaceIDs: []string{fx.spaceID},
 		Query:           "export margin",

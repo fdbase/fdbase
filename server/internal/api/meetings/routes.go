@@ -77,8 +77,8 @@ func (h *Handler) checkProjectAccess(ctx context.Context, proj *modprojects.Proj
 }
 
 func (h *Handler) resolveSpaceFilePathByID(ctx context.Context, spaceID, candidate string) (string, bool) {
-	if ext, ok := h.Store.(storage.ExtendedStore); ok {
-		return ext.ResolveSpaceFilePathByID(ctx, spaceID, candidate)
+	if h.KBVFS != nil {
+		return h.KBVFS.ResolveSpaceFilePathByID(ctx, spaceID, candidate)
 	}
 	return "", false
 }

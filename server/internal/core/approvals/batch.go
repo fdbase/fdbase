@@ -17,41 +17,65 @@ const (
 	RiskCritical = "critical"
 )
 
+// RiskClassifier is a pluggable Layer 3 risk classification hook evaluated by approvals.Service
+// when ContextSummary does not explicitly declare risk_level/risk. Returning (tier, true)
+// overrides the default fallback tier for domain-specific approval policies.
+type RiskClassifier func(req ApprovalRequest) (risk string, matched bool)
+
 // IsHighRisk returns true for high and critical approval tiers (require individual human review).
 func IsHighRisk(risk string) bool {
 	return risk == RiskHigh || risk == RiskCritical
 }
 
-// ClassifyRisk returns the unified risk tier ("low", "medium", "high", or "critical") for an approval request.
+func normalizeRiskTier(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case RiskLow:
+		return RiskLow, true
+	case RiskMedium:
+		return RiskMedium, true
+	case RiskHigh:
+		return RiskHigh, true
+	case RiskCritical:
+		return RiskCritical, true
+	default:
+		return "", false
+	}
+}
+
+// ClassifyRisk returns the unified risk tier ("low", "medium", "high", or "critical") for an approval request
+// using pure Layer 1 microkernel rules (explicit ContextSummary risk_level/risk + generic defaults).
+// Domain-specific vertical heuristics belong in Layer 3 RiskClassifier hooks registered via Service.RegisterRiskClassifier.
 func ClassifyRisk(req ApprovalRequest) string {
+	return ClassifyRiskWith(req)
+}
+
+// ClassifyRiskWith evaluates explicit ContextSummary risk tags, then optional pluggable
+// RiskClassifier hooks, and finally falls back to generic kind defaults.
+func ClassifyRiskWith(req ApprovalRequest, classifiers ...RiskClassifier) string {
 	var ctxMap map[string]any
 	if len(req.ContextSummary) > 0 {
 		_ = json.Unmarshal(req.ContextSummary, &ctxMap)
 	}
 	if ctxMap != nil {
 		if raw, ok := ctxMap["risk_level"].(string); ok {
-			switch strings.ToLower(strings.TrimSpace(raw)) {
-			case RiskLow, RiskMedium, RiskHigh, RiskCritical:
-				return strings.ToLower(strings.TrimSpace(raw))
+			if norm, valid := normalizeRiskTier(raw); valid {
+				return norm
 			}
 		}
 		if raw, ok := ctxMap["risk"].(string); ok {
-			switch strings.ToLower(strings.TrimSpace(raw)) {
-			case RiskLow, RiskMedium, RiskHigh, RiskCritical:
-				return strings.ToLower(strings.TrimSpace(raw))
+			if norm, valid := normalizeRiskTier(raw); valid {
+				return norm
 			}
 		}
-		if impact, ok := asFloat64(ctxMap["impact_amount_usd"]); ok && impact >= 50000 {
-			return RiskHigh
+	}
+	for _, fn := range classifiers {
+		if fn == nil {
+			continue
 		}
-		if impactCny, ok := asFloat64(ctxMap["amount_cny"]); ok && impactCny >= 300000 {
-			return RiskHigh
-		}
-		if margin, ok := asFloat64(ctxMap["current_margin_pct"]); ok && margin < 15.0 {
-			return RiskHigh
-		}
-		if margin, ok := asFloat64(ctxMap["margin_pct"]); ok && margin < 15.0 {
-			return RiskHigh
+		if raw, matched := fn(req); matched {
+			if norm, valid := normalizeRiskTier(raw); valid {
+				return norm
+			}
 		}
 	}
 	switch req.Kind {
@@ -63,19 +87,6 @@ func ClassifyRisk(req ApprovalRequest) string {
 		return RiskLow
 	default:
 		return RiskMedium
-	}
-}
-
-func asFloat64(v any) (float64, bool) {
-	switch x := v.(type) {
-	case float64:
-		return x, true
-	case int:
-		return float64(x), true
-	case int64:
-		return float64(x), true
-	default:
-		return 0, false
 	}
 }
 
@@ -168,7 +179,7 @@ func (s *Service) BatchDecide(ctx context.Context, in BatchDecideInput) (BatchDe
 			continue
 		}
 
-		risk := ClassifyRisk(req)
+		risk := s.ClassifyRisk(req)
 		if IsHighRisk(risk) {
 			out.Failed++
 			out.Results = append(out.Results, BatchDecideItemResult{

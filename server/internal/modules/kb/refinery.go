@@ -246,12 +246,8 @@ func (r *RefineryService) resolveChunkIndex() db.ChunkIndexStore {
 	}
 	r.mu.RLock()
 	ci := r.chunkIndex
-	set := r.chunkIndexSet
 	r.mu.RUnlock()
-	if set {
-		return ci
-	}
-	return db.OpenChunkIndex(r.pool)
+	return ci
 }
 
 // Close releases the underlying refinery os.Root storage handle.

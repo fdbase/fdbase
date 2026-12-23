@@ -68,7 +68,18 @@ type Handler struct {
 	Workflows *modworkflows.Service
 }
 
-var _ httpx.RouteRegistrar = (*Handler)(nil)
+var (
+	_ httpx.RouteRegistrar      = (*Handler)(nil)
+	_ httpx.PublicRouteDeclarer = (*Handler)(nil)
+)
+
+// PublicRoutes declares the node-token-authenticated legacy devstudio heartbeat path
+// so Layer 1 server/router.go never hardcodes L3 plugin paths.
+func (h *Handler) PublicRoutes() []httpx.PublicRoute {
+	return []httpx.PublicRoute{
+		{Method: http.MethodPost, Path: "/api/v1/devstudio/compute-nodes/heartbeat", RequireNodeToken: true},
+	}
+}
 
 func (h *Handler) RegisterRaw(r chi.Router, mountStreaming httpx.StreamingMounter) {
 	appAssetTokens := newAppAssetTokenSigner()

@@ -130,6 +130,9 @@ func TestB3SecurityAndOverhaulEndpoints_PG17(t *testing.T) {
 	if err := storage.Migrate(ctx, pool); err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
+	if err := MigrateTestFoundationModules(ctx, pool); err != nil {
+		t.Fatalf("foundation migrate: %v", err)
+	}
 
 	dir := t.TempDir()
 	vault, err := crypto.NewVault(crypto.VaultConfig{DataDir: dir})

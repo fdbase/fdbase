@@ -12,8 +12,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-
-	"github.com/realchendahuang/fdbase/server/internal/platform/db"
 )
 
 var (
@@ -91,15 +89,10 @@ func ValidateSlug(slug string) error {
 type PostgresStore struct {
 	pool *pgxpool.Pool
 
-	extMu               sync.RWMutex
-	chunkIndex          db.ChunkIndexStore
-	chunkIndexSet       bool
-	tableRecordSearcher TableRecordSearcher
-	explicitHooksOnly   bool
-	nextHookID          uint64
-	spaceFileLookups    []spaceFileLookupEntry
-	spaceInUseGuards    []spaceInUseGuardEntry
-	spaceDeleteHooks    []spaceDeleteHookEntry
+	extMu            sync.RWMutex
+	nextHookID       uint64
+	spaceInUseGuards []spaceInUseGuardEntry
+	spaceDeleteHooks []spaceDeleteHookEntry
 
 	// Unexported test seams (nil in production -> executes against pool).
 	spaceExistsFn    func(ctx context.Context, spaceID, orgID string) (bool, error)
@@ -111,27 +104,6 @@ type PostgresStore struct {
 // NewPostgresStore wraps an initialized pgxpool.Pool.
 func NewPostgresStore(pool *pgxpool.Pool) *PostgresStore {
 	return &PostgresStore{pool: pool}
-}
-
-// SetChunkIndex attaches (or detaches when nil) an optional ChunkIndexStore backend for URI chunk lookups.
-func (s *PostgresStore) SetChunkIndex(store db.ChunkIndexStore) {
-	if s == nil {
-		return
-	}
-	s.extMu.Lock()
-	s.chunkIndex = store
-	s.chunkIndexSet = true
-	s.extMu.Unlock()
-}
-
-// SetTableRecordSearcher attaches an explicit table record search provider owned by core/tables.
-func (s *PostgresStore) SetTableRecordSearcher(fn TableRecordSearcher) {
-	if s == nil {
-		return
-	}
-	s.extMu.Lock()
-	s.tableRecordSearcher = fn
-	s.extMu.Unlock()
 }
 
 func (s *PostgresStore) BackendName() string { return "postgres" }

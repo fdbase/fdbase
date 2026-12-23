@@ -41,15 +41,7 @@ func TestModuleManifestAndNilPoolLifecycle(t *testing.T) {
 	}
 }
 
-func TestAutoResolveToggleControlsOpenChunkIndex(t *testing.T) {
-	orig := db.IsChunkIndexAutoResolveEnabled()
-	t.Cleanup(func() { db.SetChunkIndexAutoResolveEnabled(orig) })
-
-	db.SetChunkIndexAutoResolveEnabled(false)
-	if got := db.OpenChunkIndex(nil); got != nil {
-		t.Fatalf("expected nil store for nil pool, got %T", got)
-	}
-	db.SetChunkIndexAutoResolveEnabled(true)
+func TestNilPoolStoreAndPGVectorErrorClassifier(t *testing.T) {
 	// Store with nil pool gracefully returns empty results / no-op without panic.
 	s := NewStore(nil, nil)
 	if hits, err := s.Search(context.Background(), db.ChunkSearchQuery{AllowedSpaceIDs: []string{uuid.NewString()}, Query: "hello"}); err != nil || len(hits) != 0 {
@@ -89,6 +81,9 @@ func TestStorePG17FullLifecycleAndEventCleanup(t *testing.T) {
 
 	if err := storage.Migrate(ctx, pool); err != nil {
 		t.Fatalf("storage.Migrate: %v", err)
+	}
+	if err := Migrate(ctx, pool); err != nil {
+		t.Fatalf("ragpgvector.Migrate: %v", err)
 	}
 
 	orgID := uuid.NewString()

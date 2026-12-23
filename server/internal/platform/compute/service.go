@@ -527,6 +527,31 @@ func (s *Service) UpdateNodeCapabilities(ctx context.Context, slug string, in Up
 	return node, nil
 }
 
+// RevokeNodesByOwnerTx wipes node_token_hash and marks personal compute nodes offline inside an
+// existing PostgreSQL transaction (best-effort when compute_nodes has not yet been migrated).
+func RevokeNodesByOwnerTx(ctx context.Context, tx pgx.Tx, userID string, now time.Time) error {
+	if tx == nil {
+		return nil
+	}
+	userID = strings.TrimSpace(userID)
+	if _, err := uuid.Parse(userID); err != nil {
+		return fmt.Errorf("%w: invalid owner_user_id", ErrInvalidInput)
+	}
+	var cnTable *string
+	if err := tx.QueryRow(ctx, `SELECT to_regclass('compute_nodes')::text`).Scan(&cnTable); err != nil || cnTable == nil || *cnTable == "" {
+		return nil
+	}
+	_, err := tx.Exec(ctx, `
+		UPDATE compute_nodes
+		SET node_token_hash = NULL,
+		    status = 'offline',
+		    active_slots = 0,
+		    updated_at = $2
+		WHERE owner_user_id = $1::uuid
+	`, userID, now)
+	return err
+}
+
 // RevokeNodesByOwner wipes node_token_hash and marks all personal compute nodes owned by
 // userID as offline, returning the revoked node slugs so callers can disconnect active WS sessions.
 func (s *Service) RevokeNodesByOwner(ctx context.Context, orgID, userID string) ([]string, error) {

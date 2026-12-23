@@ -31,9 +31,88 @@ type Service struct {
 	bus   drivers.EventBus
 	nowFn func() time.Time
 
-	collectorsMu sync.RWMutex
-	collectors   map[string]db.DashboardMetricCollector
-	explicitOnly bool
+	collectorsMu      sync.RWMutex
+	collectors        map[string]db.DashboardMetricCollector
+	explicitOnly      bool
+	riskClassifiersMu sync.RWMutex
+	nextClassifierID  uint64
+	riskClassifiers   []riskClassifierEntry
+}
+
+type riskClassifierEntry struct {
+	id   uint64
+	name string
+	fn   RiskClassifier
+}
+
+// RegisterRiskClassifier attaches a pluggable Layer 3 RiskClassifier hook and returns
+// an idempotent unregister callback suitable for Cordis Scope.Defer LIFO disposal.
+func (s *Service) RegisterRiskClassifier(name string, fn RiskClassifier) func() {
+	if s == nil || fn == nil {
+		return func() {}
+	}
+	s.riskClassifiersMu.Lock()
+	s.nextClassifierID++
+	id := s.nextClassifierID
+	s.riskClassifiers = append(s.riskClassifiers, riskClassifierEntry{
+		id:   id,
+		name: strings.TrimSpace(name),
+		fn:   fn,
+	})
+	s.riskClassifiersMu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.riskClassifiersMu.Lock()
+			for i, e := range s.riskClassifiers {
+				if e.id == id {
+					s.riskClassifiers = append(s.riskClassifiers[:i], s.riskClassifiers[i+1:]...)
+					break
+				}
+			}
+			s.riskClassifiersMu.Unlock()
+		})
+	}
+}
+
+// ClassifyRisk evaluates risk for req using this service's registered RiskClassifier hooks.
+func (s *Service) ClassifyRisk(req ApprovalRequest) string {
+	if s == nil {
+		return ClassifyRisk(req)
+	}
+	s.riskClassifiersMu.RLock()
+	fns := make([]RiskClassifier, 0, len(s.riskClassifiers))
+	for _, e := range s.riskClassifiers {
+		if e.fn != nil {
+			fns = append(fns, e.fn)
+		}
+	}
+	s.riskClassifiersMu.RUnlock()
+	return ClassifyRiskWith(req, fns...)
+}
+
+// CountPending returns the number of pending approvals visible to the caller in orgID.
+func (s *Service) CountPending(ctx context.Context, orgID string, allowedSpaceIDs []string, isAdmin bool) (int64, error) {
+	if s == nil || s.pool == nil {
+		return 0, nil
+	}
+	var count int64
+	if isAdmin {
+		err := s.pool.QueryRow(ctx, `
+			SELECT COUNT(*) FROM approval_requests
+			WHERE org_id = $1::uuid AND status = 'pending'
+		`, orgID).Scan(&count)
+		return count, err
+	}
+	if len(allowedSpaceIDs) == 0 {
+		return 0, nil
+	}
+	err := s.pool.QueryRow(ctx, `
+		SELECT COUNT(*) FROM approval_requests
+		WHERE org_id = $1::uuid AND status = 'pending' AND space_id = ANY($2::uuid[])
+	`, orgID, allowedSpaceIDs).Scan(&count)
+	return count, err
 }
 
 // NewService constructs an approvals Service backed directly by a pgxpool.Pool
@@ -84,17 +163,11 @@ func (s *Service) collectModuleMetrics(ctx context.Context, scope db.MetricScope
 		return db.ModuleMetricSnapshot{}
 	}
 	s.collectorsMu.RLock()
-	explicitOnly := s.explicitOnly
 	list := make([]db.DashboardMetricCollector, 0, len(s.collectors))
-	explicitNames := make(map[string]struct{}, len(s.collectors))
-	for name, c := range s.collectors {
+	for _, c := range s.collectors {
 		list = append(list, c)
-		explicitNames[name] = struct{}{}
 	}
 	s.collectorsMu.RUnlock()
-	if !explicitOnly && s.pool != nil {
-		list = append(list, db.OpenDefaultMetricCollectors(s.pool, explicitNames)...)
-	}
 	var total db.ModuleMetricSnapshot
 	for _, c := range list {
 		if c == nil {
@@ -271,7 +344,7 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (ApprovalRequest, 
 	}
 
 	s.publishApprovalEvent(ctx, EventApprovalCreated, req)
-	enrichApprovalRequest(&req, s.now())
+	s.enrichApprovalRequest(&req, s.now())
 	return req, nil
 }
 
@@ -340,7 +413,7 @@ func (s *Service) Decide(ctx context.Context, id, actor, decision, note string) 
 	}
 
 	// Reject self-approval of high/critical-risk requests; rollback keeps the row pending for an independent reviewer.
-	if decision == DecisionApproved && req.RequestedBy != "" && strings.EqualFold(req.RequestedBy, actor) && IsHighRisk(ClassifyRisk(req)) {
+	if decision == DecisionApproved && req.RequestedBy != "" && strings.EqualFold(req.RequestedBy, actor) && IsHighRisk(s.ClassifyRisk(req)) {
 		return ApprovalRequest{}, ErrSelfApprovalForbidden
 	}
 
@@ -391,7 +464,7 @@ func (s *Service) Decide(ctx context.Context, id, actor, decision, note string) 
 	}
 
 	s.publishApprovalEvent(ctx, EventApprovalDecided, req)
-	enrichApprovalRequest(&req, s.now())
+	s.enrichApprovalRequest(&req, s.now())
 	return req, nil
 }
 
@@ -478,7 +551,7 @@ func (s *Service) Cancel(ctx context.Context, id, actor string) (ApprovalRequest
 	}
 
 	s.publishApprovalEvent(ctx, EventApprovalDecided, req)
-	enrichApprovalRequest(&req, s.now())
+	s.enrichApprovalRequest(&req, s.now())
 	return req, nil
 }
 
@@ -600,7 +673,7 @@ func (s *Service) Get(ctx context.Context, id string) (ApprovalRequest, error) {
 		}
 		return ApprovalRequest{}, fmt.Errorf("approvals: get approval_request: %w", err)
 	}
-	enrichApprovalRequest(&req, s.now())
+	s.enrichApprovalRequest(&req, s.now())
 	return req, nil
 }
 
@@ -785,7 +858,7 @@ func (s *Service) ListWithMeta(ctx context.Context, filter ListFilter) ([]Approv
 		); err != nil {
 			return nil, 0, ApprovalCounts{}, fmt.Errorf("approvals: scan approval_request: %w", err)
 		}
-		enrichApprovalRequest(&req, now)
+		s.enrichApprovalRequest(&req, now)
 		if riskFilter != "" && !matchesRiskFilter(req.RiskLevel, riskFilter) {
 			continue
 		}
@@ -888,11 +961,11 @@ func (s *Service) GetTimeline(ctx context.Context, orgID, approvalID string) ([]
 	return events, nil
 }
 
-func enrichApprovalRequest(req *ApprovalRequest, now time.Time) {
+func (s *Service) enrichApprovalRequest(req *ApprovalRequest, now time.Time) {
 	if req == nil {
 		return
 	}
-	req.RiskLevel = ClassifyRisk(*req)
+	req.RiskLevel = s.ClassifyRisk(*req)
 	if req.Title == "" && len(req.ContextSummary) > 0 {
 		var ctxMap map[string]any
 		if json.Unmarshal(req.ContextSummary, &ctxMap) == nil && ctxMap != nil {
@@ -1308,14 +1381,6 @@ func (s *Service) publishApprovalEvent(ctx context.Context, evtType string, req 
 		Time:       s.now(),
 		Data:       data,
 	})
-}
-
-func tableExistsInPG(ctx context.Context, pool *pgxpool.Pool, qualifiedName string) bool {
-	var reg *string
-	if err := pool.QueryRow(ctx, `SELECT to_regclass($1)::text`, qualifiedName).Scan(&reg); err != nil {
-		return false
-	}
-	return reg != nil && *reg != ""
 }
 
 func insertAuditLog(ctx context.Context, q queryExecer, entry AuditEntry) error {

@@ -12,12 +12,10 @@ import (
 
 	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
 	coreauth "github.com/realchendahuang/fdbase/server/internal/core/auth"
-	corechannels "github.com/realchendahuang/fdbase/server/internal/modules/channels"
 	extmanifest "github.com/realchendahuang/fdbase/server/internal/ext/manifest"
 	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
 	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
 	extwire "github.com/realchendahuang/fdbase/server/internal/ext/wire"
-	"github.com/realchendahuang/fdbase/server/internal/modules/devstudio"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
 
@@ -141,14 +139,32 @@ type ScaffoldExtensionManifestOutput struct {
 	}
 }
 
+// ChannelCatalogEntry is a Layer 1/2 projection of an active channel supplied by optional mod-channels.
+type ChannelCatalogEntry struct {
+	Slug         string
+	Enabled      bool
+	Connected    bool
+	ManifestJSON []byte
+}
+
+// DevStudioCatalogSnapshot summarizes optional mod-dev-studio Skills/MCP/Apps for the unified catalog.
+type DevStudioCatalogSnapshot struct {
+	SkillsCount   int
+	SkillsEnabled int
+	MCPCount      int
+	MCPEnabled    int
+	AppsCount     int
+	Items         []ExtensionCatalogItem
+}
+
 // Handler exposes Extension Registry, UI Manifest, Wire v2 WS Bus, Manifest Validation, and Unified Extension Catalog endpoints.
 type Handler struct {
 	Auth            *coreauth.Service
 	ExtRegistry     *registry.Registry
 	Container       *extruntime.Container
 	WireHub         *extwire.Hub
-	Channels        *corechannels.Service
-	DevStudio       *devstudio.Service
+	ListChannels    func(ctx context.Context, orgID string) ([]ChannelCatalogEntry, error)
+	ListDevStudio   func(ctx context.Context, orgID string) (DevStudioCatalogSnapshot, error)
 	Profile         string
 	HasPGVector     bool
 	RefineryEnabled bool
@@ -442,12 +458,11 @@ func (h *Handler) registerExtensionCatalogAndValidationRoutes(api huma.API) {
 			aggBySlug[cp.Manifest.Slug] = &chAgg{}
 		}
 
-		if h.Channels != nil && h.Channels.Store() != nil {
-			if chList, err := h.Channels.Store().List(ctx, orgID); err == nil {
-				hub := h.Channels.Hub()
+		if h.ListChannels != nil {
+			if chList, err := h.ListChannels(ctx, orgID); err == nil {
 				channelsConfigured = len(chList)
 				for _, ch := range chList {
-					connected := (hub != nil && hub.IsConnected(ch.Slug)) || (h.WireHub != nil && func() bool { _, ok := h.WireHub.GetPeer(ch.Slug); return ok }())
+					connected := ch.Connected || (h.WireHub != nil && func() bool { _, ok := h.WireHub.GetPeer(ch.Slug); return ok }())
 					if connected {
 						channelsConnected++
 					}
@@ -605,60 +620,18 @@ func (h *Handler) registerExtensionCatalogAndValidationRoutes(api huma.API) {
 			}
 		}
 
-		// 5. Live Skills / MCP / Apps summaries & catalog entries.
+		// 5. Live Skills / MCP / Apps summaries & catalog entries (contributed by optional mod-dev-studio).
 		skillsCount, skillsEnabled := 0, 0
 		mcpCount, mcpEnabled := 0, 0
 		appsCount := 0
-		if h.DevStudio != nil {
-			if skList, err := h.DevStudio.ListSkills(ctx, devstudio.ListSkillsFilter{OrgID: orgID, Limit: 200}); err == nil {
-				skillsCount = len(skList)
-				for _, sk := range skList {
-					if sk.Enabled {
-						skillsEnabled++
-					}
-					items = append(items, ExtensionCatalogItem{
-						Slug:         sk.Slug,
-						ID:           sk.ID,
-						Name:         firstNonEmptyExtString(sk.Name, sk.Slug),
-						NameZH:       firstNonEmptyExtString(sk.Name, sk.Slug),
-						Description:  sk.Description,
-						Version:      sk.Version,
-						Category:     "skill",
-						Tier:         "declarative",
-						Slots:        []string{"tool"},
-						Permissions:  []string{},
-						SecretFields: []string{},
-						Installed:    true,
-						Enabled:      sk.Enabled,
-					})
-				}
-			}
-			if mcpList, err := h.DevStudio.ListMCPServers(ctx, devstudio.ListMCPServersFilter{OrgID: orgID, Limit: 200}); err == nil {
-				mcpCount = len(mcpList)
-				for _, srv := range mcpList {
-					if srv.Enabled {
-						mcpEnabled++
-					}
-					items = append(items, ExtensionCatalogItem{
-						Slug:         srv.Slug,
-						ID:           srv.ID,
-						Name:         firstNonEmptyExtString(srv.Name, srv.Slug),
-						NameZH:       firstNonEmptyExtString(srv.Name, srv.Slug),
-						Description:  srv.EndpointURL,
-						Version:      "1.0.0",
-						Category:     "mcp",
-						Tier:         "sidecar",
-						Transport:    srv.Transport,
-						Slots:        []string{"tool"},
-						Permissions:  []string{},
-						SecretFields: []string{},
-						Installed:    true,
-						Enabled:      srv.Enabled,
-					})
-				}
-			}
-			if appList, err := h.DevStudio.ListApps(ctx, devstudio.ListAppsFilter{OrgID: orgID}); err == nil {
-				appsCount = len(appList)
+		if h.ListDevStudio != nil {
+			if snap, err := h.ListDevStudio(ctx, orgID); err == nil {
+				skillsCount = snap.SkillsCount
+				skillsEnabled = snap.SkillsEnabled
+				mcpCount = snap.MCPCount
+				mcpEnabled = snap.MCPEnabled
+				appsCount = snap.AppsCount
+				items = append(items, snap.Items...)
 			}
 		}
 

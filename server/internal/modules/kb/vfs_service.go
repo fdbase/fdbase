@@ -207,12 +207,8 @@ func (s *VFSService) resolveChunkIndex() db.ChunkIndexStore {
 	}
 	s.chunkMu.RLock()
 	ci := s.chunkIndex
-	set := s.chunkIndexSet
 	s.chunkMu.RUnlock()
-	if set {
-		return ci
-	}
-	return db.OpenChunkIndex(s.pool)
+	return ci
 }
 
 // DataDir returns the resolved FDBase data directory root.

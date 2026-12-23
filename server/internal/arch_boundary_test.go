@@ -101,10 +101,10 @@ func checkImportViolation(srcPkg, importPath string) string {
 		}
 	}
 
-	// Rule 2: internal/platform/* must NEVER import internal/core/*, internal/ext/*, internal/modules/*, internal/compose/*, internal/api/*, or internal/server/*.
+	// Rule 2: internal/platform/* must NEVER import internal/core/*, internal/ext/*, internal/modules/*, internal/compose/*, internal/api/*, internal/server/*, or internal/storage/*.
 	if srcPkg == "internal/platform" || strings.HasPrefix(srcPkg, "internal/platform/") {
 		if isInternalModuleImport {
-			for _, forbidden := range []string{"internal/core", "internal/ext", "internal/modules", "internal/compose", "internal/api", "internal/server"} {
+			for _, forbidden := range []string{"internal/core", "internal/ext", "internal/modules", "internal/compose", "internal/api", "internal/server", "internal/storage"} {
 				if relImport == forbidden || strings.HasPrefix(relImport, forbidden+"/") {
 					return fmt.Sprintf("internal/platform/* must not depend on %s/*", forbidden)
 				}
@@ -112,6 +112,20 @@ func checkImportViolation(srcPkg, importPath string) string {
 		}
 		if isHTTPFrameworkImport(importPath) {
 			return "internal/platform/* must not depend on huma/chi HTTP routing frameworks"
+		}
+	}
+
+	// Rule 2b: internal/storage must NEVER import internal/core/*, internal/ext/*, internal/modules/*, internal/compose/*, internal/api/*, internal/server/*, or huma/chi.
+	if srcPkg == "internal/storage" || strings.HasPrefix(srcPkg, "internal/storage/") {
+		if isInternalModuleImport {
+			for _, forbidden := range []string{"internal/core", "internal/ext", "internal/modules", "internal/compose", "internal/api", "internal/server"} {
+				if relImport == forbidden || strings.HasPrefix(relImport, forbidden+"/") {
+					return fmt.Sprintf("internal/storage must not depend on %s/*", forbidden)
+				}
+			}
+		}
+		if isHTTPFrameworkImport(importPath) {
+			return "internal/storage must not depend on huma/chi HTTP routing frameworks"
 		}
 	}
 
@@ -219,9 +233,25 @@ func checkImportViolation(srcPkg, importPath string) string {
 			return "Rule 8: internal/api/* must not depend on internal/server/*"
 		}
 	}
-	if srcPkg == "internal/api/httpx" || strings.HasPrefix(srcPkg, "internal/api/httpx/") {
-		if isInternalModuleImport && (relImport == "internal/modules" || strings.HasPrefix(relImport, "internal/modules/")) {
-			return "Rule 8: internal/api/httpx must not import internal/modules/*"
+	// Layer 1/2 core API packages must NEVER import Layer 3 internal/modules/* or internal/compose/*.
+	for _, coreAPIPkg := range []string{
+		"internal/api/httpx",
+		"internal/api/auth",
+		"internal/api/approvals",
+		"internal/api/ops",
+		"internal/api/spaces",
+		"internal/api/gateway",
+		"internal/api/extensions",
+		"internal/api/fabric",
+	} {
+		if srcPkg == coreAPIPkg || strings.HasPrefix(srcPkg, coreAPIPkg+"/") {
+			if isInternalModuleImport {
+				for _, forbidden := range []string{"internal/modules", "internal/compose"} {
+					if relImport == forbidden || strings.HasPrefix(relImport, forbidden+"/") {
+						return fmt.Sprintf("Rule 8: Layer 1/2 %s must not import %s/*", coreAPIPkg, forbidden)
+					}
+				}
+			}
 		}
 	}
 
@@ -346,6 +376,18 @@ func TestArchitectureBoundaryRulesCatchViolations(t *testing.T) {
 		{"Rule 8: api imports server", "internal/api/auth", modulePrefix + "internal/server"},
 		{"Rule 8: api/httpx imports modules", "internal/api/httpx", modulePrefix + "internal/modules/tables"},
 		{"Rule 8: api/httpx subpackage imports modules", "internal/api/httpx/sub", modulePrefix + "internal/modules/kb"},
+		{"Rule 8: api/auth imports modules", "internal/api/auth", modulePrefix + "internal/modules/kb"},
+		{"Rule 8: api/approvals imports modules", "internal/api/approvals", modulePrefix + "internal/modules/samples"},
+		{"Rule 8: api/ops imports compose", "internal/api/ops", modulePrefix + "internal/compose"},
+		{"Rule 8: api/ops imports modules", "internal/api/ops", modulePrefix + "internal/modules/conversations"},
+		{"Rule 8: api/spaces imports modules", "internal/api/spaces", modulePrefix + "internal/modules/kb"},
+		{"Rule 8: api/gateway imports modules", "internal/api/gateway", modulePrefix + "internal/modules/tables"},
+		{"Rule 8: api/extensions imports modules", "internal/api/extensions", modulePrefix + "internal/modules/devstudio"},
+		{"Rule 8: api/fabric imports modules", "internal/api/fabric", modulePrefix + "internal/modules/conversations"},
+		{"Rule 2: platform imports storage", "internal/platform/db", modulePrefix + "internal/storage"},
+		{"Rule 2b: storage imports modules", "internal/storage", modulePrefix + "internal/modules/kb"},
+		{"Rule 2b: storage imports core", "internal/storage", modulePrefix + "internal/core/auth"},
+		{"Rule 2b: storage imports compose", "internal/storage", modulePrefix + "internal/compose"},
 		{"Rule 9: ext/runtime imports core/auth", "internal/ext/runtime", modulePrefix + "internal/core/auth"},
 		{"Rule 9: ext/runtime imports core/ops", "internal/ext/runtime", modulePrefix + "internal/core/ops"},
 		{"Rule 9: ext/runtime imports modules", "internal/ext/runtime", modulePrefix + "internal/modules/gitkb"},

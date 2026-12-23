@@ -19,8 +19,8 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
 	coreops "github.com/realchendahuang/fdbase/server/internal/core/ops"
 	"github.com/realchendahuang/fdbase/server/internal/ext/bridge"
-	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
 	"github.com/realchendahuang/fdbase/server/internal/platform/compute"
+	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/internal/platform/ha"
 	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
@@ -57,9 +57,9 @@ type Handler struct {
 	Gateway         *gateway.Store
 	Audit           *coreops.AuditService
 	Compute         *compute.Service
-	RunnerRegistry  *conversations.RunnerRegistry
+	RunnerRegistry  drivers.RuntimeLister
 	ComputeNodeHub  *bridge.ComputeNodeWSHub
-	LocalModelProbe func(ctx context.Context) []conversations.RemoteLocalModel
+	LocalModelProbe func(ctx context.Context) []drivers.RemoteLocalModel
 	HA              *ha.ControlBus
 }
 
@@ -85,10 +85,10 @@ type ListRuntimesInput struct {
 
 type ListRuntimesOutput struct {
 	Body struct {
-		SpaceID     string                           `json:"space_id,omitempty"`
-		ModelPolicy string                           `json:"model_policy"`
-		Items       []conversations.RuntimeInfo      `json:"items"`
-		LocalModels []conversations.RemoteLocalModel `json:"local_models"`
+		SpaceID     string                     `json:"space_id,omitempty"`
+		ModelPolicy string                     `json:"model_policy"`
+		Items       []drivers.RuntimeInfo      `json:"items"`
+		LocalModels []drivers.RemoteLocalModel `json:"local_models"`
 	}
 }
 
@@ -154,7 +154,7 @@ func (h *Handler) isSystemUninitialized(ctx context.Context) bool {
 func (h *Handler) resolveSpaceModelPolicy(ctx context.Context, spaceID string) string {
 	spaceID = strings.TrimSpace(spaceID)
 	if spaceID == "" {
-		return conversations.SpaceModelPolicyAny
+		return drivers.SpaceModelPolicyAny
 	}
 	if h.Gateway != nil {
 		if orgID := httpx.CurrentOrgID(ctx); orgID != "" {
@@ -168,7 +168,7 @@ func (h *Handler) resolveSpaceModelPolicy(ctx context.Context, spaceID string) s
 			return strings.TrimSpace(policy)
 		}
 	}
-	return conversations.SpaceModelPolicyAny
+	return drivers.SpaceModelPolicyAny
 }
 
 func (h *Handler) RegisterHuma(api huma.API) {
@@ -188,7 +188,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		}
 
 		spaceID := ""
-		modelPolicy := conversations.SpaceModelPolicyAny
+		modelPolicy := drivers.SpaceModelPolicyAny
 
 		if authenticated {
 			var err error
@@ -204,23 +204,41 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			}
 		}
 
-		var runtimes []conversations.RuntimeInfo
+		var runtimes []drivers.RuntimeInfo
 		if h.RunnerRegistry != nil {
 			runtimes = h.RunnerRegistry.ListRuntimes(ctx, modelPolicy)
-		} else {
-			fallbackOpts := []conversations.RegistryOption{}
-			if authenticated && h.ComputeNodeHub != nil {
-				fallbackOpts = append(fallbackOpts, conversations.WithNodeBridge(h.ComputeNodeHub))
+		} else if authenticated && h.ComputeNodeHub != nil {
+			for _, node := range h.ComputeNodeHub.ListOnlineNodes() {
+				for _, ag := range node.InstalledAgents {
+					if !ag.Available {
+						continue
+					}
+					engine := "remote:" + node.Slug + ":" + ag.ID
+					runtimes = append(runtimes, drivers.RuntimeInfo{
+						Engine:         engine,
+						DisplayName:    ag.DisplayName,
+						Protocol:       ag.Protocol,
+						BillingMode:    drivers.BillingModeLocalFree,
+						Locality:       drivers.LocalityRemoteNode,
+						NodeSlug:       node.Slug,
+						NodeName:       node.Name,
+						Available:      ag.Available,
+						AuthReady:      ag.AuthReady,
+						Version:        ag.Version,
+						Binary:         ag.Binary,
+						AllowedInSpace: true,
+						LocalModels:    node.LocalModels,
+					})
+				}
 			}
-			runtimes = conversations.NewRunnerRegistry(fallbackOpts...).ListRuntimes(ctx, modelPolicy)
 		}
 
 		if !authenticated {
 			// Uninitialized setup mode: return only safe host-local read-only probes & built-in pi,
 			// never exposing remote compute nodes or organization metadata.
-			safe := make([]conversations.RuntimeInfo, 0, len(runtimes))
+			safe := make([]drivers.RuntimeInfo, 0, len(runtimes))
 			for _, rt := range runtimes {
-				if rt.Locality == conversations.LocalityRemoteNode || rt.NodeSlug != "" {
+				if rt.Locality == drivers.LocalityRemoteNode || rt.NodeSlug != "" {
 					continue
 				}
 				safe = append(safe, rt)
@@ -229,9 +247,9 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		} else if h.Auth != nil {
 			if h.Compute == nil {
 				// Fail closed: without compute node ACL storage, never expose remote nodes.
-				safe := make([]conversations.RuntimeInfo, 0, len(runtimes))
+				safe := make([]drivers.RuntimeInfo, 0, len(runtimes))
 				for _, rt := range runtimes {
-					if rt.Locality == conversations.LocalityRemoteNode || rt.NodeSlug != "" {
+					if rt.Locality == drivers.LocalityRemoteNode || rt.NodeSlug != "" {
 						continue
 					}
 					safe = append(safe, rt)
@@ -256,9 +274,9 @@ func (h *Handler) RegisterHuma(api huma.API) {
 				for _, n := range visibleNodes {
 					allowedSlugs[strings.ToLower(strings.TrimSpace(n.Slug))] = struct{}{}
 				}
-				filtered := make([]conversations.RuntimeInfo, 0, len(runtimes))
+				filtered := make([]drivers.RuntimeInfo, 0, len(runtimes))
 				for _, rt := range runtimes {
-					if rt.Locality == conversations.LocalityRemoteNode || rt.NodeSlug != "" {
+					if rt.Locality == drivers.LocalityRemoteNode || rt.NodeSlug != "" {
 						if _, ok := allowedSlugs[strings.ToLower(strings.TrimSpace(rt.NodeSlug))]; !ok {
 							continue
 						}
@@ -270,17 +288,17 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		}
 
 		if runtimes == nil {
-			runtimes = []conversations.RuntimeInfo{}
+			runtimes = []drivers.RuntimeInfo{}
 		}
 
-		var localModels []conversations.RemoteLocalModel
+		var localModels []drivers.RemoteLocalModel
 		if h.LocalModelProbe != nil {
 			localModels = h.LocalModelProbe(ctx)
 		} else {
 			localModels = probeHostLocalModels(ctx, netsec.ParseListenPort(h.Port))
 		}
 		if localModels == nil {
-			localModels = []conversations.RemoteLocalModel{}
+			localModels = []drivers.RemoteLocalModel{}
 		}
 
 		out := &ListRuntimesOutput{}
@@ -556,7 +574,7 @@ func (h *Handler) handleInternalNodeDispatch(w http.ResponseWriter, r *http.Requ
 	if !h.verifyInternalClusterPeer(w, r) {
 		return
 	}
-	var req conversations.RemoteDispatchRequest
+	var req drivers.RemoteDispatchRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, ha.MaxSignedBodyBytes)).Decode(&req); err != nil || strings.TrimSpace(req.NodeSlug) == "" {
 		http.Error(w, "invalid dispatch request", http.StatusBadRequest)
 		return
@@ -586,10 +604,10 @@ func (h *Handler) handleInternalNodeDispatch(w http.ResponseWriter, r *http.Requ
 	res, err := h.ComputeNodeHub.DispatchRun(
 		r.Context(),
 		req,
-		func(ev conversations.RunEvent) {
+		func(ev drivers.RunEvent) {
 			writeFrame(map[string]any{"type": "event", "event": ev})
 		},
-		conversations.HITLApprovalFromContext(r.Context()),
+		drivers.HITLApprovalFromContext(r.Context()),
 	)
 	if err != nil {
 		writeFrame(map[string]any{"type": "error", "error": err.Error()})
@@ -688,11 +706,11 @@ const hostLocalModelProbeTimeout = 400 * time.Millisecond
 // probeHostLocalModels concurrently probes canonical loopback local model servers
 // (Ollama, LM Studio, vLLM, MLX) with a tight timeout while skipping fdbased's own
 // listen port to avoid self-loop probes.
-func probeHostLocalModels(ctx context.Context, selfListenPort int) []conversations.RemoteLocalModel {
+func probeHostLocalModels(ctx context.Context, selfListenPort int) []drivers.RemoteLocalModel {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	results := make([]conversations.RemoteLocalModel, len(defaultHostLocalModelTargets))
+	results := make([]drivers.RemoteLocalModel, len(defaultHostLocalModelTargets))
 	client := &http.Client{
 		Timeout: hostLocalModelProbeTimeout,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
@@ -702,7 +720,7 @@ func probeHostLocalModels(ctx context.Context, selfListenPort int) []conversatio
 
 	var wg sync.WaitGroup
 	for i, target := range defaultHostLocalModelTargets {
-		results[i] = conversations.RemoteLocalModel{
+		results[i] = drivers.RemoteLocalModel{
 			Engine:   target.engine,
 			BaseURL:  target.baseURL,
 			ProbeURL: target.probeURL,

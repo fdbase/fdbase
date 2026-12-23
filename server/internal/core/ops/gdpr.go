@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -172,11 +173,65 @@ type DSAREraseCertificate struct {
 	Counts         DSAREraseCounts `json:"counts"`
 }
 
+// DSARSubjectHook lets optional Layer 3 modules (such as conversations) contribute
+// subject records to GDPR DSAR exports and execute atomic erasure steps inside the
+// same PostgreSQL transaction without Layer 1 core/ops touching Layer 3 tables.
+type DSARSubjectHook interface {
+	ExportSubject(ctx context.Context, orgID, userID string, dst *DSARExport) error
+	EraseSubjectTx(ctx context.Context, tx pgx.Tx, orgID, userID string, now time.Time, counts *DSAREraseCounts) error
+}
+
+type dsarHookEntry struct {
+	id   uint64
+	name string
+	hook DSARSubjectHook
+}
+
 // GDPRService implements GDPR/CCPA DSAR data portability export and atomic Right to Erasure.
 type GDPRService struct {
-	pool *pgxpool.Pool
-	bus  drivers.EventBus
-	now  func() time.Time
+	pool       *pgxpool.Pool
+	bus        drivers.EventBus
+	now        func() time.Time
+	hooksMu    sync.RWMutex
+	nextHookID uint64
+	hooks      []dsarHookEntry
+}
+
+// RegisterDSARHook registers an optional Layer 3 DSAR hook scoped to this GDPRService instance
+// and returns an idempotent unregister callback suitable for Cordis Scope.Defer LIFO teardown.
+func (s *GDPRService) RegisterDSARHook(name string, hook DSARSubjectHook) func() {
+	if s == nil || hook == nil {
+		return func() {}
+	}
+	s.hooksMu.Lock()
+	s.nextHookID++
+	id := s.nextHookID
+	s.hooks = append(s.hooks, dsarHookEntry{id: id, name: strings.TrimSpace(name), hook: hook})
+	s.hooksMu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.hooksMu.Lock()
+			for i, e := range s.hooks {
+				if e.id == id {
+					s.hooks = append(s.hooks[:i], s.hooks[i+1:]...)
+					break
+				}
+			}
+			s.hooksMu.Unlock()
+		})
+	}
+}
+
+func (s *GDPRService) activeHooks() []dsarHookEntry {
+	if s == nil {
+		return nil
+	}
+	s.hooksMu.RLock()
+	out := append([]dsarHookEntry(nil), s.hooks...)
+	s.hooksMu.RUnlock()
+	return out
 }
 
 // NewGDPRService initializes a GDPRService backed by pool and an optional EventBus
@@ -325,67 +380,17 @@ func (s *GDPRService) ExportSubject(ctx context.Context, orgID, userID string) (
 		return nil, err
 	}
 
-	// Conversations owned or participated in
-	convRows, err := s.pool.Query(ctx, `
-		SELECT DISTINCT c.id::text, c.space_id::text, COALESCE(sp.slug, ''), c.slug, c.title,
-		       c.kind, c.status, c.origin, c.source_driver, c.last_seq, c.created_at, c.updated_at
-		FROM conversations c
-		LEFT JOIN spaces sp ON sp.id = c.space_id
-		LEFT JOIN conversation_participants cp ON cp.conversation_id = c.id
-		WHERE c.org_id = $1::uuid
-		  AND (
-		      c.owner_id = $2::uuid
-		      OR (cp.subject_type = 'user' AND cp.subject_id = $2::uuid)
-		  )
-		ORDER BY c.created_at DESC
-	`, orgID, userID)
-	if err != nil {
-		return nil, fmt.Errorf("ops: export conversations: %w", err)
-	}
-	defer convRows.Close()
-	for convRows.Next() {
-		var item DSARConversation
-		if err := convRows.Scan(
-			&item.ID, &item.SpaceID, &item.SpaceSlug, &item.Slug, &item.Title,
-			&item.Kind, &item.Status, &item.Origin, &item.SourceDriver,
-			&item.LastSeq, &item.CreatedAt, &item.UpdatedAt,
-		); err != nil {
-			return nil, fmt.Errorf("ops: scan conversation: %w", err)
+	// Optional Layer 3 subject data hooks (e.g. conversations & messages when mounted via Cordis).
+	for _, entry := range s.activeHooks() {
+		if entry.hook == nil {
+			continue
 		}
-		export.Conversations = append(export.Conversations, item)
-	}
-	if err := convRows.Err(); err != nil {
-		return nil, err
-	}
-
-	// Messages authored by subject
-	msgRows, err := s.pool.Query(ctx, `
-		SELECT m.id, m.conversation_id::text, m.seq, m.direction, m.sender_type,
-		       m.message_kind, m.content_md, m.status, m.sent_at, m.redacted_at
-		FROM conversation_messages m
-		JOIN conversations c ON c.id = m.conversation_id
-		JOIN conversation_participants cp ON cp.id = m.sender_participant_id
-		WHERE c.org_id = $1::uuid
-		  AND cp.subject_type = 'user'
-		  AND cp.subject_id = $2::uuid
-		ORDER BY m.sent_at ASC, m.seq ASC
-	`, orgID, userID)
-	if err != nil {
-		return nil, fmt.Errorf("ops: export messages: %w", err)
-	}
-	defer msgRows.Close()
-	for msgRows.Next() {
-		var item DSARMessage
-		if err := msgRows.Scan(
-			&item.ID, &item.ConversationID, &item.Seq, &item.Direction, &item.SenderType,
-			&item.MessageKind, &item.ContentMD, &item.Status, &item.SentAt, &item.RedactedAt,
-		); err != nil {
-			return nil, fmt.Errorf("ops: scan message: %w", err)
+		if err := entry.hook.ExportSubject(ctx, orgID, userID, export); err != nil {
+			if entry.name != "" {
+				return nil, fmt.Errorf("ops: export dsar hook %q: %w", entry.name, err)
+			}
+			return nil, fmt.Errorf("ops: export dsar hook: %w", err)
 		}
-		export.Messages = append(export.Messages, item)
-	}
-	if err := msgRows.Err(); err != nil {
-		return nil, err
 	}
 
 	// Approval requests associated with subject
@@ -541,36 +546,18 @@ func (s *GDPRService) EraseSubject(ctx context.Context, orgID, actorID, targetUs
 	}
 	counts.IdentitiesDeleted = idTag.RowsAffected()
 
-	// 5. Redact all conversation messages authored by targetUserID.
-	msgTag, err := tx.Exec(ctx, `
-		UPDATE conversation_messages m
-		SET content_md = $2,
-		    content_json = NULL,
-		    search_tokens = ''::tsvector,
-		    status = 'redacted',
-		    redacted_at = $3
-		FROM conversation_participants cp
-		WHERE m.sender_participant_id = cp.id
-		  AND cp.subject_type = 'user'
-		  AND cp.subject_id = $1::uuid
-		  AND (m.status <> 'redacted' OR m.content_md <> $2)
-	`, targetUserID, DSARRedactedMessageText, now)
-	if err != nil {
-		return nil, fmt.Errorf("ops: redact conversation messages: %w", err)
-	}
-	counts.MessagesRedacted = msgTag.RowsAffected()
-
-	// Anonymize participant display PII on joined conversations.
-	if _, err := tx.Exec(ctx, `
-		UPDATE conversation_participants
-		SET display_name = $2,
-		    external_handle = NULL,
-		    avatar_ref = NULL,
-		    meta = '{}'::jsonb
-		WHERE subject_type = 'user'
-		  AND subject_id = $1::uuid
-	`, targetUserID, DSARErasedDisplayName); err != nil {
-		return nil, fmt.Errorf("ops: anonymize conversation participants: %w", err)
+	// 5. Execute registered Layer 3 DSAR erasure hooks atomically inside the same tx
+	//    (e.g. redacting conversation_messages and anonymizing conversation_participants when mounted).
+	for _, entry := range s.activeHooks() {
+		if entry.hook == nil {
+			continue
+		}
+		if err := entry.hook.EraseSubjectTx(ctx, tx, orgID, targetUserID, now, &counts); err != nil {
+			if entry.name != "" {
+				return nil, fmt.Errorf("ops: erase dsar hook %q: %w", entry.name, err)
+			}
+			return nil, fmt.Errorf("ops: erase dsar hook: %w", err)
+		}
 	}
 
 	// 6. Anonymize users row and bump auth_version.

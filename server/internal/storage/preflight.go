@@ -79,8 +79,12 @@ type MigrateCheckOptions struct {
 	KnownModuleMigrations map[string][]string
 	// BlockingQueryThresholdSeconds overrides the default 30s long-running query threshold.
 	BlockingQueryThresholdSeconds int
+	// CheckPGVector explicitly opts in to probing and reporting the optional `vector` (pgvector)
+	// extension (e.g. when `ext-rag-pgvector` is enabled). Defaults to false so pure standard
+	// PostgreSQL 17 bare-kernel deployments emit zero noisy pgvector warnings.
+	CheckPGVector bool
 	// RequirePGVector promotes missing pgvector from a non-blocking warning to a hard preflight error.
-	// Defaults to false so pure standard PostgreSQL 17 passes preflight without pgvector.
+	// Implies CheckPGVector. Defaults to false so pure standard PostgreSQL 17 passes preflight without pgvector.
 	RequirePGVector bool
 }
 
@@ -348,21 +352,24 @@ func MigrateCheck(ctx context.Context, directPool *pgxpool.Pool, opts ...Migrate
 		addPass("ddl_privilege", fmt.Sprintf("role %q holds CREATE privilege on schema public", report.CurrentUser))
 	}
 
-	// 3. Probe optional pgvector (`vector`) capability (non-fatal on pure standard PG17 unless RequirePGVector is set).
-	caps := DetectCapabilities(ctx, directPool)
-	report.Capabilities = caps
-	report.VectorExtensionInstalled = caps.PGVector
-	report.VectorExtensionVersion = caps.PGVectorVersion
-	report.VectorExtensionAvailable = caps.PGVectorAvailable
-	switch {
-	case caps.PGVector:
-		addPass("vector_extension", fmt.Sprintf("optional pgvector extension installed (v%s)", caps.PGVectorVersion))
-	case caps.PGVectorAvailable:
-		addWarn("vector_extension", "optional pgvector extension 'vector' is available on server but not yet installed in this database (will be created during initial migration if permitted)")
-	case opt.RequirePGVector:
-		addFail("vector_extension", "required PostgreSQL extension 'vector' (pgvector) is neither installed nor available on the server")
-	default:
-		addWarn("vector_extension", "optional PostgreSQL extension 'vector' (pgvector) is not installed; core PG17 FTS and native knowledge tools remain active while semantic vector search is disabled")
+	// 3. Probe optional pgvector (`vector`) capability ONLY when explicitly opted in via
+	// CheckPGVector or RequirePGVector (pure PG17 bare-kernel deployments emit 0 pgvector warnings).
+	if opt.CheckPGVector || opt.RequirePGVector {
+		caps := DetectCapabilities(ctx, directPool)
+		report.Capabilities = caps
+		report.VectorExtensionInstalled = caps.PGVector
+		report.VectorExtensionVersion = caps.PGVectorVersion
+		report.VectorExtensionAvailable = caps.PGVectorAvailable
+		switch {
+		case caps.PGVector:
+			addPass("vector_extension", fmt.Sprintf("optional pgvector extension installed (v%s)", caps.PGVectorVersion))
+		case caps.PGVectorAvailable:
+			addWarn("vector_extension", "optional pgvector extension 'vector' is available on server but not yet installed in this database (will be created when ext-rag-pgvector migrates if permitted)")
+		case opt.RequirePGVector:
+			addFail("vector_extension", "required PostgreSQL extension 'vector' (pgvector) is neither installed nor available on the server")
+		default:
+			addWarn("vector_extension", "optional PostgreSQL extension 'vector' (pgvector) is not installed; core PG17 FTS and native knowledge tools remain active while semantic vector search is disabled")
+		}
 	}
 
 	// 4. Inspect pg_stat_activity for long-running / blocking queries (> 30s).

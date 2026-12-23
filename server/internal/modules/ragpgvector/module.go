@@ -11,7 +11,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/internal/platform/memory"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
@@ -28,15 +27,6 @@ var (
 	_ extsdk.Extension    = (*Module)(nil)
 	_ extsdk.EventHandler = (*Module)(nil)
 )
-
-func init() {
-	// Register the default PG17/pgvector ChunkIndexStore driver when this optional plugin is
-	// linked into a binary (just like database/sql drivers). Hosts running in `minimal` profile
-	// or with `rag-pgvector` disabled call db.SetChunkIndexAutoResolveEnabled(false) on boot.
-	db.RegisterChunkIndexDriver(func(pool *pgxpool.Pool) db.ChunkIndexStore {
-		return NewStore(pool, nil)
-	})
-}
 
 // Config configures the optional ext-rag-pgvector first-party module.
 type Config struct {
@@ -123,7 +113,7 @@ func (m *Module) Init(ctx context.Context, _ map[string]any) error {
 	return nil
 }
 
-// Start activates event-driven index maintenance and binds this module's Store as the active driver.
+// Start activates event-driven index maintenance cleanly (ChunkIndexStore is injected via Cordis CapChunkIndex).
 func (m *Module) Start(_ context.Context) error {
 	if m == nil {
 		return nil
@@ -133,14 +123,6 @@ func (m *Module) Start(_ context.Context) error {
 	if m.started {
 		return nil
 	}
-	store := m.store
-	db.RegisterChunkIndexDriver(func(pool *pgxpool.Pool) db.ChunkIndexStore {
-		if store != nil && (pool == nil || pool == store.pool) {
-			return store
-		}
-		return NewStore(pool, m.admission)
-	})
-	db.SetChunkIndexAutoResolveEnabled(true)
 
 	if m.bus != nil {
 		patterns := []string{extsdk.EventSpaceDeleted, "vfs.file.deleted", "vfs.entry.moved"}

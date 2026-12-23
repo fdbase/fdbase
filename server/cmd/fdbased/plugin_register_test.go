@@ -116,13 +116,13 @@ func TestResolveEnabledBuiltinModules_ProfilesAndPatch(t *testing.T) {
 		t.Fatalf("unexpected workspace modules: %+v", wsMods)
 	}
 
-	// enterprise -> all 8 builtin modules
+	// enterprise -> all 13 builtin L3 modules (5 extracted foundation + 8 vertical bricks)
 	entMods, err := resolveEnabledBuiltinModules(config.Config{Profile: config.ProfileEnterprise})
 	if err != nil {
 		t.Fatalf("enterprise profile: %v", err)
 	}
-	if len(entMods) != 8 {
-		t.Fatalf("enterprise profile expected 8 modules, got %d (%+v)", len(entMods), entMods)
+	if len(entMods) != 13 {
+		t.Fatalf("enterprise profile expected 13 modules, got %d (%+v)", len(entMods), entMods)
 	}
 
 	// patch file overlay: minimal + enable ext-git
@@ -199,8 +199,13 @@ func TestControlPlaneRouter_MinimalProfileReturns404ForDisabledModules(t *testin
 		t.Fatalf("expected 200 on /api/v1/health, got %d", hRec.Code)
 	}
 
-	// Disabled module routes are genuinely NOT mounted and return 404.
+	// Disabled module routes (including extracted L3 foundation bricks) are genuinely NOT mounted and return 404.
 	disabledPaths := []string{
+		"/api/v1/tables",
+		"/api/v1/conversations",
+		"/api/v1/channels",
+		"/api/v1/samples",
+		"/api/v1/spaces/org-all/files",
 		"/api/v1/spaces/org-all/meetings",
 		"/api/v1/spaces/org-all/projects",
 		"/api/v1/spaces/org-all/workflows",
@@ -217,6 +222,22 @@ func TestControlPlaneRouter_MinimalProfileReturns404ForDisabledModules(t *testin
 		if rec.Code != http.StatusNotFound {
 			t.Fatalf("minimal profile: expected 404 for disabled route %s, got %d (%s)", p, rec.Code, rec.Body.String())
 		}
+	}
+
+	// /api/v1/system/info must expose ONLY core primitives (0 L3 modules in minimal mode).
+	infoRec := httptest.NewRecorder()
+	router.ServeHTTP(infoRec, httptest.NewRequest(http.MethodGet, "/api/v1/system/info", nil))
+	if infoRec.Code != http.StatusOK {
+		t.Fatalf("system/info status=%d (%s)", infoRec.Code, infoRec.Body.String())
+	}
+	var sysInfo struct {
+		Modules []string `json:"modules"`
+	}
+	if err := json.Unmarshal(infoRec.Body.Bytes(), &sysInfo); err != nil {
+		t.Fatalf("decode system/info: %v", err)
+	}
+	if len(sysInfo.Modules) != 6 {
+		t.Fatalf("minimal profile /api/v1/system/info expected only 6 core modules, got %v", sysInfo.Modules)
 	}
 
 	// ui-manifest hides all disabled modules.
@@ -461,19 +482,29 @@ func TestBuiltinModules_RegisterAndLIFODisposeStorageSpaceHooks(t *testing.T) {
 	convSvc := conversations.NewService(conversations.NewPGStore(nil), conversations.NewHub(0), nil, nil)
 	tblStore := tables.NewStore(nil)
 
+	// Bare core activation registers ZERO Layer 3 storage space hooks.
 	activateCoreCapabilities(&builtinBootstrapState{
-		store:       pgStore,
-		container:   c,
-		kbVFS:       vfsSvc,
-		convSvc:     convSvc,
-		tablesStore: tblStore,
+		store:     pgStore,
+		container: c,
 	})
-
-	if !pgStore.HasSpaceFileLookup() {
-		t.Fatalf("expected core activation to register KB SpaceFileLookup hook")
+	if guards := pgStore.RegisteredSpaceInUseGuards(); len(guards) != 0 {
+		t.Fatalf("bare core activation expected 0 SpaceInUseGuards, got %v", guards)
 	}
+	if hooks := pgStore.RegisteredSpaceDeleteHooks(); len(hooks) != 0 {
+		t.Fatalf("bare core activation expected 0 SpaceDeleteHooks, got %v", hooks)
+	}
+
+	// Register L3 foundation module hooks inside their own Cordis plugin scopes.
+	kbScope := c.RootScope().Fork("plugin:"+kb.ModuleSlug, extsdk.ScopeLevelHost)
+	registerSpaceInUseGuardInScope(kbScope, pgStore, "kb", vfsSvc.HasSpaceFiles)
+	convScope := c.RootScope().Fork("plugin:"+conversations.ModuleSlug, extsdk.ScopeLevelHost)
+	registerSpaceInUseGuardInScope(convScope, pgStore, "conversations", convSvc.HasSpaceConversations)
+	tblScope := c.RootScope().Fork("plugin:"+tables.ModuleSlug, extsdk.ScopeLevelHost)
+	registerSpaceInUseGuardInScope(tblScope, pgStore, "tables", tblStore.HasSpaceTables)
+	registerSpaceDeleteHookInScope(tblScope, pgStore, "tables", tblStore.OnSpaceDelete)
+
 	if guards := pgStore.RegisteredSpaceInUseGuards(); len(guards) != 3 {
-		t.Fatalf("expected 3 core SpaceInUseGuards (kb, conversations, tables), got %v", guards)
+		t.Fatalf("expected 3 foundation SpaceInUseGuards (kb, conversations, tables), got %v", guards)
 	}
 	if hooks := pgStore.RegisteredSpaceDeleteHooks(); len(hooks) != 1 || hooks[0] != "tables" {
 		t.Fatalf("expected [tables] SpaceDeleteHook, got %v", hooks)
@@ -499,9 +530,6 @@ func TestBuiltinModules_RegisterAndLIFODisposeStorageSpaceHooks(t *testing.T) {
 	// Full Cordis Shutdown disposes all remaining scopes (including coreScope) back to bare-kernel 0 hooks.
 	if err := c.Shutdown(ctx); err != nil {
 		t.Fatalf("Container.Shutdown: %v", err)
-	}
-	if pgStore.HasSpaceFileLookup() {
-		t.Fatalf("expected 0 SpaceFileLookup hooks after Container.Shutdown")
 	}
 	if guards := pgStore.RegisteredSpaceInUseGuards(); len(guards) != 0 {
 		t.Fatalf("expected 0 SpaceInUseGuards after Container.Shutdown, got %v", guards)

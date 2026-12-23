@@ -121,6 +121,79 @@ type RemoteDispatchRequest struct {
 	Timeout        time.Duration     `json:"timeout,omitempty"`
 }
 
+// Execution locality and space model policy constants shared across Layer 1/2 fabric & runners.
+const (
+	LocalityServerProcess   = "server_process"
+	LocalityServerContainer = "server_container"
+	LocalityDesktopLocal    = "desktop_local"
+	LocalityRemoteNode      = "remote_node"
+
+	BillingModeBYOK      = "byok_api"
+	BillingModeBYOS      = "byos_subscription"
+	BillingModeLocalFree = "local_free"
+
+	SpaceModelPolicyAny       = "any"
+	SpaceModelPolicyLocalOnly = "local_only"
+)
+
+// RunnerCapabilities describes what an AgentRunner implementation supports so the
+// control plane and Web OS can negotiate features and enforce data-residency policies.
+type RunnerCapabilities struct {
+	Engine            string   `json:"engine"` // "pi" | "acp:opencode" | "acp:codex" | "acp:dsh" | ...
+	DisplayName       string   `json:"display_name"`
+	Protocol          string   `json:"protocol"`     // "pi-rpc" | "acp-stdio" | "acp-http" | "remote-ws" | "gateway-native"
+	BillingMode       string   `json:"billing_mode"` // "byok_api" | "byos_subscription" | "local_free"
+	SupportsStreaming bool     `json:"supports_streaming"`
+	SupportsSteer     bool     `json:"supports_steer"`
+	SupportsFork      bool     `json:"supports_fork"`
+	SupportsHITL      bool     `json:"supports_hitl"`
+	SupportsLocalOnly bool     `json:"supports_local_only"` // true only if context never leaves local/private boundary
+	Locality          string   `json:"locality"`            // "server_process" | "server_container" | "desktop_local" | "remote_node"
+	Tools             []string `json:"tools,omitempty"`
+}
+
+// RuntimeInfo is the unified runtime view returned by GET /api/v1/runtimes, aggregating
+// built-in server runners, discovered local CLI agents, and online remote compute nodes.
+type RuntimeInfo struct {
+	Engine         string             `json:"engine"`
+	DisplayName    string             `json:"display_name"`
+	Protocol       string             `json:"protocol"`
+	BillingMode    string             `json:"billing_mode"`
+	Locality       string             `json:"locality"`
+	NodeSlug       string             `json:"node_slug,omitempty"`
+	NodeName       string             `json:"node_name,omitempty"`
+	Available      bool               `json:"available"`
+	AuthReady      bool               `json:"auth_ready"`
+	Version        string             `json:"version,omitempty"`
+	Binary         string             `json:"binary,omitempty"`
+	Error          string             `json:"error,omitempty"`
+	AllowedInSpace bool               `json:"allowed_in_space"`
+	BlockedReason  string             `json:"blocked_reason,omitempty"`
+	Capabilities   RunnerCapabilities `json:"capabilities"`
+	LocalModels    []RemoteLocalModel `json:"local_models,omitempty"`
+}
+
+// RuntimeLister exposes live available runtimes for Layer 1/2 api/fabric without importing modules/conversations.
+type RuntimeLister interface {
+	ListRuntimes(ctx context.Context, modelPolicy string) []RuntimeInfo
+}
+
+type hitlApprovalCtxKey struct{}
+
+// WithHITLApproval attaches a HITLApprovalFunc callback to ctx.
+func WithHITLApproval(ctx context.Context, fn HITLApprovalFunc) context.Context {
+	return context.WithValue(ctx, hitlApprovalCtxKey{}, fn)
+}
+
+// HITLApprovalFromContext reads a HITLApprovalFunc attached to ctx, if any.
+func HITLApprovalFromContext(ctx context.Context) HITLApprovalFunc {
+	if ctx == nil {
+		return nil
+	}
+	fn, _ := ctx.Value(hitlApprovalCtxKey{}).(HITLApprovalFunc)
+	return fn
+}
+
 // NodeDispatchBridge decouples agent harness modules from ext/bridge (ComputeNodeWSHub)
 // while keeping the dependency graph strictly unidirectional.
 type NodeDispatchBridge interface {

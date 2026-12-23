@@ -181,6 +181,9 @@ func setupM9TestEnv(t *testing.T, customRunner func(srvURL string, runTokens *ga
 	if err := storage.Migrate(ctx, directPool); err != nil {
 		t.Fatalf("migrate temp db: %v", err)
 	}
+	if err := server.MigrateTestFoundationModules(ctx, directPool); err != nil {
+		t.Fatalf("foundation migrate: %v", err)
+	}
 	if err := storage.EnsureMonthlyPartitions(ctx, directPool, time.Now().UTC()); err != nil {
 		t.Fatalf("ensure monthly partitions: %v", err)
 	}

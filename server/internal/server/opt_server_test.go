@@ -122,6 +122,9 @@ func TestOptServerFullStackSecurityReliabilityAndPerf_PG17(t *testing.T) {
 	if err := storage.Migrate(ctx, pool); err != nil {
 		t.Fatalf("storage.Migrate: %v", err)
 	}
+	if err := MigrateTestFoundationModules(ctx, pool); err != nil {
+		t.Fatalf("foundation migrate: %v", err)
+	}
 	if err := storage.EnsureMonthlyPartitions(ctx, pool, time.Now().UTC()); err != nil {
 		t.Fatalf("EnsureMonthlyPartitions: %v", err)
 	}

@@ -112,6 +112,10 @@ func setupHATwoNodeCluster(t *testing.T, runnerA, runnerB conversations.Runner) 
 		migPool.Close()
 		t.Fatalf("migrate temp db: %v", err)
 	}
+	if err := server.MigrateTestFoundationModules(ctx, migPool); err != nil {
+		migPool.Close()
+		t.Fatalf("migrate foundation modules: %v", err)
+	}
 	migPool.Close()
 
 	sharedDir := t.TempDir()

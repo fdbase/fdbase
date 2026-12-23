@@ -149,12 +149,8 @@ func (s *Service) resolveChunkIndex() db.ChunkIndexStore {
 	}
 	s.mu.RLock()
 	ci := s.chunkIndex
-	set := s.chunkIndexSet
 	s.mu.RUnlock()
-	if set {
-		return ci
-	}
-	return db.OpenChunkIndex(s.pool)
+	return ci
 }
 
 // ResolveASR returns the active ASRClient and diagnostic ASRStatus for orgID.

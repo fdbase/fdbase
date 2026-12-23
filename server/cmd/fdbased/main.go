@@ -202,8 +202,26 @@ func main() {
 	store, dbMgr, cleanupDB := initStore(ctx, cfg)
 	defer cleanupDB()
 
-	// Startup Schema Version Guard + serialized global-lock migrations (core + auth/jobs + all 8 modules).
-	if err := runAllMigrationsLocked(ctx, dbMgr.Direct()); err != nil {
+	// Probe optional PostgreSQL capabilities BEFORE migrations so rag-pgvector activation is known.
+	pgCaps := storage.DetectCapabilities(ctx, dbMgr.Pooled())
+	ragEnabled, ragErr := resolveRAGPluginEnabled(cfg, pgCaps.PGVector)
+	if ragErr != nil {
+		slog.Error("failed to resolve rag-pgvector activation state", "error", ragErr)
+		os.Exit(1)
+	}
+
+	migrationModules := make(map[string]bool, len(enabledModules)+1)
+	for k, v := range enabledModules {
+		if v {
+			migrationModules[k] = true
+		}
+	}
+	if ragEnabled {
+		migrationModules[ragpgvector.ModuleSlug] = true
+	}
+
+	// Startup Schema Version Guard + serialized global-lock migrations (core + auth/jobs + ONLY enabled L3 modules).
+	if err := runAllMigrationsLocked(ctx, dbMgr.Direct(), migrationModules); err != nil {
 		if errors.Is(err, storage.ErrIncompatibleSchema) {
 			slog.Error("startup aborted by schema version guard", "version", config.Version, "error", err)
 		} else {
@@ -212,22 +230,13 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Probe optional PostgreSQL capabilities (pure PG17 without pgvector boots cleanly in native FTS/tool mode).
-	pgCaps := storage.DetectCapabilities(ctx, dbMgr.Pooled())
-	ragEnabled, ragErr := resolveRAGPluginEnabled(cfg, pgCaps.PGVector)
-	if ragErr != nil {
-		slog.Error("failed to resolve rag-pgvector activation state", "error", ragErr)
-		os.Exit(1)
-	}
-	// Gate implicit ChunkIndex auto-resolution strictly on rag-pgvector activation (0 document_chunks SQL when disabled).
-	platformdb.SetChunkIndexAutoResolveEnabled(ragEnabled)
 	var containerOpts []extruntime.ContainerOption
 	if pgCaps.PGVector {
 		containerOpts = append(containerOpts, extruntime.WithPGCapabilities("pg.extension:vector"))
 	}
 	cordisContainer := extruntime.NewContainer(containerOpts...)
 	wireHub := newCordisWireHub(cordisContainer, extRegistry)
-	refineryEnabled := strings.TrimSpace(cfg.RefineryURL) != "" && cfg.Profile != config.ProfileMinimal
+	refineryEnabled := enabledModules[kb.ModuleSlug] && strings.TrimSpace(cfg.RefineryURL) != "" && cfg.Profile != config.ProfileMinimal
 
 	opsProbe.RegisterReadiness("postgres", func(pCtx context.Context) drivers.CheckResult {
 		start := time.Now()
@@ -250,9 +259,11 @@ func main() {
 	})
 	go startPartitionMaintainer(ctx, dbMgr)
 
-	if spList, err := store.ListSpaces(ctx); err == nil {
-		for _, sp := range spList {
-			_, _ = kb.EnsureSpaceRootForMount(cfg.DataDir, sp.MountPath, sp.OrgID, sp.ID, sp.Slug, sp.Name, sp.Description)
+	if enabledModules[kb.ModuleSlug] {
+		if spList, err := store.ListSpaces(ctx); err == nil {
+			for _, sp := range spList {
+				_, _ = kb.EnsureSpaceRootForMount(cfg.DataDir, sp.MountPath, sp.OrgID, sp.ID, sp.Slug, sp.Name, sp.Description)
+			}
 		}
 	}
 
@@ -295,9 +306,10 @@ func main() {
 		computeSvc     *compute.Service
 		computeNodeHub *bridge.ComputeNodeWSHub
 		runnerRegistry *conversations.RunnerRegistry
-		dualLedgerSvc  *coreops.DualLedgerService
-		gdprSvc        *coreops.GDPRService
-		backupMgr      *coreops.BackupManager
+		dualLedgerSvc    *coreops.DualLedgerService
+		gdprSvc          *coreops.GDPRService
+		supportBundleSvc *coreops.SupportBundleService
+		backupMgr        *coreops.BackupManager
 		updateSvc      *coreops.UpdateService
 		haBus          *platformha.ControlBus
 		jobPool        *platformjobs.WorkerPool
@@ -510,31 +522,8 @@ func main() {
 			slog.Info("s3 blob store ready", "endpoint", cfg.S3Endpoint, "bucket", cfg.S3Bucket, "path_style", cfg.S3UsePathStyle)
 		}
 
-		kbVFS, err = kb.NewVFSService(kb.VFSConfig{
-			DataDir:   cfg.DataDir,
-			Pool:      dbMgr.Pooled(),
-			EventBus:  eventBus,
-			Admission: memAdmission,
-			BlobStore: blobStore,
-		})
-		if err != nil {
-			slog.Error("failed to initialize kb vfs service", "error", err)
-			os.Exit(1)
-		}
-		defer func() { _ = kbVFS.Close() }()
-
-		if cfg.Profile != config.ProfileMinimal && strings.TrimSpace(cfg.RefineryURL) != "" {
-			extRefinery, err = kb.NewExternalRefineryClient(kb.ExternalRefineryConfig{
-				BaseURL:              cfg.RefineryURL,
-				APIKey:               cfg.RefineryAPIKey,
-				Engine:               cfg.RefineryEngine,
-				AllowPrivateLoopback: true,
-			})
-			if err != nil {
-				slog.Error("failed to initialize external refinery client", "url", cfg.RefineryURL, "engine", cfg.RefineryEngine, "error", err)
-				os.Exit(1)
-			}
-		}
+		supportBundleSvc = coreops.NewSupportBundleService(bundleCfg)
+		auditSvc := coreops.NewAuditService(dbMgr.Pooled())
 
 		aiDeps := &AIWiringDeps{
 			Pool:           dbMgr.Pooled(),
@@ -542,46 +531,72 @@ func main() {
 			GatewayStore:   gwStore,
 			GatewayClient:  gwClient,
 			RunnerRegistry: runnerRegistry,
-			KBVFS:          kbVFS,
 			ExtRegistry:    extRegistry,
 			Container:      cordisContainer,
 			ToolRegistry:   cordisContainer.Tools(),
 			EventBus:       eventBus,
 		}
-		kbEmbedder = BuildKBEmbedder(aiDeps)
-		aiDeps.SetKBEmbedder(kbEmbedder)
 
-		if cfg.Profile != config.ProfileMinimal {
-			kbRefinery, err = kb.NewRefineryService(kb.RefineryConfig{
-				DataDir:        cfg.DataDir,
-				Pool:           dbMgr.Pooled(),
-				VFS:            kbVFS,
-				EventBus:       eventBus,
-				Admission:      memAdmission,
-				ExternalClient: extRefinery,
-				Embedder:       kbEmbedder,
+		if enabledModules[kb.ModuleSlug] {
+			kbVFS, err = kb.NewVFSService(kb.VFSConfig{
+				DataDir:   cfg.DataDir,
+				Pool:      dbMgr.Pooled(),
+				EventBus:  eventBus,
+				Admission: memAdmission,
+				BlobStore: blobStore,
 			})
 			if err != nil {
-				slog.Error("failed to initialize kb refinery service", "error", err)
+				slog.Error("failed to initialize kb vfs service", "error", err)
 				os.Exit(1)
 			}
-			defer func() { _ = kbRefinery.Close() }()
+			defer func() { _ = kbVFS.Close() }()
+			aiDeps.KBVFS = kbVFS
+
+			if cfg.Profile != config.ProfileMinimal && strings.TrimSpace(cfg.RefineryURL) != "" {
+				extRefinery, err = kb.NewExternalRefineryClient(kb.ExternalRefineryConfig{
+					BaseURL:              cfg.RefineryURL,
+					APIKey:               cfg.RefineryAPIKey,
+					Engine:               cfg.RefineryEngine,
+					AllowPrivateLoopback: true,
+				})
+				if err != nil {
+					slog.Error("failed to initialize external refinery client", "url", cfg.RefineryURL, "engine", cfg.RefineryEngine, "error", err)
+					os.Exit(1)
+				}
+			}
+
+			kbEmbedder = BuildKBEmbedder(aiDeps)
+			aiDeps.SetKBEmbedder(kbEmbedder)
+
+			if cfg.Profile != config.ProfileMinimal {
+				kbRefinery, err = kb.NewRefineryService(kb.RefineryConfig{
+					DataDir:        cfg.DataDir,
+					Pool:           dbMgr.Pooled(),
+					VFS:            kbVFS,
+					EventBus:       eventBus,
+					Admission:      memAdmission,
+					ExternalClient: extRefinery,
+					Embedder:       kbEmbedder,
+				})
+				if err != nil {
+					slog.Error("failed to initialize kb refinery service", "error", err)
+					os.Exit(1)
+				}
+				defer func() { _ = kbRefinery.Close() }()
+			}
+
+			kbSearch = kb.NewSearchService(dbMgr.Pooled())
+			aiDeps.KBSearch = kbSearch
 		}
 
-		kbSearch = kb.NewSearchService(dbMgr.Pooled())
-		tablesStore = tables.NewStoreWithPools(dbMgr.Pooled(), dbMgr.Direct(), tables.WithEventBus(eventBus))
-		if pgStore, ok := store.(*storage.PostgresStore); ok {
-			pgStore.SetTableRecordSearcher(tablesStore.SearchRecords)
+		if enabledModules[tables.ModuleSlug] {
+			tablesStore = tables.NewStoreWithPools(dbMgr.Pooled(), dbMgr.Direct(), tables.WithEventBus(eventBus))
+			aiDeps.TablesStore = tablesStore
 		}
 		approvalSvc = approvals.NewService(dbMgr.Pooled(), eventBus)
-
-		convStore := conversations.NewPGStore(dbMgr.Pooled())
-		convHub := conversations.NewHub(0)
-		aiDeps.ConvStore = convStore
-		aiDeps.ConvHub = convHub
-		aiDeps.KBSearch = kbSearch
-		aiDeps.TablesStore = tablesStore
 		aiDeps.ApprovalsSvc = approvalSvc
+
+		var convHub *conversations.Hub
 		nodeID := strings.TrimSpace(cfg.NodeID)
 		if nodeID == "" {
 			nodeID, _ = os.Hostname()
@@ -609,60 +624,67 @@ func main() {
 			os.Exit(1)
 		}
 
-		piRunner, err = buildPiRPCRunner(cfg, runtimeDriver, gwStore, runTokens)
-		if err != nil {
-			slog.Error("failed to initialize PiRPCRunner", "error", err)
-			os.Exit(1)
-		}
-		_ = runnerRegistry.Register(piRunner)
-		aiDeps.PiRunner = piRunner
-		convRunner := BuildUnifiedConversationRunner(aiDeps)
-		convSvc = conversations.NewService(convStore, convHub, memAdmission, convRunner, conversations.WithOwnerNode(nodeID))
-		if computeNodeHub != nil {
-			type mirroredRunInfo struct {
-				convID   string
-				nodeSlug string
+		if enabledModules[conversations.ModuleSlug] {
+			convStore := conversations.NewPGStore(dbMgr.Pooled())
+			convHub = conversations.NewHub(0)
+			aiDeps.ConvStore = convStore
+			aiDeps.ConvHub = convHub
+
+			piRunner, err = buildPiRPCRunner(cfg, runtimeDriver, gwStore, runTokens)
+			if err != nil {
+				slog.Error("failed to initialize PiRPCRunner", "error", err)
+				os.Exit(1)
 			}
-			var mirroredRuns sync.Map
-			computeNodeHub.SetOnExternalRunEvent(func(ev bridge.ExternalRunEvent) {
-				var info mirroredRunInfo
-				if cached, ok := mirroredRuns.Load(ev.RunID); ok {
-					info = cached.(mirroredRunInfo)
-				} else {
-					rCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-					run, err := convStore.GetRun(rCtx, ev.RunID)
-					cancel()
-					if err != nil || run.ExecutionLocality != conversations.LocalityDesktopLocal {
+			_ = runnerRegistry.Register(piRunner)
+			aiDeps.PiRunner = piRunner
+			convRunner := BuildUnifiedConversationRunner(aiDeps)
+			convSvc = conversations.NewService(convStore, convHub, memAdmission, convRunner, conversations.WithOwnerNode(nodeID))
+			if computeNodeHub != nil {
+				type mirroredRunInfo struct {
+					convID   string
+					nodeSlug string
+				}
+				var mirroredRuns sync.Map
+				computeNodeHub.SetOnExternalRunEvent(func(ev bridge.ExternalRunEvent) {
+					var info mirroredRunInfo
+					if cached, ok := mirroredRuns.Load(ev.RunID); ok {
+						info = cached.(mirroredRunInfo)
+					} else {
+						rCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+						run, err := convStore.GetRun(rCtx, ev.RunID)
+						cancel()
+						if err != nil || run.ExecutionLocality != conversations.LocalityDesktopLocal {
+							return
+						}
+						var meta struct {
+							ComputeNodeSlug string `json:"compute_node_slug"`
+						}
+						_ = json.Unmarshal(run.RunnerMeta, &meta)
+						info = mirroredRunInfo{convID: run.ConversationID, nodeSlug: strings.TrimSpace(meta.ComputeNodeSlug)}
+						mirroredRuns.Store(ev.RunID, info)
+					}
+					if info.nodeSlug != "" && info.nodeSlug != ev.NodeSlug {
 						return
 					}
-					var meta struct {
-						ComputeNodeSlug string `json:"compute_node_slug"`
+					evType := string(ev.Event.Type)
+					if evType == "" {
+						evType = conversations.EventStatus
 					}
-					_ = json.Unmarshal(run.RunnerMeta, &meta)
-					info = mirroredRunInfo{convID: run.ConversationID, nodeSlug: strings.TrimSpace(meta.ComputeNodeSlug)}
-					mirroredRuns.Store(ev.RunID, info)
-				}
-				if info.nodeSlug != "" && info.nodeSlug != ev.NodeSlug {
-					return
-				}
-				evType := string(ev.Event.Type)
-				if evType == "" {
-					evType = conversations.EventStatus
-				}
-				convHub.Publish(info.convID, evType, map[string]any{
-					"run_id":       ev.RunID,
-					"node_slug":    ev.NodeSlug,
-					"seq":          ev.Seq,
-					"delta":        ev.Event.Delta,
-					"tool_call_id": ev.Event.ToolCallID,
-					"tool_name":    ev.Event.ToolName,
-					"payload":      ev.Event.Payload,
+					convHub.Publish(info.convID, evType, map[string]any{
+						"run_id":       ev.RunID,
+						"node_slug":    ev.NodeSlug,
+						"seq":          ev.Seq,
+						"delta":        ev.Event.Delta,
+						"tool_call_id": ev.Event.ToolCallID,
+						"tool_name":    ev.Event.ToolName,
+						"payload":      ev.Event.Payload,
+					})
+					switch ev.Kind {
+					case "completed", "done", "failed", "error", "aborted":
+						mirroredRuns.Delete(ev.RunID)
+					}
 				})
-				switch ev.Kind {
-				case "completed", "done", "failed", "error", "aborted":
-					mirroredRuns.Delete(ev.RunID)
-				}
-			})
+			}
 		}
 
 		clusterSecret := strings.TrimSpace(cfg.ClusterSecret)
@@ -691,118 +713,120 @@ func main() {
 		defer func() { _ = haBus.Close() }()
 		runTokens.SetControlBus(haBus)
 
-		// Mount FDBase Channel Plugin Protocol JSON-RPC 2.0 Reverse WS bridge & 3-builtin channel dispatcher.
-		wsHub = bridge.NewReverseWSHub()
-		wsHub.SetOnPluginRegister(func(_ context.Context, info bridge.ConnectedPluginInfo) {
-			if extRegistry == nil || strings.TrimSpace(info.Slug) == "" {
-				return
-			}
-			slug := strings.TrimSpace(info.Slug)
-			ver := strings.TrimSpace(info.Version)
-			if ver == "" {
-				ver = config.Version
-			}
-			channelContribs := make([]extsdk.ChannelContribution, 0, len(info.Adapters)+1)
-			seenAdapters := make(map[string]struct{}, len(info.Adapters)+1)
-			supportsCards := info.CardCap.SupportsNativeCard || info.CardCap.Tier == ""
-			supportsButtons := info.CardCap.SupportsInlineButtons || info.CardCap.SupportsNativeCard || info.CardCap.Tier == ""
-			for _, adapter := range info.Adapters {
-				drv := strings.TrimSpace(adapter)
-				if drv == "" {
-					continue
+		// Mount FDBase Channel Plugin Protocol JSON-RPC 2.0 Reverse WS bridge ONLY when channels module is enabled.
+		if enabledModules[channels.ModuleSlug] {
+			wsHub = bridge.NewReverseWSHub()
+			wsHub.SetOnPluginRegister(func(_ context.Context, info bridge.ConnectedPluginInfo) {
+				if extRegistry == nil || strings.TrimSpace(info.Slug) == "" {
+					return
 				}
-				if _, dup := seenAdapters[drv]; dup {
-					continue
+				slug := strings.TrimSpace(info.Slug)
+				ver := strings.TrimSpace(info.Version)
+				if ver == "" {
+					ver = config.Version
 				}
-				seenAdapters[drv] = struct{}{}
-				channelContribs = append(channelContribs, extsdk.ChannelContribution{
-					Driver:          drv,
-					SupportsCards:   supportsCards,
-					SupportsButtons: supportsButtons,
-				})
-			}
-			if len(channelContribs) == 0 {
-				channelContribs = append(channelContribs, extsdk.ChannelContribution{
-					Driver:          slug,
-					SupportsCards:   supportsCards,
-					SupportsButtons: supportsButtons,
-				})
-			}
-			m := &extsdk.Manifest{
-				SchemaVersion: extsdk.SchemaVersionV1,
-				ID:            "ext.channel." + slug,
-				Slug:          slug,
-				Version:       ver,
-				Name:          map[string]string{"en": slug, "zh-CN": slug},
-				Description:   map[string]string{"en": "Connected Reverse WebSocket JSON-RPC 2.0 channel plugin"},
-				License:       "Apache-2.0",
-				Runtime: extsdk.RuntimeSpec{
-					Tier:      extsdk.TierSidecar,
-					Transport: extsdk.TransportReverseWS,
-					Endpoint:  buildReverseWSEndpointURL(cfg, slug),
-				},
-				Contributes: extsdk.Contributes{
-					Channels: channelContribs,
-				},
-			}
-			if err := extRegistry.UpsertManifest(m, func(hCtx context.Context) extsdk.HealthStatus {
-				res, err := wsHub.CheckHealth(hCtx, slug)
-				if err != nil || !res.OK {
-					msg := "unhealthy"
-					if err != nil {
-						msg = err.Error()
+				channelContribs := make([]extsdk.ChannelContribution, 0, len(info.Adapters)+1)
+				seenAdapters := make(map[string]struct{}, len(info.Adapters)+1)
+				supportsCards := info.CardCap.SupportsNativeCard || info.CardCap.Tier == ""
+				supportsButtons := info.CardCap.SupportsInlineButtons || info.CardCap.SupportsNativeCard || info.CardCap.Tier == ""
+				for _, adapter := range info.Adapters {
+					drv := strings.TrimSpace(adapter)
+					if drv == "" {
+						continue
 					}
-					return extsdk.HealthStatus{Healthy: false, State: "degraded", Message: msg, CheckedAt: time.Now().UTC()}
+					if _, dup := seenAdapters[drv]; dup {
+						continue
+					}
+					seenAdapters[drv] = struct{}{}
+					channelContribs = append(channelContribs, extsdk.ChannelContribution{
+						Driver:          drv,
+						SupportsCards:   supportsCards,
+						SupportsButtons: supportsButtons,
+					})
 				}
-				return extsdk.HealthStatus{Healthy: true, State: "ready", Message: "connected", CheckedAt: time.Now().UTC()}
-			}); err != nil {
-				slog.Warn("failed to register connected channel plugin in extRegistry", "slug", slug, "endpoint", m.Runtime.Endpoint, "error", err)
-			}
-		})
-		wsHub.SetOnPluginDisconnect(func(slug, reason string) {
-			if extRegistry == nil || strings.TrimSpace(slug) == "" {
-				return
-			}
-			// Guard against racing with a newer replacement connection for the same slug.
-			if _, stillConnected := wsHub.PluginInfo(slug); stillConnected {
-				return
-			}
-			if err := extRegistry.Unregister(slug); err != nil && !errors.Is(err, registry.ErrNotFound) {
-				slog.Warn("failed to unregister disconnected channel plugin", "slug", slug, "reason", reason, "error", err)
-			}
-		})
-		chStore := channels.NewStore(dbMgr.Pooled(), vault)
-		locker := drivers.NewMemoryLocker()
-		pwaKey, _ := vault.DeriveKey(platformcrypto.DomainAppHMAC, 32)
-		channelsSvc = channels.NewService(channels.ServiceConfig{
-			Store:           chStore,
-			Hub:             wsHub,
-			WebhookVerifier: bridge.NewWebhookVerifier(),
-			EventBus:        eventBus,
-			Locker:          locker,
-			InboundSink:     &channelInboundAdapter{vfs: kbVFS, refinery: kbRefinery, convs: convSvc},
-			ApprovalDecider: &channelApprovalAdapter{approvals: approvalSvc, publicURL: cfg.PublicURL},
-			PublicBaseURL:   cfg.PublicURL,
-			PWASignSecret:   string(pwaKey),
-			DefaultSpace:    "org-all",
-		})
+				if len(channelContribs) == 0 {
+					channelContribs = append(channelContribs, extsdk.ChannelContribution{
+						Driver:          slug,
+						SupportsCards:   supportsCards,
+						SupportsButtons: supportsButtons,
+					})
+				}
+				m := &extsdk.Manifest{
+					SchemaVersion: extsdk.SchemaVersionV1,
+					ID:            "ext.channel." + slug,
+					Slug:          slug,
+					Version:       ver,
+					Name:          map[string]string{"en": slug, "zh-CN": slug},
+					Description:   map[string]string{"en": "Connected Reverse WebSocket JSON-RPC 2.0 channel plugin"},
+					License:       "Apache-2.0",
+					Runtime: extsdk.RuntimeSpec{
+						Tier:      extsdk.TierSidecar,
+						Transport: extsdk.TransportReverseWS,
+						Endpoint:  buildReverseWSEndpointURL(cfg, slug),
+					},
+					Contributes: extsdk.Contributes{
+						Channels: channelContribs,
+					},
+				}
+				if err := extRegistry.UpsertManifest(m, func(hCtx context.Context) extsdk.HealthStatus {
+					res, err := wsHub.CheckHealth(hCtx, slug)
+					if err != nil || !res.OK {
+						msg := "unhealthy"
+						if err != nil {
+							msg = err.Error()
+						}
+						return extsdk.HealthStatus{Healthy: false, State: "degraded", Message: msg, CheckedAt: time.Now().UTC()}
+					}
+					return extsdk.HealthStatus{Healthy: true, State: "ready", Message: "connected", CheckedAt: time.Now().UTC()}
+				}); err != nil {
+					slog.Warn("failed to register connected channel plugin in extRegistry", "slug", slug, "endpoint", m.Runtime.Endpoint, "error", err)
+				}
+			})
+			wsHub.SetOnPluginDisconnect(func(slug, reason string) {
+				if extRegistry == nil || strings.TrimSpace(slug) == "" {
+					return
+				}
+				// Guard against racing with a newer replacement connection for the same slug.
+				if _, stillConnected := wsHub.PluginInfo(slug); stillConnected {
+					return
+				}
+				if err := extRegistry.Unregister(slug); err != nil && !errors.Is(err, registry.ErrNotFound) {
+					slog.Warn("failed to unregister disconnected channel plugin", "slug", slug, "reason", reason, "error", err)
+				}
+			})
+			chStore := channels.NewStore(dbMgr.Pooled(), vault)
+			locker := drivers.NewMemoryLocker()
+			pwaKey, _ := vault.DeriveKey(platformcrypto.DomainAppHMAC, 32)
+			channelsSvc = channels.NewService(channels.ServiceConfig{
+				Store:           chStore,
+				Hub:             wsHub,
+				WebhookVerifier: bridge.NewWebhookVerifier(),
+				EventBus:        eventBus,
+				Locker:          locker,
+				InboundSink:     &channelInboundAdapter{vfs: kbVFS, refinery: kbRefinery, convs: convSvc},
+				ApprovalDecider: &channelApprovalAdapter{approvals: approvalSvc, publicURL: cfg.PublicURL},
+				PublicBaseURL:   cfg.PublicURL,
+				PWASignSecret:   string(pwaKey),
+				DefaultSpace:    "org-all",
+			})
 
-		// Broadcast newly created HITL approvals to connected channel plugins (best-effort)
-		_, _ = eventBus.Subscribe(approvals.EventApprovalCreated, func(eCtx context.Context, ev drivers.Event) {
-			var payload approvals.ApprovalEventData
-			if json.Unmarshal(ev.Data, &payload) != nil || payload.ApprovalID == "" {
-				return
-			}
-			req, gErr := approvalSvc.Get(eCtx, payload.ApprovalID)
-			if gErr != nil {
-				return
-			}
-			card, cErr := approvalSvc.BuildAbstractCard(req, cfg.PublicURL)
-			if cErr != nil || card == nil {
-				return
-			}
-			_, _ = channelsSvc.BroadcastApprovalCard(eCtx, card)
-		})
+			// Broadcast newly created HITL approvals to connected channel plugins (best-effort)
+			_, _ = eventBus.Subscribe(approvals.EventApprovalCreated, func(eCtx context.Context, ev drivers.Event) {
+				var payload approvals.ApprovalEventData
+				if json.Unmarshal(ev.Data, &payload) != nil || payload.ApprovalID == "" {
+					return
+				}
+				req, gErr := approvalSvc.Get(eCtx, payload.ApprovalID)
+				if gErr != nil {
+					return
+				}
+				card, cErr := approvalSvc.BuildAbstractCard(req, cfg.PublicURL)
+				if cErr != nil || card == nil {
+					return
+				}
+				_, _ = channelsSvc.BroadcastApprovalCard(eCtx, card)
+			})
+		}
 
 		// Record Impact business outcome audit increments from domain CloudEvents (zero cross-module imports).
 		_, _ = eventBus.Subscribe(extsdk.EventVFSFileUpserted, func(eCtx context.Context, ev drivers.Event) {
@@ -892,34 +916,38 @@ func main() {
 		// Invert ALL core capabilities and profile/patch-enabled built-in modules through Cordis plugin Scopes.
 		// Disabled modules never initialize, never mount HTTP routes (404), and never register tools/search/schedulers.
 		bootstrap := &builtinBootstrapState{
-			cfg:            cfg,
-			dbMgr:          dbMgr,
-			store:          store,
-			vault:          vault,
-			eventBus:       eventBus,
-			extRegistry:    extRegistry,
-			container:      cordisContainer,
-			authSvc:        authSvc,
-			gwStore:        gwStore,
-			convSvc:        convSvc,
-			convHub:        convHub,
-			runnerRegistry: runnerRegistry,
-			computeSvc:     computeSvc,
-			kbVFS:          kbVFS,
-			kbRefinery:     kbRefinery,
-			kbSearch:       kbSearch,
-			kbEmbedder:     kbEmbedder,
-			tablesStore:    tablesStore,
-			approvalSvc:    approvalSvc,
-			channelsSvc:    channelsSvc,
-			dualLedgerSvc:  dualLedgerSvc,
-			jobPool:        jobPool,
-			memAdmission:   memAdmission,
-			devLogHub:      devLogHub,
-			aiDeps:         aiDeps,
-			toolRegistry:   BuildToolRegistry(aiDeps),
-			ragEnabled:     ragEnabled,
-			refineryActive: cfg.Profile != config.ProfileMinimal,
+			cfg:              cfg,
+			dbMgr:            dbMgr,
+			store:            store,
+			vault:            vault,
+			eventBus:         eventBus,
+			extRegistry:      extRegistry,
+			container:        cordisContainer,
+			authSvc:          authSvc,
+			gwStore:          gwStore,
+			convSvc:          convSvc,
+			convHub:          convHub,
+			runnerRegistry:   runnerRegistry,
+			computeSvc:       computeSvc,
+			kbVFS:            kbVFS,
+			kbRefinery:       kbRefinery,
+			kbSearch:         kbSearch,
+			kbEmbedder:       kbEmbedder,
+			tablesStore:      tablesStore,
+			approvalSvc:      approvalSvc,
+			channelsSvc:      channelsSvc,
+			dualLedgerSvc:    dualLedgerSvc,
+			gdprSvc:          gdprSvc,
+			supportBundleSvc: supportBundleSvc,
+			auditSvc:         auditSvc,
+			haBus:            haBus,
+			jobPool:          jobPool,
+			memAdmission:     memAdmission,
+			devLogHub:        devLogHub,
+			aiDeps:           aiDeps,
+			toolRegistry:     BuildToolRegistry(aiDeps),
+			ragEnabled:       ragEnabled,
+			refineryActive:   enabledModules[kb.ModuleSlug] && cfg.Profile != config.ProfileMinimal,
 		}
 		if err := activateRAGPluginIfEnabled(ctx, bootstrap); err != nil {
 			slog.Error("failed to activate optional rag-pgvector plugin", "error", err)
@@ -1065,7 +1093,9 @@ func main() {
 			var payload auth.AuthRevokedPayload
 			if unmarshalErr := json.Unmarshal(ev.Data, &payload); unmarshalErr == nil && payload.UserID != "" {
 				runTokens.RevokeUser(payload.UserID)
-				convSvc.BroadcastAuthRevoked(payload.UserID)
+				if convSvc != nil {
+					convSvc.BroadcastAuthRevoked(payload.UserID)
+				}
 				if authEvents != nil {
 					authEvents.BroadcastAuthRevoked(payload.UserID, payload.Reason)
 				}
@@ -1100,7 +1130,6 @@ func main() {
 	}
 
 	metricsCollector := coreops.NewMetricsCollector(metricsCfg)
-	supportBundleSvc := coreops.NewSupportBundleService(bundleCfg)
 
 	router, _ := buildControlPlaneRouter(controlPlaneRuntime{
 		cfg:            cfg,
@@ -1284,15 +1313,24 @@ func resolveEnabledBuiltinModules(cfg config.Config) (map[string]bool, error) {
 	}
 
 	// Map canonical extsdk profile plugin slugs <-> built-in module slugs.
+	disabledSet := make(map[string]bool, len(patch.Disable))
+	for _, s := range patch.Disable {
+		disabledSet[s] = true
+	}
 	aliases := map[string][]string{
-		agentrooms.ModuleSlug:  {"ext-agentrooms", agentrooms.ModuleSlug},
-		workflows.ModuleSlug:   {"ext-workflows", workflows.ModuleSlug},
-		projects.ModuleSlug:    {"ext-projects", projects.ModuleSlug},
-		gitkb.ModuleSlug:       {"ext-git", gitkb.ModuleSlug},
-		meetings.ModuleSlug:    {"ext-meetings", meetings.ModuleSlug},
-		collab.ModuleSlug:      {"ext-collab", collab.ModuleSlug},
-		cloudassets.ModuleSlug: {"ext-cloudassets", cloudassets.ModuleSlug},
-		devstudio.ModuleSlug:   {"ext-devstudio", devstudio.ModuleSlug},
+		kb.ModuleSlug:            {"ext-vfs", "ext-kb", kb.ModuleSlug},
+		tables.ModuleSlug:        {"ext-tables", tables.ModuleSlug},
+		conversations.ModuleSlug: {"ext-conversations", conversations.ModuleSlug},
+		channels.ModuleSlug:      {"ext-channels", channels.ModuleSlug},
+		"samples":                {"ext-samples", "samples"},
+		agentrooms.ModuleSlug:    {"ext-agentrooms", agentrooms.ModuleSlug},
+		workflows.ModuleSlug:     {"ext-workflows", workflows.ModuleSlug},
+		projects.ModuleSlug:      {"ext-projects", projects.ModuleSlug},
+		gitkb.ModuleSlug:         {"ext-git", gitkb.ModuleSlug},
+		meetings.ModuleSlug:      {"ext-meetings", meetings.ModuleSlug},
+		collab.ModuleSlug:        {"ext-collab", collab.ModuleSlug},
+		cloudassets.ModuleSlug:   {"ext-cloudassets", cloudassets.ModuleSlug},
+		devstudio.ModuleSlug:     {"ext-devstudio", devstudio.ModuleSlug},
 	}
 	out := make(map[string]bool, len(aliases))
 	for modSlug, keys := range aliases {
@@ -1301,6 +1339,16 @@ func resolveEnabledBuiltinModules(cfg config.Config) (map[string]bool, error) {
 				out[modSlug] = true
 				break
 			}
+		}
+	}
+	// In non-minimal profiles (workspace / enterprise), enable channels & samples by default
+	// unless explicitly disabled in FDBASE_PATCH_FILE. In minimal profile, BOTH stay disabled (0 L3 modules).
+	if patch.Profile != extsdk.ProfileMinimal {
+		if !disabledSet["ext-channels"] && !disabledSet[channels.ModuleSlug] {
+			out[channels.ModuleSlug] = true
+		}
+		if out[kb.ModuleSlug] && out[tables.ModuleSlug] && !disabledSet["ext-samples"] && !disabledSet["samples"] {
+			out["samples"] = true
 		}
 	}
 	return out, nil

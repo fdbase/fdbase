@@ -14,7 +14,7 @@ import (
 
 	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
 	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
-	_ "github.com/realchendahuang/fdbase/server/internal/modules/ragpgvector"
+	"github.com/realchendahuang/fdbase/server/internal/modules/ragpgvector"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
@@ -462,10 +462,12 @@ func TestPG17_Burn24hPurgeExpiredRaw(t *testing.T) {
 	}
 
 	var deletedAudioIDs []string
+	chunkIdx := ragpgvector.NewStore(fx.pool, nil)
 	svc := NewService(fx.pool, nil, WithAudioDeleter(func(_ context.Context, _ string, fileID string) error {
 		deletedAudioIDs = append(deletedAudioIDs, fileID)
 		return nil
 	}))
+	svc.SetChunkIndex(chunkIdx)
 
 	t0 := time.Date(2026, 8, 10, 10, 0, 0, 0, time.UTC)
 	rawOnlySecret := "ephemeralverbatimtoken99481"
@@ -491,7 +493,7 @@ func TestPG17_Burn24hPurgeExpiredRaw(t *testing.T) {
 		t.Fatalf("EnhanceMeeting failed: %v", err)
 	}
 
-	searchSvc := kb.NewSearchService(fx.pool)
+	searchSvc := kb.NewSearchServiceWithIndex(fx.pool, chunkIdx)
 	beforeSecretHits, err := searchSvc.Search(ctx, kb.SearchInput{
 		AllowedSpaceIDs: []string{fx.teamSpaceID},
 		Query:           rawOnlySecret,
@@ -579,7 +581,9 @@ func TestPG17_CrossMeetingRecipeAndUnifiedKBSearch(t *testing.T) {
 	bus := drivers.NewMemoryEventBus()
 	defer func() { _ = bus.Close() }()
 
+	chunkIdx := ragpgvector.NewStore(fx.pool, nil)
 	svc := NewService(fx.pool, bus)
+	svc.SetChunkIndex(chunkIdx)
 
 	// Verify empty slice JSON serialization (`[]`, never `null`) on empty space.
 	emptyMeetings, err := svc.ListMeetings(ctx, fx.emptySpaceID, 20, 0)
@@ -691,7 +695,7 @@ Chen: 深圳工厂的光学传感器模具需要加速，请 @Lin 周五前提�
 	}
 
 	// Verify microkernel unified kb.SearchService hits polymorphic document_chunks for BOTH Chinese & English queries!
-	searchSvc := kb.NewSearchService(fx.pool)
+	searchSvc := kb.NewSearchServiceWithIndex(fx.pool, chunkIdx)
 
 	zhHits, err := searchSvc.Search(ctx, kb.SearchInput{
 		AllowedSpaceIDs: []string{fx.teamSpaceID},

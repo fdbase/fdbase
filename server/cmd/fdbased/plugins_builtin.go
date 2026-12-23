@@ -10,13 +10,18 @@ import (
 	"time"
 
 	apiagentrooms "github.com/realchendahuang/fdbase/server/internal/api/agentrooms"
+	apichannels "github.com/realchendahuang/fdbase/server/internal/api/channels"
 	apicloudassets "github.com/realchendahuang/fdbase/server/internal/api/cloudassets"
 	apicollab "github.com/realchendahuang/fdbase/server/internal/api/collab"
+	apiconv "github.com/realchendahuang/fdbase/server/internal/api/conversations"
 	apidevstudio "github.com/realchendahuang/fdbase/server/internal/api/devstudio"
 	apigitkb "github.com/realchendahuang/fdbase/server/internal/api/gitkb"
 	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
+	apikb "github.com/realchendahuang/fdbase/server/internal/api/kb"
 	apimeetings "github.com/realchendahuang/fdbase/server/internal/api/meetings"
 	apiprojects "github.com/realchendahuang/fdbase/server/internal/api/projects"
+	apisamples "github.com/realchendahuang/fdbase/server/internal/api/samples"
+	apitables "github.com/realchendahuang/fdbase/server/internal/api/tables"
 	apiworkflows "github.com/realchendahuang/fdbase/server/internal/api/workflows"
 	"github.com/realchendahuang/fdbase/server/internal/compose"
 	"github.com/realchendahuang/fdbase/server/internal/compose/providers"
@@ -45,6 +50,7 @@ import (
 	platformcrypto "github.com/realchendahuang/fdbase/server/internal/platform/crypto"
 	platformdb "github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
+	platformha "github.com/realchendahuang/fdbase/server/internal/platform/ha"
 	platformjobs "github.com/realchendahuang/fdbase/server/internal/platform/jobs"
 	platformmem "github.com/realchendahuang/fdbase/server/internal/platform/memory"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
@@ -56,6 +62,7 @@ import (
 var (
 	CapRouteRegistrar     = extruntime.NewToken[httpx.RouteRegistrar]("mod.http.route_registrar", "v2")
 	CapChunkIndex         = extruntime.NewToken[platformdb.ChunkIndexStore]("mod.svc.chunk_index", "v2")
+	CapCloudFileWriter    = extruntime.NewToken[platformdb.CloudFileWriter]("mod.svc.cloud_file_writer", "v2")
 	CapRefineryService    = extruntime.NewToken[*kb.RefineryService]("mod.svc.refinery", "v2")
 	CapAgentRoomsService  = extruntime.NewToken[*agentrooms.Service]("mod.svc.agentrooms", "v2")
 	CapWorkflowsService   = extruntime.NewToken[*workflows.Service]("mod.svc.workflows", "v2")
@@ -126,18 +133,24 @@ type builtinBootstrapState struct {
 	tablesStore    *tables.Store
 	approvalSvc    *approvals.Service
 	channelsSvc    *channels.Service
-	dualLedgerSvc  *coreops.DualLedgerService
-	jobPool        *platformjobs.WorkerPool
-	memAdmission   *platformmem.Admission
-	devLogHub      *devstudio.LogHub
-	aiDeps         *AIWiringDeps
-	toolRegistry   *compose.CompositeToolRegistry
-	ragEnabled     bool
-	refineryActive bool
+	dualLedgerSvc    *coreops.DualLedgerService
+	gdprSvc          *coreops.GDPRService
+	supportBundleSvc *coreops.SupportBundleService
+	auditSvc         *coreops.AuditService
+	haBus            *platformha.ControlBus
+	jobPool          *platformjobs.WorkerPool
+	memAdmission     *platformmem.Admission
+	devLogHub        *devstudio.LogHub
+	aiDeps           *AIWiringDeps
+	toolRegistry     *compose.CompositeToolRegistry
+	ragEnabled       bool
+	refineryActive   bool
 }
 
-// activateCoreCapabilities binds core microkernel search providers, resource resolvers,
-// built-in MCP tools, core dashboard collectors, and core background sweeps onto a dedicated Cordis core Scope.
+// activateCoreCapabilities binds ONLY Layer 1 microkernel capabilities (Approvals search/resolver,
+// Approvals expiry sweep, Compute node reaper, and MCP built-in tools for active services) onto
+// a dedicated Cordis core Scope. All Layer 3 modules (kb, tables, conversations, channels, samples, etc.)
+// are activated strictly inside their own plugin Scopes when enabled by Profile/Patch.
 func activateCoreCapabilities(st *builtinBootstrapState) {
 	if st == nil || st.container == nil {
 		return
@@ -149,37 +162,9 @@ func activateCoreCapabilities(st *builtinBootstrapState) {
 	}
 	if st.approvalSvc != nil {
 		st.approvalSvc.SetExplicitCollectorsOnly(true)
+		coreScope.RegisterSearchProvider(&providers.ApprovalsSearchProvider{Approvals: st.approvalSvc}, extruntime.WithSearchKinds("approvals"), extruntime.WithSearchPriority(65))
+		coreScope.RegisterResolver([]string{"approvals"}, &providers.ApprovalsResolver{Store: st.store, Approvals: st.approvalSvc})
 	}
-	if pgStore, ok := st.store.(*storage.PostgresStore); ok && pgStore != nil {
-		pgStore.SetExplicitHooksOnly(true)
-	}
-	if st.kbVFS != nil {
-		registerDashboardCollectorInScope(coreScope, st.dualLedgerSvc, st.approvalSvc, st.kbVFS)
-		registerSpaceFileLookupInScope(coreScope, st.store, st.kbVFS)
-		registerSpaceInUseGuardInScope(coreScope, st.store, "kb", st.kbVFS.HasSpaceFiles)
-	}
-	if st.convSvc != nil {
-		registerSpaceInUseGuardInScope(coreScope, st.store, "conversations", st.convSvc.HasSpaceConversations)
-	}
-	if st.tablesStore != nil {
-		registerSpaceInUseGuardInScope(coreScope, st.store, "tables", st.tablesStore.HasSpaceTables)
-		registerSpaceDeleteHookInScope(coreScope, st.store, "tables", st.tablesStore.OnSpaceDelete)
-	}
-
-	providers.RegisterCoreInScope(coreScope, providers.CoreDeps{
-		Auth:          st.authSvc,
-		Store:         st.store,
-		KBVFS:         st.kbVFS,
-		KBSearch:      st.kbSearch,
-		KBEmbedder:    st.kbEmbedder,
-		Tables:        st.tablesStore,
-		Approvals:     st.approvalSvc,
-		Conversations: st.convSvc,
-		CheckProjectIDAccess: func(ctx context.Context, projectID string) error {
-			projSvc, _ := extruntime.LookupOne(st.container, CapProjectsService)
-			return providers.CheckProjectIDAccess(ctx, st.authSvc, projSvc, projectID, false)
-		},
-	})
 
 	providers.RegisterMCPBuiltinToolsInScope(coreScope, providers.MCPBuiltinDeps{
 		Auth:           st.authSvc,
@@ -219,33 +204,6 @@ func activateCoreCapabilities(st *builtinBootstrapState) {
 			}
 		})
 	}
-	if st.kbVFS != nil {
-		vfsSvc := st.kbVFS
-		coreScope.RegisterScheduler(extruntime.ScheduledJobSpec{
-			Name:        "vfs.cleanup_uploads",
-			Interval:    1 * time.Hour,
-			TickTimeout: 2 * time.Minute,
-		}, func(tCtx context.Context) {
-			rep, err := vfsSvc.CleanupExpiredUploads(tCtx, kb.DefaultUploadSessionTTL)
-			if err != nil {
-				slog.Warn("vfs expired uploads cleanup failed", "error", err)
-			} else if rep.RemovedSessions > 0 {
-				slog.Info("reclaimed expired upload sessions", "sessions", rep.RemovedSessions, "bytes", rep.ReclaimedBytes)
-			}
-		})
-		coreScope.RegisterScheduler(extruntime.ScheduledJobSpec{
-			Name:        "vfs.cleanup_trash",
-			Interval:    6 * time.Hour,
-			TickTimeout: 5 * time.Minute,
-		}, func(tCtx context.Context) {
-			rep, err := vfsSvc.CleanupExpiredTrash(tCtx, kb.DefaultTrashRetention)
-			if err != nil {
-				slog.Warn("vfs expired trash cleanup failed", "error", err)
-			} else if rep.PurgedFiles > 0 || rep.PurgedFolders > 0 {
-				slog.Info("purged expired recycle bin entries", "files", rep.PurgedFiles, "folders", rep.PurgedFolders, "bytes", rep.ReclaimedBytes)
-			}
-		})
-	}
 }
 
 func registerDashboardCollectorInScope(
@@ -271,21 +229,6 @@ func registerDashboardCollectorInScope(
 			return nil
 		})
 	}
-}
-
-func registerSpaceFileLookupInScope(s *extruntime.Scope, st storage.Store, lookup storage.SpaceFileLookup) {
-	if s == nil || lookup == nil {
-		return
-	}
-	pgStore, ok := st.(*storage.PostgresStore)
-	if !ok || pgStore == nil {
-		return
-	}
-	unsub := pgStore.RegisterSpaceFileLookup(lookup)
-	s.Defer(func(context.Context) error {
-		unsub()
-		return nil
-	})
 }
 
 func registerSpaceInUseGuardInScope(s *extruntime.Scope, st storage.Store, name string, guard storage.SpaceInUseGuard) {
@@ -352,33 +295,9 @@ func activateRAGPluginIfEnabled(ctx context.Context, st *builtinBootstrapState) 
 
 			chunkStore := mod.Store()
 			extruntime.Provide(s, CapChunkIndex, platformdb.ChunkIndexStore(chunkStore))
-			if st.kbVFS != nil {
-				st.kbVFS.SetChunkIndex(chunkStore)
+			if st.store != nil {
+				s.RegisterResolver(nil, &providers.DocumentChunkFallbackResolver{Store: st.store, ChunkIndex: chunkStore})
 			}
-			if st.kbSearch != nil {
-				st.kbSearch.SetChunkIndex(chunkStore)
-			}
-			if st.tablesStore != nil {
-				st.tablesStore.SetChunkIndex(chunkStore)
-			}
-			if pgStore, ok := st.store.(*storage.PostgresStore); ok {
-				pgStore.SetChunkIndex(chunkStore)
-			}
-			s.Defer(func(context.Context) error {
-				if st.kbVFS != nil {
-					st.kbVFS.SetChunkIndex(nil)
-				}
-				if st.kbSearch != nil {
-					st.kbSearch.SetChunkIndex(nil)
-				}
-				if st.tablesStore != nil {
-					st.tablesStore.SetChunkIndex(nil)
-				}
-				if pgStore, ok := st.store.(*storage.PostgresStore); ok {
-					pgStore.SetChunkIndex(nil)
-				}
-				return nil
-			})
 			return nil
 		},
 	}
@@ -461,6 +380,183 @@ func registerAndBootBuiltinModules(ctx context.Context, st *builtinBootstrapStat
 	}
 
 	plugins := []extruntime.Plugin{
+		// Foundational L3 Module A: kb (Space VFS, Refinery, Search)
+		builtinPlugin{
+			manifest: builtinPluginManifest(kb.ModuleSlug, "Knowledge Base & VFS", "知识库与文件空间", []string{"cap.kb", "cap.vfs"}),
+			apply: func(s *extruntime.Scope) error {
+				if st.dbMgr != nil && st.dbMgr.Pooled() != nil {
+					extruntime.Provide(s, CapCloudFileWriter, platformdb.CloudFileWriter(kb.NewPGCloudFileWriter(st.dbMgr.Pooled())))
+				}
+				if st.kbVFS != nil {
+					vfsSvc := st.kbVFS
+					registerDashboardCollectorInScope(s, st.dualLedgerSvc, st.approvalSvc, vfsSvc)
+					registerSpaceInUseGuardInScope(s, st.store, "kb", vfsSvc.HasSpaceFiles)
+					s.RegisterResolver([]string{"vfs", "kb"}, &providers.VFSFileResolver{Store: st.store, VFS: vfsSvc})
+					extruntime.Inject(s, CapChunkIndex, func(child *extruntime.Scope, ci platformdb.ChunkIndexStore) error {
+						vfsSvc.SetChunkIndex(ci)
+						child.Defer(func(context.Context) error { vfsSvc.SetChunkIndex(nil); return nil })
+						return nil
+					})
+					s.RegisterScheduler(extruntime.ScheduledJobSpec{
+						Name:        "vfs.cleanup_uploads",
+						Interval:    1 * time.Hour,
+						TickTimeout: 2 * time.Minute,
+					}, func(tCtx context.Context) {
+						rep, err := vfsSvc.CleanupExpiredUploads(tCtx, kb.DefaultUploadSessionTTL)
+						if err != nil {
+							slog.Warn("vfs expired uploads cleanup failed", "error", err)
+						} else if rep.RemovedSessions > 0 {
+							slog.Info("reclaimed expired upload sessions", "sessions", rep.RemovedSessions, "bytes", rep.ReclaimedBytes)
+						}
+					})
+					s.RegisterScheduler(extruntime.ScheduledJobSpec{
+						Name:        "vfs.cleanup_trash",
+						Interval:    6 * time.Hour,
+						TickTimeout: 5 * time.Minute,
+					}, func(tCtx context.Context) {
+						rep, err := vfsSvc.CleanupExpiredTrash(tCtx, kb.DefaultTrashRetention)
+						if err != nil {
+							slog.Warn("vfs expired trash cleanup failed", "error", err)
+						} else if rep.PurgedFiles > 0 || rep.PurgedFolders > 0 {
+							slog.Info("purged expired recycle bin entries", "files", rep.PurgedFiles, "folders", rep.PurgedFolders, "bytes", rep.ReclaimedBytes)
+						}
+					})
+				}
+				if st.kbSearch != nil {
+					searchSvc := st.kbSearch
+					s.RegisterSearchProvider(&providers.KBSearchProvider{KBSearch: searchSvc, Embedder: st.kbEmbedder}, extruntime.WithSearchKinds("documents"), extruntime.WithSearchPriority(90))
+					extruntime.Inject(s, CapChunkIndex, func(child *extruntime.Scope, ci platformdb.ChunkIndexStore) error {
+						searchSvc.SetChunkIndex(ci)
+						child.Defer(func(context.Context) error { searchSvc.SetChunkIndex(nil); return nil })
+						return nil
+					})
+				}
+				extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(&apikb.Handler{
+					Auth:       st.authSvc,
+					Store:      st.store,
+					Audit:      st.auditSvc,
+					KBVFS:      st.kbVFS,
+					KBRefinery: st.kbRefinery,
+					KBSearch:   st.kbSearch,
+					KBEmbedder: st.kbEmbedder,
+					Jobs:       st.jobPool,
+				}))
+				s.MountRoute("/api/v1/ext/routes/"+kb.ModuleSlug, pluginStatusHandler(kb.ModuleSlug))
+				return nil
+			},
+		},
+
+		// Foundational L3 Module B: tables (Multi-Dimensional Tables)
+		builtinPlugin{
+			manifest: builtinPluginManifest(tables.ModuleSlug, "Multi-Dimensional Tables", "多维表", []string{"cap.tables"}),
+			apply: func(s *extruntime.Scope) error {
+				if st.tablesStore != nil {
+					tblStore := st.tablesStore
+					registerSpaceInUseGuardInScope(s, st.store, "tables", tblStore.HasSpaceTables)
+					registerSpaceDeleteHookInScope(s, st.store, "tables", tblStore.OnSpaceDelete)
+					s.RegisterSearchProvider(&providers.TablesSearchProvider{Tables: tblStore}, extruntime.WithSearchKinds("tables"), extruntime.WithSearchPriority(85))
+					s.RegisterSearchProvider(&providers.TableRecordsSearchProvider{Tables: tblStore, Auth: st.authSvc}, extruntime.WithSearchKinds("records"), extruntime.WithSearchPriority(80))
+					s.RegisterResolver([]string{"tables"}, &providers.TablesResolver{Store: st.store, Auth: st.authSvc, Tables: tblStore})
+					extruntime.Inject(s, CapChunkIndex, func(child *extruntime.Scope, ci platformdb.ChunkIndexStore) error {
+						tblStore.SetChunkIndex(ci)
+						child.Defer(func(context.Context) error { tblStore.SetChunkIndex(nil); return nil })
+						return nil
+					})
+				}
+				extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(&apitables.Handler{
+					Auth:     st.authSvc,
+					Store:    st.store,
+					Tables:   st.tablesStore,
+					Gateway:  st.gwStore,
+					KBVFS:    st.kbVFS,
+					KBSearch: st.kbSearch,
+				}))
+				s.MountRoute("/api/v1/ext/routes/"+tables.ModuleSlug, pluginStatusHandler(tables.ModuleSlug))
+				return nil
+			},
+		},
+
+		// Foundational L3 Module C: conversations (Unified Conversations & Agent Runs + GDPR DSAR Hook)
+		builtinPlugin{
+			manifest: builtinPluginManifest(conversations.ModuleSlug, "Conversations & Agent Runs", "统一会话与智能体运行", []string{"cap.conversations"}),
+			apply: func(s *extruntime.Scope) error {
+				if st.convSvc != nil {
+					registerSpaceInUseGuardInScope(s, st.store, "conversations", st.convSvc.HasSpaceConversations)
+					s.RegisterSearchProvider(&providers.ConversationsSearchProvider{Conversations: st.convSvc}, extruntime.WithSearchKinds("conversations"), extruntime.WithSearchPriority(70))
+					s.RegisterResolver([]string{"conversations", "chat", "conv"}, &providers.ConversationsResolver{
+						Store:         st.store,
+						Conversations: st.convSvc,
+						CheckProjectAccess: func(cCtx context.Context, projectID string) error {
+							projSvc, _ := extruntime.LookupOne(st.container, CapProjectsService)
+							return providers.CheckProjectIDAccess(cCtx, st.authSvc, projSvc, projectID, false)
+						},
+					})
+				}
+				if st.gdprSvc != nil && st.dbMgr != nil && st.dbMgr.Pooled() != nil {
+					unsub := st.gdprSvc.RegisterDSARHook(conversations.ModuleSlug, conversations.NewDSARHook(st.dbMgr.Pooled()))
+					s.Defer(func(context.Context) error { unsub(); return nil })
+				}
+				convHandler := &apiconv.Handler{
+					Auth:          st.authSvc,
+					Store:         st.store,
+					Gateway:       st.gwStore,
+					Audit:         st.auditSvc,
+					Conversations: st.convSvc,
+					Compute:       st.computeSvc,
+					HA:            st.haBus,
+					CheckProjectAccess: func(cCtx context.Context, projectID, spaceID string) error {
+						projSvc, _ := extruntime.LookupOne(st.container, CapProjectsService)
+						return apiprojects.CheckProjectIDAccess(cCtx, st.authSvc, projSvc, projectID, spaceID)
+					},
+				}
+				extruntime.Inject(s, CapAgentRoomsService, func(child *extruntime.Scope, ar *agentrooms.Service) error {
+					convHandler.AgentRooms = ar
+					child.Defer(func(context.Context) error { convHandler.AgentRooms = nil; return nil })
+					return nil
+				})
+				extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(convHandler))
+				s.MountRoute("/api/v1/ext/routes/"+conversations.ModuleSlug, pluginStatusHandler(conversations.ModuleSlug))
+				return nil
+			},
+		},
+
+		// Foundational L3 Module D: channels (IM Channels + SupportBundle Hook)
+		builtinPlugin{
+			manifest: builtinPluginManifest(channels.ModuleSlug, "IM Channels", "消息渠道", []string{"cap.channels"}),
+			apply: func(s *extruntime.Scope) error {
+				if st.supportBundleSvc != nil && st.dbMgr != nil && st.dbMgr.Pooled() != nil {
+					unsub := st.supportBundleSvc.RegisterSectionProvider(
+						channels.SupportBundleSectionFilename,
+						channels.NewSupportBundleSectionProvider(st.dbMgr.Pooled()),
+					)
+					s.Defer(func(context.Context) error { unsub(); return nil })
+				}
+				extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(&apichannels.Handler{
+					Auth:     st.authSvc,
+					Channels: st.channelsSvc,
+				}))
+				s.MountRoute("/api/v1/ext/routes/"+channels.ModuleSlug, pluginStatusHandler(channels.ModuleSlug))
+				return nil
+			},
+		},
+
+		// Foundational L3 Module E: samples (Zero-Key Sample Kits)
+		builtinPlugin{
+			manifest: builtinPluginManifest("samples", "Sample Kits", "零配置示例包", []string{"cap.samples"}),
+			apply: func(s *extruntime.Scope) error {
+				extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(&apisamples.Handler{
+					Auth:       st.authSvc,
+					Store:      st.store,
+					Approvals:  st.approvalSvc,
+					Tables:     st.tablesStore,
+					KBVFS:      st.kbVFS,
+					KBRefinery: st.kbRefinery,
+				}))
+				s.MountRoute("/api/v1/ext/routes/samples", pluginStatusHandler("samples"))
+				return nil
+			},
+		},
+
 		// 1. mod-agent-rooms (activated before mod-workflows so agent_prompt steps can target profiles)
 		builtinPlugin{
 			manifest: builtinPluginManifest(agentrooms.ModuleSlug, "Agent Rooms", "智能体群聊", []string{"cap.agentrooms"}),
@@ -834,6 +930,14 @@ func registerAndBootBuiltinModules(ctx context.Context, st *builtinBootstrapStat
 				}
 				svc := mod.Service()
 				extruntime.Provide(s, CapCloudAssetsService, svc)
+				extruntime.Inject(s, CapCloudFileWriter, func(child *extruntime.Scope, w platformdb.CloudFileWriter) error {
+					svc.SetVFSFileWriter(w)
+					child.Defer(func(context.Context) error {
+						svc.SetVFSFileWriter(nil)
+						return nil
+					})
+					return nil
+				})
 				registerSpaceInUseGuardInScope(s, st.store, "cloudassets", svc.HasSpaceAssetStores)
 				if st.kbVFS != nil {
 					vfsSvc := st.kbVFS
@@ -911,8 +1015,14 @@ func registerAndBootBuiltinModules(ctx context.Context, st *builtinBootstrapStat
 		}
 	}
 
-	// Deterministic activation order honoring cross-module soft hooks (agentrooms & devstudio before workflows; projects before meetings & collab).
+	// Deterministic activation order: foundational L3 modules first (kb, tables, channels, conversations, samples),
+	// followed by optional vertical modules honoring cross-module soft hooks.
 	activationOrder := []string{
+		kb.ModuleSlug,
+		tables.ModuleSlug,
+		channels.ModuleSlug,
+		conversations.ModuleSlug,
+		"samples",
 		agentrooms.ModuleSlug,
 		projects.ModuleSlug,
 		devstudio.ModuleSlug,

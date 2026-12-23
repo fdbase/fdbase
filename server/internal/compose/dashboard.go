@@ -25,12 +25,8 @@ type DashboardService struct {
 	Metrics    *extruntime.DashboardMetricRegistry
 }
 
-// DashboardOverview bundles the executive dashboard payload.
-type DashboardOverview struct {
-	Ledger           coreops.DualLedgerReport        `json:"ledger"`
-	GovernanceHealth coreops.GovernanceHealthSummary `json:"governance_health"`
-	Brief            coreops.ExecutiveBrief          `json:"brief"`
-}
+// DashboardOverview aliases coreops.DashboardOverview so core api/ops never needs to import compose.
+type DashboardOverview = coreops.DashboardOverview
 
 func (s *DashboardService) ResolveOptionalSpaceID(ctx context.Context, slug string) (string, error) {
 	trimmed := strings.TrimSpace(slug)

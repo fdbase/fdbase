@@ -17,7 +17,6 @@ import (
 	coreauth "github.com/realchendahuang/fdbase/server/internal/core/auth"
 	"github.com/realchendahuang/fdbase/server/internal/core/brand"
 	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
-	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
 	coreops "github.com/realchendahuang/fdbase/server/internal/core/ops"
 	"github.com/realchendahuang/fdbase/server/internal/ext/bridge"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
@@ -48,9 +47,9 @@ type Handler struct {
 	AuthEvents        *coreauth.EventHub
 	OIDC              *coreauth.OIDCService
 	Brand             *brand.Manager
-	Store             storage.Store
-	KBVFS             *kb.VFSService
-	Gateway           *gateway.Store
+	Store              storage.Store
+	OnSpaceProvisioned func(ctx context.Context, mountPath, orgID, spaceID, slug, name, description string)
+	Gateway            *gateway.Store
 	Audit             *coreops.AuditService
 	OnRevokeUser      func(ctx context.Context, orgID, userID, reason string, closeCode int)
 	OnRevokeUserNodes func(ctx context.Context, orgID, userID, reason string, closeCode int)
@@ -449,8 +448,8 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			return nil, httpx.MapErr(err)
 		}
 
-		if h.KBVFS != nil && res.PersonalSpaceSlug != "" {
-			_, _ = h.KBVFS.EnsureSpaceRootForMount("spaces/"+res.Org.ID+"/"+res.PersonalSpaceID, res.Org.ID, res.PersonalSpaceID, res.PersonalSpaceSlug, res.User.DisplayName+" Space", "Personal workspace")
+		if h.OnSpaceProvisioned != nil && res.PersonalSpaceSlug != "" {
+			h.OnSpaceProvisioned(ctx, "spaces/"+res.Org.ID+"/"+res.PersonalSpaceID, res.Org.ID, res.PersonalSpaceID, res.PersonalSpaceSlug, res.User.DisplayName+" Space", "Personal workspace")
 		}
 
 		// Reconcile the empty seeded "personal" placeholder space after bootstrap creates the

@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -24,10 +25,12 @@ import (
 	apigateway "github.com/realchendahuang/fdbase/server/internal/api/gateway"
 	apigitkb "github.com/realchendahuang/fdbase/server/internal/api/gitkb"
 	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
+	apikb "github.com/realchendahuang/fdbase/server/internal/api/kb"
 	apimcp "github.com/realchendahuang/fdbase/server/internal/api/mcp"
 	apimeetings "github.com/realchendahuang/fdbase/server/internal/api/meetings"
 	apiops "github.com/realchendahuang/fdbase/server/internal/api/ops"
 	apiprojects "github.com/realchendahuang/fdbase/server/internal/api/projects"
+	apisamples "github.com/realchendahuang/fdbase/server/internal/api/samples"
 	apisearch "github.com/realchendahuang/fdbase/server/internal/api/search"
 	apispaces "github.com/realchendahuang/fdbase/server/internal/api/spaces"
 	apitables "github.com/realchendahuang/fdbase/server/internal/api/tables"
@@ -54,6 +57,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/modules/gitkb"
 	"github.com/realchendahuang/fdbase/server/internal/modules/meetings"
 	"github.com/realchendahuang/fdbase/server/internal/modules/projects"
+	"github.com/realchendahuang/fdbase/server/internal/modules/ragpgvector"
 	"github.com/realchendahuang/fdbase/server/internal/modules/workflows"
 	"github.com/realchendahuang/fdbase/server/internal/platform/compute"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
@@ -115,6 +119,28 @@ type TestDeps struct {
 	SetSpaceModelPolicy func(ctx context.Context, spaceID, policy string) error
 }
 
+// MigrateTestFoundationModules applies the 5 extracted Layer 3 foundation module migrations
+// (kb, tables, channels, conversations, rag-pgvector) in dependency order for full-stack server E2E tests.
+// Bare-kernel tests MUST NOT call this helper.
+func MigrateTestFoundationModules(ctx context.Context, pool *pgxpool.Pool) error {
+	if err := kb.Migrate(ctx, pool); err != nil {
+		return fmt.Errorf("kb.Migrate: %w", err)
+	}
+	if err := tables.Migrate(ctx, pool); err != nil {
+		return fmt.Errorf("tables.Migrate: %w", err)
+	}
+	if err := channels.Migrate(ctx, pool); err != nil {
+		return fmt.Errorf("channels.Migrate: %w", err)
+	}
+	if err := conversations.Migrate(ctx, pool); err != nil {
+		return fmt.Errorf("conversations.Migrate: %w", err)
+	}
+	if err := ragpgvector.Migrate(ctx, pool); err != nil {
+		return fmt.Errorf("ragpgvector.Migrate: %w", err)
+	}
+	return nil
+}
+
 // NewTestRouter wires all 20 domain api/* handlers and compose/* services around NewRouter for E2E tests.
 func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 	authEvents := d.AuthEvents
@@ -134,6 +160,57 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 	}
 	auditSvc := coreops.NewAuditService(pool)
 
+	if pool != nil {
+		// Wire optional Layer 3 RAG ChunkIndex, CloudFileWriter, DSAR hook, and SupportBundle hook
+		// explicitly for full-stack test harnesses (zero package-global init() backdoors).
+		if d.KBVFS != nil || d.KBRefinery != nil || d.KBSearch != nil || d.Meetings != nil || d.GitKB != nil || d.AgentRooms != nil {
+			chunkIdx := ragpgvector.NewStore(pool, nil)
+			if d.KBVFS != nil {
+				d.KBVFS.SetChunkIndex(chunkIdx)
+			}
+			if d.KBRefinery != nil {
+				d.KBRefinery.SetChunkIndex(chunkIdx)
+			}
+			if d.KBSearch != nil {
+				d.KBSearch.SetChunkIndex(chunkIdx)
+			}
+			if d.Meetings != nil {
+				d.Meetings.SetChunkIndex(chunkIdx)
+			}
+			if d.GitKB != nil {
+				d.GitKB.SetChunkIndex(chunkIdx)
+			}
+			if d.AgentRooms != nil {
+				d.AgentRooms.SetChunkIndex(chunkIdx)
+			}
+		}
+		if d.CloudAssets != nil {
+			d.CloudAssets.SetVFSFileWriter(kb.NewPGCloudFileWriter(pool))
+		}
+		if d.GDPR != nil && d.Conversations != nil {
+			d.GDPR.RegisterDSARHook(conversations.ModuleSlug, conversations.NewDSARHook(pool))
+		}
+		if d.SupportBundle != nil && d.Channels != nil {
+			d.SupportBundle.RegisterSectionProvider("channels_sanitized.json", channels.NewSupportBundleSectionProvider(pool))
+		}
+		if d.KBVFS != nil {
+			if d.DualLedger != nil {
+				d.DualLedger.RegisterMetricCollector(d.KBVFS)
+			}
+			if d.Approvals != nil {
+				d.Approvals.RegisterMetricCollector(d.KBVFS)
+			}
+		}
+		if d.Workflows != nil {
+			if d.DualLedger != nil {
+				d.DualLedger.RegisterMetricCollector(d.Workflows)
+			}
+			if d.Approvals != nil {
+				d.Approvals.RegisterMetricCollector(d.Workflows)
+			}
+		}
+	}
+
 	if pgStore, ok := d.Store.(*storage.PostgresStore); ok && pgStore != nil {
 		var hookScope *extruntime.Scope
 		if d.Container != nil {
@@ -148,7 +225,6 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 			}
 		}
 		if d.KBVFS != nil {
-			deferUnsub(pgStore.RegisterSpaceFileLookup(d.KBVFS))
 			deferUnsub(pgStore.RegisterSpaceInUseGuard("kb", d.KBVFS.HasSpaceFiles))
 		}
 		if d.Conversations != nil {
@@ -305,6 +381,178 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 		}
 	}
 
+	var onOpsAuthRevoked func(userID string)
+	if d.Conversations != nil {
+		cs := d.Conversations
+		onOpsAuthRevoked = func(userID string) { _ = cs.BroadcastAuthRevoked(userID) }
+	}
+	var probeChannels apiops.ChannelStatusProbe
+	var listExtChannels func(ctx context.Context, orgID string) ([]apiext.ChannelCatalogEntry, error)
+	if d.Channels != nil && d.Channels.Store() != nil {
+		chSvc := d.Channels
+		probeChannels = func(ctx context.Context, orgID string) ([]apiops.ChannelDiagSummary, error) {
+			chs, err := chSvc.Store().List(ctx, orgID)
+			if err != nil {
+				return nil, err
+			}
+			hub := chSvc.Hub()
+			out := make([]apiops.ChannelDiagSummary, 0, len(chs))
+			for _, ch := range chs {
+				connected := hub != nil && hub.IsConnected(ch.Slug)
+				out = append(out, apiops.ChannelDiagSummary{
+					Slug:           ch.Slug,
+					Driver:         ch.Driver,
+					Transport:      ch.Transport,
+					Enabled:        ch.Enabled,
+					HasCredentials: ch.HasCredentials,
+					Connected:      connected,
+					LastCheck:      ch.LastCheck,
+				})
+			}
+			return out, nil
+		}
+		listExtChannels = func(ctx context.Context, orgID string) ([]apiext.ChannelCatalogEntry, error) {
+			chs, err := chSvc.Store().List(ctx, orgID)
+			if err != nil {
+				return nil, err
+			}
+			hub := chSvc.Hub()
+			out := make([]apiext.ChannelCatalogEntry, 0, len(chs))
+			for _, ch := range chs {
+				out = append(out, apiext.ChannelCatalogEntry{
+					Slug:         ch.Slug,
+					Enabled:      ch.Enabled,
+					Connected:    hub != nil && hub.IsConnected(ch.Slug),
+					ManifestJSON: ch.ManifestJSON,
+				})
+			}
+			return out, nil
+		}
+	}
+	var listExtDevStudio func(ctx context.Context, orgID string) (apiext.DevStudioCatalogSnapshot, error)
+	if d.DevStudio != nil {
+		ds := d.DevStudio
+		listExtDevStudio = func(ctx context.Context, orgID string) (apiext.DevStudioCatalogSnapshot, error) {
+			var snap apiext.DevStudioCatalogSnapshot
+			if skList, err := ds.ListSkills(ctx, devstudio.ListSkillsFilter{OrgID: orgID, Limit: 200}); err == nil {
+				snap.SkillsCount = len(skList)
+				for _, sk := range skList {
+					if sk.Enabled {
+						snap.SkillsEnabled++
+					}
+					name := strings.TrimSpace(sk.Name)
+					if name == "" {
+						name = sk.Slug
+					}
+					snap.Items = append(snap.Items, apiext.ExtensionCatalogItem{
+						Slug:         sk.Slug,
+						ID:           sk.ID,
+						Name:         name,
+						NameZH:       name,
+						Description:  sk.Description,
+						Version:      sk.Version,
+						Category:     "skill",
+						Tier:         "declarative",
+						Slots:        []string{"tool"},
+						Permissions:  []string{},
+						SecretFields: []string{},
+						Installed:    true,
+						Enabled:      sk.Enabled,
+					})
+				}
+			}
+			if mcpList, err := ds.ListMCPServers(ctx, devstudio.ListMCPServersFilter{OrgID: orgID, Limit: 200}); err == nil {
+				snap.MCPCount = len(mcpList)
+				for _, srv := range mcpList {
+					if srv.Enabled {
+						snap.MCPEnabled++
+					}
+					name := strings.TrimSpace(srv.Name)
+					if name == "" {
+						name = srv.Slug
+					}
+					snap.Items = append(snap.Items, apiext.ExtensionCatalogItem{
+						Slug:         srv.Slug,
+						ID:           srv.ID,
+						Name:         name,
+						NameZH:       name,
+						Description:  srv.EndpointURL,
+						Version:      "1.0.0",
+						Category:     "mcp",
+						Tier:         "sidecar",
+						Transport:    srv.Transport,
+						Slots:        []string{"tool"},
+						Permissions:  []string{},
+						SecretFields: []string{},
+						Installed:    true,
+						Enabled:      srv.Enabled,
+					})
+				}
+			}
+			if appList, err := ds.ListApps(ctx, devstudio.ListAppsFilter{OrgID: orgID}); err == nil {
+				snap.AppsCount = len(appList)
+			}
+			return snap, nil
+		}
+	}
+
+	var onSpaceProvisioned func(ctx context.Context, mountPath, orgID, spaceID, slug, name, description string)
+	var onSpaceCreated func(ctx context.Context, sp storage.Space) error
+	if d.KBVFS != nil {
+		vfs := d.KBVFS
+		onSpaceProvisioned = func(_ context.Context, mountPath, orgID, spaceID, slug, name, description string) {
+			_, _ = vfs.EnsureSpaceRootForMount(mountPath, orgID, spaceID, slug, name, description)
+		}
+		onSpaceCreated = func(_ context.Context, sp storage.Space) error {
+			_, err := vfs.EnsureSpaceRootForMount(sp.MountPath, sp.OrgID, sp.ID, sp.Slug, sp.Name, sp.Description)
+			return err
+		}
+	}
+	var listStagedBatches apiapprovals.StagedBatchLister
+	if d.Tables != nil {
+		tblStore := d.Tables
+		listStagedBatches = func(ctx context.Context, orgID string, spaceByID map[string]string, limit int) []apiapprovals.StagedBatchInboxItem {
+			if limit <= 0 {
+				limit = 20
+			}
+			var items []apiapprovals.StagedBatchInboxItem
+			tbls, err := tblStore.ListTables(ctx, tables.ListTablesFilter{OrgID: orgID})
+			if err != nil {
+				return nil
+			}
+			for _, tbl := range tbls {
+				spSlug, ok := spaceByID[tbl.SpaceID]
+				if !ok {
+					continue
+				}
+				batches, bErr := tblStore.ListStagedBatches(ctx, tbl.ID)
+				if bErr != nil {
+					continue
+				}
+				for _, b := range batches {
+					items = append(items, apiapprovals.StagedBatchInboxItem{
+						ID:          b.ID,
+						TableID:     tbl.ID,
+						TableName:   tbl.Name,
+						TableSlug:   tbl.Slug,
+						SpaceID:     tbl.SpaceID,
+						SpaceSlug:   spSlug,
+						SummaryText: b.SummaryText,
+						ExtractMode: b.ExtractMode,
+						RowCount:    len(b.Rows),
+						CreatedAt:   b.CreatedAt,
+						ExpiresAt:   b.ExpiresAt,
+						URI:         fmt.Sprintf("fdb://%s/tables/table/%s", spSlug, tbl.ID),
+					})
+					if len(items) >= limit {
+						return items
+					}
+				}
+			}
+			return items
+		}
+	}
+
 	var gwProxyHandler http.Handler
 	if d.GatewayProxy != nil {
 		gwProxyHandler = d.GatewayProxy
@@ -312,19 +560,19 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 
 	registrars := []httpx.RouteRegistrar{
 		&apiauth.Handler{
-			SetupToken:        d.Config.SetupToken,
-			PublicURL:         d.Config.PublicURL,
-			TrustedProxies:    d.Config.TrustedProxies,
-			Auth:              d.Auth,
-			AuthEvents:        authEvents,
-			OIDC:              d.OIDC,
-			Brand:             d.Brand,
-			Store:             d.Store,
-			KBVFS:             d.KBVFS,
-			Gateway:           d.Gateway,
-			Audit:             auditSvc,
-			OnRevokeUser:      revokeUserCascade,
-			OnRevokeUserNodes: revokeUserNodes,
+			SetupToken:         d.Config.SetupToken,
+			PublicURL:          d.Config.PublicURL,
+			TrustedProxies:     d.Config.TrustedProxies,
+			Auth:               d.Auth,
+			AuthEvents:         authEvents,
+			OIDC:               d.OIDC,
+			Brand:              d.Brand,
+			Store:              d.Store,
+			OnSpaceProvisioned: onSpaceProvisioned,
+			Gateway:            d.Gateway,
+			Audit:              auditSvc,
+			OnRevokeUser:       revokeUserCascade,
+			OnRevokeUserNodes:  revokeUserNodes,
 			OnRoleUpdated: func(ctx context.Context, orgID, userID, _ string) {
 				if d.HA != nil && strings.TrimSpace(userID) != "" {
 					_ = d.HA.Publish(ctx, ha.ControlSignal{
@@ -382,12 +630,18 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 			Auth:                d.Auth,
 			Store:               d.Store,
 			Audit:               auditSvc,
-			KBVFS:               d.KBVFS,
-			KBRefinery:          d.KBRefinery,
-			KBSearch:            d.KBSearch,
-			KBEmbedder:          d.KBEmbedder,
-			Jobs:                d.Jobs,
 			SetSpaceModelPolicy: d.SetSpaceModelPolicy,
+			OnSpaceCreated:      onSpaceCreated,
+		},
+		&apikb.Handler{
+			Auth:       d.Auth,
+			Store:      d.Store,
+			Audit:      auditSvc,
+			KBVFS:      d.KBVFS,
+			KBRefinery: d.KBRefinery,
+			KBSearch:   d.KBSearch,
+			KBEmbedder: d.KBEmbedder,
+			Jobs:       d.Jobs,
 		},
 		&apigitkb.Handler{
 			Auth:  d.Auth,
@@ -408,15 +662,21 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 			KBSearch: d.KBSearch,
 		},
 		&apiapprovals.Handler{
-			PublicURL:  d.Config.PublicURL,
+			PublicURL:         d.Config.PublicURL,
+			Auth:              d.Auth,
+			Store:             d.Store,
+			Approvals:         d.Approvals,
+			ListStagedBatches: listStagedBatches,
+			HA:                d.HA,
+			Jobs:              d.Jobs,
+		},
+		&apisamples.Handler{
 			Auth:       d.Auth,
 			Store:      d.Store,
 			Approvals:  d.Approvals,
 			Tables:     d.Tables,
 			KBVFS:      d.KBVFS,
 			KBRefinery: d.KBRefinery,
-			HA:         d.HA,
-			Jobs:       d.Jobs,
 		},
 		&apiworkflows.Handler{
 			Auth:      d.Auth,
@@ -472,8 +732,8 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 			ExtRegistry:     d.ExtRegistry,
 			Container:       d.Container,
 			WireHub:         d.WireHub,
-			Channels:        d.Channels,
-			DevStudio:       d.DevStudio,
+			ListChannels:    listExtChannels,
+			ListDevStudio:   listExtDevStudio,
 			Profile:         d.Config.Profile,
 			HasPGVector:     d.HasPGVector,
 			RefineryEnabled: d.RefineryEnabled,
@@ -502,8 +762,8 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 			HA:            d.HA,
 			Gateway:       d.Gateway,
 			RunTokens:     d.RunTokens,
-			Conversations: d.Conversations,
-			Channels:      d.Channels,
+			OnAuthRevoked: onOpsAuthRevoked,
+			ProbeChannels: probeChannels,
 			ProbeASR:      probeASR,
 		},
 		&apisearch.Handler{Service: searchSvc},
