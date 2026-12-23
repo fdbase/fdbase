@@ -54,4 +54,5 @@
 - **改动 `Dockerfile` / `docker-compose*` / `deploy/**`**：`make verify-deploy`。
 - **改动 `plugins/**` 或开放契约**：`make conformance` 及 `(cd plugins && go vet ./... && go test -race -count=1 ./...)`。
 - **改动 `desktop/**`**：`(cd desktop && pnpm run typecheck && pnpm test)`。
+- **AI 开工与决策留痕**：开工运行 `make board` 拉取当前 Milestone / Issue / PR 态势；当前快速开发期允许本地门禁通过后直推 `main`（Commit 关联 `Refs #N`，稳健期再切 PR-only，见 `docs/DECISIONS.md` #9）；凡拍板重大架构或产品取舍，必追加记录至 `docs/DECISIONS.md`（必要时附 `docs/adr/ADR-XXXX-*.md`）。
 - **正式发版**：必须严格遵循 [docs/DEV_AND_RELEASE.md](docs/DEV_AND_RELEASE.md) 第五节完成版本号多处同步、CI 全绿复核、多架构镜像与静态产物校验；桌面端发版仅允许通过 `desktop-release.yml` 手动触发，禁止改成 push/tag 自动发布。

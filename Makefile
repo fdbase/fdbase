@@ -1,4 +1,4 @@
-.PHONY: env-up dev-db dev-server dev-web build-server build-cli build-conformance build-updater build-plugins build-web build test-server check-arch check-web check doctor openapi conformance sync-deploy verify-deploy release yank docker-up docker-down
+.PHONY: env-up dev-db dev-server dev-web build-server build-cli build-conformance build-updater build-plugins build-web build test-server check-arch check-web check doctor openapi conformance sync-deploy verify-deploy release yank docker-up docker-down board
 
 VERSION ?= $(shell tr -d '[:space:]' < VERSION)
 COMMIT ?= $(shell git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
@@ -154,3 +154,6 @@ docker-up:
 
 docker-down:
 	docker compose down
+
+board:
+	@bash scripts/board.sh $(ARGS)

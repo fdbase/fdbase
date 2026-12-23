@@ -1,0 +1,14 @@
+# Default repository maintainer
+* @realchendahuang
+
+# Immutable security microkernel, CI/workflows, and release supply chain
+/.github/ @realchendahuang
+/AGENTS.md @realchendahuang
+/docs/DECISIONS.md @realchendahuang
+/docs/adr/ @realchendahuang
+/server/internal/core/auth/ @realchendahuang
+/server/internal/core/approvals/ @realchendahuang
+/server/internal/core/gateway/ @realchendahuang
+/server/internal/platform/crypto/ @realchendahuang
+/server/internal/platform/netsec/ @realchendahuang
+/deploy/ @realchendahuang

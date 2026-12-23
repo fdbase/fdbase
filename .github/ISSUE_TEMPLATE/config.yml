@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: GitHub Discussions（问答与早期想法）
+    url: https://github.com/realchendahuang/fdbase/discussions
+    about: 使用疑问、插件生态探讨或尚未成型的早期脑暴，请先在 Discussions 交流，定案后再立 RFC 或 Task。
+  - name: 架构决策总账（docs/DECISIONS.md）
+    url: https://github.com/realchendahuang/fdbase/blob/main/docs/DECISIONS.md
+    about: 提交新架构提案前，请先浏览已拍板决策总账与 docs/adr/，避免重复讨论。

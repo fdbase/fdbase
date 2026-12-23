@@ -42,6 +42,10 @@
 
 ### 3.1 一卡一事：Issue 作为任务状态机
 
+- **开工一键查态**：执行 `make board`（或 `bash scripts/board.sh --area storage`）即可 3 秒拉取当前 Milestone 进度、阻塞/待拍板项、进行中任务卡与开放 PR。
+- **研发提交双阶段节奏（见 [DECISIONS.md](DECISIONS.md) #9）**：
+  - **阶段 A（当前 · 快速开发期）**：Maintainer 与受信任本地 AI 通过本地门禁（`make check` / `make verify-deploy` 等）后可直接向 `main` 提交推送；Commit 信息关联 `Refs #N`，完工把验收证据回写对应 Issue 并关单；重大改动仍建议派独立上下文会话（如 GeminiDock / 独立会话）做一次挑刺复核。
+  - **阶段 B（稳健期 / 多协作者期）**：开启 `main` 分支 Ruleset，全面切换为独立分支 + PR + CI 绿灯 + 独立 AI 交叉审查后合并。
 - **何时开卡**：独立功能交付、Bug 修复、架构 RFC/ADR 讨论、跨模块协作依赖。
 - **何时不开**：几分钟内可闭环的纯笔误/微调；无结论的发散闲聊（有结论直接记 `DECISIONS.md`）。
 - **顶部 4 行现状摘要（Status Summary）**：牵涉 2 个以上参与者（人或 AI）的 Issue，正文最顶部固定维护 4 行摘要——**最新进度 / 已定结论 / 下一步轮到谁 / 更新日期**。谁推进状态谁同步更新这 4 行，让后续接手的 AI 不必翻完几十楼评论就能抓到真相。
