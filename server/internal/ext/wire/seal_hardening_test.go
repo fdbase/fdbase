@@ -169,7 +169,8 @@ func TestSeal_HTTPStream_PostRegisterPinnedSlugHijackAndOptsPinnedSlug(t *testin
 		}
 	}
 
-	// Also verify opts.PinnedSlug is honored even when auth returns ("", nil).
+	// Also verify opts.PinnedSlug works for the legitimate shared-token caller (auth returns "", nil)
+	// while rejecting both different-slug and different-unpinned callers with 403!
 	hub2 := NewHub(HubOptions{})
 	defer func() { _ = hub2.Close() }()
 	ts2 := httptest.NewServer(HTTPStreamHandler(hub2, auth, PeerOptions{PinnedSlug: "fixed-slug"}))
@@ -179,17 +180,45 @@ func TestSeal_HTTPStream_PostRegisterPinnedSlugHijackAndOptsPinnedSlug(t *testin
 		t.Fatalf("DialHTTPStream fixed: %v", err)
 	}
 	defer func() { _ = clientFixed.Close() }()
-	fixedSessID := clientFixed.transport.(*httpStreamClientTransport).sessionID
-	reqFix, _ := http.NewRequest(http.MethodPost, ts2.URL, strings.NewReader(`{"jsonrpc":"2.0"}`))
-	reqFix.Header.Set(HeaderPluginToken, "tok-slug-b")
-	reqFix.Header.Set(HeaderWireSession, fixedSessID)
-	respFix, err := http.DefaultClient.Do(reqFix)
-	if err != nil {
-		t.Fatalf("fixed POST hijack: %v", err)
+	// Legitimate caller with same shared token MUST succeed on POST (plugin.register + plugin.health).
+	regFixed, _ := json.Marshal(RegisterParams{PluginSlug: "fixed-slug"})
+	if _, _, err := clientFixed.Call(ctx, MethodPluginRegister, regFixed); err != nil {
+		t.Fatalf("legitimate opts.PinnedSlug caller plugin.register failed: %v", err)
 	}
-	respFix.Body.Close()
-	if respFix.StatusCode != http.StatusForbidden {
-		t.Fatalf("opts.PinnedSlug hijack got %d, want 403", respFix.StatusCode)
+	if _, _, err := clientFixed.Call(ctx, MethodPluginHealth, json.RawMessage(`{"state":"ready"}`)); err != nil {
+		t.Fatalf("legitimate opts.PinnedSlug caller plugin.health failed: %v", err)
+	}
+	fixedSessID := clientFixed.transport.(*httpStreamClientTransport).sessionID
+	for _, method := range []string{http.MethodPost, http.MethodDelete} {
+		for _, badTok := range []string{"tok-slug-b", "tok-unpinned-b"} {
+			var body io.Reader
+			if method == http.MethodPost {
+				body = strings.NewReader(`{"jsonrpc":"2.0"}`)
+			}
+			reqFix, _ := http.NewRequest(method, ts2.URL, body)
+			reqFix.Header.Set(HeaderPluginToken, badTok)
+			reqFix.Header.Set(HeaderWireSession, fixedSessID)
+			respFix, err := http.DefaultClient.Do(reqFix)
+			if err != nil {
+				t.Fatalf("fixed %s hijack (%s): %v", method, badTok, err)
+			}
+			respFix.Body.Close()
+			if respFix.StatusCode != http.StatusForbidden {
+				t.Fatalf("opts.PinnedSlug %s hijack (%s) got %d, want 403", method, badTok, respFix.StatusCode)
+			}
+		}
+	}
+	// Legitimate caller can also DELETE its own session cleanly (204).
+	delOwn, _ := http.NewRequest(http.MethodDelete, ts2.URL, nil)
+	delOwn.Header.Set(HeaderPluginToken, "tok-unpinned-a")
+	delOwn.Header.Set(HeaderWireSession, fixedSessID)
+	respDelOwn, err := http.DefaultClient.Do(delOwn)
+	if err != nil {
+		t.Fatalf("legitimate opts.PinnedSlug DELETE: %v", err)
+	}
+	respDelOwn.Body.Close()
+	if respDelOwn.StatusCode != http.StatusNoContent {
+		t.Fatalf("legitimate opts.PinnedSlug DELETE got %d, want 204", respDelOwn.StatusCode)
 	}
 }
 
@@ -502,6 +531,44 @@ func TestSeal_DisconnectDuringRegisterNoZombieScopeAndHealthyPrevPreserved(t *te
 	if err != nil || res.Content != "still-alive" {
 		t.Fatalf("healthy primary tool stopped working after failed replacement: res=%+v err=%v", res, err)
 	}
+
+	// 3. Concurrent handleRegister vs Hub.Close() MUST be data-race free under -race!
+	for iter := 0; iter < 15; iter++ {
+		cHub := NewHub(HubOptions{})
+		cCont := extruntime.NewContainer()
+		cHub.BindRuntime(BindOptions{Container: cCont})
+		cSock := newShortSocketPath(t)
+		cSrv, err := ListenUDS(cSock, cHub, PeerOptions{})
+		if err != nil {
+			t.Fatalf("iter %d ListenUDS: %v", iter, err)
+		}
+		cPeer, err := DialUDS(ctx, cSock, PeerOptions{})
+		if err != nil {
+			_ = cSrv.Close()
+			t.Fatalf("iter %d DialUDS: %v", iter, err)
+		}
+		regPayload, _ := json.Marshal(RegisterParams{
+			PluginSlug: "race-plug",
+			Manifest:   makeContractManifest("race-plug", extsdk.TransportUnixSocket),
+			Tools:      []extsdk.ToolSpec{{Name: "race_tool", Description: "race"}},
+		})
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_, _, _ = cPeer.Call(ctx, MethodPluginRegister, regPayload)
+		}()
+		go func() {
+			defer wg.Done()
+			if iter%2 == 0 {
+				time.Sleep(time.Duration(iter%4) * 500 * time.Microsecond)
+			}
+			_ = cHub.Close()
+		}()
+		wg.Wait()
+		_ = cPeer.Close()
+		_ = cSrv.Close()
+	}
 }
 
 func TestSeal_UDS_ReadFrameCancelRaceAndNonSocketGuard(t *testing.T) {
@@ -642,6 +709,8 @@ func TestSeal_ProtocolP2_HTTPInvokeValidation_JSONRPC2_HealthDecode_AndCancelSyn
 					StatusCode: int(httpRespStatus.Load()),
 					Headers: map[string]string{
 						"X-Safe":            "ok",
+						"Host":              "evil.example",
+						"Content-Length":    "9999",
 						"Connection":        "keep-alive",
 						"Transfer-Encoding": "chunked",
 						"X-Injected":        "bad\r\nSet-Cookie: evil=1",
@@ -688,15 +757,17 @@ func TestSeal_ProtocolP2_HTTPInvokeValidation_JSONRPC2_HealthDecode_AndCancelSyn
 		t.Fatal("expected error for CRLF in request header")
 	}
 
-	// Valid request strips hop-by-hop request & response headers and CRLF response headers.
+	// Valid request strips hop-by-hop + smuggling (Host/Content-Length) request & response headers and CRLF response headers.
 	res, err := hub.InvokeHTTP(ctx, "p2-plug", HTTPInvokeParams{
 		Method: http.MethodPost,
 		Path:   "/v1/ok",
 		Headers: map[string]string{
-			"X-Client":   "yes",
-			"Connection": "keep-alive, X-Custom-Hop",
-			"Keep-Alive": "timeout=5",
-			"X-Custom-Hop": "drop-me",
+			"X-Client":       "yes",
+			"Host":           "spoof.local",
+			"Content-Length": "42",
+			"Connection":     "keep-alive, X-Custom-Hop",
+			"Keep-Alive":     "timeout=5",
+			"X-Custom-Hop":   "drop-me",
 		},
 	})
 	if err != nil {
@@ -705,11 +776,11 @@ func TestSeal_ProtocolP2_HTTPInvokeValidation_JSONRPC2_HealthDecode_AndCancelSyn
 	mu.Lock()
 	gotReqHdrs := capturedHTTPParams.Headers
 	mu.Unlock()
-	if gotReqHdrs["X-Client"] != "yes" || gotReqHdrs["Connection"] != "" || gotReqHdrs["Keep-Alive"] != "" || gotReqHdrs["X-Custom-Hop"] != "" {
-		t.Fatalf("hop-by-hop request headers not stripped: %+v", gotReqHdrs)
+	if gotReqHdrs["X-Client"] != "yes" || gotReqHdrs["Host"] != "" || gotReqHdrs["Content-Length"] != "" || gotReqHdrs["Connection"] != "" || gotReqHdrs["Keep-Alive"] != "" || gotReqHdrs["X-Custom-Hop"] != "" {
+		t.Fatalf("hop-by-hop/smuggling request headers not stripped: %+v", gotReqHdrs)
 	}
-	if res.Headers["X-Safe"] != "ok" || res.Headers["Connection"] != "" || res.Headers["Transfer-Encoding"] != "" || res.Headers["X-Injected"] != "" {
-		t.Fatalf("response hop-by-hop/CRLF headers not stripped: %+v", res.Headers)
+	if res.Headers["X-Safe"] != "ok" || res.Headers["Host"] != "" || res.Headers["Content-Length"] != "" || res.Headers["Connection"] != "" || res.Headers["Transfer-Encoding"] != "" || res.Headers["X-Injected"] != "" {
+		t.Fatalf("response hop-by-hop/smuggling/CRLF headers not stripped: %+v", res.Headers)
 	}
 
 	// Invalid status codes (0, 99, 600) must fail!

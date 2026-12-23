@@ -503,6 +503,8 @@ func deliverPeerEvent(ctx context.Context, peer *Peer, evt *extsdk.DomainEvent) 
 
 var hopByHopHeaders = map[string]bool{
 	"connection":          true,
+	"content-length":      true,
+	"host":                true,
 	"keep-alive":          true,
 	"proxy-authenticate":  true,
 	"proxy-authorization": true,

@@ -45,7 +45,8 @@ type sseOutboundItem struct {
 // - Ping() writes an SSE ping event and flushes, enabling Peer.pingLoop liveness/stale checks.
 type httpStreamServerTransport struct {
 	sessionID      string
-	pinnedSlug     string
+	authPinnedSlug string // Slug returned by WSAuthFunc at GET handshake (empty when auth returned "", nil).
+	pinnedSlug     string // Effective fallback slug from auth or PeerOptions.PinnedSlug/PluginSlug.
 	hasTokenHash   bool
 	tokenHash      [32]byte
 	maxBytes       uint32
@@ -72,9 +73,11 @@ func newHTTPStreamServerTransport(sessionID, pinnedSlug string, maxBytes uint32,
 	if int64(maxBytes) > maxQueued {
 		maxQueued = int64(maxBytes)
 	}
+	trimmedPinned := strings.TrimSpace(pinnedSlug)
 	return &httpStreamServerTransport{
 		sessionID:      sessionID,
-		pinnedSlug:     strings.TrimSpace(pinnedSlug),
+		authPinnedSlug: trimmedPinned,
+		pinnedSlug:     trimmedPinned,
 		maxBytes:       maxBytes,
 		writeTimeout:   writeTimeout,
 		maxQueuedBytes: maxQueued,
@@ -344,16 +347,18 @@ func (s *httpStreamRegistry) authorizeSession(tr *httpStreamServerTransport, aut
 	if s.auth == nil {
 		return true
 	}
-	// If the session was pinned upfront (by auth or opts.PinnedSlug/PluginSlug), require exact slug match.
-	if tr.pinnedSlug != "" {
-		return authedSlug == tr.pinnedSlug
+	// If WSAuthFunc returned a specific slug at GET, require exact slug match on POST/DELETE
+	// (rejecting both different-slug and unpinned callers).
+	if tr.authPinnedSlug != "" {
+		return authedSlug == tr.authPinnedSlug
 	}
-	// If the session was pinned post-register, reject any caller carrying a different authenticated slug.
+	// Otherwise auth returned ("", nil) at GET (e.g. shared/opaque bearer token).
+	// Reject any caller presenting a different authenticated slug against opts.PinnedSlug or post-register slug.
 	if eff := tr.effectivePinnedSlug(); eff != "" && authedSlug != "" && authedSlug != eff {
 		return false
 	}
-	// When auth did not pin a slug at GET (e.g. shared/opaque token returning "", nil),
-	// bind POST/DELETE strictly to the exact token presented on GET so no other caller can hijack the session.
+	// Enforce exact token binding from GET so no other unpinned caller can hijack the session,
+	// while the legitimate holder of the same token continues to work with opts.PinnedSlug and post-register slugs.
 	if tr.hasTokenHash {
 		tok := strings.TrimSpace(reqToken)
 		if tok == "" {
@@ -391,6 +396,7 @@ func (s *httpStreamRegistry) handleSSE(w http.ResponseWriter, r *http.Request, a
 
 	sessionID := newWireSessionID()
 	tr := newHTTPStreamServerTransport(sessionID, initialPinned, s.maxFrameBytes(), peerOpts.WriteTimeout)
+	tr.authPinnedSlug = strings.TrimSpace(authedSlug)
 	tr.setTokenBinding(ExtractPluginToken(r))
 
 	s.mu.Lock()

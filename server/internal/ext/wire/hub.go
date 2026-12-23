@@ -240,15 +240,16 @@ func (h *Hub) handleRegister(ctx context.Context, peer *Peer, rawParams json.Raw
 	}
 
 	h.mu.Lock()
-	if h.closed || peer.IsClosed() || (ctx != nil && ctx.Err() != nil) {
+	hubClosed := h.closed
+	if hubClosed || peer.IsClosed() || (ctx != nil && ctx.Err() != nil) {
 		h.mu.Unlock()
 		if binding != nil {
 			binding.unmountPeer(peer)
-			if !h.closed && prev != nil && !prev.IsClosed() && prevMeta != nil {
+			if !hubClosed && prev != nil && !prev.IsClosed() && prevMeta != nil {
 				_ = binding.mountPeer(context.Background(), slug, prev, prevMeta)
 			}
 		}
-		if h.closed {
+		if hubClosed {
 			return nil, nil, &RPCError{Code: CodeInternalError, Message: "wire hub closed"}
 		}
 		return nil, nil, &RPCError{Code: CodeCanceled, Message: "peer closed during registration"}
