@@ -558,6 +558,9 @@ func (s *UpdateService) Plan(ctx context.Context, targetVersion string) (*update
 
 // SetChannel switches the active release channel ("stable" | "beta" | "lts").
 func (s *UpdateService) SetChannel(ctx context.Context, channel string) (UpdateStatus, error) {
+	if s == nil {
+		return UpdateStatus{}, errors.New("ops: update service is nil")
+	}
 	norm := strings.ToLower(strings.TrimSpace(channel))
 	if norm != "stable" && norm != "beta" && norm != "lts" {
 		return UpdateStatus{}, fmt.Errorf("%w: channel must be stable, beta, or lts", ErrInvalidInput)
@@ -575,6 +578,9 @@ func (s *UpdateService) SetChannel(ctx context.Context, channel string) (UpdateS
 // Snooze defers regular update prompts for version for days (1..30).
 // High/Critical immediate CVEs and yanked releases bypass regular snooze (only a 24h security banner snooze applies when days == 1).
 func (s *UpdateService) Snooze(ctx context.Context, version string, days int) error {
+	if s == nil {
+		return errors.New("ops: update service is nil")
+	}
 	version = strings.TrimSpace(version)
 	if version == "" {
 		return fmt.Errorf("%w: version is required", ErrInvalidInput)
@@ -602,6 +608,9 @@ func (s *UpdateService) Snooze(ctx context.Context, version string, days int) er
 // Dismiss suppresses routine update notifications for a specific version.
 // High/Critical immediate CVEs and yanked versions ALWAYS bypass Dismiss.
 func (s *UpdateService) Dismiss(ctx context.Context, version string) error {
+	if s == nil {
+		return errors.New("ops: update service is nil")
+	}
 	version = strings.TrimSpace(version)
 	if version == "" {
 		return fmt.Errorf("%w: version is required", ErrInvalidInput)

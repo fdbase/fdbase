@@ -503,6 +503,9 @@ func ListAuditLogs(ctx context.Context, pool *pgxpool.Pool, filter AuditListFilt
 		Items:        make([]AuditLogEntry, 0),
 		ActionFacets: make([]string, 0),
 	}
+	if pool == nil {
+		return res, ErrDatabaseRequired
+	}
 	orgID := strings.TrimSpace(filter.OrgID)
 	if _, err := uuid.Parse(orgID); err != nil {
 		return res, fmt.Errorf("%w: invalid org_id", ErrInvalidInput)
@@ -668,6 +671,9 @@ func ListAuditLogs(ctx context.Context, pool *pgxpool.Pool, filter AuditListFilt
 
 // SanitizeCSVCell neutralizes spreadsheet formula injection (CWE-1236) on exported CSV fields.
 func SanitizeCSVCell(s string) string {
+	if len(s) > 0 && (s[0] == '\t' || s[0] == '\r') {
+		return "'" + s
+	}
 	trimmed := strings.TrimLeft(s, " \t\r\n")
 	if len(trimmed) > 0 {
 		switch trimmed[0] {
