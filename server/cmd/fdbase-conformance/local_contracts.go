@@ -9,6 +9,13 @@ import (
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
 
+func failContractCheck(res CheckResult, start time.Time, format string, args ...any) CheckResult {
+	res.Status = StatusFail
+	res.Detail = fmt.Sprintf(format, args...)
+	res.DurationMS = time.Since(start).Milliseconds()
+	return res
+}
+
 // runURIContractCheck verifies FDBase global fdb:// URI parsing, wildcard matching,
 // and path-traversal / injection blocking using pkg/extsdk.
 func runURIContractCheck() CheckResult {
@@ -31,16 +38,10 @@ func runURIContractCheck() CheckResult {
 	for _, raw := range validCases {
 		parsed, err := extsdk.ParseURI(raw)
 		if err != nil {
-			res.Status = StatusFail
-			res.Detail = fmt.Sprintf("valid URI rejected (%s): %v", raw, err)
-			res.DurationMS = time.Since(start).Milliseconds()
-			return res
+			return failContractCheck(res, start, "valid URI rejected (%s): %v", raw, err)
 		}
 		if got := parsed.Format(); got != raw {
-			res.Status = StatusFail
-			res.Detail = fmt.Sprintf("URI round-trip mismatch: got %q, want %q", got, raw)
-			res.DurationMS = time.Since(start).Milliseconds()
-			return res
+			return failContractCheck(res, start, "URI round-trip mismatch: got %q, want %q", got, raw)
 		}
 	}
 
@@ -59,16 +60,10 @@ func runURIContractCheck() CheckResult {
 	for _, mc := range matchCases {
 		matched, err := extsdk.MatchPattern(mc.pattern, mc.uri)
 		if err != nil {
-			res.Status = StatusFail
-			res.Detail = fmt.Sprintf("MatchPattern(%q, %q) unexpected error: %v", mc.pattern, mc.uri, err)
-			res.DurationMS = time.Since(start).Milliseconds()
-			return res
+			return failContractCheck(res, start, "MatchPattern(%q, %q) unexpected error: %v", mc.pattern, mc.uri, err)
 		}
 		if matched != mc.want {
-			res.Status = StatusFail
-			res.Detail = fmt.Sprintf("MatchPattern(%q, %q) = %v, want %v", mc.pattern, mc.uri, matched, mc.want)
-			res.DurationMS = time.Since(start).Milliseconds()
-			return res
+			return failContractCheck(res, start, "MatchPattern(%q, %q) = %v, want %v", mc.pattern, mc.uri, matched, mc.want)
 		}
 	}
 
@@ -85,18 +80,12 @@ func runURIContractCheck() CheckResult {
 	}
 	for _, bad := range invalidURIs {
 		if _, err := extsdk.ParseURI(bad); err == nil {
-			res.Status = StatusFail
-			res.Detail = fmt.Sprintf("unsafe URI was not rejected: %q", bad)
-			res.DurationMS = time.Since(start).Milliseconds()
-			return res
+			return failContractCheck(res, start, "unsafe URI was not rejected: %q", bad)
 		}
 	}
 
 	if err := extsdk.ValidateURIPattern("fdb://*/vfs/file/../escape"); err == nil {
-		res.Status = StatusFail
-		res.Detail = "unsafe URI pattern with path traversal was not rejected"
-		res.DurationMS = time.Since(start).Milliseconds()
-		return res
+		return failContractCheck(res, start, "unsafe URI pattern with path traversal was not rejected")
 	}
 
 	res.Status = StatusPass
@@ -138,10 +127,7 @@ func runCardIRContractCheck() CheckResult {
 		},
 	}
 	if err := validCard.Validate(); err != nil {
-		res.Status = StatusFail
-		res.Detail = fmt.Sprintf("valid 32B AbstractCardIR rejected: %v", err)
-		res.DurationMS = time.Since(start).Milliseconds()
-		return res
+		return failContractCheck(res, start, "valid 32B AbstractCardIR rejected: %v", err)
 	}
 
 	oversizedCard := &extsdk.AbstractCardIR{
@@ -157,10 +143,7 @@ func runCardIRContractCheck() CheckResult {
 		},
 	}
 	if err := oversizedCard.Validate(); err == nil {
-		res.Status = StatusFail
-		res.Detail = fmt.Sprintf("oversized %dB callback_token was not rejected", extsdk.MaxCallbackTokenBytes+1)
-		res.DurationMS = time.Since(start).Milliseconds()
-		return res
+		return failContractCheck(res, start, "oversized %dB callback_token was not rejected", extsdk.MaxCallbackTokenBytes+1)
 	}
 
 	emptyTokenCard := &extsdk.AbstractCardIR{
@@ -172,10 +155,7 @@ func runCardIRContractCheck() CheckResult {
 		},
 	}
 	if err := emptyTokenCard.Validate(); err == nil {
-		res.Status = StatusFail
-		res.Detail = "empty callback_token was not rejected"
-		res.DurationMS = time.Since(start).Milliseconds()
-		return res
+		return failContractCheck(res, start, "empty callback_token was not rejected")
 	}
 
 	noFallbackCard := &extsdk.AbstractCardIR{
@@ -183,10 +163,7 @@ func runCardIRContractCheck() CheckResult {
 		Title:  "Missing Fallback",
 	}
 	if err := noFallbackCard.Validate(); err == nil {
-		res.Status = StatusFail
-		res.Detail = "card missing fallback_text (3-tier degradation) was not rejected"
-		res.DurationMS = time.Since(start).Milliseconds()
-		return res
+		return failContractCheck(res, start, "card missing fallback_text (3-tier degradation) was not rejected")
 	}
 
 	res.Status = StatusPass
@@ -215,37 +192,25 @@ func runCloudEventsContractCheck() CheckResult {
 		map[string]any{"size": 128},
 	)
 	if err != nil {
-		res.Status = StatusFail
-		res.Detail = fmt.Sprintf("valid CloudEvents v1.0 DomainEvent rejected: %v", err)
-		res.DurationMS = time.Since(start).Milliseconds()
-		return res
+		return failContractCheck(res, start, "valid CloudEvents v1.0 DomainEvent rejected: %v", err)
 	}
 
 	if !extsdk.MatchEventPattern("vfs.*", evt.Type) ||
 		!extsdk.MatchEventPattern("*", evt.Type) ||
 		extsdk.MatchEventPattern("approval.*", evt.Type) {
-		res.Status = StatusFail
-		res.Detail = "CloudEvents event pattern matching failed"
-		res.DurationMS = time.Since(start).Milliseconds()
-		return res
+		return failContractCheck(res, start, "CloudEvents event pattern matching failed")
 	}
 
 	badSpec := *evt
 	badSpec.SpecVersion = "0.3"
 	if err := badSpec.Validate(); err == nil {
-		res.Status = StatusFail
-		res.Detail = "invalid CloudEvents specversion 0.3 was not rejected"
-		res.DurationMS = time.Since(start).Milliseconds()
-		return res
+		return failContractCheck(res, start, "invalid CloudEvents specversion 0.3 was not rejected")
 	}
 
 	badURI := *evt
 	badURI.SubjectURI = "fdb://sales/vfs/file/../../etc/passwd"
 	if err := badURI.Validate(); err == nil {
-		res.Status = StatusFail
-		res.Detail = "CloudEvents event with traversal subject_uri was not rejected"
-		res.DurationMS = time.Since(start).Milliseconds()
-		return res
+		return failContractCheck(res, start, "CloudEvents event with traversal subject_uri was not rejected")
 	}
 
 	res.Status = StatusPass
@@ -304,10 +269,7 @@ func runReverseWSJSONRPCContractCheck() CheckResult {
 		},
 	}
 	if err := sampleCard.Validate(); err != nil {
-		res.Status = StatusFail
-		res.Detail = fmt.Sprintf("sample card invalid: %v", err)
-		res.DurationMS = time.Since(start).Milliseconds()
-		return res
+		return failContractCheck(res, start, "sample card invalid: %v", err)
 	}
 
 	requiredFrames := []struct {
@@ -366,10 +328,7 @@ func runReverseWSJSONRPCContractCheck() CheckResult {
 		idRaw, _ := json.Marshal(fmt.Sprintf("req-%d", i+1))
 		pRaw, err := json.Marshal(tc.params)
 		if err != nil {
-			res.Status = StatusFail
-			res.Detail = fmt.Sprintf("marshal %s params: %v", tc.method, err)
-			res.DurationMS = time.Since(start).Milliseconds()
-			return res
+			return failContractCheck(res, start, "marshal %s params: %v", tc.method, err)
 		}
 		reqBytes, _ := json.Marshal(conformanceRPCFrame{
 			JSONRPC: "2.0",
@@ -379,10 +338,7 @@ func runReverseWSJSONRPCContractCheck() CheckResult {
 		})
 		parsedReq, err := validateReverseWSRPCFrame(reqBytes)
 		if err != nil || parsedReq.Method != tc.method {
-			res.Status = StatusFail
-			res.Detail = fmt.Sprintf("invalid %s request frame: %v", tc.method, err)
-			res.DurationMS = time.Since(start).Milliseconds()
-			return res
+			return failContractCheck(res, start, "invalid %s request frame: %v", tc.method, err)
 		}
 
 		rRaw, _ := json.Marshal(tc.result)
@@ -392,20 +348,14 @@ func runReverseWSJSONRPCContractCheck() CheckResult {
 			Result:  rRaw,
 		})
 		if _, err := validateReverseWSRPCFrame(respBytes); err != nil {
-			res.Status = StatusFail
-			res.Detail = fmt.Sprintf("invalid %s response frame: %v", tc.method, err)
-			res.DurationMS = time.Since(start).Milliseconds()
-			return res
+			return failContractCheck(res, start, "invalid %s response frame: %v", tc.method, err)
 		}
 	}
 
 	// Legacy WSFrame envelope (without jsonrpc:"2.0") MUST be rejected.
 	legacyWSFrame := []byte(`{"id":"1","type":"hello","slug":"channel-telegram","payload":{}}`)
 	if _, err := validateReverseWSRPCFrame(legacyWSFrame); err == nil {
-		res.Status = StatusFail
-		res.Detail = "legacy non-JSON-RPC WSFrame envelope was not rejected"
-		res.DurationMS = time.Since(start).Milliseconds()
-		return res
+		return failContractCheck(res, start, "legacy non-JSON-RPC WSFrame envelope was not rejected")
 	}
 
 	res.Status = StatusPass
