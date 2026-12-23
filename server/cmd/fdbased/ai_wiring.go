@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/realchendahuang/fdbase/server/internal/compose"
 	"github.com/realchendahuang/fdbase/server/internal/compose/toolproviders"
@@ -23,8 +24,11 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/core/tables"
 	"github.com/realchendahuang/fdbase/server/internal/ext/manifest"
 	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
+	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
 	"github.com/realchendahuang/fdbase/server/internal/modules/agentrooms"
+	"github.com/realchendahuang/fdbase/server/internal/modules/collab"
 	"github.com/realchendahuang/fdbase/server/internal/modules/devstudio"
+	"github.com/realchendahuang/fdbase/server/internal/modules/gitkb"
 	"github.com/realchendahuang/fdbase/server/internal/modules/meetings"
 	"github.com/realchendahuang/fdbase/server/internal/modules/projects"
 	"github.com/realchendahuang/fdbase/server/internal/modules/workflows"
@@ -54,13 +58,17 @@ type AIWiringDeps struct {
 	TablesStore    *tables.Store
 	ApprovalsSvc   *approvals.Service
 	ExtRegistry    *registry.Registry
+	Container      *extruntime.Container
+	ToolRegistry   *extruntime.ToolRegistry
 	EventBus       drivers.EventBus
 
-	// Optional Tier-B modules (may be supplied upfront or bound later via AttachModules).
+	// Optional Tier-B modules (may be supplied upfront or bound later via AttachModules / AttachNativeModules).
 	ProjectsSvc  *projects.Service
 	MeetingsSvc  *meetings.Service
 	WorkflowsSvc *workflows.Service
 	DevStudioSvc *devstudio.Service
+	GitKBSvc     *gitkb.Service
+	CollabSvc    *collab.Service
 }
 
 // AttachModules safely binds optional Tier-B module services after microkernel bootstrap
@@ -88,6 +96,43 @@ func (d *AIWiringDeps) AttachModules(
 		d.DevStudioSvc = devStudioSvc
 	}
 	d.mu.Unlock()
+}
+
+// AttachNativeModules binds native Git and Collab services for zero-vector native tool access.
+func (d *AIWiringDeps) AttachNativeModules(gitKBSvc *gitkb.Service, collabSvc *collab.Service) {
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	if gitKBSvc != nil {
+		d.GitKBSvc = gitKBSvc
+	}
+	if collabSvc != nil {
+		d.CollabSvc = collabSvc
+	}
+	d.mu.Unlock()
+}
+
+func (d *AIWiringDeps) snapshotNativeModules() (*gitkb.Service, *collab.Service) {
+	if d == nil {
+		return nil, nil
+	}
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.GitKBSvc, d.CollabSvc
+}
+
+func (d *AIWiringDeps) runtimeToolRegistry() *extruntime.ToolRegistry {
+	if d == nil {
+		return nil
+	}
+	if d.ToolRegistry != nil {
+		return d.ToolRegistry
+	}
+	if d.Container != nil {
+		return d.Container.Tools()
+	}
+	return nil
 }
 
 // SetKBEmbedder attaches the GatewayEmbedder after construction so kb_search automatically
@@ -854,70 +899,120 @@ func (p *fdbaseContextProvider) BuildContext(ctx context.Context, req conversati
 
 	projectsSvc, _, _, devStudioSvc, _ := p.deps.snapshotModules()
 
-	// 1. Recent conversation messages for multi-turn continuity (fetch wider window for budget compaction).
-	if p.deps.ConvStore != nil && strings.TrimSpace(req.Conversation.ID) != "" {
-		if msgs, err := p.deps.ConvStore.ListMessages(ctx, req.Conversation.ID, 0, 80); err == nil {
-			out.History = msgs
-		}
-	}
 	out.ConvMemoryMD = strings.TrimSpace(req.Conversation.MemoryMD)
 	out.SummaryText = strings.TrimSpace(req.Conversation.SummaryText)
 	if req.AgentPolicy != nil && strings.TrimSpace(req.AgentPolicy.PersonaMD) != "" {
 		out.PersonaMD = strings.TrimSpace(req.AgentPolicy.PersonaMD)
 	}
 
-	// 1b. Space-level MEMORY.md (read-only best-effort from VFS: .fdbase/MEMORY.md preferred, root MEMORY.md fallback).
+	var (
+		history          []conversations.Message
+		spaceMemoryMD    string
+		projectContextMD string
+		skillsPrompt     []conversations.SkillPrompt
+		spaceTables      []tables.Table
+	)
+
+	// Run all 5 independent context I/O sources concurrently via errgroup (replaces 5-way serial waterfall).
+	g, gCtx := errgroup.WithContext(ctx)
+
+	// 1. Recent 80 conversation messages (ListRecentMessages fixes long-conversation history truncation bug).
+	if p.deps.ConvStore != nil && strings.TrimSpace(req.Conversation.ID) != "" {
+		g.Go(func() error {
+			if recentStore, ok := p.deps.ConvStore.(interface {
+				ListRecentMessages(ctx context.Context, convID string, limit int) ([]conversations.Message, error)
+			}); ok {
+				if msgs, err := recentStore.ListRecentMessages(gCtx, req.Conversation.ID, 80); err == nil {
+					history = msgs
+				}
+				return nil
+			}
+			if msgs, err := p.deps.ConvStore.ListMessages(gCtx, req.Conversation.ID, 0, 80); err == nil {
+				history = msgs
+			}
+			return nil
+		})
+	}
+
+	// 2. Space-level MEMORY.md (read-only best-effort from VFS: .fdbase/MEMORY.md preferred, root MEMORY.md fallback).
 	if p.deps.KBVFS != nil && strings.TrimSpace(req.Conversation.SpaceSlug) != "" {
-		for _, memPath := range []string{".fdbase/MEMORY.md", "MEMORY.md"} {
-			if rawMem, _, err := p.deps.KBVFS.ReadFile(ctx, req.Conversation.SpaceSlug, memPath); err == nil && len(rawMem) > 0 {
-				out.SpaceMemoryMD = clipRunes(strings.TrimSpace(string(rawMem)), 3000)
-				break
+		g.Go(func() error {
+			for _, memPath := range []string{".fdbase/MEMORY.md", "MEMORY.md"} {
+				if rawMem, _, err := p.deps.KBVFS.ReadFile(gCtx, req.Conversation.SpaceSlug, memPath); err == nil && len(rawMem) > 0 {
+					spaceMemoryMD = clipRunes(strings.TrimSpace(string(rawMem)), 3000)
+					break
+				}
 			}
-		}
+			return nil
+		})
 	}
 
-	// 2. Project Context Pack when conversation is linked to a project (enforcing space & private project ACL).
+	// 3. Project Context Pack when conversation is linked to a project (enforcing space & private project ACL).
 	if projectsSvc != nil && strings.TrimSpace(req.Conversation.ProjectID) != "" {
-		if proj, pErr := projectsSvc.GetProject(ctx, req.Conversation.ProjectID); pErr == nil && proj != nil &&
-			(req.SpaceID == "" || proj.SpaceID == req.SpaceID) {
-			allowed := true
-			if proj.Visibility == projects.VisibilityPrivate && strings.TrimSpace(req.Actor.UserID) != "" {
-				role := strings.TrimSpace(req.Actor.Role)
-				if role == "" {
-					role = "member"
+		g.Go(func() error {
+			if proj, pErr := projectsSvc.GetProject(gCtx, req.Conversation.ProjectID); pErr == nil && proj != nil &&
+				(req.SpaceID == "" || proj.SpaceID == req.SpaceID) {
+				allowed := true
+				if proj.Visibility == projects.VisibilityPrivate && strings.TrimSpace(req.Actor.UserID) != "" {
+					role := strings.TrimSpace(req.Actor.Role)
+					if role == "" {
+						role = "member"
+					}
+					if ok, cErr := projectsSvc.CanReadProject(gCtx, req.Actor.UserID, role, "read", proj.ID); cErr != nil || !ok {
+						allowed = false
+					}
 				}
-				if ok, cErr := projectsSvc.CanReadProject(ctx, req.Actor.UserID, role, "read", proj.ID); cErr != nil || !ok {
-					allowed = false
+				if allowed {
+					if pack, err := projectsSvc.AssembleContextPack(gCtx, projects.AssembleInput{
+						ProjectID:       proj.ID,
+						Query:           req.UserMessage.ContentMD,
+						BudgetTokens:    4000,
+						EvidenceFetcher: p.deps.buildProjectEvidenceFetcher(),
+					}); err == nil && pack != nil {
+						projectContextMD = renderContextPackMarkdown(pack)
+					}
 				}
 			}
-			if allowed {
-				if pack, err := projectsSvc.AssembleContextPack(ctx, projects.AssembleInput{
-					ProjectID:       proj.ID,
-					Query:           req.UserMessage.ContentMD,
-					BudgetTokens:    4000,
-					EvidenceFetcher: p.deps.buildProjectEvidenceFetcher(),
-				}); err == nil && pack != nil {
-					out.ProjectContextMD = renderContextPackMarkdown(pack)
-				}
-			}
-		}
+			return nil
+		})
 	}
 
-	// 3. Progressive Skills Disclosure: fetch all enabled Space & Org skills; inject lightweight
-	// catalog for all of them and expand full SKILL.md body ONLY for skills activated by
-	// `/slug` / `/skill:slug`, frontmatter triggers, or explicit AgentProfile binding.
+	// 4. Progressive Skills Disclosure: fetch enabled Space & Org skills.
 	if devStudioSvc != nil && strings.TrimSpace(req.OrgID) != "" {
-		if skills, err := devStudioSvc.ListSkills(ctx, devstudio.ListSkillsFilter{
-			OrgID:       req.OrgID,
-			SpaceID:     req.SpaceID,
-			EnabledOnly: true,
-			Limit:       100,
-		}); err == nil && len(skills) > 0 {
-			out.Skills = resolveProgressiveSkills(skills, req.UserMessage.ContentMD, req.AgentPolicy)
-		}
+		g.Go(func() error {
+			if skills, err := devStudioSvc.ListSkills(gCtx, devstudio.ListSkillsFilter{
+				OrgID:       req.OrgID,
+				SpaceID:     req.SpaceID,
+				EnabledOnly: true,
+				Limit:       100,
+			}); err == nil && len(skills) > 0 {
+				skillsPrompt = resolveProgressiveSkills(skills, req.UserMessage.ContentMD, req.AgentPolicy)
+			}
+			return nil
+		})
 	}
 
-	// 4. Concise workspace summary (space slug, available tables, project binding).
+	// 5. Space tables summary.
+	if p.deps.TablesStore != nil && strings.TrimSpace(req.SpaceID) != "" {
+		g.Go(func() error {
+			if tbls, err := p.deps.TablesStore.ListTables(gCtx, tables.ListTablesFilter{
+				OrgID:   req.OrgID,
+				SpaceID: req.SpaceID,
+			}); err == nil {
+				spaceTables = tbls
+			}
+			return nil
+		})
+	}
+
+	_ = g.Wait()
+
+	out.History = history
+	out.SpaceMemoryMD = spaceMemoryMD
+	out.ProjectContextMD = projectContextMD
+	out.Skills = skillsPrompt
+
+	// Concise workspace summary (space slug, available tables, project binding).
 	var wsParts []string
 	spaceLabel := req.Conversation.SpaceSlug
 	if spaceLabel == "" {
@@ -929,20 +1024,15 @@ func (p *fdbaseContextProvider) BuildContext(ctx context.Context, req conversati
 	if req.Conversation.ProjectID != "" {
 		wsParts = append(wsParts, fmt.Sprintf("- 关联项目 ID: `%s`", req.Conversation.ProjectID))
 	}
-	if p.deps.TablesStore != nil && strings.TrimSpace(req.SpaceID) != "" {
-		if tbls, err := p.deps.TablesStore.ListTables(ctx, tables.ListTablesFilter{
-			OrgID:   req.OrgID,
-			SpaceID: req.SpaceID,
-		}); err == nil && len(tbls) > 0 {
-			names := make([]string, 0, min(6, len(tbls)))
-			for i, t := range tbls {
-				if i >= 6 {
-					break
-				}
-				names = append(names, fmt.Sprintf("%s (`%s`)", t.Name, t.Slug))
+	if len(spaceTables) > 0 {
+		names := make([]string, 0, min(6, len(spaceTables)))
+		for i, t := range spaceTables {
+			if i >= 6 {
+				break
 			}
-			wsParts = append(wsParts, fmt.Sprintf("- 空间数据表 (%d): %s", len(tbls), strings.Join(names, "、")))
+			names = append(names, fmt.Sprintf("%s (`%s`)", t.Name, t.Slug))
 		}
+		wsParts = append(wsParts, fmt.Sprintf("- 空间数据表 (%d): %s", len(spaceTables), strings.Join(names, "、")))
 	}
 	out.WorkspaceSummary = strings.Join(wsParts, "\n")
 	return out, nil
@@ -1086,10 +1176,11 @@ func isSlugWordByte(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
 }
 
-// BuildToolRegistry assembles FDBase's self-registering CompositeToolRegistry
-// from domain-specific ToolProviders under internal/compose/toolproviders.
+// BuildToolRegistry assembles FDBase's O(1) CompositeToolRegistry backed by Cordis ToolRegistry
+// with all 7 native knowledge tool categories (vfs, git, tables, meetings, conversations, projects, collab)
+// plus approvals, workflows, external MCP, and universal resource resolution.
 func BuildToolRegistry(deps *AIWiringDeps) *compose.CompositeToolRegistry {
-	reg := compose.NewCompositeToolRegistry()
+	reg := compose.NewCompositeToolRegistryWithRuntime(deps.runtimeToolRegistry())
 	if deps == nil {
 		return reg
 	}
@@ -1109,6 +1200,7 @@ func BuildToolRegistry(deps *AIWiringDeps) *compose.CompositeToolRegistry {
 		return normalizeVFSFileCitationURI(ctx, deps.Pool, rawURI, anchorMeta)
 	}
 
+	// 1. VFS / KB (works cleanly without pgvector via native PG FTS + direct file reads)
 	reg.Register(&toolproviders.KBProvider{
 		Search:           deps.KBSearch,
 		VFS:              deps.KBVFS,
@@ -1116,22 +1208,41 @@ func BuildToolRegistry(deps *AIWiringDeps) *compose.CompositeToolRegistry {
 		ResolveSpaceSlug: resolveSpaceSlug,
 		NormalizeURI:     normalizeURI,
 	})
+	// 2. Native Git (git ls-tree / show / grep / log — zero document_chunks dependency)
+	reg.Register(&toolproviders.GitProvider{
+		GetService:       func() *gitkb.Service { g, _ := deps.snapshotNativeModules(); return g },
+		ResolveSpaceSlug: resolveSpaceSlug,
+	})
+	// 3. Multi-dimensional Tables
 	reg.Register(&toolproviders.TablesProvider{
 		Store:            deps.TablesStore,
 		ResolveSpaceSlug: resolveSpaceSlug,
 	})
-	reg.Register(&toolproviders.ApprovalsProvider{
-		Service:          deps.ApprovalsSvc,
+	// 4. Meetings
+	reg.Register(&toolproviders.MeetingsProvider{
+		GetService:       func() *meetings.Service { _, m, _, _, _ := deps.snapshotModules(); return m },
 		ResolveSpaceSlug: resolveSpaceSlug,
 	})
+	// 5. Conversations
+	reg.Register(&toolproviders.ConversationsProvider{
+		Store:            deps.ConvStore,
+		ResolveSpaceSlug: resolveSpaceSlug,
+	})
+	// 6. Projects
 	reg.Register(&toolproviders.ProjectsProvider{
 		GetService:       func() *projects.Service { p, _, _, _, _ := deps.snapshotModules(); return p },
 		EvidenceFetcher:  deps.buildProjectEvidenceFetcher,
 		RenderPack:       renderContextPackMarkdown,
 		ResolveSpaceSlug: resolveSpaceSlug,
 	})
-	reg.Register(&toolproviders.MeetingsProvider{
-		GetService:       func() *meetings.Service { _, m, _, _, _ := deps.snapshotModules(); return m },
+	// 7. Collab (comments & backlink graph)
+	reg.Register(&toolproviders.CollabProvider{
+		GetService:       func() *collab.Service { _, c := deps.snapshotNativeModules(); return c },
+		ResolveSpaceSlug: resolveSpaceSlug,
+	})
+	// Microkernel HITL approvals, Workflows, External MCP & Universal fdb:// resolver
+	reg.Register(&toolproviders.ApprovalsProvider{
+		Service:          deps.ApprovalsSvc,
 		ResolveSpaceSlug: resolveSpaceSlug,
 	})
 	reg.Register(&toolproviders.WorkflowsProvider{
@@ -1169,7 +1280,7 @@ func (d *AIWiringDeps) buildProjectEvidenceFetcher() projects.EvidenceFetcher {
 			TopK:            6,
 		}
 		_, _, _, _, embedder := d.snapshotModules()
-		if embedder != nil {
+		if embedder != nil && d.KBSearch.HasPGVector(fCtx) {
 			if vec, model, dim, ok := embedder.EmbedQuery(fCtx, proj.OrgID, proj.SpaceID, q); ok {
 				searchIn.QueryEmbedding = vec
 				searchIn.EmbeddingModel = model

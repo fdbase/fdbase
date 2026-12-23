@@ -438,13 +438,13 @@ func TestPGStore_CRUD_Filter_FTS_Dedupe_AndConcurrentSeq(t *testing.T) {
 		}
 	}
 
-	// Pagination via ListMessages(afterSeq, limit).
-	page1, err := store.ListMessages(ctx, conv1.ID, 0, 10)
+	// Recent window (afterSeq=0) returns latest 10 in ascending order; incremental (afterSeq>0) returns forward page.
+	recentPage, err := store.ListMessages(ctx, conv1.ID, 0, 10)
 	if err != nil {
-		t.Fatalf("ListMessages page1 failed: %v", err)
+		t.Fatalf("ListMessages recent page failed: %v", err)
 	}
-	if len(page1) != 10 || page1[0].Seq != 1 || page1[9].Seq != 10 {
-		t.Fatalf("unexpected page1: len=%d first=%d last=%d", len(page1), page1[0].Seq, page1[len(page1)-1].Seq)
+	if len(recentPage) != 10 || recentPage[0].Seq != 15 || recentPage[9].Seq != 24 {
+		t.Fatalf("unexpected recent page: len=%d first=%d last=%d (want 15..24)", len(recentPage), recentPage[0].Seq, recentPage[len(recentPage)-1].Seq)
 	}
 	page2, err := store.ListMessages(ctx, conv1.ID, 10, 10)
 	if err != nil {

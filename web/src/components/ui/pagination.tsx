@@ -8,7 +8,7 @@ import {
   ChevronsRight,
   MoreHorizontal,
 } from "lucide-react";
-import { LayoutGroup, motion } from "motion/react";
+import { LayoutGroup, m as motion } from "motion/react";
 import * as React from "react";
 import { toneCn } from "@/lib/tone-cn";
 import type { ToneLocale } from "@/lib/tone-format";

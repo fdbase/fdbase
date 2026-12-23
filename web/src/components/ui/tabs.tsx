@@ -2,7 +2,7 @@
 /* @tone-ui-primitive */
 
 import { Tabs as BaseTabs } from "@base-ui/react/tabs";
-import { LayoutGroup, motion } from "motion/react";
+import { LayoutGroup, m as motion } from "motion/react";
 import * as React from "react";
 import { toneCn } from "@/lib/tone-cn";
 import { type ToneLocale, triggerToneSound } from "@/lib/tone-format";

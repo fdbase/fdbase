@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -31,14 +34,52 @@ const (
 var hnswIndexDDLSem = make(chan struct{}, 1)
 
 // SearchService executes permission-first dual-track FTS and RRF hybrid search
-// over PostgreSQL 17 polymorphic document_chunks.
+// over PostgreSQL 17 polymorphic document_chunks. When pgvector is not installed,
+// hybrid search requests gracefully fall back to pure PostgreSQL FTS.
 type SearchService struct {
-	pool *pgxpool.Pool
+	pool           *pgxpool.Pool
+	pgVectorState  atomic.Int32 // 0=unknown, 1=installed, 2=absent
+	ensuredIndexes sync.Map     // indexName -> struct{}
 }
 
 // NewSearchService constructs a SearchService backed by a PG17 pgxpool.Pool.
 func NewSearchService(pool *pgxpool.Pool) *SearchService {
 	return &SearchService{pool: pool}
+}
+
+// SetPGVectorAvailable overrides cached pgvector capability detection (useful for tests or startup wiring).
+func (s *SearchService) SetPGVectorAvailable(available bool) {
+	if s == nil {
+		return
+	}
+	if available {
+		s.pgVectorState.Store(1)
+	} else {
+		s.pgVectorState.Store(2)
+	}
+}
+
+// HasPGVector reports whether the target PostgreSQL instance has the pgvector extension installed.
+func (s *SearchService) HasPGVector(ctx context.Context) bool {
+	if s == nil || s.pool == nil {
+		return s != nil && s.pgVectorState.Load() == 1
+	}
+	switch s.pgVectorState.Load() {
+	case 1:
+		return true
+	case 2:
+		return false
+	}
+	var installed bool
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_extension WHERE extname = 'vector')`).Scan(&installed); err != nil {
+		return false
+	}
+	if installed {
+		s.pgVectorState.Store(1)
+		return true
+	}
+	s.pgVectorState.Store(2)
+	return false
 }
 
 // Search executes permission-first retrieval across AllowedSpaceIDs:
@@ -94,7 +135,7 @@ func (s *SearchService) Search(ctx context.Context, in SearchInput) ([]SearchHit
 	kinds := normalizeStringList(in.SourceKinds)
 	parts := db.SplitSearchQuery(in.Query)
 
-	if len(in.QueryEmbedding) == 0 {
+	if len(in.QueryEmbedding) == 0 || !s.HasPGVector(ctx) {
 		if parts.IsEmpty() {
 			return []SearchHit{}, nil
 		}
@@ -118,10 +159,6 @@ func (s *SearchService) searchLexicalOnly(
 		return nil, fmt.Errorf("kb: begin lexical search tx: %w", err)
 	}
 	defer tx.Rollback(ctx)
-
-	if _, err := tx.Exec(ctx, "SET LOCAL statement_timeout = '30s'"); err != nil {
-		return nil, fmt.Errorf("kb: set search statement_timeout: %w", err)
-	}
 
 	b := db.NewBuilder()
 	b.WriteString(`WITH lex_q AS (
@@ -165,13 +202,28 @@ LIMIT `)
 	b.WriteArg(topK)
 
 	sqlStr, args := b.Build()
-	rows, err := tx.Query(ctx, sqlStr, args...)
+
+	var batch pgx.Batch
+	batch.Queue(`SELECT set_config('statement_timeout', '30s', true)`)
+	batch.Queue(sqlStr, args...)
+
+	br := tx.SendBatch(ctx, &batch)
+	if _, err := br.Exec(); err != nil {
+		_ = br.Close()
+		return nil, fmt.Errorf("kb: set search statement_timeout: %w", err)
+	}
+	rows, err := br.Query()
 	if err != nil {
+		_ = br.Close()
 		return nil, fmt.Errorf("kb: lexical search query: %w", err)
 	}
 	hits, err := scanSearchHits(rows, rawQuery)
 	if err != nil {
+		_ = br.Close()
 		return nil, err
+	}
+	if err := br.Close(); err != nil {
+		return nil, fmt.Errorf("kb: close lexical search batch: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("kb: commit lexical search tx: %w", err)
@@ -209,18 +261,6 @@ func (s *SearchService) searchHybridRRF(
 		return nil, err
 	}
 
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return nil, fmt.Errorf("kb: begin hybrid search tx: %w", err)
-	}
-	defer tx.Rollback(ctx)
-
-	for _, stmt := range db.HybridSearchPreamble(efSearch) {
-		if _, err := tx.Exec(ctx, stmt); err != nil {
-			return nil, fmt.Errorf("kb: hybrid search preamble (%s): %w", stmt, err)
-		}
-	}
-
 	var sqlStr string
 	var args []any
 
@@ -246,18 +286,78 @@ func (s *SearchService) searchHybridRRF(
 		}
 	}
 
-	rows, err := tx.Query(ctx, sqlStr, args...)
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
+		return nil, fmt.Errorf("kb: begin hybrid search tx: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	// Collapse 5 serial SET LOCAL RTTs + query RTT into a single pipelined pgx.Batch
+	// using transaction-local set_config(..., true).
+	var batch pgx.Batch
+	batch.Queue(`
+		SELECT
+			set_config('statement_timeout', '30s', true),
+			set_config('plan_cache_mode', 'force_custom_plan', true),
+			set_config('hnsw.iterative_scan', 'relaxed_order', true),
+			set_config('hnsw.max_scan_tuples', '20000', true),
+			set_config('hnsw.ef_search', $1, true)
+	`, strconv.Itoa(efSearch))
+	batch.Queue(sqlStr, args...)
+
+	br := tx.SendBatch(ctx, &batch)
+	if _, err := br.Exec(); err != nil {
+		_ = br.Close()
+		if isMissingPGVectorError(err) {
+			s.pgVectorState.Store(2)
+			_ = tx.Rollback(ctx)
+			if parts.IsEmpty() {
+				return []SearchHit{}, nil
+			}
+			return s.searchLexicalOnly(ctx, allowedSpaces, providers, kinds, parts, in.Query, topK)
+		}
+		return nil, fmt.Errorf("kb: hybrid search preamble: %w", err)
+	}
+
+	rows, err := br.Query()
+	if err != nil {
+		_ = br.Close()
+		if isMissingPGVectorError(err) {
+			s.pgVectorState.Store(2)
+			_ = tx.Rollback(ctx)
+			if parts.IsEmpty() {
+				return []SearchHit{}, nil
+			}
+			return s.searchLexicalOnly(ctx, allowedSpaces, providers, kinds, parts, in.Query, topK)
+		}
 		return nil, fmt.Errorf("kb: hybrid search query: %w", err)
 	}
 	hits, err := scanSearchHits(rows, in.Query)
 	if err != nil {
+		_ = br.Close()
 		return nil, err
+	}
+	if err := br.Close(); err != nil {
+		return nil, fmt.Errorf("kb: close hybrid search batch: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("kb: commit hybrid search tx: %w", err)
 	}
 	return hits, nil
+}
+
+func isMissingPGVectorError(err error) bool {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		switch pgErr.Code {
+		case "42704", "42883": // undefined_object (type/guc), undefined_function/operator
+			msg := strings.ToLower(pgErr.Message)
+			if strings.Contains(msg, "vector") || strings.Contains(msg, "halfvec") || strings.Contains(msg, "hnsw") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // buildFilteredHybridSearchSQL mirrors db.BuildHybridSearchSQL while pushing
@@ -357,6 +457,33 @@ func (s *SearchService) EnsureHNSWIndex(ctx context.Context, indexName, embeddin
 		return err
 	}
 
+	// Fast path 0: gracefully no-op when pgvector is not installed on pure standard PG17.
+	if !s.HasPGVector(ctx) {
+		return nil
+	}
+
+	// Fast path 1: in-process cache hit after previous successful validation.
+	if _, already := s.ensuredIndexes.Load(indexName); already {
+		return nil
+	}
+
+	// Fast path 2: cheap read-only pg_index check avoids global DDL lock and 512MB admission lease
+	// when a valid HNSW index already exists.
+	if s.pool != nil {
+		var isValid bool
+		checkErr := s.pool.QueryRow(ctx, `
+			SELECT i.indisvalid
+			FROM pg_index i
+			JOIN pg_class c ON c.oid = i.indexrelid
+			JOIN pg_namespace n ON n.oid = c.relnamespace
+			WHERE c.relname = $1 AND n.nspname = current_schema()
+		`, indexName).Scan(&isValid)
+		if checkErr == nil && isValid {
+			s.ensuredIndexes.Store(indexName, struct{}{})
+			return nil
+		}
+	}
+
 	select {
 	case hnswIndexDDLSem <- struct{}{}:
 		defer func() { <-hnswIndexDDLSem }()
@@ -397,6 +524,19 @@ func (s *SearchService) EnsureHNSWIndex(ctx context.Context, indexName, embeddin
 		}
 	}()
 
+	// Re-check validity after acquiring the advisory lock in case a concurrent node just built it.
+	var validNow bool
+	if err := conn.QueryRow(ctx, `
+		SELECT i.indisvalid
+		FROM pg_index i
+		JOIN pg_class c ON c.oid = i.indexrelid
+		JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE c.relname = $1 AND n.nspname = current_schema()
+	`, indexName).Scan(&validNow); err == nil && validNow {
+		s.ensuredIndexes.Store(indexName, struct{}{})
+		return nil
+	}
+
 	// CREATE INDEX CONCURRENTLY cannot run inside a transaction block.
 	if _, err := conn.Exec(ctx, "SET maintenance_work_mem = '"+maintMem+"'"); err != nil {
 		return fmt.Errorf("kb: set maintenance_work_mem: %w", err)
@@ -425,6 +565,7 @@ func (s *SearchService) EnsureHNSWIndex(ctx context.Context, indexName, embeddin
 			}
 			return fmt.Errorf("kb: build HNSW index %s: %w", indexName, err)
 		}
+		s.ensuredIndexes.Store(indexName, struct{}{})
 		return nil
 	}
 	return fmt.Errorf("kb: build HNSW index %s: %w", indexName, lastErr)

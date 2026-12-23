@@ -12,8 +12,9 @@ import {
   User,
   X,
 } from "lucide-react";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { shellPluginRegistry } from "@/shell/plugin-registry";
 import { ApiError, api, isAbortError } from "@/api";
 import { TonePageHeader } from "@/components/tone/page-header";
 import { ToneAlert } from "@/components/ui/alert";
@@ -60,10 +61,6 @@ import {
   isHighRiskTier,
   resolveApprovalRisk,
 } from "./approvals/approval-utils";
-
-const LazyCollabDrawer = lazy(() =>
-  import("./CollabDrawer").then((m) => ({ default: m.CollabDrawer })),
-);
 
 export interface ApprovalsViewProps {
   spaces: SpaceSummary[];
@@ -146,11 +143,7 @@ export function ApprovalsView({
 
   const [activeId, setActiveId] = useState<string | null>(initialTargetId ?? null);
   const [mobileShowDetail, setMobileShowDetail] = useState(false);
-  const [collabTarget, setCollabTarget] = useState<{
-    spaceSlug: string;
-    uri: string;
-    title: string;
-  } | null>(null);
+  // Collab Drawer is hosted globally via ShellResourceDrawerHost
 
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
@@ -1138,7 +1131,13 @@ export function ApprovalsView({
                     onNavigateUri={onNavigateUri}
                     onGoToTables={onGoToTables}
                     onOpenCollab={(spaceSlug, uri, title) =>
-                      setCollabTarget({ spaceSlug, uri, title })
+                      shellPluginRegistry.openResourceDrawer({
+                        spaceSlug: spaceSlug || selectedSpaceSlug || spaces[0]?.slug || "org-all",
+                        uri,
+                        title,
+                        currentUserId,
+                        onNavigateUri,
+                      })
                     }
                   />
                 </ToneTransitionPanel>
@@ -1355,24 +1354,6 @@ export function ApprovalsView({
         cancelLabel={t("common.cancel")}
         locale={toneLocale}
       />
-
-      {/* Lazy CollabDrawer for Approval Discussion & Backlinks */}
-      {collabTarget && (
-        <Suspense fallback={null}>
-          <LazyCollabDrawer
-            open={Boolean(collabTarget)}
-            onClose={() => setCollabTarget(null)}
-            spaceSlug={collabTarget.spaceSlug || selectedSpaceSlug || spaces[0]?.slug || "org-all"}
-            targetUri={collabTarget.uri}
-            targetTitle={collabTarget.title}
-            currentUserId={currentUserId}
-            onNavigateUri={(uri) => {
-              setCollabTarget(null);
-              onNavigateUri?.(uri);
-            }}
-          />
-        </Suspense>
-      )}
     </div>
   );
 }

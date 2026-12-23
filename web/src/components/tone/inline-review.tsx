@@ -23,7 +23,7 @@ import {
 import { triggerToneHaptic, useToneLocale, useToneMotionMode } from "@/lib/tone-runtime";
 import { diffWordsWithSpace } from "diff";
 import { Check, Cpu, ExternalLink, RotateCcw } from "lucide-react";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, m as motion } from "motion/react";
 import * as React from "react";
 
 export type ToneInlineReviewStatus = "pending" | "accepted" | "reverted";

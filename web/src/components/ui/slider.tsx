@@ -2,7 +2,7 @@
 /* @tone-ui-primitive */
 
 import { Slider as BaseSlider } from "@base-ui/react/slider";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, m as motion } from "motion/react";
 import * as React from "react";
 import { toneCn } from "@/lib/tone-cn";
 import { isToneZhLocale, type ToneLocale } from "@/lib/tone-format";

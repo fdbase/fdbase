@@ -17,12 +17,25 @@ import (
 )
 
 const (
-	maxResponseBytes = 10 << 20 // 10 MiB safety cap for conformance HTTP reads
-	brandPlaceholder = "<!--FDBASE_BRAND-->"
-	brandWindowVar   = "window.__FDBASE_BRAND__"
+	maxResponseBytes    = 10 << 20 // 10 MiB safety cap for conformance HTTP reads
+	brandPlaceholder    = "<!--FDBASE_BRAND-->"
+	brandWindowVar      = "window.__FDBASE_BRAND__"
+	HostProfileCore     = "core"
+	HostProfileFlagship = "flagship"
 )
 
-// Core OpenAPI 3.1 paths required for an FDBase Compatible host distribution.
+// Core microkernel OpenAPI 3.1 paths required for --profile core (minimal pure PG17 distribution).
+var requiredCoreOpenAPIPaths = []string{
+	"/api/v1/brand",
+	"/api/v1/setup/status",
+	"/api/v1/auth/me",
+	"/api/v1/system/info",
+	"/api/v1/approvals",
+	"/api/v1/extensions",
+	"/api/v1/extensions/ui-manifest",
+}
+
+// Flagship OpenAPI 3.1 paths required for an FDBase Compatible flagship host distribution.
 var requiredOpenAPIPaths = []string{
 	"/api/v1/brand",
 	"/api/v1/setup/status",
@@ -33,10 +46,22 @@ var requiredOpenAPIPaths = []string{
 	"/api/v1/approvals",
 }
 
+func normalizeHostProfile(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", HostProfileFlagship:
+		return HostProfileFlagship, nil
+	case HostProfileCore:
+		return HostProfileCore, nil
+	default:
+		return "", fmt.Errorf("invalid --profile %q: expected %q or %q", raw, HostProfileCore, HostProfileFlagship)
+	}
+}
+
 type hostConfig struct {
 	BaseURL       string
 	Token         string
 	Cookie        string
+	Profile       string
 	Timeout       time.Duration
 	MinExtensions int
 	HTTPClient    *http.Client
@@ -59,8 +84,19 @@ func runHostSuite(ctx context.Context, cfg hostConfig) *Report {
 		client = &http.Client{Timeout: cfg.Timeout}
 	}
 
+	profile, err := normalizeHostProfile(cfg.Profile)
+	if err != nil {
+		profile = HostProfileFlagship
+	}
+	cfg.Profile = profile
+
 	r := &hostRunner{cfg: cfg, client: client}
-	rep := newReport("host", "FDBase Compatible", baseURL)
+	standard := "FDBase Compatible"
+	if profile == HostProfileCore {
+		standard = "FDBase Core Compatible"
+	}
+	rep := newReport("host", standard, baseURL)
+	rep.Metadata["profile"] = profile
 
 	// 1. Probes & Prometheus /metrics
 	rep.addCheck(r.checkHealthz(ctx))
@@ -78,8 +114,11 @@ func runHostSuite(ctx context.Context, cfg hostConfig) *Report {
 	rep.addCheck(r.checkSetupStatus(ctx))
 	rep.addCheck(r.checkAuthBoundary(ctx, rep))
 
-	// 5. Open extension registry contract
+	// 5. Open extension registry + dynamic UI manifest contracts
 	rep.addCheck(r.checkExtensionsRegistry(ctx, rep))
+	if profile == HostProfileCore {
+		rep.addCheck(r.checkUIManifest(ctx, rep))
+	}
 
 	// 6. Local FDBase protocol invariants (fdb:// URI, AbstractCardIR <=32B, CloudEvents v1.0, Reverse WS JSON-RPC 2.0)
 	rep.addCheck(runURIContractCheck())
@@ -387,20 +426,24 @@ func (r *hostRunner) checkOpenAPI(ctx context.Context) CheckResult {
 		res.Detail = "OpenAPI paths object is empty"
 		return res
 	}
+	expectedPaths := requiredOpenAPIPaths
+	if r.cfg.Profile == HostProfileCore {
+		expectedPaths = requiredCoreOpenAPIPaths
+	}
 	var missing []string
-	for _, p := range requiredOpenAPIPaths {
+	for _, p := range expectedPaths {
 		if _, ok := spec.Paths[p]; !ok {
 			missing = append(missing, p)
 		}
 	}
 	if len(missing) > 0 {
 		res.Status = StatusFail
-		res.Detail = fmt.Sprintf("OpenAPI 3.1 missing core paths: %s", strings.Join(missing, ", "))
+		res.Detail = fmt.Sprintf("OpenAPI 3.1 missing %s profile paths: %s", r.cfg.Profile, strings.Join(missing, ", "))
 		return res
 	}
 	res.Status = StatusPass
-	res.Detail = fmt.Sprintf("OpenAPI %s (%q v%s, %d paths, %d/%d core paths present)",
-		spec.OpenAPI, spec.Info.Title, spec.Info.Version, len(spec.Paths), len(requiredOpenAPIPaths), len(requiredOpenAPIPaths))
+	res.Detail = fmt.Sprintf("OpenAPI %s (%q v%s, %d paths, %d/%d %s paths present)",
+		spec.OpenAPI, spec.Info.Title, spec.Info.Version, len(spec.Paths), len(expectedPaths), len(expectedPaths), r.cfg.Profile)
 	return res
 }
 
@@ -781,6 +824,86 @@ func (r *hostRunner) checkExtensionsRegistry(ctx context.Context, rep *Report) C
 	res.Status = StatusPass
 	res.Detail = fmt.Sprintf("%d registered extension(s) validated via extsdk.Manifest.Validate(): [%s]",
 		len(slugs), strings.Join(slugs, ", "))
+	return res
+}
+
+func (r *hostRunner) checkUIManifest(ctx context.Context, rep *Report) CheckResult {
+	start := time.Now()
+	res := CheckResult{
+		ID:       "extensions.ui_manifest",
+		Category: "extensions",
+		Name:     "Dynamic UI Manifest & ETag Contract (/api/v1/extensions/ui-manifest)",
+		Required: true,
+	}
+
+	status, hdr, body, err := r.doGET(ctx, "/api/v1/extensions/ui-manifest", true)
+	if err != nil {
+		res.DurationMS = time.Since(start).Milliseconds()
+		res.Status = StatusFail
+		res.Detail = fmt.Sprintf("request failed: %v", err)
+		return res
+	}
+	if status != http.StatusOK {
+		res.DurationMS = time.Since(start).Milliseconds()
+		res.Status = StatusFail
+		res.Detail = fmt.Sprintf("expected HTTP 200 for /api/v1/extensions/ui-manifest, got %d", status)
+		return res
+	}
+
+	var payload struct {
+		Profile      string          `json:"profile"`
+		ETag         string          `json:"etag"`
+		Capabilities map[string]bool `json:"capabilities"`
+		Extensions   []any           `json:"extensions"`
+		Slots        []any           `json:"slots"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		res.DurationMS = time.Since(start).Milliseconds()
+		res.Status = StatusFail
+		res.Detail = fmt.Sprintf("invalid JSON from /api/v1/extensions/ui-manifest: %v", err)
+		return res
+	}
+	etag := strings.TrimSpace(hdr.Get("ETag"))
+	if etag == "" {
+		etag = strings.TrimSpace(payload.ETag)
+	}
+	if etag == "" {
+		res.DurationMS = time.Since(start).Milliseconds()
+		res.Status = StatusFail
+		res.Detail = "missing ETag header/field on /api/v1/extensions/ui-manifest"
+		return res
+	}
+
+	// Verify If-None-Match conditional 304 caching.
+	condReq, err := http.NewRequestWithContext(ctx, http.MethodGet, r.cfg.BaseURL+"/api/v1/extensions/ui-manifest", nil)
+	if err == nil {
+		condReq.Header.Set("If-None-Match", etag)
+		if tok := strings.TrimSpace(r.cfg.Token); tok != "" {
+			condReq.Header.Set("Authorization", "Bearer "+tok)
+		}
+		if ck := strings.TrimSpace(r.cfg.Cookie); ck != "" {
+			if !strings.Contains(ck, "=") {
+				ck = "fdbase_session=" + ck
+			}
+			condReq.Header.Set("Cookie", ck)
+		}
+		condResp, condErr := r.client.Do(condReq)
+		if condErr == nil {
+			_ = condResp.Body.Close()
+			if condResp.StatusCode != http.StatusNotModified {
+				res.DurationMS = time.Since(start).Milliseconds()
+				res.Status = StatusFail
+				res.Detail = fmt.Sprintf("expected HTTP 304 Not Modified for matching If-None-Match=%s, got %d", etag, condResp.StatusCode)
+				return res
+			}
+		}
+	}
+
+	res.DurationMS = time.Since(start).Milliseconds()
+	rep.Metadata["ui_manifest_profile"] = payload.Profile
+	rep.Metadata["ui_manifest_etag"] = etag
+	res.Status = StatusPass
+	res.Detail = fmt.Sprintf("HTTP 200 + 304 ETag=%s profile=%q slots=%d extensions=%d", etag, payload.Profile, len(payload.Slots), len(payload.Extensions))
 	return res
 }
 

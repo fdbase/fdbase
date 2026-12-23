@@ -20,7 +20,7 @@ import {
 } from "@/lib/tone-motion";
 import { isImeComposing, useToneLocale, useToneMotionMode } from "@/lib/tone-runtime";
 import { Layers, Plus, Trash2 } from "lucide-react";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, m as motion } from "motion/react";
 import * as React from "react";
 
 export type TonePlanStepStatus = "pending" | "in_progress" | "done" | "skipped";

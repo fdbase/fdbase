@@ -25,6 +25,8 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/core/brand"
 	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
 	coreops "github.com/realchendahuang/fdbase/server/internal/core/ops"
+	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
+	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/internal/platform/ha"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
@@ -89,6 +91,14 @@ type ShellConfig struct {
 	HA           *ha.ControlBus
 	EventBus     drivers.EventBus
 	HACallbacks  HACallbacks
+
+	// Cordis runtime & 1-RTT shell bootstrap collaborators.
+	Approvals             *approvals.Service
+	ExtRegistry           *registry.Registry
+	Container             *extruntime.Container
+	CountPendingApprovals func(ctx context.Context, orgID string, allowedSpaceIDs []string, isAdmin bool) (int64, error)
+	HasPGVector           bool
+	RefineryEnabled       bool
 }
 
 // --- System & Brand Schemas ---
@@ -191,9 +201,10 @@ func NewRouter(cfg ShellConfig, registrars ...httpx.RouteRegistrar) (chi.Router,
 		ops = defaultOps
 	}
 
-	// L1 observability probes & Prometheus /metrics (no 60s timeout or cookie auth gate).
+	// L1 observability probes, 1-RTT shell bootstrap, & Prometheus /metrics.
 	r.Get("/api/v1/healthz", ops.HealthzHandler())
 	r.Get("/api/v1/readyz", ops.ReadyzHandler())
+	r.Get("/api/v1/shell/bootstrap", shellBootstrapHandler(cfg))
 	r.Get("/api/v1/desktop/releases/{filename}", desktopReleaseProxyHandler(cfg.Config))
 	if cfg.Metrics != nil {
 		r.Handle("/metrics", cfg.Metrics.Handler())
@@ -243,6 +254,7 @@ func NewRouter(cfg ShellConfig, registrars ...httpx.RouteRegistrar) (chi.Router,
 		api = humachi.New(apiRouter, humaCfg)
 
 		registerSystemRoutes(api, cfg, probe)
+		registerShellBootstrapOpenAPI(api)
 		for _, reg := range registrars {
 			if reg != nil {
 				reg.RegisterHuma(api)
@@ -262,6 +274,11 @@ func NewRouter(cfg ShellConfig, registrars ...httpx.RouteRegistrar) (chi.Router,
 		if reg != nil {
 			reg.RegisterRaw(r, mountStreaming)
 		}
+	}
+
+	// Dynamic Cordis plugin HTTP routes mounted via Scope.MountRoute (unmounting immediately returns 404).
+	if cfg.Container != nil {
+		r.Handle("/api/v1/ext/routes/*", cfg.Container.Router())
 	}
 
 	mountProviderIcons(r, cfg.Config.WebDistDir)
@@ -339,7 +356,8 @@ func isPublicAPIRequest(r *http.Request) bool {
 	switch path {
 	case "/openapi.json", "/openapi.yaml", "/docs":
 		return true
-	case "/api/v1/health", "/api/v1/healthz", "/api/v1/readyz", "/api/v1/capabilities":
+	case "/api/v1/health", "/api/v1/healthz", "/api/v1/readyz", "/api/v1/capabilities",
+		"/api/v1/shell/bootstrap", "/api/v1/extensions/ui-manifest":
 		return method == http.MethodGet
 	case "/api/v1/brand":
 		return method == http.MethodGet

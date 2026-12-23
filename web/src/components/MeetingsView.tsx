@@ -59,6 +59,7 @@ import {
 } from "@/components/visuals/WorkspaceIllustrations";
 import { useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
+import { shellPluginRegistry } from "@/shell/plugin-registry";
 import type { TranslationKey } from "@/lib/locales/zh-CN";
 import type { FdbNavigateHandler } from "@/lib/navigation";
 import { toneCn } from "@/lib/tone-cn";
@@ -84,12 +85,6 @@ const LazyMeetingLiveRecorderDialog = lazy(() =>
 const LazyMeetingModals = lazy(() =>
   import("@/components/meetings/MeetingModals").then((m) => ({
     default: m.MeetingModals,
-  })),
-);
-
-const LazyCollabDrawer = lazy(() =>
-  import("@/components/CollabDrawer").then((m) => ({
-    default: m.CollabDrawer,
   })),
 );
 
@@ -211,8 +206,6 @@ export function MeetingsView({
   const [pushActionTarget, setPushActionTarget] = useState<MeetingActionItem | null>(null);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [deletingMeeting, setDeletingMeeting] = useState(false);
-  const [collabOpen, setCollabOpen] = useState(false);
-  const [collabMounted, setCollabMounted] = useState(false);
   const [pendingSwitchMeeting, setPendingSwitchMeeting] = useState<MeetingItem | null>(null);
 
   const loading = loadedKey !== `${activeSpaceSlug}:${refreshTick}`;
@@ -1426,8 +1419,14 @@ export function MeetingsView({
                       variant="ghost"
                       size="xs"
                       onClick={() => {
-                        setCollabMounted(true);
-                        setCollabOpen(true);
+                        if (!selectedMeeting) return;
+                        shellPluginRegistry.openResourceDrawer({
+                          spaceSlug: meetingSpaceSlug,
+                          uri: selectedMeetingUri,
+                          title: selectedMeeting.title,
+                          currentUserId,
+                          onNavigateUri,
+                        });
                       }}
                     >
                       <Link2
@@ -1658,21 +1657,6 @@ export function MeetingsView({
             }}
             onMeetingUpdated={upsertMeeting}
             onRuleCreated={(created) => setRules((prev) => [created, ...prev])}
-          />
-        </Suspense>
-      )}
-
-      {/* Lazy-Loaded Collaboration Drawer (Backlinks & Comments) */}
-      {collabMounted && selectedMeeting && (
-        <Suspense fallback={null}>
-          <LazyCollabDrawer
-            open={collabOpen}
-            onClose={() => setCollabOpen(false)}
-            spaceSlug={meetingSpaceSlug}
-            targetUri={selectedMeetingUri}
-            targetTitle={selectedMeeting.title}
-            onNavigateUri={onNavigateUri}
-            currentUserId={currentUserId}
           />
         </Suspense>
       )}

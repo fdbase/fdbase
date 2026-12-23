@@ -8,7 +8,15 @@
 --   6. Multi-Dimensional Tables & Durable Diff Staging (8 tables: tables, table_fields, table_views, table_records, table_record_revisions, table_record_links, table_sequences, table_staged_batches)
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
-CREATE EXTENSION IF NOT EXISTS vector;
+
+-- Install pgvector opportunistically when available on the PostgreSQL server;
+-- pure standard PostgreSQL 17 deployments without pgvector proceed cleanly with PG FTS.
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'vector') THEN
+        CREATE EXTENSION IF NOT EXISTS vector;
+    END IF;
+END $$;
 
 -- ============================================================================
 -- 0. Pure SQL IMMUTABLE Safe Cast Helpers (for expression indexes)
@@ -348,13 +356,21 @@ CREATE TABLE IF NOT EXISTS document_chunks (
     heading_path       TEXT NOT NULL DEFAULT '',
     content            TEXT NOT NULL,
     anchor_meta        JSONB NOT NULL DEFAULT '{}'::jsonb,
-    embedding          vector,
     embedding_dim      INT,
     embedding_model    TEXT NOT NULL DEFAULT '',
     search_tokens      TSVECTOR NOT NULL DEFAULT ''::tsvector,
     created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (space_id, source_provider, source_uri, chunk_index)
 ) WITH (autovacuum_vacuum_scale_factor = 0.05);
+
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'vector') THEN
+        ALTER TABLE document_chunks ADD COLUMN IF NOT EXISTS embedding vector;
+    ELSE
+        ALTER TABLE document_chunks ADD COLUMN IF NOT EXISTS embedding TEXT;
+    END IF;
+END $$;
 
 CREATE INDEX IF NOT EXISTS idx_document_chunks_space
     ON document_chunks (space_id);

@@ -1,7 +1,16 @@
 "use client";
 /* @tone-ui-primitive */
 
-import { AlertTriangle, Clock, FileQuestion, Inbox, ShieldAlert, WifiOff } from "lucide-react";
+import {
+  AlertTriangle,
+  Check,
+  Clock,
+  Copy,
+  FileQuestion,
+  Inbox,
+  ShieldAlert,
+  WifiOff,
+} from "lucide-react";
 import * as React from "react";
 import { toneCn } from "@/lib/tone-cn";
 import {
@@ -9,7 +18,7 @@ import {
   type ToneEmptyIllustrationVariant,
 } from "@/components/ui/empty-state";
 import { isToneZhLocale, type ToneLocale } from "@/lib/tone-format";
-import { TONE_ICON_STROKE, ToneIconCopy } from "@/components/ui/icons";
+import { TONE_ICON_STROKE } from "@/components/ui/icon-constants";
 import { useToneLocale } from "@/lib/tone-runtime";
 import { ToneButton } from "@/components/ui/button";
 
@@ -244,11 +253,23 @@ export const ToneStatusView = React.forwardRef<HTMLDivElement, ToneStatusViewPro
           >
             <span className="shrink-0 text-[var(--tone-ink-muted)]">trace:</span>
             <span className="tone-tabular min-w-0 truncate">{traceId}</span>
-            <ToneIconCopy
-              size={12}
-              active={copiedTrace}
-              className={copiedTrace ? "shrink-0" : "shrink-0 text-[var(--tone-ink-muted)]"}
-            />
+            {copiedTrace ? (
+              <Check
+                size={12}
+                strokeWidth={TONE_ICON_STROKE}
+                absoluteStrokeWidth
+                aria-hidden="true"
+                className="shrink-0 text-[var(--tone-success)]"
+              />
+            ) : (
+              <Copy
+                size={12}
+                strokeWidth={TONE_ICON_STROKE}
+                absoluteStrokeWidth
+                aria-hidden="true"
+                className="shrink-0 text-[var(--tone-ink-muted)]"
+              />
+            )}
           </ToneButton>
         )}
 

@@ -44,6 +44,7 @@ import {
 } from "@/components/ui/table";
 import { toneToast } from "@/components/ui/toaster";
 import { apiKb, type KBRefineryStatusResponse } from "@/lib/api-kb";
+import { useShellCapabilities } from "@/shell/plugin-registry";
 import { apiOps, type ClusterStatusSnapshot, type OrgUserItem, useOpsT } from "@/lib/api-ops";
 import {
   apiSettingsOps,
@@ -143,7 +144,8 @@ export function SettingsOpsTab({
   const [deleteBackupTarget, setDeleteBackupTarget] = useState<BackupRecord | null>(null);
   const [deletingBackup, setDeletingBackup] = useState(false);
 
-  // Document Refinery (Kreuzberg / Tier-0 Builtin) status
+  // Document Refinery (Kreuzberg / Tier-0 Builtin) status — gated by ui-manifest / capability
+  const { refineryEnabled } = useShellCapabilities();
   const [refineryStatus, setRefineryStatus] = useState<KBRefineryStatusResponse | null>(null);
   const refinerySpaceSlug = spaces?.[0]?.slug || "org-all";
 
@@ -229,7 +231,7 @@ export function SettingsOpsTab({
       isAdmin ? apiOps.getClusterStatus() : Promise.resolve(null),
       isAdmin ? apiOps.listUsers().catch(() => []) : Promise.resolve([]),
       isAdmin ? apiSettingsOps.getOpsHealthOverview().catch(() => null) : Promise.resolve(null),
-      isAdmin
+      isAdmin && refineryEnabled
         ? apiKb.getRefineryStatus(refinerySpaceSlug).catch(() => null)
         : Promise.resolve(null),
     ])
@@ -266,7 +268,7 @@ export function SettingsOpsTab({
     return () => {
       active = false;
     };
-  }, [isAdmin, effectiveRefreshTick, refinerySpaceSlug]);
+  }, [isAdmin, effectiveRefreshTick, refineryEnabled, refinerySpaceSlug]);
 
   async function handleRetryJob(jobId: string) {
     if (retryingJobId) return;
@@ -711,71 +713,73 @@ export function SettingsOpsTab({
             </ToneSettingsSection>
           )}
 
-          {/* Document Refinery (Kreuzberg MIT / Tier-0 Builtin) */}
-          <ToneSettingsSection
-            title={isZh ? "文档精炼引擎 (Refinery · Kreuzberg)" : "Document Refinery (Kreuzberg)"}
-            hint={
-              isZh
-                ? "默认内置纯 Go Tier-0 文本/HTML/PDF 提取；可选配无状态 Kreuzberg MIT 边车（FDBASE_REFINERY_ENGINE=kreuzberg / FDBASE_REFINERY_URL）开启高精度 OCR 与版面解析。"
-                : "Uses built-in pure-Go Tier-0 extraction by default; configure stateless Kreuzberg MIT sidecar (FDBASE_REFINERY_ENGINE=kreuzberg, FDBASE_REFINERY_URL) for high-precision OCR & layout parsing."
-            }
-            status={
-              refineryStatus ? (
-                <ToneBadge
-                  tone={
-                    refineryStatus.sidecar_configured
+          {/* Document Refinery (Kreuzberg MIT / Tier-0 Builtin) — only rendered when ext-refinery capability is active */}
+          {refineryEnabled && (
+            <ToneSettingsSection
+              title={isZh ? "文档精炼引擎 (Refinery · Kreuzberg)" : "Document Refinery (Kreuzberg)"}
+              hint={
+                isZh
+                  ? "默认内置纯 Go Tier-0 文本/HTML/PDF 提取；可选配无状态 Kreuzberg MIT 边车（FDBASE_REFINERY_ENGINE=kreuzberg / FDBASE_REFINERY_URL）开启高精度 OCR 与版面解析。"
+                  : "Uses built-in pure-Go Tier-0 extraction by default; configure stateless Kreuzberg MIT sidecar (FDBASE_REFINERY_ENGINE=kreuzberg, FDBASE_REFINERY_URL) for high-precision OCR & layout parsing."
+              }
+              status={
+                refineryStatus ? (
+                  <ToneBadge
+                    tone={
+                      refineryStatus.sidecar_configured
+                        ? refineryStatus.sidecar_healthy
+                          ? "success"
+                          : "warning"
+                        : "neutral"
+                    }
+                  >
+                    {refineryStatus.sidecar_configured
                       ? refineryStatus.sidecar_healthy
-                        ? "success"
-                        : "warning"
-                      : "neutral"
-                  }
-                >
-                  {refineryStatus.sidecar_configured
-                    ? refineryStatus.sidecar_healthy
-                      ? isZh
-                        ? "Kreuzberg 边车在线"
-                        : "Kreuzberg Sidecar Online"
+                        ? isZh
+                          ? "Kreuzberg 边车在线"
+                          : "Kreuzberg Sidecar Online"
+                        : isZh
+                          ? "Kreuzberg 边车降级"
+                          : "Kreuzberg Sidecar Degraded"
                       : isZh
-                        ? "Kreuzberg 边车降级"
-                        : "Kreuzberg Sidecar Degraded"
-                    : isZh
-                      ? "Tier-0 内置模式"
-                      : "Tier-0 Built-in"}
-                </ToneBadge>
-              ) : undefined
-            }
-          >
-            <ToneDescriptions
-              bordered={false}
-              columns={4}
-              items={[
-                {
-                  id: "refinery-engine",
-                  label: isZh ? "推荐边车引擎" : "Default Sidecar",
-                  value: "kreuzberg (MIT)",
-                  mono: true,
-                },
-                {
-                  id: "refinery-env",
-                  label: isZh ? "配置环境变量" : "Config Env",
-                  value: "FDBASE_REFINERY_URL",
-                  mono: true,
-                },
-                {
-                  id: "refinery-indexed",
-                  label: isZh ? "已索引文件" : "Indexed Files",
-                  value: String(refineryStatus?.counts.indexed ?? 0),
-                  mono: true,
-                },
-                {
-                  id: "refinery-pending",
-                  label: isZh ? "排队 / 异常" : "Queued / Failed",
-                  value: `${(refineryStatus?.counts.queued ?? 0) + (refineryStatus?.counts.parsing ?? 0)} / ${refineryStatus?.counts.failed ?? 0}`,
-                  mono: true,
-                },
-              ]}
-            />
-          </ToneSettingsSection>
+                        ? "Tier-0 内置模式"
+                        : "Tier-0 Built-in"}
+                  </ToneBadge>
+                ) : undefined
+              }
+            >
+              <ToneDescriptions
+                bordered={false}
+                columns={4}
+                items={[
+                  {
+                    id: "refinery-engine",
+                    label: isZh ? "推荐边车引擎" : "Default Sidecar",
+                    value: "kreuzberg (MIT)",
+                    mono: true,
+                  },
+                  {
+                    id: "refinery-env",
+                    label: isZh ? "配置环境变量" : "Config Env",
+                    value: "FDBASE_REFINERY_URL",
+                    mono: true,
+                  },
+                  {
+                    id: "refinery-indexed",
+                    label: isZh ? "已索引文件" : "Indexed Files",
+                    value: String(refineryStatus?.counts.indexed ?? 0),
+                    mono: true,
+                  },
+                  {
+                    id: "refinery-pending",
+                    label: isZh ? "排队 / 异常" : "Queued / Failed",
+                    value: `${(refineryStatus?.counts.queued ?? 0) + (refineryStatus?.counts.parsing ?? 0)} / ${refineryStatus?.counts.failed ?? 0}`,
+                    mono: true,
+                  },
+                ]}
+              />
+            </ToneSettingsSection>
+          )}
         </div>
       )}
 

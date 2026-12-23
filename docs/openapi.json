@@ -1175,6 +1175,58 @@
         ],
         "type": "object"
       },
+      "ApprovalCountOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ApprovalCountOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "approved": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "cancelled": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "expired": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "pending": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "rejected": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "count",
+          "pending",
+          "approved",
+          "rejected",
+          "expired",
+          "cancelled",
+          "total"
+        ],
+        "type": "object"
+      },
       "ApprovalCounts": {
         "additionalProperties": false,
         "properties": {
@@ -25644,6 +25696,56 @@
         ]
       }
     },
+    "/api/v1/approvals/count": {
+      "get": {
+        "operationId": "count-approvals",
+        "parameters": [
+          {
+            "explode": false,
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "default": "pending",
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "space_slug",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalCountOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Lightweight approval count endpoint backed by SQL COUNT(*) without loading full approval payloads",
+        "tags": [
+          "Approvals"
+        ]
+      }
+    },
     "/api/v1/approvals/inbox-summary": {
       "get": {
         "operationId": "get-approval-inbox-summary",
@@ -30373,6 +30475,23 @@
         ]
       }
     },
+    "/api/v1/ext/wire/ws": {
+      "get": {
+        "operationId": "connect-ext-wire-v2-ws",
+        "responses": {
+          "101": {
+            "description": "Switching Protocols to Framed JSON-RPC 2.0 wire v2 WebSocket"
+          },
+          "401": {
+            "description": "Missing or invalid plugin token"
+          }
+        },
+        "summary": "Unified ext/wire v2 Framed JSON-RPC 2.0 Reverse WebSocket transport for out-of-process plugins",
+        "tags": [
+          "Extensions"
+        ]
+      }
+    },
     "/api/v1/extensions": {
       "get": {
         "operationId": "list-extensions",
@@ -30471,6 +30590,23 @@
           }
         },
         "summary": "Generate a validated fdbase.ext/v1 manifest scaffold and runtime conformance checklist",
+        "tags": [
+          "Extensions"
+        ]
+      }
+    },
+    "/api/v1/extensions/ui-manifest": {
+      "get": {
+        "operationId": "get-extensions-ui-manifest",
+        "responses": {
+          "200": {
+            "description": "Dynamic UI manifest payload"
+          },
+          "304": {
+            "description": "Not Modified (matching If-None-Match ETag)"
+          }
+        },
+        "summary": "Dynamic RBAC-filtered extension UI slot \u0026 capability manifest with ETag/304 caching",
         "tags": [
           "Extensions"
         ]
@@ -34980,6 +35116,23 @@
         "summary": "Check whether FDBase cold-start initialization is complete",
         "tags": [
           "Setup"
+        ]
+      }
+    },
+    "/api/v1/shell/bootstrap": {
+      "get": {
+        "operationId": "get-shell-bootstrap",
+        "responses": {
+          "200": {
+            "description": "Aggregated shell bootstrap payload"
+          },
+          "304": {
+            "description": "Not Modified (matching If-None-Match ETag)"
+          }
+        },
+        "summary": "1-RTT aggregated thin UI Shell bootstrap (setup, me, brand, spaces, pending_approvals_count, capabilities, profile, ui_manifest)",
+        "tags": [
+          "System"
         ]
       }
     },

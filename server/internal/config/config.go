@@ -62,6 +62,10 @@ const (
 	DeployModeOEM        = "oem"
 	DeployModeSystemd    = "systemd"
 	DeployModeBinary     = "binary"
+
+	ProfileMinimal    = "minimal"
+	ProfileWorkspace  = "workspace"
+	ProfileEnterprise = "enterprise"
 )
 
 // DetectDeployMode identifies the active runtime deployment topology.
@@ -127,6 +131,21 @@ func normalizeUpdateChannel(raw string) string {
 		return "lts"
 	default:
 		return DefaultUpdateChannel
+	}
+}
+
+// NormalizeProfile validates and normalizes FDBASE_PROFILE to minimal, workspace, or enterprise.
+// Defaults to enterprise for full backwards compatibility.
+func NormalizeProfile(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case ProfileMinimal:
+		return ProfileMinimal
+	case ProfileWorkspace:
+		return ProfileWorkspace
+	case ProfileEnterprise:
+		return ProfileEnterprise
+	default:
+		return ProfileEnterprise
 	}
 }
 
@@ -227,6 +246,10 @@ type Config struct {
 	UpdateChannel      string
 	ExternalDBBackup   bool
 	UpdaterSocketPath  string
+
+	// Cordis declarative profile & patch overlay (minimal | workspace | enterprise).
+	Profile   string
+	PatchFile string
 }
 
 // Load reads configuration from FDBASE_* environment variables with Docker and local-dev defaults.
@@ -286,6 +309,8 @@ func Load() Config {
 		UpdateChannel:          normalizeUpdateChannel(envFirstOrDefault(DefaultUpdateChannel, "FDBASE_UPDATE_CHANNEL")),
 		ExternalDBBackup:       envBoolOrDefaultFirst(false, "FDBASE_EXTERNAL_DB_BACKUP"),
 		UpdaterSocketPath:      envFirstOrDefault(DefaultUpdaterSocketPath, "FDBASE_UPDATER_SOCKET"),
+		Profile:                NormalizeProfile(envFirstOrDefault(ProfileEnterprise, "FDBASE_PROFILE")),
+		PatchFile:              envFirstNonEmpty("FDBASE_PATCH_FILE"),
 	}
 }
 

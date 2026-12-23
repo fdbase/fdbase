@@ -815,6 +815,113 @@ func TestCLIUsageAndVersion(t *testing.T) {
 	if code := run(context.Background(), []string{"host"}, cliEnv{stdout: &stdout, stderr: &stderr}); code != exitFail {
 		t.Fatalf("expected exit 1 for host without --url, got %d", code)
 	}
+	if code := run(context.Background(), []string{"host", "--url", "http://127.0.0.1:8080", "--profile", "invalid"}, cliEnv{stdout: &stdout, stderr: &stderr}); code != exitFail {
+		t.Fatalf("expected exit 1 for invalid --profile, got %d", code)
+	}
+}
+
+func TestHostConformance_CoreProfileMinimalPG17(t *testing.T) {
+	const etag = `"sha256:coreminimal0001"`
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	})
+	mux.HandleFunc("/api/v1/readyz", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"ok","ready":true}`))
+	})
+	mux.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+		_, _ = w.Write([]byte("# HELP fdbase_up Up\n# TYPE fdbase_up gauge\nfdbase_up 1\n"))
+	})
+	mux.HandleFunc("/openapi.json", func(w http.ResponseWriter, _ *http.Request) {
+		// Intentionally omit /api/v1/spaces and /api/v1/conversations to verify core profile passes minimal hosts.
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"openapi":"3.1.0",
+			"info":{"title":"FDBase Minimal Core","version":"0.3.0"},
+			"paths":{
+				"/api/v1/brand":{},
+				"/api/v1/setup/status":{},
+				"/api/v1/auth/me":{},
+				"/api/v1/system/info":{},
+				"/api/v1/approvals":{},
+				"/api/v1/extensions":{},
+				"/api/v1/extensions/ui-manifest":{}
+			}
+		}`))
+	})
+	mux.HandleFunc("/api/v1/brand", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"schemaVersion":"1","brandName":"FDBase","defaultLocale":"en","tagline":"Minimal Kernel","locales":{"en":{"brandName":"FDBase","tagline":"Minimal Kernel"},"zh-CN":{"brandName":"FDBase","tagline":"微核"}},"designSystem":{"id":"tone","name":"Tone UI"},"palette":{"accentColor":"#000000"}}`))
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<html><head><script>window.__FDBASE_BRAND__={};</script></head><body>ok</body></html>`))
+	})
+	mux.HandleFunc("/api/v1/setup/status", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"initialized":true,"mode":"opc","base_currency":"USD","default_locale":"en","default_timezone":"UTC","brand":{"brandName":"FDBase"}}`))
+	})
+	mux.HandleFunc("/api/v1/system/info", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"auth_enabled":true}`))
+	})
+	mux.HandleFunc("/api/v1/auth/me", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"user":{"id":"u1"}}`))
+	})
+	mux.HandleFunc("/api/v1/extensions", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"items":[]}`))
+	})
+	mux.HandleFunc("/api/v1/extensions/ui-manifest", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", etag)
+		if r.Header.Get("If-None-Match") == etag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"profile":"minimal","etag":` + strconv.Quote(etag) + `,"capabilities":{"fts":true,"pgvector":false},"extensions":[],"slots":[]}`))
+	})
+
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	// --profile core MUST PASS against minimal host (0 extensions, no /spaces or /conversations, valid ui-manifest + 304)
+	var stdout, stderr bytes.Buffer
+	code := run(context.Background(), []string{"host", "--url", ts.URL, "--profile", "core", "--token", "fdb_test", "--json"}, cliEnv{
+		stdout:     &stdout,
+		stderr:     &stderr,
+		httpClient: ts.Client(),
+	})
+	if code != exitPass {
+		t.Fatalf("expected --profile core PASS on minimal host, got %d; stdout=%s stderr=%s", code, stdout.String(), stderr.String())
+	}
+	var coreRep Report
+	if err := json.Unmarshal(stdout.Bytes(), &coreRep); err != nil {
+		t.Fatalf("decode core report: %v", err)
+	}
+	if coreRep.Standard != "FDBase Core Compatible" || coreRep.Metadata["profile"] != HostProfileCore {
+		t.Fatalf("unexpected core report metadata: standard=%q meta=%+v", coreRep.Standard, coreRep.Metadata)
+	}
+
+	// --profile flagship MUST FAIL on the same minimal host (missing /api/v1/spaces & /api/v1/conversations)
+	stdout.Reset()
+	stderr.Reset()
+	code = run(context.Background(), []string{"host", "--url", ts.URL, "--profile", "flagship", "--token", "fdb_test", "--json"}, cliEnv{
+		stdout:     &stdout,
+		stderr:     &stderr,
+		httpClient: ts.Client(),
+	})
+	if code != exitFail {
+		t.Fatalf("expected --profile flagship FAIL on minimal host lacking /spaces, got %d; stdout=%s", code, stdout.String())
+	}
 }
 
 // TestZeroInternalImports guarantees fdbase-conformance depends ONLY on Go stdlib, pkg/extsdk, and pure-stdlib internal/config (for config.Version).

@@ -41,12 +41,36 @@ type EntrySnapshot struct {
 	RegisteredAt time.Time            `json:"registered_at"`
 }
 
+// RegisteredStorage binds a virtual storage contribution to its owning extension.
+type RegisteredStorage struct {
+	Slug         string
+	Contribution extsdk.StorageContribution
+	Extension    extsdk.Extension        // nil for manifest-only external plugins
+	Impl         extsdk.StorageExtension // nil if non-Go external plugin
+}
+
 // RegisteredSource binds a knowledge source contribution to its owning extension.
 type RegisteredSource struct {
 	Slug         string
 	Contribution extsdk.SourceContribution
 	Extension    extsdk.Extension       // nil for manifest-only external plugins
 	Impl         extsdk.SourceExtension // nil if non-Go external plugin
+}
+
+// RegisteredOperator binds a processing/ingestion operator contribution to its owning extension.
+type RegisteredOperator struct {
+	Slug         string
+	Contribution extsdk.OperatorContribution
+	Extension    extsdk.Extension         // nil for manifest-only external plugins
+	Impl         extsdk.OperatorExtension // nil if non-Go external plugin
+}
+
+// RegisteredHarness binds an Agent harness/engine contribution to its owning extension.
+type RegisteredHarness struct {
+	Slug         string
+	Contribution extsdk.HarnessContribution
+	Extension    extsdk.Extension        // nil for manifest-only external plugins
+	Impl         extsdk.HarnessExtension // nil if non-Go external plugin
 }
 
 // RegisteredChannel binds a channel contribution to its owning plugin.
@@ -289,6 +313,117 @@ func (r *Registry) BySlot(slot extsdk.SlotType) []EntrySnapshot {
 	}
 	sortSnapshots(out)
 	return out
+}
+
+// Storages returns all contributions in the "storage" slot.
+func (r *Registry) Storages() []RegisteredStorage {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	var out []RegisteredStorage
+	for _, slug := range r.sortedSlugsLocked() {
+		e := r.bySlug[slug]
+		impl, _ := e.ext.(extsdk.StorageExtension)
+		for _, c := range e.manifest.Contributes.Storages {
+			out = append(out, RegisteredStorage{Slug: slug, Contribution: c, Extension: e.ext, Impl: impl})
+		}
+	}
+	return out
+}
+
+// StorageByProvider finds the first registered storage contribution matching provider.
+func (r *Registry) StorageByProvider(provider string) (RegisteredStorage, bool) {
+	provider = strings.TrimSpace(provider)
+	if provider == "" {
+		return RegisteredStorage{}, false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	for _, slug := range r.sortedSlugsLocked() {
+		e := r.bySlug[slug]
+		impl, _ := e.ext.(extsdk.StorageExtension)
+		for _, c := range e.manifest.Contributes.Storages {
+			if c.Provider == provider {
+				return RegisteredStorage{Slug: slug, Contribution: c, Extension: e.ext, Impl: impl}, true
+			}
+		}
+	}
+	return RegisteredStorage{}, false
+}
+
+// Operators returns all contributions in the "operator" slot.
+func (r *Registry) Operators() []RegisteredOperator {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	var out []RegisteredOperator
+	for _, slug := range r.sortedSlugsLocked() {
+		e := r.bySlug[slug]
+		impl, _ := e.ext.(extsdk.OperatorExtension)
+		for _, c := range e.manifest.Contributes.Operators {
+			out = append(out, RegisteredOperator{Slug: slug, Contribution: c, Extension: e.ext, Impl: impl})
+		}
+	}
+	return out
+}
+
+// OperatorByID finds the first registered operator contribution matching id.
+func (r *Registry) OperatorByID(id string) (RegisteredOperator, bool) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return RegisteredOperator{}, false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	for _, slug := range r.sortedSlugsLocked() {
+		e := r.bySlug[slug]
+		impl, _ := e.ext.(extsdk.OperatorExtension)
+		for _, c := range e.manifest.Contributes.Operators {
+			if c.ID == id {
+				return RegisteredOperator{Slug: slug, Contribution: c, Extension: e.ext, Impl: impl}, true
+			}
+		}
+	}
+	return RegisteredOperator{}, false
+}
+
+// Harnesses returns all contributions in the "harness" slot.
+func (r *Registry) Harnesses() []RegisteredHarness {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	var out []RegisteredHarness
+	for _, slug := range r.sortedSlugsLocked() {
+		e := r.bySlug[slug]
+		impl, _ := e.ext.(extsdk.HarnessExtension)
+		for _, c := range e.manifest.Contributes.Harnesses {
+			out = append(out, RegisteredHarness{Slug: slug, Contribution: c, Extension: e.ext, Impl: impl})
+		}
+	}
+	return out
+}
+
+// HarnessByEngine finds the first registered harness contribution matching engine (case-insensitive).
+func (r *Registry) HarnessByEngine(engine string) (RegisteredHarness, bool) {
+	engine = strings.TrimSpace(engine)
+	if engine == "" {
+		return RegisteredHarness{}, false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	for _, slug := range r.sortedSlugsLocked() {
+		e := r.bySlug[slug]
+		impl, _ := e.ext.(extsdk.HarnessExtension)
+		for _, c := range e.manifest.Contributes.Harnesses {
+			if strings.EqualFold(c.Engine, engine) {
+				return RegisteredHarness{Slug: slug, Contribution: c, Extension: e.ext, Impl: impl}, true
+			}
+		}
+	}
+	return RegisteredHarness{}, false
 }
 
 // Sources returns all contributions in the "source" slot.

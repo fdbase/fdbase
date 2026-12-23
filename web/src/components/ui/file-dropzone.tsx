@@ -2,7 +2,7 @@
 /* @tone-ui-primitive */
 
 import { AlertCircle, CheckCircle2, Clock, RotateCcw } from "lucide-react";
-import { motion } from "motion/react";
+import { m as motion } from "motion/react";
 import * as React from "react";
 import { useDropzone } from "react-dropzone";
 import { toneCn } from "@/lib/tone-cn";

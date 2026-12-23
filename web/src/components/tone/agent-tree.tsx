@@ -22,7 +22,7 @@ import {
 } from "@/lib/tone-motion";
 import { useToneLocale, useToneMotionMode } from "@/lib/tone-runtime";
 import { Check, ChevronRight, Clock, XCircle } from "lucide-react";
-import { motion } from "motion/react";
+import { m as motion } from "motion/react";
 import * as React from "react";
 
 export interface ToneAgentTreeNode {

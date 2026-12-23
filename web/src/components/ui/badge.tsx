@@ -5,7 +5,7 @@ import { AlertTriangle, Check, Cpu, Info, SlidersHorizontal, X, XCircle } from "
 import * as React from "react";
 import { toneCn } from "@/lib/tone-cn";
 import { isToneZhLocale, type ToneLocale } from "@/lib/tone-format";
-import { TONE_ICON_STROKE } from "@/components/ui/icons";
+import { TONE_ICON_STROKE } from "@/components/ui/icon-constants";
 import { useToneLocale } from "@/lib/tone-runtime";
 
 export type ToneBadgeTone =

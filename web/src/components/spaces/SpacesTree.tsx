@@ -53,6 +53,7 @@ import type { GitTreeEntry, KBQuota, KBTreeEntry } from "@/lib/api-kb";
 import { useI18n } from "@/lib/i18n";
 import { toneCn } from "@/lib/tone-cn";
 import { isImeComposing } from "@/lib/tone-runtime";
+import { useShellCapabilities } from "@/shell/plugin-registry";
 import type { AssetStoreItem, GitRepository } from "@/types";
 import {
   type FlattenedTreeRow,
@@ -112,6 +113,8 @@ export interface SpacesTreeProps {
   onOpenTrash: () => void;
   onOpenCloudPanel: (storeId?: string) => void;
   onOpenGitPanel: (repoId?: string) => void;
+  onExpandCloudSection?: () => void;
+  onExpandGitSection?: () => void;
   onToggleGitFolder: (repo: GitRepository, dirPath: string) => void;
   onOpenGitBlob: (repo: GitRepository, filePath: string) => void;
 }
@@ -367,18 +370,21 @@ export function SpacesTree({
   onOpenTrash,
   onOpenCloudPanel,
   onOpenGitPanel,
+  onExpandCloudSection,
+  onExpandGitSection,
   onToggleGitFolder,
   onOpenGitBlob,
 }: SpacesTreeProps) {
   const { toneLocale } = useI18n();
   const isZh = toneLocale === "zh";
+  const { refineryEnabled } = useShellCapabilities();
 
   const [filterQuery, setFilterQuery] = useState("");
   const [sectionOpen, setSectionOpen] = useState({
     pinned: true,
     files: true,
-    cloud: true,
-    git: true,
+    cloud: activePanel === "cloud",
+    git: activePanel === "git",
   });
 
   // Selection, focus & inline rename state
@@ -1165,7 +1171,8 @@ export function SpacesTree({
                     const folderVariant = row.isDir
                       ? resolveEntryFolderVariant(row.entry, row.isExpanded, loadedChildren?.length)
                       : undefined;
-                    const fileStatus = row.isDir ? null : resolveEntryFileStatus(row.entry);
+                    const fileStatus =
+                      row.isDir || !refineryEnabled ? null : resolveEntryFileStatus(row.entry);
 
                     const contextItems: ToneDropdownMenuItem[] = [
                       {
@@ -1283,18 +1290,22 @@ export function SpacesTree({
                       },
                       ...(!row.isDir
                         ? [
-                            {
-                              id: "reindex",
-                              label: isZh ? "重新解析索引" : "Reindex",
-                              icon: (
-                                <RefreshCw
-                                  className="h-3.5 w-3.5"
-                                  strokeWidth={TONE_ICON_STROKE}
-                                  absoluteStrokeWidth
-                                />
-                              ),
-                              onSelect: () => void onBatchReindex([row.relPath]),
-                            },
+                            ...(refineryEnabled
+                              ? [
+                                  {
+                                    id: "reindex",
+                                    label: isZh ? "重新解析索引" : "Reindex",
+                                    icon: (
+                                      <RefreshCw
+                                        className="h-3.5 w-3.5"
+                                        strokeWidth={TONE_ICON_STROKE}
+                                        absoluteStrokeWidth
+                                      />
+                                    ),
+                                    onSelect: () => void onBatchReindex([row.relPath]),
+                                  },
+                                ]
+                              : []),
                             {
                               id: "download",
                               label: isZh ? "下载" : "Download",
@@ -1530,7 +1541,13 @@ export function SpacesTree({
             variant="ghost"
             size="xs"
             aria-expanded={sectionOpen.cloud}
-            onClick={() => setSectionOpen((s) => ({ ...s, cloud: !s.cloud }))}
+            onClick={() =>
+              setSectionOpen((s) => {
+                const nextOpen = !s.cloud;
+                if (nextOpen) onExpandCloudSection?.();
+                return { ...s, cloud: nextOpen };
+              })
+            }
             className="h-auto gap-1 px-0 py-0 text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink-muted)] hover:bg-transparent hover:text-[var(--tone-ink)]"
           >
             {sectionOpen.cloud ? (
@@ -1621,7 +1638,13 @@ export function SpacesTree({
             variant="ghost"
             size="xs"
             aria-expanded={sectionOpen.git}
-            onClick={() => setSectionOpen((s) => ({ ...s, git: !s.git }))}
+            onClick={() =>
+              setSectionOpen((s) => {
+                const nextOpen = !s.git;
+                if (nextOpen) onExpandGitSection?.();
+                return { ...s, git: nextOpen };
+              })
+            }
             className="h-auto gap-1 px-0 py-0 text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink-muted)] hover:bg-transparent hover:text-[var(--tone-ink)]"
           >
             {sectionOpen.git ? (
@@ -1794,15 +1817,21 @@ export function SpacesTree({
                 />
                 {isZh ? "移动" : "Move"}
               </ToneButton>
-              <ToneButton
-                variant="secondary"
-                size="xs"
-                loading={batchBusy}
-                onClick={() => void handleBatchReindexAction()}
-              >
-                <RefreshCw className="h-3 w-3" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-                {isZh ? "重解析" : "Reindex"}
-              </ToneButton>
+              {refineryEnabled && (
+                <ToneButton
+                  variant="secondary"
+                  size="xs"
+                  loading={batchBusy}
+                  onClick={() => void handleBatchReindexAction()}
+                >
+                  <RefreshCw
+                    className="h-3 w-3"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                  {isZh ? "重解析" : "Reindex"}
+                </ToneButton>
+              )}
               <ToneButton
                 variant="destructive"
                 size="xs"

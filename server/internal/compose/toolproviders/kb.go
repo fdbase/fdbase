@@ -85,7 +85,7 @@ func (p *KBProvider) execKBSearch(ctx context.Context, inv conversations.ToolInv
 		Query:           query,
 		TopK:            topK,
 	}
-	if p.GetEmbedder != nil {
+	if p.GetEmbedder != nil && p.Search.HasPGVector(ctx) {
 		if embedder := p.GetEmbedder(); embedder != nil {
 			if vec, model, dim, ok := embedder.EmbedQuery(ctx, inv.OrgID, inv.SpaceID, query); ok {
 				searchIn.QueryEmbedding = vec

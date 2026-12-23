@@ -63,6 +63,14 @@ type PreflightCheckItem struct {
 	Message string `json:"message"`
 }
 
+// DatabaseCapabilities describes optional PostgreSQL server capabilities detected at preflight
+// or runtime so pure standard PG17 deployments (without pgvector) can boot cleanly.
+type DatabaseCapabilities struct {
+	PGVector          bool   `json:"pgvector"`
+	PGVectorAvailable bool   `json:"pgvector_available"`
+	PGVectorVersion   string `json:"pgvector_version,omitempty"`
+}
+
 // MigrateCheckOptions customizes MigrateCheck behavior.
 type MigrateCheckOptions struct {
 	// CurrentVersion optionally enables the Startup Schema Version Guard check during preflight.
@@ -71,6 +79,9 @@ type MigrateCheckOptions struct {
 	KnownModuleMigrations map[string][]string
 	// BlockingQueryThresholdSeconds overrides the default 30s long-running query threshold.
 	BlockingQueryThresholdSeconds int
+	// RequirePGVector promotes missing pgvector from a non-blocking warning to a hard preflight error.
+	// Defaults to false so pure standard PostgreSQL 17 passes preflight without pgvector.
+	RequirePGVector bool
 }
 
 // MigrateCheckReport is the structured JSON output of the pure read-only `MigrateCheck`
@@ -83,6 +94,7 @@ type MigrateCheckReport struct {
 	PGVersion                string                     `json:"pg_version"`
 	PGMajorVersion           int                        `json:"pg_major_version"`
 	InRecovery               bool                       `json:"in_recovery"`
+	Capabilities             DatabaseCapabilities       `json:"capabilities"`
 	VectorExtensionInstalled bool                       `json:"vector_extension_installed"`
 	VectorExtensionVersion   string                     `json:"vector_extension_version,omitempty"`
 	VectorExtensionAvailable bool                       `json:"vector_extension_available"`
@@ -93,6 +105,36 @@ type MigrateCheckReport struct {
 	Checks                   []PreflightCheckItem       `json:"checks"`
 	Warnings                 []string                   `json:"warnings"`
 	Errors                   []string                   `json:"errors"`
+}
+
+// HasPGVector reports whether the optional pgvector extension is installed and active.
+func (r MigrateCheckReport) HasPGVector() bool {
+	return r.VectorExtensionInstalled || r.Capabilities.PGVector
+}
+
+// DetectCapabilities performs a strictly read-only probe of optional PostgreSQL extensions.
+func DetectCapabilities(ctx context.Context, pool *pgxpool.Pool) DatabaseCapabilities {
+	var caps DatabaseCapabilities
+	if pool == nil {
+		return caps
+	}
+	var extVer string
+	if err := pool.QueryRow(ctx, `SELECT extversion FROM pg_extension WHERE extname = 'vector'`).Scan(&extVer); err == nil && extVer != "" {
+		caps.PGVector = true
+		caps.PGVectorAvailable = true
+		caps.PGVectorVersion = extVer
+		return caps
+	}
+	var avail bool
+	if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_available_extensions WHERE name = 'vector')`).Scan(&avail); err == nil {
+		caps.PGVectorAvailable = avail
+	}
+	return caps
+}
+
+// HasPGVector reports whether the pgvector (`vector`) extension is installed in the target database.
+func HasPGVector(ctx context.Context, pool *pgxpool.Pool) bool {
+	return DetectCapabilities(ctx, pool).PGVector
 }
 
 // Err returns a non-nil error summarizing all failed preflight checks when !r.OK.
@@ -306,23 +348,21 @@ func MigrateCheck(ctx context.Context, directPool *pgxpool.Pool, opts ...Migrate
 		addPass("ddl_privilege", fmt.Sprintf("role %q holds CREATE privilege on schema public", report.CurrentUser))
 	}
 
-	// 3. Check pgvector (`vector`) extension installed or available.
-	var extVer string
-	extErr := directPool.QueryRow(ctx, `SELECT extversion FROM pg_extension WHERE extname = 'vector'`).Scan(&extVer)
-	if extErr == nil && extVer != "" {
-		report.VectorExtensionInstalled = true
-		report.VectorExtensionVersion = extVer
-		report.VectorExtensionAvailable = true
-		addPass("vector_extension", fmt.Sprintf("pgvector extension installed (v%s)", extVer))
-	} else {
-		var avail bool
-		_ = directPool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_available_extensions WHERE name = 'vector')`).Scan(&avail)
-		report.VectorExtensionAvailable = avail
-		if avail {
-			addWarn("vector_extension", "pgvector extension 'vector' is available on server but not yet installed in this database (will be created during initial migration)")
-		} else {
-			addFail("vector_extension", "required PostgreSQL extension 'vector' (pgvector) is neither installed nor available on the server")
-		}
+	// 3. Probe optional pgvector (`vector`) capability (non-fatal on pure standard PG17 unless RequirePGVector is set).
+	caps := DetectCapabilities(ctx, directPool)
+	report.Capabilities = caps
+	report.VectorExtensionInstalled = caps.PGVector
+	report.VectorExtensionVersion = caps.PGVectorVersion
+	report.VectorExtensionAvailable = caps.PGVectorAvailable
+	switch {
+	case caps.PGVector:
+		addPass("vector_extension", fmt.Sprintf("optional pgvector extension installed (v%s)", caps.PGVectorVersion))
+	case caps.PGVectorAvailable:
+		addWarn("vector_extension", "optional pgvector extension 'vector' is available on server but not yet installed in this database (will be created during initial migration if permitted)")
+	case opt.RequirePGVector:
+		addFail("vector_extension", "required PostgreSQL extension 'vector' (pgvector) is neither installed nor available on the server")
+	default:
+		addWarn("vector_extension", "optional PostgreSQL extension 'vector' (pgvector) is not installed; core PG17 FTS and native knowledge tools remain active while semantic vector search is disabled")
 	}
 
 	// 4. Inspect pg_stat_activity for long-running / blocking queries (> 30s).

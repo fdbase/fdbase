@@ -20,6 +20,7 @@ import {
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { ApiError, api, isAbortError } from "@/api";
+import { shellPluginRegistry } from "@/shell/plugin-registry";
 import type { SourceBboxTarget } from "@/components/SourceBboxViewer";
 import { TonePageHeader } from "@/components/tone/page-header";
 import { ToneAlert } from "@/components/ui/alert";
@@ -141,9 +142,6 @@ const DeleteFieldImpactModal = lazy(() =>
 );
 const SourceBboxViewer = lazy(() =>
   import("./SourceBboxViewer").then((m) => ({ default: m.SourceBboxViewer })),
-);
-const CollabDrawer = lazy(() =>
-  import("./CollabDrawer").then((m) => ({ default: m.CollabDrawer })),
 );
 
 const TABLE_PAGE_SIZE = 50;
@@ -278,7 +276,6 @@ export function TablesView({
   const [duplicatingDetail, setDuplicatingDetail] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [pendingDeleteRecord, setPendingDeleteRecord] = useState<TableRecord | null>(null);
-  const [collabTarget, setCollabTarget] = useState<{ uri: string; title: string } | null>(null);
   const [sourceTarget, setSourceTarget] = useState<SourceBboxTarget | null>(null);
 
   // Sample kits
@@ -453,18 +450,26 @@ export function TablesView({
     setDiffError(null);
   }
 
+  const [schemaReadyTableId, setSchemaReadyTableId] = useState<string | null>(null);
+  const samplesLoadedRef = useRef(false);
+
+  // Lazy-load sample templates only when the space has zero tables (empty template state)
   useEffect(() => {
+    if (samplesLoadedRef.current || !loadedSpaceKey || tables.length > 0) return;
+    samplesLoadedRef.current = true;
     let active = true;
     api
       .listSamples()
       .then((list) => {
         if (active) setSamples(list);
       })
-      .catch(() => {});
+      .catch(() => {
+        samplesLoadedRef.current = false;
+      });
     return () => {
       active = false;
     };
-  }, []);
+  }, [loadedSpaceKey, tables.length]);
 
   const primarySampleKitId = useMemo(() => {
     const first = samples[0];
@@ -575,15 +580,17 @@ export function TablesView({
             ? prev
             : (batchList[0]?.batch_id ?? null),
         );
-        // Bind to first saved view automatically if none selected yet
+        // Bind to first saved view automatically if none selected yet (batched before marking schema ready)
         if (!activeSavedViewIdRef.current && viewsList.length > 0) {
           const defaultGrid = viewsList.find((v) => v.kind === "grid") ?? viewsList[0]!;
           applySavedView(defaultGrid, selectedTableId);
         }
+        setSchemaReadyTableId(selectedTableId);
       })
       .catch((err: unknown) => {
         if (!active || isAbortError(err)) return;
         setError(err instanceof Error ? err.message : tRef.current("tables.loadFailed"));
+        setSchemaReadyTableId(selectedTableId);
       });
     return () => {
       active = false;
@@ -591,9 +598,9 @@ export function TablesView({
     };
   }, [applySavedView, schemaRefreshTick, selectedTableId]);
 
-  // Effect B: Server-side cross-page records query (search + filters + sorts)
+  // Effect B: Server-side cross-page records query (waits for schemaReadyTableId so default saved view never aborts & refetches)
   useEffect(() => {
-    if (!selectedTableId) return;
+    if (!selectedTableId || schemaReadyTableId !== selectedTableId) return;
     let active = true;
     const controller = new AbortController();
     const key = tableLoadKey;
@@ -651,6 +658,7 @@ export function TablesView({
     debouncedSearch,
     effectiveLimit,
     effectiveOffset,
+    schemaReadyTableId,
     selectedTableId,
     serverQueryFilters,
     serverQuerySorts,
@@ -658,9 +666,9 @@ export function TablesView({
     viewConfig.filter_conjunction,
   ]);
 
-  // Effect C: Full-table column summaries for sticky footer (POST /aggregate)
+  // Effect C: Full-table column summaries for sticky footer (waits for schemaReadyTableId to avoid aborted double-fire)
   useEffect(() => {
-    if (!selectedTableId || viewMode !== "grid") return;
+    if (!selectedTableId || schemaReadyTableId !== selectedTableId || viewMode !== "grid") return;
     let active = true;
     const controller = new AbortController();
     apiData
@@ -692,6 +700,7 @@ export function TablesView({
     };
   }, [
     debouncedSearch,
+    schemaReadyTableId,
     selectedTableId,
     serverQueryFilters,
     tableRefreshTick,
@@ -2974,31 +2983,15 @@ export function TablesView({
                 target: selectedTableId,
                 subTarget: rec.id,
               });
-              setCollabTarget({
+              shellPluginRegistry.openResourceDrawer({
+                spaceSlug: selectedSpaceSlug,
                 uri,
                 title: `${tableDetail?.name || t("tables.title")} #${rec.auto_number}`,
+                currentUserId,
+                onNavigateUri,
               });
             }}
             onOpenSourceInspector={openSourceInspector}
-          />
-        </Suspense>
-      )}
-
-      {/* Universal fdb:// Collab Drawer */}
-      {collabTarget && (
-        <Suspense fallback={null}>
-          <CollabDrawer
-            open={Boolean(collabTarget)}
-            onClose={() => setCollabTarget(null)}
-            spaceSlug={selectedSpaceSlug}
-            targetUri={collabTarget.uri}
-            targetTitle={collabTarget.title}
-            currentUserId={currentUserId}
-            onNavigateUri={onNavigateUri}
-            onOpenUri={(uri) => {
-              setCollabTarget(null);
-              onNavigateUri?.(uri);
-            }}
           />
         </Suspense>
       )}

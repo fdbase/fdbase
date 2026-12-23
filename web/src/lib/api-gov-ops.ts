@@ -1,4 +1,4 @@
-import { ApiError } from "@/api";
+import { ApiError } from "@/lib/http";
 
 async function requestGovOpsJSON<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {

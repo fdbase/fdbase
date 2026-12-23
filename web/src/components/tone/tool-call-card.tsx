@@ -35,7 +35,7 @@ import {
   Wrench,
   XCircle,
 } from "lucide-react";
-import { motion } from "motion/react";
+import { m as motion } from "motion/react";
 import * as React from "react";
 
 function safeAiJsonStringify(value: unknown, maxChars = 64_000): string {

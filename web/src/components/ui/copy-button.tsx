@@ -1,7 +1,7 @@
 "use client";
 /* @tone-ui-primitive */
 
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, m as motion } from "motion/react";
 import * as React from "react";
 import { isToneZhLocale, type ToneLocale, triggerToneSound } from "@/lib/tone-format";
 import { ToneIconCopy } from "@/components/ui/icons";

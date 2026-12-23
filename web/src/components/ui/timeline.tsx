@@ -2,7 +2,7 @@
 /* @tone-ui-primitive */
 
 import { AlertTriangle, Check, Circle, Cpu, Info, XCircle } from "lucide-react";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, m as motion } from "motion/react";
 import * as React from "react";
 import { toneCn } from "@/lib/tone-cn";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";

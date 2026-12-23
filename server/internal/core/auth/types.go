@@ -14,7 +14,8 @@ const (
 	RoleFDE    = "fde"
 	RoleMember = "member"
 
-	// Space grant permissions (strictly ordered: read < write < admin).
+	// Space grant permissions (strictly ordered: none(0) < read(1) < write(2) < admin(3)).
+	PermNone  = "none"
 	PermRead  = "read"
 	PermWrite = "write"
 	PermAdmin = "admin"
@@ -49,6 +50,8 @@ const (
 
 	// EventTypeAuthRevoked is the CloudEvents v1.0 control event emitted when a user is disabled/revoked.
 	EventTypeAuthRevoked = "auth.revoked"
+	// EventTypeSpaceGrantsChanged is emitted when space_grants are created, updated, or deleted.
+	EventTypeSpaceGrantsChanged = "space_grants.changed"
 
 	// DefaultSessionTTL is the default lifetime for issued auth_sessions tokens.
 	DefaultSessionTTL = 7 * 24 * time.Hour
@@ -492,4 +495,13 @@ type AuthRevokedPayload struct {
 	AuthVersion int    `json:"auth_version"`
 	RevokedBy   string `json:"revoked_by"`
 	Reason      string `json:"reason"`
+}
+
+// SpaceGrantsChangedPayload is the CloudEvents Data payload emitted on space_grants.changed.
+type SpaceGrantsChangedPayload struct {
+	SpaceID     string `json:"space_id"`
+	SubjectType string `json:"subject_type,omitempty"`
+	SubjectID   string `json:"subject_id,omitempty"`
+	Permission  string `json:"permission,omitempty"`
+	Action      string `json:"action"` // upsert | delete
 }

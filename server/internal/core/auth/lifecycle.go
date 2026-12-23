@@ -205,6 +205,7 @@ func (s *Service) ChangePassword(ctx context.Context, userID, currentSessionID, 
 	if err := tx.Commit(ctx); err != nil {
 		return ChangePasswordResult{}, fmt.Errorf("auth: commit change password tx: %w", err)
 	}
+	s.InvalidateUser(userID)
 
 	if revokeTokensAndNodes && s.bus != nil {
 		payload, _ := json.Marshal(AuthRevokedPayload{
@@ -339,6 +340,7 @@ func (s *Service) AdminResetPassword(ctx context.Context, actor User, targetUser
 	if err := tx.Commit(ctx); err != nil {
 		return AdminResetPasswordResult{}, fmt.Errorf("auth: commit admin reset password tx: %w", err)
 	}
+	s.InvalidateUser(targetUserID)
 
 	if s.bus != nil {
 		payload, _ := json.Marshal(AuthRevokedPayload{
@@ -417,6 +419,7 @@ func (s *Service) EnableUser(ctx context.Context, actor User, targetUserID strin
 	if err := tx.Commit(ctx); err != nil {
 		return User{}, fmt.Errorf("auth: commit enable user tx: %w", err)
 	}
+	s.InvalidateUser(targetUserID)
 	return updated, nil
 }
 
@@ -475,6 +478,7 @@ func (s *Service) UpdateUserProfile(ctx context.Context, userID string, in Updat
 		}
 		return User{}, mapPGError("update user profile", err)
 	}
+	s.InvalidateUser(userID)
 	return updated, nil
 }
 
@@ -542,6 +546,9 @@ func (s *Service) RevokeSession(ctx context.Context, actor User, sessionID strin
 	`, sessionID, s.now()); err != nil {
 		return "", fmt.Errorf("auth: revoke session by id: %w", err)
 	}
+	if s.cache != nil {
+		s.cache.InvalidateSessionID(sessionID)
+	}
 	return ownerID, nil
 }
 
@@ -571,6 +578,7 @@ func (s *Service) RevokeOtherSessions(ctx context.Context, userID, currentSessio
 	if err != nil {
 		return 0, fmt.Errorf("auth: revoke other sessions: %w", err)
 	}
+	s.InvalidateUser(userID)
 	return int(tag.RowsAffected()), nil
 }
 
@@ -683,6 +691,7 @@ func (s *Service) AdminRevokeAllUserSessions(ctx context.Context, actor User, ta
 	if err != nil {
 		return 0, fmt.Errorf("auth: revoke all user sessions: %w", err)
 	}
+	s.InvalidateUser(targetUserID)
 	return int(tag.RowsAffected()), nil
 }
 

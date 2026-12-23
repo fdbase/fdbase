@@ -1,0 +1,454 @@
+package wire
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+)
+
+var (
+	// ErrPeerClosed is returned when sending or awaiting an RPC on a closed Peer.
+	ErrPeerClosed = errors.New("wire: peer connection closed")
+	// ErrInvalidMethod is returned when a caller invokes an empty or disallowed method name.
+	ErrInvalidMethod = errors.New("wire: unsupported rpc method")
+)
+
+const (
+	defaultOutboundQueueSize = 256
+	defaultWriteTimeout      = 5 * time.Second
+	defaultRPCTimeout        = 15 * time.Second
+)
+
+// Transport abstracts the physical framed bidirectional link (unix_socket or reverse_ws).
+type Transport interface {
+	Kind() extsdk.TransportType
+	ReadFrame(ctx context.Context) ([]byte, error)
+	WriteFrame(ctx context.Context, payload []byte) error
+	Close() error
+}
+
+// HandlerFunc processes an incoming RPC request or notification on a Peer.
+// Returning an *RPCError preserves its JSON-RPC error code; any other non-nil error
+// is encoded as CodeInternalError.
+type HandlerFunc func(ctx context.Context, method string, params json.RawMessage, attachments []AttachmentRef) (json.RawMessage, []AttachmentRef, error)
+
+// PeerOptions configures a wire v2 Peer.
+type PeerOptions struct {
+	PluginSlug        string
+	OutboundQueueSize int
+	WriteTimeout      time.Duration
+	DefaultRPCTimeout time.Duration
+	Handler           HandlerFunc
+	OnClose           func(*Peer)
+}
+
+type rpcOutcome struct {
+	result      json.RawMessage
+	attachments []AttachmentRef
+	err         error
+}
+
+// Peer runs a full-duplex Framed JSON-RPC 2.0 session over any Transport (UDS or Reverse WS)
+// with monotonic uint64 request IDs, single-pass JSON serialization, context-aware blocking
+// backpressure (never silently dropping frames), and end-to-end rpc.cancel propagation.
+type Peer struct {
+	transport      Transport
+	writeTimeout   time.Duration
+	defaultTimeout time.Duration
+	handler        HandlerFunc
+	onClose        func(*Peer)
+
+	slugMu     sync.RWMutex
+	pluginSlug string
+
+	nextID atomic.Uint64
+
+	pendingMu sync.Mutex
+	pending   map[uint64]chan rpcOutcome
+
+	inFlightMu sync.Mutex
+	inFlight   map[uint64]context.CancelFunc
+
+	sendCh    chan []byte
+	closed    chan struct{}
+	closeOnce sync.Once
+	ctx       context.Context
+	cancel    context.CancelFunc
+	wg        sync.WaitGroup
+}
+
+// NewPeer wraps transport in an active Peer and starts its reader and writer loops.
+func NewPeer(transport Transport, opts PeerOptions) *Peer {
+	p := newPeer(transport, opts)
+	p.start()
+	return p
+}
+
+func newPeer(transport Transport, opts PeerOptions) *Peer {
+	qSize := opts.OutboundQueueSize
+	if qSize <= 0 {
+		qSize = defaultOutboundQueueSize
+	}
+	wTimeout := opts.WriteTimeout
+	if wTimeout <= 0 {
+		wTimeout = defaultWriteTimeout
+	}
+	rpcTimeout := opts.DefaultRPCTimeout
+	if rpcTimeout <= 0 {
+		rpcTimeout = defaultRPCTimeout
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	return &Peer{
+		transport:      transport,
+		writeTimeout:   wTimeout,
+		defaultTimeout: rpcTimeout,
+		handler:        opts.Handler,
+		onClose:        opts.OnClose,
+		pluginSlug:     opts.PluginSlug,
+		pending:        make(map[uint64]chan rpcOutcome),
+		inFlight:       make(map[uint64]context.CancelFunc),
+		sendCh:         make(chan []byte, qSize),
+		closed:         make(chan struct{}),
+		ctx:            ctx,
+		cancel:         cancel,
+	}
+}
+
+func (p *Peer) start() {
+	p.wg.Add(2)
+	go p.writerLoop()
+	go p.readerLoop()
+}
+
+// TransportKind returns the underlying physical transport (unix_socket or reverse_ws).
+func (p *Peer) TransportKind() extsdk.TransportType {
+	return p.transport.Kind()
+}
+
+// PluginSlug returns the plugin slug bound to this Peer.
+func (p *Peer) PluginSlug() string {
+	p.slugMu.RLock()
+	defer p.slugMu.RUnlock()
+	return p.pluginSlug
+}
+
+// SetPluginSlug updates the bound plugin slug (called during plugin.register handshake).
+func (p *Peer) SetPluginSlug(slug string) {
+	p.slugMu.Lock()
+	p.pluginSlug = slug
+	p.slugMu.Unlock()
+}
+
+// Closed returns a channel that is closed when the Peer shuts down.
+func (p *Peer) Closed() <-chan struct{} {
+	return p.closed
+}
+
+// Call sends a JSON-RPC 2.0 request using a monotonic uint64 ID and waits for the response.
+// If ctx is canceled before a response arrives, Call sends an `rpc.cancel` notification
+// to the remote peer and returns ctx.Err().
+func (p *Peer) Call(ctx context.Context, method string, params json.RawMessage, attachments ...AttachmentRef) (json.RawMessage, []AttachmentRef, error) {
+	if !IsSupportedMethod(method) {
+		return nil, nil, fmt.Errorf("%w: %q", ErrInvalidMethod, method)
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline && p.defaultTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, p.defaultTimeout)
+		defer cancel()
+	}
+
+	id := p.nextID.Add(1)
+	respCh := make(chan rpcOutcome, 1)
+
+	p.pendingMu.Lock()
+	select {
+	case <-p.closed:
+		p.pendingMu.Unlock()
+		return nil, nil, ErrPeerClosed
+	default:
+		p.pending[id] = respCh
+	}
+	p.pendingMu.Unlock()
+
+	raw, err := json.Marshal(Frame{
+		JSONRPC:     JSONRPCVersion,
+		ID:          id,
+		Method:      method,
+		Params:      params,
+		Attachments: attachments,
+	})
+	if err != nil {
+		p.deletePending(id)
+		return nil, nil, fmt.Errorf("wire: marshal request %q: %w", method, err)
+	}
+
+	if err := p.enqueue(ctx, raw); err != nil {
+		p.deletePending(id)
+		return nil, nil, err
+	}
+
+	select {
+	case out := <-respCh:
+		return out.result, out.attachments, out.err
+	case <-p.closed:
+		p.deletePending(id)
+		return nil, nil, ErrPeerClosed
+	case <-ctx.Done():
+		p.deletePending(id)
+		// Propagate cancellation to remote peer so in-flight handlers abort immediately.
+		cancelPayload, _ := json.Marshal(CancelParams{ID: id, Reason: ctx.Err().Error()})
+		cancelCtx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		_ = p.Notify(cancelCtx, MethodRPCCancel, cancelPayload)
+		cancel()
+		return nil, nil, ctx.Err()
+	}
+}
+
+// Notify sends a one-way JSON-RPC 2.0 notification (no ID, no response expected)
+// with context-aware blocking backpressure.
+func (p *Peer) Notify(ctx context.Context, method string, params json.RawMessage, attachments ...AttachmentRef) error {
+	if !IsSupportedMethod(method) {
+		return fmt.Errorf("%w: %q", ErrInvalidMethod, method)
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	raw, err := json.Marshal(Frame{
+		JSONRPC:     JSONRPCVersion,
+		Method:      method,
+		Params:      params,
+		Attachments: attachments,
+	})
+	if err != nil {
+		return fmt.Errorf("wire: marshal notification %q: %w", method, err)
+	}
+	return p.enqueue(ctx, raw)
+}
+
+// enqueue pushes a serialized frame onto sendCh with ctx-aware blocking backpressure,
+// guaranteeing frames are never silently dropped when the queue is full.
+func (p *Peer) enqueue(ctx context.Context, payload []byte) error {
+	select {
+	case <-p.closed:
+		return ErrPeerClosed
+	default:
+	}
+
+	select {
+	case p.sendCh <- payload:
+		return nil
+	case <-p.closed:
+		return ErrPeerClosed
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (p *Peer) deletePending(id uint64) {
+	p.pendingMu.Lock()
+	delete(p.pending, id)
+	p.pendingMu.Unlock()
+}
+
+// Close shuts down the Peer, cancels all in-flight handlers, unblocks all pending calls,
+// and waits for reader/writer goroutines to exit (zero goroutine leaks).
+func (p *Peer) Close() error {
+	var closeErr error
+	p.closeOnce.Do(func() {
+		close(p.closed)
+		p.cancel()
+		closeErr = p.transport.Close()
+
+		// Cancel all active incoming handlers.
+		p.inFlightMu.Lock()
+		for id, cancelFn := range p.inFlight {
+			cancelFn()
+			delete(p.inFlight, id)
+		}
+		p.inFlightMu.Unlock()
+
+		// Wake all pending outbound Call waiters.
+		p.pendingMu.Lock()
+		for id, ch := range p.pending {
+			ch <- rpcOutcome{err: ErrPeerClosed}
+			delete(p.pending, id)
+		}
+		p.pendingMu.Unlock()
+
+		if p.onClose != nil {
+			p.onClose(p)
+		}
+	})
+	p.wg.Wait()
+	return closeErr
+}
+
+func (p *Peer) closeAsync() {
+	go func() {
+		_ = p.Close()
+	}()
+}
+
+func (p *Peer) writerLoop() {
+	defer p.wg.Done()
+	for {
+		select {
+		case <-p.closed:
+			return
+		case payload := <-p.sendCh:
+			writeCtx := p.ctx
+			var cancel context.CancelFunc
+			if p.writeTimeout > 0 {
+				writeCtx, cancel = context.WithTimeout(p.ctx, p.writeTimeout)
+			}
+			err := p.transport.WriteFrame(writeCtx, payload)
+			if cancel != nil {
+				cancel()
+			}
+			if err != nil {
+				p.closeAsync()
+				return
+			}
+		}
+	}
+}
+
+func (p *Peer) readerLoop() {
+	defer p.wg.Done()
+	for {
+		raw, err := p.transport.ReadFrame(p.ctx)
+		if err != nil {
+			p.closeAsync()
+			return
+		}
+		var frame Frame
+		if err := json.Unmarshal(raw, &frame); err != nil {
+			// Best-effort JSON-RPC parse error reply if peer is still open.
+			errFrame, _ := json.Marshal(Frame{
+				JSONRPC: JSONRPCVersion,
+				Error:   &RPCError{Code: CodeParseError, Message: "invalid json frame"},
+			})
+			_ = p.enqueue(p.ctx, errFrame)
+			continue
+		}
+
+		// Response frame (no method, has ID).
+		if frame.Method == "" && frame.ID != 0 {
+			p.dispatchResponse(frame)
+			continue
+		}
+
+		// Cancellation notification: immediately cancel matching in-flight handler context.
+		if frame.Method == MethodRPCCancel {
+			var cp CancelParams
+			if err := json.Unmarshal(frame.Params, &cp); err == nil && cp.ID != 0 {
+				p.inFlightMu.Lock()
+				cancelFn := p.inFlight[cp.ID]
+				p.inFlightMu.Unlock()
+				if cancelFn != nil {
+					cancelFn()
+				}
+			}
+			continue
+		}
+
+		// Incoming RPC request or notification.
+		p.wg.Add(1)
+		go p.handleRequest(frame)
+	}
+}
+
+func (p *Peer) dispatchResponse(frame Frame) {
+	p.pendingMu.Lock()
+	ch, ok := p.pending[frame.ID]
+	if ok {
+		delete(p.pending, frame.ID)
+	}
+	p.pendingMu.Unlock()
+	if !ok {
+		return
+	}
+	var err error
+	if frame.Error != nil {
+		err = frame.Error
+	}
+	ch <- rpcOutcome{
+		result:      frame.Result,
+		attachments: frame.Attachments,
+		err:         err,
+	}
+}
+
+func (p *Peer) handleRequest(frame Frame) {
+	defer p.wg.Done()
+
+	reqCtx, reqCancel := context.WithCancel(p.ctx)
+	if frame.ID != 0 {
+		p.inFlightMu.Lock()
+		p.inFlight[frame.ID] = reqCancel
+		p.inFlightMu.Unlock()
+		defer func() {
+			p.inFlightMu.Lock()
+			delete(p.inFlight, frame.ID)
+			p.inFlightMu.Unlock()
+			reqCancel()
+		}()
+	} else {
+		defer reqCancel()
+	}
+
+	var (
+		res    json.RawMessage
+		attach []AttachmentRef
+		rpcErr *RPCError
+	)
+
+	switch {
+	case !IsSupportedMethod(frame.Method):
+		rpcErr = &RPCError{Code: CodeMethodNotFound, Message: fmt.Sprintf("unsupported method %q", frame.Method)}
+	case p.handler == nil:
+		rpcErr = &RPCError{Code: CodeMethodNotFound, Message: fmt.Sprintf("no handler registered for %q", frame.Method)}
+	default:
+		var err error
+		res, attach, err = p.handler(reqCtx, frame.Method, frame.Params, frame.Attachments)
+		if err != nil {
+			var typed *RPCError
+			switch {
+			case errors.As(err, &typed):
+				rpcErr = typed
+			case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+				rpcErr = &RPCError{Code: CodeCanceled, Message: err.Error()}
+			default:
+				rpcErr = &RPCError{Code: CodeInternalError, Message: err.Error()}
+			}
+		}
+	}
+
+	// Notifications (ID == 0) expect no reply.
+	if frame.ID == 0 {
+		return
+	}
+
+	resp := Frame{
+		JSONRPC:     JSONRPCVersion,
+		ID:          frame.ID,
+		Result:      res,
+		Error:       rpcErr,
+		Attachments: attach,
+	}
+	raw, err := json.Marshal(resp)
+	if err != nil {
+		return
+	}
+	_ = p.enqueue(p.ctx, raw)
+}

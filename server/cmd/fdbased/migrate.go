@@ -75,16 +75,10 @@ func runAllMigrationsLocked(ctx context.Context, directPool *pgxpool.Pool) error
 		return errors.New("direct database pool is required")
 	}
 
-	// 1. Startup Schema Version Guard (strictly read-only): refuse downgrade against newer/breaking schemas.
-	if _, err := storage.CheckSchemaCompatibility(ctx, directPool, config.Version, storage.CheckSchemaCompatibilityOptions{
-		KnownModuleMigrations: knownBuiltinModuleMigrations(),
-	}); err != nil {
-		return err
-	}
-
-	// 2. Serialize all DDL across concurrent HA boots using the global session advisory lock.
+	// Serialize schema compatibility check + all DDL across concurrent HA boots under a single
+	// global session advisory lock (eliminates redundant double CheckSchemaCompatibility scan).
 	return storage.WithGlobalMigrateLock(ctx, directPool, func(mCtx context.Context) error {
-		// Re-verify schema compatibility after acquiring lock in case another node upgraded while waiting.
+		// 1. Startup Schema Version Guard (strictly read-only): refuse downgrade against newer/breaking schemas.
 		if _, err := storage.CheckSchemaCompatibility(mCtx, directPool, config.Version, storage.CheckSchemaCompatibilityOptions{
 			KnownModuleMigrations: knownBuiltinModuleMigrations(),
 		}); err != nil {

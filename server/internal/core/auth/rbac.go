@@ -240,6 +240,7 @@ func (s *Service) UpdateUserRole(ctx context.Context, actor User, targetUserID, 
 	if err := tx.Commit(ctx); err != nil {
 		return User{}, fmt.Errorf("auth: commit update role tx: %w", err)
 	}
+	s.InvalidateUser(targetUserID)
 	return updated, nil
 }
 
@@ -319,6 +320,7 @@ func (s *Service) DisableUser(ctx context.Context, actor User, targetUserID stri
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("auth: commit disable user tx: %w", err)
 	}
+	s.InvalidateUser(targetUserID)
 
 	if s.bus != nil {
 		payload, _ := json.Marshal(AuthRevokedPayload{
@@ -341,9 +343,77 @@ func (s *Service) DisableUser(ctx context.Context, actor User, targetUserID stri
 	return nil
 }
 
+// EffectiveSpacePerm resolves userID's highest effective space permission ("admin", "write",
+// "read", or "none") on spaceID in a single SQL query (or 0 DB RTT on L1 cache hit), replacing
+// repeated multi-RTT CanAccessSpace loops.
+func (s *Service) EffectiveSpacePerm(ctx context.Context, userID, spaceID string) (string, error) {
+	if _, err := uuid.Parse(userID); err != nil {
+		return PermNone, fmt.Errorf("%w: invalid user_id", ErrInvalidInput)
+	}
+	if _, err := uuid.Parse(spaceID); err != nil {
+		return PermNone, fmt.Errorf("%w: invalid space_id", ErrInvalidInput)
+	}
+
+	now := s.now()
+	if s.cache != nil {
+		if perm, ok := s.cache.GetSpacePerm(userID, spaceID, now); ok {
+			return perm, nil
+		}
+	}
+	if s.pool == nil {
+		return PermNone, nil
+	}
+
+	var perm string
+	err := s.pool.QueryRow(ctx, `
+		SELECT CASE
+			WHEN u.status <> 'active' OR s.org_id <> u.org_id THEN 'none'
+			WHEN u.role IN ('owner', 'admin') THEN 'admin'
+			ELSE COALESCE((
+				SELECT CASE MAX(CASE g.permission
+					WHEN 'admin' THEN 3
+					WHEN 'write' THEN 2
+					WHEN 'read' THEN 1
+					ELSE 0
+				END)
+					WHEN 3 THEN 'admin'
+					WHEN 2 THEN 'write'
+					WHEN 1 THEN 'read'
+					ELSE 'none'
+				END
+				FROM space_grants g
+				WHERE g.space_id = s.id
+				  AND (
+					  (g.subject_type = 'user' AND g.subject_id = u.id)
+					  OR (g.subject_type = 'org' AND g.subject_id = u.org_id)
+					  OR (u.department_id IS NOT NULL AND g.subject_type = 'department' AND g.subject_id = u.department_id)
+				  )
+			), 'none')
+		END AS effective_perm
+		FROM users u
+		JOIN spaces s ON s.id = $2::uuid
+		WHERE u.id = $1::uuid
+	`, userID, spaceID).Scan(&perm)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			if s.cache != nil {
+				s.cache.PutSpacePerm(userID, "", "", "", spaceID, PermNone, true, now)
+			}
+			return PermNone, nil
+		}
+		return PermNone, fmt.Errorf("auth: effective space perm: %w", err)
+	}
+
+	if s.cache != nil {
+		s.cache.PutSpacePerm(userID, "", "", "", spaceID, perm, true, now)
+	}
+	return perm, nil
+}
+
 // CanAccessSpace evaluates whether user satisfies requiredPerm (read < write < admin) on spaceID.
 // Active owner and admin users have implicit access to all spaces within their organization;
 // fde and member users are authorized via space_grants (matching user, department, or org subjects).
+// Backed by the in-process L1 LRU cache (0 DB RTT on hit) and a single-SQL query on miss.
 func (s *Service) CanAccessSpace(ctx context.Context, user User, spaceID, requiredPerm string) (bool, error) {
 	requiredRank := PermissionRank(strings.ToLower(strings.TrimSpace(requiredPerm)))
 	if requiredRank == 0 {
@@ -356,59 +426,66 @@ func (s *Service) CanAccessSpace(ctx context.Context, user User, spaceID, requir
 		return false, fmt.Errorf("%w: invalid space_id", ErrInvalidInput)
 	}
 
-	var spaceOrgID string
-	err := s.pool.QueryRow(ctx, `SELECT org_id::text FROM spaces WHERE id = $1`, spaceID).Scan(&spaceOrgID)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return false, nil
+	now := s.now()
+	if s.cache != nil {
+		if perm, ok := s.cache.GetSpacePermForUser(user, spaceID, now); ok {
+			return PermissionRank(perm) >= requiredRank, nil
 		}
-		return false, fmt.Errorf("auth: lookup space: %w", err)
 	}
-	if spaceOrgID != user.OrgID {
+	if s.pool == nil {
 		return false, nil
 	}
 
-	if user.Role == RoleOwner || user.Role == RoleAdmin {
-		return true, nil
-	}
-
-	var (
-		deptID any
-	)
+	var deptID any
+	deptStr := ""
 	if user.DepartmentID != nil && strings.TrimSpace(*user.DepartmentID) != "" {
-		deptID = *user.DepartmentID
+		deptStr = strings.TrimSpace(*user.DepartmentID)
+		deptID = deptStr
 	}
 
-	rows, err := s.pool.Query(ctx, `
-		SELECT permission
-		FROM space_grants
-		WHERE space_id = $1
-		  AND (
-		      (subject_type = 'user' AND subject_id = $2)
-		      OR (subject_type = 'org' AND subject_id = $3)
-		      OR ($4::uuid IS NOT NULL AND subject_type = 'department' AND subject_id = $4::uuid)
-		  )
-	`, spaceID, user.ID, user.OrgID, deptID)
+	var effectivePerm string
+	err := s.pool.QueryRow(ctx, `
+		SELECT CASE
+			WHEN s.org_id <> $2::uuid THEN 'none'
+			WHEN $3 IN ('owner', 'admin') THEN 'admin'
+			ELSE COALESCE((
+				SELECT CASE MAX(CASE g.permission
+					WHEN 'admin' THEN 3
+					WHEN 'write' THEN 2
+					WHEN 'read' THEN 1
+					ELSE 0
+				END)
+					WHEN 3 THEN 'admin'
+					WHEN 2 THEN 'write'
+					WHEN 1 THEN 'read'
+					ELSE 'none'
+				END
+				FROM space_grants g
+				WHERE g.space_id = s.id
+				  AND (
+					  (g.subject_type = 'user' AND g.subject_id = $4::uuid)
+					  OR (g.subject_type = 'org' AND g.subject_id = $2::uuid)
+					  OR ($5::uuid IS NOT NULL AND g.subject_type = 'department' AND g.subject_id = $5::uuid)
+				  )
+			), 'none')
+		END AS effective_perm
+		FROM spaces s
+		WHERE s.id = $1::uuid
+	`, spaceID, user.OrgID, user.Role, user.ID, deptID).Scan(&effectivePerm)
 	if err != nil {
-		return false, fmt.Errorf("auth: query space grants: %w", err)
-	}
-	defer rows.Close()
-
-	maxRank := 0
-	for rows.Next() {
-		var perm string
-		if err := rows.Scan(&perm); err != nil {
-			return false, fmt.Errorf("auth: scan space grant permission: %w", err)
+		if errors.Is(err, pgx.ErrNoRows) {
+			if s.cache != nil {
+				s.cache.PutSpacePerm(user.ID, user.OrgID, deptStr, user.Role, spaceID, PermNone, false, now)
+			}
+			return false, nil
 		}
-		if r := PermissionRank(perm); r > maxRank {
-			maxRank = r
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return false, err
+		return false, fmt.Errorf("auth: query space access: %w", err)
 	}
 
-	return maxRank >= requiredRank, nil
+	if s.cache != nil {
+		s.cache.PutSpacePerm(user.ID, user.OrgID, deptStr, user.Role, spaceID, effectivePerm, false, now)
+	}
+	return PermissionRank(effectivePerm) >= requiredRank, nil
 }
 
 // UpsertSpaceGrant creates or updates a space_grants record. Actor must have admin access to the space.
@@ -448,6 +525,25 @@ func (s *Service) UpsertSpaceGrant(ctx context.Context, actor User, in UpsertSpa
 		&g.ID, &g.SpaceID, &g.SubjectType, &g.SubjectID, &g.Permission, &g.CreatedAt, &g.UpdatedAt,
 	); err != nil {
 		return SpaceGrant{}, mapPGError("upsert space grant", err)
+	}
+	s.InvalidateSpace(in.SpaceID)
+	if s.bus != nil {
+		payload, _ := json.Marshal(SpaceGrantsChangedPayload{
+			SpaceID:     in.SpaceID,
+			SubjectType: subjectType,
+			SubjectID:   in.SubjectID,
+			Permission:  permission,
+			Action:      "upsert",
+		})
+		_ = s.bus.Publish(ctx, drivers.Event{
+			Type:       EventTypeSpaceGrantsChanged,
+			Source:     "fdbase/core/auth",
+			OrgID:      actor.OrgID,
+			SpaceID:    in.SpaceID,
+			SubjectURI: "fdb://space/" + in.SpaceID + "/grants",
+			Time:       s.now(),
+			Data:       payload,
+		})
 	}
 	return g, nil
 }
@@ -511,6 +607,24 @@ func (s *Service) DeleteSpaceGrant(ctx context.Context, actor User, spaceID, sub
 	}
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
+	}
+	s.InvalidateSpace(spaceID)
+	if s.bus != nil {
+		payload, _ := json.Marshal(SpaceGrantsChangedPayload{
+			SpaceID:     spaceID,
+			SubjectType: subjectType,
+			SubjectID:   subjectID,
+			Action:      "delete",
+		})
+		_ = s.bus.Publish(ctx, drivers.Event{
+			Type:       EventTypeSpaceGrantsChanged,
+			Source:     "fdbase/core/auth",
+			OrgID:      actor.OrgID,
+			SpaceID:    spaceID,
+			SubjectURI: "fdb://space/" + spaceID + "/grants",
+			Time:       s.now(),
+			Data:       payload,
+		})
 	}
 	return nil
 }

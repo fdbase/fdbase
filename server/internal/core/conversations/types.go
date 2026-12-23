@@ -483,6 +483,8 @@ type StreamEvent struct {
 	Type           string          `json:"type"`
 	Timestamp      time.Time       `json:"timestamp"`
 	Data           json.RawMessage `json:"data"`
+	// preencoded caches the pre-serialized SSE wire frame shared across all subscribers in Publish.
+	preencoded []byte `json:"-"`
 }
 
 // RunRequest carries execution context passed from Service to a Runner implementation.

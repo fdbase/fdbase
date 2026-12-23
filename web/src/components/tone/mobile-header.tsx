@@ -2,7 +2,7 @@
 
 /* @tone-ui-primitive */
 
-import { TONE_ICON_STROKE } from "@/components/ui/icons";
+import { TONE_ICON_STROKE } from "@/components/ui/icon-constants";
 import { toneCn } from "@/lib/tone-cn";
 import type { ToneLocale } from "@/lib/tone-format";
 import { ToneGlassSurfaceProvider, useToneGlassContext, useToneLocale } from "@/lib/tone-runtime";

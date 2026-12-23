@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -50,20 +51,44 @@ func WithEventBus(bus drivers.EventBus) StoreOption {
 	}
 }
 
+// WithSchemaCacheTTL configures the in-process TableWithSchema LRU cache TTL (defaults to 30s).
+// Pass <= 0 to disable schema caching.
+func WithSchemaCacheTTL(ttl time.Duration) StoreOption {
+	return func(s *Store) {
+		s.schemaCacheTTL = ttl
+		s.schemaCacheTTLSet = true
+	}
+}
+
+// WithSchemaCacheCapacity overrides the maximum cached table schemas in memory.
+func WithSchemaCacheCapacity(capacity int) StoreOption {
+	return func(s *Store) {
+		if capacity > 0 {
+			s.schemaCacheCap = capacity
+		}
+	}
+}
+
 // Store implements the 7-table PG17 multi-dimensional table engine with Pooled + Direct dual-pool support.
 type Store struct {
-	pooled  *pgxpool.Pool
-	direct  *pgxpool.Pool
-	formula *FormulaEngine
-	bus     drivers.EventBus
+	pooled            *pgxpool.Pool
+	direct            *pgxpool.Pool
+	formula           *FormulaEngine
+	bus               drivers.EventBus
+	schemaCache       *schemaCache
+	schemaCacheTTL    time.Duration
+	schemaCacheTTLSet bool
+	schemaCacheCap    int
 }
 
 // NewStore initializes a Store using pool for both transactional queries and direct DDL fallback.
 func NewStore(pooled *pgxpool.Pool, opts ...StoreOption) *Store {
 	s := &Store{
-		pooled:  pooled,
-		direct:  pooled,
-		formula: NewFormulaEngine(DefaultFXProvider()),
+		pooled:         pooled,
+		direct:         pooled,
+		formula:        NewFormulaEngine(DefaultFXProvider()),
+		schemaCacheTTL: DefaultSchemaCacheTTL,
+		schemaCacheCap: DefaultSchemaCacheCapacity,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -73,7 +98,27 @@ func NewStore(pooled *pgxpool.Pool, opts ...StoreOption) *Store {
 	if s.direct == nil {
 		s.direct = s.pooled
 	}
+	if !s.schemaCacheTTLSet {
+		s.schemaCacheTTL = DefaultSchemaCacheTTL
+	}
+	s.schemaCache = newSchemaCache(s.schemaCacheTTL, s.schemaCacheCap)
 	return s
+}
+
+// InvalidateTableSchema immediately evicts tableID from the in-process schema LRU cache.
+func (s *Store) InvalidateTableSchema(tableID string) {
+	if s == nil || s.schemaCache == nil {
+		return
+	}
+	s.schemaCache.Invalidate(tableID)
+}
+
+// InvalidateAllTableSchemas clears the in-process TableWithSchema LRU cache.
+func (s *Store) InvalidateAllTableSchemas() {
+	if s == nil || s.schemaCache == nil {
+		return
+	}
+	s.schemaCache.InvalidateAll()
 }
 
 // NewStoreWithPools initializes a Store with explicit Pooled and Direct PG17 pools.
@@ -218,11 +263,15 @@ func (s *Store) CreateTable(ctx context.Context, in CreateTableInput) (TableWith
 		return TableWithSchema{}, fmt.Errorf("commit create table tx: %w", err)
 	}
 
-	return TableWithSchema{
+	out := TableWithSchema{
 		Table:  tbl,
 		Fields: fields,
 		Views:  []View{defaultView},
-	}, nil
+	}
+	if s.schemaCache != nil {
+		s.schemaCache.Put(tbl.ID, out)
+	}
+	return out, nil
 }
 
 // ListTables returns tables matching the filter. Always returns a non-nil slice.
@@ -280,20 +329,47 @@ func (s *Store) ListTables(ctx context.Context, filter ListTablesFilter) ([]Tabl
 }
 
 // GetTableWithSchema loads a table together with its ordered fields and views.
+// Hot reads are served from the in-process LRU cache (0 DB RTT); cold misses pipeline all
+// 3 metadata queries into a single pgx.Batch RTT.
 func (s *Store) GetTableWithSchema(ctx context.Context, tableID string) (TableWithSchema, error) {
+	trimmedID := strings.TrimSpace(tableID)
+	if _, err := uuid.Parse(trimmedID); err != nil {
+		return TableWithSchema{}, fmt.Errorf("%w: invalid table_id", ErrInvalid)
+	}
+	if s.schemaCache != nil {
+		if cached, ok := s.schemaCache.Get(trimmedID); ok {
+			return cached, nil
+		}
+	}
 	if s.pooled == nil {
 		return TableWithSchema{}, fmt.Errorf("%w: database pool is nil", ErrInvalid)
 	}
-	if _, err := uuid.Parse(strings.TrimSpace(tableID)); err != nil {
-		return TableWithSchema{}, fmt.Errorf("%w: invalid table_id", ErrInvalid)
-	}
 
-	tbl, err := scanTable(s.pooled.QueryRow(ctx, `
+	var batch pgx.Batch
+	batch.Queue(`
 		SELECT id::text, org_id::text, space_id::text, slug, name, description,
 		       primary_field_id::text, approval_lock_fields, created_by::text, created_at, updated_at
 		FROM tables
 		WHERE id = $1::uuid
-	`, tableID))
+	`, trimmedID)
+	batch.Queue(`
+		SELECT id::text, table_id::text, field_key, name, type, ai_block_preset,
+		       options, position, indexed, sensitive, created_at, updated_at
+		FROM table_fields
+		WHERE table_id = $1::uuid
+		ORDER BY position ASC, created_at ASC
+	`, trimmedID)
+	batch.Queue(`
+		SELECT id::text, table_id::text, name, kind, config, position, created_at, updated_at
+		FROM table_views
+		WHERE table_id = $1::uuid
+		ORDER BY position ASC, created_at ASC
+	`, trimmedID)
+
+	br := s.pooled.SendBatch(ctx, &batch)
+	defer br.Close()
+
+	tbl, err := scanTable(br.QueryRow())
 	if errors.Is(err, pgx.ErrNoRows) {
 		return TableWithSchema{}, fmt.Errorf("%w: table %s", ErrNotFound, tableID)
 	}
@@ -301,20 +377,37 @@ func (s *Store) GetTableWithSchema(ctx context.Context, tableID string) (TableWi
 		return TableWithSchema{}, mapPGError(err)
 	}
 
-	fields, err := s.listFields(ctx, s.pooled, tbl.ID)
+	fieldRows, err := br.Query()
 	if err != nil {
-		return TableWithSchema{}, err
+		return TableWithSchema{}, mapPGError(err)
 	}
-	views, err := s.listViews(ctx, s.pooled, tbl.ID)
+	fields, err := scanFieldRows(fieldRows)
 	if err != nil {
 		return TableWithSchema{}, err
 	}
 
-	return TableWithSchema{
+	viewRows, err := br.Query()
+	if err != nil {
+		return TableWithSchema{}, mapPGError(err)
+	}
+	views, err := scanViewRows(viewRows)
+	if err != nil {
+		return TableWithSchema{}, err
+	}
+
+	if err := br.Close(); err != nil {
+		return TableWithSchema{}, mapPGError(err)
+	}
+
+	out := TableWithSchema{
 		Table:  tbl,
 		Fields: fields,
 		Views:  views,
-	}, nil
+	}
+	if s.schemaCache != nil {
+		s.schemaCache.Put(trimmedID, out)
+	}
+	return out, nil
 }
 
 // GetTableBySlug loads a table and schema by space_id/slug and table slug.
@@ -397,6 +490,7 @@ func (s *Store) UpdateTable(ctx context.Context, tableID string, in UpdateTableI
 	if err != nil {
 		return Table{}, mapPGError(err)
 	}
+	s.InvalidateTableSchema(curr.ID)
 	return tbl, nil
 }
 
@@ -412,6 +506,7 @@ func (s *Store) DeleteTable(ctx context.Context, tableID string) error {
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("%w: table %s", ErrNotFound, tableID)
 	}
+	s.InvalidateTableSchema(tableID)
 	return nil
 }
 
@@ -440,6 +535,7 @@ func (s *Store) CreateView(ctx context.Context, tableID, name, kind string, conf
 	if err := tx.Commit(ctx); err != nil {
 		return View{}, err
 	}
+	s.InvalidateTableSchema(tableID)
 	return v, nil
 }
 
@@ -509,6 +605,7 @@ func (s *Store) UpdateView(ctx context.Context, tableID, viewID string, in Updat
 		return View{}, mapPGError(err)
 	}
 	out.Config = decodeJSONMap(outCfg)
+	s.InvalidateTableSchema(tableID)
 	return out, nil
 }
 
@@ -541,7 +638,11 @@ func (s *Store) DeleteView(ctx context.Context, tableID, viewID string) error {
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("%w: view %s", ErrNotFound, viewID)
 	}
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	s.InvalidateTableSchema(tableID)
+	return nil
 }
 
 // ReorderFields atomically updates field positions according to fieldIDs order.
@@ -607,6 +708,7 @@ func (s *Store) ReorderFields(ctx context.Context, tableID string, fieldIDs []st
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
+	s.InvalidateTableSchema(tableID)
 	return reordered, nil
 }
 
@@ -655,6 +757,7 @@ func (s *Store) AddField(ctx context.Context, tableID string, in AddFieldInput) 
 		return Field{}, fmt.Errorf("commit add field tx: %w", err)
 	}
 	s.formula.InvalidateTable(tableID)
+	s.InvalidateTableSchema(tableID)
 	if IsComputedFieldType(newField.Type) {
 		_, _ = s.RecalculateTable(ctx, tableID)
 	}
@@ -938,6 +1041,7 @@ func (s *Store) UpdateField(ctx context.Context, tableID, fieldID string, in Upd
 		return Field{}, fmt.Errorf("commit update field tx: %w", err)
 	}
 	s.formula.InvalidateTable(tableID)
+	s.InvalidateTableSchema(tableID)
 	if IsComputedFieldType(out.Type) || IsComputedFieldType(curr.Type) {
 		_, _ = s.RecalculateTable(ctx, tableID)
 	}
@@ -988,6 +1092,7 @@ func (s *Store) DeleteField(ctx context.Context, tableID, fieldID string, force 
 		return fmt.Errorf("%w: field %s", ErrNotFound, fieldID)
 	}
 	s.formula.InvalidateTable(tableID)
+	s.InvalidateTableSchema(tableID)
 	return nil
 }
 
@@ -1355,6 +1460,13 @@ func (s *Store) SoftDeleteRecord(ctx context.Context, tableID, recordID string, 
 
 // QueryRecords executes paginated server-side filtering and sorting over table_records.data and computed,
 // and strictly strips sensitive fields on the server side when CanViewSensitive is false.
+//
+// Performance optimizations:
+//   - Fetches LIMIT+1 rows first so single-page results (offset==0, cursor=="") compute exact Total
+//     without running a redundant SELECT COUNT(*), and SkipTotal=true skips COUNT(*) completely.
+//   - Pushes eq/in predicates on non-indexed JSONB data columns down to `@>` to hit idx_tr_data_gin.
+//   - Uses GIN FTS (idx_tr_search_tsv_gin) first for in.Search when no sensitive columns are hidden,
+//     falling back to exact field substring matching only if FTS returns 0 rows.
 func (s *Store) QueryRecords(ctx context.Context, tableID string, in QueryRecordsInput) (QueryRecordsResult, error) {
 	if s.pooled == nil {
 		return QueryRecordsResult{}, fmt.Errorf("%w: database pool is nil", ErrInvalid)
@@ -1366,8 +1478,12 @@ func (s *Store) QueryRecords(ctx context.Context, tableID string, in QueryRecord
 	}
 
 	fieldByKey := make(map[string]Field, len(schema.Fields))
+	hasHiddenSensitive := false
 	for _, f := range schema.Fields {
 		fieldByKey[f.FieldKey] = f
+		if f.Sensitive && !in.CanViewSensitive {
+			hasHiddenSensitive = true
+		}
 	}
 
 	limit := in.Limit
@@ -1382,17 +1498,6 @@ func (s *Store) QueryRecords(ctx context.Context, tableID string, in QueryRecord
 		offset = 0
 	}
 
-	whereB, err := buildRecordWhereSQL(schema.Table.ID, schema.Fields, in)
-	if err != nil {
-		return QueryRecordsResult{}, err
-	}
-	whereSQL, whereArgs := whereB.Build()
-
-	var total int64
-	if err := s.pooled.QueryRow(ctx, `SELECT COUNT(*) FROM table_records `+whereSQL, whereArgs...).Scan(&total); err != nil {
-		return QueryRecordsResult{}, mapPGError(err)
-	}
-
 	orderParts := make([]string, 0, len(in.Sorts)+1)
 	for _, srt := range in.Sorts {
 		clause, err := buildSortClause(srt, fieldByKey, in.CanViewSensitive)
@@ -1401,52 +1506,91 @@ func (s *Store) QueryRecords(ctx context.Context, tableID string, in QueryRecord
 		}
 		orderParts = append(orderParts, clause)
 	}
-	if len(orderParts) == 0 {
-		orderParts = append(orderParts, `auto_number DESC`)
-	} else {
-		orderParts = append(orderParts, `auto_number DESC`)
+	orderParts = append(orderParts, `auto_number DESC`)
+	orderSQL := strings.Join(orderParts, ", ")
+
+	// Prefer GIN FTS search fast-path when searching non-sensitive tables with indexable tokens.
+	kw := strings.TrimSpace(in.Search)
+	tryFTS := kw != "" && !hasHiddenSensitive && buildRecordFTSPrefixQuery(kw) != ""
+
+	runQuery := func(useFTS bool) ([]Record, bool, string, []any, error) {
+		whereB, err := buildRecordWhereSQLMode(schema.Table.ID, schema.Fields, in, useFTS)
+		if err != nil {
+			return nil, false, "", nil, err
+		}
+		whereSQL, whereArgs := whereB.Build()
+
+		fetchLimit := limit + 1
+		dataArgs := make([]any, len(whereArgs)+2)
+		copy(dataArgs, whereArgs)
+		dataArgs[len(whereArgs)] = fetchLimit
+		dataArgs[len(whereArgs)+1] = offset
+
+		querySQL := fmt.Sprintf(`
+			SELECT id::text, table_id::text, space_id::text, auto_number, data, computed,
+			       cell_sources, recalc_status, data_version, locked,
+			       created_by::text, updated_by::text, updated_by_type,
+			       created_at, updated_at, deleted_at
+			FROM table_records
+			%s
+			ORDER BY %s
+			LIMIT $%d OFFSET $%d
+		`, whereSQL, orderSQL, len(whereArgs)+1, len(whereArgs)+2)
+
+		rows, err := s.pooled.Query(ctx, querySQL, dataArgs...)
+		if err != nil {
+			return nil, false, "", nil, mapPGError(err)
+		}
+		defer rows.Close()
+
+		items := make([]Record, 0, limit)
+		for rows.Next() {
+			rec, err := scanRecord(rows)
+			if err != nil {
+				return nil, false, "", nil, err
+			}
+			items = append(items, rec)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, false, "", nil, err
+		}
+
+		hasMore := len(items) > limit
+		if hasMore {
+			items = items[:limit]
+		}
+		return items, hasMore, whereSQL, whereArgs, nil
 	}
 
-	// Build final paginated query reusing whereArgs.
-	dataArgs := make([]any, len(whereArgs)+2)
-	copy(dataArgs, whereArgs)
-	dataArgs[len(whereArgs)] = limit
-	dataArgs[len(whereArgs)+1] = offset
-
-	querySQL := fmt.Sprintf(`
-		SELECT id::text, table_id::text, space_id::text, auto_number, data, computed,
-		       cell_sources, recalc_status, data_version, locked,
-		       created_by::text, updated_by::text, updated_by_type,
-		       created_at, updated_at, deleted_at
-		FROM table_records
-		%s
-		ORDER BY %s
-		LIMIT $%d OFFSET $%d
-	`, whereSQL, strings.Join(orderParts, ", "), len(whereArgs)+1, len(whereArgs)+2)
-
-	rows, err := s.pooled.Query(ctx, querySQL, dataArgs...)
+	items, hasMore, whereSQL, whereArgs, err := runQuery(tryFTS)
 	if err != nil {
-		return QueryRecordsResult{}, mapPGError(err)
+		return QueryRecordsResult{}, err
 	}
-	defer rows.Close()
-
-	items := make([]Record, 0)
-	for rows.Next() {
-		rec, err := scanRecord(rows)
+	// If GIN prefix FTS returned 0 rows (e.g., mid-word or CJK substring query), fall back cleanly.
+	if tryFTS && len(items) == 0 && offset == 0 && strings.TrimSpace(in.Cursor) == "" {
+		items, hasMore, whereSQL, whereArgs, err = runQuery(false)
 		if err != nil {
 			return QueryRecordsResult{}, err
 		}
-		items = append(items, rec)
 	}
-	if err := rows.Err(); err != nil {
-		return QueryRecordsResult{}, err
+
+	var total int64
+	if !hasMore && offset == 0 && strings.TrimSpace(in.Cursor) == "" {
+		// Exact total known without an extra SELECT COUNT(*) round-trip!
+		total = int64(len(items))
+	} else if in.SkipTotal {
+		total = -1
+	} else {
+		if err := s.pooled.QueryRow(ctx, `SELECT COUNT(*) FROM table_records `+whereSQL, whereArgs...).Scan(&total); err != nil {
+			return QueryRecordsResult{}, mapPGError(err)
+		}
 	}
 
 	// Strict server-side column-level sensitive stripping.
 	items = StripSensitive(schema.Fields, items, in.CanViewSensitive)
 
 	nextCursor := ""
-	if len(items) == limit && int64(offset+len(items)) < total {
+	if len(items) > 0 && (hasMore || (!in.SkipTotal && len(items) == limit && int64(offset+len(items)) < total)) {
 		nextCursor = strconv.FormatInt(items[len(items)-1].AutoNumber, 10)
 	}
 
@@ -1491,7 +1635,13 @@ func (s *Store) ListRevisionsFiltered(
 			       COALESCE(NULLIF(u.display_name, ''), NULLIF(u.username, ''), '') AS actor_name,
 			       r.created_at
 			FROM table_record_revisions r
-			LEFT JOIN users u ON u.id::text = r.actor_id
+			LEFT JOIN users u ON u.id = (
+				CASE
+					WHEN r.actor_id ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+					THEN r.actor_id::uuid
+					ELSE NULL
+				END
+			)
 			WHERE r.table_id = $1::uuid
 			ORDER BY r.id DESC
 			LIMIT $2
@@ -1503,7 +1653,13 @@ func (s *Store) ListRevisionsFiltered(
 			       COALESCE(NULLIF(u.display_name, ''), NULLIF(u.username, ''), '') AS actor_name,
 			       r.created_at
 			FROM table_record_revisions r
-			LEFT JOIN users u ON u.id::text = r.actor_id
+			LEFT JOIN users u ON u.id = (
+				CASE
+					WHEN r.actor_id ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+					THEN r.actor_id::uuid
+					ELSE NULL
+				END
+			)
 			WHERE r.table_id = $1::uuid AND r.record_id = $2::uuid
 			ORDER BY r.id DESC
 			LIMIT $3
@@ -1720,6 +1876,7 @@ func (s *Store) ToggleFieldIndex(
 		`, target.ID, schema.Table.ID); err != nil {
 			return "", mapPGError(err)
 		}
+		s.InvalidateTableSchema(schema.Table.ID)
 		return idxName, nil
 	}
 
@@ -1733,6 +1890,7 @@ func (s *Store) ToggleFieldIndex(
 	`, target.ID, schema.Table.ID); err != nil {
 		return "", mapPGError(err)
 	}
+	s.InvalidateTableSchema(schema.Table.ID)
 	return idxName, nil
 }
 
@@ -1837,7 +1995,39 @@ func buildIndexExpression(f Field) string {
 
 // --- Filter & Sort SQL Builders (strictly whitelisted against table schema) ---
 
+func buildRecordFTSPrefixQuery(raw string) string {
+	var tokens []string
+	var cur strings.Builder
+	flush := func() {
+		if cur.Len() == 0 {
+			return
+		}
+		tok := cur.String()
+		cur.Reset()
+		if len(tok) > 64 {
+			tok = tok[:64]
+		}
+		tokens = append(tokens, tok+":*")
+	}
+	for _, r := range strings.ToLower(strings.TrimSpace(raw)) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			cur.WriteRune(r)
+		} else {
+			flush()
+		}
+		if len(tokens) >= 8 {
+			break
+		}
+	}
+	flush()
+	return strings.Join(tokens, " & ")
+}
+
 func buildRecordWhereSQL(tableID string, fields []Field, in QueryRecordsInput) (*db.Builder, error) {
+	return buildRecordWhereSQLMode(tableID, fields, in, false)
+}
+
+func buildRecordWhereSQLMode(tableID string, fields []Field, in QueryRecordsInput, useFTS bool) (*db.Builder, error) {
 	fieldByKey := make(map[string]Field, len(fields))
 	for _, f := range fields {
 		fieldByKey[f.FieldKey] = f
@@ -1900,9 +2090,26 @@ func buildRecordWhereSQL(tableID string, fields []Field, in QueryRecordsInput) (
 	}
 
 	if kw := strings.TrimSpace(in.Search); kw != "" {
+		if useFTS {
+			if tsQuery := buildRecordFTSPrefixQuery(kw); tsQuery != "" {
+				whereB.WriteString(` AND ((jsonb_to_tsvector('simple', data, '["string", "numeric", "boolean"]') || jsonb_to_tsvector('simple', computed, '["string", "numeric", "boolean"]')) @@ to_tsquery('simple', `)
+				whereB.WriteArg(tsQuery)
+				whereB.WriteString(`)`)
+				if num, err := strconv.ParseInt(kw, 10, 64); err == nil {
+					whereB.WriteString(` OR auto_number = `)
+					whereB.WriteArg(num)
+				}
+				whereB.WriteString(`) `)
+				return whereB, nil
+			}
+		}
+
+		// Substring search path: bind a single shared ILIKE parameter instead of repeating 20+ parameters.
 		likePattern := "%" + escapeLike(kw) + "%"
 		whereB.WriteString(` AND (auto_number::text ILIKE `)
 		whereB.WriteArg(likePattern)
+		_, argsSoFar := whereB.Build()
+		patPlaceholder := fmt.Sprintf("$%d", len(argsSoFar))
 		for _, f := range fields {
 			if f.Sensitive && !in.CanViewSensitive {
 				continue
@@ -1918,21 +2125,16 @@ func buildRecordWhereSQL(tableID string, fields []Field, in QueryRecordsInput) (
 			switch f.Type {
 			case FieldTypeMultiSelect, FieldTypeLink, FieldTypeLookup:
 				whereB.WriteString(fmt.Sprintf(
-					` OR (jsonb_typeof(%s) = 'array' AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(%s) elem WHERE elem ILIKE `,
-					jsonExpr, jsonExpr,
+					` OR (jsonb_typeof(%s) = 'array' AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(%s) elem WHERE elem ILIKE %s)) OR fdbase_jsonb_text(%s) ILIKE %s`,
+					jsonExpr, jsonExpr, patPlaceholder, jsonExpr, patPlaceholder,
 				))
-				whereB.WriteArg(likePattern)
-				whereB.WriteString(`)) OR fdbase_jsonb_text(` + jsonExpr + `) ILIKE `)
-				whereB.WriteArg(likePattern)
 			case FieldTypeCurrency:
 				whereB.WriteString(fmt.Sprintf(
-					` OR COALESCE(fdbase_jsonb_text(%s), fdbase_jsonb_text((%s) -> 'amount')) ILIKE `,
-					jsonExpr, jsonExpr,
+					` OR COALESCE(fdbase_jsonb_text(%s), fdbase_jsonb_text((%s) -> 'amount')) ILIKE %s`,
+					jsonExpr, jsonExpr, patPlaceholder,
 				))
-				whereB.WriteArg(likePattern)
 			default:
-				whereB.WriteString(fmt.Sprintf(` OR fdbase_jsonb_text(%s) ILIKE `, jsonExpr))
-				whereB.WriteArg(likePattern)
+				whereB.WriteString(fmt.Sprintf(` OR fdbase_jsonb_text(%s) ILIKE %s`, jsonExpr, patPlaceholder))
 			}
 		}
 		whereB.WriteString(`) `)
@@ -2058,6 +2260,11 @@ func appendFilterPredicateSQL(b *db.Builder, flt QueryFilter, fieldByKey map[str
 				b.WriteString(fmt.Sprintf(`)) OR fdbase_jsonb_text(%s) ILIKE `, jsonExpr))
 				b.WriteArg(pat)
 				b.WriteString(`) `)
+			} else if col == "data" && !f.Indexed {
+				// Push down array/scalar equality to JSONB containment (@>) so idx_tr_data_gin is hit.
+				arrJSON, _ := json.Marshal(map[string]any{f.FieldKey: []string{valStr}})
+				scalarJSON, _ := json.Marshal(map[string]any{f.FieldKey: valStr})
+				b.WriteString(` (data @> `).WriteArg(string(arrJSON)).WriteString(`::jsonb OR data @> `).WriteArg(string(scalarJSON)).WriteString(`::jsonb) `)
 			} else {
 				b.WriteString(fmt.Sprintf(
 					` ((jsonb_typeof(%s) = 'array' AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(%s) elem WHERE elem = `,
@@ -2100,6 +2307,19 @@ func appendFilterPredicateSQL(b *db.Builder, flt QueryFilter, fieldByKey map[str
 				} else {
 					b.WriteString(` TRUE `)
 				}
+				return nil
+			}
+			if op == "in" && col == "data" && !f.Indexed && len(vals) <= 32 {
+				b.WriteString(` (`)
+				for i, v := range vals {
+					if i > 0 {
+						b.WriteString(` OR `)
+					}
+					arrJSON, _ := json.Marshal(map[string]any{f.FieldKey: []string{v}})
+					scalarJSON, _ := json.Marshal(map[string]any{f.FieldKey: v})
+					b.WriteString(`data @> `).WriteArg(string(arrJSON)).WriteString(`::jsonb OR data @> `).WriteArg(string(scalarJSON)).WriteString(`::jsonb`)
+				}
+				b.WriteString(`) `)
 				return nil
 			}
 			prefix := ""
@@ -2164,9 +2384,20 @@ func appendFilterPredicateSQL(b *db.Builder, flt QueryFilter, fieldByKey map[str
 		textExpr = fmt.Sprintf("COALESCE(fdbase_jsonb_text(%s), fdbase_jsonb_text((%s) -> 'amount'))", jsonExpr, jsonExpr)
 	}
 	valStr := toStringVal(flt.Value)
+	canPushGIN := col == "data" && !f.Indexed && isGINStringFieldType(f.Type)
 	switch op {
 	case "eq", "=":
-		b.WriteString(fmt.Sprintf(" %s = ", textExpr)).WriteArg(valStr).WriteString(" ")
+		if canPushGIN && len(valStr) <= 512 {
+			condJSON, _ := json.Marshal(map[string]any{f.FieldKey: valStr})
+			b.WriteString(` data @> `).WriteArg(string(condJSON)).WriteString(`::jsonb `)
+		} else if col == "data" && !f.Indexed && f.Type == FieldTypeCheckbox && (valStr == "true" || valStr == "false") {
+			boolVal := valStr == "true"
+			bJSON, _ := json.Marshal(map[string]any{f.FieldKey: boolVal})
+			sJSON, _ := json.Marshal(map[string]any{f.FieldKey: valStr})
+			b.WriteString(` (data @> `).WriteArg(string(bJSON)).WriteString(`::jsonb OR data @> `).WriteArg(string(sJSON)).WriteString(`::jsonb) `)
+		} else {
+			b.WriteString(fmt.Sprintf(" %s = ", textExpr)).WriteArg(valStr).WriteString(" ")
+		}
 	case "neq", "!=":
 		b.WriteString(fmt.Sprintf(" (%s IS NULL OR %s <> ", textExpr, textExpr)).WriteArg(valStr).WriteString(") ")
 	case "contains":
@@ -2179,6 +2410,18 @@ func appendFilterPredicateSQL(b *db.Builder, flt QueryFilter, fieldByKey map[str
 		vals := extractFilterStringList(flt.Value)
 		if len(vals) == 0 {
 			b.WriteString(` FALSE `)
+			return nil
+		}
+		if canPushGIN && len(vals) <= 32 {
+			b.WriteString(` (`)
+			for i, v := range vals {
+				if i > 0 {
+					b.WriteString(` OR `)
+				}
+				condJSON, _ := json.Marshal(map[string]any{f.FieldKey: v})
+				b.WriteString(`data @> `).WriteArg(string(condJSON)).WriteString(`::jsonb`)
+			}
+			b.WriteString(`) `)
 			return nil
 		}
 		b.WriteString(fmt.Sprintf(" %s = ANY(", textExpr)).WriteArg(vals).WriteString("::text[]) ")
@@ -2285,6 +2528,15 @@ func buildSortClause(srt QuerySort, fieldByKey map[string]Field, canViewSensitiv
 		return fmt.Sprintf("fdbase_jsonb_num(%s) %s NULLS LAST", jsonExpr, dir), nil
 	default:
 		return fmt.Sprintf("fdbase_jsonb_text(%s) %s NULLS LAST", jsonExpr, dir), nil
+	}
+}
+
+func isGINStringFieldType(ft string) bool {
+	switch ft {
+	case FieldTypeText, FieldTypeLongText, FieldTypeSingleSelect, FieldTypeURL, FieldTypeEmail, FieldTypeUser:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -2456,6 +2708,10 @@ func (s *Store) listFields(ctx context.Context, q querier, tableID string) ([]Fi
 	if err != nil {
 		return nil, mapPGError(err)
 	}
+	return scanFieldRows(rows)
+}
+
+func scanFieldRows(rows pgx.Rows) ([]Field, error) {
 	defer rows.Close()
 
 	fields := make([]Field, 0)
@@ -2491,6 +2747,10 @@ func (s *Store) listViews(ctx context.Context, q querier, tableID string) ([]Vie
 	if err != nil {
 		return nil, mapPGError(err)
 	}
+	return scanViewRows(rows)
+}
+
+func scanViewRows(rows pgx.Rows) ([]View, error) {
 	defer rows.Close()
 
 	views := make([]View, 0)

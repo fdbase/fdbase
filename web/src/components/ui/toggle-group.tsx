@@ -3,7 +3,7 @@
 
 import { Toggle as BaseToggle } from "@base-ui/react/toggle";
 import { ToggleGroup as BaseToggleGroup } from "@base-ui/react/toggle-group";
-import { AnimatePresence, LayoutGroup, motion } from "motion/react";
+import { AnimatePresence, LayoutGroup, m as motion } from "motion/react";
 import * as React from "react";
 import { toneCn } from "@/lib/tone-cn";
 import { isToneZhLocale, type ToneLocale, triggerToneSound } from "@/lib/tone-format";

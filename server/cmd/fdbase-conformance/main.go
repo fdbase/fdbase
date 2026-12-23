@@ -95,6 +95,7 @@ func runHostCommand(ctx context.Context, args []string, globalJSON bool, env cli
 		rawURL        string
 		token         string
 		cookie        string
+		profile       string
 		timeout       time.Duration
 		minExtensions int
 		jsonOut       bool
@@ -102,6 +103,7 @@ func runHostCommand(ctx context.Context, args []string, globalJSON bool, env cli
 	fs.StringVar(&rawURL, "url", "", "Target FDBase host base URL (e.g. http://127.0.0.1:8080)")
 	fs.StringVar(&token, "token", "", "Bearer API token (fdb_...) for authenticated checks")
 	fs.StringVar(&cookie, "cookie", "", "Session cookie header or fdbase_session token value")
+	fs.StringVar(&profile, "profile", HostProfileFlagship, "Host conformance profile: core (microkernel + extensions + ui-manifest) or flagship (full distribution, default)")
 	fs.DurationVar(&timeout, "timeout", 15*time.Second, "HTTP request timeout")
 	fs.IntVar(&minExtensions, "min-extensions", 0, "Minimum number of valid registered external extensions expected on /api/v1/extensions (default 0)")
 	fs.BoolVar(&jsonOut, "json", globalJSON, "Emit machine-readable JSON conformance report")
@@ -110,6 +112,7 @@ func runHostCommand(ctx context.Context, args []string, globalJSON bool, env cli
 		"--url": true, "-url": true,
 		"--token": true, "-token": true,
 		"--cookie": true, "-cookie": true,
+		"--profile": true, "-profile": true,
 		"--timeout": true, "-timeout": true,
 		"--min-extensions": true, "-min-extensions": true,
 	})
@@ -132,10 +135,17 @@ func runHostCommand(ctx context.Context, args []string, globalJSON bool, env cli
 		return exitFail
 	}
 
+	normProfile, pErr := normalizeHostProfile(profile)
+	if pErr != nil {
+		fmt.Fprintf(env.stderr, "error: %v\n", pErr)
+		return exitFail
+	}
+
 	rep := runHostSuite(ctx, hostConfig{
 		BaseURL:       baseURL,
 		Token:         token,
 		Cookie:        cookie,
+		Profile:       normProfile,
 		Timeout:       timeout,
 		MinExtensions: minExtensions,
 		HTTPClient:    env.httpClient,
@@ -222,7 +232,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprint(w, `fdbase-conformance — FDBase Open Standard Automated Conformance Suite
 
 Usage:
-  fdbase-conformance host --url <baseURL> [--token <api_token>] [--cookie <cookie>] [--min-extensions <n>] [--timeout 15s] [--json]
+  fdbase-conformance host --url <baseURL> [--profile core|flagship] [--token <api_token>] [--cookie <cookie>] [--min-extensions <n>] [--timeout 15s] [--json]
   fdbase-conformance manifest <path/to/fdbase-extension.json> [--json]
   fdbase-conformance version
 

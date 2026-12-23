@@ -156,35 +156,26 @@ func (s *VFSService) ListTreeChildren(ctx context.Context, spaceSlug, parentPath
 	if err != nil {
 		return nil, err
 	}
-	space, err := s.lookupSpace(ctx, spaceSlug)
+	batchRes, err := s.ListTreeBatch(ctx, spaceSlug, []string{normParent}, includeCounts)
 	if err != nil {
 		return nil, err
 	}
-
-	entries, err := s.listSingleDirTreeEntries(ctx, space, normParent, includeCounts)
-	if err != nil {
-		return nil, err
+	entries := batchRes.ChildrenByPath[normParent]
+	if entries == nil {
+		entries = []TreeEntry{}
 	}
-	pinned, err := s.listPinnedEntries(ctx, space)
-	if err != nil {
-		return nil, err
-	}
-	quota, err := s.computeSpaceQuota(ctx, space)
-	if err != nil {
-		return nil, err
-	}
-
 	return &TreeListing{
-		SpaceSlug: space.Slug,
+		SpaceSlug: batchRes.SpaceSlug,
 		Path:      normParent,
 		Entries:   entries,
-		Pinned:    pinned,
-		Quota:     quota,
+		Pinned:    batchRes.Pinned,
+		Quota:     batchRes.Quota,
 	}, nil
 }
 
 // ListTreeBatch returns children for multiple expanded directory paths in one call,
 // along with shared pinned entries and space quota (preventing tree waterfall requests).
+// Uses ANY($paths) batched SQL pipelined in a single pgx.Batch with zero to_jsonb(sf) overhead.
 func (s *VFSService) ListTreeBatch(ctx context.Context, spaceSlug string, paths []string, includeCounts bool) (*TreeBatchResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -197,27 +188,21 @@ func (s *VFSService) ListTreeBatch(ctx context.Context, spaceSlug string, paths 
 	if len(paths) == 0 {
 		paths = []string{""}
 	}
-	childrenByPath := make(map[string][]TreeEntry, len(paths))
+	normPaths := make([]string, 0, len(paths))
+	seen := make(map[string]struct{}, len(paths))
 	for _, raw := range paths {
 		norm, err := normalizeParentPath(raw)
 		if err != nil {
 			return nil, err
 		}
-		if _, done := childrenByPath[norm]; done {
+		if _, dup := seen[norm]; dup {
 			continue
 		}
-		entries, err := s.listSingleDirTreeEntries(ctx, space, norm, includeCounts)
-		if err != nil {
-			return nil, err
-		}
-		childrenByPath[norm] = entries
+		seen[norm] = struct{}{}
+		normPaths = append(normPaths, norm)
 	}
 
-	pinned, err := s.listPinnedEntries(ctx, space)
-	if err != nil {
-		return nil, err
-	}
-	quota, err := s.computeSpaceQuota(ctx, space)
+	childrenByPath, pinned, quota, err := s.fetchTreeBatch(ctx, space, normPaths, includeCounts)
 	if err != nil {
 		return nil, err
 	}
@@ -230,78 +215,222 @@ func (s *VFSService) ListTreeBatch(ctx context.Context, spaceSlug string, paths 
 	}, nil
 }
 
-func (s *VFSService) listSingleDirTreeEntries(ctx context.Context, space spaceRecord, normParent string, includeCounts bool) ([]TreeEntry, error) {
-	byRelPath := make(map[string]TreeEntry)
+func (s *VFSService) hasCloudAssetColumns(ctx context.Context) bool {
+	if s == nil || s.pool == nil {
+		return false
+	}
+	s.cloudColsMu.RLock()
+	if s.hasCloudCols {
+		s.cloudColsMu.RUnlock()
+		return true
+	}
+	if !s.cloudColsCheckedAt.IsZero() && time.Since(s.cloudColsCheckedAt) < 10*time.Second {
+		s.cloudColsMu.RUnlock()
+		return false
+	}
+	s.cloudColsMu.RUnlock()
 
-	if space.ID != "" {
-		// 1. Explicit first-class folders in space_folders.
-		folderRows, err := s.pool.Query(ctx, `
-			SELECT id::text, rel_path, parent_path, pinned, updated_at
+	var cnt int
+	err := s.pool.QueryRow(ctx, `
+		SELECT COUNT(*)
+		FROM information_schema.columns
+		WHERE table_schema = current_schema()
+		  AND table_name = 'space_files'
+		  AND column_name IN ('storage_id', 'sync_state', 'cache_state')
+	`).Scan(&cnt)
+	hasAll := err == nil && cnt == 3
+
+	s.cloudColsMu.Lock()
+	s.hasCloudCols = hasAll
+	s.cloudColsCheckedAt = time.Now()
+	s.cloudColsMu.Unlock()
+	return hasAll
+}
+
+func buildDirectTreeBatchSQL(hasCloudCols bool) string {
+	cloudColsSelect := "'' AS storage_id, '' AS sync_state, '' AS cache_state"
+	if hasCloudCols {
+		cloudColsSelect = "COALESCE(sf.storage_id::text, '') AS storage_id, COALESCE(sf.sync_state, '') AS sync_state, COALESCE(sf.cache_state, '') AS cache_state"
+	}
+	return fmt.Sprintf(`
+		SELECT 'folder' AS kind, id::text, rel_path, parent_path, 0::bigint AS size_bytes,
+		       '' AS mime_type, pinned, '' AS refinery_tier, '' AS refinery_status,
+		       '' AS refinery_engine, '' AS refinery_error, 0 AS chunks_count,
+		       '' AS storage_id, '' AS sync_state, '' AS cache_state, updated_at
+		FROM space_folders
+		WHERE space_id = $1::uuid AND parent_path = ANY($2::text[]) AND deleted_at IS NULL
+		UNION ALL
+		SELECT 'file' AS kind, sf.id::text, sf.rel_path, sf.parent_path, sf.size_bytes,
+		       COALESCE(sf.mime_type, ''), sf.pinned, sf.refinery_tier, sf.refinery_status,
+		       COALESCE(sf.refinery_engine, ''), COALESCE(sf.refinery_error, ''), sf.chunks_count,
+		       %s, sf.updated_at
+		FROM space_files sf
+		WHERE sf.space_id = $1::uuid AND sf.parent_path = ANY($2::text[]) AND sf.deleted_at IS NULL
+	`, cloudColsSelect)
+}
+
+func buildImplicitAndCountsBatchSQL(hasCloudCols bool) string {
+	isCloudExpr := "FALSE"
+	syncErrExpr := ""
+	if hasCloudCols {
+		isCloudExpr = "(COALESCE(sf.storage_id::text, '') <> '')"
+		syncErrExpr = " OR COALESCE(sf.sync_state, '') IN ('conflict', 'error')"
+	}
+	return fmt.Sprintf(`
+		WITH req_paths(p) AS (
+			SELECT unnest($2::text[])
+		),
+		file_desc AS (
+			SELECT
+				rp.p AS parent_p,
+				split_part(
+					CASE WHEN rp.p = '' THEN sf.rel_path ELSE substr(sf.rel_path, char_length(rp.p) + 2) END,
+					'/', 1
+				) AS child_name,
+				COUNT(*)::int AS file_count,
+				MAX(sf.updated_at) AS latest_at,
+				BOOL_OR(%s) AS has_cloud,
+				BOOL_OR(sf.refinery_status IN ('failed', 'partial')%s) AS has_error
+			FROM req_paths rp
+			JOIN space_files sf
+			  ON sf.space_id = $1::uuid
+			 AND sf.deleted_at IS NULL
+			 AND (
+				 (rp.p = '' AND strpos(sf.rel_path, '/') > 0)
+				 OR (rp.p <> '' AND sf.rel_path LIKE (replace(replace(replace(rp.p, '\', '\\'), '%%', '\%%'), '_', '\_') || '/%%') ESCAPE '\'
+					 AND strpos(substr(sf.rel_path, char_length(rp.p) + 2), '/') > 0)
+			 )
+			GROUP BY 1, 2
+		),
+		folder_desc AS (
+			SELECT
+				rp.p AS parent_p,
+				split_part(
+					CASE WHEN rp.p = '' THEN fd.rel_path ELSE substr(fd.rel_path, char_length(rp.p) + 2) END,
+					'/', 1
+				) AS child_name,
+				COUNT(*)::int AS folder_count,
+				MAX(fd.updated_at) AS latest_at
+			FROM req_paths rp
+			JOIN space_folders fd
+			  ON fd.space_id = $1::uuid
+			 AND fd.deleted_at IS NULL
+			 AND (
+				 (rp.p = '' AND strpos(fd.rel_path, '/') > 0)
+				 OR (rp.p <> '' AND fd.rel_path LIKE (replace(replace(replace(rp.p, '\', '\\'), '%%', '\%%'), '_', '\_') || '/%%') ESCAPE '\'
+					 AND strpos(substr(fd.rel_path, char_length(rp.p) + 2), '/') > 0)
+			 )
+			GROUP BY 1, 2
+		)
+		SELECT
+			COALESCE(f.parent_p, d.parent_p) AS parent_p,
+			COALESCE(f.child_name, d.child_name) AS child_name,
+			COALESCE(f.file_count, 0)::int AS file_count,
+			COALESCE(d.folder_count, 0)::int AS folder_count,
+			GREATEST(COALESCE(f.latest_at, '-infinity'::timestamptz), COALESCE(d.latest_at, '-infinity'::timestamptz)) AS latest_at,
+			COALESCE(f.has_cloud, FALSE) AS has_cloud,
+			COALESCE(f.has_error, FALSE) AS has_error
+		FROM file_desc f
+		FULL OUTER JOIN folder_desc d
+		  ON f.parent_p = d.parent_p AND f.child_name = d.child_name
+		WHERE COALESCE(f.child_name, d.child_name) <> ''
+	`, isCloudExpr, syncErrExpr)
+}
+
+func (s *VFSService) fetchTreeBatch(
+	ctx context.Context,
+	space spaceRecord,
+	normPaths []string,
+	includeCounts bool,
+) (map[string][]TreeEntry, []TreeEntry, SpaceQuota, error) {
+	byParent := make(map[string]map[string]TreeEntry, len(normPaths))
+	for _, p := range normPaths {
+		byParent[p] = make(map[string]TreeEntry)
+	}
+	pinnedMap := make(map[string]TreeEntry)
+	quota := SpaceQuota{LimitBytes: space.StorageQuotaBytes}
+
+	if space.ID != "" && s.pool != nil {
+		hasCloudCols := s.hasCloudAssetColumns(ctx)
+
+		var batch pgx.Batch
+		// Query 1: Direct folders & files across all expanded paths (hits idx_space_folders_parent & idx_space_files_parent).
+		batch.Queue(buildDirectTreeBatchSQL(hasCloudCols), space.ID, normPaths)
+		// Query 2: Implicit subfolders + subtree file/folder counts & error flags across all expanded paths.
+		batch.Queue(buildImplicitAndCountsBatchSQL(hasCloudCols), space.ID, normPaths)
+		// Query 3: Pinned folders & files in one UNION ALL query.
+		batch.Queue(`
+			SELECT 'folder' AS kind, id::text, rel_path, parent_path, 0::bigint, '', '', '', '', 0, updated_at
 			FROM space_folders
-			WHERE space_id = $1::uuid AND parent_path = $2 AND deleted_at IS NULL
-		`, space.ID, normParent)
-		if err != nil {
-			return nil, fmt.Errorf("kb: query space_folders: %w", err)
-		}
-		for folderRows.Next() {
-			var id, relPath, pPath string
-			var pinned bool
-			var updatedAt time.Time
-			if err := folderRows.Scan(&id, &relPath, &pPath, &pinned, &updatedAt); err != nil {
-				folderRows.Close()
-				return nil, fmt.Errorf("kb: scan space_folders: %w", err)
-			}
-			byRelPath[relPath] = TreeEntry{
-				ID:         id,
-				Name:       path.Base(relPath),
-				RelPath:    relPath,
-				ParentPath: pPath,
-				Kind:       "folder",
-				IsDir:      true,
-				MimeType:   "inode/directory",
-				Pinned:     pinned,
-				Source:     "local",
-				UpdatedAt:  updatedAt.UTC(),
-			}
-		}
-		if err := folderRows.Err(); err != nil {
-			folderRows.Close()
-			return nil, fmt.Errorf("kb: iterate space_folders: %w", err)
-		}
-		folderRows.Close()
+			WHERE space_id = $1::uuid AND deleted_at IS NULL
+			  AND (pinned = TRUE OR rel_path = 'skills')
+			UNION ALL
+			SELECT 'file' AS kind, id::text, rel_path, parent_path, size_bytes, COALESCE(mime_type, ''),
+			       refinery_tier, refinery_status, COALESCE(refinery_engine, ''), chunks_count, updated_at
+			FROM space_files
+			WHERE space_id = $1::uuid AND deleted_at IS NULL
+			  AND (pinned = TRUE OR rel_path = 'MEMORY.md')
+		`, space.ID)
+		// Query 4: Space quota (used_bytes + trash_count) in one query.
+		batch.Queue(`
+			SELECT
+				COALESCE((SELECT SUM(size_bytes) FROM space_files WHERE space_id = $1::uuid AND deleted_at IS NULL), 0)::bigint,
+				(
+					(SELECT COUNT(*) FROM space_files WHERE space_id = $1::uuid AND deleted_at IS NOT NULL AND trash_batch_id IS NULL)
+					+
+					(SELECT COUNT(DISTINCT trash_batch_id) FROM (
+						SELECT trash_batch_id FROM space_files WHERE space_id = $1::uuid AND deleted_at IS NOT NULL AND trash_batch_id IS NOT NULL
+						UNION
+						SELECT trash_batch_id FROM space_folders WHERE space_id = $1::uuid AND deleted_at IS NOT NULL AND trash_batch_id IS NOT NULL
+					) batches)
+				)::int
+		`, space.ID)
 
-		// 2. Active files in space_files (including uncached cloud files where cache_state='none').
-		fileRows, err := s.pool.Query(ctx, `
-			SELECT sf.id::text, sf.rel_path, sf.parent_path, sf.size_bytes, COALESCE(sf.mime_type, ''),
-			       sf.pinned, sf.refinery_tier, sf.refinery_status,
-			       COALESCE(sf.refinery_engine, ''), COALESCE(sf.refinery_error, ''), sf.chunks_count,
-			       COALESCE(to_jsonb(sf)->>'storage_id', ''),
-			       COALESCE(to_jsonb(sf)->>'sync_state', ''),
-			       COALESCE(to_jsonb(sf)->>'cache_state', ''),
-			       sf.updated_at
-			FROM space_files sf
-			WHERE sf.space_id = $1::uuid AND sf.parent_path = $2 AND sf.deleted_at IS NULL
-		`, space.ID, normParent)
+		br := s.pool.SendBatch(ctx, &batch)
+
+		// Process Query 1: direct folders & files.
+		directRows, err := br.Query()
 		if err != nil {
-			return nil, fmt.Errorf("kb: query space_files tree: %w", err)
+			_ = br.Close()
+			return nil, nil, quota, fmt.Errorf("kb: query direct tree batch: %w", err)
 		}
-		for fileRows.Next() {
+		for directRows.Next() {
 			var (
-				id, relPath, pPath, mimeType string
-				sizeBytes                    int64
-				pinned                       bool
-				tier, status, engine, rErr   string
-				chunksCount                  int
-				storageID, syncState, cache  string
-				updatedAt                    time.Time
+				rowKind, id, relPath, pPath, mimeType string
+				sizeBytes                             int64
+				pinned                                bool
+				tier, status, engine, rErr            string
+				chunksCount                           int
+				storageID, syncState, cache           string
+				updatedAt                             time.Time
 			)
-			if err := fileRows.Scan(
-				&id, &relPath, &pPath, &sizeBytes, &mimeType,
-				&pinned, &tier, &status, &engine, &rErr, &chunksCount,
+			if err := directRows.Scan(
+				&rowKind, &id, &relPath, &pPath, &sizeBytes,
+				&mimeType, &pinned, &tier, &status, &engine, &rErr, &chunksCount,
 				&storageID, &syncState, &cache, &updatedAt,
 			); err != nil {
-				fileRows.Close()
-				return nil, fmt.Errorf("kb: scan space_files tree: %w", err)
+				directRows.Close()
+				_ = br.Close()
+				return nil, nil, quota, fmt.Errorf("kb: scan direct tree batch: %w", err)
+			}
+			dirMap := byParent[pPath]
+			if dirMap == nil {
+				continue
+			}
+			if rowKind == "folder" {
+				dirMap[relPath] = TreeEntry{
+					ID:         id,
+					Name:       path.Base(relPath),
+					RelPath:    relPath,
+					ParentPath: pPath,
+					Kind:       "folder",
+					IsDir:      true,
+					MimeType:   "inode/directory",
+					Pinned:     pinned,
+					Source:     "local",
+					UpdatedAt:  updatedAt.UTC(),
+				}
+				continue
 			}
 			if mimeType == "" {
 				mimeType = detectMimeType(relPath)
@@ -314,7 +443,7 @@ func (s *VFSService) listSingleDirTreeEntries(ctx context.Context, space spaceRe
 			}
 			hasErr := status == RefineryStatusFailed || status == RefineryStatusPartial ||
 				syncState == "conflict" || syncState == "error"
-			byRelPath[relPath] = TreeEntry{
+			dirMap[relPath] = TreeEntry{
 				ID:             id,
 				Name:           path.Base(relPath),
 				RelPath:        relPath,
@@ -337,75 +466,49 @@ func (s *VFSService) listSingleDirTreeEntries(ctx context.Context, space spaceRe
 				UpdatedAt:      updatedAt.UTC(),
 			}
 		}
-		if err := fileRows.Err(); err != nil {
-			fileRows.Close()
-			return nil, fmt.Errorf("kb: iterate space_files tree: %w", err)
+		if err := directRows.Err(); err != nil {
+			directRows.Close()
+			_ = br.Close()
+			return nil, nil, quota, fmt.Errorf("kb: iterate direct tree batch: %w", err)
 		}
-		fileRows.Close()
+		directRows.Close()
 
-		// 3. Synthesize implicit child folders from deeper active files/folders (e.g. synced cloud files).
-		likePattern := "%"
-		if normParent != "" {
-			likePattern = escapeLikePrefix(normParent) + "/%"
-		}
-		impRows, err := s.pool.Query(ctx, `
-			SELECT child_name, MAX(updated_at) AS latest_at, BOOL_OR(is_cloud) AS has_cloud
-			FROM (
-				SELECT split_part(
-					CASE WHEN $2 = '' THEN rel_path ELSE substr(rel_path, char_length($2) + 2) END,
-					'/', 1
-				) AS child_name,
-				updated_at,
-				(COALESCE(to_jsonb(sf)->>'storage_id', '') <> '') AS is_cloud
-				FROM space_files sf
-				WHERE space_id = $1::uuid
-				  AND deleted_at IS NULL
-				  AND (
-					($2 = '' AND strpos(rel_path, '/') > 0)
-					OR ($2 <> '' AND rel_path LIKE $3 ESCAPE '\' AND strpos(substr(rel_path, char_length($2) + 2), '/') > 0)
-				  )
-				UNION ALL
-				SELECT split_part(
-					CASE WHEN $2 = '' THEN rel_path ELSE substr(rel_path, char_length($2) + 2) END,
-					'/', 1
-				) AS child_name,
-				updated_at,
-				FALSE AS is_cloud
-				FROM space_folders
-				WHERE space_id = $1::uuid
-				  AND deleted_at IS NULL
-				  AND (
-					($2 = '' AND strpos(rel_path, '/') > 0)
-					OR ($2 <> '' AND rel_path LIKE $3 ESCAPE '\' AND strpos(substr(rel_path, char_length($2) + 2), '/') > 0)
-				  )
-			) sub
-			WHERE child_name <> ''
-			GROUP BY child_name
-		`, space.ID, normParent, likePattern)
+		// Process Query 2: implicit folders + child counts + error flags.
+		impRows, err := br.Query()
 		if err != nil {
-			return nil, fmt.Errorf("kb: query implicit folders: %w", err)
+			_ = br.Close()
+			return nil, nil, quota, fmt.Errorf("kb: query implicit folders batch: %w", err)
 		}
 		for impRows.Next() {
-			var childName string
-			var latestAt time.Time
-			var hasCloud bool
-			if err := impRows.Scan(&childName, &latestAt, &hasCloud); err != nil {
+			var (
+				parentP, childName     string
+				fileCount, folderCount int
+				latestAt               time.Time
+				hasCloud, hasErr       bool
+			)
+			if err := impRows.Scan(&parentP, &childName, &fileCount, &folderCount, &latestAt, &hasCloud, &hasErr); err != nil {
 				impRows.Close()
-				return nil, fmt.Errorf("kb: scan implicit folder: %w", err)
+				_ = br.Close()
+				return nil, nil, quota, fmt.Errorf("kb: scan implicit folders batch: %w", err)
+			}
+			dirMap := byParent[parentP]
+			if dirMap == nil {
+				continue
 			}
 			childRel := childName
-			if normParent != "" {
-				childRel = normParent + "/" + childName
+			if parentP != "" {
+				childRel = parentP + "/" + childName
 			}
-			if _, exists := byRelPath[childRel]; !exists {
+			entry, exists := dirMap[childRel]
+			if !exists {
 				src := "local"
 				if hasCloud {
 					src = "cloud"
 				}
-				byRelPath[childRel] = TreeEntry{
+				entry = TreeEntry{
 					Name:       childName,
 					RelPath:    childRel,
-					ParentPath: normParent,
+					ParentPath: parentP,
 					Kind:       "folder",
 					IsDir:      true,
 					MimeType:   "inode/directory",
@@ -413,181 +516,218 @@ func (s *VFSService) listSingleDirTreeEntries(ctx context.Context, space spaceRe
 					UpdatedAt:  latestAt.UTC(),
 				}
 			}
+			if entry.IsDir && includeCounts {
+				if fileCount > 0 {
+					entry.ChildCount = fileCount
+				} else if entry.ChildCount == 0 && folderCount > 0 {
+					entry.ChildCount = folderCount
+				}
+				if hasErr {
+					entry.HasError = true
+				}
+			}
+			dirMap[childRel] = entry
+		}
+		if err := impRows.Err(); err != nil {
+			impRows.Close()
+			_ = br.Close()
+			return nil, nil, quota, fmt.Errorf("kb: iterate implicit folders batch: %w", err)
 		}
 		impRows.Close()
+
+		// Process Query 3: pinned entries.
+		pinRows, pinErr := br.Query()
+		if pinErr == nil {
+			for pinRows.Next() {
+				var (
+					rowKind, id, relPath, pPath, mimeType, tier, status, engine string
+					sizeBytes                                                   int64
+					chunksCount                                                 int
+					updatedAt                                                   time.Time
+				)
+				if pinRows.Scan(&rowKind, &id, &relPath, &pPath, &sizeBytes, &mimeType, &tier, &status, &engine, &chunksCount, &updatedAt) == nil {
+					if rowKind == "folder" {
+						pinnedMap["folder:"+relPath] = TreeEntry{
+							ID:         id,
+							Name:       path.Base(relPath),
+							RelPath:    relPath,
+							ParentPath: pPath,
+							Kind:       "folder",
+							IsDir:      true,
+							MimeType:   "inode/directory",
+							Pinned:     true,
+							Source:     "local",
+							UpdatedAt:  updatedAt.UTC(),
+						}
+					} else {
+						if mimeType == "" {
+							mimeType = detectMimeType(relPath)
+						}
+						pinnedMap["file:"+relPath] = TreeEntry{
+							ID:             id,
+							Name:           path.Base(relPath),
+							RelPath:        relPath,
+							ParentPath:     pPath,
+							Kind:           "file",
+							IsDir:          false,
+							SizeBytes:      sizeBytes,
+							MimeType:       mimeType,
+							Pinned:         true,
+							RefineryTier:   tier,
+							RefineryStatus: status,
+							RefineryEngine: engine,
+							ChunksCount:    chunksCount,
+							Source:         "local",
+							UpdatedAt:      updatedAt.UTC(),
+						}
+					}
+				}
+			}
+			pinRows.Close()
+		}
+
+		// Process Query 4: quota.
+		if err := br.QueryRow().Scan(&quota.UsedBytes, &quota.TrashCount); err != nil {
+			_ = br.Close()
+			return nil, nil, quota, fmt.Errorf("kb: compute space quota: %w", err)
+		}
+
+		if err := br.Close(); err != nil {
+			return nil, nil, quota, fmt.Errorf("kb: close tree batch: %w", err)
+		}
 	}
 
-	// 4. Lazy fallback merge with os.Root for direct-on-disk files/dirs (e.g. Agent/CLI writes).
-	diskDir := normParent
-	if diskDir == "" {
-		diskDir = "."
-	}
+	// Lazy fallback merge with os.Root for direct-on-disk files/dirs & conventional pinned entries.
 	if handle, hErr := s.getSpaceHandle(space.Slug); hErr == nil {
-		if diskItems, listErr := handle.storage.List(ctx, diskDir); listErr == nil {
-			for _, item := range diskItems {
-				if isReservedEntryName(item.Name) || isReservedRelPath(item.RelPath) {
-					continue
-				}
-				if _, exists := byRelPath[item.RelPath]; exists {
-					continue
-				}
-				if item.IsDir {
-					byRelPath[item.RelPath] = TreeEntry{
-						Name:       item.Name,
-						RelPath:    item.RelPath,
-						ParentPath: normParent,
-						Kind:       "folder",
-						IsDir:      true,
-						MimeType:   "inode/directory",
-						Source:     "local",
-						UpdatedAt:  item.ModTime.UTC(),
+		for _, normParent := range normPaths {
+			dirMap := byParent[normParent]
+			diskDir := normParent
+			if diskDir == "" {
+				diskDir = "."
+			}
+			if diskItems, listErr := handle.storage.List(ctx, diskDir); listErr == nil {
+				for _, item := range diskItems {
+					if isReservedEntryName(item.Name) || isReservedRelPath(item.RelPath) {
+						continue
 					}
-				} else {
-					byRelPath[item.RelPath] = TreeEntry{
-						Name:           item.Name,
-						RelPath:        item.RelPath,
-						ParentPath:     normParent,
-						Kind:           "file",
-						IsDir:          false,
-						SizeBytes:      item.Size,
-						MimeType:       detectMimeType(item.Name),
-						RefineryTier:   RefineryTierMetaOnly,
-						RefineryStatus: RefineryStatusPending,
-						CacheState:     "full",
-						Source:         "local",
-						UpdatedAt:      item.ModTime.UTC(),
+					if _, exists := dirMap[item.RelPath]; exists {
+						continue
 					}
+					if item.IsDir {
+						dirMap[item.RelPath] = TreeEntry{
+							Name:       item.Name,
+							RelPath:    item.RelPath,
+							ParentPath: normParent,
+							Kind:       "folder",
+							IsDir:      true,
+							MimeType:   "inode/directory",
+							Source:     "local",
+							UpdatedAt:  item.ModTime.UTC(),
+						}
+					} else {
+						dirMap[item.RelPath] = TreeEntry{
+							Name:           item.Name,
+							RelPath:        item.RelPath,
+							ParentPath:     normParent,
+							Kind:           "file",
+							IsDir:          false,
+							SizeBytes:      item.Size,
+							MimeType:       detectMimeType(item.Name),
+							RefineryTier:   RefineryTierMetaOnly,
+							RefineryStatus: RefineryStatusPending,
+							CacheState:     "full",
+							Source:         "local",
+							UpdatedAt:      item.ModTime.UTC(),
+						}
+					}
+				}
+			}
+
+			if includeCounts {
+				for rel, entry := range dirMap {
+					if !entry.IsDir || entry.ChildCount > 0 {
+						continue
+					}
+					if children, listErr := handle.storage.List(ctx, rel); listErr == nil {
+						cnt := 0
+						for _, ch := range children {
+							if !isReservedEntryName(ch.Name) {
+								cnt++
+							}
+						}
+						if cnt > 0 {
+							entry.ChildCount = cnt
+							dirMap[rel] = entry
+						}
+					}
+				}
+			}
+		}
+
+		// Disk fallback for conventional pinned entries (MEMORY.md and skills).
+		if _, ok := pinnedMap["file:MEMORY.md"]; !ok {
+			if info, err := handle.root.Lstat("MEMORY.md"); err == nil && !info.IsDir() {
+				pinnedMap["file:MEMORY.md"] = TreeEntry{
+					Name:       "MEMORY.md",
+					RelPath:    "MEMORY.md",
+					ParentPath: "",
+					Kind:       "file",
+					IsDir:      false,
+					SizeBytes:  info.Size(),
+					MimeType:   detectMimeType("MEMORY.md"),
+					Pinned:     true,
+					Source:     "local",
+					UpdatedAt:  info.ModTime().UTC(),
+				}
+			}
+		}
+		if _, ok := pinnedMap["folder:skills"]; !ok {
+			if info, err := handle.root.Lstat("skills"); err == nil && info.IsDir() {
+				pinnedMap["folder:skills"] = TreeEntry{
+					Name:       "skills",
+					RelPath:    "skills",
+					ParentPath: "",
+					Kind:       "folder",
+					IsDir:      true,
+					MimeType:   "inode/directory",
+					Pinned:     true,
+					Source:     "local",
+					UpdatedAt:  info.ModTime().UTC(),
 				}
 			}
 		}
 	}
 
-	// 5. Compute per-folder child_count and has_error in O(1) SQL queries when requested.
-	if includeCounts {
-		s.populateFolderCounts(ctx, space, normParent, byRelPath)
+	childrenByPath := make(map[string][]TreeEntry, len(normPaths))
+	for _, p := range normPaths {
+		dirMap := byParent[p]
+		out := make([]TreeEntry, 0, len(dirMap))
+		for _, e := range dirMap {
+			out = append(out, e)
+		}
+		sortTreeEntries(out)
+		childrenByPath[p] = out
 	}
 
-	out := make([]TreeEntry, 0, len(byRelPath))
-	for _, e := range byRelPath {
-		out = append(out, e)
+	pinned := make([]TreeEntry, 0, len(pinnedMap))
+	for _, e := range pinnedMap {
+		pinned = append(pinned, e)
 	}
-	sortTreeEntries(out)
-	return out, nil
+	sortTreeEntries(pinned)
+
+	return childrenByPath, pinned, quota, nil
 }
 
-func (s *VFSService) populateFolderCounts(ctx context.Context, space spaceRecord, normParent string, byRelPath map[string]TreeEntry) {
-	hasFolders := false
-	for _, e := range byRelPath {
-		if e.IsDir {
-			hasFolders = true
-			break
-		}
+func (s *VFSService) listSingleDirTreeEntries(ctx context.Context, space spaceRecord, normParent string, includeCounts bool) ([]TreeEntry, error) {
+	childrenByPath, _, _, err := s.fetchTreeBatch(ctx, space, []string{normParent}, includeCounts)
+	if err != nil {
+		return nil, err
 	}
-	if !hasFolders {
-		return
+	out := childrenByPath[normParent]
+	if out == nil {
+		return []TreeEntry{}, nil
 	}
-
-	if space.ID != "" {
-		likePattern := "%"
-		if normParent != "" {
-			likePattern = escapeLikePrefix(normParent) + "/%"
-		}
-
-		// Subtree file counts & error flags per child folder.
-		rows, err := s.pool.Query(ctx, `
-			SELECT split_part(
-				CASE WHEN $2 = '' THEN rel_path ELSE substr(rel_path, char_length($2) + 2) END,
-				'/', 1
-			) AS child_name,
-			COUNT(*)::int AS file_count,
-			BOOL_OR(
-				refinery_status IN ('failed', 'partial')
-				OR COALESCE(to_jsonb(sf)->>'sync_state', '') IN ('conflict', 'error')
-			) AS has_error
-			FROM space_files sf
-			WHERE space_id = $1::uuid
-			  AND deleted_at IS NULL
-			  AND (
-				($2 = '' AND strpos(rel_path, '/') > 0)
-				OR ($2 <> '' AND rel_path LIKE $3 ESCAPE '\' AND strpos(substr(rel_path, char_length($2) + 2), '/') > 0)
-			  )
-			GROUP BY 1
-		`, space.ID, normParent, likePattern)
-		if err == nil {
-			for rows.Next() {
-				var childName string
-				var cnt int
-				var hasErr bool
-				if rows.Scan(&childName, &cnt, &hasErr) == nil {
-					rel := childName
-					if normParent != "" {
-						rel = normParent + "/" + childName
-					}
-					if entry, ok := byRelPath[rel]; ok && entry.IsDir {
-						entry.ChildCount = cnt
-						entry.HasError = hasErr
-						byRelPath[rel] = entry
-					}
-				}
-			}
-			rows.Close()
-		}
-
-		// For folders with 0 files, check if they contain active subfolders so they don't appear empty.
-		subRows, err := s.pool.Query(ctx, `
-			SELECT split_part(
-				CASE WHEN $2 = '' THEN rel_path ELSE substr(rel_path, char_length($2) + 2) END,
-				'/', 1
-			) AS child_name,
-			COUNT(*)::int AS folder_count
-			FROM space_folders
-			WHERE space_id = $1::uuid
-			  AND deleted_at IS NULL
-			  AND (
-				($2 = '' AND strpos(rel_path, '/') > 0)
-				OR ($2 <> '' AND rel_path LIKE $3 ESCAPE '\' AND strpos(substr(rel_path, char_length($2) + 2), '/') > 0)
-			  )
-			GROUP BY 1
-		`, space.ID, normParent, likePattern)
-		if err == nil {
-			for subRows.Next() {
-				var childName string
-				var cnt int
-				if subRows.Scan(&childName, &cnt) == nil {
-					rel := childName
-					if normParent != "" {
-						rel = normParent + "/" + childName
-					}
-					if entry, ok := byRelPath[rel]; ok && entry.IsDir && entry.ChildCount == 0 {
-						entry.ChildCount = cnt
-						byRelPath[rel] = entry
-					}
-				}
-			}
-			subRows.Close()
-		}
-	}
-
-	// Disk fallback count for disk-only folders (when ChildCount is still 0).
-	if handle, hErr := s.getSpaceHandle(space.Slug); hErr == nil {
-		for rel, entry := range byRelPath {
-			if !entry.IsDir || entry.ChildCount > 0 {
-				continue
-			}
-			if children, listErr := handle.storage.List(ctx, rel); listErr == nil {
-				cnt := 0
-				for _, ch := range children {
-					if !isReservedEntryName(ch.Name) {
-						cnt++
-					}
-				}
-				if cnt > 0 {
-					entry.ChildCount = cnt
-					byRelPath[rel] = entry
-				}
-			}
-		}
-	}
+	return out, nil
 }
 
 func (s *VFSService) listPinnedEntries(ctx context.Context, space spaceRecord) ([]TreeEntry, error) {

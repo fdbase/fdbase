@@ -15,16 +15,44 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
+          if (id.includes("commonjsHelpers")) return "react-core";
           if (!id.includes("node_modules")) return undefined;
-          if (id.includes("@base-ui/")) return "base-ui-vendor";
-          if (id.includes("@floating-ui/")) return "floating-ui-vendor";
-          if (id.includes("/motion/") || id.includes("/framer-motion/")) return "motion-vendor";
-          if (id.includes("lucide-react")) return "lucide-icons";
+          if (
+            id.includes("@base-ui/react/toast") ||
+            id.includes("@base-ui/react/tooltip") ||
+            id.includes("@base-ui/react/menu") ||
+            id.includes("@base-ui/react/popover") ||
+            id.includes("@base-ui/react/avatar") ||
+            id.includes("@base-ui/react/separator") ||
+            id.includes("@base-ui/react/direction-provider") ||
+            id.includes("@base-ui/react/floating-ui-react") ||
+            id.includes("@base-ui/react/utils") ||
+            id.includes("@base-ui/react/internals") ||
+            id.includes("@base-ui/react/merge-props") ||
+            id.includes("@base-ui/react/use-render") ||
+            id.includes("@base-ui/utils") ||
+            id.includes("@floating-ui/")
+          ) {
+            return "base-ui-shell";
+          }
+          if (
+            (id.includes("/motion/") ||
+              id.includes("/framer-motion/") ||
+              id.includes("/motion-dom/") ||
+              id.includes("/motion-utils/")) &&
+            !id.includes("dom-animation") &&
+            !id.includes("dom-max") &&
+            !id.includes("features/animation") &&
+            !id.includes("features/gestures") &&
+            !id.includes("features/exit")
+          ) {
+            return "motion-vendor";
+          }
           if (id.includes("/lowlight/") || id.includes("/highlight.js/")) {
             return "markdown-highlight";
           }
           if (id.includes("/katex/")) return "markdown-math";
-          if (id.includes("/mermaid/")) return "markdown-mermaid";
+          if (id.includes("/mermaid/") || id.includes("@mermaid-js/")) return "markdown-mermaid";
           if (
             id.includes("/node_modules/react/") ||
             id.includes("/node_modules/react-dom/") ||

@@ -31,6 +31,8 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/core/tables"
 	"github.com/realchendahuang/fdbase/server/internal/ext/bridge"
 	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
+	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
+	extwire "github.com/realchendahuang/fdbase/server/internal/ext/wire"
 	"github.com/realchendahuang/fdbase/server/internal/modules/agentrooms"
 	"github.com/realchendahuang/fdbase/server/internal/modules/cloudassets"
 	"github.com/realchendahuang/fdbase/server/internal/modules/collab"
@@ -147,6 +149,12 @@ func main() {
 	eventBus := drivers.NewMemoryEventBus()
 	defer func() { _ = eventBus.Close() }()
 
+	enabledModules, profileErr := resolveEnabledBuiltinModules(cfg)
+	if profileErr != nil {
+		slog.Error("failed to resolve FDBASE_PROFILE / FDBASE_PATCH_FILE", "profile", cfg.Profile, "patch_file", cfg.PatchFile, "error", profileErr)
+		os.Exit(1)
+	}
+
 	opsProbe := drivers.NewStandardOpsProbe(drivers.DefaultProbeTimeout)
 	opsProbe.RegisterLiveness("process", func(_ context.Context) drivers.CheckResult {
 		return drivers.CheckResult{
@@ -173,6 +181,23 @@ func main() {
 		}
 		os.Exit(1)
 	}
+
+	// Probe optional PostgreSQL capabilities (pure PG17 without pgvector boots cleanly in native FTS/tool mode).
+	pgCaps := storage.DetectCapabilities(ctx, dbMgr.Pooled())
+	var containerOpts []extruntime.ContainerOption
+	if pgCaps.PGVector {
+		containerOpts = append(containerOpts, extruntime.WithPGCapabilities("pg.extension:vector"))
+	}
+	cordisContainer := extruntime.NewContainer(containerOpts...)
+	wireHub := extwire.NewHub(extwire.HubOptions{
+		OnConnect: func(slug string, _ *extwire.Peer, _ *extwire.RegisterParams) {
+			slog.Info("ext/wire v2 plugin connected", "slug", slug)
+		},
+		OnDisconnect: func(slug string, _ *extwire.Peer) {
+			slog.Info("ext/wire v2 plugin disconnected", "slug", slug)
+		},
+	})
+	refineryEnabled := strings.TrimSpace(cfg.RefineryURL) != "" && cfg.Profile != config.ProfileMinimal
 
 	opsProbe.RegisterReadiness("postgres", func(pCtx context.Context) drivers.CheckResult {
 		start := time.Now()
@@ -445,6 +470,8 @@ func main() {
 			RunnerRegistry: runnerRegistry,
 			KBVFS:          kbVFS,
 			ExtRegistry:    extRegistry,
+			Container:      cordisContainer,
+			ToolRegistry:   cordisContainer.Tools(),
 			EventBus:       eventBus,
 		}
 		kbEmbedder = BuildKBEmbedder(aiDeps)
@@ -779,224 +806,211 @@ func main() {
 			}()
 		})
 
+		// Helper to bind each active built-in module into Cordis Container + extRegistry (skipping duplicate Migrate).
+		skipMigrateCfg := map[string]any{"skip_migrate": true}
+		activateBuiltinModule := func(mod extsdk.Extension) {
+			if err := mod.Init(ctx, skipMigrateCfg); err != nil {
+				slog.Error("failed to initialize builtin module", "slug", mod.Manifest().Slug, "error", err)
+				os.Exit(1)
+			}
+			if err := mod.Start(ctx); err != nil {
+				slog.Error("failed to start builtin module", "slug", mod.Manifest().Slug, "error", err)
+				os.Exit(1)
+			}
+			modScope := cordisContainer.RootScope().Fork("module:"+mod.Manifest().Slug, extsdk.ScopeLevelHost)
+			if err := extRegistry.RegisterInScope(modScope, mod); err != nil {
+				slog.Error("failed to register builtin module in Cordis scope", "slug", mod.Manifest().Slug, "error", err)
+				os.Exit(1)
+			}
+			m := mod
+			modScope.Defer(func(dCtx context.Context) error {
+				return m.Stop(dCtx)
+			})
+		}
+
 		// Initialize built-in module #3 (early): mod-agent-rooms
 		// Wired before mod-workflows so scheduled agent_prompt steps can target AI employee profiles.
-		agentRoomsModule = agentrooms.NewModule(
-			dbMgr.Pooled(),
-			agentrooms.WithEventBus(eventBus),
-			agentrooms.WithTurnExecutor(BuildAgentRoomsTurnExecutor(aiDeps)),
-			agentrooms.WithMessageObserver(BuildAgentRoomsSSEObserver(convHub)),
-		)
-		agentRoomsModule.SetMigrationPool(dbMgr.Direct())
-		if err := agentRoomsModule.Init(ctx, nil); err != nil {
-			slog.Error("failed to initialize mod-agent-rooms module", "error", err)
-			os.Exit(1)
+		if enabledModules[agentrooms.ModuleSlug] {
+			agentRoomsModule = agentrooms.NewModule(
+				dbMgr.Pooled(),
+				agentrooms.WithEventBus(eventBus),
+				agentrooms.WithTurnExecutor(BuildAgentRoomsTurnExecutor(aiDeps)),
+				agentrooms.WithMessageObserver(BuildAgentRoomsSSEObserver(convHub)),
+			)
+			agentRoomsModule.SetMigrationPool(dbMgr.Direct())
+			activateBuiltinModule(agentRoomsModule)
+			agentRoomsSvc = agentRoomsModule.Service()
 		}
-		if err := agentRoomsModule.Start(ctx); err != nil {
-			slog.Error("failed to start mod-agent-rooms module", "error", err)
-			os.Exit(1)
-		}
-		agentRoomsSvc = agentRoomsModule.Service()
 
 		// Initialize built-in module #1: mod-workflows (zero cross-module coupling).
 		// Hardened ActionExecutor (SSRF-safe webhooks, nil-safe sync agent prompts, KB search) wired in composition root.
-		wfExecutor := BuildHardenedWorkflowExecutor(HardenedWorkflowExecutorDeps{
-			Approvals:     approvalSvc,
-			Tables:        tablesStore,
-			Conversations: convSvc,
-			AgentRooms:    agentRoomsSvc,
-			KBSearch:      kbSearch,
-			EventBus:      eventBus,
-			Channels:      channelsSvc,
-			PublicURL:     cfg.PublicURL,
-		})
-		wfModule = workflows.NewModule(dbMgr.Pooled(), wfExecutor, eventBus)
-		wfModule.SetMigrationPool(dbMgr.Direct())
-		if err := wfModule.Init(ctx, nil); err != nil {
-			slog.Error("failed to initialize mod-workflows module", "error", err)
-			os.Exit(1)
+		if enabledModules[workflows.ModuleSlug] {
+			wfExecutor := BuildHardenedWorkflowExecutor(HardenedWorkflowExecutorDeps{
+				Approvals:     approvalSvc,
+				Tables:        tablesStore,
+				Conversations: convSvc,
+				AgentRooms:    agentRoomsSvc,
+				KBSearch:      kbSearch,
+				EventBus:      eventBus,
+				Channels:      channelsSvc,
+				PublicURL:     cfg.PublicURL,
+			})
+			wfModule = workflows.NewModule(dbMgr.Pooled(), wfExecutor, eventBus)
+			wfModule.SetMigrationPool(dbMgr.Direct())
+			activateBuiltinModule(wfModule)
+			wfSvc = wfModule.Service()
+			wfSvc.SetVault(vault)
 		}
-		if err := wfModule.Start(ctx); err != nil {
-			slog.Error("failed to start mod-workflows module", "error", err)
-			os.Exit(1)
-		}
-		wfSvc = wfModule.Service()
-		wfSvc.SetVault(vault)
 
 		// Initialize built-in module #2: mod-projects
 		// Subscribes to vfs.file.upserted & kb.source.indexed for automatic stale marking.
-		projectsModule = projects.NewModule(dbMgr.Pooled(), eventBus)
-		projectsModule.SetMigrationPool(dbMgr.Direct())
-		if err := projectsModule.Init(ctx, nil); err != nil {
-			slog.Error("failed to initialize mod-projects module", "error", err)
-			os.Exit(1)
+		if enabledModules[projects.ModuleSlug] {
+			projectsModule = projects.NewModule(dbMgr.Pooled(), eventBus)
+			projectsModule.SetMigrationPool(dbMgr.Direct())
+			activateBuiltinModule(projectsModule)
+			projectsSvc = projectsModule.Service()
 		}
-		if err := projectsModule.Start(ctx); err != nil {
-			slog.Error("failed to start mod-projects module", "error", err)
-			os.Exit(1)
-		}
-		projectsSvc = projectsModule.Service()
 
 		// Initialize built-in module #4: mod-git-kb
-		allowLANGit := parseEnvBool("FDBASE_GIT_ALLOW_LAN")
-		allowLocalGit := parseEnvBool("FDBASE_GIT_ALLOW_LOCAL_FOR_TEST")
-		gitKBModule, err = gitkb.NewModule(gitkb.ServiceConfig{
-			Pool:              dbMgr.Pooled(),
-			DirectPool:        dbMgr.Direct(),
-			Vault:             vault,
-			DataDir:           cfg.DataDir,
-			EventBus:          eventBus,
-			AllowLAN:          allowLANGit,
-			AllowLocalForTest: allowLocalGit,
-		})
-		if err != nil {
-			slog.Error("failed to construct mod-git-kb module", "error", err)
-			os.Exit(1)
-		}
-		gitKBModule.SetMigrationPool(dbMgr.Direct())
-		if err := gitKBModule.Init(ctx, nil); err != nil {
-			slog.Error("failed to initialize mod-git-kb module", "error", err)
-			os.Exit(1)
-		}
-		if err := gitKBModule.Start(ctx); err != nil {
-			slog.Error("failed to start mod-git-kb module", "error", err)
-			os.Exit(1)
-		}
-		gitKBSvc = gitKBModule.Service()
-
-		// Initialize built-in module #5: mod-meetings
-		var meetingOpts []meetings.ServiceOption
-		if gwStore != nil {
-			meetingOpts = append(meetingOpts,
-				meetings.WithEnhancer(BuildMeetingsLLMEnhancer(gwStore)),
-				meetings.WithASRResolver(BuildMeetingsASRResolver(gwStore)),
-			)
-		}
-		if kbVFS != nil {
-			meetingOpts = append(meetingOpts, meetings.WithAudioDeleter(BuildMeetingsAudioDeleter(dbMgr.Pooled(), kbVFS)))
-		}
-		if strings.TrimSpace(cfg.ASRURL) != "" {
-			asrClient, err = meetings.NewOpenAICompatibleASRClient(meetings.ASRConfig{
-				BaseURL: cfg.ASRURL,
-				APIKey:  cfg.ASRAPIKey,
-				Model:   cfg.ASRModel,
+		if enabledModules[gitkb.ModuleSlug] {
+			allowLANGit := parseEnvBool("FDBASE_GIT_ALLOW_LAN")
+			allowLocalGit := parseEnvBool("FDBASE_GIT_ALLOW_LOCAL_FOR_TEST")
+			gitKBModule, err = gitkb.NewModule(gitkb.ServiceConfig{
+				Pool:              dbMgr.Pooled(),
+				DirectPool:        dbMgr.Direct(),
+				Vault:             vault,
+				DataDir:           cfg.DataDir,
+				EventBus:          eventBus,
+				AllowLAN:          allowLANGit,
+				AllowLocalForTest: allowLocalGit,
 			})
 			if err != nil {
-				slog.Error("failed to initialize meetings ASR client", "url", cfg.ASRURL, "model", cfg.ASRModel, "error", err)
+				slog.Error("failed to construct mod-git-kb module", "error", err)
 				os.Exit(1)
 			}
-			meetingOpts = append(meetingOpts, meetings.WithASRClient(asrClient))
+			gitKBModule.SetMigrationPool(dbMgr.Direct())
+			activateBuiltinModule(gitKBModule)
+			gitKBSvc = gitKBModule.Service()
 		}
-		meetingsModule = meetings.NewModule(dbMgr.Pooled(), eventBus, meetingOpts...)
-		meetingsModule.SetMigrationPool(dbMgr.Direct())
-		if err := meetingsModule.Init(ctx, nil); err != nil {
-			slog.Error("failed to initialize mod-meetings module", "error", err)
-			os.Exit(1)
+
+		// Initialize built-in module #5: mod-meetings
+		if enabledModules[meetings.ModuleSlug] {
+			var meetingOpts []meetings.ServiceOption
+			if gwStore != nil {
+				meetingOpts = append(meetingOpts,
+					meetings.WithEnhancer(BuildMeetingsLLMEnhancer(gwStore)),
+					meetings.WithASRResolver(BuildMeetingsASRResolver(gwStore)),
+				)
+			}
+			if kbVFS != nil {
+				meetingOpts = append(meetingOpts, meetings.WithAudioDeleter(BuildMeetingsAudioDeleter(dbMgr.Pooled(), kbVFS)))
+			}
+			if strings.TrimSpace(cfg.ASRURL) != "" {
+				asrClient, err = meetings.NewOpenAICompatibleASRClient(meetings.ASRConfig{
+					BaseURL: cfg.ASRURL,
+					APIKey:  cfg.ASRAPIKey,
+					Model:   cfg.ASRModel,
+				})
+				if err != nil {
+					slog.Error("failed to initialize meetings ASR client", "url", cfg.ASRURL, "model", cfg.ASRModel, "error", err)
+					os.Exit(1)
+				}
+				meetingOpts = append(meetingOpts, meetings.WithASRClient(asrClient))
+			}
+			meetingsModule = meetings.NewModule(dbMgr.Pooled(), eventBus, meetingOpts...)
+			meetingsModule.SetMigrationPool(dbMgr.Direct())
+			activateBuiltinModule(meetingsModule)
+			meetingsSvc = meetingsModule.Service()
 		}
-		if err := meetingsModule.Start(ctx); err != nil {
-			slog.Error("failed to start mod-meetings module", "error", err)
-			os.Exit(1)
-		}
-		meetingsSvc = meetingsModule.Service()
 
 		// Initialize built-in module #6: mod-collab
-		collabModule = collab.NewModule(dbMgr.Pooled(), eventBus)
-		collabModule.SetMigrationPool(dbMgr.Direct())
-		if err := collabModule.Init(ctx, nil); err != nil {
-			slog.Error("failed to initialize mod-collab module", "error", err)
-			os.Exit(1)
+		if enabledModules[collab.ModuleSlug] {
+			collabModule = collab.NewModule(dbMgr.Pooled(), eventBus)
+			collabModule.SetMigrationPool(dbMgr.Direct())
+			activateBuiltinModule(collabModule)
+			collabSvc = collabModule.Service()
 		}
-		if err := collabModule.Start(ctx); err != nil {
-			slog.Error("failed to start mod-collab module", "error", err)
-			os.Exit(1)
-		}
-		collabSvc = collabModule.Service()
 
 		// Initialize built-in module #7: mod-cloud-assets
-		cloudAssetsModule = cloudassets.NewModule(cloudassets.ServiceConfig{
-			Pool:       dbMgr.Pooled(),
-			DirectPool: dbMgr.Direct(),
-			Vault:      vault,
-			EventBus:   eventBus,
-			OnFileSynced: func(sCtx context.Context, ev cloudassets.FileSyncedEvent) {
-				if jobPool == nil || strings.TrimSpace(ev.SpaceSlug) == "" || strings.TrimSpace(ev.RelPath) == "" {
-					return
-				}
-				payload, _ := json.Marshal(map[string]any{
-					"space_slug": ev.SpaceSlug,
-					"space_id":   ev.SpaceID,
-					"rel_path":   ev.RelPath,
-					"file_id":    ev.FileID,
-				})
-				enqCtx, cancelEnq := context.WithTimeout(sCtx, 2*time.Second)
-				defer cancelEnq()
-				_, _ = jobPool.Enqueue(enqCtx, platformjobs.JobInput{
-					Queue:     platformjobs.QueueRefinery,
-					Kind:      "kb.refine_file",
-					Payload:   payload,
-					DedupeKey: fmt.Sprintf("cloud_refine:%s:%s:%s", ev.SpaceSlug, ev.RelPath, ev.ExternalRev),
-				})
-			},
-		})
-		cloudAssetsModule.SetMigrationPool(dbMgr.Direct())
-		if err := cloudAssetsModule.Init(ctx, nil); err != nil {
-			slog.Error("failed to initialize mod-cloud-assets module", "error", err)
-			os.Exit(1)
+		if enabledModules[cloudassets.ModuleSlug] {
+			cloudAssetsModule = cloudassets.NewModule(cloudassets.ServiceConfig{
+				Pool:       dbMgr.Pooled(),
+				DirectPool: dbMgr.Direct(),
+				Vault:      vault,
+				EventBus:   eventBus,
+				OnFileSynced: func(sCtx context.Context, ev cloudassets.FileSyncedEvent) {
+					if jobPool == nil || strings.TrimSpace(ev.SpaceSlug) == "" || strings.TrimSpace(ev.RelPath) == "" {
+						return
+					}
+					payload, _ := json.Marshal(map[string]any{
+						"space_slug": ev.SpaceSlug,
+						"space_id":   ev.SpaceID,
+						"rel_path":   ev.RelPath,
+						"file_id":    ev.FileID,
+					})
+					enqCtx, cancelEnq := context.WithTimeout(sCtx, 2*time.Second)
+					defer cancelEnq()
+					_, _ = jobPool.Enqueue(enqCtx, platformjobs.JobInput{
+						Queue:     platformjobs.QueueRefinery,
+						Kind:      "kb.refine_file",
+						Payload:   payload,
+						DedupeKey: fmt.Sprintf("cloud_refine:%s:%s:%s", ev.SpaceSlug, ev.RelPath, ev.ExternalRev),
+					})
+				},
+			})
+			cloudAssetsModule.SetMigrationPool(dbMgr.Direct())
+			activateBuiltinModule(cloudAssetsModule)
+			cloudAssetsSvc = cloudAssetsModule.Service()
 		}
-		if err := cloudAssetsModule.Start(ctx); err != nil {
-			slog.Error("failed to start mod-cloud-assets module", "error", err)
-			os.Exit(1)
-		}
-		cloudAssetsSvc = cloudAssetsModule.Service()
 
 		// Initialize built-in module #8: mod-dev-studio
-		devStudioModule, err = devstudio.NewModule(devstudio.ServiceConfig{
-			Pool:         dbMgr.Pooled(),
-			DirectPool:   dbMgr.Direct(),
-			Vault:        vault,
-			EventBus:     eventBus,
-			ArtifactsDir: cfg.EffectiveAppsDir(),
-			LogHub:       devLogHub,
-		})
-		if err != nil {
-			slog.Error("failed to construct mod-dev-studio module", "error", err)
-			os.Exit(1)
+		if enabledModules[devstudio.ModuleSlug] {
+			devStudioModule, err = devstudio.NewModule(devstudio.ServiceConfig{
+				Pool:         dbMgr.Pooled(),
+				DirectPool:   dbMgr.Direct(),
+				Vault:        vault,
+				EventBus:     eventBus,
+				ArtifactsDir: cfg.EffectiveAppsDir(),
+				LogHub:       devLogHub,
+			})
+			if err != nil {
+				slog.Error("failed to construct mod-dev-studio module", "error", err)
+				os.Exit(1)
+			}
+			devStudioModule.SetMigrationPool(dbMgr.Direct())
+			activateBuiltinModule(devStudioModule)
+			devStudioSvc = devStudioModule.Service()
 		}
-		devStudioModule.SetMigrationPool(dbMgr.Direct())
-		if err := devStudioModule.Init(ctx, nil); err != nil {
-			slog.Error("failed to initialize mod-dev-studio module", "error", err)
-			os.Exit(1)
-		}
-		if err := devStudioModule.Start(ctx); err != nil {
-			slog.Error("failed to start mod-dev-studio module", "error", err)
-			os.Exit(1)
-		}
-		devStudioSvc = devStudioModule.Service()
 
-		// All core + auth/jobs + 8-module migrations & initializations are complete.
+		// All core + auth/jobs + profile-enabled module initializations are complete.
 		opsProbe.SetMigrating(false)
 
-		// Attach optional modules to the smart AI conversation & tool runtime (late binding, zero cross-module imports).
+		// Attach optional & native modules to the smart AI conversation & O(1) tool runtime.
 		aiDeps.AttachModules(projectsSvc, meetingsSvc, wfSvc, devStudioSvc)
+		aiDeps.AttachNativeModules(gitKBSvc, collabSvc)
+		// Mirror newly attached native/module tools into the unified Cordis ToolRegistry.
+		_ = BuildToolRegistry(aiDeps)
 
 		// Register local embedded compute node heartbeat against the real primary organization.
-		var primaryOrgID string
-		if orgErr := dbMgr.Pooled().QueryRow(ctx, `SELECT id::text FROM organizations ORDER BY created_at ASC LIMIT 1`).Scan(&primaryOrgID); orgErr != nil {
-			slog.Warn("skipping embedded compute node heartbeat: failed to lookup primary organization", "error", orgErr)
-		} else if primaryOrgID != "" {
-			if _, hbErr := devStudioSvc.HeartbeatNode(ctx, devstudio.HeartbeatNodeInput{
-				OrgID:         primaryOrgID,
-				Slug:          "fdbased-embedded",
-				Name:          "FDBase Embedded Control Node",
-				Kind:          devstudio.NodeKindEmbedded,
-				RuntimeDriver: computeRuntimeLabel,
-				MaxSlots:      4,
-				ActiveSlots:   0,
-				EndpointURL:   cfg.PublicURL,
-				Status:        devstudio.NodeStatusOnline,
-				LeaseTTL:      10 * time.Minute,
-			}); hbErr != nil {
-				slog.Warn("failed to register embedded compute node heartbeat", "org_id", primaryOrgID, "error", hbErr)
+		if devStudioSvc != nil {
+			var primaryOrgID string
+			if orgErr := dbMgr.Pooled().QueryRow(ctx, `SELECT id::text FROM organizations ORDER BY created_at ASC LIMIT 1`).Scan(&primaryOrgID); orgErr != nil {
+				slog.Warn("skipping embedded compute node heartbeat: failed to lookup primary organization", "error", orgErr)
+			} else if primaryOrgID != "" {
+				if _, hbErr := devStudioSvc.HeartbeatNode(ctx, devstudio.HeartbeatNodeInput{
+					OrgID:         primaryOrgID,
+					Slug:          "fdbased-embedded",
+					Name:          "FDBase Embedded Control Node",
+					Kind:          devstudio.NodeKindEmbedded,
+					RuntimeDriver: computeRuntimeLabel,
+					MaxSlots:      4,
+					ActiveSlots:   0,
+					EndpointURL:   cfg.PublicURL,
+					Status:        devstudio.NodeStatusOnline,
+					LeaseTTL:      10 * time.Minute,
+				}); hbErr != nil {
+					slog.Warn("failed to register embedded compute node heartbeat", "org_id", primaryOrgID, "error", hbErr)
+				}
 			}
 		}
 
@@ -1163,8 +1177,12 @@ func main() {
 		agentRoomsSvc:  agentRoomsSvc,
 		gitKBSvc:       gitKBSvc,
 		meetingsSvc:    meetingsSvc,
-		extRegistry:    extRegistry,
-		collabSvc:      collabSvc,
+		extRegistry:     extRegistry,
+		cordisContainer: cordisContainer,
+		wireHub:         wireHub,
+		hasPGVector:     pgCaps.PGVector,
+		refineryEnabled: refineryEnabled,
+		collabSvc:       collabSvc,
 		cloudAssetsSvc: cloudAssetsSvc,
 		devStudioSvc:   devStudioSvc,
 		channelsSvc:    channelsSvc,
@@ -1210,6 +1228,8 @@ func main() {
 		"memory_budget_mb", memSnap.TotalBudgetMB,
 		"hnsw_maintenance_work_mem_mb", memSnap.MaintenanceWorkMemMB,
 		"registered_extensions", len(extRegistry.List()),
+		"profile", cfg.Profile,
+		"pgvector_enabled", pgCaps.PGVector,
 		"runtime_driver", runtimeDriver.Name(),
 		"container_isolation", runtimeDriver.Capabilities().SupportsContainerIsolation,
 		"agent_uid", cfg.AgentUID,
@@ -1246,29 +1266,13 @@ func main() {
 	if updateSvc != nil {
 		updateSvc.Stop()
 	}
-	if wfModule != nil {
-		_ = wfModule.Stop(shutdownCtx)
+	if cordisContainer != nil {
+		if err := cordisContainer.Shutdown(shutdownCtx); err != nil {
+			slog.Warn("cordis container shutdown returned error", "error", err)
+		}
 	}
-	if projectsModule != nil {
-		_ = projectsModule.Stop(shutdownCtx)
-	}
-	if agentRoomsModule != nil {
-		_ = agentRoomsModule.Stop(shutdownCtx)
-	}
-	if gitKBModule != nil {
-		_ = gitKBModule.Stop(shutdownCtx)
-	}
-	if meetingsModule != nil {
-		_ = meetingsModule.Stop(shutdownCtx)
-	}
-	if collabModule != nil {
-		_ = collabModule.Stop(shutdownCtx)
-	}
-	if cloudAssetsModule != nil {
-		_ = cloudAssetsModule.Stop(shutdownCtx)
-	}
-	if devStudioModule != nil {
-		_ = devStudioModule.Stop(shutdownCtx)
+	if wireHub != nil {
+		_ = wireHub.Close()
 	}
 	if wsHub != nil {
 		_ = wsHub.Close()
@@ -1287,9 +1291,70 @@ func main() {
 	if convSvc != nil {
 		_ = convSvc.Close(shutdownCtx)
 	}
+	if authSvc != nil {
+		if err := authSvc.Close(shutdownCtx); err != nil {
+			slog.Warn("auth service graceful close returned error", "error", err)
+		}
+	}
 	if gwProxy != nil {
 		gwProxy.Wait()
 	}
+}
+
+// resolveEnabledBuiltinModules resolves FDBASE_PROFILE + optional FDBASE_PATCH_FILE YAML
+// into the active set of built-in module slugs.
+func resolveEnabledBuiltinModules(cfg config.Config) (map[string]bool, error) {
+	patch := extsdk.PatchConfig{
+		Profile: extsdk.ProfileName(config.NormalizeProfile(cfg.Profile)),
+	}
+	if path := strings.TrimSpace(cfg.PatchFile); path != "" {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("read patch file %q: %w", path, err)
+		}
+		parsed, err := extruntime.ParsePatchYAML(raw)
+		if err != nil {
+			return nil, err
+		}
+		if parsed.Profile != "" {
+			patch.Profile = parsed.Profile
+		}
+		patch.Bundles = parsed.Bundles
+		patch.Enable = parsed.Enable
+		patch.Disable = parsed.Disable
+		patch.Config = parsed.Config
+	}
+
+	effective, err := extsdk.ResolveEffectivePlugins(patch)
+	if err != nil {
+		return nil, err
+	}
+	pluginSet := make(map[string]bool, len(effective))
+	for _, s := range effective {
+		pluginSet[s] = true
+	}
+
+	// Map canonical extsdk profile plugin slugs <-> built-in module slugs.
+	aliases := map[string][]string{
+		agentrooms.ModuleSlug:  {"ext-agentrooms", agentrooms.ModuleSlug},
+		workflows.ModuleSlug:   {"ext-workflows", workflows.ModuleSlug},
+		projects.ModuleSlug:    {"ext-projects", projects.ModuleSlug},
+		gitkb.ModuleSlug:       {"ext-git", gitkb.ModuleSlug},
+		meetings.ModuleSlug:    {"ext-meetings", meetings.ModuleSlug},
+		collab.ModuleSlug:      {"ext-collab", collab.ModuleSlug},
+		cloudassets.ModuleSlug: {"ext-cloudassets", cloudassets.ModuleSlug},
+		devstudio.ModuleSlug:   {"ext-devstudio", devstudio.ModuleSlug},
+	}
+	out := make(map[string]bool, len(aliases))
+	for modSlug, keys := range aliases {
+		for _, k := range keys {
+			if pluginSet[k] {
+				out[modSlug] = true
+				break
+			}
+		}
+	}
+	return out, nil
 }
 
 func initStore(ctx context.Context, cfg config.Config) (storage.Store, *platformdb.Manager, func()) {

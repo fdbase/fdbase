@@ -342,14 +342,12 @@ func ResolveCallerSpacePerm(ctx context.Context, authSvc *auth.Service, spaceID 
 	}
 	userID = p.User.ID
 	userRole = p.User.Role
-	for _, perm := range []string{auth.PermAdmin, auth.PermWrite, auth.PermRead} {
-		allowed, aErr := authSvc.CanAccessSpace(ctx, p.User, spaceID, perm)
-		if aErr != nil {
-			return "", "", "", MapErr(aErr)
-		}
-		if allowed {
-			return userID, userRole, perm, nil
-		}
+	perm, pErr := authSvc.EffectiveSpacePerm(ctx, p.User.ID, spaceID)
+	if pErr != nil {
+		return "", "", "", MapErr(pErr)
 	}
-	return userID, userRole, "", huma.Error403Forbidden("insufficient space permission")
+	if perm == "" || perm == auth.PermNone {
+		return userID, userRole, "", huma.Error403Forbidden("insufficient space permission")
+	}
+	return userID, userRole, perm, nil
 }

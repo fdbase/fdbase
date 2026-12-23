@@ -55,12 +55,13 @@ import {
   formatConversationToMarkdown,
 } from "@/components/hub/HubExport";
 import type { HubInspectorTarget } from "@/components/hub/HubInspectorPane";
+import { HubStreamingTail, HubTokenMeterWithStream } from "@/components/hub/HubStreamingTail";
+import { hubStreamingStore } from "@/components/hub/streaming-store";
 import {
   RunManifestChip,
   ToolCallTimeline,
   type ToolDiffInspectPayload,
 } from "@/components/hub/ToolCallTimeline";
-import { useAiStream } from "@/components/tone/ai-stream";
 import { ToneChatThread, type ToneChatThreadMessage } from "@/components/tone/chat-thread";
 import { ToneCitationChip } from "@/components/tone/citation-chip";
 import type { ToneContextItem } from "@/components/tone/context-tray";
@@ -70,7 +71,7 @@ import {
   ToneStreamMarkdown,
   type ToneStreamMarkdownArtifactPayload,
 } from "@/components/tone/stream-markdown";
-import { ToneTokenMeter, type ToneTokenBreakdown } from "@/components/tone/token-meter";
+import type { ToneTokenBreakdown } from "@/components/tone/token-meter";
 import { ToneAccordion, type ToneAccordionItem } from "@/components/ui/accordion";
 import { ToneAlert } from "@/components/ui/alert";
 import { ToneAnimatedItem, ToneAnimatedList } from "@/components/ui/animated-list";
@@ -83,7 +84,7 @@ import { ToneDropdownMenu } from "@/components/ui/dropdown-menu";
 import { ToneEmptyState } from "@/components/ui/empty-state";
 import { ToneField } from "@/components/ui/field";
 import { ToneFileDropzone, type ToneUploadFile } from "@/components/ui/file-dropzone";
-import { TONE_ICON_STROKE } from "@/components/ui/icons";
+import { TONE_ICON_STROKE } from "@/components/ui/icon-constants";
 import { ToneInlineEdit } from "@/components/ui/inline-edit";
 import { ToneInput } from "@/components/ui/input";
 import type { ToneModelOption, ToneModelParams } from "@/components/ui/model-switcher";
@@ -132,6 +133,7 @@ import {
 import { type LeaderStreamState, openLeaderEventStream } from "@/lib/sse-leader";
 import { toneCn } from "@/lib/tone-cn";
 import { isImeComposing } from "@/lib/tone-runtime";
+import { shellPluginRegistry } from "@/shell/plugin-registry";
 import type {
   AgentApprovalMode,
   AgentProfile,
@@ -165,9 +167,6 @@ const LazyAgentRoomWorkbench = lazy(() =>
 );
 const LazyToneContextTray = lazy(() =>
   import("@/components/tone/context-tray").then((m) => ({ default: m.ToneContextTray })),
-);
-const LazyCollabDrawer = lazy(() =>
-  import("@/components/CollabDrawer").then((m) => ({ default: m.CollabDrawer })),
 );
 
 const BUILTIN_AGENT_TOOLS = [
@@ -1138,11 +1137,7 @@ export function HubView({
   const closeStreamRef = useRef<(() => void) | null>(null);
   const composerWrapperRef = useRef<HTMLDivElement | null>(null);
   const renameSkipBlurRef = useRef(false);
-  const pendingDeltaBatchRef = useRef<{
-    chatId: string;
-    events: Array<{ envType: string; envData: Record<string, unknown>; envSeq: number }>;
-    rafId: number | null;
-  }>({ chatId: "", events: [], rafId: null });
+  const streamingTailPlaceholderChatRef = useRef<string | null>(null);
 
   // Sync incoming cross-module ?prompt= / ?project= params during render without cascading effects
   if (initialPrompt && initialPrompt !== consumedInitialPrompt) {
@@ -1216,13 +1211,7 @@ export function HubView({
   const [disabledContextIds, setDisabledContextIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
-  const [collabTarget, setCollabTarget] = useState<{ uri: string; title?: string } | null>(null);
   const thinkingStartedAtRef = useRef<Map<string, number>>(new Map());
-  const aiStream = useAiStream();
-  const aiStreamRef = useRef(aiStream);
-  useEffect(() => {
-    aiStreamRef.current = aiStream;
-  }, [aiStream]);
 
   // Desktop local harness direct execution & cloud sync (inactive in browser mode)
   const inDesktop = isFDBaseDesktop();
@@ -1900,28 +1889,35 @@ export function HubView({
     };
   }, [selectedSpaceId, selectedSpaceSlug]);
 
-  const flushPendingDeltas = useCallback(() => {
-    const batch = pendingDeltaBatchRef.current;
-    if (batch.rafId !== null) {
-      window.cancelAnimationFrame(batch.rafId);
-      batch.rafId = null;
-    }
-    if (batch.events.length === 0) return;
-    const chatId = batch.chatId;
-    const queued = batch.events.splice(0, batch.events.length);
+  const flushPendingDeltas = useCallback((targetChatId?: string) => {
+    const chatId = targetChatId || hubStreamingStore.getSnapshot().chatId;
+    if (!chatId) return;
+    const flushed = hubStreamingStore.flushForCommit(chatId);
+    if (!flushed) return;
     setActiveChat((prev) => {
       if (!prev || prev.id !== chatId) return prev;
       let msgs = prev.messages;
-      let maxSeq = prev.lastSeq;
-      for (const item of queued) {
-        if (item.envSeq > 0 && item.envSeq <= maxSeq) continue;
-        msgs = applyStreamEvent(msgs, item.envType, item.envData, thinkingStartedAtRef.current);
-        if (item.envSeq > maxSeq) maxSeq = item.envSeq;
+      if (flushed.thinking) {
+        msgs = applyStreamEvent(
+          msgs,
+          "thinking_delta",
+          { delta: flushed.thinking },
+          thinkingStartedAtRef.current,
+        );
       }
-      if (msgs === prev.messages && maxSeq === prev.lastSeq) return prev;
+      if (flushed.content) {
+        msgs = applyStreamEvent(
+          msgs,
+          "text_delta",
+          { delta: flushed.content },
+          thinkingStartedAtRef.current,
+        );
+      }
+      const nextSeq = Math.max(prev.lastSeq, flushed.lastSeq);
+      if (msgs === prev.messages && nextSeq === prev.lastSeq) return prev;
       return {
         ...prev,
-        lastSeq: maxSeq,
+        lastSeq: nextSeq,
         messages: msgs,
       };
     });
@@ -1930,6 +1926,8 @@ export function HubView({
   const attachEventStream = useCallback(
     (chatId: string, kind: BackendKind, afterSeq: number) => {
       flushPendingDeltas();
+      hubStreamingStore.reset();
+      streamingTailPlaceholderChatRef.current = null;
       closeStreamRef.current?.();
       setStreamState("connecting");
       const basePath =
@@ -2010,32 +2008,42 @@ export function HubView({
             if (isHighFreqDelta) {
               const deltaText = String(envData.delta ?? envData.text ?? "");
               if (deltaText) {
-                if (!aiStreamRef.current.isStreaming) {
-                  aiStreamRef.current.start();
+                // O(1) streaming path: ensure a streaming tail placeholder exists once,
+                // then push all subsequent deltas ONLY to hubStreamingStore (0 HubView root re-renders!).
+                if (streamingTailPlaceholderChatRef.current !== chatId) {
+                  streamingTailPlaceholderChatRef.current = chatId;
+                  setActiveChat((prev) => {
+                    if (!prev || prev.id !== chatId) return prev;
+                    const last = prev.messages[prev.messages.length - 1];
+                    if (last && last.role === "assistant" && last.status === "streaming") {
+                      return prev;
+                    }
+                    const placeholder: MessageView = {
+                      id: `stream-${Date.now()}`,
+                      role: "assistant",
+                      content: "",
+                      status: "streaming",
+                      created_at: new Date().toISOString(),
+                    };
+                    return {
+                      ...prev,
+                      status: "running",
+                      messages: [...prev.messages, placeholder],
+                    };
+                  });
                 }
                 if (envType === "thinking_delta") {
-                  aiStreamRef.current.pushReasoning(deltaText);
+                  hubStreamingStore.pushThinkingDelta(chatId, deltaText, envSeq);
                 } else {
-                  aiStreamRef.current.push(deltaText);
+                  hubStreamingStore.pushTextDelta(chatId, deltaText, envSeq);
                 }
-              }
-              const batch = pendingDeltaBatchRef.current;
-              if (batch.chatId !== chatId) {
-                flushPendingDeltas();
-                batch.chatId = chatId;
-              }
-              batch.events.push({ envType, envData, envSeq });
-              if (batch.rafId === null) {
-                batch.rafId = window.requestAnimationFrame(() => {
-                  batch.rafId = null;
-                  flushPendingDeltas();
-                });
               }
               return;
             }
 
-            // Flush any queued text/thinking deltas synchronously before non-delta events to preserve exact order.
-            flushPendingDeltas();
+            // Flush any buffered deltas synchronously before non-delta events to preserve exact order.
+            flushPendingDeltas(chatId);
+            streamingTailPlaceholderChatRef.current = null;
 
             let resolvedStatusForList: string | null = null;
             setActiveChat((prev) => {
@@ -2114,23 +2122,21 @@ export function HubView({
               envType === "run.completed" ||
               envType === "run_completed"
             ) {
-              aiStreamRef.current.complete();
+              hubStreamingStore.complete(chatId);
             } else if (
               envType === "run.aborted" ||
               envType === "run_aborted" ||
               envType === "kill_switch"
             ) {
-              aiStreamRef.current.abort();
+              hubStreamingStore.abort(chatId);
             } else if (
               envType === "run.failed" ||
               envType === "run_failed" ||
               envType === "error"
             ) {
-              aiStreamRef.current.fail(
-                String(envData.message ?? envData.error ?? "Execution error"),
-              );
+              hubStreamingStore.fail(chatId);
             } else if (envType === "run.started" || envType === "run_started") {
-              aiStreamRef.current.start();
+              hubStreamingStore.start(chatId);
             }
 
             if (
@@ -2156,12 +2162,8 @@ export function HubView({
   );
 
   useEffect(() => {
-    const batch = pendingDeltaBatchRef.current;
     return () => {
-      if (batch.rafId !== null) {
-        window.cancelAnimationFrame(batch.rafId);
-        batch.rafId = null;
-      }
+      hubStreamingStore.reset();
       closeStreamRef.current?.();
     };
   }, []);
@@ -2338,12 +2340,14 @@ export function HubView({
         case "text_delta": {
           const chunk = ev.text ?? ev.delta ?? ev.content ?? "";
           if (!chunk) return;
-          if (!aiStreamRef.current.isStreaming) {
-            aiStreamRef.current.start();
-          }
-          aiStreamRef.current.push(chunk);
+          const isFirstChunk = !hubStreamingStore.isActiveFor(run.conversationId);
           run.contentMd += chunk;
-          upsertLocalAssistant("streaming", "running");
+          if (isFirstChunk) {
+            upsertLocalAssistant("streaming", "running");
+            hubStreamingStore.start(run.conversationId, run.externalMessageId);
+          } else {
+            hubStreamingStore.pushTextDelta(run.conversationId, chunk, 0, run.externalMessageId);
+          }
           if (
             !mainOwnsLocalSync &&
             (Date.now() - run.lastCheckpointAt >= 2500 ||
@@ -2356,15 +2360,23 @@ export function HubView({
         case "thinking_delta": {
           const chunk = ev.text ?? ev.delta ?? ev.content ?? "";
           if (!chunk) return;
-          if (!aiStreamRef.current.isStreaming) {
-            aiStreamRef.current.start();
-          }
-          aiStreamRef.current.pushReasoning(chunk);
+          const isFirstChunk = !hubStreamingStore.isActiveFor(run.conversationId);
           run.thinking += chunk;
-          upsertLocalAssistant("streaming", "running");
+          if (isFirstChunk) {
+            upsertLocalAssistant("streaming", "running");
+            hubStreamingStore.start(run.conversationId, run.externalMessageId);
+          } else {
+            hubStreamingStore.pushThinkingDelta(
+              run.conversationId,
+              chunk,
+              0,
+              run.externalMessageId,
+            );
+          }
           break;
         }
         case "tool_call": {
+          hubStreamingStore.flushForCommit(run.conversationId);
           const tcId = ev.toolCallId || `local-tc-${run.toolCalls.length + 1}`;
           const existingIdx = run.toolCalls.findIndex((tc) => tc.tool_call_id === tcId);
           const nextCall: ToolCallView = {
@@ -2413,7 +2425,7 @@ export function HubView({
         case "done": {
           run.settled = true;
           activeLocalRunRef.current = null;
-          aiStreamRef.current.complete();
+          hubStreamingStore.complete(run.conversationId);
           setPendingLocalPermission((prev) => (prev?.runId === run.runId ? null : prev));
           if (typeof ev.content === "string" && ev.content && !run.contentMd) {
             run.contentMd = ev.content;
@@ -2431,7 +2443,7 @@ export function HubView({
           activeLocalRunRef.current = null;
           setPendingLocalPermission((prev) => (prev?.runId === run.runId ? null : prev));
           const errMsg = ev.error || ev.text || ev.content || "Local execution failed";
-          aiStreamRef.current.fail(errMsg);
+          hubStreamingStore.fail(run.conversationId);
           upsertLocalAssistant("error", "error", errMsg);
           if (!mainOwnsLocalSync) {
             void flushLocalRunSync(run, "final", "failed", errMsg);
@@ -3660,7 +3672,8 @@ export function HubView({
   const isRunning = activeChat?.status === "running";
 
   const handleStartNewChat = useCallback(() => {
-    aiStreamRef.current.reset();
+    hubStreamingStore.reset();
+    streamingTailPlaceholderChatRef.current = null;
     setActiveChat(null);
     setActiveProjectId(null);
     setMobileInboxOpen(false);
@@ -4132,9 +4145,9 @@ export function HubView({
       const hasThinking = Boolean(msg.thinking);
       const hasTools = Boolean(msg.tool_calls && msg.tool_calls.length > 0);
       const metaNode =
-        hasThinking || hasTools ? (
+        (!isMsgStreaming && hasThinking) || hasTools ? (
           <AssistantMessageMeta
-            thinking={msg.thinking}
+            thinking={isMsgStreaming ? undefined : msg.thinking}
             thinkingDurationSec={msg.thinkingDurationSec}
             hasContent={Boolean(msg.content)}
             isStreaming={isMsgStreaming}
@@ -4163,7 +4176,17 @@ export function HubView({
         author: msg.sender_name,
         timestamp,
         meta: metaNode,
-        content: isErrorBubble ? null : (
+        content: isErrorBubble ? null : isMsgStreaming ? (
+          <HubStreamingTail
+            chatId={activeChat.id}
+            messageId={msg.id}
+            baseContent={effectiveBodyText}
+            baseThinking={msg.thinking}
+            baseThinkingDurationSec={msg.thinkingDurationSec}
+            waitingText={waitingText}
+            locale={toneLocale}
+          />
+        ) : (
           <AssistantMessageBody
             content={effectiveBodyText}
             citations={msg.citations}
@@ -5386,7 +5409,14 @@ export function HubView({
                         locale={toneLocale}
                         onClose={() => setInspectorTarget(null)}
                         onNavigateUri={onNavigateUri}
-                        onOpenCollab={(uri, title) => setCollabTarget({ uri, title })}
+                        onOpenCollab={(uri, title) =>
+                          shellPluginRegistry.openResourceDrawer({
+                            spaceSlug: activeChat?.spaceSlug || selectedSpaceSlug,
+                            uri,
+                            title,
+                            onNavigateUri,
+                          })
+                        }
                       />
                     </div>
                   }
@@ -6105,17 +6135,12 @@ export function HubView({
                       {(tokenTelemetry.usedTokens > 0 ||
                         selectedMentions.length > 0 ||
                         composerAttachments.length > 0) && (
-                        <ToneTokenMeter
+                        <HubTokenMeterWithStream
+                          chatId={activeChat?.id}
                           usedTokens={tokenTelemetry.usedTokens}
                           maxTokens={tokenTelemetry.maxTokens}
                           breakdown={tokenTelemetry.breakdown}
-                          tokensPerSec={
-                            aiStream.isStreaming && aiStream.tokensPerSec > 0
-                              ? aiStream.tokensPerSec
-                              : undefined
-                          }
                           model={activeModelValue}
-                          align="end"
                           onOpenTray={() => setContextTrayOpen(true)}
                           locale={toneLocale}
                         />
@@ -6205,7 +6230,14 @@ export function HubView({
                 hideHeader
                 onClose={() => setInspectorTarget(null)}
                 onNavigateUri={onNavigateUri}
-                onOpenCollab={(uri, title) => setCollabTarget({ uri, title })}
+                onOpenCollab={(uri, title) =>
+                  shellPluginRegistry.openResourceDrawer({
+                    spaceSlug: activeChat?.spaceSlug || selectedSpaceSlug,
+                    uri,
+                    title,
+                    onNavigateUri,
+                  })
+                }
               />
             </Suspense>
           </div>
@@ -6707,20 +6739,6 @@ export function HubView({
           </Suspense>
         )}
       </ToneSheet>
-
-      {/* Lazy Backlinks & Comments Drawer triggered from Inspector */}
-      {collabTarget && (
-        <Suspense fallback={null}>
-          <LazyCollabDrawer
-            open={Boolean(collabTarget)}
-            onClose={() => setCollabTarget(null)}
-            spaceSlug={activeChat?.spaceSlug || selectedSpaceSlug}
-            targetUri={collabTarget.uri}
-            targetTitle={collabTarget.title}
-            onNavigateUri={onNavigateUri}
-          />
-        </Suspense>
-      )}
     </div>
   );
 }

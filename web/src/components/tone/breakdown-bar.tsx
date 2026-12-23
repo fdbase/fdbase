@@ -13,7 +13,7 @@ import {
   toneStaggerDelay,
 } from "@/lib/tone-motion";
 import { isImeComposing, useToneLocale, useToneMotionMode } from "@/lib/tone-runtime";
-import { motion } from "motion/react";
+import { m as motion } from "motion/react";
 import * as React from "react";
 
 const CHART_COLOR_VARS = [

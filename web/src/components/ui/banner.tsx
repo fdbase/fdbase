@@ -5,7 +5,7 @@ import { AlertCircle, AlertTriangle, CheckCircle2, Cpu, Info, X } from "lucide-r
 import * as React from "react";
 import { toneCn } from "@/lib/tone-cn";
 import { isToneZhLocale, type ToneLocale } from "@/lib/tone-format";
-import { TONE_ICON_STROKE } from "@/components/ui/icons";
+import { TONE_ICON_STROKE } from "@/components/ui/icon-constants";
 import { useToneLocale } from "@/lib/tone-runtime";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCollapse } from "@/components/ui/presence";

@@ -12,7 +12,7 @@ import {
   useToneLocale,
   useToneMotionMode,
 } from "@/lib/tone-runtime";
-import { LayoutGroup, motion } from "motion/react";
+import { LayoutGroup, m } from "motion/react";
 import * as React from "react";
 
 function ToneEdgeBlurLayer({ edge }: { edge: "top" | "bottom" }) {
@@ -170,7 +170,7 @@ export function ToneBottomTabBar({
                     }}
                   >
                     {active && (
-                      <motion.span
+                      <m.span
                         layoutId={`${barId}-pill`}
                         transition={pillSpringTx}
                         className="tone-glass-pill-active pointer-events-none absolute inset-0 rounded-[var(--tone-radius-pill)]"

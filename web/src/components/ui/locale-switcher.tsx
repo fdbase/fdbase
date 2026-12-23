@@ -3,7 +3,7 @@
 import { Menu } from "@base-ui/react/menu";
 import { Popover as BasePopover } from "@base-ui/react/popover";
 import { Check, ChevronDown, Globe, Search } from "lucide-react";
-import { motion } from "motion/react";
+import { m as motion } from "motion/react";
 import * as React from "react";
 import { toneCn } from "@/lib/tone-cn";
 import { resolveToneLocaleDirection, type ToneLocale } from "@/lib/tone-format";

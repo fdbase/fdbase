@@ -219,7 +219,76 @@ func checkImportViolation(srcPkg, importPath string) string {
 		}
 	}
 
+	// Rule 9: Cordis runtime (internal/ext/runtime/*) and unified wire v2 (internal/ext/wire/*)
+	// must NEVER import ANY internal/core/*, internal/modules/*, internal/compose/*,
+	// internal/api/*, internal/server/*, internal/storage/*, or huma/chi.
+	if srcPkg == "internal/ext/runtime" || strings.HasPrefix(srcPkg, "internal/ext/runtime/") ||
+		srcPkg == "internal/ext/wire" || strings.HasPrefix(srcPkg, "internal/ext/wire/") {
+		if isInternalModuleImport {
+			for _, forbidden := range []string{
+				"internal/core",
+				"internal/modules",
+				"internal/compose",
+				"internal/api",
+				"internal/server",
+				"internal/storage",
+			} {
+				if relImport == forbidden || strings.HasPrefix(relImport, forbidden+"/") {
+					return fmt.Sprintf("Rule 9: %s must never depend on %s/*", srcPkg, forbidden)
+				}
+			}
+		}
+		if isHTTPFrameworkImport(importPath) {
+			return fmt.Sprintf("Rule 9: %s must not depend on huma/chi HTTP routing frameworks", srcPkg)
+		}
+	}
+
 	return ""
+}
+
+// coreSubpackageAllowlist locks the set of permitted direct subpackages under server/internal/core/.
+// Ratchet rule: business packages may be REMOVED as they migrate into plugins, but NO new
+// subpackage may ever be added to internal/core/.
+var coreSubpackageAllowlist = map[string]bool{
+	// Permanent immutable security microkernel primitives (target final 5):
+	"approvals": true,
+	"auth":      true,
+	"brand":     true,
+	"gateway":   true,
+	"ops":       true,
+
+	// Legacy business packages slated for migration out of internal/core/ (shrink-only ratchet):
+	"channels":      true,
+	"conversations": true,
+	"kb":            true,
+	"samples":       true,
+	"tables":        true,
+}
+
+// TestCoreSubpackageAllowlist enforces that server/internal/core/ can only shrink
+// toward the 5 immutable microkernel primitives and never grow new subpackages.
+func TestCoreSubpackageAllowlist(t *testing.T) {
+	serverRoot, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatalf("resolve server root: %v", err)
+	}
+	coreDir := filepath.Join(serverRoot, "internal", "core")
+	entries, err := os.ReadDir(coreDir)
+	if err != nil {
+		t.Fatalf("read %s: %v", coreDir, err)
+	}
+	var unexpected []string
+	for _, entry := range entries {
+		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") || entry.Name() == "testdata" {
+			continue
+		}
+		if !coreSubpackageAllowlist[entry.Name()] {
+			unexpected = append(unexpected, entry.Name())
+		}
+	}
+	if len(unexpected) > 0 {
+		t.Fatalf("forbidden new subpackages under internal/core/ (allowlist is shrink-only): %v", unexpected)
+	}
 }
 
 func isHTTPFrameworkImport(importPath string) bool {
@@ -274,6 +343,20 @@ func TestArchitectureBoundaryRulesCatchViolations(t *testing.T) {
 		{"Rule 8: compose imports huma", "internal/compose", "github.com/danielgtaylor/huma/v2"},
 		{"Rule 8: api imports pgxpool", "internal/api/tables", "github.com/jackc/pgx/v5/pgxpool"},
 		{"Rule 8: api imports server", "internal/api/auth", modulePrefix + "internal/server"},
+		{"Rule 9: ext/runtime imports core/auth", "internal/ext/runtime", modulePrefix + "internal/core/auth"},
+		{"Rule 9: ext/runtime imports core/kb", "internal/ext/runtime", modulePrefix + "internal/core/kb"},
+		{"Rule 9: ext/runtime imports modules", "internal/ext/runtime", modulePrefix + "internal/modules/gitkb"},
+		{"Rule 9: ext/runtime imports compose", "internal/ext/runtime", modulePrefix + "internal/compose"},
+		{"Rule 9: ext/runtime imports api", "internal/ext/runtime", modulePrefix + "internal/api/extensions"},
+		{"Rule 9: ext/runtime imports server", "internal/ext/runtime", modulePrefix + "internal/server"},
+		{"Rule 9: ext/runtime imports storage", "internal/ext/runtime", modulePrefix + "internal/storage"},
+		{"Rule 9: ext/wire imports core/conversations", "internal/ext/wire", modulePrefix + "internal/core/conversations"},
+		{"Rule 9: ext/wire imports core/auth", "internal/ext/wire", modulePrefix + "internal/core/auth"},
+		{"Rule 9: ext/wire imports modules", "internal/ext/wire", modulePrefix + "internal/modules/devstudio"},
+		{"Rule 9: ext/wire imports compose", "internal/ext/wire", modulePrefix + "internal/compose"},
+		{"Rule 9: ext/wire imports api", "internal/ext/wire", modulePrefix + "internal/api/channels"},
+		{"Rule 9: ext/wire imports server", "internal/ext/wire", modulePrefix + "internal/server"},
+		{"Rule 9: ext/wire imports chi", "internal/ext/wire", "github.com/go-chi/chi/v5"},
 	}
 
 	for _, tc := range forbiddenCases {
@@ -302,6 +385,11 @@ func TestArchitectureBoundaryRulesCatchViolations(t *testing.T) {
 		{"cli imports stdlib", "cmd/fdbase", "net/http"},
 		{"conformance imports extsdk", "cmd/fdbase-conformance", modulePrefix + "pkg/extsdk"},
 		{"conformance imports config version", "cmd/fdbase-conformance", modulePrefix + "internal/config"},
+		{"ext/runtime imports extsdk", "internal/ext/runtime", modulePrefix + "pkg/extsdk"},
+		{"ext/runtime imports platform", "internal/ext/runtime", modulePrefix + "internal/platform/jobs"},
+		{"ext/wire imports extsdk", "internal/ext/wire", modulePrefix + "pkg/extsdk"},
+		{"ext/wire imports websocket", "internal/ext/wire", "github.com/coder/websocket"},
+		{"ext/registry imports ext/runtime", "internal/ext/registry", modulePrefix + "internal/ext/runtime"},
 	}
 
 	for _, tc := range allowedCases {

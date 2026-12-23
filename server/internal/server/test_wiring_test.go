@@ -45,6 +45,8 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/core/tables"
 	"github.com/realchendahuang/fdbase/server/internal/ext/bridge"
 	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
+	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
+	extwire "github.com/realchendahuang/fdbase/server/internal/ext/wire"
 	"github.com/realchendahuang/fdbase/server/internal/modules/agentrooms"
 	"github.com/realchendahuang/fdbase/server/internal/modules/cloudassets"
 	"github.com/realchendahuang/fdbase/server/internal/modules/collab"
@@ -91,6 +93,10 @@ type TestDeps struct {
 	GitKB               *gitkb.Service
 	Meetings            *meetings.Service
 	ExtRegistry         *registry.Registry
+	Container           *extruntime.Container
+	WireHub             *extwire.Hub
+	HasPGVector         bool
+	RefineryEnabled     bool
 	Collab              *collab.Service
 	CloudAssets         *cloudassets.Service
 	DevStudio           *devstudio.Service
@@ -210,6 +216,11 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 		DevStudio:     d.DevStudio,
 		Collab:        d.Collab,
 		ExtRegistry:   d.ExtRegistry,
+		Container:     d.Container,
+	}
+	var toolReg *extruntime.ToolRegistry
+	if d.Container != nil {
+		toolReg = d.Container.Tools()
 	}
 	mcpSvc := compose.NewMCPService(compose.MCPService{
 		Auth:           d.Auth,
@@ -219,6 +230,7 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 		Tables:         d.Tables,
 		Approvals:      d.Approvals,
 		RunnerRegistry: d.RunnerRegistry,
+		ToolRegistry:   toolReg,
 	})
 
 	var probeASR apiops.ASRStatusProbe
@@ -377,9 +389,15 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 			},
 		},
 		&apiext.Handler{
-			ExtRegistry: d.ExtRegistry,
-			Channels:    d.Channels,
-			DevStudio:   d.DevStudio,
+			Auth:            d.Auth,
+			ExtRegistry:     d.ExtRegistry,
+			Container:       d.Container,
+			WireHub:         d.WireHub,
+			Channels:        d.Channels,
+			DevStudio:       d.DevStudio,
+			Profile:         d.Config.Profile,
+			HasPGVector:     d.HasPGVector,
+			RefineryEnabled: d.RefineryEnabled,
 		},
 		&apidevstudio.Handler{
 			PublicURL: d.Config.PublicURL,
@@ -423,8 +441,13 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 		GatewayProxy: gwProxyHandler,
 		Metrics:      d.Metrics,
 		Updates:      d.Updates,
-		HA:           d.HA,
-		EventBus:     d.EventBus,
+		HA:              d.HA,
+		EventBus:        d.EventBus,
+		Approvals:       d.Approvals,
+		ExtRegistry:     d.ExtRegistry,
+		Container:       d.Container,
+		HasPGVector:     d.HasPGVector,
+		RefineryEnabled: d.RefineryEnabled,
 		HACallbacks: HACallbacks{
 			OnAuthRevoked: func(sig ha.ControlSignal) {
 				if d.RunTokens != nil {

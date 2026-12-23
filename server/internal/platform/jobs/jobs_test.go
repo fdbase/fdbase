@@ -60,6 +60,57 @@ func TestCalculateBackoffAndValidation(t *testing.T) {
 	}
 }
 
+func TestAdaptiveHealthyPollInterval(t *testing.T) {
+	// Default configuration: 2s fallback when LISTEN is disconnected, 60s when LISTEN is healthy.
+	wp := &WorkerPool{
+		pollInterval:        DefaultPollInterval,
+		healthyPollInterval: DefaultHealthyPollInterval,
+	}
+	if got := wp.EffectivePollInterval(); got != 2*time.Second {
+		t.Fatalf("disconnected EffectivePollInterval = %v, want 2s", got)
+	}
+	wp.connected.Store(true)
+	if got := wp.EffectivePollInterval(); got != 60*time.Second {
+		t.Fatalf("healthy LISTEN EffectivePollInterval = %v, want 60s", got)
+	}
+	wp.connected.Store(false)
+	if got := wp.EffectivePollInterval(); got != 2*time.Second {
+		t.Fatalf("post-disconnect EffectivePollInterval = %v, want 2s", got)
+	}
+
+	// Verify NewWorkerPool defaults with a dummy non-nil pool pointer.
+	wpDef, err := NewWorkerPool(WorkerPoolConfig{
+		Pool: new(pgxpool.Pool),
+	})
+	if err != nil {
+		t.Fatalf("NewWorkerPool default: %v", err)
+	}
+	if wpDef.EffectivePollInterval() != DefaultPollInterval {
+		t.Fatalf("default disconnected poll = %v, want %v", wpDef.EffectivePollInterval(), DefaultPollInterval)
+	}
+	wpDef.connected.Store(true)
+	if wpDef.EffectivePollInterval() != DefaultHealthyPollInterval {
+		t.Fatalf("default healthy poll = %v, want %v", wpDef.EffectivePollInterval(), DefaultHealthyPollInterval)
+	}
+
+	// Explicit HealthyPollInterval override is honored alongside custom fallback PollInterval.
+	wpCustom, err := NewWorkerPool(WorkerPoolConfig{
+		Pool:                new(pgxpool.Pool),
+		PollInterval:        3 * time.Second,
+		HealthyPollInterval: 45 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewWorkerPool custom: %v", err)
+	}
+	if wpCustom.EffectivePollInterval() != 3*time.Second {
+		t.Fatalf("custom disconnected poll = %v, want 3s", wpCustom.EffectivePollInterval())
+	}
+	wpCustom.connected.Store(true)
+	if wpCustom.EffectivePollInterval() != 45*time.Second {
+		t.Fatalf("custom healthy poll = %v, want 45s", wpCustom.EffectivePollInterval())
+	}
+}
+
 // openTempJobsDB creates an isolated temporary PG17 database and registers LIFO cleanup
 // via DROP DATABASE ... WITH (FORCE) so tests leave zero database leaks.
 func openTempJobsDB(t *testing.T) (*pgxpool.Pool, *pgxpool.Pool) {

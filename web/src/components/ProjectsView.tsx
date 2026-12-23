@@ -26,8 +26,9 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { shellPluginRegistry } from "@/shell/plugin-registry";
 import { api, isAbortError } from "@/api";
 import { toneCn } from "@/lib/tone-cn";
 import { ToneContextTray, type ToneContextItem } from "@/components/tone/context-tray";
@@ -110,10 +111,6 @@ import type {
   SpaceSummary,
   TableSummary,
 } from "@/types";
-
-const LazyCollabDrawer = lazy(() =>
-  import("./CollabDrawer").then((m) => ({ default: m.CollabDrawer })),
-);
 
 interface ProjectsViewProps {
   spaces: SpaceSummary[];
@@ -420,7 +417,7 @@ export function ProjectsView({
   const [detailError, setDetailError] = useState<string | null>(null);
 
   // Collab drawer for the active project
-  const [collabOpen, setCollabOpen] = useState(false);
+  // Collab Drawer is hosted globally via ShellResourceDrawerHost
 
   // Searchable source picker & link editing state
   const [sourceCandidatesState, setSourceCandidatesState] = useState<{
@@ -1731,7 +1728,20 @@ export function ProjectsView({
               variant="ghost"
               size="icon-sm"
               aria-label={td("projects.ext.collabBtn")}
-              onClick={() => setCollabOpen(true)}
+              onClick={() => {
+                if (!selectedProject) return;
+                shellPluginRegistry.openResourceDrawer({
+                  spaceSlug: activeSpaceSlug,
+                  uri: buildFdbUri({
+                    spaceSlug: activeSpaceSlug,
+                    kind: "project",
+                    target: selectedProject.id,
+                  }),
+                  title: selectedProject.name,
+                  currentUserId,
+                  onNavigateUri,
+                });
+              }}
               className="tone-touch-target text-[var(--tone-ink-muted)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
             >
               <MessageSquare
@@ -2864,25 +2874,6 @@ export function ProjectsView({
         <ToneCard radius="lg" className="min-w-0 max-w-full overflow-hidden">
           {projectListPane}
         </ToneCard>
-      )}
-
-      {/* Universal fdb:// Collab Drawer for the active project */}
-      {collabOpen && selectedProject && (
-        <Suspense fallback={null}>
-          <LazyCollabDrawer
-            open={collabOpen}
-            onClose={() => setCollabOpen(false)}
-            spaceSlug={activeSpaceSlug}
-            targetUri={buildFdbUri({
-              spaceSlug: activeSpaceSlug,
-              kind: "project",
-              target: selectedProject.id,
-            })}
-            targetTitle={selectedProject.name}
-            currentUserId={currentUserId}
-            onNavigateUri={onNavigateUri}
-          />
-        </Suspense>
       )}
 
       {/* Inline Source Preview Drawer */}

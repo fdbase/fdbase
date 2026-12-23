@@ -2,11 +2,11 @@
 /* @tone-ui-primitive */
 
 import { ChevronRight } from "lucide-react";
-import { LayoutGroup, motion } from "motion/react";
+import { LayoutGroup, m } from "motion/react";
 import * as React from "react";
 import { toneCn } from "@/lib/tone-cn";
 import { resolveToneLocaleDirection, type ToneLocale } from "@/lib/tone-format";
-import { TONE_ICON_STROKE } from "@/components/ui/icons";
+import { TONE_ICON_STROKE } from "@/components/ui/icon-constants";
 import { resolveToneTransition, TONE_SPRING_SNAPPY } from "@/lib/tone-motion";
 import { useToneLocale, useToneMotionMode } from "@/lib/tone-runtime";
 import { TonePopover } from "@/components/ui/popover";
@@ -123,14 +123,14 @@ export function ToneSidebarNav({
                     )}
                   >
                     {isActive && (
-                      <motion.span
+                      <m.span
                         layoutId={`${navId}-active`}
                         transition={springTx}
                         className="tone-nav-item-active pointer-events-none absolute inset-0"
                       />
                     )}
                     {isHovered && !isActive && (
-                      <motion.span
+                      <m.span
                         layoutId={`${navId}-hover`}
                         transition={springTx}
                         className="pointer-events-none absolute inset-0 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-hover)]"
@@ -154,7 +154,7 @@ export function ToneSidebarNav({
                           </span>
                         )}
                         {hasChildren && (
-                          <motion.span
+                          <m.span
                             animate={{ rotate: isOpen ? (isRtl ? -90 : 90) : 0 }}
                             transition={springTx}
                             className="inline-flex text-[var(--tone-ink-faint)]"
@@ -165,7 +165,7 @@ export function ToneSidebarNav({
                               absoluteStrokeWidth
                               className="tone-rtl-flip"
                             />
-                          </motion.span>
+                          </m.span>
                         )}
                       </span>
                     )}

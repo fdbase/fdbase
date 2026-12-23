@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -93,32 +94,151 @@ func WithRateLimitDisabled() Option {
 	}
 }
 
+// WithAuthCacheTTL configures the in-process L1 LRU cache TTL for AuthenticateSession,
+// AuthenticateAPIToken, CanAccessSpace, and EffectiveSpacePerm (defaults to 30s).
+// Pass <= 0 to disable L1 caching.
+func WithAuthCacheTTL(ttl time.Duration) Option {
+	return func(s *Service) {
+		s.cacheTTL = ttl
+		s.cacheTTLSet = true
+	}
+}
+
+// WithAuthCacheCapacity overrides the maximum entry capacity per auth L1 LRU cache.
+func WithAuthCacheCapacity(capacity int) Option {
+	return func(s *Service) {
+		if capacity > 0 {
+			s.cacheCapacity = capacity
+		}
+	}
+}
+
+// WithActivityFlushInterval configures how often buffered last_seen_at / last_used_at
+// updates are batch-flushed to PostgreSQL.
+func WithActivityFlushInterval(interval time.Duration) Option {
+	return func(s *Service) {
+		if interval > 0 {
+			s.activityFlushInterval = interval
+		}
+	}
+}
+
 // Service implements FDBase microkernel authentication, cold-start bootstrap,
 // API tokens, user lifecycle, and 4-role / space_grants RBAC against PostgreSQL 17.
 type Service struct {
-	pool        *pgxpool.Pool
-	bus         drivers.EventBus
-	hasher      *crypto.PasswordHasher
-	rateLimiter *LoginRateLimiter
-	sessionTTL  time.Duration
-	now         func() time.Time
+	pool                  *pgxpool.Pool
+	bus                   drivers.EventBus
+	hasher                *crypto.PasswordHasher
+	rateLimiter           *LoginRateLimiter
+	sessionTTL            time.Duration
+	cacheTTL              time.Duration
+	cacheTTLSet           bool
+	cacheCapacity         int
+	activityFlushInterval time.Duration
+	cache                 *authCache
+	activity              *activityBatcher
+	busSubs               []drivers.Subscription
+	now                   func() time.Time
 }
 
 // NewService constructs a core auth Service backed by pool and an optional CloudEvents EventBus.
 func NewService(pool *pgxpool.Pool, bus drivers.EventBus, opts ...Option) *Service {
 	svc := &Service{
-		pool:        pool,
-		bus:         bus,
-		rateLimiter: NewLoginRateLimiter(RateLimitConfig{}),
-		sessionTTL:  DefaultSessionTTL,
-		now:         func() time.Time { return time.Now().UTC() },
+		pool:                  pool,
+		bus:                   bus,
+		rateLimiter:           NewLoginRateLimiter(RateLimitConfig{}),
+		sessionTTL:            DefaultSessionTTL,
+		cacheTTL:              DefaultAuthCacheTTL,
+		cacheCapacity:         DefaultAuthCacheCapacity,
+		activityFlushInterval: DefaultActivityFlushInterval,
+		now:                   func() time.Time { return time.Now().UTC() },
 	}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(svc)
 		}
 	}
+	if !svc.cacheTTLSet {
+		svc.cacheTTL = DefaultAuthCacheTTL
+	}
+	svc.cache = newAuthCache(svc.cacheTTL, svc.cacheCapacity)
+	svc.activity = newActivityBatcher(pool, svc.activityFlushInterval)
+
+	// Automatically subscribe to auth.revoked and space_grants.changed for instant L1 invalidation.
+	if bus != nil {
+		if sub, err := bus.Subscribe(EventTypeAuthRevoked, func(_ context.Context, evt drivers.Event) {
+			var payload AuthRevokedPayload
+			if json.Unmarshal(evt.Data, &payload) == nil && strings.TrimSpace(payload.UserID) != "" {
+				svc.InvalidateUser(payload.UserID)
+			} else {
+				svc.InvalidateAllCaches()
+			}
+		}); err == nil && sub != nil {
+			svc.busSubs = append(svc.busSubs, sub)
+		}
+		if sub, err := bus.Subscribe(EventTypeSpaceGrantsChanged, func(_ context.Context, evt drivers.Event) {
+			var payload SpaceGrantsChangedPayload
+			if json.Unmarshal(evt.Data, &payload) == nil && strings.TrimSpace(payload.SpaceID) != "" {
+				svc.InvalidateSpace(payload.SpaceID)
+			} else if strings.TrimSpace(evt.SpaceID) != "" {
+				svc.InvalidateSpace(evt.SpaceID)
+			} else {
+				svc.InvalidateAllCaches()
+			}
+		}); err == nil && sub != nil {
+			svc.busSubs = append(svc.busSubs, sub)
+		}
+	}
 	return svc
+}
+
+// InvalidateUser immediately evicts all cached sessions, API tokens, and space permissions for userID.
+func (s *Service) InvalidateUser(userID string) {
+	if s == nil || s.cache == nil {
+		return
+	}
+	s.cache.InvalidateUser(userID)
+}
+
+// InvalidateSpace immediately evicts all cached space permission entries for spaceID.
+func (s *Service) InvalidateSpace(spaceID string) {
+	if s == nil || s.cache == nil {
+		return
+	}
+	s.cache.InvalidateSpace(spaceID)
+}
+
+// InvalidateAllCaches clears all in-process auth L1 LRU caches.
+func (s *Service) InvalidateAllCaches() {
+	if s == nil || s.cache == nil {
+		return
+	}
+	s.cache.InvalidateAll()
+}
+
+// FlushActivity synchronously flushes any buffered last_seen_at / last_used_at updates to PG17.
+func (s *Service) FlushActivity(ctx context.Context) error {
+	if s == nil || s.activity == nil {
+		return nil
+	}
+	return s.activity.Flush(ctx)
+}
+
+// Close unsubscribes cache-invalidation listeners and flushes buffered session/token activity updates.
+func (s *Service) Close(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	for _, sub := range s.busSubs {
+		if sub != nil {
+			sub.Unsubscribe()
+		}
+	}
+	s.busSubs = nil
+	if s.activity != nil {
+		return s.activity.Close(ctx)
+	}
+	return nil
 }
 
 // RateLimiter returns the service's LoginRateLimiter instance.
@@ -464,6 +584,7 @@ func (s *Service) UpdateOrganization(ctx context.Context, in UpdateOrganizationI
 	if localePtr != nil {
 		_ = localizeDefaultSpaces(ctx, s.pool, org.ID, org.DefaultLocale, s.now())
 	}
+	s.InvalidateAllCaches()
 	return org, nil
 }
 
@@ -603,11 +724,15 @@ func (s *Service) Logout(ctx context.Context, rawToken string) error {
 	`, tokenHash, s.now()); err != nil {
 		return fmt.Errorf("auth: revoke session: %w", err)
 	}
+	if key, ok := toTokenHashKey(tokenHash); ok && s.cache != nil {
+		s.cache.InvalidateSessionHash(key)
+	}
 	return nil
 }
 
 // AuthenticateSession validates a raw session token against auth_sessions, enforcing
-// non-revoked, non-expired, and active user status.
+// non-revoked, non-expired, and active user status. Hot hits are served from the L1 LRU
+// cache in 0 DB RTT and last_seen_at touches are coalesced asynchronously.
 func (s *Service) AuthenticateSession(ctx context.Context, rawToken string) (Principal, error) {
 	rawToken = strings.TrimSpace(rawToken)
 	if rawToken == "" {
@@ -615,6 +740,19 @@ func (s *Service) AuthenticateSession(ctx context.Context, rawToken string) (Pri
 	}
 	tokenHash := sha256Bytes(rawToken)
 	now := s.now()
+
+	hashKey, hasKey := toTokenHashKey(tokenHash)
+	if hasKey && s.cache != nil {
+		if cached, sessionID, shouldTouch, ok := s.cache.GetSession(hashKey, now); ok {
+			if shouldTouch && s.activity != nil {
+				s.activity.TouchSession(sessionID, now)
+			}
+			return cached, nil
+		}
+	}
+	if s.pool == nil {
+		return Principal{}, ErrUnauthorized
+	}
 
 	var (
 		sessionID  string
@@ -658,16 +796,24 @@ func (s *Service) AuthenticateSession(ctx context.Context, rawToken string) (Pri
 		return Principal{}, fmt.Errorf("%w: %w", ErrUnauthorized, ErrUserDisabled)
 	}
 
+	effectiveLastSeen := lastSeenAt
 	if now.Sub(lastSeenAt) >= activityTouchInterval {
-		_, _ = s.pool.Exec(ctx, `UPDATE auth_sessions SET last_seen_at = $2 WHERE id = $1`, sessionID, now)
+		effectiveLastSeen = now
+		if s.activity != nil {
+			s.activity.TouchSession(sessionID, now)
+		}
 	}
 
-	return Principal{
+	principal := Principal{
 		User:       user,
 		Org:        org,
 		AuthMethod: AuthMethodCookie,
 		SessionID:  sessionID,
-	}, nil
+	}
+	if hasKey && s.cache != nil {
+		s.cache.PutSession(hashKey, principal, expiresAt, effectiveLastSeen, now)
+	}
+	return principal, nil
 }
 
 // CreateAPIToken issues a new fdb_-prefixed API token whose SHA-256 hash is stored in api_tokens.
@@ -750,6 +896,19 @@ func (s *Service) AuthenticateAPIToken(ctx context.Context, rawToken string) (Pr
 	tokenHash := sha256Bytes(rawToken)
 	now := s.now()
 
+	hashKey, hasKey := toTokenHashKey(tokenHash)
+	if hasKey && s.cache != nil {
+		if cached, tokenID, shouldTouch, ok := s.cache.GetAPIToken(hashKey, now); ok {
+			if shouldTouch && s.activity != nil {
+				s.activity.TouchAPIToken(tokenID, now)
+			}
+			return cached, nil
+		}
+	}
+	if s.pool == nil {
+		return Principal{}, ErrUnauthorized
+	}
+
 	var (
 		tokenID     string
 		tokenPrefix string
@@ -797,18 +956,27 @@ func (s *Service) AuthenticateAPIToken(ctx context.Context, rawToken string) (Pr
 		scopes = []string{}
 	}
 
+	effectiveLastUsed := lastUsedAt
 	if lastUsedAt == nil || now.Sub(*lastUsedAt) >= activityTouchInterval {
-		_, _ = s.pool.Exec(ctx, `UPDATE api_tokens SET last_used_at = $2 WHERE id = $1`, tokenID, now)
+		t := now
+		effectiveLastUsed = &t
+		if s.activity != nil {
+			s.activity.TouchAPIToken(tokenID, now)
+		}
 	}
 
-	return Principal{
+	principal := Principal{
 		User:        user,
 		Org:         org,
 		AuthMethod:  AuthMethodBearer,
 		TokenID:     tokenID,
 		TokenPrefix: tokenPrefix,
 		Scopes:      scopes,
-	}, nil
+	}
+	if hasKey && s.cache != nil {
+		s.cache.PutAPIToken(hashKey, principal, expiresAt, effectiveLastUsed, now)
+	}
+	return principal, nil
 }
 
 // ListAPITokens returns all API tokens belonging to userID (most recent first).
@@ -865,6 +1033,9 @@ func (s *Service) RevokeAPIToken(ctx context.Context, actor User, tokenID string
 	}
 	if _, err := s.pool.Exec(ctx, `UPDATE api_tokens SET revoked_at = $2 WHERE id = $1 AND revoked_at IS NULL`, tokenID, s.now()); err != nil {
 		return fmt.Errorf("auth: revoke api token: %w", err)
+	}
+	if s.cache != nil {
+		s.cache.InvalidateAPITokenID(tokenID)
 	}
 	return nil
 }
@@ -966,6 +1137,9 @@ func (s *Service) RotateAPIToken(ctx context.Context, actor User, tokenID string
 
 	if err := tx.Commit(ctx); err != nil {
 		return CreatedAPIToken{}, fmt.Errorf("auth: commit rotate api token tx: %w", err)
+	}
+	if s.cache != nil {
+		s.cache.InvalidateAPITokenID(tokenID)
 	}
 
 	return CreatedAPIToken{

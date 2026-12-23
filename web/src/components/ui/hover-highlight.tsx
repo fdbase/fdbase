@@ -1,7 +1,7 @@
 "use client";
 /* @tone-ui-primitive */
 
-import { AnimatePresence, LayoutGroup, motion } from "motion/react";
+import { AnimatePresence, LayoutGroup, m } from "motion/react";
 import * as React from "react";
 import { toneCn } from "@/lib/tone-cn";
 import { resolveToneLocaleDirection } from "@/lib/tone-format";
@@ -157,7 +157,7 @@ export function ToneHoverHighlight({
             >
               <AnimatePresence initial={false}>
                 {showHighlight && (
-                  <motion.span
+                  <m.span
                     key="shared-highlight-bg"
                     layoutId={reduced ? undefined : `${groupId}-highlight`}
                     initial={reduced ? false : { opacity: 0 }}
@@ -175,7 +175,7 @@ export function ToneHoverHighlight({
                 )}
               </AnimatePresence>
               {showActiveIndicator && isActive && (
-                <motion.span
+                <m.span
                   aria-hidden="true"
                   layoutId={reduced ? undefined : `${groupId}-active-indicator`}
                   transition={glideTransition}

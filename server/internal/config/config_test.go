@@ -295,3 +295,34 @@ func TestLoadUpdateAndOfflineSettings(t *testing.T) {
 		t.Fatalf("unexpected UpdaterSocketPath: %q", cfg.UpdaterSocketPath)
 	}
 }
+
+func TestLoadProfileAndPatchFile(t *testing.T) {
+	clearConfigEnv(t)
+	cfg := Load()
+	if cfg.Profile != ProfileEnterprise {
+		t.Fatalf("default profile = %q, want %q", cfg.Profile, ProfileEnterprise)
+	}
+	if cfg.PatchFile != "" {
+		t.Fatalf("default PatchFile = %q, want empty", cfg.PatchFile)
+	}
+
+	t.Setenv("FDBASE_PROFILE", "minimal")
+	t.Setenv("FDBASE_PATCH_FILE", "/etc/fdbase/fdbase.patch.yaml")
+	cfg = Load()
+	if cfg.Profile != ProfileMinimal {
+		t.Fatalf("profile = %q, want %q", cfg.Profile, ProfileMinimal)
+	}
+	if cfg.PatchFile != "/etc/fdbase/fdbase.patch.yaml" {
+		t.Fatalf("PatchFile = %q, want /etc/fdbase/fdbase.patch.yaml", cfg.PatchFile)
+	}
+
+	t.Setenv("FDBASE_PROFILE", "workspace")
+	if got := Load().Profile; got != ProfileWorkspace {
+		t.Fatalf("profile = %q, want %q", got, ProfileWorkspace)
+	}
+
+	t.Setenv("FDBASE_PROFILE", "unknown-profile")
+	if got := Load().Profile; got != ProfileEnterprise {
+		t.Fatalf("unknown profile fallback = %q, want %q", got, ProfileEnterprise)
+	}
+}

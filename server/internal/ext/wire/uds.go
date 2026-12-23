@@ -1,0 +1,162 @@
+package wire
+
+import (
+	"bufio"
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"sync"
+
+	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+)
+
+// udsTransport implements length-prefixed Framed JSON-RPC 2.0 over a local Unix Domain Socket.
+// Wire format: 4-byte big-endian uint32 frame length followed by raw UTF-8 JSON bytes.
+type udsTransport struct {
+	conn     net.Conn
+	maxBytes uint32
+
+	readMu  sync.Mutex
+	r       *bufio.Reader
+	writeMu sync.Mutex
+	w       *bufio.Writer
+	hdrBuf  [4]byte
+	rdHdr   [4]byte
+}
+
+func newUDSTransport(conn net.Conn, maxBytes uint32) *udsTransport {
+	if maxBytes == 0 {
+		maxBytes = DefaultMaxFrameBytes
+	}
+	return &udsTransport{
+		conn:     conn,
+		maxBytes: maxBytes,
+		r:        bufio.NewReaderSize(conn, 64*1024),
+		w:        bufio.NewWriterSize(conn, 64*1024),
+	}
+}
+
+func (t *udsTransport) Kind() extsdk.TransportType {
+	return extsdk.TransportUnixSocket
+}
+
+func (t *udsTransport) ReadFrame(_ context.Context) ([]byte, error) {
+	t.readMu.Lock()
+	defer t.readMu.Unlock()
+
+	if _, err := io.ReadFull(t.r, t.rdHdr[:]); err != nil {
+		return nil, err
+	}
+	size := binary.BigEndian.Uint32(t.rdHdr[:])
+	if size == 0 || size > t.maxBytes {
+		return nil, fmt.Errorf("wire/uds: invalid frame size %d (max %d)", size, t.maxBytes)
+	}
+	buf := make([]byte, size)
+	if _, err := io.ReadFull(t.r, buf); err != nil {
+		return nil, err
+	}
+	return buf, nil
+}
+
+func (t *udsTransport) WriteFrame(ctx context.Context, payload []byte) error {
+	if uint32(len(payload)) > t.maxBytes {
+		return fmt.Errorf("wire/uds: frame exceeds max bytes (%d > %d)", len(payload), t.maxBytes)
+	}
+	t.writeMu.Lock()
+	defer t.writeMu.Unlock()
+
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = t.conn.SetWriteDeadline(deadline)
+	}
+	binary.BigEndian.PutUint32(t.hdrBuf[:], uint32(len(payload)))
+	if _, err := t.w.Write(t.hdrBuf[:]); err != nil {
+		return err
+	}
+	if _, err := t.w.Write(payload); err != nil {
+		return err
+	}
+	return t.w.Flush()
+}
+
+func (t *udsTransport) Close() error {
+	return t.conn.Close()
+}
+
+// UDSServer accepts co-located sidecar plugin connections over a Unix Domain Socket
+// and binds each connection to the unified wire v2 Hub.
+type UDSServer struct {
+	socketPath string
+	listener   net.Listener
+	hub        *Hub
+	opts       PeerOptions
+	closeOnce  sync.Once
+	wg         sync.WaitGroup
+}
+
+// ListenUDS starts a UDS wire v2 server at socketPath. Any stale socket file is removed first.
+func ListenUDS(socketPath string, hub *Hub, opts PeerOptions) (*UDSServer, error) {
+	if socketPath == "" {
+		return nil, errors.New("wire/uds: socketPath is required")
+	}
+	if hub == nil {
+		return nil, errors.New("wire/uds: hub is required")
+	}
+	_ = os.Remove(socketPath)
+	ln, err := net.Listen("unix", socketPath)
+	if err != nil {
+		return nil, fmt.Errorf("wire/uds: listen %q: %w", socketPath, err)
+	}
+	_ = os.Chmod(socketPath, 0o600)
+
+	srv := &UDSServer{
+		socketPath: socketPath,
+		listener:   ln,
+		hub:        hub,
+		opts:       opts,
+	}
+	srv.wg.Add(1)
+	go srv.acceptLoop()
+	return srv, nil
+}
+
+// SocketPath returns the bound Unix socket filesystem path.
+func (s *UDSServer) SocketPath() string { return s.socketPath }
+
+func (s *UDSServer) acceptLoop() {
+	defer s.wg.Done()
+	for {
+		conn, err := s.listener.Accept()
+		if err != nil {
+			return
+		}
+		s.hub.AttachTransport(newUDSTransport(conn, DefaultMaxFrameBytes), s.opts)
+	}
+}
+
+// Close stops accepting new UDS connections and removes the socket file.
+func (s *UDSServer) Close() error {
+	var err error
+	s.closeOnce.Do(func() {
+		err = s.listener.Close()
+		_ = os.Remove(s.socketPath)
+	})
+	s.wg.Wait()
+	return err
+}
+
+// DialUDS connects a sidecar plugin client to a wire v2 UDSServer.
+func DialUDS(ctx context.Context, socketPath string, opts PeerOptions) (*Peer, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var dialer net.Dialer
+	conn, err := dialer.DialContext(ctx, "unix", socketPath)
+	if err != nil {
+		return nil, fmt.Errorf("wire/uds: dial %q: %w", socketPath, err)
+	}
+	return NewPeer(newUDSTransport(conn, DefaultMaxFrameBytes), opts), nil
+}

@@ -1,6 +1,8 @@
 package conversations
 
 import (
+	"bytes"
+	"container/list"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -8,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -20,7 +23,44 @@ const (
 
 	// DefaultSSEHeartbeatInterval is the keep-alive comment interval for SSE streams.
 	DefaultSSEHeartbeatInterval = 15 * time.Second
+
+	// DefaultMaxHubStreams caps idle/active conversation replay streams retained in memory
+	// to prevent unbounded heap growth across thousands of conversations.
+	DefaultMaxHubStreams = 512
+
+	// DefaultHubStreamIdleTTL evicts inactive conversation replay buffers with zero live subscribers.
+	DefaultHubStreamIdleTTL = 15 * time.Minute
 )
+
+// HubOption configures optional Hub bounds and clock behavior.
+type HubOption func(*Hub)
+
+// WithHubMaxStreams overrides the maximum number of conversation streams retained in the LRU cache.
+func WithHubMaxStreams(maxStreams int) HubOption {
+	return func(h *Hub) {
+		if maxStreams > 0 {
+			h.maxStreams = maxStreams
+		}
+	}
+}
+
+// WithHubIdleTTL overrides the idle TTL before subscriber-less conversation streams are evicted.
+func WithHubIdleTTL(ttl time.Duration) HubOption {
+	return func(h *Hub) {
+		if ttl > 0 {
+			h.idleTTL = ttl
+		}
+	}
+}
+
+// WithHubClock overrides the Hub clock for deterministic TTL eviction tests.
+func WithHubClock(nowFn func() time.Time) HubOption {
+	return func(h *Hub) {
+		if nowFn != nil {
+			h.now = nowFn
+		}
+	}
+}
 
 type bufferedEvent struct {
 	event StreamEvent
@@ -28,6 +68,11 @@ type bufferedEvent struct {
 }
 
 type convStream struct {
+	convID           string
+	lruElem          *list.Element // protected exclusively by Hub.mu
+	activeSubs       atomic.Int64  // lock-free live subscriber count for Hub.mu eviction checks
+	lastActivityNano atomic.Int64  // unix nano of last publish/subscribe/unsubscribe
+
 	mu       sync.Mutex // protects seq, buf, bufBytes, subs, and subscriber lifecycle for this conversation
 	seq      int64
 	buf      []bufferedEvent
@@ -63,31 +108,69 @@ func WithUserID(userID string) SubscribeOption {
 // and user-indexed active stream tracking for immediate auth_revoked kickout.
 //
 // Locking discipline (no nested locks anywhere):
-//   - mu (sync.RWMutex) ONLY protects lookups/insertions on the streams map.
+//   - mu (sync.Mutex) ONLY protects lookups/insertions/LRU eviction on the streams map (reads atomic activeSubs/lastActivityNano).
 //   - convStream.mu (sync.Mutex) protects per-conversation seq, replay buffer, subscribers, and channel sends/closes.
 //   - userMu (sync.Mutex) ONLY protects the userSubs index map.
 type Hub struct {
 	maxBufferBytes int
+	maxStreams     int
+	idleTTL        time.Duration
 	heartbeat      time.Duration
+	now            func() time.Time
 
-	mu      sync.RWMutex
+	mu      sync.Mutex
 	streams map[string]*convStream
+	lru     *list.List
 
 	userMu   sync.Mutex
 	userSubs map[string]map[*subscriber]struct{}
 }
 
-// NewHub initializes a Hub with maxBufferBytes per conversation (defaults to 256 KiB).
+// NewHub initializes a Hub with maxBufferBytes per conversation (defaults to 256 KiB)
+// and bounded LRU/TTL stream eviction (defaults to 512 streams, 15m idle TTL).
 func NewHub(maxBufferBytes int) *Hub {
+	return NewHubWithOptions(maxBufferBytes)
+}
+
+// NewHubWithOptions initializes a Hub with custom eviction and clock options.
+func NewHubWithOptions(maxBufferBytes int, opts ...HubOption) *Hub {
 	if maxBufferBytes <= 0 {
 		maxBufferBytes = DefaultReplayBufferBytes
 	}
-	return &Hub{
+	h := &Hub{
 		maxBufferBytes: maxBufferBytes,
+		maxStreams:     DefaultMaxHubStreams,
+		idleTTL:        DefaultHubStreamIdleTTL,
 		heartbeat:      DefaultSSEHeartbeatInterval,
+		now:            func() time.Time { return time.Now().UTC() },
 		streams:        make(map[string]*convStream),
+		lru:            list.New(),
 		userSubs:       make(map[string]map[*subscriber]struct{}),
 	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(h)
+		}
+	}
+	return h
+}
+
+// StreamCount returns the number of conversation streams currently retained in memory.
+func (h *Hub) StreamCount() int {
+	h.mu.Lock()
+	n := len(h.streams)
+	h.mu.Unlock()
+	return n
+}
+
+// EvictIdle sweeps and removes idle conversation streams (0 active subscribers) that have
+// exceeded idleTTL or the configured maxStreams LRU ceiling. Returns the number evicted.
+func (h *Hub) EvictIdle() int {
+	now := h.now()
+	h.mu.Lock()
+	evicted := h.evictIdleLocked(now)
+	h.mu.Unlock()
+	return evicted
 }
 
 // MaxBufferBytes returns the configured per-conversation replay buffer ceiling in bytes.
@@ -123,7 +206,9 @@ func (h *Hub) Publish(convID, eventType string, payload any) StreamEvent {
 		}
 	}
 
+	now := h.now()
 	st := h.getOrCreateStream(convID)
+	st.lastActivityNano.Store(now.UnixNano())
 
 	st.mu.Lock()
 	st.seq++
@@ -131,9 +216,11 @@ func (h *Hub) Publish(convID, eventType string, payload any) StreamEvent {
 		Seq:            st.seq,
 		ConversationID: convID,
 		Type:           eventType,
-		Timestamp:      time.Now().UTC(),
+		Timestamp:      now,
 		Data:           raw,
 	}
+	// Pre-serialize SSE wire frame once and share the immutable byte slice across all subscribers.
+	ev.preencoded = encodeSSEFrame(ev)
 
 	evBytes := estimateEventBytes(ev)
 	if evBytes <= h.maxBufferBytes {
@@ -198,6 +285,8 @@ func (h *Hub) Subscribe(convID string, lastEventID int64, opts ...SubscribeOptio
 		}
 	}
 	st.subs[sub] = struct{}{}
+	st.activeSubs.Add(1)
+	st.lastActivityNano.Store(h.now().UnixNano())
 	st.mu.Unlock()
 
 	if sub.userID != "" {
@@ -224,12 +313,17 @@ func (h *Hub) Subscribe(convID string, lastEventID int64, opts ...SubscribeOptio
 			}
 
 			st.mu.Lock()
-			delete(st.subs, sub)
+			if _, existed := st.subs[sub]; existed {
+				delete(st.subs, sub)
+				st.activeSubs.Add(-1)
+			}
 			if !sub.closed {
 				sub.closed = true
 				close(sub.ch)
 			}
+			st.lastActivityNano.Store(h.now().UnixNano())
 			st.mu.Unlock()
+			h.maybeEvictIfOverCapacity()
 		})
 	}
 
@@ -273,7 +367,10 @@ func (h *Hub) BroadcastAuthRevoked(userID string) int {
 			st.mu.Unlock()
 			continue
 		}
-		delete(st.subs, sub)
+		if _, existed := st.subs[sub]; existed {
+			delete(st.subs, sub)
+			st.activeSubs.Add(-1)
+		}
 		seq := st.seq
 
 		revokedEv := StreamEvent{
@@ -283,6 +380,7 @@ func (h *Hub) BroadcastAuthRevoked(userID string) int {
 			Timestamp:      now,
 			Data:           payload,
 		}
+		revokedEv.preencoded = encodeSSEFrame(revokedEv)
 
 		// Guarantee delivery of auth_revoked even if the subscriber buffer is full.
 		select {
@@ -301,8 +399,10 @@ func (h *Hub) BroadcastAuthRevoked(userID string) int {
 		sub.closed = true
 		close(sub.ch)
 		disconnected++
+		st.lastActivityNano.Store(now.UnixNano())
 		st.mu.Unlock()
 	}
+	h.maybeEvictIfOverCapacity()
 	return disconnected
 }
 
@@ -355,8 +455,32 @@ func ParseLastEventID(raw string) int64 {
 	return n
 }
 
-// WriteSSEEvent serializes a single StreamEvent in standard Server-Sent Events wire format.
+// encodeSSEFrame pre-serializes a StreamEvent into the exact Server-Sent Events wire frame
+// so N live subscribers share one immutable byte slice without N redundant json.Marshal calls.
+func encodeSSEFrame(ev StreamEvent) []byte {
+	payload, err := json.Marshal(ev)
+	if err != nil {
+		return nil
+	}
+	var buf bytes.Buffer
+	buf.Grow(len(payload) + len(ev.Type) + 40)
+	buf.WriteString("id: ")
+	buf.WriteString(strconv.FormatInt(ev.Seq, 10))
+	buf.WriteString("\nevent: ")
+	buf.WriteString(ev.Type)
+	buf.WriteString("\ndata: ")
+	buf.Write(payload)
+	buf.WriteString("\n\n")
+	return buf.Bytes()
+}
+
+// WriteSSEEvent serializes a single StreamEvent in standard Server-Sent Events wire format,
+// reusing pre-serialized frame bytes when available.
 func WriteSSEEvent(w io.Writer, ev StreamEvent) error {
+	if len(ev.preencoded) > 0 {
+		_, err := w.Write(ev.preencoded)
+		return err
+	}
 	payload, err := json.Marshal(ev)
 	if err != nil {
 		return err
@@ -425,30 +549,73 @@ func (h *Hub) ServeSSE(w http.ResponseWriter, r *http.Request, convID, userID st
 }
 
 func (h *Hub) getStream(convID string) *convStream {
-	h.mu.RLock()
+	h.mu.Lock()
 	st := h.streams[convID]
-	h.mu.RUnlock()
+	h.mu.Unlock()
 	return st
 }
 
 func (h *Hub) getOrCreateStream(convID string) *convStream {
-	h.mu.RLock()
-	st := h.streams[convID]
-	h.mu.RUnlock()
-	if st != nil {
+	now := h.now()
+	nowNano := now.UnixNano()
+
+	h.mu.Lock()
+	if st := h.streams[convID]; st != nil {
+		if st.lruElem != nil {
+			h.lru.MoveToFront(st.lruElem)
+		}
+		st.lastActivityNano.Store(nowNano)
+		h.mu.Unlock()
 		return st
 	}
 
-	h.mu.Lock()
-	st = h.streams[convID]
-	if st == nil {
-		st = &convStream{
-			subs: make(map[*subscriber]struct{}),
-		}
-		h.streams[convID] = st
+	st := &convStream{
+		convID: convID,
+		subs:   make(map[*subscriber]struct{}),
 	}
+	st.lastActivityNano.Store(nowNano)
+	st.lruElem = h.lru.PushFront(st)
+	h.streams[convID] = st
+	h.evictIdleLocked(now)
 	h.mu.Unlock()
 	return st
+}
+
+func (h *Hub) maybeEvictIfOverCapacity() {
+	h.mu.Lock()
+	if len(h.streams) > h.maxStreams {
+		h.evictIdleLocked(h.now())
+	}
+	h.mu.Unlock()
+}
+
+// evictIdleLocked removes idle streams (activeSubs == 0) from the tail of the LRU
+// when they exceed idleTTL or while total streams exceed maxStreams.
+// Never locks convStream.mu, preserving the lock-free hierarchy.
+func (h *Hub) evictIdleLocked(now time.Time) int {
+	evicted := 0
+	cutoffNano := now.Add(-h.idleTTL).UnixNano()
+
+	// Walk from least-recently-used tail toward front.
+	for el := h.lru.Back(); el != nil; {
+		prev := el.Prev()
+		st := el.Value.(*convStream)
+		overCap := len(h.streams) > h.maxStreams
+		expired := h.idleTTL > 0 && st.lastActivityNano.Load() <= cutoffNano
+		if !overCap && !expired {
+			// Because LRU is ordered by last access, once we hit a non-expired entry
+			// and we are within capacity, older idle entries have already been checked.
+			break
+		}
+		if st.activeSubs.Load() == 0 {
+			h.lru.Remove(el)
+			st.lruElem = nil
+			delete(h.streams, st.convID)
+			evicted++
+		}
+		el = prev
+	}
+	return evicted
 }
 
 func estimateEventBytes(ev StreamEvent) int {

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -21,6 +22,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
 	"github.com/realchendahuang/fdbase/server/internal/core/kb"
 	"github.com/realchendahuang/fdbase/server/internal/core/tables"
+	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
@@ -63,8 +65,18 @@ type MCPCatalog struct {
 	ClientConfig    map[string]any    `json:"client_config"`
 }
 
-// MCPService orchestrates FDBase's built-in MCP Streamable HTTP Server powered by
-// the official `github.com/modelcontextprotocol/go-sdk/mcp` SDK.
+type mcpRuntimeState struct {
+	initOnce          sync.Once
+	sdkServer         *mcp.Server
+	statefulHandler   *mcp.StreamableHTTPHandler
+	statelessHandler  *mcp.StreamableHTTPHandler
+	toolsSyncMu       sync.Mutex
+	syncedToolNames   map[string]struct{}
+	unsubToolsChanged extsdk.Disposer
+}
+
+// MCPService orchestrates FDBase's built-in singleton MCP Streamable HTTP Server powered by
+// the official `github.com/modelcontextprotocol/go-sdk/mcp` SDK and Cordis O(1) ToolRegistry.
 type MCPService struct {
 	Auth           *auth.Service
 	Store          storage.Store
@@ -73,36 +85,36 @@ type MCPService struct {
 	Tables         *tables.Store
 	Approvals      *approvals.Service
 	RunnerRegistry *conversations.RunnerRegistry
+	ToolRegistry   *extruntime.ToolRegistry
 
-	statefulHandler  *mcp.StreamableHTTPHandler
-	statelessHandler *mcp.StreamableHTTPHandler
+	state *mcpRuntimeState
 }
 
-// NewMCPService initializes the official go-sdk Streamable HTTP handlers.
+// NewMCPService initializes the singleton MCP Server and official go-sdk Streamable HTTP handlers.
 func NewMCPService(svc MCPService) *MCPService {
 	s := &svc
-	getServer := func(r *http.Request) *mcp.Server {
-		return s.buildSDKServer(r.Context())
-	}
-	s.statefulHandler = mcp.NewStreamableHTTPHandler(getServer, &mcp.StreamableHTTPOptions{
-		JSONResponse:               true,
-		DisableLocalhostProtection: true,
-		MaxRequestBodyBytes:        maxMCPRequestBytes,
-	})
-	s.statelessHandler = mcp.NewStreamableHTTPHandler(getServer, &mcp.StreamableHTTPOptions{
-		Stateless:                  true,
-		JSONResponse:               true,
-		DisableLocalhostProtection: true,
-		MaxRequestBodyBytes:        maxMCPRequestBytes,
-	})
+	s.state = &mcpRuntimeState{}
+	s.initHandlers()
 	return s
+}
+
+// Close detaches ToolRegistry change subscriptions on graceful shutdown.
+func (s *MCPService) Close() {
+	if s == nil || s.state == nil {
+		return
+	}
+	s.state.toolsSyncMu.Lock()
+	unsub := s.state.unsubToolsChanged
+	s.state.unsubToolsChanged = nil
+	s.state.toolsSyncMu.Unlock()
+	if unsub != nil {
+		unsub()
+	}
 }
 
 // ServeHTTP handles POST/GET/DELETE `/api/v1/mcp` using the official MCP Go SDK.
 func (s *MCPService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if s.statefulHandler == nil || s.statelessHandler == nil {
-		s.initHandlers()
-	}
+	s.initHandlers()
 
 	// Ensure Accept and Content-Type headers are normalized so minimal JSON-RPC HTTP clients
 	// interoperate seamlessly with go-sdk's strict header validation.
@@ -125,7 +137,7 @@ func (s *MCPService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case http.MethodDelete:
 		if strings.TrimSpace(r.Header.Get(MCPSessionHeader)) != "" {
 			rec := &statusOverrideWriter{ResponseWriter: w}
-			s.statefulHandler.ServeHTTP(rec, r)
+			s.state.statefulHandler.ServeHTTP(rec, r)
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
@@ -133,7 +145,7 @@ func (s *MCPService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	case http.MethodGet:
 		if strings.TrimSpace(r.Header.Get(MCPSessionHeader)) != "" {
-			s.statefulHandler.ServeHTTP(w, r)
+			s.state.statefulHandler.ServeHTTP(w, r)
 			return
 		}
 		serveMCPKeepaliveSSE(w, r)
@@ -143,7 +155,7 @@ func (s *MCPService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// Peek body to determine whether this is a stateful session request (`initialize` or
 		// carries `Mcp-Session-Id`) or a one-shot stateless JSON-RPC call.
 		if strings.TrimSpace(r.Header.Get(MCPSessionHeader)) != "" {
-			s.statefulHandler.ServeHTTP(w, r)
+			s.state.statefulHandler.ServeHTTP(w, r)
 			return
 		}
 		raw, err := io.ReadAll(io.LimitReader(r.Body, maxMCPRequestBytes+1))
@@ -159,10 +171,10 @@ func (s *MCPService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		r.Body = io.NopCloser(bytes.NewReader(raw))
 
 		if isMCPInitializePayload(raw) {
-			s.statefulHandler.ServeHTTP(w, r)
+			s.state.statefulHandler.ServeHTTP(w, r)
 			return
 		}
-		s.statelessHandler.ServeHTTP(w, r)
+		s.state.statelessHandler.ServeHTTP(w, r)
 		return
 
 	default:
@@ -171,19 +183,30 @@ func (s *MCPService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *MCPService) initHandlers() {
-	getServer := func(r *http.Request) *mcp.Server {
-		return s.buildSDKServer(r.Context())
+	if s.state == nil {
+		s.state = &mcpRuntimeState{}
 	}
-	s.statefulHandler = mcp.NewStreamableHTTPHandler(getServer, &mcp.StreamableHTTPOptions{
-		JSONResponse:               true,
-		DisableLocalhostProtection: true,
-		MaxRequestBodyBytes:        maxMCPRequestBytes,
-	})
-	s.statelessHandler = mcp.NewStreamableHTTPHandler(getServer, &mcp.StreamableHTTPOptions{
-		Stateless:                  true,
-		JSONResponse:               true,
-		DisableLocalhostProtection: true,
-		MaxRequestBodyBytes:        maxMCPRequestBytes,
+	s.state.initOnce.Do(func() {
+		if s.ToolRegistry == nil {
+			s.ToolRegistry = extruntime.NewToolRegistry()
+		}
+		s.state.syncedToolNames = make(map[string]struct{})
+		s.state.sdkServer = s.buildSingletonSDKServer()
+
+		getServer := func(_ *http.Request) *mcp.Server {
+			return s.state.sdkServer
+		}
+		s.state.statefulHandler = mcp.NewStreamableHTTPHandler(getServer, &mcp.StreamableHTTPOptions{
+			JSONResponse:               true,
+			DisableLocalhostProtection: true,
+			MaxRequestBodyBytes:        maxMCPRequestBytes,
+		})
+		s.state.statelessHandler = mcp.NewStreamableHTTPHandler(getServer, &mcp.StreamableHTTPOptions{
+			Stateless:                  true,
+			JSONResponse:               true,
+			DisableLocalhostProtection: true,
+			MaxRequestBodyBytes:        maxMCPRequestBytes,
+		})
 	})
 }
 
@@ -256,7 +279,7 @@ func writeMCPJSONRPCError(w http.ResponseWriter, status int, id json.RawMessage,
 	})
 }
 
-func (s *MCPService) buildSDKServer(reqCtx context.Context) *mcp.Server {
+func (s *MCPService) buildSingletonSDKServer() *mcp.Server {
 	srv := mcp.NewServer(
 		&mcp.Implementation{
 			Name:    "fdbase-mcp",
@@ -264,7 +287,7 @@ func (s *MCPService) buildSDKServer(reqCtx context.Context) *mcp.Server {
 		},
 		&mcp.ServerOptions{
 			Capabilities: &mcp.ServerCapabilities{
-				Tools:     &mcp.ToolCapabilities{ListChanged: false},
+				Tools:     &mcp.ToolCapabilities{ListChanged: true},
 				Resources: &mcp.ResourceCapabilities{ListChanged: false},
 			},
 			GetSessionID: func() string {
@@ -273,40 +296,19 @@ func (s *MCPService) buildSDKServer(reqCtx context.Context) *mcp.Server {
 		},
 	)
 
-	// Register all 8 FDBase built-in MCP tools via official SDK AddTool.
-	for _, def := range MCPToolDefinitions() {
-		toolName := def.Name
-		srv.AddTool(&mcp.Tool{
-			Name:        def.Name,
-			Description: def.Description,
-			InputSchema: def.InputSchema,
-		}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			var rawArgs json.RawMessage
-			if req != nil && req.Params != nil {
-				rawArgs = req.Params.Arguments
-			}
-			return s.executeTool(ctx, toolName, rawArgs), nil
-		})
-	}
+	// Register all 8 built-in fdbase_* MCP tools into the unified O(1) ToolRegistry.
+	s.registerBuiltinToolsInRegistry()
 
-	// Register accessible space & table resources for resources/list and resources/read.
-	for _, item := range s.ListResources(reqCtx) {
-		resURI := item.URI
-		srv.AddResource(&mcp.Resource{
-			URI:         item.URI,
-			Name:        item.Name,
-			Description: item.Description,
-			MIMEType:    item.MimeType,
-		}, func(ctx context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
-			target := resURI
-			if req != nil && req.Params != nil && strings.TrimSpace(req.Params.URI) != "" {
-				target = strings.TrimSpace(req.Params.URI)
-			}
-			return s.readResource(ctx, target)
-		})
-	}
+	// Sync initial ToolRegistry snapshot onto the singleton MCP server.
+	s.syncToolsToServer(srv, s.ToolRegistry.List())
 
-	// Also register a URI template so arbitrary authorized fdb:// URIs can be read.
+	// Subscribe to dynamic ToolRegistry changes so adding/removing plugin tools updates
+	// the singleton MCP Server and pushes notifications/tools/list_changed to active sessions.
+	s.state.unsubToolsChanged = s.ToolRegistry.OnToolsChanged(func(_ uint64, specs []extsdk.ToolSpec) {
+		s.syncToolsToServer(srv, specs)
+	})
+
+	// Register URI template for arbitrary authorized fdb:// resource reads.
 	srv.AddResourceTemplate(&mcp.ResourceTemplate{
 		URITemplate: "fdb://{space}/{kind}/{id}",
 		Name:        "fdbase-resource",
@@ -319,7 +321,193 @@ func (s *MCPService) buildSDKServer(reqCtx context.Context) *mcp.Server {
 		return s.readResource(ctx, strings.TrimSpace(req.Params.URI))
 	})
 
+	// Dynamic per-request middleware:
+	// - resources/list: resolves authorized resources lazily ONLY on resources/list (zero DB scan on tool calls)
+	// - resources/read: resolves any fdb:// URI under caller RBAC
+	// - tools/list: filters visible tools in real time against the caller Principal's scopes
+	srv.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			switch method {
+			case "resources/list":
+				items := s.ListResources(ctx)
+				resources := make([]*mcp.Resource, 0, len(items))
+				for _, item := range items {
+					resources = append(resources, &mcp.Resource{
+						URI:         item.URI,
+						Name:        item.Name,
+						Description: item.Description,
+						MIMEType:    item.MimeType,
+					})
+				}
+				return &mcp.ListResourcesResult{Resources: resources}, nil
+
+			case "resources/read":
+				if rr, ok := req.(*mcp.ReadResourceRequest); ok && rr != nil && rr.Params != nil {
+					return s.readResource(ctx, strings.TrimSpace(rr.Params.URI))
+				}
+
+			case "tools/list":
+				res, err := next(ctx, method, req)
+				if err != nil || s.ToolRegistry == nil {
+					return res, err
+				}
+				listRes, ok := res.(*mcp.ListToolsResult)
+				if !ok || listRes == nil {
+					return res, err
+				}
+				principal := extsdkPrincipalFromContext(ctx, s.Auth)
+				filtered := make([]*mcp.Tool, 0, len(listRes.Tools))
+				for _, t := range listRes.Tools {
+					if spec, found := s.ToolRegistry.Lookup(t.Name); found && len(spec.RequiredScopes) > 0 {
+						if !principal.HasAllScopes(spec.RequiredScopes) {
+							continue
+						}
+					}
+					filtered = append(filtered, t)
+				}
+				listRes.Tools = filtered
+				return listRes, nil
+			}
+			return next(ctx, method, req)
+		}
+	})
+
 	return srv
+}
+
+func (s *MCPService) registerBuiltinToolsInRegistry() {
+	if s.ToolRegistry == nil {
+		return
+	}
+	for _, def := range MCPToolDefinitions() {
+		if _, exists := s.ToolRegistry.Lookup(def.Name); exists {
+			continue
+		}
+		toolName := def.Name
+		spec := extsdk.ToolSpec{
+			Name:        def.Name,
+			Description: def.Description,
+			PluginSlug:  "fdbase-mcp-builtin",
+			RiskLevel:   extsdk.RiskL0,
+			ReadOnly:    def.Name != "fdbase_propose_table_upsert",
+			InputSchema: def.InputSchema,
+		}
+		_, _ = s.ToolRegistry.Register(spec.PluginSlug, spec, func(ctx context.Context, req extsdk.ToolInvocation) (*extsdk.ToolResult, error) {
+			res := s.executeTool(ctx, toolName, req.Arguments)
+			out := &extsdk.ToolResult{
+				IsError: res.IsError,
+			}
+			if len(res.Content) > 0 {
+				if tc, ok := res.Content[0].(*mcp.TextContent); ok {
+					out.Content = tc.Text
+				}
+			}
+			if res.StructuredContent != nil {
+				out.Data, _ = json.Marshal(res.StructuredContent)
+			}
+			return out, nil
+		})
+	}
+}
+
+func (s *MCPService) syncToolsToServer(srv *mcp.Server, specs []extsdk.ToolSpec) {
+	if srv == nil || s.state == nil {
+		return
+	}
+	s.state.toolsSyncMu.Lock()
+	defer s.state.toolsSyncMu.Unlock()
+
+	desired := make(map[string]extsdk.ToolSpec, len(specs))
+	for _, sp := range specs {
+		if sp.Name == "" {
+			continue
+		}
+		desired[sp.Name] = sp
+	}
+
+	var toRemove []string
+	for existing := range s.state.syncedToolNames {
+		if _, ok := desired[existing]; !ok {
+			toRemove = append(toRemove, existing)
+			delete(s.state.syncedToolNames, existing)
+		}
+	}
+	if len(toRemove) > 0 {
+		srv.RemoveTools(toRemove...)
+	}
+
+	for name, sp := range desired {
+		if _, already := s.state.syncedToolNames[name]; already {
+			continue
+		}
+		toolName := name
+		inputSchema := sp.InputSchema
+		if len(inputSchema) == 0 {
+			inputSchema = map[string]any{"type": "object", "properties": map[string]any{}}
+		}
+		srv.AddTool(&mcp.Tool{
+			Name:        sp.Name,
+			Description: sp.Description,
+			InputSchema: inputSchema,
+		}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			var rawArgs json.RawMessage
+			if req != nil && req.Params != nil {
+				rawArgs = req.Params.Arguments
+			}
+			return s.dispatchRegisteredTool(ctx, toolName, rawArgs), nil
+		})
+		s.state.syncedToolNames[name] = struct{}{}
+	}
+}
+
+func (s *MCPService) dispatchRegisteredTool(ctx context.Context, name string, rawArgs json.RawMessage) *mcp.CallToolResult {
+	// Fast path for the 8 built-in fdbase_* tools preserves exact StructuredContent + JSON shape.
+	if strings.HasPrefix(name, "fdbase_") {
+		if s.ToolRegistry != nil {
+			if spec, ok := s.ToolRegistry.Lookup(name); ok && len(spec.RequiredScopes) > 0 {
+				if !extsdkPrincipalFromContext(ctx, s.Auth).HasAllScopes(spec.RequiredScopes) {
+					return mcpSDKErrorResult(extruntime.ErrToolForbidden)
+				}
+			}
+		}
+		return s.executeTool(ctx, name, rawArgs)
+	}
+	if s.ToolRegistry == nil {
+		return mcpSDKErrorResult(fmt.Errorf("unknown tool: %s", name))
+	}
+	res, err := s.ToolRegistry.Execute(ctx, extsdk.ToolInvocation{
+		ToolName:  name,
+		Arguments: rawArgs,
+		Principal: extsdkPrincipalFromContext(ctx, s.Auth),
+	})
+	if err != nil {
+		return mcpSDKErrorResult(err)
+	}
+	if res == nil {
+		return mcpSDKJSONResult(map[string]any{"ok": true})
+	}
+	if res.IsError {
+		return &mcp.CallToolResult{
+			Content: []mcp.Content{&mcp.TextContent{Text: res.Content}},
+			IsError: true,
+		}
+	}
+	if len(res.Data) > 0 {
+		var structured any
+		if json.Unmarshal(res.Data, &structured) == nil {
+			text := res.Content
+			if text == "" {
+				text = string(res.Data)
+			}
+			return &mcp.CallToolResult{
+				Content:           []mcp.Content{&mcp.TextContent{Text: text}},
+				StructuredContent: structured,
+			}
+		}
+	}
+	return &mcp.CallToolResult{
+		Content: []mcp.Content{&mcp.TextContent{Text: res.Content}},
+	}
 }
 
 // MCPToolDefinitions returns the canonical metadata for all built-in FDBase MCP tools.

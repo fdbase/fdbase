@@ -18,11 +18,12 @@ import (
 )
 
 const (
-	DefaultPollInterval    = 2 * time.Second
-	DefaultLeaseDuration   = 60 * time.Second
-	DefaultReaperInterval  = 10 * time.Second
-	DefaultShutdownTimeout = 15 * time.Second
-	ackTimeout             = 5 * time.Second
+	DefaultPollInterval        = 2 * time.Second
+	DefaultHealthyPollInterval = 60 * time.Second
+	DefaultLeaseDuration       = 60 * time.Second
+	DefaultReaperInterval      = 10 * time.Second
+	DefaultShutdownTimeout     = 15 * time.Second
+	ackTimeout                 = 5 * time.Second
 )
 
 // HandlerFunc executes a claimed job. Returning a non-nil error triggers exponential
@@ -56,8 +57,12 @@ type WorkerPoolConfig struct {
 	Channel string
 	// Queues configures isolated worker slots per queue. Defaults to DefaultQueues() when empty.
 	Queues map[string]QueueConfig
-	// PollInterval is the fallback polling period per queue (default: 2s).
+	// PollInterval is the fallback polling period per queue when LISTEN is disconnected (default: 2s).
 	PollInterval time.Duration
+	// HealthyPollInterval is the idle fallback polling period per queue when PG LISTEN is healthy
+	// (default: 60s when PollInterval is unset, preserving millisecond NOTIFY wakeup while slashing
+	// idle DB polling by 30x).
+	HealthyPollInterval time.Duration
 	// LeaseDuration is how long a claimed job lease remains valid (default: 60s).
 	LeaseDuration time.Duration
 	// HeartbeatInterval refreshes active leases while handlers run (default: LeaseDuration/3).
@@ -85,10 +90,11 @@ type handlerKey struct {
 type WorkerPool struct {
 	pool              *pgxpool.Pool
 	directPool        *pgxpool.Pool
-	workerID          string
-	channel           string
-	pollInterval      time.Duration
-	leaseDuration     time.Duration
+	workerID            string
+	channel             string
+	pollInterval        time.Duration
+	healthyPollInterval time.Duration
+	leaseDuration       time.Duration
 	heartbeatInterval time.Duration
 	reaperInterval    time.Duration
 	shutdownTimeout   time.Duration
@@ -153,6 +159,14 @@ func NewWorkerPool(cfg WorkerPoolConfig) (*WorkerPool, error) {
 	if pollInterval <= 0 {
 		pollInterval = DefaultPollInterval
 	}
+	healthyPollInterval := cfg.HealthyPollInterval
+	if healthyPollInterval <= 0 {
+		if cfg.PollInterval <= 0 {
+			healthyPollInterval = DefaultHealthyPollInterval
+		} else {
+			healthyPollInterval = cfg.PollInterval
+		}
+	}
 	leaseDuration := cfg.LeaseDuration
 	if leaseDuration <= 0 {
 		leaseDuration = DefaultLeaseDuration
@@ -188,10 +202,11 @@ func NewWorkerPool(cfg WorkerPoolConfig) (*WorkerPool, error) {
 	return &WorkerPool{
 		pool:              cfg.Pool,
 		directPool:        directPool,
-		workerID:          workerID,
-		channel:           ch,
-		pollInterval:      pollInterval,
-		leaseDuration:     leaseDuration,
+		workerID:            workerID,
+		channel:             ch,
+		pollInterval:        pollInterval,
+		healthyPollInterval: healthyPollInterval,
+		leaseDuration:       leaseDuration,
 		heartbeatInterval: heartbeatInterval,
 		reaperInterval:    reaperInterval,
 		shutdownTimeout:   shutdownTimeout,
@@ -227,6 +242,19 @@ func (w *WorkerPool) Connected() bool {
 		return false
 	}
 	return w.connected.Load()
+}
+
+// EffectivePollInterval returns the active fallback polling interval:
+// healthyPollInterval (default 60s) when PG LISTEN is connected and healthy,
+// falling back immediately to pollInterval (default 2s) when LISTEN is disconnected.
+func (w *WorkerPool) EffectivePollInterval() time.Duration {
+	if w == nil {
+		return DefaultPollInterval
+	}
+	if w.connected.Load() {
+		return w.healthyPollInterval
+	}
+	return w.pollInterval
 }
 
 // Register binds handler to (queue, kind). Use kind="*" or "" for a queue-wide catch-all handler.
@@ -538,7 +566,11 @@ func (w *WorkerPool) runListenLoop(ctx context.Context) {
 		}
 
 		connectedOnce, err := w.listenOnce(ctx)
-		w.connected.Store(false)
+		wasConnected := w.connected.Swap(false)
+		if wasConnected {
+			// Immediately wake queue dispatchers so any 60s healthy timer switches back to 2s fallback.
+			w.signalAllQueues()
+		}
 		if ctx.Err() != nil {
 			return
 		}
@@ -623,8 +655,38 @@ func (w *WorkerPool) runReaperLoop(ctx context.Context) {
 
 func (w *WorkerPool) runQueueDispatcher(ctx context.Context, queue string, maxWorkers int, wakeCh <-chan struct{}) {
 	sem := make(chan struct{}, maxWorkers)
-	ticker := time.NewTicker(w.pollInterval)
-	defer ticker.Stop()
+	timer := time.NewTimer(w.EffectivePollInterval())
+	if !timer.Stop() {
+		select {
+		case <-timer.C:
+		default:
+		}
+	}
+	defer timer.Stop()
+
+	sleepUntilWakeOrPoll := func() bool {
+		timer.Reset(w.EffectivePollInterval())
+		select {
+		case <-ctx.Done():
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			return false
+		case <-wakeCh:
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			return true
+		case <-timer.C:
+			return true
+		}
+	}
 
 	// Immediate initial check on startup so pre-existing pending jobs don't wait for pollInterval.
 	for {
@@ -652,23 +714,17 @@ func (w *WorkerPool) runQueueDispatcher(ctx context.Context, queue string, maxWo
 				"queue", queue,
 				"error", err,
 			)
-			select {
-			case <-ctx.Done():
+			if !sleepUntilWakeOrPoll() {
 				return
-			case <-ticker.C:
-			case <-wakeCh:
 			}
 			continue
 		}
 
 		if job == nil {
-			// No ready job right now; release slot and sleep until NOTIFY or fallback poll.
+			// No ready job right now; release slot and sleep until NOTIFY or adaptive fallback poll.
 			<-sem
-			select {
-			case <-ctx.Done():
+			if !sleepUntilWakeOrPoll() {
 				return
-			case <-wakeCh:
-			case <-ticker.C:
 			}
 			continue
 		}
@@ -873,6 +929,17 @@ WHERE id = $1
   AND leased_by = $2`
 
 	_, err := w.pool.Exec(ctx, retrySQL, job.ID, w.workerID, errMsg, delayMS)
+	if err == nil && delay < w.healthyPollInterval {
+		q := job.Queue
+		time.AfterFunc(delay+25*time.Millisecond, func() {
+			w.mu.RLock()
+			stopped := w.stopped
+			w.mu.RUnlock()
+			if !stopped {
+				w.signalQueue(q)
+			}
+		})
+	}
 	return err
 }
 

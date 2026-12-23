@@ -61,6 +61,8 @@ const (
 )
 
 // SlotType identifies one of the 8 orthogonal FDBase extension contribution points.
+//
+// Deprecated: Use capability tokens (ManifestV2.Provides / Requires) in v2.
 type SlotType string
 
 const (
@@ -96,6 +98,9 @@ const (
 )
 
 // Manifest models fdbase-extension.json (schemaVersion: "fdbase.ext/v1").
+//
+// Deprecated: Use ManifestV2 (schemaVersion: "fdbase.ext/v2") for new plugins.
+// Retained for v1 manifest parsing and conformance backward compatibility.
 type Manifest struct {
 	SchemaVersion string            `json:"schemaVersion"`
 	ID            string            `json:"id"`

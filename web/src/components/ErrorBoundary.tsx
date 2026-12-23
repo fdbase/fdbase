@@ -1,7 +1,7 @@
 import { RotateCcw } from "lucide-react";
 import { Component, type ErrorInfo, type ReactNode } from "react";
 
-import { TONE_ICON_STROKE } from "@/components/ui/icons";
+import { TONE_ICON_STROKE } from "@/components/ui/icon-constants";
 import { ToneStatusView } from "@/components/ui/status-view";
 import type { ToneLocale } from "@/lib/tone-format";
 

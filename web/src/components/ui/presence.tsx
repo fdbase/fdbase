@@ -1,7 +1,7 @@
 "use client";
 /* @tone-ui-primitive */
 
-import { AnimatePresence, motion, type Transition } from "motion/react";
+import { AnimatePresence, m, type Transition } from "motion/react";
 import * as React from "react";
 import { toneCn } from "@/lib/tone-cn";
 import {
@@ -439,7 +439,7 @@ export function TonePresence({
   return (
     <AnimatePresence mode="wait" initial={false}>
       {show && (
-        <motion.div
+        <m.div
           key={triggerKey ?? "tone-presence"}
           initial={mode === "instant" ? false : states.initial}
           animate={states.animate}
@@ -448,7 +448,7 @@ export function TonePresence({
           className={className}
         >
           {children}
-        </motion.div>
+        </m.div>
       )}
     </AnimatePresence>
   );
@@ -470,7 +470,7 @@ export function ToneSceneReveal({
   const ref = React.useRef<HTMLDivElement | null>(null);
 
   return (
-    <motion.div
+    <m.div
       ref={ref}
       initial={mode === "instant" ? false : reduced ? { opacity: 0 } : { opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
@@ -487,7 +487,7 @@ export function ToneSceneReveal({
       className={className}
     >
       {children}
-    </motion.div>
+    </m.div>
   );
 }
 
@@ -527,7 +527,7 @@ export function ToneRevealItem({
 
   if (viewportTrigger) {
     return (
-      <motion.div
+      <m.div
         initial={initialState}
         whileInView={visibleState}
         viewport={{ once: true, amount: 0.16 }}
@@ -535,19 +535,19 @@ export function ToneRevealItem({
         className={className}
       >
         {children}
-      </motion.div>
+      </m.div>
     );
   }
 
   return (
-    <motion.div
+    <m.div
       initial={initialState}
       animate={visibleState}
       transition={transition}
       className={className}
     >
       {children}
-    </motion.div>
+    </m.div>
   );
 }
 
@@ -567,7 +567,7 @@ export function ToneAnimatedBar({
   const mode = useToneMotionMode();
   const reduced = mode !== "normal";
   return (
-    <motion.div
+    <m.div
       initial={
         mode === "instant"
           ? false
@@ -596,7 +596,7 @@ export function ToneTextMorph({ text, className = "" }: { text: string; classNam
   return (
     <span className={toneCn("relative inline-flex items-center overflow-hidden", className)}>
       <AnimatePresence mode="popLayout" initial={false}>
-        <motion.span
+        <m.span
           key={text}
           initial={mode === "instant" ? false : reduced ? { opacity: 0 } : { opacity: 0, y: 6 }}
           animate={{ opacity: 1, y: 0 }}
@@ -613,7 +613,7 @@ export function ToneTextMorph({ text, className = "" }: { text: string; classNam
           className="inline-block whitespace-nowrap"
         >
           {text}
-        </motion.span>
+        </m.span>
       </AnimatePresence>
     </span>
   );

@@ -561,6 +561,76 @@ func (s *Service) ListComments(ctx context.Context, spaceID, targetURI string) (
 	})
 }
 
+// SearchComments searches comments across allowed spaceIDs with a strict SQL LIMIT and
+// server-side filtering, avoiding unbounded per-space scans during federated search.
+func (s *Service) SearchComments(ctx context.Context, spaceIDs []string, query string, limit int) ([]Comment, error) {
+	if s == nil || s.pool == nil || len(spaceIDs) == 0 {
+		return []Comment{}, nil
+	}
+	validSpaces := make([]string, 0, len(spaceIDs))
+	for _, sid := range spaceIDs {
+		if norm, err := validateUUID("space_id", sid, true); err == nil {
+			validSpaces = append(validSpaces, norm)
+		}
+	}
+	if len(validSpaces) == 0 {
+		return []Comment{}, nil
+	}
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 100 {
+		limit = 100
+	}
+
+	args := []any{validSpaces}
+	conds := []string{"c.space_id = ANY($1::uuid[])"}
+	if q := strings.TrimSpace(query); q != "" {
+		args = append(args, "%"+q+"%")
+		idx := len(args)
+		conds = append(conds, fmt.Sprintf(
+			"(c.body ILIKE $%d OR c.target_uri ILIKE $%d OR COALESCE(u.display_name, '') ILIKE $%d OR COALESCE(u.username, '') ILIKE $%d)",
+			idx, idx, idx, idx,
+		))
+	}
+	args = append(args, limit)
+	limitIdx := len(args)
+
+	sqlStr := fmt.Sprintf(`
+		SELECT c.id::text, c.org_id::text, c.space_id::text, COALESCE(sp.slug, ''),
+		       c.target_uri, COALESCE(c.parent_id::text, ''), c.anchor_json,
+		       c.author_id::text,
+		       COALESCE(NULLIF(u.display_name, ''), u.username, ''),
+		       COALESCE(u.username, ''),
+		       c.body, c.mentions::text[], c.resolved_at, c.created_at, c.updated_at
+		FROM comments c
+		LEFT JOIN spaces sp ON sp.id = c.space_id
+		LEFT JOIN users u ON u.id = c.author_id
+		WHERE %s
+		ORDER BY c.created_at DESC, c.id DESC
+		LIMIT $%d
+	`, strings.Join(conds, " AND "), limitIdx)
+
+	rows, err := s.pool.Query(ctx, sqlStr, args...)
+	if err != nil {
+		return nil, fmt.Errorf("collab: search comments: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]Comment, 0, limit)
+	for rows.Next() {
+		c, err := scanComment(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("collab: iterate searched comments: %w", err)
+	}
+	return out, nil
+}
+
 // ListCommentsFiltered lists comments for a space with optional targetURI and resolved status filters.
 // Always returns a non-nil slice ([]).
 func (s *Service) ListCommentsFiltered(ctx context.Context, filter ListCommentsFilter) ([]Comment, error) {

@@ -2,7 +2,7 @@
 /* @tone-ui-primitive */
 
 import { Progress as BaseProgress } from "@base-ui/react/progress";
-import { motion } from "motion/react";
+import { m as motion } from "motion/react";
 import * as React from "react";
 import { toneCn } from "@/lib/tone-cn";
 import { isToneZhLocale, resolveToneLocaleDirection, type ToneLocale } from "@/lib/tone-format";

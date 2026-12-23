@@ -788,15 +788,54 @@ func (s *PGStore) AppendMessage(ctx context.Context, in AppendMessageInput) (Mes
 
 	// Dual-track CJK 2-gram + English/identifier FTS tokenization.
 	ftsParts := db.SplitSearchQuery(in.ContentMD)
+	extMsgID := strings.TrimSpace(in.ExternalMessageID)
 
+	// Fast path (no external_message_id dedupe): execute atomic seq bump + message insert in a
+	// single CTE SQL round-trip (1 RTT instead of 5-RTT BEGIN/SELECT/UPDATE/INSERT/COMMIT).
+	if extMsgID == "" {
+		msg, err := scanMessage(s.pool.QueryRow(ctx, appendMessageCTESQL(),
+			convID,
+			nullableString(extMsgID),
+			nullableString(in.ExternalParentID),
+			direction,
+			sentAt,
+			nullableString(in.SenderParticipantID),
+			senderType,
+			msgKind,
+			in.ContentMD,
+			contentJSON,
+			mentions,
+			string(refs),
+			string(citations),
+			string(reactions),
+			string(toolMeta),
+			nullableString(in.RunID),
+			status,
+			string(tokenUsage),
+			nullableString(in.Error),
+			in.Pinned,
+			in.ParentMessageID,
+			ftsParts.SimpleTerms,
+			ftsParts.EnglishTerms,
+			completedAt,
+		))
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return Message{}, ErrNotFound
+			}
+			return Message{}, mapPGError(err)
+		}
+		return msg, nil
+	}
+
+	// Idempotent external channel message path: serialize on conversations row to deduplicate
+	// external_message_id without wasting sequence numbers, then run the single CTE insert.
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return Message{}, fmt.Errorf("begin append message tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	// Row-level lock on conversations serializes seq allocation and external_message_id dedupe
-	// for the same conversation without wasting sequence numbers.
 	var currentSeq int64
 	if err := tx.QueryRow(ctx, `
 		SELECT last_seq FROM conversations WHERE id = $1::uuid FOR UPDATE
@@ -807,58 +846,25 @@ func (s *PGStore) AppendMessage(ctx context.Context, in AppendMessageInput) (Mes
 		return Message{}, mapPGError(err)
 	}
 
-	extMsgID := strings.TrimSpace(in.ExternalMessageID)
-	if extMsgID != "" {
-		existing, err := scanMessage(tx.QueryRow(ctx, `
-			SELECT `+messageSelectColumns+`
-			FROM conversation_messages
-			WHERE conversation_id = $1::uuid AND external_message_id = $2
-			LIMIT 1
-		`, convID, extMsgID))
-		if err == nil {
-			existing.Deduplicated = true
-			if err := tx.Commit(ctx); err != nil {
-				return Message{}, err
-			}
-			return existing, nil
+	existing, err := scanMessage(tx.QueryRow(ctx, `
+		SELECT `+messageSelectColumns+`
+		FROM conversation_messages
+		WHERE conversation_id = $1::uuid AND external_message_id = $2
+		LIMIT 1
+	`, convID, extMsgID))
+	if err == nil {
+		existing.Deduplicated = true
+		if err := tx.Commit(ctx); err != nil {
+			return Message{}, err
 		}
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return Message{}, mapPGError(err)
-		}
+		return existing, nil
 	}
-
-	var nextSeq int64
-	if err := tx.QueryRow(ctx, `
-		UPDATE conversations
-		SET last_seq = last_seq + 1,
-		    last_message_at = now(),
-		    updated_at = now()
-		WHERE id = $1::uuid
-		RETURNING last_seq
-	`, convID).Scan(&nextSeq); err != nil {
+	if !errors.Is(err, pgx.ErrNoRows) {
 		return Message{}, mapPGError(err)
 	}
 
-	msg, err := scanMessage(tx.QueryRow(ctx, `
-		INSERT INTO conversation_messages (
-			conversation_id, seq, external_message_id, external_parent_id,
-			direction, sent_at, sender_participant_id, sender_type, message_kind,
-			content_md, content_json, mentions, refs, citations, reactions,
-			tool_meta, run_id, status, token_usage, error, pinned,
-			parent_message_id, search_tokens, completed_at
-		)
-		VALUES (
-			$1::uuid, $2, $3, $4,
-			$5, $6, $7::uuid, $8, $9,
-			$10, $11::jsonb, $12::uuid[], $13::jsonb, $14::jsonb, $15::jsonb,
-			$16::jsonb, $17::uuid, $18, $19::jsonb, $20, $21,
-			$22,
-			to_tsvector('simple', $23) || to_tsvector('english', $24),
-			$25
-		)
-		RETURNING `+messageSelectColumns,
+	msg, err := scanMessage(tx.QueryRow(ctx, appendMessageCTESQL(),
 		convID,
-		nextSeq,
 		nullableString(extMsgID),
 		nullableString(in.ExternalParentID),
 		direction,
@@ -884,6 +890,9 @@ func (s *PGStore) AppendMessage(ctx context.Context, in AppendMessageInput) (Mes
 		completedAt,
 	))
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Message{}, ErrNotFound
+		}
 		return Message{}, mapPGError(err)
 	}
 
@@ -893,7 +902,71 @@ func (s *PGStore) AppendMessage(ctx context.Context, in AppendMessageInput) (Mes
 	return msg, nil
 }
 
-// ListMessages fetches conversation messages ordered by seq ASC after afterSeq.
+func appendMessageCTESQL() string {
+	return `
+		WITH upd AS (
+			UPDATE conversations
+			SET last_seq = last_seq + 1,
+			    last_message_at = now(),
+			    updated_at = now()
+			WHERE id = $1::uuid
+			RETURNING last_seq
+		)
+		INSERT INTO conversation_messages (
+			conversation_id, seq, external_message_id, external_parent_id,
+			direction, sent_at, sender_participant_id, sender_type, message_kind,
+			content_md, content_json, mentions, refs, citations, reactions,
+			tool_meta, run_id, status, token_usage, error, pinned,
+			parent_message_id, search_tokens, completed_at
+		)
+		SELECT
+			$1::uuid, upd.last_seq, $2, $3,
+			$4, $5, $6::uuid, $7, $8,
+			$9, $10::jsonb, $11::uuid[], $12::jsonb, $13::jsonb, $14::jsonb,
+			$15::jsonb, $16::uuid, $17, $18::jsonb, $19, $20,
+			$21,
+			to_tsvector('simple', $22) || to_tsvector('english', $23),
+			$24
+		FROM upd
+		RETURNING ` + messageSelectColumns
+}
+
+func buildListMessagesSQL(afterSeq int64) string {
+	if afterSeq > 0 {
+		return `
+			SELECT ` + messageSelectColumns + `
+			FROM conversation_messages
+			WHERE conversation_id = $1::uuid
+			  AND seq > $2
+			  AND deleted_at IS NULL
+			ORDER BY seq ASC
+			LIMIT $3
+		`
+	}
+	return `
+		SELECT ` + messageSelectColumns + `
+		FROM (
+			SELECT ` + messageSelectColumns + `
+			FROM conversation_messages
+			WHERE conversation_id = $1::uuid
+			  AND deleted_at IS NULL
+			ORDER BY seq DESC
+			LIMIT $2
+		) recent
+		ORDER BY seq ASC
+	`
+}
+
+// ListRecentMessages fetches the latest limit non-deleted messages for convID in chronological (seq ASC) order.
+func (s *PGStore) ListRecentMessages(ctx context.Context, convID string, limit int) ([]Message, error) {
+	return s.ListMessages(ctx, convID, 0, limit)
+}
+
+// ListMessages fetches conversation messages ordered by seq ASC:
+//   - When afterSeq > 0: returns incremental forward messages with seq > afterSeq (ORDER BY seq ASC LIMIT limit).
+//   - When afterSeq <= 0: returns the latest limit messages (ORDER BY seq DESC LIMIT limit, re-ordered seq ASC)
+//     so long conversations (>80 messages) always receive the newest turns instead of truncating at the oldest.
+//
 // Always returns a non-nil slice (JSON `[]` when empty).
 func (s *PGStore) ListMessages(ctx context.Context, convID string, afterSeq int64, limit int) ([]Message, error) {
 	if _, err := uuid.Parse(strings.TrimSpace(convID)); err != nil {
@@ -905,15 +978,15 @@ func (s *PGStore) ListMessages(ctx context.Context, convID string, afterSeq int6
 		limit = 500
 	}
 
-	rows, err := s.pool.Query(ctx, `
-		SELECT `+messageSelectColumns+`
-		FROM conversation_messages
-		WHERE conversation_id = $1::uuid
-		  AND seq > $2
-		  AND deleted_at IS NULL
-		ORDER BY seq ASC
-		LIMIT $3
-	`, convID, afterSeq, limit)
+	var (
+		rows pgx.Rows
+		err  error
+	)
+	if afterSeq > 0 {
+		rows, err = s.pool.Query(ctx, buildListMessagesSQL(afterSeq), convID, afterSeq, limit)
+	} else {
+		rows, err = s.pool.Query(ctx, buildListMessagesSQL(0), convID, limit)
+	}
 	if err != nil {
 		return nil, mapPGError(err)
 	}

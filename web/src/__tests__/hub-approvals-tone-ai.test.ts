@@ -341,11 +341,12 @@ describe("Hub, AgentRooms, Approvals & MobileCaptureSheet Tone AI adoption", () 
     assert.match(hubSrc, /ToneChatThread/);
     assert.match(hubSrc, /TonePromptComposer/);
     assert.match(hubSrc, /ToneStreamMarkdown/);
-    assert.match(hubSrc, /useAiStream/);
+    assert.match(hubSrc, /HubStreamingTail/);
+    assert.match(hubSrc, /hubStreamingStore/);
     assert.match(hubSrc, /ToneReasoningPanel/);
     assert.match(hubSrc, /ToneSourcesBar/);
     assert.match(hubSrc, /ToneCitationChip/);
-    assert.match(hubSrc, /ToneTokenMeter/);
+    assert.match(hubSrc, /HubTokenMeterWithStream/);
     assert.match(hubSrc, /ToneContextTray/);
     assert.match(hubSrc, /ToneApprovalCard/);
     assert.match(hubSrc, /ToneThinkingShimmer/);

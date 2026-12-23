@@ -91,6 +91,23 @@ type ApprovalInboxSummaryOutput struct {
 	}
 }
 
+type ApprovalCountInput struct {
+	Status    string `query:"status" default:"pending"`
+	SpaceSlug string `query:"space_slug"`
+}
+
+type ApprovalCountOutput struct {
+	Body struct {
+		Count     int64 `json:"count"`
+		Pending   int64 `json:"pending"`
+		Approved  int64 `json:"approved"`
+		Rejected  int64 `json:"rejected"`
+		Expired   int64 `json:"expired"`
+		Cancelled int64 `json:"cancelled"`
+		Total     int64 `json:"total"`
+	}
+}
+
 type ApprovalOutput struct {
 	Body approvals.ApprovalRequest
 }
@@ -285,6 +302,57 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		out.Body.Total = total
 		out.Body.Counts = counts
 		out.Body.CanDecide = canDecide
+		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "count-approvals",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/approvals/count",
+		Summary:     "Lightweight approval count endpoint backed by SQL COUNT(*) without loading full approval payloads",
+		Tags:        []string{"Approvals"},
+	}, func(ctx context.Context, in *ApprovalCountInput) (*ApprovalCountOutput, error) {
+		out := &ApprovalCountOutput{}
+		if h.Approvals == nil {
+			return out, nil
+		}
+		if slug := strings.TrimSpace(in.SpaceSlug); slug != "" && h.Auth != nil && h.Store != nil {
+			sp, err := h.Store.GetSpaceBySlug(ctx, slug)
+			if err != nil {
+				return nil, httpx.MapErr(err)
+			}
+			if err := httpx.CheckSpacePermission(ctx, h.Auth, sp.ID, auth.PermRead); err != nil {
+				return nil, err
+			}
+		}
+		_, _, counts, err := h.Approvals.ListWithMeta(ctx, approvals.ListFilter{
+			OrgID:     httpx.CurrentOrgID(ctx),
+			SpaceSlug: strings.TrimSpace(in.SpaceSlug),
+			Limit:     1,
+		})
+		if err != nil {
+			return nil, httpx.MapErr(err)
+		}
+		out.Body.Pending = counts.Pending
+		out.Body.Approved = counts.Approved
+		out.Body.Rejected = counts.Rejected
+		out.Body.Expired = counts.Expired
+		out.Body.Cancelled = counts.Cancelled
+		out.Body.Total = counts.Total
+		switch strings.ToLower(strings.TrimSpace(in.Status)) {
+		case approvals.StatusApproved:
+			out.Body.Count = counts.Approved
+		case approvals.StatusRejected:
+			out.Body.Count = counts.Rejected
+		case approvals.StatusExpired:
+			out.Body.Count = counts.Expired
+		case approvals.StatusCancelled:
+			out.Body.Count = counts.Cancelled
+		case "", approvals.StatusPending:
+			out.Body.Count = counts.Pending
+		default:
+			out.Body.Count = counts.Total
+		}
 		return out, nil
 	})
 

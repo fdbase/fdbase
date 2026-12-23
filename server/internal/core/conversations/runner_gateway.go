@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
@@ -386,9 +387,89 @@ func (r *GatewayRunner) Run(ctx context.Context, req RunRequest, emit func(RunEv
 			ToolCalls:        resp.ToolCalls,
 		})
 
-		// Execute each structured tool call sequentially with policy enforcement, HITL gate,
-		// and per-tool timeout, emitting live RunEvents.
+		// Execute structured tool calls: contiguous runs of 2+ read-only (non-mutating, non-HITL)
+		// tool calls execute concurrently while preserving exact original tool_call_id result ordering.
+		type preparedCall struct {
+			idx     int
+			tc      gateway.ChatToolCall
+			callID  string
+			argsRaw json.RawMessage
+			canPar  bool
+		}
+		preparedCalls := make([]preparedCall, len(resp.ToolCalls))
 		for idx, tc := range resp.ToolCalls {
+			callID := strings.TrimSpace(tc.ID)
+			if callID == "" {
+				callID = fmt.Sprintf("call_%d_%d", turn+1, idx+1)
+			}
+			argsRaw := normalizeJSONArgs(tc.Function.Arguments)
+			_, allowed := allowedToolSet[tc.Function.Name]
+			needsHITL := requiresHITLApproval(approvalMode, tc.Function.Name) && hitlApprover != nil
+			canPar := len(resp.ToolCalls) > 1 && allowed && !needsHITL && isParallelReadOnlyTool(tc.Function.Name)
+			preparedCalls[idx] = preparedCall{
+				idx:     idx,
+				tc:      tc,
+				callID:  callID,
+				argsRaw: argsRaw,
+				canPar:  canPar,
+			}
+		}
+
+		recordToolOutcome := func(pc preparedCall, tRes ToolResult, tErr error, elapsed int64) {
+			isErr := tErr != nil || tRes.IsError
+			toolOutput := tRes.Content
+			if tErr != nil {
+				if errors.Is(tErr, context.DeadlineExceeded) {
+					toolOutput = fmt.Sprintf("Tool timeout (%s exceeded %s): please narrow parameters or try another approach.", pc.tc.Function.Name, r.cfg.ToolTimeout)
+				} else {
+					toolOutput = fmt.Sprintf("Tool error (%s): %v", pc.tc.Function.Name, tErr)
+				}
+			}
+			if toolOutput == "" {
+				if len(tRes.Data) > 0 {
+					toolOutput = string(tRes.Data)
+				} else {
+					toolOutput = "{}"
+				}
+			}
+			citations = append(citations, tRes.Citations...)
+
+			status := "ok"
+			if isErr {
+				status = "error"
+			}
+			tracked := gatewayTrackedToolCall{
+				ToolCallID: pc.callID,
+				ToolName:   pc.tc.Function.Name,
+				Args:       pc.argsRaw,
+				Status:     status,
+				IsError:    isErr,
+				DurationMs: elapsed,
+				Summary:    truncateRunes(singleLine(toolOutput), 180),
+			}
+			trackedTools = append(trackedTools, tracked)
+
+			emit(RunEvent{
+				Type:       RunEventToolEnd,
+				ToolCallID: pc.callID,
+				ToolName:   pc.tc.Function.Name,
+				Payload: FormatJSON(map[string]any{
+					"status":      status,
+					"is_error":    isErr,
+					"duration_ms": elapsed,
+					"summary":     tracked.Summary,
+				}),
+			})
+
+			messages = append(messages, gateway.ChatMessage{
+				Role:       "tool",
+				ToolCallID: pc.callID,
+				Name:       pc.tc.Function.Name,
+				Content:    truncateBytes(toolOutput, maxToolResultBytes),
+			})
+		}
+
+		for i := 0; i < len(preparedCalls); {
 			if err := ctx.Err(); err != nil {
 				return RunResult{
 					ContentMD:       finalText.String(),
@@ -396,11 +477,91 @@ func (r *GatewayRunner) Run(ctx context.Context, req RunRequest, emit func(RunEv
 					ContextManifest: manifestRaw,
 				}, err
 			}
-			callID := strings.TrimSpace(tc.ID)
-			if callID == "" {
-				callID = fmt.Sprintf("call_%d_%d", turn+1, idx+1)
+
+			// Detect contiguous batch of >= 2 parallel-safe read-only tool calls.
+			if preparedCalls[i].canPar {
+				end := i + 1
+				for end < len(preparedCalls) && preparedCalls[end].canPar {
+					end++
+				}
+				if end-i >= 2 {
+					batch := preparedCalls[i:end]
+					for _, pc := range batch {
+						emit(RunEvent{
+							Type:       RunEventToolStart,
+							ToolCallID: pc.callID,
+							ToolName:   pc.tc.Function.Name,
+							Payload:    pc.argsRaw,
+						})
+					}
+
+					type parOutcome struct {
+						res     ToolResult
+						err     error
+						elapsed int64
+					}
+					outcomes := make([]parOutcome, len(batch))
+					const maxParallelTools = 8
+					sem := make(chan struct{}, maxParallelTools)
+					var wg sync.WaitGroup
+
+					for bIdx, pc := range batch {
+						wg.Add(1)
+						go func(slot int, call preparedCall) {
+							defer wg.Done()
+							select {
+							case sem <- struct{}{}:
+								defer func() { <-sem }()
+							case <-ctx.Done():
+								outcomes[slot] = parOutcome{err: ctx.Err()}
+								return
+							}
+							startTool := time.Now()
+							toolCtx, toolCancel := context.WithTimeout(ctx, r.cfg.ToolTimeout)
+							tRes, tErr := r.safeExecuteTool(toolCtx, ToolInvocation{
+								OrgID:          req.OrgID,
+								SpaceID:        req.SpaceID,
+								SpaceSlug:      req.Conversation.SpaceSlug,
+								ProjectID:      req.Conversation.ProjectID,
+								ConversationID: req.Conversation.ID,
+								UserID:         req.Actor.UserID,
+								UserRole:       req.Actor.Role,
+								RunID:          req.Run.ID,
+								ToolCallID:     call.callID,
+								ToolName:       call.tc.Function.Name,
+								Arguments:      call.argsRaw,
+							})
+							toolCancel()
+							outcomes[slot] = parOutcome{
+								res:     tRes,
+								err:     tErr,
+								elapsed: time.Since(startTool).Milliseconds(),
+							}
+						}(bIdx, pc)
+					}
+					wg.Wait()
+
+					if err := ctx.Err(); err != nil {
+						return RunResult{
+							ContentMD:       finalText.String(),
+							SessionDir:      sessionDir,
+							ContextManifest: manifestRaw,
+						}, err
+					}
+					// Replay outcomes strictly in original tool_call_id order.
+					for bIdx, pc := range batch {
+						recordToolOutcome(pc, outcomes[bIdx].res, outcomes[bIdx].err, outcomes[bIdx].elapsed)
+					}
+					i = end
+					continue
+				}
 			}
-			argsRaw := normalizeJSONArgs(tc.Function.Arguments)
+
+			// Sequential execution for single tool calls, mutating tools, blocked tools, or HITL gates.
+			pc := preparedCalls[i]
+			tc := pc.tc
+			callID := pc.callID
+			argsRaw := pc.argsRaw
 
 			emit(RunEvent{
 				Type:       RunEventToolStart,
@@ -490,58 +651,8 @@ func (r *GatewayRunner) Run(ctx context.Context, req RunRequest, emit func(RunEv
 				toolCancel()
 			}
 			elapsed := time.Since(startTool).Milliseconds()
-
-			isErr := tErr != nil || tRes.IsError
-			toolOutput := tRes.Content
-			if tErr != nil {
-				if errors.Is(tErr, context.DeadlineExceeded) {
-					toolOutput = fmt.Sprintf("Tool timeout (%s exceeded %s): please narrow parameters or try another approach.", tc.Function.Name, r.cfg.ToolTimeout)
-				} else {
-					toolOutput = fmt.Sprintf("Tool error (%s): %v", tc.Function.Name, tErr)
-				}
-			}
-			if toolOutput == "" {
-				if len(tRes.Data) > 0 {
-					toolOutput = string(tRes.Data)
-				} else {
-					toolOutput = "{}"
-				}
-			}
-			citations = append(citations, tRes.Citations...)
-
-			status := "ok"
-			if isErr {
-				status = "error"
-			}
-			tracked := gatewayTrackedToolCall{
-				ToolCallID: callID,
-				ToolName:   tc.Function.Name,
-				Args:       argsRaw,
-				Status:     status,
-				IsError:    isErr,
-				DurationMs: elapsed,
-				Summary:    truncateRunes(singleLine(toolOutput), 180),
-			}
-			trackedTools = append(trackedTools, tracked)
-
-			emit(RunEvent{
-				Type:       RunEventToolEnd,
-				ToolCallID: callID,
-				ToolName:   tc.Function.Name,
-				Payload: FormatJSON(map[string]any{
-					"status":      status,
-					"is_error":    isErr,
-					"duration_ms": elapsed,
-					"summary":     tracked.Summary,
-				}),
-			})
-
-			messages = append(messages, gateway.ChatMessage{
-				Role:       "tool",
-				ToolCallID: callID,
-				Name:       tc.Function.Name,
-				Content:    truncateBytes(toolOutput, maxToolResultBytes),
-			})
+			recordToolOutcome(pc, tRes, tErr, elapsed)
+			i++
 		}
 
 		// Add a newline separator before the next assistant turn streams text.
@@ -1061,6 +1172,32 @@ func isSideEffectTool(toolName string) bool {
 		return true
 	}
 	return false
+}
+
+// isParallelReadOnlyTool reports whether toolName is safe to execute concurrently with
+// other read-only tools within the same LLM turn (no side effects, no state mutation).
+func isParallelReadOnlyTool(toolName string) bool {
+	lower := strings.ToLower(strings.TrimSpace(toolName))
+	if lower == "" || lower == "approval_request" || isSideEffectTool(lower) {
+		return false
+	}
+	mutatingTokens := []string{
+		"create", "update", "delete", "remove", "upsert", "write", "edit",
+		"patch", "put", "post", "send", "publish", "commit", "propose",
+		"move", "rename", "exec", "run", "trigger", "abort", "cancel",
+		"approve", "reject", "revoke", "upload", "import", "apply",
+		"stage", "undo", "rollback", "mkdir", "sync", "drop",
+	}
+	for _, seg := range strings.FieldsFunc(lower, func(r rune) bool {
+		return r == '_' || r == '-' || r == '.' || r == ':' || r == '/'
+	}) {
+		for _, tok := range mutatingTokens {
+			if seg == tok {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func requiresHITLApproval(approvalMode, toolName string) bool {

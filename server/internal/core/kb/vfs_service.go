@@ -93,6 +93,10 @@ type VFSService struct {
 	uploadsMu   sync.Mutex
 	uploadLocks map[string]*sync.Mutex
 	uploads     map[string]*UploadSession
+
+	cloudColsMu        sync.RWMutex
+	cloudColsCheckedAt time.Time
+	hasCloudCols       bool
 }
 
 // NewVFSService constructs a production Space VFS service rooted at cfg.DataDir.

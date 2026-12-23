@@ -3,7 +3,7 @@
 
 import { Accordion as BaseAccordion } from "@base-ui/react/accordion";
 import { ChevronDown, Minus, Plus } from "lucide-react";
-import { motion } from "motion/react";
+import { m as motion } from "motion/react";
 import * as React from "react";
 import { toneCn } from "@/lib/tone-cn";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";

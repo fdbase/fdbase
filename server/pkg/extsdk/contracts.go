@@ -19,6 +19,9 @@ type HealthStatus struct {
 
 // Extension is the universal lifecycle interface implemented by all Go extensions
 // (Tier B in-process modules and Tier C/D bridge adapters).
+//
+// Deprecated: Use Plugin and ManifestV2 (schemaVersion "fdbase.ext/v2") with the
+// Cordis runtime Scope/Token[T] container instead. Retained for v1 compatibility.
 type Extension interface {
 	Manifest() *Manifest
 	Init(ctx context.Context, cfg map[string]any) error
@@ -56,6 +59,9 @@ type StorageExtension interface {
 // --- Slot 2: source ---
 
 // SourceChunk is a single indexed fragment of a SourceDocument mapped to document_chunks.
+//
+// Deprecated: Upstream knowledge plugins in v2 expose native tools, SearchProvider,
+// and optional TextProjector instead of pre-chunking for document_chunks.
 type SourceChunk struct {
 	ChunkIndex  int            `json:"chunk_index"`
 	HeadingPath string         `json:"heading_path,omitempty"`
@@ -66,6 +72,8 @@ type SourceChunk struct {
 
 // SourceDocument is the canonical output contract for the "source" slot.
 // It maps directly to the polymorphic document_chunks table with zero schema migrations.
+//
+// Deprecated: Use ResourceResolver, SearchProvider, and TextProjector in v2.
 type SourceDocument struct {
 	SourceURI  string         `json:"source_uri"`
 	Provider   string         `json:"provider"`
@@ -93,6 +101,8 @@ type SourceSyncResult struct {
 }
 
 // SourceExtension is implemented by extensions contributing to the "source" slot.
+//
+// Deprecated: Use Plugin with ResourceResolver, SearchProvider, and TextProjector capabilities.
 type SourceExtension interface {
 	Extension
 	Sync(ctx context.Context, req SourceSyncRequest) (*SourceSyncResult, error)
@@ -256,6 +266,8 @@ type ToolCallResult struct {
 }
 
 // ToolExtension is implemented by extensions contributing to the "tool" slot.
+//
+// Deprecated: Use ToolProvider and Scope.RegisterTool in v2.
 type ToolExtension interface {
 	Extension
 	Tools() []ToolDefinition

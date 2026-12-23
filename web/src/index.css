@@ -379,6 +379,43 @@
     animation: tone-view-enter-in 200ms var(--tone-ease-out) backwards;
   }
 
+  @keyframes tone-chat-msg-enter {
+    from {
+      opacity: 0;
+      transform: translate3d(0, 6px, 0);
+    }
+    to {
+      opacity: 1;
+      transform: translate3d(0, 0, 0);
+    }
+  }
+
+  @keyframes tone-chat-pill-enter {
+    from {
+      opacity: 0;
+      transform: translate3d(0, 8px, 0) scale(0.96);
+    }
+    to {
+      opacity: 1;
+      transform: translate3d(0, 0, 0) scale(1);
+    }
+  }
+
+  .tone-chat-msg-enter {
+    animation: tone-chat-msg-enter var(--tone-dur-surface, 220ms)
+      var(--tone-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
+  }
+
+  .tone-chat-pill-enter {
+    animation: tone-chat-pill-enter var(--tone-dur-control, 160ms)
+      var(--tone-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
+  }
+
+  .tone-chat-msg-item {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 120px;
+  }
+
   @media (prefers-reduced-motion: reduce) {
     :where(.tone-app button, .tone-app a, .tone-app input, .tone-app select, .tone-app textarea) {
       transition-duration: 0ms;
@@ -401,7 +438,9 @@
     .tone-svg-draw,
     .tone-pulse-calm,
     .tone-wave-bar,
-    .tone-view-enter {
+    .tone-view-enter,
+    .tone-chat-msg-enter,
+    .tone-chat-pill-enter {
       animation: none;
       transform: none;
     }

@@ -2,7 +2,7 @@
 /* @tone-ui-primitive */
 
 import { Toggle as BaseToggle } from "@base-ui/react/toggle";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, m as motion } from "motion/react";
 import * as React from "react";
 import { toneCn } from "@/lib/tone-cn";
 import { triggerToneSound } from "@/lib/tone-format";

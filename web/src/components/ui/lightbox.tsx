@@ -12,7 +12,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { animate, AnimatePresence, motion, useMotionValue, useTransform } from "motion/react";
+import { animate, AnimatePresence, m as motion, useMotionValue, useTransform } from "motion/react";
 import * as React from "react";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneSpinner } from "@/components/ui/spinner";

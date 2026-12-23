@@ -352,6 +352,88 @@ func (s *Service) ListMeetings(ctx context.Context, spaceID string, limit, offse
 	return s.ListMeetingsFiltered(ctx, spaceID, ListMeetingsFilter{Limit: limit, Offset: offset})
 }
 
+// MeetingSearchHit is a lightweight projection returned by SearchMeetingsCompact to avoid
+// transferring multi-megabyte raw transcripts and diarization segments during global search.
+type MeetingSearchHit struct {
+	ID          string
+	SpaceID     string
+	SpaceSlug   string
+	Title       string
+	Source      string
+	DurationSec int
+	Snippet     string
+	UpdatedAt   time.Time
+}
+
+// SearchMeetingsCompact searches meetings across allowed spaceIDs using bounded SQL filtering
+// and a truncated snippet projection (never transferring full transcript_md/segments_json blobs).
+func (s *Service) SearchMeetingsCompact(ctx context.Context, spaceIDs []string, query string, limit int) ([]MeetingSearchHit, error) {
+	if s == nil || s.pool == nil || len(spaceIDs) == 0 {
+		return []MeetingSearchHit{}, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	validSpaces := make([]string, 0, len(spaceIDs))
+	for _, sid := range spaceIDs {
+		sid = strings.TrimSpace(sid)
+		if _, err := uuid.Parse(sid); err == nil {
+			validSpaces = append(validSpaces, sid)
+		}
+	}
+	if len(validSpaces) == 0 {
+		return []MeetingSearchHit{}, nil
+	}
+	if limit <= 0 {
+		limit = 12
+	}
+	if limit > 50 {
+		limit = 50
+	}
+
+	b := db.NewBuilder()
+	b.WriteString(`SELECT m.id::text, m.space_id::text, sp.slug, m.title, m.source, m.duration_sec,
+		LEFT(COALESCE(NULLIF(m.enhanced_md, ''), NULLIF(m.user_notes_md, ''), m.transcript_md, ''), 400),
+		m.updated_at
+		FROM meetings m
+		JOIN spaces sp ON sp.id = m.space_id
+		WHERE m.space_id = ANY(`)
+	b.WriteArg(validSpaces)
+	b.WriteString(`::uuid[])`)
+
+	if q := strings.TrimSpace(query); q != "" {
+		like := "%" + q + "%"
+		b.WriteString(` AND (m.title ILIKE `)
+		b.WriteArg(like)
+		b.WriteString(` OR m.enhanced_md ILIKE `)
+		b.WriteArg(like)
+		b.WriteString(` OR m.user_notes_md ILIKE `)
+		b.WriteArg(like)
+		b.WriteString(` OR LEFT(m.transcript_md, 16384) ILIKE `)
+		b.WriteArg(like)
+		b.WriteString(`)`)
+	}
+	b.WriteString(` ORDER BY m.updated_at DESC, m.id DESC LIMIT `)
+	b.WriteArg(limit)
+
+	sqlStr, args := b.Build()
+	rows, err := s.pool.Query(ctx, sqlStr, args...)
+	if err != nil {
+		return nil, fmt.Errorf("meetings: search compact: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]MeetingSearchHit, 0, limit)
+	for rows.Next() {
+		var h MeetingSearchHit
+		if err := rows.Scan(&h.ID, &h.SpaceID, &h.SpaceSlug, &h.Title, &h.Source, &h.DurationSec, &h.Snippet, &h.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("meetings: scan compact hit: %w", err)
+		}
+		out = append(out, h)
+	}
+	return out, rows.Err()
+}
+
 // ListMeetingsFiltered lists meetings in a space with optional search query, status, and speaker filters.
 func (s *Service) ListMeetingsFiltered(ctx context.Context, spaceID string, filter ListMeetingsFilter) ([]Meeting, error) {
 	if err := ctx.Err(); err != nil {

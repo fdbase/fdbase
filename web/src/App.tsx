@@ -31,31 +31,23 @@ import {
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { tinykeys } from "tinykeys";
 
-import { ApiError, api, isAbortError } from "@/api";
+import { shellApi } from "@/api/shell";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { ToneBottomTabBar, type ToneBottomTabItem } from "@/components/tone/bottom-tab-bar";
 import { ToneMobileHeader } from "@/components/tone/mobile-header";
-import { ToneAlert } from "@/components/ui/alert";
 import { ToneAvatar } from "@/components/ui/avatar";
 import { ToneBadge } from "@/components/ui/badge";
-import { ToneBanner } from "@/components/ui/banner";
 import { ToneButton } from "@/components/ui/button";
-import { ToneDialog } from "@/components/ui/dialog";
 import { ToneDropdownMenu, type ToneDropdownMenuItem } from "@/components/ui/dropdown-menu";
-import { ToneField } from "@/components/ui/field";
 import { ToneHoverHighlight, type ToneHoverHighlightItem } from "@/components/ui/hover-highlight";
-import { TONE_ICON_STROKE } from "@/components/ui/icons";
-import { ToneInput } from "@/components/ui/input";
+import { TONE_ICON_STROKE } from "@/components/ui/icon-constants";
 import { ToneKbd } from "@/components/ui/kbd";
 import { TonePageTransition } from "@/components/ui/page-transition";
 import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/segmented-control";
-import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneSeparator } from "@/components/ui/separator";
-import { ToneSheet } from "@/components/ui/sheet";
 import { ToneSidebarNav, type ToneSidebarNavGroup } from "@/components/ui/sidebar-nav";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { ToneSpinner } from "@/components/ui/spinner";
-import { ToneStatusView } from "@/components/ui/status-view";
 import { toneToast } from "@/components/ui/toaster";
 import { ToneTooltip } from "@/components/ui/tooltip";
 import { type AppLocale, normalizeAppLocale } from "@/lib/brand";
@@ -67,6 +59,7 @@ import {
   isFDBaseDesktop,
   needsMacTrafficLightInset,
 } from "@/lib/desktop-bridge";
+import { ApiError, isAbortError } from "@/lib/http";
 import { useI18n } from "@/lib/i18n";
 import {
   type FdbNavigateHandler,
@@ -76,7 +69,13 @@ import {
   parseHashRoute,
   serializeHashRoute,
 } from "@/lib/navigation";
-import { broadcastAuthRevoked, subscribeAuthRevoked } from "@/lib/sse-leader";
+import {
+  broadcastAuthRevoked,
+  openLeaderEventStream,
+  subscribeAuthRevoked,
+} from "@/lib/sse-leader";
+import { shellPluginRegistry, useShellCapabilities } from "@/shell/plugin-registry";
+import { ShellResourceDrawerHost } from "@/shell/ResourceDrawerHost";
 import {
   hasImmediateSecurityAlert,
   isImmediateSecurityAdvisory,
@@ -91,7 +90,6 @@ import type {
   AuthOrg,
   AuthUser,
   OrgMode,
-  SpaceKind,
   SpaceSummary,
   SystemInfo,
   SystemUpdateStatus,
@@ -146,6 +144,18 @@ const ForcePasswordChangeView = lazy(() =>
 );
 const ToneShortcutSheet = lazy(() =>
   import("@/components/tone/shortcut-sheet").then((m) => ({ default: m.ToneShortcutSheet })),
+);
+const CreateSpaceDialog = lazy(() =>
+  import("@/shell/CreateSpaceDialog").then((m) => ({ default: m.CreateSpaceDialog })),
+);
+const LazyToneSheet = lazy(() =>
+  import("@/components/ui/sheet").then((m) => ({ default: m.ToneSheet })),
+);
+const LazyToneStatusView = lazy(() =>
+  import("@/components/ui/status-view").then((m) => ({ default: m.ToneStatusView })),
+);
+const LazyToneBanner = lazy(() =>
+  import("@/components/ui/banner").then((m) => ({ default: m.ToneBanner })),
 );
 
 function isEditableEventTarget(target: EventTarget | null): boolean {
@@ -376,12 +386,6 @@ export function App() {
   }, []);
 
   const [createOpen, setCreateOpen] = useState(false);
-  const [creatingSpace, setCreatingSpace] = useState(false);
-  const [createError, setCreateError] = useState<string | null>(null);
-  const [newSlug, setNewSlug] = useState("");
-  const [newName, setNewName] = useState("");
-  const [newKind, setNewKind] = useState<SpaceKind>("department");
-  const [newDesc, setNewDesc] = useState("");
 
   // Sync route state -> URL hash
   const syncHash = useCallback((route: HashRoute, opts?: { replace?: boolean }) => {
@@ -541,28 +545,36 @@ export function App() {
     setColorMode(order[(idx + 1) % order.length]);
   }, [colorMode, setColorMode]);
 
+  const shellCapabilities = useShellCapabilities();
+  const bootstrapHydratedRef = useRef(false);
+  const manifestFetchedRef = useRef(false);
+
   const workspaceNavItems = useMemo(
     () =>
-      [
-        { key: "hub", label: t("nav.hub"), icon: Bot },
-        { key: "spaces", label: t("nav.vault"), icon: FolderKanban },
-        { key: "projects", label: t("nav.projects"), icon: Briefcase },
-        { key: "tables", label: t("nav.tables"), icon: Table2 },
-        { key: "meetings", label: t("nav.meetings"), icon: Mic },
-      ] as const,
-    [t],
+      (
+        [
+          { key: "hub", label: t("nav.hub"), icon: Bot },
+          { key: "spaces", label: t("nav.vault"), icon: FolderKanban },
+          { key: "projects", label: t("nav.projects"), icon: Briefcase },
+          { key: "tables", label: t("nav.tables"), icon: Table2 },
+          { key: "meetings", label: t("nav.meetings"), icon: Mic },
+        ] as const
+      ).filter((item) => shellCapabilities.isNavEnabled(item.key)),
+    [shellCapabilities, t],
   );
 
   const opsNavItems = useMemo(
     () =>
-      [
-        { key: "approvals", label: t("nav.approvals"), icon: CheckSquare },
-        { key: "workflows", label: t("nav.automations"), icon: Workflow },
-        { key: "dev_studio", label: t("nav.devStudio"), icon: Blocks },
-        { key: "dashboard", label: t("nav.dashboard"), icon: BarChart3 },
-        { key: "settings", label: t("nav.settings"), icon: Settings },
-      ] as const,
-    [t],
+      (
+        [
+          { key: "approvals", label: t("nav.approvals"), icon: CheckSquare },
+          { key: "workflows", label: t("nav.automations"), icon: Workflow },
+          { key: "dev_studio", label: t("nav.devStudio"), icon: Blocks },
+          { key: "dashboard", label: t("nav.dashboard"), icon: BarChart3 },
+          { key: "settings", label: t("nav.settings"), icon: Settings },
+        ] as const
+      ).filter((item) => shellCapabilities.isNavEnabled(item.key)),
+    [shellCapabilities, t],
   );
 
   const navItems = useMemo(
@@ -729,16 +741,6 @@ export function App() {
     [t],
   );
 
-  const spaceKindOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
-    () => [
-      { value: "department", label: t("space.kindOption.department") },
-      { value: "enterprise", label: t("space.kindOption.enterprise") },
-      { value: "project", label: t("space.kindOption.project") },
-      { value: "personal", label: t("space.kindOption.personal") },
-    ],
-    [t],
-  );
-
   const tRef = useRef(t);
   useEffect(() => {
     tRef.current = t;
@@ -776,34 +778,38 @@ export function App() {
     });
   }, [handleAuthRevoked]);
 
-  const refreshPendingApprovals = useCallback(() => {
-    api
-      .listApprovals({ status: "pending" })
-      .then((list) => {
-        const nextCount = list.length;
-        const prevCount = prevPendingApprovalsRef.current;
-        prevPendingApprovalsRef.current = nextCount;
-        setPendingApprovalsCount(nextCount);
+  const applyPendingApprovalsCount = useCallback((nextCount: number) => {
+    const normalized = Math.max(0, Math.trunc(nextCount));
+    const prevCount = prevPendingApprovalsRef.current;
+    prevPendingApprovalsRef.current = normalized;
+    setPendingApprovalsCount(normalized);
 
-        if (prevCount !== null && nextCount > prevCount) {
-          const notifyNative = getDesktopBridge()?.notifyNative;
-          if (typeof notifyNative === "function") {
-            const delta = nextCount - prevCount;
-            const isZh = localeRef.current.toLowerCase().startsWith("zh");
-            void notifyNative({
-              title: isZh ? "FDBase · 待我拍板" : "FDBase · Approval Required",
-              body: isZh
-                ? `新增 ${delta} 条待审批事项（当前共 ${nextCount} 条），点击处理`
-                : `${delta} new pending ${delta === 1 ? "approval" : "approvals"} (${nextCount} total). Click to review.`,
-              routePath: "/approvals",
-              tag: "approvals-pending",
-              category: "approval",
-            }).catch(() => {});
-          }
-        }
+    if (prevCount !== null && normalized > prevCount) {
+      const notifyNative = getDesktopBridge()?.notifyNative;
+      if (typeof notifyNative === "function") {
+        const delta = normalized - prevCount;
+        const isZh = localeRef.current.toLowerCase().startsWith("zh");
+        void notifyNative({
+          title: isZh ? "FDBase · 待我拍板" : "FDBase · Approval Required",
+          body: isZh
+            ? `新增 ${delta} 条待审批事项（当前共 ${normalized} 条），点击处理`
+            : `${delta} new pending ${delta === 1 ? "approval" : "approvals"} (${normalized} total). Click to review.`,
+          routePath: "/approvals",
+          tag: "approvals-pending",
+          category: "approval",
+        }).catch(() => {});
+      }
+    }
+  }, []);
+
+  const refreshPendingApprovals = useCallback(() => {
+    shellApi
+      .getPendingApprovalsCount()
+      .then((nextCount) => {
+        applyPendingApprovalsCount(nextCount);
       })
       .catch(() => {});
-  }, []);
+  }, [applyPendingApprovalsCount]);
 
   const mustChangePassword = !authDisabled && Boolean(auth?.user.must_change_password);
 
@@ -813,7 +819,7 @@ export function App() {
       (updateStatus.latest_version || updateStatus.current_version || "").trim() || "current";
     setDeferringSecurityBanner(true);
     try {
-      await api.snoozeSystemUpdate(targetVer, 1);
+      await shellApi.snoozeSystemUpdate(targetVer, 1);
       setUpdateStatus((prev) =>
         prev
           ? {
@@ -835,11 +841,16 @@ export function App() {
   const refreshWorkspace = useCallback(async () => {
     setRetryingWorkspace(true);
     try {
-      const [infoData, spacesData] = await Promise.all([
-        canReadSystemInfo ? api.getSystemInfo().catch(() => null) : Promise.resolve(null),
-        api.listSpaces(),
+      const [infoData, spacesData, manifestData] = await Promise.all([
+        canReadSystemInfo ? shellApi.getSystemInfo().catch(() => null) : Promise.resolve(null),
+        shellApi.listSpaces(),
+        shellApi.getUIManifest().catch(() => null),
       ]);
       setSysInfo(infoData);
+      if (manifestData) {
+        manifestFetchedRef.current = true;
+        shellPluginRegistry.applyUIManifest(manifestData);
+      }
       const nextSpaces = spacesData.items ?? [];
       setSpaces(nextSpaces);
       if (nextSpaces.length > 0 && !nextSpaces.some((s) => s.slug === selectedSpaceSlug)) {
@@ -865,19 +876,118 @@ export function App() {
     selectedSpaceSlug,
   ]);
 
-  // Initial bootstrap: /api/v1/setup/status -> /api/v1/auth/me (NEVER falsely fall back to authDisabled on network failure)
+  // 1-RTT aggregated shell bootstrap (`/api/v1/shell/bootstrap`) with seamless parallel fallback for older backends.
   useEffect(() => {
     let active = true;
+    const controller = new AbortController();
 
     async function bootstrap() {
       try {
-        const status = await api.getSetupStatus();
+        const aggregated = await shellApi
+          .getShellBootstrap({ signal: controller.signal, etag: true })
+          .catch((err: unknown) => {
+            if (isAbortError(err)) throw err;
+            return null;
+          });
         if (!active) return;
+
+        if (aggregated) {
+          if (aggregated.brand) {
+            updateBrand(aggregated.brand);
+          } else if (aggregated.setup?.brand) {
+            updateBrand(aggregated.setup.brand);
+          }
+
+          if (aggregated.capabilities) {
+            shellPluginRegistry.applyCapabilities(aggregated.capabilities);
+          }
+          if (aggregated.ui_manifest) {
+            manifestFetchedRef.current = true;
+            shellPluginRegistry.applyUIManifest(aggregated.ui_manifest);
+          }
+
+          const setupStatus = aggregated.setup;
+          const serverLocale = normalizeAppLocale(setupStatus?.default_locale);
+          if (serverLocale && !hasExplicitLocaleRef.current) {
+            setLocale(serverLocale, false);
+          }
+
+          if (setupStatus && !setupStatus.initialized) {
+            setSetupDefaults({
+              locale: serverLocale ?? undefined,
+              currency: setupStatus.base_currency,
+              mode: setupStatus.mode,
+              setupTokenRequired: Boolean(
+                setupStatus.setup_token_required ?? setupStatus.requires_bootstrap_token,
+              ),
+            });
+            setGate("setup");
+            return;
+          }
+
+          if (aggregated.auth_disabled) {
+            setAuthDisabled(true);
+          } else if (aggregated.me) {
+            setAuth(aggregated.me);
+            setAuthDisabled(false);
+            const userLocale = normalizeAppLocale(
+              aggregated.me.user.locale || aggregated.me.org.default_locale,
+            );
+            if (userLocale && !hasExplicitLocaleRef.current) {
+              setLocale(userLocale, false);
+            }
+          } else {
+            setAuth(null);
+            setAuthDisabled(false);
+            setGate("login");
+            return;
+          }
+
+          if (aggregated.system_info !== undefined) {
+            setSysInfo(aggregated.system_info);
+          }
+          if (Array.isArray(aggregated.spaces)) {
+            const nextSpaces = aggregated.spaces;
+            setSpaces(nextSpaces);
+            setSelectedSpaceSlug((prev) =>
+              nextSpaces.length > 0 && !nextSpaces.some((s) => s.slug === prev)
+                ? nextSpaces[0].slug
+                : prev,
+            );
+            bootstrapHydratedRef.current = true;
+            setWorkspaceLoaded(true);
+          }
+          if (typeof aggregated.pending_approvals_count === "number") {
+            applyPendingApprovalsCount(aggregated.pending_approvals_count);
+          }
+          if (aggregated.update_status !== undefined) {
+            setUpdateStatus(aggregated.update_status);
+          }
+          setApiError(null);
+          setGate("ready");
+          return;
+        }
+
+        // Legacy fallback when `/api/v1/shell/bootstrap` returns 404: parallelize setup + auth/me + ui-manifest.
+        const [status, meResult, manifestResult] = await Promise.all([
+          shellApi.getSetupStatus(),
+          shellApi
+            .getMe()
+            .then((me) => ({ ok: true as const, me }))
+            .catch((err: unknown) => ({ ok: false as const, err })),
+          shellApi.getUIManifest({ signal: controller.signal, etag: true }).catch(() => null),
+        ]);
+        if (!active) return;
+
+        if (manifestResult) {
+          manifestFetchedRef.current = true;
+          shellPluginRegistry.applyUIManifest(manifestResult);
+        }
 
         if (status.brand) {
           updateBrand(status.brand);
         } else {
-          api
+          shellApi
             .getBrand()
             .then((b) => {
               if (active) updateBrand(b);
@@ -902,18 +1012,18 @@ export function App() {
           return;
         }
 
-        try {
-          const me = await api.getMe();
-          if (!active) return;
-          setAuth(me);
+        if (meResult.ok) {
+          setAuth(meResult.me);
           setAuthDisabled(false);
-          const userLocale = normalizeAppLocale(me.user.locale || me.org.default_locale);
+          const userLocale = normalizeAppLocale(
+            meResult.me.user.locale || meResult.me.org.default_locale,
+          );
           if (userLocale && !hasExplicitLocaleRef.current) {
             setLocale(userLocale, false);
           }
           setGate("ready");
-        } catch (err) {
-          if (!active) return;
+        } else {
+          const err = meResult.err;
           if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
             setAuth(null);
             setAuthDisabled(false);
@@ -926,7 +1036,7 @@ export function App() {
           }
         }
       } catch (err) {
-        if (!active) return;
+        if (!active || isAbortError(err)) return;
         if (err instanceof ApiError && err.status === 404) {
           setAuthDisabled(true);
           setGate("ready");
@@ -939,10 +1049,11 @@ export function App() {
     void bootstrap();
     return () => {
       active = false;
+      controller.abort();
     };
-  }, [bootstrapTick, setLocale, updateBrand]);
+  }, [applyPendingApprovalsCount, bootstrapTick, setLocale, updateBrand]);
 
-  // Global per-user auth events SSE stream (instant kickout on ANY page)
+  // Single global multiplexed SSE channel across all tabs via sse-leader (replaces per-tab raw EventSource & Desktop 30s polling)
   useEffect(() => {
     if (
       gate !== "ready" ||
@@ -953,90 +1064,127 @@ export function App() {
     ) {
       return;
     }
-    let closed = false;
-    const es = new EventSource("/api/v1/auth/events", { withCredentials: true });
-    const onRevoked = () => {
-      if (closed) return;
-      broadcastAuthRevoked();
-      handleAuthRevoked();
-    };
-    const onApprovalEvent = () => {
-      if (closed) return;
-      refreshPendingApprovals();
-    };
-    const onMeetingReadyEvent = (ev: MessageEvent) => {
-      if (closed) return;
-      const notifyNative = getDesktopBridge()?.notifyNative;
-      if (typeof notifyNative !== "function") return;
-      let meetingTitle = "";
-      try {
-        const parsed = JSON.parse(String(ev.data || "{}")) as { title?: string };
-        meetingTitle = typeof parsed.title === "string" ? parsed.title.trim() : "";
-      } catch {
-        // Ignore malformed SSE payload.
-      }
-      const isZh = localeRef.current.toLowerCase().startsWith("zh");
-      void notifyNative({
-        title: isZh ? "FDBase · 会议转写与纪要已完成" : "FDBase · Meeting Transcript Ready",
-        body:
-          meetingTitle || (isZh ? "点击查看最新会议纪要与行动项" : "Click to open meeting summary"),
-        routePath: "/meetings",
-        tag: `meeting-ready-${meetingTitle || "latest"}`,
-        category: "meeting",
-      }).catch(() => {});
-    };
-    const onAgentDoneEvent = (ev: MessageEvent) => {
-      if (closed) return;
-      const notifyNative = getDesktopBridge()?.notifyNative;
-      if (typeof notifyNative !== "function") return;
-      let summary = "";
-      try {
-        const parsed = JSON.parse(String(ev.data || "{}")) as { title?: string; summary?: string };
-        summary = (parsed.title || parsed.summary || "").trim();
-      } catch {
-        // Ignore malformed SSE payload.
-      }
-      const isZh = localeRef.current.toLowerCase().startsWith("zh");
-      void notifyNative({
-        title: isZh ? "FDBase · AI 员工任务已完成" : "FDBase · AI Agent Task Done",
-        body:
-          summary ||
-          (isZh ? "后台任务已执行完毕，点击查看结果" : "Background agent task completed"),
-        routePath: "/hub",
-        tag: `agent-done-${summary || "latest"}`,
-        category: "agent",
-      }).catch(() => {});
-    };
-    es.addEventListener("auth_revoked", onRevoked);
-    es.addEventListener("session_revoked", onRevoked);
-    es.addEventListener("approval_created", onApprovalEvent);
-    es.addEventListener("approval_pending", onApprovalEvent);
-    es.addEventListener("meeting_transcribed", onMeetingReadyEvent);
-    es.addEventListener("meeting_ready", onMeetingReadyEvent);
-    es.addEventListener("agent_run_completed", onAgentDoneEvent);
-    return () => {
-      closed = true;
-      es.removeEventListener("auth_revoked", onRevoked);
-      es.removeEventListener("session_revoked", onRevoked);
-      es.removeEventListener("approval_created", onApprovalEvent);
-      es.removeEventListener("approval_pending", onApprovalEvent);
-      es.removeEventListener("meeting_transcribed", onMeetingReadyEvent);
-      es.removeEventListener("meeting_ready", onMeetingReadyEvent);
-      es.removeEventListener("agent_run_completed", onAgentDoneEvent);
-      es.close();
-    };
-  }, [auth, authDisabled, gate, handleAuthRevoked, mustChangePassword, refreshPendingApprovals]);
 
-  // Background approval check in Desktop so native OS notifications fire while window is unfocused
-  useEffect(() => {
-    if (!inDesktop || gate !== "ready" || mustChangePassword) return;
-    const timer = window.setInterval(() => {
-      refreshPendingApprovals();
-    }, 30_000);
+    const stopStream = openLeaderEventStream({
+      channelKey: "shell-auth-events",
+      url: "/api/v1/auth/events",
+      events: [
+        "session_revoked",
+        "approval_created",
+        "approval_pending",
+        "approval_decided",
+        "meeting_transcribed",
+        "meeting_ready",
+        "agent_run_completed",
+        "ui_manifest_changed",
+      ],
+      onAuthRevoked: () => {
+        handleAuthRevoked();
+      },
+      onEvent: (eventType, rawData) => {
+        if (eventType === "session_revoked") {
+          broadcastAuthRevoked();
+          handleAuthRevoked();
+          return;
+        }
+
+        if (
+          eventType === "approval_created" ||
+          eventType === "approval_pending" ||
+          eventType === "approval_decided"
+        ) {
+          try {
+            const parsed = JSON.parse(rawData || "{}") as {
+              pending_count?: number;
+              count?: number;
+            };
+            const directCount = parsed.pending_count ?? parsed.count;
+            if (typeof directCount === "number" && Number.isFinite(directCount)) {
+              applyPendingApprovalsCount(directCount);
+              return;
+            }
+          } catch {
+            // Fall through to lightweight count refresh
+          }
+          if (eventType === "approval_created" || eventType === "approval_pending") {
+            applyPendingApprovalsCount((prevPendingApprovalsRef.current ?? 0) + 1);
+          } else {
+            refreshPendingApprovals();
+          }
+          return;
+        }
+
+        if (eventType === "ui_manifest_changed") {
+          void shellApi
+            .getUIManifest({ etag: true })
+            .then((nextManifest) => {
+              if (nextManifest) {
+                shellPluginRegistry.applyUIManifest(nextManifest);
+              }
+            })
+            .catch(() => {});
+          return;
+        }
+
+        if (eventType === "meeting_transcribed" || eventType === "meeting_ready") {
+          const notifyNative = getDesktopBridge()?.notifyNative;
+          if (typeof notifyNative !== "function") return;
+          let meetingTitle = "";
+          try {
+            const parsed = JSON.parse(rawData || "{}") as { title?: string };
+            meetingTitle = typeof parsed.title === "string" ? parsed.title.trim() : "";
+          } catch {
+            // Ignore malformed SSE payload.
+          }
+          const isZh = localeRef.current.toLowerCase().startsWith("zh");
+          void notifyNative({
+            title: isZh ? "FDBase · 会议转写与纪要已完成" : "FDBase · Meeting Transcript Ready",
+            body:
+              meetingTitle ||
+              (isZh ? "点击查看最新会议纪要与行动项" : "Click to open meeting summary"),
+            routePath: "/meetings",
+            tag: `meeting-ready-${meetingTitle || "latest"}`,
+            category: "meeting",
+          }).catch(() => {});
+          return;
+        }
+
+        if (eventType === "agent_run_completed") {
+          const notifyNative = getDesktopBridge()?.notifyNative;
+          if (typeof notifyNative !== "function") return;
+          let summary = "";
+          try {
+            const parsed = JSON.parse(rawData || "{}") as { title?: string; summary?: string };
+            summary = (parsed.title || parsed.summary || "").trim();
+          } catch {
+            // Ignore malformed SSE payload.
+          }
+          const isZh = localeRef.current.toLowerCase().startsWith("zh");
+          void notifyNative({
+            title: isZh ? "FDBase · AI 员工任务已完成" : "FDBase · AI Agent Task Done",
+            body:
+              summary ||
+              (isZh ? "后台任务已执行完毕，点击查看结果" : "Background agent task completed"),
+            routePath: "/hub",
+            tag: `agent-done-${summary || "latest"}`,
+            category: "agent",
+          }).catch(() => {});
+        }
+      },
+    });
+
     return () => {
-      window.clearInterval(timer);
+      stopStream();
     };
-  }, [gate, inDesktop, mustChangePassword, refreshPendingApprovals]);
+  }, [
+    applyPendingApprovalsCount,
+    auth,
+    authDisabled,
+    gate,
+    handleAuthRevoked,
+    mustChangePassword,
+    refreshPendingApprovals,
+  ]);
 
   // Silent personal ComputeNode auto-enrollment after login in Desktop
   useEffect(() => {
@@ -1071,7 +1219,7 @@ export function App() {
           : info?.platform === "darwin"
             ? "Mac Desktop"
             : "FDBase Desktop";
-        const enrolled = await api.enrollComputeNode({
+        const enrolled = await shellApi.enrollComputeNode({
           slug,
           name,
           scope: "personal",
@@ -1095,17 +1243,38 @@ export function App() {
 
   useEffect(() => {
     if (gate !== "ready" || mustChangePassword) return;
+    if (bootstrapHydratedRef.current) {
+      bootstrapHydratedRef.current = false;
+      if (!manifestFetchedRef.current) {
+        manifestFetchedRef.current = true;
+        void shellApi
+          .getUIManifest({ etag: true })
+          .then((manifest) => {
+            if (manifest) shellPluginRegistry.applyUIManifest(manifest);
+          })
+          .catch(() => {});
+      }
+      return;
+    }
     let active = true;
     const controller = new AbortController();
     Promise.all([
       canReadSystemInfo
-        ? api.getSystemInfo({ signal: controller.signal }).catch(() => null)
+        ? shellApi.getSystemInfo({ signal: controller.signal }).catch(() => null)
         : Promise.resolve(null),
-      api.listSpaces({ signal: controller.signal }),
+      shellApi.listSpaces({ signal: controller.signal }),
+      shellApi.getPendingApprovalsCount({ signal: controller.signal }).catch(() => null),
+      !manifestFetchedRef.current
+        ? shellApi.getUIManifest({ signal: controller.signal, etag: true }).catch(() => null)
+        : Promise.resolve(null),
     ])
-      .then(([infoData, spacesData]) => {
+      .then(([infoData, spacesData, pendingCount, manifestData]) => {
         if (!active) return;
         setSysInfo(infoData);
+        if (manifestData) {
+          manifestFetchedRef.current = true;
+          shellPluginRegistry.applyUIManifest(manifestData);
+        }
         const nextSpaces = spacesData.items ?? [];
         setSpaces(nextSpaces);
         setSelectedSpaceSlug((prev) =>
@@ -1114,7 +1283,9 @@ export function App() {
             : prev,
         );
         setApiError(null);
-        refreshPendingApprovals();
+        if (typeof pendingCount === "number") {
+          applyPendingApprovalsCount(pendingCount);
+        }
       })
       .catch((err: unknown) => {
         if (!active || isAbortError(err)) return;
@@ -1132,22 +1303,22 @@ export function App() {
       controller.abort();
     };
   }, [
+    applyPendingApprovalsCount,
     authDisabled,
     canReadSystemInfo,
     gate,
     handleAuthRevoked,
     mustChangePassword,
-    refreshPendingApprovals,
   ]);
 
-  // Admin-only lazy system update probe (fails silently; never disrupts workspace UX)
+  // Admin-only lazy system update probe (skipped if already hydrated by 1-RTT shell/bootstrap)
   useEffect(() => {
-    if (gate !== "ready" || mustChangePassword || !canReadSystemInfo) {
+    if (gate !== "ready" || mustChangePassword || !canReadSystemInfo || updateStatus !== null) {
       return;
     }
     let active = true;
     const controller = new AbortController();
-    void api
+    void shellApi
       .getSystemUpdateStatus({ signal: controller.signal })
       .then((res) => {
         if (active) setUpdateStatus(res);
@@ -1159,7 +1330,7 @@ export function App() {
       active = false;
       controller.abort();
     };
-  }, [canReadSystemInfo, gate, mustChangePassword]);
+  }, [canReadSystemInfo, gate, mustChangePassword, updateStatus]);
 
   // Auto-recover global connection banner when browser regains network connectivity
   useEffect(() => {
@@ -1175,7 +1346,7 @@ export function App() {
     explicitSignOutInFlight = true;
     toneToast.dismiss();
     try {
-      await api.logout();
+      await shellApi.logout();
     } catch {
       // Proceed with local sign-out even if server already expired cookie.
     }
@@ -1210,42 +1381,17 @@ export function App() {
   }, [refreshWorkspace]);
 
   const openCreateDialog = useCallback(() => {
-    setCreateError(null);
     setCreateOpen(true);
     setMobileNavOpen(false);
   }, []);
 
-  async function handleCreateSpace() {
-    if (creatingSpace) return;
-    const slug = newSlug.trim();
-    const name = newName.trim();
-    if (!slug || !name) {
-      setCreateError(t("space.dialog.requiredError"));
-      return;
-    }
-    setCreatingSpace(true);
-    setCreateError(null);
-    try {
-      const created = await api.createSpace({
-        slug,
-        name,
-        kind: newKind,
-        description: newDesc.trim(),
-      });
-      setCreateOpen(false);
-      setNewSlug("");
-      setNewName("");
-      setNewDesc("");
-      setNewKind("department");
+  const handleSpaceCreated = useCallback(
+    async (created: SpaceSummary) => {
       await refreshWorkspace();
       navigateTo("spaces", { spaceSlug: created.slug });
-      toneToast.success(t("space.dialog.createdToast", { name: created.name }));
-    } catch (err) {
-      setCreateError(err instanceof Error ? err.message : t("space.dialog.createFailed"));
-    } finally {
-      setCreatingSpace(false);
-    }
-  }
+    },
+    [navigateTo, refreshWorkspace],
+  );
 
   const globalShortcuts = useMemo(() => {
     const generalGroup = t("shortcuts.group.global");
@@ -1539,34 +1685,36 @@ export function App() {
           className="flex min-h-dvh flex-col items-center justify-center bg-[var(--tone-bg)] px-4 text-[var(--tone-ink)]"
         >
           <div className="w-full max-w-md">
-            <ToneStatusView
-              status="offline"
-              locale={toneLocale}
-              title={t("nav.bootstrapFailedTitle")}
-              description={bootstrapError || t("nav.bootstrapFailedDesc")}
-              primaryAction={{
-                label: t("nav.retryConnect"),
-                onClick: () => {
-                  setBootstrapError(null);
-                  setBootstrapTick((n) => n + 1);
-                },
-                icon: (
-                  <RefreshCw
-                    className="h-3.5 w-3.5"
-                    strokeWidth={TONE_ICON_STROKE}
-                    absoluteStrokeWidth
-                  />
-                ),
-              }}
-              secondaryAction={
-                inDesktop
-                  ? {
-                      label: t("desktop.switchServer"),
-                      onClick: openDesktopServerLauncher,
-                    }
-                  : undefined
-              }
-            />
+            <Suspense fallback={<ViewSkeleton />}>
+              <LazyToneStatusView
+                status="offline"
+                locale={toneLocale}
+                title={t("nav.bootstrapFailedTitle")}
+                description={bootstrapError || t("nav.bootstrapFailedDesc")}
+                primaryAction={{
+                  label: t("nav.retryConnect"),
+                  onClick: () => {
+                    setBootstrapError(null);
+                    setBootstrapTick((n) => n + 1);
+                  },
+                  icon: (
+                    <RefreshCw
+                      className="h-3.5 w-3.5"
+                      strokeWidth={TONE_ICON_STROKE}
+                      absoluteStrokeWidth
+                    />
+                  ),
+                }}
+                secondaryAction={
+                  inDesktop
+                    ? {
+                        label: t("desktop.switchServer"),
+                        onClick: openDesktopServerLauncher,
+                      }
+                    : undefined
+                }
+              />
+            </Suspense>
           </div>
         </div>
       );
@@ -1613,7 +1761,7 @@ export function App() {
               setAuth({ user: response.user, org: response.org });
               setGate("ready");
             } else {
-              api
+              shellApi
                 .getMe()
                 .then((me) => {
                   setAuth(me);
@@ -2224,17 +2372,21 @@ export function App() {
         {renderSidebarContent(false, sidebarCollapsed)}
       </aside>
 
-      <ToneSheet
-        open={mobileNavOpen}
-        onClose={() => setMobileNavOpen(false)}
-        side="left"
-        size="sm"
-        title={brandName}
-        locale={toneLocale}
-        className="max-w-[min(86vw,320px)]"
-      >
-        {renderSidebarContent(true, false)}
-      </ToneSheet>
+      {mobileNavOpen && (
+        <Suspense fallback={null}>
+          <LazyToneSheet
+            open={mobileNavOpen}
+            onClose={() => setMobileNavOpen(false)}
+            side="left"
+            size="sm"
+            title={brandName}
+            locale={toneLocale}
+            className="max-w-[min(86vw,320px)]"
+          >
+            {renderSidebarContent(true, false)}
+          </LazyToneSheet>
+        </Suspense>
+      )}
 
       <div
         className={toneCn(
@@ -2415,83 +2567,86 @@ export function App() {
         </header>
 
         {apiError && !(activeNav === "spaces" && !currentSpace && workspaceLoaded) && (
-          <ToneBanner
-            tone="warning"
-            locale={toneLocale}
-            title={t("nav.disconnectedTitle")}
-            dismissible
-            onDismiss={() => setApiError(null)}
-            className="border-t-0"
-            action={
-              <ToneButton
-                variant="secondary"
-                size="xs"
-                loading={retryingWorkspace}
-                onClick={() => void refreshWorkspace()}
-              >
-                <RefreshCw
-                  className="h-3.5 w-3.5"
-                  strokeWidth={TONE_ICON_STROKE}
-                  absoluteStrokeWidth
-                />
-                {t("nav.retryConnect")}
-              </ToneButton>
-            }
-          >
-            {t("nav.disconnected", { error: apiError })}
-          </ToneBanner>
-        )}
-
-        {showL2SecurityBanner && updateStatus && (
-          <ToneBanner
-            tone="destructive"
-            variant="accent"
-            locale={toneLocale}
-            className="border-t-0"
-            title={
-              updateStatus.current_yanked
-                ? t("update.banner.yankedTitle", {
-                    version: updateStatus.current_version.replace(/^v/i, ""),
-                  })
-                : t("update.banner.cveTitle", {
-                    version: (updateStatus.latest_version || updateStatus.current_version).replace(
-                      /^v/i,
-                      "",
-                    ),
-                  })
-            }
-            action={
-              <div className="flex flex-wrap items-center gap-2">
+          <Suspense fallback={null}>
+            <LazyToneBanner
+              tone="warning"
+              locale={toneLocale}
+              title={t("nav.disconnectedTitle")}
+              dismissible
+              onDismiss={() => setApiError(null)}
+              className="border-t-0"
+              action={
                 <ToneButton
                   variant="secondary"
                   size="xs"
-                  onClick={() => navigateTo("settings", { target: "version" })}
+                  loading={retryingWorkspace}
+                  onClick={() => void refreshWorkspace()}
                 >
-                  {t("update.banner.viewDetails")}
+                  <RefreshCw
+                    className="h-3.5 w-3.5"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                  {t("nav.retryConnect")}
                 </ToneButton>
-                <ToneButton
-                  variant="ghost"
-                  size="xs"
-                  loading={deferringSecurityBanner}
-                  onClick={() => void handleDeferSecurityBanner()}
-                >
-                  {t("update.banner.defer24h")}
-                </ToneButton>
-              </div>
-            }
-          >
-            {updateStatus.current_yanked
-              ? updateStatus.yank_reason?.trim()
-                ? t("update.banner.yankedDesc", { reason: updateStatus.yank_reason.trim() })
-                : t("update.banner.yankedDescDefault")
-              : t("update.banner.cveDesc", {
-                  advisories: (updateStatus.advisories ?? [])
-                    .filter(isImmediateSecurityAdvisory)
-                    .map((a) => a.cve || a.id)
-                    .filter(Boolean)
-                    .join(", "),
-                })}
-          </ToneBanner>
+              }
+            >
+              {t("nav.disconnected", { error: apiError })}
+            </LazyToneBanner>
+          </Suspense>
+        )}
+
+        {showL2SecurityBanner && updateStatus && (
+          <Suspense fallback={null}>
+            <LazyToneBanner
+              tone="destructive"
+              variant="accent"
+              locale={toneLocale}
+              className="border-t-0"
+              title={
+                updateStatus.current_yanked
+                  ? t("update.banner.yankedTitle", {
+                      version: updateStatus.current_version.replace(/^v/i, ""),
+                    })
+                  : t("update.banner.cveTitle", {
+                      version: (
+                        updateStatus.latest_version || updateStatus.current_version
+                      ).replace(/^v/i, ""),
+                    })
+              }
+              action={
+                <div className="flex flex-wrap items-center gap-2">
+                  <ToneButton
+                    variant="secondary"
+                    size="xs"
+                    onClick={() => navigateTo("settings", { target: "version" })}
+                  >
+                    {t("update.banner.viewDetails")}
+                  </ToneButton>
+                  <ToneButton
+                    variant="ghost"
+                    size="xs"
+                    loading={deferringSecurityBanner}
+                    onClick={() => void handleDeferSecurityBanner()}
+                  >
+                    {t("update.banner.defer24h")}
+                  </ToneButton>
+                </div>
+              }
+            >
+              {updateStatus.current_yanked
+                ? updateStatus.yank_reason?.trim()
+                  ? t("update.banner.yankedDesc", { reason: updateStatus.yank_reason.trim() })
+                  : t("update.banner.yankedDescDefault")
+                : t("update.banner.cveDesc", {
+                    advisories: (updateStatus.advisories ?? [])
+                      .filter(isImmediateSecurityAdvisory)
+                      .map((a) => a.cve || a.id)
+                      .filter(Boolean)
+                      .join(", "),
+                  })}
+            </LazyToneBanner>
+          </Suspense>
         )}
 
         <main
@@ -2531,34 +2686,37 @@ export function App() {
                 onGoHome={() => navigateTo("hub")}
               >
                 <Suspense fallback={<ViewSkeleton />}>
-                  {activeNav === "hub" && (
-                    <HubView
-                      spaces={spaces}
-                      selectedSpaceSlug={selectedSpaceSlug}
-                      onSelectSpace={(slug) => navigateTo("hub", { spaceSlug: slug })}
-                      sysInfo={sysInfo}
-                      demoMode={demoMode}
-                      onOpenSettings={() => navigateTo("settings")}
-                      onAuthRevoked={handleAuthRevoked}
-                      onNavigateUri={handleNavigateUri}
-                      initialConversationId={routeTargetId}
-                      onInitialConversationHandled={() => setRouteTargetId(null)}
-                      initialPrompt={routeQuery?.prompt ?? null}
-                      initialProjectId={routeQuery?.project ?? routeQuery?.project_id ?? null}
-                      onInitialRouteQueryHandled={() => setRouteQuery(null)}
-                      newChatTrigger={newChatCounter}
-                      onActiveConversationChange={(convId) => {
-                        syncHash(
-                          {
-                            nav: "hub",
-                            spaceSlug: selectedSpaceSlug,
-                            target: convId ?? undefined,
-                          },
-                          { replace: true },
-                        );
-                      }}
-                    />
-                  )}
+                  {activeNav === "hub" &&
+                    (!workspaceLoaded ? (
+                      <ViewSkeleton />
+                    ) : (
+                      <HubView
+                        spaces={spaces}
+                        selectedSpaceSlug={selectedSpaceSlug}
+                        onSelectSpace={(slug) => navigateTo("hub", { spaceSlug: slug })}
+                        sysInfo={sysInfo}
+                        demoMode={demoMode}
+                        onOpenSettings={() => navigateTo("settings")}
+                        onAuthRevoked={handleAuthRevoked}
+                        onNavigateUri={handleNavigateUri}
+                        initialConversationId={routeTargetId}
+                        onInitialConversationHandled={() => setRouteTargetId(null)}
+                        initialPrompt={routeQuery?.prompt ?? null}
+                        initialProjectId={routeQuery?.project ?? routeQuery?.project_id ?? null}
+                        onInitialRouteQueryHandled={() => setRouteQuery(null)}
+                        newChatTrigger={newChatCounter}
+                        onActiveConversationChange={(convId) => {
+                          syncHash(
+                            {
+                              nav: "hub",
+                              spaceSlug: selectedSpaceSlug,
+                              target: convId ?? undefined,
+                            },
+                            { replace: true },
+                          );
+                        }}
+                      />
+                    ))}
 
                   {activeNav === "dashboard" && (
                     <DashboardView
@@ -2588,7 +2746,7 @@ export function App() {
                       <ViewSkeleton />
                     ) : apiError ? (
                       <div className="mx-auto my-8 max-w-lg">
-                        <ToneStatusView
+                        <LazyToneStatusView
                           status="offline"
                           locale={toneLocale}
                           title={t("nav.disconnectedTitle")}
@@ -2608,7 +2766,7 @@ export function App() {
                       </div>
                     ) : (
                       <div className="mx-auto my-8 max-w-lg">
-                        <ToneStatusView
+                        <LazyToneStatusView
                           status="empty"
                           locale={toneLocale}
                           title={t("space.emptyTitle")}
@@ -2817,130 +2975,20 @@ export function App() {
         </Suspense>
       )}
 
-      <ToneDialog
-        open={createOpen}
-        onClose={() => {
-          if (!creatingSpace) setCreateOpen(false);
-        }}
-        closeDisabled={creatingSpace}
-        title={t("space.dialog.title")}
-        locale={toneLocale}
-        maxWidth="md"
-        footer={
-          <>
-            <ToneButton
-              variant="secondary"
-              size="sm"
-              disabled={creatingSpace}
-              onClick={() => setCreateOpen(false)}
-            >
-              {t("common.cancel")}
-            </ToneButton>
-            <ToneButton
-              variant="primary"
-              size="sm"
-              loading={creatingSpace}
-              onClick={() => void handleCreateSpace()}
-            >
-              {t("space.dialog.submit")}
-            </ToneButton>
-          </>
-        }
-      >
-        <div className="space-y-4">
-          {createError && (
-            <ToneAlert
-              tone="destructive"
-              title={t("space.dialog.createFailed")}
-              locale={toneLocale}
-              dismissible
-              onDismiss={() => setCreateError(null)}
-            >
-              {createError}
-            </ToneAlert>
-          )}
-
-          <div className="grid gap-4 sm:grid-cols-2">
-            <ToneField
-              htmlFor="space-slug"
-              label={t("space.dialog.slug")}
-              required
-              invalid={Boolean(createError && !newSlug.trim())}
-            >
-              <ToneInput
-                id="space-slug"
-                value={newSlug}
-                onChange={(e) => {
-                  setNewSlug(e.target.value);
-                  if (createError) setCreateError(null);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !isImeComposing(e)) {
-                    e.preventDefault();
-                    void handleCreateSpace();
-                  }
-                }}
-                placeholder={t("space.dialog.slugPlaceholder")}
-                className="font-mono"
-                error={Boolean(createError && !newSlug.trim())}
-              />
-            </ToneField>
-
-            <ToneField
-              htmlFor="space-name"
-              label={t("space.dialog.name")}
-              required
-              invalid={Boolean(createError && !newName.trim())}
-            >
-              <ToneInput
-                id="space-name"
-                value={newName}
-                onChange={(e) => {
-                  setNewName(e.target.value);
-                  if (createError) setCreateError(null);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !isImeComposing(e)) {
-                    e.preventDefault();
-                    void handleCreateSpace();
-                  }
-                }}
-                placeholder={t("space.dialog.namePlaceholder")}
-                error={Boolean(createError && !newName.trim())}
-              />
-            </ToneField>
-          </div>
-
-          <ToneField htmlFor="space-kind" label={t("space.dialog.kind")}>
-            <ToneSelect
-              id="space-kind"
-              value={newKind}
-              onValueChange={(val) => setNewKind(val as SpaceKind)}
-              options={spaceKindOptions}
-              aria-label={t("space.dialog.kind")}
-            />
-          </ToneField>
-
-          <ToneField
-            htmlFor="space-desc"
-            label={t("space.dialog.desc")}
-            optionalLabel={t("common.optional")}
-          >
-            <ToneInput
-              id="space-desc"
-              value={newDesc}
-              onChange={(e) => setNewDesc(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !isImeComposing(e)) {
-                  e.preventDefault();
-                  void handleCreateSpace();
-                }
-              }}
-              placeholder={t("space.dialog.descPlaceholder")}
-            />
-          </ToneField>
-        </div>
-      </ToneDialog>
+      {createOpen && (
+        <Suspense fallback={null}>
+          <CreateSpaceDialog
+            open={createOpen}
+            onClose={() => setCreateOpen(false)}
+            onCreated={handleSpaceCreated}
+          />
+        </Suspense>
+      )}
+      <ShellResourceDrawerHost
+        fallbackSpaceSlug={selectedSpaceSlug}
+        currentUserId={auth?.user?.id}
+        onNavigateUri={handleNavigateUri}
+      />
     </div>
   );
 }

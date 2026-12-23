@@ -2,7 +2,7 @@
 /* @tone-ui-primitive */
 
 import { Checkbox as BaseCheckbox } from "@base-ui/react/checkbox";
-import { motion } from "motion/react";
+import { m as motion } from "motion/react";
 import * as React from "react";
 import { toneCn } from "@/lib/tone-cn";
 import { isToneZhLocale, type ToneLocale, triggerToneSound } from "@/lib/tone-format";

@@ -895,18 +895,24 @@ func (r *RefineryService) IndexPolymorphicChunks(ctx context.Context, in Polymor
 		}
 	}
 
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("kb: begin chunk index tx: %w", err)
+	// Deduplicate by chunk_index (preserving last occurrence) and prepare columnar UNNEST slices
+	// so 200+ chunks are inserted in a single batched SQL statement instead of N serial RTTs.
+	type preparedChunk struct {
+		chunkIndex       int
+		parentChunkIndex int
+		blockType        string
+		headingPath      string
+		content          string
+		anchorJSON       string
+		embLit           string
+		embDim           int
+		hasEmb           bool
+		simpleTerms      string
+		englishTerms     string
 	}
-	defer tx.Rollback(ctx)
-
-	if _, err := tx.Exec(ctx, `
-		DELETE FROM document_chunks
-		WHERE space_id = $1::uuid AND source_provider = $2 AND source_uri = $3
-	`, in.SpaceID, provider, in.SourceURI); err != nil {
-		return fmt.Errorf("kb: delete prior chunks: %w", err)
-	}
+	prepared := make([]preparedChunk, 0, len(in.Chunks))
+	idxByChunkIndex := make(map[int]int, len(in.Chunks))
+	hasAnyEmbedding := false
 
 	for i, ch := range in.Chunks {
 		tokenSource := strings.TrimSpace(strings.Join([]string{ch.HeadingPath, in.RelPathHint, ch.Content}, " "))
@@ -917,17 +923,18 @@ func (r *RefineryService) IndexPolymorphicChunks(ctx context.Context, in Polymor
 			return fmt.Errorf("kb: marshal anchor_meta: %w", err)
 		}
 
-		var embArg any
-		var embDimArg any
-		embModelArg := ""
+		var embLit string
+		var embDim int
+		var hasEmb bool
 		if len(in.Embeddings) > 0 && len(in.Embeddings[i]) > 0 {
 			vecLit, err := formatVectorLiteral(in.Embeddings[i])
 			if err != nil {
 				return fmt.Errorf("kb: format chunk %d embedding: %w", i, err)
 			}
-			embArg = vecLit
-			embDimArg = in.EmbeddingDim
-			embModelArg = in.EmbeddingModel
+			embLit = vecLit
+			embDim = in.EmbeddingDim
+			hasEmb = true
+			hasAnyEmbedding = true
 		}
 
 		parentIdx := ch.ParentChunkIndex
@@ -939,40 +946,165 @@ func (r *RefineryService) IndexPolymorphicChunks(ctx context.Context, in Polymor
 			blockType = BlockTypeParagraph
 		}
 
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO document_chunks (
-				space_id, source_provider, source_kind, source_uri, source_rev,
-				chunk_index, parent_chunk_index, block_type, heading_path, content, anchor_meta,
-				embedding, embedding_dim, embedding_model, search_tokens
-			)
-			VALUES (
-				$1::uuid, $2, $3, $4, $5,
-				$6, $7, $8, $9, $10, $11::jsonb,
-				$12::vector, $13, $14,
-				to_tsvector('simple', $15) || to_tsvector('english', $16)
-			)
-			ON CONFLICT (space_id, source_provider, source_uri, chunk_index)
-			DO UPDATE SET
-				source_kind = EXCLUDED.source_kind,
-				source_rev = EXCLUDED.source_rev,
-				parent_chunk_index = EXCLUDED.parent_chunk_index,
-				block_type = EXCLUDED.block_type,
-				heading_path = EXCLUDED.heading_path,
-				content = EXCLUDED.content,
-				anchor_meta = EXCLUDED.anchor_meta,
-				embedding = EXCLUDED.embedding,
-				embedding_dim = EXCLUDED.embedding_dim,
-				embedding_model = EXCLUDED.embedding_model,
-				search_tokens = EXCLUDED.search_tokens,
-				created_at = now()
-		`,
-			in.SpaceID, provider, kind, in.SourceURI, in.SourceRev,
-			ch.ChunkIndex, parentIdx, blockType, ch.HeadingPath, ch.Content, string(anchorJSON),
-			embArg, embDimArg, embModelArg,
-			parts.SimpleTerms, parts.EnglishTerms,
-		); err != nil {
-			return fmt.Errorf("kb: upsert document_chunk %d: %w", i, err)
+		pc := preparedChunk{
+			chunkIndex:       ch.ChunkIndex,
+			parentChunkIndex: parentIdx,
+			blockType:        blockType,
+			headingPath:      ch.HeadingPath,
+			content:          ch.Content,
+			anchorJSON:       string(anchorJSON),
+			embLit:           embLit,
+			embDim:           embDim,
+			hasEmb:           hasEmb,
+			simpleTerms:      parts.SimpleTerms,
+			englishTerms:     parts.EnglishTerms,
 		}
+		if prevIdx, exists := idxByChunkIndex[ch.ChunkIndex]; exists {
+			prepared[prevIdx] = pc
+		} else {
+			idxByChunkIndex[ch.ChunkIndex] = len(prepared)
+			prepared = append(prepared, pc)
+		}
+	}
+
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("kb: begin chunk index tx: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	var batch pgx.Batch
+	batch.Queue(`
+		DELETE FROM document_chunks
+		WHERE space_id = $1::uuid AND source_provider = $2 AND source_uri = $3
+	`, in.SpaceID, provider, in.SourceURI)
+
+	if len(prepared) > 0 {
+		n := len(prepared)
+		chunkIndexes := make([]int32, n)
+		parentIndexes := make([]int32, n)
+		blockTypes := make([]string, n)
+		headingPaths := make([]string, n)
+		contents := make([]string, n)
+		anchorMetas := make([]string, n)
+		simpleTerms := make([]string, n)
+		englishTerms := make([]string, n)
+
+		for i, pc := range prepared {
+			chunkIndexes[i] = int32(pc.chunkIndex)
+			parentIndexes[i] = int32(pc.parentChunkIndex)
+			blockTypes[i] = pc.blockType
+			headingPaths[i] = pc.headingPath
+			contents[i] = pc.content
+			anchorMetas[i] = pc.anchorJSON
+			simpleTerms[i] = pc.simpleTerms
+			englishTerms[i] = pc.englishTerms
+		}
+
+		if hasAnyEmbedding {
+			embLits := make([]string, n)
+			embDims := make([]*int32, n)
+			embModels := make([]string, n)
+			for i, pc := range prepared {
+				if pc.hasEmb {
+					embLits[i] = pc.embLit
+					d := int32(pc.embDim)
+					embDims[i] = &d
+					embModels[i] = in.EmbeddingModel
+				}
+			}
+			batch.Queue(`
+				INSERT INTO document_chunks (
+					space_id, source_provider, source_kind, source_uri, source_rev,
+					chunk_index, parent_chunk_index, block_type, heading_path, content, anchor_meta,
+					embedding, embedding_dim, embedding_model, search_tokens
+				)
+				SELECT
+					$1::uuid, $2, $3, $4, $5,
+					u.chunk_index, u.parent_chunk_index, u.block_type, u.heading_path, u.content, u.anchor_meta::jsonb,
+					NULLIF(u.emb_lit, '')::vector, u.emb_dim, u.emb_model,
+					to_tsvector('simple', u.simple_terms) || to_tsvector('english', u.english_terms)
+				FROM unnest(
+					$6::int[], $7::int[], $8::text[], $9::text[], $10::text[], $11::text[],
+					$12::text[], $13::int[], $14::text[], $15::text[], $16::text[]
+				) AS u(
+					chunk_index, parent_chunk_index, block_type, heading_path, content, anchor_meta,
+					emb_lit, emb_dim, emb_model, simple_terms, english_terms
+				)
+				ON CONFLICT (space_id, source_provider, source_uri, chunk_index)
+				DO UPDATE SET
+					source_kind = EXCLUDED.source_kind,
+					source_rev = EXCLUDED.source_rev,
+					parent_chunk_index = EXCLUDED.parent_chunk_index,
+					block_type = EXCLUDED.block_type,
+					heading_path = EXCLUDED.heading_path,
+					content = EXCLUDED.content,
+					anchor_meta = EXCLUDED.anchor_meta,
+					embedding = EXCLUDED.embedding,
+					embedding_dim = EXCLUDED.embedding_dim,
+					embedding_model = EXCLUDED.embedding_model,
+					search_tokens = EXCLUDED.search_tokens,
+					created_at = now()
+			`,
+				in.SpaceID, provider, kind, in.SourceURI, in.SourceRev,
+				chunkIndexes, parentIndexes, blockTypes, headingPaths, contents, anchorMetas,
+				embLits, embDims, embModels, simpleTerms, englishTerms,
+			)
+		} else {
+			// Pure FTS insert: omits ::vector cast so pure standard PG17 without pgvector works cleanly.
+			batch.Queue(`
+				INSERT INTO document_chunks (
+					space_id, source_provider, source_kind, source_uri, source_rev,
+					chunk_index, parent_chunk_index, block_type, heading_path, content, anchor_meta,
+					embedding_dim, embedding_model, search_tokens
+				)
+				SELECT
+					$1::uuid, $2, $3, $4, $5,
+					u.chunk_index, u.parent_chunk_index, u.block_type, u.heading_path, u.content, u.anchor_meta::jsonb,
+					NULL::int, '',
+					to_tsvector('simple', u.simple_terms) || to_tsvector('english', u.english_terms)
+				FROM unnest(
+					$6::int[], $7::int[], $8::text[], $9::text[], $10::text[], $11::text[],
+					$12::text[], $13::text[]
+				) AS u(
+					chunk_index, parent_chunk_index, block_type, heading_path, content, anchor_meta,
+					simple_terms, english_terms
+				)
+				ON CONFLICT (space_id, source_provider, source_uri, chunk_index)
+				DO UPDATE SET
+					source_kind = EXCLUDED.source_kind,
+					source_rev = EXCLUDED.source_rev,
+					parent_chunk_index = EXCLUDED.parent_chunk_index,
+					block_type = EXCLUDED.block_type,
+					heading_path = EXCLUDED.heading_path,
+					content = EXCLUDED.content,
+					anchor_meta = EXCLUDED.anchor_meta,
+					embedding = NULL,
+					embedding_dim = NULL,
+					embedding_model = '',
+					search_tokens = EXCLUDED.search_tokens,
+					created_at = now()
+			`,
+				in.SpaceID, provider, kind, in.SourceURI, in.SourceRev,
+				chunkIndexes, parentIndexes, blockTypes, headingPaths, contents, anchorMetas,
+				simpleTerms, englishTerms,
+			)
+		}
+	}
+
+	br := tx.SendBatch(ctx, &batch)
+	if _, err := br.Exec(); err != nil {
+		_ = br.Close()
+		return fmt.Errorf("kb: delete prior chunks: %w", err)
+	}
+	if len(prepared) > 0 {
+		if _, err := br.Exec(); err != nil {
+			_ = br.Close()
+			return fmt.Errorf("kb: batch upsert %d document_chunks: %w", len(prepared), err)
+		}
+	}
+	if err := br.Close(); err != nil {
+		return fmt.Errorf("kb: close chunk batch: %w", err)
 	}
 
 	if err := tx.Commit(ctx); err != nil {

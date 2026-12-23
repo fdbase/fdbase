@@ -1,7 +1,7 @@
 "use client";
 /* @tone-ui-primitive */
 import { AlertCircle, Eye, EyeOff, X } from "lucide-react";
-import { AnimatePresence, motion, useAnimate } from "motion/react";
+import { AnimatePresence, m, useAnimate } from "motion/react";
 import * as React from "react";
 import { toneCn } from "@/lib/tone-cn";
 import { isToneZhLocale, type ToneLocale } from "@/lib/tone-format";
@@ -244,7 +244,7 @@ export const ToneInput = React.forwardRef<HTMLInputElement, ToneInputProps>(func
           >
             <AnimatePresence initial={false}>
               {canClear && (
-                <motion.button
+                <m.button
                   key="tone-input-clear"
                   type="button"
                   onClick={handleClear}
@@ -261,7 +261,7 @@ export const ToneInput = React.forwardRef<HTMLInputElement, ToneInputProps>(func
                   )}
                 >
                   <X size={13} strokeWidth={1.5} absoluteStrokeWidth />
-                </motion.button>
+                </m.button>
               )}
             </AnimatePresence>
             {togglePassword && (
@@ -286,7 +286,7 @@ export const ToneInput = React.forwardRef<HTMLInputElement, ToneInputProps>(func
                 )}
               >
                 <AnimatePresence mode="wait" initial={false}>
-                  <motion.span
+                  <m.span
                     key={showPwd ? "hide" : "show"}
                     initial={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.85 }}
                     animate={{ opacity: 1, scale: 1 }}
@@ -299,7 +299,7 @@ export const ToneInput = React.forwardRef<HTMLInputElement, ToneInputProps>(func
                     ) : (
                       <Eye size={13} strokeWidth={1.5} absoluteStrokeWidth />
                     )}
-                  </motion.span>
+                  </m.span>
                 </AnimatePresence>
               </button>
             )}

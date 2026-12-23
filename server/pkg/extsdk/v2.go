@@ -1,0 +1,782 @@
+package extsdk
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+)
+
+const (
+	// SchemaVersionV2 is the canonical schemaVersion for fdbase-extension.json v2.0.
+	SchemaVersionV2 = "fdbase.ext/v2"
+)
+
+// Standard v2 resource lifecycle & downstream projection CloudEvents types.
+const (
+	EventResourceUpserted      = "resource.upserted"
+	EventResourceMoved         = "resource.moved"
+	EventResourceDeleted       = "resource.deleted"
+	EventRefineryArtifactReady = "refinery.artifact.ready"
+)
+
+// Standard UI slot names consumed by the thin UI Shell (GET /api/v1/extensions/ui-manifest).
+const (
+	UISlotNavWorkspace       = "nav.workspace"
+	UISlotNavOperations      = "nav.operations"
+	UISlotSpaceSourceTree    = "space.sourceTree"
+	UISlotSpaceRightPanel    = "space.rightPanel"
+	UISlotSpaceFileBadge     = "space.fileBadge"
+	UISlotSpaceFileAction    = "space.fileAction"
+	UISlotSpacePreviewTab    = "space.previewTab"
+	UISlotResourceDrawer     = "resource.drawer"
+	UISlotResourceViewer     = "resource.viewer"
+	UISlotHubToolRenderer    = "hub.toolRenderer"
+	UISlotHubInspectorTab    = "hub.inspectorTab"
+	UISlotHubContextProvider = "hub.contextProvider"
+	UISlotHubChatMode        = "hub.chatMode"
+	UISlotCommandProvider    = "command.provider"
+	UISlotSettingsOpsSection = "settings.opsSection"
+)
+
+// ScopeLevel distinguishes Cordis runtime scope lifetimes.
+type ScopeLevel string
+
+const (
+	ScopeLevelHost    ScopeLevel = "host"
+	ScopeLevelSpace   ScopeLevel = "space"
+	ScopeLevelSession ScopeLevel = "session"
+)
+
+// Disposer undoes a registration made against a runtime Scope.
+// Calling a Disposer multiple times is safe and idempotent.
+type Disposer func()
+
+// EventHandlerFunc handles an immutable CloudEvents v1.0 DomainEvent.
+type EventHandlerFunc func(ctx context.Context, evt *DomainEvent) error
+
+// JobMessage carries a single namespaced background job payload.
+type JobMessage struct {
+	ID          string          `json:"id"`
+	Queue       string          `json:"queue"`
+	Kind        string          `json:"kind"`
+	Payload     json.RawMessage `json:"payload,omitempty"`
+	Attempt     int             `json:"attempt,omitempty"`
+	MaxAttempts int             `json:"max_attempts,omitempty"`
+}
+
+// JobHandler executes a single namespaced background job.
+type JobHandler func(ctx context.Context, job JobMessage) error
+
+// Principal captures the authenticated actor and effective permission envelope.
+type Principal struct {
+	UserID     string            `json:"user_id"`
+	OrgID      string            `json:"org_id,omitempty"`
+	Role       string            `json:"role,omitempty"`
+	Scopes     []string          `json:"scopes,omitempty"`
+	SpaceRoles map[string]string `json:"space_roles,omitempty"`
+}
+
+// roleRank returns a monotonic authority rank matching FDBase RBAC hierarchy.
+func roleRank(role string) int {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case RoleOwner:
+		return 5
+	case RoleAdmin:
+		return 4
+	case RoleFDE:
+		return 3
+	case RoleMember:
+		return 2
+	case RoleViewer:
+		return 1
+	default:
+		return 0
+	}
+}
+
+// HasMinRole reports whether the principal meets or exceeds minRole.
+// An empty minRole always returns true.
+func (p Principal) HasMinRole(minRole string) bool {
+	if strings.TrimSpace(minRole) == "" {
+		return true
+	}
+	return roleRank(p.Role) >= roleRank(minRole)
+}
+
+// HasScope reports whether the principal holds the requested scope (exact match or wildcard "*").
+func (p Principal) HasScope(scope string) bool {
+	if scope == "" {
+		return true
+	}
+	for _, s := range p.Scopes {
+		if s == "*" || s == scope {
+			return true
+		}
+		if strings.HasSuffix(s, ":*") {
+			prefix := strings.TrimSuffix(s, "*")
+			if strings.HasPrefix(scope, prefix) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// HasAllScopes reports whether the principal holds every required scope.
+func (p Principal) HasAllScopes(required []string) bool {
+	for _, req := range required {
+		if !p.HasScope(req) {
+			return false
+		}
+	}
+	return true
+}
+
+// --- Security Microkernel Primitives (exposed to plugins via KernelFacade) ---
+
+// SecretVault provides scoped access to encrypted plugin secrets (x-secret fields).
+// Plaintext secrets are never exposed to frontends or other plugins.
+type SecretVault interface {
+	GetSecret(ctx context.Context, key string) (string, error)
+	SetSecret(ctx context.Context, key, value string) error
+	DeleteSecret(ctx context.Context, key string) error
+}
+
+// AuditEntry represents an append-only security audit record.
+type AuditEntry struct {
+	Action     string         `json:"action"`
+	PluginSlug string         `json:"plugin_slug,omitempty"`
+	ActorID    string         `json:"actor_id,omitempty"`
+	SpaceID    string         `json:"space_id,omitempty"`
+	SubjectURI string         `json:"subject_uri,omitempty"`
+	Outcome    string         `json:"outcome"`
+	Metadata   map[string]any `json:"metadata,omitempty"`
+	OccurredAt time.Time      `json:"occurred_at"`
+}
+
+// AuditRecorder records immutable audit events. Plugins may only append, never mutate or delete.
+type AuditRecorder interface {
+	Record(ctx context.Context, entry AuditEntry) error
+}
+
+// ApprovalRequest submits a HITL approval gate request under a `<plugin>:<kind>` namespace.
+type ApprovalRequest struct {
+	Kind       string          `json:"kind"`
+	SpaceID    string          `json:"space_id,omitempty"`
+	SubjectURI string          `json:"subject_uri,omitempty"`
+	ActorID    string          `json:"actor_id,omitempty"`
+	Summary    string          `json:"summary"`
+	Payload    json.RawMessage `json:"payload,omitempty"`
+}
+
+// ApprovalDecision is returned after creating or querying an approval gate item.
+type ApprovalDecision struct {
+	ApprovalID string    `json:"approval_id"`
+	Status     string    `json:"status"` // "pending", "approved", "rejected", "expired"
+	DecidedBy  string    `json:"decided_by,omitempty"`
+	DecidedAt  time.Time `json:"decided_at,omitempty"`
+}
+
+// ApprovalGate provides microkernel-enforced HITL approval creation and status lookup.
+type ApprovalGate interface {
+	CreateApproval(ctx context.Context, req ApprovalRequest) (*ApprovalDecision, error)
+	GetApproval(ctx context.Context, approvalID string) (*ApprovalDecision, error)
+}
+
+// SafeFS represents a path-traversal-proof root filesystem (backed by Go os.Root).
+type SafeFS interface {
+	Open(name string) (fs.File, error)
+	Stat(name string) (fs.FileInfo, error)
+}
+
+// --- ManifestV2 (schemaVersion: "fdbase.ext/v2") ---
+
+var (
+	reCapToken     = regexp.MustCompile(`^[a-z][a-z0-9._:-]{1,127}$`)
+	rePGCapability = regexp.MustCompile(`^pg\.[a-z][a-z0-9_]*:[a-z0-9_.-]+$`)
+)
+
+// ManifestV2 models fdbase-extension.json v2 with capability-based DAG declarations,
+// plugin-declared authorization scopes, and explicit PostgreSQL capability requirements.
+type ManifestV2 struct {
+	SchemaVersion    string               `json:"schemaVersion" yaml:"schemaVersion"`
+	ID               string               `json:"id" yaml:"id"`
+	Slug             string               `json:"slug" yaml:"slug"`
+	Version          string               `json:"version" yaml:"version"`
+	Name             map[string]string    `json:"name" yaml:"name"`
+	Description      map[string]string    `json:"description,omitempty" yaml:"description,omitempty"`
+	License          string               `json:"license" yaml:"license"`
+	Runtime          RuntimeSpec          `json:"runtime" yaml:"runtime"`
+	ConfigSchema     map[string]any       `json:"configSchema,omitempty" yaml:"configSchema,omitempty"`
+	Storage          *StorageSpec         `json:"storage,omitempty" yaml:"storage,omitempty"`
+	MigrationsFS     fs.FS                `json:"-" yaml:"-"`
+	Provides         []string             `json:"provides,omitempty" yaml:"provides,omitempty"`
+	Requires         []string             `json:"requires,omitempty" yaml:"requires,omitempty"`
+	OptionalRequires []string             `json:"optionalRequires,omitempty" yaml:"optionalRequires,omitempty"`
+	DeclaredScopes   []string             `json:"declaredScopes,omitempty" yaml:"declaredScopes,omitempty"`
+	PGCapabilities   []string             `json:"pgCapabilities,omitempty" yaml:"pgCapabilities,omitempty"`
+	Events           *EventHooks          `json:"events,omitempty" yaml:"events,omitempty"`
+	Permissions      Permissions          `json:"permissions,omitempty" yaml:"permissions,omitempty"`
+	UISlots          []UISlotContribution `json:"uiSlots,omitempty" yaml:"uiSlots,omitempty"`
+}
+
+// ParseManifestV2 unmarshals JSON bytes into a ManifestV2 and validates it.
+func ParseManifestV2(data []byte) (*ManifestV2, error) {
+	if len(data) == 0 {
+		return nil, errors.New("manifest v2 payload is empty")
+	}
+	var m ManifestV2
+	if err := json.Unmarshal(data, &m); err != nil {
+		return nil, fmt.Errorf("parse manifest v2 json: %w", err)
+	}
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
+// Validate enforces strict schema, capability, security, and PG requirement invariants on ManifestV2.
+func (m *ManifestV2) Validate() error {
+	if m == nil {
+		return errors.New("manifest v2 is nil")
+	}
+	if m.SchemaVersion != SchemaVersionV2 {
+		return fmt.Errorf("unsupported schemaVersion %q: expected %q", m.SchemaVersion, SchemaVersionV2)
+	}
+	if !reExtID.MatchString(m.ID) {
+		return fmt.Errorf("invalid extension id %q", m.ID)
+	}
+	if !reExtSlug.MatchString(m.Slug) || strings.Contains(m.Slug, "--") {
+		return fmt.Errorf("invalid extension slug %q: must be lowercase alphanumeric with single hyphens", m.Slug)
+	}
+	if !reSemVer.MatchString(m.Version) {
+		return fmt.Errorf("invalid semver version %q", m.Version)
+	}
+	if err := validateI18nMap("name", m.Name); err != nil {
+		return err
+	}
+	if strings.TrimSpace(m.License) == "" {
+		return errors.New("license is required")
+	}
+
+	// Reuse v1 runtime, storage, events, and permissions validation rules.
+	compat := &Manifest{
+		SchemaVersion: SchemaVersionV1,
+		ID:            m.ID,
+		Slug:          m.Slug,
+		Version:       m.Version,
+		Name:          m.Name,
+		License:       m.License,
+		Runtime:       m.Runtime,
+		Storage:       m.Storage,
+		Events:        m.Events,
+		Permissions:   m.Permissions,
+	}
+	if err := compat.validateRuntime(); err != nil {
+		return err
+	}
+	if err := compat.validateStorage(); err != nil {
+		return err
+	}
+	if err := compat.validateEvents(); err != nil {
+		return err
+	}
+	if err := compat.validatePermissions(); err != nil {
+		return err
+	}
+
+	seenProvides := make(map[string]struct{}, len(m.Provides))
+	for i, capID := range m.Provides {
+		if !reCapToken.MatchString(capID) {
+			return fmt.Errorf("provides[%d] %q is invalid capability token", i, capID)
+		}
+		if _, dup := seenProvides[capID]; dup {
+			return fmt.Errorf("provides[%d] duplicates capability %q", i, capID)
+		}
+		seenProvides[capID] = struct{}{}
+	}
+	for i, req := range m.Requires {
+		if !reCapToken.MatchString(req) {
+			return fmt.Errorf("requires[%d] %q is invalid capability token", i, req)
+		}
+		if _, self := seenProvides[req]; self {
+			return fmt.Errorf("requires[%d] %q creates immediate self-dependency", i, req)
+		}
+	}
+	for i, opt := range m.OptionalRequires {
+		if !reCapToken.MatchString(opt) {
+			return fmt.Errorf("optionalRequires[%d] %q is invalid capability token", i, opt)
+		}
+	}
+	for i, scope := range m.DeclaredScopes {
+		if !reScopeName.MatchString(scope) {
+			return fmt.Errorf("declaredScopes[%d] %q is invalid scope", i, scope)
+		}
+	}
+	for i, pgCap := range m.PGCapabilities {
+		if !rePGCapability.MatchString(pgCap) {
+			return fmt.Errorf("pgCapabilities[%d] %q must match 'pg.<kind>:<name>' (e.g. 'pg.extension:vector')", i, pgCap)
+		}
+	}
+	for i, slot := range m.UISlots {
+		if err := slot.Validate(); err != nil {
+			return fmt.Errorf("uiSlots[%d]: %w", i, err)
+		}
+	}
+	return nil
+}
+
+// RequiresPGCapability reports whether this manifest declares the given PG capability (e.g. "pg.extension:vector").
+func (m *ManifestV2) RequiresPGCapability(capName string) bool {
+	if m == nil {
+		return false
+	}
+	for _, c := range m.PGCapabilities {
+		if c == capName {
+			return true
+		}
+	}
+	return false
+}
+
+// FromManifestV1 upgrades a v1 Manifest into a compatible ManifestV2.
+func FromManifestV1(m *Manifest) *ManifestV2 {
+	if m == nil {
+		return nil
+	}
+	var provides []string
+	for _, slot := range m.ContributedSlots() {
+		provides = append(provides, "fdb.v1."+string(slot))
+	}
+	v2 := &ManifestV2{
+		SchemaVersion:  SchemaVersionV2,
+		ID:             m.ID,
+		Slug:           m.Slug,
+		Version:        m.Version,
+		Name:           m.Name,
+		Description:    m.Description,
+		License:        m.License,
+		Runtime:        m.Runtime,
+		ConfigSchema:   m.ConfigSchema,
+		Storage:        m.Storage,
+		Provides:       provides,
+		DeclaredScopes: append([]string(nil), m.Permissions.Scopes...),
+		Events:         m.Events,
+		Permissions:    m.Permissions,
+	}
+	return v2
+}
+
+// ToManifestV1 projects a ManifestV2 into a v1 Manifest for legacy registry/catalog APIs.
+func (m *ManifestV2) ToManifestV1() *Manifest {
+	if m == nil {
+		return nil
+	}
+	return &Manifest{
+		SchemaVersion: SchemaVersionV1,
+		ID:            m.ID,
+		Slug:          m.Slug,
+		Version:       m.Version,
+		Name:          m.Name,
+		Description:   m.Description,
+		License:       m.License,
+		Runtime:       m.Runtime,
+		ConfigSchema:  m.ConfigSchema,
+		Storage:       m.Storage,
+		Events:        m.Events,
+		Permissions:   m.Permissions,
+	}
+}
+
+// --- First-Class v2 Capability Interfaces ---
+
+// ResolvedResource is the canonical preview/metadata projection returned by a ResourceResolver.
+type ResolvedResource struct {
+	URI       string         `json:"uri"`
+	Title     string         `json:"title"`
+	Kind      string         `json:"kind"`
+	Provider  string         `json:"provider"`
+	SpaceSlug string         `json:"space_slug"`
+	MimeType  string         `json:"mime_type,omitempty"`
+	Summary   string         `json:"summary,omitempty"`
+	UpdatedAt time.Time      `json:"updated_at,omitempty"`
+	Metadata  map[string]any `json:"metadata,omitempty"`
+}
+
+// ResourceResolver resolves fdb:// URIs owned by a plugin into metadata/preview cards.
+type ResourceResolver interface {
+	CanResolve(uri ResourceURI) bool
+	ResolveResource(ctx context.Context, principal Principal, uri ResourceURI) (*ResolvedResource, error)
+}
+
+// SearchQuery configures a federated native search request dispatched to SearchProviders.
+type SearchQuery struct {
+	Query      string         `json:"query"`
+	SpaceSlugs []string       `json:"space_slugs,omitempty"`
+	Kinds      []string       `json:"kinds,omitempty"`
+	Limit      int            `json:"limit,omitempty"`
+	Cursor     string         `json:"cursor,omitempty"`
+	Filters    map[string]any `json:"filters,omitempty"`
+}
+
+// SearchHit represents a single native or semantic search match.
+type SearchHit struct {
+	URI       string         `json:"uri"`
+	Title     string         `json:"title"`
+	Snippet   string         `json:"snippet,omitempty"`
+	Kind      string         `json:"kind"`
+	Provider  string         `json:"provider"`
+	SpaceSlug string         `json:"space_slug"`
+	Score     float64        `json:"score"`
+	Anchor    string         `json:"anchor,omitempty"`
+	UpdatedAt time.Time      `json:"updated_at,omitempty"`
+	Metadata  map[string]any `json:"metadata,omitempty"`
+}
+
+// SearchResponse carries hits returned by a SearchProvider.
+type SearchResponse struct {
+	Hits       []SearchHit `json:"hits"`
+	NextCursor string      `json:"next_cursor,omitempty"`
+	TotalHint  int         `json:"total_hint,omitempty"`
+}
+
+// SearchProvider executes native push-down search (SQL/FTS/rg/git grep or optional vector search).
+type SearchProvider interface {
+	SearchProviderName() string
+	Search(ctx context.Context, principal Principal, q SearchQuery) (*SearchResponse, error)
+}
+
+// ToolSpec defines a unified Agent + MCP callable tool specification.
+type ToolSpec struct {
+	Name           string         `json:"name"`
+	Title          string         `json:"title,omitempty"`
+	Description    string         `json:"description"`
+	PluginSlug     string         `json:"plugin_slug,omitempty"`
+	RiskLevel      RiskLevel      `json:"risk_level,omitempty"`
+	ReadOnly       bool           `json:"read_only,omitempty"`
+	RequiredScopes []string       `json:"required_scopes,omitempty"`
+	InputSchema    map[string]any `json:"input_schema,omitempty"`
+}
+
+// Validate checks ToolSpec required fields.
+func (s ToolSpec) Validate() error {
+	if strings.TrimSpace(s.Name) == "" {
+		return errors.New("tool spec name is required")
+	}
+	if s.RiskLevel != "" {
+		switch s.RiskLevel {
+		case RiskL0, RiskL1, RiskL2, RiskL3:
+		default:
+			return fmt.Errorf("invalid tool risk_level %q", s.RiskLevel)
+		}
+	}
+	return nil
+}
+
+// ToolInvocation carries a single zero-copy tool call invocation.
+type ToolInvocation struct {
+	ToolName  string          `json:"tool_name"`
+	Arguments json.RawMessage `json:"arguments,omitempty"`
+	Principal Principal       `json:"principal,omitempty"`
+	SpaceSlug string          `json:"space_slug,omitempty"`
+	TraceID   string          `json:"trace_id,omitempty"`
+}
+
+// ToolResult carries the structured output of a tool execution.
+type ToolResult struct {
+	Content    string          `json:"content,omitempty"`
+	Data       json.RawMessage `json:"data,omitempty"`
+	IsError    bool            `json:"is_error,omitempty"`
+	NeedsHITL  bool            `json:"needs_hitl,omitempty"`
+	ApprovalID string          `json:"approval_id,omitempty"`
+}
+
+// ToolHandler executes a single tool invocation.
+type ToolHandler func(ctx context.Context, req ToolInvocation) (*ToolResult, error)
+
+// ToolProvider contributes a set of unified Agent + MCP tools.
+type ToolProvider interface {
+	Tools() []ToolSpec
+	ExecuteTool(ctx context.Context, req ToolInvocation) (*ToolResult, error)
+}
+
+// ContextRequest asks a ContextProvider to contribute deterministic context blocks within a token budget.
+type ContextRequest struct {
+	SpaceSlug   string    `json:"space_slug"`
+	Query       string    `json:"query,omitempty"`
+	URIs        []string  `json:"uris,omitempty"`
+	TokenBudget int       `json:"token_budget,omitempty"`
+	Principal   Principal `json:"principal,omitempty"`
+}
+
+// ContextItem is a deterministic context fragment injected into Agent prompts.
+type ContextItem struct {
+	URI        string         `json:"uri"`
+	Title      string         `json:"title,omitempty"`
+	Content    string         `json:"content"`
+	TokenCount int            `json:"token_count,omitempty"`
+	Priority   int            `json:"priority,omitempty"`
+	Metadata   map[string]any `json:"metadata,omitempty"`
+}
+
+// ContextProvider supplies domain context packs (e.g., project memory, active workspace state).
+type ContextProvider interface {
+	ContextProviderName() string
+	BuildContext(ctx context.Context, req ContextRequest) ([]ContextItem, error)
+}
+
+// ApprovalEvent notifies an ApprovalHook of an approval state transition.
+type ApprovalEvent struct {
+	ApprovalID string          `json:"approval_id"`
+	Kind       string          `json:"kind"`
+	SpaceID    string          `json:"space_id,omitempty"`
+	SubjectURI string          `json:"subject_uri,omitempty"`
+	Status     string          `json:"status"`
+	ActorID    string          `json:"actor_id,omitempty"`
+	Payload    json.RawMessage `json:"payload,omitempty"`
+	DecidedAt  time.Time       `json:"decided_at"`
+}
+
+// ApprovalHook reacts when a microkernel HITL approval of its namespace is decided.
+type ApprovalHook interface {
+	HandlesApprovalKind(kind string) bool
+	OnApprovalDecided(ctx context.Context, evt ApprovalEvent) error
+}
+
+// ChannelDriver delivers interactive cards over an external IM/notification channel.
+type ChannelDriver interface {
+	DriverName() string
+	SendCard(ctx context.Context, threadKey string, card *AbstractCardIR) (externalMsgID string, err error)
+	UpdateCard(ctx context.Context, threadKey, externalMsgID string, card *AbstractCardIR) error
+}
+
+// TextProjectionMeta describes a projected plain-text / markdown stream exported for optional downstream indexers.
+type TextProjectionMeta struct {
+	URI        string         `json:"uri"`
+	Rev        string         `json:"rev,omitempty"`
+	MimeType   string         `json:"mime_type,omitempty"`
+	Language   string         `json:"language,omitempty"`
+	ByteLength int64          `json:"byte_length,omitempty"`
+	Sections   []string       `json:"sections,omitempty"`
+	Metadata   map[string]any `json:"metadata,omitempty"`
+}
+
+// TextProjector exposes a raw/structured text stream for optional downstream consumers
+// (such as ext-refinery or ext-rag-pgvector) without coupling upstream producers to chunking.
+type TextProjector interface {
+	CanProject(uri ResourceURI) bool
+	ProjectText(ctx context.Context, uri ResourceURI) (io.ReadCloser, TextProjectionMeta, error)
+}
+
+// UISlotContribution declares a dynamic UI extension point rendered by the thin UI Shell.
+type UISlotContribution struct {
+	ID             string            `json:"id" yaml:"id"`
+	PluginSlug     string            `json:"plugin_slug,omitempty" yaml:"plugin_slug,omitempty"`
+	Slot           string            `json:"slot" yaml:"slot"`
+	Title          map[string]string `json:"title,omitempty" yaml:"title,omitempty"`
+	Icon           string            `json:"icon,omitempty" yaml:"icon,omitempty"`
+	Path           string            `json:"path,omitempty" yaml:"path,omitempty"`
+	Entry          string            `json:"entry,omitempty" yaml:"entry,omitempty"`
+	URIPattern     string            `json:"uri_pattern,omitempty" yaml:"uri_pattern,omitempty"`
+	Order          int               `json:"order,omitempty" yaml:"order,omitempty"`
+	RequiredRole   string            `json:"required_role,omitempty" yaml:"required_role,omitempty"`
+	RequiredScopes []string          `json:"required_scopes,omitempty" yaml:"required_scopes,omitempty"`
+	Props          map[string]any    `json:"props,omitempty" yaml:"props,omitempty"`
+}
+
+// Validate checks UISlotContribution invariants.
+func (u UISlotContribution) Validate() error {
+	if strings.TrimSpace(u.ID) == "" {
+		return errors.New("ui slot id is required")
+	}
+	if strings.TrimSpace(u.Slot) == "" {
+		return errors.New("ui slot target is required")
+	}
+	if strings.Contains(u.Entry, "..") {
+		return fmt.Errorf("ui slot entry %q must not contain path traversal", u.Entry)
+	}
+	if u.URIPattern != "" {
+		if err := ValidateURIPattern(u.URIPattern); err != nil {
+			return fmt.Errorf("ui slot uri_pattern: %w", err)
+		}
+	}
+	if u.RequiredRole != "" && !IsValidRole(u.RequiredRole) {
+		return fmt.Errorf("ui slot required_role %q is invalid", u.RequiredRole)
+	}
+	return nil
+}
+
+// UISlotContributor dynamically provides UI slot contributions.
+type UISlotContributor interface {
+	UISlots() []UISlotContribution
+}
+
+// PluginHost is the minimal public surface passed to extsdk.Plugin.Apply so plugins
+// can register routes, tools, events, jobs, and UI slots with automatic LIFO disposal.
+type PluginHost interface {
+	Context() context.Context
+	PluginSlug() string
+	Level() ScopeLevel
+	Defer(fn func(context.Context) error)
+	MountRoute(prefix string, h http.Handler) Disposer
+	RegisterTool(spec ToolSpec, fn ToolHandler) Disposer
+	OnEvent(pattern string, fn EventHandlerFunc) Disposer
+	RegisterJob(queueSuffix, kind string, fn JobHandler) Disposer
+	RegisterUISlot(slot UISlotContribution) Disposer
+}
+
+// Plugin is the universal v2 extension entry point implemented by Tier B in-process
+// plugins and Tier C/D wire bridge adapters alike.
+type Plugin interface {
+	ManifestV2() ManifestV2
+	Apply(host PluginHost) error
+}
+
+// --- Declarative Profile / Patch Assembly ---
+
+// ProfileName identifies a built-in FDBase runtime assembly profile.
+type ProfileName string
+
+const (
+	ProfileMinimal    ProfileName = "minimal"
+	ProfileWorkspace  ProfileName = "workspace"
+	ProfileEnterprise ProfileName = "enterprise"
+)
+
+// ProfileConfig declares the default plugin set and PG capabilities for a named profile.
+type ProfileConfig struct {
+	Name            ProfileName `json:"name" yaml:"name"`
+	Description     string      `json:"description,omitempty" yaml:"description,omitempty"`
+	EnabledPlugins  []string    `json:"enabled_plugins,omitempty" yaml:"enabled_plugins,omitempty"`
+	OptionalPlugins []string    `json:"optional_plugins,omitempty" yaml:"optional_plugins,omitempty"`
+	RequirePGVector bool        `json:"require_pgvector,omitempty" yaml:"require_pgvector,omitempty"`
+}
+
+// PatchConfig overlays deployment or tenant-level customizations on top of a base ProfileConfig.
+type PatchConfig struct {
+	Profile ProfileName               `json:"profile,omitempty" yaml:"profile,omitempty"`
+	Bundles []string                  `json:"bundles,omitempty" yaml:"bundles,omitempty"`
+	Enable  []string                  `json:"enable,omitempty" yaml:"enable,omitempty"`
+	Disable []string                  `json:"disable,omitempty" yaml:"disable,omitempty"`
+	Config  map[string]map[string]any `json:"config,omitempty" yaml:"config,omitempty"`
+}
+
+// Validate checks PatchConfig values.
+func (p PatchConfig) Validate() error {
+	if p.Profile != "" {
+		if _, ok := DefaultProfile(p.Profile); !ok {
+			return fmt.Errorf("unknown profile %q: expected minimal|workspace|enterprise", p.Profile)
+		}
+	}
+	for i, slug := range p.Enable {
+		if !reExtSlug.MatchString(slug) {
+			return fmt.Errorf("patch.enable[%d] invalid plugin slug %q", i, slug)
+		}
+	}
+	for i, slug := range p.Disable {
+		if !reExtSlug.MatchString(slug) {
+			return fmt.Errorf("patch.disable[%d] invalid plugin slug %q", i, slug)
+		}
+	}
+	return nil
+}
+
+// BuiltinProfiles returns the canonical minimal, workspace, and enterprise profiles.
+func BuiltinProfiles() map[ProfileName]ProfileConfig {
+	return map[ProfileName]ProfileConfig{
+		ProfileMinimal: {
+			Name:            ProfileMinimal,
+			Description:     "Security microkernel only (Auth/RBAC/Space/Vault/Audit/Gateway/Approvals). Standard PG17, zero pgvector.",
+			EnabledPlugins:  nil,
+			OptionalPlugins: nil,
+			RequirePGVector: false,
+		},
+		ProfileWorkspace: {
+			Name:        ProfileWorkspace,
+			Description: "Native polymorphic knowledge suite (VFS, Tables, Conversations, Projects, Collab). Standard PG17, zero pgvector.",
+			EnabledPlugins: []string{
+				"ext-vfs",
+				"ext-tables",
+				"ext-conversations",
+				"ext-projects",
+				"ext-collab",
+			},
+			OptionalPlugins: []string{
+				"ext-git",
+				"ext-meetings",
+			},
+			RequirePGVector: false,
+		},
+		ProfileEnterprise: {
+			Name:        ProfileEnterprise,
+			Description: "Full workspace plus Git, Meetings, Workflows, AgentRooms, CloudAssets, DevStudio, and optional Refinery/RAG.",
+			EnabledPlugins: []string{
+				"ext-vfs",
+				"ext-tables",
+				"ext-conversations",
+				"ext-projects",
+				"ext-collab",
+				"ext-git",
+				"ext-meetings",
+				"ext-workflows",
+				"ext-agentrooms",
+				"ext-cloudassets",
+				"ext-devstudio",
+			},
+			OptionalPlugins: []string{
+				"ext-refinery",
+				"ext-rag-pgvector",
+			},
+			RequirePGVector: false,
+		},
+	}
+}
+
+// DefaultProfile looks up one of the built-in profiles by name.
+func DefaultProfile(name ProfileName) (ProfileConfig, bool) {
+	p, ok := BuiltinProfiles()[name]
+	return p, ok
+}
+
+// ResolveEffectivePlugins computes the deterministic sorted list of enabled plugin slugs
+// by applying patch.Enable and patch.Disable on top of the selected profile.
+// Disable takes precedence over Enable when a slug appears in both lists.
+func ResolveEffectivePlugins(patch PatchConfig) ([]string, error) {
+	if err := patch.Validate(); err != nil {
+		return nil, err
+	}
+	profileName := patch.Profile
+	if profileName == "" {
+		profileName = ProfileWorkspace
+	}
+	prof, ok := DefaultProfile(profileName)
+	if !ok {
+		return nil, fmt.Errorf("unknown profile %q", profileName)
+	}
+
+	enabled := make(map[string]struct{}, len(prof.EnabledPlugins)+len(patch.Enable))
+	for _, slug := range prof.EnabledPlugins {
+		enabled[slug] = struct{}{}
+	}
+	for _, slug := range patch.Enable {
+		enabled[slug] = struct{}{}
+	}
+	for _, slug := range patch.Disable {
+		delete(enabled, slug)
+	}
+
+	out := make([]string, 0, len(enabled))
+	for slug := range enabled {
+		out = append(out, slug)
+	}
+	sort.Strings(out)
+	return out, nil
+}

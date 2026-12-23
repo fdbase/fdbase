@@ -1,4 +1,4 @@
-import { ApiError } from "@/api";
+import { ApiError } from "@/lib/http";
 import type { WorkflowNodeRunDetail, WorkflowRunDetail } from "@/lib/api-ops";
 import type { WorkflowStep, WorkflowTriggerType } from "@/types";
 

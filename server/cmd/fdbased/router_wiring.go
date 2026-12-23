@@ -45,6 +45,8 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/core/tables"
 	"github.com/realchendahuang/fdbase/server/internal/ext/bridge"
 	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
+	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
+	extwire "github.com/realchendahuang/fdbase/server/internal/ext/wire"
 	"github.com/realchendahuang/fdbase/server/internal/modules/agentrooms"
 	"github.com/realchendahuang/fdbase/server/internal/modules/cloudassets"
 	"github.com/realchendahuang/fdbase/server/internal/modules/collab"
@@ -87,8 +89,12 @@ type controlPlaneRuntime struct {
 	agentRoomsSvc  *agentrooms.Service
 	gitKBSvc       *gitkb.Service
 	meetingsSvc    *meetings.Service
-	extRegistry    *registry.Registry
-	collabSvc      *collab.Service
+	extRegistry     *registry.Registry
+	cordisContainer *extruntime.Container
+	wireHub         *extwire.Hub
+	hasPGVector     bool
+	refineryEnabled bool
+	collabSvc       *collab.Service
 	cloudAssetsSvc *cloudassets.Service
 	devStudioSvc   *devstudio.Service
 	channelsSvc    *channels.Service
@@ -198,6 +204,11 @@ func buildControlPlaneRouter(rt controlPlaneRuntime) (chi.Router, huma.API) {
 		DevStudio:     rt.devStudioSvc,
 		Collab:        rt.collabSvc,
 		ExtRegistry:   rt.extRegistry,
+		Container:     rt.cordisContainer,
+	}
+	var toolReg *extruntime.ToolRegistry
+	if rt.cordisContainer != nil {
+		toolReg = rt.cordisContainer.Tools()
 	}
 	mcpSvc := compose.NewMCPService(compose.MCPService{
 		Auth:           rt.authSvc,
@@ -207,7 +218,14 @@ func buildControlPlaneRouter(rt controlPlaneRuntime) (chi.Router, huma.API) {
 		Tables:         rt.tablesStore,
 		Approvals:      rt.approvalSvc,
 		RunnerRegistry: rt.runnerRegistry,
+		ToolRegistry:   toolReg,
 	})
+	if rt.cordisContainer != nil {
+		rt.cordisContainer.RootScope().Defer(func(context.Context) error {
+			mcpSvc.Close()
+			return nil
+		})
+	}
 
 	// Assemble all 20 domain HTTP adapters explicitly (no God Struct).
 	var probeASR apiops.ASRStatusProbe
@@ -360,9 +378,15 @@ func buildControlPlaneRouter(rt controlPlaneRuntime) (chi.Router, huma.API) {
 			},
 		},
 		&apiext.Handler{
-			ExtRegistry: rt.extRegistry,
-			Channels:    rt.channelsSvc,
-			DevStudio:   rt.devStudioSvc,
+			Auth:            rt.authSvc,
+			ExtRegistry:     rt.extRegistry,
+			Container:       rt.cordisContainer,
+			WireHub:         rt.wireHub,
+			Channels:        rt.channelsSvc,
+			DevStudio:       rt.devStudioSvc,
+			Profile:         rt.cfg.Profile,
+			HasPGVector:     rt.hasPGVector,
+			RefineryEnabled: rt.refineryEnabled,
 		},
 		&apidevstudio.Handler{
 			PublicURL: rt.cfg.PublicURL,
@@ -395,18 +419,46 @@ func buildControlPlaneRouter(rt controlPlaneRuntime) (chi.Router, huma.API) {
 		&apimcp.Handler{Service: mcpSvc},
 	}
 
+	var countPendingApprovals func(ctx context.Context, orgID string, allowedSpaceIDs []string, isAdmin bool) (int64, error)
+	if rt.pool != nil {
+		countPendingApprovals = func(ctx context.Context, orgID string, allowedSpaceIDs []string, isAdmin bool) (int64, error) {
+			var count int64
+			if isAdmin {
+				err := rt.pool.QueryRow(ctx, `
+					SELECT COUNT(*) FROM approval_requests
+					WHERE org_id = $1::uuid AND status = 'pending'
+				`, orgID).Scan(&count)
+				return count, err
+			}
+			if len(allowedSpaceIDs) == 0 {
+				return 0, nil
+			}
+			err := rt.pool.QueryRow(ctx, `
+				SELECT COUNT(*) FROM approval_requests
+				WHERE org_id = $1::uuid AND status = 'pending' AND space_id = ANY($2::uuid[])
+			`, orgID, allowedSpaceIDs).Scan(&count)
+			return count, err
+		}
+	}
+
 	shellCfg := server.ShellConfig{
-		Config:       rt.cfg,
-		Store:        rt.store,
-		Ops:          rt.opsProbe,
-		Auth:         rt.authSvc,
-		OIDC:         rt.oidcSvc,
-		Brand:        rt.brandMgr,
-		GatewayProxy: rt.gwProxy,
-		Metrics:      rt.metrics,
-		Updates:      rt.updateSvc,
-		HA:           rt.haBus,
-		EventBus:     rt.eventBus,
+		Config:                rt.cfg,
+		Store:                 rt.store,
+		Ops:                   rt.opsProbe,
+		Auth:                  rt.authSvc,
+		OIDC:                  rt.oidcSvc,
+		Brand:                 rt.brandMgr,
+		GatewayProxy:          rt.gwProxy,
+		Metrics:               rt.metrics,
+		Updates:               rt.updateSvc,
+		HA:                    rt.haBus,
+		EventBus:              rt.eventBus,
+		Approvals:             rt.approvalSvc,
+		ExtRegistry:           rt.extRegistry,
+		Container:             rt.cordisContainer,
+		CountPendingApprovals: countPendingApprovals,
+		HasPGVector:           rt.hasPGVector,
+		RefineryEnabled:       rt.refineryEnabled,
 		HACallbacks: server.HACallbacks{
 			OnAuthRevoked: func(sig ha.ControlSignal) {
 				if rt.runTokens != nil {

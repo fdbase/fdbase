@@ -42,6 +42,7 @@ import {
 import { useI18n } from "@/lib/i18n";
 import type { FdbNavigateHandler } from "@/lib/navigation";
 import { shouldIgnoreEnterForIME } from "@/lib/tables-ux";
+import { shellPluginRegistry } from "@/shell/plugin-registry";
 import type { AssetStoreItem, FileEntry, GitRepository, ProjectItem, SpaceSummary } from "@/types";
 import { type TreeSortBy, getAncestorPaths, isDescendantOrSamePath } from "./spaces/kb-tree-utils";
 import {
@@ -54,9 +55,6 @@ import { type ActiveFilePreview, SpacesFilePreview } from "./spaces/SpacesFilePr
 import { SpacesSearchBar } from "./spaces/SpacesSearchBar";
 import { SpacesTree } from "./spaces/SpacesTree";
 
-const CollabDrawer = lazy(() =>
-  import("./CollabDrawer").then((m) => ({ default: m.CollabDrawer })),
-);
 const SpacesGitTab = lazy(() =>
   import("./spaces/SpacesGitTab").then((m) => ({ default: m.SpacesGitTab })),
 );
@@ -225,12 +223,18 @@ export function SpacesView({
   const [refreshTick, setRefreshTick] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
-  // Multi-source: Git & Cloud state
+  // Multi-source: Git & Cloud state (lazy-loaded only when expanded or tab active)
   const [gitRepos, setGitRepos] = useState<GitRepository[]>([]);
   const [gitTreeByKey, setGitTreeByKey] = useState<Record<string, GitTreeEntry[]>>({});
   const [loadingGitKeys, setLoadingGitKeys] = useState<Set<string>>(() => new Set());
   const [cloudStores, setCloudStores] = useState<AssetStoreItem[]>([]);
   const [sourcesTick, setSourcesTick] = useState(0);
+  const [gitSourcesRequested, setGitSourcesRequested] = useState(
+    () => normalizedInitialPanel === "git",
+  );
+  const [cloudSourcesRequested, setCloudSourcesRequested] = useState(
+    () => normalizedInitialPanel === "cloud",
+  );
 
   // Preview state
   const [preview, setPreview] = useState<ActiveFilePreview | null>(null);
@@ -292,8 +296,7 @@ export function SpacesView({
   const [trashError, setTrashError] = useState<string | null>(null);
   const [restoringTrashId, setRestoringTrashId] = useState<string | null>(null);
 
-  // Collab Drawer & dirty nav guard
-  const [collabTarget, setCollabTarget] = useState<{ uri: string; title: string } | null>(null);
+  // Dirty nav guard (CollabDrawer is hosted globally via ShellResourceDrawerHost)
   const [autoEditPath, setAutoEditPath] = useState<string | null>(null);
   const [pendingNavAction, setPendingNavAction] = useState<(() => void) | null>(null);
 
@@ -308,6 +311,7 @@ export function SpacesView({
   const [mountingToProject, setMountingToProject] = useState(false);
   const [mountError, setMountError] = useState<string | null>(null);
 
+  const loadedSpaceSlugRef = useRef<string | null>(null);
   const expandedRef = useRef(expandedPaths);
   useEffect(() => {
     expandedRef.current = expandedPaths;
@@ -326,6 +330,7 @@ export function SpacesView({
   }, []);
 
   // Load root + all currently expanded folders (1 batch request when backend supports /tree/batch)
+  // Uses loadedSpaceSlugRef (not state dependency) so setting loadedSpaceSlug never triggers a second fetch.
   useEffect(() => {
     let active = true;
     const controller = new AbortController();
@@ -340,12 +345,13 @@ export function SpacesView({
             });
             if (!active) return;
             setChildrenByParent((prev) => ({
-              ...(loadedSpaceSlug === space.slug ? prev : {}),
+              ...(loadedSpaceSlugRef.current === space.slug ? prev : {}),
               ...batch.children_by_path,
             }));
             setPinnedEntries(batch.pinned);
             setQuota(batch.quota);
             setError(null);
+            loadedSpaceSlugRef.current = space.slug;
             setLoadedSpaceSlug(space.slug);
             return;
           } catch (batchErr) {
@@ -378,10 +384,12 @@ export function SpacesView({
         setPinnedEntries(rootRes.pinned);
         setQuota(rootRes.quota);
         setError(null);
+        loadedSpaceSlugRef.current = space.slug;
         setLoadedSpaceSlug(space.slug);
       } catch (err) {
         if (!active || isAbortError(err)) return;
         setError(err instanceof Error ? err.message : tRef.current("vault.loadDirFailed"));
+        loadedSpaceSlugRef.current = space.slug;
         setLoadedSpaceSlug(space.slug);
       }
     };
@@ -391,10 +399,11 @@ export function SpacesView({
       active = false;
       controller.abort();
     };
-  }, [loadedSpaceSlug, refreshTick, space.slug]);
+  }, [refreshTick, space.slug]);
 
-  // Load Git repos & Cloud stores for the unified multi-source left tree
+  // Lazy-load Git repositories only when Git panel is active or Git tree section is expanded
   useEffect(() => {
+    if (!gitSourcesRequested && rightPanel !== "git") return;
     let active = true;
     void api
       .listGitRepositories(space.slug)
@@ -404,6 +413,15 @@ export function SpacesView({
       .catch(() => {
         if (active) setGitRepos([]);
       });
+    return () => {
+      active = false;
+    };
+  }, [gitSourcesRequested, rightPanel, space.slug, sourcesTick, refreshTick]);
+
+  // Lazy-load Cloud stores only when Cloud panel is active or Cloud tree section is expanded
+  useEffect(() => {
+    if (!cloudSourcesRequested && rightPanel !== "cloud") return;
+    let active = true;
     void api
       .listAssetStores(space.slug)
       .then((list) => {
@@ -415,7 +433,7 @@ export function SpacesView({
     return () => {
       active = false;
     };
-  }, [space.slug, sourcesTick, refreshTick]);
+  }, [cloudSourcesRequested, rightPanel, space.slug, sourcesTick, refreshTick]);
 
   const loadDirectoryChildren = useCallback(
     async (dirPath: string) => {
@@ -1539,13 +1557,17 @@ export function SpacesView({
       onRefresh={refreshTree}
       onOpenTrash={() => void openTrashDrawer()}
       onOpenCloudPanel={() => {
+        setCloudSourcesRequested(true);
         setRightPanel("cloud");
         setMobilePane("detail");
       }}
       onOpenGitPanel={() => {
+        setGitSourcesRequested(true);
         setRightPanel("git");
         setMobilePane("detail");
       }}
+      onExpandCloudSection={() => setCloudSourcesRequested(true)}
+      onExpandGitSection={() => setGitSourcesRequested(true)}
       onToggleGitFolder={(repo, dirPath) => void handleToggleGitFolder(repo, dirPath)}
       onOpenGitBlob={handleOpenGitBlob}
     />
@@ -1630,7 +1652,33 @@ export function SpacesView({
           onChangeDraft={setDraftContent}
           onSaveTextFile={handleSaveFile}
           onLoadSheetPage={(entry, sheet, offset) => loadSheetPage(entry, sheet, offset)}
-          onOpenCollab={(uri, title) => setCollabTarget({ uri, title })}
+          onOpenCollab={(uri, title) =>
+            shellPluginRegistry.openResourceDrawer({
+              spaceSlug: space.slug,
+              uri,
+              title,
+              currentUserId,
+              onNavigateUri,
+              onOpenUri: (targetUri) => {
+                const canonicalMarker = `fdb://${space.slug}/vfs/file/`;
+                const legacyMarker = `fdb://${space.slug}/file/`;
+                const marker = targetUri.startsWith(canonicalMarker)
+                  ? canonicalMarker
+                  : targetUri.startsWith(legacyMarker)
+                    ? legacyMarker
+                    : null;
+                if (marker) {
+                  const relPath = decodeURIComponent(targetUri.slice(marker.length));
+                  shellPluginRegistry.closeResourceDrawer();
+                  setRightPanel("preview");
+                  void openByRelPath(relPath);
+                } else if (onNavigateUri) {
+                  shellPluginRegistry.closeResourceDrawer();
+                  onNavigateUri(targetUri);
+                }
+              },
+            })
+          }
           onOpenRenameMove={(relPath) => {
             setMoveSourcePaths([relPath]);
             setMoveTargetInput(relPath);
@@ -1918,39 +1966,6 @@ export function SpacesView({
           locale={toneLocale}
         />
       </ToneDialog>
-
-      {/* Universal fdb:// Collab Drawer (Lazy) */}
-      {collabTarget && (
-        <Suspense fallback={null}>
-          <CollabDrawer
-            open={Boolean(collabTarget)}
-            onClose={() => setCollabTarget(null)}
-            spaceSlug={space.slug}
-            targetUri={collabTarget.uri}
-            targetTitle={collabTarget.title}
-            currentUserId={currentUserId}
-            onNavigateUri={onNavigateUri}
-            onOpenUri={(uri) => {
-              const canonicalMarker = `fdb://${space.slug}/vfs/file/`;
-              const legacyMarker = `fdb://${space.slug}/file/`;
-              const marker = uri.startsWith(canonicalMarker)
-                ? canonicalMarker
-                : uri.startsWith(legacyMarker)
-                  ? legacyMarker
-                  : null;
-              if (marker) {
-                const relPath = decodeURIComponent(uri.slice(marker.length));
-                setCollabTarget(null);
-                setRightPanel("preview");
-                void openByRelPath(relPath);
-              } else if (onNavigateUri) {
-                setCollabTarget(null);
-                onNavigateUri(uri);
-              }
-            }}
-          />
-        </Suspense>
-      )}
 
       {/* Mount File to Project Dialog */}
       <ToneDialog

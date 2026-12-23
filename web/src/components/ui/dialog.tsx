@@ -6,7 +6,7 @@ import { X } from "lucide-react";
 import * as React from "react";
 import { toneCn } from "@/lib/tone-cn";
 import type { ToneLocale } from "@/lib/tone-format";
-import { TONE_ICON_STROKE } from "@/components/ui/icons";
+import { TONE_ICON_STROKE } from "@/components/ui/icon-constants";
 import { TonePortal, useModalStack, useToneBasePortal } from "@/lib/tone-portal";
 import { ToneGlassSurfaceProvider, useToneIsMobile, useToneLocale } from "@/lib/tone-runtime";
 import { useToneVisualViewport } from "@/lib/tone-visual-viewport";

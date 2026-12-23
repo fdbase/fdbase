@@ -30,7 +30,7 @@ import { ToneCopyButton } from "@/components/ui/copy-button";
 import { ToneDropdownMenu, type ToneDropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { ToneEmptyState } from "@/components/ui/empty-state";
 import { type FileIconStatus, FileTypeIcon } from "@/components/ui/file-type-icon";
-import { TONE_ICON_STROKE } from "@/components/ui/icons";
+import { TONE_ICON_STROKE } from "@/components/ui/icon-constants";
 import { ToneLightbox } from "@/components/ui/lightbox";
 import { TonePagination } from "@/components/ui/pagination";
 import { ToneProse } from "@/components/ui/prose";
@@ -57,6 +57,7 @@ import { SafeMarkdown } from "@/lib/markdown";
 import type { FdbNavigateHandler } from "@/lib/navigation";
 import { toneCn } from "@/lib/tone-cn";
 import { isImeComposing } from "@/lib/tone-runtime";
+import { useShellCapabilities } from "@/shell/plugin-registry";
 import type { FileContent, FileEntry, GitRepository, SheetPreviewResponse } from "@/types";
 import { buildFileFdbUri, formatBytes, isMarkdownFile } from "./space-utils";
 
@@ -161,6 +162,7 @@ export function SpacesFilePreview({
   const { toneLocale, t } = useI18n();
   const td = useDataT();
   const isZh = toneLocale === "zh";
+  const { refineryEnabled, ragChunksEnabled } = useShellCapabilities();
 
   const isGitBlob = preview?.kind === "git-blob";
   const relPath =
@@ -200,8 +202,14 @@ export function SpacesFilePreview({
     path: relPath,
     tab: "original",
   });
-  const viewTab: PreviewViewTab =
+  const rawViewTab: PreviewViewTab =
     !isGitBlob && viewTabState.path === relPath ? viewTabState.tab : "original";
+  const viewTab: PreviewViewTab =
+    rawViewTab === "parsed" && !refineryEnabled
+      ? "original"
+      : rawViewTab === "chunks" && !ragChunksEnabled
+        ? "original"
+        : rawViewTab;
   const setViewTab = (tab: PreviewViewTab) => setViewTabState({ path: relPath, tab });
 
   const [mdModeState, setMdModeState] = useState<{ path: string; mode: "preview" | "edit" }>({
@@ -228,10 +236,15 @@ export function SpacesFilePreview({
 
   const refinedFormat: "markdown" | "chunks" = viewTab === "chunks" ? "chunks" : "markdown";
   const currentRefinedKey = `${spaceSlug}:${relPath}:${refinedFormat}:${refinedTick}`;
+  const shouldLoadRefined =
+    Boolean(relPath) &&
+    !isGitBlob &&
+    ((viewTab === "parsed" && refineryEnabled) || (viewTab === "chunks" && ragChunksEnabled));
 
-  // Fetch refined info when file is selected (to show status/engine diagnostic bar & parsed/chunks tabs)
+  // Strictly lazy: only fetch `/refined` when the user actively opens the `parsed` or `chunks` tab
+  // and the corresponding `ext-refinery` / `ext-rag-pgvector` capability is enabled.
   useEffect(() => {
-    if (!relPath || isGitBlob) return;
+    if (!shouldLoadRefined) return;
     let active = true;
     const controller = new AbortController();
     const key = currentRefinedKey;
@@ -260,14 +273,18 @@ export function SpacesFilePreview({
       active = false;
       controller.abort();
     };
-  }, [currentRefinedKey, isGitBlob, isZh, refinedFormat, relPath, spaceSlug]);
+  }, [currentRefinedKey, isZh, refinedFormat, relPath, shouldLoadRefined, spaceSlug]);
 
-  const refinedLoading = Boolean(relPath && !isGitBlob && refinedState.key !== currentRefinedKey);
-  const refinedData = refinedState.key.startsWith(`${spaceSlug}:${relPath}:`)
-    ? refinedState.data
-    : null;
-  const refinedError = refinedState.key === currentRefinedKey ? refinedState.error : null;
-  const effectiveRefineryStatus = refinedData?.refinery_status || entryRefineryStatus;
+  const refinedLoading = Boolean(shouldLoadRefined && refinedState.key !== currentRefinedKey);
+  const refinedData =
+    (refineryEnabled || ragChunksEnabled) && refinedState.key.startsWith(`${spaceSlug}:${relPath}:`)
+      ? refinedState.data
+      : null;
+  const refinedError =
+    shouldLoadRefined && refinedState.key === currentRefinedKey ? refinedState.error : null;
+  const effectiveRefineryStatus = refineryEnabled
+    ? refinedData?.refinery_status || entryRefineryStatus
+    : undefined;
 
   const isDirty = preview?.kind === "text" && draftContent !== preview.file.content;
   const isTextEditing =
@@ -523,9 +540,25 @@ export function SpacesFilePreview({
     );
   }
 
-  const iconStatus = mapRefineryStatusToIconStatus(effectiveRefineryStatus);
+  const iconStatus = refineryEnabled
+    ? mapRefineryStatusToIconStatus(effectiveRefineryStatus)
+    : null;
+
+  const previewModeOptions = useMemo(() => {
+    const opts: Array<{ value: PreviewViewTab; label: string }> = [
+      { value: "original", label: isZh ? "原文" : "Original" },
+    ];
+    if (refineryEnabled) {
+      opts.push({ value: "parsed", label: isZh ? "解析 Markdown" : "Parsed" });
+    }
+    if (ragChunksEnabled) {
+      opts.push({ value: "chunks", label: isZh ? "分块溯源" : "Chunks" });
+    }
+    return opts;
+  }, [isZh, ragChunksEnabled, refineryEnabled]);
 
   const showDiagnosticBar =
+    refineryEnabled &&
     !isGitBlob &&
     (viewTab !== "original" ||
       Boolean(refinedData?.refinery_error) ||
@@ -579,18 +612,14 @@ export function SpacesFilePreview({
         </div>
 
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
-          {!isGitBlob && (
+          {!isGitBlob && previewModeOptions.length > 1 && (
             <div className="max-w-full overflow-x-auto">
               <ToneSegmentedControl
                 size="sm"
                 aria-label={isZh ? "预览视图模式" : "Preview mode"}
                 value={viewTab}
                 onChange={setViewTab}
-                options={[
-                  { value: "original", label: isZh ? "原文" : "Original" },
-                  { value: "parsed", label: isZh ? "解析 Markdown" : "Parsed" },
-                  { value: "chunks", label: isZh ? "分块溯源" : "Chunks" },
-                ]}
+                options={previewModeOptions}
               />
             </div>
           )}
@@ -649,7 +678,7 @@ export function SpacesFilePreview({
             </ToneButton>
           )}
 
-          {!isGitBlob && (
+          {!isGitBlob && refineryEnabled && (
             <ToneDropdownMenu
               items={reindexMenuItems}
               locale={toneLocale}

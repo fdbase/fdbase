@@ -2,7 +2,7 @@
 /* @tone-ui-primitive */
 
 import { ChevronDown, WrapText } from "lucide-react";
-import { LayoutGroup, motion } from "motion/react";
+import { LayoutGroup, m as motion } from "motion/react";
 import * as React from "react";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCopyButton } from "@/components/ui/copy-button";

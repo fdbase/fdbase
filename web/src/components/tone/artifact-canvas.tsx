@@ -35,7 +35,7 @@ import {
   Smartphone,
   X,
 } from "lucide-react";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, m as motion } from "motion/react";
 import * as React from "react";
 
 export type ToneArtifactViewMode = "preview" | "code" | "diff" | "outline";

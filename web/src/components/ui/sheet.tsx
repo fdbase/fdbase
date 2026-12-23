@@ -3,11 +3,11 @@
 
 import { Drawer as BaseDrawer } from "@base-ui/react/drawer";
 import { X } from "lucide-react";
-import { AnimatePresence, motion, useDragControls } from "motion/react";
+import { AnimatePresence, m, useDragControls } from "motion/react";
 import * as React from "react";
 import { toneCn } from "@/lib/tone-cn";
 import { type ToneLocale, triggerToneSound } from "@/lib/tone-format";
-import { TONE_ICON_STROKE } from "@/components/ui/icons";
+import { TONE_ICON_STROKE } from "@/components/ui/icon-constants";
 import {
   resolveToneTransition,
   TONE_DURATIONS,
@@ -720,7 +720,7 @@ export function ToneSheet({
   const sheetLayer = (
     <AnimatePresence>
       {open && (
-        <motion.div
+        <m.div
           key="tone-sheet-backdrop"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
@@ -737,7 +737,7 @@ export function ToneSheet({
           }}
           className={`tone-modal-scrim ${contained ? "absolute" : "fixed"} inset-0 flex ${layoutClass}`}
         >
-          <motion.div
+          <m.div
             ref={panelRef}
             tabIndex={-1}
             role={role}
@@ -806,8 +806,8 @@ export function ToneSheet({
             )}
           >
             {renderInnerContent(false)}
-          </motion.div>
-        </motion.div>
+          </m.div>
+        </m.div>
       )}
     </AnimatePresence>
   );

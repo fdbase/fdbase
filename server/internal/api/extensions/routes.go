@@ -11,10 +11,13 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
+	coreauth "github.com/realchendahuang/fdbase/server/internal/core/auth"
 	corechannels "github.com/realchendahuang/fdbase/server/internal/core/channels"
 
 	extmanifest "github.com/realchendahuang/fdbase/server/internal/ext/manifest"
 	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
+	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
+	extwire "github.com/realchendahuang/fdbase/server/internal/ext/wire"
 	"github.com/realchendahuang/fdbase/server/internal/modules/devstudio"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
@@ -139,20 +142,105 @@ type ScaffoldExtensionManifestOutput struct {
 	}
 }
 
-// Handler exposes Extension Registry, Manifest Validation, and Unified Extension Catalog endpoints.
+// Handler exposes Extension Registry, UI Manifest, Wire v2 WS Bus, Manifest Validation, and Unified Extension Catalog endpoints.
 type Handler struct {
-	ExtRegistry *registry.Registry
-	Channels    *corechannels.Service
-	DevStudio   *devstudio.Service
+	Auth            *coreauth.Service
+	ExtRegistry     *registry.Registry
+	Container       *extruntime.Container
+	WireHub         *extwire.Hub
+	Channels        *corechannels.Service
+	DevStudio       *devstudio.Service
+	Profile         string
+	HasPGVector     bool
+	RefineryEnabled bool
 }
 
 var _ httpx.RouteRegistrar = (*Handler)(nil)
 
-func (h *Handler) RegisterRaw(chi.Router, httpx.StreamingMounter) {}
+func (h *Handler) RegisterRaw(r chi.Router, _ httpx.StreamingMounter) {
+	// Dynamic RBAC-filtered UI slot & capability manifest with ETag + 304 Not Modified caching.
+	r.Get("/api/v1/extensions/ui-manifest", h.handleUIManifest)
+
+	// Unified ext/wire v2 out-of-process Framed JSON-RPC 2.0 Reverse WebSocket bus.
+	r.Handle("/api/v1/ext/wire/ws", extwire.WSHandler(h.WireHub, h.authenticateWireWS, extwire.PeerOptions{}))
+}
 
 func (h *Handler) RegisterHuma(api huma.API) {
 	h.registerExtensionRoutes(api)
 	h.registerExtensionCatalogAndValidationRoutes(api)
+	h.registerRawOpenAPIOperations(api)
+}
+
+func (h *Handler) handleUIManifest(w http.ResponseWriter, r *http.Request) {
+	p, authed := httpx.AuthenticateOptional(r, h.Auth)
+	extPrincipal := httpx.ExtsdkPrincipalFromAuth(p, authed, h.Auth != nil)
+	manifest := httpx.BuildUIManifest(r.Context(), httpx.UIManifestOptions{
+		Profile:         h.Profile,
+		Container:       h.Container,
+		ExtRegistry:     h.ExtRegistry,
+		HasPGVector:     h.HasPGVector,
+		RefineryEnabled: h.RefineryEnabled,
+		Principal:       extPrincipal,
+	})
+
+	w.Header().Set("ETag", manifest.ETag)
+	w.Header().Set("Cache-Control", "private, no-cache")
+	w.Header().Set("Vary", "Authorization, Cookie")
+
+	if httpx.ETagMatches(r.Header.Get("If-None-Match"), manifest.ETag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(manifest)
+}
+
+func (h *Handler) authenticateWireWS(r *http.Request) (string, error) {
+	slug := strings.TrimSpace(r.URL.Query().Get("slug"))
+	if slug == "" {
+		slug = strings.TrimSpace(r.Header.Get("X-FDBase-Plugin-Slug"))
+	}
+	if h.Auth == nil {
+		return slug, nil
+	}
+	tok := strings.TrimSpace(r.Header.Get(extwire.HeaderPluginToken))
+	if tok == "" {
+		tok = httpx.ExtractBearerToken(r)
+	}
+	if tok == "" {
+		return "", http.ErrNoCookie
+	}
+	if _, err := h.Auth.AuthenticateAPIToken(r.Context(), tok); err != nil {
+		return "", err
+	}
+	return slug, nil
+}
+
+func (h *Handler) registerRawOpenAPIOperations(api huma.API) {
+	api.OpenAPI().AddOperation(&huma.Operation{
+		OperationID: "get-extensions-ui-manifest",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/extensions/ui-manifest",
+		Summary:     "Dynamic RBAC-filtered extension UI slot & capability manifest with ETag/304 caching",
+		Tags:        []string{"Extensions"},
+		Responses: map[string]*huma.Response{
+			"200": {Description: "Dynamic UI manifest payload"},
+			"304": {Description: "Not Modified (matching If-None-Match ETag)"},
+		},
+	})
+	api.OpenAPI().AddOperation(&huma.Operation{
+		OperationID: "connect-ext-wire-v2-ws",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/ext/wire/ws",
+		Summary:     "Unified ext/wire v2 Framed JSON-RPC 2.0 Reverse WebSocket transport for out-of-process plugins",
+		Tags:        []string{"Extensions"},
+		Responses: map[string]*huma.Response{
+			"101": {Description: "Switching Protocols to Framed JSON-RPC 2.0 wire v2 WebSocket"},
+			"401": {Description: "Missing or invalid plugin token"},
+		},
+	})
 }
 
 type ListExtensionsOutput struct {
@@ -300,7 +388,7 @@ func (h *Handler) registerExtensionCatalogAndValidationRoutes(api huma.API) {
 			}
 		default:
 			if endpoint == "" {
-				endpoint = "ws://127.0.0.1:8080/api/v1/channels/plugins/" + slug + "/ws"
+				endpoint = "ws://127.0.0.1:8080/api/v1/ext/channels/" + slug + "/ws"
 			}
 			manifestObj = map[string]any{
 				"schemaVersion": "fdbase.ext/v1",
@@ -854,7 +942,7 @@ var officialChannelManifestSeeds = []officialChannelSeed{
   "runtime": {
     "tier": "sidecar",
     "transport": "reverse_ws",
-    "endpoint": "ws://127.0.0.1:8080/api/v1/channels/plugins/channel-dingtalk/ws",
+    "endpoint": "ws://127.0.0.1:8080/api/v1/ext/channels/channel-dingtalk/ws",
     "healthcheck": "/healthz"
   },
   "configSchema": {
@@ -937,7 +1025,7 @@ var officialChannelManifestSeeds = []officialChannelSeed{
   "runtime": {
     "tier": "sidecar",
     "transport": "reverse_ws",
-    "endpoint": "ws://127.0.0.1:8080/api/v1/channels/plugins/channel-discord/ws",
+    "endpoint": "ws://127.0.0.1:8080/api/v1/ext/channels/channel-discord/ws",
     "healthcheck": "/healthz"
   },
   "configSchema": {
@@ -1032,7 +1120,7 @@ var officialChannelManifestSeeds = []officialChannelSeed{
   "runtime": {
     "tier": "sidecar",
     "transport": "reverse_ws",
-    "endpoint": "ws://127.0.0.1:8080/api/v1/channels/plugins/channel-slack/ws",
+    "endpoint": "ws://127.0.0.1:8080/api/v1/ext/channels/channel-slack/ws",
     "healthcheck": "/healthz"
   },
   "configSchema": {
@@ -1123,7 +1211,7 @@ var officialChannelManifestSeeds = []officialChannelSeed{
   "runtime": {
     "tier": "sidecar",
     "transport": "reverse_ws",
-    "endpoint": "ws://127.0.0.1:8080/api/v1/channels/plugins/channel-teams/ws",
+    "endpoint": "ws://127.0.0.1:8080/api/v1/ext/channels/channel-teams/ws",
     "healthcheck": "/healthz"
   },
   "configSchema": {
@@ -1215,7 +1303,7 @@ var officialChannelManifestSeeds = []officialChannelSeed{
   "runtime": {
     "tier": "sidecar",
     "transport": "reverse_ws",
-    "endpoint": "ws://127.0.0.1:8080/api/v1/channels/plugins/channel-telegram/ws",
+    "endpoint": "ws://127.0.0.1:8080/api/v1/ext/channels/channel-telegram/ws",
     "healthcheck": "/healthz"
   },
   "configSchema": {
@@ -1299,7 +1387,7 @@ var officialChannelManifestSeeds = []officialChannelSeed{
   "runtime": {
     "tier": "sidecar",
     "transport": "reverse_ws",
-    "endpoint": "ws://127.0.0.1:8080/api/v1/channels/plugins/channel-wechat-clawbot/ws",
+    "endpoint": "ws://127.0.0.1:8080/api/v1/ext/channels/channel-wechat-clawbot/ws",
     "healthcheck": "/healthz"
   },
   "configSchema": {
@@ -1391,7 +1479,7 @@ var officialChannelManifestSeeds = []officialChannelSeed{
   "runtime": {
     "tier": "sidecar",
     "transport": "reverse_ws",
-    "endpoint": "ws://127.0.0.1:8080/api/v1/channels/plugins/channel-whatsapp-cloud/ws",
+    "endpoint": "ws://127.0.0.1:8080/api/v1/ext/channels/channel-whatsapp-cloud/ws",
     "healthcheck": "/healthz"
   },
   "configSchema": {

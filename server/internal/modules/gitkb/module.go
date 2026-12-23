@@ -169,6 +169,9 @@ func (m *Module) Init(ctx context.Context, cfg map[string]any) error {
 	if m == nil {
 		return fmt.Errorf("%w: git-kb module is nil", ErrInvalidInput)
 	}
+	if skip, _ := cfg["skip_migrate"].(bool); skip {
+		return nil
+	}
 	migPool := m.migrationPool
 	if migPool == nil {
 		if p, ok := cfg["direct_pool"].(*pgxpool.Pool); ok && p != nil {

@@ -462,6 +462,7 @@ type QueryRecordsInput struct {
 	RecordIDs         []string      `json:"record_ids,omitempty"` // optional filter to specific record UUIDs
 	CanViewSensitive  bool          `json:"can_view_sensitive,omitempty"`
 	IncludeDeleted    bool          `json:"include_deleted,omitempty"`
+	SkipTotal         bool          `json:"skip_total,omitempty"` // skip SELECT COUNT(*) for fast cursor/keyset pagination
 }
 
 // BulkRowValue describes a single row mutation in BulkRecordsInput.ValuesList (e.g. multi-cell paste).

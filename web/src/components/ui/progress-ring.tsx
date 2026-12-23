@@ -1,7 +1,7 @@
 "use client";
 /* @tone-ui-primitive */
 
-import { motion } from "motion/react";
+import { m as motion } from "motion/react";
 import * as React from "react";
 import { toneCn } from "@/lib/tone-cn";
 import { isToneZhLocale, type ToneLocale } from "@/lib/tone-format";

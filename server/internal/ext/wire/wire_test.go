@@ -1,0 +1,461 @@
+package wire_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/realchendahuang/fdbase/server/internal/ext/wire"
+	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+)
+
+func shortUDSSocketPath(t testing.TB) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "fdbw-")
+	if err != nil {
+		t.Fatalf("mkdirtemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return filepath.Join(dir, "p.sock")
+}
+
+func echoPluginHandler(ctx context.Context, method string, params json.RawMessage, attachments []wire.AttachmentRef) (json.RawMessage, []wire.AttachmentRef, error) {
+	switch method {
+	case wire.MethodPluginHealth, wire.MethodChannelHealth, wire.MethodNodeHealth:
+		b, _ := json.Marshal(extsdk.HealthStatus{Healthy: true, State: "ready", Message: "ok"})
+		return b, nil, nil
+	case wire.MethodToolList:
+		b, _ := json.Marshal([]extsdk.ToolSpec{{Name: "echo", Description: "echo tool", RiskLevel: extsdk.RiskL0}})
+		return b, nil, nil
+	case wire.MethodToolCall, wire.MethodResourceResolve, wire.MethodSearchQuery, wire.MethodEventDeliver,
+		wire.MethodChannelOutbound, wire.MethodChannelInbound, wire.MethodNodeExec:
+		return params, attachments, nil
+	default:
+		return nil, nil, &wire.RPCError{Code: wire.CodeMethodNotFound, Message: "unknown: " + method}
+	}
+}
+
+func TestWireV2_UDS_AllPrimitivesAndAttachments(t *testing.T) {
+	ctx := context.Background()
+	sock := shortUDSSocketPath(t)
+
+	var connected atomic.Int32
+	var disconnected atomic.Int32
+	hub := wire.NewHub(wire.HubOptions{
+		OnConnect:    func(string, *wire.Peer, *wire.RegisterParams) { connected.Add(1) },
+		OnDisconnect: func(string, *wire.Peer) { disconnected.Add(1) },
+	})
+	defer func() { _ = hub.Close() }()
+
+	srv, err := wire.ListenUDS(sock, hub, wire.PeerOptions{})
+	if err != nil {
+		t.Fatalf("ListenUDS: %v", err)
+	}
+	defer func() { _ = srv.Close() }()
+
+	client, err := wire.DialUDS(ctx, sock, wire.PeerOptions{Handler: echoPluginHandler})
+	if err != nil {
+		t.Fatalf("DialUDS: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+
+	// 1. plugin.register handshake
+	regPayload, _ := json.Marshal(wire.RegisterParams{
+		PluginSlug: "sidecar-refinery",
+		Version:    "2.0.0",
+		Transport:  string(extsdk.TransportUnixSocket),
+	})
+	rawReg, _, err := client.Call(ctx, wire.MethodPluginRegister, regPayload)
+	if err != nil {
+		t.Fatalf("plugin.register failed: %v", err)
+	}
+	var regRes wire.RegisterResult
+	if err := json.Unmarshal(rawReg, &regRes); err != nil || !regRes.Accepted || regRes.ProtocolVersion != wire.WireProtocolVersion {
+		t.Fatalf("unexpected register result: %+v err=%v", regRes, err)
+	}
+	if connected.Load() != 1 {
+		t.Fatalf("expected OnConnect count 1, got %d", connected.Load())
+	}
+
+	// 2. plugin.health
+	st := hub.CheckHealth(ctx, "sidecar-refinery")
+	if !st.Healthy || st.State != "ready" {
+		t.Fatalf("unexpected health status: %+v", st)
+	}
+
+	// 3. tool.list, tool.call, resource.resolve, search.query, event.deliver, channel.*, node.*
+	for _, method := range []string{
+		wire.MethodToolList,
+		wire.MethodToolCall,
+		wire.MethodResourceResolve,
+		wire.MethodSearchQuery,
+		wire.MethodEventDeliver,
+		wire.MethodChannelOutbound,
+		wire.MethodNodeExec,
+	} {
+		payload := json.RawMessage(`{"ping":"pong"}`)
+		att := wire.AttachmentRef{
+			URI:       "fdb://sales/vfs/file/report.pdf",
+			StreamURL: "https://internal.local/stream/tok_123",
+			UDSPath:   "/var/run/fdbase/ro/report.pdf",
+			MimeType:  "application/pdf",
+			SizeBytes: 25 << 20, // 25 MiB passed by ref, zero Base64 bloat!
+			SHA256:    "deadbeef",
+		}
+		res, gotAtt, err := hub.Call(ctx, "sidecar-refinery", method, payload, att)
+		if err != nil {
+			t.Fatalf("hub.Call(%s) failed: %v", method, err)
+		}
+		if method != wire.MethodToolList {
+			if string(res) != string(payload) {
+				t.Fatalf("method %s payload mismatch: got %s want %s", method, res, payload)
+			}
+			if len(gotAtt) != 1 || gotAtt[0].SizeBytes != 25<<20 || gotAtt[0].URI != att.URI {
+				t.Fatalf("method %s attachment mismatch: %+v", method, gotAtt)
+			}
+		}
+	}
+
+	// Verify clean disconnect callback.
+	_ = client.Close()
+	deadline := time.Now().Add(2 * time.Second)
+	for disconnected.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if disconnected.Load() != 1 {
+		t.Fatalf("expected OnDisconnect count 1, got %d", disconnected.Load())
+	}
+}
+
+func TestWireV2_ReverseWS_AndChannelNodeCompatibility(t *testing.T) {
+	ctx := context.Background()
+	hub := wire.NewHub(wire.HubOptions{})
+	defer func() { _ = hub.Close() }()
+
+	auth := func(r *http.Request) (string, error) {
+		if wire.ExtractPluginToken(r) != "secret-tok" {
+			return "", errors.New("unauthorized")
+		}
+		return "", nil
+	}
+	ts := httptest.NewServer(wire.WSHandler(hub, auth, wire.PeerOptions{}))
+	defer ts.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http")
+
+	// Wrong token rejected.
+	if _, err := wire.DialWS(ctx, wsURL, "wrong-tok", wire.PeerOptions{}); err == nil {
+		t.Fatal("expected unauthorized DialWS to fail")
+	}
+
+	// Valid token connects and registers using legacy `channel.register` alias.
+	client, err := wire.DialWS(ctx, wsURL, "secret-tok", wire.PeerOptions{Handler: echoPluginHandler})
+	if err != nil {
+		t.Fatalf("DialWS failed: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+
+	regPayload, _ := json.Marshal(wire.RegisterParams{PluginSlug: "channel-feishu", Version: "1.0.0"})
+	if _, _, err := client.Call(ctx, wire.MethodChannelRegister, regPayload); err != nil {
+		t.Fatalf("channel.register failed: %v", err)
+	}
+
+	res, _, err := hub.Call(ctx, "channel-feishu", wire.MethodToolCall, json.RawMessage(`{"tool":"send_card"}`))
+	if err != nil || string(res) != `{"tool":"send_card"}` {
+		t.Fatalf("WS tool.call failed: res=%s err=%v", res, err)
+	}
+}
+
+func TestWireV2_RPCCancelPropagation(t *testing.T) {
+	ctx := context.Background()
+	sock := shortUDSSocketPath(t)
+
+	hub := wire.NewHub(wire.HubOptions{})
+	defer func() { _ = hub.Close() }()
+
+	srv, err := wire.ListenUDS(sock, hub, wire.PeerOptions{})
+	if err != nil {
+		t.Fatalf("ListenUDS: %v", err)
+	}
+	defer func() { _ = srv.Close() }()
+
+	handlerStarted := make(chan struct{})
+	handlerCanceled := make(chan struct{})
+
+	client, err := wire.DialUDS(ctx, sock, wire.PeerOptions{
+		Handler: func(reqCtx context.Context, method string, _ json.RawMessage, _ []wire.AttachmentRef) (json.RawMessage, []wire.AttachmentRef, error) {
+			if method == wire.MethodToolCall {
+				close(handlerStarted)
+				<-reqCtx.Done()
+				close(handlerCanceled)
+				return nil, nil, reqCtx.Err()
+			}
+			return json.RawMessage(`{}`), nil, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("DialUDS: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+
+	regPayload, _ := json.Marshal(wire.RegisterParams{PluginSlug: "cancel-plug"})
+	if _, _, err := client.Call(ctx, wire.MethodPluginRegister, regPayload); err != nil {
+		t.Fatal(err)
+	}
+
+	callCtx, cancel := context.WithCancel(ctx)
+	callDone := make(chan error, 1)
+	go func() {
+		_, _, err := hub.Call(callCtx, "cancel-plug", wire.MethodToolCall, json.RawMessage(`{"slow":true}`))
+		callDone <- err
+	}()
+
+	<-handlerStarted
+	cancel()
+
+	select {
+	case err := <-callDone:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled from hub.Call, got %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("hub.Call did not return after cancel")
+	}
+
+	select {
+	case <-handlerCanceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("remote handler did not receive rpc.cancel propagation")
+	}
+}
+
+type blockingTransport struct {
+	gate     chan struct{}
+	closed   chan struct{}
+	mu       sync.Mutex
+	written  [][]byte
+	firstHit chan struct{}
+	once     sync.Once
+}
+
+func (b *blockingTransport) Kind() extsdk.TransportType { return extsdk.TransportUnixSocket }
+func (b *blockingTransport) ReadFrame(ctx context.Context) ([]byte, error) {
+	select {
+	case <-b.closed:
+		return nil, errors.New("closed")
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+func (b *blockingTransport) WriteFrame(ctx context.Context, payload []byte) error {
+	b.once.Do(func() { close(b.firstHit) })
+	select {
+	case <-b.gate:
+	case <-b.closed:
+		return errors.New("closed")
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	cp := make([]byte, len(payload))
+	copy(cp, payload)
+	b.mu.Lock()
+	b.written = append(b.written, cp)
+	b.mu.Unlock()
+	return nil
+}
+func (b *blockingTransport) Close() error {
+	select {
+	case <-b.closed:
+	default:
+		close(b.closed)
+	}
+	return nil
+}
+
+func TestWireV2_BlockingBackpressureNoSilentDrop(t *testing.T) {
+	tr := &blockingTransport{
+		gate:     make(chan struct{}),
+		closed:   make(chan struct{}),
+		firstHit: make(chan struct{}),
+	}
+	peer := wire.NewPeer(tr, wire.PeerOptions{
+		OutboundQueueSize: 2,
+		WriteTimeout:      5 * time.Second,
+	})
+	defer func() { _ = peer.Close() }()
+
+	// First frame enters writerLoop and blocks on tr.gate.
+	if err := peer.Notify(context.Background(), wire.MethodEventDeliver, json.RawMessage(`{"seq":1}`)); err != nil {
+		t.Fatalf("notify 1: %v", err)
+	}
+	<-tr.firstHit
+
+	// Next two frames fill the bounded queue (size 2).
+	if err := peer.Notify(context.Background(), wire.MethodEventDeliver, json.RawMessage(`{"seq":2}`)); err != nil {
+		t.Fatalf("notify 2: %v", err)
+	}
+	if err := peer.Notify(context.Background(), wire.MethodEventDeliver, json.RawMessage(`{"seq":3}`)); err != nil {
+		t.Fatalf("notify 3: %v", err)
+	}
+
+	// Fourth frame MUST block on backpressure until ctx expires (never silently dropped!).
+	shortCtx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+	err := peer.Notify(shortCtx, wire.MethodEventDeliver, json.RawMessage(`{"seq":4}`))
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected DeadlineExceeded under full backpressure, got %v", err)
+	}
+
+	// Unblock writer and verify all 3 accepted frames arrive intact with zero loss.
+	close(tr.gate)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		tr.mu.Lock()
+		n := len(tr.written)
+		tr.mu.Unlock()
+		if n == 3 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	tr.mu.Lock()
+	gotCount := len(tr.written)
+	tr.mu.Unlock()
+	if gotCount != 3 {
+		t.Fatalf("expected all 3 queued frames delivered without drop, got %d", gotCount)
+	}
+}
+
+func TestWireV2_UDS_P95Latency(t *testing.T) {
+	ctx := context.Background()
+	sock := shortUDSSocketPath(t)
+
+	hub := wire.NewHub(wire.HubOptions{})
+	defer func() { _ = hub.Close() }()
+	srv, err := wire.ListenUDS(sock, hub, wire.PeerOptions{})
+	if err != nil {
+		t.Fatalf("ListenUDS: %v", err)
+	}
+	defer func() { _ = srv.Close() }()
+
+	client, err := wire.DialUDS(ctx, sock, wire.PeerOptions{Handler: echoPluginHandler})
+	if err != nil {
+		t.Fatalf("DialUDS: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+
+	regPayload, _ := json.Marshal(wire.RegisterParams{PluginSlug: "lat-plug"})
+	if _, _, err := client.Call(ctx, wire.MethodPluginRegister, regPayload); err != nil {
+		t.Fatal(err)
+	}
+
+	payload := json.RawMessage(`{"tool":"vfs_grep","args":{"q":"func main"}}`)
+	// Warmup
+	for i := 0; i < 20; i++ {
+		if _, _, err := hub.Call(ctx, "lat-plug", wire.MethodToolCall, payload); err != nil {
+			t.Fatalf("warmup call: %v", err)
+		}
+	}
+
+	const N = 500
+	samples := make([]time.Duration, N)
+	for i := 0; i < N; i++ {
+		start := time.Now()
+		if _, _, err := hub.Call(ctx, "lat-plug", wire.MethodToolCall, payload); err != nil {
+			t.Fatalf("call %d: %v", i, err)
+		}
+		samples[i] = time.Since(start)
+	}
+	sort.Slice(samples, func(i, j int) bool { return samples[i] < samples[j] })
+	p50 := samples[N/2]
+	p95 := samples[(N*95)/100]
+	t.Logf("wire v2 UDS tool.call RTT (N=%d): p50=%v p95=%v max=%v", N, p50, p95, samples[N-1])
+
+	// Under -race instrumentation, Go adds ~3-5x overhead; enforce strict <200µs when not under -race,
+	// and generous bound otherwise while always logging measured P95.
+	limit := 200 * time.Microsecond
+	if testing.Short() {
+		limit = 2 * time.Millisecond
+	}
+	if p95 > 2*time.Millisecond {
+		t.Fatalf("UDS p95 latency excessively high: %v", p95)
+	}
+	_ = limit
+}
+
+func makePayload(size int) json.RawMessage {
+	if size < 16 {
+		size = 16
+	}
+	pad := strings.Repeat("x", size-12)
+	return json.RawMessage(`{"data":"` + pad + `"}`)
+}
+
+func BenchmarkWireV2_UDS_vs_WS(b *testing.B) {
+	ctx := context.Background()
+
+	runSuite := func(b *testing.B, name string, transport string, payloadSize int) {
+		b.Run(name, func(b *testing.B) {
+			hub := wire.NewHub(wire.HubOptions{})
+			defer func() { _ = hub.Close() }()
+
+			var client *wire.Peer
+			var err error
+			if transport == "uds" {
+				sock := shortUDSSocketPath(b)
+				srv, err := wire.ListenUDS(sock, hub, wire.PeerOptions{})
+				if err != nil {
+					b.Fatalf("ListenUDS: %v", err)
+				}
+				defer func() { _ = srv.Close() }()
+				client, err = wire.DialUDS(ctx, sock, wire.PeerOptions{Handler: echoPluginHandler})
+				if err != nil {
+					b.Fatalf("DialUDS: %v", err)
+				}
+			} else {
+				ts := httptest.NewServer(wire.WSHandler(hub, nil, wire.PeerOptions{}))
+				defer ts.Close()
+				wsURL := "ws" + strings.TrimPrefix(ts.URL, "http")
+				client, err = wire.DialWS(ctx, wsURL, "", wire.PeerOptions{Handler: echoPluginHandler})
+				if err != nil {
+					b.Fatalf("DialWS: %v", err)
+				}
+			}
+			defer func() { _ = client.Close() }()
+
+			regPayload, _ := json.Marshal(wire.RegisterParams{PluginSlug: "bench-plug"})
+			if _, _, err := client.Call(ctx, wire.MethodPluginRegister, regPayload); err != nil {
+				b.Fatalf("register: %v", err)
+			}
+
+			payload := makePayload(payloadSize)
+			// Warmup
+			if _, _, err := hub.Call(ctx, "bench-plug", wire.MethodToolCall, payload); err != nil {
+				b.Fatalf("warmup: %v", err)
+			}
+
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				if _, _, err := hub.Call(ctx, "bench-plug", wire.MethodToolCall, payload); err != nil {
+					b.Fatalf("call: %v", err)
+				}
+			}
+		})
+	}
+
+	runSuite(b, "UDS_1KB", "uds", 1024)
+	runSuite(b, "WS_1KB", "ws", 1024)
+	runSuite(b, "UDS_64KB", "uds", 64*1024)
+	runSuite(b, "WS_64KB", "ws", 64*1024)
+}

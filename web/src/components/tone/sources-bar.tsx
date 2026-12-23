@@ -14,7 +14,7 @@ import { isToneZhLocale, type ToneLocale } from "@/lib/tone-format";
 import { resolveToneTransition, TONE_SPRING_SNAPPY } from "@/lib/tone-motion";
 import { useToneLocale, useToneMotionMode } from "@/lib/tone-runtime";
 import { ArrowUpRight, BookOpen, ChevronDown } from "lucide-react";
-import { motion } from "motion/react";
+import { m as motion } from "motion/react";
 import * as React from "react";
 
 export { ToneCitationChip, type ToneCitationChipProps, type ToneCitationSource };

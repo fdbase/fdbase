@@ -1,6 +1,6 @@
 import { useCallback } from "react";
 
-import { ApiError, type ApiRequestOptions } from "@/api";
+import { ApiError, type ApiRequestOptions } from "@/lib/http";
 import { useI18n } from "@/lib/i18n";
 import { type ExtraDataKey, translateExtraData } from "@/lib/locales/extra-data";
 import type {

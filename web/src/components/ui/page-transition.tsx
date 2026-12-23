@@ -1,7 +1,7 @@
 "use client";
 /* @tone-ui-primitive */
 
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, m } from "motion/react";
 import * as React from "react";
 import { toneCn } from "@/lib/tone-cn";
 import { resolveToneLocaleDirection } from "@/lib/tone-format";
@@ -231,7 +231,7 @@ export function TonePageTransition({
   if (mode === "presence") {
     return (
       <AnimatePresence mode="wait" initial={false}>
-        <motion.div
+        <m.div
           ref={containerRef}
           key={transitionKey}
           data-slot="page-transition"
@@ -248,13 +248,13 @@ export function TonePageTransition({
           style={style}
         >
           {children}
-        </motion.div>
+        </m.div>
       </AnimatePresence>
     );
   }
 
   return (
-    <motion.div
+    <m.div
       ref={containerRef}
       key={transitionKey}
       data-slot="page-transition"
@@ -267,7 +267,7 @@ export function TonePageTransition({
       style={style}
     >
       {children}
-    </motion.div>
+    </m.div>
   );
 }
 

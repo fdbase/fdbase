@@ -1,7 +1,7 @@
 "use client";
 /* @tone-ui-primitive */
 
-import { motion } from "motion/react";
+import { m } from "motion/react";
 import * as React from "react";
 import { toneCn } from "@/lib/tone-cn";
 import { triggerToneSound } from "@/lib/tone-format";
@@ -282,7 +282,7 @@ export const ToneButton = React.forwardRef<HTMLButtonElement, ToneButtonProps>(f
   const content = (
     <>
       {showGroupHover && groupCtx?.groupId && (
-        <motion.span
+        <m.span
           layoutId={motionMode === "normal" ? `${groupCtx.groupId}-hover` : undefined}
           layoutDependency={groupCtx.hoveredId}
           transition={springTx}
@@ -294,7 +294,7 @@ export const ToneButton = React.forwardRef<HTMLButtonElement, ToneButtonProps>(f
         />
       )}
       {showGroupThumb && groupCtx?.groupId && (
-        <motion.span
+        <m.span
           layoutId={motionMode === "normal" ? `${groupCtx.groupId}-active` : undefined}
           transition={springTx}
           aria-hidden="true"

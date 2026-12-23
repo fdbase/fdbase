@@ -2,10 +2,15 @@ package compose
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 
 	"github.com/realchendahuang/fdbase/server/internal/core/conversations"
+	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
+	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
 
 // ToolProvider is implemented by each domain or module to self-register its AI tools
@@ -17,10 +22,18 @@ type ToolProvider interface {
 	Execute(ctx context.Context, inv conversations.ToolInvocation) (conversations.ToolResult, error)
 }
 
-// CompositeToolRegistry aggregates self-registering ToolProviders and implements conversations.ToolExecutor.
-type CompositeToolRegistry struct {
-	mu        sync.RWMutex
+type toolDispatchSnap struct {
 	providers []ToolProvider
+	byName    map[string]ToolProvider
+}
+
+// CompositeToolRegistry aggregates self-registering ToolProviders, maintains an O(1) lock-free
+// dispatch index, bridges Cordis ext/runtime.ToolRegistry tools, and implements conversations.ToolExecutor.
+type CompositeToolRegistry struct {
+	mu           sync.RWMutex
+	providers    []ToolProvider
+	runtimeTools *extruntime.ToolRegistry
+	snap         atomic.Pointer[toolDispatchSnap]
 }
 
 var _ conversations.ToolExecutor = (*CompositeToolRegistry)(nil)
@@ -28,44 +41,185 @@ var _ conversations.ToolExecutor = (*CompositeToolRegistry)(nil)
 // NewCompositeToolRegistry constructs a tool registry preloaded with optional providers.
 func NewCompositeToolRegistry(providers ...ToolProvider) *CompositeToolRegistry {
 	r := &CompositeToolRegistry{}
+	r.snap.Store(&toolDispatchSnap{byName: make(map[string]ToolProvider)})
 	for _, p := range providers {
 		r.Register(p)
 	}
 	return r
 }
 
-// Register appends a non-nil ToolProvider (replacing any existing provider with the same Name).
+// NewCompositeToolRegistryWithRuntime constructs a CompositeToolRegistry backed by Cordis's
+// unified O(1) ext/runtime.ToolRegistry so both Agent runners and MCP share one tool catalog.
+func NewCompositeToolRegistryWithRuntime(rt *extruntime.ToolRegistry, providers ...ToolProvider) *CompositeToolRegistry {
+	r := NewCompositeToolRegistry(providers...)
+	r.BindRuntimeTools(rt)
+	return r
+}
+
+// BindRuntimeTools attaches a Cordis ext/runtime.ToolRegistry for O(1) unified Agent + plugin dispatch.
+func (r *CompositeToolRegistry) BindRuntimeTools(rt *extruntime.ToolRegistry) {
+	if r == nil || rt == nil {
+		return
+	}
+	r.mu.Lock()
+	r.runtimeTools = rt
+	providers := append([]ToolProvider(nil), r.providers...)
+	r.mu.Unlock()
+
+	for _, p := range providers {
+		r.mirrorProviderIntoRuntime(rt, p)
+	}
+}
+
+// RuntimeTools returns the attached Cordis ToolRegistry, if any.
+func (r *CompositeToolRegistry) RuntimeTools() *extruntime.ToolRegistry {
+	if r == nil {
+		return nil
+	}
+	r.mu.RLock()
+	rt := r.runtimeTools
+	r.mu.RUnlock()
+	return rt
+}
+
+// Register appends a non-nil ToolProvider (replacing any existing provider with the same Name),
+// rebuilds the lock-free O(1) lookup table, and mirrors static specs into the Cordis ToolRegistry.
 func (r *CompositeToolRegistry) Register(p ToolProvider) {
 	if r == nil || p == nil {
 		return
 	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	replaced := false
 	for i, existing := range r.providers {
 		if existing.Name() == p.Name() {
 			r.providers[i] = p
-			return
+			replaced = true
+			break
 		}
 	}
-	r.providers = append(r.providers, p)
+	if !replaced {
+		r.providers = append(r.providers, p)
+	}
+	r.publishSnapLocked()
+	rt := r.runtimeTools
+	r.mu.Unlock()
+
+	if rt != nil {
+		r.mirrorProviderIntoRuntime(rt, p)
+	}
 }
 
-func (r *CompositeToolRegistry) snapshot() []ToolProvider {
-	if r == nil {
-		return nil
+func (r *CompositeToolRegistry) publishSnapLocked() {
+	provs := make([]ToolProvider, len(r.providers))
+	copy(provs, r.providers)
+	byName := make(map[string]ToolProvider, len(provs)*3)
+	for _, p := range provs {
+		for _, def := range p.ListTools(context.Background(), conversations.RunRequest{}) {
+			if def.Name != "" {
+				byName[def.Name] = p
+			}
+		}
 	}
-	r.mu.RLock()
-	out := make([]ToolProvider, len(r.providers))
-	copy(out, r.providers)
-	r.mu.RUnlock()
-	return out
+	r.snap.Store(&toolDispatchSnap{
+		providers: provs,
+		byName:    byName,
+	})
+}
+
+func (r *CompositeToolRegistry) mirrorProviderIntoRuntime(rt *extruntime.ToolRegistry, p ToolProvider) {
+	if rt == nil || p == nil {
+		return
+	}
+	provider := p
+	for _, def := range provider.ListTools(context.Background(), conversations.RunRequest{}) {
+		if def.Name == "" {
+			continue
+		}
+		if _, exists := rt.Lookup(def.Name); exists {
+			continue
+		}
+		var schema map[string]any
+		if len(def.Parameters) > 0 {
+			_ = json.Unmarshal(def.Parameters, &schema)
+		}
+		spec := extsdk.ToolSpec{
+			Name:        def.Name,
+			Description: def.Description,
+			PluginSlug:  "builtin-" + provider.Name(),
+			RiskLevel:   extsdk.RiskL0,
+			ReadOnly:    true,
+			InputSchema: schema,
+		}
+		toolName := def.Name
+		_, _ = rt.Register(spec.PluginSlug, spec, func(ctx context.Context, req extsdk.ToolInvocation) (*extsdk.ToolResult, error) {
+			res, err := provider.Execute(ctx, conversations.ToolInvocation{
+				OrgID:     req.Principal.OrgID,
+				SpaceSlug: req.SpaceSlug,
+				UserID:    req.Principal.UserID,
+				UserRole:  req.Principal.Role,
+				ToolName:  toolName,
+				Arguments: req.Arguments,
+			})
+			if err != nil {
+				return nil, err
+			}
+			return &extsdk.ToolResult{
+				Content: res.Content,
+				Data:    res.Data,
+				IsError: res.IsError,
+			}, nil
+		})
+	}
+}
+
+func (r *CompositeToolRegistry) snapshot() *toolDispatchSnap {
+	if r == nil {
+		return &toolDispatchSnap{}
+	}
+	if s := r.snap.Load(); s != nil {
+		return s
+	}
+	return &toolDispatchSnap{}
 }
 
 func (r *CompositeToolRegistry) ListTools(ctx context.Context, req conversations.RunRequest) []conversations.ToolDef {
-	providers := r.snapshot()
-	defs := make([]conversations.ToolDef, 0, 16)
-	for _, p := range providers {
-		defs = append(defs, p.ListTools(ctx, req)...)
+	snap := r.snapshot()
+	defs := make([]conversations.ToolDef, 0, len(snap.byName)+4)
+	seen := make(map[string]struct{}, len(snap.byName)+4)
+	for _, p := range snap.providers {
+		for _, d := range p.ListTools(ctx, req) {
+			if d.Name == "" {
+				continue
+			}
+			if _, dup := seen[d.Name]; dup {
+				continue
+			}
+			seen[d.Name] = struct{}{}
+			defs = append(defs, d)
+		}
+	}
+	// Also expose any dynamically registered Cordis runtime plugin tools (non-builtin).
+	if rt := r.RuntimeTools(); rt != nil {
+		for _, spec := range rt.List() {
+			if _, dup := seen[spec.Name]; dup {
+				continue
+			}
+			if len(spec.Name) > 7 && spec.Name[:7] == "fdbase_" {
+				continue
+			}
+			params := json.RawMessage(`{"type":"object","properties":{}}`)
+			if len(spec.InputSchema) > 0 {
+				if raw, err := json.Marshal(spec.InputSchema); err == nil {
+					params = raw
+				}
+			}
+			seen[spec.Name] = struct{}{}
+			defs = append(defs, conversations.ToolDef{
+				Name:        spec.Name,
+				Description: spec.Description,
+				Parameters:  params,
+			})
+		}
 	}
 	return defs
 }
@@ -74,9 +228,41 @@ func (r *CompositeToolRegistry) ExecuteTool(ctx context.Context, inv conversatio
 	if r == nil {
 		return conversations.ToolResult{IsError: true, Content: "tool registry unavailable"}, nil
 	}
-	for _, p := range r.snapshot() {
+	snap := r.snapshot()
+	// O(1) zero-lock fast path for static provider tools.
+	if p, ok := snap.byName[inv.ToolName]; ok {
+		return p.Execute(ctx, inv)
+	}
+	// Dynamic/late-bound providers (e.g. external MCP tools, late-attached modules).
+	for _, p := range snap.providers {
 		if p.Handles(inv.ToolName) {
 			return p.Execute(ctx, inv)
+		}
+	}
+	// O(1) fallback to Cordis ext/runtime.ToolRegistry for third-party / wire v2 plugins.
+	if rt := r.RuntimeTools(); rt != nil {
+		res, err := rt.Execute(ctx, extsdk.ToolInvocation{
+			ToolName:  inv.ToolName,
+			Arguments: inv.Arguments,
+			SpaceSlug: inv.SpaceSlug,
+			Principal: extsdk.Principal{
+				UserID: inv.UserID,
+				OrgID:  inv.OrgID,
+				Role:   inv.UserRole,
+			},
+		})
+		if err == nil && res != nil {
+			return conversations.ToolResult{
+				Content: res.Content,
+				Data:    res.Data,
+				IsError: res.IsError,
+			}, nil
+		}
+		if err != nil && !errors.Is(err, extruntime.ErrToolNotFound) {
+			return conversations.ToolResult{
+				IsError: true,
+				Content: err.Error(),
+			}, nil
 		}
 	}
 	return conversations.ToolResult{
