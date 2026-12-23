@@ -43,7 +43,7 @@ func NewUISlotRegistry() *UISlotRegistry {
 
 // Register adds a UI slot contribution and returns its registration ID.
 func (ur *UISlotRegistry) Register(pluginSlug string, slot extsdk.UISlotContribution) (uint64, error) {
-	if slot.PluginSlug == "" {
+	if pluginSlug != "" {
 		slot.PluginSlug = pluginSlug
 	}
 	if err := slot.Validate(); err != nil {

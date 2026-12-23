@@ -2,9 +2,12 @@ package extensions
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
+	coreauth "github.com/realchendahuang/fdbase/server/internal/core/auth"
+	extwire "github.com/realchendahuang/fdbase/server/internal/ext/wire"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
 
@@ -59,5 +62,112 @@ func TestScaffoldAndValidate_WireV2AndLegacyV1(t *testing.T) {
 	chVal := validateManifestBytes(chRaw)
 	if !chVal.Valid || chVal.APIVersion != extsdk.SchemaVersionV1 || !strings.Contains(string(chRaw), "/api/v1/ext/channels/channel-demo/ws") {
 		t.Fatalf("channel_sidecar scaffold invalid: %+v raw=%s", chVal, string(chRaw))
+	}
+}
+
+func TestAuthorizeWireWSPrincipal_RBACAndSlugPinning(t *testing.T) {
+	cases := []struct {
+		name      string
+		principal coreauth.Principal
+		reqSlug   string
+		wantSlug  string
+		wantErr   error
+	}{
+		{
+			name: "viewer PAT rejected with 403",
+			principal: coreauth.Principal{
+				User:   coreauth.User{Role: extsdk.RoleViewer, Status: coreauth.StatusActive},
+				Scopes: []string{"*", "ext:manage"},
+			},
+			reqSlug: "ext-alpha",
+			wantErr: extwire.ErrForbidden,
+		},
+		{
+			name: "member PAT rejected with 403",
+			principal: coreauth.Principal{
+				User:   coreauth.User{Role: coreauth.RoleMember, Status: coreauth.StatusActive},
+				Scopes: []string{"*"},
+			},
+			reqSlug: "ext-alpha",
+			wantErr: extwire.ErrForbidden,
+		},
+		{
+			name: "fde PAT rejected with 403",
+			principal: coreauth.Principal{
+				User:   coreauth.User{Role: coreauth.RoleFDE, Status: coreauth.StatusActive},
+				Scopes: []string{"ext:manage"},
+			},
+			reqSlug: "ext-alpha",
+			wantErr: extwire.ErrForbidden,
+		},
+		{
+			name: "disabled owner rejected with 401",
+			principal: coreauth.Principal{
+				User:   coreauth.User{Role: coreauth.RoleOwner, Status: coreauth.StatusDisabled},
+				Scopes: []string{"*"},
+			},
+			reqSlug: "ext-alpha",
+			wantErr: extwire.ErrUnauthorized,
+		},
+		{
+			name: "must_change_password owner rejected with 403",
+			principal: coreauth.Principal{
+				User:   coreauth.User{Role: coreauth.RoleOwner, Status: coreauth.StatusActive, MustChangePassword: true},
+				Scopes: []string{"*"},
+			},
+			reqSlug: "ext-alpha",
+			wantErr: extwire.ErrForbidden,
+		},
+		{
+			name: "owner read-only PAT rejected with 403",
+			principal: coreauth.Principal{
+				User:   coreauth.User{Role: coreauth.RoleOwner, Status: coreauth.StatusActive},
+				Scopes: []string{"read"},
+			},
+			reqSlug: "ext-alpha",
+			wantErr: extwire.ErrForbidden,
+		},
+		{
+			name: "admin plugin-bound PAT pins slug when omitted",
+			principal: coreauth.Principal{
+				User:   coreauth.User{Role: coreauth.RoleAdmin, Status: coreauth.StatusActive},
+				Scopes: []string{"ext:manage:ext-alpha"},
+			},
+			reqSlug:  "",
+			wantSlug: "ext-alpha",
+		},
+		{
+			name: "admin plugin-bound PAT rejects mismatched slug",
+			principal: coreauth.Principal{
+				User:   coreauth.User{Role: coreauth.RoleAdmin, Status: coreauth.StatusActive},
+				Scopes: []string{"ext:manage:ext-alpha"},
+			},
+			reqSlug: "ext-beta",
+			wantErr: extwire.ErrForbidden,
+		},
+		{
+			name: "admin with ext:manage allowed",
+			principal: coreauth.Principal{
+				User:   coreauth.User{Role: coreauth.RoleAdmin, Status: coreauth.StatusActive},
+				Scopes: []string{"ext:manage"},
+			},
+			reqSlug:  "ext-alpha",
+			wantSlug: "ext-alpha",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := authorizeWireWSPrincipal(tc.principal, tc.reqSlug)
+			if tc.wantErr != nil {
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("expected error %v, got slug=%q err=%v", tc.wantErr, got, err)
+				}
+				return
+			}
+			if err != nil || got != tc.wantSlug {
+				t.Fatalf("expected slug=%q err=nil, got slug=%q err=%v", tc.wantSlug, got, err)
+			}
+		})
 	}
 }

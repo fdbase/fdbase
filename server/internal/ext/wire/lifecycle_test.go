@@ -151,7 +151,7 @@ func TestWireV2_CordisScopeLifecycle_MountInvokeAndCleanUnmount(t *testing.T) {
 					Transport: extsdk.TransportUnixSocket,
 				},
 				Events: &extsdk.EventHooks{
-					Subscribes: []string{"resource.*"},
+					Subscribes: []string{"resource.upserted"},
 				},
 			},
 		})

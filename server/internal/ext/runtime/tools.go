@@ -21,9 +21,10 @@ var (
 )
 
 type registeredTool struct {
-	id      uint64
-	spec    extsdk.ToolSpec
-	handler extsdk.ToolHandler
+	id           uint64
+	spec         extsdk.ToolSpec
+	requiredRole string
+	handler      extsdk.ToolHandler
 }
 
 type toolSnapshot struct {
@@ -65,13 +66,18 @@ func NewToolRegistry() *ToolRegistry {
 
 // Register adds a tool to the unified registry and atomically publishes a new immutable snapshot.
 func (tr *ToolRegistry) Register(pluginSlug string, spec extsdk.ToolSpec, fn extsdk.ToolHandler) (uint64, error) {
+	return tr.RegisterWithPolicy(pluginSlug, spec, "", fn)
+}
+
+// RegisterWithPolicy adds a tool with an optional manifest-enforced minimum RBAC role.
+func (tr *ToolRegistry) RegisterWithPolicy(pluginSlug string, spec extsdk.ToolSpec, requiredRole string, fn extsdk.ToolHandler) (uint64, error) {
 	if fn == nil {
 		return 0, errors.New("runtime: tool handler must not be nil")
 	}
 	if err := spec.Validate(); err != nil {
 		return 0, err
 	}
-	if spec.PluginSlug == "" {
+	if pluginSlug != "" {
 		spec.PluginSlug = pluginSlug
 	}
 	if spec.RiskLevel == "" {
@@ -86,9 +92,10 @@ func (tr *ToolRegistry) Register(pluginSlug string, spec extsdk.ToolSpec, fn ext
 	tr.nextID++
 	id := tr.nextID
 	entry := &registeredTool{
-		id:      id,
-		spec:    spec,
-		handler: fn,
+		id:           id,
+		spec:         spec,
+		requiredRole: requiredRole,
+		handler:      fn,
 	}
 	tr.byID[id] = entry
 	tr.byName[spec.Name] = entry
@@ -128,6 +135,9 @@ func (tr *ToolRegistry) Execute(ctx context.Context, req extsdk.ToolInvocation) 
 	if !ok {
 		return nil, ErrToolNotFound
 	}
+	if entry.requiredRole != "" && !req.Principal.HasMinRole(entry.requiredRole) {
+		return nil, ErrToolForbidden
+	}
 	if len(entry.spec.RequiredScopes) > 0 && !req.Principal.HasAllScopes(entry.spec.RequiredScopes) {
 		return nil, ErrToolForbidden
 	}
@@ -157,6 +167,10 @@ func (tr *ToolRegistry) ListForPrincipal(p extsdk.Principal) []extsdk.ToolSpec {
 	snap := tr.snap.Load()
 	out := make([]extsdk.ToolSpec, 0, len(snap.specs))
 	for _, spec := range snap.specs {
+		entry := snap.byName[spec.Name]
+		if entry != nil && entry.requiredRole != "" && !p.HasMinRole(entry.requiredRole) {
+			continue
+		}
 		if len(spec.RequiredScopes) == 0 || p.HasAllScopes(spec.RequiredScopes) {
 			out = append(out, spec)
 		}
@@ -225,6 +239,9 @@ func (tr *ToolRegistry) notifyChanged(snap *toolSnapshot) {
 	for _, fn := range callbacks {
 		specsCopy := make([]extsdk.ToolSpec, len(snap.specs))
 		copy(specsCopy, snap.specs)
-		fn(snap.version, specsCopy)
+		func(cb ToolsChangedCallback) {
+			defer func() { _ = recover() }()
+			cb(snap.version, specsCopy)
+		}(fn)
 	}
 }

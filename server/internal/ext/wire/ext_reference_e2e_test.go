@@ -110,11 +110,20 @@ func TestWireV2_CrossProcess_ExtReferencePlugin_UDS_And_ReverseWS(t *testing.T) 
 			t.Fatalf("external ext-reference process failed to register over %s", transport)
 		}
 
-		// 1. Verify unified ToolRegistry invokes external OS process via `tool.invoke`.
+		// 1. Verify unified ToolRegistry enforces ManifestV2 permissions and invokes external OS process via `tool.invoke`.
+		if _, err := container.Tools().Execute(ctx, extsdk.ToolInvocation{
+			ToolName:  "ext_ref_echo",
+			Arguments: json.RawMessage(`{"message":"denied"}`),
+			SpaceSlug: "engineering",
+			Principal: extsdk.Principal{UserID: "v1", Role: extsdk.RoleViewer},
+		}); !errors.Is(err, extruntime.ErrToolForbidden) {
+			t.Fatalf("expected ErrToolForbidden for viewer lacking manifest permissions, got %v", err)
+		}
 		toolRes, err := container.Tools().Execute(ctx, extsdk.ToolInvocation{
 			ToolName:  "ext_ref_echo",
 			Arguments: json.RawMessage(`{"message":"cross-process-ok"}`),
 			SpaceSlug: "engineering",
+			Principal: extsdk.Principal{UserID: "u1", Role: extsdk.RoleMember, Scopes: []string{"space:read"}},
 		})
 		if err != nil {
 			t.Fatalf("Tools.Execute(ext_ref_echo) failed: %v", err)

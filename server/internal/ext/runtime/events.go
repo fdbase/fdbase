@@ -3,11 +3,28 @@ package runtime
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
+
+var (
+	// ErrEventForbidden is returned when a plugin scope attempts to subscribe to or publish a host-reserved event pattern/type.
+	ErrEventForbidden = errors.New("runtime: event pattern or type reserved for host scope")
+)
+
+// IsReservedEventPattern reports whether pattern/type targets host-reserved namespaces
+// ("*", "core.*", "approval.*").
+func IsReservedEventPattern(pattern string) bool {
+	p := strings.ToLower(strings.TrimSpace(pattern))
+	if p == "*" || p == "core" || strings.HasPrefix(p, "core.") || p == "approval" || strings.HasPrefix(p, "approval.") {
+		return true
+	}
+	return false
+}
 
 type eventSubscription struct {
 	id         uint64
@@ -39,9 +56,23 @@ func NewEventBus() *EventBus {
 }
 
 // Subscribe registers fn for events matching pattern (exact, prefix.*, or *).
+// Returns 0 if the subscription is invalid or forbidden for pluginSlug.
 func (b *EventBus) Subscribe(pluginSlug, pattern string, fn extsdk.EventHandlerFunc) uint64 {
-	if fn == nil || pattern == "" {
+	id, err := b.SubscribeE(pluginSlug, pattern, fn)
+	if err != nil {
 		return 0
+	}
+	return id
+}
+
+// SubscribeE registers fn for events matching pattern, rejecting host-reserved patterns
+// ("*", "core.*", "approval.*") for non-host plugin scopes.
+func (b *EventBus) SubscribeE(pluginSlug, pattern string, fn extsdk.EventHandlerFunc) (uint64, error) {
+	if fn == nil || strings.TrimSpace(pattern) == "" {
+		return 0, errors.New("runtime: event handler and pattern are required")
+	}
+	if pluginSlug != "" && IsReservedEventPattern(pattern) {
+		return 0, fmt.Errorf("%w: plugin %q cannot subscribe to %q", ErrEventForbidden, pluginSlug, pattern)
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -55,7 +86,7 @@ func (b *EventBus) Subscribe(pluginSlug, pattern string, fn extsdk.EventHandlerF
 		handler:    fn,
 	}
 	b.rebuildLocked()
-	return id
+	return id, nil
 }
 
 // Unsubscribe removes a subscription by ID. Safe and idempotent.
@@ -97,11 +128,20 @@ func (b *EventBus) Publish(ctx context.Context, evt *extsdk.DomainEvent) error {
 		if !extsdk.MatchEventPattern(sub.pattern, evt.Type) {
 			continue
 		}
-		if err := sub.handler(ctx, evt); err != nil {
+		if err := invokeEventHandlerSafe(ctx, sub, evt); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func invokeEventHandlerSafe(ctx context.Context, sub eventSubscription, evt *extsdk.DomainEvent) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("runtime: event subscriber %q (pattern %q) panicked: %v", sub.pluginSlug, sub.pattern, r)
+		}
+	}()
+	return sub.handler(ctx, evt)
 }
 
 func (b *EventBus) rebuildLocked() {

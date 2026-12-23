@@ -309,8 +309,8 @@ func TestResolverRegistry_PropagatesAuthErrorsAndWildcardFallback(t *testing.T) 
 func BenchmarkDynamicRouter_Hit(b *testing.B) {
 	r := runtime.NewDynamicRouter()
 	noop := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {})
-	for _, p := range []string{"/api/v1/ext/routes/a", "/api/v1/ext/routes/b", "/api/v1/ext/routes/c", "/api/v1/ext/routes/d"} {
-		_, _ = r.Mount("test", p, noop)
+	for _, slug := range []string{"a", "b", "c", "d"} {
+		_, _ = r.Mount(slug, "/api/v1/ext/routes/"+slug, noop)
 	}
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/ext/routes/c/items", nil)
 	w := httptest.NewRecorder()

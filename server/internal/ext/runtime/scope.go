@@ -3,11 +3,59 @@ package runtime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
+
+var (
+	// ErrReservedToken is returned when a non-host plugin scope attempts to provide a host-reserved fdb.* capability token.
+	ErrReservedToken = errors.New("runtime: capability token namespace reserved for host scope")
+)
+
+func isReservedTokenID(id string) bool {
+	norm := strings.ToLower(strings.TrimSpace(id))
+	return norm == "fdb" || strings.HasPrefix(norm, "fdb.")
+}
+
+func mergeRequiredScopes(base, extra []string) []string {
+	if len(extra) == 0 {
+		return base
+	}
+	seen := make(map[string]struct{}, len(base)+len(extra))
+	out := make([]string, 0, len(base)+len(extra))
+	for _, s := range base {
+		if s == "" {
+			continue
+		}
+		if _, dup := seen[s]; !dup {
+			seen[s] = struct{}{}
+			out = append(out, s)
+		}
+	}
+	for _, s := range extra {
+		if s == "" {
+			continue
+		}
+		if _, dup := seen[s]; !dup {
+			seen[s] = struct{}{}
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func runDisposerSafe(ctx context.Context, fn func(context.Context) error) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("runtime: disposer panicked: %v", r)
+		}
+	}()
+	return fn(ctx)
+}
 
 // ScopedDB is the narrow database capability handle exposed through KernelFacade.
 // Plugins never receive the global *pgxpool.Pool and physically cannot execute DDL
@@ -42,6 +90,7 @@ type Scope struct {
 	level      extsdk.ScopeLevel
 	kernel     KernelFacade
 	container  *Container
+	manifest   *extsdk.ManifestV2
 
 	mu        sync.Mutex
 	parent    *Scope
@@ -117,14 +166,26 @@ func (s *Scope) recordErr(err error) {
 // Fork creates a child Scope whose lifetime is bounded by the parent Scope.
 // Disposing the parent recursively disposes all forked children first.
 func (s *Scope) Fork(name string, level extsdk.ScopeLevel) *Scope {
-	return s.forkWithSlug(name, s.pluginSlug, level)
+	return s.forkWithSlug(name, s.pluginSlug, level, s.manifest)
 }
 
-func (s *Scope) forkWithSlug(name, pluginSlug string, level extsdk.ScopeLevel) *Scope {
+// ForkPlugin creates a child Scope bound to a concrete pluginSlug and optional ManifestV2 policy.
+// Only host scopes (s.pluginSlug == "") may assign or change pluginSlug/manifest; if s is already
+// plugin-bound, the child inherits s.pluginSlug and s.manifest unconditionally so plugins cannot
+// escape containment via ForkPlugin.
+func (s *Scope) ForkPlugin(name, pluginSlug string, level extsdk.ScopeLevel, manifest *extsdk.ManifestV2) *Scope {
+	if s.pluginSlug != "" {
+		return s.forkWithSlug(name, s.pluginSlug, level, s.manifest)
+	}
+	return s.forkWithSlug(name, pluginSlug, level, manifest)
+}
+
+func (s *Scope) forkWithSlug(name, pluginSlug string, level extsdk.ScopeLevel, manifest *extsdk.ManifestV2) *Scope {
 	if level == "" {
 		level = extsdk.ScopeLevelSession
 	}
 	child := newScope(s.ctx, s, name, pluginSlug, level, s.kernel, s.container)
+	child.manifest = manifest
 
 	s.mu.Lock()
 	if s.disposed {
@@ -147,7 +208,7 @@ func (s *Scope) Defer(fn func(context.Context) error) {
 	s.mu.Lock()
 	if s.disposed {
 		s.mu.Unlock()
-		_ = fn(context.Background())
+		_ = runDisposerSafe(context.Background(), fn)
 		return
 	}
 	s.disposers = append(s.disposers, fn)
@@ -201,7 +262,12 @@ func (s *Scope) RegisterToolE(spec extsdk.ToolSpec, fn extsdk.ToolHandler) (exts
 	if s.container == nil {
 		return func() {}, errors.New("runtime: scope has no container")
 	}
-	id, err := s.container.tools.Register(s.pluginSlug, spec, fn)
+	requiredRole := ""
+	if s.manifest != nil {
+		requiredRole = strings.TrimSpace(s.manifest.Permissions.RequiredRole)
+		spec.RequiredScopes = mergeRequiredScopes(spec.RequiredScopes, s.manifest.Permissions.Scopes)
+	}
+	id, err := s.container.tools.RegisterWithPolicy(s.pluginSlug, spec, requiredRole, fn)
 	if err != nil {
 		return func() {}, err
 	}
@@ -220,10 +286,37 @@ func (s *Scope) RegisterToolE(spec extsdk.ToolSpec, fn extsdk.ToolHandler) (exts
 
 // OnEvent subscribes to CloudEvents matching pattern and auto-unsubscribes on Dispose.
 func (s *Scope) OnEvent(pattern string, fn extsdk.EventHandlerFunc) extsdk.Disposer {
-	if s.container == nil || fn == nil || pattern == "" {
-		return func() {}
+	disp, err := s.OnEventE(pattern, fn)
+	if err != nil {
+		s.recordErr(err)
 	}
-	id := s.container.events.Subscribe(s.pluginSlug, pattern, fn)
+	return disp
+}
+
+// OnEventE is like OnEvent but returns any namespace or manifest policy error directly.
+func (s *Scope) OnEventE(pattern string, fn extsdk.EventHandlerFunc) (extsdk.Disposer, error) {
+	if s.container == nil {
+		return func() {}, errors.New("runtime: scope has no container")
+	}
+	if fn == nil || strings.TrimSpace(pattern) == "" {
+		return func() {}, errors.New("runtime: event handler and pattern are required")
+	}
+	if s.pluginSlug != "" && s.manifest != nil && s.manifest.Events != nil && len(s.manifest.Events.Subscribes) > 0 {
+		allowed := false
+		for _, decl := range s.manifest.Events.Subscribes {
+			if decl == pattern {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return func() {}, fmt.Errorf("%w: plugin %q did not declare event subscription %q in manifest", ErrEventForbidden, s.pluginSlug, pattern)
+		}
+	}
+	id, err := s.container.events.SubscribeE(s.pluginSlug, pattern, fn)
+	if err != nil {
+		return func() {}, err
+	}
 	var once sync.Once
 	dispose := func() {
 		once.Do(func() {
@@ -234,13 +327,16 @@ func (s *Scope) OnEvent(pattern string, fn extsdk.EventHandlerFunc) extsdk.Dispo
 		dispose()
 		return nil
 	})
-	return dispose
+	return dispose, nil
 }
 
 // PublishEvent validates and publishes a CloudEvents v1.0 DomainEvent on the Container's EventBus.
 func (s *Scope) PublishEvent(ctx context.Context, evt *extsdk.DomainEvent) error {
 	if s.container == nil {
 		return errors.New("runtime: scope has no container")
+	}
+	if s.pluginSlug != "" && evt != nil && IsReservedEventPattern(evt.Type) {
+		return fmt.Errorf("%w: plugin %q cannot publish reserved event %q", ErrEventForbidden, s.pluginSlug, evt.Type)
 	}
 	return s.container.events.Publish(ctx, evt)
 }
@@ -293,6 +389,14 @@ func (s *Scope) RegisterUISlot(slot extsdk.UISlotContribution) extsdk.Disposer {
 func (s *Scope) RegisterUISlotE(slot extsdk.UISlotContribution) (extsdk.Disposer, error) {
 	if s.container == nil {
 		return func() {}, errors.New("runtime: scope has no container")
+	}
+	if s.manifest != nil {
+		if reqRole := strings.TrimSpace(s.manifest.Permissions.RequiredRole); reqRole != "" {
+			if slot.RequiredRole == "" || !(extsdk.Principal{Role: slot.RequiredRole}).HasMinRole(reqRole) {
+				slot.RequiredRole = reqRole
+			}
+		}
+		slot.RequiredScopes = mergeRequiredScopes(slot.RequiredScopes, s.manifest.Permissions.Scopes)
 	}
 	id, err := s.container.ui.Register(s.pluginSlug, slot)
 	if err != nil {
@@ -395,16 +499,17 @@ func (s *Scope) RegisterSchedulerE(spec ScheduledJobSpec, fn ScheduledJobFunc) (
 		return func() {}, err
 	}
 	var once sync.Once
-	dispose := func() {
+	disposeCtx := func(dCtx context.Context) error {
+		var uErr error
 		once.Do(func() {
-			s.container.schedulers.Unregister(id)
+			uErr = s.container.schedulers.UnregisterContext(dCtx, id)
 		})
+		return uErr
 	}
-	s.Defer(func(context.Context) error {
-		dispose()
-		return nil
+	s.Defer(func(dCtx context.Context) error {
+		return disposeCtx(dCtx)
 	})
-	return dispose, nil
+	return func() { _ = disposeCtx(context.Background()) }, nil
 }
 
 // RegisterMetricProvider registers an optional dashboard MetricProvider bound to this Scope.
@@ -472,22 +577,25 @@ func (s *Scope) Dispose(ctx context.Context) error {
 	if parent != nil {
 		parent.detachChild(s)
 	}
+	// Always cancel scope context even if a child scope or disposer panics.
+	defer s.cancel()
 
 	var errs []error
 	// 1. Recursively dispose children first (reverse creation order).
 	for _, ch := range children {
-		if err := ch.Dispose(ctx); err != nil {
+		child := ch
+		if err := runDisposerSafe(ctx, func(dCtx context.Context) error {
+			return child.Dispose(dCtx)
+		}); err != nil {
 			errs = append(errs, err)
 		}
 	}
-	// 2. Execute registered disposers in strict LIFO order.
+	// 2. Execute registered disposers in strict LIFO order with per-disposer panic isolation.
 	for i := len(disposers) - 1; i >= 0; i-- {
-		if err := disposers[i](ctx); err != nil {
+		if err := runDisposerSafe(ctx, disposers[i]); err != nil {
 			errs = append(errs, err)
 		}
 	}
-	// 3. Cancel scope context so any background goroutines watching s.Context().Done() exit cleanly.
-	s.cancel()
 
 	return errors.Join(errs...)
 }
@@ -506,9 +614,11 @@ type capProviderEntry struct {
 	id         uint64
 	tokenKey   string
 	pluginSlug string
+	ownerScope *Scope
 	val        any
-	// child scopes created for Inject watchers bound to this provider's lifetime.
-	boundScopes []*Scope
+	alive      bool
+	// child scopes created for Inject watchers bound to this provider's lifetime (watcherID -> childScope).
+	boundScopes map[uint64]*Scope
 }
 
 type capWatcherEntry struct {
@@ -516,8 +626,78 @@ type capWatcherEntry struct {
 	tokenKey   string
 	ownerScope *Scope
 	onProvide  func(child *Scope, val any) error
-	// child scopes created by this watcher across all matching providers.
-	boundScopes map[uint64]*Scope // providerID -> childScope
+	alive      bool
+	// child scopes created by this watcher across all matching providers (providerID -> childScope).
+	// A nil value reserves the slot while Fork is in flight to prevent double invocation.
+	boundScopes map[uint64]*Scope
+}
+
+func bindProviderWatcher(c *Container, prov *capProviderEntry, w *capWatcherEntry) {
+	if c == nil || prov == nil || w == nil {
+		return
+	}
+	if prov.ownerScope == nil || w.ownerScope == nil {
+		return
+	}
+
+	c.capMu.Lock()
+	if !prov.alive || !w.alive || w.boundScopes == nil || prov.boundScopes == nil {
+		c.capMu.Unlock()
+		return
+	}
+	if _, already := w.boundScopes[prov.id]; already {
+		c.capMu.Unlock()
+		return
+	}
+	// Reserve binding slot under capMu so concurrent Provide/Inject can never double-invoke onProvide.
+	w.boundScopes[prov.id] = nil
+	c.capMu.Unlock()
+
+	if prov.ownerScope.Disposed() || w.ownerScope.Disposed() {
+		c.capMu.Lock()
+		if w.boundScopes != nil && w.boundScopes[prov.id] == nil {
+			delete(w.boundScopes, prov.id)
+		}
+		c.capMu.Unlock()
+		return
+	}
+
+	child := w.ownerScope.Fork("inject:"+prov.tokenKey, w.ownerScope.level)
+
+	c.capMu.Lock()
+	if !prov.alive || !w.alive || w.boundScopes == nil || prov.boundScopes == nil || prov.ownerScope.Disposed() || w.ownerScope.Disposed() {
+		if w.boundScopes != nil && w.boundScopes[prov.id] == nil {
+			delete(w.boundScopes, prov.id)
+		}
+		c.capMu.Unlock()
+		_ = child.Dispose(context.Background())
+		return
+	}
+	prov.boundScopes[w.id] = child
+	w.boundScopes[prov.id] = child
+	c.capMu.Unlock()
+
+	err := invokeOnProvideSafe(w.onProvide, child, prov.val)
+	if err != nil {
+		c.capMu.Lock()
+		if prov.boundScopes != nil && prov.boundScopes[w.id] == child {
+			delete(prov.boundScopes, w.id)
+		}
+		if w.boundScopes != nil && w.boundScopes[prov.id] == child {
+			delete(w.boundScopes, prov.id)
+		}
+		c.capMu.Unlock()
+		_ = child.Dispose(context.Background())
+	}
+}
+
+func invokeOnProvideSafe(fn func(child *Scope, val any) error, child *Scope, val any) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("runtime: inject callback panicked: %v", r)
+		}
+	}()
+	return fn(child, val)
 }
 
 // Provide publishes a strongly typed capability implementation under Token[T] bound
@@ -525,9 +705,25 @@ type capWatcherEntry struct {
 // Disposing s (or invoking the returned Disposer) removes the provider and automatically
 // disposes all watcher child scopes bound to this provider (without harming unrelated plugins).
 func Provide[T any](s *Scope, tok Token[T], impl T) extsdk.Disposer {
-	if s == nil || s.container == nil {
-		return func() {}
+	disp, err := ProvideE(s, tok, impl)
+	if err != nil && s != nil {
+		s.recordErr(err)
 	}
+	return disp
+}
+
+// ProvideE is like Provide but returns any namespace reservation error directly.
+func ProvideE[T any](s *Scope, tok Token[T], impl T) (extsdk.Disposer, error) {
+	if s == nil || s.container == nil {
+		return func() {}, errors.New("runtime: scope has no container")
+	}
+	if s.pluginSlug != "" && isReservedTokenID(tok.ID) {
+		return func() {}, fmt.Errorf("%w: plugin %q cannot provide %q", ErrReservedToken, s.pluginSlug, tok.ID)
+	}
+	if s.Disposed() {
+		return func() {}, nil
+	}
+
 	c := s.container
 	key := tok.Key()
 
@@ -535,10 +731,13 @@ func Provide[T any](s *Scope, tok Token[T], impl T) extsdk.Disposer {
 	c.nextCapID++
 	provID := c.nextCapID
 	prov := &capProviderEntry{
-		id:         provID,
-		tokenKey:   key,
-		pluginSlug: s.pluginSlug,
-		val:        impl,
+		id:          provID,
+		tokenKey:    key,
+		pluginSlug:  s.pluginSlug,
+		ownerScope:  s,
+		val:         impl,
+		alive:       true,
+		boundScopes: make(map[uint64]*Scope),
 	}
 	c.capProviders[key] = append(c.capProviders[key], prov)
 
@@ -546,38 +745,25 @@ func Provide[T any](s *Scope, tok Token[T], impl T) extsdk.Disposer {
 	copy(watchers, c.capWatchers[key])
 	c.capMu.Unlock()
 
-	// Notify existing watchers outside capMu.
-	for _, w := range watchers {
-		if w.ownerScope.Disposed() {
-			continue
-		}
-		child := w.ownerScope.Fork("inject:"+key, w.ownerScope.level)
-		c.capMu.Lock()
-		prov.boundScopes = append(prov.boundScopes, child)
-		if w.boundScopes != nil {
-			w.boundScopes[provID] = child
-		}
-		c.capMu.Unlock()
-
-		if err := w.onProvide(child, impl); err != nil {
-			_ = child.Dispose(context.Background())
-		}
-	}
-
 	var once sync.Once
 	dispose := func() {
 		once.Do(func() {
 			var toDispose []*Scope
 			c.capMu.Lock()
+			prov.alive = false
 			list := c.capProviders[key]
 			for i, p := range list {
 				if p.id == provID {
-					toDispose = p.boundScopes
-					p.boundScopes = nil
 					c.capProviders[key] = append(list[:i], list[i+1:]...)
 					break
 				}
 			}
+			for _, sc := range prov.boundScopes {
+				if sc != nil {
+					toDispose = append(toDispose, sc)
+				}
+			}
+			prov.boundScopes = nil
 			for _, w := range c.capWatchers[key] {
 				if w.boundScopes != nil {
 					delete(w.boundScopes, provID)
@@ -591,11 +777,18 @@ func Provide[T any](s *Scope, tok Token[T], impl T) extsdk.Disposer {
 		})
 	}
 
+	// Register Defer BEFORE notifying watchers so concurrent Dispose or panicking callbacks never leak prov.
 	s.Defer(func(context.Context) error {
 		dispose()
 		return nil
 	})
-	return dispose
+
+	// Notify existing watchers outside capMu with liveness/dedup checks and panic isolation.
+	for _, w := range watchers {
+		bindProviderWatcher(c, prov, w)
+	}
+
+	return dispose, nil
 }
 
 // Inject subscribes Scope s to optional or dynamic capability Token[T] (Cordis ctx.inject).
@@ -603,7 +796,7 @@ func Provide[T any](s *Scope, tok Token[T], impl T) extsdk.Disposer {
 // Scope and invokes fn(child, svc). When either s is disposed OR the provider is hot-unplugged,
 // child is automatically disposed cleanly while s itself keeps running!
 func Inject[T any](s *Scope, tok Token[T], fn func(child *Scope, svc T) error) extsdk.Disposer {
-	if s == nil || s.container == nil || fn == nil {
+	if s == nil || s.container == nil || fn == nil || s.Disposed() {
 		return func() {}
 	}
 	c := s.container
@@ -625,6 +818,7 @@ func Inject[T any](s *Scope, tok Token[T], fn func(child *Scope, svc T) error) e
 		tokenKey:    key,
 		ownerScope:  s,
 		onProvide:   wrapped,
+		alive:       true,
 		boundScopes: make(map[uint64]*Scope),
 	}
 	c.capWatchers[key] = append(c.capWatchers[key], watcher)
@@ -633,35 +827,28 @@ func Inject[T any](s *Scope, tok Token[T], fn func(child *Scope, svc T) error) e
 	copy(existing, c.capProviders[key])
 	c.capMu.Unlock()
 
-	for _, prov := range existing {
-		if s.Disposed() {
-			break
-		}
-		child := s.Fork("inject:"+key, s.level)
-		c.capMu.Lock()
-		prov.boundScopes = append(prov.boundScopes, child)
-		watcher.boundScopes[prov.id] = child
-		c.capMu.Unlock()
-
-		if err := wrapped(child, prov.val); err != nil {
-			_ = child.Dispose(context.Background())
-		}
-	}
-
 	var once sync.Once
 	dispose := func() {
 		once.Do(func() {
 			var toDispose []*Scope
 			c.capMu.Lock()
+			watcher.alive = false
 			list := c.capWatchers[key]
 			for i, w := range list {
 				if w.id == watchID {
-					for _, sc := range w.boundScopes {
-						toDispose = append(toDispose, sc)
-					}
-					w.boundScopes = nil
 					c.capWatchers[key] = append(list[:i], list[i+1:]...)
 					break
+				}
+			}
+			for _, sc := range watcher.boundScopes {
+				if sc != nil {
+					toDispose = append(toDispose, sc)
+				}
+			}
+			watcher.boundScopes = nil
+			for _, p := range c.capProviders[key] {
+				if p.boundScopes != nil {
+					delete(p.boundScopes, watchID)
 				}
 			}
 			c.capMu.Unlock()
@@ -672,10 +859,16 @@ func Inject[T any](s *Scope, tok Token[T], fn func(child *Scope, svc T) error) e
 		})
 	}
 
+	// Register Defer BEFORE notifying existing providers so concurrent Dispose or panicking callbacks never leak watcher.
 	s.Defer(func(context.Context) error {
 		dispose()
 		return nil
 	})
+
+	for _, prov := range existing {
+		bindProviderWatcher(c, prov, watcher)
+	}
+
 	return dispose
 }
 

@@ -80,7 +80,7 @@ func TestCordisScopeDisposeZeroLeak(t *testing.T) {
 				return nil
 			})
 
-			s.MountRoute("/api/v1/ext-test", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			s.MountRoute("/api/v1/ext/routes/ext-test", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(http.StatusOK)
 				_, _ = w.Write([]byte("pong"))
 			}))
@@ -136,7 +136,7 @@ func TestCordisScopeDisposeZeroLeak(t *testing.T) {
 
 	// 1. Verify route returns 200 OK.
 	rec := httptest.NewRecorder()
-	c.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/ext-test/status", nil))
+	c.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/ext/routes/ext-test/status", nil))
 	if rec.Code != http.StatusOK || rec.Body.String() != "pong" {
 		t.Fatalf("expected 200 pong, got %d %q", rec.Code, rec.Body.String())
 	}
@@ -187,7 +187,7 @@ func TestCordisScopeDisposeZeroLeak(t *testing.T) {
 
 	// A. Route must immediately return 404.
 	recAfter := httptest.NewRecorder()
-	c.Router().ServeHTTP(recAfter, httptest.NewRequest(http.MethodGet, "/api/v1/ext-test/status", nil))
+	c.Router().ServeHTTP(recAfter, httptest.NewRequest(http.MethodGet, "/api/v1/ext/routes/ext-test/status", nil))
 	if recAfter.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 after dispose, got %d", recAfter.Code)
 	}
@@ -443,36 +443,40 @@ func TestCordisDAGCycleAndCascade(t *testing.T) {
 func TestDynamicRouteHotUnmount404(t *testing.T) {
 	r := runtime.NewDynamicRouter()
 
-	id1, err := r.Mount("plug-a", "/api/v1/meetings", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	id1, err := r.Mount("plug-a", "/api/v1/ext/routes/plug-a", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("meetings"))
 	}))
 	if err != nil {
-		t.Fatalf("Mount /api/v1/meetings: %v", err)
+		t.Fatalf("Mount /api/v1/ext/routes/plug-a: %v", err)
 	}
-	id2, err := r.Mount("plug-b", "/api/v1/meetings/live", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	id2, err := r.Mount("plug-a", "/api/v1/ext/routes/plug-a/live", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("meetings-live"))
 	}))
 	if err != nil {
-		t.Fatalf("Mount /api/v1/meetings/live: %v", err)
+		t.Fatalf("Mount /api/v1/ext/routes/plug-a/live: %v", err)
 	}
 
 	// Duplicate exact prefix rejected.
-	if _, err := r.Mount("plug-c", "/api/v1/meetings/", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})); !errors.Is(err, runtime.ErrRouteConflict) {
+	if _, err := r.Mount("plug-a", "/api/v1/ext/routes/plug-a/", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})); !errors.Is(err, runtime.ErrRouteConflict) {
 		t.Fatalf("expected ErrRouteConflict, got %v", err)
 	}
+	// Cross-plugin shadowing rejected.
+	if _, err := r.Mount("plug-b", "/api/v1/ext/routes/plug-a/shadow", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})); !errors.Is(err, runtime.ErrRouteForbidden) {
+		t.Fatalf("expected ErrRouteForbidden for cross-plugin shadow mount, got %v", err)
+	}
 
-	// Segment boundary check: /api/v1/meetings2 must NOT match /api/v1/meetings.
+	// Segment boundary check: /api/v1/ext/routes/plug-a2 must NOT match /api/v1/ext/routes/plug-a.
 	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/meetings2", nil))
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/ext/routes/plug-a2", nil))
 	if rec.Code != http.StatusNotFound {
-		t.Fatalf("expected 404 for /api/v1/meetings2, got %d", rec.Code)
+		t.Fatalf("expected 404 for /api/v1/ext/routes/plug-a2, got %d", rec.Code)
 	}
 
 	// Longest prefix check.
 	rec = httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/meetings/live/123", nil))
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/ext/routes/plug-a/live/123", nil))
 	if rec.Code != http.StatusOK || rec.Body.String() != "meetings-live" {
 		t.Fatalf("expected longest prefix match meetings-live, got %d %q", rec.Code, rec.Body.String())
 	}
@@ -484,7 +488,7 @@ func TestDynamicRouteHotUnmount404(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			req := httptest.NewRequest(http.MethodGet, "/api/v1/meetings/1", nil)
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/ext/routes/plug-a/1", nil)
 			for {
 				select {
 				case <-stop:
@@ -507,7 +511,7 @@ func TestDynamicRouteHotUnmount404(t *testing.T) {
 	wg.Wait()
 
 	// After unmount, both routes immediately return 404.
-	for _, p := range []string{"/api/v1/meetings", "/api/v1/meetings/live/123"} {
+	for _, p := range []string{"/api/v1/ext/routes/plug-a", "/api/v1/ext/routes/plug-a/live/123"} {
 		rr := httptest.NewRecorder()
 		r.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, p, nil))
 		if rr.Code != http.StatusNotFound {

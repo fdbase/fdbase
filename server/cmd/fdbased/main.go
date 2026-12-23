@@ -1184,13 +1184,13 @@ func main() {
 	if updateSvc != nil {
 		updateSvc.Stop()
 	}
+	if wireHub != nil {
+		_ = wireHub.Close()
+	}
 	if cordisContainer != nil {
 		if err := cordisContainer.Shutdown(shutdownCtx); err != nil {
 			slog.Warn("cordis container shutdown returned error", "error", err)
 		}
-	}
-	if wireHub != nil {
-		_ = wireHub.Close()
 	}
 	if wsHub != nil {
 		_ = wsHub.Close()

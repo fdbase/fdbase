@@ -14,6 +14,8 @@ import (
 
 const defaultSchedulerTickTimeout = 30 * time.Second
 
+type schedulerTickKey struct{}
+
 var (
 	// ErrInvalidSchedule is returned when a scheduled job spec has an empty name, non-positive interval, or nil handler.
 	ErrInvalidSchedule = errors.New("runtime: invalid scheduled job")
@@ -151,6 +153,7 @@ func (sr *SchedulerRegistry) Register(
 			}()
 			tCtx, tCancel := context.WithTimeout(jobCtx, tickTimeout)
 			defer tCancel()
+			tCtx = context.WithValue(tCtx, schedulerTickKey{}, id)
 			fn(tCtx)
 		}
 
@@ -174,14 +177,21 @@ func (sr *SchedulerRegistry) Register(
 // Unregister cancels the job's context, removes it from the registry, and waits for its
 // goroutine to exit completely (zero goroutine leak). Safe and idempotent.
 func (sr *SchedulerRegistry) Unregister(id uint64) {
+	_ = sr.UnregisterContext(context.Background(), id)
+}
+
+// UnregisterContext cancels the job's context, removes it from the registry, and waits for its
+// goroutine to exit while respecting ctx.Done() and avoiding self-deadlock when invoked from
+// inside the job's own tick context.
+func (sr *SchedulerRegistry) UnregisterContext(ctx context.Context, id uint64) error {
 	if id == 0 {
-		return
+		return nil
 	}
 	sr.mu.Lock()
 	entry, ok := sr.byID[id]
 	if !ok {
 		sr.mu.Unlock()
-		return
+		return nil
 	}
 	delete(sr.byID, id)
 	if cur := sr.byName[entry.name]; cur == entry {
@@ -191,11 +201,30 @@ func (sr *SchedulerRegistry) Unregister(id uint64) {
 	sr.mu.Unlock()
 
 	entry.cancel()
+
+	// Avoid self-deadlock if the job tick is disposing its own Scope using its tick context.
+	if ctx != nil {
+		if tickID, ok := ctx.Value(schedulerTickKey{}).(uint64); ok && tickID == id {
+			return nil
+		}
+		select {
+		case <-entry.done:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	<-entry.done
+	return nil
 }
 
 // StopAll cancels and drains all currently active scheduled jobs.
 func (sr *SchedulerRegistry) StopAll() {
+	_ = sr.StopAllContext(context.Background())
+}
+
+// StopAllContext cancels and drains all currently active scheduled jobs while respecting ctx.Done().
+func (sr *SchedulerRegistry) StopAllContext(ctx context.Context) error {
 	sr.mu.Lock()
 	entries := make([]*scheduledJobEntry, 0, len(sr.byID))
 	for _, e := range sr.byID {
@@ -209,9 +238,22 @@ func (sr *SchedulerRegistry) StopAll() {
 	for _, e := range entries {
 		e.cancel()
 	}
+	var errs []error
 	for _, e := range entries {
-		<-e.done
+		if ctx != nil {
+			if tickID, ok := ctx.Value(schedulerTickKey{}).(uint64); ok && tickID == e.id {
+				continue
+			}
+			select {
+			case <-e.done:
+			case <-ctx.Done():
+				errs = append(errs, ctx.Err())
+			}
+		} else {
+			<-e.done
+		}
 	}
+	return errors.Join(errs...)
 }
 
 // Has reports whether a scheduled job with name is currently active (lock-free).

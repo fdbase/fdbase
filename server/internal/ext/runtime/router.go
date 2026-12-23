@@ -15,6 +15,8 @@ var (
 	ErrInvalidRoutePrefix = errors.New("runtime: route prefix must start with '/'")
 	// ErrRouteConflict is returned when two active mounts claim the exact same normalized prefix.
 	ErrRouteConflict = errors.New("runtime: route prefix already mounted")
+	// ErrRouteForbidden is returned when a plugin attempts to mount a route outside /api/v1/ext/routes/<pluginSlug>.
+	ErrRouteForbidden = errors.New("runtime: route prefix outside plugin namespace")
 )
 
 type routeEntry struct {
@@ -58,6 +60,12 @@ func (r *DynamicRouter) Mount(pluginSlug, prefix string, h http.Handler) (uint64
 	norm, err := normalizePrefix(prefix)
 	if err != nil {
 		return 0, err
+	}
+	if slug := strings.TrimSpace(pluginSlug); slug != "" {
+		required := "/api/v1/ext/routes/" + slug
+		if norm != required && !strings.HasPrefix(norm, required+"/") {
+			return 0, fmt.Errorf("%w: plugin %q may only mount under %q, got %q", ErrRouteForbidden, slug, required, norm)
+		}
 	}
 
 	r.mu.Lock()
@@ -144,6 +152,14 @@ func normalizePrefix(prefix string) (string, error) {
 	p := strings.TrimSpace(prefix)
 	if p == "" || !strings.HasPrefix(p, "/") {
 		return "", fmt.Errorf("%w: %q", ErrInvalidRoutePrefix, prefix)
+	}
+	if strings.ContainsAny(p, "\x00\r\n\\") || strings.Contains(p, "//") {
+		return "", fmt.Errorf("%w: %q", ErrInvalidRoutePrefix, prefix)
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == "." || seg == ".." {
+			return "", fmt.Errorf("%w: path traversal not allowed in %q", ErrInvalidRoutePrefix, prefix)
+		}
 	}
 	if p != "/" {
 		p = strings.TrimRight(p, "/")
