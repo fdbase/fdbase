@@ -39,10 +39,11 @@ type wsRPCSession struct {
 	sendCh       chan wsRPCFrame
 	doneCh       chan struct{}
 	closeOnce    sync.Once
-	connectedAt  time.Time
-	lastSeenNS   atomic.Int64
-	lastPongNS   atomic.Int64
-	reqSeq       atomic.Int64
+	connectedAt       time.Time
+	lastSeenNS        atomic.Int64
+	lastPongNS        atomic.Int64
+	pongRefreshesSeen bool
+	reqSeq            atomic.Int64
 	idPrefix     string
 	errClosed    error
 	errQueueFull error
@@ -76,7 +77,11 @@ func (s *wsRPCSession) lastSeen() time.Time {
 }
 
 func (s *wsRPCSession) touchPong() {
-	s.lastPongNS.Store(time.Now().UTC().UnixNano())
+	now := time.Now().UTC().UnixNano()
+	s.lastPongNS.Store(now)
+	if s.pongRefreshesSeen {
+		s.lastSeenNS.Store(now)
+	}
 }
 
 func (s *wsRPCSession) lastPong() time.Time {

@@ -95,16 +95,19 @@ type RemoteLocalModel struct {
 
 // OnlineComputeNode is the live snapshot of a ComputeNode connected over Reverse WS.
 type OnlineComputeNode struct {
-	Slug            string                 `json:"slug"`
-	Name            string                 `json:"name,omitempty"`
-	Kind            string                 `json:"kind,omitempty"`
-	MaxSlots        int                    `json:"max_slots,omitempty"`
-	ActiveSlots     int                    `json:"active_slots,omitempty"`
-	Capabilities    map[string]any         `json:"capabilities,omitempty"`
-	InstalledAgents []RemoteInstalledAgent `json:"installed_agents,omitempty"`
-	LocalModels     []RemoteLocalModel     `json:"local_models,omitempty"`
-	ConnectedAt     time.Time              `json:"connected_at"`
-	LastSeenAt      time.Time              `json:"last_seen_at"`
+	Slug              string                 `json:"slug"`
+	Name              string                 `json:"name,omitempty"`
+	Kind              string                 `json:"kind,omitempty"`
+	ProtocolVersion   string                 `json:"protocol_version,omitempty"`
+	MaxSlots          int                    `json:"max_slots,omitempty"`
+	ActiveSlots       int                    `json:"active_slots,omitempty"`
+	LocalCapabilities map[string]bool        `json:"local_capabilities,omitempty"`
+	Capabilities      map[string]any         `json:"capabilities,omitempty"`
+	InstalledAgents   []RemoteInstalledAgent `json:"installed_agents,omitempty"`
+	LocalModels       []RemoteLocalModel     `json:"local_models,omitempty"`
+	AllowedRootsCount int                    `json:"allowed_roots_count,omitempty"`
+	ConnectedAt       time.Time              `json:"connected_at"`
+	LastSeenAt        time.Time              `json:"last_seen_at"`
 }
 
 // RemoteDispatchRequest is handed to NodeDispatchBridge to execute an agent run on a remote node.
