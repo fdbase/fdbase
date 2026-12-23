@@ -30,6 +30,13 @@ const (
 	// Any payload larger than this is automatically spilled to $TMPDIR/fdbase-out/*.json.
 	MaxInlineStdoutBytes = 12288
 
+	defaultRequestTimeout  = 30 * time.Second
+	defaultTransferTimeout = 10 * time.Minute
+
+	defaultMaxResponseBodyBytes int64 = 32 << 20  // 32 MiB bounded API response cap
+	defaultMaxDownloadBytes     int64 = 512 << 20 // 512 MiB bounded streaming download cap
+	maxRunTokenFileBytes        int64 = 16 * 1024 // 16 KiB max run token file size
+
 	// Deterministic CLI exit codes per ARCHITECTURE.md §6.1.
 	ExitOK              = 0
 	ExitServerError     = 1
@@ -41,12 +48,13 @@ const (
 )
 
 type cliEnv struct {
-	getenv     func(string) string
-	stdin      io.Reader
-	stdout     io.Writer
-	stderr     io.Writer
-	httpClient *http.Client
-	tmpDir     string
+	getenv           func(string) string
+	stdin            io.Reader
+	stdout           io.Writer
+	stderr           io.Writer
+	httpClient       *http.Client
+	tmpDir           string
+	maxResponseBytes int64
 }
 
 type spillEnvelope struct {
@@ -92,6 +100,7 @@ type cliOptions struct {
 	gatewayURL string
 	token      string
 	format     string // "", "json", "table"
+	timeout    time.Duration
 }
 
 type commonFlagValues struct {
@@ -101,6 +110,7 @@ type commonFlagValues struct {
 	asJSON  *bool
 	asTable *bool
 	format  *string
+	timeout *time.Duration
 }
 
 func bindCommonFlags(fs *flag.FlagSet, includeJSON bool) *commonFlagValues {
@@ -110,6 +120,7 @@ func bindCommonFlags(fs *flag.FlagSet, includeJSON bool) *commonFlagValues {
 		token:   fs.String("token", "", "Override bearer API/run token"),
 		asTable: fs.Bool("table", false, "Render human-friendly aligned table output"),
 		format:  fs.String("format", "", "Output format: json or table"),
+		timeout: fs.Duration("timeout", 0, "Override HTTP request timeout (e.g. 60s, 5m)"),
 	}
 	if includeJSON {
 		cf.asJSON = fs.Bool("json", false, "Render raw JSON output")
@@ -140,6 +151,12 @@ func (cf *commonFlagValues) apply(base cliOptions, getenv func(string) string) (
 			return out, fmt.Errorf("invalid --format %q (expected json or table)", *cf.format)
 		}
 		out.format = f
+	}
+	if cf.timeout != nil && *cf.timeout != 0 {
+		if *cf.timeout < 0 {
+			return out, fmt.Errorf("invalid --timeout %s (must be positive)", cf.timeout.String())
+		}
+		out.timeout = *cf.timeout
 	}
 	return out, nil
 }
@@ -442,16 +459,69 @@ func readDesktopActiveServerURL(getenv func(string) string) string {
 	return strings.TrimRight(candidate, "/")
 }
 
+func readBoundedRegularFile(path string, linfo os.FileInfo, maxBytes int64) ([]byte, error) {
+	if linfo.Size() > maxBytes {
+		return nil, fmt.Errorf("file %q exceeds maximum allowed size (%d bytes)", path, maxBytes)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	finfo, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !finfo.Mode().IsRegular() || !os.SameFile(linfo, finfo) {
+		return nil, fmt.Errorf("file %q changed or is not a regular file", path)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("file %q exceeds maximum allowed size (%d bytes)", path, maxBytes)
+	}
+	return data, nil
+}
+
+func readRunTokenFile(path string) (string, error) {
+	linfo, err := os.Lstat(path)
+	if err != nil {
+		return "", fmt.Errorf("read FDBASE_RUN_TOKEN_FILE %q: %w", path, err)
+	}
+	if linfo.Mode()&os.ModeSymlink != 0 {
+		return "", fmt.Errorf("FDBASE_RUN_TOKEN_FILE %q must not be a symlink", path)
+	}
+	if !linfo.Mode().IsRegular() {
+		return "", fmt.Errorf("FDBASE_RUN_TOKEN_FILE %q must be a regular file", path)
+	}
+	if runtime.GOOS != "windows" {
+		perm := linfo.Mode().Perm()
+		// Allow 0600/0400 (owner) and 0640/0440 (dual-UID shared group read); reject
+		// group-write/exec and any world permissions.
+		if perm&0o037 != 0 {
+			return "", fmt.Errorf("FDBASE_RUN_TOKEN_FILE %q has unsafe mode %04o; expected 0600 or 0640", path, perm)
+		}
+	}
+	b, readErr := readBoundedRegularFile(path, linfo, maxRunTokenFileBytes)
+	if readErr != nil {
+		return "", fmt.Errorf("read FDBASE_RUN_TOKEN_FILE %q: %w", path, readErr)
+	}
+	return strings.TrimSpace(string(b)), nil
+}
+
 func resolveToken(getenv func(string) string) (token string, source string, err error) {
 	if getenv == nil {
 		return "", "none", nil
 	}
 	if path := strings.TrimSpace(getenv("FDBASE_RUN_TOKEN_FILE")); path != "" {
-		b, readErr := os.ReadFile(path)
+		tok, readErr := readRunTokenFile(path)
 		if readErr != nil {
-			return "", "run_token_file", fmt.Errorf("read FDBASE_RUN_TOKEN_FILE %q: %w", path, readErr)
+			return "", "run_token_file", readErr
 		}
-		return strings.TrimSpace(string(b)), "run_token_file", nil
+		return tok, "run_token_file", nil
 	}
 	if v := strings.TrimSpace(getenv("FDBASE_RUN_TOKEN")); v != "" {
 		return v, "run_token", nil
@@ -1229,6 +1299,62 @@ func doGatewayJSON(ctx context.Context, env cliEnv, opts cliOptions, method, tar
 	return doGatewayFormatted(ctx, env, opts, "json", method, targetURL, reqBody, nil)
 }
 
+func withRequestTimeout(env cliEnv, override time.Duration) cliEnv {
+	if override <= 0 {
+		return env
+	}
+	cloned := env
+	if env.httpClient != nil {
+		c := *env.httpClient
+		c.Timeout = override
+		cloned.httpClient = &c
+	} else {
+		cloned.httpClient = &http.Client{Timeout: override}
+	}
+	return cloned
+}
+
+func effectiveTransferClient(env cliEnv, override time.Duration) *http.Client {
+	var c http.Client
+	if env.httpClient != nil {
+		c = *env.httpClient
+	}
+	switch {
+	case override > 0:
+		c.Timeout = override
+	case c.Timeout == 0 || c.Timeout == defaultRequestTimeout:
+		c.Timeout = defaultTransferTimeout
+	}
+	return &c
+}
+
+func readBoundedBody(r io.Reader, limit int64) ([]byte, error) {
+	if limit <= 0 {
+		limit = defaultMaxResponseBodyBytes
+	}
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("response body exceeds maximum allowed size (%d bytes)", limit)
+	}
+	return data, nil
+}
+
+func isTransientEOFError(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+}
+
+func isRetryableStatus(status int) bool {
+	switch status {
+	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout, http.StatusTooManyRequests:
+		return true
+	default:
+		return false
+	}
+}
+
 func doGatewayFormatted(ctx context.Context, env cliEnv, opts cliOptions, defaultFormat, method, targetURL string, reqBody []byte, renderer tableRendererFunc) int {
 	tok, _, err := resolveTokenForOrigin(opts.token, opts.gatewayURL, env.getenv)
 	if err != nil {
@@ -1236,7 +1362,8 @@ func doGatewayFormatted(ctx context.Context, env cliEnv, opts cliOptions, defaul
 		return ExitForbidden
 	}
 
-	status, body, err := performRequest(ctx, env, method, targetURL, tok, reqBody)
+	reqEnv := withRequestTimeout(env, opts.timeout)
+	status, body, err := performRequest(ctx, reqEnv, method, targetURL, tok, reqBody)
 	if err != nil {
 		writeErrJSON(env.stderr, err.Error())
 		return ExitServerError
@@ -1317,30 +1444,49 @@ func performRawRequest(ctx context.Context, env cliEnv, method, targetURL, token
 
 		resp, err := client.Do(req)
 		if err != nil {
+			if attempt+1 < maxAttempts && ctx.Err() == nil && isTransientEOFError(err) {
+				if waitErr := sleepWithContext(ctx, parseRetryDelay("")); waitErr != nil {
+					return 0, nil, waitErr
+				}
+				continue
+			}
 			return 0, nil, err
 		}
-		data, readErr := io.ReadAll(resp.Body)
+		data, readErr := readBoundedBody(resp.Body, env.maxResponseBytes)
 		_ = resp.Body.Close()
 		if readErr != nil {
+			if attempt+1 < maxAttempts && ctx.Err() == nil && isTransientEOFError(readErr) {
+				if waitErr := sleepWithContext(ctx, parseRetryDelay("")); waitErr != nil {
+					return 0, nil, waitErr
+				}
+				continue
+			}
 			return resp.StatusCode, nil, readErr
 		}
 		lastStatus = resp.StatusCode
 		lastData = data
 
-		if attempt+1 < maxAttempts && (resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusTooManyRequests) {
+		if attempt+1 < maxAttempts && isRetryableStatus(resp.StatusCode) {
 			delay := parseRetryDelay(resp.Header.Get("Retry-After"))
-			timer := time.NewTimer(delay)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return 0, nil, ctx.Err()
-			case <-timer.C:
+			if waitErr := sleepWithContext(ctx, delay); waitErr != nil {
+				return 0, nil, waitErr
 			}
 			continue
 		}
 		return lastStatus, lastData, nil
 	}
 	return lastStatus, lastData, nil
+}
+
+func sleepWithContext(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 func parseRetryDelay(retryAfter string) time.Duration {
@@ -1357,6 +1503,16 @@ func parseRetryDelay(retryAfter string) time.Duration {
 			return defaultDelay
 		}
 		d := time.Duration(secs) * time.Second
+		if d > maxDelay {
+			return maxDelay
+		}
+		return d
+	}
+	if ts, err := http.ParseTime(s); err == nil {
+		d := time.Until(ts)
+		if d <= 0 {
+			return defaultDelay
+		}
 		if d > maxDelay {
 			return maxDelay
 		}
