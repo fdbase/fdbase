@@ -28,6 +28,7 @@ type NetworkPolicyConfig struct {
 	BlockedPorts    []int
 	ProbeTimeout    time.Duration
 	DiscoverTimeout time.Duration
+	DraftMode       bool
 }
 
 func (c NetworkPolicyConfig) probeTimeout() time.Duration {
@@ -45,6 +46,9 @@ func (c NetworkPolicyConfig) discoverTimeout() time.Duration {
 }
 
 func (c NetworkPolicyConfig) policyFor(isLocal bool) netsec.Policy {
+	if c.DraftMode {
+		return netsec.PolicyForDraftProvider(isLocal, c.AllowPrivateLAN, c.BlockedPorts...)
+	}
 	return netsec.PolicyForProvider(isLocal, c.AllowPrivateLAN, c.BlockedPorts...)
 }
 
@@ -113,6 +117,8 @@ func ProbeDraft(ctx context.Context, in ProbeDraftInput, policyCfg NetworkPolicy
 			}, NewGatewayError(ErrCodeSSRFBlocked, "draft probe cannot reference a stored provider_id").
 				WithDetail("Supply a plaintext api_key in draft mode, or call the saved provider probe endpoint.")
 	}
+	draftPolicy := policyCfg
+	draftPolicy.DraftMode = true
 	return ProbeModel(ctx, ProbeRequest{
 		Protocol:     in.Protocol,
 		BaseURL:      in.BaseURL,
@@ -121,7 +127,7 @@ func ProbeDraft(ctx context.Context, in ProbeDraftInput, policyCfg NetworkPolicy
 		Model:        in.Model,
 		IsLocal:      in.IsLocal,
 		ExtraHeaders: in.ExtraHeaders,
-	}, policyCfg, nil)
+	}, draftPolicy, nil)
 }
 
 // ProbeModel sends a real, minimal-token inference request for the target protocol and model

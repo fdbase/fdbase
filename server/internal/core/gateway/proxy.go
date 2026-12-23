@@ -31,7 +31,7 @@ const (
 // SpacePIIPolicyProvider, and BudgetChecker extensions).
 type ProxyBackend interface {
 	ResolveModelForProtocol(ctx context.Context, orgID, protocol, aliasOrModel string) (*ResolvedModel, error)
-	SpaceModelPolicy(ctx context.Context, spaceID string) (string, error)
+	SpaceModelPolicy(ctx context.Context, orgID, spaceID string) (string, error)
 	RecordUsage(ctx context.Context, rec UsageRecord) error
 }
 
@@ -240,6 +240,10 @@ func (h *ProxyHandler) GeminiHandler() http.Handler {
 
 // ServeHTTP dispatches /gateway/openai/v1/*, /gateway/anthropic/v1/*, and /gateway/gemini/v1beta/* requests.
 func (h *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if hasUnsafeProxyPath(r) {
+		writeProxyError(w, http.StatusForbidden, "permission_error", "forbidden_gateway_route", "disallowed gateway path")
+		return
+	}
 	path := r.URL.Path
 	switch {
 	case path == OpenAIGatewayPrefix || strings.HasPrefix(path, OpenAIGatewayPrefix+"/"):
@@ -258,8 +262,89 @@ func (h *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func hasUnsafeProxyPath(r *http.Request) bool {
+	if r == nil || r.URL == nil {
+		return true
+	}
+	candidates := []string{r.URL.Path, r.URL.RawPath}
+	if r.RequestURI != "" {
+		rawReqPath := r.RequestURI
+		if q := strings.IndexByte(rawReqPath, '?'); q >= 0 {
+			rawReqPath = rawReqPath[:q]
+		}
+		candidates = append(candidates, rawReqPath)
+	}
+	for _, p := range candidates {
+		if p == "" {
+			continue
+		}
+		lower := strings.ToLower(p)
+		if strings.Contains(lower, "..") ||
+			strings.Contains(lower, "%2e") ||
+			strings.Contains(lower, "%2f") ||
+			strings.Contains(lower, "%5c") ||
+			strings.Contains(lower, "\\") ||
+			strings.Contains(lower, "//") ||
+			strings.ContainsRune(p, '\x00') {
+			return true
+		}
+	}
+	return false
+}
+
+func isAllowedGatewayRoute(clientProtocol, method, suffix string) bool {
+	if method != http.MethodPost {
+		return false
+	}
+	switch clientProtocol {
+	case ProtocolOpenAI:
+		return suffix == "/chat/completions" || suffix == "/embeddings"
+	case ProtocolOpenAIResponses:
+		return suffix == "/responses"
+	case ProtocolAnthropic:
+		return suffix == "/messages"
+	case ProtocolGemini:
+		return isValidGeminiInferenceSuffix(suffix)
+	default:
+		return false
+	}
+}
+
+func isValidGeminiInferenceSuffix(suffix string) bool {
+	if !strings.HasPrefix(suffix, "/models/") {
+		return false
+	}
+	rest := strings.TrimPrefix(suffix, "/models/")
+	var modelPart string
+	switch {
+	case strings.HasSuffix(rest, ":generateContent"):
+		modelPart = strings.TrimSuffix(rest, ":generateContent")
+	case strings.HasSuffix(rest, ":streamGenerateContent"):
+		modelPart = strings.TrimSuffix(rest, ":streamGenerateContent")
+	default:
+		return false
+	}
+	if modelPart == "" || len(modelPart) > 128 {
+		return false
+	}
+	for i := 0; i < len(modelPart); i++ {
+		c := modelPart[i]
+		isValid := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-'
+		if !isValid {
+			return false
+		}
+	}
+	return true
+}
+
 func (h *ProxyHandler) serveProtocol(w http.ResponseWriter, r *http.Request, clientProtocol, suffix string) {
 	start := time.Now()
+
+	// 0. Strict (method, path) inference allowlist & traversal defense before touching backend/upstreams.
+	if hasUnsafeProxyPath(r) || !isAllowedGatewayRoute(clientProtocol, r.Method, suffix) {
+		writeProxyError(w, http.StatusForbidden, "permission_error", "forbidden_gateway_route", "disallowed gateway method or route")
+		return
+	}
 
 	// 1. Extract and verify RunToken from Authorization: Bearer, x-api-key, or x-goog-api-key.
 	rawToken := extractRunToken(r)
@@ -309,10 +394,10 @@ func (h *ProxyHandler) serveProtocol(w http.ResponseWriter, r *http.Request, cli
 		return
 	}
 
-	// 4. Hard local_only gate (checks both signed token policy and live space policy).
+	// 4. Hard local_only gate (checks both signed token policy and live org-scoped space policy).
 	localOnly := claims.ModelPolicy == ModelPolicyLocalOnly
 	if !localOnly && claims.SpaceID != "" {
-		spacePolicy, policyErr := h.backend.SpaceModelPolicy(r.Context(), claims.SpaceID)
+		spacePolicy, policyErr := h.backend.SpaceModelPolicy(r.Context(), claims.OrgID, claims.SpaceID)
 		if policyErr != nil {
 			writeProxyError(w, http.StatusInternalServerError, "server_error", "policy_check_failed", "failed to verify space model_policy")
 			return
@@ -341,14 +426,18 @@ func (h *ProxyHandler) serveProtocol(w http.ResponseWriter, r *http.Request, cli
 		}
 	}
 
-	// 6. Space / user monthly & alias daily budget enforcement.
+	// 6. Space / user monthly & alias daily budget enforcement (fail closed on DB errors).
 	if checker, ok := h.backend.(BudgetChecker); ok {
 		modelForBudget := primary.UpstreamModel
 		if modelForBudget == "" {
 			modelForBudget = primary.Alias
 		}
 		if bErr := checker.CheckBudgetLimit(r.Context(), claims.OrgID, claims.SpaceID, claims.UserID, modelForBudget, primary.DailyBudgetMicros); bErr != nil {
-			writeProxyError(w, http.StatusPaymentRequired, "quota_error", ErrCodeQuotaExceeded, bErr.Error())
+			if ge, ok := AsGatewayError(bErr); ok && ge.Code == ErrCodeQuotaExceeded {
+				writeProxyError(w, http.StatusPaymentRequired, "quota_error", ErrCodeQuotaExceeded, ge.Message)
+				return
+			}
+			writeProxyError(w, http.StatusInternalServerError, "server_error", "budget_check_failed", "failed to verify budget limit")
 			return
 		}
 	}
@@ -412,7 +501,6 @@ func (h *ProxyHandler) serveProtocol(w http.ResponseWriter, r *http.Request, cli
 			resp, reqBodyLen, nodeErr := h.invokeLocalLLMNode(r, nodeSlug, nodeEngine, nodeBasePath, &prep)
 			if nodeErr != nil {
 				if r.Context().Err() != nil {
-					h.persistUsageMetrics(r.Context(), claims, cand, len(body), UsageMetrics{}, true, start, false)
 					return
 				}
 				h.failover.ReportProviderFailure(cand.Provider.ID, http.StatusBadGateway)
@@ -470,7 +558,6 @@ func (h *ProxyHandler) serveProtocol(w http.ResponseWriter, r *http.Request, cli
 		keysToTry := h.failover.PickKeys(cand.Provider.ID, cand.APIKey)
 		for _, activeKey := range keysToTry {
 			if r.Context().Err() != nil {
-				h.persistUsageMetrics(r.Context(), claims, cand, len(outboundBody), UsageMetrics{}, true, start, false)
 				return
 			}
 
@@ -487,7 +574,6 @@ func (h *ProxyHandler) serveProtocol(w http.ResponseWriter, r *http.Request, cli
 			resp, doErr := h.httpPool.clientFor(cand.Provider.IsLocal).Do(upReq)
 			if doErr != nil {
 				if r.Context().Err() != nil {
-					h.persistUsageMetrics(r.Context(), claims, cand, len(outboundBody), UsageMetrics{}, true, start, false)
 					return
 				}
 				status, errType, errCode, errMsg, fatal := classifyProxyTransportError(doErr)
@@ -727,8 +813,10 @@ func (h *ProxyHandler) streamCommittedResponse(
 	}
 
 	tracker := newUsageTracker(targetProtocol, isSSE)
+	piiRestorer := newStreamingPIIRestorer(restoreMap)
 	buf := make([]byte, 4096)
 	aborted := false
+	writeFailed := false
 
 	for {
 		n, readErr := resp.Body.Read(buf)
@@ -736,22 +824,34 @@ func (h *ProxyHandler) streamCommittedResponse(
 			chunk := buf[:n]
 			tracker.Write(chunk)
 			outChunk := chunk
-			if len(restoreMap) > 0 {
-				outChunk = []byte(RestoreRedactedText(string(chunk), restoreMap))
+			if piiRestorer != nil {
+				outChunk = piiRestorer.Write(chunk)
 			}
-			if _, writeErr := w.Write(outChunk); writeErr != nil {
-				aborted = true
-				break
-			}
-			if hasFlusher {
-				flusher.Flush()
+			if len(outChunk) > 0 {
+				if _, writeErr := w.Write(outChunk); writeErr != nil {
+					aborted = true
+					writeFailed = true
+					break
+				}
+				if hasFlusher {
+					flusher.Flush()
+				}
 			}
 		}
 		if readErr != nil {
-			if !errors.Is(readErr, io.EOF) && r.Context().Err() != nil {
+			if !errors.Is(readErr, io.EOF) {
 				aborted = true
 			}
 			break
+		}
+	}
+	if piiRestorer != nil && !writeFailed {
+		if tail := piiRestorer.Flush(); len(tail) > 0 {
+			if _, writeErr := w.Write(tail); writeErr != nil {
+				aborted = true
+			} else if hasFlusher {
+				flusher.Flush()
+			}
 		}
 	}
 	if r.Context().Err() != nil {

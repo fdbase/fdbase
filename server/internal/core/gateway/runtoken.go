@@ -1,23 +1,30 @@
 package gateway
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	platformcrypto "github.com/realchendahuang/fdbase/server/internal/platform/crypto"
+	platformha "github.com/realchendahuang/fdbase/server/internal/platform/ha"
 )
 
 const (
 	runTokenPrefix     = "fdrt_v1"
 	DefaultRunTokenTTL = 15 * time.Minute
 	MaxRunTokenTTL     = 24 * time.Hour
+
+	revocationDBTimeout = 2 * time.Second
 )
 
 var (
@@ -40,8 +47,14 @@ type RunTokenClaims struct {
 	ExpiresAt      int64    `json:"exp"`
 }
 
+type userRevocationEntry struct {
+	cutoffNano int64
+	expiresAt  time.Time
+}
+
 // RunTokenManager issues, verifies, and immediately revokes short-lived HMAC-SHA256
-// RunTokens backed by Vault's "run-token:v1" HKDF domain key.
+// RunTokens backed by Vault's "run-token:v1" HKDF domain key, with optional PostgreSQL
+// durability across restarts and HA ControlBus broadcast for run revocations.
 type RunTokenManager struct {
 	vault      *platformcrypto.Vault
 	defaultTTL time.Duration
@@ -49,8 +62,12 @@ type RunTokenManager struct {
 
 	mu           sync.RWMutex
 	lastNano     int64
-	revokedRuns  map[string]time.Time // run_id -> revocation expiry watermark
-	revokedUsers map[string]int64     // user_id -> monotonic nano cutoff (iat_ns <= cutoff is revoked)
+	lastGC       time.Time
+	revokedRuns  map[string]time.Time           // run_id -> revocation expiry watermark
+	revokedUsers map[string]userRevocationEntry // user_id -> monotonic nano cutoff + expiry watermark
+	pool         *pgxpool.Pool
+	haBus        *platformha.ControlBus
+	unsubHA      func()
 }
 
 // NewRunTokenManager initializes a RunTokenManager using the given Vault.
@@ -66,8 +83,104 @@ func NewRunTokenManager(vault *platformcrypto.Vault, defaultTTL time.Duration) (
 		defaultTTL:   defaultTTL,
 		now:          time.Now,
 		revokedRuns:  make(map[string]time.Time),
-		revokedUsers: make(map[string]int64),
+		revokedUsers: make(map[string]userRevocationEntry),
 	}, nil
+}
+
+// AttachPool enables PostgreSQL durability for RunToken revocation watermarks and loads
+// all active (unexpired) run and user revocations into memory so restarts never resurrect tokens.
+func (m *RunTokenManager) AttachPool(ctx context.Context, pool *pgxpool.Pool) error {
+	if m == nil || pool == nil {
+		return nil
+	}
+	if _, err := pool.Exec(ctx, `
+		CREATE TABLE IF NOT EXISTS run_token_revocations (
+			kind       TEXT NOT NULL CHECK (kind IN ('run', 'user')),
+			target_id  TEXT NOT NULL,
+			cutoff_ns  BIGINT NOT NULL DEFAULT 0,
+			expires_at TIMESTAMPTZ NOT NULL,
+			created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+			PRIMARY KEY (kind, target_id)
+		);
+		CREATE INDEX IF NOT EXISTS idx_run_token_revocations_expires_at
+			ON run_token_revocations (expires_at);
+	`); err != nil {
+		return fmt.Errorf("gateway: ensure run_token_revocations table: %w", err)
+	}
+
+	m.mu.Lock()
+	m.pool = pool
+	now := m.now().UTC()
+	m.mu.Unlock()
+
+	_, _ = pool.Exec(ctx, `DELETE FROM run_token_revocations WHERE expires_at <= $1`, now)
+
+	rows, err := pool.Query(ctx, `
+		SELECT kind, target_id, cutoff_ns, expires_at
+		FROM run_token_revocations
+		WHERE expires_at > $1
+	`, now)
+	if err != nil {
+		return fmt.Errorf("gateway: load run_token_revocations: %w", err)
+	}
+	defer rows.Close()
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for rows.Next() {
+		var (
+			kind      string
+			targetID  string
+			cutoffNS  int64
+			expiresAt time.Time
+		)
+		if err := rows.Scan(&kind, &targetID, &cutoffNS, &expiresAt); err != nil {
+			return fmt.Errorf("gateway: scan run_token_revocations: %w", err)
+		}
+		targetID = strings.TrimSpace(targetID)
+		if targetID == "" {
+			continue
+		}
+		switch kind {
+		case "run":
+			if cur, ok := m.revokedRuns[targetID]; !ok || expiresAt.After(cur) {
+				m.revokedRuns[targetID] = expiresAt.UTC()
+			}
+		case "user":
+			if cur, ok := m.revokedUsers[targetID]; !ok || cutoffNS > cur.cutoffNano {
+				m.revokedUsers[targetID] = userRevocationEntry{
+					cutoffNano: cutoffNS,
+					expiresAt:  expiresAt.UTC(),
+				}
+			}
+			if cutoffNS > m.lastNano {
+				m.lastNano = cutoffNS
+			}
+		}
+	}
+	return rows.Err()
+}
+
+// SetControlBus wires an HA ControlBus so RevokeRun broadcasts EventRunRevoked across peers
+// and incoming EventRunRevoked signals immediately revoke tokens locally without echo loops.
+func (m *RunTokenManager) SetControlBus(bus *platformha.ControlBus) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	if m.unsubHA != nil {
+		m.unsubHA()
+		m.unsubHA = nil
+	}
+	m.haBus = bus
+	if bus != nil {
+		m.unsubHA = bus.Subscribe(platformha.EventRunRevoked, func(_ context.Context, sig platformha.ControlSignal) {
+			if strings.TrimSpace(sig.RunID) != "" {
+				m.RevokeRunLocal(sig.RunID)
+			}
+		})
+	}
+	m.mu.Unlock()
 }
 
 // SetClock overrides the internal clock (intended for deterministic tests).
@@ -82,6 +195,7 @@ func (m *RunTokenManager) SetClock(fn func() time.Time) {
 }
 
 // Issue signs and returns a compact RunToken string: fdrt_v1.<payload_b64url>.<sig_b64url>.
+// Always clamps ExpiresAt <= now + MaxRunTokenTTL even when pre-populated on claims.
 func (m *RunTokenManager) Issue(claims RunTokenClaims, ttl time.Duration) (string, error) {
 	if strings.TrimSpace(claims.RunID) == "" {
 		return "", fmt.Errorf("%w: run_id is required", ErrRunTokenInvalid)
@@ -113,8 +227,12 @@ func (m *RunTokenManager) Issue(claims RunTokenClaims, ttl time.Duration) (strin
 
 	claims.IssuedAt = now.Unix()
 	claims.IssuedAtNano = ns
-	if claims.ExpiresAt == 0 {
+	maxExp := now.Add(MaxRunTokenTTL).Unix()
+	if claims.ExpiresAt <= 0 {
 		claims.ExpiresAt = now.Add(ttl).Unix()
+	}
+	if claims.ExpiresAt > maxExp {
+		claims.ExpiresAt = maxExp
 	}
 
 	rawJSON, err := json.Marshal(claims)
@@ -167,22 +285,22 @@ func (m *RunTokenManager) Verify(token string) (RunTokenClaims, error) {
 
 	m.mu.RLock()
 	now := m.now().UTC()
-	_, runRevoked := m.revokedRuns[claims.RunID]
-	userCutoff, userRevoked := m.revokedUsers[claims.UserID]
+	runUntil, runRevoked := m.revokedRuns[claims.RunID]
+	userEntry, userRevoked := m.revokedUsers[claims.UserID]
 	m.mu.RUnlock()
 
 	if claims.ExpiresAt <= now.Unix() {
 		return RunTokenClaims{}, ErrRunTokenExpired
 	}
-	if runRevoked {
+	if runRevoked && !now.After(runUntil) {
 		return RunTokenClaims{}, ErrRunTokenRevoked
 	}
-	if userRevoked && claims.UserID != "" {
+	if userRevoked && claims.UserID != "" && !now.After(userEntry.expiresAt) {
 		tokenNano := claims.IssuedAtNano
 		if tokenNano == 0 {
 			tokenNano = time.Unix(claims.IssuedAt, 0).UnixNano()
 		}
-		if tokenNano <= userCutoff {
+		if tokenNano <= userEntry.cutoffNano {
 			return RunTokenClaims{}, ErrRunTokenRevoked
 		}
 	}
@@ -190,52 +308,118 @@ func (m *RunTokenManager) Verify(token string) (RunTokenClaims, error) {
 	return claims, nil
 }
 
-// RevokeRun immediately revokes a run_id in memory (effective in <=1ms).
+// RevokeRunLocal immediately revokes runID in local memory without broadcasting over HA.
+func (m *RunTokenManager) RevokeRunLocal(runID string) {
+	runID = strings.TrimSpace(runID)
+	if runID == "" {
+		return
+	}
+	m.mu.Lock()
+	now := m.now().UTC()
+	m.revokedRuns[runID] = now.Add(MaxRunTokenTTL)
+	m.gcLocked(now)
+	m.mu.Unlock()
+}
+
+// RevokeRun immediately revokes a run_id in memory (effective in <=1ms), persists the
+// revocation watermark when a PG pool is attached, and broadcasts EventRunRevoked over HA.
 func (m *RunTokenManager) RevokeRun(runID string) {
 	runID = strings.TrimSpace(runID)
 	if runID == "" {
 		return
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	now := m.now().UTC()
-	m.revokedRuns[runID] = now.Add(MaxRunTokenTTL)
+	until := now.Add(MaxRunTokenTTL)
+	m.revokedRuns[runID] = until
 	m.gcLocked(now)
+	pool := m.pool
+	bus := m.haBus
+	m.mu.Unlock()
+
+	if pool != nil {
+		pCtx, cancel := context.WithTimeout(context.Background(), revocationDBTimeout)
+		if _, err := pool.Exec(pCtx, `
+			INSERT INTO run_token_revocations (kind, target_id, cutoff_ns, expires_at)
+			VALUES ('run', $1, 0, $2)
+			ON CONFLICT (kind, target_id) DO UPDATE SET expires_at = GREATEST(run_token_revocations.expires_at, EXCLUDED.expires_at)
+		`, runID, until); err != nil {
+			slog.Warn("gateway failed to persist run token revocation", "run_id", runID, "error", err)
+		}
+		cancel()
+	}
+	if bus != nil {
+		bCtx, cancel := context.WithTimeout(context.Background(), revocationDBTimeout)
+		if err := bus.Publish(bCtx, platformha.ControlSignal{
+			Type:  platformha.EventRunRevoked,
+			RunID: runID,
+		}); err != nil {
+			slog.Warn("gateway failed to broadcast run_revoked signal", "run_id", runID, "error", err)
+		}
+		cancel()
+	}
 }
 
-// RevokeUser immediately revokes all currently issued tokens for userID in memory (effective in <=1ms).
+// RevokeUser immediately revokes all currently issued tokens for userID in memory (effective in <=1ms)
+// and persists the monotonic cutoff watermark when a PG pool is attached.
 func (m *RunTokenManager) RevokeUser(userID string) {
 	userID = strings.TrimSpace(userID)
 	if userID == "" {
 		return
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	now := m.now().UTC()
 	ns := now.UnixNano()
 	if ns < m.lastNano {
 		ns = m.lastNano
 	}
 	m.lastNano = ns
-	m.revokedUsers[userID] = ns
+	until := now.Add(MaxRunTokenTTL)
+	m.revokedUsers[userID] = userRevocationEntry{
+		cutoffNano: ns,
+		expiresAt:  until,
+	}
 	m.gcLocked(now)
+	pool := m.pool
+	m.mu.Unlock()
+
+	if pool != nil {
+		pCtx, cancel := context.WithTimeout(context.Background(), revocationDBTimeout)
+		if _, err := pool.Exec(pCtx, `
+			INSERT INTO run_token_revocations (kind, target_id, cutoff_ns, expires_at)
+			VALUES ('user', $1, $2, $3)
+			ON CONFLICT (kind, target_id) DO UPDATE SET
+				cutoff_ns = GREATEST(run_token_revocations.cutoff_ns, EXCLUDED.cutoff_ns),
+				expires_at = GREATEST(run_token_revocations.expires_at, EXCLUDED.expires_at)
+		`, userID, ns, until); err != nil {
+			slog.Warn("gateway failed to persist user token revocation", "user_id", userID, "error", err)
+		}
+		cancel()
+	}
 }
 
-// IsRunRevoked reports whether runID is currently in the revocation table.
+// IsRunRevoked reports whether runID is currently in the revocation table and unexpired.
 func (m *RunTokenManager) IsRunRevoked(runID string) bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	_, ok := m.revokedRuns[strings.TrimSpace(runID)]
-	return ok
+	until, ok := m.revokedRuns[strings.TrimSpace(runID)]
+	return ok && !m.now().UTC().After(until)
 }
 
 func (m *RunTokenManager) gcLocked(now time.Time) {
-	if len(m.revokedRuns) <= 1024 {
+	total := len(m.revokedRuns) + len(m.revokedUsers)
+	if total <= 1024 && !m.lastGC.IsZero() && now.Sub(m.lastGC) < time.Minute {
 		return
 	}
+	m.lastGC = now
 	for id, until := range m.revokedRuns {
 		if now.After(until) {
 			delete(m.revokedRuns, id)
+		}
+	}
+	for uid, entry := range m.revokedUsers {
+		if now.After(entry.expiresAt) {
+			delete(m.revokedUsers, uid)
 		}
 	}
 }

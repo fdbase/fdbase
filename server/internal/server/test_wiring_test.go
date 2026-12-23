@@ -319,6 +319,7 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 			Gateway:         d.Gateway,
 			RunTokens:       d.RunTokens,
 			Audit:           auditSvc,
+			SetupToken:      d.Config.SetupToken,
 			ListenPort:      d.Config.Port,
 			AllowPrivateLAN: d.Config.GatewayAllowPrivateLAN,
 		},

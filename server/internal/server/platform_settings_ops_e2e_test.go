@@ -30,6 +30,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/modules/meetings"
 	platformcrypto "github.com/realchendahuang/fdbase/server/internal/platform/crypto"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
+	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
 	"github.com/realchendahuang/fdbase/server/internal/server"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 )
@@ -104,7 +105,7 @@ func TestPlatformSettingsOpsE2E(t *testing.T) {
 
 	pgStore := storage.NewPostgresStore(pool)
 	authSvc := auth.NewService(pool, evBus)
-	oidcSvc := auth.NewOIDCService(pool, authSvc, vault)
+	oidcSvc := auth.NewOIDCService(pool, authSvc, vault, auth.WithOIDCNetsecPolicy(netsec.Policy{AllowLoopback: true}))
 	brandMgr := brand.NewManager(dataDir)
 	gwStore, err := gateway.NewStore(pool, vault)
 	if err != nil {

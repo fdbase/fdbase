@@ -416,6 +416,11 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		if h.Auth == nil {
 			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "auth service requires PostgreSQL backend")
 		}
+		meta := httpx.MetaFromContext(ctx)
+		if allowed, retryAfter := h.Auth.RateLimiter().AllowIP(meta.ClientIP); !allowed {
+			return nil, httpx.NewCodedError(http.StatusTooManyRequests, "RATE_LIMITED",
+				fmt.Sprintf("too many setup attempts; retry after %ds", max(1, int(retryAfter.Seconds()))))
+		}
 		if expectedToken := strings.TrimSpace(h.SetupToken); expectedToken != "" {
 			provided := strings.TrimSpace(in.SetupTokenHeader)
 			if provided == "" {
@@ -425,7 +430,6 @@ func (h *Handler) RegisterHuma(api huma.API) {
 				return nil, httpx.NewCodedError(http.StatusForbidden, "FORBIDDEN", "valid setup token required")
 			}
 		}
-		meta := httpx.MetaFromContext(ctx)
 		res, err := h.Auth.Bootstrap(ctx, coreauth.BootstrapInput{
 			OrgName:         in.Body.OrgName,
 			Mode:            in.Body.Mode,

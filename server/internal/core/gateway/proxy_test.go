@@ -43,7 +43,7 @@ func (m *mockProxyBackend) ResolveModelForProtocol(_ context.Context, _, _, alia
 	return nil, ErrModelNotFound
 }
 
-func (m *mockProxyBackend) SpaceModelPolicy(_ context.Context, spaceID string) (string, error) {
+func (m *mockProxyBackend) SpaceModelPolicy(_ context.Context, _, spaceID string) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if p, ok := m.spacePolicy[spaceID]; ok {

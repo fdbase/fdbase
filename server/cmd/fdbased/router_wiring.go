@@ -266,6 +266,7 @@ func buildControlPlaneRouter(rt controlPlaneRuntime) (chi.Router, huma.API) {
 			Gateway:         rt.gwStore,
 			RunTokens:       rt.runTokens,
 			Audit:           auditSvc,
+			SetupToken:      rt.cfg.SetupToken,
 			ListenPort:      rt.cfg.Port,
 			AllowPrivateLAN: rt.cfg.GatewayAllowPrivateLAN,
 		},
@@ -441,6 +442,11 @@ func buildControlPlaneRouter(rt controlPlaneRuntime) (chi.Router, huma.API) {
 			OnNodeRevoked: func(sig ha.ControlSignal) {
 				if rt.computeNodeHub != nil {
 					rt.computeNodeHub.DisconnectNode(sig.NodeSlug, int(bridge.StatusCodeAuthRevoked), sig.Reason)
+				}
+			},
+			OnRunRevoked: func(sig ha.ControlSignal) {
+				if rt.runTokens != nil {
+					rt.runTokens.RevokeRunLocal(sig.RunID)
 				}
 			},
 			OnRunCancel: func(sig ha.ControlSignal) {

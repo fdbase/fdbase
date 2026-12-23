@@ -112,7 +112,7 @@ func NewSafeTransport(policy Policy) *http.Transport {
 			ForceAttemptHTTP2:     true,
 		}
 	}
-	if policy.DisableProxy {
+	if !policy.AllowProxy || policy.DisableProxy {
 		tr.Proxy = nil
 	}
 	tr.DialContext = SafeDialContext(policy)

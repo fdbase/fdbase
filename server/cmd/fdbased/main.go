@@ -233,6 +233,9 @@ func main() {
 		slog.Error("failed to initialize run token manager", "error", err)
 		os.Exit(1)
 	}
+	if err := runTokens.AttachPool(ctx, dbMgr.Pooled()); err != nil {
+		slog.Warn("failed to attach run token revocation persistence pool", "error", err)
+	}
 
 	startedAt := time.Now().UTC()
 
@@ -383,10 +386,18 @@ func main() {
 		conversations.WithNodeBridge(clusterBridge),
 		conversations.WithLocalDiscovery(conversations.DiscoverLocalCLIAgents),
 		conversations.WithSpacePolicyResolver(func(pCtx context.Context, spaceID string) (string, error) {
-			if gwStore == nil || strings.TrimSpace(spaceID) == "" {
+			if strings.TrimSpace(spaceID) == "" {
 				return conversations.SpaceModelPolicyAny, nil
 			}
-			return gwStore.SpaceModelPolicy(pCtx, spaceID)
+			if gwStore != nil {
+				if p, ok := auth.PrincipalFromContext(pCtx); ok && strings.TrimSpace(p.Org.ID) != "" {
+					return gwStore.SpaceModelPolicy(pCtx, p.Org.ID, spaceID)
+				}
+			}
+			if ext, ok := store.(storage.ExtendedStore); ok {
+				return ext.GetSpaceModelPolicy(pCtx, spaceID)
+			}
+			return conversations.SpaceModelPolicyAny, nil
 		}),
 	)
 	registerServerACPRunners(runnerRegistry, cfg, runtimeDriver, tierAHITL)
@@ -407,7 +418,11 @@ func main() {
 
 	{
 		authSvc = auth.NewService(dbMgr.Pooled(), eventBus)
-		oidcSvc = auth.NewOIDCService(dbMgr.Pooled(), authSvc, vault)
+		oidcSvc = auth.NewOIDCService(dbMgr.Pooled(), authSvc, vault, auth.WithOIDCNetsecPolicy(netsec.Policy{
+			AllowPrivateLAN: cfg.GatewayAllowPrivateLAN,
+			BlockedPorts:    blockedGatewayPorts,
+			DisableProxy:    true,
+		}))
 
 		gwStore, err = gateway.NewStore(dbMgr.Pooled(), vault)
 		if err != nil {
@@ -643,6 +658,7 @@ func main() {
 			os.Exit(1)
 		}
 		defer func() { _ = haBus.Close() }()
+		runTokens.SetControlBus(haBus)
 
 		// Mount FDBase Channel Plugin Protocol JSON-RPC 2.0 Reverse WS bridge & 3-builtin channel dispatcher.
 		wsHub = bridge.NewReverseWSHub()
@@ -1383,9 +1399,11 @@ func buildPiRPCRunner(
 			}
 			policy := gateway.ModelPolicyAny
 			if gwStore != nil && req.SpaceID != "" {
-				if p, err := gwStore.SpaceModelPolicy(tCtx, req.SpaceID); err == nil && p != "" {
-					policy = p
+				p, err := gwStore.SpaceModelPolicy(tCtx, req.OrgID, req.SpaceID)
+				if err != nil {
+					return "", nil, fmt.Errorf("resolve space model_policy: %w", err)
 				}
+				policy = p
 			}
 			tok, err := runTokens.Issue(gateway.RunTokenClaims{
 				RunID:          req.Run.ID,

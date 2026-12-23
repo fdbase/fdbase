@@ -33,7 +33,7 @@ func (s *stubProxyBackend) ResolveModelForProtocol(_ context.Context, _, _, _ st
 	return &cp, nil
 }
 
-func (s *stubProxyBackend) SpaceModelPolicy(_ context.Context, _ string) (string, error) {
+func (s *stubProxyBackend) SpaceModelPolicy(_ context.Context, _, _ string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.policy == "" {

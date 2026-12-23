@@ -412,7 +412,12 @@ func TestFabricFullStackPG17_GatewayOptimisticLockAliasDeleteRuntimesAndReverseW
 	reg := conversations.NewRunnerRegistry(
 		conversations.WithNodeBridge(nodeHub),
 		conversations.WithLocalDiscovery(func(context.Context) []conversations.ProbeResult { return nil }),
-		conversations.WithSpacePolicyResolver(gwStore.SpaceModelPolicy),
+		conversations.WithSpacePolicyResolver(func(pCtx context.Context, spaceID string) (string, error) {
+			if p, ok := auth.PrincipalFromContext(pCtx); ok && strings.TrimSpace(p.Org.ID) != "" {
+				return gwStore.SpaceModelPolicy(pCtx, p.Org.ID, spaceID)
+			}
+			return storage.NewPostgresStore(pool).GetSpaceModelPolicy(pCtx, spaceID)
+		}),
 	)
 	_ = reg.Register(stubFabricRunner{engine: "pi", supportsLocalOnly: true})
 	_ = reg.Register(stubFabricRunner{engine: "acp:codex", supportsLocalOnly: false})
