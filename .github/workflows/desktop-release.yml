@@ -36,13 +36,13 @@ jobs:
     outputs:
       matrix: ${{ steps.resolve-matrix.outputs.matrix }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           version: 12
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
 
@@ -97,13 +97,13 @@ jobs:
       matrix:
         include: ${{ fromJson(needs.gate.outputs.matrix) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           version: 12
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
 
@@ -144,7 +144,7 @@ jobs:
           npx electron-builder --config electron-builder.yml ${{ matrix.builder_args }} --publish never
 
       - name: Upload packaged desktop artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: fdbase-desktop-${{ matrix.target }}-${{ inputs.sign && 'signed' || 'unsigned' }}
           path: |
