@@ -134,10 +134,14 @@ jobs:
           fi
 
           if [[ -n "${CF_API_TOKEN}" && -n "${CF_ZONE_ID}" ]]; then
-            curl -fsS -X POST "https://api.cloudflare.com/client/v4/zones/${CF_ZONE_ID}/purge_cache" \
+            if curl -fsS -X POST "https://api.cloudflare.com/client/v4/zones/${CF_ZONE_ID}/purge_cache" \
               -H "Authorization: Bearer ${CF_API_TOKEN}" \
               -H "Content-Type: application/json" \
-              --data '{"files":["https://fdbase.com/releases/manifest.json","https://fdbase.com/releases/manifest.json.sig"]}' >/dev/null
+              --data '{"files":["https://fdbase.com/releases/manifest.json","https://fdbase.com/releases/manifest.json.sig"]}' >/dev/null; then
+              echo "Purged Cloudflare edge cache for renewed manifest."
+            else
+              echo "::warning::Cloudflare cache purge returned non-2xx; renewed manifest is live in R2 and edge cache expires within 300s."
+            fi
           fi
 
       - name: Mirror renewed manifest to GitHub Release tag (release-manifest)
