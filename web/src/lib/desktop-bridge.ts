@@ -9,6 +9,8 @@ export interface DesktopAppInfo {
   readonly serverAlias?: string | null;
   readonly serverOrigin?: string | null;
   readonly trustLevel?: "standard" | "trusted" | string;
+  readonly hasTopChrome?: boolean;
+  readonly isFullScreen?: boolean;
 }
 
 export interface DesktopServerMeta {
@@ -265,6 +267,9 @@ export interface FDBaseDesktopBridge {
   readonly unsyncCompanion: (targets?: readonly string[]) => Promise<DesktopCompanionSyncResult>;
   readonly openExternal: (url: string) => Promise<boolean>;
   readonly onDeepLink?: (listener: (link: DesktopDeepLinkPayload) => void) => () => void;
+  readonly onTopChromeChange?: (
+    listener: (state: { readonly hasTopChrome: boolean; readonly isFullScreen: boolean }) => void,
+  ) => () => void;
 }
 
 declare global {
@@ -293,6 +298,20 @@ export function isMacDesktop(platformHint?: string): boolean {
   if (platformHint) return platformHint === "darwin";
   if (typeof navigator === "undefined") return false;
   return /Mac|Darwin/i.test(navigator.platform || navigator.userAgent || "");
+}
+
+/**
+ * Returns true only when macOS window traffic lights overlay the webview's top-left corner
+ * (i.e. inside Electron on macOS, NOT in fullscreen, and WITHOUT the native top chrome bar).
+ */
+export function needsMacTrafficLightInset(
+  platformHint?: string,
+  hasTopChrome?: boolean | null,
+  isFullScreen?: boolean | null,
+): boolean {
+  if (!isMacDesktop(platformHint)) return false;
+  if (hasTopChrome === true || isFullScreen === true) return false;
+  return true;
 }
 
 export function generateDesktopNodeSlug(hostname?: string, deviceId?: string): string {

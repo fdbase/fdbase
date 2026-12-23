@@ -4,12 +4,16 @@ import {
   type DesktopDiscoveredCliAgent,
   getDesktopBridge,
   isFDBaseDesktop,
-  isMacDesktop,
+  needsMacTrafficLightInset,
 } from "@/lib/desktop-bridge";
 
 export function useSetupDesktopContext(step: 1 | 2 | 3) {
   const inDesktop = isFDBaseDesktop();
   const [desktopPlatform, setDesktopPlatform] = useState<string | undefined>(undefined);
+  const [desktopTopChrome, setDesktopTopChrome] = useState<{
+    hasTopChrome?: boolean;
+    isFullScreen?: boolean;
+  }>({});
   const [desktopServerLabel, setDesktopServerLabel] = useState("");
   const [desktopReadyHarnesses, setDesktopReadyHarnesses] = useState<DesktopDiscoveredCliAgent[]>(
     [],
@@ -30,6 +34,12 @@ export function useSetupDesktopContext(step: 1 | 2 | 3) {
       const info = infoRes.status === "fulfilled" ? infoRes.value : null;
       const srv = srvRes.status === "fulfilled" ? srvRes.value : null;
       if (info?.platform) setDesktopPlatform(info.platform);
+      if (
+        info &&
+        (typeof info.hasTopChrome === "boolean" || typeof info.isFullScreen === "boolean")
+      ) {
+        setDesktopTopChrome({ hasTopChrome: info.hasTopChrome, isFullScreen: info.isFullScreen });
+      }
       const rawUrl = info?.serverOrigin || srv?.url || "";
       let host = "";
       try {
@@ -39,8 +49,15 @@ export function useSetupDesktopContext(step: 1 | 2 | 3) {
       }
       setDesktopServerLabel(info?.serverAlias || srv?.alias || host || srv?.name || "");
     });
+    const unsubChrome =
+      typeof bridge.onTopChromeChange === "function"
+        ? bridge.onTopChromeChange((state) => {
+            if (active) setDesktopTopChrome(state);
+          })
+        : undefined;
     return () => {
       active = false;
+      unsubChrome?.();
     };
   }, []);
 
@@ -89,7 +106,11 @@ export function useSetupDesktopContext(step: 1 | 2 | 3) {
 
   return {
     inDesktop,
-    macDesktop: isMacDesktop(desktopPlatform),
+    macDesktop: needsMacTrafficLightInset(
+      desktopPlatform,
+      desktopTopChrome.hasTopChrome,
+      desktopTopChrome.isFullScreen,
+    ),
     desktopServerLabel,
     desktopReadyHarnesses,
     desktopSelectedFolder,

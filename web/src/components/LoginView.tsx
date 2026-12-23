@@ -15,7 +15,7 @@ import { ToneSeparator } from "@/components/ui/separator";
 import { toneToast } from "@/components/ui/toaster";
 import { apiGovOps, type PairCodePreviewResponse } from "@/lib/api-gov-ops";
 import type { AppLocale } from "@/lib/brand";
-import { getDesktopBridge, isFDBaseDesktop, isMacDesktop } from "@/lib/desktop-bridge";
+import { getDesktopBridge, isFDBaseDesktop, needsMacTrafficLightInset } from "@/lib/desktop-bridge";
 import { useI18n } from "@/lib/i18n";
 import { toneCn } from "@/lib/tone-cn";
 import { isImeComposing } from "@/lib/tone-runtime";
@@ -55,8 +55,16 @@ export function LoginView({
   const isZh = locale === "zh-CN";
   const inDesktop = isFDBaseDesktop();
   const [desktopPlatform, setDesktopPlatform] = useState<string | undefined>(undefined);
+  const [desktopTopChrome, setDesktopTopChrome] = useState<{
+    hasTopChrome?: boolean;
+    isFullScreen?: boolean;
+  }>({});
   const [desktopServerLabel, setDesktopServerLabel] = useState<string>("");
-  const macDesktop = isMacDesktop(desktopPlatform);
+  const macDesktop = needsMacTrafficLightInset(
+    desktopPlatform,
+    desktopTopChrome.hasTopChrome,
+    desktopTopChrome.isFullScreen,
+  );
 
   const [loginMethod, setLoginMethod] = useState<LoginMethod>("password");
   const [username, setUsername] = useState("");
@@ -98,6 +106,12 @@ export function LoginView({
       const info = infoRes.status === "fulfilled" ? infoRes.value : null;
       const srv = srvRes.status === "fulfilled" ? srvRes.value : null;
       if (info?.platform) setDesktopPlatform(info.platform);
+      if (
+        info &&
+        (typeof info.hasTopChrome === "boolean" || typeof info.isFullScreen === "boolean")
+      ) {
+        setDesktopTopChrome({ hasTopChrome: info.hasTopChrome, isFullScreen: info.isFullScreen });
+      }
       const label =
         info?.serverAlias ||
         srv?.alias ||
@@ -106,8 +120,15 @@ export function LoginView({
         "";
       setDesktopServerLabel(label);
     });
+    const unsubChrome =
+      typeof bridge.onTopChromeChange === "function"
+        ? bridge.onTopChromeChange((state) => {
+            if (active) setDesktopTopChrome(state);
+          })
+        : undefined;
     return () => {
       active = false;
+      unsubChrome?.();
     };
   }, []);
 

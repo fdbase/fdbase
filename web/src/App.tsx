@@ -64,7 +64,7 @@ import {
   generateDesktopNodeSlug,
   getDesktopBridge,
   isFDBaseDesktop,
-  isMacDesktop,
+  needsMacTrafficLightInset,
 } from "@/lib/desktop-bridge";
 import { useI18n } from "@/lib/i18n";
 import {
@@ -172,6 +172,10 @@ function useDesktopShell() {
   const inDesktop = isFDBaseDesktop();
   const [desktopAppInfo, setDesktopAppInfo] = useState<DesktopAppInfo | null>(null);
   const [desktopServer, setDesktopServer] = useState<DesktopServerSummary | null>(null);
+  const [chromeOverride, setChromeOverride] = useState<{
+    hasTopChrome: boolean;
+    isFullScreen: boolean;
+  } | null>(null);
 
   useEffect(() => {
     const bridge = getDesktopBridge();
@@ -193,8 +197,15 @@ function useDesktopShell() {
         })
         .catch(() => {});
     }
+    const unsubChrome =
+      typeof bridge.onTopChromeChange === "function"
+        ? bridge.onTopChromeChange((state) => {
+            if (active) setChromeOverride(state);
+          })
+        : undefined;
     return () => {
       active = false;
+      unsubChrome?.();
     };
   }, []);
 
@@ -217,9 +228,12 @@ function useDesktopShell() {
     }
   }, []);
 
+  const hasTopChrome = chromeOverride ? chromeOverride.hasTopChrome : desktopAppInfo?.hasTopChrome;
+  const isFullScreen = chromeOverride ? chromeOverride.isFullScreen : desktopAppInfo?.isFullScreen;
+
   return {
     inDesktop,
-    macDesktop: isMacDesktop(desktopAppInfo?.platform),
+    macDesktop: needsMacTrafficLightInset(desktopAppInfo?.platform, hasTopChrome, isFullScreen),
     desktopAppInfo,
     desktopServer,
     openServerLauncher,
