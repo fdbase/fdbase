@@ -13,6 +13,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
+import { ToneButtonGroup } from "@/components/ui/button-group";
+import { ToneEmptyState } from "@/components/ui/empty-state";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInlineEdit } from "@/components/ui/inline-edit";
 import { ToneInput } from "@/components/ui/input";
@@ -392,10 +394,12 @@ export function MeetingTranscriptPane({
                       : "border-[var(--tone-border)] bg-[var(--tone-bg-surface)] text-[var(--tone-ink-secondary)]",
                   )}
                 >
-                  <button
-                    type="button"
+                  <ToneButton
+                    variant="ghost"
+                    size="xs"
+                    aria-pressed={isSelected}
                     onClick={() => setSelectedSpeaker(isSelected ? null : sp.name)}
-                    className="tone-focus inline-flex cursor-pointer items-center gap-1.5"
+                    className="h-auto gap-1.5 rounded-[var(--tone-radius-pill)] px-1 py-0.5 text-[length:var(--tone-text-xs)] font-normal hover:bg-transparent"
                   >
                     <span
                       aria-hidden="true"
@@ -407,7 +411,7 @@ export function MeetingTranscriptPane({
                     <span className="tone-tabular text-[var(--tone-ink-muted)]">
                       {pct}% · {formatDurationHuman(sp.duration_ms, isZh)}
                     </span>
-                  </button>
+                  </ToneButton>
                   <SpeakerRenamePopover
                     speakerName={sp.name}
                     turnCount={turns}
@@ -469,36 +473,38 @@ export function MeetingTranscriptPane({
                   ? `${(matchCursor % searchMatches.length) + 1}/${searchMatches.length}`
                   : "0/0"}
               </span>
-              <ToneButton
-                variant="ghost"
-                size="icon-sm"
-                disabled={searchMatches.length === 0}
-                onClick={() => stepSearchMatch(-1)}
-                aria-label={td("meetings.ext.prevMatch")}
-                className="tone-touch-target"
-              >
-                <ChevronUp
-                  aria-hidden="true"
-                  className="h-3.5 w-3.5"
-                  strokeWidth={TONE_ICON_STROKE}
-                  absoluteStrokeWidth
-                />
-              </ToneButton>
-              <ToneButton
-                variant="ghost"
-                size="icon-sm"
-                disabled={searchMatches.length === 0}
-                onClick={() => stepSearchMatch(1)}
-                aria-label={td("meetings.ext.nextMatch")}
-                className="tone-touch-target"
-              >
-                <ChevronDown
-                  aria-hidden="true"
-                  className="h-3.5 w-3.5"
-                  strokeWidth={TONE_ICON_STROKE}
-                  absoluteStrokeWidth
-                />
-              </ToneButton>
+              <ToneButtonGroup attached size="icon-sm">
+                <ToneButton
+                  variant="ghost"
+                  size="icon-sm"
+                  disabled={searchMatches.length === 0}
+                  onClick={() => stepSearchMatch(-1)}
+                  aria-label={td("meetings.ext.prevMatch")}
+                  className="tone-touch-target"
+                >
+                  <ChevronUp
+                    aria-hidden="true"
+                    className="h-3.5 w-3.5"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                </ToneButton>
+                <ToneButton
+                  variant="ghost"
+                  size="icon-sm"
+                  disabled={searchMatches.length === 0}
+                  onClick={() => stepSearchMatch(1)}
+                  aria-label={td("meetings.ext.nextMatch")}
+                  className="tone-touch-target"
+                >
+                  <ChevronDown
+                    aria-hidden="true"
+                    className="h-3.5 w-3.5"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                </ToneButton>
+              </ToneButtonGroup>
             </div>
           )}
         </div>
@@ -544,8 +550,12 @@ export function MeetingTranscriptPane({
               {t("meetings.rawPurged")}
             </ToneAlert>
           ) : visibleSegments.length === 0 ? (
-            <div className="py-10 text-center text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
-              {td("meetings.ext.noTranscriptYet")}
+            <div className="py-6">
+              <ToneEmptyState
+                compact
+                illustration="empty"
+                title={td("meetings.ext.noTranscriptYet")}
+              />
             </div>
           ) : (
             visibleSegments.map((seg) => {

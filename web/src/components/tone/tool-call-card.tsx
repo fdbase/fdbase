@@ -1,4 +1,5 @@
 "use client";
+/* @tone-ui-primitive */
 
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneAlert } from "@/components/ui/alert";

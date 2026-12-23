@@ -73,6 +73,7 @@ import {
   type TonePromptAttachment,
   type ToneSlashCommand,
 } from "@/components/ui/prompt-composer";
+import { ToneScrollArea } from "@/components/ui/scroll-area";
 import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/segmented-control";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneSheet } from "@/components/ui/sheet";
@@ -2598,6 +2599,18 @@ export function HubView({
     [selectedSpaceSlug, t, uploadingAttachment],
   );
 
+  const handlePickAttachmentFiles = useCallback(() => {
+    if (typeof document === "undefined") return;
+    const input = document.createElement("input");
+    input.type = "file";
+    input.multiple = true;
+    attachmentInputRef.current = input;
+    input.onchange = () => {
+      void handleUploadAttachmentFiles(input.files);
+    };
+    input.click();
+  }, [handleUploadAttachmentFiles]);
+
   const renameConversationById = useCallback(
     async (id: string, currentTitle: string, nextTitle: string) => {
       const trimmed = nextTitle.trim();
@@ -4100,7 +4113,7 @@ export function HubView({
         />
       </div>
 
-      <div className="tone-scrollbar flex-1 overflow-y-auto p-2 pb-4 lg:pb-2">
+      <ToneScrollArea className="min-h-0 flex-1" viewportClassName="p-2 pb-4 lg:pb-2">
         {loadingList && chatList.length === 0 ? (
           <div className="space-y-2.5 p-2">
             {[0, 1, 2, 3, 4].map((idx) => (
@@ -4378,7 +4391,7 @@ export function HubView({
             ))}
           </div>
         )}
-      </div>
+      </ToneScrollArea>
     </>
   );
 
@@ -5012,7 +5025,7 @@ export function HubView({
                           />
                         }
                       />
-                      <div className="tone-scrollbar max-h-52 overflow-y-auto">
+                      <ToneScrollArea maxHeight="13rem">
                         {loadingFiles || searchingContext ? (
                           <div className="space-y-2 py-1">
                             <ToneSkeleton className="h-7 w-full" />
@@ -5095,7 +5108,7 @@ export function HubView({
                             ))}
                           </div>
                         )}
-                      </div>
+                      </ToneScrollArea>
                     </div>
                   </TonePopover>
 
@@ -5250,7 +5263,7 @@ export function HubView({
                                 {t("hub.exec.pickFolder")}
                               </ToneButton>
                             </div>
-                            <div className="tone-scrollbar max-h-32 space-y-0.5 overflow-y-auto">
+                            <ToneScrollArea maxHeight="8rem" viewportClassName="space-y-0.5">
                               {desktopAllowedRoots.map((root) => (
                                 <ToneButton
                                   key={root}
@@ -5282,7 +5295,7 @@ export function HubView({
                                   )}
                                 </ToneButton>
                               ))}
-                            </div>
+                            </ToneScrollArea>
                           </div>
                         )}
                       </div>
@@ -5310,15 +5323,6 @@ export function HubView({
                 </div>
               </div>
 
-              <input
-                ref={attachmentInputRef}
-                type="file"
-                multiple
-                className="hidden"
-                aria-label={t("hub.uploadAttachment")}
-                onChange={(e) => void handleUploadAttachmentFiles(e.target.files)}
-              />
-
               <div ref={composerWrapperRef} className="relative z-30">
                 <TonePromptComposer
                   value={prompt}
@@ -5332,7 +5336,7 @@ export function HubView({
                     setSelectedMentions((prev) => prev.filter((item) => item.id !== id))
                   }
                   attachments={composerAttachments}
-                  onAddAttachment={() => attachmentInputRef.current?.click()}
+                  onAddAttachment={handlePickAttachmentFiles}
                   onRemoveAttachment={(id) =>
                     setComposerAttachments((prev) => prev.filter((item) => item.id !== id))
                   }
@@ -5466,7 +5470,16 @@ export function HubView({
         }
       >
         <div className="space-y-4">
-          {importError && <ToneAlert tone="destructive">{importError}</ToneAlert>}
+          {importError && (
+            <ToneAlert
+              tone="destructive"
+              title={toneLocale === "zh" ? "导入对话失败" : "Import failed"}
+              dismissible
+              onDismiss={() => setImportError(null)}
+            >
+              {importError}
+            </ToneAlert>
+          )}
 
           <div className="grid gap-4 sm:grid-cols-2">
             <ToneField htmlFor="import-format" label={t("hub.importDialog.format")}>
@@ -5598,7 +5611,16 @@ export function HubView({
         }
       >
         <div className="space-y-4">
-          {profileError && <ToneAlert tone="destructive">{profileError}</ToneAlert>}
+          {profileError && (
+            <ToneAlert
+              tone="destructive"
+              title={toneLocale === "zh" ? "保存 AI 员工失败" : "Could not save AI employee"}
+              dismissible
+              onDismiss={() => setProfileError(null)}
+            >
+              {profileError}
+            </ToneAlert>
+          )}
 
           <div className="grid gap-4 sm:grid-cols-2">
             <ToneField htmlFor="prof-slug" label={t("hub.profileDialog.slug")} required>

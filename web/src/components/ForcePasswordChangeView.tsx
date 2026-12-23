@@ -8,7 +8,7 @@ import { ToneCard, ToneCardContent } from "@/components/ui/card";
 import { ToneField } from "@/components/ui/field";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
-import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/segmented-control";
+import { ToneLocaleSwitcher, type ToneLocaleOption } from "@/components/ui/locale-switcher";
 import { toneToast } from "@/components/ui/toaster";
 import type { AppLocale } from "@/lib/brand";
 import { isFDBaseDesktop, isMacDesktop } from "@/lib/desktop-bridge";
@@ -25,9 +25,9 @@ interface ForcePasswordChangeViewProps {
   onSignOut: () => void;
 }
 
-const LOCALE_OPTIONS: ReadonlyArray<ToneSegmentedOption<AppLocale>> = [
-  { value: "zh-CN", label: "中文" },
-  { value: "en", label: "EN" },
+const LOCALE_OPTIONS: ReadonlyArray<ToneLocaleOption> = [
+  { value: "zh-CN", label: "中文", shortLabel: "中文", htmlLang: "zh-CN" },
+  { value: "en", label: "English", shortLabel: "EN", htmlLang: "en" },
 ];
 
 const MIN_PASSWORD_LENGTH = 8;
@@ -134,12 +134,14 @@ export function ForcePasswordChangeView({
         </div>
 
         <div className="desktop-no-drag flex items-center gap-2">
-          <ToneSegmentedControl
-            aria-label={t("common.language")}
+          <ToneLocaleSwitcher
+            variant="segmented"
             size="sm"
-            options={LOCALE_OPTIONS}
+            ariaLabel={t("common.language")}
+            locale={toneLocale}
+            locales={LOCALE_OPTIONS}
             value={locale}
-            onChange={(next) => setLocale(next, true)}
+            onValueChange={(next) => setLocale(next as AppLocale, true)}
           />
           <ToneButton variant="ghost" size="sm" onClick={onSignOut}>
             <LogOut className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
@@ -164,6 +166,7 @@ export function ForcePasswordChangeView({
               {error && (
                 <ToneAlert
                   tone="destructive"
+                  title={locale === "zh-CN" ? "密码修改未完成" : "Password update failed"}
                   locale={toneLocale}
                   dismissible
                   onDismiss={() => setError(null)}
@@ -305,8 +308,8 @@ export function ForcePasswordChangeView({
                   type="submit"
                   variant="primary"
                   size="md"
+                  fullWidth
                   loading={submitting}
-                  className="w-full justify-center"
                 >
                   {t("auth.changePasswordBtn")}
                 </ToneButton>

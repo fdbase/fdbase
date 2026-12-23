@@ -9,6 +9,7 @@ import { ToneCodeBlock } from "@/components/ui/code-block";
 import { ToneDialog } from "@/components/ui/dialog";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneLabel } from "@/components/ui/label";
+import { ToneSeparator } from "@/components/ui/separator";
 import { ToneTextarea } from "@/components/ui/textarea";
 import { toneToast } from "@/components/ui/toaster";
 import { useI18n } from "@/lib/i18n";
@@ -195,7 +196,8 @@ export function WorkflowDryRunModal({
         </div>
 
         {result && (
-          <div className="space-y-3 border-t border-border pt-3">
+          <div className="space-y-3">
+            <ToneSeparator decorative />
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <ToneBadge
@@ -210,9 +212,9 @@ export function WorkflowDryRunModal({
                   {result.status}
                 </ToneBadge>
                 {result.is_dry_run && <ToneBadge tone="info">DRY-RUN</ToneBadge>}
-                <span className="font-mono text-xs text-muted-foreground">{result.id}</span>
+                <span className="font-mono text-xs text-[var(--tone-ink-muted)]">{result.id}</span>
               </div>
-              <span className="text-xs text-muted-foreground tone-tabular">
+              <span className="tone-tabular text-xs text-[var(--tone-ink-muted)]">
                 {nodes.length} {isZh ? "步轨迹" : "steps traced"}
               </span>
             </div>
@@ -249,13 +251,13 @@ export function WorkflowDryRunModal({
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
                         {isFailed ? (
-                          <XCircle className="h-4 w-4 text-destructive" />
+                          <XCircle className="h-4 w-4 text-[var(--tone-danger)]" />
                         ) : isSkipped ? (
-                          <SkipForward className="h-4 w-4 text-muted-foreground" />
+                          <SkipForward className="h-4 w-4 text-[var(--tone-ink-muted)]" />
                         ) : (
                           <CheckCircle2 className="h-4 w-4 text-[var(--tone-success-ink)]" />
                         )}
-                        <span className="text-xs font-semibold text-foreground">
+                        <span className="text-xs font-semibold text-[var(--tone-ink)]">
                           #{node.step_index + 1}{" "}
                           {meta ? (isZh ? meta.labelZh : meta.labelEn) : node.step_type}
                         </span>

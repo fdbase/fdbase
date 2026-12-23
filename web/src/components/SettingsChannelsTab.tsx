@@ -1450,7 +1450,7 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
           {isPluginDriver && (
             <div className="space-y-4">
               {activePluginSchema && (
-                <div className="space-y-3 rounded-[var(--tone-radius-md)] border border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)] p-3.5">
+                <div className="space-y-3 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3.5">
                   {activePluginPreset && (
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink)]">

@@ -10,22 +10,26 @@ import {
   Save,
   Send,
   Trash2,
-  Upload,
 } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 
 import { ToneAnimatedItem, ToneAnimatedList } from "@/components/ui/animated-list";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
+import { ToneCard } from "@/components/ui/card";
 import { ToneCheckbox } from "@/components/ui/checkbox";
 import { ToneCollapsible } from "@/components/ui/collapsible";
+import { ToneEmptyState } from "@/components/ui/empty-state";
+import { ToneFileDropzone, type ToneUploadFile } from "@/components/ui/file-dropzone";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
+import { ToneCollapse } from "@/components/ui/presence";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneSeparator } from "@/components/ui/separator";
 import { ToneTabPanel, ToneTabs, type ToneTabItem } from "@/components/ui/tabs";
 import { ToneTextarea } from "@/components/ui/textarea";
 import { ToneThinkingShimmer } from "@/components/ui/thinking-shimmer";
+import { ToneToggle } from "@/components/ui/toggle";
 import { useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import { SafeMarkdown } from "@/lib/markdown";
@@ -142,9 +146,9 @@ export function MeetingAnalysisTabs({
   const [savingEditAction, setSavingEditAction] = useState(false);
 
   // Attachments upload
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [importSubAsTranscript, setImportSubAsTranscript] = useState(true);
   const [deletingAttId, setDeletingAttId] = useState<string | null>(null);
+  const [uploadingFileMeta, setUploadingFileMeta] = useState<ToneUploadFile | null>(null);
 
   const templateOptions = useMemo<ReadonlyArray<ToneSelectOption>>(() => {
     const presets: ToneSelectOption[] = MEETING_PRESET_TEMPLATES.map((tpl) => ({
@@ -521,8 +525,8 @@ export function MeetingAnalysisTabs({
             </ToneButton>
           </div>
 
-          {addingAction && (
-            <div className="space-y-2.5 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3">
+          <ToneCollapse open={addingAction}>
+            <ToneCard variant="subtle" radius="md" className="space-y-2.5 p-3">
               <ToneInput
                 size="sm"
                 value={newActionTitle}
@@ -574,13 +578,11 @@ export function MeetingAnalysisTabs({
                   {t("common.save")}
                 </ToneButton>
               </div>
-            </div>
-          )}
+            </ToneCard>
+          </ToneCollapse>
 
           {actionItems.length === 0 ? (
-            <p className="py-6 text-center text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
-              {td("meetings.ext.noActionItems")}
-            </p>
+            <ToneEmptyState compact illustration="empty" title={td("meetings.ext.noActionItems")} />
           ) : (
             <ToneAnimatedList className="divide-y divide-[var(--tone-border-subtle)]">
               {actionItems.map((item, idx) => {
@@ -812,21 +814,19 @@ export function MeetingAnalysisTabs({
           </div>
 
           {keywords.length === 0 ? (
-            <p className="py-6 text-center text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
-              {td("meetings.ext.noKeywords")}
-            </p>
+            <ToneEmptyState compact illustration="empty" title={td("meetings.ext.noKeywords")} />
           ) : (
             <div className="flex flex-wrap gap-2">
               {keywords.map((kw) => {
                 const isActive = activeKeyword === kw.term;
                 return (
-                  <ToneButton
+                  <ToneToggle
                     key={kw.term}
-                    variant="secondary"
+                    variant="outline"
                     size="xs"
-                    aria-pressed={isActive}
-                    onClick={() => {
-                      if (isActive) {
+                    pressed={isActive}
+                    onPressedChange={(pressed) => {
+                      if (!pressed) {
                         onSelectKeyword(null);
                       } else {
                         onSelectKeyword(kw);
@@ -835,16 +835,11 @@ export function MeetingAnalysisTabs({
                         }
                       }
                     }}
-                    className={toneCn(
-                      "rounded-[var(--tone-radius-pill)] px-3 shadow-none",
-                      isActive
-                        ? "border-[var(--tone-primary)] bg-[var(--tone-bg-selected)] text-[var(--tone-ink)]"
-                        : "text-[var(--tone-ink-secondary)]",
-                    )}
+                    className="rounded-[var(--tone-radius-pill)] px-3"
                   >
                     <span>{kw.term}</span>
                     <span className="tone-tabular text-[var(--tone-ink-muted)]">{kw.count}</span>
-                  </ToneButton>
+                  </ToneToggle>
                 );
               })}
             </div>
@@ -862,40 +857,6 @@ export function MeetingAnalysisTabs({
             <h3 className="text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
               {td("meetings.ext.attachmentsTitle")}
             </h3>
-            <div className="flex items-center gap-1.5">
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".pdf,.docx,.pptx,.md,.txt,.srt,.vtt,.csv"
-                className="hidden"
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (file) {
-                    const isSub = /\.(srt|vtt)$/i.test(file.name);
-                    void onUploadAttachment(file, isSub && importSubAsTranscript);
-                  }
-                  e.target.value = "";
-                }}
-              />
-              <ToneButton
-                variant="secondary"
-                size="xs"
-                loading={uploadingAttachment}
-                onClick={() => fileInputRef.current?.click()}
-              >
-                <Upload
-                  aria-hidden="true"
-                  className="h-3.5 w-3.5"
-                  strokeWidth={TONE_ICON_STROKE}
-                  absoluteStrokeWidth
-                />
-                {t("common.add")}
-              </ToneButton>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3 py-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-            <span>{td("meetings.ext.attachmentsHint")}</span>
             <ToneCheckbox
               size="sm"
               checked={importSubAsTranscript}
@@ -904,94 +865,116 @@ export function MeetingAnalysisTabs({
             />
           </div>
 
+          <ToneFileDropzone
+            files={uploadingAttachment && uploadingFileMeta ? [uploadingFileMeta] : []}
+            multiple={false}
+            accept=".pdf,.docx,.pptx,.md,.txt,.srt,.vtt,.csv"
+            disabled={uploadingAttachment}
+            locale={toneLocale}
+            hint={td("meetings.ext.attachmentsHint")}
+            onFilesSelected={(files) => {
+              const file = files[0];
+              if (!file) return;
+              const isSub = /\.(srt|vtt)$/i.test(file.name);
+              setUploadingFileMeta({
+                id: `${file.name}-${file.size}-${file.lastModified}`,
+                name: file.name,
+                size: formatByteSize(file.size),
+                progress: 60,
+                status: "uploading",
+              });
+              void onUploadAttachment(file, isSub && importSubAsTranscript).finally(() => {
+                setUploadingFileMeta(null);
+              });
+            }}
+            onRemoveFile={() => setUploadingFileMeta(null)}
+          />
+
           {attachments.length === 0 ? (
-            <p className="py-6 text-center text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
-              {td("meetings.ext.noAttachments")}
-            </p>
+            <ToneEmptyState compact illustration="inbox" title={td("meetings.ext.noAttachments")} />
           ) : (
             <div className="space-y-2">
               <ToneAnimatedList className="space-y-2">
                 {attachments.map((att) => (
-                  <ToneAnimatedItem
-                    key={att.id}
-                    className="space-y-2 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] px-3 py-2.5"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex min-w-0 items-start gap-2">
-                        <FileText
-                          aria-hidden="true"
-                          className="mt-0.5 h-4 w-4 shrink-0 text-[var(--tone-ink-muted)]"
-                          strokeWidth={TONE_ICON_STROKE}
-                          absoluteStrokeWidth
-                        />
-                        <div className="min-w-0">
-                          <div className="truncate text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)]">
-                            {att.filename}
-                          </div>
-                          <div className="tone-tabular flex flex-wrap items-center gap-1.5 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                            <span>{formatByteSize(att.size_bytes)}</span>
-                            {att.char_count > 0 && (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                <span>
-                                  {td("meetings.ext.attachmentPreviewChars", {
-                                    count: att.char_count,
-                                  })}
-                                </span>
-                              </>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        <ToneBadge tone={getAttachmentBadgeTone(att)}>
-                          {getAttachmentStatusLabel(att.parse_status)}
-                        </ToneBadge>
-                        <ToneButton
-                          variant="ghost"
-                          size="icon-sm"
-                          loading={deletingAttId === att.id}
-                          aria-label={t("common.delete")}
-                          onClick={async () => {
-                            setDeletingAttId(att.id);
-                            try {
-                              await onDeleteAttachment(att.id);
-                            } finally {
-                              setDeletingAttId(null);
-                            }
-                          }}
-                        >
-                          <Trash2
+                  <ToneAnimatedItem key={att.id}>
+                    <ToneCard radius="md" className="space-y-2 px-3 py-2.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex min-w-0 items-start gap-2">
+                          <FileText
                             aria-hidden="true"
-                            className="h-3.5 w-3.5 text-[var(--tone-ink-muted)]"
+                            className="mt-0.5 h-4 w-4 shrink-0 text-[var(--tone-ink-muted)]"
                             strokeWidth={TONE_ICON_STROKE}
                             absoluteStrokeWidth
                           />
-                        </ToneButton>
+                          <div className="min-w-0">
+                            <div className="truncate text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)]">
+                              {att.filename}
+                            </div>
+                            <div className="tone-tabular flex flex-wrap items-center gap-1.5 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                              <span>{formatByteSize(att.size_bytes)}</span>
+                              {att.char_count > 0 && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span>
+                                    {td("meetings.ext.attachmentPreviewChars", {
+                                      count: att.char_count,
+                                    })}
+                                  </span>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <ToneBadge tone={getAttachmentBadgeTone(att)}>
+                            {getAttachmentStatusLabel(att.parse_status)}
+                          </ToneBadge>
+                          <ToneButton
+                            variant="ghost"
+                            size="icon-sm"
+                            loading={deletingAttId === att.id}
+                            aria-label={t("common.delete")}
+                            onClick={async () => {
+                              setDeletingAttId(att.id);
+                              try {
+                                await onDeleteAttachment(att.id);
+                              } finally {
+                                setDeletingAttId(null);
+                              }
+                            }}
+                          >
+                            <Trash2
+                              aria-hidden="true"
+                              className="h-3.5 w-3.5 text-[var(--tone-ink-muted)]"
+                              strokeWidth={TONE_ICON_STROKE}
+                              absoluteStrokeWidth
+                            />
+                          </ToneButton>
+                        </div>
                       </div>
-                    </div>
 
-                    {att.parse_error && (
-                      <p className="text-[length:var(--tone-text-sm)] text-[var(--tone-danger-ink)]">
-                        {att.parse_error}
-                      </p>
-                    )}
+                      {att.parse_error && (
+                        <p className="text-[length:var(--tone-text-sm)] text-[var(--tone-danger-ink)]">
+                          {att.parse_error}
+                        </p>
+                      )}
 
-                    {att.extracted_text && (
-                      <ToneCollapsible
-                        trigger={
-                          <span className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
-                            {att.extracted_text.slice(0, 72)}
-                            {att.extracted_text.length > 72 ? "…" : ""}
-                          </span>
-                        }
-                      >
-                        <pre className="tone-scrollbar max-h-40 overflow-auto whitespace-pre-wrap rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] p-2.5 font-sans text-[length:var(--tone-text-xs)] leading-relaxed text-[var(--tone-ink-secondary)]">
-                          {att.extracted_text}
-                        </pre>
-                      </ToneCollapsible>
-                    )}
+                      {att.extracted_text && (
+                        <ToneCollapsible
+                          trigger={
+                            <span className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
+                              {att.extracted_text.slice(0, 72)}
+                              {att.extracted_text.length > 72 ? "…" : ""}
+                            </span>
+                          }
+                        >
+                          <pre className="tone-scrollbar max-h-40 overflow-auto whitespace-pre-wrap rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] p-2.5 font-sans text-[length:var(--tone-text-xs)] leading-relaxed text-[var(--tone-ink-secondary)]">
+                            {att.extracted_text}
+                          </pre>
+                        </ToneCollapsible>
+                      )}
+                    </ToneCard>
                   </ToneAnimatedItem>
                 ))}
               </ToneAnimatedList>

@@ -1,9 +1,17 @@
 import { Code2, GitCompareArrows } from "lucide-react";
 import { useMemo, useState } from "react";
 
+import { ToneCodeBlock } from "@/components/ui/code-block";
 import { ToneCollapsible } from "@/components/ui/collapsible";
-import { ToneCopyButton } from "@/components/ui/copy-button";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
+import {
+  ToneTable,
+  ToneTableBody,
+  ToneTableCell,
+  ToneTableHead,
+  ToneTableHeader,
+  ToneTableRow,
+} from "@/components/ui/table";
 import type { EnrichedApprovalItem } from "@/lib/api-gov-ops";
 
 import { extractApprovalDiffEntries } from "./approval-utils";
@@ -39,37 +47,39 @@ export function ApprovalDiffViewer({ item, isZh }: { item: EnrichedApprovalItem;
             />
             <span>{isZh ? "变更前后对比 (Diff)" : "Change Diff (Before → After)"}</span>
           </div>
-          <div className="overflow-x-auto rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)]">
-            <table className="w-full min-w-0 border-collapse text-left text-[length:var(--tone-text-sm)]">
-              <thead>
-                <tr className="border-b border-[var(--tone-border)] text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                  <th className="px-3 py-1.5 font-medium">{isZh ? "字段" : "Field"}</th>
-                  <th className="px-3 py-1.5 font-medium">{isZh ? "变更前" : "Before"}</th>
-                  <th className="px-3 py-1.5 font-medium">{isZh ? "变更后" : "After"}</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--tone-border-subtle)]">
-                {diffEntries.map((row) => (
-                  <tr key={row.field}>
-                    <td className="px-3 py-2 align-top font-medium text-[var(--tone-ink-secondary)]">
-                      {row.field}
-                    </td>
-                    <td className="px-3 py-2 align-top font-mono text-[length:var(--tone-text-xs)] break-all text-[var(--tone-danger-ink)] bg-[var(--tone-danger-soft)]/45">
-                      {row.before}
-                    </td>
-                    <td className="px-3 py-2 align-top font-mono text-[length:var(--tone-text-xs)] break-all text-[var(--tone-success-ink)] bg-[var(--tone-success-soft)]/45">
-                      {row.after}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <ToneTable
+            bordered={false}
+            density="compact"
+            wrapperClassName="rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)]"
+          >
+            <ToneTableHeader>
+              <ToneTableRow className="hover:bg-transparent">
+                <ToneTableHead>{isZh ? "字段" : "Field"}</ToneTableHead>
+                <ToneTableHead>{isZh ? "变更前" : "Before"}</ToneTableHead>
+                <ToneTableHead>{isZh ? "变更后" : "After"}</ToneTableHead>
+              </ToneTableRow>
+            </ToneTableHeader>
+            <ToneTableBody>
+              {diffEntries.map((row) => (
+                <ToneTableRow key={row.field}>
+                  <ToneTableCell className="align-top font-medium text-[var(--tone-ink-secondary)]">
+                    {row.field}
+                  </ToneTableCell>
+                  <ToneTableCell className="bg-[var(--tone-danger-soft)]/45 align-top font-mono text-[length:var(--tone-text-xs)] break-all text-[var(--tone-danger-ink)]">
+                    {row.before}
+                  </ToneTableCell>
+                  <ToneTableCell className="bg-[var(--tone-success-soft)]/45 align-top font-mono text-[length:var(--tone-text-xs)] break-all text-[var(--tone-success-ink)]">
+                    {row.after}
+                  </ToneTableCell>
+                </ToneTableRow>
+              ))}
+            </ToneTableBody>
+          </ToneTable>
         </div>
       )}
 
       {payloadJson && (
-        <div className="rounded-[var(--tone-radius-md)] border border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)] px-3 py-2">
+        <div className="rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3 py-2">
           <ToneCollapsible
             open={payloadOpen}
             onOpenChange={setPayloadOpen}
@@ -85,13 +95,15 @@ export function ApprovalDiffViewer({ item, isZh }: { item: EnrichedApprovalItem;
               </span>
             }
           >
-            <div className="relative mt-2">
-              <div className="absolute top-2 right-2">
-                <ToneCopyButton value={payloadJson} size="xs" />
-              </div>
-              <pre className="tone-scrollbar max-h-60 overflow-auto rounded-[var(--tone-radius-sm)] border border-[var(--tone-border-subtle)] bg-[var(--tone-bg-surface)] p-3 pr-10 font-mono text-[length:var(--tone-text-xs)] leading-relaxed text-[var(--tone-ink-secondary)]">
-                {payloadJson}
-              </pre>
+            <div className="mt-2">
+              <ToneCodeBlock
+                code={payloadJson}
+                language="json"
+                title="payload.json"
+                maxHeight={240}
+                showLineNumbers={false}
+                locale={isZh ? "zh" : "en"}
+              />
             </div>
           </ToneCollapsible>
         </div>

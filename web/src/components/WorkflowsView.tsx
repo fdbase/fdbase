@@ -34,11 +34,13 @@ import { ToneKpiCard } from "@/components/ui/kpi-card";
 import { ToneLabel } from "@/components/ui/label";
 import { ToneSegmentedControl } from "@/components/ui/segmented-control";
 import { ToneSelect } from "@/components/ui/select";
+import { ToneSeparator } from "@/components/ui/separator";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { ToneSpinner } from "@/components/ui/spinner";
 import { ToneSwitch } from "@/components/ui/switch";
 import { ToneTextarea } from "@/components/ui/textarea";
 import { toneToast } from "@/components/ui/toaster";
+import { ToneTooltip } from "@/components/ui/tooltip";
 import { apiOps } from "@/lib/api-ops";
 import { apiWorkflowsStudio, type WorkflowEventCatalogItem } from "@/lib/api-workflows-studio";
 import { useI18n } from "@/lib/i18n";
@@ -439,24 +441,40 @@ export function WorkflowsView({
           />
         </div>
         <div className="flex items-center gap-2">
-          <div className="relative w-full sm:w-64">
-            <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
+          <div className="w-full sm:w-64">
             <ToneInput
+              size="sm"
+              clearable
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
+              onClear={() => setSearchQuery("")}
               placeholder={isZh ? "搜索流程名称或描述..." : "Search workflows..."}
-              className="pl-8 text-xs"
+              aria-label={isZh ? "搜索流程" : "Search workflows"}
+              leadingIcon={
+                <Search
+                  aria-hidden="true"
+                  className="h-3.5 w-3.5"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+              }
             />
           </div>
-          <ToneButton
-            size="icon-sm"
-            variant="ghost"
-            onClick={loadWorkflows}
-            disabled={loading}
-            aria-label={isZh ? "刷新" : "Refresh"}
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-          </ToneButton>
+          <ToneTooltip content={isZh ? "刷新" : "Refresh"}>
+            <ToneButton
+              size="icon-sm"
+              variant="ghost"
+              loading={loading}
+              onClick={loadWorkflows}
+              aria-label={isZh ? "刷新" : "Refresh"}
+            >
+              <RefreshCw
+                className="h-3.5 w-3.5"
+                strokeWidth={TONE_ICON_STROKE}
+                absoluteStrokeWidth
+              />
+            </ToneButton>
+          </ToneTooltip>
         </div>
       </div>
 
@@ -529,40 +547,53 @@ export function WorkflowsView({
                     <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          <h3 className="text-sm font-semibold text-foreground">{wf.name}</h3>
+                          <h3 className="text-sm font-semibold text-[var(--tone-ink)]">
+                            {wf.name}
+                          </h3>
                           {!wf.enabled && (
                             <ToneBadge tone="neutral">{isZh ? "已暂停" : "Paused"}</ToneBadge>
                           )}
 
                           {/* Trigger Badge — inline-flex whitespace-nowrap prevents orphan clock icon wrap on 390px */}
                           {wf.trigger_type === "schedule" && (
-                            <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] px-2 py-0.5 font-mono text-xs text-foreground">
-                              <Clock className="h-3 w-3 shrink-0 text-primary" />
-                              <span>{wf.schedule?.cron_expr || "schedule"}</span>
-                            </span>
+                            <ToneBadge
+                              tone="neutral"
+                              icon={<Clock strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />}
+                              className="font-mono"
+                            >
+                              {wf.schedule?.cron_expr || "schedule"}
+                            </ToneBadge>
                           )}
                           {wf.trigger_type === "event" && (
-                            <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] px-2 py-0.5 font-mono text-xs text-foreground">
-                              <Radio className="h-3 w-3 shrink-0 text-primary" />
-                              <span>{String(triggerCfg.event_type || "event")}</span>
-                            </span>
+                            <ToneBadge
+                              tone="neutral"
+                              icon={<Radio strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />}
+                              className="font-mono"
+                            >
+                              {String(triggerCfg.event_type || "event")}
+                            </ToneBadge>
                           )}
                           {wf.trigger_type === "webhook" && (
-                            <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] px-2 py-0.5 font-mono text-xs text-foreground">
-                              <Webhook className="h-3 w-3 shrink-0 text-primary" />
-                              <span>Webhook</span>
-                            </span>
+                            <ToneBadge
+                              tone="neutral"
+                              icon={<Webhook strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />}
+                              className="font-mono"
+                            >
+                              Webhook
+                            </ToneBadge>
                           )}
                           {wf.trigger_type === "manual" && (
-                            <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] px-2 py-0.5 text-xs text-muted-foreground">
-                              <Play className="h-3 w-3 shrink-0" />
-                              <span>{isZh ? "手动触发" : "Manual"}</span>
-                            </span>
+                            <ToneBadge
+                              tone="neutral"
+                              icon={<Play strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />}
+                            >
+                              {isZh ? "手动触发" : "Manual"}
+                            </ToneBadge>
                           )}
                         </div>
 
                         {wf.description && (
-                          <p className="text-sm text-muted-foreground">{wf.description}</p>
+                          <p className="text-sm text-[var(--tone-ink-muted)]">{wf.description}</p>
                         )}
                       </div>
 
@@ -583,8 +614,8 @@ export function WorkflowsView({
                             key={`${wf.id}-step-${idx}`}
                             className="inline-flex items-center gap-1.5"
                           >
-                            <span className="inline-flex items-center gap-1 rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-surface)] px-2 py-0.5 text-xs font-medium text-foreground">
-                              <span className="font-mono text-xs text-muted-foreground">
+                            <span className="inline-flex items-center gap-1 rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-surface)] px-2 py-0.5 text-xs font-medium text-[var(--tone-ink)]">
+                              <span className="font-mono text-xs text-[var(--tone-ink-muted)]">
                                 {idx + 1}.
                               </span>
                               <span>
@@ -592,7 +623,11 @@ export function WorkflowsView({
                               </span>
                             </span>
                             {idx < wf.steps.length - 1 && (
-                              <ArrowRight className="h-3 w-3 shrink-0 text-muted-foreground" />
+                              <ArrowRight
+                                className="h-3 w-3 shrink-0 text-[var(--tone-ink-muted)]"
+                                strokeWidth={TONE_ICON_STROKE}
+                                absoluteStrokeWidth
+                              />
                             )}
                           </div>
                         );
@@ -601,7 +636,7 @@ export function WorkflowsView({
 
                     {/* Footer: Latest Run Summary + Actions */}
                     <div className="flex flex-col gap-2.5 border-t border-[var(--tone-border-subtle)] pt-2.5 sm:flex-row sm:items-center sm:justify-between">
-                      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--tone-ink-muted)]">
                         {lastRun ? (
                           <>
                             <ToneBadge tone={runStatusTone(lastRun.status)} className="text-xs">
@@ -667,14 +702,20 @@ export function WorkflowsView({
                           <Pencil className="mr-1 h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} />
                           {isZh ? "画布编排" : "Edit Canvas"}
                         </ToneButton>
-                        <ToneButton
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => setDeleteTarget(wf)}
-                          aria-label={isZh ? "删除流程" : "Delete workflow"}
-                        >
-                          <Trash2 className="h-3.5 w-3.5 text-destructive" />
-                        </ToneButton>
+                        <ToneTooltip content={isZh ? "删除流程" : "Delete workflow"}>
+                          <ToneButton
+                            size="icon-sm"
+                            variant="ghost"
+                            onClick={() => setDeleteTarget(wf)}
+                            aria-label={isZh ? "删除流程" : "Delete workflow"}
+                          >
+                            <Trash2
+                              className="h-3.5 w-3.5 text-[var(--tone-danger)]"
+                              strokeWidth={TONE_ICON_STROKE}
+                              absoluteStrokeWidth
+                            />
+                          </ToneButton>
+                        </ToneTooltip>
                       </div>
                     </div>
                   </ToneCardContent>
@@ -702,7 +743,7 @@ export function WorkflowsView({
       <Suspense
         fallback={
           editorOpen ? (
-            <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/60">
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--tone-bg)]/60">
               <ToneSpinner />
             </div>
           ) : null
@@ -851,12 +892,13 @@ export function WorkflowsView({
                 </ToneBadge>
               </div>
               {holidayResult.name && (
-                <p className="mt-1 text-muted-foreground">{holidayResult.name}</p>
+                <p className="mt-1 text-[var(--tone-ink-muted)]">{holidayResult.name}</p>
               )}
             </div>
           )}
 
-          <div className="space-y-1.5 border-t border-border pt-3">
+          <ToneSeparator decorative />
+          <div className="space-y-1.5">
             <ToneLabel>
               {isZh ? "粘贴标准 .ics 日历导入自定义假期" : "Import Custom .ics Calendar"}
             </ToneLabel>

@@ -10,9 +10,11 @@ import { ToneCard, ToneCardContent } from "@/components/ui/card";
 import { ToneField } from "@/components/ui/field";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
+import { ToneCollapse } from "@/components/ui/presence";
 import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/segmented-control";
 import { ToneSeparator } from "@/components/ui/separator";
 import { toneToast } from "@/components/ui/toaster";
+import { ToneTransitionPanel } from "@/components/ui/transition-panel";
 import { apiGovOps, type PairCodePreviewResponse } from "@/lib/api-gov-ops";
 import { getDesktopBridge, isFDBaseDesktop, needsMacTrafficLightInset } from "@/lib/desktop-bridge";
 import { useI18n } from "@/lib/i18n";
@@ -340,6 +342,7 @@ export function LoginView({
                 {revokedNotice && (
                   <ToneAlert
                     tone="warning"
+                    title={isZh ? "登录状态已失效" : "Session expired"}
                     locale={toneLocale}
                     dismissible
                     onDismiss={onDismissRevokedNotice}
@@ -351,6 +354,7 @@ export function LoginView({
                 {error && (
                   <ToneAlert
                     tone="destructive"
+                    title={isZh ? "登录未完成" : "Sign-in failed"}
                     locale={toneLocale}
                     dismissible
                     onDismiss={() => setError(null)}
@@ -359,193 +363,200 @@ export function LoginView({
                   </ToneAlert>
                 )}
 
-                {loginMethod === "password" ? (
-                  <form
-                    className="space-y-4"
-                    onCompositionStart={() => {
-                      composingRef.current = true;
-                    }}
-                    onCompositionEnd={() => {
-                      composingRef.current = false;
-                      imeGuardAtRef.current = performance.now();
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" && isImeComposing(e)) {
+                <ToneTransitionPanel
+                  activeKey={loginMethod}
+                  direction={loginMethod === "pair_code" ? 1 : -1}
+                >
+                  {loginMethod === "password" ? (
+                    <form
+                      className="space-y-4"
+                      onCompositionStart={() => {
+                        composingRef.current = true;
+                      }}
+                      onCompositionEnd={() => {
+                        composingRef.current = false;
                         imeGuardAtRef.current = performance.now();
-                      }
-                    }}
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      if (composingRef.current || performance.now() - imeGuardAtRef.current < 80)
-                        return;
-                      void handleSubmit();
-                    }}
-                  >
-                    <ToneField
-                      htmlFor="login-username"
-                      label={t("login.username")}
-                      required
-                      invalid={Boolean(error && !username.trim())}
-                    >
-                      <ToneInput
-                        ref={usernameInputRef}
-                        id="login-username"
-                        value={username}
-                        onChange={(e) => {
-                          setUsername(e.target.value);
-                          if (error) setError(null);
-                        }}
-                        leadingIcon={
-                          <User
-                            className="h-4 w-4"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                          />
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && isImeComposing(e)) {
+                          imeGuardAtRef.current = performance.now();
                         }
-                        placeholder={t("login.usernamePlaceholder")}
-                        autoComplete="username"
-                        autoFocus
-                      />
-                    </ToneField>
-
-                    <ToneField
-                      htmlFor="login-password"
-                      label={t("login.password")}
-                      required
-                      invalid={Boolean(error && !password)}
+                      }}
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (composingRef.current || performance.now() - imeGuardAtRef.current < 80)
+                          return;
+                        void handleSubmit();
+                      }}
                     >
-                      <ToneInput
-                        ref={passwordInputRef}
-                        id="login-password"
-                        type="password"
-                        togglePassword
-                        value={password}
-                        onChange={(e) => {
-                          setPassword(e.target.value);
-                          if (error) setError(null);
-                        }}
-                        onKeyUp={(e) => {
-                          setCapsLockOn(e.getModifierState("CapsLock"));
-                        }}
-                        leadingIcon={
-                          <Lock
-                            className="h-4 w-4"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                          />
-                        }
-                        placeholder={t("login.passwordPlaceholder")}
-                        autoComplete="current-password"
-                      />
-                      {capsLockOn && (
-                        <div className="mt-1.5 flex items-center gap-1.5 text-[length:var(--tone-text-xs)] text-[var(--tone-warning)]">
-                          <AlertTriangle
-                            className="h-3.5 w-3.5"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                          />
-                          <span>
-                            {isZh ? "大写锁定 (Caps Lock) 已开启" : "Caps Lock is enabled"}
-                          </span>
-                        </div>
-                      )}
-                    </ToneField>
+                      <ToneField
+                        htmlFor="login-username"
+                        label={t("login.username")}
+                        required
+                        invalid={Boolean(error && !username.trim())}
+                      >
+                        <ToneInput
+                          ref={usernameInputRef}
+                          id="login-username"
+                          value={username}
+                          onChange={(e) => {
+                            setUsername(e.target.value);
+                            if (error) setError(null);
+                          }}
+                          leadingIcon={
+                            <User
+                              className="h-4 w-4"
+                              strokeWidth={TONE_ICON_STROKE}
+                              absoluteStrokeWidth
+                            />
+                          }
+                          placeholder={t("login.usernamePlaceholder")}
+                          autoComplete="username"
+                          autoFocus
+                        />
+                      </ToneField>
 
-                    <ToneButton
-                      type="submit"
-                      variant="primary"
-                      size="md"
-                      loading={submitting}
-                      className="w-full justify-center"
-                    >
-                      <LogIn
-                        className="h-4 w-4"
-                        strokeWidth={TONE_ICON_STROKE}
-                        absoluteStrokeWidth
-                      />
-                      {t("login.submit")}
-                    </ToneButton>
+                      <ToneField
+                        htmlFor="login-password"
+                        label={t("login.password")}
+                        required
+                        invalid={Boolean(error && !password)}
+                      >
+                        <ToneInput
+                          ref={passwordInputRef}
+                          id="login-password"
+                          type="password"
+                          togglePassword
+                          value={password}
+                          onChange={(e) => {
+                            setPassword(e.target.value);
+                            if (error) setError(null);
+                          }}
+                          onKeyUp={(e) => {
+                            setCapsLockOn(e.getModifierState("CapsLock"));
+                          }}
+                          leadingIcon={
+                            <Lock
+                              className="h-4 w-4"
+                              strokeWidth={TONE_ICON_STROKE}
+                              absoluteStrokeWidth
+                            />
+                          }
+                          placeholder={t("login.passwordPlaceholder")}
+                          autoComplete="current-password"
+                        />
+                        <ToneCollapse open={capsLockOn} unmountOnExit>
+                          <div className="mt-1.5 flex items-center gap-1.5 text-[length:var(--tone-text-xs)] text-[var(--tone-warning)]">
+                            <AlertTriangle
+                              className="h-3.5 w-3.5"
+                              strokeWidth={TONE_ICON_STROKE}
+                              absoluteStrokeWidth
+                            />
+                            <span>
+                              {isZh ? "大写锁定 (Caps Lock) 已开启" : "Caps Lock is enabled"}
+                            </span>
+                          </div>
+                        </ToneCollapse>
+                      </ToneField>
 
-                    <p className="text-center text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
-                      {isZh
-                        ? "忘记密码？请联系组织管理员在「成员与权限」中重置。"
-                        : "Forgot password? Ask an org admin to reset it under Access & Governance."}
-                    </p>
-                  </form>
-                ) : (
-                  <div className="space-y-4">
-                    <ToneField
-                      htmlFor="login-pair-code"
-                      label={isZh ? "一次性设备配对码" : "One-time Device Pair Code"}
-                      required
-                    >
-                      <div className="flex items-center gap-2">
-                        <div className="min-w-0 flex-1">
-                          <ToneInput
-                            id="login-pair-code"
-                            value={pairCode}
-                            onChange={(e) => {
-                              setPairCode(e.target.value);
-                              setPairPreview(null);
-                              if (error) setError(null);
-                            }}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter" && !isImeComposing(e) && pairCode.trim()) {
-                                e.preventDefault();
-                                void handleRedeemPairCode();
+                      <ToneButton
+                        type="submit"
+                        variant="primary"
+                        size="md"
+                        fullWidth
+                        loading={submitting}
+                      >
+                        <LogIn
+                          className="h-4 w-4"
+                          strokeWidth={TONE_ICON_STROKE}
+                          absoluteStrokeWidth
+                        />
+                        {t("login.submit")}
+                      </ToneButton>
+
+                      <p className="text-center text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
+                        {isZh
+                          ? "忘记密码？请联系组织管理员在「成员与权限」中重置。"
+                          : "Forgot password? Ask an org admin to reset it under Access & Governance."}
+                      </p>
+                    </form>
+                  ) : (
+                    <div className="space-y-4">
+                      <ToneField
+                        htmlFor="login-pair-code"
+                        label={isZh ? "一次性设备配对码" : "One-time Device Pair Code"}
+                        required
+                      >
+                        <div className="flex items-center gap-2">
+                          <div className="min-w-0 flex-1">
+                            <ToneInput
+                              id="login-pair-code"
+                              value={pairCode}
+                              onChange={(e) => {
+                                setPairCode(e.target.value);
+                                setPairPreview(null);
+                                if (error) setError(null);
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter" && !isImeComposing(e) && pairCode.trim()) {
+                                  e.preventDefault();
+                                  void handleRedeemPairCode();
+                                }
+                              }}
+                              leadingIcon={
+                                <QrCode
+                                  className="h-4 w-4"
+                                  strokeWidth={TONE_ICON_STROKE}
+                                  absoluteStrokeWidth
+                                />
                               }
-                            }}
-                            leadingIcon={
-                              <QrCode
-                                className="h-4 w-4"
-                                strokeWidth={TONE_ICON_STROKE}
-                                absoluteStrokeWidth
-                              />
-                            }
-                            placeholder={
-                              isZh ? "粘贴管理员或桌面端生成的配对码…" : "Paste pair code…"
-                            }
-                            className="font-mono"
-                          />
+                              placeholder={
+                                isZh ? "粘贴管理员或桌面端生成的配对码…" : "Paste pair code…"
+                              }
+                              className="font-mono"
+                            />
+                          </div>
+                          <ToneButton
+                            variant="secondary"
+                            size="sm"
+                            disabled={!pairCode.trim()}
+                            onClick={() => void handlePreviewPairCode()}
+                          >
+                            {isZh ? "校验" : "Verify"}
+                          </ToneButton>
                         </div>
-                        <ToneButton
-                          variant="secondary"
-                          size="sm"
-                          disabled={!pairCode.trim()}
-                          onClick={() => void handlePreviewPairCode()}
-                        >
-                          {isZh ? "校验" : "Verify"}
-                        </ToneButton>
-                      </div>
-                    </ToneField>
+                      </ToneField>
 
-                    {pairPreview && (
-                      <ToneCallout tone="info" title={null} locale={toneLocale}>
-                        <div className="text-[length:var(--tone-text-xs)]">
-                          {isZh
-                            ? `有效配对码：${pairPreview.user_display_name || pairPreview.username || "授权账号"}${pairPreview.org_name ? ` · ${pairPreview.org_name}` : ""}`
-                            : `Valid code for ${pairPreview.user_display_name || pairPreview.username || "authorized user"}${pairPreview.org_name ? ` · ${pairPreview.org_name}` : ""}`}
-                        </div>
-                      </ToneCallout>
-                    )}
+                      <ToneCollapse open={Boolean(pairPreview)} unmountOnExit>
+                        {pairPreview && (
+                          <ToneCallout tone="success" title={null} locale={toneLocale}>
+                            <div className="text-[length:var(--tone-text-xs)]">
+                              {isZh
+                                ? `有效配对码：${pairPreview.user_display_name || pairPreview.username || "授权账号"}${pairPreview.org_name ? ` · ${pairPreview.org_name}` : ""}`
+                                : `Valid code for ${pairPreview.user_display_name || pairPreview.username || "authorized user"}${pairPreview.org_name ? ` · ${pairPreview.org_name}` : ""}`}
+                            </div>
+                          </ToneCallout>
+                        )}
+                      </ToneCollapse>
 
-                    <ToneButton
-                      variant="primary"
-                      size="md"
-                      loading={redeemingPairCode}
-                      disabled={!pairCode.trim()}
-                      className="w-full justify-center"
-                      onClick={() => void handleRedeemPairCode()}
-                    >
-                      <LogIn
-                        className="h-4 w-4"
-                        strokeWidth={TONE_ICON_STROKE}
-                        absoluteStrokeWidth
-                      />
-                      {isZh ? "使用配对码登录" : "Sign In with Pair Code"}
-                    </ToneButton>
-                  </div>
-                )}
+                      <ToneButton
+                        variant="primary"
+                        size="md"
+                        fullWidth
+                        loading={redeemingPairCode}
+                        disabled={!pairCode.trim()}
+                        onClick={() => void handleRedeemPairCode()}
+                      >
+                        <LogIn
+                          className="h-4 w-4"
+                          strokeWidth={TONE_ICON_STROKE}
+                          absoluteStrokeWidth
+                        />
+                        {isZh ? "使用配对码登录" : "Sign In with Pair Code"}
+                      </ToneButton>
+                    </div>
+                  )}
+                </ToneTransitionPanel>
 
                 {oidcProviders.length > 0 && (
                   <div className="space-y-3 pt-1">
@@ -564,9 +575,9 @@ export function LoginView({
                             key={provider.slug}
                             variant="secondary"
                             size="md"
+                            fullWidth
                             loading={oidcLoadingSlug === provider.slug}
                             disabled={oidcLoadingSlug !== null && oidcLoadingSlug !== provider.slug}
-                            className="w-full justify-center"
                             onClick={() => void handleDesktopOidcLogin(provider.slug)}
                           >
                             <KeyRound
@@ -581,7 +592,7 @@ export function LoginView({
                             key={provider.slug}
                             variant="secondary"
                             size="md"
-                            className="w-full justify-center"
+                            fullWidth
                             render={
                               <a href={provider.login_url || api.getOIDCLoginUrl(provider.slug)} />
                             }
@@ -612,7 +623,7 @@ export function LoginView({
                       </ToneCallout>
                     )}
 
-                    {inDesktop && showManualOidc && (
+                    <ToneCollapse open={Boolean(inDesktop && showManualOidc)} unmountOnExit>
                       <div className="flex items-center gap-2 pt-1">
                         <div className="min-w-0 flex-1">
                           <ToneInput
@@ -640,7 +651,7 @@ export function LoginView({
                           {t("login.oidcManualSubmit")}
                         </ToneButton>
                       </div>
-                    )}
+                    </ToneCollapse>
                   </div>
                 )}
               </ToneCardContent>

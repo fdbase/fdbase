@@ -20,6 +20,9 @@ import { ToneCodeBlock } from "@/components/ui/code-block";
 import { ToneEmptyState } from "@/components/ui/empty-state";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneListCell } from "@/components/ui/list-cell";
+import { ToneProgress } from "@/components/ui/progress";
+import { ToneProse } from "@/components/ui/prose";
+import { ToneScrollArea } from "@/components/ui/scroll-area";
 import { ToneSegmentedControl } from "@/components/ui/segmented-control";
 import { ToneSheet } from "@/components/ui/sheet";
 import { ToneSkeleton } from "@/components/ui/skeleton";
@@ -257,7 +260,11 @@ export function WorkflowRunTraceSheet({
         ) : (
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
             {/* Left Run List */}
-            <div className="max-h-[68vh] space-y-1.5 overflow-y-auto pr-1 lg:col-span-4">
+            <ToneScrollArea
+              maxHeight="68vh"
+              viewportClassName="space-y-1.5 pr-1"
+              className="lg:col-span-4"
+            >
               {filteredRuns.map((run) => {
                 const selected = run.id === effectiveSelectedRunId;
                 const ms = durationMs(run.started_at, run.finished_at);
@@ -283,17 +290,17 @@ export function WorkflowRunTraceSheet({
                             </ToneBadge>
                           )}
                         </div>
-                        <span className="font-mono text-xs text-muted-foreground tone-tabular">
+                        <span className="tone-tabular font-mono text-xs text-[var(--tone-ink-muted)]">
                           {formatDuration(ms)}
                         </span>
                       </div>
                     }
                     description={
                       <span className="block space-y-0.5">
-                        <span className="block truncate font-mono text-xs text-muted-foreground">
+                        <span className="block truncate font-mono text-xs text-[var(--tone-ink-muted)]">
                           {run.id}
                         </span>
-                        <span className="block text-xs text-muted-foreground tone-tabular">
+                        <span className="tone-tabular block text-xs text-[var(--tone-ink-muted)]">
                           {run.started_at ? new Date(run.started_at).toLocaleString() : "—"}
                         </span>
                       </span>
@@ -306,10 +313,14 @@ export function WorkflowRunTraceSheet({
                   />
                 );
               })}
-            </div>
+            </ToneScrollArea>
 
             {/* Right Selected Trace Detail */}
-            <div className="max-h-[68vh] space-y-3 overflow-y-auto pr-1 lg:col-span-8">
+            <ToneScrollArea
+              maxHeight="68vh"
+              viewportClassName="space-y-3 pr-1"
+              className="lg:col-span-8"
+            >
               {detailLoading || !selectedDetail ? (
                 <ToneSkeleton className="h-64 rounded-[var(--tone-radius-md)]" />
               ) : (
@@ -327,7 +338,7 @@ export function WorkflowRunTraceSheet({
                             DRY-RUN
                           </ToneBadge>
                         )}
-                        <span className="font-mono text-xs text-muted-foreground tone-tabular">
+                        <span className="tone-tabular font-mono text-xs text-[var(--tone-ink-muted)]">
                           {formatDuration(totalRunMs)}
                         </span>
                       </div>
@@ -370,7 +381,7 @@ export function WorkflowRunTraceSheet({
                     </div>
 
                     {selectedDetail.parent_run_id && (
-                      <p className="mt-1.5 font-mono text-sm text-muted-foreground">
+                      <p className="mt-1.5 font-mono text-sm text-[var(--tone-ink-muted)]">
                         {isZh ? "续跑自父执行：" : "Retried from: "}
                         {selectedDetail.parent_run_id}
                       </p>
@@ -417,7 +428,7 @@ export function WorkflowRunTraceSheet({
                   {/* Step Waterfall & I/O Diff */}
                   <div className="space-y-2.5">
                     {activeNodes.length === 0 ? (
-                      <p className="text-sm text-muted-foreground">
+                      <p className="text-sm text-[var(--tone-ink-muted)]">
                         {isZh
                           ? "本次执行尚未产生步骤节点轨迹。"
                           : "No step traces recorded for this run."}
@@ -448,13 +459,13 @@ export function WorkflowRunTraceSheet({
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <div className="flex items-center gap-2">
                                 {node.status === "failed" ? (
-                                  <XCircle className="h-4 w-4 text-destructive" />
+                                  <XCircle className="h-4 w-4 text-[var(--tone-danger)]" />
                                 ) : node.status === "skipped" ? (
-                                  <SkipForward className="h-4 w-4 text-muted-foreground" />
+                                  <SkipForward className="h-4 w-4 text-[var(--tone-ink-muted)]" />
                                 ) : (
                                   <CheckCircle2 className="h-4 w-4 text-[var(--tone-success-ink)]" />
                                 )}
-                                <span className="text-xs font-semibold text-foreground">
+                                <span className="text-xs font-semibold text-[var(--tone-ink)]">
                                   #{node.step_index + 1}{" "}
                                   {node.step_name ||
                                     (meta ? (isZh ? meta.labelZh : meta.labelEn) : node.step_type)}
@@ -463,24 +474,30 @@ export function WorkflowRunTraceSheet({
                                   {node.status}
                                 </ToneBadge>
                               </div>
-                              <span className="font-mono text-xs text-muted-foreground tone-tabular">
+                              <span className="tone-tabular font-mono text-xs text-[var(--tone-ink-muted)]">
                                 {formatDuration(nodeMs)}
                               </span>
                             </div>
 
                             {/* Waterfall Bar */}
-                            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-[var(--tone-radius-pill)] bg-[var(--tone-bg-subtle)]">
-                              <div
-                                className={`h-full rounded-[var(--tone-radius-pill)] ${
-                                  node.status === "failed"
-                                    ? "bg-[var(--tone-danger)]"
-                                    : node.status === "skipped"
-                                      ? "bg-[var(--tone-ink-faint)]"
-                                      : "bg-[var(--tone-accent)]"
-                                }`}
-                                style={{ width: `${pct}%` }}
-                              />
-                            </div>
+                            <ToneProgress
+                              value={pct}
+                              max={100}
+                              size="sm"
+                              tone={
+                                node.status === "failed"
+                                  ? "destructive"
+                                  : node.status === "skipped"
+                                    ? "neutral"
+                                    : "accent"
+                              }
+                              ariaLabel={
+                                node.step_name ||
+                                (meta ? (isZh ? meta.labelZh : meta.labelEn) : node.step_type)
+                              }
+                              locale={toneLocale}
+                              className="mt-2"
+                            />
 
                             {node.error && (
                               <ToneAlert
@@ -495,7 +512,7 @@ export function WorkflowRunTraceSheet({
                             {assistantText && (
                               <div className="mt-2.5 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3">
                                 <div className="mb-1 flex items-center justify-between">
-                                  <span className="text-xs font-semibold text-muted-foreground">
+                                  <span className="text-xs font-semibold text-[var(--tone-ink-muted)]">
                                     {isZh ? "AI 员工输出" : "AI Output"}
                                   </span>
                                   {convId && onNavigateUri && (
@@ -518,9 +535,9 @@ export function WorkflowRunTraceSheet({
                                     </ToneButton>
                                   )}
                                 </div>
-                                <div className="prose prose-xs max-w-none text-xs">
+                                <ToneProse size="sm" measure={false}>
                                   <SafeMarkdown content={assistantText} />
-                                </div>
+                                </ToneProse>
                               </div>
                             )}
 
@@ -551,7 +568,7 @@ export function WorkflowRunTraceSheet({
                   </div>
                 </>
               )}
-            </div>
+            </ToneScrollArea>
           </div>
         )}
       </div>

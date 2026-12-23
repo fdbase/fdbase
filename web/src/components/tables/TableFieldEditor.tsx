@@ -187,7 +187,6 @@ function MultiSelectFieldEditor({
                     color={resolved?.color}
                     fallbackKey={val}
                     compact
-                    onRemove={disabled ? undefined : () => toggleValue(val)}
                   />
                 );
               })
@@ -202,6 +201,23 @@ function MultiSelectFieldEditor({
       }
     >
       <div className="space-y-2">
+        {!disabled && selected.length > 0 && (
+          <div className="flex flex-wrap gap-1 border-b border-[var(--tone-border-subtle)] pb-2">
+            {selected.map((val) => {
+              const resolved = resolveSelectChoice(field, val, locale);
+              return (
+                <SelectChoicePill
+                  key={val}
+                  label={resolved?.displayLabel || val}
+                  color={resolved?.color}
+                  fallbackKey={val}
+                  compact
+                  onRemove={() => toggleValue(val)}
+                />
+              );
+            })}
+          </div>
+        )}
         <ToneInputGroup size="sm">
           <ToneInputGroupAddon align="inline-start">
             <Search className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
@@ -429,48 +445,7 @@ function LinkRecordFieldEditor({
                       strokeWidth={TONE_ICON_STROKE}
                       absoluteStrokeWidth
                     />
-                    {onNavigateRecord && resolvedTargetTableId ? (
-                      <span
-                        role="link"
-                        tabIndex={0}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onNavigateRecord(resolvedTargetTableId, recId);
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") {
-                            e.stopPropagation();
-                            onNavigateRecord(resolvedTargetTableId, recId);
-                          }
-                        }}
-                        className="max-w-[180px] truncate underline-offset-2 hover:underline"
-                      >
-                        {chipLabel}
-                      </span>
-                    ) : (
-                      <span className="max-w-[180px] truncate">{chipLabel}</span>
-                    )}
-                    {!disabled && (
-                      <span
-                        role="button"
-                        tabIndex={0}
-                        aria-label={t("common.delete")}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          toggleRecord(recId);
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            toggleRecord(recId);
-                          }
-                        }}
-                        className="rounded-sm text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
-                      >
-                        <X className="h-3 w-3" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-                      </span>
-                    )}
+                    <span className="max-w-[180px] truncate">{chipLabel}</span>
                   </span>
                 );
               })
@@ -485,6 +460,60 @@ function LinkRecordFieldEditor({
       }
     >
       <div className="space-y-2">
+        {selectedIds.length > 0 && (
+          <div className="flex flex-wrap gap-1 border-b border-[var(--tone-border-subtle)] pb-2">
+            {selectedIds.map((recId) => {
+              const cached = titleCache[recId];
+              const chipLabel = cached
+                ? `#${cached.auto_number} · ${cached.display_title}`
+                : isBareUuid(recId)
+                  ? `#${recId.slice(0, 6)}`
+                  : recId;
+              return (
+                <span
+                  key={recId}
+                  className="inline-flex max-w-full items-center gap-1 rounded-[var(--tone-radius-sm)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] px-2 py-0.5 text-[length:var(--tone-text-xs)] text-[var(--tone-ink)]"
+                >
+                  <Link2
+                    className="h-3 w-3 shrink-0 text-[var(--tone-ink-muted)]"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                  {onNavigateRecord && resolvedTargetTableId ? (
+                    <ToneButton
+                      variant="link"
+                      size="xs"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setOpen(false);
+                        onNavigateRecord(resolvedTargetTableId, recId);
+                      }}
+                      className="h-auto max-w-[180px] truncate p-0 text-[length:var(--tone-text-xs)] font-normal text-[var(--tone-ink)]"
+                    >
+                      {chipLabel}
+                    </ToneButton>
+                  ) : (
+                    <span className="max-w-[180px] truncate">{chipLabel}</span>
+                  )}
+                  {!disabled && (
+                    <ToneButton
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={t("common.delete")}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleRecord(recId);
+                      }}
+                      className="h-3.5 w-3.5 min-h-0 min-w-0 rounded-[var(--tone-radius-sm)] p-0 text-[var(--tone-ink-muted)] hover:bg-transparent hover:text-[var(--tone-ink)]"
+                    >
+                      <X className="h-3 w-3" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+                    </ToneButton>
+                  )}
+                </span>
+              );
+            })}
+          </div>
+        )}
         <ToneInputGroup size="sm">
           <ToneInputGroupAddon align="inline-start">
             <Search className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />

@@ -5,6 +5,7 @@ import { ToneSettingsSection } from "@/components/tone/settings-section";
 import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
+import { ToneCard } from "@/components/ui/card";
 import { ToneEmptyState } from "@/components/ui/empty-state";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneKpiCard } from "@/components/ui/kpi-card";
@@ -247,13 +248,10 @@ export function SettingsUsageTab({ spaces = [], refreshTick = 0 }: SettingsUsage
       {loading && !report ? (
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           {[0, 1, 2, 3].map((idx) => (
-            <div
-              key={idx}
-              className="rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] p-4"
-            >
+            <ToneCard key={idx} className="p-4">
               <ToneSkeleton variant="text" className="h-3 w-20" />
               <ToneSkeleton variant="text" className="mt-3 h-7 w-28" />
-            </div>
+            </ToneCard>
           ))}
         </div>
       ) : !report || report.total_requests === 0 ? (

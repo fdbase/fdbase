@@ -5,7 +5,7 @@ import { Progress as BaseProgress } from "@base-ui/react/progress";
 import { motion } from "motion/react";
 import * as React from "react";
 import { toneCn } from "@/lib/tone-cn";
-import type { ToneLocale } from "@/lib/tone-format";
+import { isToneZhLocale, resolveToneLocaleDirection, type ToneLocale } from "@/lib/tone-format";
 import {
   resolveToneTransition,
   TONE_DURATIONS,
@@ -29,7 +29,7 @@ export interface ToneProgressProps extends React.HTMLAttributes<HTMLDivElement> 
   max?: number;
   indeterminate?: boolean;
   tone?: ToneProgressTone;
-  size?: "sm" | "md";
+  size?: "xs" | "sm" | "md";
   label?: string;
   showValue?: boolean;
   ariaLabel?: string;
@@ -66,7 +66,8 @@ export const ToneProgress = React.forwardRef<HTMLDivElement, ToneProgressProps>(
     ref,
   ) {
     const locale = useToneLocale(localeProp);
-    const isZh = locale === "zh";
+    const isZh = isToneZhLocale(locale);
+    const isRtl = resolveToneLocaleDirection(locale) === "rtl";
     const motionMode = useToneMotionMode();
     const reduced = motionMode !== "normal";
     const barTx = resolveToneTransition(
@@ -74,17 +75,26 @@ export const ToneProgress = React.forwardRef<HTMLDivElement, ToneProgressProps>(
       motionMode,
       TONE_INSTANT_TRANSITION,
     );
-    const pct = max > 0 ? Math.min(100, Math.max(0, (value / max) * 100)) : 0;
+    const safeMax = Number.isFinite(max) && max > 0 ? max : 100;
+    const clampedValue = Number.isFinite(value) ? Math.min(safeMax, Math.max(0, value)) : 0;
+    const pct = (clampedValue / safeMax) * 100;
     const fill = PROGRESS_FILL_MAP[tone] ?? PROGRESS_FILL_MAP.neutral;
-    const resolvedAriaLabel = label ?? ariaLabelAttr ?? ariaLabel ?? (isZh ? "进度" : "Progress");
+    // Avoid overriding BaseProgress.Label association when visible `label` is rendered
+    const resolvedAriaLabel = label
+      ? undefined
+      : (ariaLabelAttr ?? ariaLabel ?? (isZh ? "进度" : "Progress"));
+
+    const heightClass = size === "xs" ? "h-[3px]" : size === "md" ? "h-2.5" : "h-1.5";
 
     return (
       <BaseProgress.Root
         ref={ref}
-        value={indeterminate ? null : Math.round(pct)}
-        max={100}
+        data-slot="progress"
+        value={indeterminate ? null : clampedValue}
+        max={safeMax}
         aria-label={resolvedAriaLabel}
         data-tone={tone}
+        data-size={size}
         data-indeterminate={indeterminate ? "true" : undefined}
         className={toneCn("w-full min-w-0 space-y-1.5", className)}
         {...rest}
@@ -103,15 +113,17 @@ export const ToneProgress = React.forwardRef<HTMLDivElement, ToneProgressProps>(
                 value={Math.round(pct)}
                 suffix="%"
                 decimals={0}
+                locale={locale}
                 className="tone-tabular shrink-0 font-semibold text-[var(--tone-ink)]"
               />
             )}
           </div>
         )}
         <BaseProgress.Track
-          className={`relative w-full overflow-hidden rounded-[var(--tone-radius-pill)] bg-[var(--tone-bg-muted)] ${
-            size === "md" ? "h-2.5" : "h-1.5"
-          }`}
+          className={toneCn(
+            "relative w-full overflow-hidden rounded-[var(--tone-radius-pill)] bg-[var(--tone-bg-muted)]",
+            heightClass,
+          )}
         >
           {indeterminate ? (
             reduced ? (
@@ -123,8 +135,8 @@ export const ToneProgress = React.forwardRef<HTMLDivElement, ToneProgressProps>(
               <BaseProgress.Indicator
                 render={
                   <motion.div
-                    initial={{ x: "-100%" }}
-                    animate={{ x: "320%" }}
+                    initial={{ x: isRtl ? "320%" : "-100%" }}
+                    animate={{ x: isRtl ? "-100%" : "320%" }}
                     transition={{
                       duration: 1.45,
                       repeat: Infinity,
@@ -148,9 +160,8 @@ export const ToneProgress = React.forwardRef<HTMLDivElement, ToneProgressProps>(
               style={{
                 backgroundColor: fill,
                 width: "100%",
-                transformOrigin: "left center",
               }}
-              className="h-full rounded-[var(--tone-radius-pill)] transition-colors duration-[var(--tone-dur-sheet)]"
+              className="h-full origin-left rounded-[var(--tone-radius-pill)] transition-colors duration-[var(--tone-dur-sheet)] rtl:origin-right"
             />
           )}
         </BaseProgress.Track>

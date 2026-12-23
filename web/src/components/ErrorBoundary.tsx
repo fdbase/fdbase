@@ -62,7 +62,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     const errorDetail = error.message || String(error);
 
     return (
-      <div role="alert" className="mx-auto my-8 max-w-lg">
+      <div className="mx-auto my-8 max-w-lg">
         <ToneStatusView
           status="500"
           code=""

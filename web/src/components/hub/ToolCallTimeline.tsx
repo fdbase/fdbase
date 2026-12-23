@@ -12,6 +12,7 @@ import {
 } from "@/components/tone/tool-call-card";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
+import { ToneCard } from "@/components/ui/card";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneCollapse } from "@/components/ui/presence";
 import { ToneSpinner } from "@/components/ui/spinner";
@@ -460,12 +461,13 @@ export const ToolCallTimeline = memo(function ToolCallTimeline({
       : `Executed ${toolCalls.length} steps`;
 
   return (
-    <div className="overflow-hidden rounded-[var(--tone-radius-xl)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)]">
-      <button
-        type="button"
+    <ToneCard radius="lg" className="overflow-hidden">
+      <ToneButton
+        variant="ghost"
+        size="sm"
         aria-expanded={expanded}
         onClick={() => setExpanded((v) => !v)}
-        className="tone-focus tone-touch-target flex w-full cursor-pointer items-center justify-between gap-3 bg-[var(--tone-bg-subtle)] px-3.5 py-2 text-left transition-colors duration-[var(--tone-dur-micro)] hover:bg-[var(--tone-bg-hover)]"
+        className="tone-touch-target h-auto w-full justify-between gap-3 rounded-none bg-[var(--tone-bg-subtle)] px-3.5 py-2 text-left font-normal hover:bg-[var(--tone-bg-hover)]"
       >
         <div className="flex min-w-0 items-center gap-2">
           {hasRunning ? (
@@ -522,7 +524,7 @@ export const ToolCallTimeline = memo(function ToolCallTimeline({
             <ChevronDown size={13} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
           </motion.span>
         </div>
-      </button>
+      </ToneButton>
 
       <ToneCollapse open={expanded} unmountOnExit>
         <div className="border-t border-[var(--tone-border-subtle)] px-3.5 py-3">
@@ -551,7 +553,7 @@ export const ToolCallTimeline = memo(function ToolCallTimeline({
           </div>
         </div>
       </ToneCollapse>
-    </div>
+    </ToneCard>
   );
 });
 
@@ -623,7 +625,11 @@ export const RunManifestChip = memo(function RunManifestChip({
       </ToneButton>
 
       <ToneCollapse open={open} unmountOnExit>
-        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 rounded-[var(--tone-radius-md)] border border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)] px-2.5 py-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
+        <ToneCard
+          variant="subtle"
+          radius="md"
+          className="mt-1.5 flex flex-wrap items-center gap-1.5 px-2.5 py-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]"
+        >
           {manifest.model_alias && (
             <ToneBadge tone="neutral" className="font-mono">
               {manifest.model_alias}
@@ -652,7 +658,7 @@ export const RunManifestChip = memo(function RunManifestChip({
           {manifest.project_pack_injected && (
             <ToneBadge tone="info">{isZh ? "项目上下文包" : "Project Pack"}</ToneBadge>
           )}
-        </div>
+        </ToneCard>
       </ToneCollapse>
     </div>
   );

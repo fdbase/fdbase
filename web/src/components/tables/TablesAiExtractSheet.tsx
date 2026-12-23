@@ -269,7 +269,13 @@ export function TablesAiExtractSheet({
     >
       <div className="space-y-4">
         {error && (
-          <ToneAlert tone="destructive" dismissible onDismiss={() => setError(null)}>
+          <ToneAlert
+            tone="destructive"
+            locale={toneLocale}
+            title={toneLocale === "zh" ? "AI 抽取失败" : "AI extraction failed"}
+            dismissible
+            onDismiss={() => setError(null)}
+          >
             {error}
           </ToneAlert>
         )}

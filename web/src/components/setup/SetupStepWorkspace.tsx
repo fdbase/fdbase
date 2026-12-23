@@ -2,6 +2,7 @@ import { ArrowRight, Building2, Globe2, User } from "lucide-react";
 import { useMemo, useState } from "react";
 
 import { ToneButton } from "@/components/ui/button";
+import { ToneCard } from "@/components/ui/card";
 import { ToneCollapsible } from "@/components/ui/collapsible";
 import { ToneField } from "@/components/ui/field";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
@@ -116,7 +117,7 @@ export function SetupStepWorkspace({
       </ToneCollapse>
 
       {/* Collapsible Currency & Timezone Confirmation */}
-      <div className="rounded-[var(--tone-radius-md)] border border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)] px-3 py-2">
+      <ToneCard variant="subtle" radius="md" className="px-3 py-2">
         <ToneCollapsible
           open={regionOpen}
           onOpenChange={setRegionOpen}
@@ -157,7 +158,7 @@ export function SetupStepWorkspace({
             </ToneField>
           </div>
         </ToneCollapsible>
-      </div>
+      </ToneCard>
 
       <div className="flex items-center justify-end pt-1">
         <ToneButton variant="primary" size="md" onClick={onNext}>

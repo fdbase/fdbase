@@ -1,20 +1,34 @@
 "use client";
+/* @tone-ui-primitive */
 
 import { Checkbox as BaseCheckbox } from "@base-ui/react/checkbox";
 import { motion } from "motion/react";
 import * as React from "react";
 import { toneCn } from "@/lib/tone-cn";
-import { type ToneLocale, triggerToneSound } from "@/lib/tone-format";
+import { isToneZhLocale, type ToneLocale, triggerToneSound } from "@/lib/tone-format";
 import { resolveToneTransition, TONE_DURATIONS, TONE_EASE_OUT } from "@/lib/tone-motion";
 import { triggerToneHaptic, useToneLocale, useToneMotionMode } from "@/lib/tone-runtime";
 import { useToneFieldContext, useToneFormError } from "@/components/ui/field";
 
-export interface ToneCheckboxProps {
+export interface ToneCheckboxProps extends Omit<
+  React.HTMLAttributes<HTMLElement>,
+  | "checked"
+  | "defaultChecked"
+  | "defaultValue"
+  | "color"
+  | "onChange"
+  | "value"
+  | "className"
+  | "name"
+  | "id"
+  | "required"
+  | "disabled"
+> {
   checked?: boolean | "indeterminate";
   defaultChecked?: boolean | "indeterminate";
   onCheckedChange?: (checked: boolean) => void;
-  label?: string;
-  description?: string;
+  label?: React.ReactNode;
+  description?: React.ReactNode;
   /** Physical checkbox size (`"sm"` 14px, `"md"` 16px default, `"lg"` 20px). */
   size?: "sm" | "md" | "lg";
   disabled?: boolean;
@@ -54,7 +68,13 @@ export function ToneCheckboxIndicator({
   const isChecked = checked === true;
   const isIndeterminate = checked === "indeterminate";
   const isActive = isChecked || isIndeterminate;
-  const boxSize = size === "sm" ? 14 : size === "lg" ? 20 : 16;
+  const boxSizeCss =
+    size === "sm"
+      ? "calc(var(--tone-checkbox-size, 16px) - 2px)"
+      : size === "lg"
+        ? "calc(var(--tone-checkbox-size, 16px) + 4px)"
+        : "var(--tone-checkbox-size, 16px)";
+  const glyphSize = size === "sm" ? 9 : size === "lg" ? 14 : 11;
 
   return (
     <span
@@ -62,8 +82,8 @@ export function ToneCheckboxIndicator({
       data-checked={isChecked ? "true" : undefined}
       data-indeterminate={isIndeterminate ? "true" : undefined}
       style={{
-        width: boxSize,
-        height: boxSize,
+        width: boxSizeCss,
+        height: boxSizeCss,
       }}
       className={toneCn(
         "inline-flex shrink-0 items-center justify-center rounded-[var(--tone-radius-sm)] border transition-colors duration-[var(--tone-dur-instant)] ease-[var(--tone-ease-out)]",
@@ -78,7 +98,13 @@ export function ToneCheckboxIndicator({
       )}
     >
       {isActive && (
-        <svg width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+        <svg
+          width={glyphSize}
+          height={glyphSize}
+          viewBox="0 0 12 12"
+          fill="none"
+          aria-hidden="true"
+        >
           {isChecked ? (
             <path
               d="M2.4 6.2L4.9 8.7L9.6 3.5"
@@ -120,10 +146,12 @@ export const ToneCheckbox = React.forwardRef<HTMLButtonElement, ToneCheckboxProp
       "aria-labelledby": ariaLabelledbyProp,
       className = "",
       labelClassName = "",
+      style,
+      ...rest
     },
     forwardedRef,
   ) {
-    const isZh = useToneLocale(localeProp) === "zh";
+    const isZh = isToneZhLocale(useToneLocale(localeProp));
     const fieldCtx = useToneFieldContext();
     const motionMode = useToneMotionMode();
     const pathTx = resolveToneTransition(
@@ -138,8 +166,11 @@ export const ToneCheckbox = React.forwardRef<HTMLButtonElement, ToneCheckboxProp
       ariaLabelledbyProp ?? (!label && !explicitAriaLabel ? fieldCtx?.labelId : undefined);
     const resolvedAriaLabel =
       explicitAriaLabel ??
-      label ??
-      (resolvedLabelledBy || fieldCtx?.hasLabel ? undefined : isZh ? "复选框" : "Checkbox");
+      (label || resolvedLabelledBy || fieldCtx?.hasLabel
+        ? undefined
+        : isZh
+          ? "复选框"
+          : "Checkbox");
     const resolvedName = name ?? fieldCtx?.name;
     const formError = useToneFormError(resolvedName);
     const autoId = React.useId();
@@ -161,12 +192,19 @@ export const ToneCheckbox = React.forwardRef<HTMLButtonElement, ToneCheckboxProp
     const isIndeterminate = checked === "indeterminate";
     const isActive = isChecked || isIndeterminate;
 
-    const boxSize = size === "sm" ? 14 : size === "lg" ? 20 : 16;
+    const boxSizeCss =
+      size === "sm"
+        ? "calc(var(--tone-checkbox-size, 16px) - 2px)"
+        : size === "lg"
+          ? "calc(var(--tone-checkbox-size, 16px) + 4px)"
+          : "var(--tone-checkbox-size, 16px)";
+    const glyphSize = size === "sm" ? 9 : size === "lg" ? 14 : 11;
     const activeBg = hasError ? "var(--tone-danger-solid)" : "var(--tone-accent-solid)";
     const activeInk = hasError ? "var(--tone-ink-on-danger)" : "var(--tone-ink-on-accent)";
 
     const box = (
       <BaseCheckbox.Root
+        {...rest}
         ref={forwardedRef}
         id={id}
         name={resolvedName}
@@ -187,8 +225,8 @@ export const ToneCheckbox = React.forwardRef<HTMLButtonElement, ToneCheckboxProp
           onCheckedChange?.(next);
         }}
         style={{
-          width: boxSize,
-          height: boxSize,
+          width: boxSizeCss,
+          height: boxSizeCss,
           ...(isActive
             ? {
                 backgroundColor: activeBg,
@@ -196,20 +234,30 @@ export const ToneCheckbox = React.forwardRef<HTMLButtonElement, ToneCheckboxProp
                 color: activeInk,
               }
             : undefined),
+          ...style,
         }}
         className={toneCn(
-          "tone-focus tone-pressable tone-press-icon relative inline-flex shrink-0 cursor-pointer items-center justify-center rounded-[var(--tone-radius-sm)] border",
+          "tone-focus tone-pressable tone-press-icon tone-touch-target relative inline-flex shrink-0 cursor-pointer items-center justify-center rounded-[var(--tone-radius-sm)] border",
           isActive
             ? "shadow-[var(--tone-bevel-solid)]"
             : hasError
               ? "border-[var(--tone-danger-solid)] bg-[var(--tone-bg-surface)] shadow-[var(--tone-input-trough)]"
               : "border-[var(--tone-border-control)] bg-[var(--tone-bg-surface)] shadow-[var(--tone-input-trough)] hover:border-[var(--tone-border-hover)]",
-          effectiveDisabled && (label ? "cursor-not-allowed" : "cursor-not-allowed opacity-55"),
+          effectiveDisabled &&
+            (label
+              ? "cursor-not-allowed"
+              : "cursor-not-allowed opacity-[var(--tone-opacity-disabled,0.45)]"),
           !label && className,
         )}
       >
         <BaseCheckbox.Indicator keepMounted className="flex items-center justify-center">
-          <svg width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+          <svg
+            width={glyphSize}
+            height={glyphSize}
+            viewBox="0 0 12 12"
+            fill="none"
+            aria-hidden="true"
+          >
             <motion.path
               d="M2.4 6.2L4.9 8.7L9.6 3.5"
               stroke="currentColor"
@@ -239,11 +287,15 @@ export const ToneCheckbox = React.forwardRef<HTMLButtonElement, ToneCheckboxProp
     return (
       <label
         htmlFor={id}
+        aria-disabled={effectiveDisabled || undefined}
+        data-disabled={effectiveDisabled ? "true" : undefined}
         data-multiline={description ? "true" : undefined}
-        style={{ "--tone-control-size": `${boxSize}px` } as React.CSSProperties}
+        style={{ "--tone-control-size": boxSizeCss } as React.CSSProperties}
         className={toneCn(
           "tone-control-row select-none",
-          effectiveDisabled ? "cursor-not-allowed opacity-55" : "cursor-pointer",
+          effectiveDisabled
+            ? "cursor-not-allowed opacity-[var(--tone-opacity-disabled,0.45)]"
+            : "cursor-pointer",
           className,
         )}
       >

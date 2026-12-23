@@ -1,6 +1,6 @@
 import { type ReactNode, useMemo } from "react";
 
-import { ToneLabel } from "@/components/ui/label";
+import { ToneField } from "@/components/ui/field";
 import { ToneSelect } from "@/components/ui/select";
 import type { AppLocale } from "@/lib/brand";
 import { buildCurrencyOptions, buildTimezoneOptions } from "@/lib/locale-defaults";
@@ -50,8 +50,7 @@ export function RegionPreferenceFields({
         className,
       )}
     >
-      <div className={toneCn("space-y-1.5", isRow && "flex-1")}>
-        <ToneLabel htmlFor={currencyId}>{currencyLabel}</ToneLabel>
+      <ToneField htmlFor={currencyId} label={currencyLabel} className={toneCn(isRow && "flex-1")}>
         <ToneSelect
           id={currencyId}
           value={currency}
@@ -59,10 +58,9 @@ export function RegionPreferenceFields({
           options={currencyOptions}
           aria-label={currencyLabel}
         />
-      </div>
+      </ToneField>
 
-      <div className={toneCn("space-y-1.5", isRow && "flex-1")}>
-        <ToneLabel htmlFor={timezoneId}>{timezoneLabel}</ToneLabel>
+      <ToneField htmlFor={timezoneId} label={timezoneLabel} className={toneCn(isRow && "flex-1")}>
         <ToneSelect
           id={timezoneId}
           value={timezone}
@@ -70,7 +68,7 @@ export function RegionPreferenceFields({
           options={timezoneOptions}
           aria-label={timezoneLabel}
         />
-      </div>
+      </ToneField>
 
       {action}
     </div>

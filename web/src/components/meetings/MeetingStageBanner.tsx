@@ -3,6 +3,7 @@ import { useMemo } from "react";
 
 import { ToneAlert } from "@/components/ui/alert";
 import { ToneButton } from "@/components/ui/button";
+import { ToneCard } from "@/components/ui/card";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneProgress } from "@/components/ui/progress";
 import { ToneStepper, type ToneStepperStep } from "@/components/ui/stepper";
@@ -182,10 +183,12 @@ export function MeetingStageBanner({
 
   // Active processing states: uploaded | transcribing | analyzing
   return (
-    <div
+    <ToneCard
+      variant="subtle"
+      radius="md"
       role="status"
       aria-live="polite"
-      className="space-y-3 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] px-4 py-3"
+      className="space-y-3 px-4 py-3"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink)]">
@@ -219,6 +222,6 @@ export function MeetingStageBanner({
         locale={toneLocale}
       />
       <ToneStepper steps={stageState.steps} currentIndex={stageState.currentIndex} />
-    </div>
+    </ToneCard>
   );
 }

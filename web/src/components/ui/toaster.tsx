@@ -1,14 +1,15 @@
 "use client";
+/* @tone-ui-primitive */
 
 import { Toast as BaseToast } from "@base-ui/react/toast";
 import { AlertTriangle, Check, Cpu, Info, X, XCircle } from "lucide-react";
 import * as React from "react";
 import { toneCn } from "@/lib/tone-cn";
-import { type ToneLocale, triggerToneSound } from "@/lib/tone-format";
+import { isToneZhLocale, type ToneLocale, triggerToneSound } from "@/lib/tone-format";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { TonePortal } from "@/lib/tone-portal";
 import {
-  ToneGlassSurfaceContext,
+  ToneGlassSurfaceProvider,
   useIsomorphicLayoutEffect,
   useToneLocale,
 } from "@/lib/tone-runtime";
@@ -189,7 +190,9 @@ export const toneToast: ToneToastCallable = Object.assign(
         loading: true,
         duration: 0,
       });
-      const p = typeof promiseOrFactory === "function" ? promiseOrFactory() : promiseOrFactory;
+      const p = Promise.resolve().then(() =>
+        typeof promiseOrFactory === "function" ? promiseOrFactory() : promiseOrFactory,
+      );
       p.then(
         (data) => {
           const title =
@@ -247,6 +250,7 @@ function ToneToastRow({
   position,
   isTop,
   isLeft,
+  isCenter,
   locale,
   onMeasure,
   onDismiss,
@@ -258,11 +262,12 @@ function ToneToastRow({
   position: ToneToastPosition;
   isTop: boolean;
   isLeft: boolean;
+  isCenter: boolean;
   locale?: ToneLocale;
   onMeasure: (id: string, height: number) => void;
   onDismiss: (id: string) => void;
 }) {
-  const isZh = useToneLocale(locale) === "zh";
+  const isZh = isToneZhLocale(useToneLocale(locale));
   const ref = React.useRef<HTMLDivElement | null>(null);
   const item = toToneToastItem(toast);
 
@@ -281,14 +286,17 @@ function ToneToastRow({
   }[item.tone ?? "neutral"];
   const ToneToastIcon = toastToneMeta.Icon;
 
-  const visible = index < 3;
+  // Collapsed deck previews top 3; expanded stack reveals every active toast up to `limit` (6).
+  const visible = expanded || index < 3;
   const hasDescription = Boolean(item.description);
   const isAlert = item.tone === "destructive";
   const isEnding = toast.transitionStatus === "ending";
 
   const computeTopTransform = () => {
     if (isEnding) {
-      return `translate3d(calc(var(--toast-swipe-movement-x, 0px) + ${isLeft ? -24 : 24}px), calc(${offset}px + var(--toast-swipe-movement-y, 0px)), 0) scale(0.96)`;
+      const exitX = isCenter ? 0 : isLeft ? -24 : 24;
+      const exitY = isCenter ? -24 : 0;
+      return `translate3d(calc(var(--toast-swipe-movement-x, 0px) + ${exitX}px), calc(${offset}px + var(--toast-swipe-movement-y, 0px) + ${exitY}px), 0) scale(0.96)`;
     }
     if (toast.transitionStatus === "starting") {
       return "translate3d(0, -100%, 0) scale(0.96)";
@@ -298,6 +306,18 @@ function ToneToastRow({
     }
     return `translate3d(var(--toast-swipe-movement-x, 0px), calc(${index * 10}px + var(--toast-swipe-movement-y, 0px)), 0) scale(${Math.max(0.85, 1 - index * 0.05)})`;
   };
+
+  const swipeDirections: Array<"left" | "right" | "up" | "down"> = isCenter
+    ? isTop
+      ? ["left", "right", "up"]
+      : ["left", "right", "down"]
+    : isTop
+      ? isLeft
+        ? ["left", "up"]
+        : ["right", "up"]
+      : isLeft
+        ? ["left", "down"]
+        : ["right", "down"];
 
   const rowStyle: React.CSSProperties = {
     "--tone-toast-index": index,
@@ -317,18 +337,11 @@ function ToneToastRow({
     <BaseToast.Root
       ref={ref}
       toast={toast}
-      swipeDirection={
-        isTop
-          ? isLeft
-            ? ["left", "up"]
-            : ["right", "up"]
-          : isLeft
-            ? ["left", "down"]
-            : ["right", "down"]
-      }
+      swipeDirection={swipeDirections}
       role={isAlert ? "alert" : "status"}
       aria-live={isAlert ? "assertive" : "polite"}
       aria-atomic="true"
+      data-slot="toast"
       data-position={position}
       data-mounted={toast.transitionStatus !== "starting" ? "true" : "false"}
       data-expanded={expanded ? "true" : "false"}
@@ -337,12 +350,22 @@ function ToneToastRow({
       style={rowStyle}
       className="tone-toast touch-pan-y overflow-visible select-none"
     >
+      {/* Directional hover gap bridge so pointer crossing the 10px spacing never collapses the expanded deck */}
+      {expanded && (
+        <span
+          aria-hidden="true"
+          className={toneCn(
+            "pointer-events-auto absolute inset-x-0 h-3",
+            isTop ? "top-full" : "bottom-full",
+          )}
+        />
+      )}
       <BaseToast.Content
         data-tone-glass-host=""
         data-tone-glass-surface="true"
         className="tone-glass-floating relative overflow-visible rounded-[var(--tone-radius-lg)] border px-3.5 py-2.5 text-[var(--tone-ink)]"
       >
-        <ToneGlassSurfaceContext.Provider value={true}>
+        <ToneGlassSurfaceProvider tier="floating">
           <div
             className={`relative z-10 flex justify-between gap-2.5 transition-opacity duration-[var(--tone-dur-micro)] ${
               hasDescription ? "items-start" : "items-center"
@@ -378,24 +401,42 @@ function ToneToastRow({
                 </span>
               )}
               <div className="min-w-0 flex-1">
-                <BaseToast.Title className="truncate text-[length:var(--tone-text-caption)] font-medium">
+                <BaseToast.Title
+                  title={typeof item.title === "string" && !isAlert ? item.title : undefined}
+                  className={toneCn(
+                    "text-[length:var(--tone-text-caption)] font-medium",
+                    isAlert ? "break-words" : "truncate",
+                  )}
+                >
                   {item.title}
                 </BaseToast.Title>
                 {item.description && (
-                  <BaseToast.Description className="mt-0.5 line-clamp-2 text-[length:var(--tone-text-sm)] leading-snug text-[var(--tone-ink-muted)]">
+                  <BaseToast.Description
+                    title={
+                      typeof item.description === "string" && !isAlert
+                        ? item.description
+                        : undefined
+                    }
+                    className={toneCn(
+                      "mt-0.5 text-[length:var(--tone-text-sm)] leading-snug text-[var(--tone-ink-muted)]",
+                      isAlert ? "break-words" : "line-clamp-2",
+                    )}
+                  >
                     {item.description}
                   </BaseToast.Description>
                 )}
               </div>
             </div>
-            <div className="flex shrink-0 items-center gap-1.5">
+            <div className="flex shrink-0 items-center gap-2.5 max-md:gap-3.5">
               {item.action && (
                 <BaseToast.Action
                   onClick={() => {
                     item.action?.onClick();
                     onDismiss(item.id);
                   }}
-                  render={<ToneButton variant="secondary" size="xs" />}
+                  render={
+                    <ToneButton variant="secondary" size="xs" className="tone-touch-target" />
+                  }
                 >
                   {item.action.label}
                 </BaseToast.Action>
@@ -414,19 +455,21 @@ function ToneToastRow({
               </BaseToast.Close>
             </div>
           </div>
-        </ToneGlassSurfaceContext.Provider>
+        </ToneGlassSurfaceProvider>
       </BaseToast.Content>
     </BaseToast.Root>
   );
 }
 
 const TONE_TOAST_POSITION_CLASS: Record<Exclude<ToneToastPosition, "inline">, string> = {
-  "bottom-right": "right-4 bottom-[calc(5rem+var(--tone-safe-bottom))]",
-  "bottom-left": "left-4 bottom-[calc(5rem+var(--tone-safe-bottom))]",
-  "bottom-center": "left-1/2 -translate-x-1/2 bottom-[calc(5rem+var(--tone-safe-bottom))]",
-  "top-right": "right-4 top-[calc(1rem+var(--tone-safe-top,0px))]",
-  "top-left": "left-4 top-[calc(1rem+var(--tone-safe-top,0px))]",
-  "top-center": "left-1/2 -translate-x-1/2 top-[calc(1rem+var(--tone-safe-top,0px))]",
+  "bottom-right": "end-4 bottom-[calc(5rem+var(--tone-safe-bottom))]",
+  "bottom-left": "start-4 bottom-[calc(5rem+var(--tone-safe-bottom))]",
+  "bottom-center":
+    "start-1/2 -translate-x-1/2 rtl:translate-x-1/2 bottom-[calc(5rem+var(--tone-safe-bottom))]",
+  "top-right": "end-4 top-[calc(1rem+var(--tone-safe-top,0px))]",
+  "top-left": "start-4 top-[calc(1rem+var(--tone-safe-top,0px))]",
+  "top-center":
+    "start-1/2 -translate-x-1/2 rtl:translate-x-1/2 top-[calc(1rem+var(--tone-safe-top,0px))]",
 };
 
 function ToneToasterInner({
@@ -442,7 +485,7 @@ function ToneToasterInner({
   locale: ToneLocale;
   className: string;
 }) {
-  const isZh = locale === "zh";
+  const isZh = isToneZhLocale(locale);
   const toastManager = BaseToast.useToastManager<ToneToastData>();
   const rawToasts = toastManager.toasts;
   // Newest toast sits at index 0 to match stacked deck visual hierarchy
@@ -452,6 +495,7 @@ function ToneToasterInner({
 
   const isTop = position.startsWith("top-");
   const isLeft = position.endsWith("-left");
+  const isCenter = position.endsWith("-center");
 
   React.useEffect(() => {
     setHeights((prev) => {
@@ -502,6 +546,7 @@ function ToneToasterInner({
 
   const stackEl = (
     <div
+      data-slot="toaster-stack"
       onMouseEnter={() => setExpanded(true)}
       onMouseLeave={() => setExpanded(false)}
       onFocus={() => setExpanded(true)}
@@ -516,23 +561,6 @@ function ToneToasterInner({
           : "tone-toast-stack isolate h-14 w-full"
       }
     >
-      {orderedToasts.length > 1 && position !== "inline" && (
-        <div
-          aria-hidden="true"
-          className={toneCn(
-            isTop
-              ? "tone-edge-blur-top pointer-events-none fixed inset-x-0 top-0 -z-10 h-28"
-              : "tone-edge-blur-bottom pointer-events-none fixed inset-x-0 bottom-0 -z-10 h-28",
-            "transition-opacity duration-[var(--tone-dur-control)] ease-[var(--tone-ease-out)]",
-            expanded ? "opacity-100" : "opacity-0",
-          )}
-        >
-          <div className="tone-edge-blur-slice" />
-          <div className="tone-edge-blur-slice" />
-          <div className="tone-edge-blur-slice" />
-          <div className="tone-edge-blur-slice" />
-        </div>
-      )}
       {orderedToasts.map((item, idx) => (
         <ToneToastRow
           key={item.id}
@@ -543,6 +571,7 @@ function ToneToasterInner({
           position={position}
           isTop={isTop}
           isLeft={isLeft}
+          isCenter={isCenter}
           locale={locale}
           onMeasure={handleMeasure}
           onDismiss={dismiss}
@@ -556,6 +585,7 @@ function ToneToasterInner({
       {children}
       {position === "inline" ? (
         <BaseToast.Viewport
+          data-slot="toaster"
           role="region"
           aria-label={isZh ? "通知消息" : "Notifications"}
           aria-live="polite"
@@ -565,7 +595,26 @@ function ToneToasterInner({
         </BaseToast.Viewport>
       ) : (
         <TonePortal>
+          {/* Fixed viewport edge-blur shell kept OUTSIDE `.tone-toast-stack` (isolate h-14) so CSS `position: absolute; inset: 0` fills the viewport edge cleanly */}
+          {orderedToasts.length > 1 && (
+            <div
+              aria-hidden="true"
+              className={toneCn(
+                "pointer-events-none fixed inset-x-0 z-[calc(var(--tone-z-toast)-1)] h-28 transition-opacity duration-[var(--tone-dur-control)] ease-[var(--tone-ease-out)]",
+                isTop ? "top-0" : "bottom-0",
+                expanded ? "opacity-100" : "opacity-0",
+              )}
+            >
+              <div className={isTop ? "tone-edge-blur-top" : "tone-edge-blur-bottom"}>
+                <div className="tone-edge-blur-slice" />
+                <div className="tone-edge-blur-slice" />
+                <div className="tone-edge-blur-slice" />
+                <div className="tone-edge-blur-slice" />
+              </div>
+            </div>
+          )}
           <BaseToast.Viewport
+            data-slot="toaster"
             role="region"
             aria-label={isZh ? "通知消息" : "Notifications"}
             aria-live="polite"

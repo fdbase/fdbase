@@ -6,6 +6,7 @@ import { ToneField } from "@/components/ui/field";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { ToneMeter } from "@/components/ui/meter";
+import { ToneCollapse } from "@/components/ui/presence";
 import { toneCn } from "@/lib/tone-cn";
 import type { ToneLocale } from "@/lib/tone-format";
 import { isImeComposing } from "@/lib/tone-runtime";
@@ -132,7 +133,7 @@ export function SetupStepAccount({
             />
           </ToneField>
 
-          {password.length > 0 && (
+          <ToneCollapse open={password.length > 0} unmountOnExit>
             <ToneMeter
               value={strength.score}
               max={100}
@@ -143,7 +144,7 @@ export function SetupStepAccount({
               showValue={false}
               locale={toneLocale}
             />
-          )}
+          </ToneCollapse>
 
           <div
             className={toneCn(

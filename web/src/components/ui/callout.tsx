@@ -3,12 +3,12 @@
 
 import { AlertCircle, AlertTriangle, CheckCircle2, ChevronDown, Cpu, Info, X } from "lucide-react";
 import * as React from "react";
-import { ToneButton } from "@/components/ui/button";
-import { TONE_ICON_STROKE, ToneIcon } from "@/components/ui/icons";
-import { ToneCollapse } from "@/components/ui/presence";
 import { toneCn } from "@/lib/tone-cn";
-import type { ToneLocale } from "@/lib/tone-format";
+import { isToneZhLocale, type ToneLocale } from "@/lib/tone-format";
+import { TONE_ICON_STROKE, ToneIcon } from "@/components/ui/icons";
 import { triggerToneHaptic, useToneLocale } from "@/lib/tone-runtime";
+import { ToneButton } from "@/components/ui/button";
+import { ToneCollapse } from "@/components/ui/presence";
 
 /** Semantic callout tone (`"destructive"` canonical; `"danger"` kept as backward-compatible alias). */
 export type ToneCalloutTone =
@@ -107,6 +107,11 @@ const CALLOUT_TONE_MAP: Record<ResolvedCalloutTone, CalloutToneMeta> = {
   },
 };
 
+/**
+ * Unified inline notice & knowledge-base callout sharing `.tone-alert-surface`
+ * (calm architectural neutral paper + 1px border + 1.5px semantic icon, zero left stripe),
+ * flex-aligned body (no brittle `ps-[23px]` magic offset), optional `dismissible`, and `ToneCollapse`.
+ */
 export const ToneCallout = React.forwardRef<HTMLDivElement, ToneCalloutProps>(function ToneCallout(
   {
     tone,
@@ -129,7 +134,7 @@ export const ToneCallout = React.forwardRef<HTMLDivElement, ToneCalloutProps>(fu
   },
   ref,
 ) {
-  const isZh = useToneLocale(localeProp) === "zh";
+  const isZh = isToneZhLocale(useToneLocale(localeProp));
   const contentId = React.useId();
 
   const isControlled = controlledOpen !== undefined;

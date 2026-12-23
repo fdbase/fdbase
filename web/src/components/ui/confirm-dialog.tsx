@@ -1,10 +1,10 @@
 "use client";
+/* @tone-ui-primitive */
 
 import * as React from "react";
 import type { ToneLocale } from "@/lib/tone-format";
 import { useToneLocale } from "@/lib/tone-runtime";
-import { ToneButton } from "@/components/ui/button";
-import { ToneDialog } from "@/components/ui/dialog";
+import { ToneDialog, ToneDialogAction } from "@/components/ui/dialog";
 
 /* ==========================================================================
  * 3. Feedback & Overlay Components (11 Exports)
@@ -13,6 +13,7 @@ import { ToneDialog } from "@/components/ui/dialog";
 export function ToneConfirmDialog({
   open,
   onClose,
+  onOpenChange,
   onConfirm,
   title,
   message,
@@ -20,10 +21,13 @@ export function ToneConfirmDialog({
   cancelLabel,
   destructive = false,
   loading = false,
+  size = "md",
   locale: localeProp,
+  className = "",
 }: {
   open: boolean;
-  onClose: () => void;
+  onClose?: () => void;
+  onOpenChange?: (open: boolean) => void;
   onConfirm: () => void;
   title: string;
   message?: string;
@@ -31,16 +35,22 @@ export function ToneConfirmDialog({
   cancelLabel?: string;
   destructive?: boolean;
   loading?: boolean;
+  size?: "sm" | "md";
   locale?: ToneLocale;
+  className?: string;
 }) {
   const locale = useToneLocale(localeProp);
-  const isZh = locale === "zh";
+  const isZh = locale === "zh" || locale === "zh-tw";
   const messageId = React.useId();
+  const handleClose = React.useCallback(() => {
+    onClose?.();
+    onOpenChange?.(false);
+  }, [onClose, onOpenChange]);
 
   return (
     <ToneDialog
       open={open}
-      onClose={onClose}
+      onClose={handleClose}
       title={title}
       role="alertdialog"
       ariaDescribedby={message ? messageId : undefined}
@@ -49,19 +59,25 @@ export function ToneConfirmDialog({
       closeDisabled={loading}
       locale={locale}
       maxWidth="sm"
+      className={className}
       footer={
         <>
-          <ToneButton variant="secondary" size="sm" disabled={loading} onClick={onClose}>
+          <ToneDialogAction
+            variant="secondary"
+            size={size}
+            disabled={loading}
+            onClick={handleClose}
+          >
             {cancelLabel ?? (isZh ? "取消" : "Cancel")}
-          </ToneButton>
-          <ToneButton
+          </ToneDialogAction>
+          <ToneDialogAction
             variant={destructive ? "destructive" : "primary"}
-            size="sm"
+            size={size}
             loading={loading}
             onClick={onConfirm}
           >
             {confirmLabel ?? (isZh ? "确认" : "Confirm")}
-          </ToneButton>
+          </ToneDialogAction>
         </>
       }
     >

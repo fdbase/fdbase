@@ -16,6 +16,7 @@ import {
 import { useModalStack } from "@/lib/tone-portal";
 import {
   isImeComposing,
+  ToneGlassSurfaceProvider,
   useIsomorphicLayoutEffect,
   useToneLocale,
   useToneMotionMode,
@@ -65,8 +66,10 @@ export function TonePromptComposer({
   onRemoveMention,
   attachments = [],
   onAddAttachment,
-  onRemoveAttachment,
+  onFilesAdded,
   onPasteFiles,
+  accept,
+  onRemoveAttachment,
   slashCommands = [],
   mentionCandidates = [],
   onSelectSlashCommand,
@@ -77,7 +80,7 @@ export function TonePromptComposer({
   onModelChange,
   modelParams,
   onModelParamsChange,
-  contextPercent = 34,
+  contextPercent,
   contextLabel,
   showContext = true,
   stickyKeyboard = true,
@@ -94,19 +97,25 @@ export function TonePromptComposer({
   onRemoveMention?: (id: string) => void;
   attachments?: ReadonlyArray<TonePromptAttachment>;
   onAddAttachment?: () => void;
-  onRemoveAttachment?: (id: string) => void;
+  /** Optional handler invoked for dropped, pasted, or file-picker selected files. */
+  onFilesAdded?: (files: File[]) => void;
+  /** Backwards-compatible alias for pasted files. */
   onPasteFiles?: (files: File[]) => void;
+  /** Optional `accept` attribute for the built-in hidden `<input type="file">`. */
+  accept?: string;
+  onRemoveAttachment?: (id: string) => void;
   slashCommands?: ReadonlyArray<ToneSlashCommand>;
   mentionCandidates?: ReadonlyArray<ToneMentionChip>;
   onSelectSlashCommand?: (command: ToneSlashCommand) => void;
   onSelectMention?: (mention: ToneMentionChip) => void;
-  /** Called when pressing ArrowUp in an empty composer to recall the last sent user prompt */
+  /** Called when pressing ArrowUp in an empty composer to recall the last sent user prompt. */
   onEditLastMessage?: () => void;
   models?: ReadonlyArray<ToneModelOption>;
   model?: string;
   onModelChange?: (m: string) => void;
   modelParams?: ToneModelParams;
   onModelParamsChange?: (next: ToneModelParams) => void;
+  /** Optional context window usage percentage (0–100). Hidden when omitted. */
   contextPercent?: number;
   contextLabel?: string;
   showContext?: boolean;
@@ -115,19 +124,22 @@ export function TonePromptComposer({
   className?: string;
 }) {
   const locale = useToneLocale(localeProp);
-  const isZh = locale === "zh";
+  const isZh = locale === "zh" || locale === "zh-tw";
   const motionMode = useToneMotionMode();
   const reduced = motionMode !== "normal";
   const { keyboardInset } = useToneVisualViewport({ enabled: stickyKeyboard });
   const composerId = React.useId();
   const listboxId = `${composerId}-menu`;
   const textareaRef = React.useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = React.useRef<HTMLInputElement | null>(null);
   const [caretPos, setCaretPos] = React.useState(value.length);
   const [menuDismissedAt, setMenuDismissedAt] = React.useState<string | null>(null);
   const [activeMenuIdx, setActiveMenuIdx] = React.useState(0);
-  const clampedCtx = Number.isFinite(contextPercent)
-    ? Math.min(100, Math.max(0, contextPercent))
-    : 0;
+  const [isDragOver, setIsDragOver] = React.useState(false);
+  const clampedCtx =
+    contextPercent !== undefined && Number.isFinite(contextPercent)
+      ? Math.min(100, Math.max(0, contextPercent))
+      : null;
   const resolvedPlaceholder =
     placeholder ??
     (isZh ? "输入任务、/ 命令或 @ 引用文件..." : "Ask, type / command, or @mention...");
@@ -229,12 +241,47 @@ export function TonePromptComposer({
   useModalStack(Boolean(activeTrigger), dismissActiveTrigger, "floating");
 
   const activeOptionId = activeTrigger ? `${listboxId}-opt-${activeMenuIdx}` : undefined;
-  const hasPayload = value.trim().length > 0 || attachments.length > 0 || mentions.length > 0;
-  const canSend = streaming ? Boolean(onStop) : hasPayload;
+  const canSend = streaming ? Boolean(onStop) : value.trim().length > 0 || attachments.length > 0;
+  const canAttach = Boolean(onAddAttachment || onFilesAdded);
+
+  const emitFiles = React.useCallback(
+    (list: FileList | null | undefined) => {
+      if (!onFilesAdded || !list || list.length === 0) return;
+      onFilesAdded(Array.from(list));
+    },
+    [onFilesAdded],
+  );
 
   return (
     <div
       data-slot="card"
+      data-drag-over={isDragOver ? "true" : undefined}
+      onDragOver={
+        onFilesAdded
+          ? (e) => {
+              e.preventDefault();
+              if (!isDragOver) setIsDragOver(true);
+            }
+          : undefined
+      }
+      onDragLeave={
+        onFilesAdded
+          ? (e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                setIsDragOver(false);
+              }
+            }
+          : undefined
+      }
+      onDrop={
+        onFilesAdded
+          ? (e) => {
+              e.preventDefault();
+              setIsDragOver(false);
+              emitFiles(e.dataTransfer?.files);
+            }
+          : undefined
+      }
       style={
         keyboardInset > 0
           ? { transform: "translate3d(0, calc(var(--tone-keyboard-inset, 0px) * -1), 0)" }
@@ -242,9 +289,25 @@ export function TonePromptComposer({
       }
       className={toneCn(
         "tone-card relative overflow-visible p-3.5 transition-[border-color,box-shadow,transform] duration-[var(--tone-dur-micro)] focus-within:border-[var(--tone-control-accent)] focus-within:shadow-[var(--tone-shadow-input-focus)]",
+        isDragOver && "border-[var(--tone-accent)] ring-1 ring-[var(--tone-ring)]",
         className,
       )}
     >
+      {onFilesAdded && (
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          accept={accept}
+          tabIndex={-1}
+          aria-hidden="true"
+          className="hidden"
+          onChange={(e) => {
+            emitFiles(e.currentTarget.files);
+            e.currentTarget.value = "";
+          }}
+        />
+      )}
       {/* Floating / Slash Command & @ Mention Completion Menu */}
       <AnimatePresence>
         {activeTrigger && (
@@ -261,38 +324,88 @@ export function TonePromptComposer({
                   ? "引用候选项"
                   : "Mention suggestions"
             }
+            data-tone-glass-host=""
+            data-tone-glass-surface="true"
+            data-tone-glass-overlay="true"
             initial={reduced ? { opacity: 0 } : { opacity: 0, y: 6, scale: 0.98 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={reduced ? { opacity: 0 } : { opacity: 0, y: 4, scale: 0.98 }}
             transition={resolveToneTransition(
-              { ...TONE_SPRING_SNAPPY, opacity: { duration: 0.16, ease: [0.23, 1, 0.32, 1] } },
+              {
+                ...TONE_SPRING_SNAPPY,
+                opacity: { duration: TONE_DURATIONS.control, ease: TONE_EASE_OUT },
+              },
               motionMode,
             )}
-            className="absolute inset-x-0 bottom-full z-50 mb-2 overflow-hidden rounded-[var(--tone-radius-lg)] border border-[var(--tone-border-strong)] bg-[var(--tone-bg-popover)] shadow-[var(--tone-shadow-popover)]"
+            className="tone-glass-floating absolute inset-x-0 bottom-full z-[var(--tone-z-popover)] mb-2 overflow-hidden rounded-[var(--tone-radius-lg)] border"
           >
-            <div className="tone-scrollbar relative z-10 max-h-56 overflow-y-auto rounded-[inherit] p-1.5">
-              <div className="px-2 py-1 text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink-muted)]">
+            <ToneGlassSurfaceProvider tier="floating">
+              <div className="tone-scrollbar relative z-10 max-h-56 overflow-y-auto rounded-[inherit] p-1.5">
+                <div className="px-2 py-1 text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink-muted)]">
+                  {activeTrigger.kind === "slash"
+                    ? isZh
+                      ? "命令 (/)"
+                      : "Commands (/)"
+                    : isZh
+                      ? "引用 (@)"
+                      : "Mentions (@)"}
+                </div>
                 {activeTrigger.kind === "slash"
-                  ? isZh
-                    ? "命令 (/)"
-                    : "Commands (/)"
-                  : isZh
-                    ? "引用 (@)"
-                    : "Mentions (@)"}
-              </div>
-              {activeTrigger.kind === "slash"
-                ? activeTrigger.items.map((cmd, idx) => {
-                    const active = idx === activeMenuIdx;
-                    const prevGroup = idx > 0 ? activeTrigger.items[idx - 1]?.group : undefined;
-                    const showGroupHeader = Boolean(cmd.group && cmd.group !== prevGroup);
-                    return (
-                      <React.Fragment key={cmd.id}>
-                        {showGroupHeader && (
-                          <div className="px-2 pt-1.5 pb-0.5 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-faint)]">
-                            {cmd.group}
-                          </div>
-                        )}
+                  ? activeTrigger.items.map((cmd, idx) => {
+                      const active = idx === activeMenuIdx;
+                      const prevGroup = idx > 0 ? activeTrigger.items[idx - 1]?.group : undefined;
+                      const showGroupHeader = Boolean(cmd.group && cmd.group !== prevGroup);
+                      return (
+                        <React.Fragment key={cmd.id}>
+                          {showGroupHeader && (
+                            <div className="px-2 pt-1.5 pb-0.5 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-faint)]">
+                              {cmd.group}
+                            </div>
+                          )}
+                          <button
+                            id={`${listboxId}-opt-${idx}`}
+                            type="button"
+                            data-slot="composer-option"
+                            role="option"
+                            tabIndex={-1}
+                            aria-selected={active}
+                            onMouseEnter={() => setActiveMenuIdx(idx)}
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              commitTriggerSelection(idx);
+                            }}
+                            className={toneCn(
+                              "flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--tone-radius-md)] px-2.5 py-1.5 text-start transition-colors duration-[var(--tone-dur-micro)] ease-[var(--tone-ease-out)] [@media(hover:none),(pointer:coarse)]:min-h-[44px]",
+                              active
+                                ? "tone-nav-item-active"
+                                : "text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-hover)]",
+                            )}
+                          >
+                            <span className="flex min-w-0 items-center gap-2">
+                              {cmd.icon && (
+                                <span className="shrink-0 text-[var(--tone-ink-muted)]">
+                                  {cmd.icon}
+                                </span>
+                              )}
+                              <span
+                                style={{ fontFamily: "var(--tone-font-mono)" }}
+                                className="shrink-0 text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]"
+                              >
+                                /{cmd.command}
+                              </span>
+                              <span className="truncate text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
+                                {cmd.description ?? cmd.label}
+                              </span>
+                            </span>
+                          </button>
+                        </React.Fragment>
+                      );
+                    })
+                  : activeTrigger.items.map((m, idx) => {
+                      const active = idx === activeMenuIdx;
+                      return (
                         <button
+                          key={m.id}
                           id={`${listboxId}-opt-${idx}`}
                           type="button"
                           data-slot="composer-option"
@@ -312,64 +425,22 @@ export function TonePromptComposer({
                           )}
                         >
                           <span className="flex min-w-0 items-center gap-2">
-                            {cmd.icon && (
-                              <span className="shrink-0 text-[var(--tone-ink-muted)]">
-                                {cmd.icon}
-                              </span>
-                            )}
+                            {renderMentionKindIcon(m.kind)}
                             <span
                               style={{ fontFamily: "var(--tone-font-mono)" }}
-                              className="shrink-0 text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]"
+                              className="truncate text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)]"
                             >
-                              /{cmd.command}
+                              {m.label}
                             </span>
-                            <span className="truncate text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
-                              {cmd.description ?? cmd.label}
-                            </span>
+                          </span>
+                          <span className="shrink-0 text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
+                            {m.kind}
                           </span>
                         </button>
-                      </React.Fragment>
-                    );
-                  })
-                : activeTrigger.items.map((m, idx) => {
-                    const active = idx === activeMenuIdx;
-                    return (
-                      <button
-                        key={m.id}
-                        id={`${listboxId}-opt-${idx}`}
-                        type="button"
-                        data-slot="composer-option"
-                        role="option"
-                        tabIndex={-1}
-                        aria-selected={active}
-                        onMouseEnter={() => setActiveMenuIdx(idx)}
-                        onMouseDown={(e) => {
-                          e.preventDefault();
-                          commitTriggerSelection(idx);
-                        }}
-                        className={toneCn(
-                          "flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--tone-radius-md)] px-2.5 py-1.5 text-start transition-colors duration-[var(--tone-dur-micro)] ease-[var(--tone-ease-out)] [@media(hover:none),(pointer:coarse)]:min-h-[44px]",
-                          active
-                            ? "tone-nav-item-active"
-                            : "text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-hover)]",
-                        )}
-                      >
-                        <span className="flex min-w-0 items-center gap-2">
-                          {renderMentionKindIcon(m.kind)}
-                          <span
-                            style={{ fontFamily: "var(--tone-font-mono)" }}
-                            className="truncate text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)]"
-                          >
-                            {m.label}
-                          </span>
-                        </span>
-                        <span className="shrink-0 text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
-                          {m.kind}
-                        </span>
-                      </button>
-                    );
-                  })}
-            </div>
+                      );
+                    })}
+              </div>
+            </ToneGlassSurfaceProvider>
           </motion.div>
         )}
       </AnimatePresence>
@@ -488,16 +559,29 @@ export function TonePromptComposer({
         onSelect={(e) => {
           setCaretPos(e.currentTarget.selectionStart ?? e.currentTarget.value.length);
         }}
-        onPaste={(e) => {
-          if (!onPasteFiles) return;
-          const items = Array.from(e.clipboardData?.files ?? []);
-          if (items.length > 0) {
-            e.preventDefault();
-            onPasteFiles(items);
-          }
-        }}
+        onPaste={
+          onFilesAdded || onPasteFiles
+            ? (e) => {
+                const files = e.clipboardData?.files;
+                if (files && files.length > 0) {
+                  const arr = Array.from(files);
+                  if (onPasteFiles) {
+                    e.preventDefault();
+                    onPasteFiles(arr);
+                  } else {
+                    emitFiles(files);
+                  }
+                }
+              }
+            : undefined
+        }
         onKeyDown={(e) => {
           if (isImeComposing(e)) return;
+          if (!activeTrigger && e.key === "ArrowUp" && !value && onEditLastMessage) {
+            e.preventDefault();
+            onEditLastMessage();
+            return;
+          }
           if (activeTrigger) {
             if (e.key === "ArrowDown") {
               e.preventDefault();
@@ -522,14 +606,14 @@ export function TonePromptComposer({
               return;
             }
           }
-          if (e.key === "ArrowUp" && !value.trim() && onEditLastMessage) {
+          if (e.key === "Escape" && streaming && onStop) {
             e.preventDefault();
-            onEditLastMessage();
+            onStop();
             return;
           }
           if (e.key === "Enter" && !e.shiftKey) {
             e.preventDefault();
-            if (!streaming && hasPayload) onSubmit();
+            if (!streaming && (value.trim() || attachments.length > 0)) onSubmit();
           }
         }}
         placeholder={resolvedPlaceholder}
@@ -537,36 +621,40 @@ export function TonePromptComposer({
         className="tone-input-focus tone-scrollbar tone-field-autosize max-h-[200px] min-h-[44px] w-full resize-none overflow-y-auto bg-transparent text-[16px] leading-relaxed text-[var(--tone-ink)] outline-none placeholder:text-[var(--tone-ink-faint)] sm:text-[length:var(--tone-text-base)]"
       />
 
-      <div className="mt-2 flex items-center justify-between gap-2 pt-1">
-        <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
-          {onAddAttachment && (
+      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 pt-1">
+        <div className="flex items-center gap-2">
+          {canAttach && (
             <ToneButton
               variant="ghost"
               size="icon-sm"
-              onClick={onAddAttachment}
+              className="tone-touch-target"
+              onClick={() => {
+                if (onAddAttachment) {
+                  onAddAttachment();
+                } else if (fileInputRef.current) {
+                  fileInputRef.current.click();
+                }
+              }}
               aria-label={isZh ? "添加附件" : "Add attachment"}
               title={isZh ? "添加附件" : "Add attachment"}
-              className="shrink-0"
             >
               <Paperclip size={14} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
             </ToneButton>
           )}
           {models && model && onModelChange && (
-            <div className="min-w-0 max-w-[180px] sm:max-w-[260px]">
-              <ToneModelSwitcher
-                size="sm"
-                side="top"
-                models={models}
-                value={model}
-                onValueChange={onModelChange}
-                params={modelParams}
-                onParamsChange={onModelParamsChange}
-                locale={locale}
-                ariaLabel={isZh ? "选择模型" : "Select model"}
-              />
-            </div>
+            <ToneModelSwitcher
+              size="sm"
+              side="top"
+              models={models}
+              value={model}
+              onValueChange={onModelChange}
+              params={modelParams}
+              onParamsChange={onModelParamsChange}
+              locale={locale}
+              ariaLabel={isZh ? "选择模型" : "Select model"}
+            />
           )}
-          {showContext && (
+          {showContext && clampedCtx !== null && (
             <span
               title={
                 contextLabel
@@ -601,10 +689,10 @@ export function TonePromptComposer({
         <ToneButton
           variant="primary"
           size="icon-sm"
+          className="tone-touch-target"
           onClick={streaming ? onStop : onSubmit}
           disabled={!canSend}
           aria-label={streaming ? (isZh ? "停止" : "Stop") : isZh ? "发送" : "Send"}
-          className="shrink-0"
         >
           <AnimatePresence mode="popLayout" initial={false}>
             {streaming ? (

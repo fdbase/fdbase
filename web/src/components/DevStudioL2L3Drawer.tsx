@@ -25,17 +25,20 @@ import { ToneEmptyState } from "@/components/ui/empty-state";
 import { ToneField } from "@/components/ui/field";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
+import { ToneScrollArea } from "@/components/ui/scroll-area";
 import { ToneSeparator } from "@/components/ui/separator";
 import { ToneSheet } from "@/components/ui/sheet";
 import { type ToneTabItem, ToneTabs } from "@/components/ui/tabs";
 import { ToneTextarea } from "@/components/ui/textarea";
 import { toneToast } from "@/components/ui/toaster";
+import { ToneToggle } from "@/components/ui/toggle";
 import {
   ToneToolbar,
   ToneToolbarButton,
   ToneToolbarLink,
   ToneToolbarSeparator,
 } from "@/components/ui/toolbar";
+import { ToneTransitionPanel } from "@/components/ui/transition-panel";
 import { useOpsT } from "@/lib/api-ops";
 import { apiWorkflowsStudio, type ProbeL3HealthResult } from "@/lib/api-workflows-studio";
 import { useI18n } from "@/lib/i18n";
@@ -895,536 +898,546 @@ button{margin-top:8px;padding:8px 14px;border:none;border-radius:8px;background:
         />
       </div>
 
-      {/* MODE 1: L2 Single Tabbed Code Editor & Sandboxed Preview */}
-      {mode === "l2" && (
-        <div className="space-y-4">
-          {l2Error && (
-            <ToneAlert
-              tone="destructive"
-              dismissible
-              onDismiss={() => setL2Error(null)}
-              action={
-                <ToneButton variant="ghost" size="xs" onClick={() => void handleBuildL2()}>
-                  {t("common.retry")}
-                </ToneButton>
-              }
-            >
-              {l2Error}
-            </ToneAlert>
-          )}
-
-          <div className="grid gap-3 sm:grid-cols-2">
-            <ToneField controlId="l2-build-version" label={t("devStudio.l2.version")}>
-              <ToneInput
-                id="l2-build-version"
-                size="sm"
-                value={l2Version}
-                onChange={(e) => setL2Version(e.target.value)}
-                onKeyDown={handleL2InputKeyDown}
-                placeholder="v1.0.1"
-                className="font-mono"
-              />
-            </ToneField>
-            <ToneField
-              controlId="l2-build-notes"
-              label={t("devStudio.l2.notes")}
-              optionalLabel={t("common.optional")}
-            >
-              <ToneInput
-                id="l2-build-notes"
-                size="sm"
-                value={l2Notes}
-                onChange={(e) => setL2Notes(e.target.value)}
-                onKeyDown={handleL2InputKeyDown}
-                placeholder={t("devStudio.l2.notesPlaceholder")}
-              />
-            </ToneField>
-          </div>
-
-          {/* L2 Quick Starter Templates */}
-          <div className="flex flex-wrap items-center gap-1.5 rounded-[var(--tone-radius-md)] border border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)] px-3 py-2 text-xs">
-            <span className="font-medium text-[var(--tone-ink-secondary)]">
-              {toneLocale === "zh" ? "快速起手模板：" : "Starter Templates:"}
-            </span>
-            <ToneButton variant="ghost" size="xs" onClick={() => applyL2Starter("dashboard")}>
-              {toneLocale === "zh" ? "数据看板" : "Dashboard"}
-            </ToneButton>
-            <ToneButton variant="ghost" size="xs" onClick={() => applyL2Starter("form")}>
-              {toneLocale === "zh" ? "表单收集器" : "Form Collector"}
-            </ToneButton>
-            <ToneButton variant="ghost" size="xs" onClick={() => applyL2Starter("widget")}>
-              {toneLocale === "zh" ? "AI 伴随微件" : "AI Widget"}
-            </ToneButton>
-          </div>
-
-          {/* Single Tabbed Code Editor */}
-          <div className="space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <ToneTabs
-                size="sm"
-                items={FILE_TAB_OPTIONS}
-                value={activeFile}
-                onChange={setActiveFile}
-                aria-label={t("devStudio.l2.htmlLabel")}
-                locale={toneLocale}
-              />
-              <ToneButton
-                variant="primary"
-                size="sm"
-                loading={buildingL2}
-                disabled={!entryHtml.trim()}
-                onClick={() => void handleBuildL2()}
+      <ToneTransitionPanel activeKey={mode} direction={mode === "l3" ? 1 : -1}>
+        {/* MODE 1: L2 Single Tabbed Code Editor & Sandboxed Preview */}
+        {mode === "l2" && (
+          <div className="space-y-4">
+            {l2Error && (
+              <ToneAlert
+                tone="destructive"
+                title={toneLocale === "zh" ? "L2 构建失败" : "L2 Build Failed"}
+                dismissible
+                onDismiss={() => setL2Error(null)}
+                action={
+                  <ToneButton variant="secondary" size="xs" onClick={() => void handleBuildL2()}>
+                    {t("common.retry")}
+                  </ToneButton>
+                }
               >
-                <Hammer
-                  className="h-3.5 w-3.5"
-                  strokeWidth={TONE_ICON_STROKE}
-                  absoluteStrokeWidth
+                {l2Error}
+              </ToneAlert>
+            )}
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <ToneField controlId="l2-build-version" label={t("devStudio.l2.version")}>
+                <ToneInput
+                  id="l2-build-version"
+                  size="sm"
+                  value={l2Version}
+                  onChange={(e) => setL2Version(e.target.value)}
+                  onKeyDown={handleL2InputKeyDown}
+                  placeholder="v1.0.1"
+                  className="font-mono"
                 />
-                {buildingL2 ? t("devStudio.l2.building") : t("devStudio.l2.buildBtn")}
+              </ToneField>
+              <ToneField
+                controlId="l2-build-notes"
+                label={t("devStudio.l2.notes")}
+                optionalLabel={t("common.optional")}
+              >
+                <ToneInput
+                  id="l2-build-notes"
+                  size="sm"
+                  value={l2Notes}
+                  onChange={(e) => setL2Notes(e.target.value)}
+                  onKeyDown={handleL2InputKeyDown}
+                  placeholder={t("devStudio.l2.notesPlaceholder")}
+                />
+              </ToneField>
+            </div>
+
+            {/* L2 Quick Starter Templates */}
+            <div className="flex flex-wrap items-center gap-1.5 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3 py-2 text-xs">
+              <span className="font-medium text-[var(--tone-ink-secondary)]">
+                {toneLocale === "zh" ? "快速起手模板：" : "Starter Templates:"}
+              </span>
+              <ToneButton variant="ghost" size="xs" onClick={() => applyL2Starter("dashboard")}>
+                {toneLocale === "zh" ? "数据看板" : "Dashboard"}
+              </ToneButton>
+              <ToneButton variant="ghost" size="xs" onClick={() => applyL2Starter("form")}>
+                {toneLocale === "zh" ? "表单收集器" : "Form Collector"}
+              </ToneButton>
+              <ToneButton variant="ghost" size="xs" onClick={() => applyL2Starter("widget")}>
+                {toneLocale === "zh" ? "AI 伴随微件" : "AI Widget"}
               </ToneButton>
             </div>
 
-            {/* Lightweight Code Header Bar (language, tabular line count, wrap toggle, copy) */}
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3 py-1.5">
-              <div className="flex items-center gap-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                <span className="font-mono font-medium text-[var(--tone-ink)]">
-                  {activeLangLabel}
-                </span>
-                <span aria-hidden="true">·</span>
-                <span className="font-sans tone-tabular">
-                  {t("devStudio.l2.linesCount", { count: activeLineCount })}
-                </span>
-              </div>
-              <div className="flex items-center gap-1.5">
+            {/* Single Tabbed Code Editor */}
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <ToneTabs
+                  size="sm"
+                  items={FILE_TAB_OPTIONS}
+                  value={activeFile}
+                  onChange={setActiveFile}
+                  aria-label={t("devStudio.l2.htmlLabel")}
+                  locale={toneLocale}
+                />
                 <ToneButton
-                  variant={codeWrap ? "secondary" : "ghost"}
-                  size="xs"
-                  aria-pressed={codeWrap}
-                  onClick={() => setCodeWrap((prev) => !prev)}
+                  variant="primary"
+                  size="sm"
+                  loading={buildingL2}
+                  disabled={!entryHtml.trim()}
+                  onClick={() => void handleBuildL2()}
                 >
-                  <WrapText
+                  <Hammer
                     className="h-3.5 w-3.5"
                     strokeWidth={TONE_ICON_STROKE}
                     absoluteStrokeWidth
                   />
-                  {t("devStudio.l2.wrapToggle")}
+                  {buildingL2 ? t("devStudio.l2.building") : t("devStudio.l2.buildBtn")}
                 </ToneButton>
-                <ToneCopyButton
-                  value={activeFileValue}
-                  label={t("settings.ops.copy")}
-                  copiedLabel={t("settings.ops.copied")}
-                  size="sm"
-                  locale={toneLocale}
-                />
               </div>
-            </div>
 
-            <ToneTextarea
-              id={`l2-editor-${activeFile}`}
-              rows={12}
-              wrap={codeWrap ? "soft" : "off"}
-              value={activeFileValue}
-              onChange={(e) => setActiveFileValue(e.target.value)}
-              className={toneCn(
-                "tone-scrollbar font-mono! leading-relaxed sm:text-[length:var(--tone-text-xs)]",
-                !codeWrap && "overflow-x-auto whitespace-pre",
-              )}
-              aria-label={activeFileLabel}
-            />
-
-            {l2Result && (
-              <ToneDescriptions
-                bordered={false}
-                columns={3}
-                items={[
-                  {
-                    id: "l2-ver",
-                    label: t("devStudio.l2.version"),
-                    value: (
-                      <ToneBadge tone="neutral" className="tone-tabular font-mono">
-                        {l2Result.version}
-                      </ToneBadge>
-                    ),
-                  },
-                  {
-                    id: "l2-builder",
-                    label: t("devStudio.l2.builderLabel"),
-                    value: (
-                      <span className="tone-tabular">
-                        {t("devStudio.l2.builderBadge", { builder: l2Result.builder })} ·{" "}
-                        {formatBytes(l2Result.size_bytes)}
-                      </span>
-                    ),
-                    mono: true,
-                  },
-                  ...(l2Result.sha256
-                    ? [
-                        {
-                          id: "l2-sha",
-                          label: "SHA-256",
-                          value: l2Result.sha256.slice(0, 12),
-                          mono: true,
-                        },
-                      ]
-                    : []),
-                ]}
-              />
-            )}
-          </div>
-
-          <ToneSeparator />
-
-          {/* Clean Sandboxed Live Preview Pane */}
-          <div className="space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
-                <Code2
-                  className="h-4 w-4 text-[var(--tone-ink-secondary)]"
-                  strokeWidth={TONE_ICON_STROKE}
-                  absoluteStrokeWidth
-                />
-                {t("devStudio.l2.previewTitle")}
-              </div>
-              {showPreviewFrame && sandboxBaseUrl && (
-                <ToneToolbar aria-label={t("devStudio.l2.previewTitle")} locale={toneLocale}>
-                  <ToneToolbarButton
-                    active={expandedPreview}
-                    onClick={() => setExpandedPreview((prev) => !prev)}
+              {/* Lightweight Code Header Bar (language, tabular line count, wrap toggle, copy) */}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3 py-1.5">
+                <div className="flex items-center gap-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                  <span className="font-mono font-medium text-[var(--tone-ink)]">
+                    {activeLangLabel}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-sans tone-tabular">
+                    {t("devStudio.l2.linesCount", { count: activeLineCount })}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <ToneToggle
+                    variant="outline"
+                    size="xs"
+                    pressed={codeWrap}
+                    onPressedChange={setCodeWrap}
                   >
-                    {expandedPreview ? (
-                      <Minimize2
-                        className="h-3.5 w-3.5"
-                        strokeWidth={TONE_ICON_STROKE}
-                        absoluteStrokeWidth
-                      />
-                    ) : (
-                      <Maximize2
-                        className="h-3.5 w-3.5"
-                        strokeWidth={TONE_ICON_STROKE}
-                        absoluteStrokeWidth
-                      />
-                    )}
-                    {expandedPreview
-                      ? tOps("ops.devStudio.l2.compactPreview")
-                      : tOps("ops.devStudio.l2.expandPreview")}
-                  </ToneToolbarButton>
-                  <ToneToolbarButton onClick={() => setPreviewTick((tick) => tick + 1)}>
-                    <RefreshCw
+                    <WrapText
                       className="h-3.5 w-3.5"
                       strokeWidth={TONE_ICON_STROKE}
                       absoluteStrokeWidth
                     />
-                    {t("devStudio.l2.reloadPreview")}
-                  </ToneToolbarButton>
-                  <ToneToolbarSeparator />
-                  <ToneToolbarLink href={sandboxBaseUrl} target="_blank" rel="noreferrer">
-                    {t("devStudio.l2.openNewTab")}
-                    <ExternalLink
-                      className="h-3.5 w-3.5"
-                      strokeWidth={TONE_ICON_STROKE}
-                      absoluteStrokeWidth
-                    />
-                  </ToneToolbarLink>
-                </ToneToolbar>
+                    {t("devStudio.l2.wrapToggle")}
+                  </ToneToggle>
+                  <ToneCopyButton
+                    value={activeFileValue}
+                    label={t("settings.ops.copy")}
+                    copiedLabel={t("settings.ops.copied")}
+                    size="sm"
+                    locale={toneLocale}
+                  />
+                </div>
+              </div>
+
+              <ToneTextarea
+                id={`l2-editor-${activeFile}`}
+                rows={12}
+                wrap={codeWrap ? "soft" : "off"}
+                value={activeFileValue}
+                onChange={(e) => setActiveFileValue(e.target.value)}
+                className={toneCn(
+                  "tone-scrollbar font-mono! leading-relaxed sm:text-[length:var(--tone-text-xs)]",
+                  !codeWrap && "overflow-x-auto whitespace-pre",
+                )}
+                aria-label={activeFileLabel}
+              />
+
+              {l2Result && (
+                <ToneDescriptions
+                  bordered={false}
+                  columns={3}
+                  items={[
+                    {
+                      id: "l2-ver",
+                      label: t("devStudio.l2.version"),
+                      value: (
+                        <ToneBadge tone="neutral" className="tone-tabular font-mono">
+                          {l2Result.version}
+                        </ToneBadge>
+                      ),
+                    },
+                    {
+                      id: "l2-builder",
+                      label: t("devStudio.l2.builderLabel"),
+                      value: (
+                        <span className="tone-tabular">
+                          {t("devStudio.l2.builderBadge", { builder: l2Result.builder })} ·{" "}
+                          {formatBytes(l2Result.size_bytes)}
+                        </span>
+                      ),
+                      mono: true,
+                    },
+                    ...(l2Result.sha256
+                      ? [
+                          {
+                            id: "l2-sha",
+                            label: "SHA-256",
+                            value: l2Result.sha256.slice(0, 12),
+                            mono: true,
+                          },
+                        ]
+                      : []),
+                  ]}
+                />
               )}
             </div>
 
-            {showPreviewFrame ? (
-              <div className="overflow-hidden rounded-[var(--tone-radius-md)] border border-[var(--tone-border)]">
-                <iframe
-                  key={`${app.slug}-${previewTick}`}
-                  title={`${app.name} L2 Sandbox Preview`}
-                  src={sandboxPreviewUrl}
-                  sandbox="allow-scripts allow-forms"
-                  className={toneCn(
-                    "w-full border-0 bg-[var(--tone-bg-surface)]",
-                    expandedPreview ? "h-[520px]" : "h-[320px]",
-                  )}
-                />
-              </div>
-            ) : (
-              <div className="rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] py-6">
-                <ToneEmptyState
-                  compact
-                  illustration="empty"
-                  title={tOps("ops.devStudio.l2.unbuiltTitle")}
-                  description={tOps("ops.devStudio.l2.unbuiltDesc")}
-                  action={
-                    <ToneButton
-                      variant="primary"
-                      size="sm"
-                      loading={buildingL2}
-                      disabled={!entryHtml.trim()}
-                      onClick={() => void handleBuildL2()}
-                    >
-                      <Hammer
-                        className="h-3.5 w-3.5"
-                        strokeWidth={TONE_ICON_STROKE}
-                        absoluteStrokeWidth
-                      />
-                      {buildingL2
-                        ? t("devStudio.l2.building")
-                        : tOps("ops.devStudio.l2.buildNowBtn")}
-                    </ToneButton>
-                  }
-                />
-              </div>
-            )}
-          </div>
-        </div>
-      )}
+            <ToneSeparator />
 
-      {/* MODE 2: L3 Blue/Green Deployment & Live Logs */}
-      {mode === "l3" && (
-        <div className="space-y-4">
-          {l3Error && (
-            <ToneAlert
-              tone="destructive"
-              dismissible
-              onDismiss={() => setL3Error(null)}
-              action={
-                <ToneButton variant="ghost" size="xs" onClick={() => void handleDeployL3()}>
-                  {t("common.retry")}
-                </ToneButton>
-              }
-            >
-              {l3Error}
-            </ToneAlert>
-          )}
-
-          <div className="grid gap-3 sm:grid-cols-3">
-            <ToneField controlId="l3-version" label={t("devStudio.l3.version")} required>
-              <ToneInput
-                id="l3-version"
-                size="sm"
-                value={l3Version}
-                onChange={(e) => setL3Version(e.target.value)}
-                onKeyDown={handleL3InputKeyDown}
-                placeholder="v1.1.0"
-                className="font-mono"
-              />
-            </ToneField>
-            <ToneField controlId="l3-image" label={t("devStudio.l3.image")}>
-              <ToneInput
-                id="l3-image"
-                size="sm"
-                value={l3Image}
-                onChange={(e) => setL3Image(e.target.value)}
-                onKeyDown={handleL3InputKeyDown}
-                placeholder={t("devStudio.l3.imagePlaceholder")}
-                className="font-mono"
-              />
-            </ToneField>
-            <ToneField controlId="l3-health" label={t("devStudio.l3.healthPath")}>
-              <ToneInput
-                id="l3-health"
-                size="sm"
-                value={l3HealthPath}
-                onChange={(e) => setL3HealthPath(e.target.value)}
-                onKeyDown={handleL3InputKeyDown}
-                placeholder="/healthz"
-                className="font-mono"
-              />
-            </ToneField>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <ToneButton
-                variant="primary"
-                size="sm"
-                loading={deployingL3}
-                disabled={!l3Version.trim()}
-                onClick={() => void handleDeployL3()}
-              >
-                <Rocket
-                  className="h-3.5 w-3.5"
-                  strokeWidth={TONE_ICON_STROKE}
-                  absoluteStrokeWidth
-                />
-                {deployingL3 ? t("devStudio.l3.deploying") : t("devStudio.l3.deployBtn")}
-              </ToneButton>
-              <ToneButton
-                variant="secondary"
-                size="sm"
-                loading={probingL3}
-                onClick={() => void handleProbeL3()}
-              >
-                <Activity
-                  className="h-3.5 w-3.5"
-                  strokeWidth={TONE_ICON_STROKE}
-                  absoluteStrokeWidth
-                />
-                {toneLocale === "zh" ? "无损探活 (Probe)" : "Probe Health"}
-              </ToneButton>
-            </div>
-
-            {l3ProbeResult && (
-              <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                <ToneBadge tone={l3ProbeResult.healthy ? "success" : "destructive"}>
-                  {l3ProbeResult.healthy
-                    ? `HTTP ${l3ProbeResult.status_code} · ${l3ProbeResult.latency_ms}ms`
-                    : l3ProbeResult.error || `HTTP ${l3ProbeResult.status_code}`}
-                </ToneBadge>
-              </div>
-            )}
-
-            {l3Result && (
-              <div className="flex flex-wrap items-center gap-2">
-                <ToneBadge
-                  tone={l3Result.slot === "green" ? "success" : "info"}
-                  className="tone-tabular font-mono"
-                >
-                  {l3Result.slot === "green"
-                    ? t("devStudio.l3.slotGreen")
-                    : t("devStudio.l3.slotBlue")}{" "}
-                  · {l3Result.active_version || l3Result.version}
-                </ToneBadge>
-                <ToneBadge
-                  tone={
-                    l3Result.healthy === false || l3Result.status === "failed"
-                      ? "destructive"
-                      : "success"
-                  }
-                >
-                  <ShieldCheck
-                    className="mr-1 inline h-3.5 w-3.5"
+            {/* Clean Sandboxed Live Preview Pane */}
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
+                  <Code2
+                    className="h-4 w-4 text-[var(--tone-ink-secondary)]"
                     strokeWidth={TONE_ICON_STROKE}
                     absoluteStrokeWidth
                   />
-                  {l3Result.healthy === false || l3Result.status === "failed"
-                    ? t("devStudio.l3.healthFail")
-                    : t("devStudio.l3.healthPass")}
-                </ToneBadge>
-                <span className="inline-flex items-center gap-1 font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                  {t("devStudio.l2.previewTitle")}
+                </div>
+                {showPreviewFrame && sandboxBaseUrl && (
+                  <ToneToolbar aria-label={t("devStudio.l2.previewTitle")} locale={toneLocale}>
+                    <ToneToolbarButton
+                      active={expandedPreview}
+                      onClick={() => setExpandedPreview((prev) => !prev)}
+                    >
+                      {expandedPreview ? (
+                        <Minimize2
+                          className="h-3.5 w-3.5"
+                          strokeWidth={TONE_ICON_STROKE}
+                          absoluteStrokeWidth
+                        />
+                      ) : (
+                        <Maximize2
+                          className="h-3.5 w-3.5"
+                          strokeWidth={TONE_ICON_STROKE}
+                          absoluteStrokeWidth
+                        />
+                      )}
+                      {expandedPreview
+                        ? tOps("ops.devStudio.l2.compactPreview")
+                        : tOps("ops.devStudio.l2.expandPreview")}
+                    </ToneToolbarButton>
+                    <ToneToolbarButton onClick={() => setPreviewTick((tick) => tick + 1)}>
+                      <RefreshCw
+                        className="h-3.5 w-3.5"
+                        strokeWidth={TONE_ICON_STROKE}
+                        absoluteStrokeWidth
+                      />
+                      {t("devStudio.l2.reloadPreview")}
+                    </ToneToolbarButton>
+                    <ToneToolbarSeparator />
+                    <ToneToolbarLink href={sandboxBaseUrl} target="_blank" rel="noreferrer">
+                      {t("devStudio.l2.openNewTab")}
+                      <ExternalLink
+                        className="h-3.5 w-3.5"
+                        strokeWidth={TONE_ICON_STROKE}
+                        absoluteStrokeWidth
+                      />
+                    </ToneToolbarLink>
+                  </ToneToolbar>
+                )}
+              </div>
+
+              {showPreviewFrame ? (
+                <div className="overflow-hidden rounded-[var(--tone-radius-md)] border border-[var(--tone-border)]">
+                  <iframe
+                    key={`${app.slug}-${previewTick}`}
+                    title={`${app.name} L2 Sandbox Preview`}
+                    src={sandboxPreviewUrl}
+                    sandbox="allow-scripts allow-forms"
+                    className={toneCn(
+                      "w-full border-0 bg-[var(--tone-bg-surface)]",
+                      expandedPreview ? "h-[520px]" : "h-[320px]",
+                    )}
+                  />
+                </div>
+              ) : (
+                <div className="rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] py-6">
+                  <ToneEmptyState
+                    compact
+                    illustration="empty"
+                    title={tOps("ops.devStudio.l2.unbuiltTitle")}
+                    description={tOps("ops.devStudio.l2.unbuiltDesc")}
+                    action={
+                      <ToneButton
+                        variant="primary"
+                        size="sm"
+                        loading={buildingL2}
+                        disabled={!entryHtml.trim()}
+                        onClick={() => void handleBuildL2()}
+                      >
+                        <Hammer
+                          className="h-3.5 w-3.5"
+                          strokeWidth={TONE_ICON_STROKE}
+                          absoluteStrokeWidth
+                        />
+                        {buildingL2
+                          ? t("devStudio.l2.building")
+                          : tOps("ops.devStudio.l2.buildNowBtn")}
+                      </ToneButton>
+                    }
+                  />
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* MODE 2: L3 Blue/Green Deployment & Live Logs */}
+        {mode === "l3" && (
+          <div className="space-y-4">
+            {l3Error && (
+              <ToneAlert
+                tone="destructive"
+                title={toneLocale === "zh" ? "L3 部署或探活失败" : "L3 Deploy or Probe Failed"}
+                dismissible
+                onDismiss={() => setL3Error(null)}
+                action={
+                  <ToneButton variant="secondary" size="xs" onClick={() => void handleDeployL3()}>
+                    {t("common.retry")}
+                  </ToneButton>
+                }
+              >
+                {l3Error}
+              </ToneAlert>
+            )}
+
+            <div className="grid gap-3 sm:grid-cols-3">
+              <ToneField controlId="l3-version" label={t("devStudio.l3.version")} required>
+                <ToneInput
+                  id="l3-version"
+                  size="sm"
+                  value={l3Version}
+                  onChange={(e) => setL3Version(e.target.value)}
+                  onKeyDown={handleL3InputKeyDown}
+                  placeholder="v1.1.0"
+                  className="font-mono"
+                />
+              </ToneField>
+              <ToneField controlId="l3-image" label={t("devStudio.l3.image")}>
+                <ToneInput
+                  id="l3-image"
+                  size="sm"
+                  value={l3Image}
+                  onChange={(e) => setL3Image(e.target.value)}
+                  onKeyDown={handleL3InputKeyDown}
+                  placeholder={t("devStudio.l3.imagePlaceholder")}
+                  className="font-mono"
+                />
+              </ToneField>
+              <ToneField controlId="l3-health" label={t("devStudio.l3.healthPath")}>
+                <ToneInput
+                  id="l3-health"
+                  size="sm"
+                  value={l3HealthPath}
+                  onChange={(e) => setL3HealthPath(e.target.value)}
+                  onKeyDown={handleL3InputKeyDown}
+                  placeholder="/healthz"
+                  className="font-mono"
+                />
+              </ToneField>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <ToneButton
+                  variant="primary"
+                  size="sm"
+                  loading={deployingL3}
+                  disabled={!l3Version.trim()}
+                  onClick={() => void handleDeployL3()}
+                >
+                  <Rocket
+                    className="h-3.5 w-3.5"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                  {deployingL3 ? t("devStudio.l3.deploying") : t("devStudio.l3.deployBtn")}
+                </ToneButton>
+                <ToneButton
+                  variant="secondary"
+                  size="sm"
+                  loading={probingL3}
+                  onClick={() => void handleProbeL3()}
+                >
                   <Activity
                     className="h-3.5 w-3.5"
                     strokeWidth={TONE_ICON_STROKE}
                     absoluteStrokeWidth
                   />
-                  {l3Result.health_status || l3Result.status}
-                </span>
-              </div>
-            )}
-          </div>
-
-          <ToneSeparator />
-
-          {/* Live Rolling Log Terminal */}
-          <div className="space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
-                <Terminal
-                  className="h-4 w-4 text-[var(--tone-ink-secondary)]"
-                  strokeWidth={TONE_ICON_STROKE}
-                  absoluteStrokeWidth
-                />
-                {t("devStudio.l3.logsTitle")}
-                <ToneBadge tone={effectiveStreamConnected ? "success" : "neutral"}>
-                  <Radio
-                    className="mr-1 inline h-3 w-3"
-                    strokeWidth={TONE_ICON_STROKE}
-                    absoluteStrokeWidth
-                  />
-                  {effectiveStreamConnected
-                    ? t("devStudio.l3.streamLive")
-                    : t("devStudio.l3.streamSnapshot")}
-                </ToneBadge>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <ToneButton
-                  variant="ghost"
-                  size="xs"
-                  onClick={() => setStreamEnabled((prev) => !prev)}
-                >
-                  {t("devStudio.l3.toggleStream")}
-                </ToneButton>
-                <ToneButton
-                  variant="secondary"
-                  size="xs"
-                  loading={loadingLogs}
-                  onClick={triggerLogReload}
-                >
-                  <RefreshCw
-                    className="h-3.5 w-3.5"
-                    strokeWidth={TONE_ICON_STROKE}
-                    absoluteStrokeWidth
-                  />
-                  {t("devStudio.l3.refreshLogs")}
+                  {toneLocale === "zh" ? "无损探活 (Probe)" : "Probe Health"}
                 </ToneButton>
               </div>
-            </div>
 
-            {streamDisconnected && shouldStream && (
-              <ToneAlert
-                tone="warning"
-                action={
-                  <ToneButton
-                    variant="secondary"
-                    size="xs"
-                    onClick={() => {
-                      setStreamDisconnected(false);
-                      setStreamReconnectTick((tick) => tick + 1);
-                    }}
-                  >
-                    {t("devStudio.l3.reconnectStream")}
-                  </ToneButton>
-                }
-              >
-                {t("devStudio.l3.streamDisconnected")}
-              </ToneAlert>
-            )}
-
-            {logError && (
-              <ToneAlert
-                tone="destructive"
-                dismissible
-                onDismiss={() => setLogError(null)}
-                action={
-                  <ToneButton variant="ghost" size="xs" onClick={triggerLogReload}>
-                    {t("common.retry")}
-                  </ToneButton>
-                }
-              >
-                {logError}
-              </ToneAlert>
-            )}
-
-            <div className="tone-scrollbar max-h-[320px] min-h-[180px] overflow-y-auto rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3 font-mono text-[length:var(--tone-text-xs)]">
-              {logs.length === 0 ? (
-                <div className="py-8 text-center text-[var(--tone-ink-muted)]">
-                  {t("devStudio.l3.logsEmpty")}
+              {l3ProbeResult && (
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  <ToneBadge tone={l3ProbeResult.healthy ? "success" : "destructive"}>
+                    {l3ProbeResult.healthy
+                      ? `HTTP ${l3ProbeResult.status_code} · ${l3ProbeResult.latency_ms}ms`
+                      : l3ProbeResult.error || `HTTP ${l3ProbeResult.status_code}`}
+                  </ToneBadge>
                 </div>
-              ) : (
-                <div className="space-y-1.5">
-                  {logs.map((entry, idx) => (
-                    <div
-                      key={`${entry.seq}-${idx}`}
-                      className="flex items-start gap-2 leading-relaxed"
-                    >
-                      <span className="shrink-0 text-[var(--tone-ink-muted)] tone-tabular">
-                        {entry.timestamp ? entry.timestamp.slice(11, 19) : `#${entry.seq}`}
-                      </span>
-                      <ToneBadge tone={logLevelTone(entry.level)} className="shrink-0 font-mono">
-                        {entry.level}
-                      </ToneBadge>
-                      {entry.stage && (
-                        <span className="shrink-0 text-[var(--tone-ink-secondary)]">
-                          [{entry.stage}]
-                        </span>
-                      )}
-                      <span className="min-w-0 break-words text-[var(--tone-ink)]">
-                        {entry.message}
-                      </span>
-                    </div>
-                  ))}
-                  <div ref={logEndRef} />
+              )}
+
+              {l3Result && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <ToneBadge
+                    tone={l3Result.slot === "green" ? "success" : "info"}
+                    className="tone-tabular font-mono"
+                  >
+                    {l3Result.slot === "green"
+                      ? t("devStudio.l3.slotGreen")
+                      : t("devStudio.l3.slotBlue")}{" "}
+                    · {l3Result.active_version || l3Result.version}
+                  </ToneBadge>
+                  <ToneBadge
+                    tone={
+                      l3Result.healthy === false || l3Result.status === "failed"
+                        ? "destructive"
+                        : "success"
+                    }
+                  >
+                    <ShieldCheck
+                      className="mr-1 inline h-3.5 w-3.5"
+                      strokeWidth={TONE_ICON_STROKE}
+                      absoluteStrokeWidth
+                    />
+                    {l3Result.healthy === false || l3Result.status === "failed"
+                      ? t("devStudio.l3.healthFail")
+                      : t("devStudio.l3.healthPass")}
+                  </ToneBadge>
+                  <span className="inline-flex items-center gap-1 font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                    <Activity
+                      className="h-3.5 w-3.5"
+                      strokeWidth={TONE_ICON_STROKE}
+                      absoluteStrokeWidth
+                    />
+                    {l3Result.health_status || l3Result.status}
+                  </span>
                 </div>
               )}
             </div>
+
+            <ToneSeparator />
+
+            {/* Live Rolling Log Terminal */}
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
+                  <Terminal
+                    className="h-4 w-4 text-[var(--tone-ink-secondary)]"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                  {t("devStudio.l3.logsTitle")}
+                  <ToneBadge tone={effectiveStreamConnected ? "success" : "neutral"}>
+                    <Radio
+                      className="mr-1 inline h-3 w-3"
+                      strokeWidth={TONE_ICON_STROKE}
+                      absoluteStrokeWidth
+                    />
+                    {effectiveStreamConnected
+                      ? t("devStudio.l3.streamLive")
+                      : t("devStudio.l3.streamSnapshot")}
+                  </ToneBadge>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <ToneButton
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => setStreamEnabled((prev) => !prev)}
+                  >
+                    {t("devStudio.l3.toggleStream")}
+                  </ToneButton>
+                  <ToneButton
+                    variant="secondary"
+                    size="xs"
+                    loading={loadingLogs}
+                    onClick={triggerLogReload}
+                  >
+                    <RefreshCw
+                      className="h-3.5 w-3.5"
+                      strokeWidth={TONE_ICON_STROKE}
+                      absoluteStrokeWidth
+                    />
+                    {t("devStudio.l3.refreshLogs")}
+                  </ToneButton>
+                </div>
+              </div>
+
+              {streamDisconnected && shouldStream && (
+                <ToneAlert
+                  tone="warning"
+                  title={toneLocale === "zh" ? "实时日志流已断开" : "Log Stream Disconnected"}
+                  action={
+                    <ToneButton
+                      variant="secondary"
+                      size="xs"
+                      onClick={() => {
+                        setStreamDisconnected(false);
+                        setStreamReconnectTick((tick) => tick + 1);
+                      }}
+                    >
+                      {t("devStudio.l3.reconnectStream")}
+                    </ToneButton>
+                  }
+                >
+                  {t("devStudio.l3.streamDisconnected")}
+                </ToneAlert>
+              )}
+
+              {logError && (
+                <ToneAlert
+                  tone="destructive"
+                  title={toneLocale === "zh" ? "加载部署日志失败" : "Failed to Load Deploy Logs"}
+                  dismissible
+                  onDismiss={() => setLogError(null)}
+                  action={
+                    <ToneButton variant="secondary" size="xs" onClick={triggerLogReload}>
+                      {t("common.retry")}
+                    </ToneButton>
+                  }
+                >
+                  {logError}
+                </ToneAlert>
+              )}
+
+              <ToneScrollArea
+                maxHeight={320}
+                className="min-h-[180px] rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)]"
+                viewportClassName="p-3 font-mono text-[length:var(--tone-text-xs)]"
+              >
+                {logs.length === 0 ? (
+                  <div className="py-8 text-center text-[var(--tone-ink-muted)]">
+                    {t("devStudio.l3.logsEmpty")}
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    {logs.map((entry, idx) => (
+                      <div
+                        key={`${entry.seq}-${idx}`}
+                        className="flex items-start gap-2 leading-relaxed"
+                      >
+                        <span className="shrink-0 text-[var(--tone-ink-muted)] tone-tabular">
+                          {entry.timestamp ? entry.timestamp.slice(11, 19) : `#${entry.seq}`}
+                        </span>
+                        <ToneBadge tone={logLevelTone(entry.level)} className="shrink-0 font-mono">
+                          {entry.level}
+                        </ToneBadge>
+                        {entry.stage && (
+                          <span className="shrink-0 text-[var(--tone-ink-secondary)]">
+                            [{entry.stage}]
+                          </span>
+                        )}
+                        <span className="min-w-0 break-words text-[var(--tone-ink)]">
+                          {entry.message}
+                        </span>
+                      </div>
+                    ))}
+                    <div ref={logEndRef} />
+                  </div>
+                )}
+              </ToneScrollArea>
+            </div>
           </div>
-        </div>
-      )}
+        )}
+      </ToneTransitionPanel>
     </div>
   );
 }

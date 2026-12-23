@@ -933,14 +933,15 @@ export function QuickAddFieldPopover({
       showClose
       className="w-72"
       trigger={
-        <button
-          type="button"
+        <ToneButton
+          variant="ghost"
+          size="icon-sm"
           aria-label={td("tables.ext.quickAddCol")}
           title={td("tables.ext.quickAddCol")}
-          className="tone-focus flex h-full w-full cursor-pointer items-center justify-center text-[var(--tone-ink-muted)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
+          className="h-full w-full rounded-none text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
         >
           <Plus className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-        </button>
+        </ToneButton>
       }
     >
       <div className="space-y-3">

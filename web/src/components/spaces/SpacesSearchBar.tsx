@@ -6,6 +6,7 @@ import { ToneSourcesBar, type ToneCitationSource } from "@/components/tone/sourc
 import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
+import { ToneCard } from "@/components/ui/card";
 import { ToneEmptyState } from "@/components/ui/empty-state";
 import { FileTypeIcon } from "@/components/ui/file-type-icon";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
@@ -183,6 +184,7 @@ export function SpacesSearchBar({
       {error && (
         <ToneAlert
           tone="destructive"
+          title={t("vault.searchFailed")}
           dismissible
           onDismiss={() => setError(null)}
           action={
@@ -213,7 +215,7 @@ export function SpacesSearchBar({
             />
           )}
 
-          <div className="space-y-3 rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] p-4">
+          <ToneCard radius="lg" className="space-y-3 p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="tone-tabular text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
                 {t("vault.searchResultsTitle", {
@@ -347,7 +349,7 @@ export function SpacesSearchBar({
                 })}
               </div>
             )}
-          </div>
+          </ToneCard>
         </div>
       )}
     </div>

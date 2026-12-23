@@ -17,6 +17,7 @@ import { useMemo, useRef, useState } from "react";
 
 import { ToneAlert } from "@/components/ui/alert";
 import { ToneButton } from "@/components/ui/button";
+import { ToneCard } from "@/components/ui/card";
 import { ToneDropdownMenu, type ToneDropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { ToneEmptyState } from "@/components/ui/empty-state";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
@@ -362,7 +363,11 @@ export function TablesKanban({
       </div>
 
       {isTruncated && (
-        <ToneAlert tone="info">
+        <ToneAlert
+          tone="info"
+          locale={toneLocale}
+          title={toneLocale === "zh" ? "看板已截断显示" : "Board view truncated"}
+        >
           <span className="tone-tabular">
             {td("tables.ext.kanbanTruncatedNotice", { shown: maxLimit, total: totalRecords })}
           </span>
@@ -690,8 +695,9 @@ export function TablesKanban({
                       ];
 
                       return (
-                        <div
+                        <ToneCard
                           key={rec.id}
+                          radius="md"
                           data-kanban-card={rec.id}
                           tabIndex={0}
                           role="article"
@@ -742,16 +748,17 @@ export function TablesKanban({
                             }
                           }}
                           className={toneCn(
-                            "tone-focus rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] p-3 transition-opacity duration-[var(--tone-dur-instant)] ease-[var(--tone-ease-out)] hover:border-[var(--tone-border-hover)]",
+                            "tone-focus p-3 transition-opacity duration-[var(--tone-dur-instant)] ease-[var(--tone-ease-out)] hover:border-[var(--tone-border-hover)]",
                             !rec.locked && "cursor-grab active:cursor-grabbing",
                             isDragging && "opacity-40",
                           )}
                         >
                           <div className="flex items-start justify-between gap-2">
-                            <button
-                              type="button"
+                            <ToneButton
+                              variant="ghost"
+                              size="xs"
                               onClick={() => onOpenRecordDetail(rec)}
-                              className="tone-focus flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left"
+                              className="h-auto min-w-0 flex-1 justify-start gap-1.5 px-0 py-0 text-left hover:bg-transparent"
                             >
                               {rec.locked ? (
                                 <Lock
@@ -771,7 +778,7 @@ export function TablesKanban({
                               <span className="truncate text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)] hover:underline">
                                 {cardTitle}
                               </span>
-                            </button>
+                            </ToneButton>
                             <div className="flex shrink-0 items-center gap-1">
                               <span className="tone-tabular font-sans text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
                                 #{rec.auto_number}
@@ -833,7 +840,7 @@ export function TablesKanban({
                               })}
                             </dl>
                           )}
-                        </div>
+                        </ToneCard>
                       );
                     })
                   )}

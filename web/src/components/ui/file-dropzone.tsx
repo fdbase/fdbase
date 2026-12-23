@@ -6,7 +6,7 @@ import { motion } from "motion/react";
 import * as React from "react";
 import { useDropzone } from "react-dropzone";
 import { toneCn } from "@/lib/tone-cn";
-import type { ToneLocale } from "@/lib/tone-format";
+import { isToneZhLocale, type ToneLocale } from "@/lib/tone-format";
 import {
   TONE_ICON_STROKE,
   ToneFileIcon,
@@ -56,6 +56,24 @@ function fileMatchesAccept(file: File, accept?: string): boolean {
     if (rule.endsWith("/*")) return lowerType.startsWith(rule.slice(0, -1));
     return lowerType === rule;
   });
+}
+
+function formatAcceptLabel(accept: string, isZh: boolean): string {
+  return accept
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((rule) => {
+      const lower = rule.toLowerCase();
+      if (lower === "image/*") return isZh ? "图片" : "Images";
+      if (lower === "video/*") return isZh ? "视频" : "Videos";
+      if (lower === "audio/*") return isZh ? "音频" : "Audio";
+      if (lower === "application/pdf") return "PDF";
+      if (lower.startsWith(".")) return lower.slice(1).toUpperCase();
+      if (lower.includes("/")) return lower.split("/")[1]?.toUpperCase() || rule.toUpperCase();
+      return rule.toUpperCase();
+    })
+    .join(" / ");
 }
 
 function formatMaxBytes(bytes: number): string {
@@ -124,7 +142,7 @@ export const ToneFileDropzone = React.forwardRef<HTMLDivElement, ToneFileDropzon
     ref,
   ) {
     const locale = useToneLocale(localeProp);
-    const isZh = locale === "zh";
+    const isZh = isToneZhLocale(locale);
     const motionMode = useToneMotionMode();
     const reduced = motionMode !== "normal";
     const dragSpringTx = resolveToneTransition(TONE_SPRING_SNAPPY, motionMode);
@@ -132,7 +150,9 @@ export const ToneFileDropzone = React.forwardRef<HTMLDivElement, ToneFileDropzon
     const resolvedName = name ?? fieldCtx?.name;
     const formError = useToneFormError(resolvedName);
     const effectiveDisabled = Boolean(disabledProp ?? fieldCtx?.disabled);
+    const autoId = React.useId();
     const effectiveId = idProp ?? fieldCtx?.controlId;
+    const errorId = `${effectiveId ?? autoId}-err`;
     const [rejectMessage, setRejectMessage] = React.useState<string | null>(null);
 
     const inheritedError = fieldCtx ? null : formError;
@@ -250,7 +270,7 @@ export const ToneFileDropzone = React.forwardRef<HTMLDivElement, ToneFileDropzon
       hint ??
       (() => {
         const parts: string[] = [];
-        if (accept) parts.push(accept.replace(/\./g, "").toUpperCase());
+        if (accept) parts.push(formatAcceptLabel(accept, isZh));
         if (maxSizeBytes !== undefined) {
           parts.push(
             isZh ? `最大 ${formatMaxBytes(maxSizeBytes)}` : `max ${formatMaxBytes(maxSizeBytes)}`,
@@ -274,7 +294,9 @@ export const ToneFileDropzone = React.forwardRef<HTMLDivElement, ToneFileDropzon
           aria-invalid={hasError || undefined}
           aria-labelledby={ariaLabelledbyProp ?? fieldCtx?.labelId}
           aria-describedby={
-            [ariaDescribedbyProp, fieldCtx?.describedBy].filter(Boolean).join(" ") || undefined
+            [ariaDescribedbyProp, fieldCtx?.describedBy, displayedError ? errorId : undefined]
+              .filter(Boolean)
+              .join(" ") || undefined
           }
           data-dragging={dragging ? "true" : "false"}
           animate={reduced ? undefined : { scale: dragging ? 1.01 : 1 }}
@@ -282,7 +304,9 @@ export const ToneFileDropzone = React.forwardRef<HTMLDivElement, ToneFileDropzon
           className={toneCn(
             "tone-dropzone tone-focus flex flex-col items-center justify-center gap-1.5 px-4 py-5 text-center",
             hasError && "border-[var(--tone-danger)]",
-            effectiveDisabled ? "cursor-not-allowed opacity-50" : "cursor-pointer",
+            effectiveDisabled
+              ? "cursor-not-allowed opacity-[var(--tone-opacity-disabled,0.45)]"
+              : "cursor-pointer",
           )}
         >
           <span className="flex h-9 w-9 items-center justify-center rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] text-[var(--tone-ink)]">
@@ -304,6 +328,7 @@ export const ToneFileDropzone = React.forwardRef<HTMLDivElement, ToneFileDropzon
 
         <ToneCollapse open={Boolean(displayedError)} unmountOnExit>
           <p
+            id={errorId}
             role="alert"
             className="flex items-center gap-1.5 text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-danger-ink)]"
           >
@@ -389,9 +414,10 @@ export const ToneFileDropzone = React.forwardRef<HTMLDivElement, ToneFileDropzon
                   {status === "error" && onRetryFile && (
                     <button
                       type="button"
+                      disabled={effectiveDisabled}
                       aria-label={isZh ? `重试 ${file.name}` : `Retry ${file.name}`}
                       onClick={() => onRetryFile(file.id)}
-                      className="tone-pressable tone-focus tone-touch-target cursor-pointer rounded-[var(--tone-radius-sm)] p-1 text-[var(--tone-ink-muted)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
+                      className="tone-pressable tone-focus inline-flex cursor-pointer items-center justify-center rounded-[var(--tone-radius-sm)] p-1 text-[var(--tone-ink-muted)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)] disabled:cursor-not-allowed disabled:opacity-[var(--tone-opacity-disabled,0.45)] [@media(hover:none),(pointer:coarse)]:p-2.5"
                     >
                       <RotateCcw size={13} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
                     </button>
@@ -401,7 +427,7 @@ export const ToneFileDropzone = React.forwardRef<HTMLDivElement, ToneFileDropzon
                     disabled={effectiveDisabled}
                     aria-label={isZh ? `移除 ${file.name}` : `Remove ${file.name}`}
                     onClick={() => onRemoveFile(file.id)}
-                    className="tone-pressable tone-focus tone-touch-target cursor-pointer rounded-[var(--tone-radius-sm)] p-1 text-[var(--tone-ink-muted)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)] disabled:cursor-not-allowed disabled:opacity-45"
+                    className="tone-pressable tone-focus inline-flex cursor-pointer items-center justify-center rounded-[var(--tone-radius-sm)] p-1 text-[var(--tone-ink-muted)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)] disabled:cursor-not-allowed disabled:opacity-[var(--tone-opacity-disabled,0.45)] [@media(hover:none),(pointer:coarse)]:p-2.5"
                   >
                     <ToneIconTrash size={13} />
                   </button>

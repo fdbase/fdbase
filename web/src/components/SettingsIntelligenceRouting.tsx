@@ -26,6 +26,7 @@ import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCallout } from "@/components/ui/callout";
+import { ToneCard } from "@/components/ui/card";
 import { ToneCollapsible } from "@/components/ui/collapsible";
 import { ToneConfirmDialog } from "@/components/ui/confirm-dialog";
 import { ToneDialog, ToneDialogAction } from "@/components/ui/dialog";
@@ -238,10 +239,7 @@ function RoutingSlotMasterList({
   };
 
   return (
-    <div
-      data-routing-master-list=""
-      className="flex flex-col rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)]"
-    >
+    <ToneCard data-routing-master-list="" className="flex flex-col">
       <div className="divide-y divide-[var(--tone-border-subtle)] overflow-hidden rounded-t-[var(--tone-radius-lg)]">
         {items.map((item) => {
           const selected = item.key === selectedKey;
@@ -299,7 +297,7 @@ function RoutingSlotMasterList({
           {t("fabric.routing.customAliasButton")}
         </ToneButton>
       </div>
-    </div>
+    </ToneCard>
   );
 }
 
@@ -416,10 +414,7 @@ function RoutingSlotFocusEditor({
   };
 
   return (
-    <div
-      data-routing-focus-editor={aliasKey}
-      className="space-y-5 rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] p-5"
-    >
+    <ToneCard data-routing-focus-editor={aliasKey} className="space-y-5 p-5">
       {/* Focused Slot Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2.5">
@@ -912,7 +907,7 @@ function RoutingSlotFocusEditor({
           </div>
         )}
       </ToneCollapsible>
-    </div>
+    </ToneCard>
   );
 }
 

@@ -19,6 +19,7 @@ import { ToneBadge, type ToneBadgeTone } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCallout } from "@/components/ui/callout";
 import { ToneCard, ToneCardContent } from "@/components/ui/card";
+import { ToneCodeBlock } from "@/components/ui/code-block";
 import { ToneCopyButton } from "@/components/ui/copy-button";
 import { ToneDialog } from "@/components/ui/dialog";
 import { ToneEmptyState } from "@/components/ui/empty-state";
@@ -997,6 +998,8 @@ export function PluginCenterTab({
               ref={fileInputRef}
               type="file"
               accept=".json,application/json"
+              aria-hidden="true"
+              tabIndex={-1}
               className="hidden"
               onChange={handleManifestFileChange}
             />
@@ -1247,15 +1250,19 @@ export function PluginCenterTab({
                     {scaffoldResult.template}
                   </span>
                 </div>
-                <ToneCopyButton value={scaffoldResult.manifest_json} locale={toneLocale} />
               </div>
 
-              <pre className="max-h-60 overflow-auto rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] p-3 font-mono text-xs leading-relaxed">
-                {scaffoldResult.manifest_json}
-              </pre>
+              <ToneCodeBlock
+                title="manifest.json"
+                language="json"
+                code={scaffoldResult.manifest_json}
+                showLineNumbers={false}
+                maxHeight={240}
+                locale={toneLocale}
+              />
 
               {scaffoldResult.checklist?.length > 0 && (
-                <div className="rounded-[var(--tone-radius-md)] border border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)] p-3 text-xs">
+                <div className="rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3 text-xs">
                   <p className="mb-1.5 font-semibold text-[var(--tone-ink)]">
                     {toneLocale === "zh" ? "合规上线检查清单" : "Conformance Checklist"}
                   </p>

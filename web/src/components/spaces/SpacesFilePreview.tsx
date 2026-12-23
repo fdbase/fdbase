@@ -19,6 +19,7 @@ import { ToneAudioPlayer } from "@/components/ui/audio-player";
 import { ToneBadge, type ToneBadgeTone } from "@/components/ui/badge";
 import { ToneBreadcrumb, type ToneBreadcrumbItem } from "@/components/ui/breadcrumb";
 import { ToneButton } from "@/components/ui/button";
+import { ToneCard } from "@/components/ui/card";
 import { ToneCodeBlock } from "@/components/ui/code-block";
 import { ToneCopyButton } from "@/components/ui/copy-button";
 import { ToneDropdownMenu, type ToneDropdownMenuItem } from "@/components/ui/dropdown-menu";
@@ -27,6 +28,8 @@ import { type FileIconStatus, FileTypeIcon } from "@/components/ui/file-type-ico
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneLightbox } from "@/components/ui/lightbox";
 import { TonePagination } from "@/components/ui/pagination";
+import { ToneProse } from "@/components/ui/prose";
+import { ToneScrollArea } from "@/components/ui/scroll-area";
 import { ToneSegmentedControl } from "@/components/ui/segmented-control";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneSkeleton } from "@/components/ui/skeleton";
@@ -688,7 +691,11 @@ export function SpacesFilePreview({
 
       {/* Parse Status / Engine / Warnings Diagnostic Bar */}
       {showDiagnosticBar && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)]/70 px-3 py-2 text-[length:var(--tone-text-xs)]">
+        <ToneCard
+          variant="subtle"
+          radius="md"
+          className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-[length:var(--tone-text-xs)]"
+        >
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             {effectiveRefineryStatus && (
               <ToneBadge tone={mapRefineryBadgeTone(effectiveRefineryStatus)}>
@@ -748,7 +755,7 @@ export function SpacesFilePreview({
               {isZh ? "高精度 OCR 重解析" : "Reindex with OCR"}
             </ToneButton>
           )}
-        </div>
+        </ToneCard>
       )}
 
       {/* Parsed Markdown View */}
@@ -759,36 +766,43 @@ export function SpacesFilePreview({
             <ToneSkeleton variant="text" lines={6} />
           </div>
         ) : refinedData?.markdown ? (
-          <div className="tone-scrollbar max-h-[540px] flex-1 overflow-auto rounded-[var(--tone-radius-md)] border border-[var(--tone-border-subtle)] bg-[var(--tone-bg-surface)] p-4">
-            <SafeMarkdown content={refinedData.markdown} onNavigateUri={onNavigateUri} />
-          </div>
+          <ToneCard radius="md" className="flex-1 overflow-hidden">
+            <ToneScrollArea maxHeight={540} viewportClassName="p-4">
+              <SafeMarkdown content={refinedData.markdown} onNavigateUri={onNavigateUri} />
+            </ToneScrollArea>
+          </ToneCard>
         ) : (
-          <div className="flex min-h-[280px] flex-1 flex-col items-center justify-center rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)]/50 p-6 text-center">
-            <FileTypeIcon
-              fileName={fileName}
-              mimeType={mimeType}
-              size="lg"
-              status={iconStatus}
-              className="mb-3"
+          <div className="flex min-h-[280px] flex-1 flex-col items-center justify-center rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)]/50 p-6">
+            <ToneEmptyState
+              compact
+              icon={
+                <FileTypeIcon
+                  fileName={fileName}
+                  mimeType={mimeType}
+                  size="lg"
+                  status={iconStatus}
+                />
+              }
+              title={
+                refinedError ||
+                (isZh ? "尚未生成解析后的 Markdown 内容" : "No parsed Markdown available yet")
+              }
+              action={
+                <ToneButton
+                  variant="secondary"
+                  size="sm"
+                  loading={reindexing}
+                  onClick={() => void handleReindexWithTier("auto")}
+                >
+                  <RefreshCw
+                    className="h-3.5 w-3.5"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                  {isZh ? "立即解析" : "Parse Now"}
+                </ToneButton>
+              }
             />
-            <p className="text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)]">
-              {refinedError ||
-                (isZh ? "尚未生成解析后的 Markdown 内容" : "No parsed Markdown available yet")}
-            </p>
-            <ToneButton
-              variant="secondary"
-              size="sm"
-              loading={reindexing}
-              className="mt-3"
-              onClick={() => void handleReindexWithTier("auto")}
-            >
-              <RefreshCw
-                className="h-3.5 w-3.5"
-                strokeWidth={TONE_ICON_STROKE}
-                absoluteStrokeWidth
-              />
-              {isZh ? "立即解析" : "Parse Now"}
-            </ToneButton>
           </div>
         )
       ) : !isGitBlob && viewTab === "chunks" ? (
@@ -799,13 +813,14 @@ export function SpacesFilePreview({
             <ToneSkeleton variant="text" lines={6} />
           </div>
         ) : refinedData?.chunks && refinedData.chunks.length > 0 ? (
-          <div className="tone-scrollbar max-h-[540px] flex-1 space-y-2.5 overflow-auto pr-1">
+          <ToneScrollArea maxHeight={540} className="flex-1" viewportClassName="space-y-2.5 pr-1">
             {refinedData.chunks.map((chunk, idx) => {
               const heading = chunk.heading_path?.filter(Boolean).join(" › ");
               return (
-                <div
+                <ToneCard
                   key={chunk.id ?? `chunk-${chunk.chunk_index ?? idx}`}
-                  className="rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] p-3"
+                  radius="md"
+                  className="p-3"
                 >
                   <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-[length:var(--tone-text-xs)]">
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -833,13 +848,17 @@ export function SpacesFilePreview({
                       </span>
                     )}
                   </div>
-                  <pre className="tn-prose-cjk whitespace-pre-wrap break-words font-sans text-[length:var(--tone-text-xs)] leading-relaxed text-[var(--tone-ink-secondary)]">
+                  <ToneProse
+                    size="sm"
+                    measure={false}
+                    className="whitespace-pre-wrap break-words text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]"
+                  >
                     {chunk.content}
-                  </pre>
-                </div>
+                  </ToneProse>
+                </ToneCard>
               );
             })}
-          </div>
+          </ToneScrollArea>
         ) : (
           <div className="flex min-h-[280px] flex-1 flex-col items-center justify-center rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)]/50 p-6 text-center">
             <ToneEmptyState
@@ -853,25 +872,30 @@ export function SpacesFilePreview({
         )
       ) : preview.kind === "git-blob" ? (
         /* Git Blob Read-Only Code Preview */
-        <div className="flex flex-1 flex-col overflow-hidden rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)]/50">
+        <ToneCard variant="subtle" radius="md" className="flex flex-1 flex-col overflow-hidden">
           {preview.blob.is_binary ? (
-            <div className="flex min-h-[260px] flex-1 flex-col items-center justify-center p-6 text-center">
-              <FileTypeIcon fileName={fileName} size="lg" className="mb-3" />
-              <p className="text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)]">
-                {isZh
-                  ? "二进制 Git 文件暂不支持文本预览"
-                  : "Binary Git object cannot be previewed as text"}
-              </p>
-              {preview.blob.size_bytes > 0 && (
-                <span className="tone-tabular mt-1 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                  {formatBytes(preview.blob.size_bytes)}
-                </span>
-              )}
+            <div className="flex min-h-[260px] flex-1 flex-col items-center justify-center p-6">
+              <ToneEmptyState
+                compact
+                icon={<FileTypeIcon fileName={fileName} size="lg" />}
+                title={
+                  isZh
+                    ? "二进制 Git 文件暂不支持文本预览"
+                    : "Binary Git object cannot be previewed as text"
+                }
+                description={
+                  preview.blob.size_bytes > 0 ? formatBytes(preview.blob.size_bytes) : undefined
+                }
+              />
             </div>
           ) : isMarkdownFile(preview.blob.path) ? (
-            <div className="tone-scrollbar max-h-[560px] flex-1 overflow-auto bg-[var(--tone-bg-surface)] p-4">
+            <ToneScrollArea
+              maxHeight={560}
+              className="flex-1 bg-[var(--tone-bg-surface)]"
+              viewportClassName="p-4"
+            >
               <SafeMarkdown content={preview.blob.content} onNavigateUri={onNavigateUri} />
-            </div>
+            </ToneScrollArea>
           ) : (
             <ToneCodeBlock
               code={preview.blob.content}
@@ -882,12 +906,12 @@ export function SpacesFilePreview({
               className="rounded-none border-0"
             />
           )}
-        </div>
+        </ToneCard>
       ) : preview.kind === "text" ? (
         isMd && mdMode === "preview" ? (
-          <div className="tone-scrollbar max-h-[540px] flex-1 overflow-auto pr-1">
+          <ToneScrollArea maxHeight={540} className="flex-1" viewportClassName="pr-1">
             <SafeMarkdown content={draftContent} onNavigateUri={onNavigateUri} />
-          </div>
+          </ToneScrollArea>
         ) : (
           <ToneTextarea
             value={draftContent}
@@ -907,9 +931,7 @@ export function SpacesFilePreview({
       ) : preview.kind === "image" ? (
         <div className="flex min-h-[340px] flex-1 flex-col items-center justify-center overflow-hidden rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)]/60 p-4">
           {mediaErrorPath === relPath ? (
-            <p className="text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
-              {td("vault.ext.mediaError")}
-            </p>
+            <ToneEmptyState compact illustration="error" title={td("vault.ext.mediaError")} />
           ) : (
             <>
               <ToneButton

@@ -2,7 +2,7 @@
 /* @tone-ui-primitive */
 
 import { Accordion as BaseAccordion } from "@base-ui/react/accordion";
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, Minus, Plus } from "lucide-react";
 import { motion } from "motion/react";
 import * as React from "react";
 import { toneCn } from "@/lib/tone-cn";
@@ -22,6 +22,7 @@ export interface ToneAccordionItem {
 export interface ToneAccordionProps {
   items: ReadonlyArray<ToneAccordionItem>;
   type?: "single" | "multiple";
+  indicator?: "chevron" | "plus";
   /** Controlled open item IDs. */
   value?: ReadonlyArray<string>;
   /** Initial uncontrolled open item IDs. */
@@ -31,14 +32,14 @@ export interface ToneAccordionProps {
 }
 
 /**
- * Quiet Hairline Flush accordion (`divide-y border-[var(--tone-border)]`).
- * Wrap inside `<ToneCard>` when an architectural card container is needed.
+ * Accessible quiet hairline accordion backed by `@base-ui/react/accordion`.
  */
 export const ToneAccordion = React.forwardRef<HTMLDivElement, ToneAccordionProps>(
   function ToneAccordion(
     {
       items,
       type = "single",
+      indicator = "chevron",
       value: controlledValue,
       defaultValue = [],
       onValueChange,
@@ -71,7 +72,7 @@ export const ToneAccordion = React.forwardRef<HTMLDivElement, ToneAccordionProps
                 <BaseAccordion.Trigger
                   disabled={item.disabled}
                   className={toneCn(
-                    "tone-focus tone-pressable group -mx-2 flex w-[calc(100%+1rem)] items-center justify-between gap-3 rounded-[var(--tone-radius-md)] px-2 py-[var(--tone-row-py)] text-start text-[length:var(--tone-text-caption)] font-medium text-[var(--tone-ink)] transition-colors duration-[var(--tone-dur-micro)] ease-[var(--tone-ease-out)] hover:bg-[var(--tone-bg-hover)] [@media(hover:none),(pointer:coarse)]:min-h-[44px]",
+                    "tone-focus tone-pressable group flex w-full items-center justify-between gap-3 rounded-[var(--tone-radius-md)] px-2 py-[var(--tone-row-py)] text-start text-[length:var(--tone-text-caption)] font-medium text-[var(--tone-ink)] transition-colors duration-[var(--tone-dur-micro)] ease-[var(--tone-ease-out)] hover:bg-[var(--tone-bg-hover)] [@media(hover:none),(pointer:coarse)]:min-h-[44px]",
                     item.disabled ? "cursor-not-allowed opacity-45" : "cursor-pointer",
                   )}
                 >
@@ -81,7 +82,7 @@ export const ToneAccordion = React.forwardRef<HTMLDivElement, ToneAccordionProps
                         {item.icon}
                       </span>
                     )}
-                    <span className="truncate">{item.title}</span>
+                    <span className="break-words">{item.title}</span>
                   </span>
                   <span className="flex shrink-0 items-center gap-2">
                     {item.meta && (
@@ -89,19 +90,29 @@ export const ToneAccordion = React.forwardRef<HTMLDivElement, ToneAccordionProps
                         {item.meta}
                       </span>
                     )}
-                    <motion.span
-                      animate={{ rotate: isOpen ? 180 : 0 }}
-                      transition={chevronTx}
-                      className="inline-flex text-[var(--tone-ink-muted)]"
-                    >
-                      <ChevronDown size={14} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-                    </motion.span>
+                    {indicator === "plus" ? (
+                      <span className="inline-flex text-[var(--tone-ink-muted)]">
+                        {isOpen ? (
+                          <Minus size={14} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+                        ) : (
+                          <Plus size={14} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+                        )}
+                      </span>
+                    ) : (
+                      <motion.span
+                        animate={{ rotate: isOpen ? 180 : 0 }}
+                        transition={chevronTx}
+                        className="inline-flex text-[var(--tone-ink-muted)]"
+                      >
+                        <ChevronDown size={14} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+                      </motion.span>
+                    )}
                   </span>
                 </BaseAccordion.Trigger>
               </BaseAccordion.Header>
               <BaseAccordion.Panel className="grid grid-rows-[1fr] overflow-hidden opacity-100 transition-[grid-template-rows,opacity] duration-[var(--tone-dur-panel)] ease-[var(--tone-ease-out)] data-[ending-style]:grid-rows-[0fr] data-[ending-style]:opacity-0 data-[ending-style]:duration-[var(--tone-dur-page-exit)] data-[ending-style]:ease-[var(--tone-ease-exit)] data-[starting-style]:grid-rows-[0fr] data-[starting-style]:opacity-0">
                 <div className="min-h-0 overflow-hidden">
-                  <div className="pb-3.5 text-[length:var(--tone-text-caption)] leading-relaxed text-[var(--tone-ink-secondary)]">
+                  <div className="px-2 pb-3.5 text-[length:var(--tone-text-caption)] leading-relaxed text-[var(--tone-ink-secondary)]">
                     {item.content}
                   </div>
                 </div>

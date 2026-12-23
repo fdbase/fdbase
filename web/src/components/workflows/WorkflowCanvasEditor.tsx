@@ -292,6 +292,7 @@ export function WorkflowCanvasEditor({
               <div className="mx-auto flex max-w-md flex-col items-center">
                 {/* TRIGGER NODE */}
                 <ToneCard
+                  interactive
                   role="button"
                   tabIndex={0}
                   onClick={() => setSelectedTarget("trigger")}
@@ -301,9 +302,9 @@ export function WorkflowCanvasEditor({
                       setSelectedTarget("trigger");
                     }
                   }}
-                  className={`tone-focus w-full cursor-pointer p-3.5 text-left transition-colors ${
+                  className={`tone-focus w-full p-3.5 text-left ${
                     selectedTarget === "trigger"
-                      ? "border-[var(--tone-accent)] shadow-[var(--tone-shadow-sm)]"
+                      ? "border-[var(--tone-accent)] bg-[var(--tone-bg-selected)]/40"
                       : "hover:border-[var(--tone-border-strong)]"
                   }`}
                 >
@@ -313,10 +314,10 @@ export function WorkflowCanvasEditor({
                         {renderTriggerIcon(draft.trigger_type)}
                       </span>
                       <div>
-                        <p className="text-sm font-semibold text-foreground">
+                        <p className="text-sm font-semibold text-[var(--tone-ink)]">
                           {isZh ? "触发器 (Trigger)" : "Trigger"}
                         </p>
-                        <p className="text-sm text-muted-foreground">{triggerSubtitle}</p>
+                        <p className="text-sm text-[var(--tone-ink-muted)]">{triggerSubtitle}</p>
                       </div>
                     </div>
                     <ToneBadge tone="info" className="uppercase">
@@ -376,8 +377,8 @@ export function WorkflowCanvasEditor({
                         </div>
 
                         <ToneCollapse open={insertMenuAt === idx} className="w-full">
-                          <div className="mb-2 w-full rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-surface)] p-2.5 shadow-[var(--tone-shadow-sm)]">
-                            <p className="mb-1.5 text-sm font-medium text-muted-foreground">
+                          <div className="mb-2 w-full rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-surface)] p-2.5">
+                            <p className="mb-1.5 text-sm font-medium text-[var(--tone-ink-muted)]">
                               {isZh ? "选择要插入的步骤类型" : "Choose step type to insert"}
                             </p>
                             <div className="flex flex-wrap gap-1.5">
@@ -400,6 +401,7 @@ export function WorkflowCanvasEditor({
 
                         {/* STEP NODE CARD */}
                         <ToneCard
+                          interactive
                           role="button"
                           tabIndex={0}
                           onClick={() => setSelectedTarget(idx)}
@@ -409,9 +411,9 @@ export function WorkflowCanvasEditor({
                               setSelectedTarget(idx);
                             }
                           }}
-                          className={`tone-focus w-full cursor-pointer p-3 text-left transition-colors ${
+                          className={`tone-focus w-full p-3 text-left ${
                             selected
-                              ? "border-[var(--tone-accent)] shadow-[var(--tone-shadow-sm)]"
+                              ? "border-[var(--tone-accent)] bg-[var(--tone-bg-selected)]/40"
                               : "hover:border-[var(--tone-border-strong)]"
                           }`}
                         >
@@ -422,16 +424,16 @@ export function WorkflowCanvasEditor({
                               </span>
                               <div className="min-w-0">
                                 <div className="flex items-center gap-1.5">
-                                  <span className="truncate text-xs font-semibold text-foreground">
+                                  <span className="truncate text-xs font-semibold text-[var(--tone-ink)]">
                                     #{idx + 1}{" "}
                                     {step.name ||
                                       (meta ? (isZh ? meta.labelZh : meta.labelEn) : step.type)}
                                   </span>
-                                  <span className="rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
+                                  <span className="rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] px-1.5 py-0.5 font-mono text-xs text-[var(--tone-ink-muted)]">
                                     {step.id || `step_${idx + 1}`}
                                   </span>
                                 </div>
-                                <p className="mt-0.5 truncate font-mono text-sm text-muted-foreground">
+                                <p className="mt-0.5 truncate font-mono text-sm text-[var(--tone-ink-muted)]">
                                   {summarizeStep(step, isZh)}
                                 </p>
                               </div>
@@ -442,39 +444,42 @@ export function WorkflowCanvasEditor({
                               onClick={(e) => e.stopPropagation()}
                             >
                               <ToneButton
-                                size="sm"
+                                size="icon-sm"
                                 variant="ghost"
                                 disabled={idx === 0}
                                 onClick={() => moveStep(idx, -1)}
                                 aria-label="Move up"
                               >
-                                <ArrowUp className="h-3.5 w-3.5" />
+                                <ArrowUp className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} />
                               </ToneButton>
                               <ToneButton
-                                size="sm"
+                                size="icon-sm"
                                 variant="ghost"
                                 disabled={idx === draft.steps.length - 1}
                                 onClick={() => moveStep(idx, 1)}
                                 aria-label="Move down"
                               >
-                                <ArrowDown className="h-3.5 w-3.5" />
+                                <ArrowDown className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} />
                               </ToneButton>
                               <ToneButton
-                                size="sm"
+                                size="icon-sm"
                                 variant="ghost"
                                 onClick={() => duplicateStep(idx)}
                                 aria-label="Duplicate"
                               >
-                                <Copy className="h-3.5 w-3.5" />
+                                <Copy className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} />
                               </ToneButton>
                               <ToneButton
-                                size="sm"
+                                size="icon-sm"
                                 variant="ghost"
                                 disabled={draft.steps.length <= 1}
                                 onClick={() => removeStep(idx)}
                                 aria-label="Delete"
                               >
-                                <Trash2 className="h-3.5 w-3.5 text-destructive" />
+                                <Trash2
+                                  className="h-3.5 w-3.5 text-[var(--tone-danger)]"
+                                  strokeWidth={TONE_ICON_STROKE}
+                                />
                               </ToneButton>
                             </div>
                           </div>
@@ -505,7 +510,7 @@ export function WorkflowCanvasEditor({
                     <line x1="1" y1="0" x2="1" y2="16" stroke="currentColor" strokeWidth="2" />
                   </svg>
                   <div className="mt-1 w-full rounded-[var(--tone-radius-lg)] border border-dashed border-[var(--tone-border)] bg-[var(--tone-bg-surface)]/80 p-3">
-                    <p className="mb-2 text-center text-sm font-medium text-muted-foreground">
+                    <p className="mb-2 text-center text-sm font-medium text-[var(--tone-ink-muted)]">
                       {isZh ? "在末尾追加步骤" : "Append Step"}
                     </p>
                     <div className="flex flex-wrap justify-center gap-1.5">

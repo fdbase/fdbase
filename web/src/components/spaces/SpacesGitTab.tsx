@@ -15,6 +15,7 @@ import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge, type ToneBadgeTone } from "@/components/ui/badge";
 import { ToneBanner } from "@/components/ui/banner";
 import { ToneButton } from "@/components/ui/button";
+import { ToneCard } from "@/components/ui/card";
 import { ToneCodeBlock } from "@/components/ui/code-block";
 import { ToneCollapsible } from "@/components/ui/collapsible";
 import { ToneConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -470,7 +471,7 @@ export function SpacesGitTab({ spaceSlug, onCountChange, onNavigateUri }: Spaces
           />
         </div>
       ) : (
-        <div className="rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] p-4">
+        <ToneCard radius="lg" className="p-4">
           <div className="divide-y divide-[var(--tone-border-subtle)]">
             {repos.map((repo) => {
               const isSyncing = syncingRepoId === repo.id;
@@ -573,7 +574,7 @@ export function SpacesGitTab({ spaceSlug, onCountChange, onNavigateUri }: Spaces
               );
             })}
           </div>
-        </div>
+        </ToneCard>
       )}
 
       {/* Bind Repo Dialog */}
@@ -608,7 +609,16 @@ export function SpacesGitTab({ spaceSlug, onCountChange, onNavigateUri }: Spaces
         }
       >
         <div className="space-y-4">
-          {bindError && <ToneAlert tone="destructive">{bindError}</ToneAlert>}
+          {bindError && (
+            <ToneAlert
+              tone="destructive"
+              title={toneLocale === "zh" ? "绑定仓库失败" : "Could not bind repository"}
+              dismissible
+              onDismiss={() => setBindError(null)}
+            >
+              {bindError}
+            </ToneAlert>
+          )}
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="space-y-1.5">
               <ToneLabel htmlFor="git-repo-name" required>
@@ -773,6 +783,7 @@ export function SpacesGitTab({ spaceSlug, onCountChange, onNavigateUri }: Spaces
           {issuesError && (
             <ToneAlert
               tone="destructive"
+              title={toneLocale === "zh" ? "Issues 加载失败" : "Could not load issues"}
               action={
                 issuesRepo ? (
                   <ToneButton
@@ -849,6 +860,7 @@ export function SpacesGitTab({ spaceSlug, onCountChange, onNavigateUri }: Spaces
         ) : runsError ? (
           <ToneAlert
             tone="destructive"
+            title={toneLocale === "zh" ? "同步记录加载失败" : "Could not load sync history"}
             action={
               runsRepo ? (
                 <ToneButton
@@ -1019,6 +1031,7 @@ export function SpacesGitTab({ spaceSlug, onCountChange, onNavigateUri }: Spaces
             {blobError && (
               <ToneAlert
                 tone="destructive"
+                title={toneLocale === "zh" ? "文件加载失败" : "Could not load file"}
                 action={
                   <ToneButton
                     variant="secondary"
@@ -1077,7 +1090,12 @@ export function SpacesGitTab({ spaceSlug, onCountChange, onNavigateUri }: Spaces
                 </div>
 
                 {blobData.is_binary ? (
-                  <ToneAlert tone="warning">{td("vault.ext.binaryBlobNotice")}</ToneAlert>
+                  <ToneAlert
+                    tone="warning"
+                    title={toneLocale === "zh" ? "二进制文件" : "Binary file"}
+                  >
+                    {td("vault.ext.binaryBlobNotice")}
+                  </ToneAlert>
                 ) : (
                   <ToneCodeBlock
                     code={blobData.content}

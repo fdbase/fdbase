@@ -11,14 +11,24 @@ import { useMemo, useState } from "react";
 import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
+import { ToneCard } from "@/components/ui/card";
 import { ToneCollapsible } from "@/components/ui/collapsible";
 import { ToneCopyButton } from "@/components/ui/copy-button";
 import { ToneDialog } from "@/components/ui/dialog";
 import { ToneFileDropzone, type ToneUploadFile } from "@/components/ui/file-dropzone";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneLabel } from "@/components/ui/label";
+import { ToneScrollArea } from "@/components/ui/scroll-area";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneStepper, type ToneStepperStep } from "@/components/ui/stepper";
+import {
+  ToneTable,
+  ToneTableBody,
+  ToneTableCell,
+  ToneTableHead,
+  ToneTableHeader,
+  ToneTableRow,
+} from "@/components/ui/table";
 import { ToneTextarea } from "@/components/ui/textarea";
 import { toneToast } from "@/components/ui/toaster";
 import {
@@ -353,7 +363,13 @@ export function TableImportWizardModal({
         <ToneStepper steps={steps} currentIndex={step} />
 
         {error && (
-          <ToneAlert tone="destructive" dismissible onDismiss={() => setError(null)}>
+          <ToneAlert
+            tone="destructive"
+            locale={toneLocale}
+            title={toneLocale === "zh" ? "导入失败" : "Import failed"}
+            dismissible
+            onDismiss={() => setError(null)}
+          >
             {error}
           </ToneAlert>
         )}
@@ -476,7 +492,11 @@ export function TableImportWizardModal({
                 </div>
               </div>
 
-              <div className="tone-scrollbar max-h-48 divide-y divide-[var(--tone-border-subtle)] overflow-y-auto rounded-[var(--tone-radius-md)] border border-[var(--tone-border)]">
+              <ToneScrollArea
+                maxHeight={192}
+                className="rounded-[var(--tone-radius-md)] border border-[var(--tone-border)]"
+                viewportClassName="divide-y divide-[var(--tone-border-subtle)]"
+              >
                 {preview.headers.map((header) => {
                   const mapped = columnMapping[header] || IGNORE_COL;
                   const sampleVal = preview.sample_rows[0]?.[header] ?? "";
@@ -525,7 +545,7 @@ export function TableImportWizardModal({
                     </div>
                   );
                 })}
-              </div>
+              </ToneScrollArea>
             </div>
 
             {/* Top-5 Sample Preview */}
@@ -534,52 +554,50 @@ export function TableImportWizardModal({
                 <ToneLabel>
                   {t("tables.import.sampleTitle", { count: preview.sample_rows.length })}
                 </ToneLabel>
-                <div className="tone-scrollbar overflow-x-auto rounded-[var(--tone-radius-md)] border border-[var(--tone-border)]">
-                  <table className="w-full border-collapse text-left text-[length:var(--tone-text-xs)]">
-                    <thead>
-                      <tr className="border-b border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] text-[var(--tone-ink-muted)]">
-                        <th className="tone-tabular px-2.5 py-1.5 font-medium">#</th>
+                <ToneTable density="compact" bordered>
+                  <ToneTableHeader>
+                    <ToneTableRow>
+                      <ToneTableHead className="tone-tabular">#</ToneTableHead>
+                      {mappedHeaders.map((h) => {
+                        const targetKey = columnMapping[h];
+                        const f = writableFields.find((fld) => fld.field_key === targetKey);
+                        return (
+                          <ToneTableHead key={h} className="whitespace-nowrap">
+                            {f?.name || targetKey}
+                          </ToneTableHead>
+                        );
+                      })}
+                    </ToneTableRow>
+                  </ToneTableHeader>
+                  <ToneTableBody>
+                    {preview.sample_rows.slice(0, 5).map((row, idx) => (
+                      <ToneTableRow key={idx}>
+                        <ToneTableCell className="tone-tabular font-mono text-[var(--tone-ink-faint)]">
+                          {idx + 1}
+                        </ToneTableCell>
                         {mappedHeaders.map((h) => {
-                          const targetKey = columnMapping[h];
-                          const f = writableFields.find((fld) => fld.field_key === targetKey);
+                          const warnMsg =
+                            warningLookup.get(`${idx + 2}:${h}`) ||
+                            warningLookup.get(`${idx + 2}:${columnMapping[h]}`);
                           return (
-                            <th key={h} className="whitespace-nowrap px-2.5 py-1.5 font-medium">
-                              {f?.name || targetKey}
-                            </th>
+                            <ToneTableCell
+                              key={h}
+                              title={warnMsg}
+                              className={toneCn(
+                                "max-w-[180px] truncate",
+                                warnMsg
+                                  ? "bg-[var(--tone-warning-soft)] text-[var(--tone-warning-ink)]"
+                                  : "text-[var(--tone-ink-secondary)]",
+                              )}
+                            >
+                              {row[h] || "—"}
+                            </ToneTableCell>
                           );
                         })}
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[var(--tone-border-subtle)]">
-                      {preview.sample_rows.slice(0, 5).map((row, idx) => (
-                        <tr key={idx}>
-                          <td className="tone-tabular px-2.5 py-1.5 font-mono text-[var(--tone-ink-faint)]">
-                            {idx + 1}
-                          </td>
-                          {mappedHeaders.map((h) => {
-                            const warnMsg =
-                              warningLookup.get(`${idx + 2}:${h}`) ||
-                              warningLookup.get(`${idx + 2}:${columnMapping[h]}`);
-                            return (
-                              <td
-                                key={h}
-                                title={warnMsg}
-                                className={toneCn(
-                                  "max-w-[180px] truncate px-2.5 py-1.5",
-                                  warnMsg
-                                    ? "bg-[var(--tone-warning-soft)] text-[var(--tone-warning-ink)]"
-                                    : "text-[var(--tone-ink-secondary)]",
-                                )}
-                              >
-                                {row[h] || "—"}
-                              </td>
-                            );
-                          })}
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                      </ToneTableRow>
+                    ))}
+                  </ToneTableBody>
+                </ToneTable>
               </div>
             )}
           </div>
@@ -609,10 +627,7 @@ export function TableImportWizardModal({
                   warn: allErrors.length > 0,
                 },
               ].map((stat) => (
-                <div
-                  key={stat.label}
-                  className="rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)]/50 px-3 py-2.5"
-                >
+                <ToneCard key={stat.label} variant="subtle" radius="md" className="px-3 py-2.5">
                   <div className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
                     {stat.label}
                   </div>
@@ -624,7 +639,7 @@ export function TableImportWizardModal({
                   >
                     {stat.value}
                   </div>
-                </div>
+                </ToneCard>
               ))}
             </div>
 
@@ -652,11 +667,17 @@ export function TableImportWizardModal({
                       locale={toneLocale}
                     />
                   </div>
-                  <ul className="tone-scrollbar max-h-40 space-y-1 overflow-y-auto rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] p-2.5 font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
-                    {allErrors.map((errLine, idx) => (
-                      <li key={idx}>{errLine}</li>
-                    ))}
-                  </ul>
+                  <ToneScrollArea
+                    maxHeight={160}
+                    className="rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)]"
+                    viewportClassName="p-2.5"
+                  >
+                    <ul className="space-y-1 font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
+                      {allErrors.map((errLine, idx) => (
+                        <li key={idx}>{errLine}</li>
+                      ))}
+                    </ul>
+                  </ToneScrollArea>
                 </div>
               </ToneCollapsible>
             )}

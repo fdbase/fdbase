@@ -172,10 +172,10 @@ export function WorkflowTemplateGallery({
                   <div className="space-y-2">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <h4 className="truncate text-sm font-semibold text-foreground">
+                        <h4 className="truncate text-sm font-semibold text-[var(--tone-ink)]">
                           {isZh ? tpl.name_zh : tpl.name_en}
                         </h4>
-                        <p className="mt-1 line-clamp-2 text-sm text-muted-foreground">
+                        <p className="mt-1 line-clamp-2 text-sm text-[var(--tone-ink-muted)]">
                           {isZh ? tpl.description_zh : tpl.description_en}
                         </p>
                       </div>
@@ -196,7 +196,10 @@ export function WorkflowTemplateGallery({
                               {meta ? (isZh ? meta.labelZh : meta.labelEn) : st.type}
                             </ToneBadge>
                             {idx < tpl.steps.length - 1 && (
-                              <ArrowRight className="h-3 w-3 text-muted-foreground" />
+                              <ArrowRight
+                                className="h-3 w-3 text-[var(--tone-ink-muted)]"
+                                strokeWidth={TONE_ICON_STROKE}
+                              />
                             )}
                           </div>
                         );
@@ -204,15 +207,12 @@ export function WorkflowTemplateGallery({
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-3">
+                  <div className="flex items-center justify-between gap-2 border-t border-[var(--tone-border-subtle)] pt-3">
                     <div className="flex flex-wrap gap-1">
                       {(tpl.tags || []).slice(0, 3).map((tag) => (
-                        <span
-                          key={tag}
-                          className="rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] px-1.5 py-0.5 text-xs text-muted-foreground"
-                        >
+                        <ToneBadge key={tag} tone="neutral">
                           #{tag}
-                        </span>
+                        </ToneBadge>
                       ))}
                     </div>
                     <ToneButton size="sm" variant="primary" onClick={() => handleSelect(tpl)}>

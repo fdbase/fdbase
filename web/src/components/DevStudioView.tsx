@@ -801,7 +801,7 @@ export function DevStudioView({
                                 aria-label={isZh ? "删除应用" : "Delete App"}
                               >
                                 <Trash2
-                                  className="h-3.5 w-3.5 text-destructive"
+                                  className="h-3.5 w-3.5 text-[var(--tone-danger)]"
                                   strokeWidth={TONE_ICON_STROKE}
                                   absoluteStrokeWidth
                                 />
@@ -1143,9 +1143,11 @@ export function DevStudioView({
             <ToneSpinner size="sm" />
           </div>
         ) : releasesList.length === 0 ? (
-          <p className="py-6 text-center text-sm text-muted-foreground">
-            {isZh ? "尚未发布任何版本快照。" : "No published releases yet."}
-          </p>
+          <ToneEmptyState
+            compact
+            illustration="empty"
+            title={isZh ? "尚未发布任何版本快照" : "No published releases yet"}
+          />
         ) : (
           <div className="max-h-80 space-y-2 overflow-y-auto pr-1">
             {releasesList.map((rel) => {
@@ -1157,15 +1159,17 @@ export function DevStudioView({
                 >
                   <div className="min-w-0 space-y-0.5">
                     <div className="flex items-center gap-2">
-                      <span className="font-mono text-xs font-semibold text-foreground">
+                      <span className="font-mono text-xs font-semibold text-[var(--tone-ink)]">
                         {rel.version}
                       </span>
                       <ToneBadge tone={isActive ? "success" : "neutral"} className="text-xs">
                         {isActive ? (isZh ? "当前线上" : "Active") : rel.status}
                       </ToneBadge>
                     </div>
-                    {rel.notes && <p className="text-sm text-muted-foreground">{rel.notes}</p>}
-                    <p className="font-mono text-sm text-muted-foreground tone-tabular">
+                    {rel.notes && (
+                      <p className="text-sm text-[var(--tone-ink-muted)]">{rel.notes}</p>
+                    )}
+                    <p className="tone-tabular font-mono text-sm text-[var(--tone-ink-muted)]">
                       {new Date(rel.created_at).toLocaleString()}
                       {rel.artifact_sha256 ? ` · sha256:${rel.artifact_sha256.slice(0, 12)}` : ""}
                     </p>

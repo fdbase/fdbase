@@ -64,7 +64,10 @@ export function TonePopover({
   title,
   ariaLabel,
   showClose = false,
+  arrow = false,
+  modal = false,
   open: controlledOpen,
+  defaultOpen = false,
   onOpenChange,
   side = "bottom",
   align = "start",
@@ -79,7 +82,10 @@ export function TonePopover({
   title?: React.ReactNode;
   ariaLabel?: string;
   showClose?: boolean;
+  arrow?: boolean;
+  modal?: boolean;
   open?: boolean;
+  defaultOpen?: boolean;
   onOpenChange?: (open: boolean) => void;
   side?: "top" | "bottom" | "left" | "right";
   align?: "start" | "center" | "end";
@@ -90,9 +96,10 @@ export function TonePopover({
   wrapperClassName?: string;
 }) {
   const portal = useToneBasePortal();
-  const isZh = useToneLocale(localeProp) === "zh";
+  const locale = useToneLocale(localeProp);
+  const isZh = locale === "zh" || locale === "zh-tw";
   const triggerSpec = resolveBaseUiButtonTrigger(trigger);
-  const [uncontrolledOpen, setUncontrolledOpen] = React.useState(false);
+  const [uncontrolledOpen, setUncontrolledOpen] = React.useState(defaultOpen);
   const isControlled = controlledOpen !== undefined;
   const resolvedOpen = isControlled ? controlledOpen : uncontrolledOpen;
   const { zIndex } = useModalStack(resolvedOpen, undefined, "floating");
@@ -101,7 +108,9 @@ export function TonePopover({
     <span className={toneCn("contents", wrapperClassName)}>
       <span ref={portal.probeRef} style={{ display: "none" }} aria-hidden="true" />
       <BasePopover.Root
+        modal={modal}
         open={isControlled ? controlledOpen : undefined}
+        defaultOpen={defaultOpen}
         onOpenChange={(next) => {
           if (!isControlled) setUncontrolledOpen(next);
           onOpenChange?.(next);
@@ -136,17 +145,18 @@ export function TonePopover({
                 style={
                   {
                     fontFamily: "var(--tone-font-sans)",
-                    "--tone-parent-radius": "16px",
+                    "--tone-parent-radius": "var(--tone-radius-lg)",
                     "--tone-parent-pad": "6px",
-                    "--tone-radius-concentric": "10px",
+                    "--tone-radius-concentric":
+                      "min(var(--tone-radius-lg), max(calc(var(--tone-radius-lg) - 6px), var(--tone-radius-sm)))",
                   } as React.CSSProperties
                 }
                 className={toneCn(
-                  "tone-glass-floating tone-popup-motion relative min-w-[220px] overflow-visible rounded-[var(--tone-radius-lg)] border p-4 text-[var(--tone-ink)] outline-none focus-visible:shadow-[var(--tone-shadow-focus)]",
+                  "tone-glass-floating tone-popup-motion relative max-w-[calc(100vw-16px)] min-w-[220px] overflow-visible rounded-[var(--tone-radius-lg)] border p-4 text-[var(--tone-ink)] outline-none focus-visible:shadow-[var(--tone-shadow-focus)]",
                   className,
                 )}
               >
-                <div className="relative z-10">
+                <div className="tone-scrollbar relative z-10 max-h-[min(420px,calc(100dvh-96px))] overflow-y-auto overscroll-contain">
                   <ToneGlassSurfaceProvider tier="floating">
                     {(title || showClose) && (
                       <div className="mb-2 flex items-center justify-between gap-2 border-b border-[var(--tone-border-subtle)] pb-2">
@@ -164,7 +174,7 @@ export function TonePopover({
                               <ToneButton
                                 variant="ghost"
                                 size="icon-sm"
-                                className="tone-overlay-close tone-touch-target"
+                                className="tone-overlay-close tone-touch-target shrink-0"
                               />
                             }
                           >
@@ -176,6 +186,12 @@ export function TonePopover({
                     {children}
                   </ToneGlassSurfaceProvider>
                 </div>
+                {arrow && (
+                  <BasePopover.Arrow
+                    aria-hidden="true"
+                    className="h-2 w-2 rotate-45 border-[var(--tone-border)] bg-[var(--tone-bg-popover)] data-[side=bottom]:top-[-5px] data-[side=bottom]:border-s data-[side=bottom]:border-t data-[side=left]:right-[-5px] data-[side=left]:border-e data-[side=left]:border-t data-[side=right]:left-[-5px] data-[side=right]:border-s data-[side=right]:border-b data-[side=top]:bottom-[-5px] data-[side=top]:border-e data-[side=top]:border-b"
+                  />
+                )}
               </BasePopover.Popup>
             </BasePopover.Positioner>
           </div>

@@ -27,6 +27,7 @@ import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCallout } from "@/components/ui/callout";
 import { ToneCard, ToneCardContent, ToneCardHeader, ToneCardTitle } from "@/components/ui/card";
+import { ToneCodeBlock } from "@/components/ui/code-block";
 import { ToneCollapsible } from "@/components/ui/collapsible";
 import { ToneConfirmDialog } from "@/components/ui/confirm-dialog";
 import { ToneDialog } from "@/components/ui/dialog";
@@ -791,7 +792,7 @@ export function SkillsMcpTab({
                         </div>
                       )}
 
-                      <div className="rounded-[var(--tone-radius-md)] border border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)] px-2.5 py-1.5 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                      <div className="rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-2.5 py-1.5 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
                         {tOps("ops.devStudio.skills.progressiveHint", { slug: skill.slug })}
                       </div>
 
@@ -801,9 +802,16 @@ export function SkillsMcpTab({
                         </div>
                       )}
                       {skill.content_md && (
-                        <pre className="tone-scrollbar max-h-36 overflow-y-auto whitespace-pre-wrap rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-2.5 font-mono text-[length:var(--tone-text-xs)] leading-relaxed text-[var(--tone-ink-secondary)]">
-                          {skill.content_md}
-                        </pre>
+                        <ToneCodeBlock
+                          title="SKILL.md"
+                          language="markdown"
+                          code={skill.content_md}
+                          showLineNumbers={false}
+                          showWrapToggle={false}
+                          defaultWrap
+                          maxHeight={160}
+                          locale={toneLocale}
+                        />
                       )}
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <ToneSwitch
@@ -1029,14 +1037,14 @@ export function SkillsMcpTab({
                                 )}
                               </div>
                               {probe.tools && probe.tools.length > 0 && (
-                                <div className="mt-1.5 max-h-40 space-y-1 overflow-y-auto rounded border border-border/60 bg-background/80 p-2">
+                                <div className="mt-1.5 max-h-40 space-y-1 overflow-y-auto rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-surface)] p-2">
                                   {probe.tools.map((tool) => (
                                     <div key={tool.name} className="text-xs">
-                                      <span className="font-mono font-medium text-foreground">
+                                      <span className="font-mono font-medium text-[var(--tone-ink)]">
                                         {tool.name}
                                       </span>
                                       {tool.description && (
-                                        <span className="ml-1.5 text-muted-foreground">
+                                        <span className="ml-1.5 text-[var(--tone-ink-muted)]">
                                           — {tool.description}
                                         </span>
                                       )}
@@ -1141,6 +1149,8 @@ export function SkillsMcpTab({
                     ref={fileInputRef}
                     type="file"
                     accept=".md,.markdown,text/markdown,text/plain"
+                    aria-hidden="true"
+                    tabIndex={-1}
                     className="hidden"
                     onChange={handleFileInputChange}
                   />
@@ -1290,6 +1300,8 @@ export function SkillsMcpTab({
               ref={fileInputRef}
               type="file"
               accept=".md,.markdown,text/markdown,text/plain"
+              aria-hidden="true"
+              tabIndex={-1}
               className="hidden"
               onChange={handleFileInputChange}
             />

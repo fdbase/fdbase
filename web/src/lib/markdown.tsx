@@ -6,6 +6,7 @@ import { ToneButton } from "@/components/ui/button";
 import { ToneCallout, type ToneCalloutTone } from "@/components/ui/callout";
 import { ToneCopyButton } from "@/components/ui/copy-button";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
+import { ToneProse } from "@/components/ui/prose";
 import {
   ToneTable,
   ToneTableBody,
@@ -648,16 +649,18 @@ function renderInline(
           }
         };
         nodes.push(
-          <button
+          <ToneButton
             key={key}
             type="button"
+            variant="secondary"
+            size="xs"
             onClick={handleClick}
             title={`${matchedSource.title} · ${matchedSource.domain}`}
             aria-label={`Source ${num}: ${matchedSource.title}`}
-            className="tone-focus tone-tabular mx-0.5 inline-flex cursor-pointer items-center justify-center rounded-[var(--tone-radius-sm)] border border-[var(--tone-accent-border)] bg-[var(--tone-accent-soft)] px-1.5 py-0 align-baseline font-mono text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-accent-ink)] transition-colors duration-[var(--tone-dur-micro)] hover:border-[var(--tone-accent)] hover:bg-[var(--tone-bg-selected)]"
+            className="tone-tabular mx-0.5 h-auto min-w-0 rounded-[var(--tone-radius-sm)] border border-[var(--tone-accent-border)] bg-[var(--tone-accent-soft)] px-1.5 py-0 align-baseline font-mono text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-accent-ink)] hover:border-[var(--tone-accent)] hover:bg-[var(--tone-bg-selected)]"
           >
             {num}
-          </button>,
+          </ToneButton>,
         );
       } else {
         nodes.push(match[0]);
@@ -1210,7 +1213,9 @@ export const SafeMarkdown = memo(function SafeMarkdown({
   if (!content) return null;
 
   return (
-    <div
+    <ToneProse
+      size={compact ? "sm" : "base"}
+      measure={false}
       className={toneCn(
         "tn-prose-cjk min-w-0 text-[length:var(--tone-text-sm)] text-[var(--tone-ink)]",
         compact ? "space-y-1.5" : "space-y-2.5",
@@ -1236,6 +1241,6 @@ export const SafeMarkdown = memo(function SafeMarkdown({
           onOpenArtifact={onOpenArtifact}
         />
       ))}
-    </div>
+    </ToneProse>
   );
 });

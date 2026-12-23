@@ -7,6 +7,7 @@ import {
   RefreshCw,
   ShieldCheck,
   Webhook,
+  X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
@@ -274,10 +275,10 @@ curl -X POST "${webhookUrl}" \\
 
           <div className="flex items-center justify-between gap-3 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-surface)] px-3 py-2.5">
             <div>
-              <p className="text-sm font-medium text-foreground">
+              <p className="text-sm font-medium text-[var(--tone-ink)]">
                 {isZh ? "仅法定工作日执行（含调休补班）" : "Workdays Only (Holiday-Aware)"}
               </p>
-              <p className="text-sm text-muted-foreground">
+              <p className="text-sm text-[var(--tone-ink-muted)]">
                 {isZh
                   ? "自动跳过法定节假日，并在调休补班日正常触发"
                   : "Skip public holidays and honor makeup workdays"}
@@ -336,20 +337,21 @@ curl -X POST "${webhookUrl}" \\
 
           <div className="space-y-1.5 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-surface)] p-3">
             <div className="flex items-center justify-between">
-              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground">
+              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--tone-ink)]">
                 <CalendarCheck2
-                  className="h-3.5 w-3.5 text-primary"
+                  className="h-3.5 w-3.5 text-[var(--tone-accent)]"
                   strokeWidth={TONE_ICON_STROKE}
                 />
                 {isZh ? "未来 5 次执行预览" : "Next 5 Scheduled Runs"}
               </span>
               <ToneButton
-                size="sm"
+                size="icon-sm"
                 variant="ghost"
+                loading={previewLoading}
                 onClick={loadSchedulePreview}
-                disabled={previewLoading}
+                aria-label={isZh ? "刷新执行预览" : "Refresh schedule preview"}
               >
-                <RefreshCw className={`h-3 w-3 ${previewLoading ? "animate-spin" : ""}`} />
+                <RefreshCw className="h-3 w-3" strokeWidth={TONE_ICON_STROKE} />
               </ToneButton>
             </div>
             {previewErr ? (
@@ -365,7 +367,7 @@ curl -X POST "${webhookUrl}" \\
                 {previewErr}
               </ToneAlert>
             ) : previewOccurrences.length === 0 ? (
-              <p className="text-sm text-muted-foreground">
+              <p className="text-sm text-[var(--tone-ink-muted)]">
                 {isZh ? "输入有效 Cron 后自动计算" : "Enter a valid cron expression to preview"}
               </p>
             ) : (
@@ -373,9 +375,9 @@ curl -X POST "${webhookUrl}" \\
                 {previewOccurrences.slice(0, 5).map((occ, idx) => (
                   <div
                     key={`${occ.run_at}-${idx}`}
-                    className="flex items-center justify-between text-xs tone-tabular"
+                    className="tone-tabular flex items-center justify-between text-xs"
                   >
-                    <span className="font-mono text-foreground">
+                    <span className="font-mono text-[var(--tone-ink)]">
                       {occ.local_time || new Date(occ.run_at).toLocaleString()}
                     </span>
                     <ToneBadge
@@ -418,7 +420,7 @@ curl -X POST "${webhookUrl}" \\
               }))}
             />
             {selectedEvent && (
-              <p className="text-sm text-muted-foreground">
+              <p className="text-sm text-[var(--tone-ink-muted)]">
                 {isZh ? selectedEvent.description_zh : selectedEvent.description_en}
               </p>
             )}
@@ -472,10 +474,14 @@ curl -X POST "${webhookUrl}" \\
             <div className="flex flex-wrap gap-1.5">
               {Object.entries(matchMap).map(([k, v]) => (
                 <ToneBadge key={k} tone="info" className="gap-1 font-mono text-xs">
-                  {k}={String(v)}
-                  <button
-                    type="button"
-                    className="ml-1 hover:text-destructive"
+                  <span>
+                    {k}={String(v)}
+                  </span>
+                  <ToneButton
+                    variant="ghost"
+                    size="icon-sm"
+                    className="h-4 w-4 p-0 text-[var(--tone-ink-muted)] hover:text-[var(--tone-danger)]"
+                    aria-label={isZh ? `移除过滤字段 ${k}` : `Remove filter ${k}`}
                     onClick={() => {
                       const next = { ...matchMap };
                       delete next[k];
@@ -485,8 +491,8 @@ curl -X POST "${webhookUrl}" \\
                       }));
                     }}
                   >
-                    ×
-                  </button>
+                    <X className="h-3 w-3" strokeWidth={TONE_ICON_STROKE} />
+                  </ToneButton>
                 </ToneBadge>
               ))}
             </div>
@@ -531,12 +537,12 @@ curl -X POST "${webhookUrl}" \\
         <div className="space-y-3 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3.5">
           <div className="flex items-center justify-between gap-2">
             <div>
-              <p className="text-sm font-medium text-foreground">
+              <p className="text-sm font-medium text-[var(--tone-ink)]">
                 {isZh
                   ? "强制 HMAC-SHA256 签名与 ±300s 防重放"
                   : "Enforce HMAC-SHA256 & ±300s Replay Check"}
               </p>
-              <p className="text-sm text-muted-foreground">
+              <p className="text-sm text-[var(--tone-ink-muted)]">
                 {isZh
                   ? "校检 X-FDBase-Signature 与 X-FDBase-Timestamp 请求头"
                   : "Verifies X-FDBase-Signature and X-FDBase-Timestamp"}
@@ -612,12 +618,15 @@ curl -X POST "${webhookUrl}" \\
 
       {/* COMMON GUARDRAILS */}
       <div className="space-y-2.5 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3.5">
-        <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-          <ShieldCheck className="h-3.5 w-3.5 text-primary" strokeWidth={TONE_ICON_STROKE} />
+        <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--tone-ink)]">
+          <ShieldCheck
+            className="h-3.5 w-3.5 text-[var(--tone-accent)]"
+            strokeWidth={TONE_ICON_STROKE}
+          />
           {isZh ? "执行身份与防风暴护栏" : "Identity & Anti-Storm Guardrails"}
         </div>
         <div className="flex items-center justify-between gap-2">
-          <span className="text-xs text-muted-foreground">
+          <span className="text-xs text-[var(--tone-ink-muted)]">
             {isZh
               ? "使用空间服务主体执行 (Run as Service Principal)"
               : "Run as Space Service Principal"}
@@ -630,7 +639,7 @@ curl -X POST "${webhookUrl}" \\
           />
         </div>
         <div className="flex items-center justify-between gap-3">
-          <ToneLabel className="text-xs text-muted-foreground">
+          <ToneLabel className="text-xs text-[var(--tone-ink-muted)]">
             {isZh ? "幂等去重窗口（秒，0=关闭）" : "Dedupe Window (sec, 0=off)"}
           </ToneLabel>
           <ToneInput

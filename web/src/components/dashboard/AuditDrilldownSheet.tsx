@@ -7,6 +7,7 @@ import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneEmptyState } from "@/components/ui/empty-state";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
+import { ToneListCell, ToneListGroup } from "@/components/ui/list-cell";
 import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/segmented-control";
 import { ToneSheet } from "@/components/ui/sheet";
 import { ToneSkeleton } from "@/components/ui/skeleton";
@@ -150,8 +151,14 @@ export function AuditDrilldownSheet({
         {error && (
           <ToneAlert
             tone="destructive"
+            title={isZh ? "加载审计事件失败" : "Failed to load audit events"}
             dismissible
             onDismiss={() => setFetchState((prev) => ({ ...prev, error: null }))}
+            action={
+              <ToneButton variant="secondary" size="xs" onClick={() => setTick((n) => n + 1)}>
+                {isZh ? "重试" : "Retry"}
+              </ToneButton>
+            }
           >
             {error}
           </ToneAlert>
@@ -171,55 +178,51 @@ export function AuditDrilldownSheet({
             }
           />
         ) : (
-          <div className="space-y-2">
-            <div className="tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-              {isZh
+          <ToneListGroup
+            title={
+              isZh
                 ? `共 ${total} 条记录，展示最新 ${items.length} 条`
-                : `Showing ${items.length} of ${total}`}
-            </div>
-            <div className="divide-y divide-[var(--tone-border-subtle)] rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)]">
-              {items.map((ev) => {
-                const isSec = ev.category === "security";
-                return (
-                  <div key={ev.id} className="space-y-1 px-3 py-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-1.5">
-                        {isSec ? (
-                          <ShieldAlert
-                            className="h-3.5 w-3.5 shrink-0 text-[var(--tone-warning)]"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                          />
-                        ) : (
-                          <ShieldCheck
-                            className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                          />
-                        )}
-                        <span className="truncate font-mono text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink)]">
-                          {ev.action}
-                        </span>
-                      </div>
-                      <span className="tone-tabular shrink-0 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                        {formatTime(ev.created_at)}
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                      <span>{ev.actor_name || ev.actor_id}</span>
-                      {ev.space_slug && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="font-mono">{ev.space_slug}</span>
-                        </>
-                      )}
-                      {ev.target_type && <ToneBadge tone="neutral">{ev.target_type}</ToneBadge>}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
+                : `Showing ${items.length} of ${total}`
+            }
+          >
+            {items.map((ev) => {
+              const isSec = ev.category === "security";
+              const descParts = [ev.actor_name || ev.actor_id, ev.space_slug].filter(Boolean);
+              return (
+                <ToneListCell
+                  key={ev.id}
+                  leadingIcon={
+                    isSec ? (
+                      <ShieldAlert
+                        className="h-3.5 w-3.5 text-[var(--tone-warning)]"
+                        strokeWidth={TONE_ICON_STROKE}
+                        absoluteStrokeWidth
+                      />
+                    ) : (
+                      <ShieldCheck
+                        className="h-3.5 w-3.5 text-[var(--tone-ink-muted)]"
+                        strokeWidth={TONE_ICON_STROKE}
+                        absoluteStrokeWidth
+                      />
+                    )
+                  }
+                  title={
+                    <span className="font-mono text-[length:var(--tone-text-xs)] font-medium">
+                      {ev.action}
+                    </span>
+                  }
+                  description={descParts.join(" · ")}
+                  value={formatTime(ev.created_at)}
+                  trailing={
+                    ev.target_type ? (
+                      <ToneBadge tone="neutral">{ev.target_type}</ToneBadge>
+                    ) : undefined
+                  }
+                  showChevron={false}
+                />
+              );
+            })}
+          </ToneListGroup>
         )}
       </div>
     </ToneSheet>

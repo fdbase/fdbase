@@ -249,18 +249,27 @@ export function WebhooksTab() {
         <ToneCardHeader className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <ToneCardTitle className="flex items-center gap-2 text-sm">
-              <Webhook className="h-4 w-4 text-primary" strokeWidth={TONE_ICON_STROKE} />
+              <Webhook
+                className="h-4 w-4 text-[var(--tone-accent)]"
+                strokeWidth={TONE_ICON_STROKE}
+              />
               {isZh ? "出站 Webhook 订阅端点" : "Outbound Webhook Endpoints"}
             </ToneCardTitle>
-            <p className="mt-0.5 text-sm text-muted-foreground">
+            <p className="mt-0.5 text-sm text-[var(--tone-ink-muted)]">
               {isZh
                 ? "所有推送均附带 X-FDBase-Signature (v1=HMAC-SHA256) 与 X-FDBase-Timestamp 请求头，支持一键 Test Ping 与密钥轮换。"
                 : "Signed with X-FDBase-Signature (v1=HMAC-SHA256) and X-FDBase-Timestamp headers."}
             </p>
           </div>
           <div className="flex items-center gap-2">
-            <ToneButton size="sm" variant="secondary" onClick={loadAll} disabled={loading}>
-              <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+            <ToneButton
+              size="icon-sm"
+              variant="secondary"
+              loading={loading}
+              onClick={loadAll}
+              aria-label={isZh ? "刷新" : "Refresh"}
+            >
+              <RefreshCw className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} />
             </ToneButton>
             <ToneButton size="sm" variant="primary" onClick={() => setCreateOpen(true)}>
               <Plus className="mr-1.5 h-3.5 w-3.5" />
@@ -295,12 +304,16 @@ export function WebhooksTab() {
                   <div className="flex flex-col gap-2.5 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3.5 sm:flex-row sm:items-center sm:justify-between">
                     <div className="min-w-0 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-sm font-semibold text-foreground">{ep.name}</span>
+                        <span className="text-sm font-semibold text-[var(--tone-ink)]">
+                          {ep.name}
+                        </span>
                         <ToneBadge tone={ep.enabled ? "success" : "neutral"}>
                           {ep.enabled ? (isZh ? "启用" : "Active") : isZh ? "停用" : "Disabled"}
                         </ToneBadge>
                       </div>
-                      <p className="truncate font-mono text-sm text-muted-foreground">{ep.url}</p>
+                      <p className="truncate font-mono text-sm text-[var(--tone-ink-muted)]">
+                        {ep.url}
+                      </p>
                       <div className="flex flex-wrap gap-1">
                         {(ep.events || []).map((ev) => (
                           <ToneBadge key={ev} tone="info" className="font-mono text-xs">
@@ -334,12 +347,15 @@ export function WebhooksTab() {
                         {isZh ? "轮换密钥" : "Rotate"}
                       </ToneButton>
                       <ToneButton
-                        size="sm"
+                        size="icon-sm"
                         variant="ghost"
                         onClick={() => setDeleteTarget(ep)}
                         aria-label={isZh ? "删除" : "Delete"}
                       >
-                        <Trash2 className="h-3.5 w-3.5 text-destructive" />
+                        <Trash2
+                          className="h-3.5 w-3.5 text-[var(--tone-danger)]"
+                          strokeWidth={TONE_ICON_STROKE}
+                        />
                       </ToneButton>
                     </div>
                   </div>
@@ -389,11 +405,16 @@ export function WebhooksTab() {
         </ToneCardHeader>
         <ToneCardContent>
           {deliveries.length === 0 ? (
-            <p className="py-6 text-center text-sm text-muted-foreground">
-              {isZh
-                ? "暂无投递记录。点击上方端点的「测试推送」或触发任意入站 Webhook 流程即可在此查看。"
-                : "No webhook deliveries recorded yet."}
-            </p>
+            <ToneEmptyState
+              compact
+              illustration="inbox"
+              title={isZh ? "暂无投递记录" : "No webhook deliveries recorded yet"}
+              description={
+                isZh
+                  ? "点击上方端点的「测试推送」或触发任意入站 Webhook 流程即可在此查看。"
+                  : "Click Test Ping on an endpoint or trigger an inbound webhook workflow."
+              }
+            />
           ) : (
             <div className="overflow-x-auto">
               <ToneTable>
@@ -428,17 +449,17 @@ export function WebhooksTab() {
                         </div>
                       </ToneTableCell>
                       <ToneTableCell>
-                        <div className="font-mono text-xs font-medium text-foreground">
+                        <div className="font-mono text-xs font-medium text-[var(--tone-ink)]">
                           {del.event_type}
                         </div>
-                        <div className="max-w-xs truncate font-mono text-xs text-muted-foreground">
+                        <div className="max-w-xs truncate font-mono text-xs text-[var(--tone-ink-muted)]">
                           {del.target_url}
                         </div>
                       </ToneTableCell>
-                      <ToneTableCell className="font-mono text-xs tone-tabular">
+                      <ToneTableCell className="tone-tabular font-mono text-xs">
                         HTTP {del.response_status || 0} · {del.duration_ms}ms
                       </ToneTableCell>
-                      <ToneTableCell className="text-xs text-muted-foreground tone-tabular">
+                      <ToneTableCell className="tone-tabular text-xs text-[var(--tone-ink-muted)]">
                         {new Date(del.created_at).toLocaleString()}
                       </ToneTableCell>
                       <ToneTableCell className="text-right">
@@ -518,7 +539,9 @@ export function WebhooksTab() {
                     />
                     <div className="min-w-0">
                       <div className="truncate font-mono text-xs">{ev.id}</div>
-                      <div className="text-xs text-muted-foreground">{isZh ? ev.zh : ev.en}</div>
+                      <div className="text-xs text-[var(--tone-ink-muted)]">
+                        {isZh ? ev.zh : ev.en}
+                      </div>
                     </div>
                   </label>
                 );
@@ -560,10 +583,12 @@ export function WebhooksTab() {
               <ToneBadge tone={selectedDelivery.status === "succeeded" ? "success" : "destructive"}>
                 HTTP {selectedDelivery.response_status} · {selectedDelivery.status}
               </ToneBadge>
-              <span className="font-mono text-muted-foreground tone-tabular">
+              <span className="tone-tabular font-mono text-[var(--tone-ink-muted)]">
                 {selectedDelivery.duration_ms} ms
               </span>
-              <span className="font-mono text-muted-foreground">{selectedDelivery.event_type}</span>
+              <span className="font-mono text-[var(--tone-ink-muted)]">
+                {selectedDelivery.event_type}
+              </span>
             </div>
             {selectedDelivery.error && (
               <ToneAlert

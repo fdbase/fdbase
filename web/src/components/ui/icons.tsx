@@ -1,16 +1,6 @@
 "use client";
-
 /* @tone-ui-primitive */
 
-import { FileTypeIcon } from "@/components/ui/file-type-icon";
-import { toneCn } from "@/lib/tone-cn";
-import {
-  TONE_EASE_OUT,
-  TONE_SPRING_GENTLE,
-  TONE_SPRING_SNAPPY,
-  TONE_SPRING_TACTILE,
-} from "@/lib/tone-motion";
-import { useToneInstantMotion } from "@/lib/tone-runtime";
 import {
   AlertCircle,
   AlertTriangle,
@@ -22,7 +12,16 @@ import {
   XCircle,
 } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion as useMotionReducedMotion } from "motion/react";
+import { FileTypeIcon } from "@/components/ui/file-type-icon";
 import * as React from "react";
+import { toneCn } from "@/lib/tone-cn";
+import {
+  TONE_EASE_OUT,
+  TONE_SPRING_GENTLE,
+  TONE_SPRING_SNAPPY,
+  TONE_SPRING_TACTILE,
+} from "@/lib/tone-motion";
+import { useToneInstantMotion } from "@/lib/tone-runtime";
 
 /* ==========================================================================
  * 0.2 Animated SVG Icon Suite (24 lucide-animated-grade Micro-Interaction Icons)
@@ -65,7 +64,8 @@ export const TONE_NATIVE_ICON_MAP = {
   refresh: { web: "RefreshCw", sfSymbol: "arrow.clockwise", materialSymbol: "refresh" },
   check: { web: "Check", sfSymbol: "checkmark", materialSymbol: "check" },
   copy: { web: "Copy", sfSymbol: "doc.on.doc", materialSymbol: "content_copy" },
-  sparkles: { web: "Sparkles", sfSymbol: "sparkles", materialSymbol: "auto_awesome" },
+  /** @deprecated Avoid decorative sparkles icons in Tone UI; prefer `cpu` or `layers`. */
+  sparkles: { web: "Cpu", sfSymbol: "cpu", materialSymbol: "memory" },
   "sun-moon": { web: "SunMoon", sfSymbol: "circle.lefthalf.filled", materialSymbol: "contrast" },
   lock: { web: "Lock", sfSymbol: "lock", materialSymbol: "lock" },
   menu: { web: "Menu", sfSymbol: "line.3.horizontal", materialSymbol: "menu" },
@@ -637,6 +637,7 @@ export function ToneIconCopy({
   );
 }
 
+/** @deprecated Avoid decorative sparkles icons per Tone UI DESIGN.md; prefer `Cpu` or `ToneIconLayers`. */
 export function ToneIconSparkles({
   size = 16,
   strokeWidth = TONE_ICON_STROKE,
@@ -1289,7 +1290,13 @@ export const TONE_ANIMATED_ICONS: ReadonlyArray<{
   { name: "copy", labelZh: "复制画勾", labelEn: "Copy", component: ToneIconCopy },
   { name: "check", labelZh: "路径画勾", labelEn: "Check", component: ToneIconCheck },
   { name: "trash", labelZh: "掀盖删除", labelEn: "Trash", component: ToneIconTrash },
-  { name: "sparkles", labelZh: "AI 星光", labelEn: "Sparkles", component: ToneIconSparkles },
+  /** @deprecated Retained only for backward compatibility; prefer `layers` or `terminal`. */
+  {
+    name: "sparkles",
+    labelZh: "AI 星光（已弃用）",
+    labelEn: "Sparkles (deprecated)",
+    component: ToneIconSparkles,
+  },
   { name: "sun-moon", labelZh: "明暗切换", labelEn: "SunMoon", component: ToneIconSunMoon },
   { name: "lock", labelZh: "弹开锁扣", labelEn: "Lock", component: ToneIconLock },
   { name: "menu", labelZh: "菜单变形", labelEn: "Menu", component: ToneIconMenu },
@@ -1317,8 +1324,19 @@ export function ToneAnimatedIcon({
   ...props
 }: ToneAnimatedIconProps & { name: ToneAnimatedIconName }) {
   const found = TONE_ANIMATED_ICONS.find((i) => i.name === name);
-  const Comp = found?.component ?? ToneIconSparkles;
-  return <Comp {...props} />;
+  if (found) {
+    const Comp = found.component;
+    return <Comp {...props} />;
+  }
+  return (
+    <Cpu
+      size={props.size ?? 16}
+      strokeWidth={props.strokeWidth ?? TONE_ICON_STROKE}
+      absoluteStrokeWidth={props.absoluteStrokeWidth ?? true}
+      aria-hidden="true"
+      className={toneCn("shrink-0", props.className)}
+    />
+  );
 }
 
 /* ==========================================================================

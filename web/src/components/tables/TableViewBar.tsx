@@ -20,6 +20,8 @@ import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { ToneLabel } from "@/components/ui/label";
 import { TonePopover } from "@/components/ui/popover";
+import { ToneScrollArea } from "@/components/ui/scroll-area";
+import { ToneSeparator } from "@/components/ui/separator";
 import { ToneTooltip } from "@/components/ui/tooltip";
 import { type TableViewKindExtended, useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
@@ -127,78 +129,266 @@ export function TableViewBar({
 
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--tone-border)] pb-1.5">
-      <div
-        role="tablist"
-        aria-label={td("tables.ext.currentView")}
-        className="tone-scrollbar flex min-w-0 flex-1 items-center gap-1 overflow-x-auto"
+      <ToneScrollArea
+        orientation="horizontal"
+        fadeEdges
+        className="min-w-0 flex-1"
+        viewportClassName="flex items-center gap-1"
       >
-        {savedViews.map((view) => {
-          const isActive = activeSavedViewId === view.id;
-          const isRenaming = renamingId === view.id;
-          const viewMenuItems: ToneDropdownMenuItem[] = [
-            ...(isActive && isDirty
-              ? [
-                  {
-                    id: "save-view-changes",
-                    label: td("tables.ext.saveViewChanges"),
-                    icon: (
-                      <Save
-                        className="h-3.5 w-3.5"
+        <div
+          role="tablist"
+          aria-label={td("tables.ext.currentView")}
+          className="flex items-center gap-1"
+        >
+          {savedViews.map((view) => {
+            const isActive = activeSavedViewId === view.id;
+            const isRenaming = renamingId === view.id;
+            const viewMenuItems: ToneDropdownMenuItem[] = [
+              ...(isActive && isDirty
+                ? [
+                    {
+                      id: "save-view-changes",
+                      label: td("tables.ext.saveViewChanges"),
+                      icon: (
+                        <Save
+                          className="h-3.5 w-3.5"
+                          strokeWidth={TONE_ICON_STROKE}
+                          absoluteStrokeWidth
+                        />
+                      ),
+                      onSelect: () => void onSaveCurrentView(),
+                    },
+                  ]
+                : []),
+              {
+                id: "rename-view",
+                label: td("tables.ext.renameView"),
+                icon: (
+                  <Pencil
+                    className="h-3.5 w-3.5"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                ),
+                onSelect: () => {
+                  setRenamingId(view.id);
+                  setRenameDraft(view.name);
+                },
+              },
+              {
+                id: "duplicate-view",
+                label: td("tables.ext.duplicateView"),
+                icon: (
+                  <Copy
+                    className="h-3.5 w-3.5"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                ),
+                onSelect: () => void onDuplicateView(view),
+              },
+              { type: "separator" },
+              {
+                id: "delete-view",
+                label: td("tables.ext.deleteView"),
+                destructive: true,
+                disabled: savedViews.length <= 1,
+                icon: (
+                  <Trash2
+                    className="h-3.5 w-3.5"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                ),
+                onSelect: () => onDeleteView(view),
+              },
+            ];
+
+            if (isRenaming) {
+              return (
+                <div key={view.id} className="flex shrink-0 items-center gap-1 px-1">
+                  <ToneInput
+                    size="sm"
+                    autoFocus
+                    value={renameDraft}
+                    onCompositionStart={() => {
+                      imeComposingRef.current = true;
+                    }}
+                    onCompositionEnd={() => {
+                      imeComposingRef.current = false;
+                      imeEndAtRef.current = Date.now();
+                    }}
+                    onChange={(e) => setRenameDraft(e.target.value)}
+                    onBlur={() => void commitRename(view)}
+                    onKeyDown={(e) => {
+                      if (
+                        e.nativeEvent.isComposing ||
+                        e.keyCode === 229 ||
+                        shouldIgnoreEnterForIME(e, imeComposingRef.current, imeEndAtRef.current)
+                      ) {
+                        return;
+                      }
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        void commitRename(view);
+                      } else if (e.key === "Escape") {
+                        e.preventDefault();
+                        setRenamingId(null);
+                      }
+                    }}
+                    className="h-7 w-36 text-[length:var(--tone-text-xs)]"
+                  />
+                </div>
+              );
+            }
+
+            return (
+              <div
+                key={view.id}
+                className={toneCn(
+                  "group relative flex shrink-0 items-center rounded-[var(--tone-radius-sm)] transition-colors duration-[var(--tone-dur-micro)] ease-[var(--tone-ease-out)]",
+                  isActive
+                    ? "bg-[var(--tone-bg-selected)] text-[var(--tone-ink)]"
+                    : "text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]",
+                )}
+              >
+                <ToneButton
+                  variant="ghost"
+                  size="xs"
+                  role="tab"
+                  aria-selected={isActive}
+                  onClick={() => onSelectSavedView(view)}
+                  onDoubleClick={() => {
+                    setRenamingId(view.id);
+                    setRenameDraft(view.name);
+                  }}
+                  className="h-7 gap-1.5 px-2.5 text-[length:var(--tone-text-xs)] font-medium whitespace-nowrap text-current hover:bg-transparent"
+                >
+                  <ViewKindIcon
+                    kind={view.kind as TableViewKindExtended}
+                    className={isActive ? "text-[var(--tone-ink)]" : "text-[var(--tone-ink-muted)]"}
+                  />
+                  <span className="max-w-[160px] truncate">{view.name}</span>
+                  {isActive && isDirty && (
+                    <ToneTooltip content={td("tables.ext.viewDirtyHint")}>
+                      <span
+                        aria-label={td("tables.ext.viewDirtyHint")}
+                        className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--tone-accent-solid)]"
+                      />
+                    </ToneTooltip>
+                  )}
+                </ToneButton>
+
+                <ToneDropdownMenu
+                  items={viewMenuItems}
+                  locale={toneLocale}
+                  align="start"
+                  trigger={
+                    <ToneButton
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={`${view.name} ${td("vault.ext.moreActions")}`}
+                      className={toneCn(
+                        "mr-0.5 h-6 w-5 text-[var(--tone-ink-muted)] hover:bg-transparent hover:text-[var(--tone-ink)]",
+                        !isActive && "invisible group-hover:visible focus-visible:visible",
+                      )}
+                    >
+                      <MoreHorizontal
+                        className="h-3 w-3"
                         strokeWidth={TONE_ICON_STROKE}
                         absoluteStrokeWidth
                       />
-                    ),
-                    onSelect: () => void onSaveCurrentView(),
-                  },
-                ]
-              : []),
-            {
-              id: "rename-view",
-              label: td("tables.ext.renameView"),
-              icon: (
-                <Pencil
-                  className="h-3.5 w-3.5"
-                  strokeWidth={TONE_ICON_STROKE}
-                  absoluteStrokeWidth
+                    </ToneButton>
+                  }
                 />
-              ),
-              onSelect: () => {
-                setRenamingId(view.id);
-                setRenameDraft(view.name);
-              },
-            },
-            {
-              id: "duplicate-view",
-              label: td("tables.ext.duplicateView"),
-              icon: (
-                <Copy className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-              ),
-              onSelect: () => void onDuplicateView(view),
-            },
-            { type: "separator" },
-            {
-              id: "delete-view",
-              label: td("tables.ext.deleteView"),
-              destructive: true,
-              disabled: savedViews.length <= 1,
-              icon: (
-                <Trash2
-                  className="h-3.5 w-3.5"
-                  strokeWidth={TONE_ICON_STROKE}
-                  absoluteStrokeWidth
-                />
-              ),
-              onSelect: () => onDeleteView(view),
-            },
-          ];
+              </div>
+            );
+          })}
 
-          if (isRenaming) {
+          {builtInFallbacks.length > 0 && savedViews.length > 0 && (
+            <ToneSeparator orientation="vertical" className="mx-1 h-4 shrink-0" />
+          )}
+
+          {builtInFallbacks.map((item) => {
+            const isActive = activeSavedViewId === null && viewMode === item.mode;
             return (
-              <div key={view.id} className="flex shrink-0 items-center gap-1 px-1">
+              <ToneButton
+                key={item.mode}
+                variant="ghost"
+                size="xs"
+                role="tab"
+                aria-selected={isActive}
+                onClick={() => onSelectBuiltInMode(item.mode)}
+                className={toneCn(
+                  "h-7 shrink-0 gap-1.5 px-2.5 text-[length:var(--tone-text-xs)] font-medium whitespace-nowrap",
+                  isActive
+                    ? "bg-[var(--tone-bg-selected)] text-[var(--tone-ink)]"
+                    : "text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]",
+                )}
+              >
+                <ViewKindIcon
+                  kind={item.mode}
+                  className={isActive ? "text-[var(--tone-ink)]" : "text-[var(--tone-ink-muted)]"}
+                />
+                <span>{item.label}</span>
+              </ToneButton>
+            );
+          })}
+
+          <TonePopover
+            open={newOpen}
+            onOpenChange={(open) => {
+              setNewOpen(open);
+              if (!open) setNewName("");
+            }}
+            locale={toneLocale}
+            align="start"
+            title={td("tables.ext.newView")}
+            className="w-72"
+            trigger={
+              <ToneButton
+                variant="ghost"
+                size="xs"
+                className="h-7 shrink-0 text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
+              >
+                <Plus className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+                <span className="hidden sm:inline">{td("tables.ext.newView")}</span>
+              </ToneButton>
+            }
+          >
+            <div className="space-y-3">
+              <div className="space-y-1.5">
+                <ToneLabel>{td("tables.ext.viewType")}</ToneLabel>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {kindOptions.map((opt) => (
+                    <ToneButton
+                      key={opt.kind}
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => setNewKind(opt.kind)}
+                      className={toneCn(
+                        "h-auto flex-col gap-1 px-2 py-2 text-[length:var(--tone-text-xs)] font-medium shadow-none",
+                        newKind === opt.kind
+                          ? "border-[var(--tone-ink)] bg-[var(--tone-bg-selected)] text-[var(--tone-ink)]"
+                          : "text-[var(--tone-ink-secondary)]",
+                      )}
+                    >
+                      <ViewKindIcon kind={opt.kind} />
+                      <span>{opt.label}</span>
+                    </ToneButton>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <ToneLabel htmlFor="quick-new-view-name" required>
+                  {td("tables.ext.viewName")}
+                </ToneLabel>
                 <ToneInput
+                  id="quick-new-view-name"
                   size="sm"
                   autoFocus
-                  value={renameDraft}
+                  value={newName}
                   onCompositionStart={() => {
                     imeComposingRef.current = true;
                   }}
@@ -206,224 +396,48 @@ export function TableViewBar({
                     imeComposingRef.current = false;
                     imeEndAtRef.current = Date.now();
                   }}
-                  onChange={(e) => setRenameDraft(e.target.value)}
-                  onBlur={() => void commitRename(view)}
+                  onChange={(e) => setNewName(e.target.value)}
                   onKeyDown={(e) => {
-                    if (
-                      e.nativeEvent.isComposing ||
-                      e.keyCode === 229 ||
-                      shouldIgnoreEnterForIME(e, imeComposingRef.current, imeEndAtRef.current)
-                    ) {
+                    if (shouldIgnoreEnterForIME(e, imeComposingRef.current, imeEndAtRef.current)) {
                       return;
                     }
                     if (e.key === "Enter") {
                       e.preventDefault();
-                      void commitRename(view);
-                    } else if (e.key === "Escape") {
-                      e.preventDefault();
-                      setRenamingId(null);
+                      void submitCreate();
                     }
                   }}
-                  className="h-7 w-36 text-[length:var(--tone-text-xs)]"
+                  placeholder={td("tables.ext.viewNamePlaceholder")}
                 />
               </div>
-            );
-          }
 
-          return (
-            <div
-              key={view.id}
-              className={toneCn(
-                "group relative flex shrink-0 items-center rounded-[var(--tone-radius-sm)] transition-colors duration-[var(--tone-dur-micro)] ease-[var(--tone-ease-out)]",
-                isActive
-                  ? "bg-[var(--tone-bg-selected)] text-[var(--tone-ink)]"
-                  : "text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]",
-              )}
-            >
-              <ToneButton
-                variant="ghost"
-                size="xs"
-                role="tab"
-                aria-selected={isActive}
-                onClick={() => onSelectSavedView(view)}
-                onDoubleClick={() => {
-                  setRenamingId(view.id);
-                  setRenameDraft(view.name);
-                }}
-                className="h-7 gap-1.5 px-2.5 text-[length:var(--tone-text-xs)] font-medium whitespace-nowrap text-current hover:bg-transparent"
-              >
-                <ViewKindIcon
-                  kind={view.kind as TableViewKindExtended}
-                  className={isActive ? "text-[var(--tone-ink)]" : "text-[var(--tone-ink-muted)]"}
-                />
-                <span className="max-w-[160px] truncate">{view.name}</span>
-                {isActive && isDirty && (
-                  <ToneTooltip content={td("tables.ext.viewDirtyHint")}>
-                    <span
-                      aria-label={td("tables.ext.viewDirtyHint")}
-                      className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--tone-accent-solid)]"
-                    />
-                  </ToneTooltip>
-                )}
-              </ToneButton>
-
-              <ToneDropdownMenu
-                items={viewMenuItems}
-                locale={toneLocale}
-                align="start"
-                trigger={
-                  <ToneButton
-                    variant="ghost"
-                    size="icon-sm"
-                    aria-label={`${view.name} ${td("vault.ext.moreActions")}`}
-                    className={toneCn(
-                      "mr-0.5 h-6 w-5 text-[var(--tone-ink-muted)] hover:bg-transparent hover:text-[var(--tone-ink)]",
-                      !isActive && "invisible group-hover:visible focus-visible:visible",
-                    )}
-                  >
-                    <MoreHorizontal
-                      className="h-3 w-3"
-                      strokeWidth={TONE_ICON_STROKE}
-                      absoluteStrokeWidth
-                    />
-                  </ToneButton>
-                }
-              />
-            </div>
-          );
-        })}
-
-        {builtInFallbacks.length > 0 && savedViews.length > 0 && (
-          <span
-            aria-hidden="true"
-            className="mx-1 h-4 w-px shrink-0 bg-[var(--tone-border-subtle)]"
-          />
-        )}
-
-        {builtInFallbacks.map((item) => {
-          const isActive = activeSavedViewId === null && viewMode === item.mode;
-          return (
-            <ToneButton
-              key={item.mode}
-              variant="ghost"
-              size="xs"
-              role="tab"
-              aria-selected={isActive}
-              onClick={() => onSelectBuiltInMode(item.mode)}
-              className={toneCn(
-                "h-7 shrink-0 gap-1.5 px-2.5 text-[length:var(--tone-text-xs)] font-medium whitespace-nowrap",
-                isActive
-                  ? "bg-[var(--tone-bg-selected)] text-[var(--tone-ink)]"
-                  : "text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]",
-              )}
-            >
-              <ViewKindIcon
-                kind={item.mode}
-                className={isActive ? "text-[var(--tone-ink)]" : "text-[var(--tone-ink-muted)]"}
-              />
-              <span>{item.label}</span>
-            </ToneButton>
-          );
-        })}
-
-        <TonePopover
-          open={newOpen}
-          onOpenChange={(open) => {
-            setNewOpen(open);
-            if (!open) setNewName("");
-          }}
-          locale={toneLocale}
-          align="start"
-          title={td("tables.ext.newView")}
-          className="w-72"
-          trigger={
-            <ToneButton
-              variant="ghost"
-              size="xs"
-              className="h-7 shrink-0 text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
-            >
-              <Plus className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-              <span className="hidden sm:inline">{td("tables.ext.newView")}</span>
-            </ToneButton>
-          }
-        >
-          <div className="space-y-3">
-            <div className="space-y-1.5">
-              <ToneLabel>{td("tables.ext.viewType")}</ToneLabel>
-              <div className="grid grid-cols-3 gap-1.5">
-                {kindOptions.map((opt) => (
-                  <ToneButton
-                    key={opt.kind}
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => setNewKind(opt.kind)}
-                    className={toneCn(
-                      "h-auto flex-col gap-1 px-2 py-2 text-[length:var(--tone-text-xs)] font-medium shadow-none",
-                      newKind === opt.kind
-                        ? "border-[var(--tone-ink)] bg-[var(--tone-bg-selected)] text-[var(--tone-ink)]"
-                        : "text-[var(--tone-ink-secondary)]",
-                    )}
-                  >
-                    <ViewKindIcon kind={opt.kind} />
-                    <span>{opt.label}</span>
-                  </ToneButton>
-                ))}
+              <div className="flex justify-end gap-2">
+                <ToneButton
+                  variant="secondary"
+                  size="xs"
+                  disabled={creating}
+                  onClick={() => setNewOpen(false)}
+                >
+                  {t("common.cancel")}
+                </ToneButton>
+                <ToneButton
+                  variant="primary"
+                  size="xs"
+                  loading={creating}
+                  disabled={!newName.trim()}
+                  onClick={() => void submitCreate()}
+                >
+                  <Check
+                    className="h-3.5 w-3.5"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                  {td("tables.ext.createView")}
+                </ToneButton>
               </div>
             </div>
-
-            <div className="space-y-1.5">
-              <ToneLabel htmlFor="quick-new-view-name" required>
-                {td("tables.ext.viewName")}
-              </ToneLabel>
-              <ToneInput
-                id="quick-new-view-name"
-                size="sm"
-                autoFocus
-                value={newName}
-                onCompositionStart={() => {
-                  imeComposingRef.current = true;
-                }}
-                onCompositionEnd={() => {
-                  imeComposingRef.current = false;
-                  imeEndAtRef.current = Date.now();
-                }}
-                onChange={(e) => setNewName(e.target.value)}
-                onKeyDown={(e) => {
-                  if (shouldIgnoreEnterForIME(e, imeComposingRef.current, imeEndAtRef.current)) {
-                    return;
-                  }
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    void submitCreate();
-                  }
-                }}
-                placeholder={td("tables.ext.viewNamePlaceholder")}
-              />
-            </div>
-
-            <div className="flex justify-end gap-2">
-              <ToneButton
-                variant="secondary"
-                size="xs"
-                disabled={creating}
-                onClick={() => setNewOpen(false)}
-              >
-                {t("common.cancel")}
-              </ToneButton>
-              <ToneButton
-                variant="primary"
-                size="xs"
-                loading={creating}
-                disabled={!newName.trim()}
-                onClick={() => void submitCreate()}
-              >
-                <Check className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-                {td("tables.ext.createView")}
-              </ToneButton>
-            </div>
-          </div>
-        </TonePopover>
-      </div>
+          </TonePopover>
+        </div>
+      </ToneScrollArea>
 
       {/* Inline Save / Save As when view config is dirty */}
       {(isDirty || (!activeSavedView && viewMode !== "grid")) && (

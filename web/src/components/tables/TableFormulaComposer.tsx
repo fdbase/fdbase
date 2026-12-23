@@ -5,6 +5,7 @@ import { isAbortError } from "@/api";
 import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
+import { ToneCard } from "@/components/ui/card";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneLabel } from "@/components/ui/label";
 import { ToneSpinner } from "@/components/ui/spinner";
@@ -65,7 +66,7 @@ export function TableFormulaComposer({
   onChange,
   sampleLimit = 3,
 }: TableFormulaComposerProps) {
-  const { locale, t } = useI18n();
+  const { locale, toneLocale, t } = useI18n();
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [previewState, setPreviewState] = useState<{
     expr: string;
@@ -318,11 +319,15 @@ export function TableFormulaComposer({
           {t("tables.formula.hintEmpty")}
         </p>
       ) : previewErr || (previewData && !previewData.valid) ? (
-        <ToneAlert tone="destructive">
+        <ToneAlert
+          tone="destructive"
+          locale={toneLocale}
+          title={toneLocale === "zh" ? "公式校验未通过" : "Invalid formula"}
+        >
           {previewData?.error || previewErr || t("tables.formula.invalid")}
         </ToneAlert>
       ) : previewData?.valid ? (
-        <div className="space-y-1.5 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)]/60 p-2.5">
+        <ToneCard variant="subtle" radius="md" className="space-y-1.5 p-2.5">
           <div className="flex items-center justify-between gap-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
             <span className="font-medium text-[var(--tone-ink-secondary)]">
               {t("tables.formula.previewTitle")}
@@ -359,7 +364,7 @@ export function TableFormulaComposer({
               ))}
             </div>
           )}
-        </div>
+        </ToneCard>
       ) : null}
     </div>
   );

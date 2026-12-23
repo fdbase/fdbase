@@ -5,14 +5,14 @@ import { Slider as BaseSlider } from "@base-ui/react/slider";
 import { AnimatePresence, motion } from "motion/react";
 import * as React from "react";
 import { toneCn } from "@/lib/tone-cn";
-import type { ToneLocale } from "@/lib/tone-format";
+import { isToneZhLocale, type ToneLocale } from "@/lib/tone-format";
 import {
   resolveToneTransition,
   TONE_EXIT_TRANSITION,
   TONE_SPRING_TACTILE,
 } from "@/lib/tone-motion";
 import { useToneLocale, useToneMotionMode } from "@/lib/tone-runtime";
-import { useToneFieldContext, useToneFormError } from "@/components/ui/field";
+import { ToneFieldInlineError, useToneFieldContext, useToneFormError } from "@/components/ui/field";
 
 export type ToneSliderValue = number | [number, number];
 
@@ -21,6 +21,7 @@ export interface ToneSliderProps<T extends ToneSliderValue = number> {
   value?: T;
   defaultValue?: T;
   onValueChange?: (val: T) => void;
+  onValueCommitted?: (val: T) => void;
   min?: number;
   max?: number;
   step?: number;
@@ -38,10 +39,12 @@ export interface ToneSliderProps<T extends ToneSliderValue = number> {
   /** Show a floating value bubble above the active thumb(s) while dragging (default `true`). */
   showDragTooltip?: boolean;
   disabled?: boolean;
+  error?: string | boolean | null;
   id?: string;
   name?: string;
   locale?: ToneLocale;
   "aria-label"?: string;
+  "aria-invalid"?: React.AriaAttributes["aria-invalid"];
   "aria-describedby"?: string;
   "aria-labelledby"?: string;
   ref?: React.Ref<HTMLDivElement>;
@@ -71,6 +74,7 @@ export function ToneSlider<T extends ToneSliderValue = number>({
   value: controlledValue,
   defaultValue,
   onValueChange,
+  onValueCommitted,
   min = 0,
   max = 100,
   step = 1,
@@ -84,16 +88,18 @@ export function ToneSlider<T extends ToneSliderValue = number>({
   showValue = true,
   showDragTooltip = true,
   disabled: disabledProp,
+  error,
   id: idProp,
   name,
   locale: localeProp,
   "aria-label": ariaLabel,
+  "aria-invalid": ariaInvalidProp,
   "aria-describedby": ariaDescribedbyProp,
   "aria-labelledby": ariaLabelledbyProp,
   ref,
   className = "",
 }: ToneSliderProps<T>) {
-  const isZh = useToneLocale(localeProp) === "zh";
+  const isZh = isToneZhLocale(useToneLocale(localeProp));
   const fieldCtx = useToneFieldContext();
   const motionMode = useToneMotionMode();
   const reduced = motionMode !== "normal";
@@ -110,10 +116,24 @@ export function ToneSlider<T extends ToneSliderValue = number>({
   const autoId = React.useId();
   const sliderId = idProp ?? fieldCtx?.controlId ?? autoId;
   const effectiveDisabled = Boolean(disabledProp ?? fieldCtx?.disabled);
-  const hasError = Boolean(fieldCtx?.invalid) || Boolean(!fieldCtx && formError);
+  const inheritedError = fieldCtx ? null : formError;
+  const isAriaInvalid = ariaInvalidProp === true || ariaInvalidProp === "true";
+  const hasError =
+    Boolean(error) || isAriaInvalid || Boolean(fieldCtx?.invalid) || Boolean(inheritedError);
+  const errorMessage =
+    typeof error === "string" && error.length > 0 ? error : error === false ? null : inheritedError;
+  const showInlineError = Boolean(errorMessage && !fieldCtx?.errorMessage);
+  const errorId = `${sliderId}-error`;
   const describedBy =
-    [ariaDescribedbyProp, fieldCtx?.descriptionId, fieldCtx?.errorId].filter(Boolean).join(" ") ||
-    undefined;
+    [
+      ariaDescribedbyProp,
+      fieldCtx?.descriptionId,
+      fieldCtx?.errorId,
+      errorMessage ? errorId : undefined,
+    ]
+      .filter(Boolean)
+      .join(" ") || undefined;
+  const thumbRef = React.useRef<HTMLDivElement | null>(null);
 
   const isRange = Array.isArray(controlledValue) || Array.isArray(defaultValue);
   const fallbackDefault = (
@@ -188,10 +208,24 @@ export function ToneSlider<T extends ToneSliderValue = number>({
       aria-label={resolvedAriaLabel}
       aria-describedby={describedBy}
       aria-labelledby={resolvedLabelledBy}
+      aria-invalid={hasError ? true : ariaInvalidProp}
+      data-invalid={hasError ? "true" : undefined}
+      onValueCommitted={(nextRaw) => {
+        const nextVal = (
+          isRange
+            ? Array.isArray(nextRaw)
+              ? [nextRaw[0] ?? min, nextRaw[1] ?? max]
+              : [min, nextRaw]
+            : Array.isArray(nextRaw)
+              ? (nextRaw[0] ?? min)
+              : nextRaw
+        ) as T;
+        onValueCommitted?.(nextVal);
+      }}
       className={toneCn(
         "relative flex touch-none select-none",
         isVertical ? "flex-col items-center justify-center" : "w-full items-center",
-        effectiveDisabled && "cursor-not-allowed opacity-45",
+        effectiveDisabled && "cursor-not-allowed opacity-[var(--tone-opacity-disabled,0.45)]",
       )}
     >
       <BaseSlider.Control
@@ -237,6 +271,7 @@ export function ToneSlider<T extends ToneSliderValue = number>({
           return (
             <BaseSlider.Thumb
               key={idx}
+              ref={idx === 0 ? thumbRef : undefined}
               index={idx}
               aria-label={thumbAriaLabel}
               aria-labelledby={!isRange ? resolvedLabelledBy : undefined}
@@ -246,8 +281,7 @@ export function ToneSlider<T extends ToneSliderValue = number>({
               onPointerCancel={() => setDraggingIdx(null)}
               onBlur={() => setDraggingIdx(null)}
               className={toneCn(
-                "tone-slider-thumb tone-focus relative flex items-center justify-center rounded-full border border-[var(--tone-control-thumb-border)]",
-                "shadow-[var(--tone-control-thumb-shadow)]",
+                "tone-slider-thumb tone-focus relative flex items-center justify-center rounded-full",
                 "h-[18px] w-[18px]",
                 isDragging && "shadow-[var(--tone-shadow-md)]",
               )}
@@ -275,7 +309,7 @@ export function ToneSlider<T extends ToneSliderValue = number>({
                     transition={tooltipEnterTx}
                     className={toneCn(
                       "tone-tabular tone-glass-floating pointer-events-none absolute z-20 rounded-[var(--tone-radius-sm)] border px-2 py-0.5 text-[length:var(--tone-text-sm)] font-medium whitespace-nowrap text-[var(--tone-ink)]",
-                      isVertical ? "right-[calc(100%+8px)]" : "bottom-[calc(100%+8px)]",
+                      isVertical ? "end-[calc(100%+8px)]" : "bottom-[calc(100%+8px)]",
                     )}
                   >
                     {fmt(val)}
@@ -298,11 +332,15 @@ export function ToneSlider<T extends ToneSliderValue = number>({
           const lbl = typeof m === "number" ? String(m) : (m.label ?? String(m.value));
           const pct = Math.min(100, Math.max(0, ((val - min) / span) * 100));
           const alignClass =
-            pct <= 0.5 ? "translate-x-0" : pct >= 99.5 ? "-translate-x-full" : "-translate-x-1/2";
+            pct <= 0.5
+              ? "translate-x-0"
+              : pct >= 99.5
+                ? "-translate-x-full rtl:translate-x-full"
+                : "-translate-x-1/2 rtl:translate-x-1/2";
           return (
             <span
               key={val}
-              style={{ left: `${pct}%` }}
+              style={{ insetInlineStart: `${pct}%` }}
               className={toneCn("tone-tabular absolute top-0 whitespace-nowrap", alignClass)}
             >
               {lbl}
@@ -320,15 +358,27 @@ export function ToneSlider<T extends ToneSliderValue = number>({
         className,
       )}
     >
-      {(label || (showValue && !isVertical)) && (
-        <div className="flex items-center justify-between gap-2 text-[length:var(--tone-text-caption)]">
+      {(label || showValue) && (
+        <div
+          className={toneCn(
+            "flex items-center gap-2 text-[length:var(--tone-text-caption)]",
+            isVertical ? "flex-col text-center" : "justify-between",
+          )}
+        >
           {label ? (
-            <label htmlFor={sliderId} className="font-medium text-[var(--tone-ink-secondary)]">
+            <label
+              htmlFor={sliderId}
+              onClick={(e) => {
+                e.preventDefault();
+                thumbRef.current?.focus();
+              }}
+              className="font-medium text-[var(--tone-ink-secondary)]"
+            >
               {label}
             </label>
-          ) : (
+          ) : !isVertical ? (
             <span />
-          )}
+          ) : null}
           {showValue && (
             <span className="tone-tabular text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
               {formattedDisplay}
@@ -338,6 +388,7 @@ export function ToneSlider<T extends ToneSliderValue = number>({
       )}
       {sliderBody}
       {renderedMarks}
+      <ToneFieldInlineError id={errorId} open={showInlineError} message={errorMessage} />
     </div>
   );
 }

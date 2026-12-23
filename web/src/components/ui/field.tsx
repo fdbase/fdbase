@@ -54,6 +54,45 @@ export function useToneFormError(name?: string): string | null {
   return resolveToneFormError(errors, name);
 }
 
+export interface ToneFieldInlineErrorProps {
+  id?: string;
+  open: boolean;
+  message?: React.ReactNode | null;
+  className?: string;
+}
+
+/**
+ * Shared inline validation alert matching `ToneInput` / `ToneFieldError` geometry (`pt-1` + `AlertCircle`).
+ */
+export function ToneFieldInlineError({
+  id,
+  open,
+  message,
+  className = "",
+}: ToneFieldInlineErrorProps) {
+  const lastRef = React.useRef<React.ReactNode>(message ?? null);
+  if (message) lastRef.current = message;
+  const display = message ?? lastRef.current;
+
+  return (
+    <ToneCollapse open={open} unmountOnExit>
+      {display ? (
+        <p
+          id={id}
+          role="alert"
+          className={toneCn(
+            "flex items-center gap-1.5 pt-1 text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-danger-ink)]",
+            className,
+          )}
+        >
+          <AlertCircle size={12} strokeWidth={1.5} absoluteStrokeWidth className="shrink-0" />
+          <span>{display}</span>
+        </p>
+      ) : null}
+    </ToneCollapse>
+  );
+}
+
 export interface ToneFieldLabelProps extends React.LabelHTMLAttributes<HTMLLabelElement> {
   required?: boolean;
   optionalLabel?: string;
@@ -79,7 +118,9 @@ export const ToneFieldLabel = React.forwardRef<HTMLLabelElement, ToneFieldLabelP
         style={{ fontFamily: "var(--tone-font-sans)", ...style }}
         className={toneCn(
           "inline-flex items-center gap-1 text-[length:var(--tone-text-caption)] leading-snug font-medium text-[var(--tone-ink-secondary)] select-none",
-          isDisabled ? "cursor-not-allowed opacity-50" : "cursor-pointer",
+          isDisabled
+            ? "cursor-not-allowed opacity-[var(--tone-opacity-disabled,0.45)]"
+            : "cursor-pointer",
           className,
         )}
         {...rest}
@@ -118,7 +159,7 @@ export const ToneFieldDescription = React.forwardRef<
       id={id ?? field?.descriptionId}
       style={{ fontFamily: "var(--tone-font-sans)", ...style }}
       className={toneCn(
-        "text-[length:var(--tone-text-caption)] leading-relaxed text-[var(--tone-ink-muted)]",
+        "text-[length:var(--tone-text-sm)] leading-relaxed text-[var(--tone-ink-muted)]",
         className,
       )}
       {...rest}
@@ -154,19 +195,7 @@ export const ToneFieldError = React.forwardRef<HTMLDivElement, ToneFieldErrorPro
     const displayMessage = resolvedMessage ?? lastMessageRef.current;
 
     if (!isOpen && !displayMessage) {
-      return (
-        <BaseField.Error
-          ref={ref}
-          id={id ?? field?.errorId}
-          role="alert"
-          style={{ fontFamily: "var(--tone-font-sans)", ...style }}
-          className={toneCn(
-            "flex items-center gap-1.5 text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-danger-ink)]",
-            className,
-          )}
-          {...rest}
-        />
-      );
+      return null;
     }
 
     return (
@@ -318,7 +347,7 @@ export const ToneField = React.forwardRef<HTMLDivElement, ToneFieldProps>(functi
   const showShorthandHeader =
     (label !== undefined && label !== null) || (hint !== undefined && hint !== null);
   const hasShorthandErrorSlot =
-    label !== undefined || error !== undefined || Boolean(resolvedError && explicitError !== null);
+    label !== undefined || error !== undefined || Boolean(resolvedError);
 
   return (
     <ToneFieldContext.Provider value={ctxValue}>

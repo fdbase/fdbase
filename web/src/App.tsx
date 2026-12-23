@@ -1684,7 +1684,8 @@ export function App() {
         </div>
 
         {/* Slim Bottom Account & Preferences Popover */}
-        <div className="mt-3 border-t border-[var(--tone-border)] pt-2.5">
+        <div className="mt-3 space-y-2.5">
+          <ToneSeparator />
           <ToneDropdownMenu
             side="top"
             align="start"
@@ -2324,7 +2325,17 @@ export function App() {
         }
       >
         <div className="space-y-4">
-          {createError && <ToneAlert tone="destructive">{createError}</ToneAlert>}
+          {createError && (
+            <ToneAlert
+              tone="destructive"
+              title={t("space.dialog.createFailed")}
+              locale={toneLocale}
+              dismissible
+              onDismiss={() => setCreateError(null)}
+            >
+              {createError}
+            </ToneAlert>
+          )}
 
           <div className="grid gap-4 sm:grid-cols-2">
             <ToneField

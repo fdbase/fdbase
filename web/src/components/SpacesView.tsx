@@ -14,6 +14,7 @@ import { TonePageHeader } from "@/components/tone/page-header";
 import { ToneSplitPane } from "@/components/tone/split-pane";
 import { ToneAlert } from "@/components/ui/alert";
 import { ToneButton } from "@/components/ui/button";
+import { ToneCard } from "@/components/ui/card";
 import { ToneConfirmDialog } from "@/components/ui/confirm-dialog";
 import { ToneDialog } from "@/components/ui/dialog";
 import { ToneEmptyState } from "@/components/ui/empty-state";
@@ -23,6 +24,7 @@ import { ToneInput } from "@/components/ui/input";
 import { ToneLabel } from "@/components/ui/label";
 import { ToneProgressRing } from "@/components/ui/progress-ring";
 import { ToneSelect } from "@/components/ui/select";
+import { ToneSeparator } from "@/components/ui/separator";
 import { ToneSheet } from "@/components/ui/sheet";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { ToneSwitch } from "@/components/ui/switch";
@@ -1721,10 +1723,12 @@ export function SpacesView({
 
       {/* Upload Progress Strip */}
       {uploadProgress && (
-        <div
+        <ToneCard
+          variant="subtle"
+          radius="md"
           role="status"
           aria-live="polite"
-          className="flex items-center justify-between gap-3 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3.5 py-2.5"
+          className="flex items-center justify-between gap-3 px-3.5 py-2.5"
         >
           <div className="flex min-w-0 items-center gap-3">
             <ToneProgressRing
@@ -1747,7 +1751,7 @@ export function SpacesView({
           <span className="font-sans tone-tabular shrink-0 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-muted)]">
             {uploadProgress.percent}%
           </span>
-        </div>
+        </ToneCard>
       )}
 
       {/* Hybrid KB Search Bar */}
@@ -1824,12 +1828,11 @@ export function SpacesView({
         />
       ) : (
         <div className="space-y-4">
-          <div className="max-h-[480px] overflow-hidden rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)]">
+          <ToneCard radius="lg" className="max-h-[480px] overflow-hidden">
             {treePane}
-          </div>
-          <div className="min-h-[340px] rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] p-4">
-            {rightCanvasPane}
-          </div>
+          </ToneCard>
+          <ToneSeparator />
+          <div className="min-h-[340px]">{rightCanvasPane}</div>
         </div>
       )}
 
@@ -1932,7 +1935,16 @@ export function SpacesView({
         }
       >
         <div className="space-y-4">
-          {mountError && <ToneAlert tone="destructive">{mountError}</ToneAlert>}
+          {mountError && (
+            <ToneAlert
+              tone="destructive"
+              title={isZh ? "挂载到项目失败" : "Could not mount to project"}
+              dismissible
+              onDismiss={() => setMountError(null)}
+            >
+              {mountError}
+            </ToneAlert>
+          )}
           {mountFileTarget && (
             <div className="truncate rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3 py-2 font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
               {mountFileTarget.rel_path}
@@ -2086,6 +2098,7 @@ export function SpacesView({
         ) : versionsError ? (
           <ToneAlert
             tone="destructive"
+            title={isZh ? "版本历史加载失败" : "Could not load versions"}
             action={
               versionsPath ? (
                 <ToneButton
@@ -2154,6 +2167,7 @@ export function SpacesView({
         ) : trashError ? (
           <ToneAlert
             tone="destructive"
+            title={isZh ? "回收站加载失败" : "Could not load trash"}
             action={
               <ToneButton variant="secondary" size="xs" onClick={() => void openTrashDrawer()}>
                 {t("common.refresh")}

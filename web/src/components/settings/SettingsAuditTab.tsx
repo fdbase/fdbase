@@ -5,6 +5,7 @@ import { ToneSettingsSection } from "@/components/tone/settings-section";
 import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge, type ToneBadgeTone } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
+import { ToneCard } from "@/components/ui/card";
 import { ToneCodeBlock } from "@/components/ui/code-block";
 import { ToneCopyButton } from "@/components/ui/copy-button";
 import { ToneDialog } from "@/components/ui/dialog";
@@ -232,7 +233,7 @@ export function SettingsAuditTab({ refreshTick = 0 }: SettingsAuditTabProps) {
       )}
 
       {/* Filter & Export Toolbar */}
-      <div className="flex flex-col gap-3 rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] p-3.5">
+      <ToneCard className="flex flex-col gap-3 p-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <ToneSegmentedControl
             size="sm"
@@ -319,7 +320,7 @@ export function SettingsAuditTab({ refreshTick = 0 }: SettingsAuditTabProps) {
             </ToneInputGroup>
           </div>
         </div>
-      </div>
+      </ToneCard>
 
       {/* Audit Table */}
       <ToneSettingsSection

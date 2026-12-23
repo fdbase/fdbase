@@ -7,7 +7,7 @@ import { AlertCircle } from "lucide-react";
 import { motion } from "motion/react";
 import * as React from "react";
 import { toneCn } from "@/lib/tone-cn";
-import { type ToneLocale, triggerToneSound } from "@/lib/tone-format";
+import { isToneZhLocale, type ToneLocale, triggerToneSound } from "@/lib/tone-format";
 import { resolveToneTransition, TONE_SPRING_TACTILE } from "@/lib/tone-motion";
 import { triggerToneHaptic, useToneLocale, useToneMotionMode } from "@/lib/tone-runtime";
 import { useToneFieldContext, useToneFormError } from "@/components/ui/field";
@@ -27,6 +27,7 @@ export interface ToneRadioGroupProps<T extends string = string> {
   defaultValue?: T;
   onValueChange?: (val: T) => void;
   options: ReadonlyArray<ToneRadioOption<T>>;
+  label?: string;
   variant?: "list" | "cards";
   orientation?: "vertical" | "horizontal";
   ariaLabel?: string;
@@ -51,6 +52,7 @@ function ToneRadioGroupInner<T extends string = string>(
     defaultValue,
     onValueChange,
     options,
+    label,
     variant = "list",
     orientation = "vertical",
     ariaLabel,
@@ -71,7 +73,7 @@ function ToneRadioGroupInner<T extends string = string>(
   forwardedRef: React.ForwardedRef<HTMLDivElement>,
 ) {
   const locale = useToneLocale(localeProp);
-  const isZh = locale === "zh";
+  const isZh = isToneZhLocale(locale);
   const fieldCtx = useToneFieldContext();
   const motionMode = useToneMotionMode();
   const dotTx = resolveToneTransition(TONE_SPRING_TACTILE, motionMode);
@@ -82,6 +84,7 @@ function ToneRadioGroupInner<T extends string = string>(
   const effectiveRequired = Boolean(requiredProp ?? fieldCtx?.required);
   const inheritedError = fieldCtx ? null : formError;
   const errorId = React.useId();
+  const labelId = label ? `${errorId}-label` : undefined;
   const [uncontrolledValue, setUncontrolledValue] = React.useState<T | undefined>(
     () => defaultValue,
   );
@@ -97,7 +100,7 @@ function ToneRadioGroupInner<T extends string = string>(
   const lastErrorRef = React.useRef<string | null>(errorMessage);
   if (errorMessage) lastErrorRef.current = errorMessage;
   const resolvedLabelledBy =
-    ariaLabelledbyProp ?? (fieldCtx?.hasLabel ? fieldCtx.labelId : undefined);
+    ariaLabelledbyProp ?? labelId ?? (fieldCtx?.hasLabel ? fieldCtx.labelId : undefined);
   const explicitAriaLabel = ariaLabelAttr ?? ariaLabel;
   const resolvedAriaLabel = resolvedLabelledBy
     ? undefined
@@ -113,7 +116,16 @@ function ToneRadioGroupInner<T extends string = string>(
       .join(" ") || undefined;
 
   return (
-    <div className={toneCn("min-w-0", showInlineError && "space-y-1.5", className)}>
+    <div className={toneCn("min-w-0", (label || showInlineError) && "space-y-2", className)}>
+      {label && (
+        <div
+          id={labelId}
+          style={{ fontFamily: "var(--tone-font-sans)" }}
+          className="text-[length:var(--tone-text-caption)] font-medium text-[var(--tone-ink-secondary)]"
+        >
+          {label}
+        </div>
+      )}
       <BaseRadioGroup
         ref={forwardedRef}
         id={effectiveId}
@@ -136,7 +148,7 @@ function ToneRadioGroupInner<T extends string = string>(
         className={toneCn(
           variant === "cards"
             ? orientation === "horizontal"
-              ? "grid grid-cols-1 gap-2 sm:grid-cols-3"
+              ? "grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3"
               : "space-y-2"
             : orientation === "horizontal"
               ? "flex flex-wrap items-center gap-4"
@@ -155,14 +167,16 @@ function ToneRadioGroupInner<T extends string = string>(
                 render={<button type="button" />}
                 nativeButton={true}
                 className={toneCn(
-                  "tone-pressable tone-press-card tone-focus flex w-full justify-between gap-3 rounded-[var(--tone-radius-lg)] border px-3 py-[var(--tone-row-py)] text-left",
+                  "tone-pressable tone-press-card tone-focus flex w-full justify-between gap-3 rounded-[var(--tone-radius-lg)] border px-3 py-[var(--tone-row-py)] text-start [@media(hover:none),(pointer:coarse)]:min-h-[44px]",
                   opt.description ? "items-start" : "items-center",
                   hasError
                     ? "border-[var(--tone-danger)] bg-[var(--tone-bg-surface)]"
                     : checked
                       ? "border-[var(--tone-accent-border)] bg-[var(--tone-bg-selected)]"
                       : "border-[var(--tone-border)] bg-[var(--tone-bg-surface)] hover:border-[var(--tone-border-hover)]",
-                  itemDisabled ? "cursor-not-allowed opacity-45" : "cursor-pointer",
+                  itemDisabled
+                    ? "cursor-not-allowed opacity-[var(--tone-opacity-disabled,0.45)]"
+                    : "cursor-pointer",
                 )}
               >
                 <span
@@ -178,7 +192,7 @@ function ToneRadioGroupInner<T extends string = string>(
                     </span>
                   )}
                   <span className="tone-control-row-body min-w-0 space-y-0.5">
-                    <span className="block truncate text-[length:var(--tone-text-caption)] font-medium text-[var(--tone-ink)]">
+                    <span className="block text-[length:var(--tone-text-caption)] font-medium text-[var(--tone-ink)]">
                       {opt.label}
                     </span>
                     {opt.description && (
@@ -188,12 +202,7 @@ function ToneRadioGroupInner<T extends string = string>(
                     )}
                   </span>
                 </span>
-                <span
-                  className={toneCn(
-                    "flex shrink-0 items-center gap-2",
-                    opt.description && "mt-0.5",
-                  )}
-                >
+                <span className="flex shrink-0 items-center gap-2 self-center">
                   {opt.meta && (
                     <span className="tone-tabular text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink-muted)]">
                       {opt.meta}
@@ -201,9 +210,9 @@ function ToneRadioGroupInner<T extends string = string>(
                   )}
                   <span
                     className={toneCn(
-                      "inline-flex h-4 w-4 items-center justify-center rounded-full border transition-colors duration-[var(--tone-dur-micro)] ease-[var(--tone-ease-out)]",
+                      "inline-flex h-[var(--tone-radio-size,16px)] w-[var(--tone-radio-size,16px)] items-center justify-center rounded-full border transition-colors duration-[var(--tone-dur-micro)] ease-[var(--tone-ease-out)]",
                       checked
-                        ? "border-[var(--tone-control-accent,var(--tone-accent))] bg-[var(--tone-control-accent,var(--tone-accent))]"
+                        ? "border-[var(--tone-control-accent,var(--tone-accent))] bg-[var(--tone-control-accent,var(--tone-accent))] shadow-[var(--tone-bevel-solid)]"
                         : hasError
                           ? "border-[var(--tone-danger)] bg-[var(--tone-bg-surface)]"
                           : "border-[var(--tone-border-control)] bg-[var(--tone-bg-surface)] shadow-[var(--tone-input-trough)]",
@@ -238,7 +247,7 @@ function ToneRadioGroupInner<T extends string = string>(
               render={<button type="button" />}
               nativeButton={true}
               className={toneCn(
-                "tone-control-row tone-pressable tone-focus group -mx-1.5 rounded-[var(--tone-radius-md)] px-1.5 py-1 text-left text-[length:var(--tone-text-caption)] transition-colors duration-[var(--tone-dur-micro)] ease-[var(--tone-ease-out)]",
+                "tone-control-row tone-pressable tone-focus group rounded-[var(--tone-radius-md)] px-1.5 py-1 text-start text-[length:var(--tone-text-caption)] transition-colors duration-[var(--tone-dur-micro)] ease-[var(--tone-ease-out)] [@media(hover:none),(pointer:coarse)]:min-h-[44px]",
                 opt.description ? "font-medium" : "font-normal",
                 itemDisabled
                   ? "cursor-not-allowed text-[var(--tone-ink-disabled)]"
@@ -252,7 +261,7 @@ function ToneRadioGroupInner<T extends string = string>(
                     ? "border-[var(--tone-control-accent,var(--tone-accent))] bg-[var(--tone-control-accent,var(--tone-accent))] shadow-[var(--tone-bevel-solid)]"
                     : hasError
                       ? "border-[var(--tone-danger)] bg-[var(--tone-bg-surface)]"
-                      : "border-[var(--tone-border-control)] bg-[var(--tone-bg-surface)] shadow-[var(--tone-input-trough)] group-hover:border-[var(--tone-border-strong)]",
+                      : "border-[var(--tone-border-control)] bg-[var(--tone-bg-surface)] shadow-[var(--tone-input-trough)] group-hover:border-[var(--tone-border-hover)]",
                 )}
               >
                 <Radio.Indicator keepMounted className="inline-flex items-center justify-center">

@@ -16,10 +16,13 @@ import type { ToneCitationSource } from "@/components/tone/sources-bar";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCallout } from "@/components/ui/callout";
+import { ToneCard } from "@/components/ui/card";
 import { ToneCodeBlock } from "@/components/ui/code-block";
 import { ToneEmptyState } from "@/components/ui/empty-state";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneLightbox } from "@/components/ui/lightbox";
+import { ToneProse } from "@/components/ui/prose";
+import { ToneScrollArea } from "@/components/ui/scroll-area";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import type { MarkdownArtifactOpenPayload } from "@/lib/markdown-code";
 import { type FdbNavigateHandler, parseFdbUri } from "@/lib/navigation";
@@ -230,7 +233,7 @@ export const HubInspectorPane = memo(function HubInspectorPane({
         </div>
       </div>
 
-      <div className="tone-scrollbar min-h-0 flex-1 overflow-y-auto p-3.5">
+      <ToneScrollArea className="min-h-0 flex-1" viewportClassName="p-3.5">
         {target.kind === "artifact" && (
           <Suspense fallback={<ToneSkeleton variant="text" lines={8} />}>
             {target.payload.kind === "mermaid" ||
@@ -289,22 +292,22 @@ export const HubInspectorPane = memo(function HubInspectorPane({
 
             {target.source.excerpt && (
               <ToneCallout tone="neutral" title={isZh ? "引用摘录" : "Cited excerpt"}>
-                <p className="tn-prose-cjk text-[length:var(--tone-text-caption)] text-[var(--tone-ink-secondary)]">
-                  {target.source.excerpt}
-                </p>
+                <ToneProse size="sm" measure={false} className="text-[var(--tone-ink-secondary)]">
+                  <p>{target.source.excerpt}</p>
+                </ToneProse>
               </ToneCallout>
             )}
 
             {sourceInfo?.relPath && isPdfFilePath(sourceInfo.relPath) && downloadUrl ? (
-              <div className="overflow-hidden rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)]">
+              <ToneCard variant="subtle" radius="md" className="overflow-hidden">
                 <iframe
                   src={`${downloadUrl}${sourceInfo.page ? `#page=${sourceInfo.page}` : ""}`}
                   title={target.source.title}
                   className="h-[480px] w-full border-0 bg-[var(--tone-bg-surface)]"
                 />
-              </div>
+              </ToneCard>
             ) : sourceInfo?.relPath && isImageFilePath(sourceInfo.relPath) && downloadUrl ? (
-              <div className="overflow-hidden rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] p-2">
+              <ToneCard variant="subtle" radius="md" className="overflow-hidden p-2">
                 <ToneButton
                   variant="ghost"
                   size="sm"
@@ -334,7 +337,7 @@ export const HubInspectorPane = memo(function HubInspectorPane({
                     },
                   ]}
                 />
-              </div>
+              </ToneCard>
             ) : sourceInfo?.relPath && isTextFilePath(sourceInfo.relPath) ? (
               loadingFile ? (
                 <ToneSkeleton variant="text" lines={8} />
@@ -407,7 +410,7 @@ export const HubInspectorPane = memo(function HubInspectorPane({
             )}
           </div>
         )}
-      </div>
+      </ToneScrollArea>
     </aside>
   );
 });

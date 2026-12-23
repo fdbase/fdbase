@@ -1,10 +1,10 @@
 "use client";
 /* @tone-ui-primitive */
 import { Select as BaseSelect } from "@base-ui/react/select";
-import { AlertCircle, Check, ChevronDown } from "lucide-react";
+import { AlertCircle, Check, ChevronDown, X } from "lucide-react";
 import * as React from "react";
 import { toneCn } from "@/lib/tone-cn";
-import type { ToneLocale } from "@/lib/tone-format";
+import { isToneZhLocale, type ToneLocale } from "@/lib/tone-format";
 import { useModalStack, useToneBasePortal } from "@/lib/tone-portal";
 import {
   isImeComposing,
@@ -34,6 +34,8 @@ export interface ToneSelectProps {
   onOpenChange?: (open: boolean) => void;
   options: ReadonlyArray<ToneSelectOption>;
   placeholder?: string;
+  emptyText?: string;
+  clearable?: boolean;
   disabled?: boolean;
   size?: "sm" | "md" | "lg";
   ariaLabel?: string;
@@ -62,6 +64,8 @@ export const ToneSelect = React.forwardRef<HTMLButtonElement, ToneSelectProps>(f
     onOpenChange,
     options,
     placeholder,
+    emptyText,
+    clearable = false,
     disabled: disabledProp,
     size = "md",
     ariaLabel,
@@ -83,7 +87,7 @@ export const ToneSelect = React.forwardRef<HTMLButtonElement, ToneSelectProps>(f
   forwardedRef,
 ) {
   const locale = useToneLocale(localeProp);
-  const isZh = locale === "zh";
+  const isZh = isToneZhLocale(locale);
   const fieldCtx = useToneFieldContext();
   const resolvedName = name ?? fieldCtx?.name;
   const formError = useToneFormError(resolvedName);
@@ -207,6 +211,15 @@ export const ToneSelect = React.forwardRef<HTMLButtonElement, ToneSelectProps>(f
         setOpen(false);
       }
       return;
+    } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const ch = e.key.toLowerCase();
+      const start = sheetActiveIdx >= 0 ? sheetActiveIdx + 1 : 0;
+      const ordered = [
+        ...enabledIndices.filter((i) => i >= start),
+        ...enabledIndices.filter((i) => i < start),
+      ];
+      const hit = ordered.find((i) => flatSheetOptions[i]?.label.toLowerCase().startsWith(ch));
+      if (hit !== undefined) nextIdx = hit;
     }
 
     if (nextIdx !== null) {
@@ -223,14 +236,17 @@ export const ToneSelect = React.forwardRef<HTMLButtonElement, ToneSelectProps>(f
 
   const sheetTitle = mobileTitle ?? explicitAriaLabel ?? resolvedPlaceholder;
   const triggerClassName = toneCn(
-    "tone-input-focus tone-field-surface relative flex w-full items-center justify-between gap-2 overflow-visible rounded-[var(--tone-radius-md)] px-3.5",
+    "tone-input-focus tone-field-surface relative flex w-full items-center justify-between gap-2 overflow-visible rounded-[var(--tone-radius-md)]",
     size === "sm"
-      ? "h-[var(--tone-control-h-sm)] text-[length:var(--tone-text-sm)]"
+      ? "h-[var(--tone-control-h-sm)] px-3 text-[length:var(--tone-text-sm)]"
       : size === "lg"
-        ? "h-[var(--tone-control-h-lg)] text-[length:var(--tone-text-base)]"
-        : "h-[var(--tone-control-h-md)] text-[length:var(--tone-text-caption)]",
+        ? "h-[var(--tone-control-h-lg)] px-3.5 text-[length:var(--tone-text-base)]"
+        : "h-[var(--tone-control-h-md)] px-3.5 text-[length:var(--tone-text-caption)]",
     effectiveDisabled ? "cursor-not-allowed" : "cursor-pointer",
   );
+
+  const resolvedEmptyText = emptyText ?? (isZh ? "暂无选项" : "No options");
+  const showClear = Boolean(clearable && selected && !effectiveDisabled);
 
   const triggerInner = (
     <>
@@ -254,6 +270,21 @@ export const ToneSelect = React.forwardRef<HTMLButtonElement, ToneSelectProps>(f
     </>
   );
 
+  const clearButtonNode = showClear ? (
+    <button
+      type="button"
+      aria-label={isZh ? "清除选择" : "Clear selection"}
+      onClick={(e) => {
+        e.stopPropagation();
+        if (effectiveDisabled) return;
+        handleSelectValue("");
+      }}
+      className="tone-focus inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-[var(--tone-radius-sm)] text-[var(--tone-ink-faint)] transition-colors duration-[var(--tone-dur-instant)] ease-[var(--tone-ease-out)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)] [@media(hover:none),(pointer:coarse)]:h-7 [@media(hover:none),(pointer:coarse)]:w-7"
+    >
+      <X size={12} strokeWidth={1.5} absoluteStrokeWidth />
+    </button>
+  ) : null;
+
   return (
     <div className={toneCn("relative block w-full min-w-0", className)}>
       {resolvedName && (
@@ -268,30 +299,37 @@ export const ToneSelect = React.forwardRef<HTMLButtonElement, ToneSelectProps>(f
 
       {useSheet ? (
         <>
-          <button
-            ref={mergeRefs(triggerRef, forwardedRef)}
-            id={effectiveId}
-            type="button"
-            role="combobox"
-            aria-expanded={open}
-            aria-haspopup="dialog"
-            aria-controls={open ? listboxId : undefined}
-            aria-label={resolvedAriaLabel}
-            aria-labelledby={resolvedLabelledBy}
-            aria-describedby={describedBy}
-            aria-invalid={hasError ? true : ariaInvalidProp}
-            aria-required={effectiveRequired || ariaRequiredProp || undefined}
-            data-invalid={hasError ? "true" : undefined}
-            data-disabled={effectiveDisabled ? "true" : undefined}
-            disabled={effectiveDisabled}
-            onClick={() => {
-              if (!effectiveDisabled) setOpen((v) => !v);
-            }}
-            style={{ fontFamily: "var(--tone-font-sans)" }}
-            className={triggerClassName}
-          >
-            {triggerInner}
-          </button>
+          <div className="relative flex w-full min-w-0 items-center">
+            <button
+              ref={mergeRefs(triggerRef, forwardedRef)}
+              id={effectiveId}
+              type="button"
+              role="combobox"
+              aria-expanded={open}
+              aria-haspopup="dialog"
+              aria-controls={open ? listboxId : undefined}
+              aria-label={resolvedAriaLabel}
+              aria-labelledby={resolvedLabelledBy}
+              aria-describedby={describedBy}
+              aria-invalid={hasError ? true : ariaInvalidProp}
+              aria-required={effectiveRequired || ariaRequiredProp || undefined}
+              data-invalid={hasError ? "true" : undefined}
+              data-disabled={effectiveDisabled ? "true" : undefined}
+              disabled={effectiveDisabled}
+              onClick={() => {
+                if (!effectiveDisabled) setOpen((v) => !v);
+              }}
+              style={{ fontFamily: "var(--tone-font-sans)" }}
+              className={toneCn(triggerClassName, showClear && "pe-10")}
+            >
+              {triggerInner}
+            </button>
+            {clearButtonNode && (
+              <span className="absolute end-8 z-10 inline-flex items-center">
+                {clearButtonNode}
+              </span>
+            )}
+          </div>
 
           <ToneSheet
             open={open}
@@ -309,75 +347,83 @@ export const ToneSelect = React.forwardRef<HTMLButtonElement, ToneSelectProps>(f
               onKeyDown={handleSheetListboxKeyDown}
               className="tone-focus space-y-2 rounded-[var(--tone-radius-md)] outline-none"
             >
-              {(() => {
-                let runningIdx = 0;
-                return groups.map(([groupName, groupOpts]) => (
-                  <div key={groupName || "__default"} className="space-y-1">
-                    {groupName && (
-                      <div className="px-2 pt-1 pb-0.5 text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink-muted)]">
-                        {groupName}
-                      </div>
-                    )}
-                    {groupOpts.map((opt) => {
-                      const flatIdx = runningIdx;
-                      runningIdx += 1;
-                      const isSelected = opt.value === value;
-                      const isActive = flatIdx === sheetActiveIdx && !opt.disabled;
-                      return (
-                        <button
-                          key={opt.value}
-                          id={`${listboxId}-opt-${flatIdx}`}
-                          ref={(el) => {
-                            sheetOptRefs.current[flatIdx] = el;
-                          }}
-                          type="button"
-                          role="option"
-                          tabIndex={-1}
-                          aria-selected={isSelected}
-                          disabled={opt.disabled}
-                          onMouseEnter={() => {
-                            if (!opt.disabled) setSheetActiveIdx(flatIdx);
-                          }}
-                          onClick={() => {
-                            if (opt.disabled) return;
-                            handleSelectValue(opt.value);
-                            setOpen(false);
-                          }}
-                          className={toneCn(
-                            "tone-focus flex min-h-[44px] w-full items-center justify-between gap-3 rounded-[var(--tone-radius-md)] px-3.5 py-2.5 text-left text-[length:var(--tone-text-base)] transition-colors duration-[var(--tone-dur-instant)] ease-[var(--tone-ease-out)]",
-                            isSelected
-                              ? "bg-[var(--tone-bg-selected)] font-semibold text-[var(--tone-ink)]"
-                              : isActive
-                                ? "bg-[var(--tone-bg-hover)] text-[var(--tone-ink)]"
-                                : "text-[var(--tone-ink-secondary)] active:bg-[var(--tone-bg-hover)]",
-                            opt.disabled ? "cursor-not-allowed opacity-45" : "cursor-pointer",
-                          )}
-                        >
-                          <span className="flex min-w-0 items-center gap-2.5">
-                            {opt.icon && <span className="inline-flex shrink-0">{opt.icon}</span>}
-                            <span className="min-w-0">
-                              <span className="block truncate">{opt.label}</span>
-                              {opt.description && (
-                                <span className="block truncate text-[length:var(--tone-text-sm)] font-normal text-[var(--tone-ink-muted)]">
-                                  {opt.description}
-                                </span>
-                              )}
+              {flatSheetOptions.length === 0 ? (
+                <div className="py-6 text-center text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
+                  {resolvedEmptyText}
+                </div>
+              ) : (
+                (() => {
+                  let runningIdx = 0;
+                  return groups.map(([groupName, groupOpts]) => (
+                    <div key={groupName || "__default"} className="space-y-1">
+                      {groupName && (
+                        <div className="px-2 pt-1 pb-0.5 text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink-muted)]">
+                          {groupName}
+                        </div>
+                      )}
+                      {groupOpts.map((opt) => {
+                        const flatIdx = runningIdx;
+                        runningIdx += 1;
+                        const isSelected = opt.value === value;
+                        const isActive = flatIdx === sheetActiveIdx && !opt.disabled;
+                        return (
+                          <button
+                            key={opt.value}
+                            id={`${listboxId}-opt-${flatIdx}`}
+                            ref={(el) => {
+                              sheetOptRefs.current[flatIdx] = el;
+                            }}
+                            type="button"
+                            role="option"
+                            tabIndex={-1}
+                            aria-selected={isSelected}
+                            disabled={opt.disabled}
+                            onMouseEnter={() => {
+                              if (!opt.disabled) setSheetActiveIdx(flatIdx);
+                            }}
+                            onClick={() => {
+                              if (opt.disabled) return;
+                              handleSelectValue(opt.value);
+                              setOpen(false);
+                            }}
+                            className={toneCn(
+                              "tone-focus flex min-h-[44px] w-full items-center justify-between gap-3 rounded-[var(--tone-radius-md)] px-3.5 py-2.5 text-start text-[length:var(--tone-text-base)] transition-colors duration-[var(--tone-dur-instant)] ease-[var(--tone-ease-out)]",
+                              isSelected
+                                ? "bg-[var(--tone-bg-selected)] font-semibold text-[var(--tone-ink)]"
+                                : isActive
+                                  ? "bg-[var(--tone-bg-hover)] text-[var(--tone-ink)]"
+                                  : "text-[var(--tone-ink-secondary)] active:bg-[var(--tone-bg-hover)]",
+                              opt.disabled
+                                ? "cursor-not-allowed opacity-[var(--tone-opacity-disabled,0.45)]"
+                                : "cursor-pointer",
+                            )}
+                          >
+                            <span className="flex min-w-0 items-center gap-2.5">
+                              {opt.icon && <span className="inline-flex shrink-0">{opt.icon}</span>}
+                              <span className="min-w-0">
+                                <span className="block truncate">{opt.label}</span>
+                                {opt.description && (
+                                  <span className="block truncate text-[length:var(--tone-text-sm)] font-normal text-[var(--tone-ink-muted)]">
+                                    {opt.description}
+                                  </span>
+                                )}
+                              </span>
                             </span>
-                          </span>
-                          {isSelected && (
-                            <Check
-                              size={16}
-                              className="shrink-0 text-[var(--tone-ink)]"
-                              strokeWidth={1.5}
-                              absoluteStrokeWidth
-                            />
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-                ));
-              })()}
+                            {isSelected && (
+                              <Check
+                                size={16}
+                                className="shrink-0 text-[var(--tone-ink)]"
+                                strokeWidth={1.5}
+                                absoluteStrokeWidth
+                              />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ));
+                })()
+              )}
             </div>
           </ToneSheet>
         </>
@@ -385,7 +431,7 @@ export const ToneSelect = React.forwardRef<HTMLButtonElement, ToneSelectProps>(f
         <>
           <span ref={portal.probeRef} style={{ display: "none" }} aria-hidden="true" />
           <BaseSelect.Root
-            value={value ?? null}
+            value={value || null}
             onValueChange={(next) => {
               if (typeof next === "string") handleSelectValue(next);
             }}
@@ -394,21 +440,29 @@ export const ToneSelect = React.forwardRef<HTMLButtonElement, ToneSelectProps>(f
             disabled={effectiveDisabled}
             modal={false}
           >
-            <BaseSelect.Trigger
-              ref={mergeRefs(triggerRef, forwardedRef)}
-              id={effectiveId}
-              data-invalid={hasError ? "true" : undefined}
-              data-disabled={effectiveDisabled ? "true" : undefined}
-              aria-label={resolvedAriaLabel}
-              aria-labelledby={resolvedLabelledBy}
-              aria-describedby={describedBy}
-              aria-invalid={hasError ? true : ariaInvalidProp}
-              aria-required={effectiveRequired || ariaRequiredProp || undefined}
-              style={{ fontFamily: "var(--tone-font-sans)" }}
-              className={triggerClassName}
-            >
-              {triggerInner}
-            </BaseSelect.Trigger>
+            <div className="relative flex w-full min-w-0 items-center">
+              <BaseSelect.Trigger
+                ref={mergeRefs(triggerRef, forwardedRef)}
+                id={effectiveId}
+                aria-controls={open ? listboxId : undefined}
+                data-invalid={hasError ? "true" : undefined}
+                data-disabled={effectiveDisabled ? "true" : undefined}
+                aria-label={resolvedAriaLabel}
+                aria-labelledby={resolvedLabelledBy}
+                aria-describedby={describedBy}
+                aria-invalid={hasError ? true : ariaInvalidProp}
+                aria-required={effectiveRequired || ariaRequiredProp || undefined}
+                style={{ fontFamily: "var(--tone-font-sans)" }}
+                className={toneCn(triggerClassName, showClear && "pe-10")}
+              >
+                {triggerInner}
+              </BaseSelect.Trigger>
+              {clearButtonNode && (
+                <span className="absolute end-8 z-10 inline-flex items-center">
+                  {clearButtonNode}
+                </span>
+              )}
+            </div>
             <BaseSelect.Portal container={portal.container}>
               <div
                 data-tone-portal-layer="true"
@@ -436,56 +490,64 @@ export const ToneSelect = React.forwardRef<HTMLButtonElement, ToneSelectProps>(f
                       fontFamily: "var(--tone-font-sans)",
                       minWidth: "var(--anchor-width, 168px)",
                     }}
-                    className="tone-glass-floating tone-popup-motion relative min-w-[168px] overflow-visible rounded-[var(--tone-radius-lg)] border outline-none focus-visible:shadow-[var(--tone-shadow-focus)]"
+                    className="tone-glass-floating tone-popup-motion relative max-w-[calc(100vw-16px)] min-w-[168px] overflow-visible rounded-[var(--tone-radius-lg)] border outline-none focus-visible:shadow-[var(--tone-shadow-focus)]"
                   >
-                    <div className="tone-scrollbar relative z-10 max-h-60 overflow-y-auto rounded-[inherit] p-1.5">
+                    <div className="tone-scrollbar relative z-10 max-h-[min(15rem,var(--available-height,15rem))] overflow-y-auto rounded-[inherit] p-1.5">
                       <ToneGlassSurfaceProvider tier="floating">
-                        <BaseSelect.List>
-                          {groups.map(([groupName, groupOpts]) => (
-                            <BaseSelect.Group
-                              key={groupName || "__default"}
-                              className="mb-1 last:mb-0"
-                            >
-                              {groupName && (
-                                <BaseSelect.GroupLabel className="px-2 py-1 text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink-muted)]">
-                                  {groupName}
-                                </BaseSelect.GroupLabel>
-                              )}
-                              {groupOpts.map((opt) => (
-                                <BaseSelect.Item
-                                  key={opt.value}
-                                  value={opt.value}
-                                  disabled={opt.disabled}
-                                  className={toneCn(
-                                    "tone-focus flex w-full items-center justify-between gap-2 rounded-[var(--tone-radius-md)] px-2.5 py-1.5 text-left text-[length:var(--tone-text-caption)] text-[var(--tone-ink-secondary)] outline-none transition-colors duration-[var(--tone-dur-instant)] ease-[var(--tone-ease-out)] data-[highlighted]:bg-[var(--tone-bg-hover)] data-[selected]:font-medium data-[selected]:text-[var(--tone-ink)]",
-                                    opt.disabled
-                                      ? "cursor-not-allowed opacity-45"
-                                      : "cursor-pointer",
-                                  )}
-                                >
-                                  <span className="flex min-w-0 items-center gap-2">
-                                    {opt.icon && (
-                                      <span className="inline-flex shrink-0">{opt.icon}</span>
+                        {options.length === 0 ? (
+                          <div className="py-5 text-center text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
+                            {resolvedEmptyText}
+                          </div>
+                        ) : (
+                          <BaseSelect.List
+                            aria-label={resolvedAriaLabel ?? (isZh ? "选项" : "Options")}
+                          >
+                            {groups.map(([groupName, groupOpts]) => (
+                              <BaseSelect.Group
+                                key={groupName || "__default"}
+                                className="mb-1 last:mb-0"
+                              >
+                                {groupName && (
+                                  <BaseSelect.GroupLabel className="px-2 py-1 text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink-muted)]">
+                                    {groupName}
+                                  </BaseSelect.GroupLabel>
+                                )}
+                                {groupOpts.map((opt) => (
+                                  <BaseSelect.Item
+                                    key={opt.value}
+                                    value={opt.value}
+                                    disabled={opt.disabled}
+                                    className={toneCn(
+                                      "tone-focus flex w-full items-center justify-between gap-2 rounded-[var(--tone-radius-md)] px-2.5 py-1.5 text-start text-[length:var(--tone-text-caption)] text-[var(--tone-ink-secondary)] outline-none transition-colors duration-[var(--tone-dur-instant)] ease-[var(--tone-ease-out)] data-[highlighted]:bg-[var(--tone-bg-hover)] data-[selected]:font-medium data-[selected]:text-[var(--tone-ink)]",
+                                      opt.disabled
+                                        ? "cursor-not-allowed opacity-[var(--tone-opacity-disabled,0.45)]"
+                                        : "cursor-pointer",
                                     )}
-                                    <span className="min-w-0">
-                                      <BaseSelect.ItemText className="block truncate">
-                                        {opt.label}
-                                      </BaseSelect.ItemText>
-                                      {opt.description && (
-                                        <span className="block truncate text-[length:var(--tone-text-sm)] font-normal text-[var(--tone-ink-muted)]">
-                                          {opt.description}
-                                        </span>
+                                  >
+                                    <span className="flex min-w-0 items-center gap-2">
+                                      {opt.icon && (
+                                        <span className="inline-flex shrink-0">{opt.icon}</span>
                                       )}
+                                      <span className="min-w-0">
+                                        <BaseSelect.ItemText className="block truncate">
+                                          {opt.label}
+                                        </BaseSelect.ItemText>
+                                        {opt.description && (
+                                          <span className="block truncate text-[length:var(--tone-text-sm)] font-normal text-[var(--tone-ink-muted)]">
+                                            {opt.description}
+                                          </span>
+                                        )}
+                                      </span>
                                     </span>
-                                  </span>
-                                  <BaseSelect.ItemIndicator className="inline-flex shrink-0 text-[var(--tone-ink)]">
-                                    <Check size={14} strokeWidth={1.5} absoluteStrokeWidth />
-                                  </BaseSelect.ItemIndicator>
-                                </BaseSelect.Item>
-                              ))}
-                            </BaseSelect.Group>
-                          ))}
-                        </BaseSelect.List>
+                                    <BaseSelect.ItemIndicator className="inline-flex shrink-0 text-[var(--tone-ink)]">
+                                      <Check size={14} strokeWidth={1.5} absoluteStrokeWidth />
+                                    </BaseSelect.ItemIndicator>
+                                  </BaseSelect.Item>
+                                ))}
+                              </BaseSelect.Group>
+                            ))}
+                          </BaseSelect.List>
+                        )}
                       </ToneGlassSurfaceProvider>
                     </div>
                   </BaseSelect.Popup>

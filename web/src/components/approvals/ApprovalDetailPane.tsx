@@ -18,8 +18,10 @@ import { useEffect, useMemo, useState } from "react";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCard } from "@/components/ui/card";
+import { ToneDescriptions, type ToneDescriptionItem } from "@/components/ui/descriptions";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
+import { ToneSeparator } from "@/components/ui/separator";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { ToneTimeline, type ToneTimelineItem } from "@/components/ui/timeline";
 import {
@@ -456,29 +458,19 @@ export function ApprovalDetailPane({
         </div>
       </div>
 
-      {/* Key-Value Business Context (clean responsive wrap, never right-clipped on 390px) */}
+      {/* Key-Value Business Context (ToneDescriptions borderless recessed surface inside ToneCard) */}
       {parameterRows.length > 0 && (
-        <dl className="divide-y divide-[var(--tone-border-subtle)] overflow-hidden rounded-[var(--tone-radius-md)] border border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)] text-[length:var(--tone-text-sm)]">
-          {parameterRows.map((param) => (
-            <div
-              key={param.rawKey}
-              className={toneCn(
-                "px-3 py-2.5",
-                param.isLongText
-                  ? "space-y-1"
-                  : "flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1",
-              )}
-            >
-              <dt className="shrink-0 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-muted)]">
-                {param.label}
-              </dt>
-              <dd
-                className={toneCn(
-                  "min-w-0 text-[var(--tone-ink)]",
-                  param.isLongText ? "text-left leading-relaxed" : "text-right",
-                )}
-              >
-                {param.uri && onNavigateUri ? (
+        <div className="rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3.5">
+          <ToneDescriptions
+            bordered={false}
+            columns={2}
+            layout="vertical"
+            items={parameterRows.map<ToneDescriptionItem>((param) => ({
+              id: param.rawKey,
+              label: param.label,
+              span: param.isLongText ? 2 : 1,
+              value:
+                param.uri && onNavigateUri ? (
                   <ToneButton
                     variant="link"
                     size="xs"
@@ -493,21 +485,22 @@ export function ApprovalDetailPane({
                     />
                   </ToneButton>
                 ) : (
-                  <span className="tone-tabular break-words">{param.value}</span>
-                )}
-              </dd>
-            </div>
-          ))}
-        </dl>
+                  <span className="break-words">{param.value}</span>
+                ),
+            }))}
+          />
+        </div>
       )}
 
       {/* Diff + Raw Payload */}
       <ApprovalDiffViewer item={item} isZh={isZh} />
 
+      <ToneSeparator decorative />
+
       {/* Decision Action Area (role-gated) */}
       {isPending ? (
         showDecideButtons ? (
-          <div className="space-y-3 border-t border-[var(--tone-border-subtle)] pt-4">
+          <div className="space-y-3">
             <ToneInput
               size="sm"
               type="text"
@@ -561,7 +554,7 @@ export function ApprovalDetailPane({
             </div>
           </div>
         ) : (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--tone-border-subtle)] pt-3 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
             <span>
               {isZh
                 ? "当前账号为普通成员，仅组织管理员或所有者可拍板决定。"
@@ -580,7 +573,7 @@ export function ApprovalDetailPane({
           </div>
         )
       ) : (
-        <div className="space-y-1.5 border-t border-[var(--tone-border-subtle)] pt-3 text-[length:var(--tone-text-sm)] text-[var(--tone-ink-secondary)]">
+        <div className="space-y-1.5 text-[length:var(--tone-text-sm)] text-[var(--tone-ink-secondary)]">
           <div className="flex items-center gap-1.5 font-medium text-[var(--tone-ink)]">
             {item.status === "approved" ? (
               <Check
@@ -611,7 +604,8 @@ export function ApprovalDetailPane({
       )}
 
       {/* Audit Timeline */}
-      <div className="space-y-2.5 border-t border-[var(--tone-border-subtle)] pt-4">
+      <ToneSeparator decorative />
+      <div className="space-y-2.5">
         <div className="text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink-secondary)]">
           {isZh ? "审批流转记录" : "Approval Timeline"}
         </div>

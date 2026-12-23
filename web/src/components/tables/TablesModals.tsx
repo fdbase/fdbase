@@ -651,7 +651,15 @@ export function TableFieldModal({
       }
     >
       <div className="space-y-4">
-        {(localError || error) && <ToneAlert tone="destructive">{localError || error}</ToneAlert>}
+        {(localError || error) && (
+          <ToneAlert
+            tone="destructive"
+            locale={toneLocale}
+            title={toneLocale === "zh" ? "字段配置无效" : "Invalid field configuration"}
+          >
+            {localError || error}
+          </ToneAlert>
+        )}
 
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="space-y-1.5">
@@ -947,7 +955,13 @@ export function TableFieldModal({
                 {t("tables.fieldLinkTable")}
               </ToneLabel>
               {linkableTables.length === 0 ? (
-                <ToneAlert tone="warning">{t("tables.fieldLinkNoTables")}</ToneAlert>
+                <ToneAlert
+                  tone="warning"
+                  locale={toneLocale}
+                  title={toneLocale === "zh" ? "暂无可关联的数据表" : "No linkable tables"}
+                >
+                  {t("tables.fieldLinkNoTables")}
+                </ToneAlert>
               ) : (
                 <ToneSelect
                   id="tbl-field-link-table"
@@ -971,7 +985,13 @@ export function TableFieldModal({
         {(type === "lookup" || type === "rollup") && (
           <div className="space-y-3">
             {linkColumnsInTable.length === 0 ? (
-              <ToneAlert tone="warning">{t("tables.fieldLookupNoLinkCols")}</ToneAlert>
+              <ToneAlert
+                tone="warning"
+                locale={toneLocale}
+                title={toneLocale === "zh" ? "缺少关联字段" : "No link columns available"}
+              >
+                {t("tables.fieldLookupNoLinkCols")}
+              </ToneAlert>
             ) : (
               <>
                 <div className="space-y-1.5">
@@ -1120,7 +1140,7 @@ export function DeleteFieldImpactModal({
   onClose,
   onConfirmDelete,
 }: DeleteFieldImpactModalProps) {
-  const { t } = useI18n();
+  const { t, toneLocale } = useI18n();
   const td = useDataT();
   const [impactRetryTick, setImpactRetryTick] = useState(0);
   const impactKey = open && field && tableId ? `${tableId}:${field.id}:${impactRetryTick}` : null;
@@ -1219,6 +1239,8 @@ export function DeleteFieldImpactModal({
         ) : impactError ? (
           <ToneAlert
             tone="warning"
+            locale={toneLocale}
+            title={toneLocale === "zh" ? "影响检查失败" : "Impact check failed"}
             action={
               <ToneButton
                 variant="secondary"
@@ -1235,7 +1257,11 @@ export function DeleteFieldImpactModal({
           hasImpact && (
             <div className="space-y-2.5">
               {deps.length > 0 && (
-                <ToneAlert tone="destructive">
+                <ToneAlert
+                  tone="destructive"
+                  locale={toneLocale}
+                  title={toneLocale === "zh" ? "存在依赖关系" : "Dependent items found"}
+                >
                   {td("tables.ext.deleteFieldDeps", { deps: deps.join(", ") })}
                 </ToneAlert>
               )}
@@ -1340,7 +1366,15 @@ export function TableCsvImportModal({
       }
     >
       <div className="space-y-3">
-        {error && <ToneAlert tone="destructive">{error}</ToneAlert>}
+        {error && (
+          <ToneAlert
+            tone="destructive"
+            locale={toneLocale}
+            title={toneLocale === "zh" ? "CSV 导入失败" : "CSV import failed"}
+          >
+            {error}
+          </ToneAlert>
+        )}
         <ToneFileDropzone
           files={uploadedFiles}
           accept=".csv,text/csv"

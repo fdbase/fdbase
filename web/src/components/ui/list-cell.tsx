@@ -23,14 +23,15 @@ export interface ToneListGroupProps extends Omit<React.HTMLAttributes<HTMLDivEle
  */
 export const ToneListGroup = React.forwardRef<HTMLDivElement, ToneListGroupProps>(
   function ToneListGroup(
-    { title, footer, variant = "inset", className = "", children, ...rest },
+    { title, footer, variant = "inset", className = "", style, children, ...rest },
     ref,
   ) {
     return (
       <div
         ref={ref}
+        data-slot="list-group"
         data-tone-list-group={variant}
-        style={{ fontFamily: "var(--tone-font-sans)" }}
+        style={{ fontFamily: "var(--tone-font-sans)", ...style }}
         className={toneCn("w-full min-w-0 space-y-1.5", className)}
         {...rest}
       >
@@ -40,7 +41,7 @@ export const ToneListGroup = React.forwardRef<HTMLDivElement, ToneListGroupProps
           </div>
         )}
         <div
-          data-slot={variant === "inset" ? "card" : undefined}
+          data-slot="list-group-items"
           className={toneCn(
             "divide-y divide-[var(--tone-border-subtle)] overflow-hidden",
             variant === "inset"
@@ -62,12 +63,23 @@ export const ToneListGroup = React.forwardRef<HTMLDivElement, ToneListGroupProps
 
 ToneListGroup.displayName = "ToneListGroup";
 
-export interface ToneListCellProps {
+export type ToneListCellDensity = "compact" | "default" | "spacious";
+
+export interface ToneListCellProps extends Omit<
+  React.HTMLAttributes<HTMLDivElement>,
+  "title" | "onClick"
+> {
   title: React.ReactNode;
   description?: React.ReactNode;
   value?: React.ReactNode;
   leadingIcon?: React.ReactNode;
+  /** Wrap `leadingIcon` in a subtle rounded tile (default `true`). Set `false` for avatars/radios. */
+  iconSurface?: boolean;
+  /** Interactive or decorative trailing slot rendered as a sibling (never nested inside `<button>`/`<a>`). */
   trailing?: React.ReactNode;
+  /** Allow multi-line wrapping for CJK/long titles & descriptions (default `false`). */
+  wrap?: boolean;
+  density?: ToneListCellDensity;
   /** Render a trailing disclosure chevron (defaults to `true` when `onClick` or `href` is set). */
   showChevron?: boolean;
   /** Destructive red text styling (e.g. Sign out / Delete account). */
@@ -79,143 +91,171 @@ export interface ToneListCellProps {
   className?: string;
 }
 
+const CELL_DENSITY_CLASS: Record<ToneListCellDensity, string> = {
+  compact: "min-h-[40px] px-3.5 py-1.5",
+  default: "min-h-[52px] px-4 py-2.5",
+  spacious: "min-h-[64px] px-4 py-3.5",
+};
+
 /**
- * Native mobile list cell (`ToneListCell`) with 48px minimum touch target height, leading icon slot,
- * bilingual title/description, tabular right-aligned value, optional custom trailing control, and chevron.
+ * Native mobile & desktop settings list cell (`ToneListCell`).
+ * Uses a stretched overlay `<button>`/`<a>` action layer so interactive `trailing` controls
+ * (switches, buttons, menus) never become illegally nested inside another interactive element.
  */
-export const ToneListCell = React.forwardRef<HTMLElement, ToneListCellProps>(function ToneListCell(
-  {
-    title,
-    description,
-    value,
-    leadingIcon,
-    trailing,
-    showChevron,
-    destructive = false,
-    disabled = false,
-    href,
-    onClick,
-    haptic = true,
-    className = "",
-  },
-  ref,
-) {
-  const interactive = !disabled && Boolean(onClick || href);
-  const resolvedChevron = showChevron ?? (interactive && !trailing);
+export const ToneListCell = React.forwardRef<HTMLDivElement, ToneListCellProps>(
+  function ToneListCell(
+    {
+      title,
+      description,
+      value,
+      leadingIcon,
+      iconSurface = true,
+      trailing,
+      wrap = false,
+      density = "default",
+      showChevron,
+      destructive = false,
+      disabled = false,
+      href,
+      onClick,
+      haptic = true,
+      className = "",
+      "aria-label": ariaLabelProp,
+      ...rest
+    },
+    ref,
+  ) {
+    const titleId = React.useId();
+    const descId = React.useId();
+    const safeHref = sanitizeToneSafeHref(href);
+    const interactive = !disabled && Boolean(onClick || safeHref);
+    const resolvedChevron = showChevron ?? (interactive && !trailing);
 
-  const inner = (
-    <>
-      {leadingIcon && (
-        <span
-          aria-hidden="true"
-          className={toneCn(
-            "inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)]",
-            destructive ? "text-[var(--tone-danger-ink)]" : "text-[var(--tone-ink-secondary)]",
-          )}
-        >
-          {leadingIcon}
-        </span>
-      )}
+    const handleActivate = () => {
+      if (disabled) return;
+      if (haptic) triggerToneHaptic("selection");
+      onClick?.();
+    };
 
-      <span className="min-w-0 flex-1 py-0.5 text-left">
-        <span
-          className={toneCn(
-            "block truncate text-[length:var(--tone-text-base)] font-medium",
-            destructive ? "text-[var(--tone-danger-ink)]" : "text-[var(--tone-ink)]",
-          )}
-        >
-          {title}
-        </span>
-        {description && (
-          <span className="mt-0.5 block truncate text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
-            {description}
+    const rowClass = toneCn(
+      "group/cell tone-tap-highlight-none relative flex w-full items-center gap-3 transition-colors duration-[var(--tone-dur-micro)]",
+      CELL_DENSITY_CLASS[density],
+      interactive &&
+        "has-[>[data-slot=list-cell-action]:hover]:bg-[var(--tone-bg-hover)] has-[>[data-slot=list-cell-action]:active]:bg-[var(--tone-bg-active)]",
+      disabled && "cursor-not-allowed opacity-45",
+      className,
+    );
+
+    return (
+      <div
+        ref={ref}
+        data-slot="list-cell"
+        data-density={density}
+        data-tone-list-cell="true"
+        aria-disabled={disabled || undefined}
+        className={rowClass}
+        {...rest}
+      >
+        {safeHref && !disabled ? (
+          <a
+            data-slot="list-cell-action"
+            href={safeHref}
+            aria-label={ariaLabelProp}
+            aria-labelledby={ariaLabelProp ? undefined : titleId}
+            aria-describedby={description ? descId : undefined}
+            onClick={handleActivate}
+            className="tone-focus absolute inset-0 z-0 cursor-pointer outline-none"
+          />
+        ) : onClick ? (
+          <button
+            data-slot="list-cell-action"
+            type="button"
+            disabled={disabled}
+            aria-label={ariaLabelProp}
+            aria-labelledby={ariaLabelProp ? undefined : titleId}
+            aria-describedby={description ? descId : undefined}
+            onClick={handleActivate}
+            className={toneCn(
+              "tone-focus absolute inset-0 z-0 outline-none",
+              disabled ? "cursor-not-allowed" : "cursor-pointer",
+            )}
+          />
+        ) : null}
+
+        {leadingIcon && (
+          <span
+            aria-hidden="true"
+            className={toneCn(
+              "pointer-events-none relative z-10 inline-flex h-8 w-8 shrink-0 items-center justify-center",
+              iconSurface && "rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)]",
+              destructive ? "text-[var(--tone-danger-ink)]" : "text-[var(--tone-ink-secondary)]",
+            )}
+          >
+            {leadingIcon}
           </span>
         )}
-      </span>
 
-      {(value !== undefined || trailing || resolvedChevron) && (
-        <span className="flex shrink-0 items-center gap-1.5">
-          {value !== undefined && (
-            <span className="tone-tabular max-w-[140px] truncate text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
-              {value}
+        <span className="pointer-events-none relative z-10 min-w-0 flex-1 py-0.5 text-start">
+          <span
+            id={titleId}
+            className={toneCn(
+              "block text-[length:var(--tone-text-base)] font-medium",
+              wrap ? "leading-snug break-words" : "truncate",
+              destructive ? "text-[var(--tone-danger-ink)]" : "text-[var(--tone-ink)]",
+            )}
+          >
+            {title}
+          </span>
+          {description && (
+            <span
+              id={descId}
+              className={toneCn(
+                "mt-0.5 block text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]",
+                wrap ? "leading-relaxed break-words" : "truncate",
+              )}
+            >
+              {description}
             </span>
           )}
-          {trailing}
-          {resolvedChevron && (
-            <ChevronRight
-              size={15}
-              strokeWidth={TONE_ICON_STROKE}
-              absoluteStrokeWidth
-              aria-hidden="true"
-              className={toneCn(
-                "tone-rtl-flip shrink-0 text-[var(--tone-ink-faint)]",
-                interactive &&
-                  !disabled &&
-                  "transition-[color,transform] duration-[var(--tone-dur-micro)] ease-[var(--tone-ease-out)] group-hover/cell:translate-x-0.5 group-hover/cell:text-[var(--tone-ink-secondary)] rtl:group-hover/cell:-translate-x-0.5",
-              )}
-            />
-          )}
         </span>
-      )}
-    </>
-  );
 
-  const rowClass = toneCn(
-    "group/cell tone-focus tone-tap-highlight-none flex min-h-[52px] w-full items-center gap-3 px-4 py-2.5 transition-colors duration-[var(--tone-dur-micro)]",
-    interactive &&
-      "cursor-pointer hover:bg-[var(--tone-bg-hover)] active:bg-[var(--tone-bg-active)]",
-    disabled && "cursor-not-allowed opacity-45",
-    className,
-  );
-
-  const safeHref = sanitizeToneSafeHref(href);
-  if (safeHref && !disabled) {
-    return (
-      <a
-        ref={ref as React.Ref<HTMLAnchorElement>}
-        href={safeHref}
-        data-tone-list-cell="true"
-        onClick={() => {
-          if (haptic) triggerToneHaptic("selection");
-          onClick?.();
-        }}
-        className={rowClass}
-      >
-        {inner}
-      </a>
+        {(value !== undefined || trailing || resolvedChevron) && (
+          <span className="pointer-events-none relative z-10 flex shrink-0 items-center gap-1.5">
+            {value !== undefined && (
+              <span
+                className={toneCn(
+                  "tone-tabular text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]",
+                  wrap ? "max-w-[180px] text-end break-words" : "max-w-[140px] truncate",
+                )}
+              >
+                {value}
+              </span>
+            )}
+            {trailing && (
+              <span className="pointer-events-auto inline-flex shrink-0 items-center gap-1.5">
+                {trailing}
+              </span>
+            )}
+            {resolvedChevron && (
+              <ChevronRight
+                size={15}
+                strokeWidth={TONE_ICON_STROKE}
+                absoluteStrokeWidth
+                aria-hidden="true"
+                className={toneCn(
+                  "tone-rtl-flip shrink-0 text-[var(--tone-ink-faint)]",
+                  interactive &&
+                    !disabled &&
+                    "transition-[color,transform] duration-[var(--tone-dur-micro)] ease-[var(--tone-ease-out)] group-has-[>[data-slot=list-cell-action]:hover]/cell:translate-x-0.5 group-has-[>[data-slot=list-cell-action]:hover]/cell:text-[var(--tone-ink-secondary)] rtl:group-has-[>[data-slot=list-cell-action]:hover]/cell:-translate-x-0.5",
+                )}
+              />
+            )}
+          </span>
+        )}
+      </div>
     );
-  }
-
-  if (onClick) {
-    return (
-      <button
-        ref={ref as React.Ref<HTMLButtonElement>}
-        type="button"
-        disabled={disabled}
-        data-tone-list-cell="true"
-        onClick={() => {
-          if (disabled) return;
-          if (haptic) triggerToneHaptic("selection");
-          onClick();
-        }}
-        className={rowClass}
-      >
-        {inner}
-      </button>
-    );
-  }
-
-  return (
-    <div
-      ref={ref as React.Ref<HTMLDivElement>}
-      data-tone-list-cell="true"
-      aria-disabled={disabled || undefined}
-      className={rowClass}
-    >
-      {inner}
-    </div>
-  );
-});
+  },
+);
 
 ToneListCell.displayName = "ToneListCell";
 

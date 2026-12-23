@@ -15,11 +15,15 @@ import { api } from "@/api";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCallout } from "@/components/ui/callout";
+import { ToneCard, ToneCardContent } from "@/components/ui/card";
+import { ToneCopyButton } from "@/components/ui/copy-button";
 import { ToneDescriptions } from "@/components/ui/descriptions";
 import { ToneEmptyState } from "@/components/ui/empty-state";
 import { FileTypeIcon } from "@/components/ui/file-type-icon";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneProgressRing } from "@/components/ui/progress-ring";
+import { ToneScrollArea } from "@/components/ui/scroll-area";
+import { ToneSeparator } from "@/components/ui/separator";
 import { ToneSheet } from "@/components/ui/sheet";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { ToneSlider } from "@/components/ui/slider";
@@ -373,7 +377,7 @@ export function SourceBboxViewer({
           )}
 
           {/* Evidence Metadata & Excerpt */}
-          <div className="space-y-3 border-b border-[var(--tone-border)] pb-3.5">
+          <div className="space-y-3">
             <ToneDescriptions
               bordered={false}
               columns={1}
@@ -465,12 +469,22 @@ export function SourceBboxViewer({
               <ToneCallout
                 tone={isCritical ? "destructive" : isWarning ? "warning" : "neutral"}
                 title={null}
+                locale={toneLocale}
+                action={
+                  <ToneCopyButton
+                    value={snippet}
+                    variant="ghost"
+                    size="icon-sm"
+                    locale={toneLocale}
+                  />
+                }
                 className="tn-prose-cjk"
               >
                 {snippet}
               </ToneCallout>
             )}
           </div>
+          <ToneSeparator />
 
           {/* Real Document Preview Surface */}
           {isPdf && pdfEmbedUrl ? (
@@ -627,11 +641,14 @@ export function SourceBboxViewer({
             </div>
           ) : isImage && downloadUrl && !imageFailed ? (
             <div className="space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3 py-1.5">
-                <div className="flex min-w-0 flex-1 items-center gap-2">
-                  <ToneButton
-                    variant="ghost"
-                    size="icon-sm"
+              <ToneToolbar
+                ariaLabel={t("tables.sourceViewer.zoomLabel")}
+                locale={toneLocale}
+                className="w-full justify-between"
+              >
+                <ToneToolbarGroup className="min-w-0 flex-1">
+                  <ToneToolbarButton
+                    size="icon"
                     disabled={imageZoom <= 50}
                     aria-label={t("tables.sourceViewer.zoomOut")}
                     onClick={() => setImageZoom(imageZoom - 25)}
@@ -642,8 +659,8 @@ export function SourceBboxViewer({
                       strokeWidth={TONE_ICON_STROKE}
                       absoluteStrokeWidth
                     />
-                  </ToneButton>
-                  <div className="min-w-[110px] max-w-[200px] flex-1">
+                  </ToneToolbarButton>
+                  <div className="min-w-[110px] max-w-[200px] flex-1 px-1">
                     <ToneSlider
                       value={imageZoom}
                       onValueChange={setImageZoom}
@@ -656,9 +673,8 @@ export function SourceBboxViewer({
                       locale={toneLocale}
                     />
                   </div>
-                  <ToneButton
-                    variant="ghost"
-                    size="icon-sm"
+                  <ToneToolbarButton
+                    size="icon"
                     disabled={imageZoom >= 250}
                     aria-label={t("tables.sourceViewer.zoomIn")}
                     onClick={() => setImageZoom(imageZoom + 25)}
@@ -669,20 +685,23 @@ export function SourceBboxViewer({
                       strokeWidth={TONE_ICON_STROKE}
                       absoluteStrokeWidth
                     />
-                  </ToneButton>
-                </div>
+                  </ToneToolbarButton>
+                </ToneToolbarGroup>
 
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <span className="font-sans tone-tabular text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-secondary)]">
+                <ToneToolbarGroup className="shrink-0">
+                  <span className="font-sans tone-tabular px-1.5 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-secondary)]">
                     {imageZoom}%
                   </span>
                   {imageZoom !== 100 && (
-                    <ToneButton variant="ghost" size="xs" onClick={() => setImageZoom(100)}>
-                      {t("tables.sourceViewer.zoomReset")}
-                    </ToneButton>
+                    <>
+                      <ToneToolbarSeparator />
+                      <ToneToolbarButton size="sm" onClick={() => setImageZoom(100)}>
+                        {t("tables.sourceViewer.zoomReset")}
+                      </ToneToolbarButton>
+                    </>
                   )}
-                </div>
-              </div>
+                </ToneToolbarGroup>
+              </ToneToolbar>
 
               <div className="tone-scrollbar max-h-[460px] w-full overflow-auto rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)]">
                 <div className="relative mx-auto" style={{ width: `${imageZoom}%` }}>
@@ -745,13 +764,11 @@ export function SourceBboxViewer({
               }
             />
           ) : loadingText ? (
-            <div
-              role="status"
-              aria-busy="true"
-              className="rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] p-3"
-            >
-              <ToneSkeleton variant="text" lines={6} />
-            </div>
+            <ToneCard variant="subtle" radius="md" role="status" aria-busy="true">
+              <ToneCardContent className="p-3">
+                <ToneSkeleton variant="text" lines={6} />
+              </ToneCardContent>
+            </ToneCard>
           ) : isText && textWindow ? (
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
@@ -770,34 +787,40 @@ export function SourceBboxViewer({
                       })}
                 </span>
               </div>
-              <div className="tone-scrollbar max-h-[420px] overflow-auto rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] p-3 font-mono text-[length:var(--tone-text-xs)] leading-relaxed text-[var(--tone-ink-secondary)]">
-                {textWindow.lines.map((line, idx) => {
-                  const absoluteIdx = textWindow.startIdx + idx;
-                  const isExactMatch = absoluteIdx === textWindow.matchedIdx;
-                  const isSnippetHit =
-                    isExactMatch ||
-                    (Boolean(snippet) &&
-                      line.toLowerCase().includes(snippet.slice(0, 32).toLowerCase()));
-                  return (
-                    <div
-                      key={absoluteIdx}
-                      ref={isExactMatch ? matchedLineRef : undefined}
-                      className={toneCn(
-                        "flex gap-3 px-1.5 py-0.5",
-                        isSnippetHit &&
-                          "rounded-[var(--tone-radius-sm)] bg-[var(--tone-warning-soft)] font-medium text-[var(--tone-ink)]",
-                      )}
-                    >
-                      <span className="tone-tabular w-9 shrink-0 select-none text-right text-[var(--tone-ink-faint)]">
-                        {absoluteIdx + 1}
-                      </span>
-                      <span className="min-w-0 flex-1 whitespace-pre-wrap break-words">
-                        {line || " "}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
+              <ToneCard variant="subtle" radius="md" className="overflow-hidden">
+                <ToneScrollArea
+                  orientation="both"
+                  maxHeight={420}
+                  viewportClassName="p-3 font-mono text-[length:var(--tone-text-xs)] leading-relaxed text-[var(--tone-ink-secondary)]"
+                >
+                  {textWindow.lines.map((line, idx) => {
+                    const absoluteIdx = textWindow.startIdx + idx;
+                    const isExactMatch = absoluteIdx === textWindow.matchedIdx;
+                    const isSnippetHit =
+                      isExactMatch ||
+                      (Boolean(snippet) &&
+                        line.toLowerCase().includes(snippet.slice(0, 32).toLowerCase()));
+                    return (
+                      <div
+                        key={absoluteIdx}
+                        ref={isExactMatch ? matchedLineRef : undefined}
+                        className={toneCn(
+                          "flex gap-3 px-1.5 py-0.5",
+                          isSnippetHit &&
+                            "rounded-[var(--tone-radius-sm)] bg-[var(--tone-warning-soft)] font-medium text-[var(--tone-ink)]",
+                        )}
+                      >
+                        <span className="tone-tabular w-9 shrink-0 select-none text-right text-[var(--tone-ink-faint)]">
+                          {absoluteIdx + 1}
+                        </span>
+                        <span className="min-w-0 flex-1 whitespace-pre-wrap break-words">
+                          {line || " "}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </ToneScrollArea>
+              </ToneCard>
             </div>
           ) : isText && textFailed ? (
             <ToneEmptyState

@@ -177,7 +177,7 @@ export function WorkflowStepInspector({
         <ToneBadge tone={meta?.tone || "neutral"}>
           {meta ? (isZh ? meta.labelZh : meta.labelEn) : step.type}
         </ToneBadge>
-        <span className="font-mono text-xs text-muted-foreground">#{stepIndex + 1}</span>
+        <span className="font-mono text-xs text-[var(--tone-ink-muted)]">#{stepIndex + 1}</span>
       </div>
 
       {/* Step Identity */}
@@ -209,11 +209,14 @@ export function WorkflowStepInspector({
       {/* Variable Picker */}
       <div className="space-y-1.5 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-2.5">
         <div className="flex items-center justify-between gap-2">
-          <span className="inline-flex items-center gap-1 text-xs font-medium text-foreground">
-            <Variable className="h-3.5 w-3.5 text-primary" strokeWidth={TONE_ICON_STROKE} />
+          <span className="inline-flex items-center gap-1 text-xs font-medium text-[var(--tone-ink)]">
+            <Variable
+              className="h-3.5 w-3.5 text-[var(--tone-accent)]"
+              strokeWidth={TONE_ICON_STROKE}
+            />
             {isZh ? "上游变量快捷插入" : "Insert Upstream Variable"}
           </span>
-          <span className="font-mono text-xs text-muted-foreground">
+          <span className="font-mono text-xs text-[var(--tone-ink-muted)]">
             {isZh ? `目标: ${activeFieldKey}` : `Target: ${activeFieldKey}`}
           </span>
         </div>
@@ -430,15 +433,19 @@ export function WorkflowStepInspector({
                     className="font-mono text-xs"
                   />
                   <ToneButton
-                    size="sm"
+                    size="icon-sm"
                     variant="ghost"
+                    aria-label={isZh ? "移除字段" : "Remove field"}
                     onClick={() => {
                       const next = { ...recordFields };
                       delete next[fk];
                       onUpdateConfig({ fields: next });
                     }}
                   >
-                    <Trash2 className="h-3.5 w-3.5 text-muted-foreground" />
+                    <Trash2
+                      className="h-3.5 w-3.5 text-[var(--tone-ink-muted)]"
+                      strokeWidth={TONE_ICON_STROKE}
+                    />
                   </ToneButton>
                 </div>
               ))}
@@ -602,15 +609,19 @@ export function WorkflowStepInspector({
                   className="font-mono text-xs"
                 />
                 <ToneButton
-                  size="sm"
+                  size="icon-sm"
                   variant="ghost"
+                  aria-label={isZh ? "移除请求头" : "Remove header"}
                   onClick={() => {
                     const next = { ...headersMap };
                     delete next[hk];
                     onUpdateConfig({ headers: next });
                   }}
                 >
-                  <Trash2 className="h-3.5 w-3.5 text-muted-foreground" />
+                  <Trash2
+                    className="h-3.5 w-3.5 text-[var(--tone-ink-muted)]"
+                    strokeWidth={TONE_ICON_STROKE}
+                  />
                 </ToneButton>
               </div>
             ))}

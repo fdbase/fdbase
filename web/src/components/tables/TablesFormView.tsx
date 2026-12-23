@@ -5,6 +5,7 @@ import { api } from "@/api";
 import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
+import { ToneCard } from "@/components/ui/card";
 import { ToneCheckbox } from "@/components/ui/checkbox";
 import { ToneCopyButton } from "@/components/ui/copy-button";
 import { ToneEmptyState } from "@/components/ui/empty-state";
@@ -283,7 +284,7 @@ export function TablesFormView({
 
       {/* Collapsible Form Builder Settings Panel */}
       <ToneCollapse open={configOpen} unmountOnExit>
-        <div className="space-y-4 rounded-[var(--tone-radius-lg)] bg-[var(--tone-bg-subtle)]/75 p-4">
+        <ToneCard variant="subtle" radius="lg" className="space-y-4 p-4">
           <div className="space-y-1">
             <h3 className="text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
               {t("tables.form.settingsTitle")}
@@ -411,11 +412,11 @@ export function TablesFormView({
               </ToneButton>
             </div>
           )}
-        </div>
+        </ToneCard>
       </ToneCollapse>
 
       {/* Main Centered Tone Form Surface */}
-      <div className="rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] p-5 sm:p-7">
+      <ToneCard radius="lg" className="p-5 sm:p-7">
         {submittedRecord ? (
           <div className="space-y-5 py-6 text-center">
             <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-full bg-[var(--tone-success-soft)] text-[var(--tone-success)]">
@@ -474,7 +475,13 @@ export function TablesFormView({
             </div>
 
             {submitError && (
-              <ToneAlert tone="destructive" dismissible onDismiss={() => setSubmitError(null)}>
+              <ToneAlert
+                tone="destructive"
+                locale={toneLocale}
+                title={toneLocale === "zh" ? "表单提交失败" : "Submission failed"}
+                dismissible
+                onDismiss={() => setSubmitError(null)}
+              >
                 {submitError}
               </ToneAlert>
             )}
@@ -573,7 +580,7 @@ export function TablesFormView({
             )}
           </div>
         )}
-      </div>
+      </ToneCard>
     </div>
   );
 }

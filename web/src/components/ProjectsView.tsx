@@ -36,6 +36,8 @@ import { ToneAccordion, type ToneAccordionItem } from "@/components/ui/accordion
 import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge, type ToneBadgeTone } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
+import { ToneCallout } from "@/components/ui/callout";
+import { ToneCard } from "@/components/ui/card";
 import { ToneCodeBlock } from "@/components/ui/code-block";
 import { ToneCollapsible } from "@/components/ui/collapsible";
 import { ToneConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -51,12 +53,21 @@ import { ToneLabel } from "@/components/ui/label";
 import { ToneListCell, ToneListGroup } from "@/components/ui/list-cell";
 import { TonePopover, TonePopoverBody } from "@/components/ui/popover";
 import { ToneProgressRing } from "@/components/ui/progress-ring";
+import { ToneScrollArea } from "@/components/ui/scroll-area";
 import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/segmented-control";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneSeparator } from "@/components/ui/separator";
 import { ToneSheet } from "@/components/ui/sheet";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { ToneSwitch } from "@/components/ui/switch";
+import {
+  ToneTable,
+  ToneTableBody,
+  ToneTableCell,
+  ToneTableHead,
+  ToneTableHeader,
+  ToneTableRow,
+} from "@/components/ui/table";
 import { ToneTabs, type ToneTabItem } from "@/components/ui/tabs";
 import { ToneTextarea } from "@/components/ui/textarea";
 import { ToneTransitionPanel } from "@/components/ui/transition-panel";
@@ -1539,12 +1550,9 @@ export function ProjectsView({
   );
 
   const projectListPane = (
-    <div
-      className={
-        isDesktopLg
-          ? "tone-scrollbar h-full overflow-y-auto"
-          : "tone-scrollbar max-h-[320px] overflow-y-auto"
-      }
+    <ToneScrollArea
+      className={isDesktopLg ? "h-full" : undefined}
+      maxHeight={isDesktopLg ? undefined : 320}
     >
       {loadingList && projects.length === 0 ? (
         <div className="p-4">
@@ -1623,7 +1631,7 @@ export function ProjectsView({
           })}
         </ToneListGroup>
       )}
-    </div>
+    </ToneScrollArea>
   );
 
   const projectWorkspacePane = !selectedProject ? (
@@ -1793,7 +1801,7 @@ export function ProjectsView({
       </div>
 
       {/* Tab Body */}
-      <div className="tone-scrollbar min-h-0 flex-1 overflow-y-auto p-5">
+      <ToneScrollArea className="min-h-0 flex-1" viewportClassName="p-5">
         {detailError && (
           <div className="mb-4">
             <ToneAlert
@@ -1833,19 +1841,16 @@ export function ProjectsView({
               ) : briefDraft.trim() ? (
                 <SafeMarkdown content={briefDraft} onNavigateUri={onNavigateUri} />
               ) : (
-                <div className="py-6 text-center">
-                  <p className="text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
-                    {t("projects.briefPlaceholder")}
-                  </p>
-                  <ToneButton
-                    variant="secondary"
-                    size="sm"
-                    className="mt-3"
-                    onClick={() => setBriefMode("edit")}
-                  >
-                    {td("projects.ext.editBrief")}
-                  </ToneButton>
-                </div>
+                <ToneEmptyState
+                  compact
+                  illustration="empty"
+                  title={t("projects.briefPlaceholder")}
+                  action={
+                    <ToneButton variant="secondary" size="sm" onClick={() => setBriefMode("edit")}>
+                      {td("projects.ext.editBrief")}
+                    </ToneButton>
+                  }
+                />
               )}
 
               <ToneSeparator />
@@ -2086,7 +2091,7 @@ export function ProjectsView({
                             {td("projects.ext.pickSourceEmpty")}
                           </p>
                         ) : (
-                          <div className="tone-scrollbar max-h-56 space-y-0.5 overflow-y-auto">
+                          <ToneScrollArea maxHeight="14rem" viewportClassName="space-y-0.5">
                             {filteredSourceCandidates.map((item) => (
                               <ToneButton
                                 key={item.uri}
@@ -2128,7 +2133,7 @@ export function ProjectsView({
                                 </span>
                               </ToneButton>
                             ))}
-                          </div>
+                          </ToneScrollArea>
                         )}
                       </TonePopoverBody>
                     </TonePopover>
@@ -2488,6 +2493,7 @@ export function ProjectsView({
                         {mem.stale && (
                           <ToneAlert
                             tone="destructive"
+                            title={toneLocale === "zh" ? "记忆已过期" : "Memory is stale"}
                             action={
                               <ToneButton
                                 variant="secondary"
@@ -2548,7 +2554,7 @@ export function ProjectsView({
             </div>
           )}
         </ToneTransitionPanel>
-      </div>
+      </ToneScrollArea>
     </div>
   );
 
@@ -2802,12 +2808,12 @@ export function ProjectsView({
         />
       ) : (
         <div className="space-y-4">
-          <div className="overflow-hidden rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)]">
+          <ToneCard radius="lg" className="overflow-hidden">
             {projectListPane}
-          </div>
-          <div className="min-h-[380px] overflow-hidden rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)]">
+          </ToneCard>
+          <ToneCard radius="lg" className="min-h-[380px] overflow-hidden">
             {projectWorkspacePane}
-          </div>
+          </ToneCard>
         </div>
       )}
 
@@ -2887,35 +2893,30 @@ export function ProjectsView({
                 locale={toneLocale}
               />
             ) : previewState.kind === "sheet" ? (
-              <div className="tone-scrollbar max-h-[65dvh] overflow-auto rounded-[var(--tone-radius-md)] border border-[var(--tone-border)]">
-                <table className="w-full border-collapse text-left text-[length:var(--tone-text-xs)]">
-                  <thead className="bg-[var(--tone-bg-subtle)]">
-                    <tr>
-                      {previewState.sheet.headers.map((h, i) => (
-                        <th
-                          key={i}
-                          className="border-b border-[var(--tone-border)] px-2.5 py-1.5 font-medium text-[var(--tone-ink)]"
-                        >
-                          {h}
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[var(--tone-border-subtle)]">
-                    {previewState.sheet.rows.slice(0, 30).map((row, rIdx) => (
-                      <tr key={rIdx}>
-                        {row.map((cell, cIdx) => (
-                          <td key={cIdx} className="px-2.5 py-1.5 text-[var(--tone-ink-secondary)]">
-                            {cell === null || cell === undefined ? "" : String(cell)}
-                          </td>
-                        ))}
-                      </tr>
+              <ToneTable density="compact" stickyHeader wrapperClassName="max-h-[65dvh]">
+                <ToneTableHeader>
+                  <ToneTableRow>
+                    {previewState.sheet.headers.map((h, i) => (
+                      <ToneTableHead key={i} className="text-[length:var(--tone-text-xs)]">
+                        {h}
+                      </ToneTableHead>
                     ))}
-                  </tbody>
-                </table>
-              </div>
+                  </ToneTableRow>
+                </ToneTableHeader>
+                <ToneTableBody>
+                  {previewState.sheet.rows.slice(0, 30).map((row, rIdx) => (
+                    <ToneTableRow key={rIdx}>
+                      {row.map((cell, cIdx) => (
+                        <ToneTableCell key={cIdx} className="text-[length:var(--tone-text-xs)]">
+                          {cell === null || cell === undefined ? "" : String(cell)}
+                        </ToneTableCell>
+                      ))}
+                    </ToneTableRow>
+                  ))}
+                </ToneTableBody>
+              </ToneTable>
             ) : previewState.kind === "table" ? (
-              <div className="space-y-2 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] p-3.5">
+              <ToneCard variant="subtle" radius="md" className="space-y-2 p-3.5">
                 <p className="text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
                   {previewState.table.name}
                 </p>
@@ -2927,11 +2928,13 @@ export function ProjectsView({
                 <div className="font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
                   {previewState.table.slug}
                 </div>
-              </div>
+              </ToneCard>
             ) : (
-              <p className="text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
-                {td("projects.ext.previewUnsupported")}
-              </p>
+              <ToneEmptyState
+                compact
+                illustration="empty"
+                title={td("projects.ext.previewUnsupported")}
+              />
             )}
           </div>
         )}
@@ -3120,13 +3123,10 @@ export function ProjectsView({
               </div>
 
               {packResult.l1_invariants && packResult.l1_invariants.length > 0 && (
-                <div className="space-y-1.5 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] p-3">
-                  <div className="flex items-center justify-between text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink)]">
-                    <span>{td("projects.ext.packL1Invariants")}</span>
-                    <span className="tone-tabular text-[var(--tone-ink-muted)]">
-                      {packResult.l1_invariants.length}
-                    </span>
-                  </div>
+                <ToneCallout
+                  tone="neutral"
+                  title={`${td("projects.ext.packL1Invariants")} (${packResult.l1_invariants.length})`}
+                >
                   <ul className="list-disc space-y-1 pl-4 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
                     {packResult.l1_invariants.map((inv, idx) => (
                       <li key={idx} className="break-words">
@@ -3134,7 +3134,7 @@ export function ProjectsView({
                       </li>
                     ))}
                   </ul>
-                </div>
+                </ToneCallout>
               )}
 
               <ToneAccordion
@@ -3274,7 +3274,16 @@ export function ProjectsView({
         }
       >
         <div className="space-y-4">
-          {createError && <ToneAlert tone="destructive">{createError}</ToneAlert>}
+          {createError && (
+            <ToneAlert
+              tone="destructive"
+              title={toneLocale === "zh" ? "创建项目失败" : "Could not create project"}
+              dismissible
+              onDismiss={() => setCreateError(null)}
+            >
+              {createError}
+            </ToneAlert>
+          )}
 
           <div className="grid gap-4 sm:grid-cols-2">
             <ToneField
@@ -3395,17 +3404,30 @@ export function ProjectsView({
         }
       >
         <div className="space-y-4">
-          {proposeError && <ToneAlert tone="destructive">{proposeError}</ToneAlert>}
+          {proposeError && (
+            <ToneAlert
+              tone="destructive"
+              title={toneLocale === "zh" ? "提交记忆失败" : "Could not submit memory"}
+              dismissible
+              onDismiss={() => setProposeError(null)}
+            >
+              {proposeError}
+            </ToneAlert>
+          )}
 
           {memSupersedesId && (
-            <div className="flex items-center gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3 py-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
-              <GitBranch
-                className="h-3.5 w-3.5 shrink-0"
-                strokeWidth={TONE_ICON_STROKE}
-                absoluteStrokeWidth
-              />
-              <span>{t("projects.memorySupersedes", { id: memSupersedesId.slice(0, 8) })}</span>
-            </div>
+            <ToneCallout
+              tone="info"
+              icon={
+                <GitBranch
+                  className="h-3.5 w-3.5 shrink-0"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+              }
+            >
+              {t("projects.memorySupersedes", { id: memSupersedesId.slice(0, 8) })}
+            </ToneCallout>
           )}
 
           <div className="space-y-1.5">

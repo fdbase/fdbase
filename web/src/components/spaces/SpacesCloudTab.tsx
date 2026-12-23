@@ -15,6 +15,7 @@ import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge, type ToneBadgeTone } from "@/components/ui/badge";
 import { ToneBanner } from "@/components/ui/banner";
 import { ToneButton } from "@/components/ui/button";
+import { ToneCard } from "@/components/ui/card";
 import { ToneCollapsible } from "@/components/ui/collapsible";
 import { ToneConfirmDialog } from "@/components/ui/confirm-dialog";
 import { ToneDialog } from "@/components/ui/dialog";
@@ -538,7 +539,7 @@ export function SpacesCloudTab({
           />
         </div>
       ) : (
-        <div className="rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] p-4">
+        <ToneCard radius="lg" className="p-4">
           <div className="divide-y divide-[var(--tone-border-subtle)]">
             {stores.map((store) => {
               const isSyncing = syncingStoreId === store.id;
@@ -686,12 +687,12 @@ export function SpacesCloudTab({
               );
             })}
           </div>
-        </div>
+        </ToneCard>
       )}
 
       {/* Conflict Center (only shown when conflicts exist) */}
       {conflicts.length > 0 && (
-        <div className="space-y-2.5 rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] p-4">
+        <ToneCard radius="lg" className="space-y-2.5 p-4">
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
               <AlertTriangle
@@ -764,7 +765,7 @@ export function SpacesCloudTab({
               </div>
             ))}
           </div>
-        </div>
+        </ToneCard>
       )}
 
       {/* Mount Store Dialog */}
@@ -797,9 +798,23 @@ export function SpacesCloudTab({
         }
       >
         <div className="space-y-4">
-          {mountError && <ToneAlert tone="destructive">{mountError}</ToneAlert>}
+          {mountError && (
+            <ToneAlert
+              tone="destructive"
+              title={toneLocale === "zh" ? "挂载云盘失败" : "Could not mount cloud drive"}
+              dismissible
+              onDismiss={() => setMountError(null)}
+            >
+              {mountError}
+            </ToneAlert>
+          )}
           {isLocalOnlySpace && PUBLIC_CLOUD_PROVIDERS.has(storeProvider) && (
-            <ToneAlert tone="warning">{t("vault.cloud.dialog.localOnlyBlocked")}</ToneAlert>
+            <ToneAlert
+              tone="warning"
+              title={toneLocale === "zh" ? "本地空间限制" : "Local-only space restriction"}
+            >
+              {t("vault.cloud.dialog.localOnlyBlocked")}
+            </ToneAlert>
           )}
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="space-y-1.5">
@@ -1085,6 +1100,7 @@ export function SpacesCloudTab({
         ) : runsError ? (
           <ToneAlert
             tone="destructive"
+            title={toneLocale === "zh" ? "同步记录加载失败" : "Could not load sync history"}
             action={
               runsStore ? (
                 <ToneButton

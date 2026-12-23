@@ -8,16 +8,20 @@ import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCallout } from "@/components/ui/callout";
+import { ToneCard } from "@/components/ui/card";
 import { ToneCheckbox } from "@/components/ui/checkbox";
 import { ToneCollapsible } from "@/components/ui/collapsible";
 import { ToneCopyButton } from "@/components/ui/copy-button";
 import { ToneDialog } from "@/components/ui/dialog";
+import { ToneEmptyState } from "@/components/ui/empty-state";
 import { ToneField } from "@/components/ui/field";
 import { ToneFileDropzone, type ToneUploadFile } from "@/components/ui/file-dropzone";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
+import { ToneScrollArea } from "@/components/ui/scroll-area";
 import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/segmented-control";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
+import { ToneTagInput } from "@/components/ui/tag-input";
 import { ToneTextarea } from "@/components/ui/textarea";
 import { ToneThinkingShimmer } from "@/components/ui/thinking-shimmer";
 import { toneToast } from "@/components/ui/toaster";
@@ -124,7 +128,7 @@ export function MeetingModals({
   const [asrFile, setAsrFile] = useState<File | null>(null);
   const [asrLanguage, setAsrLanguage] = useState("auto");
   const [asrTemplateKey, setAsrTemplateKey] = useState<MeetingTemplateKey>("general");
-  const [asrHotwords, setAsrHotwords] = useState("");
+  const [asrHotwords, setAsrHotwords] = useState<string[]>([]);
   const [asrNotes, setAsrNotes] = useState("");
   const [asrRetention, setAsrRetention] = useState<MeetingRetentionPolicy>("keep");
   const [asrConsentAck, setAsrConsentAck] = useState(false);
@@ -374,10 +378,7 @@ export function MeetingModals({
     }
     setTranscribing(true);
     setTranscribeError(null);
-    const hotwords = asrHotwords
-      .split(/[,，\n]+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const hotwords = asrHotwords.map((s) => s.trim()).filter(Boolean);
 
     try {
       const created = await api.transcribeMeetingAudio(spaceSlug, {
@@ -399,7 +400,7 @@ export function MeetingModals({
       setAsrTitle("");
       setAsrFile(null);
       setAsrLanguage("auto");
-      setAsrHotwords("");
+      setAsrHotwords([]);
       setAsrNotes("");
       setAsrRetention("keep");
       setAsrConsentAck(false);
@@ -590,6 +591,8 @@ export function MeetingModals({
           {recipeError && (
             <ToneAlert
               tone="destructive"
+              locale={toneLocale}
+              title={toneLocale === "zh" ? "配方执行失败" : "Recipe failed"}
               action={
                 <ToneButton
                   variant="secondary"
@@ -610,9 +613,7 @@ export function MeetingModals({
             </ToneAlert>
           )}
           {recipeRules.length === 0 ? (
-            <p className="text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
-              {td("meetings.ext.noRecipes")}
-            </p>
+            <ToneEmptyState compact illustration="empty" title={td("meetings.ext.noRecipes")} />
           ) : (
             <>
               <div className="grid gap-4 sm:grid-cols-2">
@@ -644,7 +645,11 @@ export function MeetingModals({
 
               {meetings.length > 1 && (
                 <ToneField label={td("meetings.ext.recipeMeetings")}>
-                  <div className="tone-scrollbar flex max-h-40 flex-col gap-2 overflow-y-auto rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3">
+                  <ToneScrollArea
+                    maxHeight={160}
+                    className="rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)]"
+                    viewportClassName="flex flex-col gap-2 p-3"
+                  >
                     {meetings.slice(0, 12).map((m) => (
                       <div key={m.id} className="block w-full">
                         <ToneCheckbox
@@ -660,7 +665,7 @@ export function MeetingModals({
                         />
                       </div>
                     ))}
-                  </div>
+                  </ToneScrollArea>
                 </ToneField>
               )}
 
@@ -692,7 +697,12 @@ export function MeetingModals({
                           count: recipeResult.proposed_rows.length,
                         })}
                       </span>
-                      <div className="tone-scrollbar tone-tabular max-h-40 divide-y divide-[var(--tone-border-subtle)] overflow-auto rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-2.5 font-mono text-[length:var(--tone-text-xs)]">
+                      <ToneScrollArea
+                        maxHeight={160}
+                        orientation="both"
+                        className="rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)]"
+                        viewportClassName="tone-tabular divide-y divide-[var(--tone-border-subtle)] p-2.5 font-mono text-[length:var(--tone-text-xs)]"
+                      >
                         {recipeResult.proposed_rows.map((row, i) => (
                           <div key={i} className="py-1 text-[var(--tone-ink-secondary)]">
                             {Object.entries(row)
@@ -700,7 +710,7 @@ export function MeetingModals({
                               .join(" · ")}
                           </div>
                         ))}
-                      </div>
+                      </ToneScrollArea>
                     </div>
                   )}
                 </div>
@@ -737,7 +747,17 @@ export function MeetingModals({
         }
       >
         <div className="space-y-4">
-          {importError && <ToneAlert tone="destructive">{importError}</ToneAlert>}
+          {importError && (
+            <ToneAlert
+              tone="destructive"
+              locale={toneLocale}
+              title={toneLocale === "zh" ? "导入纪要失败" : "Import failed"}
+              dismissible
+              onDismiss={() => setImportError(null)}
+            >
+              {importError}
+            </ToneAlert>
+          )}
 
           <ToneField
             htmlFor="meeting-title"
@@ -920,7 +940,17 @@ export function MeetingModals({
             </ToneCallout>
           )}
 
-          {transcribeError && <ToneAlert tone="destructive">{transcribeError}</ToneAlert>}
+          {transcribeError && (
+            <ToneAlert
+              tone="destructive"
+              locale={toneLocale}
+              title={toneLocale === "zh" ? "提交转写失败" : "Transcription failed"}
+              dismissible
+              onDismiss={() => setTranscribeError(null)}
+            >
+              {transcribeError}
+            </ToneAlert>
+          )}
 
           <ToneFileDropzone
             files={asrUploadFiles}
@@ -1010,10 +1040,13 @@ export function MeetingModals({
                 label={td("meetings.ext.recorderHotwords")}
                 optionalLabel={t("common.optional")}
               >
-                <ToneInput
+                <ToneTagInput
                   id="asr-hotwords"
+                  size="sm"
+                  maxTags={24}
+                  locale={toneLocale}
                   value={asrHotwords}
-                  onChange={(e) => setAsrHotwords(e.target.value)}
+                  onChange={setAsrHotwords}
                   placeholder={td("meetings.ext.recorderHotwordsPlaceholder")}
                 />
               </ToneField>
@@ -1072,7 +1105,17 @@ export function MeetingModals({
         }
       >
         <div className="space-y-5">
-          {rulesError && <ToneAlert tone="destructive">{rulesError}</ToneAlert>}
+          {rulesError && (
+            <ToneAlert
+              tone="destructive"
+              locale={toneLocale}
+              title={toneLocale === "zh" ? "保存规则失败" : "Failed to save rule"}
+              dismissible
+              onDismiss={() => setRulesError(null)}
+            >
+              {rulesError}
+            </ToneAlert>
+          )}
 
           <ToneSettingsSection title={t("meetings.rulesDialog.add")} surface={false}>
             <div className="space-y-3">
@@ -1165,9 +1208,11 @@ export function MeetingModals({
             bordered
           >
             {rules.length === 0 ? (
-              <p className="text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
-                {t("meetings.rulesDialog.empty")}
-              </p>
+              <ToneEmptyState
+                compact
+                illustration="empty"
+                title={t("meetings.rulesDialog.empty")}
+              />
             ) : (
               <ToneAccordion type="multiple" items={ruleAccordionItems} />
             )}
@@ -1208,7 +1253,17 @@ export function MeetingModals({
         }
       >
         <div className="space-y-3">
-          {renameError && <ToneAlert tone="destructive">{renameError}</ToneAlert>}
+          {renameError && (
+            <ToneAlert
+              tone="destructive"
+              locale={toneLocale}
+              title={toneLocale === "zh" ? "重命名失败" : "Rename failed"}
+              dismissible
+              onDismiss={() => setRenameError(null)}
+            >
+              {renameError}
+            </ToneAlert>
+          )}
           <ToneField htmlFor="rename-meeting-input" label={t("meetings.importDialog.meetingTitle")}>
             <ToneInput
               id="rename-meeting-input"
@@ -1259,11 +1314,25 @@ export function MeetingModals({
         }
       >
         <div className="space-y-4">
-          {pushError && <ToneAlert tone="destructive">{pushError}</ToneAlert>}
+          {pushError && (
+            <ToneAlert
+              tone="destructive"
+              locale={toneLocale}
+              title={toneLocale === "zh" ? "推送行动项失败" : "Failed to push action item"}
+              dismissible
+              onDismiss={() => setPushError(null)}
+            >
+              {pushError}
+            </ToneAlert>
+          )}
           {pushActionTarget && (
-            <p className="rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3 py-2 text-[length:var(--tone-text-sm)] text-[var(--tone-ink)]">
+            <ToneCard
+              variant="subtle"
+              radius="md"
+              className="px-3 py-2 text-[length:var(--tone-text-sm)] text-[var(--tone-ink)]"
+            >
               {pushActionTarget.title || pushActionTarget.task}
-            </p>
+            </ToneCard>
           )}
           <ToneSegmentedControl
             size="sm"

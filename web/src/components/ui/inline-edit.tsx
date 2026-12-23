@@ -5,13 +5,14 @@ import { Check, Pencil, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import * as React from "react";
 import { toneCn } from "@/lib/tone-cn";
-import { type ToneLocale, triggerToneSound } from "@/lib/tone-format";
+import { isToneZhLocale, type ToneLocale, triggerToneSound } from "@/lib/tone-format";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import {
   resolveToneTransition,
   TONE_ENTER_TRANSITION,
   TONE_EXIT_TRANSITION,
 } from "@/lib/tone-motion";
+import { TonePortal, useFloatingPosition } from "@/lib/tone-portal";
 import {
   isImeComposing,
   ToneGlassSurfaceProvider,
@@ -139,7 +140,7 @@ export const ToneInlineEdit = React.forwardRef<HTMLDivElement, ToneInlineEditPro
     ref,
   ) {
     const locale = useToneLocale(localeProp);
-    const isZh = locale === "zh";
+    const isZh = isToneZhLocale(locale);
     const motionMode = useToneMotionMode();
     const reduced = motionMode !== "normal";
     const barEnterTx = resolveToneTransition(TONE_ENTER_TRANSITION, motionMode);
@@ -165,10 +166,23 @@ export const ToneInlineEdit = React.forwardRef<HTMLDivElement, ToneInlineEditPro
       };
     }, []);
 
+    const anchorRef = React.useRef<HTMLDivElement | null>(null);
+    const controlsRef = React.useRef<HTMLDivElement | null>(null);
     const triggerRef = React.useRef<HTMLButtonElement | null>(null);
     const inputRef = React.useRef<HTMLInputElement | null>(null);
     const textareaRef = React.useRef<HTMLTextAreaElement | null>(null);
     const skipBlurCommitRef = React.useRef(false);
+    const showFloatingBar = editing && (showControls || Boolean(errorMessage));
+    const { floatingRef: controlsFloatingRef, style: controlsFloatingStyle } = useFloatingPosition(
+      anchorRef,
+      showFloatingBar,
+      {
+        placement: "bottom",
+        align: multiline ? "start" : "end",
+        offset: 6,
+        matchWidth: multiline,
+      },
+    );
 
     React.useEffect(() => {
       if (!editing) {
@@ -297,7 +311,10 @@ export const ToneInlineEdit = React.forwardRef<HTMLDivElement, ToneInlineEditPro
     );
 
     const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
-      if (isImeComposing(e)) return;
+      if (isImeComposing(e)) {
+        if (e.key === "Enter") e.preventDefault();
+        return;
+      }
       if (e.key === "Escape") {
         e.preventDefault();
         cancelEditing();
@@ -341,241 +358,270 @@ export const ToneInlineEdit = React.forwardRef<HTMLDivElement, ToneInlineEditPro
           className,
         )}
       >
-        {name && <input type="hidden" name={name} value={committedValue} disabled={disabled} />}
+        <div
+          ref={anchorRef}
+          className={toneCn("min-w-0", multiline ? "w-full" : "inline-grid max-w-full")}
+        >
+          {name && <input type="hidden" name={name} value={committedValue} disabled={disabled} />}
 
-        {editing ? (
-          <div
-            className={toneCn("relative min-w-0", multiline ? "w-full" : "inline-grid max-w-full")}
-          >
-            {multiline ? (
-              <div className="grid w-full min-w-0">
-                <div
-                  aria-hidden="true"
-                  style={multilineMinHeightStyle}
-                  className={toneCn(
-                    "pointer-events-none invisible col-start-1 row-start-1 whitespace-pre-wrap break-words rounded-[var(--tone-radius-md)] border border-transparent",
-                    INLINE_EDIT_INPUT_SIZE_CLASS[size],
-                    inputClassName,
-                  )}
-                >
-                  {multilineMirrorText}
-                </div>
-                <textarea
-                  ref={textareaRef}
-                  id={controlId}
-                  rows={resolvedRows}
-                  style={multilineMinHeightStyle}
-                  value={draft}
-                  maxLength={maxLength}
-                  disabled={saving}
-                  placeholder={placeholder}
-                  aria-label={ariaLabelProp ?? (isZh ? "编辑内容" : "Edit text")}
-                  aria-invalid={errorMessage ? true : undefined}
-                  aria-describedby={describedBy}
-                  onChange={(e) => {
-                    const next = e.target.value;
-                    setDraft(next);
-                    if (errorMessage) setErrorMessage(null);
-                    onChange?.(next);
-                  }}
-                  onKeyDown={handleKeyDown}
-                  onBlur={() => {
-                    if (submitOnBlur && !skipBlurCommitRef.current) {
-                      void commitEditing(false);
-                    }
-                  }}
-                  className={toneCn(
-                    "tone-input-focus col-start-1 row-start-1 h-full w-full min-w-0 resize-none overflow-hidden rounded-[var(--tone-radius-md)] border bg-[var(--tone-bg-input)] text-[var(--tone-ink)] outline-none transition-[border-color,box-shadow] duration-[var(--tone-dur-micro)] placeholder:text-[var(--tone-ink-faint)]",
-                    errorMessage
-                      ? "border-[var(--tone-danger)] shadow-[var(--tone-shadow-danger-focus)]"
-                      : "border-[var(--tone-control-accent)] shadow-[var(--tone-shadow-input-focus)]",
-                    INLINE_EDIT_INPUT_SIZE_CLASS[size],
-                    inputClassName,
-                  )}
-                />
-              </div>
-            ) : (
-              <>
-                <span
-                  aria-hidden="true"
-                  className={toneCn(
-                    "pointer-events-none invisible col-start-1 row-start-1 min-w-[4ch] whitespace-pre rounded-[var(--tone-radius-md)] border border-transparent",
-                    INLINE_EDIT_INPUT_SIZE_CLASS[size],
-                    inputClassName,
-                  )}
-                >
-                  {singlelineMirrorText}
-                </span>
-                <input
-                  ref={inputRef}
-                  id={controlId}
-                  type="text"
-                  size={1}
-                  value={draft}
-                  maxLength={maxLength}
-                  disabled={saving}
-                  placeholder={placeholder}
-                  aria-label={ariaLabelProp ?? (isZh ? "编辑内容" : "Edit text")}
-                  aria-invalid={errorMessage ? true : undefined}
-                  aria-describedby={describedBy}
-                  onChange={(e) => {
-                    const next = e.target.value;
-                    setDraft(next);
-                    if (errorMessage) setErrorMessage(null);
-                    onChange?.(next);
-                  }}
-                  onKeyDown={handleKeyDown}
-                  onBlur={() => {
-                    if (submitOnBlur && !skipBlurCommitRef.current) {
-                      void commitEditing(false);
-                    }
-                  }}
-                  className={toneCn(
-                    "tone-input-focus col-start-1 row-start-1 w-full min-w-[4ch] rounded-[var(--tone-radius-md)] border bg-[var(--tone-bg-input)] text-[var(--tone-ink)] outline-none transition-[border-color,box-shadow] duration-[var(--tone-dur-micro)] placeholder:text-[var(--tone-ink-faint)]",
-                    errorMessage
-                      ? "border-[var(--tone-danger)] shadow-[var(--tone-shadow-danger-focus)]"
-                      : "border-[var(--tone-control-accent)] shadow-[var(--tone-shadow-input-focus)]",
-                    INLINE_EDIT_INPUT_SIZE_CLASS[size],
-                    inputClassName,
-                  )}
-                />
-              </>
-            )}
-          </div>
-        ) : (
-          <button
-            ref={triggerRef}
-            id={controlId}
-            type="button"
-            disabled={disabled}
-            aria-label={
-              ariaLabelProp
-                ? `${ariaLabelProp}: ${hasValue ? committedValue : resolvedEmpty}`
-                : isZh
-                  ? `点击编辑：${hasValue ? committedValue : resolvedEmpty}`
-                  : `Click to edit: ${hasValue ? committedValue : resolvedEmpty}`
-            }
-            aria-describedby={describedBy}
-            onClick={startEditing}
-            className={toneCn(
-              "tone-focus group relative inline-flex max-w-full items-center gap-1.5 rounded-[var(--tone-radius-md)] border border-transparent text-left transition-colors duration-[var(--tone-dur-surface)] ease-[var(--tone-ease-out)]",
-              savedFlash ? "bg-[var(--tone-success-soft)]" : "bg-transparent",
-              multiline && "block w-full whitespace-pre-wrap",
-              disabled
-                ? "cursor-not-allowed opacity-50"
-                : readOnly
-                  ? "cursor-default"
-                  : "cursor-text hover:bg-[var(--tone-bg-hover)]",
-              INLINE_EDIT_SIZE_CLASS[size],
-              displayClassName,
-            )}
-          >
-            <span
+          {editing ? (
+            <div
               className={toneCn(
-                "min-w-0 break-words",
-                multiline ? "block w-full" : "flex-1",
-                hasValue ? "text-[var(--tone-ink)]" : "text-[var(--tone-ink-faint)]",
+                "relative min-w-0",
+                multiline ? "w-full" : "inline-grid max-w-full",
               )}
             >
-              {hasValue ? committedValue : resolvedEmpty}
-            </span>
-            {showEditIcon && !disabled && !readOnly && (
-              <Pencil
-                size={iconPx}
-                strokeWidth={TONE_ICON_STROKE}
-                absoluteStrokeWidth
-                aria-hidden="true"
-                className={toneCn(
-                  "pointer-events-none shrink-0 text-[var(--tone-ink-faint)] opacity-0 transition-opacity duration-[var(--tone-dur-micro)] ease-[var(--tone-ease-out)] group-hover:opacity-100 group-focus-visible:opacity-100 [@media(hover:none),(pointer:coarse)]:opacity-100",
-                  multiline && "absolute top-1.5 right-1.5",
-                )}
-              />
-            )}
-          </button>
-        )}
-
-        <AnimatePresence>
-          {editing && (showControls || errorMessage) && (
-            <motion.div
-              key="tone-inline-edit-controls"
-              initial={reduced ? { opacity: 0 } : { opacity: 0, y: -4, scale: 0.97 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={
-                reduced
-                  ? { opacity: 0, transition: barExitTx }
-                  : { opacity: 0, y: -3, scale: 0.98, transition: barExitTx }
-              }
-              transition={barEnterTx}
-              className={toneCn(
-                "pointer-events-none absolute top-full z-20 mt-1.5 flex items-center gap-2",
-                multiline ? "inset-x-0 justify-between" : "right-0 justify-end",
-              )}
-            >
-              {errorMessage ? (
-                <p
-                  id={errorId}
-                  role="alert"
-                  className="pointer-events-auto rounded-[var(--tone-radius-sm)] border border-[var(--tone-danger)]/25 bg-[var(--tone-bg-surface)] px-2 py-0.5 text-[length:var(--tone-text-sm)] font-medium whitespace-nowrap text-[var(--tone-danger-ink)] shadow-[var(--tone-shadow-sm)]"
-                >
-                  {errorMessage}
-                </p>
-              ) : (
-                <span />
-              )}
-
-              {showControls && (
-                <div
-                  data-tone-glass-host=""
-                  data-tone-glass-surface="true"
-                  className="tone-glass-floating pointer-events-auto inline-flex shrink-0 items-center gap-1 rounded-[var(--tone-radius-md)] border p-1 [@media(hover:none),(pointer:coarse)]:gap-1.5"
-                >
-                  <ToneGlassSurfaceProvider tier="floating">
-                    {multiline && (
-                      <span className="px-1.5 text-[length:var(--tone-text-sm)] whitespace-nowrap text-[var(--tone-ink-muted)]">
-                        {submitOnEnter
-                          ? isZh
-                            ? "↵ 保存 · ⇧↵ 换行"
-                            : "↵ save · ⇧↵ newline"
-                          : isZh
-                            ? "⌘/Ctrl+↵ 保存 · Esc 取消"
-                            : "⌘/Ctrl+↵ save · Esc cancel"}
-                      </span>
+              {multiline ? (
+                <div className="grid w-full min-w-0">
+                  <div
+                    aria-hidden="true"
+                    style={multilineMinHeightStyle}
+                    className={toneCn(
+                      "pointer-events-none invisible col-start-1 row-start-1 whitespace-pre-wrap break-words rounded-[var(--tone-radius-md)] border border-transparent",
+                      INLINE_EDIT_INPUT_SIZE_CLASS[size],
+                      inputClassName,
                     )}
-                    <button
-                      type="button"
-                      disabled={saving}
-                      aria-label={isZh ? "保存" : "Save"}
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={() => void commitEditing()}
-                      className="tone-pressable tone-press-icon tone-bevel-cta tone-focus inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-[var(--tone-radius-sm)] border border-transparent bg-[var(--tone-primary)] text-[var(--tone-ink-on-primary)] shadow-[var(--tone-bevel-primary)] hover:bg-[var(--tone-primary-hover)] active:bg-[var(--tone-primary-active)] active:shadow-[var(--tone-bevel-pressed)] disabled:cursor-not-allowed disabled:opacity-50 [@media(hover:none),(pointer:coarse)]:h-9 [@media(hover:none),(pointer:coarse)]:w-9"
-                    >
-                      {saving ? (
-                        <ToneSpinner
-                          size="xs"
-                          role="presentation"
-                          aria-hidden="true"
-                          className="text-current"
-                        />
-                      ) : (
-                        <Check size={12} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-                      )}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={saving}
-                      aria-label={isZh ? "取消" : "Cancel"}
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={cancelEditing}
-                      className="tone-pressable tone-press-icon tone-focus inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-[var(--tone-radius-sm)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)] disabled:cursor-not-allowed disabled:opacity-50 [@media(hover:none),(pointer:coarse)]:h-9 [@media(hover:none),(pointer:coarse)]:w-9"
-                    >
-                      <X size={12} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-                    </button>
-                  </ToneGlassSurfaceProvider>
+                  >
+                    {multilineMirrorText}
+                  </div>
+                  <textarea
+                    ref={textareaRef}
+                    id={controlId}
+                    rows={resolvedRows}
+                    style={multilineMinHeightStyle}
+                    value={draft}
+                    maxLength={maxLength}
+                    disabled={saving}
+                    placeholder={placeholder}
+                    aria-label={ariaLabelProp ?? (isZh ? "编辑内容" : "Edit text")}
+                    aria-invalid={errorMessage ? true : undefined}
+                    aria-describedby={describedBy}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setDraft(next);
+                      if (errorMessage) setErrorMessage(null);
+                      onChange?.(next);
+                    }}
+                    onKeyDown={handleKeyDown}
+                    onBlur={(e) => {
+                      const next = e.relatedTarget as Node | null;
+                      if (next && controlsRef.current?.contains(next)) return;
+                      if (submitOnBlur && !skipBlurCommitRef.current) {
+                        void commitEditing(false);
+                      }
+                    }}
+                    className={toneCn(
+                      "tone-input-focus col-start-1 row-start-1 h-full w-full min-w-0 resize-none overflow-hidden rounded-[var(--tone-radius-md)] border bg-[var(--tone-bg-input)] text-[var(--tone-ink)] outline-none transition-[border-color,box-shadow] duration-[var(--tone-dur-micro)] placeholder:text-[var(--tone-ink-faint)]",
+                      errorMessage
+                        ? "border-[var(--tone-danger)] shadow-[var(--tone-shadow-danger-focus)]"
+                        : "border-[var(--tone-control-accent)] shadow-[var(--tone-shadow-input-focus)]",
+                      INLINE_EDIT_INPUT_SIZE_CLASS[size],
+                      inputClassName,
+                    )}
+                  />
                 </div>
+              ) : (
+                <>
+                  <span
+                    aria-hidden="true"
+                    className={toneCn(
+                      "pointer-events-none invisible col-start-1 row-start-1 min-w-[4ch] whitespace-pre rounded-[var(--tone-radius-md)] border border-transparent",
+                      INLINE_EDIT_INPUT_SIZE_CLASS[size],
+                      inputClassName,
+                    )}
+                  >
+                    {singlelineMirrorText}
+                  </span>
+                  <input
+                    ref={inputRef}
+                    id={controlId}
+                    type="text"
+                    size={1}
+                    value={draft}
+                    maxLength={maxLength}
+                    disabled={saving}
+                    placeholder={placeholder}
+                    aria-label={ariaLabelProp ?? (isZh ? "编辑内容" : "Edit text")}
+                    aria-invalid={errorMessage ? true : undefined}
+                    aria-describedby={describedBy}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setDraft(next);
+                      if (errorMessage) setErrorMessage(null);
+                      onChange?.(next);
+                    }}
+                    onKeyDown={handleKeyDown}
+                    onBlur={(e) => {
+                      const next = e.relatedTarget as Node | null;
+                      if (next && controlsRef.current?.contains(next)) return;
+                      if (submitOnBlur && !skipBlurCommitRef.current) {
+                        void commitEditing(false);
+                      }
+                    }}
+                    className={toneCn(
+                      "tone-input-focus col-start-1 row-start-1 w-full min-w-[4ch] rounded-[var(--tone-radius-md)] border bg-[var(--tone-bg-input)] text-[var(--tone-ink)] outline-none transition-[border-color,box-shadow] duration-[var(--tone-dur-micro)] placeholder:text-[var(--tone-ink-faint)]",
+                      errorMessage
+                        ? "border-[var(--tone-danger)] shadow-[var(--tone-shadow-danger-focus)]"
+                        : "border-[var(--tone-control-accent)] shadow-[var(--tone-shadow-input-focus)]",
+                      INLINE_EDIT_INPUT_SIZE_CLASS[size],
+                      inputClassName,
+                    )}
+                  />
+                </>
               )}
-            </motion.div>
+            </div>
+          ) : (
+            <button
+              ref={triggerRef}
+              id={controlId}
+              type="button"
+              disabled={disabled}
+              aria-label={
+                ariaLabelProp
+                  ? `${ariaLabelProp}: ${hasValue ? committedValue : resolvedEmpty}`
+                  : isZh
+                    ? `点击编辑：${hasValue ? committedValue : resolvedEmpty}`
+                    : `Click to edit: ${hasValue ? committedValue : resolvedEmpty}`
+              }
+              aria-describedby={describedBy}
+              onClick={startEditing}
+              className={toneCn(
+                "tone-focus group relative inline-flex max-w-full items-center gap-1.5 rounded-[var(--tone-radius-md)] border border-transparent text-start transition-colors duration-[var(--tone-dur-surface)] ease-[var(--tone-ease-out)]",
+                savedFlash ? "bg-[var(--tone-success-soft)]" : "bg-transparent",
+                multiline && "block w-full whitespace-pre-wrap",
+                disabled
+                  ? "cursor-not-allowed opacity-[var(--tone-opacity-disabled,0.45)]"
+                  : readOnly
+                    ? "cursor-default"
+                    : "cursor-text hover:bg-[var(--tone-bg-hover)]",
+                INLINE_EDIT_SIZE_CLASS[size],
+                multiline && showEditIcon && !disabled && !readOnly && "pe-7",
+                displayClassName,
+              )}
+            >
+              <span
+                className={toneCn(
+                  "min-w-0 break-words",
+                  multiline ? "block w-full" : "flex-1",
+                  hasValue ? "text-[var(--tone-ink)]" : "text-[var(--tone-ink-faint)]",
+                )}
+              >
+                {hasValue ? committedValue : resolvedEmpty}
+              </span>
+              {showEditIcon && !disabled && !readOnly && (
+                <Pencil
+                  size={iconPx}
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                  aria-hidden="true"
+                  className={toneCn(
+                    "pointer-events-none shrink-0 text-[var(--tone-ink-faint)] opacity-0 transition-opacity duration-[var(--tone-dur-micro)] ease-[var(--tone-ease-out)] group-hover:opacity-100 group-focus-visible:opacity-100 [@media(hover:none),(pointer:coarse)]:opacity-100",
+                    multiline && "absolute top-1.5 end-1.5",
+                  )}
+                />
+              )}
+            </button>
           )}
-        </AnimatePresence>
+        </div>
+        <TonePortal anchorRef={anchorRef}>
+          <AnimatePresence>
+            {showFloatingBar && (
+              <div
+                ref={(node) => {
+                  controlsFloatingRef(node);
+                  controlsRef.current = node;
+                }}
+                style={{ ...controlsFloatingStyle, zIndex: 60 }}
+                className="pointer-events-none"
+              >
+                <motion.div
+                  key="tone-inline-edit-controls"
+                  initial={reduced ? { opacity: 0 } : { opacity: 0, y: -4, scale: 0.97 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={
+                    reduced
+                      ? { opacity: 0, transition: barExitTx }
+                      : { opacity: 0, y: -3, scale: 0.98, transition: barExitTx }
+                  }
+                  transition={barEnterTx}
+                  className={toneCn(
+                    "pointer-events-none flex items-center gap-2",
+                    multiline ? "w-full justify-between" : "justify-end",
+                  )}
+                >
+                  {errorMessage ? (
+                    <p
+                      id={errorId}
+                      role="alert"
+                      className="pointer-events-auto max-w-[min(280px,calc(100vw-24px))] rounded-[var(--tone-radius-sm)] border border-[var(--tone-danger)]/25 bg-[var(--tone-bg-surface)] px-2 py-0.5 text-[length:var(--tone-text-sm)] font-medium break-words text-[var(--tone-danger-ink)] shadow-[var(--tone-shadow-sm)]"
+                    >
+                      {errorMessage}
+                    </p>
+                  ) : (
+                    <span />
+                  )}
+
+                  {showControls && (
+                    <div
+                      data-tone-glass-host=""
+                      data-tone-glass-surface="true"
+                      style={
+                        {
+                          "--tone-parent-radius": "var(--tone-radius-md)",
+                          "--tone-parent-pad": "4px",
+                        } as React.CSSProperties
+                      }
+                      className="tone-glass-floating pointer-events-auto inline-flex shrink-0 items-center gap-1 rounded-[var(--tone-radius-md)] border p-1 [@media(hover:none),(pointer:coarse)]:gap-1.5"
+                    >
+                      <ToneGlassSurfaceProvider tier="floating">
+                        {multiline && (
+                          <span className="px-1.5 text-[length:var(--tone-text-sm)] whitespace-nowrap text-[var(--tone-ink-muted)]">
+                            {submitOnEnter
+                              ? isZh
+                                ? "↵ 保存 · ⇧↵ 换行"
+                                : "↵ save · ⇧↵ newline"
+                              : isZh
+                                ? "⌘/Ctrl+↵ 保存 · Esc 取消"
+                                : "⌘/Ctrl+↵ save · Esc cancel"}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          disabled={saving}
+                          aria-label={isZh ? "取消" : "Cancel"}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={cancelEditing}
+                          className="tone-pressable tone-press-icon tone-focus inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-[var(--tone-radius-concentric)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)] disabled:cursor-not-allowed disabled:opacity-[var(--tone-opacity-disabled,0.45)] [@media(hover:none),(pointer:coarse)]:h-11 [@media(hover:none),(pointer:coarse)]:w-11"
+                        >
+                          <X size={12} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={saving}
+                          aria-label={isZh ? "保存" : "Save"}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => void commitEditing()}
+                          className="tone-pressable tone-press-icon tone-bevel-cta tone-focus inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-[var(--tone-radius-concentric)] border border-transparent bg-[var(--tone-primary)] text-[var(--tone-ink-on-primary)] shadow-[var(--tone-bevel-primary)] hover:bg-[var(--tone-primary-hover)] active:bg-[var(--tone-primary-active)] active:shadow-[var(--tone-bevel-pressed)] disabled:cursor-not-allowed disabled:opacity-[var(--tone-opacity-disabled,0.45)] [@media(hover:none),(pointer:coarse)]:h-11 [@media(hover:none),(pointer:coarse)]:w-11"
+                        >
+                          {saving ? (
+                            <ToneSpinner
+                              size="xs"
+                              role="presentation"
+                              aria-hidden="true"
+                              className="text-current"
+                            />
+                          ) : (
+                            <Check size={12} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+                          )}
+                        </button>
+                      </ToneGlassSurfaceProvider>
+                    </div>
+                  )}
+                </motion.div>
+              </div>
+            )}
+          </AnimatePresence>
+        </TonePortal>
       </div>
     );
   },

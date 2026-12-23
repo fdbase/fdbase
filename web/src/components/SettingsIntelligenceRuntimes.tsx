@@ -24,6 +24,7 @@ import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCallout } from "@/components/ui/callout";
+import { ToneCard } from "@/components/ui/card";
 import { ToneCollapsible } from "@/components/ui/collapsible";
 import { ToneConfirmDialog } from "@/components/ui/confirm-dialog";
 import { ToneCopyButton } from "@/components/ui/copy-button";
@@ -605,13 +606,13 @@ export function SettingsIntelligenceRuntimes({
       )}
 
       {loading && runtimes.length === 0 ? (
-        <div className="space-y-3 rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] p-5">
+        <ToneCard className="space-y-3 p-5">
           <ToneSkeleton variant="text" className="h-10 w-full" />
           <ToneSkeleton variant="text" className="h-10 w-full" />
           <ToneSkeleton variant="text" className="h-10 w-3/4" />
-        </div>
+        </ToneCard>
       ) : (
-        <div className="space-y-4 rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] p-5">
+        <ToneCard className="space-y-4 p-5">
           {/* Active Engines: Built-in pi + Discovered Local CLI */}
           <div className="divide-y divide-[var(--tone-border-subtle)]">
             <ToneListCell
@@ -1146,7 +1147,7 @@ export function SettingsIntelligenceRuntimes({
           <ToneCallout tone="neutral" title={null} locale={toneLocale}>
             {t("fabric.engines.complianceNote")}
           </ToneCallout>
-        </div>
+        </ToneCard>
       )}
 
       {/* Pair Compute Node Dialog */}

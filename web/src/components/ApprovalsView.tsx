@@ -605,7 +605,7 @@ export function ApprovalsView({
 
       {/* Unified Staged Batches Strip (Links 100x Tables AI Diff Staging into Approvals Inbox) */}
       {stagedBatches.length > 0 && (
-        <div className="rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] p-3">
+        <ToneCard variant="subtle" className="p-3">
           <div className="mb-2 flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink-secondary)]">
               <Layers
@@ -651,7 +651,7 @@ export function ApprovalsView({
               </ToneButton>
             ))}
           </div>
-        </div>
+        </ToneCard>
       )}
 
       {/* Filter Bar (Horizontally scrollable status strip on mobile + multi-dimensional filters) */}
@@ -846,6 +846,7 @@ export function ApprovalsView({
                     }}
                   >
                     <ToneCard
+                      interactive
                       onClick={() => {
                         setActiveId(item.id);
                         if (window.innerWidth < 1024) {
@@ -853,10 +854,9 @@ export function ApprovalsView({
                         }
                       }}
                       className={toneCn(
-                        "min-w-0 cursor-pointer space-y-2 p-3.5 transition-colors duration-[var(--tone-dur-control)]",
-                        selected
-                          ? "border-[var(--tone-border-strong)] bg-[var(--tone-bg-selected)]/60"
-                          : "hover:bg-[var(--tone-bg-hover)]/50",
+                        "min-w-0 space-y-2 p-3.5",
+                        selected &&
+                          "border-[var(--tone-border-strong)] bg-[var(--tone-bg-selected)]/60",
                         item.status === "pending" &&
                           isHigh &&
                           !selected &&
@@ -1183,7 +1183,7 @@ export function ApprovalsView({
             </p>
           )}
           {slideDiffPreview.length > 0 && (
-            <div className="divide-y divide-[var(--tone-border-subtle)] rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] text-[length:var(--tone-text-xs)]">
+            <div className="divide-y divide-[var(--tone-border-subtle)] rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] text-[length:var(--tone-text-xs)]">
               {slideDiffPreview.map((d) => (
                 <div key={d.field} className="flex items-center justify-between gap-2 px-3 py-1.5">
                   <span className="font-medium text-[var(--tone-ink-secondary)]">{d.field}</span>

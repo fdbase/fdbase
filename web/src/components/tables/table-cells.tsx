@@ -77,17 +77,18 @@ export function SelectChoicePill({
       />
       <span className="truncate">{label}</span>
       {onRemove && (
-        <button
-          type="button"
+        <ToneButton
+          variant="ghost"
+          size="icon-xs"
           onClick={(e) => {
             e.stopPropagation();
             onRemove();
           }}
           aria-label={`Remove ${label}`}
-          className="ml-0.5 inline-flex h-3.5 w-3.5 shrink-0 cursor-pointer items-center justify-center rounded-sm opacity-70 hover:opacity-100"
+          className="ml-0.5 h-3.5 w-3.5 min-h-0 min-w-0 rounded-[var(--tone-radius-sm)] p-0 opacity-70 hover:bg-transparent hover:opacity-100"
         >
           <X className="h-2.5 w-2.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-        </button>
+        </ToneButton>
       )}
     </span>
   );

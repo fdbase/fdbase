@@ -27,10 +27,13 @@ export interface TonePaginationProps {
   pageSizeOptions?: ReadonlyArray<number>;
   onPageSizeChange?: (size: number) => void;
   totalItems?: number;
-  /** Render numbered page buttons with smart ellipsis (default `true`). */
+  /** Visual density variant (`"default"` numbered bar or `"compact"` counter-only bar). */
+  variant?: "default" | "compact";
+  /** Render numbered page buttons with smart ellipsis (default `true` when `variant="default"`). */
   showPageNumbers?: boolean;
   /** Number of sibling pages on each side of the current page (default `1`). */
   siblingCount?: number;
+  disabled?: boolean;
   locale?: ToneLocale;
   className?: string;
 }
@@ -75,8 +78,10 @@ export function TonePagination({
   pageSizeOptions,
   onPageSizeChange,
   totalItems,
+  variant = "default",
   showPageNumbers = true,
   siblingCount = 1,
+  disabled = false,
   locale: localeProp,
   className = "",
 }: TonePaginationProps) {
@@ -84,9 +89,10 @@ export function TonePagination({
   const springTx = useToneMotionTransition(TONE_SPRING_SNAPPY);
   const [hoveredPage, setHoveredPage] = React.useState<number | null>(null);
   const locale = useToneLocale(localeProp);
-  const isZh = locale === "zh";
-  const safeCount = Math.max(1, pageCount);
-  const safePage = Math.min(Math.max(1, page), safeCount);
+  const isZh = locale === "zh" || locale === "zh-tw";
+  const safeCount = Number.isFinite(pageCount) ? Math.max(1, Math.floor(pageCount)) : 1;
+  const safePage = Number.isFinite(page) ? Math.min(Math.max(1, Math.floor(page)), safeCount) : 1;
+  const renderNumbers = variant !== "compact" && showPageNumbers;
   const tokens = React.useMemo(
     () => buildPageRange(safePage, safeCount, Math.max(0, siblingCount)),
     [safePage, safeCount, siblingCount],
@@ -97,6 +103,7 @@ export function TonePagination({
       aria-label={isZh ? "分页导航" : "Pagination"}
       className={toneCn(
         "flex flex-wrap items-center justify-between gap-3 text-[length:var(--tone-text-sm)] text-[var(--tone-ink-secondary)]",
+        disabled && "opacity-60",
         className,
       )}
     >
@@ -109,9 +116,10 @@ export function TonePagination({
         {pageSize !== undefined && pageSizeOptions && onPageSizeChange && (
           <div className="flex items-center gap-1.5">
             <span>{isZh ? "每页" : "Rows"}</span>
-            <div className="w-[68px]">
+            <div className="min-w-[80px]">
               <ToneSelect
                 size="sm"
+                disabled={disabled}
                 ariaLabel={isZh ? "每页条数" : "Rows per page"}
                 value={String(pageSize)}
                 onValueChange={(v) => onPageSizeChange(Number(v))}
@@ -123,38 +131,51 @@ export function TonePagination({
       </div>
 
       <div className="flex flex-wrap items-center gap-1">
-        <span
-          aria-label={`${safePage} / ${safeCount}`}
-          className="tone-tabular inline-flex items-center px-1.5 text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink-secondary)]"
-        >
-          <ToneRollingNumber value={safePage} decimals={0} locale={locale} />
-          <span>&nbsp;/ {safeCount}</span>
-        </span>
+        {!renderNumbers && (
+          <span
+            aria-label={`${safePage} / ${safeCount}`}
+            className="tone-tabular inline-flex items-center px-1.5 text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink-secondary)]"
+          >
+            <ToneRollingNumber value={safePage} decimals={0} locale={locale} />
+            <span>&nbsp;/ {safeCount}</span>
+          </span>
+        )}
         <ToneButton
           variant="ghost"
           size="icon-sm"
-          disabled={safePage <= 1}
+          disabled={disabled || safePage <= 1}
           aria-label={isZh ? "首页" : "First page"}
           onClick={() => onPageChange(1)}
-          className="rounded-full"
+          className="tone-touch-target rounded-[var(--tone-radius-pill)]"
         >
-          <ChevronsLeft size={14} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+          <ChevronsLeft
+            size={14}
+            strokeWidth={TONE_ICON_STROKE}
+            absoluteStrokeWidth
+            className="tone-rtl-flip"
+          />
         </ToneButton>
         <ToneButton
           variant="ghost"
           size="icon-sm"
-          disabled={safePage <= 1}
+          disabled={disabled || safePage <= 1}
           aria-label={isZh ? "上一页" : "Previous page"}
           onClick={() => onPageChange(safePage - 1)}
-          className="rounded-full"
+          className="tone-touch-target rounded-[var(--tone-radius-pill)]"
         >
-          <ChevronLeft size={14} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+          <ChevronLeft
+            size={14}
+            strokeWidth={TONE_ICON_STROKE}
+            absoluteStrokeWidth
+            className="tone-rtl-flip"
+          />
         </ToneButton>
 
-        {showPageNumbers && (
+        {renderNumbers && (
           <LayoutGroup id={paginationId}>
             <div
               data-tone-glass-host=""
+              aria-label={`${safePage} / ${safeCount}`}
               onMouseLeave={() => setHoveredPage(null)}
               className="relative isolate mx-0.5 inline-flex items-center gap-0.5 bg-transparent py-0.5"
             >
@@ -180,12 +201,16 @@ export function TonePagination({
                   <button
                     key={tok}
                     type="button"
+                    disabled={disabled}
                     aria-current={active ? "page" : undefined}
                     aria-label={isZh ? `第 ${tok} 页` : `Page ${tok}`}
-                    onMouseEnter={() => setHoveredPage(tok)}
+                    onMouseEnter={() => {
+                      if (!disabled) setHoveredPage(tok);
+                    }}
                     onClick={() => onPageChange(tok)}
                     className={toneCn(
-                      "tone-focus tone-tabular relative inline-flex h-[var(--tone-control-h-sm)] min-w-[var(--tone-control-h-sm)] cursor-pointer items-center justify-center rounded-[var(--tone-radius-pill)] px-2.5 text-[length:var(--tone-text-sm)] font-medium transition-colors duration-[var(--tone-dur-micro)]",
+                      "tone-focus tone-touch-target tone-tabular relative inline-flex h-[var(--tone-control-h-sm)] min-w-[var(--tone-control-h-sm)] items-center justify-center rounded-[var(--tone-radius-pill)] px-2.5 text-[length:var(--tone-text-sm)] font-medium transition-colors duration-[var(--tone-dur-micro)]",
+                      disabled ? "cursor-not-allowed" : "cursor-pointer",
                       active
                         ? "font-semibold text-[var(--tone-ink)]"
                         : "text-[var(--tone-ink-secondary)] hover:text-[var(--tone-ink)]",
@@ -220,22 +245,32 @@ export function TonePagination({
         <ToneButton
           variant="ghost"
           size="icon-sm"
-          disabled={safePage >= safeCount}
+          disabled={disabled || safePage >= safeCount}
           aria-label={isZh ? "下一页" : "Next page"}
           onClick={() => onPageChange(safePage + 1)}
-          className="rounded-full"
+          className="tone-touch-target rounded-[var(--tone-radius-pill)]"
         >
-          <ChevronRight size={14} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+          <ChevronRight
+            size={14}
+            strokeWidth={TONE_ICON_STROKE}
+            absoluteStrokeWidth
+            className="tone-rtl-flip"
+          />
         </ToneButton>
         <ToneButton
           variant="ghost"
           size="icon-sm"
-          disabled={safePage >= safeCount}
+          disabled={disabled || safePage >= safeCount}
           aria-label={isZh ? "末页" : "Last page"}
           onClick={() => onPageChange(safeCount)}
-          className="rounded-full"
+          className="tone-touch-target rounded-[var(--tone-radius-pill)]"
         >
-          <ChevronsRight size={14} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+          <ChevronsRight
+            size={14}
+            strokeWidth={TONE_ICON_STROKE}
+            absoluteStrokeWidth
+            className="tone-rtl-flip"
+          />
         </ToneButton>
       </div>
     </nav>

@@ -411,7 +411,7 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
 
                 {selectedServerId === "__builtin__" && (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-2.5 text-xs">
-                    <span className="font-mono text-xs text-muted-foreground">
+                    <span className="font-mono text-xs text-[var(--tone-ink-muted)]">
                       {mcpCatalog?.protocol_version || "2025-03-26"} · Streamable HTTP
                     </span>
                     <ToneButton size="sm" variant="secondary" onClick={handleRunResourceList}>
@@ -482,7 +482,10 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
               <ToneCard>
                 <ToneCardHeader className="flex flex-wrap items-center justify-between gap-2 pb-2">
                   <ToneCardTitle className="flex items-center gap-2 font-mono text-sm">
-                    <Terminal className="h-4 w-4 text-primary" strokeWidth={TONE_ICON_STROKE} />
+                    <Terminal
+                      className="h-4 w-4 text-[var(--tone-accent)]"
+                      strokeWidth={TONE_ICON_STROKE}
+                    />
                     {activeTool ? activeTool.name : isZh ? "请选择工具" : "Select a Tool"}
                   </ToneCardTitle>
                   <div className="flex items-center gap-2">
@@ -521,7 +524,7 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
                 </ToneCardHeader>
                 <ToneCardContent className="space-y-3">
                   {activeTool?.description && (
-                    <p className="text-sm text-muted-foreground">{activeTool.description}</p>
+                    <p className="text-sm text-[var(--tone-ink-muted)]">{activeTool.description}</p>
                   )}
 
                   {activeTool && mcpInputMode === "form" ? (
@@ -549,7 +552,7 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
                         <ToneBadge tone={mcpResponse.isError ? "destructive" : "success"}>
                           {mcpResponse.isError ? "ERROR" : "200 OK"}
                         </ToneBadge>
-                        <span className="font-mono text-xs text-muted-foreground tone-tabular">
+                        <span className="tone-tabular font-mono text-xs text-[var(--tone-ink-muted)]">
                           {mcpResponse.latency_ms} ms
                         </span>
                       </div>
@@ -588,15 +591,23 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
                 </ToneCardTitle>
               </ToneCardHeader>
               <ToneCardContent className="space-y-2.5">
-                <div className="relative">
-                  <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
-                  <ToneInput
-                    value={endpointSearch}
-                    onChange={(e) => setEndpointSearch(e.target.value)}
-                    placeholder={isZh ? "搜索路径、标签或摘要..." : "Filter paths, tags..."}
-                    className="pl-8 text-xs"
-                  />
-                </div>
+                <ToneInput
+                  size="sm"
+                  clearable
+                  value={endpointSearch}
+                  onChange={(e) => setEndpointSearch(e.target.value)}
+                  onClear={() => setEndpointSearch("")}
+                  placeholder={isZh ? "搜索路径、标签或摘要..." : "Filter paths, tags..."}
+                  aria-label={isZh ? "搜索端点" : "Filter endpoints"}
+                  leadingIcon={
+                    <Search
+                      aria-hidden="true"
+                      className="h-3.5 w-3.5"
+                      strokeWidth={TONE_ICON_STROKE}
+                      absoluteStrokeWidth
+                    />
+                  }
+                />
 
                 <div className="max-h-[52vh] space-y-1 overflow-y-auto pr-1">
                   {openapiLoading ? (
@@ -702,7 +713,7 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
                         >
                           {restResponse.status} {restResponse.statusText}
                         </ToneBadge>
-                        <span className="font-mono text-xs text-muted-foreground tone-tabular">
+                        <span className="tone-tabular font-mono text-xs text-[var(--tone-ink-muted)]">
                           {restResponse.latency_ms} ms
                         </span>
                       </div>

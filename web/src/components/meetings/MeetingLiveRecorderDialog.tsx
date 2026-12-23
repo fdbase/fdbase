@@ -3,9 +3,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api } from "@/api";
 import { ToneAlert } from "@/components/ui/alert";
+import { ToneAnimatedItem, ToneAnimatedList } from "@/components/ui/animated-list";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCallout } from "@/components/ui/callout";
+import { ToneCard } from "@/components/ui/card";
 import { ToneCheckbox } from "@/components/ui/checkbox";
 import { ToneCollapsible } from "@/components/ui/collapsible";
 import { ToneDialog } from "@/components/ui/dialog";
@@ -14,6 +16,7 @@ import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/segmented-control";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
+import { ToneTagInput } from "@/components/ui/tag-input";
 import { toneToast } from "@/components/ui/toaster";
 import { useDataT } from "@/lib/api-data";
 import { isFDBaseDesktop } from "@/lib/desktop-bridge";
@@ -167,7 +170,7 @@ export function MeetingLiveRecorderDialog({
   );
   const [language, setLanguage] = useState("auto");
   const [templateKey, setTemplateKey] = useState<MeetingTemplateKey>("general");
-  const [hotwordsText, setHotwordsText] = useState("");
+  const [hotwords, setHotwords] = useState<string[]>([]);
   const [retention, setRetention] = useState<MeetingRetentionPolicy>("keep");
   const [consentAck, setConsentAck] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -554,10 +557,7 @@ export function MeetingLiveRecorderDialog({
     const ext = mimeTypeRef.current.includes("mp4") ? "m4a" : "webm";
     const finalTitle =
       title.trim() || td("meetings.ext.recorderDefaultTitle", { time: defaultMeetingStamp() });
-    const hotwords = hotwordsText
-      .split(/[,，\n]+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const cleanedHotwords = hotwords.map((s) => s.trim()).filter(Boolean);
 
     const bridge = getDesktopAudioBridge();
     let spooledId: string | null = null;
@@ -594,7 +594,7 @@ export function MeetingLiveRecorderDialog({
         filename: `meeting-recording.${ext}`,
         mime_type: blob.type || "audio/webm",
         language: language !== "auto" ? language : undefined,
-        hotwords: hotwords.length > 0 ? hotwords : undefined,
+        hotwords: cleanedHotwords.length > 0 ? cleanedHotwords : undefined,
         source: "audio_ingest",
         consent_ack: true,
         retention_policy: retention,
@@ -616,7 +616,7 @@ export function MeetingLiveRecorderDialog({
       setElapsedMs(0);
       elapsedMsRef.current = 0;
       setTitle(td("meetings.ext.recorderDefaultTitle", { time: defaultMeetingStamp() }));
-      setHotwordsText("");
+      setHotwords([]);
       setConsentAck(false);
       setError(null);
       setLastFailedSpoolId(null);
@@ -792,7 +792,17 @@ export function MeetingLiveRecorderDialog({
           </ToneCallout>
         )}
 
-        {error && <ToneAlert tone="destructive">{error}</ToneAlert>}
+        {error && (
+          <ToneAlert
+            tone="destructive"
+            locale={toneLocale}
+            title={isZh ? "录音或上传失败" : "Recording or upload failed"}
+            dismissible
+            onDismiss={() => setError(null)}
+          >
+            {error}
+          </ToneAlert>
+        )}
 
         {failedSpooledEntry && (
           <ToneCallout
@@ -839,7 +849,7 @@ export function MeetingLiveRecorderDialog({
         )}
 
         {/* Live Waveform Level & Timer Panel */}
-        <div className="space-y-3 rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] p-4">
+        <ToneCard variant="subtle" radius="lg" className="space-y-3 p-4">
           <div className="flex items-center justify-between gap-2">
             <ToneBadge
               tone={
@@ -879,7 +889,7 @@ export function MeetingLiveRecorderDialog({
               />
             ))}
           </div>
-        </div>
+        </ToneCard>
 
         <ToneField
           htmlFor="live-recorder-title"
@@ -933,11 +943,13 @@ export function MeetingLiveRecorderDialog({
               label={td("meetings.ext.recorderHotwords")}
               optionalLabel={t("common.optional")}
             >
-              <ToneInput
+              <ToneTagInput
                 id="rec-hotwords"
                 size="sm"
-                value={hotwordsText}
-                onChange={(e) => setHotwordsText(e.target.value)}
+                maxTags={24}
+                locale={toneLocale}
+                value={hotwords}
+                onChange={setHotwords}
                 placeholder={td("meetings.ext.recorderHotwordsPlaceholder")}
               />
             </ToneField>
@@ -955,7 +967,7 @@ export function MeetingLiveRecorderDialog({
         </ToneCollapsible>
 
         {spooledRecordings.length > 0 && (
-          <div className="space-y-2 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] p-3">
+          <ToneCard variant="subtle" radius="md" className="space-y-2 p-3">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink)]">
                 {isZh
@@ -963,11 +975,11 @@ export function MeetingLiveRecorderDialog({
                   : `Pending Local Recordings (${spooledRecordings.length})`}
               </span>
             </div>
-            <ul className="space-y-2">
+            <ToneAnimatedList className="divide-y divide-[var(--tone-border-subtle)]">
               {spooledRecordings.map((item) => (
-                <li
+                <ToneAnimatedItem
                   key={item.id}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--tone-radius-sm)] border border-[var(--tone-border)] bg-[var(--tone-bg-elevated)] px-2.5 py-2"
+                  className="flex flex-wrap items-center justify-between gap-2 py-2 first:pt-0 last:pb-0"
                 >
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)]">
@@ -1020,10 +1032,10 @@ export function MeetingLiveRecorderDialog({
                       />
                     </ToneButton>
                   </div>
-                </li>
+                </ToneAnimatedItem>
               ))}
-            </ul>
-          </div>
+            </ToneAnimatedList>
+          </ToneCard>
         )}
 
         <ToneCheckbox

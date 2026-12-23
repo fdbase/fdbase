@@ -24,22 +24,29 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api, isAbortError } from "@/api";
 import { ToneAlert } from "@/components/ui/alert";
+import { ToneAnimatedItem, ToneAnimatedList } from "@/components/ui/animated-list";
 import { ToneAvatar } from "@/components/ui/avatar";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
+import { ToneCard, ToneCardContent } from "@/components/ui/card";
 import { ToneConfirmDialog } from "@/components/ui/confirm-dialog";
+import { ToneCopyButton } from "@/components/ui/copy-button";
 import { ToneEmptyState } from "@/components/ui/empty-state";
 import { ToneField } from "@/components/ui/field";
+import { ToneHoverHighlight } from "@/components/ui/hover-highlight";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInlineEdit } from "@/components/ui/inline-edit";
 import { ToneInput } from "@/components/ui/input";
 import { ToneListCell, ToneListGroup } from "@/components/ui/list-cell";
+import { ToneCollapse } from "@/components/ui/presence";
 import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/segmented-control";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
+import { ToneSeparator } from "@/components/ui/separator";
 import { ToneSheet } from "@/components/ui/sheet";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { ToneTextarea } from "@/components/ui/textarea";
 import { toneToast } from "@/components/ui/toaster";
+import { ToneTransitionPanel } from "@/components/ui/transition-panel";
 import { apiData } from "@/lib/api-data";
 import {
   apiGovOps,
@@ -155,7 +162,7 @@ function BacklinkMiniGraph({
   const ry = 76;
 
   return (
-    <div className="rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] p-2">
+    <ToneCard variant="subtle" radius="md" className="p-2">
       <svg
         viewBox="0 0 340 230"
         className="h-56 w-full"
@@ -232,7 +239,7 @@ function BacklinkMiniGraph({
           );
         })}
       </svg>
-    </div>
+    </ToneCard>
   );
 }
 
@@ -251,6 +258,7 @@ export function CollabDrawer({
   const navigateHandler = onNavigateUri ?? onOpenUri;
 
   const [tab, setTab] = useState<CollabTab>("backlinks");
+  const [tabDirection, setTabDirection] = useState(1);
   const [backlinkMode, setBacklinkMode] = useState<"list" | "graph">("list");
   const [refreshTick, setRefreshTick] = useState(0);
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
@@ -470,6 +478,33 @@ export function CollabDrawer({
       },
     ],
     [comments.length, inbound.length, isZh, mentionsInbox.length, outbound.length],
+  );
+
+  const backlinkModeOptions = useMemo<ReadonlyArray<ToneSegmentedOption<"list" | "graph">>>(
+    () => [
+      {
+        value: "list",
+        label: isZh ? "列表" : "List",
+        icon: <List className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />,
+      },
+      {
+        value: "graph",
+        label: isZh ? "关系图" : "Graph",
+        icon: (
+          <GitFork className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+        ),
+      },
+    ],
+    [isZh],
+  );
+
+  const handleTabChange = useCallback(
+    (next: CollabTab) => {
+      const order: CollabTab[] = ["backlinks", "comments", "mentions"];
+      setTabDirection(order.indexOf(next) >= order.indexOf(tab) ? 1 : -1);
+      setTab(next);
+    },
+    [tab],
   );
 
   const relationOptions: ReadonlyArray<ToneSelectOption> = [
@@ -743,132 +778,136 @@ export function CollabDrawer({
       : !comment.author_id;
 
     return (
-      <div
+      <ToneCard
         key={comment.id}
+        variant={isReply ? "subtle" : "default"}
+        radius="md"
         className={toneCn(
-          "space-y-2 rounded-[var(--tone-radius-md)] border border-[var(--tone-border-subtle)] bg-[var(--tone-bg-surface)] p-3",
-          isReply &&
-            "ml-6 border-l-2 border-l-[var(--tone-border-strong)] bg-[var(--tone-bg-subtle)]/55",
+          isReply && "ml-6 border-l-2 border-l-[var(--tone-border-strong)]",
           isResolved && "opacity-75",
         )}
       >
-        <div className="flex items-start justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-2">
-            <ToneAvatar name={authorName} size="xs" locale={toneLocale} />
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="truncate text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
-                  {authorName}
-                </span>
-                {anchorLabel && (
-                  <span className="font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                    · {anchorLabel}
+        <ToneCardContent className="space-y-2 p-3">
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <ToneAvatar name={authorName} size="xs" locale={toneLocale} />
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="truncate text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
+                    {authorName}
                   </span>
-                )}
-                {isResolved && <ToneBadge tone="success">{isZh ? "已解决" : "Resolved"}</ToneBadge>}
-              </div>
-              {tsLabel && (
-                <div className="tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                  {tsLabel}
+                  {anchorLabel && (
+                    <span className="font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                      · {anchorLabel}
+                    </span>
+                  )}
+                  {isResolved && (
+                    <ToneBadge tone="success">{isZh ? "已解决" : "Resolved"}</ToneBadge>
+                  )}
                 </div>
+                {tsLabel && (
+                  <div className="tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                    {tsLabel}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1">
+              {!isReply && (
+                <ToneButton
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => {
+                    setReplyTarget(comment);
+                    commentInputRef.current?.focus();
+                  }}
+                >
+                  <CornerDownRight
+                    className="h-3 w-3"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                  {isZh ? "回复" : "Reply"}
+                </ToneButton>
+              )}
+              <ToneButton
+                variant="ghost"
+                size="xs"
+                loading={resolvingId === comment.id}
+                onClick={() => void handleToggleResolved(comment)}
+              >
+                {isResolved ? (
+                  <>
+                    <RotateCcw
+                      className="h-3 w-3"
+                      strokeWidth={TONE_ICON_STROKE}
+                      absoluteStrokeWidth
+                    />
+                    {isZh ? "重开" : "Reopen"}
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2
+                      className="h-3 w-3"
+                      strokeWidth={TONE_ICON_STROKE}
+                      absoluteStrokeWidth
+                    />
+                    {isZh ? "解决" : "Resolve"}
+                  </>
+                )}
+              </ToneButton>
+              {canModify && (
+                <ToneButton
+                  variant="ghost"
+                  size="icon-sm"
+                  loading={deletingCommentId === comment.id}
+                  aria-label={isZh ? "删除评论" : "Delete comment"}
+                  onClick={() => setPendingDeleteComment(comment)}
+                  className="h-7 w-7 text-[var(--tone-ink-muted)] hover:bg-[var(--tone-danger-soft)] hover:text-[var(--tone-danger-ink)]"
+                >
+                  <Trash2
+                    className="h-3.5 w-3.5"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                </ToneButton>
               )}
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1">
-            {!isReply && (
-              <ToneButton
-                variant="ghost"
-                size="xs"
-                onClick={() => {
-                  setReplyTarget(comment);
-                  commentInputRef.current?.focus();
-                }}
-              >
-                <CornerDownRight
-                  className="h-3 w-3"
-                  strokeWidth={TONE_ICON_STROKE}
-                  absoluteStrokeWidth
-                />
-                {isZh ? "回复" : "Reply"}
-              </ToneButton>
-            )}
-            <ToneButton
-              variant="ghost"
-              size="xs"
-              loading={resolvingId === comment.id}
-              onClick={() => void handleToggleResolved(comment)}
-            >
-              {isResolved ? (
-                <>
-                  <RotateCcw
-                    className="h-3 w-3"
-                    strokeWidth={TONE_ICON_STROKE}
-                    absoluteStrokeWidth
-                  />
-                  {isZh ? "重开" : "Reopen"}
-                </>
-              ) : (
-                <>
-                  <CheckCircle2
-                    className="h-3 w-3"
-                    strokeWidth={TONE_ICON_STROKE}
-                    absoluteStrokeWidth
-                  />
-                  {isZh ? "解决" : "Resolve"}
-                </>
-              )}
-            </ToneButton>
-            {canModify && (
-              <ToneButton
-                variant="ghost"
-                size="icon-sm"
-                loading={deletingCommentId === comment.id}
-                aria-label={isZh ? "删除评论" : "Delete comment"}
-                onClick={() => setPendingDeleteComment(comment)}
-                className="h-7 w-7 text-[var(--tone-ink-muted)] hover:bg-[var(--tone-danger-soft)] hover:text-[var(--tone-danger-ink)]"
-              >
-                <Trash2
-                  className="h-3.5 w-3.5"
-                  strokeWidth={TONE_ICON_STROKE}
-                  absoluteStrokeWidth
-                />
-              </ToneButton>
-            )}
-          </div>
-        </div>
+          {canModify ? (
+            <ToneInlineEdit
+              multiline
+              rows={2}
+              value={comment.body}
+              allowEmpty={false}
+              showControls
+              showEditIcon
+              locale={toneLocale}
+              aria-label={isZh ? "编辑评论" : "Edit comment"}
+              displayClassName="tn-prose-cjk px-0 py-0.5 text-[length:var(--tone-text-sm)] leading-relaxed text-[var(--tone-ink-secondary)]"
+              onSave={async (nextBody) => {
+                await handleSaveCommentEdit(comment.id, nextBody);
+              }}
+            />
+          ) : (
+            <p className="tn-prose-cjk whitespace-pre-wrap text-[length:var(--tone-text-sm)] leading-relaxed text-[var(--tone-ink-secondary)]">
+              {comment.body}
+            </p>
+          )}
 
-        {canModify ? (
-          <ToneInlineEdit
-            multiline
-            rows={2}
-            value={comment.body}
-            allowEmpty={false}
-            showControls
-            showEditIcon
-            locale={toneLocale}
-            aria-label={isZh ? "编辑评论" : "Edit comment"}
-            displayClassName="tn-prose-cjk px-0 py-0.5 text-[length:var(--tone-text-sm)] leading-relaxed text-[var(--tone-ink-secondary)]"
-            onSave={async (nextBody) => {
-              await handleSaveCommentEdit(comment.id, nextBody);
-            }}
-          />
-        ) : (
-          <p className="tn-prose-cjk whitespace-pre-wrap text-[length:var(--tone-text-sm)] leading-relaxed text-[var(--tone-ink-secondary)]">
-            {comment.body}
-          </p>
-        )}
-
-        {comment.mentions.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5">
-            {comment.mentions.map((mentionId) => (
-              <ToneBadge key={mentionId} tone="info">
-                @{resolveMentionDisplay(comment, mentionId)}
-              </ToneBadge>
-            ))}
-          </div>
-        )}
-      </div>
+          {comment.mentions.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {comment.mentions.map((mentionId) => (
+                <ToneBadge key={mentionId} tone="info">
+                  @{resolveMentionDisplay(comment, mentionId)}
+                </ToneBadge>
+              ))}
+            </div>
+          )}
+        </ToneCardContent>
+      </ToneCard>
     );
   }
 
@@ -881,23 +920,37 @@ export function CollabDrawer({
       locale={toneLocale}
     >
       <div className="space-y-4">
-        <div className="flex items-center justify-between gap-2 border-b border-[var(--tone-border)] pb-2.5">
-          <span
-            className="min-w-0 flex-1 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]"
-            title={targetUri}
-          >
-            {targetUri}
-          </span>
-          <ToneButton
-            variant="ghost"
-            size="icon-sm"
-            loading={loading}
-            onClick={triggerReload}
-            aria-label={t("common.refresh")}
-            className="tone-touch-target"
-          >
-            <RefreshCw className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-          </ToneButton>
+        <div className="space-y-2.5">
+          <div className="flex items-center justify-between gap-1.5">
+            <span
+              className="min-w-0 flex-1 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]"
+              title={targetUri}
+            >
+              {targetUri}
+            </span>
+            <ToneCopyButton
+              value={targetUri}
+              variant="ghost"
+              size="icon-sm"
+              locale={toneLocale}
+              className="tone-touch-target shrink-0"
+            />
+            <ToneButton
+              variant="ghost"
+              size="icon-sm"
+              loading={loading}
+              onClick={triggerReload}
+              aria-label={t("common.refresh")}
+              className="tone-touch-target shrink-0"
+            >
+              <RefreshCw
+                className="h-3.5 w-3.5"
+                strokeWidth={TONE_ICON_STROKE}
+                absoluteStrokeWidth
+              />
+            </ToneButton>
+          </div>
+          <ToneSeparator />
         </div>
 
         <ToneSegmentedControl
@@ -905,13 +958,14 @@ export function CollabDrawer({
           size="sm"
           options={tabOptions}
           value={tab}
-          onChange={setTab}
+          onChange={handleTabChange}
           className="tone-tabular"
         />
 
         {error && (
           <ToneAlert
             tone="destructive"
+            title={isZh ? "协作数据加载失败" : "Collaboration error"}
             locale={toneLocale}
             dismissible
             onDismiss={() => setError(null)}
@@ -929,456 +983,465 @@ export function CollabDrawer({
           <div role="status" aria-busy="true" className="py-4">
             <ToneSkeleton variant="text" lines={4} />
           </div>
-        ) : tab === "backlinks" ? (
-          <div className="space-y-5">
-            {/* Cross-space Federated Entity Picker */}
-            <div className="space-y-2.5 border-b border-[var(--tone-border)] pb-4">
-              {selectedEntity && (
-                <div className="flex items-center justify-between gap-2 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] px-2.5 py-1.5">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <Link2
-                      className="h-3.5 w-3.5 shrink-0 text-[var(--tone-accent)]"
-                      strokeWidth={TONE_ICON_STROKE}
-                      absoluteStrokeWidth
-                    />
-                    <span className="truncate text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)]">
-                      {selectedEntity.title}
-                    </span>
-                    <ToneBadge tone="neutral">{selectedEntity.kind}</ToneBadge>
-                  </div>
-                  <ToneButton
-                    variant="ghost"
-                    size="icon-sm"
-                    aria-label={isZh ? "清除已选" : "Clear selected"}
-                    onClick={() => setSelectedEntity(null)}
-                    className="h-6 w-6 shrink-0"
-                  >
-                    <X className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-                  </ToneButton>
-                </div>
-              )}
+        ) : (
+          <ToneTransitionPanel activeKey={tab} direction={tabDirection}>
+            {tab === "backlinks" ? (
+              <div className="space-y-5">
+                {/* Cross-space Federated Entity Picker */}
+                <div className="space-y-2.5">
+                  <ToneCollapse open={Boolean(selectedEntity)} unmountOnExit>
+                    {selectedEntity && (
+                      <div className="flex items-center justify-between gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-2.5 py-1.5">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <Link2
+                            className="h-3.5 w-3.5 shrink-0 text-[var(--tone-accent)]"
+                            strokeWidth={TONE_ICON_STROKE}
+                            absoluteStrokeWidth
+                          />
+                          <span className="truncate text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)]">
+                            {selectedEntity.title}
+                          </span>
+                          <ToneBadge tone="neutral">{selectedEntity.kind}</ToneBadge>
+                        </div>
+                        <ToneButton
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label={isZh ? "清除已选" : "Clear selected"}
+                          onClick={() => setSelectedEntity(null)}
+                          className="h-6 w-6 shrink-0"
+                        >
+                          <X
+                            className="h-3.5 w-3.5"
+                            strokeWidth={TONE_ICON_STROKE}
+                            absoluteStrokeWidth
+                          />
+                        </ToneButton>
+                      </div>
+                    )}
+                  </ToneCollapse>
 
-              <div className="flex items-center gap-2">
-                <div className="min-w-0 flex-1">
-                  <ToneInput
-                    size="sm"
-                    clearable
-                    value={entityQuery}
-                    onChange={(e) => {
-                      if (selectedEntity) setSelectedEntity(null);
-                      setEntityQuery(e.target.value);
-                    }}
-                    onClear={() => {
-                      setSelectedEntity(null);
-                      setEntityQuery("");
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" && !isImeComposing(e)) {
-                        e.preventDefault();
-                        if (effectiveTarget) void handleAddBacklink(effectiveTarget);
-                      }
-                    }}
-                    placeholder={
-                      isZh
-                        ? "跨空间搜索文件、业务表、会议、项目或粘贴 fdb://…"
-                        : "Search files, tables, meetings, projects or paste fdb://…"
-                    }
-                    aria-label={isZh ? "关联目标" : "Link target"}
-                    leadingIcon={
-                      <Search
+                  <div className="flex items-center gap-2">
+                    <div className="min-w-0 flex-1">
+                      <ToneInput
+                        size="sm"
+                        clearable
+                        value={entityQuery}
+                        onChange={(e) => {
+                          if (selectedEntity) setSelectedEntity(null);
+                          setEntityQuery(e.target.value);
+                        }}
+                        onClear={() => {
+                          setSelectedEntity(null);
+                          setEntityQuery("");
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && !isImeComposing(e)) {
+                            e.preventDefault();
+                            if (effectiveTarget) void handleAddBacklink(effectiveTarget);
+                          }
+                        }}
+                        placeholder={
+                          isZh
+                            ? "跨空间搜索文件、业务表、会议、项目或粘贴 fdb://…"
+                            : "Search files, tables, meetings, projects or paste fdb://…"
+                        }
+                        aria-label={isZh ? "关联目标" : "Link target"}
+                        leadingIcon={
+                          <Search
+                            className="h-3.5 w-3.5"
+                            strokeWidth={TONE_ICON_STROKE}
+                            absoluteStrokeWidth
+                          />
+                        }
+                      />
+                    </div>
+                    <div className="w-28 shrink-0">
+                      <ToneSelect
+                        size="sm"
+                        value={relation}
+                        onValueChange={setRelation}
+                        options={relationOptions}
+                        aria-label={isZh ? "关联关系" : "Relation"}
+                      />
+                    </div>
+                  </div>
+
+                  {!selectedEntity &&
+                    !entityQuery.trim().startsWith("fdb://") &&
+                    (searchingEntities ? (
+                      <div className="px-1 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                        {isZh ? "搜索可关联条目…" : "Searching linkable items…"}
+                      </div>
+                    ) : entityHits.length > 0 ? (
+                      <ToneListGroup
+                        variant="inset"
+                        className="tone-scrollbar max-h-44 overflow-y-auto"
+                      >
+                        {entityHits.map((entity) => (
+                          <ToneListCell
+                            key={entity.uri}
+                            title={entity.title}
+                            value={
+                              <span className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                                {[entity.spaceSlug, entity.kind].filter(Boolean).join(" · ")}
+                              </span>
+                            }
+                            leadingIcon={
+                              entity.kind === "table" ? (
+                                <Table2
+                                  className="h-3.5 w-3.5"
+                                  strokeWidth={TONE_ICON_STROKE}
+                                  absoluteStrokeWidth
+                                />
+                              ) : entity.kind === "meeting" ? (
+                                <Mic
+                                  className="h-3.5 w-3.5"
+                                  strokeWidth={TONE_ICON_STROKE}
+                                  absoluteStrokeWidth
+                                />
+                              ) : entity.kind === "project" ? (
+                                <Briefcase
+                                  className="h-3.5 w-3.5"
+                                  strokeWidth={TONE_ICON_STROKE}
+                                  absoluteStrokeWidth
+                                />
+                              ) : (
+                                <FileText
+                                  className="h-3.5 w-3.5"
+                                  strokeWidth={TONE_ICON_STROKE}
+                                  absoluteStrokeWidth
+                                />
+                              )
+                            }
+                            showChevron={false}
+                            className="min-h-10 py-1.5"
+                            onClick={() => {
+                              setSelectedEntity(entity);
+                              setEntityQuery("");
+                            }}
+                          />
+                        ))}
+                      </ToneListGroup>
+                    ) : null)}
+
+                  <div className="flex items-center justify-between gap-2">
+                    <ToneSegmentedControl
+                      size="sm"
+                      options={backlinkModeOptions}
+                      value={backlinkMode}
+                      onChange={setBacklinkMode}
+                      aria-label={isZh ? "双链展示方式" : "Backlink view mode"}
+                    />
+                    <ToneButton
+                      variant="primary"
+                      size="sm"
+                      loading={addingLink}
+                      disabled={!effectiveTarget}
+                      onClick={() => void handleAddBacklink(effectiveTarget)}
+                    >
+                      <Plus
                         className="h-3.5 w-3.5"
                         strokeWidth={TONE_ICON_STROKE}
                         absoluteStrokeWidth
                       />
+                      {isZh ? "添加关联" : "Add Link"}
+                    </ToneButton>
+                  </div>
+                  <ToneSeparator className="pt-1" />
+                </div>
+
+                {backlinkMode === "graph" ? (
+                  <BacklinkMiniGraph
+                    targetUri={targetUri}
+                    targetLabel={targetTitle || formatFdbUriLabel(targetUri)}
+                    nodes={graphNodes}
+                    isZh={isZh}
+                    onSelectUri={
+                      navigateHandler
+                        ? (uri) => {
+                            navigateHandler(uri);
+                            onClose();
+                          }
+                        : undefined
                     }
                   />
-                </div>
-                <div className="w-28 shrink-0">
-                  <ToneSelect
-                    size="sm"
-                    value={relation}
-                    onValueChange={setRelation}
-                    options={relationOptions}
-                    aria-label={isZh ? "关联关系" : "Relation"}
-                  />
-                </div>
-              </div>
-
-              {!selectedEntity &&
-                !entityQuery.trim().startsWith("fdb://") &&
-                (searchingEntities ? (
-                  <div className="px-1 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                    {isZh ? "搜索可关联条目…" : "Searching linkable items…"}
-                  </div>
-                ) : entityHits.length > 0 ? (
-                  <ToneListGroup
-                    variant="inset"
-                    className="tone-scrollbar max-h-44 overflow-y-auto"
-                  >
-                    {entityHits.map((entity) => (
-                      <ToneListCell
-                        key={entity.uri}
-                        title={entity.title}
-                        value={
-                          <span className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                            {[entity.spaceSlug, entity.kind].filter(Boolean).join(" · ")}
-                          </span>
-                        }
-                        leadingIcon={
-                          entity.kind === "table" ? (
-                            <Table2
-                              className="h-3.5 w-3.5"
-                              strokeWidth={TONE_ICON_STROKE}
-                              absoluteStrokeWidth
-                            />
-                          ) : entity.kind === "meeting" ? (
-                            <Mic
-                              className="h-3.5 w-3.5"
-                              strokeWidth={TONE_ICON_STROKE}
-                              absoluteStrokeWidth
-                            />
-                          ) : entity.kind === "project" ? (
-                            <Briefcase
-                              className="h-3.5 w-3.5"
-                              strokeWidth={TONE_ICON_STROKE}
-                              absoluteStrokeWidth
-                            />
-                          ) : (
-                            <FileText
-                              className="h-3.5 w-3.5"
-                              strokeWidth={TONE_ICON_STROKE}
-                              absoluteStrokeWidth
-                            />
-                          )
-                        }
-                        showChevron={false}
-                        className="min-h-10 py-1.5"
-                        onClick={() => {
-                          setSelectedEntity(entity);
-                          setEntityQuery("");
-                        }}
-                      />
-                    ))}
-                  </ToneListGroup>
-                ) : null)}
-
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1">
-                  <ToneButton
-                    variant={backlinkMode === "list" ? "secondary" : "ghost"}
-                    size="xs"
-                    onClick={() => setBacklinkMode("list")}
-                  >
-                    <List
-                      className="h-3.5 w-3.5"
-                      strokeWidth={TONE_ICON_STROKE}
-                      absoluteStrokeWidth
-                    />
-                    {isZh ? "列表" : "List"}
-                  </ToneButton>
-                  <ToneButton
-                    variant={backlinkMode === "graph" ? "secondary" : "ghost"}
-                    size="xs"
-                    onClick={() => setBacklinkMode("graph")}
-                  >
-                    <GitFork
-                      className="h-3.5 w-3.5"
-                      strokeWidth={TONE_ICON_STROKE}
-                      absoluteStrokeWidth
-                    />
-                    {isZh ? "关系图" : "Graph"}
-                  </ToneButton>
-                </div>
-                <ToneButton
-                  variant="primary"
-                  size="sm"
-                  loading={addingLink}
-                  disabled={!effectiveTarget}
-                  onClick={() => void handleAddBacklink(effectiveTarget)}
-                >
-                  <Plus
-                    className="h-3.5 w-3.5"
-                    strokeWidth={TONE_ICON_STROKE}
-                    absoluteStrokeWidth
-                  />
-                  {isZh ? "添加关联" : "Add Link"}
-                </ToneButton>
-              </div>
-            </div>
-
-            {backlinkMode === "graph" ? (
-              <BacklinkMiniGraph
-                targetUri={targetUri}
-                targetLabel={targetTitle || formatFdbUriLabel(targetUri)}
-                nodes={graphNodes}
-                isZh={isZh}
-                onSelectUri={
-                  navigateHandler
-                    ? (uri) => {
-                        navigateHandler(uri);
-                        onClose();
-                      }
-                    : undefined
-                }
-              />
-            ) : (
-              <>
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <span className="inline-flex items-center gap-1.5 text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
-                      <ArrowDownLeft
-                        className="h-3.5 w-3.5 text-[var(--tone-ink-muted)]"
-                        strokeWidth={TONE_ICON_STROKE}
-                        absoluteStrokeWidth
-                      />
-                      {isZh ? `入链（引用${targetNoun}）` : `Inbound (links to ${targetNoun})`}
-                    </span>
-                    <span className="tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                      {inbound.length}
-                    </span>
-                  </div>
-                  {inbound.length === 0 ? (
-                    <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
-                      {isZh ? `暂无条目引用${targetNoun}。` : `Nothing links to ${targetNoun} yet.`}
-                    </p>
-                  ) : (
-                    <div className="divide-y divide-[var(--tone-border-subtle)] border-t border-[var(--tone-border-subtle)]">
-                      {inbound.map((link) => renderLinkRow(link, "in"))}
-                    </div>
-                  )}
-                </div>
-
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <span className="inline-flex items-center gap-1.5 text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
-                      <ArrowUpRight
-                        className="h-3.5 w-3.5 text-[var(--tone-ink-muted)]"
-                        strokeWidth={TONE_ICON_STROKE}
-                        absoluteStrokeWidth
-                      />
-                      {isZh ? `出链（${targetNoun}引用）` : `Outbound (${targetNoun} links to)`}
-                    </span>
-                    <span className="tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                      {outbound.length}
-                    </span>
-                  </div>
-                  {outbound.length === 0 ? (
-                    <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
-                      {isZh
-                        ? `${targetNoun}尚未主动关联其他条目。`
-                        : `No outbound links from ${targetNoun} yet.`}
-                    </p>
-                  ) : (
-                    <div className="divide-y divide-[var(--tone-border-subtle)] border-t border-[var(--tone-border-subtle)]">
-                      {outbound.map((link) => renderLinkRow(link, "out"))}
-                    </div>
-                  )}
-                </div>
-              </>
-            )}
-          </div>
-        ) : tab === "comments" ? (
-          <div className="space-y-4">
-            {/* Composer with Reply Indicator & @Mention Autocomplete */}
-            <div className="space-y-2.5 border-b border-[var(--tone-border)] pb-4">
-              {replyTarget && (
-                <div className="flex items-center justify-between gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-2.5 py-1.5 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
-                  <span className="truncate">
-                    {isZh
-                      ? `回复 ${resolveAuthorDisplay(replyTarget)}：${replyTarget.body.slice(0, 40)}`
-                      : `Replying to ${resolveAuthorDisplay(replyTarget)}: ${replyTarget.body.slice(0, 40)}`}
-                  </span>
-                  <ToneButton
-                    variant="ghost"
-                    size="icon-sm"
-                    className="h-6 w-6 shrink-0"
-                    aria-label={isZh ? "取消回复" : "Cancel reply"}
-                    onClick={() => setReplyTarget(null)}
-                  >
-                    <X className="h-3 w-3" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-                  </ToneButton>
-                </div>
-              )}
-
-              {!replyTarget && (
-                <ToneField
-                  htmlFor="collab-anchor"
-                  label={isZh ? "位置锚点" : "Anchor"}
-                  optionalLabel={t("common.optional")}
-                >
-                  <ToneInput
-                    id="collab-anchor"
-                    size="sm"
-                    value={anchorText}
-                    onChange={(e) => setAnchorText(e.target.value)}
-                    placeholder={
-                      isZh ? "如 第 3 页 / 报价表第 5 行 / 02:15" : "e.g. Page 3 / Row 5 / 02:15"
-                    }
-                  />
-                </ToneField>
-              )}
-
-              <div className="relative">
-                <ToneTextarea
-                  ref={commentInputRef}
-                  rows={3}
-                  value={commentBody}
-                  onChange={(e) => setCommentBody(e.target.value)}
-                  onKeyDown={(e) => {
-                    if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !isImeComposing(e)) {
-                      e.preventDefault();
-                      if (commentBody.trim()) void handlePostComment();
-                    }
-                  }}
-                  placeholder={
-                    isZh
-                      ? "输入评论，键入 @ 可选择团队成员…"
-                      : "Write a comment, type @ to mention teammates…"
-                  }
-                  aria-label={isZh ? "评论内容" : "Comment body"}
-                />
-
-                {mentionSuggestions.length > 0 && (
-                  <div className="mt-1.5 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] p-1 shadow-[var(--tone-shadow-sm)]">
-                    <div className="px-2 py-1 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                      {isZh ? "选择提及成员" : "Mention teammate"}
-                    </div>
-                    {mentionSuggestions.map((u) => (
-                      <ToneButton
-                        key={u.id}
-                        variant="ghost"
-                        size="xs"
-                        className="w-full justify-between px-2 font-normal"
-                        onClick={() => insertMentionHandle(u)}
-                      >
-                        <span className="inline-flex items-center gap-1.5 text-[var(--tone-ink)]">
-                          <AtSign
-                            className="h-3 w-3 text-[var(--tone-ink-muted)]"
+                ) : (
+                  <>
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="inline-flex items-center gap-1.5 text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
+                          <ArrowDownLeft
+                            className="h-3.5 w-3.5 text-[var(--tone-ink-muted)]"
                             strokeWidth={TONE_ICON_STROKE}
                             absoluteStrokeWidth
                           />
-                          <span className="font-medium">{u.display_name}</span>
+                          {isZh ? `入链（引用${targetNoun}）` : `Inbound (links to ${targetNoun})`}
                         </span>
-                        <span className="font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                          @{u.username}
+                        <span className="tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                          {inbound.length}
                         </span>
-                      </ToneButton>
-                    ))}
-                  </div>
+                      </div>
+                      {inbound.length === 0 ? (
+                        <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
+                          {isZh
+                            ? `暂无条目引用${targetNoun}。`
+                            : `Nothing links to ${targetNoun} yet.`}
+                        </p>
+                      ) : (
+                        <div className="divide-y divide-[var(--tone-border-subtle)] border-t border-[var(--tone-border-subtle)]">
+                          {inbound.map((link) => renderLinkRow(link, "in"))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="inline-flex items-center gap-1.5 text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
+                          <ArrowUpRight
+                            className="h-3.5 w-3.5 text-[var(--tone-ink-muted)]"
+                            strokeWidth={TONE_ICON_STROKE}
+                            absoluteStrokeWidth
+                          />
+                          {isZh ? `出链（${targetNoun}引用）` : `Outbound (${targetNoun} links to)`}
+                        </span>
+                        <span className="tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                          {outbound.length}
+                        </span>
+                      </div>
+                      {outbound.length === 0 ? (
+                        <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
+                          {isZh
+                            ? `${targetNoun}尚未主动关联其他条目。`
+                            : `No outbound links from ${targetNoun} yet.`}
+                        </p>
+                      ) : (
+                        <div className="divide-y divide-[var(--tone-border-subtle)] border-t border-[var(--tone-border-subtle)]">
+                          {outbound.map((link) => renderLinkRow(link, "out"))}
+                        </div>
+                      )}
+                    </div>
+                  </>
                 )}
               </div>
-
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                  {isZh ? "⌘/Ctrl + Enter 发送" : "⌘/Ctrl + Enter to send"}
-                </span>
-                <ToneButton
-                  variant="primary"
-                  size="sm"
-                  loading={postingComment}
-                  disabled={!commentBody.trim()}
-                  onClick={() => void handlePostComment()}
-                >
-                  <Send
-                    className="h-3.5 w-3.5"
-                    strokeWidth={TONE_ICON_STROKE}
-                    absoluteStrokeWidth
-                  />
-                  {replyTarget ? (isZh ? "发送回复" : "Reply") : isZh ? "发布评论" : "Post"}
-                </ToneButton>
-              </div>
-            </div>
-
-            {comments.some((c) => Boolean(c.resolved_at)) && (
-              <div className="flex items-center justify-end">
-                <ToneSegmentedControl
-                  size="sm"
-                  options={[
-                    { value: "all", label: isZh ? "全部" : "All" },
-                    { value: "open", label: isZh ? "未解决" : "Open" },
-                  ]}
-                  value={commentFilter}
-                  onChange={setCommentFilter}
-                  aria-label={isZh ? "评论筛选" : "Filter comments"}
-                />
-              </div>
-            )}
-
-            {threadedComments.length === 0 ? (
-              <ToneEmptyState
-                compact
-                illustration="inbox"
-                title={isZh ? "暂无协作评论" : "No comments yet"}
-              />
-            ) : (
-              <div className="space-y-3">
-                {threadedComments.map(({ root, replies }) => (
-                  <div key={root.id} className="space-y-2">
-                    {renderCommentCard(root, false)}
-                    {replies.map((rep) => renderCommentCard(rep, true))}
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        ) : (
-          /* @Mentions Inbox Tab */
-          <div className="space-y-3">
-            {mentionsInbox.length === 0 ? (
-              <ToneEmptyState
-                compact
-                illustration="inbox"
-                title={isZh ? "暂无 @你的协同提及" : "No @mentions for you yet"}
-                description={
-                  isZh
-                    ? "当同事在任意资料、项目、会议或业务表中 @你 时，会实时汇总在这里。"
-                    : "Comments mentioning you across files, projects, meetings, or tables appear here."
-                }
-              />
-            ) : (
-              <div className="space-y-2.5">
-                {mentionsInbox.map((cm) => (
-                  <div
-                    key={cm.id}
-                    className="space-y-1.5 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] p-3"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-2">
-                        <ToneAvatar name={resolveAuthorDisplay(cm)} size="xs" locale={toneLocale} />
-                        <span className="truncate text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
-                          {resolveAuthorDisplay(cm)}
+            ) : tab === "comments" ? (
+              <div className="space-y-4">
+                {/* Composer with Reply Indicator & @Mention Autocomplete */}
+                <div className="space-y-2.5">
+                  <ToneCollapse open={Boolean(replyTarget)} unmountOnExit>
+                    {replyTarget && (
+                      <div className="flex items-center justify-between gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-2.5 py-1.5 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
+                        <span className="truncate">
+                          {isZh
+                            ? `回复 ${resolveAuthorDisplay(replyTarget)}：${replyTarget.body.slice(0, 40)}`
+                            : `Replying to ${resolveAuthorDisplay(replyTarget)}: ${replyTarget.body.slice(0, 40)}`}
                         </span>
-                        {cm.resolved_at && (
-                          <ToneBadge tone="success">{isZh ? "已解决" : "Resolved"}</ToneBadge>
-                        )}
+                        <ToneButton
+                          variant="ghost"
+                          size="icon-sm"
+                          className="h-6 w-6 shrink-0"
+                          aria-label={isZh ? "取消回复" : "Cancel reply"}
+                          onClick={() => setReplyTarget(null)}
+                        >
+                          <X
+                            className="h-3 w-3"
+                            strokeWidth={TONE_ICON_STROKE}
+                            absoluteStrokeWidth
+                          />
+                        </ToneButton>
                       </div>
-                      <ToneButton
-                        variant="link"
-                        size="xs"
-                        onClick={() => {
-                          navigateHandler?.(cm.target_uri);
-                          onClose();
-                        }}
-                      >
-                        {isZh ? "前往" : "Open"}
-                        <ArrowUpRight
-                          className="h-3 w-3"
-                          strokeWidth={TONE_ICON_STROKE}
-                          absoluteStrokeWidth
+                    )}
+                  </ToneCollapse>
+
+                  {!replyTarget && (
+                    <ToneField
+                      htmlFor="collab-anchor"
+                      label={isZh ? "位置锚点" : "Anchor"}
+                      optionalLabel={t("common.optional")}
+                    >
+                      <ToneInput
+                        id="collab-anchor"
+                        size="sm"
+                        value={anchorText}
+                        onChange={(e) => setAnchorText(e.target.value)}
+                        placeholder={
+                          isZh
+                            ? "如 第 3 页 / 报价表第 5 行 / 02:15"
+                            : "e.g. Page 3 / Row 5 / 02:15"
+                        }
+                      />
+                    </ToneField>
+                  )}
+
+                  <div className="relative">
+                    <ToneTextarea
+                      ref={commentInputRef}
+                      rows={3}
+                      value={commentBody}
+                      onChange={(e) => setCommentBody(e.target.value)}
+                      onKeyDown={(e) => {
+                        if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !isImeComposing(e)) {
+                          e.preventDefault();
+                          if (commentBody.trim()) void handlePostComment();
+                        }
+                      }}
+                      placeholder={
+                        isZh
+                          ? "输入评论，键入 @ 可选择团队成员…"
+                          : "Write a comment, type @ to mention teammates…"
+                      }
+                      aria-label={isZh ? "评论内容" : "Comment body"}
+                    />
+
+                    <ToneCollapse open={mentionSuggestions.length > 0} unmountOnExit>
+                      <ToneCard radius="md" className="mt-1.5 p-1">
+                        <div className="px-2.5 py-1 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                          {isZh ? "选择提及成员" : "Mention teammate"}
+                        </div>
+                        <ToneHoverHighlight
+                          role="listbox"
+                          ariaLabel={isZh ? "选择提及成员" : "Mention teammate"}
+                          items={mentionSuggestions.map((u) => ({
+                            id: u.id,
+                            label: <span className="font-medium">{u.display_name}</span>,
+                            icon: (
+                              <AtSign
+                                className="h-3 w-3"
+                                strokeWidth={TONE_ICON_STROKE}
+                                absoluteStrokeWidth
+                              />
+                            ),
+                            meta: <span className="font-mono">@{u.username}</span>,
+                          }))}
+                          onSelect={(id) => {
+                            const chosen = mentionSuggestions.find((u) => u.id === id);
+                            if (chosen) insertMentionHandle(chosen);
+                          }}
                         />
-                      </ToneButton>
-                    </div>
-                    <p className="line-clamp-3 text-[length:var(--tone-text-sm)] text-[var(--tone-ink-secondary)]">
-                      {cm.body}
-                    </p>
-                    <div className="truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                      {formatFdbUriLabel(cm.target_uri)}
-                    </div>
+                      </ToneCard>
+                    </ToneCollapse>
                   </div>
-                ))}
+
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                      {isZh ? "⌘/Ctrl + Enter 发送" : "⌘/Ctrl + Enter to send"}
+                    </span>
+                    <ToneButton
+                      variant="primary"
+                      size="sm"
+                      loading={postingComment}
+                      disabled={!commentBody.trim()}
+                      onClick={() => void handlePostComment()}
+                    >
+                      <Send
+                        className="h-3.5 w-3.5"
+                        strokeWidth={TONE_ICON_STROKE}
+                        absoluteStrokeWidth
+                      />
+                      {replyTarget ? (isZh ? "发送回复" : "Reply") : isZh ? "发布评论" : "Post"}
+                    </ToneButton>
+                  </div>
+                  <ToneSeparator className="pt-1" />
+                </div>
+
+                {comments.some((c) => Boolean(c.resolved_at)) && (
+                  <div className="flex items-center justify-end">
+                    <ToneSegmentedControl
+                      size="sm"
+                      options={[
+                        { value: "all", label: isZh ? "全部" : "All" },
+                        { value: "open", label: isZh ? "未解决" : "Open" },
+                      ]}
+                      value={commentFilter}
+                      onChange={setCommentFilter}
+                      aria-label={isZh ? "评论筛选" : "Filter comments"}
+                    />
+                  </div>
+                )}
+
+                {threadedComments.length === 0 ? (
+                  <ToneEmptyState
+                    compact
+                    illustration="inbox"
+                    title={isZh ? "暂无协作评论" : "No comments yet"}
+                  />
+                ) : (
+                  <ToneAnimatedList className="space-y-3">
+                    {threadedComments.map(({ root, replies }, idx) => (
+                      <ToneAnimatedItem key={root.id} staggerIndex={idx} className="space-y-2">
+                        {renderCommentCard(root, false)}
+                        {replies.map((rep) => renderCommentCard(rep, true))}
+                      </ToneAnimatedItem>
+                    ))}
+                  </ToneAnimatedList>
+                )}
+              </div>
+            ) : (
+              /* @Mentions Inbox Tab */
+              <div className="space-y-3">
+                {mentionsInbox.length === 0 ? (
+                  <ToneEmptyState
+                    compact
+                    illustration="inbox"
+                    title={isZh ? "暂无 @你的协同提及" : "No @mentions for you yet"}
+                    description={
+                      isZh
+                        ? "当同事在任意资料、项目、会议或业务表中 @你 时，会实时汇总在这里。"
+                        : "Comments mentioning you across files, projects, meetings, or tables appear here."
+                    }
+                  />
+                ) : (
+                  <ToneAnimatedList className="space-y-2.5">
+                    {mentionsInbox.map((cm, idx) => (
+                      <ToneAnimatedItem key={cm.id} staggerIndex={idx}>
+                        <ToneCard radius="md">
+                          <ToneCardContent className="space-y-1.5 p-3">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex min-w-0 items-center gap-2">
+                                <ToneAvatar
+                                  name={resolveAuthorDisplay(cm)}
+                                  size="xs"
+                                  locale={toneLocale}
+                                />
+                                <span className="truncate text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
+                                  {resolveAuthorDisplay(cm)}
+                                </span>
+                                {cm.resolved_at && (
+                                  <ToneBadge tone="success">
+                                    {isZh ? "已解决" : "Resolved"}
+                                  </ToneBadge>
+                                )}
+                              </div>
+                              <ToneButton
+                                variant="link"
+                                size="xs"
+                                onClick={() => {
+                                  navigateHandler?.(cm.target_uri);
+                                  onClose();
+                                }}
+                              >
+                                {isZh ? "前往" : "Open"}
+                                <ArrowUpRight
+                                  className="h-3 w-3"
+                                  strokeWidth={TONE_ICON_STROKE}
+                                  absoluteStrokeWidth
+                                />
+                              </ToneButton>
+                            </div>
+                            <p className="line-clamp-3 text-[length:var(--tone-text-sm)] text-[var(--tone-ink-secondary)]">
+                              {cm.body}
+                            </p>
+                            <div className="truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                              {formatFdbUriLabel(cm.target_uri)}
+                            </div>
+                          </ToneCardContent>
+                        </ToneCard>
+                      </ToneAnimatedItem>
+                    ))}
+                  </ToneAnimatedList>
+                )}
               </div>
             )}
-          </div>
+          </ToneTransitionPanel>
         )}
       </div>
 

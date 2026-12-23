@@ -22,6 +22,7 @@ import { TonePageHeader } from "@/components/tone/page-header";
 import { ToneAlert, type ToneAlertTone } from "@/components/ui/alert";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
+import { ToneCard } from "@/components/ui/card";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneSidebarNav, type ToneSidebarNavGroup } from "@/components/ui/sidebar-nav";
@@ -162,11 +163,11 @@ function formatSettingsError(raw: string, isZh: boolean): FormattedSettingsError
 
 function PanelFallback() {
   return (
-    <div className="space-y-4 rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] p-5">
+    <ToneCard className="space-y-4 p-5">
       <ToneSkeleton variant="text" className="h-5 w-40" />
       <ToneSkeleton variant="text" className="h-12 w-full" />
       <ToneSkeleton variant="text" className="h-12 w-full" />
-    </div>
+    </ToneCard>
   );
 }
 

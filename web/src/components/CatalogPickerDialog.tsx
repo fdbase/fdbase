@@ -6,6 +6,7 @@ import { CatalogRadarEmptySvg } from "@/components/fabric-visuals/CatalogRadarEm
 import { ToneButton } from "@/components/ui/button";
 import { ToneCollapsible } from "@/components/ui/collapsible";
 import { ToneDialog } from "@/components/ui/dialog";
+import { ToneEmptyState } from "@/components/ui/empty-state";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import {
@@ -14,11 +15,14 @@ import {
   ToneInputGroupText,
 } from "@/components/ui/input-group";
 import { ToneListCell } from "@/components/ui/list-cell";
+import { ToneScrollArea } from "@/components/ui/scroll-area";
+import { ToneSeparator } from "@/components/ui/separator";
 import { ToneSpinner } from "@/components/ui/spinner";
 import { type ToneTabItem, ToneTabs } from "@/components/ui/tabs";
 import { FALLBACK_GATEWAY_PRESETS, resolveCatalogGroup } from "@/lib/gateway-presets";
 import { useI18n } from "@/lib/i18n";
 import { toneCn } from "@/lib/tone-cn";
+import { isImeComposing } from "@/lib/tone-runtime";
 import type { CatalogEntry } from "@/types";
 
 import { ProviderLogo } from "./ProviderLogo";
@@ -215,7 +219,7 @@ export function CatalogPickerDialog({
   };
 
   function handleSearchKeyDown(e: KeyboardEvent<HTMLInputElement>) {
-    if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229 && !isComposing) {
+    if (e.key === "Enter" && !isImeComposing(e) && !isComposing) {
       if (filtered.length === 1) {
         e.preventDefault();
         onSelect(filtered[0]);
@@ -293,24 +297,32 @@ export function CatalogPickerDialog({
           />
         </div>
 
-        <div className="tone-scrollbar h-[340px] overflow-y-auto pr-0.5">
+        <ToneScrollArea className="h-[340px]" viewportClassName="pr-0.5">
           {loading && items.length <= FALLBACK_GATEWAY_PRESETS.length ? (
-            <div className="flex h-full items-center justify-center">
+            <div className="flex h-[340px] items-center justify-center">
               <ToneSpinner size="sm" label={t("common.loading")} />
             </div>
           ) : filtered.length === 0 ? (
-            <div className="flex h-full flex-col items-center justify-center gap-3 text-center">
-              <CatalogRadarEmptySvg size={64} />
-              <p className="text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
-                {t("fabric.catalog.empty")}
-              </p>
-            </div>
+            <ToneEmptyState
+              compact
+              icon={<CatalogRadarEmptySvg size={64} />}
+              title={t("fabric.catalog.empty")}
+              action={
+                query.trim() ? (
+                  <ToneButton variant="secondary" size="sm" onClick={() => setQuery("")}>
+                    {toneLocale === "zh" ? "清除搜索" : "Clear search"}
+                  </ToneButton>
+                ) : undefined
+              }
+              className="h-[340px]"
+            />
           ) : (
             <div className="space-y-2">
               <div className="grid gap-1 sm:grid-cols-2">{visiblePrimary.map(renderRow)}</div>
 
               {!isSearching && more.length > 0 && (
-                <div className="border-t border-[var(--tone-border-subtle)] pt-2">
+                <div className="space-y-2 pt-1">
+                  <ToneSeparator />
                   <ToneCollapsible
                     open={showMore}
                     onOpenChange={setShowMore}
@@ -326,7 +338,7 @@ export function CatalogPickerDialog({
               )}
             </div>
           )}
-        </div>
+        </ToneScrollArea>
       </div>
     </ToneDialog>
   );

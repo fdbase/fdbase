@@ -40,6 +40,7 @@ import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { ToneInputGroup, ToneInputGroupAddon } from "@/components/ui/input-group";
 import { ToneCollapse } from "@/components/ui/presence";
+import { ToneScrollArea } from "@/components/ui/scroll-area";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { ToneTooltip } from "@/components/ui/tooltip";
 import type { GitTreeEntry, KBQuota, KBTreeEntry } from "@/lib/api-kb";
@@ -940,10 +941,12 @@ export function SpacesTree({
       {/* Section 1: Pinned / Quick Access */}
       {effectivePinned.length > 0 && (
         <div className="shrink-0 border-b border-[var(--tone-border-subtle)] px-2 py-1.5">
-          <button
-            type="button"
+          <ToneButton
+            variant="ghost"
+            size="xs"
+            aria-expanded={sectionOpen.pinned}
             onClick={() => setSectionOpen((s) => ({ ...s, pinned: !s.pinned }))}
-            className="flex w-full cursor-pointer items-center justify-between rounded-[var(--tone-radius-sm)] px-1.5 py-1 text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
+            className="h-auto w-full justify-between px-1.5 py-1 text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink-muted)] hover:bg-transparent hover:text-[var(--tone-ink)]"
           >
             <span className="flex items-center gap-1">
               {sectionOpen.pinned ? (
@@ -962,9 +965,9 @@ export function SpacesTree({
               {isZh ? "快捷入口" : "Pinned"}
             </span>
             <span className="tone-tabular">{effectivePinned.length}</span>
-          </button>
+          </ToneButton>
           <ToneCollapse open={sectionOpen.pinned}>
-            <div className="mt-0.5 max-h-32 space-y-0.5 overflow-y-auto">
+            <ToneScrollArea maxHeight="8rem" className="mt-0.5" viewportClassName="space-y-0.5">
               {effectivePinned.map((item) => {
                 const isSelected = activePanel === "preview" && activeFilePath === item.rel_path;
                 const isDir = item.is_dir || item.kind === "folder";
@@ -978,10 +981,11 @@ export function SpacesTree({
                         : "text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-hover)]",
                     )}
                   >
-                    <button
-                      type="button"
+                    <ToneButton
+                      variant="ghost"
+                      size="xs"
                       onClick={() => onOpenPinned(item)}
-                      className="tone-focus flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left text-[length:var(--tone-text-xs)]"
+                      className="h-full min-w-0 flex-1 justify-start gap-2 px-0 text-left text-[length:var(--tone-text-xs)] font-medium hover:bg-transparent"
                     >
                       <FileTypeIcon
                         fileName={item.name}
@@ -991,8 +995,8 @@ export function SpacesTree({
                         status={isDir ? null : resolveEntryFileStatus(item)}
                         size="sm"
                       />
-                      <span className="truncate font-medium">{item.name}</span>
-                    </button>
+                      <span className="truncate">{item.name}</span>
+                    </ToneButton>
                     <ToneButton
                       variant="ghost"
                       size="icon-sm"
@@ -1009,7 +1013,7 @@ export function SpacesTree({
                   </div>
                 );
               })}
-            </div>
+            </ToneScrollArea>
           </ToneCollapse>
         </div>
       )}
@@ -1017,10 +1021,12 @@ export function SpacesTree({
       {/* Section 2: Space Files (Virtualized Multi-Level Directory Tree) */}
       <div className="flex min-h-[160px] flex-1 flex-col border-b border-[var(--tone-border-subtle)]">
         <div className="flex shrink-0 items-center justify-between px-3.5 pt-2 pb-1">
-          <button
-            type="button"
+          <ToneButton
+            variant="ghost"
+            size="xs"
+            aria-expanded={sectionOpen.files}
             onClick={() => setSectionOpen((s) => ({ ...s, files: !s.files }))}
-            className="flex cursor-pointer items-center gap-1 text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
+            className="h-auto gap-1 px-0 py-0 text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink-muted)] hover:bg-transparent hover:text-[var(--tone-ink)]"
           >
             {sectionOpen.files ? (
               <ChevronDown className="h-3 w-3" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
@@ -1032,7 +1038,7 @@ export function SpacesTree({
               />
             )}
             {isZh ? "空间文件" : "Space Files"}
-          </button>
+          </ToneButton>
           <span className="tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
             {flattenedRows.length}
           </span>
@@ -1377,8 +1383,9 @@ export function SpacesTree({
 
                           {/* Expand/collapse chevron */}
                           {row.isDir ? (
-                            <button
-                              type="button"
+                            <ToneButton
+                              variant="ghost"
+                              size="icon-sm"
                               tabIndex={-1}
                               aria-label={
                                 row.isExpanded
@@ -1393,7 +1400,7 @@ export function SpacesTree({
                                 e.stopPropagation();
                                 onToggleDir(row.relPath);
                               }}
-                              className="inline-flex h-5 w-4 shrink-0 cursor-pointer items-center justify-center text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
+                              className="h-5 w-4 shrink-0 p-0 text-[var(--tone-ink-muted)] hover:bg-transparent hover:text-[var(--tone-ink)]"
                             >
                               {isLoadingThisDir ? (
                                 <RefreshCw
@@ -1414,7 +1421,7 @@ export function SpacesTree({
                                   absoluteStrokeWidth
                                 />
                               )}
-                            </button>
+                            </ToneButton>
                           ) : (
                             <span className="w-4 shrink-0" />
                           )}
@@ -1494,10 +1501,12 @@ export function SpacesTree({
       {/* Section 3: External Cloud Drives */}
       <div className="shrink-0 border-b border-[var(--tone-border-subtle)] px-2 py-1.5">
         <div className="flex items-center justify-between px-1.5 py-1">
-          <button
-            type="button"
+          <ToneButton
+            variant="ghost"
+            size="xs"
+            aria-expanded={sectionOpen.cloud}
             onClick={() => setSectionOpen((s) => ({ ...s, cloud: !s.cloud }))}
-            className="flex cursor-pointer items-center gap-1 text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
+            className="h-auto gap-1 px-0 py-0 text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink-muted)] hover:bg-transparent hover:text-[var(--tone-ink)]"
           >
             {sectionOpen.cloud ? (
               <ChevronDown className="h-3 w-3" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
@@ -1514,7 +1523,7 @@ export function SpacesTree({
                 {cloudStores.length}
               </span>
             )}
-          </button>
+          </ToneButton>
           <ToneTooltip content={isZh ? "管理云盘挂载" : "Manage Cloud Drives"}>
             <ToneButton
               variant="ghost"
@@ -1529,7 +1538,7 @@ export function SpacesTree({
         </div>
 
         <ToneCollapse open={sectionOpen.cloud}>
-          <div className="mt-0.5 max-h-28 space-y-0.5 overflow-y-auto">
+          <ToneScrollArea maxHeight="7rem" className="mt-0.5" viewportClassName="space-y-0.5">
             {cloudStores.length === 0 ? (
               <ToneButton
                 variant="ghost"
@@ -1571,17 +1580,19 @@ export function SpacesTree({
                 );
               })
             )}
-          </div>
+          </ToneScrollArea>
         </ToneCollapse>
       </div>
 
       {/* Section 4: Git Knowledge Bases */}
       <div className="shrink-0 border-b border-[var(--tone-border-subtle)] px-2 py-1.5">
         <div className="flex items-center justify-between px-1.5 py-1">
-          <button
-            type="button"
+          <ToneButton
+            variant="ghost"
+            size="xs"
+            aria-expanded={sectionOpen.git}
             onClick={() => setSectionOpen((s) => ({ ...s, git: !s.git }))}
-            className="flex cursor-pointer items-center gap-1 text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
+            className="h-auto gap-1 px-0 py-0 text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink-muted)] hover:bg-transparent hover:text-[var(--tone-ink)]"
           >
             {sectionOpen.git ? (
               <ChevronDown className="h-3 w-3" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
@@ -1598,7 +1609,7 @@ export function SpacesTree({
                 {gitRepos.length}
               </span>
             )}
-          </button>
+          </ToneButton>
           <ToneTooltip content={isZh ? "绑定或管理 Git 仓库" : "Bind or manage Git repos"}>
             <ToneButton
               variant="ghost"
@@ -1613,7 +1624,7 @@ export function SpacesTree({
         </div>
 
         <ToneCollapse open={sectionOpen.git}>
-          <div className="mt-0.5 max-h-40 space-y-0.5 overflow-y-auto">
+          <ToneScrollArea maxHeight="10rem" className="mt-0.5" viewportClassName="space-y-0.5">
             {gitRepos.length === 0 ? (
               <ToneButton
                 variant="ghost"
@@ -1642,8 +1653,9 @@ export function SpacesTree({
                           : "text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-hover)]",
                       )}
                     >
-                      <button
-                        type="button"
+                      <ToneButton
+                        variant="ghost"
+                        size="icon-sm"
                         onClick={() => toggleGitExpand(repo, "")}
                         aria-label={
                           isExpanded
@@ -1654,7 +1666,7 @@ export function SpacesTree({
                               ? "展开仓库"
                               : "Expand"
                         }
-                        className="inline-flex h-5 w-4 shrink-0 cursor-pointer items-center justify-center text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
+                        className="h-5 w-4 shrink-0 p-0 text-[var(--tone-ink-muted)] hover:bg-transparent hover:text-[var(--tone-ink)]"
                       >
                         {isLoading ? (
                           <RefreshCw
@@ -1675,11 +1687,12 @@ export function SpacesTree({
                             absoluteStrokeWidth
                           />
                         )}
-                      </button>
-                      <button
-                        type="button"
+                      </ToneButton>
+                      <ToneButton
+                        variant="ghost"
+                        size="xs"
                         onClick={() => onOpenGitPanel(repo.id)}
-                        className="tone-focus flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left"
+                        className="h-full min-w-0 flex-1 justify-start gap-1.5 px-0 text-left font-normal hover:bg-transparent"
                       >
                         <FileTypeIcon
                           isDir
@@ -1699,7 +1712,7 @@ export function SpacesTree({
                             {repo.default_ref}
                           </span>
                         )}
-                      </button>
+                      </ToneButton>
                     </div>
                     {isExpanded && (
                       <GitSubtree
@@ -1718,7 +1731,7 @@ export function SpacesTree({
                 );
               })
             )}
-          </div>
+          </ToneScrollArea>
         </ToneCollapse>
       </div>
 

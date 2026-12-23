@@ -25,6 +25,7 @@ import { TonePageHeader } from "@/components/tone/page-header";
 import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
+import { ToneCard } from "@/components/ui/card";
 import { ToneConfirmDialog } from "@/components/ui/confirm-dialog";
 import { ToneDialog } from "@/components/ui/dialog";
 import { ToneDropdownMenu, type ToneDropdownMenuItem } from "@/components/ui/dropdown-menu";
@@ -2564,7 +2565,7 @@ export function TablesView({
             <ToneTransitionPanel activeKey={viewMode}>
               {viewMode === "grid" ? (
                 <div className={selectedRowIds.size > 0 ? "space-y-3 pb-16" : "space-y-3"}>
-                  <div className="overflow-hidden rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)]">
+                  <ToneCard radius="lg" className="overflow-hidden">
                     <TablesGrid
                       fields={visibleFields}
                       records={displayRecords}
@@ -2663,7 +2664,7 @@ export function TablesView({
                       }}
                       onQuickAddRow={() => handleQuickAddRow()}
                     />
-                  </div>
+                  </ToneCard>
 
                   {(totalRecords > TABLE_PAGE_SIZE ||
                     Boolean(debouncedSearch) ||
@@ -3093,7 +3094,17 @@ export function TablesView({
         }
       >
         <div className="space-y-4">
-          {createTableErr && <ToneAlert tone="destructive">{createTableErr}</ToneAlert>}
+          {createTableErr && (
+            <ToneAlert
+              tone="destructive"
+              locale={toneLocale}
+              title={toneLocale === "zh" ? "创建业务表失败" : "Failed to create table"}
+              dismissible
+              onDismiss={() => setCreateTableErr(null)}
+            >
+              {createTableErr}
+            </ToneAlert>
+          )}
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="space-y-1.5">
               <ToneLabel htmlFor="new-table-name" required>

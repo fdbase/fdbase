@@ -26,6 +26,7 @@ import { ToneField } from "@/components/ui/field";
 import { ToneScrollHeader } from "@/components/ui/glass";
 import { TONE_ICON_STROKE, ToneStatusIcon } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
+import { ToneLocaleSwitcher, type ToneLocaleOption } from "@/components/ui/locale-switcher";
 import { TonePageTransition, type TonePageTransitionKind } from "@/components/ui/page-transition";
 import { ToneProgress } from "@/components/ui/progress";
 import { ToneRadioGroup, type ToneRadioOption } from "@/components/ui/radio-group";
@@ -33,6 +34,7 @@ import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneStepper, type ToneStepperStep } from "@/components/ui/stepper";
 import { toneToast } from "@/components/ui/toaster";
+import { ToneToggleGroup } from "@/components/ui/toggle-group";
 import type { AppLocale } from "@/lib/brand";
 import { formatDesktopPathTail, getDesktopBridge } from "@/lib/desktop-bridge";
 import {
@@ -82,9 +84,9 @@ interface SetupViewProps {
 
 type SetupStep = 1 | 2 | 3;
 
-const LOCALE_OPTIONS: ReadonlyArray<ToneSegmentedOption<AppLocale>> = [
-  { value: "zh-CN", label: "中文" },
-  { value: "en", label: "EN" },
+const LOCALE_OPTIONS: ReadonlyArray<ToneLocaleOption> = [
+  { value: "zh-CN", label: "中文", shortLabel: "中文", htmlLang: "zh-CN" },
+  { value: "en", label: "English", shortLabel: "EN", htmlLang: "en" },
 ];
 
 const PROTOCOL_OPTIONS: ReadonlyArray<ToneSelectOption> = [
@@ -880,13 +882,15 @@ export function SetupView({
                   {t("desktop.switchServer")}
                 </ToneButton>
               )}
-              <ToneSegmentedControl
+              <ToneLocaleSwitcher
                 key={`setup-locale-m-${localeReady ? "ready" : "boot"}`}
-                aria-label={t("common.language")}
+                variant="segmented"
                 size="sm"
-                options={LOCALE_OPTIONS}
+                ariaLabel={t("common.language")}
+                locale={toneLocale}
+                locales={LOCALE_OPTIONS}
                 value={locale}
-                onChange={handleLocaleChange}
+                onValueChange={(next) => handleLocaleChange(next as AppLocale)}
               />
             </div>
           </div>
@@ -927,13 +931,15 @@ export function SetupView({
                 </span>
               </ToneButton>
             )}
-            <ToneSegmentedControl
+            <ToneLocaleSwitcher
               key={`setup-locale-d-${localeReady ? "ready" : "boot"}`}
-              aria-label={t("common.language")}
+              variant="segmented"
               size="sm"
-              options={LOCALE_OPTIONS}
+              ariaLabel={t("common.language")}
+              locale={toneLocale}
+              locales={LOCALE_OPTIONS}
               value={locale}
-              onChange={handleLocaleChange}
+              onValueChange={(next) => handleLocaleChange(next as AppLocale)}
             />
           </div>
         </div>
@@ -963,7 +969,13 @@ export function SetupView({
               </h1>
 
               {error && (
-                <ToneAlert tone="destructive" dismissible onDismiss={() => setError(null)}>
+                <ToneAlert
+                  tone="destructive"
+                  title={isZh ? "初始化遇到问题" : "Setup issue"}
+                  locale={toneLocale}
+                  dismissible
+                  onDismiss={() => setError(null)}
+                >
                   {error}
                 </ToneAlert>
               )}
@@ -1302,23 +1314,24 @@ export function SetupView({
                         </div>
                       </ToneField>
                       {modelChoices.length > 0 && (
-                        <div className="flex flex-wrap gap-1.5 pt-1">
-                          {modelChoices.slice(0, 6).map((id) => (
-                            <ToneButton
-                              key={id}
-                              variant={providerModel === id ? "secondary" : "ghost"}
-                              size="xs"
-                              aria-pressed={providerModel === id}
-                              onClick={() => {
-                                setProviderModel(id);
-                                setProbeState({ status: "idle" });
-                              }}
-                              className="font-mono"
-                            >
-                              {id}
-                            </ToneButton>
-                          ))}
-                        </div>
+                        <ToneToggleGroup
+                          multiple={false}
+                          size="sm"
+                          ariaLabel={t("setup.provider.model")}
+                          locale={toneLocale}
+                          value={modelChoices.includes(providerModel) ? [providerModel] : []}
+                          onValueChange={(next) => {
+                            const chosen = next[0];
+                            if (!chosen) return;
+                            setProviderModel(chosen);
+                            setProbeState({ status: "idle" });
+                          }}
+                          items={modelChoices.slice(0, 6).map((id) => ({
+                            value: id,
+                            label: <span className="font-mono">{id}</span>,
+                          }))}
+                          className="flex-wrap pt-1"
+                        />
                       )}
                     </div>
 
@@ -1386,18 +1399,34 @@ export function SetupView({
                     </ToneCollapsible>
 
                     {probeState.status === "ok" && (
-                      <div className="flex items-center gap-2 text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-success-ink)]">
-                        <ToneStatusIcon tone="success" size={14} block />
-                        <span className="tone-tabular">
+                      <ToneCallout
+                        tone="success"
+                        title={null}
+                        icon={<ToneStatusIcon tone="success" size={14} block />}
+                        locale={toneLocale}
+                      >
+                        <span className="tone-tabular font-medium text-[var(--tone-ink)]">
                           {t("fabric.setup.probeOk", { ms: probeState.latencyMs })}
                         </span>
-                      </div>
+                      </ToneCallout>
                     )}
                     {probeState.status === "error" && (
                       <ToneAlert
                         tone="destructive"
+                        title={isZh ? "连接探测失败" : "Connection test failed"}
+                        locale={toneLocale}
                         dismissible
                         onDismiss={() => setProbeState({ status: "idle" })}
+                        action={
+                          <ToneButton
+                            variant="secondary"
+                            size="xs"
+                            loading={probing}
+                            onClick={() => void handleProbeDraft()}
+                          >
+                            {t("fabric.setup.testConnection")}
+                          </ToneButton>
+                        }
                       >
                         {probeState.message}
                       </ToneAlert>

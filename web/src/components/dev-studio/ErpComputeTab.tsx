@@ -342,7 +342,10 @@ export function ErpComputeTab({
                         variant="ghost"
                         onClick={() => setDeleteErpTarget(selectedErp)}
                       >
-                        <Trash2 className="mr-1 h-3 w-3 text-destructive" />
+                        <Trash2
+                          className="mr-1 h-3 w-3 text-[var(--tone-danger)]"
+                          strokeWidth={TONE_ICON_STROKE}
+                        />
                         {toneLocale === "zh" ? "删除" : "Delete"}
                       </ToneButton>
                     </div>
@@ -399,12 +402,14 @@ export function ErpComputeTab({
                         key={tbl.table}
                         className="rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-surface)] p-2.5 text-xs"
                       >
-                        <div className="font-mono font-semibold text-foreground">{tbl.table}</div>
+                        <div className="font-mono font-semibold text-[var(--tone-ink)]">
+                          {tbl.table}
+                        </div>
                         <div className="mt-1 flex flex-wrap gap-1">
                           {(tbl.columns || []).map((col) => (
                             <span
                               key={col.name}
-                              className="rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] px-1.5 py-0.5 font-mono text-xs text-muted-foreground"
+                              className="rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] px-1.5 py-0.5 font-mono text-xs text-[var(--tone-ink-muted)]"
                             >
                               {col.name}: {col.data_type}
                             </span>

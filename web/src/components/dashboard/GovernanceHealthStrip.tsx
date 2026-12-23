@@ -140,10 +140,10 @@ export function GovernanceHealthStrip({
           return (
             <ToneCard
               key={c.key}
+              interactive={Boolean(onNavigate)}
               onClick={onNavigate ? () => onNavigate(c.to) : undefined}
               className={toneCn(
-                "flex items-center justify-between gap-3 px-3.5 py-3 transition-colors duration-[var(--tone-dur-control)]",
-                onNavigate && "cursor-pointer hover:bg-[var(--tone-bg-hover)]/60",
+                "flex items-center justify-between gap-3 px-3.5 py-3",
                 c.warn && "border-[var(--tone-border-strong)]",
               )}
             >

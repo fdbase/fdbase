@@ -25,6 +25,7 @@ import {
 import { ToneAlert } from "@/components/ui/alert";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCallout } from "@/components/ui/callout";
+import { ToneCard } from "@/components/ui/card";
 import { ToneCheckbox } from "@/components/ui/checkbox";
 import { ToneCollapsible } from "@/components/ui/collapsible";
 import { ToneConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -45,6 +46,7 @@ import { ToneSeparator } from "@/components/ui/separator";
 import { ToneSlider } from "@/components/ui/slider";
 import { ToneSwitch } from "@/components/ui/switch";
 import { toneToast } from "@/components/ui/toaster";
+import { ToneTransitionPanel } from "@/components/ui/transition-panel";
 import { useOpsT } from "@/lib/api-ops";
 import {
   apiSettingsOps,
@@ -364,7 +366,7 @@ export function SettingsIntelligenceGateway({
       ) : (
         <div className="grid gap-4 lg:grid-cols-12 lg:items-start">
           {/* Left Master List */}
-          <div className="flex flex-col rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] lg:col-span-4">
+          <ToneCard className="flex flex-col lg:col-span-4">
             {(sortedProviders.length >= 6 || providerFilter.trim().length > 0) && (
               <div className="border-b border-[var(--tone-border-subtle)] p-2.5">
                 <ToneInputGroup size="sm">
@@ -510,38 +512,40 @@ export function SettingsIntelligenceGateway({
                 {t("fabric.gw.addProvider")}
               </ToneButton>
             </div>
-          </div>
+          </ToneCard>
 
           {/* Right Detail Editor */}
-          <div className="rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] p-5 lg:col-span-8">
+          <ToneCard className="p-5 lg:col-span-8">
             {!activeProvider && newDraft === null ? (
               <div className="py-12 text-center text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
                 {t("fabric.gw.selectHint")}
               </div>
             ) : (
-              <ProviderDetailEditor
-                key={editorKey}
-                provider={newDraft ? null : activeProvider}
-                catalogEntry={newDraft?.entry ?? null}
-                existingProviders={providers}
-                catalogMap={catalogMap}
-                defaultCurrency={defaultCurrency}
-                onCreated={(created) => {
-                  setEditorDirty(false);
-                  setNewDraft(null);
-                  setSelectedId(created.id);
-                }}
-                onDirtyChange={setEditorDirty}
-                onProvidersChanged={onProvidersChanged}
-                onRequestDelete={(p) => setPendingDelete(p)}
-              />
+              <ToneTransitionPanel activeKey={editorKey}>
+                <ProviderDetailEditor
+                  key={editorKey}
+                  provider={newDraft ? null : activeProvider}
+                  catalogEntry={newDraft?.entry ?? null}
+                  existingProviders={providers}
+                  catalogMap={catalogMap}
+                  defaultCurrency={defaultCurrency}
+                  onCreated={(created) => {
+                    setEditorDirty(false);
+                    setNewDraft(null);
+                    setSelectedId(created.id);
+                  }}
+                  onDirtyChange={setEditorDirty}
+                  onProvidersChanged={onProvidersChanged}
+                  onRequestDelete={(p) => setPendingDelete(p)}
+                />
+              </ToneTransitionPanel>
             )}
-          </div>
+          </ToneCard>
         </div>
       )}
 
       {/* Voice ASR Endpoint Diagnostics & Live Probe */}
-      <div className="space-y-3 rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] p-4">
+      <ToneCard className="space-y-3 p-4">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex min-w-0 items-center gap-2.5">
             <Mic
@@ -627,7 +631,7 @@ export function SettingsIntelligenceGateway({
                 (isZh ? "ASR 端点不可达" : "ASR endpoint unreachable")}
           </ToneCallout>
         )}
-      </div>
+      </ToneCard>
 
       {/* 226+ Provider Catalog Picker */}
       <CatalogPickerDialog
@@ -1362,11 +1366,8 @@ function ProviderDetailEditor({
             {draftName || t("fabric.catalog.custom")}
           </h2>
           {isDirty && (
-            <span className="inline-flex shrink-0 items-center gap-1.5 text-[length:var(--tone-text-xs)] text-[var(--tone-warning)]">
-              <span
-                className="h-1.5 w-1.5 rounded-full bg-[var(--tone-warning)]"
-                aria-hidden="true"
-              />
+            <span className="inline-flex shrink-0 items-center gap-1.5 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-warning)]">
+              <ToneStatusIcon tone="warning" size={13} />
               {tOps("ops.settings.providers.unsavedBadge")}
             </span>
           )}

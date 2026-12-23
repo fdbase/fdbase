@@ -5,7 +5,12 @@ import { ArrowDownRight, ArrowUpRight, Check, Minus } from "lucide-react";
 import { motion } from "motion/react";
 import * as React from "react";
 import { toneCn } from "@/lib/tone-cn";
-import { formatToneNumber, sanitizeToneSafeHref, type ToneLocale } from "@/lib/tone-format";
+import {
+  isToneZhLocale,
+  formatToneNumber,
+  sanitizeToneSafeHref,
+  type ToneLocale,
+} from "@/lib/tone-format";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import {
   resolveToneTransition,
@@ -37,7 +42,8 @@ export interface ToneKpiCardProps {
   suffix?: string;
   decimals?: number;
   delta?: string;
-  deltaTone?: "success" | "danger" | "neutral";
+  /** Semantic delta direction (`"destructive"` canonical; `"danger"` kept as backward-compatible alias). */
+  deltaTone?: "success" | "destructive" | "danger" | "neutral";
   /** Optional concise comparison subtitle (e.g. `"vs last 30d"`). */
   comparison?: string;
   /** Optional mini trend values rendered as a precision SVG sparkline. */
@@ -64,76 +70,88 @@ export interface ToneKpiCardProps {
   animateNumber?: boolean;
   loading?: boolean;
   locale?: ToneLocale;
-  ref?: React.Ref<HTMLDivElement>;
   className?: string;
 }
 
-export function ToneKpiCard({
+export const ToneKpiCard = React.forwardRef<HTMLElement, ToneKpiCardProps>(function ToneKpiCard(
+  {
+    label,
+    value,
+    prefix,
+    suffix,
+    decimals,
+    delta,
+    deltaTone = "success",
+    comparison,
+    sparkline,
+    sparklineAnimate = false,
+    icon,
+    status,
+    target,
+    secondaryMetric,
+    footer,
+    onClick,
+    href,
+    appearance = "default",
+    variant = "default",
+    animateNumber = true,
+    loading = false,
+    locale: localeProp,
+    className = "",
+  },
   ref,
-  label,
-  value,
-  prefix,
-  suffix,
-  decimals,
-  delta,
-  deltaTone = "success",
-  comparison,
-  sparkline,
-  sparklineAnimate = false,
-  icon,
-  status,
-  target,
-  secondaryMetric,
-  footer,
-  onClick,
-  href,
-  appearance = "default",
-  variant = "default",
-  animateNumber = true,
-  loading = false,
-  locale: localeProp,
-  className = "",
-}: ToneKpiCardProps) {
-  const isZh = useToneLocale(localeProp) === "zh";
+) {
+  const locale = useToneLocale(localeProp);
+  const isZh = isToneZhLocale(locale);
   const sparkId = React.useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const motionMode = useToneMotionMode();
   const reduced = motionMode !== "normal";
+  const isNegativeTone = deltaTone === "destructive" || deltaTone === "danger";
 
-  const deltaInkClass =
-    deltaTone === "danger"
-      ? "text-[var(--tone-danger-ink)]"
-      : deltaTone === "neutral"
-        ? "text-[var(--tone-ink-muted)]"
-        : "text-[var(--tone-ink-secondary)]";
+  const deltaInkClass = isNegativeTone
+    ? "text-[var(--tone-danger-ink)]"
+    : deltaTone === "neutral"
+      ? "text-[var(--tone-ink-muted)]"
+      : "text-[var(--tone-ink-secondary)]";
 
-  const deltaIconClass =
-    deltaTone === "danger"
-      ? "text-[var(--tone-danger)]"
-      : deltaTone === "neutral"
-        ? "text-[var(--tone-ink-faint)]"
-        : "text-[var(--tone-ink-secondary)]";
+  const deltaIconClass = isNegativeTone
+    ? "text-[var(--tone-danger)]"
+    : deltaTone === "neutral"
+      ? "text-[var(--tone-ink-faint)]"
+      : "text-[var(--tone-ink-secondary)]";
 
+  const trimmedDelta = delta?.trim() ?? "";
   const DeltaIcon =
-    deltaTone === "danger" ? ArrowDownRight : deltaTone === "neutral" ? Minus : ArrowUpRight;
+    trimmedDelta.startsWith("-") || trimmedDelta.startsWith("−")
+      ? ArrowDownRight
+      : trimmedDelta.startsWith("+")
+        ? ArrowUpRight
+        : isNegativeTone
+          ? ArrowDownRight
+          : deltaTone === "neutral"
+            ? Minus
+            : ArrowUpRight;
 
-  const sparkStroke =
-    deltaTone === "danger"
-      ? "var(--tone-danger)"
-      : deltaTone === "neutral"
-        ? "var(--tone-ink-muted)"
-        : "var(--tone-ink)";
+  const sparkStroke = isNegativeTone
+    ? "var(--tone-danger)"
+    : deltaTone === "neutral"
+      ? "var(--tone-ink-muted)"
+      : "var(--tone-ink)";
+
+  const dotBackingVar = variant === "subtle" ? "var(--tone-bg-subtle)" : "var(--tone-bg-card)";
 
   const sparkGeometry = React.useMemo(() => {
     if (!sparkline || sparkline.length < 2) return null;
     const min = Math.min(...sparkline);
     const max = Math.max(...sparkline);
-    const span = max - min || 1;
+    const isFlat = max === min;
+    const span = isFlat ? 1 : max - min;
     const w = 96;
     const h = 28;
     const pad = 2;
     const pts = sparkline.map((v, i) => {
       const x = pad + (i / (sparkline.length - 1)) * (w - pad * 2);
-      const y = h - pad - ((v - min) / span) * (h - pad * 2);
+      const y = isFlat ? h / 2 : h - pad - ((v - min) / span) * (h - pad * 2);
       return { x, y, coord: `${x.toFixed(1)},${y.toFixed(1)}` };
     });
     const linePath = `M ${pts.map((p) => p.coord).join(" L ")}`;
@@ -162,10 +180,15 @@ export function ToneKpiCard({
   if (loading) {
     return (
       <ToneCard
-        ref={ref}
+        ref={ref as React.Ref<HTMLDivElement>}
         variant={variant}
+        data-slot="kpi-card"
+        role="status"
+        aria-busy="true"
+        aria-label={isZh ? `${label} 加载中` : `Loading ${label}`}
         className={toneCn("space-y-3 p-[var(--tone-card-p)]", className)}
       >
+        <span className="sr-only">{isZh ? "加载中…" : "Loading…"}</span>
         <div className="flex items-center justify-between gap-2">
           <ToneSkeleton className="h-3.5 w-24 rounded-[var(--tone-radius-sm)]" />
           <ToneSkeleton className="h-4 w-4 rounded-[var(--tone-radius-sm)]" />
@@ -192,6 +215,11 @@ export function ToneKpiCard({
     }
   };
 
+  const staticFormatted =
+    typeof value === "number"
+      ? `${prefix ?? ""}${formatToneNumber(value, { locale, decimals, fallback: "—" })}${suffix ?? ""}`
+      : `${prefix ?? ""}${value}${suffix ?? ""}`;
+
   const innerContent = (
     <>
       <div className="flex items-center justify-between gap-2">
@@ -203,26 +231,17 @@ export function ToneKpiCard({
             {status}
             {icon && <span className="shrink-0 text-[var(--tone-ink-faint)]">{icon}</span>}
             {isInteractive && (
-              <svg
-                width="13"
-                height="13"
-                viewBox="0 0 16 16"
-                fill="none"
+              <ArrowUpRight
+                size={13}
+                strokeWidth={TONE_ICON_STROKE}
+                absoluteStrokeWidth
                 aria-hidden="true"
                 className={toneCn(
-                  "shrink-0 text-[var(--tone-ink-faint)] group-hover/kpi:text-[var(--tone-ink)] group-focus-visible/kpi:text-[var(--tone-ink)]",
+                  "tone-rtl-flip shrink-0 text-[var(--tone-ink-faint)] group-hover/kpi:text-[var(--tone-ink)] group-focus-visible/kpi:text-[var(--tone-ink)]",
                   !reduced &&
-                    "transition-transform duration-[var(--tone-dur-micro)] group-hover/kpi:translate-x-0.5 group-hover/kpi:-translate-y-0.5",
+                    "transition-transform duration-[var(--tone-dur-micro)] group-hover/kpi:translate-x-0.5 group-hover/kpi:-translate-y-0.5 rtl:group-hover/kpi:-translate-x-0.5",
                 )}
-              >
-                <path
-                  d="M4.5 11.5L11.5 4.5M6 4.5H11.5V10"
-                  stroke="currentColor"
-                  strokeWidth="1.5"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
+              />
             )}
           </div>
         )}
@@ -247,9 +266,10 @@ export function ToneKpiCard({
                 prefix={prefix}
                 suffix={suffix}
                 decimals={decimals}
+                locale={locale}
               />
             ) : (
-              `${prefix ?? ""}${value}${suffix ?? ""}`
+              staticFormatted
             )}
           </span>
           {(delta || comparison) && (
@@ -257,7 +277,7 @@ export function ToneKpiCard({
               {delta && (
                 <span
                   data-slot="kpi-delta"
-                  data-tone={deltaTone}
+                  data-tone={isNegativeTone ? "destructive" : deltaTone}
                   className={toneCn(
                     "tone-tabular inline-flex items-center gap-0.5 text-[length:var(--tone-text-sm)] leading-none font-medium",
                     deltaInkClass,
@@ -321,7 +341,7 @@ export function ToneKpiCard({
               cy={sparkGeometry.lastPt.y}
               r={2.2}
               fill={sparkStroke}
-              stroke="var(--tone-bg-surface)"
+              stroke={dotBackingVar}
               strokeWidth={1.2}
             />
           </svg>
@@ -333,13 +353,13 @@ export function ToneKpiCard({
           <div className="tone-tabular flex items-baseline justify-between gap-2 text-[length:var(--tone-text-sm)]">
             <span className="truncate text-[var(--tone-ink-muted)]">
               {target?.label ??
-                `${formatToneNumber(targetMetrics.current, { locale: "en" })} / ${formatToneNumber(targetMetrics.goal, { locale: "en" })}`}
+                `${formatToneNumber(targetMetrics.current, { locale })} / ${formatToneNumber(targetMetrics.goal, { locale })}`}
             </span>
             <span className="shrink-0 font-medium text-[var(--tone-ink-secondary)]">
               {target?.label && (
-                <span className="mr-1.5 text-[var(--tone-ink-muted)]">
-                  {formatToneNumber(targetMetrics.current, { locale: "en" })} /{" "}
-                  {formatToneNumber(targetMetrics.goal, { locale: "en" })}
+                <span className="me-1.5 text-[var(--tone-ink-muted)]">
+                  {formatToneNumber(targetMetrics.current, { locale })} /{" "}
+                  {formatToneNumber(targetMetrics.goal, { locale })}
                 </span>
               )}
               {targetMetrics.showPercent && (
@@ -369,11 +389,10 @@ export function ToneKpiCard({
             <div
               style={{
                 transform: `scaleX(${targetMetrics.clampedPct / 100})`,
-                transformOrigin: "left center",
                 backgroundColor: "var(--tone-primary)",
               }}
               className={toneCn(
-                "h-full w-full rounded-[var(--tone-radius-pill)]",
+                "h-full w-full origin-left rounded-[var(--tone-radius-pill)] rtl:origin-right",
                 !reduced &&
                   "transition-transform duration-[var(--tone-dur-surface)] ease-[var(--tone-ease-out)]",
               )}
@@ -406,11 +425,11 @@ export function ToneKpiCard({
         ref={ref as React.Ref<HTMLAnchorElement>}
         href={safeHref}
         onClick={onClick}
-        data-slot="card"
+        data-slot="kpi-card"
         data-variant={variant}
         data-interactive="true"
         className={toneCn(
-          "tone-card group/kpi tone-focus tone-hover-card block min-w-0 cursor-pointer p-[var(--tone-card-p)] text-[var(--tone-ink)] no-underline",
+          "tone-card group/kpi tone-focus tone-hover-card tone-pressable tone-press-card block min-w-0 cursor-pointer p-[var(--tone-card-p)] text-[var(--tone-ink)] no-underline",
           variant === "subtle" && "tone-card-subtle",
           className,
         )}
@@ -423,9 +442,10 @@ export function ToneKpiCard({
   if (onClick) {
     return (
       <ToneCard
-        ref={ref}
+        ref={ref as React.Ref<HTMLDivElement>}
         variant={variant}
         interactive
+        data-slot="kpi-card"
         role="button"
         tabIndex={0}
         onClick={onClick}
@@ -438,11 +458,18 @@ export function ToneKpiCard({
   }
 
   return (
-    <ToneCard ref={ref} variant={variant} className={toneCn("p-[var(--tone-card-p)]", className)}>
+    <ToneCard
+      ref={ref as React.Ref<HTMLDivElement>}
+      variant={variant}
+      data-slot="kpi-card"
+      className={toneCn("p-[var(--tone-card-p)]", className)}
+    >
       {innerContent}
     </ToneCard>
   );
-}
+});
+
+ToneKpiCard.displayName = "ToneKpiCard";
 
 export const KpiCard = ToneKpiCard;
 export type KpiCardProps = ToneKpiCardProps;

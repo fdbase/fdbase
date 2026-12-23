@@ -23,6 +23,8 @@ import { api, isAbortError } from "@/api";
 import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
+import { ToneButtonGroup } from "@/components/ui/button-group";
+import { ToneCard } from "@/components/ui/card";
 import { ToneConfirmDialog } from "@/components/ui/confirm-dialog";
 import { ToneEmptyState } from "@/components/ui/empty-state";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
@@ -33,6 +35,7 @@ import { ToneTabs } from "@/components/ui/tabs";
 import { ToneTextarea } from "@/components/ui/textarea";
 import { ToneTimeline, type ToneTimelineItem } from "@/components/ui/timeline";
 import { toneToast } from "@/components/ui/toaster";
+import { ToneTransitionPanel } from "@/components/ui/transition-panel";
 import { apiData, type TableRevisionItem, useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import { type FdbNavigateHandler, buildFdbUri, formatFdbUriLabel } from "@/lib/navigation";
@@ -529,6 +532,8 @@ export function TablesRecordDrawer({
             {error && (
               <ToneAlert
                 tone="destructive"
+                locale={toneLocale}
+                title={toneLocale === "zh" ? "保存记录失败" : "Failed to save record"}
                 dismissible={Boolean(onDismissError)}
                 onDismiss={onDismissError}
               >
@@ -540,7 +545,7 @@ export function TablesRecordDrawer({
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--tone-border-subtle)] pb-3">
               <div className="flex items-center gap-1">
                 {(onPrevRecord || onNextRecord) && (
-                  <>
+                  <ToneButtonGroup attached size="icon-sm">
                     <ToneButton
                       variant="ghost"
                       size="icon-sm"
@@ -569,7 +574,7 @@ export function TablesRecordDrawer({
                         absoluteStrokeWidth
                       />
                     </ToneButton>
-                  </>
+                  </ToneButtonGroup>
                 )}
                 <span className="tone-tabular font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
                   #{record.auto_number} · v{record.data_version ?? 1}
@@ -612,7 +617,11 @@ export function TablesRecordDrawer({
             </div>
 
             {record.locked && (
-              <ToneAlert tone="warning">
+              <ToneAlert
+                tone="warning"
+                locale={toneLocale}
+                title={toneLocale === "zh" ? "记录已锁定" : "Record locked"}
+              >
                 <span className="inline-flex items-center gap-1.5">
                   <Lock
                     className="h-3.5 w-3.5 shrink-0"
@@ -647,359 +656,376 @@ export function TablesRecordDrawer({
               ]}
             />
 
-            {/* Tab 1: Details */}
-            {activeTab === "details" && (
-              <div className="space-y-4">
-                {fields.map((field) => {
-                  const isFx = isFormulaField(field);
-                  const isReadOnly = isFx || field.type === "auto_number" || Boolean(record.locked);
-                  const value = draftValues[field.field_key];
-                  const savedValue = getRecordFieldValue(record, field);
-                  const displayValue = formatCellValue(field, savedValue, record, locale);
-                  const source = normalizeCellSource(record.cell_sources?.[field.field_key]);
-                  const hasSrc = hasSourceAnchor(source);
-                  const friendlySource = extractFriendlySourceName(source, locale);
-                  const anomaly = classifyCellAnomaly(field, savedValue, source, locale);
-                  const helpDesc =
-                    typeof field.options?.description === "string"
-                      ? field.options.description.trim()
-                      : "";
+            <ToneTransitionPanel activeKey={activeTab}>
+              {/* Tab 1: Details */}
+              {activeTab === "details" && (
+                <div className="space-y-4">
+                  {fields.map((field) => {
+                    const isFx = isFormulaField(field);
+                    const isReadOnly =
+                      isFx || field.type === "auto_number" || Boolean(record.locked);
+                    const value = draftValues[field.field_key];
+                    const savedValue = getRecordFieldValue(record, field);
+                    const displayValue = formatCellValue(field, savedValue, record, locale);
+                    const source = normalizeCellSource(record.cell_sources?.[field.field_key]);
+                    const hasSrc = hasSourceAnchor(source);
+                    const friendlySource = extractFriendlySourceName(source, locale);
+                    const anomaly = classifyCellAnomaly(field, savedValue, source, locale);
+                    const helpDesc =
+                      typeof field.options?.description === "string"
+                        ? field.options.description.trim()
+                        : "";
 
-                  return (
-                    <div key={field.id} className="space-y-1.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <ToneLabel
-                          htmlFor={`rec-detail-${field.field_key}`}
-                          required={Boolean(field.options?.required)}
+                    return (
+                      <div key={field.id} className="space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <ToneLabel
+                            htmlFor={`rec-detail-${field.field_key}`}
+                            required={Boolean(field.options?.required)}
+                          >
+                            {field.name}
+                            {field.sensitive && (
+                              <span className="ml-1.5 text-[var(--tone-warning-ink)]">
+                                ({td("tables.ext.sensitiveTag")})
+                              </span>
+                            )}
+                          </ToneLabel>
+
+                          <div className="flex items-center gap-1.5">
+                            {isFx && <ToneBadge tone="ai">FX()</ToneBadge>}
+                            {anomaly.isAnomaly && (
+                              <ToneBadge
+                                tone={anomaly.level === "critical" ? "destructive" : "warning"}
+                              >
+                                {anomaly.level === "critical"
+                                  ? t("tables.anomalyCriticalFlag")
+                                  : t("tables.anomalyWarningFlag")}
+                              </ToneBadge>
+                            )}
+                            {hasSrc && source && (
+                              <ToneButton
+                                variant="ghost"
+                                size="xs"
+                                onClick={() =>
+                                  onOpenSourceInspector({
+                                    rowLabel: `#${record.auto_number}`,
+                                    fieldName: field.name,
+                                    displayValue,
+                                    source,
+                                    anomalyLevel: anomaly.level,
+                                    anomalyReason: anomaly.reason,
+                                  })
+                                }
+                                aria-label={`${field.name}: ${friendlySource}`}
+                                className="tone-touch-target h-6 px-1.5 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
+                              >
+                                <LocateFixed
+                                  className="h-3 w-3 shrink-0"
+                                  strokeWidth={TONE_ICON_STROKE}
+                                  absoluteStrokeWidth
+                                />
+                                <span className="max-w-[160px] truncate">
+                                  {friendlySource}
+                                  {source.page ? ` · p.${source.page}` : ""}
+                                </span>
+                              </ToneButton>
+                            )}
+                          </div>
+                        </div>
+
+                        <TableFieldEditor
+                          id={`rec-detail-${field.field_key}`}
+                          tableId={tableId}
+                          field={field}
+                          value={value}
+                          record={record}
+                          readOnly={isReadOnly}
+                          disabled={saving || deleting}
+                          size="sm"
+                          onChange={(next) => updateFieldDraft(field.field_key, next)}
+                          onEnterSubmit={handleSave}
+                          onNavigateRecord={
+                            onNavigateUri && spaceSlug
+                              ? (targetTblId, targetRecId) =>
+                                  onNavigateUri(
+                                    buildFdbUri({
+                                      spaceSlug,
+                                      kind: "record",
+                                      target: targetTblId,
+                                      subTarget: targetRecId,
+                                    }),
+                                  )
+                              : undefined
+                          }
+                        />
+
+                        {helpDesc && (
+                          <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
+                            {helpDesc}
+                          </p>
+                        )}
+
+                        {anomaly.isAnomaly && anomaly.reason && (
+                          <p
+                            className={`flex items-center gap-1 text-[length:var(--tone-text-caption)] ${
+                              anomaly.level === "critical"
+                                ? "text-[var(--tone-danger-ink)]"
+                                : "text-[var(--tone-warning-ink)]"
+                            }`}
+                          >
+                            <AlertTriangle
+                              className="h-3 w-3 shrink-0"
+                              strokeWidth={TONE_ICON_STROKE}
+                              absoluteStrokeWidth
+                            />
+                            <span>{anomaly.reason}</span>
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Tab 2: Single-Record Revision History */}
+              {activeTab === "revisions" && (
+                <div>
+                  {loadingRevisions ? (
+                    <div className="py-3">
+                      <ToneSkeleton variant="text" lines={5} />
+                    </div>
+                  ) : revError ? (
+                    <ToneAlert
+                      tone="destructive"
+                      locale={toneLocale}
+                      title={toneLocale === "zh" ? "加载修改记录失败" : "Failed to load revisions"}
+                      action={
+                        <ToneButton
+                          variant="secondary"
+                          size="xs"
+                          onClick={() => setRevTick((n) => n + 1)}
                         >
-                          {field.name}
-                          {field.sensitive && (
-                            <span className="ml-1.5 text-[var(--tone-warning-ink)]">
-                              ({td("tables.ext.sensitiveTag")})
-                            </span>
-                          )}
-                        </ToneLabel>
+                          {t("common.refresh")}
+                        </ToneButton>
+                      }
+                    >
+                      {revError}
+                    </ToneAlert>
+                  ) : revisions.length === 0 ? (
+                    <ToneEmptyState
+                      compact
+                      illustration="empty"
+                      title={t("tables.record.revisionsEmpty")}
+                    />
+                  ) : (
+                    <ToneTimeline items={revisionTimelineItems} className="tone-tabular" />
+                  )}
+                </div>
+              )}
 
-                        <div className="flex items-center gap-1.5">
-                          {isFx && <ToneBadge tone="ai">FX()</ToneBadge>}
-                          {anomaly.isAnomaly && (
-                            <ToneBadge
-                              tone={anomaly.level === "critical" ? "destructive" : "warning"}
-                            >
-                              {anomaly.level === "critical"
-                                ? t("tables.anomalyCriticalFlag")
-                                : t("tables.anomalyWarningFlag")}
-                            </ToneBadge>
-                          )}
-                          {hasSrc && source && (
+              {/* Tab 3: Embedded Collab (Backlinks & Comments — no stacked sheet!) */}
+              {activeTab === "collab" && (
+                <div className="space-y-4">
+                  {collabError && (
+                    <ToneAlert
+                      tone="destructive"
+                      locale={toneLocale}
+                      title={toneLocale === "zh" ? "协作加载失败" : "Collaboration error"}
+                      dismissible
+                      onDismiss={() => setCollabError(null)}
+                    >
+                      {collabError}
+                    </ToneAlert>
+                  )}
+
+                  {loadingCollab ? (
+                    <div className="py-3">
+                      <ToneSkeleton variant="text" lines={4} />
+                    </div>
+                  ) : (
+                    <>
+                      {/* Backlinks summary + link to full CollabDrawer */}
+                      <ToneCard radius="md" className="space-y-2 p-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink)]">
+                            <Link2
+                              className="h-3.5 w-3.5 text-[var(--tone-ink-muted)]"
+                              strokeWidth={TONE_ICON_STROKE}
+                              absoluteStrokeWidth
+                            />
+                            {t("collab.tab.backlinks")} ({inbound.length + outbound.length})
+                          </span>
+                          {onOpenCollabRecord && (
                             <ToneButton
                               variant="ghost"
                               size="xs"
-                              onClick={() =>
-                                onOpenSourceInspector({
-                                  rowLabel: `#${record.auto_number}`,
-                                  fieldName: field.name,
-                                  displayValue,
-                                  source,
-                                  anomalyLevel: anomaly.level,
-                                  anomalyReason: anomaly.reason,
-                                })
-                              }
-                              aria-label={`${field.name}: ${friendlySource}`}
-                              className="tone-touch-target h-6 px-1.5 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
+                              onClick={() => onOpenCollabRecord(record)}
                             >
-                              <LocateFixed
-                                className="h-3 w-3 shrink-0"
-                                strokeWidth={TONE_ICON_STROKE}
-                                absoluteStrokeWidth
-                              />
-                              <span className="max-w-[160px] truncate">
-                                {friendlySource}
-                                {source.page ? ` · p.${source.page}` : ""}
-                              </span>
+                              {t("tables.record.openFullCollab")}
                             </ToneButton>
                           )}
                         </div>
-                      </div>
 
-                      <TableFieldEditor
-                        id={`rec-detail-${field.field_key}`}
-                        tableId={tableId}
-                        field={field}
-                        value={value}
-                        record={record}
-                        readOnly={isReadOnly}
-                        disabled={saving || deleting}
-                        size="sm"
-                        onChange={(next) => updateFieldDraft(field.field_key, next)}
-                        onEnterSubmit={handleSave}
-                        onNavigateRecord={
-                          onNavigateUri && spaceSlug
-                            ? (targetTblId, targetRecId) =>
-                                onNavigateUri(
-                                  buildFdbUri({
-                                    spaceSlug,
-                                    kind: "record",
-                                    target: targetTblId,
-                                    subTarget: targetRecId,
-                                  }),
-                                )
-                            : undefined
-                        }
-                      />
-
-                      {helpDesc && (
-                        <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
-                          {helpDesc}
-                        </p>
-                      )}
-
-                      {anomaly.isAnomaly && anomaly.reason && (
-                        <p
-                          className={`flex items-center gap-1 text-[length:var(--tone-text-caption)] ${
-                            anomaly.level === "critical"
-                              ? "text-[var(--tone-danger-ink)]"
-                              : "text-[var(--tone-warning-ink)]"
-                          }`}
-                        >
-                          <AlertTriangle
-                            className="h-3 w-3 shrink-0"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                          />
-                          <span>{anomaly.reason}</span>
-                        </p>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
-            {/* Tab 2: Single-Record Revision History */}
-            {activeTab === "revisions" && (
-              <div>
-                {loadingRevisions ? (
-                  <div className="py-3">
-                    <ToneSkeleton variant="text" lines={5} />
-                  </div>
-                ) : revError ? (
-                  <ToneAlert
-                    tone="destructive"
-                    action={
-                      <ToneButton
-                        variant="secondary"
-                        size="xs"
-                        onClick={() => setRevTick((n) => n + 1)}
-                      >
-                        {t("common.refresh")}
-                      </ToneButton>
-                    }
-                  >
-                    {revError}
-                  </ToneAlert>
-                ) : revisions.length === 0 ? (
-                  <ToneEmptyState
-                    compact
-                    illustration="empty"
-                    title={t("tables.record.revisionsEmpty")}
-                  />
-                ) : (
-                  <ToneTimeline items={revisionTimelineItems} className="tone-tabular" />
-                )}
-              </div>
-            )}
-
-            {/* Tab 3: Embedded Collab (Backlinks & Comments — no stacked sheet!) */}
-            {activeTab === "collab" && (
-              <div className="space-y-4">
-                {collabError && (
-                  <ToneAlert tone="destructive" dismissible onDismiss={() => setCollabError(null)}>
-                    {collabError}
-                  </ToneAlert>
-                )}
-
-                {loadingCollab ? (
-                  <div className="py-3">
-                    <ToneSkeleton variant="text" lines={4} />
-                  </div>
-                ) : (
-                  <>
-                    {/* Backlinks summary + link to full CollabDrawer */}
-                    <div className="space-y-2 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] p-3">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="inline-flex items-center gap-1.5 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink)]">
-                          <Link2
-                            className="h-3.5 w-3.5 text-[var(--tone-ink-muted)]"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                          />
-                          {t("collab.tab.backlinks")} ({inbound.length + outbound.length})
-                        </span>
-                        {onOpenCollabRecord && (
-                          <ToneButton
-                            variant="ghost"
-                            size="xs"
-                            onClick={() => onOpenCollabRecord(record)}
-                          >
-                            {t("tables.record.openFullCollab")}
-                          </ToneButton>
-                        )}
-                      </div>
-
-                      {inbound.length + outbound.length === 0 ? (
-                        <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
-                          {t("collab.noOutbound")}
-                        </p>
-                      ) : (
-                        <div className="divide-y divide-[var(--tone-border-subtle)]">
-                          {[
-                            ...inbound.map((l) => ({ link: l, dir: "in" as const })),
-                            ...outbound.map((l) => ({ link: l, dir: "out" as const })),
-                          ].map(({ link, dir }) => {
-                            const peerUri = dir === "in" ? link.from_uri : link.to_uri;
-                            return (
-                              <div
-                                key={link.id || `${dir}-${peerUri}`}
-                                className="flex items-center justify-between gap-2 py-1.5 text-[length:var(--tone-text-xs)]"
-                              >
-                                <span className="flex min-w-0 items-center gap-1.5">
-                                  {dir === "in" ? (
-                                    <ArrowDownLeft
-                                      className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
-                                      strokeWidth={TONE_ICON_STROKE}
-                                      absoluteStrokeWidth
-                                    />
-                                  ) : (
-                                    <ArrowUpRight
-                                      className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
-                                      strokeWidth={TONE_ICON_STROKE}
-                                      absoluteStrokeWidth
-                                    />
-                                  )}
-                                  {onNavigateUri && peerUri.startsWith("fdb://") ? (
-                                    <ToneButton
-                                      variant="link"
-                                      size="xs"
-                                      onClick={() => {
-                                        onNavigateUri(peerUri);
-                                        onClose();
-                                      }}
-                                      className="h-auto min-w-0 truncate px-0 py-0 text-[length:var(--tone-text-xs)]"
-                                    >
-                                      {formatFdbUriLabel(peerUri)}
-                                    </ToneButton>
-                                  ) : (
-                                    <span className="truncate font-mono">
-                                      {formatFdbUriLabel(peerUri)}
-                                    </span>
-                                  )}
-                                </span>
-                                <span className="shrink-0 text-[var(--tone-ink-faint)]">
-                                  {link.relation || "references"}
-                                </span>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Inline Comment Composer */}
-                    <div className="space-y-2">
-                      <ToneTextarea
-                        rows={2}
-                        value={commentBody}
-                        onChange={(e) => setCommentBody(e.target.value)}
-                        placeholder={t("collab.commentPlaceholder")}
-                        onKeyDown={(e) => {
-                          if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !isImeComposing(e)) {
-                            e.preventDefault();
-                            void handlePostComment();
-                          }
-                        }}
-                      />
-                      <div className="flex justify-end">
-                        <ToneButton
-                          variant="primary"
-                          size="xs"
-                          loading={postingComment}
-                          disabled={!commentBody.trim()}
-                          onClick={() => void handlePostComment()}
-                        >
-                          <Send
-                            className="h-3 w-3"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                          />
-                          {t("collab.postCommentBtn")}
-                        </ToneButton>
-                      </div>
-                    </div>
-
-                    {/* Comment Thread */}
-                    {comments.length === 0 ? (
-                      <ToneEmptyState
-                        compact
-                        illustration="empty"
-                        title={t("collab.commentsEmpty")}
-                      />
-                    ) : (
-                      <div className="divide-y divide-[var(--tone-border-subtle)] rounded-[var(--tone-radius-md)] border border-[var(--tone-border)]">
-                        {comments.map((c) => (
-                          <div
-                            key={c.id}
-                            className="space-y-1.5 p-3 text-[length:var(--tone-text-sm)]"
-                          >
-                            <div className="flex items-center justify-between gap-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                              <span className="font-medium text-[var(--tone-ink-secondary)]">
-                                {c.author_name || c.author_id || t("collab.defaultMember")}
-                              </span>
-                              <div className="flex items-center gap-1.5">
-                                {c.created_at && (
-                                  <span className="tone-tabular">
-                                    {new Date(c.created_at).toLocaleString(
-                                      toneLocale === "zh" ? "zh-CN" : "en-US",
-                                      {
-                                        month: "short",
-                                        day: "numeric",
-                                        hour: "2-digit",
-                                        minute: "2-digit",
-                                      },
+                        {inbound.length + outbound.length === 0 ? (
+                          <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
+                            {t("collab.noOutbound")}
+                          </p>
+                        ) : (
+                          <div className="divide-y divide-[var(--tone-border-subtle)]">
+                            {[
+                              ...inbound.map((l) => ({ link: l, dir: "in" as const })),
+                              ...outbound.map((l) => ({ link: l, dir: "out" as const })),
+                            ].map(({ link, dir }) => {
+                              const peerUri = dir === "in" ? link.from_uri : link.to_uri;
+                              return (
+                                <div
+                                  key={link.id || `${dir}-${peerUri}`}
+                                  className="flex items-center justify-between gap-2 py-1.5 text-[length:var(--tone-text-xs)]"
+                                >
+                                  <span className="flex min-w-0 items-center gap-1.5">
+                                    {dir === "in" ? (
+                                      <ArrowDownLeft
+                                        className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
+                                        strokeWidth={TONE_ICON_STROKE}
+                                        absoluteStrokeWidth
+                                      />
+                                    ) : (
+                                      <ArrowUpRight
+                                        className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
+                                        strokeWidth={TONE_ICON_STROKE}
+                                        absoluteStrokeWidth
+                                      />
+                                    )}
+                                    {onNavigateUri && peerUri.startsWith("fdb://") ? (
+                                      <ToneButton
+                                        variant="link"
+                                        size="xs"
+                                        onClick={() => {
+                                          onNavigateUri(peerUri);
+                                          onClose();
+                                        }}
+                                        className="h-auto min-w-0 truncate px-0 py-0 text-[length:var(--tone-text-xs)]"
+                                      >
+                                        {formatFdbUriLabel(peerUri)}
+                                      </ToneButton>
+                                    ) : (
+                                      <span className="truncate font-mono">
+                                        {formatFdbUriLabel(peerUri)}
+                                      </span>
                                     )}
                                   </span>
-                                )}
-                                {c.resolved_at ? (
-                                  <ToneBadge tone="success">{t("collab.resolvedBadge")}</ToneBadge>
-                                ) : (
-                                  <ToneButton
-                                    variant="ghost"
-                                    size="xs"
-                                    loading={resolvingId === c.id}
-                                    onClick={() => void handleResolveComment(c.id)}
-                                    className="h-6 px-1.5"
-                                  >
-                                    <CheckCircle2
-                                      className="h-3 w-3"
-                                      strokeWidth={TONE_ICON_STROKE}
-                                      absoluteStrokeWidth
-                                    />
-                                    {t("collab.resolveBtn")}
-                                  </ToneButton>
-                                )}
-                              </div>
-                            </div>
-                            <p className="tn-prose-cjk whitespace-pre-wrap break-words text-[var(--tone-ink)]">
-                              {c.body}
-                            </p>
+                                  <span className="shrink-0 text-[var(--tone-ink-faint)]">
+                                    {link.relation || "references"}
+                                  </span>
+                                </div>
+                              );
+                            })}
                           </div>
-                        ))}
+                        )}
+                      </ToneCard>
+
+                      {/* Inline Comment Composer */}
+                      <div className="space-y-2">
+                        <ToneTextarea
+                          rows={2}
+                          value={commentBody}
+                          onChange={(e) => setCommentBody(e.target.value)}
+                          placeholder={t("collab.commentPlaceholder")}
+                          onKeyDown={(e) => {
+                            if (
+                              (e.metaKey || e.ctrlKey) &&
+                              e.key === "Enter" &&
+                              !isImeComposing(e)
+                            ) {
+                              e.preventDefault();
+                              void handlePostComment();
+                            }
+                          }}
+                        />
+                        <div className="flex justify-end">
+                          <ToneButton
+                            variant="primary"
+                            size="xs"
+                            loading={postingComment}
+                            disabled={!commentBody.trim()}
+                            onClick={() => void handlePostComment()}
+                          >
+                            <Send
+                              className="h-3 w-3"
+                              strokeWidth={TONE_ICON_STROKE}
+                              absoluteStrokeWidth
+                            />
+                            {t("collab.postCommentBtn")}
+                          </ToneButton>
+                        </div>
                       </div>
-                    )}
-                  </>
-                )}
-              </div>
-            )}
+
+                      {/* Comment Thread */}
+                      {comments.length === 0 ? (
+                        <ToneEmptyState
+                          compact
+                          illustration="empty"
+                          title={t("collab.commentsEmpty")}
+                        />
+                      ) : (
+                        <div className="divide-y divide-[var(--tone-border-subtle)] rounded-[var(--tone-radius-md)] border border-[var(--tone-border)]">
+                          {comments.map((c) => (
+                            <div
+                              key={c.id}
+                              className="space-y-1.5 p-3 text-[length:var(--tone-text-sm)]"
+                            >
+                              <div className="flex items-center justify-between gap-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                                <span className="font-medium text-[var(--tone-ink-secondary)]">
+                                  {c.author_name || c.author_id || t("collab.defaultMember")}
+                                </span>
+                                <div className="flex items-center gap-1.5">
+                                  {c.created_at && (
+                                    <span className="tone-tabular">
+                                      {new Date(c.created_at).toLocaleString(
+                                        toneLocale === "zh" ? "zh-CN" : "en-US",
+                                        {
+                                          month: "short",
+                                          day: "numeric",
+                                          hour: "2-digit",
+                                          minute: "2-digit",
+                                        },
+                                      )}
+                                    </span>
+                                  )}
+                                  {c.resolved_at ? (
+                                    <ToneBadge tone="success">
+                                      {t("collab.resolvedBadge")}
+                                    </ToneBadge>
+                                  ) : (
+                                    <ToneButton
+                                      variant="ghost"
+                                      size="xs"
+                                      loading={resolvingId === c.id}
+                                      onClick={() => void handleResolveComment(c.id)}
+                                      className="h-6 px-1.5"
+                                    >
+                                      <CheckCircle2
+                                        className="h-3 w-3"
+                                        strokeWidth={TONE_ICON_STROKE}
+                                        absoluteStrokeWidth
+                                      />
+                                      {t("collab.resolveBtn")}
+                                    </ToneButton>
+                                  )}
+                                </div>
+                              </div>
+                              <p className="tn-prose-cjk whitespace-pre-wrap break-words text-[var(--tone-ink)]">
+                                {c.body}
+                              </p>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+            </ToneTransitionPanel>
           </div>
         )}
       </ToneSheet>

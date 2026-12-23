@@ -40,6 +40,7 @@ import {
 } from "@/components/ui/audio-player";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
+import { ToneCard } from "@/components/ui/card";
 import { ToneConfirmDialog } from "@/components/ui/confirm-dialog";
 import { ToneDropdownMenu, type ToneDropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { ToneEmptyState } from "@/components/ui/empty-state";
@@ -1309,9 +1310,10 @@ export function MeetingsView({
         </div>
 
         {/* Right Dual-Column Workbench */}
-        <div
+        <ToneCard
+          radius="lg"
           className={toneCn(
-            "min-h-[520px] overflow-hidden rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] lg:col-span-9",
+            "min-h-[520px] overflow-hidden lg:col-span-9",
             !mobileDetailOpen && selectedMeeting ? "hidden lg:block" : "block",
           )}
         >
@@ -1590,7 +1592,7 @@ export function MeetingsView({
               </div>
             </div>
           )}
-        </div>
+        </ToneCard>
       </div>
 
       {/* Lazy-Loaded Live Recorder Dialog */}

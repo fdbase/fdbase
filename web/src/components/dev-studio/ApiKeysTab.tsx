@@ -193,18 +193,27 @@ export function ApiKeysTab() {
         <ToneCardHeader className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <ToneCardTitle className="flex items-center gap-2 text-sm">
-              <KeyRound className="h-4 w-4 text-primary" strokeWidth={TONE_ICON_STROKE} />
+              <KeyRound
+                className="h-4 w-4 text-[var(--tone-accent)]"
+                strokeWidth={TONE_ICON_STROKE}
+              />
               {isZh ? "API Keys 与个人访问令牌 (PAT)" : "API Keys & Personal Access Tokens"}
             </ToneCardTitle>
-            <p className="mt-0.5 text-sm text-muted-foreground">
+            <p className="mt-0.5 text-sm text-[var(--tone-ink-muted)]">
               {isZh
                 ? "采用最小权限域（Scopes）与 SHA-256 摘要落盘，可用于 REST API、入站 Webhook 与外部 MCP 客户端鉴权。"
                 : "Least-privilege scoped tokens stored as SHA-256 hashes for REST API, inbound webhooks, and MCP clients."}
             </p>
           </div>
           <div className="flex items-center gap-2">
-            <ToneButton size="sm" variant="secondary" onClick={loadData} disabled={loading}>
-              <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+            <ToneButton
+              size="icon-sm"
+              variant="secondary"
+              loading={loading}
+              onClick={loadData}
+              aria-label={isZh ? "刷新" : "Refresh"}
+            >
+              <RefreshCw className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} />
             </ToneButton>
             <ToneButton size="sm" variant="primary" onClick={() => setCreateOpen(true)}>
               <Plus className="mr-1.5 h-3.5 w-3.5" />
@@ -258,8 +267,8 @@ export function ApiKeysTab() {
                     return (
                       <ToneTableRow key={tok.id}>
                         <ToneTableCell>
-                          <div className="font-medium text-foreground">{tok.name}</div>
-                          <div className="font-mono text-xs text-muted-foreground">
+                          <div className="font-medium text-[var(--tone-ink)]">{tok.name}</div>
+                          <div className="font-mono text-xs text-[var(--tone-ink-muted)]">
                             {tok.token_prefix}••••••••
                           </div>
                         </ToneTableCell>
@@ -284,7 +293,7 @@ export function ApiKeysTab() {
                           ) : (
                             <div className="space-y-0.5">
                               <ToneBadge tone="success">{isZh ? "有效" : "Active"}</ToneBadge>
-                              <div className="text-xs text-muted-foreground">
+                              <div className="text-xs text-[var(--tone-ink-muted)]">
                                 {tok.expires_at
                                   ? new Date(tok.expires_at).toLocaleDateString()
                                   : isZh
@@ -294,7 +303,7 @@ export function ApiKeysTab() {
                             </div>
                           )}
                         </ToneTableCell>
-                        <ToneTableCell className="text-xs text-muted-foreground tone-tabular">
+                        <ToneTableCell className="tone-tabular text-xs text-[var(--tone-ink-muted)]">
                           {tok.last_used_at
                             ? new Date(tok.last_used_at).toLocaleString()
                             : isZh
@@ -316,12 +325,15 @@ export function ApiKeysTab() {
                                 {isZh ? "轮换" : "Rotate"}
                               </ToneButton>
                               <ToneButton
-                                size="sm"
+                                size="icon-sm"
                                 variant="ghost"
                                 onClick={() => setRevokeTarget(tok)}
                                 aria-label={isZh ? "吊销" : "Revoke"}
                               >
-                                <Trash2 className="h-3.5 w-3.5 text-destructive" />
+                                <Trash2
+                                  className="h-3.5 w-3.5 text-[var(--tone-danger)]"
+                                  strokeWidth={TONE_ICON_STROKE}
+                                />
                               </ToneButton>
                             </div>
                           )}
@@ -392,14 +404,14 @@ export function ApiKeysTab() {
           <div className="space-y-2.5">
             <div className="flex items-center justify-between">
               <ToneLabel>{isZh ? "精细权限域 (Scopes)" : "Permission Scopes"}</ToneLabel>
-              <span className="text-xs text-muted-foreground tone-tabular">
+              <span className="tone-tabular text-xs text-[var(--tone-ink-muted)]">
                 {selectedScopes.length} {isZh ? "项已选" : "selected"}
               </span>
             </div>
             <div className="max-h-64 space-y-3 overflow-y-auto rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] p-3">
               {groupedScopes.map(([groupName, groupItems]) => (
                 <div key={groupName} className="space-y-1.5">
-                  <p className="text-sm font-semibold text-muted-foreground">{groupName}</p>
+                  <p className="text-sm font-semibold text-[var(--tone-ink-muted)]">{groupName}</p>
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                     {groupItems.map((sc) => {
                       const checked = selectedScopes.includes(sc.scope);
@@ -418,7 +430,7 @@ export function ApiKeysTab() {
                           />
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5">
-                              <span className="font-mono font-medium text-foreground">
+                              <span className="font-mono font-medium text-[var(--tone-ink)]">
                                 {sc.scope}
                               </span>
                               {sc.risk === "high" && (
@@ -427,7 +439,7 @@ export function ApiKeysTab() {
                                 </ToneBadge>
                               )}
                             </div>
-                            <p className="mt-0.5 text-sm text-muted-foreground">
+                            <p className="mt-0.5 text-sm text-[var(--tone-ink-muted)]">
                               {isZh
                                 ? sc.description_zh || sc.label_zh || sc.description || ""
                                 : sc.description_en || sc.label_en || sc.description || ""}

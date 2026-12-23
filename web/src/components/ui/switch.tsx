@@ -4,17 +4,32 @@
 import { Switch as BaseSwitch } from "@base-ui/react/switch";
 import * as React from "react";
 import { toneCn } from "@/lib/tone-cn";
-import { type ToneLocale, triggerToneSound } from "@/lib/tone-format";
-import { triggerToneHaptic, useToneLocale, useToneMotionMode } from "@/lib/tone-runtime";
+import { isToneZhLocale, type ToneLocale, triggerToneSound } from "@/lib/tone-format";
+import { triggerToneHaptic, useToneLocale } from "@/lib/tone-runtime";
 import { useToneFieldContext, useToneFormError } from "@/components/ui/field";
 
-export interface ToneSwitchProps {
+export interface ToneSwitchProps extends Omit<
+  React.HTMLAttributes<HTMLElement>,
+  | "checked"
+  | "defaultChecked"
+  | "defaultValue"
+  | "color"
+  | "onChange"
+  | "value"
+  | "className"
+  | "name"
+  | "id"
+  | "required"
+  | "disabled"
+> {
   checked?: boolean;
   defaultChecked?: boolean;
   onCheckedChange?: (checked: boolean) => void;
-  label?: string;
-  description?: string;
+  label?: React.ReactNode;
+  description?: React.ReactNode;
   tone?: "primary" | "accent";
+  size?: "sm" | "md" | "lg";
+  labelPosition?: "end" | "start";
   disabled?: boolean;
   haptic?: boolean;
   sound?: boolean;
@@ -39,6 +54,8 @@ export const ToneSwitch = React.forwardRef<HTMLButtonElement, ToneSwitchProps>(f
     label,
     description,
     tone = "accent",
+    size = "md",
+    labelPosition = "end",
     disabled: disabledProp,
     haptic = true,
     sound = true,
@@ -53,20 +70,27 @@ export const ToneSwitch = React.forwardRef<HTMLButtonElement, ToneSwitchProps>(f
     "aria-describedby": ariaDescribedbyProp,
     "aria-labelledby": ariaLabelledbyProp,
     className = "",
+    style,
+    onPointerDown,
+    onPointerMove,
+    onPointerUp,
+    onPointerCancel,
+    ...rest
   },
   forwardedRef,
 ) {
-  const isZh = useToneLocale(localeProp) === "zh";
-  const motionMode = useToneMotionMode();
-  const reduced = motionMode !== "normal";
+  const isZh = isToneZhLocale(useToneLocale(localeProp));
   const fieldCtx = useToneFieldContext();
   const explicitAriaLabel = ariaLabelKebab ?? ariaLabel;
   const resolvedLabelledBy =
     ariaLabelledbyProp ?? (!label && !explicitAriaLabel ? fieldCtx?.labelId : undefined);
   const resolvedAriaLabel =
     explicitAriaLabel ??
-    label ??
-    (resolvedLabelledBy || fieldCtx?.hasLabel ? undefined : isZh ? "开关" : "Toggle switch");
+    (label || resolvedLabelledBy || fieldCtx?.hasLabel
+      ? undefined
+      : isZh
+        ? "开关"
+        : "Toggle switch");
   const resolvedName = name ?? fieldCtx?.name;
   const formError = useToneFormError(resolvedName);
   const autoId = React.useId();
@@ -80,7 +104,6 @@ export const ToneSwitch = React.forwardRef<HTMLButtonElement, ToneSwitchProps>(f
     undefined;
 
   const [uncontrolledChecked, setUncontrolledChecked] = React.useState<boolean>(defaultChecked);
-  const [pressed, setPressed] = React.useState(false);
   const isControlled = controlledChecked !== undefined;
   const checked = isControlled ? controlledChecked : uncontrolledChecked;
 
@@ -114,31 +137,28 @@ export const ToneSwitch = React.forwardRef<HTMLButtonElement, ToneSwitchProps>(f
     [checked, effectiveDisabled, haptic, isControlled, onCheckedChange, sound],
   );
 
-  React.useEffect(() => {
-    if (!pressed) return;
-    const stop = () => {
-      setPressed(false);
-      dragRef.current.active = false;
-    };
-    window.addEventListener("pointerup", stop, { passive: true });
-    window.addEventListener("pointercancel", stop, { passive: true });
-    return () => {
-      window.removeEventListener("pointerup", stop);
-      window.removeEventListener("pointercancel", stop);
-    };
-  }, [pressed]);
-
-  const activeTrackBg = hasError
-    ? "var(--tone-danger-solid)"
-    : tone === "primary"
-      ? "var(--tone-primary)"
-      : "var(--tone-accent)";
-
-  const thumbTranslateX = checked ? 18 : 0;
-  const thumbTransform = `translate3d(${thumbTranslateX}px, 0, 0)${!reduced && pressed ? " scaleX(1.2)" : ""}`;
+  const sizeVars: React.CSSProperties =
+    size === "sm"
+      ? ({
+          "--tone-switch-w": "34px",
+          "--tone-switch-h": "18px",
+          "--tone-switch-pad": "2px",
+          "--tone-switch-thumb": "14px",
+          "--tone-switch-travel": "16px",
+        } as React.CSSProperties)
+      : size === "lg"
+        ? ({
+            "--tone-switch-w": "48px",
+            "--tone-switch-h": "26px",
+            "--tone-switch-pad": "2px",
+            "--tone-switch-thumb": "22px",
+            "--tone-switch-travel": "22px",
+          } as React.CSSProperties)
+        : {};
 
   const control = (
     <BaseSwitch.Root
+      {...rest}
       ref={forwardedRef}
       id={switchId}
       name={resolvedName}
@@ -147,6 +167,7 @@ export const ToneSwitch = React.forwardRef<HTMLButtonElement, ToneSwitchProps>(f
       checked={checked}
       disabled={effectiveDisabled}
       data-tone={tone}
+      data-size={size}
       aria-label={resolvedAriaLabel}
       aria-invalid={hasError || undefined}
       aria-describedby={describedBy}
@@ -156,9 +177,9 @@ export const ToneSwitch = React.forwardRef<HTMLButtonElement, ToneSwitchProps>(f
         commitChecked(next);
       }}
       onPointerDown={(e) => {
+        onPointerDown?.(e);
         if (effectiveDisabled) return;
         if (e.pointerType === "mouse" && e.button !== 0) return;
-        setPressed(true);
         dragRef.current = { active: true, pointerId: e.pointerId, startX: e.clientX, moved: false };
         try {
           e.currentTarget.setPointerCapture?.(e.pointerId);
@@ -167,12 +188,16 @@ export const ToneSwitch = React.forwardRef<HTMLButtonElement, ToneSwitchProps>(f
         }
       }}
       onPointerMove={(e) => {
+        onPointerMove?.(e);
         const d = dragRef.current;
         if (!d.active || d.pointerId !== e.pointerId || effectiveDisabled) return;
         const dx = e.clientX - d.startX;
         if (Math.abs(dx) >= 8) {
           d.moved = true;
-          const next = dx > 0;
+          const isRtl =
+            typeof window !== "undefined" &&
+            window.getComputedStyle(e.currentTarget).direction === "rtl";
+          const next = isRtl ? dx < 0 : dx > 0;
           if (next !== checked) {
             suppressClickRef.current = true;
             if (suppressTimerRef.current !== null) {
@@ -181,15 +206,15 @@ export const ToneSwitch = React.forwardRef<HTMLButtonElement, ToneSwitchProps>(f
             suppressTimerRef.current = window.setTimeout(() => {
               suppressTimerRef.current = null;
               suppressClickRef.current = false;
-            }, 90);
+            }, 250);
             commitChecked(next);
           }
         }
       }}
       onPointerUp={(e) => {
+        onPointerUp?.(e);
         if (dragRef.current.pointerId === e.pointerId) {
           dragRef.current.active = false;
-          setPressed(false);
           try {
             if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
               e.currentTarget.releasePointerCapture?.(e.pointerId);
@@ -200,9 +225,9 @@ export const ToneSwitch = React.forwardRef<HTMLButtonElement, ToneSwitchProps>(f
         }
       }}
       onPointerCancel={(e) => {
+        onPointerCancel?.(e);
         if (dragRef.current.pointerId === e.pointerId) {
           dragRef.current.active = false;
-          setPressed(false);
           try {
             if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
               e.currentTarget.releasePointerCapture?.(e.pointerId);
@@ -213,55 +238,87 @@ export const ToneSwitch = React.forwardRef<HTMLButtonElement, ToneSwitchProps>(f
         }
       }}
       style={{
-        backgroundColor: checked ? activeTrackBg : "var(--tone-switch-track)",
+        ...sizeVars,
+        ...(hasError
+          ? ({ "--tone-control-accent": "var(--tone-danger-solid)" } as React.CSSProperties)
+          : tone === "primary"
+            ? ({ "--tone-control-accent": "var(--tone-primary)" } as React.CSSProperties)
+            : undefined),
+        ...style,
       }}
       className={toneCn(
-        "tone-switch tone-focus relative inline-flex h-[22px] w-[40px] shrink-0 cursor-pointer touch-none items-center rounded-[var(--tone-radius-pill)] p-[2px] select-none",
-        effectiveDisabled && (label ? "cursor-not-allowed" : "cursor-not-allowed opacity-55"),
+        "tone-switch tone-focus tone-touch-target relative inline-flex shrink-0 cursor-pointer touch-none items-center rounded-[var(--tone-radius-pill)] select-none",
+        hasError && !checked && "ring-1 ring-[var(--tone-danger)]",
+        effectiveDisabled &&
+          (label
+            ? "cursor-not-allowed"
+            : "cursor-not-allowed opacity-[var(--tone-opacity-disabled,0.45)]"),
         !label && className,
       )}
     >
-      <BaseSwitch.Thumb
-        style={{
-          transformOrigin: checked ? "right center" : "left center",
-          transform: thumbTransform,
-        }}
-        className="tone-switch-thumb pointer-events-none block h-[18px] w-[18px] rounded-full"
-      />
+      <BaseSwitch.Thumb className="tone-switch-thumb pointer-events-none block rounded-full" />
     </BaseSwitch.Root>
   );
 
   if (!label) return control;
 
+  const rowControlHeight =
+    size === "sm" ? "18px" : size === "lg" ? "26px" : "var(--tone-switch-h, 22px)";
   return (
     <label
       htmlFor={switchId}
       aria-disabled={effectiveDisabled || undefined}
       data-disabled={effectiveDisabled ? "true" : undefined}
       data-multiline={description ? "true" : undefined}
-      style={{ "--tone-control-size": "var(--tone-switch-h, 22px)" } as React.CSSProperties}
+      style={{ "--tone-control-size": rowControlHeight } as React.CSSProperties}
       className={toneCn(
         "tone-control-row select-none",
-        effectiveDisabled ? "cursor-not-allowed opacity-55" : "cursor-pointer",
+        labelPosition === "start" && "w-full justify-between",
+        effectiveDisabled
+          ? "cursor-not-allowed opacity-[var(--tone-opacity-disabled,0.45)]"
+          : "cursor-pointer",
         className,
       )}
     >
-      <span className="tone-control-row-leading inline-flex shrink-0">{control}</span>
-      <span className="tone-control-row-body flex flex-col gap-0.5">
-        <span
-          className={toneCn(
-            "text-[length:var(--tone-text-caption)] leading-snug text-[var(--tone-ink)]",
-            description ? "font-medium" : "font-normal",
-          )}
-        >
-          {label}
-        </span>
-        {description && (
-          <span className="text-[length:var(--tone-text-caption)] leading-snug text-[var(--tone-ink-muted)]">
-            {description}
+      {labelPosition === "start" ? (
+        <>
+          <span className="tone-control-row-body flex flex-col gap-0.5">
+            <span
+              className={toneCn(
+                "text-[length:var(--tone-text-caption)] leading-snug text-[var(--tone-ink)]",
+                description ? "font-medium" : "font-normal",
+              )}
+            >
+              {label}
+            </span>
+            {description && (
+              <span className="text-[length:var(--tone-text-caption)] leading-snug text-[var(--tone-ink-muted)]">
+                {description}
+              </span>
+            )}
           </span>
-        )}
-      </span>
+          <span className="tone-control-row-leading inline-flex shrink-0">{control}</span>
+        </>
+      ) : (
+        <>
+          <span className="tone-control-row-leading inline-flex shrink-0">{control}</span>
+          <span className="tone-control-row-body flex flex-col gap-0.5">
+            <span
+              className={toneCn(
+                "text-[length:var(--tone-text-caption)] leading-snug text-[var(--tone-ink)]",
+                description ? "font-medium" : "font-normal",
+              )}
+            >
+              {label}
+            </span>
+            {description && (
+              <span className="text-[length:var(--tone-text-caption)] leading-snug text-[var(--tone-ink-muted)]">
+                {description}
+              </span>
+            )}
+          </span>
+        </>
+      )}
     </label>
   );
 });

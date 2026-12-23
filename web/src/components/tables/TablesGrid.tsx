@@ -801,8 +801,9 @@ export function TablesGrid({
                   )}
                 >
                   <div className="flex items-center justify-between gap-1">
-                    <button
-                      type="button"
+                    <ToneButton
+                      variant="ghost"
+                      size="xs"
                       title={field.name}
                       onClick={() => {
                         if (!isSorted) onChangeSort({ fieldKey: field.field_key, dir: "asc" });
@@ -811,8 +812,8 @@ export function TablesGrid({
                         else onChangeSort(null);
                       }}
                       className={toneCn(
-                        "tone-focus flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-[var(--tone-radius-sm)] px-1 py-0.5 hover:bg-[var(--tone-bg-hover)]",
-                        isRightAligned ? "justify-end text-right" : "text-left",
+                        "h-auto min-w-0 flex-1 gap-1.5 px-1 py-0.5 font-medium text-[var(--tone-ink)]",
+                        isRightAligned ? "justify-end text-right" : "justify-start text-left",
                       )}
                     >
                       <span className="truncate">{field.name}</span>
@@ -852,7 +853,7 @@ export function TablesGrid({
                           </span>
                         </ToneTooltip>
                       )}
-                    </button>
+                    </ToneButton>
 
                     <ToneDropdownMenu
                       items={menuItems}
@@ -1021,12 +1022,13 @@ export function TablesGrid({
                         onCheckedChange={(checked) => onToggleSelectRow(record.id, checked)}
                         aria-label={td("tables.ext.selectRow", { num: record.auto_number })}
                       />
-                      <button
-                        type="button"
+                      <ToneButton
+                        variant="ghost"
+                        size="xs"
                         onClick={() => onOpenRecordDetail(record)}
                         title={td("tables.ext.openDetails")}
                         aria-label={`${td("tables.ext.openDetails")} #${record.auto_number}`}
-                        className="tone-focus tone-touch-target inline-flex cursor-pointer items-center gap-1 rounded-[var(--tone-radius-sm)] px-1 py-0.5 hover:bg-[var(--tone-bg-subtle)] hover:text-[var(--tone-ink)]"
+                        className="tone-touch-target h-auto gap-1 px-1 py-0.5 font-normal text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
                       >
                         {rowLevel !== "none" && (
                           <ToneStatusIcon
@@ -1038,7 +1040,7 @@ export function TablesGrid({
                           <Lock size={12} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
                         )}
                         <span>{record.auto_number}</span>
-                      </button>
+                      </ToneButton>
                     </div>
                   </ToneContextMenu>
                 </ToneTableCell>
@@ -1460,15 +1462,14 @@ export function TablesGrid({
           {records.length > 0 && (
             <ToneTableRow className="hover:bg-[var(--tone-bg-hover)]/70">
               <ToneTableCell colSpan={totalColSpan} className="p-0">
-                <button
-                  type="button"
-                  disabled={addingRow}
+                <ToneButton
+                  variant="ghost"
+                  size="sm"
+                  loading={addingRow}
                   onClick={() => void handleInlineQuickAddRow()}
-                  className="tone-focus sticky left-0 flex h-9 w-full cursor-pointer items-center gap-2 px-3 text-left text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)] disabled:cursor-wait"
+                  className="sticky left-0 h-9 w-full justify-start gap-2 rounded-none px-3 text-left text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
                 >
-                  {addingRow ? (
-                    <ToneSpinner size="xs" />
-                  ) : (
+                  {!addingRow && (
                     <Plus
                       className="h-3.5 w-3.5 shrink-0"
                       strokeWidth={TONE_ICON_STROKE}
@@ -1476,7 +1477,7 @@ export function TablesGrid({
                     />
                   )}
                   <span>{td("tables.ext.quickAddRow")}</span>
-                </button>
+                </ToneButton>
               </ToneTableCell>
             </ToneTableRow>
           )}
@@ -1575,11 +1576,12 @@ export function TablesGrid({
                       locale={toneLocale}
                       align="end"
                       trigger={
-                        <button
-                          type="button"
+                        <ToneButton
+                          variant="ghost"
+                          size="xs"
                           aria-label={`${field.name} ${td("tables.ext.summaryClickHint")}`}
                           className={toneCn(
-                            "tone-focus group/sum flex h-8 w-full cursor-pointer items-center gap-1.5 px-2.5 text-[length:var(--tone-text-xs)] hover:bg-[var(--tone-bg-hover)]",
+                            "group/sum h-8 w-full gap-1.5 rounded-none px-2.5 text-[length:var(--tone-text-xs)] font-normal",
                             numericCapable ? "justify-end text-right" : "justify-between text-left",
                           )}
                         >
@@ -1597,7 +1599,7 @@ export function TablesGrid({
                               {td("tables.ext.summaryClickHint")}
                             </span>
                           )}
-                        </button>
+                        </ToneButton>
                       }
                     />
                   </ToneTableCell>

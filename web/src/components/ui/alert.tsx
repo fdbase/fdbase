@@ -3,12 +3,12 @@
 
 import { AlertCircle, AlertTriangle, CheckCircle2, Cpu, Info, X } from "lucide-react";
 import * as React from "react";
-import { ToneButton } from "@/components/ui/button";
-import { TONE_ICON_STROKE } from "@/components/ui/icons";
-import { ToneCollapse } from "@/components/ui/presence";
 import { toneCn } from "@/lib/tone-cn";
-import type { ToneLocale } from "@/lib/tone-format";
+import { isToneZhLocale, type ToneLocale } from "@/lib/tone-format";
+import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { useToneLocale } from "@/lib/tone-runtime";
+import { ToneButton } from "@/components/ui/button";
+import { ToneCollapse } from "@/components/ui/presence";
 
 /** Semantic alert tone (`"destructive"` canonical; `"danger"` kept as backward-compatible alias). */
 export type ToneAlertTone =
@@ -116,7 +116,7 @@ export const ToneAlert = React.forwardRef<HTMLDivElement, ToneAlertProps>(functi
   },
   ref,
 ) {
-  const isZh = useToneLocale(localeProp) === "zh";
+  const isZh = isToneZhLocale(useToneLocale(localeProp));
   const isControlled = controlledOpen !== undefined;
   const [uncontrolledOpen, setUncontrolledOpen] = React.useState(defaultOpen);
   const isOpen = isControlled ? controlledOpen : uncontrolledOpen;
@@ -132,6 +132,8 @@ export const ToneAlert = React.forwardRef<HTMLDivElement, ToneAlertProps>(functi
     onDismiss?.();
   };
 
+  // Reserve `role="alert"` for destructive errors and `role="status"` for live updates;
+  // static informational notices default to `role="note"` so initial page load stays quiet.
   const resolvedRole =
     roleProp ?? (resolvedTone === "destructive" ? "alert" : live ? "status" : "note");
 

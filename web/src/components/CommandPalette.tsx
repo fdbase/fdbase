@@ -26,12 +26,17 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api, isAbortError } from "@/api";
+import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
+import { ToneEmptyState } from "@/components/ui/empty-state";
 import { TONE_ICON_STROKE, ToneIconSearch } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { ToneKbd } from "@/components/ui/kbd";
+import { ToneScrollArea } from "@/components/ui/scroll-area";
 import { ToneSpinner } from "@/components/ui/spinner";
+import { type ToneTabItem, ToneTabs } from "@/components/ui/tabs";
+import { ToneToggle } from "@/components/ui/toggle";
 import { apiGovOps } from "@/lib/api-gov-ops";
 import { useI18n } from "@/lib/i18n";
 import {
@@ -43,6 +48,7 @@ import {
 import { toneCn } from "@/lib/tone-cn";
 import { useModalStack, useToneBasePortal } from "@/lib/tone-portal";
 import { ToneGlassSurfaceProvider, isImeComposing } from "@/lib/tone-runtime";
+import { useToneVisualViewport } from "@/lib/tone-visual-viewport";
 import type { ResolvedResource, SpaceSummary } from "@/types";
 
 export interface CommandPaletteProps {
@@ -223,10 +229,11 @@ export function CommandPalette({
   onToggleLocale,
   onOpenShortcuts,
 }: CommandPaletteProps) {
-  const { locale, t } = useI18n();
+  const { locale, toneLocale, t } = useI18n();
   const isZh = locale === "zh-CN";
   const portal = useToneBasePortal();
   const { isTop, zIndex } = useModalStack(open, onClose, "modal");
+  useToneVisualViewport({ enabled: open });
 
   const [query, setQuery] = useState("");
   const [bucket, setBucket] = useState<FilterBucket>("all");
@@ -760,210 +767,303 @@ export function CommandPalette({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [cursorKey, entries, isTop, open, safeIndex]);
 
-  const filterChips: ReadonlyArray<{ id: FilterBucket; label: string }> = [
-    { id: "all", label: isZh ? "全部" : "All" },
-    { id: "meetings", label: isZh ? "会议" : "Meetings" },
-    { id: "tables", label: isZh ? "业务表" : "Tables" },
-    { id: "projects", label: isZh ? "项目" : "Projects" },
-    { id: "documents", label: isZh ? "资料" : "Docs" },
-    { id: "skills", label: isZh ? "技能/MCP" : "Skills" },
-    { id: "approvals", label: isZh ? "审批" : "Approvals" },
-    { id: "actions", label: isZh ? "快捷动作" : "Actions" },
-  ];
+  const filterTabs = useMemo<ReadonlyArray<ToneTabItem<FilterBucket>>>(
+    () => [
+      { value: "all", label: isZh ? "全部" : "All" },
+      { value: "meetings", label: isZh ? "会议" : "Meetings" },
+      { value: "tables", label: isZh ? "业务表" : "Tables" },
+      { value: "projects", label: isZh ? "项目" : "Projects" },
+      { value: "documents", label: isZh ? "资料" : "Docs" },
+      { value: "skills", label: isZh ? "技能/MCP" : "Skills" },
+      { value: "approvals", label: isZh ? "审批" : "Approvals" },
+      { value: "actions", label: isZh ? "快捷动作" : "Actions" },
+    ],
+    [isZh],
+  );
 
   const flatIndexMap = new Map<string, number>();
   entries.forEach((e, idx) => flatIndexMap.set(e.id, idx));
 
   return (
-    <BaseDialog.Root open={open} onOpenChange={(next) => !next && onClose()}>
-      <BaseDialog.Portal container={portal.container}>
-        <BaseDialog.Backdrop style={{ zIndex }} className="fixed inset-0 bg-[var(--tone-scrim)]" />
-        <BaseDialog.Popup
-          style={{ zIndex: zIndex + 1 }}
-          className="tone-focus fixed inset-x-0 top-[10vh] mx-auto w-[min(42rem,calc(100vw-1.5rem))] overflow-hidden rounded-[var(--tone-radius-xl)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] shadow-[var(--tone-shadow-lg)]"
-        >
-          <ToneGlassSurfaceProvider tier="floating">
-            {/* Search Input Header */}
-            <div className="flex items-center gap-2.5 border-b border-[var(--tone-border-subtle)] px-4 py-3">
-              <ToneIconSearch
-                size={16}
-                active={query.length > 0}
-                className="text-[var(--tone-ink-muted)]"
-              />
-              <ToneInput
-                ref={inputRef}
-                type="text"
-                surface="ghost"
-                wrapperClassName="min-w-0 flex-1"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder={
-                  isZh
-                    ? "搜索会议、业务表、项目、文档、技能、审批或粘贴 fdb://…"
-                    : "Search meetings, tables, projects, docs, skills, approvals or fdb://…"
-                }
-                aria-label={isZh ? "全局命令与搜索" : "Global command & search"}
-                className="h-auto px-0 py-0 text-[16px] sm:text-[length:var(--tone-text-sm)]"
-              />
-              {searching && <ToneSpinner size="sm" className="shrink-0" />}
-              {query.length > 0 && (
-                <ToneButton
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={isZh ? "清空" : "Clear"}
-                  className="h-6 w-6 shrink-0"
-                  onClick={() => {
-                    setQuery("");
-                    inputRef.current?.focus();
-                  }}
-                >
-                  <X className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-                </ToneButton>
-              )}
-              <ToneButton
-                variant="ghost"
-                size="xs"
-                onClick={onClose}
-                aria-label={isZh ? "关闭" : "Close"}
-              >
-                <ToneKbd>ESC</ToneKbd>
-              </ToneButton>
-            </div>
-
-            {/* Category Filter Pills + Space Scope Toggle */}
-            <div className="flex items-center justify-between gap-2 border-b border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)]/50 px-3 py-2">
-              <div className="flex items-center gap-1 overflow-x-auto">
-                {filterChips.map((chip) => (
-                  <ToneButton
-                    key={chip.id}
-                    variant={bucket === chip.id ? "secondary" : "ghost"}
-                    size="xs"
-                    className="shrink-0"
-                    onClick={() => setBucket(chip.id)}
-                  >
-                    {chip.label}
-                  </ToneButton>
-                ))}
-              </div>
-              {selectedSpaceSlug && (
-                <ToneButton
-                  variant={spaceScoped ? "secondary" : "ghost"}
-                  size="xs"
-                  className="shrink-0"
-                  onClick={() => setSpaceScoped((s) => !s)}
-                >
-                  {spaceScoped
-                    ? isZh
-                      ? `仅 ${selectedSpaceSlug}`
-                      : `Space: ${selectedSpaceSlug}`
-                    : isZh
-                      ? "全组织"
-                      : "All Org"}
-                </ToneButton>
-              )}
-            </div>
-
-            {/* Results List (Clean 2-line layout — zero 2~4 char snippet truncation!) */}
-            <div
-              role="listbox"
-              aria-label={isZh ? "搜索与命令结果" : "Search and command results"}
-              className="tone-scrollbar max-h-[min(24rem,calc(100dvh-14rem))] overflow-y-auto p-2"
+    <>
+      <span ref={portal.probeRef} style={{ display: "none" }} aria-hidden="true" />
+      <BaseDialog.Root
+        open={open}
+        modal={isTop}
+        disablePointerDismissal={!isTop}
+        onOpenChange={(next, details) => {
+          if (!next) {
+            if (!isTop && (details.reason === "escape-key" || details.reason === "outside-press")) {
+              details.cancel();
+              return;
+            }
+            onClose();
+          }
+        }}
+      >
+        <BaseDialog.Portal container={portal.container}>
+          <div
+            data-tone-portal-layer="true"
+            {...portal.attrs}
+            className={portal.className || undefined}
+            style={{
+              display: "contents",
+              ...(portal.inlineVars as React.CSSProperties),
+            }}
+          >
+            <BaseDialog.Backdrop
+              style={{ zIndex, backgroundColor: "var(--tone-scrim)" }}
+              className="tone-modal-scrim tone-scrim-motion fixed inset-0"
+            />
+            <BaseDialog.Viewport
+              style={{ zIndex, fontFamily: "var(--tone-font-sans)" }}
+              className="pointer-events-none fixed inset-0 flex items-start justify-center p-3 pt-[max(1rem,var(--tone-safe-top))] pb-[max(1rem,var(--tone-keyboard-inset))] sm:pt-[10vh]"
             >
-              {grouped.length === 0 ? (
-                <div className="py-10 text-center text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
-                  {searching
-                    ? isZh
-                      ? "正在全库并发检索…"
-                      : "Searching across workspace…"
-                    : isZh
-                      ? "未找到匹配内容"
-                      : "No matching items found"}
-                </div>
-              ) : (
-                grouped.map((g) => (
-                  <div key={g.group} className="mb-2 last:mb-0">
-                    <div className="px-2.5 py-1 text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink-muted)]">
-                      {g.group}
-                    </div>
-                    <div className="space-y-0.5">
-                      {g.items.map((item) => {
-                        const idx = flatIndexMap.get(item.id) ?? -1;
-                        const active = idx === safeIndex;
-                        const Icon = item.icon;
-                        return (
-                          <ToneButton
-                            key={item.id}
-                            ref={(el) => {
-                              if (idx >= 0) itemRefs.current[idx] = el;
-                            }}
-                            variant="ghost"
-                            role="option"
-                            aria-selected={active}
-                            onMouseEnter={() =>
-                              idx >= 0 && setActiveCursor({ key: cursorKey, index: idx })
-                            }
-                            onClick={() => item.onSelect()}
-                            className={toneCn(
-                              "h-auto w-full items-start justify-start gap-2.5 rounded-[var(--tone-radius-md)] px-2.5 py-2 text-left font-normal",
-                              active
-                                ? "bg-[var(--tone-bg-selected)] text-[var(--tone-ink)] hover:bg-[var(--tone-bg-selected)]"
-                                : "text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-hover)]",
-                            )}
-                          >
-                            <Icon
-                              aria-hidden="true"
-                              className="mt-0.5 h-4 w-4 shrink-0 text-[var(--tone-ink-muted)]"
-                              strokeWidth={TONE_ICON_STROKE}
-                              absoluteStrokeWidth
-                            />
-                            <div className="min-w-0 flex-1 space-y-0.5">
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="min-w-0 flex-1 truncate text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)]">
-                                  {renderMatchHighlight(item.label, trimmedQuery)}
-                                </span>
-                                <div className="flex shrink-0 items-center gap-1.5">
-                                  {item.spaceTag && (
-                                    <span className="max-w-[96px] truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                                      {item.spaceTag}
-                                    </span>
-                                  )}
-                                  {item.badge && <ToneBadge tone="neutral">{item.badge}</ToneBadge>}
-                                  {item.shortcut && <ToneKbd>{item.shortcut}</ToneKbd>}
-                                </div>
-                              </div>
-                              {item.subtitle && (
-                                <span className="block line-clamp-1 text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
-                                  {item.subtitle}
-                                </span>
-                              )}
-                            </div>
-                          </ToneButton>
-                        );
-                      })}
-                    </div>
+              <BaseDialog.Popup
+                aria-modal="true"
+                aria-label={isZh ? "全局命令与搜索" : "Global command & search"}
+                data-tone-glass-host=""
+                data-tone-glass-surface="true"
+                className="tone-glass-floating tone-dialog-motion tone-focus pointer-events-auto relative w-full max-w-[42rem] overflow-hidden rounded-[var(--tone-radius-xl)] border text-[var(--tone-ink)] outline-none"
+              >
+                <BaseDialog.Title className="sr-only">
+                  {isZh ? "全局命令与搜索" : "Global command & search"}
+                </BaseDialog.Title>
+                <ToneGlassSurfaceProvider tier="floating">
+                  {/* Search Input Header */}
+                  <div className="flex items-center gap-2.5 border-b border-[var(--tone-border-subtle)] px-4 py-3">
+                    <ToneIconSearch
+                      size={16}
+                      active={query.length > 0}
+                      className="text-[var(--tone-ink-muted)]"
+                    />
+                    <ToneInput
+                      ref={inputRef}
+                      type="text"
+                      surface="ghost"
+                      wrapperClassName="min-w-0 flex-1"
+                      value={query}
+                      onChange={(e) => setQuery(e.target.value)}
+                      placeholder={
+                        isZh
+                          ? "搜索会议、业务表、项目、文档、技能、审批或粘贴 fdb://…"
+                          : "Search meetings, tables, projects, docs, skills, approvals or fdb://…"
+                      }
+                      aria-label={isZh ? "全局命令与搜索" : "Global command & search"}
+                      className="h-auto px-0 py-0 text-[16px] sm:text-[length:var(--tone-text-sm)]"
+                    />
+                    {searching && (
+                      <ToneSpinner size="sm" locale={toneLocale} className="shrink-0" />
+                    )}
+                    {query.length > 0 && (
+                      <ToneButton
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label={isZh ? "清空" : "Clear"}
+                        className="h-6 w-6 shrink-0"
+                        onClick={() => {
+                          setQuery("");
+                          inputRef.current?.focus();
+                        }}
+                      >
+                        <X
+                          className="h-3.5 w-3.5"
+                          strokeWidth={TONE_ICON_STROKE}
+                          absoluteStrokeWidth
+                        />
+                      </ToneButton>
+                    )}
+                    <ToneButton
+                      variant="ghost"
+                      size="xs"
+                      onClick={onClose}
+                      aria-label={isZh ? "关闭" : "Close"}
+                    >
+                      <ToneKbd>ESC</ToneKbd>
+                    </ToneButton>
                   </div>
-                ))
-              )}
-            </div>
 
-            {/* Footer Keyboard Hints */}
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--tone-border-subtle)] px-4 py-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-              <div className="flex items-center gap-3">
-                <span className="inline-flex items-center gap-1">
-                  <ToneKbd>↑</ToneKbd>
-                  <ToneKbd>↓</ToneKbd>
-                  <span>{isZh ? "切换" : "Navigate"}</span>
-                </span>
-                <span className="inline-flex items-center gap-1">
-                  <ToneKbd>↵</ToneKbd>
-                  <span>{isZh ? "打开" : "Select"}</span>
-                </span>
-              </div>
-              <span>{isZh ? "支持粘贴 fdb:// 直达资源" : "Paste fdb:// URI to jump directly"}</span>
-            </div>
-          </ToneGlassSurfaceProvider>
-        </BaseDialog.Popup>
-      </BaseDialog.Portal>
-    </BaseDialog.Root>
+                  {/* Category Filter Tabs + Space Scope Toggle */}
+                  <div className="flex items-center justify-between gap-2 border-b border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)]/50 px-3 py-1.5">
+                    <div className="min-w-0 flex-1">
+                      <ToneTabs
+                        items={filterTabs}
+                        value={bucket}
+                        onChange={setBucket}
+                        size="sm"
+                        locale={toneLocale}
+                        ariaLabel={isZh ? "筛选类别" : "Filter category"}
+                      />
+                    </div>
+                    {selectedSpaceSlug && (
+                      <ToneToggle
+                        variant="soft"
+                        size="xs"
+                        pressed={spaceScoped}
+                        onPressedChange={setSpaceScoped}
+                        ariaLabel={isZh ? "切换当前空间或全组织检索" : "Toggle current space scope"}
+                        className="shrink-0"
+                      >
+                        {spaceScoped
+                          ? isZh
+                            ? `仅 ${selectedSpaceSlug}`
+                            : `Space: ${selectedSpaceSlug}`
+                          : isZh
+                            ? "全组织"
+                            : "All Org"}
+                      </ToneToggle>
+                    )}
+                  </div>
+
+                  {searchState.failed &&
+                    shouldRemoteSearch &&
+                    searchState.query === trimmedQuery && (
+                      <div className="px-3 pt-2">
+                        <ToneAlert
+                          tone="warning"
+                          variant="soft"
+                          title={isZh ? "远端全库搜索暂不可用" : "Federated search unavailable"}
+                          locale={toneLocale}
+                        >
+                          {isZh
+                            ? "当前仅显示本地快捷动作与导航项，可稍后重新输入检索。"
+                            : "Showing local actions and navigation only. Try searching again shortly."}
+                        </ToneAlert>
+                      </div>
+                    )}
+
+                  {/* Results List (Clean 2-line layout — zero 2~4 char snippet truncation!) */}
+                  <ToneScrollArea
+                    maxHeight="min(24rem, calc(100dvh - 14rem - var(--tone-keyboard-inset)))"
+                    viewportClassName="p-2"
+                  >
+                    <div
+                      role="listbox"
+                      aria-label={isZh ? "搜索与命令结果" : "Search and command results"}
+                    >
+                      {grouped.length === 0 ? (
+                        searching ? (
+                          <div className="flex items-center justify-center gap-2 py-10 text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
+                            <ToneSpinner size="sm" locale={toneLocale} />
+                            <span>
+                              {isZh ? "正在全库并发检索…" : "Searching across workspace…"}
+                            </span>
+                          </div>
+                        ) : (
+                          <ToneEmptyState
+                            compact
+                            illustration="search"
+                            title={isZh ? "未找到匹配内容" : "No matching items found"}
+                            action={
+                              query.trim() || bucket !== "all" ? (
+                                <ToneButton
+                                  variant="secondary"
+                                  size="sm"
+                                  onClick={() => {
+                                    setQuery("");
+                                    setBucket("all");
+                                    inputRef.current?.focus();
+                                  }}
+                                >
+                                  {isZh ? "重置筛选" : "Reset filters"}
+                                </ToneButton>
+                              ) : undefined
+                            }
+                          />
+                        )
+                      ) : (
+                        grouped.map((g) => (
+                          <div key={g.group} className="mb-2 last:mb-0">
+                            <div className="px-2.5 py-1 text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink-muted)]">
+                              {g.group}
+                            </div>
+                            <div className="space-y-0.5">
+                              {g.items.map((item) => {
+                                const idx = flatIndexMap.get(item.id) ?? -1;
+                                const active = idx === safeIndex;
+                                const Icon = item.icon;
+                                return (
+                                  <ToneButton
+                                    key={item.id}
+                                    ref={(el) => {
+                                      if (idx >= 0) itemRefs.current[idx] = el;
+                                    }}
+                                    variant="ghost"
+                                    role="option"
+                                    aria-selected={active}
+                                    onMouseEnter={() =>
+                                      idx >= 0 && setActiveCursor({ key: cursorKey, index: idx })
+                                    }
+                                    onClick={() => item.onSelect()}
+                                    className={toneCn(
+                                      "h-auto w-full items-start justify-start gap-2.5 rounded-[var(--tone-radius-md)] px-2.5 py-2 text-left font-normal",
+                                      active
+                                        ? "bg-[var(--tone-bg-selected)] text-[var(--tone-ink)] hover:bg-[var(--tone-bg-selected)]"
+                                        : "text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-hover)]",
+                                    )}
+                                  >
+                                    <Icon
+                                      aria-hidden="true"
+                                      className="mt-0.5 h-4 w-4 shrink-0 text-[var(--tone-ink-muted)]"
+                                      strokeWidth={TONE_ICON_STROKE}
+                                      absoluteStrokeWidth
+                                    />
+                                    <div className="min-w-0 flex-1 space-y-0.5">
+                                      <div className="flex items-center justify-between gap-2">
+                                        <span className="min-w-0 flex-1 truncate text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)]">
+                                          {renderMatchHighlight(item.label, trimmedQuery)}
+                                        </span>
+                                        <div className="flex shrink-0 items-center gap-1.5">
+                                          {item.spaceTag && (
+                                            <span className="max-w-[96px] truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                                              {item.spaceTag}
+                                            </span>
+                                          )}
+                                          {item.badge && (
+                                            <ToneBadge tone="neutral">{item.badge}</ToneBadge>
+                                          )}
+                                          {item.shortcut && <ToneKbd>{item.shortcut}</ToneKbd>}
+                                        </div>
+                                      </div>
+                                      {item.subtitle && (
+                                        <span className="block line-clamp-1 text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
+                                          {item.subtitle}
+                                        </span>
+                                      )}
+                                    </div>
+                                  </ToneButton>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </ToneScrollArea>
+
+                  {/* Footer Keyboard Hints */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--tone-border-subtle)] px-4 py-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                    <div className="flex items-center gap-3">
+                      <span className="inline-flex items-center gap-1">
+                        <ToneKbd>↑</ToneKbd>
+                        <ToneKbd>↓</ToneKbd>
+                        <span>{isZh ? "切换" : "Navigate"}</span>
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <ToneKbd>↵</ToneKbd>
+                        <span>{isZh ? "打开" : "Select"}</span>
+                      </span>
+                    </div>
+                    <span>
+                      {isZh ? "支持粘贴 fdb:// 直达资源" : "Paste fdb:// URI to jump directly"}
+                    </span>
+                  </div>
+                </ToneGlassSurfaceProvider>
+              </BaseDialog.Popup>
+            </BaseDialog.Viewport>
+          </div>
+        </BaseDialog.Portal>
+      </BaseDialog.Root>
+    </>
   );
 }

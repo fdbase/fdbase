@@ -4,7 +4,7 @@
 import { motion } from "motion/react";
 import * as React from "react";
 import { toneCn } from "@/lib/tone-cn";
-import type { ToneLocale } from "@/lib/tone-format";
+import { isToneZhLocale, type ToneLocale } from "@/lib/tone-format";
 import {
   resolveToneTransition,
   TONE_DURATIONS,
@@ -12,6 +12,7 @@ import {
   TONE_INSTANT_TRANSITION,
 } from "@/lib/tone-motion";
 import { useToneLocale, useToneMotionMode } from "@/lib/tone-runtime";
+import { ToneRollingNumber } from "@/components/ui/rolling-number";
 
 export type ToneProgressRingSize = "xs" | "sm" | "md" | "lg";
 
@@ -43,9 +44,9 @@ export interface ToneProgressRingProps extends React.HTMLAttributes<HTMLDivEleme
   tone?: ToneProgressRingTone;
   /** Optional custom stroke width in px (defaults to optical 1.5px–proportional preset). */
   strokeWidth?: number;
-  /** Show center percentage readout (best on `"md"` / `"lg"`). */
+  /** Show percentage readout (centered on `"md"` / `"lg"`, rendered inline beside `"xs"` / `"sm"` to prevent overflow). */
   showValue?: boolean;
-  /** Custom formatter for center readout when `showValue` is enabled. */
+  /** Custom formatter for readout when `showValue` is enabled. */
   formatValue?: (pct: number, value: number, max: number) => React.ReactNode;
   /** Accessible label for screen readers (also displayed as fallback aria-label). */
   label?: string;
@@ -100,7 +101,8 @@ const PROGRESS_RING_STROKE_MAP: Record<ResolvedRingTone, string> = {
 
 /**
  * Optical 1.5px-proportional circular progress indicator supporting determinate & indeterminate
- * modes, explicit `"completion"` / `"usage"` threshold semantics, three-state motion, and centered readout.
+ * modes, explicit `"completion"` / `"usage"` threshold semantics, overflow-safe readout placement
+ * on `xs`/`sm`, three-state motion, and centered readout on `md`/`lg`.
  */
 export const ToneProgressRing = React.forwardRef<HTMLDivElement, ToneProgressRingProps>(
   function ToneProgressRing(
@@ -123,7 +125,8 @@ export const ToneProgressRing = React.forwardRef<HTMLDivElement, ToneProgressRin
     },
     ref,
   ) {
-    const isZh = useToneLocale(localeProp) === "zh";
+    const locale = useToneLocale(localeProp);
+    const isZh = isToneZhLocale(locale);
     const motionMode = useToneMotionMode();
     const reduced = motionMode !== "normal";
     const ringTx = resolveToneTransition(
@@ -146,38 +149,22 @@ export const ToneProgressRing = React.forwardRef<HTMLDivElement, ToneProgressRin
 
     const resolvedTone = resolveProgressRingTone(tone, pct);
     const strokeColor = PROGRESS_RING_STROKE_MAP[resolvedTone] ?? PROGRESS_RING_STROKE_MAP.neutral;
-    const centerNode =
+    const isSmall = size === "xs" || size === "sm";
+    const valueNode =
       children !== undefined ? (
         children
       ) : showValue && !indeterminate ? (
         formatValue ? (
           formatValue(pct, clampedValue, safeMax)
         ) : (
-          <span aria-hidden="true">{roundedPct}%</span>
+          <ToneRollingNumber value={roundedPct} suffix="%" decimals={0} locale={locale} />
         )
       ) : null;
 
-    return (
-      <div
-        ref={ref}
-        role="progressbar"
-        data-tone={resolvedTone}
-        aria-label={label ?? (isZh ? "进度" : "Progress")}
-        aria-valuemin={0}
-        aria-valuemax={safeMax}
-        aria-valuenow={indeterminate ? undefined : clampedValue}
-        aria-valuetext={indeterminate ? (isZh ? "进行中" : "In progress") : `${roundedPct}%`}
-        style={{
-          width: px,
-          height: px,
-          fontFamily: "var(--tone-font-sans)",
-          ...style,
-        }}
-        className={toneCn(
-          "relative inline-flex shrink-0 items-center justify-center select-none",
-          className,
-        )}
-        {...rest}
+    const svgRing = (
+      <span
+        style={{ width: px, height: px }}
+        className="relative inline-flex shrink-0 items-center justify-center"
       >
         <svg
           width={px}
@@ -225,14 +212,51 @@ export const ToneProgressRing = React.forwardRef<HTMLDivElement, ToneProgressRin
             />
           )}
         </svg>
-        {centerNode !== null && (
+        {!isSmall && valueNode !== null && (
           <span
             className={toneCn(
               "tone-tabular pointer-events-none absolute inset-0 flex items-center justify-center leading-none font-semibold text-[var(--tone-ink)]",
               metric.labelClass,
             )}
           >
-            {centerNode}
+            {valueNode}
+          </span>
+        )}
+      </span>
+    );
+
+    return (
+      <div
+        ref={ref}
+        data-slot="progress-ring"
+        role="progressbar"
+        data-tone={resolvedTone}
+        data-size={size}
+        aria-label={label ?? (isZh ? "进度" : "Progress")}
+        aria-valuemin={0}
+        aria-valuemax={safeMax}
+        aria-valuenow={indeterminate ? undefined : clampedValue}
+        aria-valuetext={indeterminate ? (isZh ? "进行中" : "In progress") : `${roundedPct}%`}
+        style={{
+          fontFamily: "var(--tone-font-sans)",
+          ...style,
+        }}
+        className={toneCn(
+          "inline-flex shrink-0 items-center justify-center select-none",
+          isSmall && valueNode !== null && "gap-1.5",
+          className,
+        )}
+        {...rest}
+      >
+        {svgRing}
+        {isSmall && valueNode !== null && (
+          <span
+            className={toneCn(
+              "tone-tabular leading-none font-semibold text-[var(--tone-ink)]",
+              metric.labelClass,
+            )}
+          >
+            {valueNode}
           </span>
         )}
       </div>

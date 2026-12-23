@@ -17,6 +17,7 @@ import { useToneLocale, useToneMotionMode } from "@/lib/tone-runtime";
 
 export interface ToneToolbarProps {
   orientation?: "horizontal" | "vertical";
+  wrap?: boolean;
   disabled?: boolean;
   loopFocus?: boolean;
   ariaLabel?: string;
@@ -29,11 +30,12 @@ export interface ToneToolbarProps {
 
 /**
  * Keyboard-roving opaque paper action toolbar backed by `@base-ui/react/toolbar`,
- * pairing a clean card host with liquid active toggle pills (zero glass-on-glass).
+ * pairing a clean card host with crisp active toggle surfaces (zero glass-on-glass).
  */
 export const ToneToolbar = React.forwardRef<HTMLDivElement, ToneToolbarProps>(function ToneToolbar(
   {
     orientation = "horizontal",
+    wrap = false,
     disabled = false,
     loopFocus = true,
     ariaLabel,
@@ -46,7 +48,7 @@ export const ToneToolbar = React.forwardRef<HTMLDivElement, ToneToolbarProps>(fu
   ref,
 ) {
   const locale = useToneLocale(localeProp);
-  const isZh = locale === "zh";
+  const isZh = locale === "zh" || locale === "zh-tw";
   const resolvedAriaLabel = ariaLabelAttr ?? ariaLabel ?? (isZh ? "工具栏" : "Toolbar");
   const isVertical = orientation === "vertical";
 
@@ -59,8 +61,12 @@ export const ToneToolbar = React.forwardRef<HTMLDivElement, ToneToolbarProps>(fu
       aria-label={resolvedAriaLabel}
       style={{ fontFamily: "var(--tone-font-sans)", ...style }}
       className={toneCn(
-        "inline-flex items-center gap-0.5 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-card)] p-1 shadow-[var(--tone-shadow-xs)]",
-        isVertical ? "flex-col items-stretch" : "flex-row flex-wrap",
+        "inline-flex max-w-full items-center gap-0.5 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-card)] p-1 shadow-[var(--tone-shadow-xs)]",
+        isVertical
+          ? "flex-col items-stretch"
+          : wrap
+            ? "flex-row flex-wrap"
+            : "tone-no-scrollbar flex-row overflow-x-auto",
         disabled && "opacity-50",
         className,
       )}
@@ -79,9 +85,24 @@ export interface ToneToolbarButtonProps extends React.ButtonHTMLAttributes<HTMLB
 
 export const ToneToolbarButton = React.forwardRef<HTMLButtonElement, ToneToolbarButtonProps>(
   function ToneToolbarButton(
-    { active = false, size = "sm", disabled = false, className = "", children, ...rest },
+    {
+      active: activeProp,
+      size = "sm",
+      disabled = false,
+      className = "",
+      "aria-pressed": ariaPressedProp,
+      children,
+      ...rest
+    },
     ref,
   ) {
+    const active = Boolean(activeProp);
+    const resolvedAriaPressed =
+      ariaPressedProp !== undefined
+        ? ariaPressedProp
+        : activeProp !== undefined
+          ? active
+          : undefined;
     const motionMode = useToneMotionMode();
     const isNormal = motionMode === "normal";
     const [interacted, setInteracted] = React.useState(false);
@@ -95,18 +116,19 @@ export const ToneToolbarButton = React.forwardRef<HTMLButtonElement, ToneToolbar
 
     const sizeClass =
       size === "icon"
-        ? "h-[calc(var(--tone-control-h-md)-8px)] w-[calc(var(--tone-control-h-md)-8px)] p-0"
+        ? "h-[calc(var(--tone-control-h-md)-8px)] w-[calc(var(--tone-control-h-md)-8px)] p-0 [@media(hover:none),(pointer:coarse)]:min-h-[44px] [@media(hover:none),(pointer:coarse)]:min-w-[44px]"
         : size === "md"
-          ? "h-[calc(var(--tone-control-h-md)-8px)] px-3 text-[length:var(--tone-text-caption)]"
-          : "h-[calc(var(--tone-control-h-sm)-8px)] px-2.5 text-[length:var(--tone-text-sm)]";
+          ? "h-[calc(var(--tone-control-h-md)-8px)] px-3 text-[length:var(--tone-text-caption)] [@media(hover:none),(pointer:coarse)]:min-h-[44px]"
+          : "h-[calc(var(--tone-control-h-sm)-8px)] px-2.5 text-[length:var(--tone-text-sm)] [@media(hover:none),(pointer:coarse)]:min-h-[44px]";
 
     return (
       <BaseToolbar.Button
         ref={ref}
         disabled={disabled}
+        aria-pressed={resolvedAriaPressed}
         data-active={active ? "true" : undefined}
         className={toneCn(
-          "tone-pressable tone-focus relative inline-flex items-center justify-center gap-1.5 overflow-hidden rounded-[var(--tone-radius-sm)] bg-transparent font-medium whitespace-nowrap select-none",
+          "tone-pressable tone-focus tone-touch-target relative inline-flex shrink-0 items-center justify-center gap-1.5 rounded-[var(--tone-radius-sm)] bg-transparent font-medium whitespace-nowrap select-none",
           size === "icon" && "tone-press-icon",
           active
             ? "text-[var(--tone-ink)]"
@@ -145,7 +167,7 @@ export const ToneToolbarButton = React.forwardRef<HTMLButtonElement, ToneToolbar
                     : { opacity: 0, transition: { duration: 0 } }
               }
               transition={resolveToneTransition(TONE_SPRING_TACTILE, motionMode)}
-              className="tone-glass-pill-active pointer-events-none absolute inset-0 rounded-[var(--tone-radius-sm)]"
+              className="pointer-events-none absolute inset-0 rounded-[var(--tone-radius-sm)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] shadow-[var(--tone-shadow-xs)]"
             />
           )}
         </AnimatePresence>
@@ -220,7 +242,7 @@ export const ToneToolbarLink = React.forwardRef<
     <BaseToolbar.Link
       ref={ref}
       className={toneCn(
-        "tone-focus inline-flex h-[calc(var(--tone-control-h-sm)-8px)] items-center gap-1.5 rounded-[var(--tone-radius-sm)] px-2.5 text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink-secondary)] transition-colors duration-[var(--tone-dur-micro)] ease-[var(--tone-ease-out)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]",
+        "tone-focus tone-touch-target inline-flex h-[calc(var(--tone-control-h-sm)-8px)] shrink-0 items-center gap-1.5 rounded-[var(--tone-radius-sm)] px-2.5 text-[length:var(--tone-text-sm)] font-medium whitespace-nowrap text-[var(--tone-ink-secondary)] transition-colors duration-[var(--tone-dur-micro)] ease-[var(--tone-ease-out)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)] [@media(hover:none),(pointer:coarse)]:min-h-[44px]",
         className,
       )}
       {...rest}
