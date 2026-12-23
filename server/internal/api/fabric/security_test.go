@@ -3,6 +3,7 @@ package fabric
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -68,27 +69,28 @@ func TestInternalClusterEndpoints_FailClosedWhenSecretEmpty(t *testing.T) {
 }
 
 func TestInternalClusterEndpoints_TamperedBodyAndReplayRejected(t *testing.T) {
-	// Verify verifyInternalClusterPeer rejects body tampering and replay even when secret is configured.
+	// Verify body tampering and identical-body replay are rejected when secret is configured.
 	secret := "fabric-cluster-secret-01"
+	payload := `{"node_slug":"node-a","run_id":"run-1"}`
 	req := httptest.NewRequest(http.MethodPost, "http://10.0.0.1:8080"+ha.InternalNodeCancelPath,
-		strings.NewReader(`{"node_slug":"node-a","run_id":"run-1"}`))
+		strings.NewReader(payload))
 	ha.SignRequest(req, "peer-1", secret, time.Now().UTC())
 
 	// Tampered body must be rejected.
 	tampered := req.Clone(req.Context())
-	tampered.Body = http.NoBody
+	tampered.Body = io.NopCloser(strings.NewReader(`{"node_slug":"node-evil","run_id":"run-1"}`))
 	if _, ok := ha.VerifyRequest(tampered, secret, time.Now().UTC(), ha.DefaultSignatureMaxSkew); ok {
 		t.Fatalf("expected tampered internal node cancel body rejected")
 	}
 
-	// Valid request accepted once, then replay rejected.
+	// Valid request accepted once, then identical-body replay MUST be rejected by replay cache.
 	if nodeID, ok := ha.VerifyRequest(req, secret, time.Now().UTC(), ha.DefaultSignatureMaxSkew); !ok || nodeID != "peer-1" {
 		t.Fatalf("expected valid signed request accepted once, got (%q, %v)", nodeID, ok)
 	}
 	replay := req.Clone(req.Context())
-	replay.Body = http.NoBody
+	replay.Body = io.NopCloser(strings.NewReader(payload))
 	if _, ok := ha.VerifyRequest(replay, secret, time.Now().UTC(), ha.DefaultSignatureMaxSkew); ok {
-		t.Fatalf("expected replayed internal node cancel request rejected")
+		t.Fatalf("expected replayed internal node cancel request with identical body rejected")
 	}
 }
 

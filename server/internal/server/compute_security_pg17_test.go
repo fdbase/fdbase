@@ -391,6 +391,27 @@ func TestComputeNodesSecurityE2E_Issue13_PG17(t *testing.T) {
 		t.Fatalf("replayed internal cluster POST expected 401, got %d", replayResp.StatusCode)
 	}
 
+	// 3b. Valid signed HA internal node dispatch with >8 KiB prompt MUST NOT fail with 400 decode truncation.
+	largeDispatchPayload, _ := json.Marshal(conversations.RemoteDispatchRequest{
+		NodeSlug: "my-node",
+		RunID:    "run-large-prompt",
+		Engine:   "opencode",
+		Prompt:   strings.Repeat("x", 16*1024),
+	})
+	largeDispReq, _ := http.NewRequest(http.MethodPost, ts.URL+ha.InternalNodeDispatchPath, bytes.NewReader(largeDispatchPayload))
+	largeDispReq.Header.Set("Content-Type", "application/json")
+	ha.SignRequest(largeDispReq, "node-b", clusterSecret, time.Now().UTC())
+	largeDispResp, err := http.DefaultClient.Do(largeDispReq)
+	if err != nil {
+		t.Fatalf("large internal dispatch req: %v", err)
+	}
+	largeDispBody, _ := io.ReadAll(largeDispResp.Body)
+	_ = largeDispResp.Body.Close()
+	if largeDispResp.StatusCode != http.StatusOK {
+		t.Fatalf("signed internal node dispatch with 16 KiB prompt expected 200 SSE stream (not 400 truncation), got %d: %s",
+			largeDispResp.StatusCode, string(largeDispBody))
+	}
+
 	// 4. GET /api/v1/runtimes does NOT silently truncate ACL visibility at 50 nodes.
 	// Enroll 55 org nodes (with oldest heartbeat on the 55th so it would fall past LIMIT 50),
 	// connect the 55th node via WS, register capabilities, and verify GET /api/v1/runtimes includes it.

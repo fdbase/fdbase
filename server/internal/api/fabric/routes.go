@@ -516,7 +516,7 @@ func (h *Handler) handleInternalNodeDispatch(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	var req conversations.RemoteDispatchRequest
-	if err := json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&req); err != nil || strings.TrimSpace(req.NodeSlug) == "" {
+	if err := json.NewDecoder(io.LimitReader(r.Body, ha.MaxSignedBodyBytes)).Decode(&req); err != nil || strings.TrimSpace(req.NodeSlug) == "" {
 		http.Error(w, "invalid dispatch request", http.StatusBadRequest)
 		return
 	}

@@ -41,4 +41,22 @@ func TestClusterHMAC_BodyTamperingAndReplayRejected(t *testing.T) {
 	if _, ok := VerifyRequest(replay, secret, now.Add(6*time.Second), DefaultSignatureMaxSkew); ok {
 		t.Fatalf("VerifyRequest MUST reject replayed signed request within skew window")
 	}
+
+	// 5. Future-skew timestamp replay bypass test:
+	// A request signed with ts = now + maxSkew - 5s is valid at now AND still within skew
+	// at now + maxSkew + 1s (delta = 6s <= maxSkew). The replay cache MUST retain the nonce
+	// through ts + maxSkew so replay at now + maxSkew + 1s is still rejected.
+	futureTS := now.Add(DefaultSignatureMaxSkew - 5*time.Second)
+	futureBody := `{"conversation_id":"conv-future","reason":"stop"}`
+	futureReq := httptest.NewRequest(http.MethodPost, "http://10.0.0.11:8080"+InternalRunCancelPath, strings.NewReader(futureBody))
+	SignRequest(futureReq, "node-b", secret, futureTS)
+
+	if fromNode, ok := VerifyRequest(futureReq, secret, now, DefaultSignatureMaxSkew); !ok || fromNode != "node-b" {
+		t.Fatalf("VerifyRequest future-skew valid request failed: (%q, %v)", fromNode, ok)
+	}
+	futureReplay := futureReq.Clone(futureReq.Context())
+	futureReplay.Body = io.NopCloser(strings.NewReader(futureBody))
+	if _, ok := VerifyRequest(futureReplay, secret, now.Add(DefaultSignatureMaxSkew+time.Second), DefaultSignatureMaxSkew); ok {
+		t.Fatalf("VerifyRequest MUST reject replayed future-skew request at now + maxSkew + 1s")
+	}
 }

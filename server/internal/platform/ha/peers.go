@@ -389,7 +389,9 @@ func VerifyRequest(req *http.Request, secret string, now time.Time, maxSkew time
 	if maxSkew <= 0 {
 		maxSkew = DefaultSignatureMaxSkew
 	}
-	delta := now.UTC().Sub(time.Unix(tsUnix, 0).UTC())
+	nowUTC := now.UTC()
+	tsTime := time.Unix(tsUnix, 0).UTC()
+	delta := nowUTC.Sub(tsTime)
 	if delta < 0 {
 		delta = -delta
 	}
@@ -411,8 +413,14 @@ func VerifyRequest(req *http.Request, secret string, now time.Time, maxSkew time
 		return "", false
 	}
 
+	// Retain nonce until ts + maxSkew + 1s (at least maxSkew) so future-skewed timestamps
+	// cannot be replayed after now + maxSkew while still within |now' - ts| <= maxSkew.
+	replayTTL := tsTime.Add(maxSkew).Sub(nowUTC) + time.Second
+	if replayTTL < maxSkew {
+		replayTTL = maxSkew
+	}
 	replayKey := nodeID + "\x00" + tsRaw + "\x00" + nonce
-	if !defaultReplayCache.checkAndRecord(replayKey, now.UTC(), maxSkew) {
+	if !defaultReplayCache.checkAndRecord(replayKey, nowUTC, replayTTL) {
 		return "", false
 	}
 	return nodeID, true
