@@ -321,6 +321,93 @@ func TestHealthzReadyzAndBrandZeroFOUC(t *testing.T) {
 	}
 }
 
+func TestSPASecurityHeadersAndCSPNonce(t *testing.T) {
+	dir := t.TempDir()
+	webDist := filepath.Join(dir, "web-dist")
+	if err := os.MkdirAll(webDist, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	indexHTML := `<!doctype html><html><head><meta charset="utf-8"><!--FDBASE_BRAND--><script src="/theme-init.js"></script></head><body><div id="root"></div></body></html>`
+	if err := os.WriteFile(filepath.Join(webDist, "index.html"), []byte(indexHTML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	r, _ := server.NewTestRouter(server.TestDeps{
+		Config: config.Config{
+			Port:       "8080",
+			DataDir:    dir,
+			WebDistDir: webDist,
+			PiBin:      "pi",
+		},
+		Brand: brand.NewManager(dir),
+	})
+
+	fetchIndex := func() (*httptest.ResponseRecorder, string) {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 for GET /, got %d", rec.Code)
+		}
+		csp := rec.Header().Get("Content-Security-Policy")
+		if csp == "" {
+			t.Fatalf("expected non-empty Content-Security-Policy header on GET /")
+		}
+		if got := rec.Header().Get("X-Frame-Options"); got != "DENY" {
+			t.Fatalf("expected X-Frame-Options: DENY, got %q", got)
+		}
+		if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+			t.Fatalf("expected X-Content-Type-Options: nosniff, got %q", got)
+		}
+		if got := rec.Header().Get("Referrer-Policy"); got != "strict-origin-when-cross-origin" {
+			t.Fatalf("expected Referrer-Policy: strict-origin-when-cross-origin, got %q", got)
+		}
+		if !strings.Contains(csp, "frame-ancestors 'none'") {
+			t.Fatalf("expected frame-ancestors 'none' in CSP, got %q", csp)
+		}
+		if !strings.Contains(csp, "object-src 'none'") {
+			t.Fatalf("expected object-src 'none' in CSP, got %q", csp)
+		}
+		// Extract nonce from script-src 'self' 'nonce-...'
+		const prefix = "'nonce-"
+		idx := strings.Index(csp, prefix)
+		if idx < 0 {
+			t.Fatalf("expected per-request nonce in CSP, got %q", csp)
+		}
+		rest := csp[idx+len(prefix):]
+		end := strings.IndexByte(rest, '\'')
+		if end <= 0 {
+			t.Fatalf("malformed nonce in CSP: %q", csp)
+		}
+		nonce := rest[:end]
+
+		// script-src must NOT contain 'unsafe-inline'
+		for _, dirPart := range strings.Split(csp, ";") {
+			trimmed := strings.TrimSpace(dirPart)
+			if strings.HasPrefix(trimmed, "script-src ") && strings.Contains(trimmed, "'unsafe-inline'") {
+				t.Fatalf("script-src must not allow 'unsafe-inline': %q", trimmed)
+			}
+		}
+
+		body := rec.Body.String()
+		wantStyle := `<style id="fdbase-brand-vars" nonce="` + nonce + `">`
+		wantScript := `<script nonce="` + nonce + `">window.__FDBASE_BRAND__=`
+		if !strings.Contains(body, wantStyle) {
+			t.Fatalf("expected brand style tag with CSP nonce %q, body:\n%s", nonce, body)
+		}
+		if !strings.Contains(body, wantScript) {
+			t.Fatalf("expected brand script tag with CSP nonce %q, body:\n%s", nonce, body)
+		}
+		return rec, nonce
+	}
+
+	_, nonce1 := fetchIndex()
+	_, nonce2 := fetchIndex()
+	if nonce1 == nonce2 {
+		t.Fatalf("CSP nonce must be unique per request, got identical %q", nonce1)
+	}
+}
+
 type mockProxyBackend struct {
 	upstreamURL string
 	isLocal     bool

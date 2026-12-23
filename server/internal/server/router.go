@@ -2,7 +2,9 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -927,6 +929,37 @@ func mountSPA(r chi.Router, distDir string, brandMgr *brand.Manager) {
 		return raw, nil
 	}
 
+	generateCSPNonce := func() string {
+		var buf [16]byte
+		if _, err := rand.Read(buf[:]); err != nil {
+			return ""
+		}
+		return base64.RawStdEncoding.EncodeToString(buf[:])
+	}
+
+	setSPASecurityHeaders := func(w http.ResponseWriter, nonce string) {
+		h := w.Header()
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		if nonce != "" {
+			h.Set("Content-Security-Policy",
+				"default-src 'self'; "+
+					"script-src 'self' 'nonce-"+nonce+"'; "+
+					"style-src 'self' 'nonce-"+nonce+"'; "+
+					"style-src-attr 'unsafe-inline'; "+
+					"img-src 'self' data: blob:; "+
+					"font-src 'self' data:; "+
+					"connect-src 'self' ws: wss:; "+
+					"media-src 'self' blob:; "+
+					"frame-src 'self'; "+
+					"object-src 'none'; "+
+					"base-uri 'self'; "+
+					"form-action 'self'; "+
+					"frame-ancestors 'none'")
+		}
+	}
+
 	serveIndex := func(w http.ResponseWriter, req *http.Request) {
 		rawHTML, readErr := loadIndexHTML()
 		if readErr != nil {
@@ -937,12 +970,14 @@ func mountSPA(r chi.Router, distDir string, brandMgr *brand.Manager) {
 		if locale == "" {
 			locale = brand.LocaleFromAcceptLanguage(req.Header.Get("Accept-Language"))
 		}
+		nonce := generateCSPNonce()
 		var rendered []byte
 		if brandMgr != nil {
-			rendered = brandMgr.InjectHTML(rawHTML, locale)
+			rendered = brandMgr.InjectHTMLWithNonce(rawHTML, locale, nonce)
 		} else {
-			rendered = brand.InjectHTML(brand.DefaultConfig(), rawHTML, locale)
+			rendered = brand.InjectHTMLWithNonce(brand.DefaultConfig(), rawHTML, locale, nonce)
 		}
+		setSPASecurityHeaders(w, nonce)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-cache")
 		w.WriteHeader(http.StatusOK)
@@ -952,6 +987,7 @@ func mountSPA(r chi.Router, distDir string, brandMgr *brand.Manager) {
 	compressStatic := middleware.Compress(5)
 	fileServer := http.FileServer(http.Dir(absDist))
 	compressedFileServer := compressStatic(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		setSPASecurityHeaders(w, "")
 		if strings.HasPrefix(req.URL.Path, "/assets/") {
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		} else {

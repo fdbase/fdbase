@@ -203,3 +203,8 @@ func (m *Manager) Save(cfg Config) error {
 func (m *Manager) InjectHTML(indexHTML []byte, locale string) []byte {
 	return InjectHTML(m.Current(), indexHTML, locale)
 }
+
+// InjectHTMLWithNonce injects brand metadata with a per-request CSP nonce attribute on inline tags.
+func (m *Manager) InjectHTMLWithNonce(indexHTML []byte, locale string, cspNonce string) []byte {
+	return InjectHTMLWithNonce(m.Current(), indexHTML, locale, cspNonce)
+}

@@ -64,7 +64,9 @@ describe("ShellPluginRegistry & ui-manifest slot lifecycle", () => {
     assert.equal(minSnap.refineryEnabled, false);
     assert.equal(minSnap.ragChunksEnabled, false);
     assert.equal(minSnap.isNavEnabled("spaces"), true);
-    assert.equal(minSnap.isNavEnabled("hub"), true);
+    assert.equal(minSnap.isNavEnabled("hub"), false);
+    assert.equal(minSnap.isNavEnabled("approvals"), true);
+    assert.equal(minSnap.isNavEnabled("dashboard"), true);
     assert.equal(minSnap.isNavEnabled("settings"), true);
     assert.equal(minSnap.isNavEnabled("meetings"), false);
 
@@ -97,7 +99,7 @@ describe("ShellPluginRegistry & ui-manifest slot lifecycle", () => {
       extensionSlug?: string;
       alwaysEnabled?: boolean;
     }> = [
-      { id: "nav.hub", slot: "nav.workspace", navKey: "hub", alwaysEnabled: true },
+      { id: "nav.hub", slot: "nav.workspace", navKey: "hub", extensionSlug: "ext-conversations" },
       { id: "nav.spaces", slot: "nav.workspace", navKey: "spaces", extensionSlug: "ext-vfs" },
       {
         id: "nav.projects",
@@ -116,7 +118,7 @@ describe("ShellPluginRegistry & ui-manifest slot lifecycle", () => {
         id: "nav.approvals",
         slot: "nav.operations",
         navKey: "approvals",
-        extensionSlug: "mod-approvals",
+        alwaysEnabled: true,
       },
       {
         id: "nav.workflows",
@@ -130,6 +132,7 @@ describe("ShellPluginRegistry & ui-manifest slot lifecycle", () => {
         navKey: "dev_studio",
         extensionSlug: "mod-dev-studio",
       },
+      { id: "nav.dashboard", slot: "nav.operations", navKey: "dashboard", alwaysEnabled: true },
       { id: "nav.settings", slot: "nav.operations", navKey: "settings", alwaysEnabled: true },
     ];
     for (const e of entries) ctx.registerSlot(e);
@@ -144,11 +147,11 @@ describe("ShellPluginRegistry & ui-manifest slot lifecycle", () => {
     const minSnap = registry.getCapabilitiesSnapshot();
     assert.deepEqual(
       registry.getVisibleSlots("nav.workspace").map((s) => s.navKey),
-      ["hub"],
+      [],
     );
     assert.deepEqual(
       registry.getVisibleSlots("nav.operations").map((s) => s.navKey),
-      ["settings"],
+      ["approvals", "dashboard", "settings"],
     );
     assert.equal(minSnap.refineryEnabled, false);
     assert.equal(minSnap.ragChunksEnabled, false);
