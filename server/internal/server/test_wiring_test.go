@@ -132,6 +132,47 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 	}
 	auditSvc := coreops.NewAuditService(pool)
 
+	if pgStore, ok := d.Store.(*storage.PostgresStore); ok && pgStore != nil {
+		var hookScope *extruntime.Scope
+		if d.Container != nil {
+			hookScope = d.Container.RootScope().Fork("test:space-hooks", extsdk.ScopeLevelHost)
+		}
+		deferUnsub := func(unsub func()) {
+			if hookScope != nil && unsub != nil {
+				hookScope.Defer(func(context.Context) error {
+					unsub()
+					return nil
+				})
+			}
+		}
+		if d.KBVFS != nil {
+			deferUnsub(pgStore.RegisterSpaceFileLookup(d.KBVFS))
+			deferUnsub(pgStore.RegisterSpaceInUseGuard("kb", d.KBVFS.HasSpaceFiles))
+		}
+		if d.Conversations != nil {
+			deferUnsub(pgStore.RegisterSpaceInUseGuard("conversations", d.Conversations.HasSpaceConversations))
+		}
+		if d.Tables != nil {
+			deferUnsub(pgStore.RegisterSpaceInUseGuard("tables", d.Tables.HasSpaceTables))
+			deferUnsub(pgStore.RegisterSpaceDeleteHook("tables", d.Tables.OnSpaceDelete))
+		}
+		if d.Projects != nil {
+			deferUnsub(pgStore.RegisterSpaceInUseGuard("projects", d.Projects.HasSpaceProjects))
+		}
+		if d.Meetings != nil {
+			deferUnsub(pgStore.RegisterSpaceInUseGuard("meetings", d.Meetings.HasSpaceMeetings))
+		}
+		if d.Workflows != nil {
+			deferUnsub(pgStore.RegisterSpaceInUseGuard("workflows", d.Workflows.HasSpaceWorkflows))
+		}
+		if d.CloudAssets != nil {
+			deferUnsub(pgStore.RegisterSpaceInUseGuard("cloudassets", d.CloudAssets.HasSpaceAssetStores))
+		}
+		if d.GitKB != nil {
+			deferUnsub(pgStore.RegisterSpaceInUseGuard("gitkb", d.GitKB.HasSpaceRepositories))
+		}
+	}
+
 	revokeUserNodes := func(ctx context.Context, orgID, userID, reason string, closeCode int) {
 		userID = strings.TrimSpace(userID)
 		if userID == "" {
