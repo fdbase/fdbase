@@ -622,8 +622,9 @@ func TestV2EdgeCasesPrincipalToolSpecUISlotAndPatch(t *testing.T) {
 	}{
 		{"empty id", extsdk.UISlotContribution{Slot: extsdk.UISlotNavWorkspace}, "id is required"},
 		{"empty slot", extsdk.UISlotContribution{ID: "x"}, "target is required"},
-		{"bad uri_pattern", extsdk.UISlotContribution{ID: "x", Slot: "s", URIPattern: "http://bad"}, "uri_pattern"},
-		{"bad required_role", extsdk.UISlotContribution{ID: "x", Slot: "s", RequiredRole: "boss"}, "required_role"},
+		{"non-standard slot", extsdk.UISlotContribution{ID: "x", Slot: "space.sourceTree"}, "12 canonical"},
+		{"bad uri_pattern", extsdk.UISlotContribution{ID: "x", Slot: extsdk.UISlotSpacePreviewTab, URIPattern: "http://bad"}, "uri_pattern"},
+		{"bad required_role", extsdk.UISlotContribution{ID: "x", Slot: extsdk.UISlotSpacePreviewTab, RequiredRole: "boss"}, "required_role"},
 	}
 	for _, tc := range uiCases {
 		t.Run("uislot/"+tc.name, func(t *testing.T) {

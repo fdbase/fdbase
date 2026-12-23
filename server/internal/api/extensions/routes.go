@@ -157,17 +157,19 @@ type DevStudioCatalogSnapshot struct {
 	Items         []ExtensionCatalogItem
 }
 
-// Handler exposes Extension Registry, UI Manifest, Wire v2 WS Bus, Manifest Validation, and Unified Extension Catalog endpoints.
+// Handler exposes Extension Registry, UI Manifest, Wire v2 WS/HTTP-Stream Bus, Manifest Validation, and Unified Extension Catalog endpoints.
 type Handler struct {
-	Auth            *coreauth.Service
-	ExtRegistry     *registry.Registry
-	Container       *extruntime.Container
-	WireHub         *extwire.Hub
-	ListChannels    func(ctx context.Context, orgID string) ([]ChannelCatalogEntry, error)
-	ListDevStudio   func(ctx context.Context, orgID string) (DevStudioCatalogSnapshot, error)
-	Profile         string
-	HasPGVector     bool
-	RefineryEnabled bool
+	Auth                *coreauth.Service
+	ExtRegistry         *registry.Registry
+	Container           *extruntime.Container
+	WireHub             *extwire.Hub
+	ListChannels        func(ctx context.Context, orgID string) ([]ChannelCatalogEntry, error)
+	ListDevStudio       func(ctx context.Context, orgID string) (DevStudioCatalogSnapshot, error)
+	Profile             string
+	HasPGVector         bool
+	RefineryEnabled     bool
+	AllowedEntryOrigins []string
+	StrictSlots         bool
 }
 
 var _ httpx.RouteRegistrar = (*Handler)(nil)
@@ -175,6 +177,7 @@ var _ httpx.RouteRegistrar = (*Handler)(nil)
 func (h *Handler) RegisterRaw(r chi.Router, _ httpx.StreamingMounter) {
 	r.Get("/api/v1/extensions/ui-manifest", h.handleUIManifest)
 	r.Handle("/api/v1/ext/wire/ws", extwire.WSHandler(h.WireHub, h.authenticateWireWS, extwire.PeerOptions{}))
+	r.Handle("/api/v1/ext/wire/stream", extwire.HTTPStreamHandler(h.WireHub, h.authenticateWireWS, extwire.PeerOptions{}))
 }
 
 func (h *Handler) RegisterHuma(api huma.API) {
@@ -187,12 +190,14 @@ func (h *Handler) handleUIManifest(w http.ResponseWriter, r *http.Request) {
 	p, authed := httpx.AuthenticateOptional(r, h.Auth)
 	extPrincipal := httpx.ExtsdkPrincipalFromAuth(p, authed, h.Auth != nil)
 	manifest := httpx.BuildUIManifest(r.Context(), httpx.UIManifestOptions{
-		Profile:         h.Profile,
-		Container:       h.Container,
-		ExtRegistry:     h.ExtRegistry,
-		HasPGVector:     h.HasPGVector,
-		RefineryEnabled: h.RefineryEnabled,
-		Principal:       extPrincipal,
+		Profile:             h.Profile,
+		Container:           h.Container,
+		ExtRegistry:         h.ExtRegistry,
+		HasPGVector:         h.HasPGVector,
+		RefineryEnabled:     h.RefineryEnabled,
+		Principal:           extPrincipal,
+		AllowedEntryOrigins: httpx.ResolveAllowedEntryOrigins(h.AllowedEntryOrigins),
+		StrictSlots:         h.StrictSlots,
 	})
 
 	w.Header().Set("ETag", manifest.ETag)
@@ -304,6 +309,18 @@ func (h *Handler) registerRawOpenAPIOperations(api huma.API) {
 		Responses: map[string]*huma.Response{
 			"101": {Description: "Switching Protocols to Framed JSON-RPC 2.0 wire v2 WebSocket"},
 			"401": {Description: "Missing or invalid plugin token"},
+		},
+	})
+	api.OpenAPI().AddOperation(&huma.Operation{
+		OperationID: "connect-ext-wire-v2-stream",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/ext/wire/stream",
+		Summary:     "Unified ext/wire v2 Streamable HTTP (POST JSON-RPC + SSE GET + DELETE session) transport for out-of-process plugins",
+		Tags:        []string{"Extensions"},
+		Responses: map[string]*huma.Response{
+			"200": {Description: "JSON-RPC 2.0 response or Streamable HTTP session accepted"},
+			"401": {Description: "Missing or invalid plugin token"},
+			"403": {Description: "Token lacks ext:manage scope or slug binding"},
 		},
 	})
 }

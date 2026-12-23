@@ -7,10 +7,8 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"net/http"
-	"net/url"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -23,237 +21,32 @@ import (
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
 
-// standard12UISlotsList enumerates the exact 12 canonical UI Shell slots defined in
-// web/src/shell/plugin-registry.ts and docs/ARCHITECTURE.md §2.2.
-var standard12UISlotsList = [...]string{
-	"nav.workspace",
-	"nav.operations",
-	"view.route",
-	"space.rightPanel",
-	"space.previewTab",
-	"space.fileBadge",
-	"space.fileAction",
-	"resource.drawer",
-	"hub.toolRenderer",
-	"hub.contextProvider",
-	"command.provider",
-	"settings.opsSection",
-}
-
-// StandardUISlots returns a fresh copy of the 12 canonical UI Shell slot identifiers.
+// StandardUISlots returns a fresh copy of the 12 canonical UI Shell slot identifiers (SSOT: pkg/extsdk).
 func StandardUISlots() []string {
-	out := make([]string, len(standard12UISlotsList))
-	copy(out, standard12UISlotsList[:])
-	return out
+	return extsdk.StandardUISlots()
 }
 
-// IsStandardUISlot reports whether slot is one of the 12 canonical UI Shell slots.
+// IsStandardUISlot reports whether slot is one of the 12 canonical UI Shell slots (SSOT: pkg/extsdk).
 func IsStandardUISlot(slot string) bool {
-	switch slot {
-	case "nav.workspace",
-		"nav.operations",
-		"view.route",
-		"space.rightPanel",
-		"space.previewTab",
-		"space.fileBadge",
-		"space.fileAction",
-		"resource.drawer",
-		"hub.toolRenderer",
-		"hub.contextProvider",
-		"command.provider",
-		"settings.opsSection":
-		return true
-	default:
-		return false
-	}
+	return extsdk.IsStandardUISlot(slot)
 }
 
-// IsAllowedToneIRWidget reports whether widgetType is an allowed L1 Tone IR declarative block type.
+// IsAllowedToneIRWidget reports whether widgetType is one of the 14 canonical L1 Tone IR block types (SSOT: pkg/extsdk).
 func IsAllowedToneIRWidget(widgetType string) bool {
-	switch widgetType {
-	case "AppPage",
-		"TabsContainer",
-		"SplitMasterDetail",
-		"FilterBarBlock",
-		"MetricStrip",
-		"DataGridBlock",
-		"KanbanBlock",
-		"ChartBlock",
-		"FormBlock",
-		"ApprovalActionCard",
-		"ExportDocButton",
-		"RunAgentButton",
-		"DetailCard",
-		"CalloutBanner",
-		"MarkdownBlock":
-		return true
-	default:
-		return false
-	}
+	return extsdk.IsAllowedToneBlockType(widgetType)
 }
 
-const maxToneIRDepth = 16
-
-// ValidateToneIRDocument parses and validates a raw L1 Tone IR JSON document (either tree `root`
-// format `tone.blocks/v1` or flat `blocks` array format) against allowed widgets, immutable
-// `fld_*` bindings, and zero-XSS safety rules.
+// ValidateToneIRDocument parses and validates a raw L1 Tone IR JSON document against the canonical
+// pkg/extsdk Tone IR validator (14 blocks, 9 charts, fld_* bindings, depth/count limits, key+value XSS).
 func ValidateToneIRDocument(raw []byte) error {
-	var doc map[string]any
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return fmt.Errorf("invalid tone ir json: %w", err)
-	}
-	return ValidateToneIRProps(doc)
+	_, err := extsdk.ValidateToneIRDocument(raw)
+	return err
 }
 
 // ValidateToneIRProps validates an already-decoded L1 Tone IR map (`tone_ir`, `root`, or `blocks`).
 func ValidateToneIRProps(doc map[string]any) error {
-	if doc == nil {
-		return errors.New("tone ir document is nil")
-	}
-	if nested, ok := doc["tone_ir"]; ok {
-		sub, ok := nested.(map[string]any)
-		if !ok {
-			return errors.New("tone_ir must be a JSON object")
-		}
-		return ValidateToneIRProps(sub)
-	}
-	if err := checkToneIRNoXSS(doc, 0); err != nil {
-		return err
-	}
-	if rootRaw, hasRoot := doc["root"]; hasRoot {
-		if sv, ok := doc["schema_version"].(string); ok && sv != "" && sv != "tone.blocks/v1" {
-			return fmt.Errorf("unsupported tone ir schema_version %q", sv)
-		}
-		rootObj, ok := rootRaw.(map[string]any)
-		if !ok {
-			return errors.New("tone ir root must be an object")
-		}
-		return validateToneIRNode(rootObj, 0)
-	}
-	if blocksRaw, hasBlocks := doc["blocks"]; hasBlocks {
-		arr, ok := blocksRaw.([]any)
-		if !ok || len(arr) == 0 {
-			return errors.New("tone ir blocks must be a non-empty array")
-		}
-		for i, item := range arr {
-			obj, ok := item.(map[string]any)
-			if !ok {
-				return fmt.Errorf("tone ir blocks[%d] must be an object", i)
-			}
-			if err := validateToneIRNode(obj, 0); err != nil {
-				return fmt.Errorf("tone ir blocks[%d]: %w", i, err)
-			}
-		}
-		return nil
-	}
-	return errors.New("tone ir document must define 'root' or 'blocks'")
-}
-
-func validateToneIRNode(node map[string]any, depth int) error {
-	if depth > maxToneIRDepth {
-		return fmt.Errorf("tone ir nesting depth exceeds %d", maxToneIRDepth)
-	}
-	typ, _ := node["type"].(string)
-	if !IsAllowedToneIRWidget(typ) {
-		return fmt.Errorf("disallowed tone ir widget type %q", typ)
-	}
-	if binding, ok := node["binding"].(map[string]any); ok {
-		if err := validateToneIRBindings(binding); err != nil {
-			return err
-		}
-	}
-	if action, ok := node["action"].(map[string]any); ok {
-		if err := validateToneIRBindings(action); err != nil {
-			return err
-		}
-	}
-	if childrenRaw, hasChildren := node["children"]; hasChildren {
-		children, ok := childrenRaw.([]any)
-		if !ok {
-			return errors.New("tone ir children must be an array")
-		}
-		for _, ch := range children {
-			chObj, ok := ch.(map[string]any)
-			if !ok {
-				return errors.New("tone ir child must be an object")
-			}
-			if err := validateToneIRNode(chObj, depth+1); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func validateToneIRBindings(obj map[string]any) error {
-	for k, v := range obj {
-		switch {
-		case strings.HasSuffix(k, "field_key"):
-			if s, ok := v.(string); ok && s != "" && !strings.HasPrefix(s, "fld_") {
-				return fmt.Errorf("tone ir %s %q must use immutable fld_* key", k, s)
-			}
-		case k == "filter_fields" || k == "context_fields" || k == "field_keys":
-			if arr, ok := v.([]any); ok {
-				for _, item := range arr {
-					if s, ok := item.(string); ok && s != "" && !strings.HasPrefix(s, "fld_") {
-						return fmt.Errorf("tone ir %s entry %q must use immutable fld_* key", k, s)
-					}
-				}
-			}
-		case k == "columns" || k == "metrics" || k == "form_fields":
-			if arr, ok := v.([]any); ok {
-				for _, item := range arr {
-					if m, ok := item.(map[string]any); ok {
-						if fk, ok := m["field_key"].(string); ok && fk != "" && !strings.HasPrefix(fk, "fld_") {
-							return fmt.Errorf("tone ir %s field_key %q must use immutable fld_* key", k, fk)
-						}
-					}
-				}
-			}
-		}
-	}
-	return nil
-}
-
-func checkToneIRNoXSS(v any, depth int) error {
-	if depth > maxToneIRDepth+8 {
-		return errors.New("tone ir depth limit exceeded")
-	}
-	switch x := v.(type) {
-	case string:
-		if hasUnsafeHTMLOrScheme(x) {
-			return errors.New("tone ir contains disallowed script/XSS payload")
-		}
-	case map[string]any:
-		for _, mv := range x {
-			if err := checkToneIRNoXSS(mv, depth+1); err != nil {
-				return err
-			}
-		}
-	case []any:
-		for _, av := range x {
-			if err := checkToneIRNoXSS(av, depth+1); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func hasUnsafeHTMLOrScheme(s string) bool {
-	if len(s) < 7 {
-		return false
-	}
-	if strings.IndexByte(s, '<') < 0 && strings.IndexByte(s, ':') < 0 && strings.IndexByte(s, '=') < 0 {
-		return false
-	}
-	lower := strings.ToLower(s)
-	return strings.Contains(lower, "<script") ||
-		strings.Contains(lower, "<iframe") ||
-		strings.Contains(lower, "javascript:") ||
-		strings.Contains(lower, "vbscript:") ||
-		strings.Contains(lower, "onerror=") ||
-		strings.Contains(lower, "onload=")
+	_, err := extsdk.ValidateToneIRProps(doc)
+	return err
 }
 
 // UIManifestSlotContribution matches the thin UI Shell contract (web/src/api/shell.ts).
@@ -264,6 +57,8 @@ type UIManifestSlotContribution struct {
 	Title      string         `json:"title,omitempty"`
 	TitleZH    string         `json:"title_zh,omitempty"`
 	Icon       string         `json:"icon,omitempty"`
+	Path       string         `json:"path,omitempty"`
+	URIPattern string         `json:"uri_pattern,omitempty"`
 	NavKey     string         `json:"nav_key,omitempty"`
 	Order      int            `json:"order,omitempty"`
 	Capability string         `json:"capability,omitempty"`
@@ -282,12 +77,39 @@ type UIManifestExtension struct {
 
 // UIManifestPayload is returned by GET /api/v1/extensions/ui-manifest and embedded in /api/v1/shell/bootstrap.
 type UIManifestPayload struct {
-	Version      uint64                       `json:"version"`
-	Profile      string                       `json:"profile"`
-	ETag         string                       `json:"etag"`
-	Capabilities map[string]bool              `json:"capabilities"`
-	Extensions   []UIManifestExtension        `json:"extensions"`
-	Slots        []UIManifestSlotContribution `json:"slots"`
+	Version             uint64                       `json:"version"`
+	Profile             string                       `json:"profile"`
+	ETag                string                       `json:"etag"`
+	Capabilities        map[string]bool              `json:"capabilities"`
+	AllowedEntryOrigins []string                     `json:"allowed_entry_origins,omitempty"`
+	Extensions          []UIManifestExtension        `json:"extensions"`
+	Slots               []UIManifestSlotContribution `json:"slots"`
+}
+
+// ResolveAllowedEntryOrigins returns configured origins when provided, or parses comma-separated
+// HTTPS origins from FDBASE_ALLOWED_UI_ENTRY_ORIGINS when configured is empty.
+func ResolveAllowedEntryOrigins(configured []string) []string {
+	if len(configured) > 0 {
+		out := make([]string, 0, len(configured))
+		for _, raw := range configured {
+			if norm, ok := extsdk.NormalizeHTTPSOrigin(raw); ok {
+				out = append(out, norm)
+			}
+		}
+		return out
+	}
+	rawEnv := strings.TrimSpace(os.Getenv("FDBASE_ALLOWED_UI_ENTRY_ORIGINS"))
+	if rawEnv == "" {
+		return nil
+	}
+	parts := strings.Split(rawEnv, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if norm, ok := extsdk.NormalizeHTTPSOrigin(p); ok {
+			out = append(out, norm)
+		}
+	}
+	return out
 }
 
 // UIManifestOptions carries host runtime state for computing a dynamic, RBAC-filtered UIManifestPayload.
@@ -303,79 +125,9 @@ type UIManifestOptions struct {
 	StrictSlots bool
 }
 
-// ValidateUIEntryURL validates L2/L3 plugin iframe entry_url values against a strict allowlist:
-// same-origin relative paths under /apps/ or /api/v1/ext/, or explicitly allowlisted HTTPS origins.
-// Rejects javascript:, data:, blob:, vbscript:, file:, protocol-relative //, path traversal, and arbitrary origins.
-// Optimized for zero heap allocations on the common relative-path fast path.
+// ValidateUIEntryURL delegates to extsdk.ValidateUIEntryURL (SSOT with Web Shell & conformance).
 func ValidateUIEntryURL(raw string, allowedOrigins ...string) (string, bool) {
-	n := len(raw)
-	if n == 0 {
-		return "", false
-	}
-	// Reject leading/trailing ASCII whitespace without allocating.
-	if raw[0] <= 0x20 || raw[n-1] <= 0x20 {
-		return "", false
-	}
-	for i := 0; i < n; i++ {
-		c := raw[i]
-		if c <= 0x20 || c == 0x7f || c == '\\' {
-			return "", false
-		}
-		if c == '%' && i+2 < n {
-			b1 := raw[i+1] | 0x20
-			b2 := raw[i+2] | 0x20
-			if (raw[i+1] == '2' && b2 == 'e') || (raw[i+1] == '5' && b2 == 'c') || (raw[i+1] == '0' && raw[i+2] == '0') || (b1 == '2' && b2 == 'e') {
-				return "", false
-			}
-		}
-	}
-
-	if raw[0] == '/' {
-		if n >= 2 && raw[1] == '/' {
-			return "", false
-		}
-		pathPart := raw
-		if q := strings.IndexAny(raw, "?#"); q >= 0 {
-			pathPart = raw[:q]
-		}
-		if !strings.HasPrefix(pathPart, "/apps/") && !strings.HasPrefix(pathPart, "/api/v1/ext/") {
-			return "", false
-		}
-		// Reject "." or ".." path segments without allocating.
-		for i := 0; i < len(pathPart); {
-			slash := strings.IndexByte(pathPart[i:], '/')
-			var seg string
-			if slash < 0 {
-				seg = pathPart[i:]
-				i = len(pathPart)
-			} else {
-				seg = pathPart[i : i+slash]
-				i += slash + 1
-			}
-			if seg == ".." || seg == "." {
-				return "", false
-			}
-		}
-		return raw, true
-	}
-
-	if len(allowedOrigins) == 0 {
-		return "", false
-	}
-	parsed, err := url.Parse(raw)
-	if err != nil || !strings.EqualFold(parsed.Scheme, "https") || parsed.User != nil || parsed.Host == "" {
-		return "", false
-	}
-	for _, ao := range allowedOrigins {
-		au, aErr := url.Parse(strings.TrimSpace(ao))
-		if aErr != nil || !strings.EqualFold(au.Scheme, "https") || au.User != nil || au.Host == "" {
-			continue
-		}
-		if strings.EqualFold(au.Host, parsed.Host) {
-			return raw, true
-		}
-	}
-	return "", false
+	return extsdk.ValidateUIEntryURL(raw, allowedOrigins...)
 }
 
 var etagBufPool = sync.Pool{
@@ -386,13 +138,7 @@ var etagBufPool = sync.Pool{
 }
 
 func resolveManifestSlotName(slot string, strict bool) (string, bool) {
-	if IsStandardUISlot(slot) {
-		return slot, true
-	}
-	if !strict && slot == "sidebar.nav" {
-		return "nav.workspace", true
-	}
-	return "", false
+	return extsdk.ResolveUISlot(slot, strict)
 }
 
 func hasToneIRPayload(props map[string]any) bool {
@@ -545,15 +291,17 @@ func BuildUIManifest(ctx context.Context, opts UIManifestOptions) UIManifestPayl
 					title = titleZH
 				}
 				item := UIManifestSlotContribution{
-					ID:        c.ID,
-					Slot:      canonicalSlot,
-					Extension: c.PluginSlug,
-					Title:     title,
-					TitleZH:   titleZH,
-					Icon:      c.Icon,
-					Order:     c.Order,
-					EntryURL:  entryURL,
-					Meta:      c.Props,
+					ID:         c.ID,
+					Slot:       canonicalSlot,
+					Extension:  c.PluginSlug,
+					Title:      title,
+					TitleZH:    titleZH,
+					Icon:       c.Icon,
+					Path:       c.Path,
+					URIPattern: c.URIPattern,
+					Order:      c.Order,
+					EntryURL:   entryURL,
+					Meta:       c.Props,
 				}
 				if c.Props != nil {
 					if nk, ok := c.Props["nav_key"].(string); ok {
@@ -573,15 +321,20 @@ func BuildUIManifest(ctx context.Context, opts UIManifestOptions) UIManifestPayl
 		slots = make([]UIManifestSlotContribution, 0)
 	}
 
-	etag := computeUIManifestETag(version, profile, hasPGVector, refineryActive, ragActive, opts.Container != nil, extensions, slots)
+	normAllowedOrigins := ResolveAllowedEntryOrigins(opts.AllowedEntryOrigins)
+	if len(normAllowedOrigins) > 1 {
+		sort.Strings(normAllowedOrigins)
+	}
+	etag := computeUIManifestETag(version, profile, hasPGVector, refineryActive, ragActive, opts.Container != nil, normAllowedOrigins, extensions, slots)
 
 	return UIManifestPayload{
-		Version:      version,
-		Profile:      profile,
-		ETag:         etag,
-		Capabilities: caps,
-		Extensions:   extensions,
-		Slots:        slots,
+		Version:             version,
+		Profile:             profile,
+		ETag:                etag,
+		Capabilities:        caps,
+		AllowedEntryOrigins: normAllowedOrigins,
+		Extensions:          extensions,
+		Slots:               slots,
 	}
 }
 
@@ -589,6 +342,7 @@ func computeUIManifestETag(
 	version uint64,
 	profile string,
 	hasPGVector, refineryActive, ragActive, hasContainer bool,
+	allowedEntryOrigins []string,
 	extensions []UIManifestExtension,
 	slots []UIManifestSlotContribution,
 ) string {
@@ -620,6 +374,12 @@ func computeUIManifestETag(
 	}
 	buf.Write(flags[:])
 
+	binary.LittleEndian.PutUint64(numBuf[:], uint64(len(allowedEntryOrigins)))
+	buf.Write(numBuf[:])
+	for _, ao := range allowedEntryOrigins {
+		writeETagString(buf, ao)
+	}
+
 	binary.LittleEndian.PutUint64(numBuf[:], uint64(len(extensions)))
 	buf.Write(numBuf[:])
 	for i := range extensions {
@@ -648,6 +408,8 @@ func computeUIManifestETag(
 		writeETagString(buf, s.Title)
 		writeETagString(buf, s.TitleZH)
 		writeETagString(buf, s.Icon)
+		writeETagString(buf, s.Path)
+		writeETagString(buf, s.URIPattern)
 		writeETagString(buf, s.NavKey)
 		binary.LittleEndian.PutUint64(numBuf[:], uint64(s.Order))
 		buf.Write(numBuf[:])
