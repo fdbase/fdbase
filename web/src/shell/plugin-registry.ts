@@ -653,13 +653,17 @@ export class ShellPluginRegistry {
   }
 
   getSlugForNav(navKey: NavKey): string {
-    const entry = this.getSlots("view.route").find((e) => e.navKey === navKey);
+    const entry = this.getSlots("view.route").find(
+      (e) => e.navKey === navKey && Boolean(e.routeSlugs?.length),
+    );
     if (entry?.routeSlugs?.length) return entry.routeSlugs[0];
     return navKey === "dev_studio" ? "dev-studio" : navKey;
   }
 
   getHashFormatForNav(navKey: NavKey): "standard" | "spaces" | "tables" {
-    const entry = this.getSlots("view.route").find((e) => e.navKey === navKey);
+    const entry = this.getSlots("view.route").find(
+      (e) => e.navKey === navKey && Boolean(e.hashFormat),
+    );
     if (entry?.hashFormat) return entry.hashFormat;
     return navKey === "spaces" ? "spaces" : navKey === "tables" ? "tables" : "standard";
   }

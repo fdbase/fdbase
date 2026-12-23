@@ -626,6 +626,26 @@ describe("O(1) HubStreamingStore & frontend shell architecture guardrails", () =
       notifications = 0;
       registry.reset();
       assert.equal(notifications, 1, "reset must coalesce into 1 emit");
+
+      // Regression: lower-order remote view.route without routeSlugs/hashFormat must not shadow builtin metadata
+      registry.registerSlot({
+        id: "route.remote-override",
+        slot: "view.route",
+        pluginId: "manifest:remote",
+        navKey: "custom_tables",
+        order: 5,
+      });
+      registry.registerSlot({
+        id: "route.builtin-custom-tables",
+        slot: "view.route",
+        pluginId: "builtin:custom",
+        navKey: "custom_tables",
+        order: 50,
+        routeSlugs: ["custom-tables", "ct"],
+        hashFormat: "tables",
+      });
+      assert.equal(registry.getSlugForNav("custom_tables"), "custom-tables");
+      assert.equal(registry.getHashFormatForNav("custom_tables"), "tables");
     } finally {
       unsub();
     }
