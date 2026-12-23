@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
+	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
 	platformcrypto "github.com/realchendahuang/fdbase/server/internal/platform/crypto"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
@@ -56,6 +57,9 @@ func openCloudTestPG(t *testing.T) cloudPGFixture {
 	}
 	if err := storage.Migrate(ctx, pool); err != nil {
 		t.Fatalf("kernel storage.Migrate failed: %v", err)
+	}
+	if err := kb.Migrate(ctx, pool); err != nil {
+		t.Fatalf("kb.Migrate failed: %v", err)
 	}
 	if err := Migrate(ctx, pool); err != nil {
 		t.Fatalf("cloudassets.Migrate failed: %v", err)
@@ -243,8 +247,9 @@ func TestLocalOnlyBlocksPublicCloudAndVaultEncryption_PG17(t *testing.T) {
 	fx := openCloudTestPG(t)
 	ctx := context.Background()
 	svc := NewService(ServiceConfig{
-		Pool:  fx.pool,
-		Vault: fx.vault,
+		Pool:          fx.pool,
+		Vault:         fx.vault,
+		VFSFileWriter: kb.NewPGCloudFileWriter(fx.pool),
 	})
 
 	// Confirm module_schema_migrations recorded cloud-assets.
@@ -392,9 +397,10 @@ func TestSyncDeltaIdempotencyZeroSilentOverwriteAndConflictCenter_PG17(t *testin
 
 	adapter := NewMemoryProviderAdapter(ProviderGDrive)
 	svc := NewService(ServiceConfig{
-		Pool:     fx.pool,
-		Vault:    fx.vault,
-		EventBus: bus,
+		Pool:          fx.pool,
+		Vault:         fx.vault,
+		EventBus:      bus,
+		VFSFileWriter: kb.NewPGCloudFileWriter(fx.pool),
 		Adapters: map[string]ProviderAdapter{
 			ProviderGDrive: adapter,
 		},
@@ -577,7 +583,7 @@ func TestSyncDeltaIdempotencyZeroSilentOverwriteAndConflictCenter_PG17(t *testin
 	}
 
 	// Verify StorageExtension List/Stat through Module wrapper.
-	mod := NewModule(ServiceConfig{Pool: fx.pool, Vault: fx.vault})
+	mod := NewModule(ServiceConfig{Pool: fx.pool, Vault: fx.vault, VFSFileWriter: kb.NewPGCloudFileWriter(fx.pool)})
 	entries, err := mod.List(ctx, "contracts/")
 	if err != nil || len(entries) != 1 || entries[0].ExternalID != "gd-quote-1" {
 		t.Fatalf("Module.List expected 1 entry under contracts/, got %+v (err=%v)", entries, err)
@@ -609,8 +615,9 @@ func TestResolveConflictKeepLocalAndKeepBoth_PG17(t *testing.T) {
 	fx := openCloudTestPG(t)
 	ctx := context.Background()
 	svc := NewService(ServiceConfig{
-		Pool:  fx.pool,
-		Vault: fx.vault,
+		Pool:          fx.pool,
+		Vault:         fx.vault,
+		VFSFileWriter: kb.NewPGCloudFileWriter(fx.pool),
 	})
 
 	store, err := svc.BindStore(ctx, BindStoreInput{

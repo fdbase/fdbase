@@ -84,6 +84,9 @@ func setupBlueprintPGTestEnv(t *testing.T, setupToken string) (ts *httptest.Serv
 	if err := storage.Migrate(ctx, pool); err != nil {
 		t.Fatalf("storage.Migrate: %v", err)
 	}
+	if err := server.MigrateTestFoundationModules(ctx, pool); err != nil {
+		t.Fatalf("foundation migrate: %v", err)
+	}
 	if err := auth.EnsureOIDCSchema(ctx, pool); err != nil {
 		t.Fatalf("EnsureOIDCSchema: %v", err)
 	}

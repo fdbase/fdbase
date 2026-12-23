@@ -8,90 +8,27 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
-
-	"github.com/realchendahuang/fdbase/server/internal/platform/db"
 )
 
 // PlaceholderPersonalSpaceID is the fixed UUID of the seeded "personal" starter space
 // reconciled once bootstrap creates the owner's personal-<username> space.
 const PlaceholderPersonalSpaceID = "00000000-0000-0000-0000-000000000002"
 
-// TableRecordSearcher executes federated search over table records owned by core/tables.
-type TableRecordSearcher func(ctx context.Context, allowedSpaceIDs []string, query string, limit int, canSensitive bool) ([]TableRecordHit, error)
-
-// TableRecordSearcherFactory builds a TableRecordSearcher for a pgxpool.Pool.
-type TableRecordSearcherFactory func(pool *pgxpool.Pool) TableRecordSearcher
-
-// SpaceFileLookup lets the KB/VFS brick resolve space files without internal/storage
-// executing direct SQL against space_files.
-type SpaceFileLookup interface {
-	ResolveSpaceFilePathByID(ctx context.Context, spaceID, candidate string) (string, bool)
-	LookupSpaceFile(ctx context.Context, spaceID, resourceID string) (*SpaceFileMeta, bool)
-}
-
-// SpaceFileLookupFuncs adapts function callbacks into a SpaceFileLookup implementation.
-type SpaceFileLookupFuncs struct {
-	ResolvePathByID func(ctx context.Context, spaceID, candidate string) (string, bool)
-	LookupFile      func(ctx context.Context, spaceID, resourceID string) (*SpaceFileMeta, bool)
-}
-
-func (f SpaceFileLookupFuncs) ResolveSpaceFilePathByID(ctx context.Context, spaceID, candidate string) (string, bool) {
-	if f.ResolvePathByID == nil {
-		return "", false
-	}
-	return f.ResolvePathByID(ctx, spaceID, candidate)
-}
-
-func (f SpaceFileLookupFuncs) LookupSpaceFile(ctx context.Context, spaceID, resourceID string) (*SpaceFileMeta, bool) {
-	if f.LookupFile == nil {
-		return nil, false
-	}
-	return f.LookupFile(ctx, spaceID, resourceID)
-}
-
-// SpaceFileLookupFactory builds a SpaceFileLookup for a pgxpool.Pool.
-type SpaceFileLookupFactory func(pool *pgxpool.Pool) SpaceFileLookup
-
-// SpaceInUseGuard reports whether a Layer 3 brick still holds records referencing spaceID.
+// SpaceInUseGuard reports whether an optional Layer 3 brick still holds records referencing spaceID.
 // Returning (true, nil) or a non-nil error prevents placeholder personal space reconciliation
 // from deleting the space.
 type SpaceInUseGuard func(ctx context.Context, spaceID string) (inUse bool, err error)
 
-// SpaceInUseGuardFactory builds a SpaceInUseGuard for a pgxpool.Pool.
-type SpaceInUseGuardFactory func(pool *pgxpool.Pool) SpaceInUseGuard
-
-// SpaceDeleteHook runs before DeleteSpace removes the core spaces row so Layer 3 bricks
+// SpaceDeleteHook runs before DeleteSpace removes the core spaces row so optional Layer 3 bricks
 // can clean up space-scoped state or veto deletion by returning an error.
 type SpaceDeleteHook func(ctx context.Context, spaceID, orgID string) error
-
-// SpaceDeleteHookFactory builds a SpaceDeleteHook for a pgxpool.Pool.
-type SpaceDeleteHookFactory func(pool *pgxpool.Pool) SpaceDeleteHook
-
-type spaceFileLookupEntry struct {
-	id     uint64
-	lookup SpaceFileLookup
-}
-
-type spaceFileLookupFactoryEntry struct {
-	id      uint64
-	factory SpaceFileLookupFactory
-}
 
 type spaceInUseGuardEntry struct {
 	id   uint64
 	name string
 	fn   SpaceInUseGuard
-}
-
-type spaceInUseGuardFactoryEntry struct {
-	id      uint64
-	name    string
-	factory SpaceInUseGuardFactory
 }
 
 type spaceDeleteHookEntry struct {
@@ -100,175 +37,8 @@ type spaceDeleteHookEntry struct {
 	fn   SpaceDeleteHook
 }
 
-type spaceDeleteHookFactoryEntry struct {
-	id      uint64
-	name    string
-	factory SpaceDeleteHookFactory
-}
-
-var (
-	tableSearcherFactoryMu sync.RWMutex
-	tableSearcherFactory   TableRecordSearcherFactory
-
-	spaceHooksMu             sync.RWMutex
-	nextGlobalHookID         uint64
-	spaceFileLookupFactories []spaceFileLookupFactoryEntry
-	spaceInUseGuardFactories []spaceInUseGuardFactoryEntry
-	spaceDeleteHookFactories []spaceDeleteHookFactoryEntry
-)
-
-// RegisterTableRecordSearcherFactory allows core/tables to provide federated record search
-// without storage executing direct SQL against table_records / table_fields / tables.
-func RegisterTableRecordSearcherFactory(factory TableRecordSearcherFactory) {
-	tableSearcherFactoryMu.Lock()
-	tableSearcherFactory = factory
-	tableSearcherFactoryMu.Unlock()
-}
-
-// RegisterSpaceFileLookupFactory registers a package-level SpaceFileLookupFactory and returns
-// an idempotent unregister callback suitable for Cordis Scope.Defer LIFO disposal.
-// Most recently registered active factory takes precedence; unregistering restores prior entries.
-func RegisterSpaceFileLookupFactory(factory SpaceFileLookupFactory) func() {
-	if factory == nil {
-		return func() {}
-	}
-	spaceHooksMu.Lock()
-	nextGlobalHookID++
-	id := nextGlobalHookID
-	spaceFileLookupFactories = append(spaceFileLookupFactories, spaceFileLookupFactoryEntry{
-		id:      id,
-		factory: factory,
-	})
-	spaceHooksMu.Unlock()
-
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			spaceHooksMu.Lock()
-			for i, e := range spaceFileLookupFactories {
-				if e.id == id {
-					spaceFileLookupFactories = append(spaceFileLookupFactories[:i], spaceFileLookupFactories[i+1:]...)
-					break
-				}
-			}
-			spaceHooksMu.Unlock()
-		})
-	}
-}
-
-// RegisterSpaceInUseGuardFactory registers a package-level SpaceInUseGuardFactory and returns
-// an idempotent unregister callback suitable for Cordis Scope.Defer LIFO disposal.
-func RegisterSpaceInUseGuardFactory(name string, factory SpaceInUseGuardFactory) func() {
-	if factory == nil {
-		return func() {}
-	}
-	trimmed := strings.TrimSpace(name)
-	spaceHooksMu.Lock()
-	nextGlobalHookID++
-	id := nextGlobalHookID
-	spaceInUseGuardFactories = append(spaceInUseGuardFactories, spaceInUseGuardFactoryEntry{
-		id:      id,
-		name:    trimmed,
-		factory: factory,
-	})
-	spaceHooksMu.Unlock()
-
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			spaceHooksMu.Lock()
-			for i, e := range spaceInUseGuardFactories {
-				if e.id == id {
-					spaceInUseGuardFactories = append(spaceInUseGuardFactories[:i], spaceInUseGuardFactories[i+1:]...)
-					break
-				}
-			}
-			spaceHooksMu.Unlock()
-		})
-	}
-}
-
-// RegisterSpaceDeleteHookFactory registers a package-level SpaceDeleteHookFactory and returns
-// an idempotent unregister callback suitable for Cordis Scope.Defer LIFO disposal.
-func RegisterSpaceDeleteHookFactory(name string, factory SpaceDeleteHookFactory) func() {
-	if factory == nil {
-		return func() {}
-	}
-	trimmed := strings.TrimSpace(name)
-	spaceHooksMu.Lock()
-	nextGlobalHookID++
-	id := nextGlobalHookID
-	spaceDeleteHookFactories = append(spaceDeleteHookFactories, spaceDeleteHookFactoryEntry{
-		id:      id,
-		name:    trimmed,
-		factory: factory,
-	})
-	spaceHooksMu.Unlock()
-
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			spaceHooksMu.Lock()
-			for i, e := range spaceDeleteHookFactories {
-				if e.id == id {
-					spaceDeleteHookFactories = append(spaceDeleteHookFactories[:i], spaceDeleteHookFactories[i+1:]...)
-					break
-				}
-			}
-			spaceHooksMu.Unlock()
-		})
-	}
-}
-
-// SetExplicitHooksOnly controls whether PostgresStore ignores package-level hook factories
-// and consults ONLY hooks explicitly registered on this store instance (recommended for Cordis DI hosts).
-func (s *PostgresStore) SetExplicitHooksOnly(only bool) {
-	if s == nil {
-		return
-	}
-	s.extMu.Lock()
-	s.explicitHooksOnly = only
-	s.extMu.Unlock()
-}
-
-// RegisterSpaceFileLookup attaches a SpaceFileLookup hook to this PostgresStore and returns
-// an idempotent unregister callback suitable for Cordis Scope.Defer LIFO disposal.
-// Active registrations stack with LIFO precedence so unregistering restores any prior lookup cleanly.
-func (s *PostgresStore) RegisterSpaceFileLookup(lookup SpaceFileLookup) func() {
-	if s == nil || lookup == nil {
-		return func() {}
-	}
-	s.extMu.Lock()
-	s.nextHookID++
-	id := s.nextHookID
-	s.spaceFileLookups = append(s.spaceFileLookups, spaceFileLookupEntry{
-		id:     id,
-		lookup: lookup,
-	})
-	s.extMu.Unlock()
-
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			s.extMu.Lock()
-			for i, e := range s.spaceFileLookups {
-				if e.id == id {
-					s.spaceFileLookups = append(s.spaceFileLookups[:i], s.spaceFileLookups[i+1:]...)
-					break
-				}
-			}
-			s.extMu.Unlock()
-		})
-	}
-}
-
-// HasSpaceFileLookup reports whether a SpaceFileLookup hook is currently active on this store.
-func (s *PostgresStore) HasSpaceFileLookup() bool {
-	return s != nil && s.activeSpaceFileLookup() != nil
-}
-
-// RegisterSpaceInUseGuard attaches a SpaceInUseGuard callback to this PostgresStore and returns
-// an idempotent unregister callback suitable for Cordis Scope.Defer LIFO disposal.
+// RegisterSpaceInUseGuard attaches a SpaceInUseGuard callback to this PostgresStore instance
+// and returns an idempotent unregister callback suitable for Cordis Scope.Defer LIFO disposal.
 // Guards are evaluated in registration order (FIFO); the first guard returning inUse=true or an error
 // prevents placeholder personal space reconciliation.
 func (s *PostgresStore) RegisterSpaceInUseGuard(name string, guard SpaceInUseGuard) func() {
@@ -301,7 +71,7 @@ func (s *PostgresStore) RegisterSpaceInUseGuard(name string, guard SpaceInUseGua
 	}
 }
 
-// RegisteredSpaceInUseGuards returns the names of currently registered instance-level SpaceInUseGuards
+// RegisteredSpaceInUseGuards returns the names of currently registered SpaceInUseGuards
 // in registration order.
 func (s *PostgresStore) RegisteredSpaceInUseGuards() []string {
 	if s == nil {
@@ -316,8 +86,8 @@ func (s *PostgresStore) RegisteredSpaceInUseGuards() []string {
 	return out
 }
 
-// RegisterSpaceDeleteHook attaches a SpaceDeleteHook callback to this PostgresStore and returns
-// an idempotent unregister callback suitable for Cordis Scope.Defer LIFO disposal.
+// RegisterSpaceDeleteHook attaches a SpaceDeleteHook callback to this PostgresStore instance
+// and returns an idempotent unregister callback suitable for Cordis Scope.Defer LIFO disposal.
 // Hooks are invoked in registration order (FIFO) before DeleteSpace deletes the core spaces row;
 // the first non-nil error aborts deletion.
 func (s *PostgresStore) RegisterSpaceDeleteHook(name string, hook SpaceDeleteHook) func() {
@@ -350,7 +120,7 @@ func (s *PostgresStore) RegisterSpaceDeleteHook(name string, hook SpaceDeleteHoo
 	}
 }
 
-// RegisteredSpaceDeleteHooks returns the names of currently registered instance-level SpaceDeleteHooks
+// RegisteredSpaceDeleteHooks returns the names of currently registered SpaceDeleteHooks
 // in registration order.
 func (s *PostgresStore) RegisteredSpaceDeleteHooks() []string {
 	if s == nil {
@@ -365,73 +135,14 @@ func (s *PostgresStore) RegisteredSpaceDeleteHooks() []string {
 	return out
 }
 
-func (s *PostgresStore) activeSpaceFileLookup() SpaceFileLookup {
-	if s == nil {
-		return nil
-	}
-	s.extMu.RLock()
-	explicitOnly := s.explicitHooksOnly
-	var lookup SpaceFileLookup
-	if n := len(s.spaceFileLookups); n > 0 {
-		lookup = s.spaceFileLookups[n-1].lookup
-	}
-	s.extMu.RUnlock()
-	if lookup != nil || explicitOnly || s.pool == nil {
-		return lookup
-	}
-
-	spaceHooksMu.RLock()
-	var factory SpaceFileLookupFactory
-	if n := len(spaceFileLookupFactories); n > 0 {
-		factory = spaceFileLookupFactories[n-1].factory
-	}
-	spaceHooksMu.RUnlock()
-	if factory == nil {
-		return nil
-	}
-	return factory(s.pool)
-}
-
 func (s *PostgresStore) activeSpaceInUseGuards() []spaceInUseGuardEntry {
 	if s == nil {
 		return nil
 	}
 	s.extMu.RLock()
-	explicitOnly := s.explicitHooksOnly
 	out := make([]spaceInUseGuardEntry, len(s.spaceInUseGuards))
 	copy(out, s.spaceInUseGuards)
 	s.extMu.RUnlock()
-
-	if explicitOnly || s.pool == nil {
-		return out
-	}
-
-	seen := make(map[string]struct{}, len(out))
-	for _, e := range out {
-		if e.name != "" {
-			seen[e.name] = struct{}{}
-		}
-	}
-
-	spaceHooksMu.RLock()
-	factories := make([]spaceInUseGuardFactoryEntry, len(spaceInUseGuardFactories))
-	copy(factories, spaceInUseGuardFactories)
-	spaceHooksMu.RUnlock()
-
-	for _, f := range factories {
-		if f.factory == nil {
-			continue
-		}
-		if f.name != "" {
-			if _, exists := seen[f.name]; exists {
-				continue
-			}
-			seen[f.name] = struct{}{}
-		}
-		if guard := f.factory(s.pool); guard != nil {
-			out = append(out, spaceInUseGuardEntry{id: f.id, name: f.name, fn: guard})
-		}
-	}
 	return out
 }
 
@@ -440,41 +151,9 @@ func (s *PostgresStore) activeSpaceDeleteHooks() []spaceDeleteHookEntry {
 		return nil
 	}
 	s.extMu.RLock()
-	explicitOnly := s.explicitHooksOnly
 	out := make([]spaceDeleteHookEntry, len(s.spaceDeleteHooks))
 	copy(out, s.spaceDeleteHooks)
 	s.extMu.RUnlock()
-
-	if explicitOnly || s.pool == nil {
-		return out
-	}
-
-	seen := make(map[string]struct{}, len(out))
-	for _, e := range out {
-		if e.name != "" {
-			seen[e.name] = struct{}{}
-		}
-	}
-
-	spaceHooksMu.RLock()
-	factories := make([]spaceDeleteHookFactoryEntry, len(spaceDeleteHookFactories))
-	copy(factories, spaceDeleteHookFactories)
-	spaceHooksMu.RUnlock()
-
-	for _, f := range factories {
-		if f.factory == nil {
-			continue
-		}
-		if f.name != "" {
-			if _, exists := seen[f.name]; exists {
-				continue
-			}
-			seen[f.name] = struct{}{}
-		}
-		if hook := f.factory(s.pool); hook != nil {
-			out = append(out, spaceDeleteHookEntry{id: f.id, name: f.name, fn: hook})
-		}
-	}
 	return out
 }
 
@@ -499,43 +178,16 @@ type UpdateSpaceInput struct {
 	AllowCrossRef *bool
 }
 
-// SpaceFileMeta describes basic indexed metadata for a space_files row.
-type SpaceFileMeta struct {
-	ID             string
-	RelPath        string
-	MimeType       string
-	SizeBytes      int64
-	SHA256         string
-	RefineryStatus string
-}
-
-// TableRecordHit represents a federated search match against table_records.
-type TableRecordHit struct {
-	RecordID   string
-	TableID    string
-	SpaceID    string
-	TableName  string
-	TableSlug  string
-	AutoNumber int64
-	Data       map[string]any
-	UpdatedAt  time.Time
-}
-
-// ExtendedStore exposes space governance, file lookup, and cross-table search queries
-// without requiring higher layers (`internal/server`, `internal/compose`, `internal/api`)
-// to hold or query `*pgxpool.Pool` directly.
+// ExtendedStore exposes pure Layer 1 space governance CRUD without leaking any Layer 3
+// business concepts (files, table records, document chunks) into core storage.
 type ExtendedStore interface {
 	Store
 	GetSpaceDetail(ctx context.Context, spaceID string) (SpaceDetail, error)
 	UpdateSpace(ctx context.Context, spaceID string, in UpdateSpaceInput) (SpaceDetail, error)
 	DeleteSpace(ctx context.Context, spaceID, orgID string) error
 	GetSpaceModelPolicy(ctx context.Context, spaceID string) (string, error)
-	ResolveSpaceFilePathByID(ctx context.Context, spaceID, candidate string) (string, bool)
-	LookupSpaceFile(ctx context.Context, spaceID, resourceID string) (*SpaceFileMeta, bool)
 	ListAccessibleSpaces(ctx context.Context, orgID, userID string, deptID *string, isAdminOrOwner bool, minPermRank int) ([]Space, error)
 	ReconcilePlaceholderPersonalSpace(ctx context.Context, orgID string)
-	SearchTableRecords(ctx context.Context, allowedSpaceIDs []string, query string, limit int, canSensitive bool) ([]TableRecordHit, error)
-	LookupDocumentChunkByURI(ctx context.Context, spaceID, canonicalURI, baseURI string) (content string, anchorMeta map[string]any, ok bool)
 }
 
 var _ ExtendedStore = (*PostgresStore)(nil)
@@ -703,32 +355,6 @@ func (s *PostgresStore) GetSpaceModelPolicy(ctx context.Context, spaceID string)
 	return strings.TrimSpace(policy), nil
 }
 
-func (s *PostgresStore) ResolveSpaceFilePathByID(ctx context.Context, spaceID, candidate string) (string, bool) {
-	if s == nil {
-		return "", false
-	}
-	trimmed := strings.TrimSpace(candidate)
-	if _, err := uuid.Parse(trimmed); err != nil {
-		return "", false
-	}
-	lookup := s.activeSpaceFileLookup()
-	if lookup == nil {
-		return "", false
-	}
-	return lookup.ResolveSpaceFilePathByID(ctx, spaceID, trimmed)
-}
-
-func (s *PostgresStore) LookupSpaceFile(ctx context.Context, spaceID, resourceID string) (*SpaceFileMeta, bool) {
-	if s == nil {
-		return nil, false
-	}
-	lookup := s.activeSpaceFileLookup()
-	if lookup == nil {
-		return nil, false
-	}
-	return lookup.LookupSpaceFile(ctx, spaceID, resourceID)
-}
-
 func (s *PostgresStore) ListAccessibleSpaces(
 	ctx context.Context,
 	orgID, userID string,
@@ -884,85 +510,4 @@ func (s *PostgresStore) ReconcilePlaceholderPersonalSpace(ctx context.Context, o
 		slog.Warn("failed to reconcile empty placeholder personal space after bootstrap",
 			"org_id", orgID, "error", err)
 	}
-}
-
-// BuildTableRecordFTSPrefixQuery builds a safe PostgreSQL 'simple' prefix tsquery
-// (e.g., "sku:* & 001:*") for GIN-indexed table_records JSONB value search.
-// Returns "" when the query has no indexable tokens.
-func BuildTableRecordFTSPrefixQuery(raw string) string {
-	var tokens []string
-	var cur strings.Builder
-	flush := func() {
-		if cur.Len() == 0 {
-			return
-		}
-		tok := cur.String()
-		cur.Reset()
-		if len(tok) > 64 {
-			tok = tok[:64]
-		}
-		tokens = append(tokens, tok+":*")
-	}
-	for _, r := range strings.ToLower(strings.TrimSpace(raw)) {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			cur.WriteRune(r)
-		} else {
-			flush()
-		}
-		if len(tokens) >= 8 {
-			break
-		}
-	}
-	flush()
-	return strings.Join(tokens, " & ")
-}
-
-func (s *PostgresStore) SearchTableRecords(
-	ctx context.Context,
-	allowedSpaceIDs []string,
-	query string,
-	limit int,
-	canSensitive bool,
-) ([]TableRecordHit, error) {
-	if s == nil {
-		return nil, nil
-	}
-	s.extMu.RLock()
-	searcher := s.tableRecordSearcher
-	s.extMu.RUnlock()
-	if searcher == nil && s.pool != nil {
-		tableSearcherFactoryMu.RLock()
-		factory := tableSearcherFactory
-		tableSearcherFactoryMu.RUnlock()
-		if factory != nil {
-			searcher = factory(s.pool)
-		}
-	}
-	if searcher == nil {
-		return nil, nil
-	}
-	return searcher(ctx, allowedSpaceIDs, query, limit, canSensitive)
-}
-
-// LookupDocumentChunkByURI delegates chunk URI lookup to the active ChunkIndexStore (when enabled),
-// returning false cleanly when the RAG plugin is absent or disabled.
-func (s *PostgresStore) LookupDocumentChunkByURI(ctx context.Context, spaceID, canonicalURI, baseURI string) (string, map[string]any, bool) {
-	if s == nil {
-		return "", nil, false
-	}
-	s.extMu.RLock()
-	ci := s.chunkIndex
-	set := s.chunkIndexSet
-	s.extMu.RUnlock()
-	if !set {
-		ci = db.OpenChunkIndex(s.pool)
-	}
-	if ci == nil {
-		return "", nil, false
-	}
-	rec, ok := ci.LookupFirstByURIs(ctx, spaceID, []string{canonicalURI, baseURI})
-	if !ok {
-		return "", nil, false
-	}
-	return rec.Content, rec.AnchorMeta, true
 }

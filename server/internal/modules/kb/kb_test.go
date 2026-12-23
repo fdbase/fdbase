@@ -22,10 +22,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/xuri/excelize/v2"
 
+	"github.com/realchendahuang/fdbase/server/internal/modules/ragpgvector"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/internal/platform/memory"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
-	_ "github.com/realchendahuang/fdbase/server/internal/modules/ragpgvector"
 )
 
 var testHNSWDropMu sync.Mutex
@@ -430,14 +430,17 @@ func TestVFSSoftDeleteSamePathReuploadAndRestore(t *testing.T) {
 		t.Fatalf("NewVFSService: %v", err)
 	}
 	defer vfs.Close()
+	chunkIdx := ragpgvector.NewStore(pool, nil)
+	vfs.SetChunkIndex(chunkIdx)
 
 	refinery, err := NewRefineryService(RefineryConfig{DataDir: dataDir, Pool: pool, VFS: vfs})
 	if err != nil {
 		t.Fatalf("NewRefineryService: %v", err)
 	}
 	defer refinery.Close()
+	refinery.SetChunkIndex(chunkIdx)
 
-	searchSvc := NewSearchService(pool)
+	searchSvc := NewSearchServiceWithIndex(pool, chunkIdx)
 
 	// 1. Write v1 and refine into document_chunks.
 	f1, err := vfs.WriteFile(ctx, slug, "quotes/alpha.md", []byte("# Quote V1\nUniqueSoftDeleteTokenAlpha"), "text/markdown", userID)
@@ -650,6 +653,7 @@ func TestRefinerySHA256CacheDedupAndXLSXAnchors(t *testing.T) {
 		t.Fatalf("NewRefineryService: %v", err)
 	}
 	defer refinery.Close()
+	refinery.SetChunkIndex(ragpgvector.NewStore(pool, nil))
 
 	// 1. First PDF refinement -> cache miss, invokes ExternalParser once.
 	fakePDF := []byte("%PDF-1.7 fake binary content for dedup test 0x00\x00")
@@ -801,6 +805,8 @@ func TestSearchPermissionFirstBilingualFTSAndHybridRRF(t *testing.T) {
 		t.Fatalf("NewRefineryService: %v", err)
 	}
 	defer refinery.Close()
+	chunkIdx := ragpgvector.NewStore(pool, nil)
+	refinery.SetChunkIndex(chunkIdx)
 
 	// Seed Space A (Trade) with bilingual CJK + English + code identifier doc.
 	docA := "# 外贸全链路报价单\n\n产品：太阳能庭院灯 SolarLamp，FOB Ningbo 报价，毛利率计算函数 getUserMargin，单据编号 invoice_total_usd。\n"
@@ -850,7 +856,7 @@ func TestSearchPermissionFirstBilingualFTSAndHybridRRF(t *testing.T) {
 		t.Fatalf("IndexPolymorphicChunks git-kb: %v", err)
 	}
 
-	searchSvc := NewSearchService(pool)
+	searchSvc := NewSearchServiceWithIndex(pool, chunkIdx)
 
 	// Verify partial HNSW index DDL creation succeeds on PG17 + pgvector.
 	idxName := "idx_test_hnsw_" + strings.ReplaceAll(uuid.NewString()[:8], "-", "")
@@ -996,7 +1002,7 @@ func TestEnsureHNSWIndex_ConcurrentNoDeadlock(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			// Distinct SearchService instances mirror async refinery goroutines.
-			svc := NewSearchService(pool)
+			svc := NewSearchServiceWithIndex(pool, ragpgvector.NewStore(pool, nil))
 			if err := svc.EnsureHNSWIndex(ctx, names[i], fmt.Sprintf("conc-model-%d", i), 4, nil); err != nil {
 				errs <- fmt.Errorf("worker %d (%s): %w", i, names[i], err)
 			}

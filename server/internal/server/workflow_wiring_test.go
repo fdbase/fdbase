@@ -20,6 +20,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/modules/workflows"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	platformmem "github.com/realchendahuang/fdbase/server/internal/platform/memory"
+	"github.com/realchendahuang/fdbase/server/internal/server"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 )
 
@@ -74,6 +75,9 @@ func setupIsolatedWorkflowPG(t *testing.T) (*pgxpool.Pool, string, string, strin
 
 	if err := storage.Migrate(ctx, pool); err != nil {
 		t.Fatalf("storage.Migrate failed: %v", err)
+	}
+	if err := server.MigrateTestFoundationModules(ctx, pool); err != nil {
+		t.Fatalf("foundation migrate: %v", err)
 	}
 	if err := workflows.Migrate(ctx, pool); err != nil {
 		t.Fatalf("workflows.Migrate failed: %v", err)

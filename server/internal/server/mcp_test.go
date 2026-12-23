@@ -134,6 +134,9 @@ func TestMCP_SensitiveStripAndPendingApproval_PG17(t *testing.T) {
 	if err := storage.Migrate(ctx, pool); err != nil {
 		t.Fatalf("migrate schema: %v", err)
 	}
+	if err := server.MigrateTestFoundationModules(ctx, pool); err != nil {
+		t.Fatalf("foundation migrate: %v", err)
+	}
 
 	store := storage.NewPostgresStore(pool)
 	dir := t.TempDir()

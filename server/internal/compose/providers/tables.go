@@ -71,20 +71,16 @@ func (p *TablesSearchProvider) Search(ctx context.Context, _ extsdk.Principal, q
 	return &extsdk.SearchResponse{Hits: hits}, nil
 }
 
-// TableRecordsSearchProvider adapts storage.ExtendedStore.SearchTableRecords into a Cordis SearchProvider.
+// TableRecordsSearchProvider adapts modules/tables.Store.SearchRecords into a Cordis SearchProvider.
 type TableRecordsSearchProvider struct {
-	Store storage.Store
-	Auth  *auth.Service
+	Tables *tables.Store
+	Auth   *auth.Service
 }
 
 func (p *TableRecordsSearchProvider) SearchProviderName() string { return "records" }
 
 func (p *TableRecordsSearchProvider) Search(ctx context.Context, _ extsdk.Principal, q extsdk.SearchQuery) (*extsdk.SearchResponse, error) {
-	if p == nil || p.Store == nil || strings.TrimSpace(q.Query) == "" {
-		return &extsdk.SearchResponse{}, nil
-	}
-	ext, ok := p.Store.(storage.ExtendedStore)
-	if !ok {
+	if p == nil || p.Tables == nil || strings.TrimSpace(q.Query) == "" {
 		return &extsdk.SearchResponse{}, nil
 	}
 	sc, ok := SearchScopeFromContext(ctx)
@@ -99,7 +95,7 @@ func (p *TableRecordsSearchProvider) Search(ctx context.Context, _ extsdk.Princi
 		limit = 12
 	}
 	canSensitive := CanViewSensitive(ctx, p.Auth)
-	rawHits, err := ext.SearchTableRecords(ctx, sc.AllowedSpaceIDs, q.Query, limit, canSensitive)
+	rawHits, err := p.Tables.SearchRecords(ctx, sc.AllowedSpaceIDs, q.Query, limit, canSensitive)
 	if err != nil {
 		return &extsdk.SearchResponse{}, err
 	}

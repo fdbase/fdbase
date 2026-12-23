@@ -12,7 +12,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -77,26 +79,68 @@ func RedactSensitiveText(s string) string {
 	return out
 }
 
+// SupportBundleSectionProvider supplies an optional diagnostic JSON payload for a named
+// ZIP entry (e.g. "channels_sanitized.json" registered by mod-channels via Cordis Scope)
+// without Layer 1 core/ops querying Layer 3 tables.
+type SupportBundleSectionProvider func(ctx context.Context, orgID string) (any, error)
+
 // SupportBundleConfig configures data sources for GenerateSupportBundle.
 type SupportBundleConfig struct {
-	Pool         *pgxpool.Pool
-	Admission    *memory.Admission
-	DataDir      string
-	Version      string
-	StartedAt    time.Time
-	OrgID        string
-	AuditLimit   int
-	ExtraSecrets []string
+	Pool             *pgxpool.Pool
+	Admission        *memory.Admission
+	DataDir          string
+	Version          string
+	StartedAt        time.Time
+	OrgID            string
+	AuditLimit       int
+	ExtraSecrets     []string
+	SectionProviders map[string]SupportBundleSectionProvider
 }
 
 // SupportBundleService generates sanitized Day-2 diagnostic ZIP archives.
 type SupportBundleService struct {
-	cfg SupportBundleConfig
+	cfg         SupportBundleConfig
+	providersMu sync.RWMutex
+	providers   map[string]SupportBundleSectionProvider
 }
 
 // NewSupportBundleService initializes a SupportBundleService with default config.
 func NewSupportBundleService(cfg SupportBundleConfig) *SupportBundleService {
-	return &SupportBundleService{cfg: cfg}
+	svc := &SupportBundleService{
+		cfg:       cfg,
+		providers: make(map[string]SupportBundleSectionProvider),
+	}
+	for k, fn := range cfg.SectionProviders {
+		if strings.TrimSpace(k) != "" && fn != nil {
+			svc.providers[strings.TrimSpace(k)] = fn
+		}
+	}
+	return svc
+}
+
+// RegisterSectionProvider attaches an optional Layer 3 diagnostic section provider
+// (for example, "channels_sanitized.json") and returns an idempotent unregister callback
+// suitable for Cordis Scope.Defer LIFO disposal.
+func (s *SupportBundleService) RegisterSectionProvider(entryName string, fn SupportBundleSectionProvider) func() {
+	entryName = strings.TrimSpace(entryName)
+	if s == nil || entryName == "" || fn == nil {
+		return func() {}
+	}
+	s.providersMu.Lock()
+	if s.providers == nil {
+		s.providers = make(map[string]SupportBundleSectionProvider)
+	}
+	s.providers[entryName] = fn
+	s.providersMu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.providersMu.Lock()
+			delete(s.providers, entryName)
+			s.providersMu.Unlock()
+		})
+	}
 }
 
 // Generate streams a sanitized diagnostic ZIP archive for orgID (optional) to w.
@@ -108,6 +152,15 @@ func (s *SupportBundleService) Generate(ctx context.Context, w io.Writer, orgID 
 	if strings.TrimSpace(orgID) != "" {
 		cfg.OrgID = strings.TrimSpace(orgID)
 	}
+	s.providersMu.RLock()
+	if len(s.providers) > 0 {
+		merged := make(map[string]SupportBundleSectionProvider, len(s.providers))
+		for k, fn := range s.providers {
+			merged[k] = fn
+		}
+		cfg.SectionProviders = merged
+	}
+	s.providersMu.RUnlock()
 	return GenerateSupportBundle(ctx, w, cfg)
 }
 
@@ -187,16 +240,37 @@ func GenerateSupportBundle(ctx context.Context, w io.Writer, cfg SupportBundleCo
 		return err
 	}
 
-	// 5. channels_sanitized.json
-	if err := writeEntry("channels_sanitized.json", buildSanitizedChannels(ctx, cfg.Pool, cfg.OrgID)); err != nil {
+	// 5. recent_audit.json
+	if err := writeEntry("recent_audit.json", buildRecentAudit(ctx, cfg.Pool, cfg.OrgID, auditLimit)); err != nil {
 		_ = zw.Close()
 		return err
 	}
 
-	// 6. recent_audit.json
-	if err := writeEntry("recent_audit.json", buildRecentAudit(ctx, cfg.Pool, cfg.OrgID, auditLimit)); err != nil {
-		_ = zw.Close()
-		return err
+	// 6. Optional Layer 3 section providers (deterministic sorted order, all values scrubbed).
+	if len(cfg.SectionProviders) > 0 {
+		names := make([]string, 0, len(cfg.SectionProviders))
+		for name := range cfg.SectionProviders {
+			if strings.TrimSpace(name) != "" {
+				names = append(names, name)
+			}
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			provider := cfg.SectionProviders[name]
+			if provider == nil {
+				continue
+			}
+			pCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			payload, err := provider(pCtx, cfg.OrgID)
+			cancel()
+			if err != nil {
+				payload = map[string]any{"error": RedactSensitiveText(err.Error())}
+			}
+			if err := writeEntry(name, payload); err != nil {
+				_ = zw.Close()
+				return err
+			}
+		}
 	}
 
 	if err := zw.Close(); err != nil {
@@ -294,6 +368,10 @@ func buildDBHealthSnapshot(ctx context.Context, pool *pgxpool.Pool) dbHealthSnap
 	snap := dbHealthSnapshot{
 		Partitions: make([]string, 0),
 		Migrations: make([]migrationRecord, 0),
+	}
+	if pool == nil {
+		snap.Error = "database pool not configured"
+		return snap
 	}
 
 	qctx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -411,98 +489,25 @@ func buildDiskSnapshot(dataDir string) diskBundleSnapshot {
 	return diskBundleSnapshot{Watermark: &wm}
 }
 
-type sanitizedChannelEntry struct {
-	ID                string     `json:"id"`
-	OrgID             string     `json:"org_id"`
-	Kind              string     `json:"kind"`
-	Driver            string     `json:"driver"`
-	Transport         string     `json:"transport"`
-	Slug              string     `json:"slug"`
-	Name              string     `json:"name"`
-	PluginEndpointURL string     `json:"plugin_endpoint_url,omitempty"`
-	RiskLevel         string     `json:"risk_level"`
-	Enabled           bool       `json:"enabled"`
-	HasCredentials    bool       `json:"has_credentials"`
-	HasWebhookSecret  bool       `json:"has_webhook_secret"`
-	RiskAckAt         *time.Time `json:"risk_ack_at,omitempty"`
-	CreatedAt         time.Time  `json:"created_at"`
-	UpdatedAt         time.Time  `json:"updated_at"`
-}
-
-func buildSanitizedChannels(ctx context.Context, pool *pgxpool.Pool, orgID string) []sanitizedChannelEntry {
-	out := make([]sanitizedChannelEntry, 0)
-
-	qctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-
-	var (
-		query string
-		args  []any
-	)
-	if strings.TrimSpace(orgID) != "" {
-		query = `
-			SELECT id::text, org_id::text, kind, driver, transport, slug, name,
-			       plugin_endpoint_url, risk_level, enabled,
-			       (credentials_enc IS NOT NULL AND credentials_enc <> '') AS has_credentials,
-			       (webhook_secret_enc IS NOT NULL AND webhook_secret_enc <> '') AS has_webhook_secret,
-			       risk_ack_at, created_at, updated_at
-			FROM im_channels
-			WHERE org_id = $1::uuid
-			ORDER BY created_at DESC
-			LIMIT 200
-		`
-		args = []any{orgID}
-	} else {
-		query = `
-			SELECT id::text, org_id::text, kind, driver, transport, slug, name,
-			       plugin_endpoint_url, risk_level, enabled,
-			       (credentials_enc IS NOT NULL AND credentials_enc <> '') AS has_credentials,
-			       (webhook_secret_enc IS NOT NULL AND webhook_secret_enc <> '') AS has_webhook_secret,
-			       risk_ack_at, created_at, updated_at
-			FROM im_channels
-			ORDER BY created_at DESC
-			LIMIT 200
-		`
-	}
-
-	rows, err := pool.Query(qctx, query, args...)
-	if err != nil {
-		return out
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var item sanitizedChannelEntry
-		if err := rows.Scan(
-			&item.ID, &item.OrgID, &item.Kind, &item.Driver, &item.Transport, &item.Slug, &item.Name,
-			&item.PluginEndpointURL, &item.RiskLevel, &item.Enabled,
-			&item.HasCredentials, &item.HasWebhookSecret,
-			&item.RiskAckAt, &item.CreatedAt, &item.UpdatedAt,
-		); err != nil {
-			continue
-		}
-		item.PluginEndpointURL = RedactSensitiveText(item.PluginEndpointURL)
-		out = append(out, item)
-	}
-	return out
-}
-
 type sanitizedAuditEntry struct {
-	ID         int64          `json:"id"`
-	CreatedAt  time.Time      `json:"created_at"`
-	OrgID      string         `json:"org_id"`
-	SpaceID    string         `json:"space_id,omitempty"`
-	ActorType  string         `json:"actor_type"`
-	ActorID    string         `json:"actor_id"`
-	Action     string         `json:"action"`
-	TargetType string         `json:"target_type,omitempty"`
-	TargetID   string         `json:"target_id,omitempty"`
+	ID            int64          `json:"id"`
+	CreatedAt     time.Time      `json:"created_at"`
+	OrgID         string         `json:"org_id"`
+	SpaceID       string         `json:"space_id,omitempty"`
+	ActorType     string         `json:"actor_type"`
+	ActorID       string         `json:"actor_id"`
+	Action        string         `json:"action"`
+	TargetType    string         `json:"target_type,omitempty"`
+	TargetID      string         `json:"target_id,omitempty"`
 	ImpactMetrics map[string]any `json:"impact_metrics,omitempty"`
-	Detail     map[string]any `json:"detail,omitempty"`
+	Detail        map[string]any `json:"detail,omitempty"`
 }
 
 func buildRecentAudit(ctx context.Context, pool *pgxpool.Pool, orgID string, limit int) []sanitizedAuditEntry {
 	out := make([]sanitizedAuditEntry, 0)
+	if pool == nil {
+		return out
+	}
 
 	qctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()

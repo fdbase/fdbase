@@ -164,6 +164,13 @@ type AuditEventsFilter struct {
 	Offset   int
 }
 
+// DashboardOverview bundles the executive dashboard payload (Layer 1 core DTO).
+type DashboardOverview struct {
+	Ledger           DualLedgerReport        `json:"ledger"`
+	GovernanceHealth GovernanceHealthSummary `json:"governance_health"`
+	Brief            ExecutiveBrief          `json:"brief"`
+}
+
 // GovernanceHealthSummary aggregates executive operational health signals across domains.
 type GovernanceHealthSummary struct {
 	Status                string     `json:"status"` // healthy | attention | critical
@@ -956,12 +963,12 @@ func BuildExecutiveBrief(rep DualLedgerReport, gov GovernanceHealthSummary) Exec
 	costAmt := float64(rep.CostLedger.TotalCostCents) / 100.0
 	savedAmt := float64(rep.CostLedger.CacheSavedCents) / 100.0
 	brief.HeadlineZH = fmt.Sprintf(
-		"近 %d 天累计处理 %d 份资料/会议、拦截 %d 次风险，预计节省 %.1f 小时；模型总消耗 %s %.2f。",
+		"近 %d 天累计处理 %d 项业务任务、拦截 %d 次风险，预计节省 %.1f 小时；模型总消耗 %s %.2f。",
 		rep.Days, rep.ImpactLedger.DocumentsProcessed, rep.ImpactLedger.RisksBlocked,
 		rep.ImpactLedger.EstimatedHoursSaved, rep.BaseCurrency, costAmt,
 	)
 	brief.HeadlineEN = fmt.Sprintf(
-		"Over the past %dd: %d docs/meetings processed, %d risks blocked, %.1f est. hours saved; total spend %s %.2f.",
+		"Over the past %dd: %d items processed, %d risks blocked, %.1f est. hours saved; total spend %s %.2f.",
 		rep.Days, rep.ImpactLedger.DocumentsProcessed, rep.ImpactLedger.RisksBlocked,
 		rep.ImpactLedger.EstimatedHoursSaved, rep.BaseCurrency, costAmt,
 	)
@@ -1033,11 +1040,11 @@ func BuildExecutiveBrief(rep DualLedgerReport, gov GovernanceHealthSummary) Exec
 		brief.Alerts = append(brief.Alerts, ExecutiveBriefAlert{
 			ID:       "ops-failures",
 			Severity: "critical",
-			TitleZH:  fmt.Sprintf("后台任务/流程异常（死信 %d · 流程失败 %d）", gov.DeadLetterJobs, gov.FailedWorkflowRuns24h),
+			TitleZH:  fmt.Sprintf("后台任务异常（死信 %d · 执行失败 %d）", gov.DeadLetterJobs, gov.FailedWorkflowRuns24h),
 			TitleEN:  fmt.Sprintf("Background anomalies (%d dead-letter · %d failed runs)", gov.DeadLetterJobs, gov.FailedWorkflowRuns24h),
-			DetailZH: "建议立即排查重试，保障自动化与索引链路稳定。",
-			DetailEN: "Inspect and retry failed jobs or workflow runs to keep automations healthy.",
-			ActionTo: "#/workflows",
+			DetailZH: "建议立即前往运维中心排查重试，保障后台任务与扩展链路稳定。",
+			DetailEN: "Inspect and retry failed background jobs or extension runs from Ops settings.",
+			ActionTo: "#/settings?tab=ops",
 		})
 	}
 
@@ -1054,14 +1061,14 @@ func BuildExecutiveBrief(rep DualLedgerReport, gov GovernanceHealthSummary) Exec
 	}
 
 	brief.AskAIPromptZH = fmt.Sprintf(
-		"请基于近 %d 天经营数据做一次深度诊断：处理文档/会议 %d 份，拦截风险 %d 次，已处理审批 %d 项（待审 %d 项），节省工时 %.1f 小时，总花费 %s %.2f（缓存省 %.2f，安全事件 %d 次，死信任务 %d 个）。请指出成本优化、治理提效和审批瓶颈 3 条具体行动建议。",
+		"请基于近 %d 天经营数据做一次深度诊断：处理任务 %d 项，拦截风险 %d 次，已处理审批 %d 项（待审 %d 项），节省工时 %.1f 小时，总花费 %s %.2f（缓存省 %.2f，安全事件 %d 次，死信任务 %d 个）。请指出成本优化、治理提效和审批瓶颈 3 条具体行动建议。",
 		rep.Days, rep.ImpactLedger.DocumentsProcessed, rep.ImpactLedger.RisksBlocked,
 		rep.ImpactLedger.ApprovalsDecided, rep.ImpactLedger.PendingApprovals,
 		rep.ImpactLedger.EstimatedHoursSaved, rep.BaseCurrency, costAmt, savedAmt,
 		rep.CostLedger.SecurityEvents, gov.DeadLetterJobs,
 	)
 	brief.AskAIPromptEN = fmt.Sprintf(
-		"Diagnose our last %dd executive ledger: %d docs/meetings processed, %d risks blocked, %d approvals decided (%d pending), %.1f est. hours saved, spend %s %.2f (cache saved %.2f), %d security events, %d dead-letter jobs. Give 3 concrete recommendations on cost optimization, governance, and approval throughput.",
+		"Diagnose our last %dd executive ledger: %d items processed, %d risks blocked, %d approvals decided (%d pending), %.1f est. hours saved, spend %s %.2f (cache saved %.2f), %d security events, %d dead-letter jobs. Give 3 concrete recommendations on cost optimization, governance, and approval throughput.",
 		rep.Days, rep.ImpactLedger.DocumentsProcessed, rep.ImpactLedger.RisksBlocked,
 		rep.ImpactLedger.ApprovalsDecided, rep.ImpactLedger.PendingApprovals,
 		rep.ImpactLedger.EstimatedHoursSaved, rep.BaseCurrency, costAmt, savedAmt,
@@ -1114,12 +1121,4 @@ func classifyAuditCategory(action string, detail map[string]any) string {
 		return "approval"
 	}
 	return "impact"
-}
-
-func tableExists(ctx context.Context, pool *pgxpool.Pool, qualifiedName string) bool {
-	var reg *string
-	if err := pool.QueryRow(ctx, `SELECT to_regclass($1)::text`, qualifiedName).Scan(&reg); err != nil {
-		return false
-	}
-	return reg != nil && *reg != ""
 }

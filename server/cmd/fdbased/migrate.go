@@ -14,30 +14,40 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/config"
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
 	"github.com/realchendahuang/fdbase/server/internal/modules/agentrooms"
+	"github.com/realchendahuang/fdbase/server/internal/modules/channels"
 	"github.com/realchendahuang/fdbase/server/internal/modules/cloudassets"
 	"github.com/realchendahuang/fdbase/server/internal/modules/collab"
+	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
 	"github.com/realchendahuang/fdbase/server/internal/modules/devstudio"
 	"github.com/realchendahuang/fdbase/server/internal/modules/gitkb"
+	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
 	"github.com/realchendahuang/fdbase/server/internal/modules/meetings"
 	"github.com/realchendahuang/fdbase/server/internal/modules/projects"
+	"github.com/realchendahuang/fdbase/server/internal/modules/ragpgvector"
+	"github.com/realchendahuang/fdbase/server/internal/modules/tables"
 	"github.com/realchendahuang/fdbase/server/internal/modules/workflows"
 	platformdb "github.com/realchendahuang/fdbase/server/internal/platform/db"
 	platformjobs "github.com/realchendahuang/fdbase/server/internal/platform/jobs"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 )
 
-// knownBuiltinModuleMigrations returns the embedded SQL migration inventories for all 8 built-in modules.
+// knownBuiltinModuleMigrations returns the embedded SQL migration inventories for all built-in L3 modules.
 // Passed to Startup Schema Version Guard and read-only --migrate-check preflight.
 func knownBuiltinModuleMigrations() map[string][]string {
 	return map[string][]string{
-		agentrooms.ModuleSlug:  agentrooms.EmbeddedMigrations(),
-		cloudassets.ModuleSlug: cloudassets.EmbeddedMigrations(),
-		collab.ModuleSlug:      collab.EmbeddedMigrations(),
-		devstudio.ModuleSlug:   devstudio.EmbeddedMigrations(),
-		gitkb.ModuleSlug:       gitkb.EmbeddedMigrations(),
-		meetings.ModuleSlug:    meetings.EmbeddedMigrations(),
-		projects.ModuleSlug:    projects.EmbeddedMigrations(),
-		workflows.ModuleSlug:   workflows.EmbeddedMigrations(),
+		kb.ModuleSlug:            kb.EmbeddedMigrations(),
+		tables.ModuleSlug:        tables.EmbeddedMigrations(),
+		channels.ModuleSlug:      channels.EmbeddedMigrations(),
+		conversations.ModuleSlug: conversations.EmbeddedMigrations(),
+		ragpgvector.ModuleSlug:   ragpgvector.EmbeddedMigrations(),
+		agentrooms.ModuleSlug:    agentrooms.EmbeddedMigrations(),
+		cloudassets.ModuleSlug:   cloudassets.EmbeddedMigrations(),
+		collab.ModuleSlug:        collab.EmbeddedMigrations(),
+		devstudio.ModuleSlug:     devstudio.EmbeddedMigrations(),
+		gitkb.ModuleSlug:         gitkb.EmbeddedMigrations(),
+		meetings.ModuleSlug:      meetings.EmbeddedMigrations(),
+		projects.ModuleSlug:      projects.EmbeddedMigrations(),
+		workflows.ModuleSlug:     workflows.EmbeddedMigrations(),
 	}
 }
 
@@ -68,9 +78,11 @@ func openDirectDBForCLI(ctx context.Context, cfg config.Config) (*platformdb.Man
 }
 
 // runAllMigrationsLocked enforces the Startup Schema Version Guard (read-only) and then executes
-// core, auth/jobs, and all 8 built-in module migrations sequentially under a single global PG17
-// session advisory lock (`storage.WithGlobalMigrateLock`), finishing with RecordServerSchemaMetadata.
-func runAllMigrationsLocked(ctx context.Context, directPool *pgxpool.Pool) error {
+// Layer 1 core migrations plus ONLY the Layer 3 module migrations enabled in enabledModules
+// sequentially under a single global PG17 session advisory lock (`storage.WithGlobalMigrateLock`),
+// finishing with RecordServerSchemaMetadata. When enabledModules is empty (FDBASE_PROFILE=minimal),
+// ZERO Layer 3 module migrations execute.
+func runAllMigrationsLocked(ctx context.Context, directPool *pgxpool.Pool, enabledModules map[string]bool) error {
 	if directPool == nil {
 		return errors.New("direct database pool is required")
 	}
@@ -98,10 +110,17 @@ func runAllMigrationsLocked(ctx context.Context, directPool *pgxpool.Pool) error
 			return fmt.Errorf("pg17 jobs schema migration failed: %w", err)
 		}
 
+		// Deterministic dependency order: foundational L3 modules (kb, tables, channels, conversations, rag-pgvector)
+		// precede dependent L3 modules (cloudassets ALTERs space_files; meetings references space_files & tables).
 		moduleMigrators := []struct {
 			slug string
 			fn   func(context.Context, *pgxpool.Pool) error
 		}{
+			{kb.ModuleSlug, kb.Migrate},
+			{tables.ModuleSlug, tables.Migrate},
+			{channels.ModuleSlug, channels.Migrate},
+			{conversations.ModuleSlug, conversations.Migrate},
+			{ragpgvector.ModuleSlug, ragpgvector.Migrate},
 			{agentrooms.ModuleSlug, agentrooms.Migrate},
 			{workflows.ModuleSlug, workflows.Migrate},
 			{projects.ModuleSlug, projects.Migrate},
@@ -112,6 +131,9 @@ func runAllMigrationsLocked(ctx context.Context, directPool *pgxpool.Pool) error
 			{devstudio.ModuleSlug, devstudio.Migrate},
 		}
 		for _, mod := range moduleMigrators {
+			if !enabledModules[mod.slug] {
+				continue
+			}
 			if err := mod.fn(mCtx, directPool); err != nil {
 				return fmt.Errorf("module %s migration failed: %w", mod.slug, err)
 			}
@@ -135,9 +157,13 @@ func runMigrateCheckCLI(ctx context.Context, cfg config.Config, stdout, stderr i
 	opCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
+	pgCaps := storage.DetectCapabilities(opCtx, dbMgr.Direct())
+	ragEnabled, _ := resolveRAGPluginEnabled(cfg, pgCaps.PGVector)
+
 	report, err := storage.MigrateCheck(opCtx, dbMgr.Direct(), storage.MigrateCheckOptions{
 		CurrentVersion:        config.Version,
 		KnownModuleMigrations: knownBuiltinModuleMigrations(),
+		CheckPGVector:         ragEnabled,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "error: migrate-check failed: %v\n", err)
@@ -162,7 +188,22 @@ func runMigrateOnlyCLI(ctx context.Context, cfg config.Config, stdout, stderr io
 	opCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 
-	if err := runAllMigrationsLocked(opCtx, dbMgr.Direct()); err != nil {
+	enabledModules, err := resolveEnabledBuiltinModules(cfg)
+	if err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return 1
+	}
+	pgCaps := storage.DetectCapabilities(opCtx, dbMgr.Direct())
+	ragEnabled, err := resolveRAGPluginEnabled(cfg, pgCaps.PGVector)
+	if err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return 1
+	}
+	if ragEnabled {
+		enabledModules[ragpgvector.ModuleSlug] = true
+	}
+
+	if err := runAllMigrationsLocked(opCtx, dbMgr.Direct(), enabledModules); err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	}

@@ -16,6 +16,7 @@ import (
 
 	"github.com/realchendahuang/fdbase/server/internal/config"
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
+	"github.com/realchendahuang/fdbase/server/internal/platform/compute"
 	platformcrypto "github.com/realchendahuang/fdbase/server/internal/platform/crypto"
 	platformha "github.com/realchendahuang/fdbase/server/internal/platform/ha"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
@@ -335,18 +336,8 @@ func adminResetPasswordPG(ctx context.Context, pool *pgxpool.Pool, channel strin
 		return adminResetPasswordResult{}, fmt.Errorf("revoke sessions: %w", err)
 	}
 
-	// Best-effort wipe of personal compute_nodes tokens when compute_nodes table is present.
-	var cnTable *string
-	if err := tx.QueryRow(opCtx, `SELECT to_regclass('compute_nodes')::text`).Scan(&cnTable); err == nil && cnTable != nil && *cnTable != "" {
-		_, _ = tx.Exec(opCtx, `
-			UPDATE compute_nodes
-			SET node_token_hash = NULL,
-				status = 'offline',
-				active_slots = 0,
-				updated_at = $2
-			WHERE owner_user_id = $1::uuid
-		`, userID, now)
-	}
+	// Best-effort wipe of personal compute_nodes tokens via platform/compute owner package.
+	_ = compute.RevokeNodesByOwnerTx(opCtx, tx, userID, now)
 
 	if err := tx.Commit(opCtx); err != nil {
 		return adminResetPasswordResult{}, fmt.Errorf("commit tx: %w", err)

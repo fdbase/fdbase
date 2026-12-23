@@ -5,32 +5,64 @@ import (
 	"encoding/json"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-
-	"github.com/realchendahuang/fdbase/server/internal/storage"
 )
 
-func init() {
-	// Register core/tables as the table_records federated search provider for storage.PostgresStore
-	// so storage/spaces_ext.go never needs direct SQL over table_records/table_fields/tables.
-	storage.RegisterTableRecordSearcherFactory(func(pool *pgxpool.Pool) storage.TableRecordSearcher {
-		return func(ctx context.Context, allowedSpaceIDs []string, query string, limit int, canSensitive bool) ([]storage.TableRecordHit, error) {
-			return searchTableRecordsPG(ctx, pool, allowedSpaceIDs, query, limit, canSensitive)
+// TableRecordHit represents a federated search match against table_records.
+type TableRecordHit struct {
+	RecordID   string
+	TableID    string
+	SpaceID    string
+	TableName  string
+	TableSlug  string
+	AutoNumber int64
+	Data       map[string]any
+	UpdatedAt  time.Time
+}
+
+// BuildTableRecordFTSPrefixQuery builds a safe PostgreSQL 'simple' prefix tsquery
+// (e.g., "sku:* & 001:*") for GIN-indexed table_records JSONB value search.
+// Returns "" when the query has no indexable tokens.
+func BuildTableRecordFTSPrefixQuery(raw string) string {
+	var tokens []string
+	var cur strings.Builder
+	flush := func() {
+		if cur.Len() == 0 {
+			return
 		}
-	})
+		tok := cur.String()
+		cur.Reset()
+		if len(tok) > 64 {
+			tok = tok[:64]
+		}
+		tokens = append(tokens, tok+":*")
+	}
+	for _, r := range strings.ToLower(strings.TrimSpace(raw)) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			cur.WriteRune(r)
+		} else {
+			flush()
+		}
+		if len(tokens) >= 8 {
+			break
+		}
+	}
+	flush()
+	return strings.Join(tokens, " & ")
 }
 
 // SearchRecords executes permission-scoped GIN FTS + bounded recent-window substring search
-// across table_records owned by core/tables, stripping sensitive columns when canSensitive is false.
+// across table_records owned by modules/tables, stripping sensitive columns when canSensitive is false.
 func (s *Store) SearchRecords(
 	ctx context.Context,
 	allowedSpaceIDs []string,
 	query string,
 	limit int,
 	canSensitive bool,
-) ([]storage.TableRecordHit, error) {
+) ([]TableRecordHit, error) {
 	if s == nil || s.pooled == nil {
 		return nil, nil
 	}
@@ -44,7 +76,7 @@ func searchTableRecordsPG(
 	query string,
 	limit int,
 	canSensitive bool,
-) ([]storage.TableRecordHit, error) {
+) ([]TableRecordHit, error) {
 	trimmed := strings.TrimSpace(query)
 	if pool == nil || len(allowedSpaceIDs) == 0 || trimmed == "" {
 		return nil, nil
@@ -84,7 +116,7 @@ func searchTableRecordsPG(
 	}
 
 	// Phase 1: Fast GIN FTS lookup over JSONB string/numeric/boolean values (hits idx_tr_search_tsv_gin).
-	if tsQuery := storage.BuildTableRecordFTSPrefixQuery(trimmed); tsQuery != "" {
+	if tsQuery := BuildTableRecordFTSPrefixQuery(trimmed); tsQuery != "" {
 		rows, err := pool.Query(ctx, `
 			SELECT r.id::text, r.table_id::text, r.space_id::text, t.name, t.slug, r.auto_number, r.data, r.updated_at
 			FROM table_records r
@@ -167,7 +199,7 @@ func searchTableRecordsPG(
 		}
 	}
 
-	out := make([]storage.TableRecordHit, 0, len(raws))
+	out := make([]TableRecordHit, 0, len(raws))
 	for _, h := range raws {
 		var dataMap map[string]any
 		_ = json.Unmarshal(h.dataRaw, &dataMap)
@@ -176,7 +208,7 @@ func searchTableRecordsPG(
 				delete(dataMap, k)
 			}
 		}
-		out = append(out, storage.TableRecordHit{
+		out = append(out, TableRecordHit{
 			RecordID:   h.recID,
 			TableID:    h.tableID,
 			SpaceID:    h.spaceID,

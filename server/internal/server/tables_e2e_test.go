@@ -93,9 +93,15 @@ func TestTables100xFullE2E(t *testing.T) {
 	if err := storage.Migrate(ctx, pool); err != nil {
 		t.Fatalf("migrate isolated test db: %v", err)
 	}
+	if err := server.MigrateTestFoundationModules(ctx, pool); err != nil {
+		t.Fatalf("foundation migrate: %v", err)
+	}
 	// Verify idempotent re-migration with 0008.
 	if err := storage.Migrate(ctx, pool); err != nil {
 		t.Fatalf("second migrate failed: %v", err)
+	}
+	if err := server.MigrateTestFoundationModules(ctx, pool); err != nil {
+		t.Fatalf("foundation migrate: %v", err)
 	}
 
 	dir := t.TempDir()

@@ -443,8 +443,8 @@ func TestPGStore_CRUD_Filter_FTS_Dedupe_AndConcurrentSeq(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListMessages recent page failed: %v", err)
 	}
-	if len(recentPage) != 10 || recentPage[0].Seq != 15 || recentPage[9].Seq != 24 {
-		t.Fatalf("unexpected recent page: len=%d first=%d last=%d (want 15..24)", len(recentPage), recentPage[0].Seq, recentPage[len(recentPage)-1].Seq)
+	if len(recentPage) != 10 || recentPage[0].Seq != total-9 || recentPage[9].Seq != total {
+		t.Fatalf("unexpected recent page: len=%d first=%d last=%d (want %d..%d)", len(recentPage), recentPage[0].Seq, recentPage[len(recentPage)-1].Seq, total-9, total)
 	}
 	page2, err := store.ListMessages(ctx, conv1.ID, 10, 10)
 	if err != nil {

@@ -7,7 +7,31 @@ import (
 	"testing"
 )
 
-func TestClassifyRisk(t *testing.T) {
+func TestIsValidKind_OpenNamespacedSlug(t *testing.T) {
+	valid := []string{
+		KindToolL3,
+		KindWorkflowGate,
+		KindExtractImport,
+		KindDevWorkPublish,
+		KindGitWrite,
+		"billing.refund",
+		"crm:export",
+		"ext-custom_gate.v2",
+	}
+	for _, k := range valid {
+		if !IsValidKind(k) {
+			t.Errorf("IsValidKind(%q) = false, want true", k)
+		}
+	}
+	invalid := []string{"", " ", "UPPER_CASE", "123numeric", "has space", "a", "bad/slash"}
+	for _, k := range invalid {
+		if IsValidKind(k) {
+			t.Errorf("IsValidKind(%q) = true, want false", k)
+		}
+	}
+}
+
+func TestClassifyRisk_CoreDefaultsAndPluggableHooks(t *testing.T) {
 	cases := []struct {
 		name string
 		req  ApprovalRequest
@@ -29,20 +53,17 @@ func TestClassifyRisk(t *testing.T) {
 			want: RiskHigh,
 		},
 		{
-			name: "high impact amount elevates to high",
-			req: ApprovalRequest{
-				Kind:           KindToolL3,
-				ContextSummary: json.RawMessage(`{"impact_amount_usd": 75000}`),
-			},
-			want: RiskHigh,
+			name: "custom namespaced kind defaults to medium",
+			req:  ApprovalRequest{Kind: "billing.refund"},
+			want: RiskMedium,
 		},
 		{
-			name: "low margin elevates to high",
+			name: "vertical finance fields do not trigger hardcoded core heuristics",
 			req: ApprovalRequest{
 				Kind:           KindToolL3,
-				ContextSummary: json.RawMessage(`{"current_margin_pct": 11.4}`),
+				ContextSummary: json.RawMessage(`{"impact_amount_usd": 75000, "current_margin_pct": 11.4}`),
 			},
-			want: RiskHigh,
+			want: RiskMedium,
 		},
 		{
 			name: "explicit risk_level honored",
@@ -60,6 +81,29 @@ func TestClassifyRisk(t *testing.T) {
 				t.Fatalf("ClassifyRisk() = %q, want %q", got, tc.want)
 			}
 		})
+	}
+
+	// Pluggable Layer 3 RiskClassifier hook registered on Service overrides defaults and unregisters cleanly.
+	svc := NewService(nil, nil)
+	unsub := svc.RegisterRiskClassifier("finance-plugin", func(req ApprovalRequest) (string, bool) {
+		var m map[string]any
+		if json.Unmarshal(req.ContextSummary, &m) == nil {
+			if amt, ok := m["impact_amount_usd"].(float64); ok && amt >= 50000 {
+				return RiskHigh, true
+			}
+		}
+		return "", false
+	})
+	req := ApprovalRequest{
+		Kind:           KindToolL3,
+		ContextSummary: json.RawMessage(`{"impact_amount_usd": 75000}`),
+	}
+	if got := svc.ClassifyRisk(req); got != RiskHigh {
+		t.Fatalf("expected pluggable RiskClassifier to elevate to high, got %q", got)
+	}
+	unsub()
+	if got := svc.ClassifyRisk(req); got != RiskMedium {
+		t.Fatalf("expected default medium after unregistering RiskClassifier, got %q", got)
 	}
 }
 

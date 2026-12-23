@@ -18,6 +18,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
@@ -532,18 +533,6 @@ func TestGenerateSupportBundleZeroSecretLeakPG17(t *testing.T) {
 	canaryJSONPass := "canary_json_password_value"
 	canaryWebhookSec := "canary_webhook_secret_xyz"
 
-	if _, err := pool.Exec(ctx, `
-		INSERT INTO im_channels (
-			org_id, kind, driver, transport, slug, name,
-			plugin_endpoint_url, credentials_enc, webhook_secret_enc, risk_level, enabled
-		) VALUES (
-			$1::uuid, 'external_plugin', 'plugin', 'webhook', 'canary-slack', 'Canary Slack',
-			'https://bot:canary_url_pass@hooks.example.com/events', $2, $3, 'official_api', true
-		)
-	`, orgID, canaryEnc, canaryEnc); err != nil {
-		t.Fatalf("seed im_channels: %v", err)
-	}
-
 	auditDetail, _ := json.Marshal(map[string]any{
 		"dsn":         canaryDSN,
 		"api_key":     canarySK,
@@ -569,8 +558,7 @@ func TestGenerateSupportBundleZeroSecretLeakPG17(t *testing.T) {
 	}
 
 	adm := memory.NewAdmission(memory.Config{HostMemoryMB: 8192, TotalBudgetMB: 2048})
-	var buf bytes.Buffer
-	err := GenerateSupportBundle(ctx, &buf, SupportBundleConfig{
+	svc := NewSupportBundleService(SupportBundleConfig{
 		Pool:      pool,
 		Admission: adm,
 		DataDir:   dataDir,
@@ -578,6 +566,23 @@ func TestGenerateSupportBundleZeroSecretLeakPG17(t *testing.T) {
 		StartedAt: time.Now().UTC().Add(-2 * time.Minute),
 		OrgID:     orgID,
 	})
+	// Register an optional Layer 3 section provider (simulating mod-channels) with canary secrets
+	// to verify plugin-contributed diagnostic sections also pass through secret scrubbing.
+	unsub := svc.RegisterSectionProvider("channels_sanitized.json", func(_ context.Context, _ string) (any, error) {
+		return []map[string]any{
+			{
+				"slug":                "canary-slack",
+				"plugin_endpoint_url": "https://bot:canary_url_pass@hooks.example.com/events",
+				"has_credentials":     true,
+				"has_webhook_secret":  true,
+				"credentials_enc":     canaryEnc,
+			},
+		}, nil
+	})
+	defer unsub()
+
+	var buf bytes.Buffer
+	err := svc.Generate(ctx, &buf, orgID)
 	if err != nil {
 		t.Fatalf("GenerateSupportBundle: %v", err)
 	}
@@ -657,11 +662,11 @@ func TestGenerateSupportBundleZeroSecretLeakPG17(t *testing.T) {
 			}
 		}
 		if f.Name == "channels_sanitized.json" {
-			var chs []sanitizedChannelEntry
+			var chs []map[string]any
 			if err := json.Unmarshal(content, &chs); err != nil {
 				t.Fatalf("decode channels_sanitized.json: %v", err)
 			}
-			if len(chs) != 1 || !chs[0].HasCredentials || !chs[0].HasWebhookSecret {
+			if len(chs) != 1 || chs[0]["has_credentials"] != true || chs[0]["has_webhook_secret"] != true {
 				t.Errorf("unexpected channels_sanitized.json: %+v", chs)
 			}
 		}
@@ -671,6 +676,69 @@ func TestGenerateSupportBundleZeroSecretLeakPG17(t *testing.T) {
 		if !seen {
 			t.Errorf("missing expected zip entry %q", name)
 		}
+	}
+}
+
+type stubDSARHook struct {
+	exported bool
+	erased   bool
+}
+
+func (h *stubDSARHook) ExportSubject(_ context.Context, _, _ string, dst *DSARExport) error {
+	h.exported = true
+	dst.Conversations = append(dst.Conversations, DSARConversation{ID: "conv-stub", Title: "Stub Thread"})
+	dst.Messages = append(dst.Messages, DSARMessage{ID: 1, ConversationID: "conv-stub", ContentMD: "hello"})
+	return nil
+}
+
+func (h *stubDSARHook) EraseSubjectTx(_ context.Context, _ pgx.Tx, _, _ string, _ time.Time, counts *DSAREraseCounts) error {
+	h.erased = true
+	if counts != nil {
+		counts.MessagesRedacted++
+	}
+	return nil
+}
+
+func TestSupportBundleGenerateNilPoolGuard(t *testing.T) {
+	var buf bytes.Buffer
+	svc := NewSupportBundleService(SupportBundleConfig{
+		Pool:    nil,
+		DataDir: t.TempDir(),
+		Version: "0.4.0-test",
+	})
+	if err := svc.Generate(context.Background(), &buf, ""); err != nil {
+		t.Fatalf("SupportBundleService.Generate with nil pool failed: %v", err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+	if err != nil {
+		t.Fatalf("open nil-pool support bundle zip: %v", err)
+	}
+	seen := make(map[string]bool)
+	for _, f := range zr.File {
+		seen[f.Name] = true
+		if f.Name == "db_health.json" {
+			rc, err := f.Open()
+			if err != nil {
+				t.Fatalf("open db_health.json: %v", err)
+			}
+			raw, _ := io.ReadAll(rc)
+			_ = rc.Close()
+			var dbh dbHealthSnapshot
+			if err := json.Unmarshal(raw, &dbh); err != nil {
+				t.Fatalf("decode db_health.json: %v", err)
+			}
+			if dbh.Connected || dbh.Error == "" {
+				t.Fatalf("expected disconnected db_health snapshot for nil pool, got %+v", dbh)
+			}
+		}
+	}
+	for _, req := range []string{"system.json", "db_health.json", "memory_admission.json", "disk.json", "recent_audit.json"} {
+		if !seen[req] {
+			t.Errorf("missing core support bundle entry %q", req)
+		}
+	}
+	if seen["channels_sanitized.json"] {
+		t.Errorf("bare kernel support bundle without channels provider must not emit channels_sanitized.json")
 	}
 }
 
@@ -748,34 +816,6 @@ func TestGDPRDSARExportAndErasePG17(t *testing.T) {
 		t.Fatalf("seed space_grants: %v", err)
 	}
 
-	convID := uuid.NewString()
-	if _, err := pool.Exec(ctx, `
-		INSERT INTO conversations (id, org_id, space_id, slug, title, owner_id, last_seq)
-		VALUES ($1::uuid, $2::uuid, $3::uuid, $4, 'GDPR Thread', $5::uuid, 2)
-	`, convID, orgID, spaceID, "conv-"+convID[:8], targetID); err != nil {
-		t.Fatalf("seed conversation: %v", err)
-	}
-
-	userPartID := uuid.NewString()
-	agentPartID := uuid.NewString()
-	if _, err := pool.Exec(ctx, `
-		INSERT INTO conversation_participants (id, conversation_id, subject_type, subject_id, role, display_name)
-		VALUES
-			($1::uuid, $3::uuid, 'user', $4::uuid, 'owner', 'Alice GDPR'),
-			($2::uuid, $3::uuid, 'agent', $5::uuid, 'member', 'Assistant')
-	`, userPartID, agentPartID, convID, targetID, uuid.NewString()); err != nil {
-		t.Fatalf("seed participants: %v", err)
-	}
-
-	if _, err := pool.Exec(ctx, `
-		INSERT INTO conversation_messages (conversation_id, seq, sender_participant_id, sender_type, content_md, status)
-		VALUES
-			($1::uuid, 1, $2::uuid, 'user', 'My phone is 13800138000 and home address is Secret St 42', 'complete'),
-			($1::uuid, 2, $3::uuid, 'agent', 'Got it, I will help you.', 'complete')
-	`, convID, userPartID, agentPartID); err != nil {
-		t.Fatalf("seed messages: %v", err)
-	}
-
 	if _, err := pool.Exec(ctx, `
 		INSERT INTO approval_requests (org_id, space_id, kind, status, requested_by)
 		VALUES ($1::uuid, $2::uuid, 'tool_l3', 'pending', $3::uuid)
@@ -791,6 +831,9 @@ func TestGDPRDSARExportAndErasePG17(t *testing.T) {
 	}
 
 	gdprSvc := NewGDPRService(pool, bus)
+	hook := &stubDSARHook{}
+	unsubHook := gdprSvc.RegisterDSARHook("stub-conversations", hook)
+	defer unsubHook()
 
 	// 1. Verify ExportSubject returns portable JSON without password_hash.
 	exp, err := gdprSvc.ExportSubject(ctx, orgID, targetID)
@@ -845,30 +888,9 @@ func TestGDPRDSARExportAndErasePG17(t *testing.T) {
 			dbEmail, dbDisplayName, dbPrefs, dbPassHash, dbStatus, dbAuthVer)
 	}
 
-	// Verify user message redacted while agent message untouched.
-	var userMsgContent, userMsgStatus string
-	var userMsgRedactedAt *time.Time
-	if err := pool.QueryRow(ctx, `
-		SELECT content_md, status, redacted_at
-		FROM conversation_messages
-		WHERE conversation_id = $1::uuid AND seq = 1
-	`, convID).Scan(&userMsgContent, &userMsgStatus, &userMsgRedactedAt); err != nil {
-		t.Fatalf("query redacted user message: %v", err)
-	}
-	if userMsgContent != DSARRedactedMessageText || userMsgStatus != "redacted" || userMsgRedactedAt == nil {
-		t.Errorf("user message not properly redacted: content=%q status=%q redacted_at=%v", userMsgContent, userMsgStatus, userMsgRedactedAt)
-	}
-
-	var agentMsgContent, agentMsgStatus string
-	if err := pool.QueryRow(ctx, `
-		SELECT content_md, status
-		FROM conversation_messages
-		WHERE conversation_id = $1::uuid AND seq = 2
-	`, convID).Scan(&agentMsgContent, &agentMsgStatus); err != nil {
-		t.Fatalf("query agent message: %v", err)
-	}
-	if agentMsgContent != "Got it, I will help you." || agentMsgStatus != "complete" {
-		t.Errorf("agent message should not be redacted: content=%q status=%q", agentMsgContent, agentMsgStatus)
+	// Verify registered DSAR hook ran atomically during export and erase.
+	if !hook.exported || !hook.erased {
+		t.Errorf("expected DSAR hook exported=%v erased=%v both true", hook.exported, hook.erased)
 	}
 
 	// Verify old session cookie & API token immediately fail authentication.

@@ -111,12 +111,8 @@ func (s *Store) resolveChunkIndex() db.ChunkIndexStore {
 	}
 	s.chunkMu.RLock()
 	ci := s.chunkIndex
-	set := s.chunkIndexSet
 	s.chunkMu.RUnlock()
-	if set {
-		return ci
-	}
-	return db.OpenChunkIndex(s.pooled)
+	return ci
 }
 
 // NewStore initializes a Store using pool for both transactional queries and direct DDL fallback.

@@ -63,12 +63,8 @@ func (s *SearchService) resolveChunkIndex() db.ChunkIndexStore {
 	}
 	s.chunkMu.RLock()
 	ci := s.chunkIndex
-	set := s.chunkIndexSet
 	s.chunkMu.RUnlock()
-	if set {
-		return ci
-	}
-	return db.OpenChunkIndex(s.pool)
+	return ci
 }
 
 // SetPGVectorAvailable overrides cached pgvector capability detection (useful for tests or startup wiring).

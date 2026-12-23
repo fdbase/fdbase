@@ -103,6 +103,9 @@ func setupP1TestEnv(t *testing.T, extRefinery *kb.ExternalRefineryClient, asrCli
 	if err := storage.Migrate(ctx, pool); err != nil {
 		t.Fatalf("migrate temp db: %v", err)
 	}
+	if err := server.MigrateTestFoundationModules(ctx, pool); err != nil {
+		t.Fatalf("foundation migrate: %v", err)
+	}
 	if err := storage.EnsureMonthlyPartitions(ctx, pool, time.Now().UTC()); err != nil {
 		t.Fatalf("ensure monthly partitions: %v", err)
 	}

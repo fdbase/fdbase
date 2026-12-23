@@ -1,12 +1,6 @@
 package db
 
-import (
-	"context"
-	"sync"
-	"sync/atomic"
-
-	"github.com/jackc/pgx/v5/pgxpool"
-)
+import "context"
 
 // ChunkRecord represents one structured text/provenance chunk submitted to or retrieved
 // from an optional RAG/chunk index backend (e.g. ext-rag-pgvector).
@@ -64,12 +58,9 @@ type ChunkSearchHit struct {
 // and returns a release callback. Implementations may ignore nil leases.
 type MemoryLeaseFunc func(ctx context.Context, bytes int64) (release func(), err error)
 
-// ChunkIndexStore is the optional RAG/chunk indexing & retrieval SPI implemented by
-// the dedicated first-party `ext-rag-pgvector` plugin (`internal/modules/ragpgvector`).
-//
-// Business modules and core services NEVER execute chunk-table SQL directly; when no
-// ChunkIndexStore is active (e.g. minimal profile or RAG disabled), they gracefully
-// fall back to native tables, VFS, Git mirrors, or no-op writes.
+// ChunkIndexStore is the optional RAG/chunk indexing & retrieval SPI implemented exclusively
+// by the first-party `ext-rag-pgvector` plugin (`internal/modules/ragpgvector`) and injected
+// explicitly via Cordis Scope (zero global init() driver registry; zero RAG SQL when disabled).
 type ChunkIndexStore interface {
 	ReplaceSourceChunks(ctx context.Context, spaceID, provider, sourceURI string, chunks []ChunkRecord) (int, error)
 	UpsertChunk(ctx context.Context, chunk ChunkRecord) (chunkID string, err error)
@@ -90,48 +81,4 @@ type ChunkIndexStore interface {
 	HasPGVector(ctx context.Context) bool
 	SetPGVectorAvailable(available bool)
 	EnsureHNSWIndex(ctx context.Context, indexName, embeddingModel string, embeddingDim int, lease MemoryLeaseFunc) error
-}
-
-// ChunkIndexDriver constructs an optional ChunkIndexStore backed by pool.
-type ChunkIndexDriver func(pool *pgxpool.Pool) ChunkIndexStore
-
-var (
-	chunkIndexDriverMu sync.RWMutex
-	chunkIndexDriver   ChunkIndexDriver
-	chunkIndexDisabled atomic.Bool
-)
-
-// RegisterChunkIndexDriver registers (or clears when nil) the optional ChunkIndexStore driver.
-// Only the designated RAG plugin (`internal/modules/ragpgvector`) should register a driver.
-func RegisterChunkIndexDriver(driver ChunkIndexDriver) {
-	chunkIndexDriverMu.Lock()
-	chunkIndexDriver = driver
-	chunkIndexDriverMu.Unlock()
-}
-
-// SetChunkIndexAutoResolveEnabled controls whether services without an explicitly injected
-// ChunkIndexStore may resolve the registered driver. Hosts running in `minimal` profile or
-// with `rag-pgvector` disabled call SetChunkIndexAutoResolveEnabled(false) before booting.
-func SetChunkIndexAutoResolveEnabled(enabled bool) {
-	chunkIndexDisabled.Store(!enabled)
-}
-
-// IsChunkIndexAutoResolveEnabled reports whether automatic ChunkIndexStore resolution is enabled.
-func IsChunkIndexAutoResolveEnabled() bool {
-	return !chunkIndexDisabled.Load()
-}
-
-// OpenChunkIndex returns a ChunkIndexStore for pool when a RAG driver is registered and
-// auto-resolution is enabled; otherwise it returns nil (pure native mode, zero RAG SQL).
-func OpenChunkIndex(pool *pgxpool.Pool) ChunkIndexStore {
-	if pool == nil || chunkIndexDisabled.Load() {
-		return nil
-	}
-	chunkIndexDriverMu.RLock()
-	drv := chunkIndexDriver
-	chunkIndexDriverMu.RUnlock()
-	if drv == nil {
-		return nil
-	}
-	return drv(pool)
 }

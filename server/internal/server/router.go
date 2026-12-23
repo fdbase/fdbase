@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -247,13 +248,20 @@ func NewRouter(cfg ShellConfig, registrars ...httpx.RouteRegistrar) (chi.Router,
 		"image/svg+xml",
 	}
 
+	var pluginPublicRoutes []httpx.PublicRoute
+	for _, reg := range registrars {
+		if decl, ok := reg.(httpx.PublicRouteDeclarer); ok && decl != nil {
+			pluginPublicRoutes = append(pluginPublicRoutes, decl.PublicRoutes()...)
+		}
+	}
+
 	var api huma.API
 	r.Group(func(apiRouter chi.Router) {
 		apiRouter.Use(middleware.Timeout(60 * time.Second))
 		apiRouter.Use(middleware.Compress(5, compressibleMIME...))
 		apiRouter.Use(httpx.CaptureServerErrorBody())
 		if cfg.Auth != nil {
-			apiRouter.Use(apiAuthGate(cfg.Auth, cfg.Config.PublicURL, cfg.Config.SetupToken, cfg.Config.TrustedProxies))
+			apiRouter.Use(apiAuthGate(cfg.Auth, cfg.Config.PublicURL, cfg.Config.SetupToken, cfg.Config.TrustedProxies, pluginPublicRoutes))
 		}
 
 		humaCfg := huma.DefaultConfig("FDBase Control Plane API", config.Version)
@@ -310,7 +318,7 @@ func chiRoutePattern(r *http.Request) string {
 	return ""
 }
 
-func apiAuthGate(authSvc *auth.Service, publicURL, setupToken string, trustedProxies []string) func(http.Handler) http.Handler {
+func apiAuthGate(authSvc *auth.Service, publicURL, setupToken string, trustedProxies []string, pluginPublicRoutes []httpx.PublicRoute) func(http.Handler) http.Handler {
 	requireAuth := auth.RequireAuth(authSvc, publicURL, trustedProxies...)
 	expectedSetupToken := strings.TrimSpace(setupToken)
 	return func(next http.Handler) http.Handler {
@@ -335,11 +343,11 @@ func apiAuthGate(authSvc *auth.Service, publicURL, setupToken string, trustedPro
 				next.ServeHTTP(w, r)
 				return
 			}
-			if isPublicAPIRequest(r) {
+			if isPublicAPIRequest(r, pluginPublicRoutes) {
 				next.ServeHTTP(w, r)
 				return
 			}
-			if isComputeNodeTokenHeartbeatRequest(r) {
+			if isComputeNodeTokenHeartbeatRequest(r, pluginPublicRoutes) {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -366,14 +374,22 @@ func apiAuthGate(authSvc *auth.Service, publicURL, setupToken string, trustedPro
 	}
 }
 
-func isComputeNodeTokenHeartbeatRequest(r *http.Request) bool {
+func isComputeNodeTokenHeartbeatRequest(r *http.Request, pluginPublicRoutes []httpx.PublicRoute) bool {
 	if r.Method != http.MethodPost {
 		return false
 	}
-	if r.URL.Path != "/api/v1/compute-nodes/heartbeat" && r.URL.Path != "/api/v1/devstudio/compute-nodes/heartbeat" {
+	if !strings.HasPrefix(httpx.ExtractBearerToken(r), nodeTokenPrefix) {
 		return false
 	}
-	return strings.HasPrefix(httpx.ExtractBearerToken(r), nodeTokenPrefix)
+	if r.URL.Path == "/api/v1/compute-nodes/heartbeat" {
+		return true
+	}
+	for _, pr := range pluginPublicRoutes {
+		if pr.RequireNodeToken && pr.Method == r.Method && pr.Path == r.URL.Path {
+			return true
+		}
+	}
+	return false
 }
 
 func isUninitializedAllowedRequest(r *http.Request) bool {
@@ -389,7 +405,7 @@ func isUninitializedAllowedRequest(r *http.Request) bool {
 	}
 }
 
-func isPublicAPIRequest(r *http.Request) bool {
+func isPublicAPIRequest(r *http.Request, pluginPublicRoutes []httpx.PublicRoute) bool {
 	method := r.Method
 	path := r.URL.Path
 	if path == "/api/v1/auth/oidc/providers" && method == http.MethodGet {
@@ -414,10 +430,57 @@ func isPublicAPIRequest(r *http.Request) bool {
 		"/api/v1/auth/pair-codes/preview",
 		"/api/v1/auth/pair-codes/redeem":
 		return method == http.MethodPost
-	case "/api/v1/gateway/presets", "/api/v1/gateway/catalog", "/api/v1/samples":
+	case "/api/v1/gateway/presets", "/api/v1/gateway/catalog":
 		return method == http.MethodGet
 	}
+	for _, pr := range pluginPublicRoutes {
+		if !pr.RequireNodeToken && pr.Method == method && pr.Path == path {
+			return true
+		}
+	}
 	return strings.HasPrefix(path, "/schemas/") && method == http.MethodGet
+}
+
+// activeSystemModules derives `/api/v1/system/info` Modules dynamically from the immutable
+// Layer 1 core primitives plus currently active Cordis plugins (0 L3 modules in minimal profile).
+func activeSystemModules(cfg ShellConfig) []string {
+	coreModules := []string{"auth", "brand", "gateway", "approvals", "spaces", "ops"}
+	seen := make(map[string]struct{}, len(coreModules)+16)
+	out := make([]string, 0, len(coreModules)+16)
+	for _, m := range coreModules {
+		seen[m] = struct{}{}
+		out = append(out, m)
+	}
+	var extras []string
+	if cfg.Container != nil {
+		for _, slug := range cfg.Container.ActivePlugins() {
+			s := strings.TrimSpace(slug)
+			if s == "" {
+				continue
+			}
+			if _, ok := seen[s]; !ok {
+				seen[s] = struct{}{}
+				extras = append(extras, s)
+			}
+		}
+	}
+	if cfg.ExtRegistry != nil {
+		for _, ext := range cfg.ExtRegistry.List() {
+			if ext.Manifest == nil {
+				continue
+			}
+			s := strings.TrimSpace(ext.Manifest.Slug)
+			if s == "" {
+				continue
+			}
+			if _, ok := seen[s]; !ok {
+				seen[s] = struct{}{}
+				extras = append(extras, s)
+			}
+		}
+	}
+	sort.Strings(extras)
+	return append(out, extras...)
 }
 
 func currentBrand(mgr *brand.Manager) brand.Config {
@@ -546,12 +609,7 @@ func registerSystemRoutes(api huma.API, cfg ShellConfig, probe func(context.Cont
 		out.Body.DatabaseSet = cfg.Config.DatabaseURL != ""
 		out.Body.AuthEnabled = cfg.Auth != nil
 		out.Body.Harness = probe(ctx)
-		out.Body.Modules = []string{
-			"auth", "brand", "gateway", "conversations", "kb", "tables",
-			"approvals", "samples", "spaces", "hub", "workflows", "channels",
-			"ops", "projects", "agent-rooms", "git-kb", "meetings", "collab",
-			"cloud-assets", "dev-studio",
-		}
+		out.Body.Modules = activeSystemModules(cfg)
 		return out, nil
 	})
 

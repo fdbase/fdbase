@@ -380,8 +380,13 @@ func TestWithGlobalMigrateLock_SchemaGuard_Preflight_PG17(t *testing.T) {
 	if err != nil {
 		t.Fatalf("MigrateCheck failed: %v", err)
 	}
-	if !checkRep.OK || !checkRep.HasCreatePrivilege || !checkRep.VectorExtensionInstalled {
+	if !checkRep.OK || !checkRep.HasCreatePrivilege {
 		t.Fatalf("expected healthy PG17 MigrateCheck, got %+v", checkRep)
+	}
+	for _, w := range checkRep.Warnings {
+		if strings.Contains(strings.ToLower(w), "pgvector") || strings.Contains(strings.ToLower(w), "vector") {
+			t.Fatalf("bare-kernel MigrateCheck must not emit pgvector warnings by default, got warnings=%v", checkRep.Warnings)
+		}
 	}
 
 	// 3. Startup Schema Version Guard accepts 0.3.0 and rejects an older binary when floor is raised.

@@ -55,9 +55,6 @@ func NewService(cfg ServiceConfig) *Service {
 		}
 	}
 	vfsWriter := cfg.VFSFileWriter
-	if vfsWriter == nil && cfg.Pool != nil {
-		vfsWriter = platformdb.NewPGCloudFileWriter(cfg.Pool)
-	}
 	return &Service{
 		pool:         cfg.Pool,
 		vault:        cfg.Vault,
@@ -67,6 +64,16 @@ func NewService(cfg ServiceConfig) *Service {
 		adapters:     adapters,
 		onFileSynced: cfg.OnFileSynced,
 	}
+}
+
+// SetVFSFileWriter injects or replaces the optional CloudFileWriter SPI provided by modules/kb via Cordis Scope.
+func (s *Service) SetVFSFileWriter(w platformdb.CloudFileWriter) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.vfsWriter = w
+	s.mu.Unlock()
 }
 
 // SetOnFileSynced registers or replaces the optional post-sync file hook.
@@ -524,6 +531,9 @@ func (s *Service) ListSyncRuns(ctx context.Context, storeID string, limit int) (
 // MarkLocalModified marks a tracked space_file as locally edited so a subsequent remote revision
 // change will trigger a conflict copy instead of silently overwriting local edits.
 func (s *Service) MarkLocalModified(ctx context.Context, fileID, newSHA256 string, newSizeBytes int64) error {
+	if s.vfsWriter == nil {
+		return fmt.Errorf("cloudassets: vfs file writer not configured")
+	}
 	normID, err := validateUUID("file_id", fileID, true)
 	if err != nil {
 		return err
@@ -646,10 +656,14 @@ func (s *Service) SyncDeltaWithOptions(ctx context.Context, in SyncDeltaInput) (
 	var syncedFileEvents []FileSyncedEvent
 	var stats SyncStats
 
+	if s.vfsWriter == nil {
+		return SyncRun{}, fmt.Errorf("cloudassets: vfs file writer not configured")
+	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return s.finalizeFailedSyncRun(ctx, store, runID, trigger, store.SyncCursor, err)
 	}
+	defer func() { _ = tx.Rollback(ctx) }()
 
 	applyErr := func() error {
 		for _, item := range items {
@@ -977,6 +991,9 @@ func (s *Service) SyncDeltaWithOptions(ctx context.Context, in SyncDeltaInput) (
 // ListConflicts returns all active conflicted files & conflict copies in spaceID.
 // Always returns a non-nil slice ([]).
 func (s *Service) ListConflicts(ctx context.Context, spaceID string) ([]ConflictRecord, error) {
+	if s.vfsWriter == nil {
+		return nil, fmt.Errorf("cloudassets: vfs file writer not configured")
+	}
 	normSpaceID, err := validateUUID("space_id", spaceID, true)
 	if err != nil {
 		return nil, err
@@ -997,6 +1014,9 @@ func (s *Service) ListConflicts(ctx context.Context, spaceID string) ([]Conflict
 // ResolveConflict resolves a conflicted file (or its linked conflict copy) using one of:
 // `keep_local`, `keep_remote`, or `keep_both`.
 func (s *Service) ResolveConflict(ctx context.Context, fileID, resolution string) (ConflictRecord, error) {
+	if s.vfsWriter == nil {
+		return ConflictRecord{}, fmt.Errorf("cloudassets: vfs file writer not configured")
+	}
 	normFileID, err := validateUUID("file_id", fileID, true)
 	if err != nil {
 		return ConflictRecord{}, err
@@ -1182,6 +1202,9 @@ func (s *Service) ResolveConflict(ctx context.Context, fileID, resolution string
 
 // ListStorageEntries implements the backing query for extsdk.StorageExtension.List.
 func (s *Service) ListStorageEntries(ctx context.Context, prefix string) ([]extsdk.StorageEntry, error) {
+	if s.vfsWriter == nil {
+		return nil, fmt.Errorf("cloudassets: vfs file writer not configured")
+	}
 	cleanPrefix := strings.TrimPrefix(strings.TrimSpace(prefix), "/")
 	rows, err := s.vfsWriter.ListCloudEntries(ctx, cleanPrefix, 500)
 	if err != nil {
@@ -1204,6 +1227,9 @@ func (s *Service) ListStorageEntries(ctx context.Context, prefix string) ([]exts
 
 // StatStorageEntry implements the backing lookup for extsdk.StorageExtension.Stat.
 func (s *Service) StatStorageEntry(ctx context.Context, externalID string) (*extsdk.StorageEntry, error) {
+	if s.vfsWriter == nil {
+		return nil, fmt.Errorf("cloudassets: vfs file writer not configured")
+	}
 	extID := strings.TrimSpace(externalID)
 	if extID == "" {
 		return nil, fmt.Errorf("%w: external_id is required", ErrInvalidInput)

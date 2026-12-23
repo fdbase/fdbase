@@ -211,11 +211,11 @@ func TestService_PG_Create_Get_List_Validation(t *testing.T) {
 		t.Fatalf("empty list JSON = %s, want []", raw)
 	}
 
-	// 2. Invalid kind must be rejected.
+	// 2. Invalid kind (violating slug format) must be rejected; open namespaced slugs are accepted.
 	if _, err := svc.Create(ctx, CreateInput{
 		OrgID:   fx.orgID,
 		SpaceID: fx.spaceID,
-		Kind:    "invalid_kind",
+		Kind:    "INVALID KIND!",
 	}); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("expected ErrInvalidInput for invalid kind, got %v", err)
 	}

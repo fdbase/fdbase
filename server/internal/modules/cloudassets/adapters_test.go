@@ -16,6 +16,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
 )
 
 func TestEndpointSSRFGuard(t *testing.T) {
@@ -896,8 +898,9 @@ func TestService_TestConnection_AndAutoFactoryFromVault_PG17(t *testing.T) {
 
 	// Notice: NO RegisterAdapter call! Service must automatically decrypt Vault credentials and build S3Adapter.
 	svc := NewService(ServiceConfig{
-		Pool:  fx.pool,
-		Vault: fx.vault,
+		Pool:          fx.pool,
+		Vault:         fx.vault,
+		VFSFileWriter: kb.NewPGCloudFileWriter(fx.pool),
 		AdapterOptions: AdapterFactoryOptions{
 			AllowLoopback: true,
 			HTTPClient:    s3Srv.Client(),

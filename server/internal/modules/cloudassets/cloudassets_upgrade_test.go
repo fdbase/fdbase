@@ -3,6 +3,8 @@ package cloudassets
 import (
 	"context"
 	"testing"
+
+	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
 )
 
 func TestPG17CloudAssetsOnFileSyncedHook(t *testing.T) {
@@ -11,8 +13,9 @@ func TestPG17CloudAssetsOnFileSyncedHook(t *testing.T) {
 
 	var hooked []FileSyncedEvent
 	svc := NewService(ServiceConfig{
-		Pool:  fx.pool,
-		Vault: fx.vault,
+		Pool:          fx.pool,
+		Vault:         fx.vault,
+		VFSFileWriter: kb.NewPGCloudFileWriter(fx.pool),
 		OnFileSynced: func(_ context.Context, evt FileSyncedEvent) {
 			hooked = append(hooked, evt)
 		},

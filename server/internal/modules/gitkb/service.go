@@ -111,12 +111,8 @@ func (s *Service) resolveChunkIndex() db.ChunkIndexStore {
 	}
 	s.chunkMu.RLock()
 	ci := s.chunkIndex
-	set := s.chunkIndexSet
 	s.chunkMu.RUnlock()
-	if set {
-		return ci
-	}
-	return db.OpenChunkIndex(s.pool)
+	return ci
 }
 
 // DataDir returns the resolved base data directory (<dataDir>/git/...).

@@ -464,8 +464,10 @@ func BuildAgentRoomsTurnExecutor(deps *AIWiringDeps) agentrooms.TurnExecutor {
 			if orgID == "" {
 				orgID = strings.TrimSpace(req.Agent.OrgID)
 			}
-			if orgID == "" && deps != nil && deps.Pool != nil && strings.TrimSpace(req.ConversationID) != "" {
-				_ = deps.Pool.QueryRow(ctx, `SELECT org_id::text FROM conversations WHERE id = $1::uuid`, req.ConversationID).Scan(&orgID)
+			if orgID == "" && deps != nil && deps.ConvStore != nil && strings.TrimSpace(req.ConversationID) != "" {
+				if conv, err := deps.ConvStore.GetConversation(ctx, req.ConversationID); err == nil {
+					orgID = strings.TrimSpace(conv.OrgID)
+				}
 			}
 			if orgID == "" {
 				return agentrooms.AgentTurnResponse{}, agentrooms.ErrRunnerNotApplicable
@@ -827,7 +829,7 @@ func buildGroundedLocalRoomReply(ctx context.Context, deps *AIWiringDeps, req ag
 			TopK:            2,
 		}); err == nil {
 			for _, h := range hits {
-				citeURI := normalizeVFSFileCitationURI(ctx, deps.Pool, h.SourceURI, h.AnchorMeta)
+				citeURI := normalizeVFSFileCitationURI(ctx, deps.KBVFS, h.SourceURI, h.AnchorMeta)
 				evidence = append(evidence, fmt.Sprintf("`%s` — %s", citeURI, clipRunes(collapseWhitespace(h.Snippet), 120)))
 			}
 		}
@@ -1201,7 +1203,7 @@ func BuildToolRegistry(deps *AIWiringDeps) *compose.CompositeToolRegistry {
 		return "org-all"
 	}
 	normalizeURI := func(ctx context.Context, rawURI string, anchorMeta map[string]any) string {
-		return normalizeVFSFileCitationURI(ctx, deps.Pool, rawURI, anchorMeta)
+		return normalizeVFSFileCitationURI(ctx, deps.KBVFS, rawURI, anchorMeta)
 	}
 
 	// Core microkernel tool providers (always available on pure PG17 without pgvector).
@@ -1310,7 +1312,7 @@ func (d *AIWiringDeps) buildProjectEvidenceFetcher() projects.EvidenceFetcher {
 		}
 		items := make([]projects.ContextItem, 0, len(hits))
 		for _, h := range hits {
-			citeURI := normalizeVFSFileCitationURI(fCtx, d.Pool, h.SourceURI, h.AnchorMeta)
+			citeURI := normalizeVFSFileCitationURI(fCtx, d.KBVFS, h.SourceURI, h.AnchorMeta)
 			title := h.HeadingPath
 			if title == "" {
 				title = citeURI
@@ -1331,7 +1333,7 @@ func (d *AIWiringDeps) buildProjectEvidenceFetcher() projects.EvidenceFetcher {
 }
 
 
-func normalizeVFSFileCitationURI(ctx context.Context, pool *pgxpool.Pool, rawURI string, anchorMeta map[string]any) string {
+func normalizeVFSFileCitationURI(ctx context.Context, vfs *kb.VFSService, rawURI string, anchorMeta map[string]any) string {
 	parsed, err := extsdk.ParseURI(strings.TrimSpace(rawURI))
 	if err != nil || parsed.Provider != "vfs" || parsed.Kind != "file" {
 		return rawURI
@@ -1346,12 +1348,11 @@ func normalizeVFSFileCitationURI(ctx context.Context, pool *pgxpool.Pool, rawURI
 			relPath = strings.TrimPrefix(strings.TrimSpace(rp), "/")
 		}
 	}
-	if relPath == "" && pool != nil {
+	if relPath == "" && vfs != nil {
 		qCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
-		var dbPath string
-		if err := pool.QueryRow(qCtx, `SELECT rel_path FROM space_files WHERE id = $1::uuid LIMIT 1`, strings.TrimSpace(parsed.ResourceID)).Scan(&dbPath); err == nil {
-			relPath = strings.TrimPrefix(strings.TrimSpace(dbPath), "/")
+		if dbPath, ok := vfs.LookupRelPathByID(qCtx, parsed.ResourceID); ok {
+			relPath = dbPath
 		}
 	}
 	if relPath == "" {

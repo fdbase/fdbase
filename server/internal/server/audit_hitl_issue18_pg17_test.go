@@ -109,6 +109,9 @@ func TestIssue18_L1AuditCoverage_And_HITLGovernance_PG17(t *testing.T) {
 	if err := storage.Migrate(ctx, pool); err != nil {
 		t.Fatalf("storage.Migrate: %v", err)
 	}
+	if err := MigrateTestFoundationModules(ctx, pool); err != nil {
+		t.Fatalf("foundation migrate: %v", err)
+	}
 	if err := platformjobs.EnsureSchema(ctx, pool); err != nil {
 		t.Fatalf("jobs.EnsureSchema: %v", err)
 	}

@@ -25,8 +25,13 @@ var (
 	// as well as bare table-name literals ("document_chunks").
 	reDocumentChunksSQL = regexp.MustCompile(`(?i)(?:^document_chunks$|\b(?:from|into|update|join|table|truncate|alter|reindex|on)\s+(?:[a-z0-9_]+\.)?document_chunks\b)`)
 
-	// Matches SQL DML/DDL table references in Go string literals.
-	reSQLTableRef = regexp.MustCompile(`(?i)\b(?:from|into|update|join|table|truncate|alter\s+table)\s+(?:only\s+)?(?:public\.)?([a-z][a-z0-9_]+)\b`)
+	// Matches SQL statements containing DML/DDL keywords regardless of trailing whitespace (\n, \t, space).
+	reSQLKeyword = regexp.MustCompile(`(?i)\b(?:SELECT|INSERT|UPDATE|DELETE|TRUNCATE|ALTER|CREATE|DROP|REFERENCES|COPY)\b`)
+
+	// Matches SQL DML/DDL table references in Go string literals (including double-quoted identifiers).
+	// Captures optional schema prefix (group 1) and table name (group 2) so system schemas
+	// (`information_schema`, `pg_catalog`) are never misclassified as application tables.
+	reSQLTableRef = regexp.MustCompile(`(?i)\b(?:from|into|update|join|table|truncate|references|copy|alter\s+table(?:\s+if\s+exists)?|create\s+table(?:\s+if\s+not\s+exists)?|drop\s+table(?:\s+if\s+exists)?)\s+(?:only\s+)?(?:(?:"?([a-z][a-z0-9_]*)"?)\.)?"?([a-z][a-z0-9_]+)"?\b`)
 )
 
 func isDesignatedRAGOwner(relFile string) bool {
@@ -121,6 +126,7 @@ var knownDomainTables = map[string]string{
 	"space_files":         "internal/modules/kb",
 	"space_folders":       "internal/modules/kb",
 	"space_file_versions": "internal/modules/kb",
+	"share_links":         "internal/modules/kb",
 
 	// Module: tables
 	"tables":                 "internal/modules/tables",
@@ -156,18 +162,14 @@ var knownDomainTables = map[string]string{
 // reads (e.g. core/ops backup/audit/cost-ledger, core/approvals audit, or legacy read bridges).
 // NO new cross-module penetration may ever be added here.
 var crossTableReadAllowlist = map[string]map[string]bool{
-	// core/ops reads microkernel ledger/auth/gateway/channel tables for cost ledger, backup & support bundle.
-	// Strictly FORBIDDEN: meetings, workflow_runs, space_files, document_chunks, projects, git_*, asset_*.
+	// core/ops reads ONLY Layer 1 microkernel ledger/auth/gateway/approval tables.
+	// Strictly ZERO Layer 3 tables (conversations, im_channels, meetings, workflow_runs, space_files, document_chunks, etc.).
 	"internal/core/ops": {
-		"approval_requests":         true,
-		"audit_logs":                true,
-		"llm_usage_logs":            true,
-		"model_providers":           true,
-		"model_aliases":             true,
-		"im_channels":               true,
-		"conversations":             true,
-		"conversation_participants": true,
-		"conversation_messages":     true,
+		"approval_requests": true,
+		"audit_logs":        true,
+		"llm_usage_logs":    true,
+		"model_providers":   true,
+		"model_aliases":     true,
 	},
 	// agentrooms orchestrates multi-agent rooms over core conversations tables.
 	"internal/modules/agentrooms": {
@@ -211,10 +213,10 @@ var perFileForbiddenTables = map[string]map[string]bool{
 func packageOwnershipKey(relFile string) string {
 	slashed := filepath.ToSlash(relFile)
 	parts := strings.Split(slashed, "/")
-	if len(parts) >= 3 && parts[0] == "internal" && (parts[1] == "core" || parts[1] == "modules" || parts[1] == "platform") {
+	if len(parts) >= 3 && parts[0] == "internal" && (parts[1] == "core" || parts[1] == "modules" || parts[1] == "platform" || parts[1] == "ext" || parts[1] == "api") {
 		return strings.Join(parts[:3], "/")
 	}
-	if len(parts) >= 2 && parts[0] == "internal" {
+	if len(parts) >= 2 && (parts[0] == "internal" || parts[0] == "cmd") {
 		return strings.Join(parts[:2], "/")
 	}
 	return slashed
@@ -235,18 +237,16 @@ func extractSQLReferencedTables(fset *token.FileSet, filePath string, src any) (
 		if err != nil {
 			return true
 		}
-		upper := strings.ToUpper(val)
-		if !strings.Contains(upper, "SELECT ") &&
-			!strings.Contains(upper, "INSERT ") &&
-			!strings.Contains(upper, "UPDATE ") &&
-			!strings.Contains(upper, "DELETE ") &&
-			!strings.Contains(upper, "ALTER TABLE") &&
-			!strings.Contains(upper, "TRUNCATE ") {
+		if !reSQLKeyword.MatchString(val) {
 			return true
 		}
 		line := fset.Position(lit.Pos()).Line
 		for _, m := range reSQLTableRef.FindAllStringSubmatch(val, -1) {
-			tbl := strings.ToLower(m[1])
+			schema := strings.ToLower(m[1])
+			if schema == "information_schema" || schema == "pg_catalog" {
+				continue
+			}
+			tbl := strings.ToLower(m[2])
 			if _, tracked := knownDomainTables[tbl]; tracked {
 				refs[tbl] = append(refs[tbl], line)
 			}
@@ -342,10 +342,15 @@ func TestModuleSQLTableOwnershipRatchet(t *testing.T) {
 		t.Fatalf("resolve server root: %v", err)
 	}
 
+	for _, forbiddenL3 := range []string{"im_channels", "conversations", "conversation_participants", "conversation_messages"} {
+		if crossTableReadAllowlist["internal/core/ops"][forbiddenL3] {
+			t.Fatalf(`crossTableReadAllowlist["internal/core/ops"] must not allow Layer 3 table %q`, forbiddenL3)
+		}
+	}
+
 	scanRoots := []string{
-		filepath.Join(serverRoot, "internal", "core"),
-		filepath.Join(serverRoot, "internal", "modules"),
-		filepath.Join(serverRoot, "internal", "storage"),
+		filepath.Join(serverRoot, "internal"),
+		filepath.Join(serverRoot, "cmd"),
 	}
 
 	fset := token.NewFileSet()
@@ -451,12 +456,70 @@ func TestDocumentChunksRatchetDetectsSQLAndIgnoresComments(t *testing.T) {
 
 func TestModuleSQLTableOwnershipRatchetDetectsCrossOwnerSQL(t *testing.T) {
 	fset := token.NewFileSet()
-	src := "package cloudassets\nconst q = `UPDATE space_files SET sync_state = 'synced' WHERE id = $1`"
-	refs, err := extractSQLReferencedTables(fset, "bad_cloudassets.go", src)
-	if err != nil {
-		t.Fatalf("parse error: %v", err)
+	cases := []struct {
+		name      string
+		relFile   string
+		src       string
+		wantTable string
+	}{
+		{
+			name:      "update space_files in cloudassets",
+			relFile:   "internal/modules/cloudassets/bad.go",
+			src:       "package cloudassets\nconst q = `UPDATE space_files SET sync_state = 'synced' WHERE id = $1`",
+			wantTable: "space_files",
+		},
+		{
+			name:      "multiline SELECT newline",
+			relFile:   "internal/platform/db/launder.go",
+			src:       "package db\nconst q = `SELECT\n\tid\nFROM space_files WHERE id = $1`",
+			wantTable: "space_files",
+		},
+		{
+			name:      "SELECT tab",
+			relFile:   "internal/platform/db/launder_tab.go",
+			src:       "package db\nconst q = \"SELECT\\tid FROM conversations\"",
+			wantTable: "conversations",
+		},
+		{
+			name:      "double-quoted table identifier",
+			relFile:   "internal/platform/db/quoted.go",
+			src:       "package db\nconst q = `SELECT id FROM \"space_files\" WHERE id = $1`",
+			wantTable: "space_files",
+		},
+		{
+			name:      "schema-qualified double-quoted identifier",
+			relFile:   "internal/ext/bridge/quoted.go",
+			src:       "package bridge\nconst q = `DELETE FROM \"public\".\"share_links\" WHERE id = $1`",
+			wantTable: "share_links",
+		},
+		{
+			name:      "DDL CREATE TABLE and REFERENCES",
+			relFile:   "internal/storage/bad_ddl.go",
+			src:       "package storage\nconst q = `CREATE TABLE IF NOT EXISTS foo (cid UUID REFERENCES conversations(id))`",
+			wantTable: "conversations",
+		},
+		{
+			name:      "DROP TABLE share_links",
+			relFile:   "cmd/fdbased/bad.go",
+			src:       "package main\nconst q = `DROP TABLE IF EXISTS share_links`",
+			wantTable: "share_links",
+		},
 	}
-	if len(refs["space_files"]) == 0 {
-		t.Fatalf("expected space_files table reference to be detected, got %+v", refs)
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			refs, err := extractSQLReferencedTables(fset, tc.relFile, tc.src)
+			if err != nil {
+				t.Fatalf("parse error: %v", err)
+			}
+			if len(refs[tc.wantTable]) == 0 {
+				t.Fatalf("expected %q table reference to be detected in %s, got %+v", tc.wantTable, tc.relFile, refs)
+			}
+			pkgKey := packageOwnershipKey(tc.relFile)
+			owner := knownDomainTables[tc.wantTable]
+			if owner == pkgKey {
+				t.Fatalf("expected %s (%s) to NOT own %q", tc.relFile, pkgKey, tc.wantTable)
+			}
+		})
 	}
 }

@@ -3,6 +3,8 @@ package approvals
 import (
 	"encoding/json"
 	"errors"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
@@ -72,14 +74,12 @@ var (
 	ErrSelfApprovalForbidden = errors.New("approvals: requester cannot self-approve high-risk request")
 )
 
-// IsValidKind reports whether kind is one of the 5 microkernel HITL approval kinds.
+var reApprovalKindSlug = regexp.MustCompile(`^[a-z][a-z0-9_.:-]{1,63}$`)
+
+// IsValidKind reports whether kind is a valid namespaced approval kind slug
+// (e.g. "tool_l3", "workflow_gate", "ext.billing.refund", "crm:export").
 func IsValidKind(kind string) bool {
-	switch kind {
-	case KindToolL3, KindWorkflowGate, KindExtractImport, KindDevWorkPublish, KindGitWrite:
-		return true
-	default:
-		return false
-	}
+	return reApprovalKindSlug.MatchString(strings.TrimSpace(kind))
 }
 
 // IsValidStatus reports whether status is a valid approval_requests status.

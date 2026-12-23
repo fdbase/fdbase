@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
+	platformdb "github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
@@ -119,19 +120,7 @@ func (r *VFSFileResolver) ResolveResource(ctx context.Context, _ extsdk.Principa
 	var sizeBytes int64
 	found := false
 
-	if ext, ok := r.Store.(storage.ExtendedStore); ok {
-		if meta, ok2 := ext.LookupSpaceFile(ctx, sp.ID, uri.ResourceID); ok2 && meta != nil {
-			found = true
-			fileID = meta.ID
-			relPath = meta.RelPath
-			mimeType = meta.MimeType
-			sizeBytes = meta.SizeBytes
-			sha = meta.SHA256
-			refStatus = meta.RefineryStatus
-		}
-	}
-
-	if !found && r.VFS != nil {
+	if r.VFS != nil {
 		if meta, ok2 := r.VFS.LookupSpaceFile(ctx, sp.ID, uri.ResourceID); ok2 && meta != nil {
 			found = true
 			fileID = meta.ID
@@ -193,16 +182,19 @@ func (r *VFSFileResolver) ResolveResource(ctx context.Context, _ extsdk.Principa
 	}, nil
 }
 
-// DocumentChunkFallbackResolver is a wildcard fallback resolver checking indexed chunks by URI.
+// DocumentChunkFallbackResolver is a wildcard fallback resolver checking indexed chunks by URI
+// when the optional ext-rag-pgvector ChunkIndexStore is active.
 type DocumentChunkFallbackResolver struct {
-	Store storage.Store
+	Store      storage.Store
+	ChunkIndex platformdb.ChunkIndexStore
 }
 
-func (r *DocumentChunkFallbackResolver) CanResolve(_ extsdk.ResourceURI) bool { return r != nil && r.Store != nil }
+func (r *DocumentChunkFallbackResolver) CanResolve(_ extsdk.ResourceURI) bool {
+	return r != nil && r.Store != nil && r.ChunkIndex != nil
+}
 
 func (r *DocumentChunkFallbackResolver) ResolveResource(ctx context.Context, _ extsdk.Principal, uri extsdk.ResourceURI) (*extsdk.ResolvedResource, error) {
-	ext, ok := r.Store.(storage.ExtendedStore)
-	if !ok {
+	if r == nil || r.ChunkIndex == nil {
 		return nil, nil
 	}
 	sp, ok := LookupSpaceForResolve(ctx, r.Store, uri.Space)
@@ -214,12 +206,12 @@ func (r *DocumentChunkFallbackResolver) ResolveResource(ctx context.Context, _ e
 	if idx := strings.IndexByte(baseURI, '#'); idx >= 0 {
 		baseURI = baseURI[:idx]
 	}
-	content, meta, found := ext.LookupDocumentChunkByURI(ctx, sp.ID, canonical, baseURI)
+	rec, found := r.ChunkIndex.LookupFirstByURIs(ctx, sp.ID, []string{canonical, baseURI})
 	if !found {
 		return nil, nil
 	}
-	resMeta := make(map[string]any, len(meta)+1)
-	for k, v := range meta {
+	resMeta := make(map[string]any, len(rec.AnchorMeta)+1)
+	for k, v := range rec.AnchorMeta {
 		resMeta[k] = v
 	}
 	resMeta = SetResolveRouteHint(resMeta, fmt.Sprintf("/spaces/%s", sp.Slug))
@@ -229,7 +221,7 @@ func (r *DocumentChunkFallbackResolver) ResolveResource(ctx context.Context, _ e
 		Kind:      uri.Kind,
 		Provider:  uri.Provider,
 		SpaceSlug: sp.Slug,
-		Summary:   TruncateSnippet(content, 220),
+		Summary:   TruncateSnippet(rec.Content, 220),
 		Metadata:  resMeta,
 	}, nil
 }

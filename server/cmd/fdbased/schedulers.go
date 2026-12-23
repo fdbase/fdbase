@@ -16,7 +16,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/realchendahuang/fdbase/server/internal/core/approvals"
@@ -729,31 +728,14 @@ func newHardenedWebhookClient(allowPrivate bool) *http.Client {
 
 // --- Meetings Wiring Helpers (AudioDeleter & Gateway LLM Enhancer) ---
 
-// BuildMeetingsAudioDeleter returns a meetings.AudioDeleter backed by PG space_files + kb.VFSService
-// so burn_24h/burn_7d PurgeExpiredRaw cleanly soft-deletes stored raw audio files.
-func BuildMeetingsAudioDeleter(pool *pgxpool.Pool, vfs *kb.VFSService) meetings.AudioDeleter {
+// BuildMeetingsAudioDeleter returns a meetings.AudioDeleter backed by kb.VFSService
+// so burn_24h/burn_7d PurgeExpiredRaw cleanly soft-deletes stored raw audio files without raw SQL.
+func BuildMeetingsAudioDeleter(_ *pgxpool.Pool, vfs *kb.VFSService) meetings.AudioDeleter {
 	return func(ctx context.Context, spaceID, audioFileID string) error {
 		if vfs == nil || strings.TrimSpace(audioFileID) == "" {
 			return nil
 		}
-		var spaceSlug, relPath string
-		err := pool.QueryRow(ctx, `
-			SELECT sp.slug, sf.rel_path
-			FROM space_files sf
-			JOIN spaces sp ON sp.id = sf.space_id
-			WHERE sf.id = $1::uuid AND sf.space_id = $2::uuid AND sf.deleted_at IS NULL
-		`, audioFileID, spaceID).Scan(&spaceSlug, &relPath)
-		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return nil // already deleted
-			}
-			return err
-		}
-		_, delErr := vfs.SoftDeleteFile(ctx, spaceSlug, relPath, "system:meetings-retention")
-		if delErr != nil && errors.Is(delErr, kb.ErrFileNotFound) {
-			return nil
-		}
-		return delErr
+		return vfs.SoftDeleteFileByID(ctx, spaceID, audioFileID, "system:meetings-retention")
 	}
 }
 

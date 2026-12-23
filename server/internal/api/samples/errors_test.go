@@ -1,12 +1,12 @@
-package approvals_test
+package samples_test
 
 import (
 	"fmt"
 	"net/http"
 	"testing"
 
-	_ "github.com/realchendahuang/fdbase/server/internal/api/approvals"
 	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
+	_ "github.com/realchendahuang/fdbase/server/internal/api/samples"
 	"github.com/realchendahuang/fdbase/server/internal/modules/samples"
 )
 

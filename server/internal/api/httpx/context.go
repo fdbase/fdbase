@@ -26,6 +26,20 @@ type RouteRegistrar interface {
 	RegisterRaw(r chi.Router, mountStreaming StreamingMounter)
 }
 
+// PublicRoute declares an HTTP method + exact path that a mounted plugin registrar
+// exposes without standard user-session authentication (or with ComputeNode bearer token auth).
+type PublicRoute struct {
+	Method           string
+	Path             string
+	RequireNodeToken bool
+}
+
+// PublicRouteDeclarer is optionally implemented by RouteRegistrar adapters to declare
+// plugin-owned public or node-token-authenticated paths without hardcoding L3 routes in Layer 1.
+type PublicRouteDeclarer interface {
+	PublicRoutes() []PublicRoute
+}
+
 // HumaOnlyRegistrar wraps a function that only registers Huma routes.
 type HumaOnlyRegistrar func(api huma.API)
 

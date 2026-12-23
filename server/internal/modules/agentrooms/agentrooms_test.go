@@ -17,7 +17,7 @@ import (
 
 	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
 	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
-	_ "github.com/realchendahuang/fdbase/server/internal/modules/ragpgvector"
+	"github.com/realchendahuang/fdbase/server/internal/modules/ragpgvector"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
@@ -691,7 +691,9 @@ func TestLoopCircuitBreakerBudgetAndKillSwitch(t *testing.T) {
 func TestOmnichannelHistoryImportIdempotencyAndPromoteToKB_PG17(t *testing.T) {
 	fx := openTestPG(t)
 	ctx := context.Background()
+	chunkIdx := ragpgvector.NewStore(fx.pool, nil)
 	svc := NewService(fx.pool)
+	svc.SetChunkIndex(chunkIdx)
 
 	// 1. Contact key source prefix prevents cross-channel mis-merging.
 	ckWeChat := NormalizeContactKey("wechat", "Alice Chen")
@@ -869,7 +871,7 @@ func TestOmnichannelHistoryImportIdempotencyAndPromoteToKB_PG17(t *testing.T) {
 	}
 
 	// Verify promoted message is immediately searchable via microkernel kb.SearchService.
-	searchSvc := kb.NewSearchService(fx.pool)
+	searchSvc := kb.NewSearchServiceWithIndex(fx.pool, chunkIdx)
 	hits, err := searchSvc.Search(ctx, kb.SearchInput{
 		AllowedSpaceIDs: []string{fx.spaceID},
 		Query:           "Shenzhen warranty",

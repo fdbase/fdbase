@@ -139,6 +139,9 @@ func TestSpaceCRUDAndVFSAPI(t *testing.T) {
 	if err := storage.Migrate(ctx, pool); err != nil {
 		t.Fatalf("migrate isolated test db: %v", err)
 	}
+	if err := server.MigrateTestFoundationModules(ctx, pool); err != nil {
+		t.Fatalf("foundation migrate: %v", err)
+	}
 
 	dir := t.TempDir()
 	bus := drivers.NewMemoryEventBus()
@@ -564,6 +567,9 @@ func TestRouterM2FullStack_PG17(t *testing.T) {
 	if err := storage.Migrate(ctx, pool); err != nil {
 		t.Fatalf("migrate isolated test db: %v", err)
 	}
+	if err := server.MigrateTestFoundationModules(ctx, pool); err != nil {
+		t.Fatalf("foundation migrate: %v", err)
+	}
 
 	dir := t.TempDir()
 	vault, err := platformcrypto.NewVault(platformcrypto.VaultConfig{DataDir: dir, DisableEnv: true})
@@ -919,6 +925,9 @@ func TestRouterM3Spine_PG17(t *testing.T) {
 
 	if err := storage.Migrate(ctx, pool); err != nil {
 		t.Fatalf("migrate isolated test db: %v", err)
+	}
+	if err := server.MigrateTestFoundationModules(ctx, pool); err != nil {
+		t.Fatalf("foundation migrate: %v", err)
 	}
 
 	dir := t.TempDir()
@@ -1321,6 +1330,9 @@ func TestRouterM4RetentionAndEcosystem_PG17(t *testing.T) {
 	if err := storage.Migrate(ctx, pool); err != nil {
 		t.Fatalf("migrate isolated test db: %v", err)
 	}
+	if err := server.MigrateTestFoundationModules(ctx, pool); err != nil {
+		t.Fatalf("foundation migrate: %v", err)
+	}
 
 	dir := t.TempDir()
 	vault, err := platformcrypto.NewVault(platformcrypto.VaultConfig{DataDir: dir, DisableEnv: true})
@@ -1701,6 +1713,9 @@ func TestRouterM5ModulesAndCrossSourceKB_PG17(t *testing.T) {
 
 	if err := storage.Migrate(ctx, pool); err != nil {
 		t.Fatalf("migrate isolated test db: %v", err)
+	}
+	if err := server.MigrateTestFoundationModules(ctx, pool); err != nil {
+		t.Fatalf("foundation migrate: %v", err)
 	}
 
 	dir := t.TempDir()
@@ -2211,6 +2226,9 @@ func TestRouterM6CollabCloudAssetsDevStudioAnd55Tables_PG17(t *testing.T) {
 	if err := storage.Migrate(ctx, pool); err != nil {
 		t.Fatalf("migrate isolated test db: %v", err)
 	}
+	if err := server.MigrateTestFoundationModules(ctx, pool); err != nil {
+		t.Fatalf("foundation migrate: %v", err)
+	}
 
 	dir := t.TempDir()
 	vault, err := platformcrypto.NewVault(platformcrypto.VaultConfig{DataDir: dir, DisableEnv: true})
@@ -2273,13 +2291,13 @@ func TestRouterM6CollabCloudAssetsDevStudioAnd55Tables_PG17(t *testing.T) {
 		t.Cleanup(func() { _ = stopFn(context.Background()) })
 	}
 
-	// Verify all 8 module migrations recorded in module_schema_migrations
+	// Verify all 13 module migrations (5 extracted foundation + 8 vertical bricks) recorded in module_schema_migrations
 	var modMigCount int
 	if err := pool.QueryRow(ctx, `SELECT COUNT(DISTINCT module_slug) FROM module_schema_migrations`).Scan(&modMigCount); err != nil {
 		t.Fatalf("count module_schema_migrations: %v", err)
 	}
-	if modMigCount != 8 {
-		t.Fatalf("expected 8 distinct module slugs in module_schema_migrations, got %d", modMigCount)
+	if modMigCount != 13 {
+		t.Fatalf("expected 13 distinct module slugs in module_schema_migrations, got %d", modMigCount)
 	}
 
 	pgStore := storage.NewPostgresStore(pool)

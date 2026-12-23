@@ -24,11 +24,16 @@ func TestMigrate_PG17_AgentRoomsFabric0002(t *testing.T) {
 	}
 
 	// 2. Verify raw SQL idempotent replay succeeds with 0 new tables.
+	// Scope table check to agentrooms-owned tables (agent_*) so parallel package
+	// migrations on a shared test database cannot race with the table count.
 	var beforeTables int
 	if err := fx.pool.QueryRow(ctx, `
 		SELECT count(*) FROM pg_class c
 		JOIN pg_namespace n ON n.oid = c.relnamespace
-		WHERE n.nspname = current_schema() AND c.relkind IN ('r', 'p') AND NOT c.relispartition
+		WHERE n.nspname = current_schema()
+		  AND c.relkind IN ('r', 'p')
+		  AND NOT c.relispartition
+		  AND c.relname LIKE 'agent_%'
 	`).Scan(&beforeTables); err != nil {
 		t.Fatalf("count tables before replay: %v", err)
 	}
@@ -43,7 +48,10 @@ func TestMigrate_PG17_AgentRoomsFabric0002(t *testing.T) {
 	if err := fx.pool.QueryRow(ctx, `
 		SELECT count(*) FROM pg_class c
 		JOIN pg_namespace n ON n.oid = c.relnamespace
-		WHERE n.nspname = current_schema() AND c.relkind IN ('r', 'p') AND NOT c.relispartition
+		WHERE n.nspname = current_schema()
+		  AND c.relkind IN ('r', 'p')
+		  AND NOT c.relispartition
+		  AND c.relname LIKE 'agent_%'
 	`).Scan(&afterTables); err != nil {
 		t.Fatalf("count tables after replay: %v", err)
 	}

@@ -91,6 +91,9 @@ func TestPlatformGovOpsE2E(t *testing.T) {
 	if err := storage.Migrate(ctx, pool); err != nil {
 		t.Fatalf("core migrate: %v", err)
 	}
+	if err := server.MigrateTestFoundationModules(ctx, pool); err != nil {
+		t.Fatalf("foundation migrate: %v", err)
+	}
 	if err := collab.Migrate(ctx, pool); err != nil {
 		t.Fatalf("collab migrate: %v", err)
 	}
@@ -111,6 +114,16 @@ func TestPlatformGovOpsE2E(t *testing.T) {
 	t.Cleanup(func() { _ = kbVFS.Close() })
 
 	approvalsSvc := approvals.NewService(pool, bus)
+	// Register vertical financial-threshold risk classifier plugin hook (core stays domain-agnostic).
+	approvalsSvc.RegisterRiskClassifier("finance-threshold", func(req approvals.ApprovalRequest) (string, bool) {
+		var m map[string]any
+		if json.Unmarshal(req.ContextSummary, &m) == nil {
+			if amt, ok := m["amount_cny"].(float64); ok && amt >= 300000 {
+				return approvals.RiskHigh, true
+			}
+		}
+		return "", false
+	})
 	dualLedgerSvc := coreops.NewDualLedgerService(pool)
 	collabSvc := collab.NewService(pool, bus)
 	tblStore := tables.NewStore(pool, tables.WithEventBus(bus))

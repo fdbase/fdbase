@@ -83,19 +83,11 @@ func (s *DualLedgerService) activeCollectors() []DashboardMetricCollector {
 		return nil
 	}
 	s.collectorsMu.RLock()
-	explicitOnly := s.explicitOnly
 	out := make([]DashboardMetricCollector, 0, len(s.collectors))
-	explicitNames := make(map[string]struct{}, len(s.collectors))
-	for name, c := range s.collectors {
+	for _, c := range s.collectors {
 		out = append(out, c)
-		explicitNames[name] = struct{}{}
 	}
 	s.collectorsMu.RUnlock()
-
-	if !explicitOnly && s.pool != nil {
-		defaults := db.OpenDefaultMetricCollectors(s.pool, explicitNames)
-		out = append(out, defaults...)
-	}
 	return out
 }
 

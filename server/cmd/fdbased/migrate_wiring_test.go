@@ -14,9 +14,14 @@ import (
 	coreops "github.com/realchendahuang/fdbase/server/internal/core/ops"
 )
 
-func TestKnownBuiltinModuleMigrations_AllEightModulesRegistered(t *testing.T) {
+func TestKnownBuiltinModuleMigrations_AllThirteenModulesRegistered(t *testing.T) {
 	mods := knownBuiltinModuleMigrations()
 	expected := []string{
+		"kb",
+		"tables",
+		"channels",
+		"conversations",
+		"rag-pgvector",
 		"agent-rooms",
 		"cloud-assets",
 		"collab",

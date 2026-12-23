@@ -115,6 +115,9 @@ func TestKBUpgradeHTTPContractsPG17(t *testing.T) {
 	if err := storage.Migrate(ctx, pool); err != nil {
 		t.Fatalf("storage.Migrate: %v", err)
 	}
+	if err := server.MigrateTestFoundationModules(ctx, pool); err != nil {
+		t.Fatalf("foundation migrate: %v", err)
+	}
 
 	dataDir := t.TempDir()
 	store := storage.NewPostgresStore(pool)
@@ -359,8 +362,14 @@ func TestKBUpgradePG17EndToEnd(t *testing.T) {
 	if err := storage.Migrate(ctx, pool); err != nil {
 		t.Fatalf("storage.Migrate #1: %v", err)
 	}
+	if err := server.MigrateTestFoundationModules(ctx, pool); err != nil {
+		t.Fatalf("foundation migrate: %v", err)
+	}
 	if err := storage.Migrate(ctx, pool); err != nil {
 		t.Fatalf("storage.Migrate #2 (idempotency): %v", err)
+	}
+	if err := server.MigrateTestFoundationModules(ctx, pool); err != nil {
+		t.Fatalf("foundation migrate: %v", err)
 	}
 	if err := collab.Migrate(ctx, pool); err != nil {
 		t.Fatalf("collab.Migrate: %v", err)

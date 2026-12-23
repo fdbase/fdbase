@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/realchendahuang/fdbase/server/internal/modules/ragpgvector"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 )
 
@@ -369,9 +370,11 @@ func TestExternalRefineryPGAnchorsAndGracefulFallback(t *testing.T) {
 		t.Fatalf("NewRefineryService: %v", err)
 	}
 	defer refinery.Close()
+	chunkIdx := ragpgvector.NewStore(pool, nil)
+	refinery.SetChunkIndex(chunkIdx)
 	refinery.SetExternalClient(extClient)
 
-	searchSvc := NewSearchService(pool)
+	searchSvc := NewSearchServiceWithIndex(pool, chunkIdx)
 
 	// 1. PDF refined via external Docling -> verify page=2, bbox=[0.12,0.34,0.88,0.46], engine="docling" in PG17.
 	pdfBytes := []byte("%PDF-1.7\x00binary-docling-payload-v1")

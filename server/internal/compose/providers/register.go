@@ -14,16 +14,18 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/modules/meetings"
 	"github.com/realchendahuang/fdbase/server/internal/modules/projects"
 	"github.com/realchendahuang/fdbase/server/internal/modules/workflows"
+	platformdb "github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 )
 
-// CoreDeps bundles core microkernel services for registering built-in search & resolve providers.
+// CoreDeps bundles core microkernel and optional module services for registering built-in search & resolve providers.
 type CoreDeps struct {
 	Auth          *auth.Service
 	Store         storage.Store
 	KBVFS         *kb.VFSService
 	KBSearch      *kb.SearchService
 	KBEmbedder    *kb.GatewayEmbedder
+	ChunkIndex    platformdb.ChunkIndexStore
 	Tables        *tables.Store
 	Approvals     *approvals.Service
 	Conversations *conversations.Service
@@ -42,9 +44,7 @@ func RegisterCoreInScope(s *extruntime.Scope, d CoreDeps) {
 	}
 	if d.Tables != nil {
 		s.RegisterSearchProvider(&TablesSearchProvider{Tables: d.Tables}, extruntime.WithSearchKinds("tables"), extruntime.WithSearchPriority(85))
-	}
-	if d.Store != nil {
-		s.RegisterSearchProvider(&TableRecordsSearchProvider{Store: d.Store, Auth: d.Auth}, extruntime.WithSearchKinds("records"), extruntime.WithSearchPriority(80))
+		s.RegisterSearchProvider(&TableRecordsSearchProvider{Tables: d.Tables, Auth: d.Auth}, extruntime.WithSearchKinds("records"), extruntime.WithSearchPriority(80))
 	}
 	if d.Conversations != nil {
 		s.RegisterSearchProvider(&ConversationsSearchProvider{Conversations: d.Conversations}, extruntime.WithSearchKinds("conversations"), extruntime.WithSearchPriority(70))
@@ -54,7 +54,7 @@ func RegisterCoreInScope(s *extruntime.Scope, d CoreDeps) {
 	}
 
 	// Core fdb:// resolvers.
-	if d.Store != nil || d.KBVFS != nil {
+	if d.KBVFS != nil {
 		s.RegisterResolver([]string{"vfs", "kb"}, &VFSFileResolver{Store: d.Store, VFS: d.KBVFS})
 	}
 	if d.Tables != nil {
@@ -70,8 +70,8 @@ func RegisterCoreInScope(s *extruntime.Scope, d CoreDeps) {
 	if d.Approvals != nil {
 		s.RegisterResolver([]string{"approvals"}, &ApprovalsResolver{Store: d.Store, Approvals: d.Approvals})
 	}
-	if d.Store != nil {
-		s.RegisterResolver(nil, &DocumentChunkFallbackResolver{Store: d.Store})
+	if d.Store != nil && d.ChunkIndex != nil {
+		s.RegisterResolver(nil, &DocumentChunkFallbackResolver{Store: d.Store, ChunkIndex: d.ChunkIndex})
 	}
 }
 
@@ -95,8 +95,8 @@ func RegisterMissingIntoRegistries(sr *extruntime.SearchRegistry, rr *extruntime
 		if d.Tables != nil && !sr.Has("tables") {
 			_, _ = sr.Register("core-tables", &TablesSearchProvider{Tables: d.Tables}, extruntime.WithSearchKinds("tables"), extruntime.WithSearchPriority(85))
 		}
-		if d.Store != nil && !sr.Has("records") {
-			_, _ = sr.Register("core-tables", &TableRecordsSearchProvider{Store: d.Store, Auth: d.Auth}, extruntime.WithSearchKinds("records"), extruntime.WithSearchPriority(80))
+		if d.Tables != nil && !sr.Has("records") {
+			_, _ = sr.Register("core-tables", &TableRecordsSearchProvider{Tables: d.Tables, Auth: d.Auth}, extruntime.WithSearchKinds("records"), extruntime.WithSearchPriority(80))
 		}
 		if d.Projects != nil && !sr.Has("projects") {
 			_, _ = sr.Register("mod-projects", &ProjectsSearchProvider{Auth: d.Auth, Projects: d.Projects}, extruntime.WithSearchKinds("projects"), extruntime.WithSearchPriority(78))
@@ -128,7 +128,7 @@ func RegisterMissingIntoRegistries(sr *extruntime.SearchRegistry, rr *extruntime
 	}
 
 	if rr != nil {
-		if (d.Store != nil || d.KBVFS != nil) && !rr.HasProvider("vfs") {
+		if d.KBVFS != nil && !rr.HasProvider("vfs") {
 			_, _ = rr.Register("core-kb", []string{"vfs", "kb"}, &VFSFileResolver{Store: d.Store, VFS: d.KBVFS})
 		}
 		if d.Tables != nil && !rr.HasProvider("tables") {
@@ -162,8 +162,8 @@ func RegisterMissingIntoRegistries(sr *extruntime.SearchRegistry, rr *extruntime
 		if d.DevStudio != nil && !rr.HasProvider("devstudio") {
 			_, _ = rr.Register("mod-dev-studio", []string{"devstudio", "apps"}, &DevStudioResolver{Store: d.Store, DevStudio: d.DevStudio})
 		}
-		if d.Store != nil {
-			_, _ = rr.Register("core-kb-fallback", nil, &DocumentChunkFallbackResolver{Store: d.Store})
+		if d.Store != nil && d.ChunkIndex != nil {
+			_, _ = rr.Register("core-kb-fallback", nil, &DocumentChunkFallbackResolver{Store: d.Store, ChunkIndex: d.ChunkIndex})
 		}
 	}
 }
