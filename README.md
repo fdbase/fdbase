@@ -1,235 +1,378 @@
-<p align="left">
+<div align="center">
+
+<a href="https://fdbase.com">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="brand/fdbase-wordmark-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="brand/fdbase-wordmark-light.svg">
-    <img alt="FDBase" src="brand/fdbase-wordmark-light.svg" height="52">
+    <source media="(prefers-color-scheme: dark)" srcset="brand/fdbase-wordmark-en-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="brand/fdbase-wordmark-en-light.svg">
+    <img alt="FDBase" src="brand/fdbase-wordmark-en-light.svg" height="60">
   </picture>
+</a>
+
+<h3>The 100% Open-Source, Self-Hosted Enterprise AI Workspace</h3>
+
+<p>
+  <strong>File Vault &times; AI Multi-Dimensional Base &times; Full-Power Native AI Agents &times; AI Meetings &times; Human-in-the-Loop Governance</strong>
+  <br />
+  100% Apache-2.0 licensed, free bilingual white-labeling, Docker-decoupled single Go binary + PostgreSQL 17, runs in 512&nbsp;MB RAM.
 </p>
 
-# FDBase
+<p>
+  <a href="https://fdbase.com"><strong>Website</strong></a> &middot;
+  <a href="https://box.fdbase.com"><strong>Live Workspace</strong></a> &middot;
+  <a href="https://learn.fdbase.com"><strong>FDE Courses</strong></a> &middot;
+  <a href="docs/DEV_AND_RELEASE.md"><strong>Docs</strong></a> &middot;
+  <a href="docs/openapi.json"><strong>OpenAPI 3.1</strong></a> &middot;
+  <a href="README.zh-CN.md"><strong>简体中文</strong></a>
+</p>
 
-> **100% 免费开源的全球企业级私有 AI 工作台：空间网盘 × AI 多维表格 × 满血原生 AI 员工**
->
-> **The 100% Apache-2.0 Open-Source AI Workspace: File Vault × AI Base × Full-Power Agent — Self-hosted in 512MB, Zero White-Label Paywall, GDPR & Global/Cross-Border Ready.**
->
-> *Official site: **[fdbase.com](https://fdbase.com)** · Built by **陈大黄 (`realchendahuang`)*** — **100% Free Apache-2.0 Open Source & Free Dual-End Bilingual White-Label Standard** (Docker-Decoupled Microkernel Go Core × 4 Server Delivery Modes × 3-Tier Zero-Overhead HA + Mobile-First PWA + Lightweight Electron Desktop & Local Compute Node), powered by **Go 1.26+ (`fdbased` / `fdbase` / `fdbase-conformance` / `fdbase-channel-plugin`)**, **Full-Power Native Agent Harness (`pi` Tier 1 + ACP / Codex / `omp` Tier 2)**, **PostgreSQL 17 (`pgvector` / Pigsty-First Dual DSN HA)**, and **React 19 Tone UI (`en` + `zh-CN` i18n)**.
+<p>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-006fca?style=flat-square" alt="Apache-2.0 License"></a>
+  <a href="https://github.com/realchendahuang/fdbase/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/realchendahuang/fdbase/ci.yml?branch=main&style=flat-square&label=CI" alt="CI Status"></a>
+  <a href="https://github.com/realchendahuang/fdbase/stargazers"><img src="https://img.shields.io/github/stars/realchendahuang/fdbase?style=flat-square&color=006fca" alt="GitHub Stars"></a>
+  <a href="https://github.com/realchendahuang/fdbase/network/members"><img src="https://img.shields.io/github/forks/realchendahuang/fdbase?style=flat-square" alt="GitHub Forks"></a>
+  <a href="https://github.com/realchendahuang/fdbase/issues"><img src="https://img.shields.io/github/issues/realchendahuang/fdbase?style=flat-square" alt="GitHub Issues"></a>
+  <a href="https://github.com/realchendahuang/fdbase/commits/main"><img src="https://img.shields.io/github/last-commit/realchendahuang/fdbase?style=flat-square" alt="Last Commit"></a>
+</p>
 
-**FDBase** 致力于打造**国内外与跨境出海通吃的全球原生私有 AI 工作台 & Supabase-like 全栈 AI 开发基座**（官网：[fdbase.com](https://fdbase.com)）。它坚持 **100% 全免费 Apache-2.0 彻底开源、双端双语免费白标、微核分层（29 张微核表 + 8 大官方独立可选模块 26 表）、彻底解耦 Docker（不自造 Linux 内核，不在桌面端内嵌 PG17）**，以“开放标准与事实生态”为目标。
+<p>
+  <img src="https://img.shields.io/badge/Go-1.26+-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go 1.26+">
+  <img src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black" alt="React 19">
+  <img src="https://img.shields.io/badge/PostgreSQL-17%20%2B%20pgvector-4169E1?style=flat-square&logo=postgresql&logoColor=white" alt="PostgreSQL 17 + pgvector">
+  <img src="https://img.shields.io/badge/OpenAPI-3.1%20(263%20paths)-6BA539?style=flat-square&logo=openapiinitiative&logoColor=white" alt="OpenAPI 3.1">
+  <img src="https://img.shields.io/badge/MCP-Streamable%20HTTP-09090b?style=flat-square" alt="Streamable HTTP MCP">
+  <img src="https://img.shields.io/badge/White--Label-100%25%20Free-006fca?style=flat-square" alt="100% Free White-Label">
+</p>
 
----
+<br />
 
-## V1 工程落地状态一览（M2.1 → M8）
+<a href="https://fdbase.com">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="site/public/screenshots/hub-ai-dark.webp">
+    <source media="(prefers-color-scheme: light)" srcset="site/public/screenshots/hub-ai-light.webp">
+    <img alt="FDBase AI Workspace — Native AI Agents with Live Tables, Mermaid Diagrams & Source Citations" src="site/public/screenshots/hub-ai-light.webp" width="100%">
+  </picture>
+</a>
 
-FDBase V1 已完成从微核数据面、统一扩展平面、8 大官方独立模块、多机高可用信令、4 大生产交付形态到轻桌面端与官方生态插件的全链路工程落地：
+<p><em>FDBase automatically adapts to Light &amp; Dark themes — pictured above: Native AI Agents querying space files, business tables, and meeting notes with inline Mermaid diagrams and source citations.</em></p>
 
-| 维度 | V1 已落地实测指标与交付物 | 源码 / 产物真源 |
-| :--- | :--- | :--- |
-| **PG17 单库分层 Schema** | **29 张微核表 + 8 大官方独立模块 26 表 = 55 张标准业务表**（按月分区 `llm_usage_logs` / `audit_logs`；多态 `document_chunks` 0 改表扩展新数据源；Pooled + Direct 双 DSN 支持单机与 Pigsty HA） | [`server/internal/storage/migrations/`](server/internal/storage/migrations/) · [`server/internal/modules/`](server/internal/modules/) |
-| **HTTP / OpenAPI 契约** | **OpenAPI 3.1.0 · 196 Paths / 253 Operations**（自动由 Go Huma + Chi 路由导出，含认证、网关、空间检索、14 类多维表、统一会话、0 内存 HITL、8 大模块与 HA 集群接口） | [`docs/openapi.json`](docs/openapi.json) · [`server/internal/server/router.go`](server/internal/server/router.go) |
-| **4 个独立 Go 二进制** | `fdbased`（控制面守护进程）、`fdbase`（纯 HTTP 零 DB 静态 CLI，12 KB 自动落盘 + 退出码 `10` HITL）、`fdbase-conformance`（开放标准一致性认证 CLI，零 `internal/*` 与 DB 依赖）、`fdbase-channel-plugin`（Tier C 多通道 JSON-RPC 2.0 Sidecar 运行时） | [`server/cmd/`](server/cmd/) · [`plugins/cmd/fdbase-channel-plugin/`](plugins/cmd/fdbase-channel-plugin/) |
-| **统一扩展平面与边界守卫** | **8 大官方独立模块**全部经 [`server/internal/ext/`](server/internal/ext/) 注册，由 [`server/internal/arch_boundary_test.go`](server/internal/arch_boundary_test.go) Go AST 守卫强制 7 条单向依赖红线；公开 [`server/pkg/extsdk/`](server/pkg/extsdk/) 零 `internal/*` 依赖 | [`server/internal/ext/`](server/internal/ext/) · [`server/internal/arch_boundary_test.go`](server/internal/arch_boundary_test.go) |
-| **多机高可用（Multi-Node HA）** | PG17 `LISTEN/NOTIFY`（Direct DSN）低频控制信令总线（硬限 ≤8 KB 载荷并拦截高频 Token 流）+ HMAC 集群节点鉴权 + `owner_node` SSE 内网直连反代与防环机制，已完成 PG17 实库双节点联通实测 | [`server/internal/platform/ha/`](server/internal/platform/ha/) · [`deploy/compose/Caddyfile.ha`](deploy/compose/Caddyfile.ha) |
-| **前端 Tone UI & 轻桌面端** | React 19 + `@base-ui/react` + Tailwind CSS v4 + `en`/`zh-CN` 双语 + 0 ms Zero-FOUC 白标直注；生产主包 **gzip ~103 KB**（CI 门禁 ≤ 200 KB、零 `@radix-ui`、零 `transition-all`）；`desktop/` 为 Electron 防 RCE 安全壳 + 可选本地算力节点（零内嵌 PG17） | [`web/`](web/) · [`desktop/`](desktop/) |
-| **官方生态插件与 4 大交付形态** | **7 大官方 Tier C 通道插件**（Slack / Telegram / DingTalk / WeChat ClawBot / Discord / WhatsApp Cloud / Microsoft Teams）+ **2 套 Tier A 纯声明式 SQPKG 套件**（9 份清单均对齐 `fdbase-conformance manifest` Gold）；4 大生产交付形态全通过 `make verify-deploy` | [`plugins/`](plugins/) · [`deploy/`](deploy/) |
-
----
-
-## 为什么选择 FDBase？（统一开放扩展标准 + 6 套子域契约）
-
-不卖封闭白标授权，而是用 **100% 全免费 Apache-2.0 + `FDBase Extension Architecture v1.0`（1 份统一清单 `fdbase-extension.json` × 8 大正交扩展槽 × 4 档渐进运行态 × `fdb://` 全局资源 URI × CloudEvents 域事件总线）** 联合全生态共建企业私有 AI 工作站事实标准，旗下收敛 6 套子域契约：
-
-1. **`brand.json` 双端双语全免费白标规范**：支持多语种 `locales` 映射、服务端 HTML 直注零闪烁（Zero-FOUC）换标 + 桌面端零驱动特权多 OEM 自助出包；
-2. **`.fdbase/` 空间目录、白盒记忆与多设备采集规范**：透明宿主机文件树、人工采纳的白盒记忆（优先读取 `.fdbase/MEMORY.md`，向后兼容空间根目录 `MEMORY.md`）、精炼位置锚点，以及 **`FDBase Audio & Context Ingest`** 多设备开放音频与上下文采集协议；
-3. **`fdbase` CLI / MCP 工具契约**：纯 HTTP 零 DB 静态 CLI（12 KB 自动落盘 + 退出码 `10` HITL，覆盖 `space`/`kb`/`table`/`approve`/`ext`/`cluster`/`node`/`workflow`/`app`/`sqpkg` 全域命令）+ Streamable HTTP MCP 契约；
-4. **`FDBase Channel Plugin Protocol v1.0` 开放消息通道契约**：遵循 **「3 大核心内置 + 7 大官方独立插件 + 非官方全外置」** 三层架构——内核内置高频的 **飞书（`larkws`）、企业微信（`openws`/应用）、全球企业邮箱（IMAP/SMTP + Gmail/M365 XOAUTH2）**；其余 **7 大官方合规通道**（Slack、Telegram、钉钉、微信 ClawBot 1v1、Discord、WhatsApp Business Cloud、Microsoft Teams）与非官方/社区 IM 统一走 **v1.0 Reverse WebSocket / JSON-RPC Sidecar / HMAC Webhook** 独立进程插件，既保持微核轻量与 dogfooding 开放协议，又将非官方风控 100% 物理隔离；
-5. **`Tone Blocks IR` & 全栈热插拔 `fdbase-extension.json` 契约**：三级全栈造物——L1 多维表声明式 `tone.blocks/v1` JSON 积木（直驱 Tone UI 改列不崩）+ L2 独立受限 PG Role（`ROLE fdbase_app_<slug>`）与微前端 + L3 开发容器与蓝绿部署/回滚；
-6. **纯声明式 `SQPKG` 行业套件规范**：空间骨架、多维表关联 Schema、`Tone Blocks IR`、会议模板与 Skills 一键脱敏导入导出（禁含可执行二进制，并强制执行 `SKILL.md` 社工投毒静态安检）。
-
-为破解纯 Apache-2.0 免费白标易被魔改分裂的难题，FDBase 配套开源自动化测试器 **`fdbase-conformance`** 与双认证标准（**`FDBase Compatible`** 宿主认证与 **`Works with FDBase`** 扩展四级质量分级）。
-
----
-
-## 文档导航
-
-- **[《开发调试、部署形态与发版运维指南》（DEV_AND_RELEASE.md）](docs/DEV_AND_RELEASE.md)** — 本机开发调试最佳实践、基础设施硬契约（端口/双 UID/双 DSN/目录）、本地与 CI 门禁以及多形态发版 SOP（配套强约束规则见 **[AGENTS.md](AGENTS.md)**）
-- **[《OpenAPI 3.1.0 实时契约》（openapi.json）](docs/openapi.json)** — 由 `make openapi` 从 `fdbased` 自动导出的完整接口规范
-- **[《品牌视觉与默认白标资产》（brand/BRAND_GUIDELINES.md）](brand/BRAND_GUIDELINES.md)** — 同心双弧品牌资产、认证徽章与默认双语 [`brand.json`](brand/brand.json) 模板
-- **[《桌面安全壳与本地算力节点》（desktop/README.md）](desktop/README.md)** — 零硬编码多服连接壳、安全隔离与本地 Harness 协同指南
-- **[《官方通道插件与行业套件》（plugins/README.md）](plugins/README.md)** — 7 大官方 Tier C 通道 Sidecar 插件与 2 套 Tier A 纯声明式 SQPKG 套件
-- **[《OEM 软硬一体机交付套件》（deploy/oem/README.md）](deploy/oem/README.md)** — Debian 12 / Ubuntu 24.04 Cloud-init 预装与首次开机安全初始化指南
-
-```text
-+-----------------------------------------------------------------------------+
-|  Web OS & Mobile-First PWA (零安装) │ FDBase Desktop (防RCE壳 + 本地算力节点)|
-|  Tone UI (React 19 + en/zh-CN i18n) · 三栏工作台 + 移动 4 Tab 老板审批看板  |
-|  核心脊椎: 脏表/PDF溯源 ⇄ 14类多币种表(bbox/锁汇率/套打) ⇄ 满血AI + HITL    |
-+------------------------------------+----------------------------------------+
-                                     | HTTP(S) / OpenAPI 3.1 (196 paths) / Leader Tab SSE
-+------------------------------------v----------------------------------------+
-|  L1 · Go 原生微核控制面 (fdbased · 6大驱动 · PG17 NOTIFY 多机 HA · AST 守卫) |
-|  platform/ (db·crypto·drivers·ha·memory) → ext/ (registry·policy·bridge)   |
-|  core/ (auth·brand·kb·gateway·tables·conversations·approvals·channels·ops) |
-|  modules/ (8 大独立可选模块: collab·projects·agentrooms·workflows·          |
-|            meetings·gitkb·cloudassets·devstudio — 0 跨模块直接 import)      |
-+------------------+----------------------------------+-----------------------+
-                   | Harness + 纯HTTP fdbase CLI / MCP | Built-in / Reverse-WS / Stdio
-+------------------v------------------+    +----------v-----------------------+
-|  L2 · 满血原生 Agent & 算力隔离     |    | 开放通道生态 & Tier A SQPKG      |
-|  • Tier 1 主力: pi@1.10+ (/fork)    |    | • 3 核心内置: 飞书 / 企微 / 邮箱 |
-|  • Tier 2 插槽: ACP/Codex/omp       |    | • 7 官方 Tier C 插件: Slack / TG |
-|  • Runtime: 双UID process / 容器    |    |   钉钉 / 微信ClawBot / Discord / |
-|    隔离 / remote-node (Electron)    |    |   WhatsApp Cloud / Teams         |
-|  • 全局内存准入器 & compute_nodes   |    | • 2 套官方 SQPKG + Conformance   |
-+------------------+------------------+    +----------------------------------+
-                   |
-+------------------v----------------------------------------------------------+
-| PG17 (pgvector halfvec + 29微核/26模块表 = 55表 · 单机或外置 Pigsty HA)     |
-| [4 交付形态: Compose·商店 / Linux systemd+Pigsty / K8s Helm / OEM ISO·IMG]  |
-+-----------------------------------------------------------------------------+
-```
+</div>
 
 ---
 
-## 仓库结构（V1 全栈落地结构）
+## What is FDBase?
 
-```text
-fdbase/ (github.com/realchendahuang/fdbase)
-├── server/                             # Go 1.26+ 微核控制面、CLI、认证器与公开扩展 SDK
-│   ├── cmd/
-│   │   ├── fdbased/                     # 微核控制面守护进程（装配 platform + ext + core + 8 modules）
-│   │   ├── fdbase/                      # 纯 HTTP 零 DB 静态 CLI（12 KB 自动落盘 + 退出码 10 HITL）
-│   │   └── fdbase-conformance/        # FDBase 开放标准认证 CLI（host 12 项 + manifest Gold 校验）
-│   ├── pkg/extsdk/                     # 公开零内部依赖 Go SDK（Manifest / fdb:// URI / CloudEvents / Card IR）
-│   ├── internal/
-│   │   ├── arch_boundary_test.go       # Go AST 架构边界硬门禁（7 条单向依赖红线）
-│   │   ├── config/                     # FDBASE_* / STELLQORE_* 配置加载与 /data 初始化
-│   │   ├── platform/                   # L0 基础设施：db（双 DSN）/ crypto / drivers / ha / memory
-│   │   ├── ext/                        # 统一扩展引擎：manifest（含 SKILL.md 安检）/ registry / policy / bridge / isolation
-│   │   ├── core/                       # 微核核心域（29 表）：auth / brand / kb / gateway / tables / conversations / approvals / channels / ops / samples
-│   │   ├── modules/                    # 8 大官方独立可选模块（26 表，全部经 internal/ext 注册，严禁互导）
-│   │   │   ├── collab/                 # mod-collab（反链 / 评论 / 首页小组件）
-│   │   │   ├── projects/               # mod-projects（项目上下文包装配 + 记忆提案）
-│   │   │   ├── agentrooms/             # mod-agent-rooms（多 AI 群聊编排 + 全渠道收件箱）
-│   │   │   ├── workflows/              # mod-workflows（规则流 + 多国节假日 + 内核动作联动）
-│   │   │   ├── meetings/               # mod-meetings（会议共写 + Audio Ingest）
-│   │   │   ├── gitkb/                  # mod-git-kb（系统 git 只读裸镜像 + Issue 索引）
-│   │   │   ├── cloudassets/            # mod-cloud-assets（Google Drive / 飞书云盘 / OneDrive / S3）
-│   │   │   └── devstudio/              # mod-dev-studio（Apps / DevWorks / Skills / MCP / ERP / ComputeNodes / SQPKG）
-│   │   ├── harness/                    # 满血原生 Agent (pi --mode rpc) 进程监督与流式事件缓冲
-│   │   ├── spaces/                     # Space VFS 空间网盘（路径与符号链接逃逸防护）
-│   │   ├── storage/migrations/         # PG17 + pgvector 微核自动迁移（0001–0004）
-│   │   └── server/router.go            # Huma v2 + Chi 统一路由与 OpenAPI 3.1.0 导出
-│   ├── go.mod
-│   └── sqlc.yaml
-├── web/                                # React 19 + Tone UI (@base-ui/react + Tailwind v4) 三端同源前端
-│   ├── src/components/                 # 全栈业务视图（Hub / Spaces / Tables / Approvals / Projects / Workflows / Meetings / DevStudio / Dashboard / Settings / MobileCaptureSheet）
-│   ├── src/lib/                        # en + zh-CN 双语 i18n、Zero-FOUC brand、Leader Tab SSE、Tone 运行时
-│   └── src/styles/                     # Tone UI Tokens 与自托管字体
-├── desktop/                            # FDBase Desktop — 防 RCE 轻量 Electron 安全壳 + 可选本地算力节点（零内嵌 PG17）
-│   ├── src/                            # security.ts / servers.ts / compute-node.ts / preload.ts / tray.ts / main.ts + 单元测试
-│   ├── electron-builder.yml            # macOS / Windows / Linux 跨平台打包配置
-│   └── README.md
-├── plugins/                            # FDBase 官方生态插件与行业套件（9 份 Gold 清单）
-│   ├── cmd/fdbase-channel-plugin/       # 官方 Tier C 多通道 JSON-RPC 2.0 Sidecar 运行时
-│   ├── channel-slack/                  # Slack 官方通道插件 (Block Kit)
-│   ├── channel-telegram/               # Telegram 官方通道插件 (Inline Keyboard)
-│   ├── channel-dingtalk/               # 钉钉官方通道插件 (ActionCard)
-│   ├── channel-wechat-clawbot/         # 微信 ClawBot 官方 1v1 合规通道插件（三级降级 + PWA 签名直链）
-│   ├── channel-discord/                # Discord 官方通道插件 (Embed + ActionRow Buttons)
-│   ├── channel-whatsapp-cloud/         # WhatsApp Business Cloud 官方通道插件 (Interactive Reply Buttons)
-│   ├── channel-teams/                  # Microsoft Teams 官方通道插件 (Adaptive Cards)
-│   ├── packs/
-│   │   ├── trade-quote-starter/        # Tier A 纯声明式外贸全链路报价与单证 SQPKG 套件
-│   │   └── sales-crm-starter/          # Tier A 纯声明式 SMB 销售线索与商机漏斗 SQPKG 套件
-│   └── README.md
-├── deploy/                             # 4 大生产级服务端一键交付形态（全部受 make verify-deploy 校验）
-│   ├── compose/                        # 生产 Docker Compose（含 refinery / observability / ha profiles + Caddyfile.ha + Prometheus + OTel）
-│   ├── stores/                         # 国内外应用商店模板（1panel/ · casaos/）
-│   ├── systemd/                        # Linux 裸机 systemd 单元 + install.sh（含 --dry-run）+ Pigsty PG17 双 DSN 模板
-│   ├── helm/fdbase/                     # Kubernetes Helm Chart（Deployment / HPA / Ingress / PVC / ServiceAccount）
-│   └── oem/                            # OEM 软硬一体机 cloud-init 与 first-boot.sh 预装套件
-├── brand/                              # 同心双弧品牌资产与默认白标模板 brand.json
-├── site/                               # FDBase 官网源码（https://fdbase.com · React 19 + Tone UI v1.3）
-├── docs/                               # 运维发版指南 DEV_AND_RELEASE.md 与自动导出的 openapi.json
-├── .github/workflows/ci.yml            # CI 全链路门禁（Go / AST / Web 200KB & Tone UI / Desktop 零 PG / Deploy）
-├── Dockerfile                          # 多阶段多架构镜像（Go 控制面 + Node 22 / pi + Web OS）
-├── docker-compose.yml                  # 本地开发与轻容器默认编排（pgvector:pg17 + fdbase）
-└── Makefile                            # 开发、全量构建、AST 守卫、OpenAPI、一致性认证与部署校验入口
-```
+**FDBase** is an open-source, self-hosted enterprise AI workspace and Supabase-like full-stack AI foundation built for teams that want full ownership of their data, models, and workflows.
+
+Instead of stitching together a separate cloud drive, Airtable/Feishu Base clone, AI chat wrapper, meeting recorder, approval queue, and workflow runner, FDBase unifies them on a **single Go 1.26+ microkernel** and **PostgreSQL 17 (`pgvector`)**:
+
+- **Zero enterprise paywall & zero white-label tax** — 100% Apache-2.0 with built-in zero-FOUC bilingual [`brand.json`](brand/brand.json) white-labeling for OEMs and agencies.
+- **Docker-decoupled by design** — ships as static Go binaries (`CGO_ENABLED=0`) + lightweight React 19 UI (gzip `< 100 KB`) + PostgreSQL 17. Deploy identically via Docker Compose, Linux `systemd` + Pigsty, Kubernetes Helm, or OEM Cloud-init appliances.
+- **Full-power native AI agents with guardrails** — built-in `pi` (Tier 1) and ACP/Codex/`omp` (Tier 2) agent harness with dual-UID OS isolation (`10001` / `10002`), persistent zero-memory HITL approvals, pure-HTTP CLI, and Streamable HTTP MCP.
 
 ---
 
-## 快速开始与一键验证（Quick Start & Verification）
+## Key Capabilities
 
-### 1. 环境要求
-- **Go** `1.26+`
-- **Node.js** `22 LTS`（推荐 `>= 22.19`）+ **pnpm** `12+`
-- **Docker**（拉起 PostgreSQL 17 + `pgvector` 或整套生产编排）
-- **`pi` CLI**（`@earendil-works/pi-coding-agent@1.10+`，`Dockerfile` 内已自动安装）
+| Pillar | What You Get Out of the Box |
+| :--- | :--- |
+| **Native AI Agents** | Direct access to authorized spaces, tables, and meetings; renders rich Markdown tables, Mermaid diagrams, tool timelines, multi-agent rooms, and clickable source anchors. |
+| **AI Multi-Dimensional Base** | 14 strongly typed field types (multi-currency, progress, lookups, relations, formulas), `⌘C`/`⌘V` batch paste, Grid + Kanban + Form views, live footer rollups, and PDF/spreadsheet extraction with staging diff review. |
+| **AI Meeting Center** | Audio-transcript waveform sync, silence skipping, speaker diarization & renaming, timestamped citations, and 5 structured summary templates. |
+| **Human-in-the-Loop Approvals** | High-risk agent actions and workflow mutations pause persistently on disk, ranked by risk level with structured before/after diffs, keyboard triage (`J`/`K`/`A`/`R`), and audit timelines. |
+| **Visual Workflows** | Event-driven automation canvas combining domain events (`CloudEvents`), schedules, webhooks, conditional branching, multi-country holiday calendars, AI nodes, and dry-run simulation. |
+| **Spaces & White-Box Memory** | Transparent host VFS with symlink-escape protection, project context packs, human-curated `.fdbase/MEMORY.md` proposals, and Git/Cloud Drive connectors. |
+| **DevStudio, CLI & MCP** | Built-in Streamable HTTP MCP server & interactive OpenAPI 3.1 playground (`263 paths` / `332 operations`), pure-HTTP zero-DB `fdbase` CLI, API keys, webhooks, and declarative `SQPKG` industry packs. |
+| **Control Plane & Governance** | Multi-provider LLM gateway (global + domestic presets), executive token/ROI cockpit, dual-DSN PG17 `LISTEN/NOTIFY` multi-node HA, RBAC, and zero-FOUC white-labeling. |
 
-### 2. 本地开发运行
+---
+
+## Screenshots
+
+### Core Workspace
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="site/public/screenshots/hub-ai-dark.webp">
+        <source media="(prefers-color-scheme: light)" srcset="site/public/screenshots/hub-ai-light.webp">
+        <img alt="Native AI Agents" src="site/public/screenshots/hub-ai-light.webp" width="100%">
+      </picture>
+      <p align="center"><strong>AI Agents Workspace (Light &amp; Dark)</strong><br /><sub>Queries files, tables, and meetings with live Mermaid charts &amp; source anchors.</sub></p>
+    </td>
+    <td width="50%" valign="top">
+      <img alt="AI Multi-Dimensional Tables Grid" src="site/public/screenshots/tables-grid-light.webp" width="100%">
+      <p align="center"><strong>AI Business Tables — Grid View</strong><br /><sub>14 typed fields, batch paste, live rollups, and AI document extraction staging.</sub></p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="site/public/screenshots/meetings-sync-dark.webp">
+        <source media="(prefers-color-scheme: light)" srcset="site/public/screenshots/meetings-sync-light.webp">
+        <img alt="AI Meeting Center" src="site/public/screenshots/meetings-sync-light.webp" width="100%">
+      </picture>
+      <p align="center"><strong>AI Meeting Center (Light &amp; Dark)</strong><br /><sub>Waveform-synced transcripts, speaker stats, silence skip, and 5 summary templates.</sub></p>
+    </td>
+    <td width="50%" valign="top">
+      <img alt="Human-in-the-Loop Approvals Workbench" src="site/public/screenshots/approvals-workbench-light.webp" width="100%">
+      <p align="center"><strong>Human-in-the-Loop Approvals</strong><br /><sub>Risk-ranked sign-off queue with before/after diffs and payload inspection.</sub></p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img alt="Visual Workflow Canvas" src="site/public/screenshots/workflows-canvas-light.webp" width="100%">
+      <p align="center"><strong>Visual Workflow Automation</strong><br /><sub>Chain domain events, KB search, branching, HITL gates, and one-click dry-run.</sub></p>
+    </td>
+    <td width="50%" valign="top">
+      <img alt="Tables Kanban Board" src="site/public/screenshots/tables-kanban-light.webp" width="100%">
+      <p align="center"><strong>Multi-View Kanban Board</strong><br /><sub>Shared underlying schema with per-stage counts and monetary rollups.</sub></p>
+    </td>
+  </tr>
+</table>
+
+### Governance, Developer Ecosystem & Mobile PWA
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img alt="DevStudio MCP and OpenAPI Playground" src="site/public/screenshots/devstudio-mcp-light.webp" width="100%">
+      <p align="center"><strong>DevStudio — MCP &amp; OpenAPI Playground</strong><br /><sub>Test live MCP tools &amp; REST endpoints with copyable cURL, TS, Python, Go, and <code>mcp.json</code>.</sub></p>
+    </td>
+    <td width="50%" valign="top">
+      <img alt="Executive Cockpit Dashboard" src="site/public/screenshots/dashboard-exec-light.webp" width="100%">
+      <p align="center"><strong>Executive Cockpit</strong><br /><sub>Track token spend, cache savings, local-model offload, and approval turnaround.</sub></p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img alt="Project Spaces and White-Box Memory" src="site/public/screenshots/projects-space-light.webp" width="100%">
+      <p align="center"><strong>Project Spaces</strong><br /><sub>Bundles files, tables, milestones, and human-approved white-box memory per project.</sub></p>
+    </td>
+    <td width="50%" valign="top">
+      <img alt="System Control Plane and White-Label Settings" src="site/public/screenshots/settings-control-plane-light.webp" width="100%">
+      <p align="center"><strong>Control Plane &amp; Free White-Label</strong><br /><sub>Health telemetry, LLM gateway routing, ASR checks, RBAC, and brand customization.</sub></p>
+    </td>
+  </tr>
+</table>
+
+<details>
+  <summary><strong>Preview Mobile-First PWA (390px Touch Interface)</strong></summary>
+  <br />
+  <div align="center">
+    <img alt="FDBase Mobile-First PWA" src="site/public/screenshots/mobile-showcase-390.webp" width="320">
+    <p><sub>Review synced meeting audio, capture photos/voice notes, and clear urgent HITL approvals from your phone — zero app-store install required.</sub></p>
+  </div>
+</details>
+
+---
+
+## Quick Start
+
+### Option 1: Docker Compose (Fastest — 1 Minute)
 
 ```bash
-# 1. 初始化环境变量并启动 PostgreSQL 17 + pgvector（默认映射本机 5435 端口，避免与 5432 冲突）
+git clone https://github.com/realchendahuang/fdbase.git
+cd fdbase
+cp .env.example .env
+make docker-up
+```
+
+Open **`http://localhost:8080`**. On first launch, FDBase opens `/setup` with a **Zero-API-Key interactive sandbox** and one-click presets for global and domestic LLM providers.
+Interactive API docs are available at `http://localhost:8080/docs` and `/openapi.json`.
+
+### Option 2: Native Local Development
+
+**Prerequisites:** Go `1.26+`, Node.js `22 LTS`, pnpm `12+`, Docker (PostgreSQL 17 only).
+
+```bash
+# 1. Start PostgreSQL 17 + pgvector (bound to 127.0.0.1:5435 to avoid port conflicts)
 make env-up
 
-# 2. 安装前端依赖
+# 2. Install frontend dependencies
 pnpm --dir web install
 
-# 3. 启动 Go 控制面（默认 :8080，自动执行 29 微核表 + 8 大模块 26 表迁移）
+# 3. Start the Go microkernel control plane (:8080, auto-runs migrations)
 make dev-server
 
-# 4. 启动前端开发服务器（代理 /api 到 :8080）
+# 4. Start the Vite dev server (:5173, proxies /api and /docs to :8080)
 make dev-web
 ```
 
-启动后访问 `http://localhost:8080`（首次空库自动进入 `/setup`，内置**零 API Key 体验样板沙盒**与全球+国产模型厂商一键预设卡片）；交互式 API 文档位于 `http://localhost:8080/docs` 与 `http://localhost:8080/openapi.json`。
-
-### 3. 全链路构建、合规检查与 FDBase 一致性验证
+### Option 3: Connect via CLI or Streamable HTTP MCP
 
 ```bash
-# 1. 静态检查 + 服务端单测 + Go AST 架构边界守卫 + 前端类型/Lint/格式门禁
-make check
+# Pure-HTTP, zero-DB static CLI (auto-spills payloads >12 KB, exit code 10 on HITL pause)
+fdbase auth login --server https://box.fdbase.com
+fdbase table query --space ops --table orders --limit 20
 
-# 2. 构建前端生产包 + 4 个独立 Go 静态二进制（fdbased / fdbase / fdbase-conformance / fdbase-channel-plugin）
-make build
-
-# 3. 校验全部 4 大交付形态清单（Compose + Profiles / 商店模板 / Shell --dry-run / YAML / Helm Chart）
-make verify-deploy
-
-# 4. 校验全部 9 份官方插件与 SQPKG 清单（7 通道 + 2 SQPKG，目标 9/9 Works with FDBase Gold）
-make conformance
-# 或单独校验某份清单：
-./server/bin/fdbase-conformance manifest plugins/channel-slack/fdbase-extension.json
-
-# 5. 对运行中的 fdbased 实例执行 FDBase Compatible 宿主一致性认证（12 项校验 + 至少 8 个扩展模块）
-./server/bin/fdbase-conformance host --url http://127.0.0.1:8080 --min-extensions 8
-
-# 6. 运行官方通道 Sidecar 插件测试与轻桌面端单元测试
-(cd plugins && go test -race -v ./...)
-(cd desktop && pnpm install --prefer-offline && pnpm run typecheck && pnpm test)
+# Native Streamable HTTP MCP Endpoint (works with Claude Desktop, Cursor, Windsurf, etc.)
+# https://box.fdbase.com/api/v1/mcp
 ```
-
-### 4. 四种服务端一键交付形态 + 轻桌面端（彻底解耦 Docker）
-
-FDBase 内核为原生静态 Go 二进制与 6 大解耦驱动，**不绑死 Docker、不重造 Linux 内核，也不在桌面端内嵌 PG17**，100% 同源产出 4 种生产服务端交付形态并配套轻桌面端：
-
-1. **Docker Compose & 国内外一键商店（默认主推）**：
-   - 本地/轻量单机：`cp .env.example .env && make docker-up`
-   - 生产与扩展 Profile（`refinery` / `observability` / 双机 `ha` + `Caddyfile.ha`）：[`deploy/compose/docker-compose.prod.yml`](deploy/compose/docker-compose.prod.yml)
-   - 应用商店官方模板：[`deploy/stores/1panel/`](deploy/stores/1panel/) · [`deploy/stores/casaos/`](deploy/stores/casaos/)
-2. **Linux 宿主机原生套件（`systemd` + Pigsty PG17 HA 黄金搭档）**：
-   - 一键脚本（支持 `--dry-run` 预演、双 UID `10001`/`10002` 与 `0600 .master.key` 隔离）：[`deploy/systemd/install.sh`](deploy/systemd/install.sh) · [`deploy/systemd/fdbased.service`](deploy/systemd/fdbased.service) · [`deploy/systemd/pigsty-pg17.env.example`](deploy/systemd/pigsty-pg17.env.example)
-3. **云原生 Kubernetes（Helm Chart）**：
-   - 无状态 `fdbased` 多副本部署、HPA 自动伸缩、Ingress 与外置 HA PG 双 DSN：[`deploy/helm/fdbase/`](deploy/helm/fdbase/)
-4. **OEM 软硬一体机预装镜像（Debian 12 / Ubuntu 24.04 LTS）**：
-   - Cloud-init 配置、首次开机每机唯一 `.master.key` 生成与 OEM `brand.json` 注入指南：[`deploy/oem/README.md`](deploy/oem/README.md) · [`deploy/oem/cloud-init/user-data.yaml`](deploy/oem/cloud-init/user-data.yaml) · [`deploy/oem/first-boot.sh`](deploy/oem/first-boot.sh)
-5. **FDBase Desktop 轻桌面安全壳 + 可选本地算力节点**：
-   - 零内嵌 PG17、严格 `contextIsolation` + `sandbox` 隔离、OS 钥匙串加密与本地 `ComputeNodeDaemon` 心跳租约：[`desktop/README.md`](desktop/README.md)
 
 ---
 
-## 开源协议与商标声明
+## Production Delivery Modes & Desktop
 
-- 代码基于 **[Apache License 2.0](LICENSE)** 100% 永久免费开源并支持双端免费商业白标（第三方依赖许可证均在 [NOTICE](NOTICE) 完整声明，100% 符合免费白标合规边界）。
-- **FDBase** 及相关徽标归属详见 [NOTICE](NOTICE)。
+FDBase never locks you into Docker and **never embeds PostgreSQL inside Electron**. Every deployment mode runs the exact same static Go core:
+
+| Delivery Mode | Target Scenario | Entry Point |
+| :--- | :--- | :--- |
+| **Docker Compose & App Stores** | Single-node servers, NAS, homelabs, 1Panel / CasaOS, optional `refinery`, `observability`, and 2-node `ha` profiles | [`deploy/compose/docker-compose.prod.yml`](deploy/compose/docker-compose.prod.yml) · [`1panel`](deploy/stores/1panel/) · [`casaos`](deploy/stores/casaos/) |
+| **Linux `systemd` + Pigsty PG17** | Bare-metal / VM production with dual-UID isolation (`10001`/`10002`) & external HA PostgreSQL | [`deploy/systemd/install.sh`](deploy/systemd/install.sh) · [`fdbased.service`](deploy/systemd/fdbased.service) |
+| **Kubernetes Helm Chart** | Stateless horizontal autoscaling (HPA), Ingress, and external HA PostgreSQL dual-DSN | [`deploy/helm/fdbase/`](deploy/helm/fdbase/) |
+| **OEM Appliance (ISO / Cloud-init)** | Hardware vendors shipping pre-installed Debian 12 / Ubuntu 24.04 appliances with per-device `.master.key` & custom `brand.json` | [`deploy/oem/README.md`](deploy/oem/README.md) |
+| **FDBase Desktop (Electron)** | Hardened anti-RCE multi-server shell (`contextIsolation` + `sandbox` + OS keychain) + optional Local Compute Node | [`desktop/README.md`](desktop/README.md) |
+
+---
+
+## Architecture
+
+```mermaid
+flowchart TB
+    subgraph Clients["Clients & Surfaces"]
+        Web["Web OS & Mobile-First PWA<br/>(React 19 · Tone UI · en/zh-CN · Zero-FOUC Brand)"]
+        Desktop["FDBase Desktop<br/>(Hardened Electron Shell · Zero Embedded PG · Local Compute Node)"]
+        CLIMCP["fdbase CLI & MCP Clients<br/>(Pure HTTP · Streamable HTTP MCP · OpenAPI 3.1)"]
+    end
+
+    subgraph ControlPlane["L1 · Go 1.26+ Microkernel Control Plane (fdbased)"]
+        Core["Microkernel Core (29 Tables)<br/>Auth · Brand · KB · LLM Gateway · Tables · Conversations · HITL Approvals · Built-in Channels"]
+        Ext["Unified Extension Plane (internal/ext + pkg/extsdk)<br/>fdbase-extension.json · fdb:// URI · CloudEvents · AST Boundary Guard"]
+        Modules["8 Official Optional Modules (26 Tables, Zero Cross-Imports)<br/>collab · projects · agentrooms · workflows · meetings · gitkb · cloudassets · devstudio"]
+        Core --- Ext --- Modules
+    end
+
+    subgraph Runtime["L2 · Isolated Agent Harness & Open Ecosystem"]
+        Agent["Native Agent Harness<br/>Tier 1: pi · Tier 2: ACP / Codex / omp<br/>Dual-UID Isolation (10001 / 10002) & Compute Nodes"]
+        Channels["Open Channel & SQPKG Ecosystem<br/>3 Built-in: Feishu / WeCom / Email<br/>7 Official Sidecars: Slack · TG · DingTalk · WeChat · Discord · WhatsApp · Teams"]
+    end
+
+    subgraph Data["L0 · Single-DB Layered Storage & Multi-Node HA"]
+        PG["PostgreSQL 17 + pgvector (halfvec)<br/>Dual DSN (Pooled + Direct) · LISTEN/NOTIFY HA Bus · 55+ Standard Tables"]
+    end
+
+    Clients -->|"HTTPS / OpenAPI 3.1 (263 paths) / Leader-Tab SSE"| ControlPlane
+    ControlPlane -->|"Harness RPC / Pure-HTTP CLI"| Agent
+    ControlPlane -->|"Reverse-WS / JSON-RPC 2.0 / HMAC Webhook"| Channels
+    ControlPlane -->|"Dual DSN"| PG
+```
+
+### Open Extension Standard & Conformance
+
+FDBase prevents open-source white-label fragmentation through the **FDBase Extension Architecture v1.0** and an automated conformance CLI (`fdbase-conformance`):
+
+- **3 Core Built-in Channels**: Feishu/Lark (`larkws`), WeCom (`openws`), Enterprise Email (IMAP/SMTP + Gmail/M365 XOAUTH2).
+- **7 Official Tier-C Sidecar Channel Plugins**: Slack, Telegram, DingTalk, WeChat ClawBot (1v1 compliant), Discord, WhatsApp Business Cloud, and Microsoft Teams ([`plugins/`](plugins/README.md)).
+- **2 Official Declarative `SQPKG` Industry Packs**: `trade-quote-starter` and `sales-crm-starter` — zero executable binaries, with static `SKILL.md` prompt-injection scanning.
+- **Automated Certification**: Every official plugin and pack passes `fdbase-conformance manifest` (**9/9 Gold**), and host deployments can be verified via `fdbase-conformance host`.
+
+<p align="center">
+  <a href="brand/BRAND_GUIDELINES.md">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="brand/badge-fdbase-compatible-dark.svg">
+      <source media="(prefers-color-scheme: light)" srcset="brand/badge-fdbase-compatible-light.svg">
+      <img alt="FDBase Compatible" src="brand/badge-fdbase-compatible-light.svg" height="36">
+    </picture>
+  </a>
+  &nbsp;&nbsp;
+  <a href="plugins/README.md">
+    <img alt="Works with FDBase — Gold" src="brand/badge-works-with-fdbase-gold.svg" height="36">
+  </a>
+</p>
+
+---
+
+## Engineering Highlights
+
+| Metric / Component | Verified State | Source of Truth |
+| :--- | :--- | :--- |
+| **Go Binaries (4 Static Artifacts)** | `fdbased`, `fdbase` CLI, `fdbase-conformance`, `fdbase-channel-plugin` | [`server/cmd/`](server/cmd/) · [`plugins/cmd/`](plugins/cmd/) |
+| **HTTP & OpenAPI Contract** | OpenAPI `3.1.0` — **263 paths / 332 operations** (auto-exported from Huma v2 + Chi) | [`docs/openapi.json`](docs/openapi.json) |
+| **Architectural Boundaries** | 7 Go AST unidirectional dependency rules enforced in CI (zero cross-module imports) | [`server/internal/arch_boundary_test.go`](server/internal/arch_boundary_test.go) |
+| **Frontend Performance Budget** | React 19 + `@base-ui/react` + Tailwind CSS v4 · main bundle gzip **< 100 KB** (CI gate `≤ 200 KB`) | [`web/`](web/) |
+| **Security & Isolation** | Non-root UID `10001` (`fdbased`) + lowered UID `10002` (`fdbase-agent`), `cap_drop: [ALL]`, `0600 .master.key` | [`Dockerfile`](Dockerfile) · [`AGENTS.md`](AGENTS.md) |
+| **Multi-Node HA** | PG17 `LISTEN/NOTIFY` low-frequency control bus (`≤ 8 KB`) + HMAC node auth + owner-node SSE proxying | [`server/internal/platform/ha/`](server/internal/platform/ha/) |
+
+---
+
+## Repository Structure & Documentation
+
+<details>
+  <summary><strong>Expand Full Repository Map</strong></summary>
+
+```text
+fdbase/
+├── server/                 # Go 1.26+ microkernel, CLI, conformance tool & public extsdk
+│   ├── cmd/                # fdbased, fdbase, fdbase-conformance
+│   ├── pkg/extsdk/         # Zero-internal-dep Go SDK (Manifest, fdb://, CloudEvents, Card IR)
+│   └── internal/           # platform/, ext/, core/, modules/ (8 modules), harness/, spaces/, storage/
+├── web/                    # React 19 + Tone UI (@base-ui/react + Tailwind v4) Web OS & PWA
+├── desktop/                # Hardened Electron multi-server shell + Local Compute Node (zero PG)
+├── plugins/                # 7 official Tier-C channel sidecars + 2 Tier-A declarative SQPKG packs
+├── deploy/                 # Production Compose, 1Panel/CasaOS stores, systemd+Pigsty, Helm, OEM Cloud-init
+├── brand/                  # Official SVG wordmarks, icons, certification badges & brand.json template
+├── site/                   # Official landing site source (https://fdbase.com)
+└── docs/                   # DEV_AND_RELEASE.md & auto-exported openapi.json
+```
+
+</details>
+
+| Guide | Description |
+| :--- | :--- |
+| [DEV_AND_RELEASE.md](docs/DEV_AND_RELEASE.md) | Local dev workflow, ports/UIDs/DSNs, CI gates, and multi-mode release SOP |
+| [AGENTS.md](AGENTS.md) | Hard architectural invariants and engineering guardrails for contributors & AI assistants |
+| [docs/openapi.json](docs/openapi.json) | Auto-generated OpenAPI 3.1.0 specification (`make openapi`) |
+| [brand/BRAND_GUIDELINES.md](brand/BRAND_GUIDELINES.md) | Brand geometry, Tone UI tokens, certification badges & free `brand.json` white-labeling |
+| [desktop/README.md](desktop/README.md) | Electron shell security model, multi-server launcher & Local Compute Node guide |
+| [plugins/README.md](plugins/README.md) | Official channel sidecar plugins & `SQPKG` industry starter packs |
+| [deploy/oem/README.md](deploy/oem/README.md) | OEM hardware appliance Cloud-init & first-boot security guide |
+
+---
+
+## Verification & Testing
+
+```bash
+make check            # Go vet/tests + AST boundary guard + Web typecheck/lint/format
+make build            # Production Web bundle + all 4 static Go binaries
+make verify-deploy    # Validate Compose, app store templates, systemd (--dry-run) & Helm Chart
+make conformance      # Validate all 9 official plugin & SQPKG manifests (9/9 Gold)
+
+# Run host conformance against a running instance
+./server/bin/fdbase-conformance host --url http://127.0.0.1:8080 --min-extensions 8
+```
+
+---
+
+## Star History
+
+<a href="https://www.star-history.com/#realchendahuang/fdbase&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=realchendahuang/fdbase&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=realchendahuang/fdbase&type=Date" />
+    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=realchendahuang/fdbase&type=Date" width="100%" />
+  </picture>
+</a>
+
+---
+
+## Contributing & Community
+
+Contributions of all kinds are welcome — from bug reports and documentation fixes to new channel plugins (`FDBase Channel Plugin Protocol v1.0`) and industry `SQPKG` packs.
+
+1. Read [AGENTS.md](AGENTS.md) and [docs/DEV_AND_RELEASE.md](docs/DEV_AND_RELEASE.md) before opening a PR.
+2. Run `make check` (plus `make verify-deploy` or `make conformance` when touching deployment or plugin manifests).
+3. Open an [Issue](https://github.com/realchendahuang/fdbase/issues) or [Pull Request](https://github.com/realchendahuang/fdbase/pulls).
+
+---
+
+## License & Notice
+
+- FDBase is 100% open-source under the **[Apache License 2.0](LICENSE)**, including free commercial use and free dual-end white-labeling.
+- Third-party dependency notices and trademark attributions are listed in [NOTICE](NOTICE).
+
+<div align="center">
+  <br />
+  <p>Built with care by <a href="https://github.com/realchendahuang"><strong>陈大黄 (realchendahuang)</strong></a>.</p>
+  <p>If FDBase helps your team, consider giving the repo a <strong>&#11088;</strong> on GitHub!</p>
+</div>
