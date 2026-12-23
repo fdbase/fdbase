@@ -1,7 +1,7 @@
 # FDBase 项目工程与基础设施规则
 
 > 本文件是 `fdbase` 仓库内面向所有团队成员与 AI 编程助手的**强制性基础设施、架构边界、开发调试与发版红线**。
-> 最高架构宪法见 [docs/PLUGIN_ARCHITECTURE.md](docs/PLUGIN_ARCHITECTURE.md)，完整操作手册见 [docs/DEV_AND_RELEASE.md](docs/DEV_AND_RELEASE.md)，接口契约见 [docs/openapi.json](docs/openapi.json)。
+> 最高架构宪法见 [docs/PLUGIN_ARCHITECTURE.md](docs/PLUGIN_ARCHITECTURE.md)，前端设计原则见 [docs/FRONTEND_DESIGN_PRINCIPLES.md](docs/FRONTEND_DESIGN_PRINCIPLES.md)，完整操作手册见 [docs/DEV_AND_RELEASE.md](docs/DEV_AND_RELEASE.md)，接口契约见 [docs/openapi.json](docs/openapi.json)。
 
 ---
 
@@ -34,7 +34,7 @@
 ## 3. 代码、前端与部署联动规范
 
 1. **接口契约同步**：修改 `server/` 下的 HTTP 路由或 OpenAPI Schema 后，必须运行 `make openapi` 同步更新 `docs/openapi.json`。
-2. **前端 Tone UI 与体积红线**：`web/` 严禁引入 `@radix-ui`（必须使用 `@base-ui/react`），严禁使用 `transition-all`，生产主 JS 包 gzip 体积必须 ≤ 200 KB。
+2. **前端设计原则、Tone UI 与体积红线**：所有 `web/` 与 `desktop/` 界面改动必须严格遵循 [docs/FRONTEND_DESIGN_PRINCIPLES.md](docs/FRONTEND_DESIGN_PRINCIPLES.md)——坚持**渐进式披露**（首层界面严禁裸露 `localhost`、端口、内部进程名、延迟毫秒数或原始报错，技术参数按需下沉到详情/悬停/设置页）、**减法两行原则**（禁止用 `·` 拼接一串小字、禁止重复状态绿点与多余装饰图标）、**Tone UI v1.3 对齐**（零硬编码色值、字号 ≥ 12px、零卡片嵌套、静息态零空闲动效、Tab 切换零布局偏移、Zero-FOUC 深浅色首帧同步，改动过 `tone.mjs audit`）；`web/` 严禁引入 `@radix-ui`（必须使用 `@base-ui/react`），严禁使用 `transition-all`，生产主 JS 包 gzip 体积必须 ≤ 200 KB。
 3. **部署配置四态联动**：凡新增必需环境变量、健康检查路径、数据子目录或运行时依赖，必须同步检查并更新以下全部真源（不遗漏任意一种交付形态）：
    - `.env.example` 与 `docker-compose.yml`
    - `Dockerfile` 与 `deploy/compose/docker-compose.prod.yml`（及 `.env.prod.example`）
