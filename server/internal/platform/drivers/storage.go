@@ -264,10 +264,19 @@ func (s *LocalRootStorage) List(ctx context.Context, relDir string) ([]FileInfo,
 }
 
 func sanitizeRelPath(raw string, allowRoot bool) (string, error) {
-	if strings.ContainsRune(raw, '\x00') {
-		return "", fmt.Errorf("%w: null byte", ErrInvalidPath)
+	hasBackslash := false
+	for i := 0; i < len(raw); i++ {
+		if raw[i] == 0 {
+			return "", fmt.Errorf("%w: null byte", ErrInvalidPath)
+		}
+		if raw[i] == '\\' {
+			hasBackslash = true
+		}
 	}
-	normalized := strings.ReplaceAll(raw, "\\", "/")
+	normalized := raw
+	if hasBackslash {
+		normalized = strings.ReplaceAll(raw, "\\", "/")
+	}
 	if strings.HasPrefix(normalized, "/") {
 		return "", fmt.Errorf("%w: absolute path not allowed", ErrInvalidPath)
 	}
@@ -277,7 +286,16 @@ func sanitizeRelPath(raw string, allowRoot bool) (string, error) {
 		}
 		return "", fmt.Errorf("%w: empty path", ErrInvalidPath)
 	}
-	for _, seg := range strings.Split(normalized, "/") {
+	for i := 0; i < len(normalized); {
+		slash := strings.IndexByte(normalized[i:], '/')
+		var seg string
+		if slash < 0 {
+			seg = normalized[i:]
+			i = len(normalized)
+		} else {
+			seg = normalized[i : i+slash]
+			i += slash + 1
+		}
 		if seg == ".." {
 			return "", fmt.Errorf("%w: parent traversal not allowed", ErrInvalidPath)
 		}

@@ -59,52 +59,37 @@ export interface ShellBootstrapResponse {
   ui_manifest?: UIManifestResponse | null;
 }
 
+async function requestOptionalJSON<T>(url: string, options?: ApiRequestOptions): Promise<T | null> {
+  try {
+    return await requestJSON<T>(url, signalInit(options), {
+      signal: options?.signal,
+      etag: options?.etag ?? true,
+      broadcastUnauthorized: false,
+    });
+  } catch (err) {
+    if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
+      return null;
+    }
+    throw err;
+  }
+}
+
 export const shellApi = {
   /**
    * 1-RTT aggregated shell bootstrap endpoint with ETag/304 support.
    * Returns `null` when the backend does not expose `/api/v1/shell/bootstrap` (404),
    * allowing callers to seamlessly fall back to parallel legacy requests.
    */
-  async getShellBootstrap(options?: ApiRequestOptions): Promise<ShellBootstrapResponse | null> {
-    try {
-      return await requestJSON<ShellBootstrapResponse>(
-        "/api/v1/shell/bootstrap",
-        signalInit(options),
-        {
-          signal: options?.signal,
-          etag: options?.etag ?? true,
-          broadcastUnauthorized: false,
-        },
-      );
-    } catch (err) {
-      if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
-        return null;
-      }
-      throw err;
-    }
+  getShellBootstrap(options?: ApiRequestOptions): Promise<ShellBootstrapResponse | null> {
+    return requestOptionalJSON<ShellBootstrapResponse>("/api/v1/shell/bootstrap", options);
   },
 
   /**
    * Fetches dynamic extension UI slot manifest (RBAC pre-filtered) with ETag/304 caching.
    * Returns `null` on 404 so older backends degrade seamlessly without errors.
    */
-  async getUIManifest(options?: ApiRequestOptions): Promise<UIManifestResponse | null> {
-    try {
-      return await requestJSON<UIManifestResponse>(
-        "/api/v1/extensions/ui-manifest",
-        signalInit(options),
-        {
-          signal: options?.signal,
-          etag: options?.etag ?? true,
-          broadcastUnauthorized: false,
-        },
-      );
-    } catch (err) {
-      if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
-        return null;
-      }
-      throw err;
-    }
+  getUIManifest(options?: ApiRequestOptions): Promise<UIManifestResponse | null> {
+    return requestOptionalJSON<UIManifestResponse>("/api/v1/extensions/ui-manifest", options);
   },
 
   /**

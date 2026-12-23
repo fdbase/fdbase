@@ -210,41 +210,72 @@ const KNOWN_SLOT_KINDS = new Set<ShellSlotKind>([
  * these slugs are strictly gated across every profile (`minimal`, `workspace`, `enterprise`).
  */
 const OPTIONAL_BACKEND_MODULE_SLUGS = new Set<string>([
-  "mod-projects",
-  "ext-projects",
-  "projects",
-  "mod-meetings",
-  "ext-meetings",
-  "meetings",
-  "mod-workflows",
-  "ext-workflows",
-  "workflows",
+  ...[
+    "projects",
+    "meetings",
+    "workflows",
+    "dev-studio",
+    "agent-rooms",
+    "git-kb",
+    "cloud-assets",
+    "collab",
+  ].flatMap((s) => [`mod-${s}`, `ext-${s}`, s]),
   "automations",
-  "mod-dev-studio",
-  "ext-dev-studio",
-  "dev-studio",
   "dev_studio",
   "devstudio",
-  "mod-agent-rooms",
-  "ext-agent-rooms",
-  "agent-rooms",
   "agent_rooms",
-  "mod-git-kb",
-  "ext-git-kb",
   "ext-git",
-  "git-kb",
   "gitkb",
-  "mod-cloud-assets",
-  "ext-cloud-assets",
-  "cloud-assets",
   "cloudassets",
-  "mod-collab",
-  "ext-collab",
-  "collab",
 ]);
+
+const MANIFEST_GATED_CAPABILITIES = new Set<string>([
+  "refinery",
+  "ext-refinery",
+  "rag",
+  "rag_pgvector",
+  "semantic_chunks",
+  "ext-rag-pgvector",
+]);
+
+const EMPTY_SLOTS: ReadonlyArray<ShellSlotEntry> = Object.freeze([]);
 
 function isShellSlotKind(value: string): value is ShellSlotKind {
   return KNOWN_SLOT_KINDS.has(value as ShellSlotKind);
+}
+
+function matchesSet(
+  set: ReadonlySet<string>,
+  first?: string,
+  rest?: ReadonlyArray<string>,
+): boolean {
+  if (first && set.has(first)) return true;
+  if (rest) {
+    for (let i = 0; i < rest.length; i++) {
+      if (set.has(rest[i])) return true;
+    }
+  }
+  return false;
+}
+
+function buildMatchedHashRoute(
+  entry: ShellSlotEntry,
+  parsed: ParsedFdbUri,
+  spaceSlug: string | undefined,
+  query: Record<string, string> | undefined,
+): HashRoute {
+  const kindQuery = entry.uriKindQueryDefaults?.[parsed.kind];
+  const mergedQuery = kindQuery || query ? { ...query, ...kindQuery } : undefined;
+  return {
+    nav: entry.navKey as NavKey,
+    spaceSlug,
+    target:
+      parsed.kind === "space" || parsed.kind === "dashboard"
+        ? undefined
+        : parsed.target || undefined,
+    subTarget: parsed.subTarget,
+    query: mergedQuery,
+  };
 }
 
 function normalizeCapabilities(
@@ -272,7 +303,11 @@ export class ShellPluginRegistry {
   private readonly listeners = new Set<() => void>();
   private readonly slotCache = new Map<ShellSlotKind, ReadonlyArray<ShellSlotEntry>>();
   private readonly visibleSlotCache = new Map<ShellSlotKind, ReadonlyArray<ShellSlotEntry>>();
+  private readonly snapshotGetters = new Map<string, () => ReadonlyArray<ShellSlotEntry>>();
+  private visibleRouteIndex: Map<string, ShellSlotEntry> | null = null;
   private manifestScope: ShellPluginContext | null = null;
+  private batchDepth = 0;
+  private batchDirty = false;
 
   private manifestLoaded = false;
   private profile = "";
@@ -291,9 +326,27 @@ export class ShellPluginRegistry {
     this.capabilitiesSnapshot = this.buildCapabilitiesSnapshot();
   }
 
+  private batch<T>(fn: () => T): T {
+    this.batchDepth += 1;
+    try {
+      return fn();
+    } finally {
+      this.batchDepth -= 1;
+      if (this.batchDepth === 0 && this.batchDirty) {
+        this.batchDirty = false;
+        this.emit();
+      }
+    }
+  }
+
   private emit(): void {
+    if (this.batchDepth > 0) {
+      this.batchDirty = true;
+      return;
+    }
     this.slotCache.clear();
     this.visibleSlotCache.clear();
+    this.visibleRouteIndex = null;
     this.capabilitiesSnapshot = this.buildCapabilitiesSnapshot();
     for (const listener of this.listeners) {
       try {
@@ -368,8 +421,11 @@ export class ShellPluginRegistry {
   }
 
   registerPlugin(plugin: ShellPluginDefinition): () => void {
-    const ctx = this.createPluginContext(plugin.id);
-    plugin.setup(ctx);
+    const ctx = this.batch(() => {
+      const nextCtx = this.createPluginContext(plugin.id);
+      plugin.setup(nextCtx);
+      return nextCtx;
+    });
     return () => ctx.dispose();
   }
 
@@ -384,15 +440,17 @@ export class ShellPluginRegistry {
       if (disposed) return;
       disposed = true;
       this.scopes.delete(pluginId);
-      // LIFO rollback matching Cordis Scope semantics
-      for (let i = disposers.length - 1; i >= 0; i--) {
-        try {
-          disposers[i]();
-        } catch {
-          // Continue rolling back remaining resources
+      // LIFO rollback matching Cordis Scope semantics (coalesced into one emit)
+      this.batch(() => {
+        for (let i = disposers.length - 1; i >= 0; i--) {
+          try {
+            disposers[i]();
+          } catch {
+            // Continue rolling back remaining resources
+          }
         }
-      }
-      disposers.length = 0;
+        disposers.length = 0;
+      });
     };
 
     this.scopes.set(pluginId, dispose);
@@ -431,9 +489,23 @@ export class ShellPluginRegistry {
   getSlots<TPayload = unknown>(slot: ShellSlotKind): ReadonlyArray<ShellSlotEntry<TPayload>> {
     const cached = this.slotCache.get(slot);
     if (cached) return cached as ReadonlyArray<ShellSlotEntry<TPayload>>;
-    const list = Object.freeze([...(this.slots.get(slot) ?? [])]);
+    const raw = this.slots.get(slot);
+    const list = raw && raw.length > 0 ? Object.freeze([...raw]) : EMPTY_SLOTS;
     this.slotCache.set(slot, list);
     return list as ReadonlyArray<ShellSlotEntry<TPayload>>;
+  }
+
+  getSnapshotGetter<TPayload = unknown>(
+    slot: ShellSlotKind,
+    visible: boolean,
+  ): () => ReadonlyArray<ShellSlotEntry<TPayload>> {
+    const key = visible ? `v:${slot}` : slot;
+    let getter = this.snapshotGetters.get(key);
+    if (!getter) {
+      getter = visible ? () => this.getVisibleSlots(slot) : () => this.getSlots(slot);
+      this.snapshotGetters.set(key, getter);
+    }
+    return getter as () => ReadonlyArray<ShellSlotEntry<TPayload>>;
   }
 
   /**
@@ -449,65 +521,49 @@ export class ShellPluginRegistry {
     if (cap) {
       const capState = this.capabilitiesMap[cap];
       if (capState === false) return false;
-      if (this.manifestLoaded && capState === undefined && !this.enabledExtensions.has(cap)) {
-        // Explicit capability requirement not satisfied when manifest is loaded
-        if (
-          cap === "refinery" ||
-          cap === "ext-refinery" ||
-          cap === "rag" ||
-          cap === "rag_pgvector" ||
-          cap === "semantic_chunks" ||
-          cap === "ext-rag-pgvector"
-        ) {
-          return false;
-        }
-      }
-    }
-
-    const candidates: string[] = [];
-    if (entry.extensionSlug) candidates.push(entry.extensionSlug);
-    if (entry.extensionAliases) candidates.push(...entry.extensionAliases);
-
-    if (candidates.length > 0) {
-      if (candidates.some((slug) => this.disabledExtensions.has(slug))) {
+      if (
+        this.manifestLoaded &&
+        capState === undefined &&
+        !this.enabledExtensions.has(cap) &&
+        MANIFEST_GATED_CAPABILITIES.has(cap)
+      ) {
         return false;
       }
     }
 
-    const isOptionalBackendModule = candidates.some((slug) =>
-      OPTIONAL_BACKEND_MODULE_SLUGS.has(slug),
-    );
-
+    const hasCandidates = Boolean(entry.extensionSlug || entry.extensionAliases?.length);
     if (
+      hasCandidates &&
+      matchesSet(this.disabledExtensions, entry.extensionSlug, entry.extensionAliases)
+    ) {
+      return false;
+    }
+
+    const isNavOrView =
       (entry.slot === "nav.workspace" ||
         entry.slot === "nav.operations" ||
         entry.slot === "view.route") &&
-      navKey
-    ) {
-      // Remote manifest entries that explicitly contributed nav keys are visible if their extension isn't disabled
-      if (this.manifestNavKeys !== null) {
-        return this.manifestNavKeys.has(navKey);
-      }
-      // In `minimal` profile OR for optional Cordis backend modules when extensions list is authoritative,
-      // gate strictly on active extensions / capabilities to guarantee 0 dead links and 0 HTTP 404s.
-      if (
-        this.manifestLoaded &&
-        candidates.length > 0 &&
-        (this.profile === "minimal" || (this.manifestHasExtensionsList && isOptionalBackendModule))
-      ) {
-        const matchedExt = candidates.some((slug) => this.enabledExtensions.has(slug));
-        const matchedCap = Boolean(cap && this.capabilitiesMap[cap] === true);
-        return matchedExt || matchedCap;
-      }
+      Boolean(navKey);
+
+    if (isNavOrView && this.manifestNavKeys !== null) {
+      return this.manifestNavKeys.has(navKey!);
     }
 
-    if (
-      this.manifestLoaded &&
-      candidates.length > 0 &&
-      this.manifestHasExtensionsList &&
-      (this.profile === "minimal" || isOptionalBackendModule)
-    ) {
-      return candidates.some((slug) => this.enabledExtensions.has(slug));
+    if (this.manifestLoaded && hasCandidates) {
+      const isOptional = matchesSet(
+        OPTIONAL_BACKEND_MODULE_SLUGS,
+        entry.extensionSlug,
+        entry.extensionAliases,
+      );
+      const strictGate = isNavOrView
+        ? this.profile === "minimal" || (this.manifestHasExtensionsList && isOptional)
+        : this.manifestHasExtensionsList && (this.profile === "minimal" || isOptional);
+      if (strictGate) {
+        return (
+          matchesSet(this.enabledExtensions, entry.extensionSlug, entry.extensionAliases) ||
+          (isNavOrView && Boolean(cap && this.capabilitiesMap[cap] === true))
+        );
+      }
     }
 
     return true;
@@ -568,8 +624,14 @@ export class ShellPluginRegistry {
   }
 
   getRouteEntry(navKey: string): ShellSlotEntry | undefined {
-    const visible = this.getVisibleSlots("view.route");
-    return visible.find((entry) => entry.navKey === navKey);
+    if (!this.visibleRouteIndex) {
+      const idx = new Map<string, ShellSlotEntry>();
+      for (const entry of this.getVisibleSlots("view.route")) {
+        if (entry.navKey && !idx.has(entry.navKey)) idx.set(entry.navKey, entry);
+      }
+      this.visibleRouteIndex = idx;
+    }
+    return this.visibleRouteIndex.get(navKey);
   }
 
   getAllRouteEntries(): ReadonlyArray<ShellSlotEntry> {
@@ -591,23 +653,19 @@ export class ShellPluginRegistry {
   }
 
   getSlugForNav(navKey: NavKey): string {
-    for (const entry of this.getSlots("view.route")) {
-      if (entry.navKey === navKey && entry.routeSlugs && entry.routeSlugs.length > 0) {
-        return entry.routeSlugs[0];
-      }
-    }
+    const entry = this.getSlots("view.route").find(
+      (e) => e.navKey === navKey && Boolean(e.routeSlugs?.length),
+    );
+    if (entry?.routeSlugs?.length) return entry.routeSlugs[0];
     return navKey === "dev_studio" ? "dev-studio" : navKey;
   }
 
   getHashFormatForNav(navKey: NavKey): "standard" | "spaces" | "tables" {
-    for (const entry of this.getSlots("view.route")) {
-      if (entry.navKey === navKey && entry.hashFormat) {
-        return entry.hashFormat;
-      }
-    }
-    if (navKey === "spaces") return "spaces";
-    if (navKey === "tables") return "tables";
-    return "standard";
+    const entry = this.getSlots("view.route").find(
+      (e) => e.navKey === navKey && Boolean(e.hashFormat),
+    );
+    if (entry?.hashFormat) return entry.hashFormat;
+    return navKey === "spaces" ? "spaces" : navKey === "tables" ? "tables" : "standard";
   }
 
   resolveRouteForFdbUri(parsed: ParsedFdbUri, fallbackSpaceSlug?: string): HashRoute | null {
@@ -624,18 +682,7 @@ export class ShellPluginRegistry {
           entry.navKey &&
           entry.uriProviders?.some((p) => p.toLowerCase() === normalizedProvider)
         ) {
-          const kindQuery = entry.uriKindQueryDefaults?.[parsed.kind];
-          const mergedQuery = kindQuery || query ? { ...query, ...kindQuery } : undefined;
-          return {
-            nav: entry.navKey as NavKey,
-            spaceSlug,
-            target:
-              parsed.kind === "space" || parsed.kind === "dashboard"
-                ? undefined
-                : parsed.target || undefined,
-            subTarget: parsed.subTarget,
-            query: mergedQuery,
-          };
+          return buildMatchedHashRoute(entry, parsed, spaceSlug, query);
         }
       }
     }
@@ -643,18 +690,7 @@ export class ShellPluginRegistry {
     // 2. Resource kind match across registered `view.route` slots
     for (const entry of routes) {
       if (entry.navKey && entry.uriKinds?.includes(parsed.kind)) {
-        const kindQuery = entry.uriKindQueryDefaults?.[parsed.kind];
-        const mergedQuery = kindQuery || query ? { ...query, ...kindQuery } : undefined;
-        return {
-          nav: entry.navKey as NavKey,
-          spaceSlug,
-          target:
-            parsed.kind === "space" || parsed.kind === "dashboard"
-              ? undefined
-              : parsed.target || undefined,
-          subTarget: parsed.subTarget,
-          query: mergedQuery,
-        };
+        return buildMatchedHashRoute(entry, parsed, spaceSlug, query);
       }
     }
 
@@ -673,100 +709,102 @@ export class ShellPluginRegistry {
   }
 
   applyUIManifest(manifest: UIManifestResponse | null): void {
-    // Cleanly dispose previously mounted manifest slots first
-    if (this.manifestScope) {
-      this.manifestScope.dispose();
-      this.manifestScope = null;
-    }
+    this.batch(() => {
+      // Cleanly dispose previously mounted manifest slots first
+      if (this.manifestScope) {
+        this.manifestScope.dispose();
+        this.manifestScope = null;
+      }
 
-    if (!manifest) {
-      this.manifestLoaded = false;
-      this.profile = "";
-      this.capabilitiesMap = { ...this.baseCapabilitiesMap };
-      this.enabledExtensions = new Set();
-      this.disabledExtensions = new Set();
-      this.manifestHasExtensionsList = false;
-      this.manifestNavKeys = null;
-      this.emit();
-      return;
-    }
+      if (!manifest) {
+        this.manifestLoaded = false;
+        this.profile = "";
+        this.capabilitiesMap = { ...this.baseCapabilitiesMap };
+        this.enabledExtensions = new Set();
+        this.disabledExtensions = new Set();
+        this.manifestHasExtensionsList = false;
+        this.manifestNavKeys = null;
+        this.emit();
+        return;
+      }
 
-    this.manifestLoaded = true;
-    this.profile =
-      typeof manifest.profile === "string" ? manifest.profile.trim().toLowerCase() : "";
-    this.capabilitiesMap = {
-      ...this.baseCapabilitiesMap,
-      ...normalizeCapabilities(manifest.capabilities),
-    };
+      this.manifestLoaded = true;
+      this.profile =
+        typeof manifest.profile === "string" ? manifest.profile.trim().toLowerCase() : "";
+      this.capabilitiesMap = {
+        ...this.baseCapabilitiesMap,
+        ...normalizeCapabilities(manifest.capabilities),
+      };
 
-    const nextEnabled = new Set<string>();
-    const nextDisabled = new Set<string>();
-    this.manifestHasExtensionsList = Array.isArray(manifest.extensions);
-    if (Array.isArray(manifest.extensions)) {
-      for (const ext of manifest.extensions) {
-        if (!ext || typeof ext.slug !== "string") continue;
-        const slug = ext.slug.trim();
-        if (!slug) continue;
-        if (ext.enabled === false) {
-          nextDisabled.add(slug);
-          continue;
-        }
-        nextEnabled.add(slug);
-        if (Array.isArray(ext.capabilities)) {
-          for (const cap of ext.capabilities) {
-            if (typeof cap === "string" && cap.trim()) {
-              this.capabilitiesMap[cap.trim()] = true;
+      const nextEnabled = new Set<string>();
+      const nextDisabled = new Set<string>();
+      this.manifestHasExtensionsList = Array.isArray(manifest.extensions);
+      if (Array.isArray(manifest.extensions)) {
+        for (const ext of manifest.extensions) {
+          if (!ext || typeof ext.slug !== "string") continue;
+          const slug = ext.slug.trim();
+          if (!slug) continue;
+          if (ext.enabled === false) {
+            nextDisabled.add(slug);
+            continue;
+          }
+          nextEnabled.add(slug);
+          if (Array.isArray(ext.capabilities)) {
+            for (const cap of ext.capabilities) {
+              if (typeof cap === "string" && cap.trim()) {
+                this.capabilitiesMap[cap.trim()] = true;
+              }
             }
           }
         }
       }
-    }
-    this.enabledExtensions = nextEnabled;
-    this.disabledExtensions = nextDisabled;
+      this.enabledExtensions = nextEnabled;
+      this.disabledExtensions = nextDisabled;
 
-    const scope = this.createPluginContext("manifest:remote");
-    this.manifestScope = scope;
+      const scope = this.createPluginContext("manifest:remote");
+      this.manifestScope = scope;
 
-    const navKeys = new Set<string>();
-    let hasNavDeclaration = false;
+      const navKeys = new Set<string>();
+      let hasNavDeclaration = false;
 
-    const rawSlots: UIManifestSlotContribution[] = Array.isArray(manifest.slots)
-      ? manifest.slots
-      : [];
-    for (let i = 0; i < rawSlots.length; i++) {
-      const s = rawSlots[i];
-      if (!s || typeof s.slot !== "string" || !isShellSlotKind(s.slot)) continue;
-      const derivedNavKey =
-        typeof s.nav_key === "string" && s.nav_key.trim()
-          ? s.nav_key.trim()
-          : s.slot === "nav.workspace" || s.slot === "nav.operations"
-            ? s.id?.trim()
-            : undefined;
-      if (s.slot === "nav.workspace" || s.slot === "nav.operations") {
-        hasNavDeclaration = true;
-        if (derivedNavKey) {
-          navKeys.add(derivedNavKey);
+      const rawSlots: UIManifestSlotContribution[] = Array.isArray(manifest.slots)
+        ? manifest.slots
+        : [];
+      for (let i = 0; i < rawSlots.length; i++) {
+        const s = rawSlots[i];
+        if (!s || typeof s.slot !== "string" || !isShellSlotKind(s.slot)) continue;
+        const derivedNavKey =
+          typeof s.nav_key === "string" && s.nav_key.trim()
+            ? s.nav_key.trim()
+            : s.slot === "nav.workspace" || s.slot === "nav.operations"
+              ? s.id?.trim()
+              : undefined;
+        if (s.slot === "nav.workspace" || s.slot === "nav.operations") {
+          hasNavDeclaration = true;
+          if (derivedNavKey) {
+            navKeys.add(derivedNavKey);
+          }
         }
+        scope.registerSlot({
+          id: s.id || `${s.slot}:${s.extension ?? "ext"}:${i}`,
+          slot: s.slot,
+          order: typeof s.order === "number" ? s.order : 100 + i,
+          title: s.title,
+          titleZh: s.title_zh,
+          icon: s.icon,
+          navKey: derivedNavKey,
+          extensionSlug: s.extension,
+          capability: s.capability,
+          requiredCapability: s.capability,
+          renderTier: s.render_tier,
+          entryUrl: s.entry_url,
+          meta: s.meta,
+        });
       }
-      scope.registerSlot({
-        id: s.id || `${s.slot}:${s.extension ?? "ext"}:${i}`,
-        slot: s.slot,
-        order: typeof s.order === "number" ? s.order : 100 + i,
-        title: s.title,
-        titleZh: s.title_zh,
-        icon: s.icon,
-        navKey: derivedNavKey,
-        extensionSlug: s.extension,
-        capability: s.capability,
-        requiredCapability: s.capability,
-        renderTier: s.render_tier,
-        entryUrl: s.entry_url,
-        meta: s.meta,
-      });
-    }
 
-    this.manifestNavKeys = hasNavDeclaration ? navKeys : null;
-    this.emit();
+      this.manifestNavKeys = hasNavDeclaration ? navKeys : null;
+      this.emit();
+    });
   }
 
   private hasSlot(slot: ShellSlotKind, predicate?: (entry: ShellSlotEntry) => boolean): boolean {
@@ -794,31 +832,30 @@ export class ShellPluginRegistry {
       caps.pgvector ??
       undefined;
 
-    const hasRefinerySlot =
+    const hasSlotMatching = (
+      slot: ShellSlotKind,
+      ids: readonly string[],
+      capSet: readonly string[],
+    ) =>
       this.hasSlot(
-        "space.previewTab",
+        slot,
         (e) =>
-          e.id.includes("parsed") ||
-          e.id.includes("refinery") ||
-          e.capability === "refinery" ||
-          e.capability === "ext-refinery",
-      ) ||
-      this.hasSlot(
-        "settings.opsSection",
-        (e) =>
-          e.id.includes("refinery") ||
-          e.id.includes("kreuzberg") ||
-          e.capability === "refinery" ||
-          e.capability === "ext-refinery",
+          ids.some((n) => e.id.includes(n)) ||
+          Boolean(e.capability && capSet.includes(e.capability)),
       );
 
-    const hasRagSlot = this.hasSlot(
+    const hasRefinerySlot =
+      hasSlotMatching("space.previewTab", ["parsed", "refinery"], ["refinery", "ext-refinery"]) ||
+      hasSlotMatching(
+        "settings.opsSection",
+        ["refinery", "kreuzberg"],
+        ["refinery", "ext-refinery"],
+      );
+
+    const hasRagSlot = hasSlotMatching(
       "space.previewTab",
-      (e) =>
-        e.id.includes("chunks") ||
-        e.id.includes("rag") ||
-        e.capability === "rag" ||
-        e.capability === "ext-rag-pgvector",
+      ["chunks", "rag"],
+      ["rag", "ext-rag-pgvector"],
     );
 
     const hasRefineryExt = exts.has("ext-refinery") || exts.has("refinery");
@@ -837,29 +874,20 @@ export class ShellPluginRegistry {
     }
 
     const isExtensionEnabled = (slug: string, aliases?: ReadonlyArray<string>): boolean => {
-      const candidates = aliases ? [slug, ...aliases] : [slug];
-      if (candidates.some((s) => disabledExts.has(s))) return false;
+      if (matchesSet(disabledExts, slug, aliases)) return false;
       if (!this.manifestLoaded) return true;
-      const isOptional = candidates.some((s) => OPTIONAL_BACKEND_MODULE_SLUGS.has(s));
+      const isOptional = matchesSet(OPTIONAL_BACKEND_MODULE_SLUGS, slug, aliases);
       if (this.manifestHasExtensionsList && (this.profile === "minimal" || isOptional)) {
-        return candidates.some((s) => exts.has(s));
+        return matchesSet(exts, slug, aliases);
       }
       return true;
     };
 
     const isNavEnabled = (navKey: string): boolean => {
       if (navKey === "approvals" || navKey === "dashboard" || navKey === "settings") return true;
-      // Check registered view.route or nav.* slots if present
-      const routeSlot = (this.slots.get("view.route") ?? []).find((e) => e.navKey === navKey);
-      if (routeSlot) {
-        return this.isEntryEnabled(routeSlot);
-      }
-      const navSlot = [
-        ...(this.slots.get("nav.workspace") ?? []),
-        ...(this.slots.get("nav.operations") ?? []),
-      ].find((e) => e.navKey === navKey);
-      if (navSlot) {
-        return this.isEntryEnabled(navSlot);
+      for (const slotKind of ["view.route", "nav.workspace", "nav.operations"] as const) {
+        const hit = this.slots.get(slotKind)?.find((e) => e.navKey === navKey);
+        if (hit) return this.isEntryEnabled(hit);
       }
       if (this.manifestNavKeys !== null) {
         return this.manifestNavKeys.has(navKey);
@@ -893,22 +921,24 @@ export class ShellPluginRegistry {
   }
 
   reset(): void {
-    for (const dispose of Array.from(this.scopes.values())) {
-      dispose();
-    }
-    this.scopes.clear();
-    this.slots.clear();
-    this.manifestScope = null;
-    this.manifestLoaded = false;
-    this.profile = "";
-    this.baseCapabilitiesMap = {};
-    this.capabilitiesMap = {};
-    this.enabledExtensions = new Set();
-    this.disabledExtensions = new Set();
-    this.manifestHasExtensionsList = false;
-    this.manifestNavKeys = null;
-    this.drawerTarget = null;
-    this.emit();
+    this.batch(() => {
+      for (const dispose of Array.from(this.scopes.values())) {
+        dispose();
+      }
+      this.scopes.clear();
+      this.slots.clear();
+      this.manifestScope = null;
+      this.manifestLoaded = false;
+      this.profile = "";
+      this.baseCapabilitiesMap = {};
+      this.capabilitiesMap = {};
+      this.enabledExtensions = new Set();
+      this.disabledExtensions = new Set();
+      this.manifestHasExtensionsList = false;
+      this.manifestNavKeys = null;
+      this.drawerTarget = null;
+      this.emit();
+    });
     this.emitDrawer();
   }
 }
@@ -918,21 +948,15 @@ export const shellPluginRegistry = new ShellPluginRegistry();
 export function useShellSlots<TPayload = unknown>(
   slot: ShellSlotKind,
 ): ReadonlyArray<ShellSlotEntry<TPayload>> {
-  return useSyncExternalStore(
-    shellPluginRegistry.subscribe,
-    () => shellPluginRegistry.getSlots<TPayload>(slot),
-    () => shellPluginRegistry.getSlots<TPayload>(slot),
-  );
+  const getSnapshot = shellPluginRegistry.getSnapshotGetter<TPayload>(slot, false);
+  return useSyncExternalStore(shellPluginRegistry.subscribe, getSnapshot, getSnapshot);
 }
 
 export function useVisibleShellSlots<TPayload = unknown>(
   slot: ShellSlotKind,
 ): ReadonlyArray<ShellSlotEntry<TPayload>> {
-  return useSyncExternalStore(
-    shellPluginRegistry.subscribe,
-    () => shellPluginRegistry.getVisibleSlots<TPayload>(slot),
-    () => shellPluginRegistry.getVisibleSlots<TPayload>(slot),
-  );
+  const getSnapshot = shellPluginRegistry.getSnapshotGetter<TPayload>(slot, true);
+  return useSyncExternalStore(shellPluginRegistry.subscribe, getSnapshot, getSnapshot);
 }
 
 export function useShellCapabilities(): ShellCapabilitiesSnapshot {

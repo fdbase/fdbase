@@ -743,11 +743,10 @@ func (s *Service) AuthenticateSession(ctx context.Context, rawToken string) (Pri
 	if rawToken == "" {
 		return Principal{}, ErrUnauthorized
 	}
-	tokenHash := sha256Bytes(rawToken)
+	hashKey := sha256HashKey(rawToken)
 	now := s.now()
 
-	hashKey, hasKey := toTokenHashKey(tokenHash)
-	if hasKey && s.cache != nil {
+	if s.cache != nil {
 		if cached, sessionID, shouldTouch, ok := s.cache.GetSession(hashKey, now); ok {
 			if shouldTouch && s.activity != nil {
 				s.activity.TouchSession(sessionID, now)
@@ -758,6 +757,8 @@ func (s *Service) AuthenticateSession(ctx context.Context, rawToken string) (Pri
 	if s.pool == nil {
 		return Principal{}, ErrUnauthorized
 	}
+	missHash := hashKey
+	tokenHash := missHash[:]
 
 	var (
 		sessionID  string
@@ -815,7 +816,7 @@ func (s *Service) AuthenticateSession(ctx context.Context, rawToken string) (Pri
 		AuthMethod: AuthMethodCookie,
 		SessionID:  sessionID,
 	}
-	if hasKey && s.cache != nil {
+	if s.cache != nil {
 		s.cache.PutSession(hashKey, principal, expiresAt, effectiveLastSeen, now)
 	}
 	return principal, nil
@@ -898,11 +899,10 @@ func (s *Service) AuthenticateAPIToken(ctx context.Context, rawToken string) (Pr
 		return Principal{}, ErrUnauthorized
 	}
 
-	tokenHash := sha256Bytes(rawToken)
+	hashKey := sha256HashKey(rawToken)
 	now := s.now()
 
-	hashKey, hasKey := toTokenHashKey(tokenHash)
-	if hasKey && s.cache != nil {
+	if s.cache != nil {
 		if cached, tokenID, shouldTouch, ok := s.cache.GetAPIToken(hashKey, now); ok {
 			if shouldTouch && s.activity != nil {
 				s.activity.TouchAPIToken(tokenID, now)
@@ -913,6 +913,8 @@ func (s *Service) AuthenticateAPIToken(ctx context.Context, rawToken string) (Pr
 	if s.pool == nil {
 		return Principal{}, ErrUnauthorized
 	}
+	missHash := hashKey
+	tokenHash := missHash[:]
 
 	var (
 		tokenID     string
@@ -978,7 +980,7 @@ func (s *Service) AuthenticateAPIToken(ctx context.Context, rawToken string) (Pr
 		TokenPrefix: tokenPrefix,
 		Scopes:      scopes,
 	}
-	if hasKey && s.cache != nil {
+	if s.cache != nil {
 		s.cache.PutAPIToken(hashKey, principal, expiresAt, effectiveLastUsed, now)
 	}
 	return principal, nil
@@ -1206,6 +1208,15 @@ func generateOpaqueToken(prefix string) (raw string, hash []byte, err error) {
 	}
 	raw = prefix + base64.RawURLEncoding.EncodeToString(buf)
 	return raw, sha256Bytes(raw), nil
+}
+
+func sha256HashKey(raw string) tokenHashKey {
+	var buf [128]byte
+	if len(raw) <= len(buf) {
+		n := copy(buf[:], raw)
+		return sha256.Sum256(buf[:n])
+	}
+	return sha256.Sum256([]byte(raw))
 }
 
 func sha256Bytes(raw string) []byte {

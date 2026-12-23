@@ -2,6 +2,7 @@ package httpx
 
 import (
 	"context"
+	"crypto/subtle"
 	"net"
 	"net/http"
 	"net/url"
@@ -63,21 +64,36 @@ type RequestMeta struct {
 
 type requestMetaKey struct{}
 
+func parseCanonicalPublicURL(publicURL string) string {
+	if base := strings.TrimRight(strings.TrimSpace(publicURL), "/"); base != "" {
+		if u, err := url.Parse(base); err == nil && u.Host != "" && (u.Scheme == "http" || u.Scheme == "https") {
+			return base
+		}
+	}
+	return ""
+}
+
 // CaptureRequestMeta stores RequestMeta on every incoming request context.
 func CaptureRequestMeta(trustedProxies []string, publicURL string) func(http.Handler) http.Handler {
+	staticOrigin := parseCanonicalPublicURL(publicURL)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			var cookieVal string
 			if c, err := r.Cookie(auth.SessionCookieName); err == nil {
 				cookieVal = strings.TrimSpace(c.Value)
 			}
+			isSecure := auth.IsRequestSecure(r, trustedProxies...)
+			origin := staticOrigin
+			if origin == "" {
+				origin = resolveOriginFromRequest(r, isSecure, trustedProxies)
+			}
 			meta := RequestMeta{
-				IsSecure:      auth.IsRequestSecure(r, trustedProxies...),
+				IsSecure:      isSecure,
 				ClientIP:      auth.TrustedClientIP(r, trustedProxies),
 				UserAgent:     r.UserAgent(),
 				SessionCookie: cookieVal,
 				BearerToken:   ExtractBearerToken(r),
-				Origin:        ResolveCanonicalOrigin(r, publicURL, trustedProxies...),
+				Origin:        origin,
 			}
 			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), requestMetaKey{}, meta)))
 		})
@@ -93,16 +109,23 @@ func MetaFromContext(ctx context.Context) RequestMeta {
 }
 
 func ResolveCanonicalOrigin(r *http.Request, publicURL string, trustedProxies ...string) string {
-	if base := strings.TrimRight(strings.TrimSpace(publicURL), "/"); base != "" {
-		if u, err := url.Parse(base); err == nil && u.Host != "" && (u.Scheme == "http" || u.Scheme == "https") {
-			return base
-		}
+	if base := parseCanonicalPublicURL(publicURL); base != "" {
+		return base
 	}
+	isSecure := r != nil && auth.IsRequestSecure(r, trustedProxies...)
+	return resolveOriginFromRequest(r, isSecure, trustedProxies)
+}
+
+func resolveOriginFromRequest(r *http.Request, isSecure bool, trustedProxies []string) string {
 	if r != nil {
 		host := strings.TrimSpace(r.Host)
 		if auth.IsTrustedProxyRequest(r, trustedProxies) {
 			if xfh := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); xfh != "" {
-				first := strings.TrimSpace(strings.Split(xfh, ",")[0])
+				first := xfh
+				if comma := strings.IndexByte(xfh, ','); comma >= 0 {
+					first = xfh[:comma]
+				}
+				first = strings.TrimSpace(first)
 				if first != "" && !strings.ContainsAny(first, " \t\r\n/\\@") {
 					host = first
 				}
@@ -110,7 +133,7 @@ func ResolveCanonicalOrigin(r *http.Request, publicURL string, trustedProxies ..
 		}
 		if host != "" {
 			scheme := "http"
-			if auth.IsRequestSecure(r, trustedProxies...) {
+			if isSecure {
 				scheme = "https"
 			}
 			return scheme + "://" + host
@@ -182,15 +205,65 @@ func CurrentUserID(ctx context.Context) string {
 	return ""
 }
 
-func CanViewSensitiveColumns(ctx context.Context, authSvc *auth.Service) bool {
+// IsAdminRole reports whether role is owner or admin.
+func IsAdminRole(role string) bool {
+	return role == auth.RoleOwner || role == auth.RoleAdmin
+}
+
+// IsAdminOrOwner reports whether the caller in ctx holds owner/admin privileges
+// (or authSvc is nil in local no-auth mode).
+func IsAdminOrOwner(ctx context.Context, authSvc *auth.Service) bool {
 	if authSvc == nil {
 		return true
 	}
 	p, ok := auth.PrincipalFromContext(ctx)
-	if !ok {
+	return ok && IsAdminRole(p.User.Role)
+}
+
+func CanViewSensitiveColumns(ctx context.Context, authSvc *auth.Service) bool {
+	return IsAdminOrOwner(ctx, authSvc)
+}
+
+// IsSystemUninitialized reports whether authSvc is enabled and cold-start setup has not finished yet.
+func IsSystemUninitialized(ctx context.Context, authSvc *auth.Service) bool {
+	if authSvc == nil {
 		return false
 	}
-	return p.User.Role == auth.RoleOwner || p.User.Role == auth.RoleAdmin
+	st, err := authSvc.SetupStatus(ctx)
+	return err == nil && !st.Initialized
+}
+
+// CheckSetupToken verifies provided against expected using constant-time comparison
+// when expected is non-empty.
+func CheckSetupToken(provided, expected string) error {
+	exp := strings.TrimSpace(expected)
+	if exp == "" {
+		return nil
+	}
+	if subtle.ConstantTimeCompare([]byte(strings.TrimSpace(provided)), []byte(exp)) != 1 {
+		return NewCodedError(http.StatusForbidden, "FORBIDDEN", "valid setup token required")
+	}
+	return nil
+}
+
+// CheckSpaceSlugPermission resolves a space by slug in the current org and enforces requiredPerm.
+func CheckSpaceSlugPermission(ctx context.Context, authSvc *auth.Service, store storage.Store, slug, requiredPerm string) (storage.Space, error) {
+	sp, err := store.GetSpaceBySlug(ctx, CurrentOrgID(ctx), slug)
+	if err != nil {
+		return storage.Space{}, MapErr(err)
+	}
+	if err := CheckSpacePermission(ctx, authSvc, sp.ID, requiredPerm); err != nil {
+		return storage.Space{}, err
+	}
+	return sp, nil
+}
+
+// DefaultDays returns days when > 0, otherwise fallback.
+func DefaultDays(days, fallback int) int {
+	if days <= 0 {
+		return fallback
+	}
+	return days
 }
 
 const (

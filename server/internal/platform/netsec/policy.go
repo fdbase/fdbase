@@ -198,7 +198,10 @@ func ParseListenPort(raw string) int {
 
 // IsBlockedMetadataHost reports whether host matches a permanently banned cloud metadata hostname.
 func IsBlockedMetadataHost(host string) bool {
-	h := normalizeHost(host)
+	return isBlockedMetadataHostNormalized(normalizeHost(host))
+}
+
+func isBlockedMetadataHostNormalized(h string) bool {
 	if h == "" {
 		return false
 	}
@@ -228,19 +231,40 @@ func IsLoopbackHost(host string) bool {
 // ParseIPOrObfuscated parses standard IP literals as well as integer/octal/hex/shortened IPv4 forms
 // (e.g. 2130706433, 0x7f000001, 0177.0.0.1, 127.1) to block SSRF parser differentials.
 func ParseIPOrObfuscated(host string) (netip.Addr, bool) {
-	h := normalizeHost(host)
+	return parseIPOrObfuscatedNormalized(normalizeHost(host))
+}
+
+func parseIPOrObfuscatedNormalized(h string) (netip.Addr, bool) {
 	if h == "" {
 		return netip.Addr{}, false
 	}
-	if addr, err := netip.ParseAddr(h); err == nil {
-		return addr.WithZone("").Unmap(), true
-	}
-	parts := strings.Split(h, ".")
-	if len(parts) == 0 || len(parts) > 4 {
+	hasColon := strings.IndexByte(h, ':') >= 0
+	// Fast reject non-IP hostnames (e.g. "api.openai.com"): standard/obfuscated IPv4 literals
+	// always start with an ASCII digit (decimal, octal, or 0x hex), and IPv6 literals contain ':'.
+	if !hasColon && (h[0] < '0' || h[0] > '9') {
 		return netip.Addr{}, false
 	}
-	vals := make([]uint64, len(parts))
-	for i, part := range parts {
+	if hasColon {
+		if addr, err := netip.ParseAddr(h); err == nil {
+			return addr.WithZone("").Unmap(), true
+		}
+		return netip.Addr{}, false
+	}
+	var vals [4]uint64
+	count := 0
+	rem := h
+	for {
+		if count >= 4 {
+			return netip.Addr{}, false
+		}
+		dot := strings.IndexByte(rem, '.')
+		var part string
+		if dot >= 0 {
+			part = rem[:dot]
+			rem = rem[dot+1:]
+		} else {
+			part = rem
+		}
 		if part == "" {
 			return netip.Addr{}, false
 		}
@@ -248,10 +272,14 @@ func ParseIPOrObfuscated(host string) (netip.Addr, bool) {
 		if err != nil {
 			return netip.Addr{}, false
 		}
-		vals[i] = v
+		vals[count] = v
+		count++
+		if dot < 0 {
+			break
+		}
 	}
 	var combined uint32
-	switch len(vals) {
+	switch count {
 	case 1:
 		combined = uint32(vals[0])
 	case 2:
@@ -339,8 +367,7 @@ func (p Policy) ValidateURL(rawURL string) (*url.URL, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidURL, err)
 	}
-	scheme := strings.ToLower(u.Scheme)
-	if scheme != "http" && scheme != "https" {
+	if u.Scheme != "http" && u.Scheme != "https" && !strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https") {
 		return nil, fmt.Errorf("%w: unsupported scheme %q", ErrInvalidURL, u.Scheme)
 	}
 	if u.User != nil {
@@ -350,7 +377,8 @@ func (p Policy) ValidateURL(rawURL string) (*url.URL, error) {
 	if host == "" {
 		return nil, fmt.Errorf("%w: missing host", ErrInvalidURL)
 	}
-	if IsBlockedMetadataHost(host) {
+	lowerHost := normalizeHost(host)
+	if isBlockedMetadataHostNormalized(lowerHost) {
 		return nil, fmt.Errorf("%w: metadata host %q is blocked", ErrSSRFBlocked, host)
 	}
 
@@ -359,14 +387,13 @@ func (p Policy) ValidateURL(rawURL string) (*url.URL, error) {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidURL, err)
 	}
 
-	if addr, ok := ParseIPOrObfuscated(host); ok {
+	if addr, ok := parseIPOrObfuscatedNormalized(lowerHost); ok {
 		if err := p.ValidateIPPort(addr, port); err != nil {
 			return nil, err
 		}
 		return u, nil
 	}
 
-	lowerHost := normalizeHost(host)
 	if isLoopbackHostname(lowerHost) {
 		if !p.AllowPrivateLocal && !p.AllowLoopback {
 			return nil, fmt.Errorf("%w: loopback host %q is blocked", ErrSSRFBlocked, host)
@@ -420,25 +447,37 @@ func (p Policy) lookupIP(ctx context.Context, network, host string) ([]netip.Add
 }
 
 func permanentBlockReason(addr netip.Addr) string {
+	if addr.Is4() {
+		switch {
+		case prefixIPv4LinkLocal.Contains(addr):
+			return "ipv4 link-local/metadata range 169.254.0.0/16 is permanently blocked"
+		case prefixAliyunMeta.Contains(addr):
+			return "cloud metadata address 100.100.100.200 is permanently blocked"
+		case prefixIPv4ThisNetwork.Contains(addr):
+			return "ipv4 unspecified range 0.0.0.0/8 is permanently blocked"
+		case addr.IsMulticast() || prefixIPv4Broadcast.Contains(addr):
+			return "multicast/broadcast address is permanently blocked"
+		case prefixIPv4Reserved.Contains(addr):
+			return "reserved ipv4 range 240.0.0.0/4 is permanently blocked"
+		case prefixIPv4IETFProto.Contains(addr):
+			return "ietf protocol assignments range 192.0.0.0/24 is permanently blocked"
+		case prefixIPv4Benchmark.Contains(addr):
+			return "benchmarking range 198.18.0.0/15 is permanently blocked"
+		default:
+			return ""
+		}
+	}
 	switch {
-	case prefixIPv4LinkLocal.Contains(addr):
-		return "ipv4 link-local/metadata range 169.254.0.0/16 is permanently blocked"
 	case prefixIPv6LinkLocal.Contains(addr):
 		return "ipv6 link-local range fe80::/10 is permanently blocked"
 	case prefixAWSIPv6Meta.Contains(addr):
 		return "aws ipv6 metadata address fd00:ec2::254 is permanently blocked"
-	case prefixAliyunMeta.Contains(addr):
-		return "cloud metadata address 100.100.100.200 is permanently blocked"
-	case prefixIPv4ThisNetwork.Contains(addr):
-		return "ipv4 unspecified range 0.0.0.0/8 is permanently blocked"
 	case prefixIPv6Unspecified.Contains(addr) || addr.IsUnspecified():
 		return "unspecified address is permanently blocked"
 	case addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast():
 		return "link-local address is permanently blocked"
-	case addr.IsMulticast() || prefixIPv4Broadcast.Contains(addr):
+	case addr.IsMulticast():
 		return "multicast/broadcast address is permanently blocked"
-	case prefixIPv4Reserved.Contains(addr):
-		return "reserved ipv4 range 240.0.0.0/4 is permanently blocked"
 	case prefixNAT64WellKnown.Contains(addr):
 		return "ipv6 nat64 well-known range 64:ff9b::/96 is permanently blocked"
 	case prefixNAT64Local.Contains(addr):
@@ -447,28 +486,33 @@ func permanentBlockReason(addr netip.Addr) string {
 		return "deprecated ipv6 site-local range fec0::/10 is permanently blocked"
 	case !addr.IsLoopback() && prefixIPv6Compat.Contains(addr):
 		return "deprecated ipv4-compatible ipv6 range ::/96 is permanently blocked"
-	case prefixIPv4IETFProto.Contains(addr):
-		return "ietf protocol assignments range 192.0.0.0/24 is permanently blocked"
-	case prefixIPv4Benchmark.Contains(addr):
-		return "benchmarking range 198.18.0.0/15 is permanently blocked"
 	default:
 		return ""
 	}
 }
 
 func isPrivateOrTailnet(addr netip.Addr) bool {
-	return addr.IsPrivate() ||
-		prefixRFC1918_10.Contains(addr) ||
-		prefixRFC1918_172.Contains(addr) ||
-		prefixRFC1918_192.Contains(addr) ||
-		prefixIPv6ULA.Contains(addr) ||
-		prefixTailnetCGNAT.Contains(addr)
+	if addr.IsPrivate() {
+		return true
+	}
+	return addr.Is4() && prefixTailnetCGNAT.Contains(addr)
 }
 
 func normalizeHost(host string) string {
-	h := strings.ToLower(strings.TrimSpace(host))
+	h := strings.TrimSpace(host)
 	h = strings.TrimSuffix(h, ".")
+	for i := 0; i < len(h); i++ {
+		if h[i] >= 'A' && h[i] <= 'Z' || h[i] >= 0x80 {
+			return strings.ToLower(h)
+		}
+	}
 	return h
+}
+
+func equalNormalizedHost(a, b string) bool {
+	ha := strings.TrimSuffix(strings.TrimSpace(a), ".")
+	hb := strings.TrimSuffix(strings.TrimSpace(b), ".")
+	return ha != "" && strings.EqualFold(ha, hb)
 }
 
 func isLoopbackHostname(lowerHost string) bool {
@@ -490,10 +534,10 @@ func effectiveURLPort(u *url.URL) (int, error) {
 		}
 		return n, nil
 	}
-	switch strings.ToLower(u.Scheme) {
-	case "http":
+	switch {
+	case u.Scheme == "http" || strings.EqualFold(u.Scheme, "http"):
 		return 80, nil
-	case "https":
+	case u.Scheme == "https" || strings.EqualFold(u.Scheme, "https"):
 		return 443, nil
 	default:
 		return 0, fmt.Errorf("cannot determine default port for scheme %q", u.Scheme)

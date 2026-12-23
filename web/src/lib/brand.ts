@@ -64,55 +64,29 @@ export function normalizeAppLocale(raw: string | null | undefined): AppLocale | 
   return null;
 }
 
+function pickNonEmpty(...values: unknown[]): string | undefined {
+  for (const v of values) {
+    if (typeof v === "string" && v.trim()) return v.trim();
+  }
+  return undefined;
+}
+
 export function mergeBrandConfig(
   raw: (Partial<BrandConfig> & Record<string, unknown>) | null | undefined,
 ): BrandConfig {
   if (!raw || typeof raw !== "object") return DEFAULT_BRAND;
 
-  const brandName =
-    typeof raw.brandName === "string" && raw.brandName.trim()
-      ? raw.brandName.trim()
-      : typeof raw.brand_name === "string" && raw.brand_name.trim()
-        ? raw.brand_name.trim()
-        : DEFAULT_BRAND.brandName;
-
-  const brandNameZh =
-    typeof raw.brandNameZh === "string" && raw.brandNameZh.trim()
-      ? raw.brandNameZh.trim()
-      : typeof raw.brand_name_zh === "string" && raw.brand_name_zh.trim()
-        ? raw.brand_name_zh.trim()
-        : DEFAULT_BRAND.brandNameZh;
-
-  const tagline =
-    typeof raw.tagline === "string" && raw.tagline.trim()
-      ? raw.tagline.trim()
-      : DEFAULT_BRAND.tagline;
-
+  const brandName = pickNonEmpty(raw.brandName, raw.brand_name) ?? DEFAULT_BRAND.brandName;
+  const brandNameZh = pickNonEmpty(raw.brandNameZh, raw.brand_name_zh) ?? DEFAULT_BRAND.brandNameZh;
+  const tagline = pickNonEmpty(raw.tagline) ?? DEFAULT_BRAND.tagline;
   const defaultLocale =
-    normalizeAppLocale(
-      typeof raw.defaultLocale === "string"
-        ? raw.defaultLocale
-        : typeof raw.default_locale === "string"
-          ? raw.default_locale
-          : undefined,
-    ) ?? DEFAULT_BRAND.defaultLocale;
+    normalizeAppLocale(pickNonEmpty(raw.defaultLocale, raw.default_locale)) ??
+    DEFAULT_BRAND.defaultLocale;
 
   const rawLocales =
     raw.locales && typeof raw.locales === "object"
       ? (raw.locales as Record<string, Partial<BrandLocaleCopy> | undefined>)
       : undefined;
-
-  const enCopy: BrandLocaleCopy = {
-    brandName: rawLocales?.en?.brandName?.trim() || brandName,
-    tagline: rawLocales?.en?.tagline?.trim() || tagline,
-  };
-
-  const zhCopy: BrandLocaleCopy = {
-    brandName:
-      rawLocales?.["zh-CN"]?.brandName?.trim() ||
-      (brandNameZh && brandName !== brandNameZh ? `${brandName}｜${brandNameZh}` : brandName),
-    tagline: rawLocales?.["zh-CN"]?.tagline?.trim() || DEFAULT_BRAND.locales["zh-CN"].tagline,
-  };
 
   return {
     schemaVersion:
@@ -121,13 +95,18 @@ export function mergeBrandConfig(
     brandNameZh,
     defaultLocale,
     tagline,
-    ecosystem:
-      typeof raw.ecosystem === "string" && raw.ecosystem.trim()
-        ? raw.ecosystem.trim()
-        : DEFAULT_BRAND.ecosystem,
+    ecosystem: pickNonEmpty(raw.ecosystem) ?? DEFAULT_BRAND.ecosystem,
     locales: {
-      en: enCopy,
-      "zh-CN": zhCopy,
+      en: {
+        brandName: rawLocales?.en?.brandName?.trim() || brandName,
+        tagline: rawLocales?.en?.tagline?.trim() || tagline,
+      },
+      "zh-CN": {
+        brandName:
+          rawLocales?.["zh-CN"]?.brandName?.trim() ||
+          (brandNameZh && brandName !== brandNameZh ? `${brandName}｜${brandNameZh}` : brandName),
+        tagline: rawLocales?.["zh-CN"]?.tagline?.trim() || DEFAULT_BRAND.locales["zh-CN"].tagline,
+      },
     },
     palette:
       raw.palette && typeof raw.palette === "object" ? (raw.palette as BrandPalette) : undefined,

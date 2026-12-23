@@ -273,6 +273,12 @@ func (p *Peer) Closed() <-chan struct{} {
 	return p.closed
 }
 
+var rpcOutcomeChanPool = sync.Pool{
+	New: func() any {
+		return make(chan rpcOutcome, 1)
+	},
+}
+
 // Call sends a JSON-RPC 2.0 request using a monotonic uint64 ID and waits for the response.
 // If ctx is canceled before a response arrives, Call sends an `rpc.cancel` notification
 // to the remote peer and returns ctx.Err().
@@ -290,19 +296,20 @@ func (p *Peer) Call(ctx context.Context, method string, params json.RawMessage, 
 	}
 
 	id := p.nextID.Add(1)
-	respCh := make(chan rpcOutcome, 1)
+	respCh := rpcOutcomeChanPool.Get().(chan rpcOutcome)
 
 	p.pendingMu.Lock()
 	select {
 	case <-p.closed:
 		p.pendingMu.Unlock()
+		rpcOutcomeChanPool.Put(respCh)
 		return nil, nil, ErrPeerClosed
 	default:
 		p.pending[id] = respCh
 	}
 	p.pendingMu.Unlock()
 
-	raw, err := json.Marshal(Frame{
+	raw, err := marshalFrame(Frame{
 		JSONRPC:     JSONRPCVersion,
 		ID:          id,
 		Method:      method,
@@ -321,6 +328,8 @@ func (p *Peer) Call(ctx context.Context, method string, params json.RawMessage, 
 
 	select {
 	case out := <-respCh:
+		// Safe to recycle: dispatchResponse deleted id from p.pending before sending.
+		rpcOutcomeChanPool.Put(respCh)
 		return out.result, out.attachments, out.err
 	case <-p.closed:
 		p.deletePending(id)
@@ -345,7 +354,7 @@ func (p *Peer) Notify(ctx context.Context, method string, params json.RawMessage
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	raw, err := json.Marshal(Frame{
+	raw, err := marshalFrame(Frame{
 		JSONRPC:     JSONRPCVersion,
 		Method:      method,
 		Params:      params,
@@ -627,7 +636,7 @@ func (p *Peer) handleRequest(frame Frame) {
 		Error:       rpcErr,
 		Attachments: attach,
 	}
-	raw, err := json.Marshal(resp)
+	raw, err := marshalFrame(resp)
 	if err != nil {
 		return
 	}

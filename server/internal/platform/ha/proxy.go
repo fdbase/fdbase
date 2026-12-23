@@ -145,34 +145,7 @@ func SendInternalCancel(
 	clusterSecret string,
 	client *http.Client,
 ) error {
-	norm := normalizePeerURL(targetBaseURL)
-	if norm == "" {
-		return fmt.Errorf("ha: invalid peer target URL %q", targetBaseURL)
-	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, norm+InternalRunCancelPath, bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	SignRequest(req, currentNodeID, clusterSecret, time.Now().UTC())
-
-	httpClient := client
-	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 3 * time.Second}
-	}
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("ha: peer cancel returned HTTP %d", resp.StatusCode)
-	}
-	return nil
+	return sendSignedPeerJSON(ctx, targetBaseURL, InternalRunCancelPath, payload, currentNodeID, clusterSecret, client, 3*time.Second, false, "peer cancel")
 }
 
 // InternalNodeCancelRequest is sent to InternalNodeCancelPath on the peer holding the node's Reverse WS.
@@ -191,32 +164,36 @@ func SendInternalNodeCancel(
 	clusterSecret string,
 	client *http.Client,
 ) error {
-	norm := normalizePeerURL(targetBaseURL)
-	if norm == "" {
-		return fmt.Errorf("ha: invalid peer target URL %q", targetBaseURL)
-	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, norm+InternalNodeCancelPath, bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set(HeaderProxiedFrom, currentNodeID)
-	SignRequest(req, currentNodeID, clusterSecret, time.Now().UTC())
+	return sendSignedPeerJSON(ctx, targetBaseURL, InternalNodeCancelPath, payload, currentNodeID, clusterSecret, client, 5*time.Second, true, "peer node cancel")
+}
+
+func sendSignedPeerJSON(
+	ctx context.Context,
+	targetBaseURL string,
+	path string,
+	payload any,
+	currentNodeID string,
+	clusterSecret string,
+	client *http.Client,
+	defaultTimeout time.Duration,
+	setProxiedFrom bool,
+	errLabel string,
+) error {
 	httpClient := client
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 5 * time.Second}
+		httpClient = &http.Client{Timeout: defaultTimeout}
 	}
-	resp, err := httpClient.Do(req)
+	proxiedHeaderNode := ""
+	if setProxiedFrom {
+		proxiedHeaderNode = currentNodeID
+	}
+	resp, err := doSignedPeerJSON(ctx, targetBaseURL, path, payload, currentNodeID, proxiedHeaderNode, setProxiedFrom, clusterSecret, httpClient)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("ha: peer node cancel returned HTTP %d", resp.StatusCode)
+		return fmt.Errorf("ha: %s returned HTTP %d", errLabel, resp.StatusCode)
 	}
 	return nil
 }
@@ -231,6 +208,24 @@ func DoSignedPeerJSON(
 	currentNodeID string,
 	clusterSecret string,
 	client *http.Client,
+) (*http.Response, error) {
+	httpClient := client
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: 0}
+	}
+	return doSignedPeerJSON(ctx, targetBaseURL, path, payload, currentNodeID, currentNodeID, currentNodeID != "", clusterSecret, httpClient)
+}
+
+func doSignedPeerJSON(
+	ctx context.Context,
+	targetBaseURL string,
+	path string,
+	payload any,
+	currentNodeID string,
+	proxiedFrom string,
+	setProxiedFrom bool,
+	clusterSecret string,
+	httpClient *http.Client,
 ) (*http.Response, error) {
 	norm := normalizePeerURL(targetBaseURL)
 	if norm == "" {
@@ -248,13 +243,9 @@ func DoSignedPeerJSON(
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if currentNodeID != "" {
-		req.Header.Set(HeaderProxiedFrom, currentNodeID)
+	if setProxiedFrom {
+		req.Header.Set(HeaderProxiedFrom, proxiedFrom)
 	}
 	SignRequest(req, currentNodeID, clusterSecret, time.Now().UTC())
-	httpClient := client
-	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 0}
-	}
 	return httpClient.Do(req)
 }

@@ -137,14 +137,10 @@ func SameOrigin(a, b *url.URL) bool {
 	if a == nil || b == nil {
 		return false
 	}
-	schemeA := strings.ToLower(a.Scheme)
-	schemeB := strings.ToLower(b.Scheme)
-	if schemeA == "" || schemeA != schemeB {
+	if a.Scheme == "" || !strings.EqualFold(a.Scheme, b.Scheme) {
 		return false
 	}
-	hostA := normalizeHost(a.Hostname())
-	hostB := normalizeHost(b.Hostname())
-	if hostA == "" || hostA != hostB {
+	if !equalNormalizedHost(a.Hostname(), b.Hostname()) {
 		return false
 	}
 	portA, errA := effectiveURLPort(a)

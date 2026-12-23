@@ -27,14 +27,40 @@ var (
 	ErrWebhookInvalidSignature = errors.New("crypto: invalid webhook HMAC-SHA256 signature")
 )
 
+var dotSep = []byte{'.'}
+
+func computeWebhookHMACRaw(secret, tsTrimmed string, body []byte) [sha256.Size]byte {
+	mac := hmac.New(sha256.New, []byte(secret))
+	var tsStack [32]byte
+	if len(tsTrimmed) <= len(tsStack)-1 {
+		n := copy(tsStack[:], tsTrimmed)
+		tsStack[n] = '.'
+		_, _ = mac.Write(tsStack[:n+1])
+	} else {
+		_, _ = mac.Write([]byte(tsTrimmed))
+		_, _ = mac.Write(dotSep)
+	}
+	_, _ = mac.Write(body)
+	var sum [sha256.Size]byte
+	mac.Sum(sum[:0])
+	return sum
+}
+
 // SignWebhookHMAC computes the canonical HMAC-SHA256 signature "<prefix><hex>" over
 // "<trimmed-timestamp>.<body>" using secret.
 func SignWebhookHMAC(secret, timestamp string, body []byte, prefix string) string {
-	mac := hmac.New(sha256.New, []byte(secret))
-	_, _ = mac.Write([]byte(strings.TrimSpace(timestamp)))
-	_, _ = mac.Write([]byte("."))
-	_, _ = mac.Write(body)
-	return prefix + hex.EncodeToString(mac.Sum(nil))
+	sum := computeWebhookHMACRaw(secret, strings.TrimSpace(timestamp), body)
+	var outStack [96]byte
+	totalLen := len(prefix) + sha256.Size*2
+	if totalLen <= len(outStack) {
+		n := copy(outStack[:], prefix)
+		hex.Encode(outStack[n:totalLen], sum[:])
+		return string(outStack[:totalLen])
+	}
+	out := make([]byte, totalLen)
+	n := copy(out, prefix)
+	hex.Encode(out[n:], sum[:])
+	return string(out)
 }
 
 // VerifyWebhookHMAC validates timestamp replay window and constant-time HMAC-SHA256 signature
@@ -84,25 +110,25 @@ func VerifyWebhookHMAC(
 	case prefix == "":
 		gotHex = sigTrim
 	case strings.HasPrefix(sigTrim, prefix):
-		gotHex = strings.TrimPrefix(sigTrim, prefix)
+		gotHex = sigTrim[len(prefix):]
 	case allowBareHex:
 		gotHex = sigTrim
 	default:
 		return ErrWebhookInvalidSignature
 	}
 
-	gotMAC, err := hex.DecodeString(gotHex)
-	if err != nil || len(gotMAC) != sha256.Size {
+	if len(gotHex) != sha256.Size*2 {
+		return ErrWebhookInvalidSignature
+	}
+	var hexIn [sha256.Size * 2]byte
+	copy(hexIn[:], gotHex)
+	var gotMAC [sha256.Size]byte
+	if _, err := hex.Decode(gotMAC[:], hexIn[:]); err != nil {
 		return ErrWebhookInvalidSignature
 	}
 
-	mac := hmac.New(sha256.New, []byte(secret))
-	_, _ = mac.Write([]byte(tsRaw))
-	_, _ = mac.Write([]byte("."))
-	_, _ = mac.Write(body)
-	expectedMAC := mac.Sum(nil)
-
-	if subtle.ConstantTimeCompare(expectedMAC, gotMAC) != 1 {
+	expectedMAC := computeWebhookHMACRaw(secret, tsRaw, body)
+	if subtle.ConstantTimeCompare(expectedMAC[:], gotMAC[:]) != 1 {
 		return ErrWebhookInvalidSignature
 	}
 	return nil

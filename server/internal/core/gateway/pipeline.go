@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
@@ -133,11 +134,28 @@ func classifyProxyTransportError(err error) (status int, errType, code, msg stri
 // Shared SSE Stream Scanner
 // ============================================================================
 
+const sseScannerInitBufSize = 64 * 1024
+
+var sseScannerBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 0, sseScannerInitBufSize)
+		return &b
+	},
+}
+
 // scanSSEEvents scans a Server-Sent Events stream line by line with a 4 MiB max frame buffer,
 // invoking onEvent for each non-empty data payload (stopping on "[DONE]", EOF, or ctx cancel).
 func scanSSEEvents(ctx context.Context, r io.Reader, onEvent func(eventType, data string) (stop bool, err error)) error {
 	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 0, 64*1024), maxClientSSELineBytes)
+	bufPtr := sseScannerBufPool.Get().(*[]byte)
+	buf := (*bufPtr)[:0]
+	scanner.Buffer(buf, maxClientSSELineBytes)
+	defer func() {
+		if cap(buf) == sseScannerInitBufSize {
+			*bufPtr = buf[:0]
+			sseScannerBufPool.Put(bufPtr)
+		}
+	}()
 
 	currentEvent := ""
 	for scanner.Scan() {
@@ -397,18 +415,18 @@ func (u *usageTracker) Write(p []byte) {
 		if idx < 0 {
 			break
 		}
-		line := string(bytes.TrimRight(data[:idx], "\r"))
+		line := bytes.TrimRight(data[:idx], "\r")
+		u.processSSELineBytes(line)
 		u.lineBuf.Next(idx + 1)
-		u.processSSELine(line)
 	}
 }
 
 func (u *usageTracker) Finish() {
 	if u.isSSE {
 		if u.lineBuf.Len() > 0 {
-			line := string(bytes.TrimRight(u.lineBuf.Bytes(), "\r\n"))
+			line := bytes.TrimRight(u.lineBuf.Bytes(), "\r\n")
+			u.processSSELineBytes(line)
 			u.lineBuf.Reset()
-			u.processSSELine(line)
 		}
 		return
 	}
@@ -417,26 +435,32 @@ func (u *usageTracker) Finish() {
 	}
 }
 
-func (u *usageTracker) processSSELine(line string) {
-	if line == "" {
+var (
+	sseEventPrefixBytes = []byte("event:")
+	sseDataPrefixBytes  = []byte("data:")
+	sseDoneBytes        = []byte("[DONE]")
+)
+
+func (u *usageTracker) processSSELineBytes(line []byte) {
+	if len(line) == 0 {
 		u.currentEvent = ""
 		return
 	}
-	if strings.HasPrefix(line, ":") {
+	if line[0] == ':' {
 		return
 	}
-	if strings.HasPrefix(line, "event:") {
-		u.currentEvent = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+	if bytes.HasPrefix(line, sseEventPrefixBytes) {
+		u.currentEvent = string(bytes.TrimSpace(line[len(sseEventPrefixBytes):]))
 		return
 	}
-	if !strings.HasPrefix(line, "data:") {
+	if !bytes.HasPrefix(line, sseDataPrefixBytes) {
 		return
 	}
-	raw := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-	if raw == "" || raw == "[DONE]" {
+	raw := bytes.TrimSpace(line[len(sseDataPrefixBytes):])
+	if len(raw) == 0 || bytes.Equal(raw, sseDoneBytes) {
 		return
 	}
-	u.parseJSONPayload([]byte(raw))
+	u.parseJSONPayload(raw)
 }
 
 func (u *usageTracker) parseJSONPayload(raw []byte) {
@@ -500,16 +524,19 @@ func (u *usageTracker) parseJSONPayload(raw []byte) {
 		}
 	}
 	if len(msg.Delta) > 0 {
-		var strDelta string
-		if err := json.Unmarshal(msg.Delta, &strDelta); err == nil {
-			u.metrics.OutputBytes += len(strDelta)
-		} else {
+		trimmedDelta := bytes.TrimSpace(msg.Delta)
+		if len(trimmedDelta) > 0 && trimmedDelta[0] == '"' {
+			var strDelta string
+			if err := json.Unmarshal(trimmedDelta, &strDelta); err == nil {
+				u.metrics.OutputBytes += len(strDelta)
+			}
+		} else if len(trimmedDelta) > 0 && trimmedDelta[0] == '{' {
 			var objDelta struct {
 				Text        string `json:"text"`
 				Thinking    string `json:"thinking"`
 				PartialJSON string `json:"partial_json"`
 			}
-			if err := json.Unmarshal(msg.Delta, &objDelta); err == nil {
+			if err := json.Unmarshal(trimmedDelta, &objDelta); err == nil {
 				u.metrics.OutputBytes += len(objDelta.Text) + len(objDelta.Thinking) + len(objDelta.PartialJSON)
 			}
 		}

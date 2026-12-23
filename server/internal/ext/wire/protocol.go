@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -92,7 +93,16 @@ func CanonicalPrimitives() []string {
 // IsSupportedMethod reports whether method is one of the 8 canonical wire v2 primitives
 // or belongs to the backward-compatible `channel.*` or `node.*` namespaces.
 func IsSupportedMethod(method string) bool {
-	if canonicalPrimitives[method] {
+	switch method {
+	case MethodPluginRegister,
+		MethodPluginHealth,
+		MethodToolList,
+		MethodToolInvoke,
+		MethodToolCall,
+		MethodResourceResolve,
+		MethodSearchQuery,
+		MethodEventDeliver,
+		MethodRPCCancel:
 		return true
 	}
 	if strings.HasPrefix(method, "channel.") && len(method) > len("channel.") {
@@ -171,6 +181,65 @@ type Frame struct {
 	Result      json.RawMessage `json:"result,omitempty"`
 	Error       *RPCError       `json:"error,omitempty"`
 	Attachments []AttachmentRef `json:"attachments,omitempty"`
+}
+
+// marshalFrame fast-encodes common JSON-RPC 2.0 request/response frames without
+// reflection overhead while preserving exact json.Marshal validation semantics.
+func marshalFrame(f Frame) ([]byte, error) {
+	if f.Error != nil || len(f.Attachments) > 0 || f.JSONRPC != JSONRPCVersion || !isSimpleASCIIJSONString(f.Method) {
+		return json.Marshal(f)
+	}
+	if len(f.Params) > 0 && !json.Valid(f.Params) {
+		return json.Marshal(f)
+	}
+	if len(f.Result) > 0 && !json.Valid(f.Result) {
+		return json.Marshal(f)
+	}
+
+	est := 24 + len(f.Method) + len(f.Params) + len(f.Result)
+	if f.ID != 0 {
+		est += 26
+	}
+	if len(f.Method) > 0 {
+		est += 12
+	}
+	if len(f.Params) > 0 {
+		est += 10
+	}
+	if len(f.Result) > 0 {
+		est += 10
+	}
+	buf := make([]byte, 0, est)
+	buf = append(buf, `{"jsonrpc":"2.0"`...)
+	if f.ID != 0 {
+		buf = append(buf, `,"id":`...)
+		buf = strconv.AppendUint(buf, f.ID, 10)
+	}
+	if f.Method != "" {
+		buf = append(buf, `,"method":"`...)
+		buf = append(buf, f.Method...)
+		buf = append(buf, '"')
+	}
+	if len(f.Params) > 0 {
+		buf = append(buf, `,"params":`...)
+		buf = append(buf, f.Params...)
+	}
+	if len(f.Result) > 0 {
+		buf = append(buf, `,"result":`...)
+		buf = append(buf, f.Result...)
+	}
+	buf = append(buf, '}')
+	return buf, nil
+}
+
+func isSimpleASCIIJSONString(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 0x20 || c >= 0x7f || c == '"' || c == '\\' || c == '<' || c == '>' || c == '&' {
+			return false
+		}
+	}
+	return true
 }
 
 // RegisterParams is the payload for `plugin.register` (and `channel.register`/`node.register`).
