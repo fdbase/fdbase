@@ -1,13 +1,18 @@
 package server_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/danielgtaylor/huma/v2"
 
 	apiext "github.com/realchendahuang/fdbase/server/internal/api/extensions"
 	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
@@ -163,11 +168,67 @@ func TestShellBootstrap_UIManifest_WireV2_AndWSPathFixes(t *testing.T) {
 		t.Fatalf("unexpected plugin.register response: %s (err=%v)", string(rawRes), err)
 	}
 
+	// 4b. Client-initiated plugin.health heartbeat over /api/v1/ext/wire/ws.
+	rawHB, _, err := peer.Call(dialCtx, extwire.MethodPluginHealth, json.RawMessage(`{"state":"ready","message":"alive"}`))
+	if err != nil {
+		t.Fatalf("wire v2 plugin.health heartbeat failed: %v", err)
+	}
+	var hbAck extwire.HealthAckResult
+	if err := json.Unmarshal(rawHB, &hbAck); err != nil || !hbAck.OK || hbAck.ReceivedAt.IsZero() {
+		t.Fatalf("unexpected plugin.health ack: %s (err=%v)", string(rawHB), err)
+	}
+	if st, ok := wireHub.LastReportedHealth("ext-wire-smoke"); !ok || !st.Healthy || st.State != "ready" {
+		t.Fatalf("expected wireHub to record LastReportedHealth, got ok=%v st=%+v", ok, st)
+	}
+
 	// 5. GET /api/v1/approvals/count returns 200 with count fields.
 	cntReq := httptest.NewRequest(http.MethodGet, "/api/v1/approvals/count?status=pending", nil)
 	cntRec := httptest.NewRecorder()
 	handler.ServeHTTP(cntRec, cntReq)
 	if cntRec.Code != http.StatusOK || !strings.Contains(cntRec.Body.String(), `"count":0`) {
 		t.Fatalf("approvals/count expected 200 with count:0, got %d: %s", cntRec.Code, cntRec.Body.String())
+	}
+}
+
+func TestRouter_ServerErrorLogger_CapturesHuma500(t *testing.T) {
+	handler, api := server.NewRouter(server.ShellConfig{
+		Config: config.Config{Profile: config.ProfileMinimal},
+	})
+	huma.Register(api, huma.Operation{
+		OperationID: "test-trigger-500",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/test/trigger-500",
+	}, func(_ context.Context, _ *struct{}) (*struct{}, error) {
+		return nil, httpx.MapErr(errors.New(`ERROR: column "external_message_id" does not exist (SQLSTATE 42703)`))
+	})
+
+	var logBuf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelError})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/test/trigger-500?secret=do_not_log", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	req.Header.Set("Authorization", "Bearer do_not_log_token")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500, got %d", rec.Code)
+	}
+	logged := logBuf.String()
+	for _, want := range []string{
+		`"msg":"http server error"`,
+		`"method":"GET"`,
+		`"path":"/api/v1/test/trigger-500"`,
+		`"status":500`,
+		`SQLSTATE 42703`,
+	} {
+		if !strings.Contains(logged, want) {
+			t.Fatalf("expected 5xx slog entry to contain %s, got:\n%s", want, logged)
+		}
+	}
+	if strings.Contains(logged, "do_not_log") {
+		t.Fatalf("5xx slog entry leaked sensitive query/header data:\n%s", logged)
 	}
 }

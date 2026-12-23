@@ -4597,7 +4597,7 @@ export function HubView({
             />
           </div>
         ) : (
-          <div className="space-y-3">
+          <div className="w-full min-w-0 space-y-3">
             {[
               ...(pinnedChats.length > 0
                 ? [{ key: "pinned", label: t("hub.pin.pinnedGroup"), items: pinnedChats }]
@@ -4612,7 +4612,7 @@ export function HubView({
                   ]
                 : []),
             ].map((group) => (
-              <div key={group.key} className="space-y-0.5">
+              <div key={group.key} className="w-full min-w-0 space-y-0.5">
                 {group.label && (
                   <div className="px-2.5 pt-1 pb-0.5 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-faint)]">
                     {group.label}
@@ -4704,7 +4704,7 @@ export function HubView({
                     <div
                       key={item.id}
                       className={toneCn(
-                        "group relative flex items-center gap-1 rounded-[var(--tone-radius-md)] transition-colors duration-[var(--tone-dur-micro)] ease-[var(--tone-ease-out)]",
+                        "group relative flex w-full min-w-0 max-w-full items-center gap-1 overflow-hidden rounded-[var(--tone-radius-md)] transition-colors duration-[var(--tone-dur-micro)] ease-[var(--tone-ease-out)]",
                         selected
                           ? "bg-[var(--tone-bg-surface)] text-[var(--tone-ink)] shadow-[var(--tone-shadow-xs)]"
                           : "hover:bg-[var(--tone-bg-hover)]",
@@ -4763,7 +4763,7 @@ export function HubView({
                               aria-hidden="true"
                             />
                           ) : null}
-                          <span className="truncate text-[length:var(--tone-text-caption)] font-medium text-[var(--tone-ink)]">
+                          <span className="min-w-0 flex-1 truncate text-[length:var(--tone-text-caption)] font-medium text-[var(--tone-ink)]">
                             {item.title}
                           </span>
                         </span>
@@ -4775,7 +4775,7 @@ export function HubView({
                             </ToneBadge>
                           )}
                           {timeLabel && (
-                            <span className="tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                            <span className="tone-tabular shrink-0 whitespace-nowrap text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
                               {timeLabel}
                             </span>
                           )}

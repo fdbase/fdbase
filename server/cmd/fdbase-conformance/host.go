@@ -44,6 +44,7 @@ var requiredOpenAPIPaths = []string{
 	"/api/v1/spaces",
 	"/api/v1/conversations",
 	"/api/v1/approvals",
+	"/api/v1/extensions/ui-manifest",
 }
 
 func normalizeHostProfile(raw string) (string, error) {
@@ -116,9 +117,7 @@ func runHostSuite(ctx context.Context, cfg hostConfig) *Report {
 
 	// 5. Open extension registry + dynamic UI manifest contracts
 	rep.addCheck(r.checkExtensionsRegistry(ctx, rep))
-	if profile == HostProfileCore {
-		rep.addCheck(r.checkUIManifest(ctx, rep))
-	}
+	rep.addCheck(r.checkUIManifest(ctx, rep))
 
 	// 6. Local FDBase protocol invariants (fdb:// URI, AbstractCardIR <=32B, CloudEvents v1.0, Reverse WS JSON-RPC 2.0)
 	rep.addCheck(runURIContractCheck())

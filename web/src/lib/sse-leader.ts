@@ -50,6 +50,7 @@ function ensureGlobalChannel(): BroadcastChannel | null {
   if (typeof BroadcastChannel === "undefined") return null;
   if (!globalChannel) {
     globalChannel = new BroadcastChannel(CHANNEL_NAME);
+    (globalChannel as unknown as { unref?: () => void }).unref?.();
     globalChannel.addEventListener("message", (evt: MessageEvent<SyncBroadcastPayload>) => {
       if (evt.data?.kind === "auth_revoked") {
         notifyLocalAuthRevoked();

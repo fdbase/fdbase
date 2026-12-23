@@ -106,7 +106,12 @@ export const ToneScrollArea = React.forwardRef<HTMLDivElement, ToneScrollAreaPro
             viewportClassName,
           )}
         >
-          <BaseScrollArea.Content className="min-w-full">{children}</BaseScrollArea.Content>
+          <BaseScrollArea.Content
+            className={showHorizontal ? "min-w-full" : "w-full min-w-0"}
+            style={showHorizontal ? undefined : { minWidth: 0 }}
+          >
+            {children}
+          </BaseScrollArea.Content>
         </BaseScrollArea.Viewport>
 
         {showVertical && (

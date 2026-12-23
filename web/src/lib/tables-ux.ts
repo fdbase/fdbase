@@ -821,6 +821,74 @@ export function toServerQueryFilters(
   return out;
 }
 
+export interface ServerQueryFilterItem {
+  field: string;
+  op: string;
+  value?: unknown;
+}
+
+export interface ServerQuerySortItem {
+  field: string;
+  dir: "asc" | "desc";
+  desc: boolean;
+}
+
+/**
+ * Produces a deterministic structural signature for table fields so identical schemas
+ * returned across queries do not trigger redundant React state updates or effect loops.
+ */
+export function getTableFieldsSignature(fields: ReadonlyArray<TableField>): string {
+  return JSON.stringify(
+    fields.map((f) => [
+      f.id,
+      f.table_id ?? "",
+      f.field_key,
+      f.name,
+      f.type,
+      f.ai_block_preset ?? null,
+      f.position ?? 0,
+      f.indexed ?? false,
+      f.sensitive ?? false,
+      f.options ?? null,
+    ]),
+  );
+}
+
+export function areTableFieldsEquivalent(
+  prev: ReadonlyArray<TableField>,
+  next: ReadonlyArray<TableField>,
+): boolean {
+  if (prev === next) return true;
+  if (prev.length !== next.length) return false;
+  return getTableFieldsSignature(prev) === getTableFieldsSignature(next);
+}
+
+export function parseStableFilterKey(filterKey: string): {
+  conjunction: "and" | "or";
+  filters: ServerQueryFilterItem[];
+} {
+  try {
+    const parsed = JSON.parse(filterKey) as {
+      c?: unknown;
+      f?: unknown;
+    };
+    const conjunction = parsed.c === "or" ? "or" : "and";
+    const filters = Array.isArray(parsed.f) ? (parsed.f as ServerQueryFilterItem[]) : [];
+    return { conjunction, filters };
+  } catch {
+    return { conjunction: "and", filters: [] };
+  }
+}
+
+export function parseStableSortKey(sortKey: string): ServerQuerySortItem[] {
+  try {
+    const parsed = JSON.parse(sortKey) as unknown;
+    return Array.isArray(parsed) ? (parsed as ServerQuerySortItem[]) : [];
+  } catch {
+    return [];
+  }
+}
+
 export interface LocalColumnSummary {
   field_key: string;
   field_type: string;

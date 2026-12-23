@@ -2408,6 +2408,19 @@ export const en: TranslationDict = {
   "update.offline.failedTitle": "Offline bundle verification failed",
   "update.error.loadFailed": "Unable to load system update status. Please try again.",
   "update.error.checkFailed": "Update check failed: {{error}}",
+  "settings.asr.title": "Speech-to-Text (ASR) Endpoint",
+  "settings.asr.statusConfigured": "Configured",
+  "settings.asr.statusUnconfigured": "Unconfigured",
+  "settings.asr.activeBackend":
+    "Active backend: {{provider}} (powers Meeting Center transcription)",
+  "settings.asr.unconfiguredHint":
+    "No speech-to-text service configured (FDBASE_ASR_URL or compatible model gateway). Configure FDBASE_ASR_URL or an OpenAI-compatible gateway provider to enable voice transcription.",
+  "settings.asr.configureSlot": "Configure ASR Slot",
+  "settings.asr.testEndpoint": "Test ASR Endpoint",
+  "settings.asr.probePassedToast": "ASR endpoint reachable ({{latency}}ms · {{provider}})",
+  "settings.asr.probeFailedToast": "ASR probe failed",
+  "settings.asr.probeSucceeded": "Probe succeeded · {{latency}}ms · {{provider}}",
+  "settings.asr.unreachable": "ASR endpoint unreachable",
   ...extraDataEn,
   ...extraOpsEn,
 };

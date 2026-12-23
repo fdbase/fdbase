@@ -77,6 +77,7 @@ import type {
 } from "@/types";
 
 import { CatalogPickerDialog } from "./CatalogPickerDialog";
+import { resolveAsrUnconfiguredHint } from "./meetings/meeting-utils";
 import { ProviderLogo } from "./ProviderLogo";
 
 export interface SettingsIntelligenceGatewayProps {
@@ -196,12 +197,19 @@ export function SettingsIntelligenceGateway({
       setAsrTestResult(res);
       if (res.ok) {
         toneToast.success(
-          isZh
-            ? `ASR 语音转写实测通过（${res.latency_ms}ms · ${res.model || res.source}）`
-            : `ASR endpoint reachable (${res.latency_ms}ms · ${res.model || res.source})`,
+          t("settings.asr.probePassedToast", {
+            latency: res.latency_ms,
+            provider: res.model || res.source || "ASR",
+          }),
         );
       } else {
-        toneToast.error(res.error || (isZh ? "ASR 实测未通过" : "ASR probe failed"));
+        toneToast.error(
+          resolveAsrUnconfiguredHint(
+            res.error || res.hint,
+            isZh,
+            t("settings.asr.probeFailedToast"),
+          ),
+        );
       }
     } catch (err) {
       toneToast.error(err instanceof Error ? err.message : String(err));
@@ -607,18 +615,14 @@ export function SettingsIntelligenceGateway({
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-[length:var(--tone-text-caption)] font-semibold text-[var(--tone-ink)]">
-                  {isZh ? "语音转写（ASR）端点诊断" : "Speech-to-Text (ASR) Endpoint"}
+                  {t("settings.asr.title")}
                 </span>
                 <span className="inline-flex items-center gap-1.5 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-secondary)]">
                   <ToneStatusIcon tone={asrStatus?.configured ? "success" : "neutral"} size={13} />
                   <span>
                     {asrStatus?.configured
-                      ? isZh
-                        ? "已就绪"
-                        : "Configured"
-                      : isZh
-                        ? "未配置"
-                        : "Unconfigured"}
+                      ? t("settings.asr.statusConfigured")
+                      : t("settings.asr.statusUnconfigured")}
                   </span>
                 </span>
                 {asrStatus?.model && (
@@ -629,13 +633,14 @@ export function SettingsIntelligenceGateway({
               </div>
               <p className="mt-0.5 text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
                 {asrStatus?.configured
-                  ? isZh
-                    ? `当前来源：${asrStatus.provider_name || asrStatus.source}（用于会议中心实时录音与音频转写）`
-                    : `Active backend: ${asrStatus.provider_name || asrStatus.source} (powers Meeting Center transcription)`
-                  : asrStatus?.hint ||
-                    (isZh
-                      ? "配置 FDBASE_ASR_URL 或在模型网关添加兼容接口后即可一键实测语音转写。"
-                      : "Configure FDBASE_ASR_URL or an OpenAI-compatible gateway provider to enable voice transcription.")}
+                  ? t("settings.asr.activeBackend", {
+                      provider: asrStatus.provider_name || asrStatus.source || "ASR",
+                    })
+                  : resolveAsrUnconfiguredHint(
+                      asrStatus?.hint,
+                      isZh,
+                      t("settings.asr.unconfiguredHint"),
+                    )}
               </p>
             </div>
           </div>
@@ -643,7 +648,7 @@ export function SettingsIntelligenceGateway({
           <div className="flex flex-wrap items-center gap-1.5">
             {onNavigateRouting && (
               <ToneButton variant="ghost" size="xs" onClick={onNavigateRouting}>
-                {isZh ? "配置 ASR 槽位" : "Configure ASR Slot"}
+                {t("settings.asr.configureSlot")}
                 <ArrowUpRight
                   className="h-3.5 w-3.5"
                   strokeWidth={TONE_ICON_STROKE}
@@ -662,7 +667,7 @@ export function SettingsIntelligenceGateway({
                 strokeWidth={TONE_ICON_STROKE}
                 absoluteStrokeWidth
               />
-              {isZh ? "实测 ASR 端点" : "Test ASR Endpoint"}
+              {t("settings.asr.testEndpoint")}
             </ToneButton>
           </div>
         </div>
@@ -674,12 +679,15 @@ export function SettingsIntelligenceGateway({
             locale={toneLocale}
           >
             {asrTestResult.ok
-              ? isZh
-                ? `实测通过 · 延迟 ${asrTestResult.latency_ms}ms · 来源 ${asrTestResult.provider_name || asrTestResult.source}${asrTestResult.model ? ` (${asrTestResult.model})` : ""}`
-                : `Probe succeeded · ${asrTestResult.latency_ms}ms · ${asrTestResult.provider_name || asrTestResult.source}${asrTestResult.model ? ` (${asrTestResult.model})` : ""}`
-              : asrTestResult.error ||
-                asrTestResult.hint ||
-                (isZh ? "ASR 端点不可达" : "ASR endpoint unreachable")}
+              ? t("settings.asr.probeSucceeded", {
+                  latency: asrTestResult.latency_ms,
+                  provider: `${asrTestResult.provider_name || asrTestResult.source}${asrTestResult.model ? ` (${asrTestResult.model})` : ""}`,
+                })
+              : resolveAsrUnconfiguredHint(
+                  asrTestResult.error || asrTestResult.hint,
+                  isZh,
+                  t("settings.asr.unreachable"),
+                )}
           </ToneCallout>
         )}
       </ToneCard>

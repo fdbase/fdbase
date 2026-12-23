@@ -2329,6 +2329,18 @@ export const zhCN = {
   "update.offline.failedTitle": "离线包验签或导入失败",
   "update.error.loadFailed": "暂时无法获取系统更新状态，请稍后重试。",
   "update.error.checkFailed": "检查更新失败：{{error}}",
+  "settings.asr.title": "语音转写（ASR）端点诊断",
+  "settings.asr.statusConfigured": "已就绪",
+  "settings.asr.statusUnconfigured": "未配置",
+  "settings.asr.activeBackend": "当前来源：{{provider}}（用于会议中心实时录音与音频转写）",
+  "settings.asr.unconfiguredHint":
+    "未检测到语音转写服务（FDBASE_ASR_URL 或兼容模型网关）。配置 FDBASE_ASR_URL 或在模型网关添加兼容接口后即可一键实测语音转写。",
+  "settings.asr.configureSlot": "配置 ASR 槽位",
+  "settings.asr.testEndpoint": "实测 ASR 端点",
+  "settings.asr.probePassedToast": "ASR 语音转写实测通过（{{latency}}ms · {{provider}}）",
+  "settings.asr.probeFailedToast": "ASR 实测未通过",
+  "settings.asr.probeSucceeded": "实测通过 · 延迟 {{latency}}ms · 来源 {{provider}}",
+  "settings.asr.unreachable": "ASR 端点不可达",
   ...extraDataZh,
   ...extraOpsZh,
 } as const;

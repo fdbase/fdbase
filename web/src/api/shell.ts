@@ -1,5 +1,11 @@
 import type { BrandConfig } from "../lib/brand.ts";
-import { ApiError, requestJSON, signalInit, type ApiRequestOptions } from "../lib/http.ts";
+import {
+  ApiError,
+  clearEtagCache,
+  requestJSON,
+  signalInit,
+  type ApiRequestOptions,
+} from "../lib/http.ts";
 import type {
   AuthMeResponse,
   CapabilitiesResponse,
@@ -154,10 +160,15 @@ export const shellApi = {
     return requestJSON<AuthMeResponse>("/api/v1/auth/me");
   },
 
-  logout(): Promise<void> {
-    return requestJSON<void>("/api/v1/auth/logout", {
-      method: "POST",
-    });
+  async logout(): Promise<void> {
+    clearEtagCache();
+    try {
+      await requestJSON<void>("/api/v1/auth/logout", {
+        method: "POST",
+      });
+    } finally {
+      clearEtagCache();
+    }
   },
 
   getSystemInfo(options?: ApiRequestOptions): Promise<SystemInfo> {

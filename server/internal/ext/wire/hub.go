@@ -1,11 +1,13 @@
 package wire
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,6 +25,8 @@ type HubOptions struct {
 	Handler HandlerFunc
 	// OnConnect is invoked whenever a plugin completes registration (or connects with an authenticated slug).
 	OnConnect func(slug string, peer *Peer, params *RegisterParams)
+	// OnHealth is invoked whenever a plugin sends a `plugin.health` (or channel.health/node.health) heartbeat.
+	OnHealth func(slug string, peer *Peer, status extsdk.HealthStatus)
 	// OnDisconnect is invoked when a registered plugin peer disconnects.
 	OnDisconnect func(slug string, peer *Peer)
 }
@@ -32,12 +36,14 @@ type HubOptions struct {
 type Hub struct {
 	handler      HandlerFunc
 	onConnect    func(slug string, peer *Peer, params *RegisterParams)
+	onHealth     func(slug string, peer *Peer, status extsdk.HealthStatus)
 	onDisconnect func(slug string, peer *Peer)
 
-	mu        sync.RWMutex
-	peers     map[string]*Peer // pluginSlug -> active Peer
-	allPeers  map[*Peer]struct{}
-	closed    bool
+	mu         sync.RWMutex
+	peers      map[string]*Peer // pluginSlug -> active Peer
+	allPeers   map[*Peer]struct{}
+	lastHealth map[string]extsdk.HealthStatus
+	closed     bool
 }
 
 // NewHub creates a unified wire v2 Hub.
@@ -45,9 +51,11 @@ func NewHub(opts HubOptions) *Hub {
 	return &Hub{
 		handler:      opts.Handler,
 		onConnect:    opts.OnConnect,
+		onHealth:     opts.OnHealth,
 		onDisconnect: opts.OnDisconnect,
 		peers:        make(map[string]*Peer),
 		allPeers:     make(map[*Peer]struct{}),
+		lastHealth:   make(map[string]extsdk.HealthStatus),
 	}
 }
 
@@ -64,6 +72,9 @@ func (h *Hub) AttachTransport(tr Transport, opts PeerOptions) *Peer {
 		norm := NormalizeMethod(method)
 		if norm == MethodPluginRegister {
 			return h.handleRegister(peerRef, params)
+		}
+		if norm == MethodPluginHealth {
+			return h.handleHealthReport(peerRef, params)
 		}
 		if userHandler != nil {
 			return userHandler(ctx, method, params, attachments)
@@ -139,6 +150,83 @@ func (h *Hub) handleRegister(peer *Peer, rawParams json.RawMessage) (json.RawMes
 	return res, nil, err
 }
 
+func (h *Hub) handleHealthReport(peer *Peer, rawParams json.RawMessage) (json.RawMessage, []AttachmentRef, error) {
+	var params HealthReportParams
+	trimmed := bytes.TrimSpace(rawParams)
+	if len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+		if err := json.Unmarshal(trimmed, &params); err != nil {
+			return nil, nil, &RPCError{Code: CodeInvalidParams, Message: "invalid health params"}
+		}
+	}
+
+	slug := strings.TrimSpace(params.PluginSlug)
+	if slug == "" && peer != nil {
+		slug = strings.TrimSpace(peer.PluginSlug())
+	}
+
+	now := time.Now().UTC()
+	healthy := true
+	if params.Healthy != nil {
+		healthy = *params.Healthy
+	}
+	state := strings.TrimSpace(params.State)
+	if state == "" {
+		if healthy {
+			state = "ready"
+		} else {
+			state = "unhealthy"
+		}
+	}
+	var details map[string]string
+	if len(params.Details) > 0 {
+		details = make(map[string]string, len(params.Details))
+		for k, v := range params.Details {
+			details[k] = v
+		}
+	}
+	status := extsdk.HealthStatus{
+		Healthy:   healthy,
+		State:     state,
+		Message:   strings.TrimSpace(params.Message),
+		CheckedAt: now,
+		Details:   details,
+	}
+
+	if slug != "" {
+		h.mu.Lock()
+		if !h.closed {
+			h.lastHealth[slug] = status
+		}
+		h.mu.Unlock()
+	}
+
+	if h.onHealth != nil {
+		h.onHealth(slug, peer, status)
+	}
+
+	res, err := json.Marshal(HealthAckResult{
+		OK:         true,
+		PluginSlug: slug,
+		ReceivedAt: now,
+	})
+	return res, nil, err
+}
+
+// LastReportedHealth returns the latest health status pushed by slug via `plugin.health` heartbeat.
+func (h *Hub) LastReportedHealth(slug string) (extsdk.HealthStatus, bool) {
+	h.mu.RLock()
+	st, ok := h.lastHealth[slug]
+	h.mu.RUnlock()
+	if ok && len(st.Details) > 0 {
+		cp := make(map[string]string, len(st.Details))
+		for k, v := range st.Details {
+			cp[k] = v
+		}
+		st.Details = cp
+	}
+	return st, ok
+}
+
 func (h *Hub) detachPeer(peer *Peer) {
 	slug := peer.PluginSlug()
 	wasCurrent := false
@@ -147,6 +235,7 @@ func (h *Hub) detachPeer(peer *Peer) {
 	delete(h.allPeers, peer)
 	if slug != "" && h.peers[slug] == peer {
 		delete(h.peers, slug)
+		delete(h.lastHealth, slug)
 		wasCurrent = true
 	}
 	h.mu.Unlock()
@@ -230,6 +319,7 @@ func (h *Hub) Close() error {
 	}
 	h.peers = make(map[string]*Peer)
 	h.allPeers = make(map[*Peer]struct{})
+	h.lastHealth = make(map[string]extsdk.HealthStatus)
 	h.mu.Unlock()
 
 	var errs []error

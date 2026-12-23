@@ -59,7 +59,7 @@ import {
   isFDBaseDesktop,
   needsMacTrafficLightInset,
 } from "@/lib/desktop-bridge";
-import { ApiError, isAbortError } from "@/lib/http";
+import { ApiError, clearEtagCache, isAbortError } from "@/lib/http";
 import { useI18n } from "@/lib/i18n";
 import {
   type FdbNavigateHandler,
@@ -412,6 +412,7 @@ export function App() {
     ) => {
       const nextSpace = opts?.spaceSlug ?? selectedSpaceSlug;
       if (opts?.spaceSlug) setSelectedSpaceSlug(opts.spaceSlug);
+      setCreateOpen(false);
       setActiveNav(nav);
       if (nav === "spaces" || nav === "tables") {
         setLastVaultNav(nav);
@@ -441,6 +442,7 @@ export function App() {
     if (typeof window === "undefined") return;
     const onHashChange = () => {
       const parsed = parseHashRoute(window.location.hash);
+      setCreateOpen(false);
       setActiveNav(parsed.nav);
       if (parsed.spaceSlug) setSelectedSpaceSlug(parsed.spaceSlug);
       if (parsed.nav === "spaces") {
@@ -765,6 +767,7 @@ export function App() {
 
   const handleAuthRevoked = useCallback(() => {
     if (authDisabled) return;
+    clearEtagCache();
     toneToast.dismiss();
     if (explicitSignOutInFlight) return;
     setAuth(null);
@@ -1344,6 +1347,7 @@ export function App() {
 
   const handleSignOut = useCallback(async () => {
     explicitSignOutInFlight = true;
+    clearEtagCache();
     toneToast.dismiss();
     try {
       await shellApi.logout();

@@ -519,6 +519,19 @@ export function SpacesFilePreview({
     return { sources, contextItems };
   }, [fdbUri, fileName, refinedData?.chunks]);
 
+  const previewModeOptions = useMemo(() => {
+    const opts: Array<{ value: PreviewViewTab; label: string }> = [
+      { value: "original", label: isZh ? "原文" : "Original" },
+    ];
+    if (refineryEnabled) {
+      opts.push({ value: "parsed", label: isZh ? "解析 Markdown" : "Parsed" });
+    }
+    if (ragChunksEnabled) {
+      opts.push({ value: "chunks", label: isZh ? "分块溯源" : "Chunks" });
+    }
+    return opts;
+  }, [isZh, ragChunksEnabled, refineryEnabled]);
+
   if (loading) {
     return (
       <div className="space-y-3 py-4">
@@ -543,19 +556,6 @@ export function SpacesFilePreview({
   const iconStatus = refineryEnabled
     ? mapRefineryStatusToIconStatus(effectiveRefineryStatus)
     : null;
-
-  const previewModeOptions = useMemo(() => {
-    const opts: Array<{ value: PreviewViewTab; label: string }> = [
-      { value: "original", label: isZh ? "原文" : "Original" },
-    ];
-    if (refineryEnabled) {
-      opts.push({ value: "parsed", label: isZh ? "解析 Markdown" : "Parsed" });
-    }
-    if (ragChunksEnabled) {
-      opts.push({ value: "chunks", label: isZh ? "分块溯源" : "Chunks" });
-    }
-    return opts;
-  }, [isZh, ragChunksEnabled, refineryEnabled]);
 
   const showDiagnosticBar =
     refineryEnabled &&

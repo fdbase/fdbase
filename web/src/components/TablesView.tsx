@@ -63,6 +63,7 @@ import {
   type TableRowDensity,
   type TableSortRule,
   applyFieldVisibilityAndOrder,
+  areTableFieldsEquivalent,
   buildCsvFromRecords,
   classifyCellAnomaly,
   countRecordAnomalies,
@@ -74,6 +75,8 @@ import {
   isValidTableSlug,
   isViewConfigDirty,
   normalizeGridSelection,
+  parseStableFilterKey,
+  parseStableSortKey,
   parseTableViewConfig,
   serializeTableViewConfig,
   shouldIgnoreEnterForIME,
@@ -572,7 +575,8 @@ export function TablesView({
         setTableDetail(detail.table);
         const viewsList = detail.views ?? [];
         setSavedViews(viewsList);
-        setFields(detail.fields ?? []);
+        const nextFields = detail.fields ?? [];
+        setFields((prev) => (areTableFieldsEquivalent(prev, nextFields) ? prev : nextFields));
         setPendingBatches(batchList);
         lastBatchesFetchedRef.current = { tableId: selectedTableId, ts: Date.now() };
         setSelectedBatchId((prev) =>
@@ -598,12 +602,15 @@ export function TablesView({
     };
   }, [applySavedView, schemaRefreshTick, selectedTableId]);
 
-  // Effect B: Server-side cross-page records query (waits for schemaReadyTableId so default saved view never aborts & refetches)
+  // Effect B: Server-side cross-page records query (waits for schemaReadyTableId so default saved view never aborts & refetches;
+  // depends strictly on primitive filterKey/sortKey so fields updates never re-trigger an infinite query loop)
   useEffect(() => {
     if (!selectedTableId || schemaReadyTableId !== selectedTableId) return;
     let active = true;
     const controller = new AbortController();
     const key = tableLoadKey;
+    const { conjunction, filters } = parseStableFilterKey(filterKey);
+    const sorts = parseStableSortKey(sortKey);
     apiData
       .queryTableRecords(
         selectedTableId,
@@ -611,20 +618,21 @@ export function TablesView({
           limit: effectiveLimit,
           offset: effectiveOffset,
           ...(debouncedSearch ? { search: debouncedSearch } : {}),
-          ...(serverQueryFilters.length > 0
+          ...(filters.length > 0
             ? {
-                filters: serverQueryFilters,
-                filter_conjunction: viewConfig.filter_conjunction,
+                filters,
+                filter_conjunction: conjunction,
               }
             : {}),
-          ...(serverQuerySorts.length > 0 ? { sorts: serverQuerySorts } : {}),
+          ...(sorts.length > 0 ? { sorts } : {}),
         },
         { signal: controller.signal },
       )
       .then((queryRes) => {
         if (!active) return;
         if (queryRes.fields && queryRes.fields.length > 0) {
-          setFields(queryRes.fields);
+          const nextFields = queryRes.fields;
+          setFields((prev) => (areTableFieldsEquivalent(prev, nextFields) ? prev : nextFields));
         }
         const normalizedRecords = (queryRes.items ?? []).map((rec) => {
           if (typeof rec.data_version === "number") {
@@ -658,28 +666,29 @@ export function TablesView({
     debouncedSearch,
     effectiveLimit,
     effectiveOffset,
+    filterKey,
     schemaReadyTableId,
     selectedTableId,
-    serverQueryFilters,
-    serverQuerySorts,
+    sortKey,
     tableLoadKey,
-    viewConfig.filter_conjunction,
   ]);
 
-  // Effect C: Full-table column summaries for sticky footer (waits for schemaReadyTableId to avoid aborted double-fire)
+  // Effect C: Full-table column summaries for sticky footer (waits for schemaReadyTableId to avoid aborted double-fire;
+  // depends strictly on primitive filterKey to prevent fields-driven abort storms)
   useEffect(() => {
     if (!selectedTableId || schemaReadyTableId !== selectedTableId || viewMode !== "grid") return;
     let active = true;
     const controller = new AbortController();
+    const { conjunction, filters } = parseStableFilterKey(filterKey);
     apiData
       .aggregateTableAdvanced(
         selectedTableId,
         {
           ...(debouncedSearch ? { search: debouncedSearch } : {}),
-          ...(serverQueryFilters.length > 0
+          ...(filters.length > 0
             ? {
-                filters: serverQueryFilters,
-                filter_conjunction: viewConfig.filter_conjunction,
+                filters,
+                filter_conjunction: conjunction,
               }
             : {}),
           include_column_summaries: true,
@@ -698,15 +707,7 @@ export function TablesView({
       active = false;
       controller.abort();
     };
-  }, [
-    debouncedSearch,
-    schemaReadyTableId,
-    selectedTableId,
-    serverQueryFilters,
-    tableRefreshTick,
-    viewConfig.filter_conjunction,
-    viewMode,
-  ]);
+  }, [debouncedSearch, filterKey, schemaReadyTableId, selectedTableId, tableRefreshTick, viewMode]);
 
   // Refresh pending AI proposals when opening Diff drawer
   useEffect(() => {

@@ -946,13 +946,13 @@ func buildListMessagesSQL(afterSeq int64) string {
 	return `
 		SELECT ` + messageSelectColumns + `
 		FROM (
-			SELECT ` + messageSelectColumns + `
+			SELECT *
 			FROM conversation_messages
 			WHERE conversation_id = $1::uuid
 			  AND deleted_at IS NULL
 			ORDER BY seq DESC
 			LIMIT $2
-		) recent
+		) AS recent
 		ORDER BY seq ASC
 	`
 }

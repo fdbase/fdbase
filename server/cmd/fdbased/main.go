@@ -193,6 +193,9 @@ func main() {
 		OnConnect: func(slug string, _ *extwire.Peer, _ *extwire.RegisterParams) {
 			slog.Info("ext/wire v2 plugin connected", "slug", slug)
 		},
+		OnHealth: func(slug string, _ *extwire.Peer, st extsdk.HealthStatus) {
+			slog.Debug("ext/wire v2 plugin health heartbeat", "slug", slug, "healthy", st.Healthy, "state", st.State)
+		},
 		OnDisconnect: func(slug string, _ *extwire.Peer) {
 			slog.Info("ext/wire v2 plugin disconnected", "slug", slug)
 		},

@@ -37,6 +37,9 @@ type mockHostOptions struct {
 	rejectValidAuthMe   bool
 	extensionsStatus    int
 	extensionsPayload   any
+	uiManifestStatus    int
+	uiManifestETag      string
+	uiManifestNo304     bool
 }
 
 func defaultMockHostOptions() mockHostOptions {
@@ -75,6 +78,8 @@ func defaultMockHostOptions() mockHostOptions {
 			},
 		},
 		extensionsStatus: http.StatusOK,
+		uiManifestStatus: http.StatusOK,
+		uiManifestETag:   `"sha256:flagshipui0001"`,
 		extensionsPayload: map[string]any{
 			"items": []map[string]any{
 				{
@@ -189,6 +194,27 @@ func startMockHost(t *testing.T, opts mockHostOptions) *httptest.Server {
 		w.WriteHeader(opts.extensionsStatus)
 		_ = json.NewEncoder(w).Encode(opts.extensionsPayload)
 	})
+	mux.HandleFunc("/api/v1/extensions/ui-manifest", func(w http.ResponseWriter, r *http.Request) {
+		if opts.uiManifestStatus != http.StatusOK {
+			w.WriteHeader(opts.uiManifestStatus)
+			return
+		}
+		if opts.uiManifestETag != "" {
+			w.Header().Set("ETag", opts.uiManifestETag)
+			if !opts.uiManifestNo304 && r.Header.Get("If-None-Match") == opts.uiManifestETag {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"profile":      "enterprise",
+			"etag":         opts.uiManifestETag,
+			"capabilities": map[string]bool{"fts": true, "pgvector": true, "wire_v2": true},
+			"extensions":   []any{},
+			"slots":        []any{},
+		})
+	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" {
 			http.NotFound(w, r)
@@ -295,8 +321,18 @@ func TestHostConformancePass(t *testing.T) {
 	if !rep.Passed || rep.Certification != TierPass || rep.Badge != "FDBase Compatible" {
 		t.Fatalf("unexpected report verdict: passed=%v cert=%q badge=%q", rep.Passed, rep.Certification, rep.Badge)
 	}
-	if rep.Summary.Failed != 0 || rep.Summary.Total < 12 {
+	if rep.Summary.Failed != 0 || rep.Summary.Total < 14 {
 		t.Fatalf("unexpected summary: %+v", rep.Summary)
+	}
+	foundUIManifest := false
+	for _, c := range rep.Checks {
+		if c.ID == "extensions.ui_manifest" && c.Status == StatusPass {
+			foundUIManifest = true
+			break
+		}
+	}
+	if !foundUIManifest {
+		t.Fatalf("expected flagship profile to run and pass extensions.ui_manifest check, got checks: %+v", rep.Checks)
 	}
 
 	// 2. Human-readable table output with --cookie (bare value without prefix)
@@ -483,6 +519,24 @@ func TestHostConformanceNegativeCases(t *testing.T) {
 			name:       "extensions endpoint returns 404",
 			mutate:     func(o *mockHostOptions) { o.extensionsStatus = http.StatusNotFound },
 			wantFailID: "extensions.registry",
+			passToken:  true,
+		},
+		{
+			name:       "ui-manifest endpoint returns 404 under flagship profile",
+			mutate:     func(o *mockHostOptions) { o.uiManifestStatus = http.StatusNotFound },
+			wantFailID: "extensions.ui_manifest",
+			passToken:  true,
+		},
+		{
+			name:       "ui-manifest missing ETag header/field under flagship profile",
+			mutate:     func(o *mockHostOptions) { o.uiManifestETag = "" },
+			wantFailID: "extensions.ui_manifest",
+			passToken:  true,
+		},
+		{
+			name:       "ui-manifest fails conditional 304 check under flagship profile",
+			mutate:     func(o *mockHostOptions) { o.uiManifestNo304 = true },
+			wantFailID: "extensions.ui_manifest",
 			passToken:  true,
 		},
 	}

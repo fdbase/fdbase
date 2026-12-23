@@ -176,6 +176,117 @@ func TestWireV2_ReverseWS_AndChannelNodeCompatibility(t *testing.T) {
 	}
 }
 
+func TestWireV2_PluginHealthHeartbeat(t *testing.T) {
+	ctx := context.Background()
+
+	var (
+		mu             sync.Mutex
+		reportedSlugs  []string
+		reportedStates []extsdk.HealthStatus
+	)
+	hub := wire.NewHub(wire.HubOptions{
+		OnHealth: func(slug string, _ *wire.Peer, st extsdk.HealthStatus) {
+			mu.Lock()
+			reportedSlugs = append(reportedSlugs, slug)
+			reportedStates = append(reportedStates, st)
+			mu.Unlock()
+		},
+	})
+	defer func() { _ = hub.Close() }()
+
+	ts := httptest.NewServer(wire.WSHandler(hub, nil, wire.PeerOptions{}))
+	defer ts.Close()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http")
+
+	client, err := wire.DialWS(ctx, wsURL, "", wire.PeerOptions{Handler: echoPluginHandler})
+	if err != nil {
+		t.Fatalf("DialWS failed: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+
+	// 1. Register plugin first.
+	regPayload, _ := json.Marshal(wire.RegisterParams{PluginSlug: "ext-heartbeat", Version: "1.0.0"})
+	if _, _, err := client.Call(ctx, wire.MethodPluginRegister, regPayload); err != nil {
+		t.Fatalf("plugin.register failed: %v", err)
+	}
+
+	// 2. Plugin initiates `plugin.health` heartbeat with explicit payload.
+	healthyTrue := true
+	hbParams, _ := json.Marshal(wire.HealthReportParams{
+		Healthy: &healthyTrue,
+		State:   "ready",
+		Message: "all checks green",
+		Details: map[string]string{"queue_depth": "0"},
+	})
+	rawAck, _, err := client.Call(ctx, wire.MethodPluginHealth, hbParams)
+	if err != nil {
+		t.Fatalf("plugin.health heartbeat failed: %v", err)
+	}
+	var ack wire.HealthAckResult
+	if err := json.Unmarshal(rawAck, &ack); err != nil {
+		t.Fatalf("decode plugin.health ack: %v (raw=%s)", err, string(rawAck))
+	}
+	if !ack.OK || ack.PluginSlug != "ext-heartbeat" || ack.ReceivedAt.IsZero() {
+		t.Fatalf("unexpected plugin.health ack: %+v", ack)
+	}
+
+	st, ok := hub.LastReportedHealth("ext-heartbeat")
+	if !ok || !st.Healthy || st.State != "ready" || st.Message != "all checks green" || st.Details["queue_depth"] != "0" {
+		t.Fatalf("unexpected LastReportedHealth: ok=%v st=%+v", ok, st)
+	}
+
+	// 3. Empty/nil params heartbeat also succeeds and defaults healthy=true, state="ready".
+	rawEmptyAck, _, err := client.Call(ctx, wire.MethodPluginHealth, nil)
+	if err != nil {
+		t.Fatalf("empty plugin.health heartbeat failed: %v", err)
+	}
+	var emptyAck wire.HealthAckResult
+	if err := json.Unmarshal(rawEmptyAck, &emptyAck); err != nil || !emptyAck.OK || emptyAck.ReceivedAt.IsZero() {
+		t.Fatalf("unexpected empty plugin.health ack: %+v err=%v", emptyAck, err)
+	}
+
+	// 4. Legacy alias `channel.health` also maps to plugin.health heartbeat.
+	healthyFalse := false
+	degradedParams, _ := json.Marshal(wire.HealthReportParams{
+		Healthy: &healthyFalse,
+		State:   "degraded",
+		Message: "upstream slow",
+	})
+	if _, _, err := client.Call(ctx, wire.MethodChannelHealth, degradedParams); err != nil {
+		t.Fatalf("channel.health heartbeat failed: %v", err)
+	}
+	st, ok = hub.LastReportedHealth("ext-heartbeat")
+	if !ok || st.Healthy || st.State != "degraded" || st.Message != "upstream slow" {
+		t.Fatalf("expected degraded LastReportedHealth after channel.health, got ok=%v st=%+v", ok, st)
+	}
+
+	// 5. Bidirectional host -> plugin CheckHealth still works.
+	probed := hub.CheckHealth(ctx, "ext-heartbeat")
+	if !probed.Healthy || probed.State != "ready" {
+		t.Fatalf("expected host CheckHealth to succeed, got %+v", probed)
+	}
+
+	mu.Lock()
+	gotCount := len(reportedSlugs)
+	mu.Unlock()
+	if gotCount != 3 {
+		t.Fatalf("expected 3 OnHealth callbacks, got %d", gotCount)
+	}
+
+	// 6. After disconnect, cached health is cleaned up.
+	_ = client.Close()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, exists := hub.LastReportedHealth("ext-heartbeat"); !exists {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if _, exists := hub.LastReportedHealth("ext-heartbeat"); exists {
+		t.Fatalf("expected LastReportedHealth to be cleared after peer disconnect")
+	}
+}
+
 func TestWireV2_RPCCancelPropagation(t *testing.T) {
 	ctx := context.Background()
 	sock := shortUDSSocketPath(t)

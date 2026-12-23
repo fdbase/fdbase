@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { shellApi } from "../api/shell.ts";
 import { createHubStreamingStore } from "../components/hub/streaming-store.ts";
 import { clearEtagCache, createAbortRegistry, requestJSON } from "../lib/http.ts";
+import { broadcastAuthRevoked } from "../lib/sse-leader.ts";
 import { ShellPluginRegistry } from "../shell/plugin-registry.ts";
 
 const SRC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -140,6 +141,134 @@ describe("Thin HTTP core (ETag/304, AbortRegistry) & 1-RTT shell bootstrap fallb
     assert.equal(first.profile, "workspace");
     assert.equal(second.profile, "workspace");
     assert.equal(seenIfNoneMatch, '"manifest-v1"');
+  });
+
+  it("persists small bootstrap/ui-manifest ETag entries in sessionStorage across reload and clears on 401/logout/auth-revoked", async () => {
+    const store = new Map<string, string>();
+    const fakeSessionStorage: Storage = {
+      get length() {
+        return store.size;
+      },
+      clear() {
+        store.clear();
+      },
+      getItem(key: string) {
+        return store.get(key) ?? null;
+      },
+      key(index: number) {
+        return Array.from(store.keys())[index] ?? null;
+      },
+      removeItem(key: string) {
+        store.delete(key);
+      },
+      setItem(key: string, value: string) {
+        store.set(key, value);
+      },
+    };
+    const prevStorage = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
+    Object.defineProperty(globalThis, "sessionStorage", {
+      value: fakeSessionStorage,
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      const seenHeaders: Array<{ url: string; ifNoneMatch: string | null }> = [];
+      let bootstrapCalls = 0;
+      globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.toString();
+        const headers = (init?.headers ?? {}) as Record<string, string>;
+        seenHeaders.push({ url, ifNoneMatch: headers["If-None-Match"] ?? null });
+        if (url === "/api/v1/shell/bootstrap") {
+          bootstrapCalls += 1;
+          if (bootstrapCalls === 1) {
+            return new Response(
+              JSON.stringify({ auth_disabled: false, pending_approvals_count: 2 }),
+              {
+                status: 200,
+                headers: { "Content-Type": "application/json", ETag: '"boot-v1"' },
+              },
+            );
+          }
+          return new Response(null, { status: 304 });
+        }
+        if (url === "/api/v1/extensions/ui-manifest") {
+          return new Response(
+            JSON.stringify({ profile: "enterprise", blob: "x".repeat(300 * 1024) }),
+            {
+              status: 200,
+              headers: { "Content-Type": "application/json", ETag: '"huge-v1"' },
+            },
+          );
+        }
+        if (url === "/api/v1/spaces/demo/tree") {
+          return new Response(JSON.stringify({ items: [] }), {
+            status: 200,
+            headers: { "Content-Type": "application/json", ETag: '"tree-v1"' },
+          });
+        }
+        if (url === "/api/v1/spaces") {
+          return new Response(JSON.stringify({ message: "Unauthorized" }), { status: 401 });
+        }
+        if (url === "/api/v1/auth/logout") {
+          return new Response(null, { status: 204 });
+        }
+        return new Response("{}", { status: 200 });
+      }) as typeof fetch;
+
+      // 1. Cold bootstrap writes ETag + payload to sessionStorage
+      const cold = await requestJSON<{ pending_approvals_count: number }>(
+        "/api/v1/shell/bootstrap",
+        undefined,
+        { etag: true, broadcastUnauthorized: false },
+      );
+      assert.equal(cold.pending_approvals_count, 2);
+      assert.equal(store.size, 1);
+
+      // 2. Oversized (> 256 KB) and non-allowlisted paths must NOT be persisted in sessionStorage
+      await requestJSON("/api/v1/extensions/ui-manifest", undefined, { etag: true });
+      await requestJSON("/api/v1/spaces/demo/tree", undefined, { etag: true });
+      assert.equal(store.size, 1);
+
+      // 3. Simulate hard page reload: snapshot sessionStorage, clear in-memory cache, restore sessionStorage
+      const persistedSnapshot = Array.from(store.entries());
+      clearEtagCache();
+      assert.equal(store.size, 0);
+      for (const [k, v] of persistedSnapshot) store.set(k, v);
+
+      const reloaded = await requestJSON<{ pending_approvals_count: number }>(
+        "/api/v1/shell/bootstrap",
+        undefined,
+        { etag: true, broadcastUnauthorized: false },
+      );
+      assert.equal(reloaded.pending_approvals_count, 2);
+      assert.equal(seenHeaders[seenHeaders.length - 1]?.ifNoneMatch, '"boot-v1"');
+
+      // 4. HTTP 401 immediately clears persisted sessionStorage cache
+      await assert.rejects(() =>
+        requestJSON("/api/v1/spaces", undefined, { broadcastUnauthorized: false }),
+      );
+      assert.equal(store.size, 0);
+
+      // 5. broadcastAuthRevoked() immediately clears persisted sessionStorage cache
+      for (const [k, v] of persistedSnapshot) store.set(k, v);
+      assert.equal(store.size, 1);
+      broadcastAuthRevoked();
+      assert.equal(store.size, 0);
+
+      // 6. Logout also clears persisted sessionStorage cache
+      for (const [k, v] of persistedSnapshot) store.set(k, v);
+      assert.equal(store.size, 1);
+      await shellApi.logout();
+      assert.equal(store.size, 0);
+    } finally {
+      clearEtagCache();
+      if (prevStorage) {
+        Object.defineProperty(globalThis, "sessionStorage", prevStorage);
+      } else {
+        delete (globalThis as Record<string, unknown>).sessionStorage;
+      }
+    }
   });
 
   it("gracefully degrades getShellBootstrap and getUIManifest to null on 404 and uses /count for approvals", async () => {

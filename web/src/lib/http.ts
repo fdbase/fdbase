@@ -1,4 +1,4 @@
-import { broadcastAuthRevoked } from "./sse-leader.ts";
+import { broadcastAuthRevoked, subscribeAuthRevoked } from "./sse-leader.ts";
 
 export class ApiError extends Error {
   status: number;
@@ -81,11 +81,115 @@ interface ETagCacheEntry {
 }
 
 const MAX_ETAG_CACHE_ENTRIES = 64;
+const MAX_PERSISTENT_ETAG_BYTES = 256 * 1024;
+const SESSION_ETAG_STORAGE_PREFIX = "fdbase:etag:v1:";
+const PERSISTENT_ETAG_PATHS = new Set<string>([
+  "/api/v1/shell/bootstrap",
+  "/api/v1/extensions/ui-manifest",
+]);
 const etagCache = new Map<string, ETagCacheEntry>();
+let authRevokedCacheSyncBound = false;
+
+function isPersistableEtagUrl(url: string): boolean {
+  return PERSISTENT_ETAG_PATHS.has(url);
+}
+
+function getSessionStorageSafe(): Storage | null {
+  try {
+    if (typeof globalThis !== "undefined" && "sessionStorage" in globalThis) {
+      return globalThis.sessionStorage ?? null;
+    }
+  } catch {
+    // Ignore restricted storage environments (e.g. sandboxed iframes).
+  }
+  return null;
+}
+
+function ensureAuthRevokedCacheSync(): void {
+  if (authRevokedCacheSyncBound) return;
+  authRevokedCacheSyncBound = true;
+  subscribeAuthRevoked(() => {
+    clearEtagCache();
+  });
+}
+
+function readSessionEtagEntry(url: string): ETagCacheEntry | undefined {
+  if (!isPersistableEtagUrl(url)) return undefined;
+  const storage = getSessionStorageSafe();
+  if (!storage) return undefined;
+  try {
+    const raw = storage.getItem(`${SESSION_ETAG_STORAGE_PREFIX}${url}`);
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw) as Partial<ETagCacheEntry> | null;
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      typeof parsed.etag === "string" &&
+      parsed.etag.length > 0 &&
+      "value" in parsed
+    ) {
+      const entry: ETagCacheEntry = { etag: parsed.etag, value: parsed.value };
+      setMemoryEtagEntry(url, entry);
+      ensureAuthRevokedCacheSync();
+      return entry;
+    }
+  } catch {
+    try {
+      storage.removeItem(`${SESSION_ETAG_STORAGE_PREFIX}${url}`);
+    } catch {
+      // Ignore cleanup errors.
+    }
+  }
+  return undefined;
+}
+
+function writeSessionEtagEntry(url: string, entry: ETagCacheEntry): void {
+  if (!isPersistableEtagUrl(url)) return;
+  const storage = getSessionStorageSafe();
+  if (!storage) return;
+  const key = `${SESSION_ETAG_STORAGE_PREFIX}${url}`;
+  try {
+    const serialized = JSON.stringify({ etag: entry.etag, value: entry.value });
+    const byteLength =
+      typeof TextEncoder !== "undefined"
+        ? new TextEncoder().encode(serialized).byteLength
+        : serialized.length * 2;
+    if (byteLength > MAX_PERSISTENT_ETAG_BYTES) {
+      storage.removeItem(key);
+      return;
+    }
+    storage.setItem(key, serialized);
+    ensureAuthRevokedCacheSync();
+  } catch {
+    // Ignore storage quota / privacy mode errors.
+  }
+}
+
+function clearSessionEtagEntries(prefix?: string): void {
+  const storage = getSessionStorageSafe();
+  if (!storage) return;
+  try {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < storage.length; i += 1) {
+      const k = storage.key(i);
+      if (!k || !k.startsWith(SESSION_ETAG_STORAGE_PREFIX)) continue;
+      const urlKey = k.slice(SESSION_ETAG_STORAGE_PREFIX.length);
+      if (!prefix || urlKey.startsWith(prefix)) {
+        keysToRemove.push(k);
+      }
+    }
+    for (const k of keysToRemove) {
+      storage.removeItem(k);
+    }
+  } catch {
+    // Ignore storage access errors.
+  }
+}
 
 export function clearEtagCache(prefix?: string): void {
   if (!prefix) {
     etagCache.clear();
+    clearSessionEtagEntries();
     return;
   }
   for (const key of etagCache.keys()) {
@@ -93,9 +197,10 @@ export function clearEtagCache(prefix?: string): void {
       etagCache.delete(key);
     }
   }
+  clearSessionEtagEntries(prefix);
 }
 
-function setEtagCacheEntry(key: string, entry: ETagCacheEntry): void {
+function setMemoryEtagEntry(key: string, entry: ETagCacheEntry): void {
   if (etagCache.has(key)) {
     etagCache.delete(key);
   } else if (etagCache.size >= MAX_ETAG_CACHE_ENTRIES) {
@@ -103,6 +208,17 @@ function setEtagCacheEntry(key: string, entry: ETagCacheEntry): void {
     if (oldest !== undefined) etagCache.delete(oldest);
   }
   etagCache.set(key, entry);
+}
+
+function getEtagCacheEntry(url: string): ETagCacheEntry | undefined {
+  const mem = etagCache.get(url);
+  if (mem !== undefined) return mem;
+  return readSessionEtagEntry(url);
+}
+
+function setEtagCacheEntry(key: string, entry: ETagCacheEntry): void {
+  setMemoryEtagEntry(key, entry);
+  writeSessionEtagEntry(key, entry);
 }
 
 function shouldBroadcast401(url: string, explicit?: boolean): boolean {
@@ -124,7 +240,7 @@ export async function requestJSON<T>(
 ): Promise<T> {
   const method = (init?.method ?? "GET").toUpperCase();
   const useEtag = Boolean(options?.etag) && method === "GET";
-  const cached = useEtag ? etagCache.get(url) : undefined;
+  const cached = useEtag ? getEtagCacheEntry(url) : undefined;
 
   const mergedHeaders: Record<string, string> = {};
   if (init?.body) {
@@ -159,8 +275,11 @@ export async function requestJSON<T>(
   }
 
   if (!res.ok) {
-    if (res.status === 401 && shouldBroadcast401(url, options?.broadcastUnauthorized)) {
-      broadcastAuthRevoked();
+    if (res.status === 401) {
+      clearEtagCache();
+      if (shouldBroadcast401(url, options?.broadcastUnauthorized)) {
+        broadcastAuthRevoked();
+      }
     }
     const text = await res.text().catch(() => "");
     const { message, detail, code, params } = extractErrorMessage(res.status, text);

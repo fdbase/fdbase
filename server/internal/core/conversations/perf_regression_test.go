@@ -99,6 +99,19 @@ func TestListMessagesRecent80(t *testing.T) {
 	if !strings.Contains(recentSQL, "ORDER BY seq DESC") || !strings.Contains(recentSQL, "ORDER BY seq ASC") {
 		t.Fatalf("afterSeq=0 SQL must fetch newest via ORDER BY seq DESC LIMIT $2 then re-order seq ASC, got: %s", recentSQL)
 	}
+	wantCoalesceCount := strings.Count(messageSelectColumns, "COALESCE(")
+	if gotCoalesceCount := strings.Count(recentSQL, "COALESCE("); gotCoalesceCount != wantCoalesceCount {
+		t.Fatalf("afterSeq=0 SQL must not repeat COALESCE( inside inner subquery (causes PG SQLSTATE 42703): got %d COALESCE(, want %d\nSQL: %s", gotCoalesceCount, wantCoalesceCount, recentSQL)
+	}
+	innerStart := strings.Index(recentSQL, "FROM (")
+	innerEnd := strings.LastIndex(recentSQL, ") AS recent")
+	if innerStart < 0 || innerEnd <= innerStart {
+		t.Fatalf("afterSeq=0 SQL missing expected inner subquery (...) AS recent: %s", recentSQL)
+	}
+	innerSQL := recentSQL[innerStart:innerEnd]
+	if !strings.Contains(innerSQL, "SELECT *") || strings.Contains(innerSQL, "COALESCE(") {
+		t.Fatalf("afterSeq=0 inner subquery must use SELECT * without COALESCE( projections, got: %s", innerSQL)
+	}
 	incSQL := buildListMessagesSQL(40)
 	if !strings.Contains(incSQL, "seq > $2") || strings.Contains(incSQL, "ORDER BY seq DESC") {
 		t.Fatalf("afterSeq>0 SQL must preserve forward incremental pagination (seq > $2 ORDER BY seq ASC), got: %s", incSQL)

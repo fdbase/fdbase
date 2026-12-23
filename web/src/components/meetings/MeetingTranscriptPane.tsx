@@ -429,8 +429,8 @@ export function MeetingTranscriptPane({
 
       {/* Search & Filter Toolbar */}
       <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-b border-[var(--tone-border)] px-3.5 py-2.5 sm:px-4">
-        <div className="flex min-w-0 flex-1 items-center gap-1.5">
-          <div className="min-w-0 flex-1 sm:max-w-[260px]">
+        <div className="flex min-w-[200px] flex-1 items-center gap-1.5">
+          <div className="w-full min-w-[200px] sm:w-56 sm:max-w-[280px]">
             <ToneInput
               size="sm"
               clearable

@@ -181,6 +181,7 @@ func NewRouter(cfg ShellConfig, registrars ...httpx.RouteRegistrar) (chi.Router,
 	r.Use(middleware.Recoverer)
 	r.Use(bootIDMiddleware())
 	r.Use(httpx.CaptureRequestMeta(cfg.Config.TrustedProxies, cfg.Config.PublicURL))
+	r.Use(httpx.ServerErrorLogger())
 	if cfg.Metrics != nil {
 		r.Use(cfg.Metrics.MiddlewareWithPattern(chiRoutePattern))
 	}
@@ -245,6 +246,7 @@ func NewRouter(cfg ShellConfig, registrars ...httpx.RouteRegistrar) (chi.Router,
 	r.Group(func(apiRouter chi.Router) {
 		apiRouter.Use(middleware.Timeout(60 * time.Second))
 		apiRouter.Use(middleware.Compress(5, compressibleMIME...))
+		apiRouter.Use(httpx.CaptureServerErrorBody())
 		if cfg.Auth != nil {
 			apiRouter.Use(apiAuthGate(cfg.Auth, cfg.Config.PublicURL))
 		}

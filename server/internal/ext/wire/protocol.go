@@ -188,6 +188,23 @@ type RegisterResult struct {
 	ProtocolVersion string `json:"protocol_version"`
 }
 
+// HealthReportParams is the optional heartbeat/status payload sent by a plugin via `plugin.health`
+// (or legacy aliases `channel.health` / `node.health`).
+type HealthReportParams struct {
+	PluginSlug string            `json:"plugin_slug,omitempty"`
+	Healthy    *bool             `json:"healthy,omitempty"`
+	State      string            `json:"state,omitempty"`
+	Message    string            `json:"message,omitempty"`
+	Details    map[string]string `json:"details,omitempty"`
+}
+
+// HealthAckResult acknowledges a plugin-initiated `plugin.health` heartbeat.
+type HealthAckResult struct {
+	OK         bool      `json:"ok"`
+	PluginSlug string    `json:"plugin_slug,omitempty"`
+	ReceivedAt time.Time `json:"received_at"`
+}
+
 // CancelParams is the payload for `rpc.cancel` notifications.
 type CancelParams struct {
 	ID     uint64 `json:"id"`

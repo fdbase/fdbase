@@ -1,10 +1,17 @@
 package httpx
 
 import (
+	"bufio"
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
+	"net"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -246,9 +253,16 @@ func MapGatewayErr(err error) error {
 
 func WriteRawErr(w http.ResponseWriter, err error) {
 	status := MapErrStatus(err)
+	msg := ""
+	if err != nil {
+		msg = err.Error()
+	}
+	if status >= http.StatusInternalServerError {
+		recordOrLogServerError(w, status, msg)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
 }
 
 func WriteHumaOrPlainErr(w http.ResponseWriter, err error) {
@@ -257,13 +271,303 @@ func WriteHumaOrPlainErr(w http.ResponseWriter, err error) {
 	if errors.As(err, &se) {
 		status = se.GetStatus()
 	}
+	msg := ""
+	if err != nil {
+		msg = err.Error()
+	}
+	if status >= http.StatusInternalServerError {
+		recordOrLogServerError(w, status, msg)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
 }
 
 func WriteJSONStatusError(w http.ResponseWriter, status int, msg string) {
+	if status >= http.StatusInternalServerError {
+		recordOrLogServerError(w, status, msg)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg, "detail": msg})
+}
+
+const (
+	maxCapturedServerErrorBodyBytes = 2048
+	maxLoggedServerErrorChars       = 512
+)
+
+type serverErrorRecorderKey struct{}
+
+type errorMessageSetter interface {
+	SetErrorMessage(msg string)
+}
+
+type serverErrorResponseWriter struct {
+	http.ResponseWriter
+	status      int
+	wroteHeader bool
+
+	mu     sync.Mutex
+	errMsg string
+	buf    bytes.Buffer
+}
+
+func (w *serverErrorResponseWriter) WriteHeader(code int) {
+	if !w.wroteHeader {
+		w.status = code
+		w.wroteHeader = true
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *serverErrorResponseWriter) Write(p []byte) (int, error) {
+	if !w.wroteHeader {
+		w.status = http.StatusOK
+		w.wroteHeader = true
+	}
+	if w.status >= http.StatusInternalServerError && w.Header().Get("Content-Encoding") == "" {
+		w.mu.Lock()
+		if w.errMsg == "" && w.buf.Len() < maxCapturedServerErrorBodyBytes {
+			rem := maxCapturedServerErrorBodyBytes - w.buf.Len()
+			if len(p) > rem {
+				_, _ = w.buf.Write(p[:rem])
+			} else {
+				_, _ = w.buf.Write(p)
+			}
+		}
+		w.mu.Unlock()
+	}
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *serverErrorResponseWriter) SetErrorMessage(msg string) {
+	msg = truncateServerErrorMessage(msg)
+	if msg == "" {
+		return
+	}
+	w.mu.Lock()
+	if w.errMsg == "" {
+		w.errMsg = msg
+	}
+	w.mu.Unlock()
+}
+
+func (w *serverErrorResponseWriter) resolvedErrorMessage() string {
+	w.mu.Lock()
+	msg := w.errMsg
+	raw := w.buf.Bytes()
+	w.mu.Unlock()
+	if msg != "" {
+		return msg
+	}
+	if extracted := extractErrorSummary(raw); extracted != "" {
+		return extracted
+	}
+	return http.StatusText(w.status)
+}
+
+func (w *serverErrorResponseWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+func (w *serverErrorResponseWriter) Flush() {
+	if !w.wroteHeader {
+		w.status = http.StatusOK
+		w.wroteHeader = true
+	}
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (w *serverErrorResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	h, ok := w.ResponseWriter.(http.Hijacker)
+	if !ok {
+		return nil, nil, fmt.Errorf("httpx: underlying response writer does not support hijacking")
+	}
+	return h.Hijack()
+}
+
+// ServerErrorLogger logs every HTTP >= 500 response via slog.Error with method, path, status,
+// and sanitized error summary (never logging request headers, cookies, query strings, or request bodies).
+func ServerErrorLogger() func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		if next == nil {
+			return next
+		}
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			rec := &serverErrorResponseWriter{
+				ResponseWriter: w,
+				status:         http.StatusOK,
+			}
+			ctx := context.WithValue(r.Context(), serverErrorRecorderKey{}, rec)
+			next.ServeHTTP(rec, r.WithContext(ctx))
+
+			if rec.status >= http.StatusInternalServerError {
+				slog.Error("http server error",
+					"method", r.Method,
+					"path", r.URL.Path,
+					"status", rec.status,
+					"error", rec.resolvedErrorMessage(),
+				)
+			}
+		})
+	}
+}
+
+type errorBodyCaptureWriter struct {
+	http.ResponseWriter
+	parent      *serverErrorResponseWriter
+	status      int
+	wroteHeader bool
+	buf         bytes.Buffer
+}
+
+func (w *errorBodyCaptureWriter) WriteHeader(code int) {
+	if !w.wroteHeader {
+		w.status = code
+		w.wroteHeader = true
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *errorBodyCaptureWriter) Write(p []byte) (int, error) {
+	if !w.wroteHeader {
+		w.status = http.StatusOK
+		w.wroteHeader = true
+	}
+	if w.status >= http.StatusInternalServerError && w.buf.Len() < maxCapturedServerErrorBodyBytes {
+		rem := maxCapturedServerErrorBodyBytes - w.buf.Len()
+		if len(p) > rem {
+			_, _ = w.buf.Write(p[:rem])
+		} else {
+			_, _ = w.buf.Write(p)
+		}
+	}
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *errorBodyCaptureWriter) SetErrorMessage(msg string) {
+	if w.parent != nil {
+		w.parent.SetErrorMessage(msg)
+	}
+}
+
+func (w *errorBodyCaptureWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+func (w *errorBodyCaptureWriter) Flush() {
+	if !w.wroteHeader {
+		w.status = http.StatusOK
+		w.wroteHeader = true
+	}
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (w *errorBodyCaptureWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	h, ok := w.ResponseWriter.(http.Hijacker)
+	if !ok {
+		return nil, nil, fmt.Errorf("httpx: underlying response writer does not support hijacking")
+	}
+	return h.Hijack()
+}
+
+// CaptureServerErrorBody sits inside compression middleware (such as Chi's Compress) so that
+// uncompressed JSON/text error details from HTTP >= 500 responses are forwarded to ServerErrorLogger.
+func CaptureServerErrorBody() func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		if next == nil {
+			return next
+		}
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			parent, _ := r.Context().Value(serverErrorRecorderKey{}).(*serverErrorResponseWriter)
+			if parent == nil {
+				next.ServeHTTP(w, r)
+				return
+			}
+			capW := &errorBodyCaptureWriter{
+				ResponseWriter: w,
+				parent:         parent,
+				status:         http.StatusOK,
+			}
+			next.ServeHTTP(capW, r)
+			if capW.status >= http.StatusInternalServerError && capW.buf.Len() > 0 {
+				if summary := extractErrorSummary(capW.buf.Bytes()); summary != "" {
+					parent.SetErrorMessage(summary)
+				}
+			}
+		})
+	}
+}
+
+func recordOrLogServerError(w http.ResponseWriter, status int, msg string) {
+	if attachWriterError(w, msg) {
+		return
+	}
+	errText := truncateServerErrorMessage(msg)
+	if errText == "" {
+		errText = http.StatusText(status)
+	}
+	slog.Error("http server error",
+		"status", status,
+		"error", errText,
+	)
+}
+
+func attachWriterError(w http.ResponseWriter, msg string) bool {
+	type unwrapper interface {
+		Unwrap() http.ResponseWriter
+	}
+	for cur := w; cur != nil; {
+		if setter, ok := cur.(errorMessageSetter); ok {
+			setter.SetErrorMessage(msg)
+			return true
+		}
+		u, ok := cur.(unwrapper)
+		if !ok {
+			break
+		}
+		next := u.Unwrap()
+		if next == cur {
+			break
+		}
+		cur = next
+	}
+	return false
+}
+
+func extractErrorSummary(body []byte) string {
+	trimmed := strings.TrimSpace(string(body))
+	if trimmed == "" {
+		return ""
+	}
+	var obj map[string]any
+	if json.Unmarshal(body, &obj) == nil {
+		for _, key := range []string{"detail", "error", "message", "title"} {
+			if v, ok := obj[key].(string); ok {
+				if s := truncateServerErrorMessage(v); s != "" {
+					return s
+				}
+			}
+		}
+	}
+	return truncateServerErrorMessage(trimmed)
+}
+
+func truncateServerErrorMessage(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	s = strings.ReplaceAll(s, "\r\n", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.ReplaceAll(s, "\r", " ")
+	if len(s) > maxLoggedServerErrorChars {
+		return s[:maxLoggedServerErrorChars] + "...(truncated)"
+	}
+	return s
 }
