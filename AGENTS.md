@@ -1,7 +1,7 @@
 # FDBase 项目工程与基础设施规则
 
 > 本文件是 `fdbase` 仓库内面向所有团队成员与 AI 编程助手的**强制性基础设施、架构边界、开发调试与发版红线**。
-> 最高架构宪法见 [docs/PLUGIN_ARCHITECTURE.md](docs/PLUGIN_ARCHITECTURE.md)，前端与人机交互宪法（v2.0）见 [docs/FRONTEND_DESIGN_PRINCIPLES.md](docs/FRONTEND_DESIGN_PRINCIPLES.md)，完整操作手册见 [docs/DEV_AND_RELEASE.md](docs/DEV_AND_RELEASE.md)，接口契约见 [docs/openapi.json](docs/openapi.json)。
+> 最高架构宪法见 [docs/PLUGIN_ARCHITECTURE.md](docs/PLUGIN_ARCHITECTURE.md)，前端与人机交互宪法（v2.0）见 [docs/FRONTEND_DESIGN_PRINCIPLES.md](docs/FRONTEND_DESIGN_PRINCIPLES.md)，已拍板决策总账与深度 ADR 见 [docs/DECISIONS.md](docs/DECISIONS.md) 与 [docs/adr/](docs/adr/)，上下文分层与多 AI/Issue/PR 协作规范见 [docs/COLLABORATION.md](docs/COLLABORATION.md)，完整操作手册见 [docs/DEV_AND_RELEASE.md](docs/DEV_AND_RELEASE.md)，接口契约见 [docs/openapi.json](docs/openapi.json)。
 
 ---
 

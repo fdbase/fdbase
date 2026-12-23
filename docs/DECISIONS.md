@@ -1,0 +1,31 @@
+# FDBase 架构与产品决策总账（DECISIONS）
+
+> **使用铁律（Append-Only）**：本文件只往后追加，**不篡改、不删除旧条目**。推翻或修正旧决定时新增一条记录，在「状态 / 取代关系」列显式标注 `取代 #N`。
+> **适用对象**：所有人类贡献者与 AI 编程助手。开工前按需扫读本表，即可快速对齐项目已经拍板的方向与红线，避免反复讨论已定案问题或重走被否决的路线。
+> **深度设计书**：涉及复杂架构权衡与接口契约的决策，在 [docs/adr/](adr/) 下沉淀独立 ADR，并在此表建立索引链接。
+
+---
+
+## 状态说明
+
+| 状态 | 含义 |
+| :--- | :--- |
+| `Accepted` | 已拍板生效，后续设计与代码必须遵守 |
+| `Proposed` | 设计方案已成型，等待 Maintainer 最终拍板或社区 RFC 评审 |
+| `Superseded` | 已被后续更新的决策取代（详见对应新条目） |
+| `Deprecated` | 因环境变化不再适用，仅作历史溯源保留 |
+
+---
+
+## 决策记录表
+
+| # | 日期 | 状态 | 决定 | 为什么 / 取代关系 | 详细文档 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **1** | 2026-12 | `Accepted` | **极薄不可变安全微核 + 无特权第一方插件**：将 Auth/RBAC、Space ACL、Vault、双 UID 隔离、HITL 审批、审计账本与 `fdb://` 寻址固化进微核；其余知识形态、通道、工作流与索引能力统一按无特权插件演进，采用 Cordis 风格 `Token[T]` + `Scope` LIFO 生命周期与 `extsdk v2`。 | 避免“全家桶单体耦合失控”与“自由脚本宿主击穿多租户安全边界”两类极端，让同一静态 Go 二进制可通过 `Profile` + `Bundle` + `Patch` 自由伸缩。 | [PLUGIN_ARCHITECTURE.md](PLUGIN_ARCHITECTURE.md) |
+| **2** | 2026-12 | `Accepted` | **标准 PostgreSQL 17 优先，`pgvector` 降级为可选插件**：纯微核与 `minimal` Profile 零 `pgvector` 硬依赖；`document_chunks` 全部 SQL 收敛至可选第一方插件 `ext-rag-pgvector`，在纯 PG17 下优雅降级为原生 Tool + 全文检索。 | 降低自托管与企业既有 PG17 集群接入成本，消除跨业务模块直写 `document_chunks` 带来的耦合蔓延。 | [PLUGIN_ARCHITECTURE.md](PLUGIN_ARCHITECTURE.md) |
+| **3** | 2026-12 | `Accepted` | **四态同源交付与双 UID 安全基线**：核心控制面始终为纯 Go 静态二进制（`CGO_ENABLED=0`）+ 前端静态产物 + PG17，同源覆盖 Docker Compose / 应用商店、`systemd` + Pigsty、Kubernetes Helm、OEM 一体机；桌面端严禁内嵌数据库；容器保持非 root 双 UID（`10001`/`10002`）、`cap_drop: [ALL]`、零 `docker.sock`。 | 保证个人、团队与政企私有机房零分叉交付，守住企业级最小权限与防 RCE 安全底线。 | [AGENTS.md](../AGENTS.md) |
+| **4** | 2026-12 | `Accepted` | **解耦更新控制面与执行面 + 双轨零信任签名**：通过静态边缘 `manifest.json` + 双层 Ed25519 离线验签（含 `seq` 防回滚与 `expires_at` 防冻结）+ Cosign/SLSA 发布；严禁 `fdbased` 进程在容器或 `ProtectSystem=strict` 内自我覆写二进制，按 5 种部署形态分流原子升级与回滚。 | 彻底规避非 root 容器自覆盖失败、GitHub API 限流断连、以及多表 PG17 盲目回滚写坏数据库的风险。 | [UPDATE_AND_RELEASE_ARCHITECTURE.md](UPDATE_AND_RELEASE_ARCHITECTURE.md) |
+| **5** | 2026-12 | `Accepted` | **前端与 HCI 宪法 v2.0（L0/L1/L2 渐进式披露 + 全栈人话边界）**：L0 默认面向普通用户零技术黑话（表单 ≤ 4 项、隐藏 `slug`/端口/原始枚举），全部高级工程参数与诊断能力 100% 保留于 L2 默认折叠区，全栈错误经 `human-error` 边界转译并由单测棘轮守卫。 | 在不阉割任何专业能力的前提下，消除普通用户首屏认知过载与原始报错泄漏。 | [FRONTEND_DESIGN_PRINCIPLES.md](FRONTEND_DESIGN_PRINCIPLES.md) |
+| **6** | 2026-12 | `Accepted` | **中立基座 + 默认开箱即用最佳实践（Batteries-Included）**：核心代码坚持协议中立、高内聚低耦合；同时在官方部署编排与默认 `FDBASE_PROFILE=enterprise` 中提供开箱即用的最佳实践组合，用户零配置即可运行，亦可通过配置/Patch 无痛替换任意组件。 | 避免把拼装基础设施的负担转嫁给 90% 的自托管用户，同时确保企业级客户零厂商锁定。 | [COLLABORATION.md](COLLABORATION.md) |
+| **7** | 2026-12-23 | `Accepted` | **建立仓库级决策留痕（`DECISIONS.md` + `docs/adr/`）与 Issue/PR AI 协作规范**：所有架构拍板追加记录至此账本并按需附 ADR；团队与多路 AI 协作统一通过 GitHub Issue / PR 结构化流转，实行「写代码的 AI 不审自己」独立交叉审查与防 Prompt Injection 安全护栏。 | 让每次架构演进对人类与后续 AI 会话永久可追溯，把多 Agent 协作收敛到可审计、可验证的仓库状态机中。 | [COLLABORATION.md](COLLABORATION.md) |
+| **8** | 2026-12-23 | `Proposed` | **引入中立 `BlobStore` 抽象（`s3` / `local`），并以 RustFS 作为官方默认开箱即用对象存储最佳实践**：PG17 保持目录树与元数据真源；文件内容、全量历史版本、音视频大文件与备份归档经 `drivers.BlobStore` 落入内容寻址对象存储；Docker Compose / 应用商店 / Helm 默认提供零配置 RustFS（Apache-2.0），支持一键切换 AWS S3 / R2 / OSS / COS 或回退 `local` 裸机盘。 | 补齐存储层与数据库/插件层的架构一致性：解决多副本 HA 强依赖 NFS/RWX、大文件合并写放大、历史版本 10 MiB 拷贝上限与 `adapter_s3` 内存缓冲隐患，同时通过本地 CAS 热缓存与按需水合保住 Agent POSIX 工具体验。 | [ADR-0001](adr/ADR-0001-blobstore-and-rustfs-default.md) |
