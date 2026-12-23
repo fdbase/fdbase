@@ -343,8 +343,9 @@ export const ArtifactCodeBlock = memo(function ArtifactCodeBlock({
   const [mermaidState, setMermaidState] = useState<{
     key: string;
     svg: string | null;
-    error: string | null;
-  }>({ key: "", svg: null, error: null });
+    failed: boolean;
+    errorDetail: string | null;
+  }>({ key: "", svg: null, failed: false, errorDetail: null });
 
   const sanitizedMermaid = useMemo(
     () => (kind === "mermaid" ? sanitizeMermaidSource(code) : ""),
@@ -356,7 +357,11 @@ export const ArtifactCodeBlock = memo(function ArtifactCodeBlock({
       : "";
   const renderingMermaid = Boolean(mermaidKey && mermaidState.key !== mermaidKey);
   const mermaidSvgText = mermaidKey && mermaidState.key === mermaidKey ? mermaidState.svg : null;
-  const mermaidError = mermaidKey && mermaidState.key === mermaidKey ? mermaidState.error : null;
+  const mermaidFailed = Boolean(
+    mermaidKey && mermaidState.key === mermaidKey && mermaidState.failed,
+  );
+  const mermaidErrorDetail =
+    mermaidKey && mermaidState.key === mermaidKey ? mermaidState.errorDetail : null;
 
   useEffect(() => {
     if (!mermaidKey) return;
@@ -375,15 +380,23 @@ export const ArtifactCodeBlock = memo(function ArtifactCodeBlock({
         } as Parameters<typeof mermaid.initialize>[0]);
         const rendered = await mermaid.render(safeRenderId, key);
         if (!cancelled) {
-          setMermaidState({ key, svg: rendered.svg, error: null });
+          setMermaidState({ key, svg: rendered.svg, failed: false, errorDetail: null });
         }
       })
       .catch((err: unknown) => {
         if (!cancelled) {
+          const rawDetail =
+            typeof err === "object" &&
+            err !== null &&
+            "message" in err &&
+            typeof (err as { message?: unknown }).message === "string"
+              ? (err as { message: string }).message.trim()
+              : "";
           setMermaidState({
             key,
             svg: null,
-            error: err instanceof Error ? err.message : "Mermaid render failed",
+            failed: true,
+            errorDetail: rawDetail || null,
           });
         }
       });
@@ -530,10 +543,24 @@ export const ArtifactCodeBlock = memo(function ArtifactCodeBlock({
               {mermaidParsed.svgNode}
             </div>
           ) : (
-            <div className="space-y-2">
-              {mermaidError && (
-                <div className="text-[length:var(--tone-text-xs)] text-[var(--tone-danger-ink)]">
-                  {mermaidError}
+            <div className="space-y-2.5">
+              {mermaidFailed && (
+                <div className="space-y-1.5">
+                  <div className="text-[length:var(--tone-text-xs)] text-[var(--tone-danger-ink)]">
+                    {isZh
+                      ? "图表语法有误，暂时无法预览，可切换至源码查看。"
+                      : "Unable to preview this diagram due to a syntax issue. Switch to Source to inspect."}
+                  </div>
+                  {mermaidErrorDetail && (
+                    <details className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                      <summary className="cursor-pointer select-none hover:text-[var(--tone-ink)]">
+                        {isZh ? "查看技术详情" : "View technical details"}
+                      </summary>
+                      <pre className="tone-scrollbar mt-1.5 overflow-x-auto rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] p-2 font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
+                        <code>{mermaidErrorDetail}</code>
+                      </pre>
+                    </details>
+                  )}
                 </div>
               )}
               <pre className="tone-scrollbar overflow-x-auto rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] p-2.5 font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">

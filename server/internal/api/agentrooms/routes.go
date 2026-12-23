@@ -253,7 +253,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, in *CreateAgentProfileBodyInput) (*AgentProfileOutput, error) {
 		if h.AgentRooms == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "agent-rooms module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "agent-rooms module unavailable")
 		}
 		spaceID := strings.TrimSpace(in.Body.SpaceID)
 		if spaceID == "" && strings.TrimSpace(in.Body.SpaceSlug) != "" {
@@ -299,7 +299,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"AgentRooms"},
 	}, func(ctx context.Context, in *UpdateAgentProfileBodyInput) (*AgentProfileOutput, error) {
 		if h.AgentRooms == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "agent-rooms module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "agent-rooms module unavailable")
 		}
 		existing, err := h.AgentRooms.GetProfile(ctx, httpx.CurrentOrgID(ctx), in.ID)
 		if err != nil {
@@ -327,7 +327,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"AgentRooms"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*httpx.DeletedOutput, error) {
 		if h.AgentRooms == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "agent-rooms module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "agent-rooms module unavailable")
 		}
 		existing, err := h.AgentRooms.GetProfile(ctx, httpx.CurrentOrgID(ctx), in.ID)
 		if err != nil {
@@ -356,7 +356,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"AgentRooms"},
 	}, func(ctx context.Context, in *PromoteConversationKBInput) (*PromoteConversationKBOutput, error) {
 		if h.AgentRooms == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "agent-rooms module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "agent-rooms module unavailable")
 		}
 		if h.Conversations != nil {
 			conv, err := h.Conversations.GetConversation(ctx, in.ID)
@@ -382,7 +382,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			}
 		}
 		if len(seqs) == 0 {
-			return nil, huma.Error400BadRequest("seq or seqs is required")
+			return nil, httpx.NewCodedError(http.StatusBadRequest, "INVALID_INPUT", "seq or seqs is required")
 		}
 		promoted := make([]modagentrooms.PromoteResult, 0, len(seqs))
 		for _, seq := range seqs {
@@ -406,7 +406,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"AgentRooms"},
 	}, func(ctx context.Context, in *RoomTurnBodyInput) (*RoomTurnOutput, error) {
 		if h.AgentRooms == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "agent-rooms module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "agent-rooms module unavailable")
 		}
 		if h.Conversations != nil {
 			conv, err := h.Conversations.GetConversation(ctx, in.ID)
@@ -499,7 +499,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"AgentRooms"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*RoomStopOutput, error) {
 		if h.AgentRooms == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "agent-rooms module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "agent-rooms module unavailable")
 		}
 		if h.Conversations != nil {
 			conv, err := h.Conversations.GetConversation(ctx, in.ID)
@@ -523,7 +523,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, in *ImportConversationHistoryBodyInput) (*ImportConversationHistoryOutput, error) {
 		if h.AgentRooms == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "agent-rooms module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "agent-rooms module unavailable")
 		}
 		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
 		if err != nil {

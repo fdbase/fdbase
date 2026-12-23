@@ -126,7 +126,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			authenticated = true
 		}
 		if !authenticated && !h.isSystemUninitialized(ctx) {
-			return nil, huma.Error401Unauthorized("authentication required")
+			return nil, httpx.NewCodedError(http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "authentication required")
 		}
 
 		spaceID := ""
@@ -227,7 +227,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, in *EnrollComputeNodeBodyInput) (*EnrollComputeNodeOutput, error) {
 		if h.DevStudio == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "dev-studio module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
 		}
 
 		orgID := httpx.CurrentOrgID(ctx)
@@ -236,7 +236,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		if h.Auth != nil {
 			p, ok := auth.PrincipalFromContext(ctx)
 			if !ok {
-				return nil, huma.Error401Unauthorized("authentication required")
+				return nil, httpx.NewCodedError(http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "authentication required")
 			}
 			orgID = p.Org.ID
 			actorUserID = p.User.ID
@@ -272,7 +272,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Fabric"},
 	}, func(ctx context.Context, in *SpaceSlugPathInput) (*httpx.DeletedOutput, error) {
 		if h.DevStudio == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "dev-studio module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
 		}
 		orgID := httpx.CurrentOrgID(ctx)
 		actorUserID := httpx.CurrentUserID(ctx)

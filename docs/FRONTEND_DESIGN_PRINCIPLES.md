@@ -93,9 +93,9 @@
 1. **零布局偏移（Zero Layout Shift）**：分段控件/Tab 切换用隐藏粗体占位（sizer）锁宽；表单模式切换锁定容器与底栏高度（`0px` 偏移）。
 2. **零主题闪烁（Zero-FOUC）**：`web/` 与 `desktop/` 所有壳层（含 `chrome.html`、`quick-capture.html`）必须在首帧前同步执行 `theme-init.js` 确定 `data-theme` 与 `.dark`，消除暗色冷启动闪白/闪灰。
 3. **技术栈与规模硬红线**：
-   - `web/`：严禁引入 `@radix-ui`（统一使用 `@base-ui/react`），严禁 `transition-all`，生产主 JS 包（`dist/assets/index-*.js`）gzip 体积必须 **≤ 200 KB**（当前基线 ~94 KB）。
+   - `web/`：严禁引入 `@radix-ui`（统一使用 `@base-ui/react`），严禁 `transition-all`，生产主 JS 包（`dist/assets/index-*.js`）gzip 体积必须 **≤ 200 KB**（当前实测基线 **~56 KB gzip**，i18n `zh-CN`/`en` 保持独立懒加载 chunk）。
    - `desktop/`：**`desktop/src/*.ts`（不含测试）严格 `< 3,000 LOC`**，严禁在桌面端引入重型前端框架或内嵌数据库。
-   - **Desktop 原生 ESM 拆分前提（防白屏红线）**：`desktop/src/main.ts` 注册 `fdb-app://` 协议当前设置了 `corsEnabled: false`。Chromium 加载 `<script type="module">` 强制执行 CORS 校验，**在未将 `fdb-app://shell` 评估升级为严格同源 `corsEnabled: true`、更新 `security.test.ts` 并完成真实 Electron 启动冒烟前，严禁将 `launcher.js` 裸切为 `<script type="module">`**。
+   - **Desktop 原生 ESM 安全边界**：`desktop/src/main.ts` 已为 `fdb-app://shell` 启用严格同源 `corsEnabled: true`（严禁输出 `Access-Control-Allow-Origin: *`，并由 `security.test.ts` 与 `hci-guardrails.test.ts` 锁死同源约束与 ESM 导入完整性），`desktop/src/launcher/` 已拆解为原生 ESM 模块（零前端打包器、零额外依赖）。
 
 ### 5.2 零运行开销的静态机审守卫（随 `pnpm test` 运行，生产包增量 = 0 B）
 所有原则必须由自动化单测固化，使用**严格词边界 + 命名空间白名单（`*.l2.*` / `*.advanced.*` / `*.dev.*`）+ 棘轮基线（只降不升）**防止误报与回退：
@@ -103,18 +103,21 @@
 - **Web 静态门禁**（`pnpm --dir web test`）：
   - `web/src/__tests__/tone-ui-compliance.test.ts`：零 `@radix-ui`、零 `transition-all`、零 `< 12px` 字号、零外链字体、Tone v1.1+ Token 合规；
   - `web/src/__tests__/i18n-parity.test.ts`：中英词典 100% 键对齐、插值变量对齐、零未解析 `t()`；
-  - `web/src/__tests__/hci-guardrails.test.ts`：拦截 UI 出口（`toneToast.*`/`setError`/`<ToneAlert`）直透 `err.message`（不误伤 `console.error` 与 L2 `diagnostic`）、校验 S0/S1 i18n 命名空间禁词（豁免 `*.l2.*`/`*.advanced.*`）、锁定多段机器点号串烧与内联双语棘轮基线（保留合法单点如 `SourceBboxViewer.tsx` 作为负样本防误杀）。
+  - `web/src/__tests__/hci-guardrails.test.ts`：锁死全仓 UI 出口（`toneToast.*`/`setError`/`<ToneAlert`）`err.message` 直透棘轮 = **`0`**（不误伤 `console.error` 与 L2 `diagnostic`）、覆盖 `human-error.ts`（含 Huma 422 与 Go `MapErrCode`）及 `human-format.ts` 懒加载保护、校验 S0/S1 i18n 命名空间禁词（豁免 `*.l2.*`/`*.advanced.*`）、以及非 L2/非 DevStudio 视图多段机器点号串烧静态守卫（保留 `SourceBboxViewer.tsx` 合法单点作为负样本防误杀）。
 - **Desktop 静态门禁**（`(cd desktop && pnpm run typecheck && pnpm test)`）：
   - `desktop/src/__tests__/hci-guardrails.test.ts`：拦截 `launcher/*.{html,css,js}` 硬编码 `#hex`、`border-left: 3px`、系统字体回退、静息 `infinite` 动画、`tray.ts` 裸 URL 与英文状态枚举、`chrome.js` 常驻健康绿点胶囊、报错直透与禁词回退；
   - 配合 `tone.mjs audit desktop/src/launcher` 维持 **`MUST: 0, SHOULD: 0`**。
 
 ---
 
-## 6. 演进路线图（Wave 1 → Wave 2 → Wave 3）
+## 6. 演进路线图与终态闭环（Wave 1 → Wave 2 → Wave 3 · 全部已完成）
 
-- **Wave 1（立即止血 · 已启动）**：建立宪法 v2.0 与 `hci-guardrails` 棘轮门禁；Web 上线 `human-error.ts`（含 Huma 422 校验翻译）与 `l2-disclosure.tsx`，清理入口/高频视图与业务设置 P0 首屏黑话及报错穿透；Desktop `chrome`/`quick-capture` 统一接入 Tone Tokens + `theme-init.js`，清理托盘/首屏/配对/离线页 P0 违例与 `.switch` 损坏开关；`site/` 修正过期包体口径并柔化首屏表达。
-- **Wave 2（架构收口）**：Go `httpx/errors.go` 补齐 `MapErrCode`（RFC 9457 兼容）并收敛高频直抛 `huma.NewError`；Web 清零剩余 `err.message` 直透，上线 `human-format.ts`，完成设置中心双层导航与 `DevStudioView` 拆分；Desktop 在完成 `fdb-app://shell` 同源 `corsEnabled` 安全验证后将 `launcher.js` 原生 ESM 拆解瘦身，并将主进程 IPC 切至结构化 `errorCode`（严守 `desktop/src/*.ts < 3,000 LOC`）。
-- **Wave 3（零回退锁定）**：将全部棘轮基线归零（UI 报错直透 = 0、S0/S1 禁词 = 0、Desktop `#hex` = 0、新增内联双语 = 0），形成全栈自守卫闭环。
+- **Wave 1（立即止血 · 已完成）**：建立宪法 v2.0 与 `hci-guardrails` 静态门禁；Web 上线 `human-error.ts`（含 Huma 422 校验翻译）与 `l2-disclosure.tsx`，清理入口/高频视图与业务设置 P0 首屏黑话及报错穿透；Desktop `chrome`/`quick-capture` 统一接入 Tone Tokens + `theme-init.js`，清理托盘/首屏/配对/离线页 P0 违例与 `.switch` 损坏开关；`site/` 修正过期包体口径并柔化首屏表达。
+- **Wave 2（架构收口 · 已完成）**：Go `httpx/errors.go` 落地 `MapErrCode` 与 RFC 9457 兼容 `ProblemError`，Web `http.ts` 结构化透传 Huma 422 `validationErrors`；Web 拆解 `DevStudioView` 双视野（扩展与插件 vs 开发者工具箱）、重构 `SettingsView` 导航分组与健康静默顶栏，并将全仓 `err.message` 直透从 272 压降至 6；Desktop 在验证 `fdb-app://shell` 严格同源 `corsEnabled: true` 后完成 `launcher.js` 原生 ESM 模块化拆解，严守 `desktop/src/*.ts < 3,000 LOC`。
+- **Wave 3（零回退终态锁定 · 已完成）**：
+  - Web 上线纯函数语义格式化器 `web/src/lib/human-format.ts`（Cron / 状态枚举 / 实体类型 / 审计动作 / 关联关系，零双语硬编码、严格保护懒加载），全仓 UI `err.message` 直透彻底清零并将 `hci-guardrails.test.ts` 棘轮锁死为 **`0`**，同时上线多段机器点号串烧静态守卫；
+  - Go `server/internal/api/**` 高频英文直抛 `huma.NewError` 经由 `httpx.NewCodedError` / `httpx.MapErr` 收敛为稳定机器码；
+  - Desktop 主进程 IPC 全量切至结构化 `errorCode`（严守 `desktop/src/*.ts < 3,000 LOC`），渲染层按 `errorCode` 精准查表，全栈形成零黑话、零报错直透、零回退的闭环工程体系。
 
 ---
 

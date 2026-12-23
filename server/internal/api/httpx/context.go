@@ -195,10 +195,10 @@ func RequireAdminOrOwner(ctx context.Context, authSvc *auth.Service) (auth.Princ
 	}
 	p, ok := auth.PrincipalFromContext(ctx)
 	if !ok {
-		return auth.Principal{}, huma.Error401Unauthorized("authentication required")
+		return auth.Principal{}, NewCodedError(http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "authentication required")
 	}
 	if p.User.Role != auth.RoleOwner && p.User.Role != auth.RoleAdmin {
-		return auth.Principal{}, huma.Error403Forbidden("owner or admin role required")
+		return auth.Principal{}, NewCodedError(http.StatusForbidden, "FORBIDDEN", "owner or admin role required")
 	}
 	return p, nil
 }
@@ -213,10 +213,10 @@ func RequireSessionCookie(ctx context.Context, authSvc *auth.Service) (auth.Prin
 	}
 	p, ok := auth.PrincipalFromContext(ctx)
 	if !ok {
-		return auth.Principal{}, huma.Error401Unauthorized("authentication required")
+		return auth.Principal{}, NewCodedError(http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "authentication required")
 	}
 	if p.AuthMethod != auth.AuthMethodCookie {
-		return auth.Principal{}, huma.Error403Forbidden("interactive session cookie required for this endpoint")
+		return auth.Principal{}, NewCodedError(http.StatusForbidden, "FORBIDDEN", "interactive session cookie required for this endpoint")
 	}
 	return p, nil
 }
@@ -227,14 +227,14 @@ func CheckSpacePermission(ctx context.Context, authSvc *auth.Service, spaceID, r
 	}
 	p, ok := auth.PrincipalFromContext(ctx)
 	if !ok {
-		return huma.Error401Unauthorized("authentication required")
+		return NewCodedError(http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "authentication required")
 	}
 	allowed, err := authSvc.CanAccessSpace(ctx, p.User, spaceID, requiredPerm)
 	if err != nil {
 		return MapErr(err)
 	}
 	if !allowed {
-		return huma.Error403Forbidden("insufficient space permission")
+		return NewCodedError(http.StatusForbidden, "FORBIDDEN", "insufficient space permission")
 	}
 	return nil
 }
@@ -264,7 +264,7 @@ func ListAccessibleSpaces(ctx context.Context, authSvc *auth.Service, store stor
 	}
 	p, ok := auth.PrincipalFromContext(ctx)
 	if !ok {
-		return nil, huma.Error401Unauthorized("authentication required")
+		return nil, NewCodedError(http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "authentication required")
 	}
 	if p.User.Status != auth.StatusActive {
 		return []storage.Space{}, nil
@@ -308,10 +308,10 @@ func RequireMemberOrWriteAccess(ctx context.Context, authSvc *auth.Service, stor
 	}
 	p, ok := auth.PrincipalFromContext(ctx)
 	if !ok {
-		return auth.Principal{}, huma.Error401Unauthorized("authentication required")
+		return auth.Principal{}, NewCodedError(http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "authentication required")
 	}
 	if p.User.Status != auth.StatusActive {
-		return auth.Principal{}, huma.Error403Forbidden("inactive user account")
+		return auth.Principal{}, NewCodedError(http.StatusForbidden, "AUTH_USER_DISABLED", "inactive user account")
 	}
 	switch p.User.Role {
 	case auth.RoleOwner, auth.RoleAdmin, auth.RoleFDE:
@@ -326,9 +326,9 @@ func RequireMemberOrWriteAccess(ctx context.Context, authSvc *auth.Service, stor
 				return p, nil
 			}
 		}
-		return auth.Principal{}, huma.Error403Forbidden("shared space write permission or admin/fde role required")
+		return auth.Principal{}, NewCodedError(http.StatusForbidden, "FORBIDDEN", "shared space write permission or admin/fde role required")
 	default:
-		return auth.Principal{}, huma.Error403Forbidden("insufficient role permission")
+		return auth.Principal{}, NewCodedError(http.StatusForbidden, "FORBIDDEN", "insufficient role permission")
 	}
 }
 
@@ -338,7 +338,7 @@ func ResolveCallerSpacePerm(ctx context.Context, authSvc *auth.Service, spaceID 
 	}
 	p, ok := auth.PrincipalFromContext(ctx)
 	if !ok {
-		return "", "", "", huma.Error401Unauthorized("authentication required")
+		return "", "", "", NewCodedError(http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "authentication required")
 	}
 	userID = p.User.ID
 	userRole = p.User.Role
@@ -347,7 +347,7 @@ func ResolveCallerSpacePerm(ctx context.Context, authSvc *auth.Service, spaceID 
 		return "", "", "", MapErr(pErr)
 	}
 	if perm == "" || perm == auth.PermNone {
-		return userID, userRole, "", huma.Error403Forbidden("insufficient space permission")
+		return userID, userRole, "", NewCodedError(http.StatusForbidden, "FORBIDDEN", "insufficient space permission")
 	}
 	return userID, userRole, perm, nil
 }

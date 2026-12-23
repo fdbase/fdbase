@@ -255,7 +255,7 @@ func (h *Handler) registerLifecycleRoutes(api huma.API) {
 		}
 		p, ok := coreauth.PrincipalFromContext(ctx)
 		if !ok {
-			return nil, huma.Error401Unauthorized("authentication required")
+			return nil, httpx.NewCodedError(http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "authentication required")
 		}
 		u, err := h.Auth.UpdateUserProfile(ctx, p.User.ID, coreauth.UpdateProfileInput{
 			DisplayName: in.Body.DisplayName,
@@ -278,7 +278,7 @@ func (h *Handler) registerLifecycleRoutes(api huma.API) {
 		Tags:        []string{"Auth"},
 	}, func(ctx context.Context, in *ChangePasswordBodyInput) (*ChangePasswordOutput, error) {
 		if h.Auth == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "auth service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "auth service requires PostgreSQL backend")
 		}
 		p, err := httpx.RequireSessionCookie(ctx, h.Auth)
 		if err != nil {
@@ -318,7 +318,7 @@ func (h *Handler) registerLifecycleRoutes(api huma.API) {
 		Tags:        []string{"Users"},
 	}, func(ctx context.Context, in *AdminResetPasswordBodyInput) (*AdminResetPasswordOutput, error) {
 		if h.Auth == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "auth service unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "auth service unavailable")
 		}
 		if _, err := httpx.RequireSessionCookie(ctx, h.Auth); err != nil {
 			return nil, err
@@ -368,7 +368,7 @@ func (h *Handler) registerLifecycleRoutes(api huma.API) {
 		Tags:        []string{"Users"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*EnableUserOutput, error) {
 		if h.Auth == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "auth service unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "auth service unavailable")
 		}
 		if _, err := httpx.RequireSessionCookie(ctx, h.Auth); err != nil {
 			return nil, err
@@ -407,7 +407,7 @@ func (h *Handler) registerLifecycleRoutes(api huma.API) {
 		Tags:        []string{"Users"},
 	}, func(ctx context.Context, in *UpdateUserRoleBodyInput) (*UpdateUserRoleOutput, error) {
 		if h.Auth == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "auth service unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "auth service unavailable")
 		}
 		if _, err := httpx.RequireSessionCookie(ctx, h.Auth); err != nil {
 			return nil, err
@@ -447,7 +447,7 @@ func (h *Handler) registerLifecycleRoutes(api huma.API) {
 		Tags:        []string{"Users"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*ListOrgSessionsOutput, error) {
 		if h.Auth == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "auth service unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "auth service unavailable")
 		}
 		if _, err := httpx.RequireSessionCookie(ctx, h.Auth); err != nil {
 			return nil, err
@@ -473,7 +473,7 @@ func (h *Handler) registerLifecycleRoutes(api huma.API) {
 		Tags:        []string{"Ops"},
 	}, func(ctx context.Context, in *ListOrgSessionsInput) (*ListOrgSessionsOutput, error) {
 		if h.Auth == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "auth service unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "auth service unavailable")
 		}
 		if _, err := httpx.RequireSessionCookie(ctx, h.Auth); err != nil {
 			return nil, err
@@ -499,7 +499,7 @@ func (h *Handler) registerLifecycleRoutes(api huma.API) {
 		Tags:        []string{"Users"},
 	}, func(ctx context.Context, in *RevokeAllUserSessionsBodyInput) (*RevokeAllUserSessionsOutput, error) {
 		if h.Auth == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "auth service unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "auth service unavailable")
 		}
 		if _, err := httpx.RequireSessionCookie(ctx, h.Auth); err != nil {
 			return nil, err
@@ -544,7 +544,7 @@ func (h *Handler) registerLifecycleRoutes(api huma.API) {
 		Tags:        []string{"Auth"},
 	}, func(ctx context.Context, _ *struct{}) (*ListAuthSessionsOutput, error) {
 		if h.Auth == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "auth service unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "auth service unavailable")
 		}
 		p, err := httpx.RequireSessionCookie(ctx, h.Auth)
 		if err != nil {
@@ -570,7 +570,7 @@ func (h *Handler) registerLifecycleRoutes(api huma.API) {
 		Tags:        []string{"Auth"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*httpx.DeletedOutput, error) {
 		if h.Auth == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "auth service unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "auth service unavailable")
 		}
 		p, err := httpx.RequireSessionCookie(ctx, h.Auth)
 		if err != nil {
@@ -596,7 +596,7 @@ func (h *Handler) registerLifecycleRoutes(api huma.API) {
 		Tags:        []string{"Auth"},
 	}, func(ctx context.Context, _ *struct{}) (*RevokeOtherSessionsOutput, error) {
 		if h.Auth == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "auth service unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "auth service unavailable")
 		}
 		p, err := httpx.RequireSessionCookie(ctx, h.Auth)
 		if err != nil {
@@ -623,14 +623,14 @@ func (h *Handler) registerLifecycleRoutes(api huma.API) {
 		Tags:        []string{"Auth"},
 	}, func(ctx context.Context, _ *struct{}) (*httpx.DeletedOutput, error) {
 		if h.Auth == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "auth service unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "auth service unavailable")
 		}
 		p, ok := coreauth.PrincipalFromContext(ctx)
 		if !ok {
-			return nil, huma.Error401Unauthorized("authentication required")
+			return nil, httpx.NewCodedError(http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "authentication required")
 		}
 		if p.AuthMethod != coreauth.AuthMethodBearer || strings.TrimSpace(p.TokenID) == "" {
-			return nil, huma.Error403Forbidden("Bearer API token authentication required")
+			return nil, httpx.NewCodedError(http.StatusForbidden, "FORBIDDEN", "Bearer API token authentication required")
 		}
 		if err := h.Auth.RevokeAPIToken(ctx, p.User, p.TokenID); err != nil {
 			return nil, httpx.MapErr(err)
@@ -648,7 +648,7 @@ func (h *Handler) registerLifecycleRoutes(api huma.API) {
 		Tags:        []string{"Auth"},
 	}, func(ctx context.Context, in *DesktopExchangeInput) (*DesktopExchangeOutput, error) {
 		if h.OIDC == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "oidc service unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "oidc service unavailable")
 		}
 		meta := httpx.MetaFromContext(ctx)
 		res, err := h.OIDC.ExchangeDesktopCode(ctx, in.Body.Code, in.Body.CodeVerifier, meta.ClientIP, meta.UserAgent)
@@ -684,11 +684,11 @@ func (h *Handler) registerLifecycleRoutes(api huma.API) {
 		DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, _ *struct{}) (*WebSessionTicketOutput, error) {
 		if h.Auth == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "auth service unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "auth service unavailable")
 		}
 		p, ok := coreauth.PrincipalFromContext(ctx)
 		if !ok {
-			return nil, huma.Error401Unauthorized("authentication required")
+			return nil, httpx.NewCodedError(http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "authentication required")
 		}
 		meta := httpx.MetaFromContext(ctx)
 		ticket, err := h.Auth.CreateWebSessionTicket(ctx, p.User, meta.Origin)
@@ -706,11 +706,11 @@ func (h *Handler) registerLifecycleRoutes(api huma.API) {
 		Tags:        []string{"Auth"},
 	}, func(ctx context.Context, in *WebSessionTicketExchangeInput) (*WebSessionTicketExchangeOutput, error) {
 		if h.Auth == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "auth service unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "auth service unavailable")
 		}
 		meta := httpx.MetaFromContext(ctx)
 		if allowed, _ := pairLimiter.AllowIP(meta.ClientIP); !allowed {
-			return nil, huma.NewError(http.StatusTooManyRequests, "too many web ticket exchange attempts")
+			return nil, httpx.NewCodedError(http.StatusTooManyRequests, "RATE_LIMITED", "too many web ticket exchange attempts")
 		}
 		res, err := h.Auth.ExchangeWebSessionTicket(ctx, in.Body.Ticket, meta.ClientIP, meta.UserAgent)
 		if err != nil {
@@ -735,7 +735,7 @@ func (h *Handler) registerLifecycleRoutes(api huma.API) {
 		DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, _ *struct{}) (*CreatePairCodeOutput, error) {
 		if h.Auth == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "auth service unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "auth service unavailable")
 		}
 		p, err := httpx.RequireSessionCookie(ctx, h.Auth)
 		if err != nil {
@@ -765,11 +765,11 @@ func (h *Handler) registerLifecycleRoutes(api huma.API) {
 		Tags:        []string{"Auth"},
 	}, func(ctx context.Context, in *PairCodePreviewInput) (*PairCodePreviewOutput, error) {
 		if h.Auth == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "auth service unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "auth service unavailable")
 		}
 		meta := httpx.MetaFromContext(ctx)
 		if allowed, _ := pairLimiter.AllowIP(meta.ClientIP); !allowed {
-			return nil, huma.NewError(http.StatusTooManyRequests, "too many pair code preview attempts")
+			return nil, httpx.NewCodedError(http.StatusTooManyRequests, "RATE_LIMITED", "too many pair code preview attempts")
 		}
 		preview, err := h.Auth.PreviewPairCode(ctx, in.Body.Code)
 		if err != nil {
@@ -786,11 +786,11 @@ func (h *Handler) registerLifecycleRoutes(api huma.API) {
 		Tags:        []string{"Auth"},
 	}, func(ctx context.Context, in *PairCodeRedeemInput) (*PairCodeRedeemOutput, error) {
 		if h.Auth == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "auth service unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "auth service unavailable")
 		}
 		meta := httpx.MetaFromContext(ctx)
 		if allowed, _ := pairLimiter.AllowIP(meta.ClientIP); !allowed {
-			return nil, huma.NewError(http.StatusTooManyRequests, "too many pair code redeem attempts")
+			return nil, httpx.NewCodedError(http.StatusTooManyRequests, "RATE_LIMITED", "too many pair code redeem attempts")
 		}
 		res, err := h.Auth.RedeemPairCode(ctx, in.Body.Code, meta.ClientIP, meta.UserAgent)
 		if err != nil {

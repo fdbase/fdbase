@@ -204,10 +204,10 @@ func normalizeMeetingFormat(raw string) string {
 
 func (h *Handler) checkMeetingAccess(ctx context.Context, m *modmeetings.Meeting, perm string) error {
 	if m == nil {
-		return huma.Error404NotFound("meeting not found")
+		return httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "meeting not found")
 	}
 	if h.Auth != nil && m.OrgID != "" && m.OrgID != httpx.CurrentOrgID(ctx) {
-		return huma.Error404NotFound("meeting not found")
+		return httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "meeting not found")
 	}
 	return httpx.CheckSpacePermission(ctx, h.Auth, m.SpaceID, perm)
 }
@@ -259,7 +259,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, in *CreateMeetingBodyInput) (*MeetingOutput, error) {
 		if h.Meetings == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "meetings module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "meetings module unavailable")
 		}
 		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
 		if err != nil {
@@ -383,7 +383,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Meetings"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*MeetingOutput, error) {
 		if h.Meetings == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "meetings module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "meetings module unavailable")
 		}
 		m, err := h.Meetings.GetMeeting(ctx, in.ID)
 		if err != nil {
@@ -403,7 +403,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Meetings"},
 	}, func(ctx context.Context, in *UpdateMeetingNotesBodyInput) (*MeetingOutput, error) {
 		if h.Meetings == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "meetings module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "meetings module unavailable")
 		}
 		existing, err := h.Meetings.GetMeeting(ctx, in.ID)
 		if err != nil {
@@ -427,7 +427,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Meetings"},
 	}, func(ctx context.Context, in *EnhanceMeetingBodyInput) (*MeetingOutput, error) {
 		if h.Meetings == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "meetings module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "meetings module unavailable")
 		}
 		existing, err := h.Meetings.GetMeeting(ctx, in.ID)
 		if err != nil {
@@ -488,7 +488,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, in *CreateMeetingRuleBodyInput) (*MeetingRuleOutput, error) {
 		if h.Meetings == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "meetings module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "meetings module unavailable")
 		}
 		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
 		if err != nil {
@@ -521,10 +521,10 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Meetings"},
 	}, func(ctx context.Context, in *RunMeetingRecipeInput) (*RunMeetingRecipeOutput, error) {
 		if h.Meetings == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "meetings module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "meetings module unavailable")
 		}
 		if len(in.Body.MeetingIDs) == 0 {
-			return nil, huma.Error400BadRequest("meeting_ids must not be empty")
+			return nil, httpx.NewCodedError(http.StatusBadRequest, "INVALID_INPUT", "meeting_ids must not be empty")
 		}
 		for _, mid := range in.Body.MeetingIDs {
 			m, err := h.Meetings.GetMeeting(ctx, mid)
@@ -532,7 +532,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 				return nil, httpx.MapErr(err)
 			}
 			if h.Auth != nil && m.OrgID != "" && m.OrgID != httpx.CurrentOrgID(ctx) {
-				return nil, huma.Error404NotFound("meeting not found")
+				return nil, httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "meeting not found")
 			}
 			if err := httpx.CheckSpacePermission(ctx, h.Auth, m.SpaceID, auth.PermRead); err != nil {
 				return nil, err
@@ -553,14 +553,14 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Meetings"},
 	}, func(ctx context.Context, in *UpdateMeetingActionItemInput) (*MeetingOutput, error) {
 		if h.Meetings == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "meetings module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "meetings module unavailable")
 		}
 		existing, err := h.Meetings.GetMeeting(ctx, in.ID)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
 		if h.Auth != nil && existing.OrgID != "" && existing.OrgID != httpx.CurrentOrgID(ctx) {
-			return nil, huma.Error404NotFound("meeting not found")
+			return nil, httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "meeting not found")
 		}
 		if err := httpx.CheckSpacePermission(ctx, h.Auth, existing.SpaceID, auth.PermWrite); err != nil {
 			return nil, err

@@ -236,6 +236,27 @@ type ProblemError struct {
 	Code string `json:"code,omitempty"`
 }
 
+// NewCodedError creates an RFC 9457 ProblemError carrying an explicit HTTP status,
+// stable machine-readable code (falling back to mapStatusToErrCode when empty),
+// and diagnostic detail while preserving 100% Huma StatusError/ContentTypeFilter compatibility.
+func NewCodedError(status int, code string, detail string) error {
+	if status <= 0 {
+		status = http.StatusInternalServerError
+	}
+	trimmedCode := strings.TrimSpace(code)
+	if trimmedCode == "" {
+		trimmedCode = mapStatusToErrCode(status)
+	}
+	return &ProblemError{
+		ErrorModel: huma.ErrorModel{
+			Title:  http.StatusText(status),
+			Status: status,
+			Detail: detail,
+		},
+		Code: trimmedCode,
+	}
+}
+
 // MapErrCode maps core, platform, and gateway errors to stable machine-readable error codes.
 func MapErrCode(err error) string {
 	if err == nil {
@@ -457,6 +478,14 @@ func WriteHumaOrPlainErr(w http.ResponseWriter, err error) {
 	if errors.As(err, &se) {
 		status = se.GetStatus()
 	}
+	code := ""
+	var pe *ProblemError
+	if errors.As(err, &pe) && pe != nil {
+		code = strings.TrimSpace(pe.Code)
+	}
+	if code == "" && err != nil {
+		code = mapStatusToErrCode(status)
+	}
 	msg := ""
 	if err != nil {
 		msg = err.Error()
@@ -466,7 +495,11 @@ func WriteHumaOrPlainErr(w http.ResponseWriter, err error) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
+	payload := map[string]string{"error": msg}
+	if code != "" {
+		payload["code"] = code
+	}
+	_ = json.NewEncoder(w).Encode(payload)
 }
 
 func WriteJSONStatusError(w http.ResponseWriter, status int, msg string) {

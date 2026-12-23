@@ -591,7 +591,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, in *CreateAppBodyInput) (*AppOutput, error) {
 		if h.DevStudio == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "dev-studio module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
 		}
 		if _, err := httpx.RequireAdminOrOwner(ctx, h.Auth); err != nil {
 			return nil, err
@@ -635,7 +635,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"DevStudio"},
 	}, func(ctx context.Context, in *PublishAppBodyInput) (*AppOutput, error) {
 		if h.DevStudio == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "dev-studio module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
 		}
 		if _, err := httpx.RequireAdminOrOwner(ctx, h.Auth); err != nil {
 			return nil, err
@@ -669,7 +669,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"DevStudio"},
 	}, func(ctx context.Context, in *RollbackAppBodyInput) (*AppOutput, error) {
 		if h.DevStudio == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "dev-studio module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
 		}
 		if _, err := httpx.RequireAdminOrOwner(ctx, h.Auth); err != nil {
 			return nil, err
@@ -695,7 +695,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"DevStudio"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*httpx.DeletedOutput, error) {
 		if h.DevStudio == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "dev-studio module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
 		}
 		p, err := httpx.RequireAdminOrOwner(ctx, h.Auth)
 		if err != nil {
@@ -717,7 +717,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"DevStudio"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*ListAppReleasesOutput, error) {
 		if h.DevStudio == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "dev-studio module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
 		}
 		owned, err := h.requireOrgApp(ctx, in.ID)
 		if err != nil {
@@ -742,7 +742,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"DevStudio"},
 	}, func(ctx context.Context, in *ProbeL3AppBodyInput) (*ProbeL3AppOutput, error) {
 		if h.DevStudio == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "dev-studio module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
 		}
 		p, err := httpx.RequireAdminOrOwner(ctx, h.Auth)
 		if err != nil {
@@ -801,7 +801,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			content = in.Body.ContentMD
 		}
 		if strings.TrimSpace(content) == "" {
-			return nil, huma.Error400BadRequest("skill content is required")
+			return nil, httpx.NewCodedError(http.StatusBadRequest, "INVALID_INPUT", "skill content is required")
 		}
 		return &ScanSkillOutput{Body: manifest.ScanAndParseSkill(content)}, nil
 	})
@@ -815,7 +815,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, in *CreateSkillBodyInput) (*SkillOutput, error) {
 		if h.DevStudio == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "dev-studio module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
 		}
 		if _, err := httpx.RequireAdminOrOwner(ctx, h.Auth); err != nil {
 			return nil, err
@@ -849,7 +849,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"DevStudio"},
 	}, func(ctx context.Context, in *UpdateSkillBodyInput) (*SkillOutput, error) {
 		if h.DevStudio == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "dev-studio module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
 		}
 		p, err := httpx.RequireAdminOrOwner(ctx, h.Auth)
 		if err != nil {
@@ -870,7 +870,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"DevStudio"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*httpx.DeletedOutput, error) {
 		if h.DevStudio == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "dev-studio module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
 		}
 		p, err := httpx.RequireAdminOrOwner(ctx, h.Auth)
 		if err != nil {
@@ -915,7 +915,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, in *CreateMCPServerBodyInput) (*MCPServerOutput, error) {
 		if h.DevStudio == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "dev-studio module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
 		}
 		if _, err := httpx.RequireAdminOrOwner(ctx, h.Auth); err != nil {
 			return nil, err
@@ -949,7 +949,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"DevStudio"},
 	}, func(ctx context.Context, in *UpdateMCPServerBodyInput) (*MCPServerOutput, error) {
 		if h.DevStudio == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "dev-studio module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
 		}
 		p, err := httpx.RequireAdminOrOwner(ctx, h.Auth)
 		if err != nil {
@@ -970,7 +970,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"DevStudio"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*httpx.DeletedOutput, error) {
 		if h.DevStudio == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "dev-studio module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
 		}
 		p, err := httpx.RequireAdminOrOwner(ctx, h.Auth)
 		if err != nil {
@@ -992,7 +992,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"DevStudio"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*MCPProbeOutput, error) {
 		if h.DevStudio == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "dev-studio module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
 		}
 		p, err := httpx.RequireAdminOrOwner(ctx, h.Auth)
 		if err != nil {
@@ -1013,7 +1013,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"DevStudio"},
 	}, func(ctx context.Context, in *CallMCPToolBodyInput) (*CallMCPToolOutput, error) {
 		if h.DevStudio == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "dev-studio module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
 		}
 		p, err := httpx.RequireMemberOrWriteAccess(ctx, h.Auth, h.Store)
 		if err != nil {
@@ -1065,7 +1065,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, in *CreateERPConnectorBodyInput) (*ERPConnectorOutput, error) {
 		if h.DevStudio == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "dev-studio module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
 		}
 		if _, err := httpx.RequireAdminOrOwner(ctx, h.Auth); err != nil {
 			return nil, err
@@ -1095,7 +1095,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"DevStudio"},
 	}, func(ctx context.Context, in *QueryERPConnectorBodyInput) (*ERPQueryOutput, error) {
 		if h.DevStudio == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "dev-studio module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
 		}
 		p, err := httpx.RequireMemberOrWriteAccess(ctx, h.Auth, h.Store)
 		if err != nil {
@@ -1114,7 +1114,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			}
 		}
 		if matchedID == "" {
-			return nil, huma.Error404NotFound("erp connector not found")
+			return nil, httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "erp connector not found")
 		}
 		res, err := h.DevStudio.ExecuteReadOnlyQueryForOrg(ctx, p.Org.ID, matchedID, in.Body.SQL)
 		if err != nil {
@@ -1131,7 +1131,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"DevStudio"},
 	}, func(ctx context.Context, in *UpdateERPConnectorBodyInput) (*ERPConnectorOutput, error) {
 		if h.DevStudio == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "dev-studio module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
 		}
 		p, err := httpx.RequireAdminOrOwner(ctx, h.Auth)
 		if err != nil {
@@ -1152,7 +1152,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"DevStudio"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*httpx.DeletedOutput, error) {
 		if h.DevStudio == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "dev-studio module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
 		}
 		p, err := httpx.RequireAdminOrOwner(ctx, h.Auth)
 		if err != nil {
@@ -1174,7 +1174,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"DevStudio"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*TestERPConnectorOutput, error) {
 		if h.DevStudio == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "dev-studio module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
 		}
 		p, err := httpx.RequireAdminOrOwner(ctx, h.Auth)
 		if err != nil {
@@ -1195,7 +1195,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"DevStudio"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*ERPSchemaOutput, error) {
 		if h.DevStudio == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "dev-studio module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
 		}
 		p, err := httpx.RequireMemberOrWriteAccess(ctx, h.Auth, h.Store)
 		if err != nil {
@@ -1239,7 +1239,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, in *CreateWebhookEndpointBodyInput) (*CreatedWebhookEndpointOutput, error) {
 		if h.DevStudio == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "dev-studio module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
 		}
 		p, err := httpx.RequireAdminOrOwner(ctx, h.Auth)
 		if err != nil {
@@ -1268,7 +1268,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"DevStudio"},
 	}, func(ctx context.Context, in *UpdateWebhookEndpointBodyInput) (*WebhookEndpointOutput, error) {
 		if h.DevStudio == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "dev-studio module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
 		}
 		p, err := httpx.RequireAdminOrOwner(ctx, h.Auth)
 		if err != nil {
@@ -1289,7 +1289,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"DevStudio"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*httpx.DeletedOutput, error) {
 		if h.DevStudio == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "dev-studio module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
 		}
 		p, err := httpx.RequireAdminOrOwner(ctx, h.Auth)
 		if err != nil {
@@ -1311,7 +1311,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"DevStudio"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*CreatedWebhookEndpointOutput, error) {
 		if h.DevStudio == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "dev-studio module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
 		}
 		p, err := httpx.RequireAdminOrOwner(ctx, h.Auth)
 		if err != nil {
@@ -1332,7 +1332,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"DevStudio"},
 	}, func(ctx context.Context, in *TestWebhookEndpointBodyInput) (*WebhookDeliveryOutput, error) {
 		if h.DevStudio == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "dev-studio module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
 		}
 		p, err := httpx.RequireAdminOrOwner(ctx, h.Auth)
 		if err != nil {
@@ -1379,7 +1379,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"DevStudio"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*WebhookDeliveryOutput, error) {
 		if h.DevStudio == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "dev-studio module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
 		}
 		p, err := httpx.RequireAdminOrOwner(ctx, h.Auth)
 		if err != nil {
@@ -1400,7 +1400,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"DevStudio"},
 	}, func(ctx context.Context, in *InspectSQPKGBodyInput) (*InspectSQPKGOutput, error) {
 		if h.DevStudio == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "dev-studio module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
 		}
 		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
 		if err != nil {
@@ -1411,7 +1411,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		}
 		zipBytes, err := base64.StdEncoding.DecodeString(strings.TrimSpace(in.Body.ArchiveBase64))
 		if err != nil {
-			return nil, huma.Error400BadRequest("archive_base64 must be valid base64")
+			return nil, httpx.NewCodedError(http.StatusBadRequest, "INVALID_INPUT", "archive_base64 must be valid base64")
 		}
 		pkg, err := h.DevStudio.ValidateAndImportSQPKG(ctx, zipBytes)
 		if err != nil {
@@ -1501,7 +1501,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 
 	heartbeatHandler := func(ctx context.Context, in *HeartbeatComputeNodeBodyInput) (*ComputeNodeOutput, error) {
 		if h.DevStudio == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "dev-studio module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
 		}
 
 		orgID := httpx.CurrentOrgID(ctx)
@@ -1589,7 +1589,7 @@ func (h *Handler) registerDevStudioP2Routes(api huma.API) {
 		Tags:        []string{"DevStudio"},
 	}, func(ctx context.Context, in *BuildL2AppBodyInput) (*BuildL2AppOutput, error) {
 		if h.DevStudio == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "dev-studio module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
 		}
 		if _, err := httpx.RequireAdminOrOwner(ctx, h.Auth); err != nil {
 			return nil, err
@@ -1625,7 +1625,7 @@ func (h *Handler) registerDevStudioP2Routes(api huma.API) {
 		Tags:        []string{"DevStudio"},
 	}, func(ctx context.Context, in *DeployL3AppBodyInput) (*DeployL3AppOutput, error) {
 		if h.DevStudio == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "dev-studio module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
 		}
 		if _, err := httpx.RequireAdminOrOwner(ctx, h.Auth); err != nil {
 			return nil, err

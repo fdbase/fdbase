@@ -250,7 +250,7 @@ type ProjectMemoryOutput struct {
 // CheckProjectAccess enforces space_grants ∩ project_members visibility for a resolved project.
 func CheckProjectAccess(ctx context.Context, authSvc *auth.Service, projSvc *modprojects.Service, proj *modprojects.Project, write bool) error {
 	if proj == nil {
-		return huma.Error404NotFound("project not found")
+		return httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "project not found")
 	}
 	userID, userRole, spacePerm, err := httpx.ResolveCallerSpacePerm(ctx, authSvc, proj.SpaceID)
 	if err != nil {
@@ -269,7 +269,7 @@ func CheckProjectAccess(ctx context.Context, authSvc *auth.Service, projSvc *mod
 		return httpx.MapErr(err)
 	}
 	if !allowed {
-		return huma.Error403Forbidden("insufficient project permission")
+		return httpx.NewCodedError(http.StatusForbidden, "FORBIDDEN", "insufficient project permission")
 	}
 	return nil
 }
@@ -285,14 +285,14 @@ func CheckProjectIDAccess(ctx context.Context, authSvc *auth.Service, projSvc *m
 		return httpx.MapErr(err)
 	}
 	if spaceID != "" && proj.SpaceID != spaceID {
-		return huma.Error403Forbidden("project does not belong to target space")
+		return httpx.NewCodedError(http.StatusForbidden, "FORBIDDEN", "project does not belong to target space")
 	}
 	return CheckProjectAccess(ctx, authSvc, projSvc, proj, false)
 }
 
 func checkProjectManageAccess(ctx context.Context, authSvc *auth.Service, projSvc *modprojects.Service, proj *modprojects.Project) error {
 	if proj == nil {
-		return huma.Error404NotFound("project not found")
+		return httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "project not found")
 	}
 	userID, userRole, spacePerm, err := httpx.ResolveCallerSpacePerm(ctx, authSvc, proj.SpaceID)
 	if err != nil {
@@ -306,7 +306,7 @@ func checkProjectManageAccess(ctx context.Context, authSvc *auth.Service, projSv
 		return httpx.MapErr(err)
 	}
 	if !allowed {
-		return huma.Error403Forbidden("project owner or admin permission required")
+		return httpx.NewCodedError(http.StatusForbidden, "FORBIDDEN", "project owner or admin permission required")
 	}
 	return nil
 }
@@ -319,10 +319,10 @@ func requireHumanProjectReviewer(ctx context.Context, authSvc *auth.Service) err
 	}
 	p, ok := auth.PrincipalFromContext(ctx)
 	if !ok {
-		return huma.Error401Unauthorized("authentication required")
+		return httpx.NewCodedError(http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "authentication required")
 	}
 	if p.AuthMethod != auth.AuthMethodCookie {
-		return huma.Error403Forbidden("human interactive review required to approve or reject project memories")
+		return httpx.NewCodedError(http.StatusForbidden, "FORBIDDEN", "human interactive review required to approve or reject project memories")
 	}
 	return nil
 }
@@ -422,7 +422,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, in *CreateProjectBodyInput) (*ProjectOutput, error) {
 		if h.Projects == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "projects module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "projects module unavailable")
 		}
 		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
 		if err != nil {
@@ -456,7 +456,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Projects"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*ProjectOutput, error) {
 		if h.Projects == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "projects module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "projects module unavailable")
 		}
 		proj, err := h.Projects.GetProject(ctx, in.ID)
 		if err != nil {
@@ -476,7 +476,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Projects"},
 	}, func(ctx context.Context, in *UpdateProjectBodyInput) (*ProjectOutput, error) {
 		if h.Projects == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "projects module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "projects module unavailable")
 		}
 		proj, err := h.Projects.GetProject(ctx, in.ID)
 		if err != nil {
@@ -518,7 +518,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Projects"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*httpx.DeletedOutput, error) {
 		if h.Projects == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "projects module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "projects module unavailable")
 		}
 		proj, err := h.Projects.GetProject(ctx, in.ID)
 		if err != nil {
@@ -574,7 +574,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Projects"},
 	}, func(ctx context.Context, in *UpsertProjectMemberBodyInput) (*ProjectMemberOutput, error) {
 		if h.Projects == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "projects module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "projects module unavailable")
 		}
 		proj, err := h.Projects.GetProject(ctx, in.ID)
 		if err != nil {
@@ -603,7 +603,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Projects"},
 	}, func(ctx context.Context, in *ProjectMemberUserPathInput) (*httpx.DeletedOutput, error) {
 		if h.Projects == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "projects module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "projects module unavailable")
 		}
 		proj, err := h.Projects.GetProject(ctx, in.ID)
 		if err != nil {
@@ -660,7 +660,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, in *AddProjectLinkBodyInput) (*ProjectLinkOutput, error) {
 		if h.Projects == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "projects module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "projects module unavailable")
 		}
 		proj, err := h.Projects.GetProject(ctx, in.ID)
 		if err != nil {
@@ -692,7 +692,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Projects"},
 	}, func(ctx context.Context, in *UpdateProjectLinkBodyInput) (*ProjectLinkOutput, error) {
 		if h.Projects == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "projects module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "projects module unavailable")
 		}
 		proj, err := h.Projects.GetProject(ctx, in.ID)
 		if err != nil {
@@ -723,7 +723,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Projects"},
 	}, func(ctx context.Context, in *DeleteProjectLinkInput) (*httpx.DeletedOutput, error) {
 		if h.Projects == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "projects module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "projects module unavailable")
 		}
 		proj, err := h.Projects.GetProject(ctx, in.ID)
 		if err != nil {
@@ -748,7 +748,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Projects"},
 	}, func(ctx context.Context, in *PackProjectContextBodyInput) (*ContextPackOutput, error) {
 		if h.Projects == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "projects module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "projects module unavailable")
 		}
 		proj, err := h.Projects.GetProject(ctx, in.ID)
 		if err != nil {
@@ -915,7 +915,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, in *ProposeProjectMemoryBodyInput) (*ProjectMemoryOutput, error) {
 		if h.Projects == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "projects module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "projects module unavailable")
 		}
 		proj, err := h.Projects.GetProject(ctx, in.ID)
 		if err != nil {
@@ -950,7 +950,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Projects"},
 	}, func(ctx context.Context, in *ProjectMemoryActionPathInput) (*ProjectMemoryOutput, error) {
 		if h.Projects == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "projects module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "projects module unavailable")
 		}
 		if err := requireHumanProjectReviewer(ctx, h.Auth); err != nil {
 			return nil, err
@@ -977,7 +977,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Projects"},
 	}, func(ctx context.Context, in *ProjectMemoryActionPathInput) (*ProjectMemoryOutput, error) {
 		if h.Projects == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "projects module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "projects module unavailable")
 		}
 		if err := requireHumanProjectReviewer(ctx, h.Auth); err != nil {
 			return nil, err
@@ -1004,7 +1004,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Projects"},
 	}, func(ctx context.Context, in *ProjectMemoryActionPathInput) (*ProjectMemoryOutput, error) {
 		if h.Projects == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "projects module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "projects module unavailable")
 		}
 		proj, err := h.Projects.GetProject(ctx, in.ID)
 		if err != nil {

@@ -339,7 +339,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, in *BindGitRepositoryBodyInput) (*GitRepositoryOutput, error) {
 		if h.GitKB == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "git-kb module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "git-kb module unavailable")
 		}
 		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
 		if err != nil {
@@ -393,7 +393,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"GitKB"},
 	}, func(ctx context.Context, in *SyncGitRepositoryBodyInput) (*GitSyncRunOutput, error) {
 		if h.GitKB == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "git-kb module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "git-kb module unavailable")
 		}
 		repo, err := h.GitKB.GetRepository(ctx, in.ID)
 		if err != nil {
@@ -443,7 +443,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"GitKB"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*httpx.DeletedOutput, error) {
 		if h.GitKB == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "git-kb module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "git-kb module unavailable")
 		}
 		repo, err := h.GitKB.GetRepository(ctx, in.ID)
 		if err != nil {
@@ -576,7 +576,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 
 	readGitBlobHandler := func(ctx context.Context, in *ReadGitBlobInput) (*ReadGitBlobOutput, error) {
 		if h.GitKB == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "git-kb module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "git-kb module unavailable")
 		}
 		repo, err := h.GitKB.GetRepository(ctx, in.ID)
 		if err != nil {
@@ -610,7 +610,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 
 	listGitTreeHandler := func(ctx context.Context, in *ListGitTreeInput) (*ListGitTreeOutput, error) {
 		if h.GitKB == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "git-kb module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "git-kb module unavailable")
 		}
 		repo, err := h.GitKB.GetRepository(ctx, in.ID)
 		if err != nil {

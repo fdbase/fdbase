@@ -43,6 +43,7 @@ import { toneToast } from "@/components/ui/toaster";
 import { ToneTooltip } from "@/components/ui/tooltip";
 import { apiGovOps, type DashboardOverviewResponse } from "@/lib/api-gov-ops";
 import { apiOps, type DashboardWidgetItem, useOpsT } from "@/lib/api-ops";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import { buildFdbUri, formatFdbUriLabel, type FdbNavigateHandler } from "@/lib/navigation";
 import type { ToneLocale } from "@/lib/tone-format";
@@ -402,10 +403,10 @@ export function DashboardView({
             })
             .catch((e: unknown) => {
               if (!active || isAbortError(e)) return;
-              setError(e instanceof Error ? e.message : tRef.current("dashboard.loadFailed"));
+              setError(formatHumanError(e, tRef.current, "dashboard.loadFailed").message);
             });
         } else {
-          setError(err instanceof Error ? err.message : tRef.current("dashboard.loadFailed"));
+          setError(formatHumanError(err, tRef.current, "dashboard.loadFailed").message);
         }
       })
       .finally(() => {
@@ -718,7 +719,7 @@ export function DashboardView({
           : tOps("ops.dashboard.widgetPinnedToast"),
       );
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : t("dashboard.loadFailed"));
+      toneToast.error(formatHumanError(err, t, "dashboard.loadFailed").message);
     } finally {
       setSavingPin(false);
     }
@@ -782,7 +783,7 @@ export function DashboardView({
         },
       });
     } catch (err) {
-      toneToast.error(err instanceof Error ? err.message : t("settings.deleteFailed"));
+      toneToast.error(formatHumanError(err, t, "settings.deleteFailed").message);
     } finally {
       setRemovingWidgetId(null);
     }

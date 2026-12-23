@@ -12,6 +12,13 @@ import {
   isConflictError,
   parseHumaValidationIssue,
 } from "../lib/human-error.ts";
+import {
+  formatAuditAction,
+  formatCronExpression,
+  formatEntityKind,
+  formatRelationType,
+  formatRunStatus,
+} from "../lib/human-format.ts";
 import { en } from "../lib/locales/en.ts";
 import { zhCN, type TranslationKey } from "../lib/locales/zh-CN.ts";
 
@@ -46,15 +53,20 @@ function collectTsxFiles(dir: string): string[] {
   return out;
 }
 
+const TECH_SKEWER_HINT =
+  /(?:\b(?:ms|tok|tokens|HTTP|slug|sha256|goroutines|PG17|JWKS|PKCE|driver|transport|refinery|latency|status_code)\b|ms\b|\$\{[^}]*(?:latency|ms|tok|slug|status_code))/i;
+
 /**
  * Checks whether a single JSX/TSX expression line contains a machine-telemetry dot skewer
- * (2 or more `·` separators on the same UI line, excluding L2/comment lines).
+ * (3+ segments / 2+ ` · ` separators on the same UI line with technical telemetry tokens,
+ * excluding comments and explicit L2/Dev diagnostics).
  */
 function hasMultiDotSkewer(line: string): boolean {
   const trimmed = line.trim();
   if (trimmed.startsWith("//") || trimmed.startsWith("*") || trimmed.startsWith("/*")) return false;
+  if (trimmed.includes("l2-ignore") || trimmed.includes("ToneL2Disclosure")) return false;
   const matches = line.match(/\s·\s/g);
-  return (matches?.length ?? 0) >= 2;
+  return (matches?.length ?? 0) >= 2 && TECH_SKEWER_HINT.test(line);
 }
 
 describe("Human-Error Boundary (lib/human-error.ts)", () => {
@@ -260,6 +272,57 @@ describe("Human-Error Boundary (lib/human-error.ts)", () => {
   });
 });
 
+describe("Human-Format Semantic Formatters (lib/human-format.ts)", () => {
+  const tZh = makeTranslator(zhCN);
+  const tEn = makeTranslator(en);
+
+  it("translates run statuses, entity kinds, audit actions, and relation types cleanly in zh-CN & en", () => {
+    assert.equal(formatRunStatus("succeeded", tZh), "已成功");
+    assert.equal(formatRunStatus("waiting_approval", tZh), "待审批");
+    assert.equal(formatRunStatus("waiting_approval", tEn), "Waiting for approval");
+    assert.equal(formatRunStatus("unknown_raw_state", tZh), "状态未知");
+
+    assert.equal(formatEntityKind("document", tZh), "文档");
+    assert.equal(formatEntityKind("table", tEn), "Table");
+    assert.equal(formatEntityKind("weird_kind", tZh), "内容");
+
+    assert.equal(formatAuditAction("user.role.updated", tZh), "调整成员角色");
+    assert.equal(formatAuditAction("auth.login.failed", tEn), "Sign-in attempt failed");
+    assert.equal(formatAuditAction("space.custom_event", tZh), "资料库操作");
+    assert.equal(formatAuditAction("unlisted.event", tEn), "Recorded activity");
+
+    assert.equal(formatRelationType("derived_from", tZh), "源自");
+    assert.equal(formatRelationType("references", tEn), "References");
+    assert.equal(formatRelationType("custom_edge", tZh), "关联");
+  });
+
+  it("translates common 5-field cron expressions into human schedules and falls back safely", () => {
+    assert.equal(formatCronExpression("* * * * *", tZh), "每分钟");
+    assert.equal(formatCronExpression("*/15 * * * *", tZh), "每 15 分钟");
+    assert.equal(formatCronExpression("0 */2 * * *", tEn), "Every 2 hours");
+    assert.equal(formatCronExpression("0 * * * *", tZh), "每小时整点");
+    assert.equal(formatCronExpression("30 * * * *", tEn), "Hourly at :30");
+    assert.equal(formatCronExpression("0 9 * * *", tZh), "每天 09:00");
+    assert.equal(formatCronExpression("0 9 * * 1-5", tZh), "工作日 09:00");
+    assert.equal(formatCronExpression("0 9 * * MON-FRI", tEn), "Weekdays at 09:00");
+    assert.equal(formatCronExpression("30 10 * * 0,6", tZh), "周末 10:30");
+    assert.equal(formatCronExpression("15 14 * * 1", tZh), "每周一 14:15");
+    assert.equal(formatCronExpression("0 8 1 * *", tEn), "Day 1 of each month at 08:00");
+    assert.equal(formatCronExpression("0 9 1-15/3 * 1,3,5", tZh), "自定义定时规则");
+    assert.equal(formatCronExpression("", tEn), "Custom schedule");
+  });
+
+  it("protects lazy i18n chunks: human-format.ts stays lightweight and never value-imports locale dicts", () => {
+    const src = fs.readFileSync(path.join(SRC_DIR, "lib/human-format.ts"), "utf8");
+    assert.ok(src.length < 12_000, "human-format.ts must remain lightweight");
+    assert.equal(
+      /import\s+(?!type\b)[^;]*locales\//.test(src),
+      false,
+      "human-format.ts must only use `import type` for locale dictionaries to preserve lazy chunking",
+    );
+  });
+});
+
 describe("HCI Progressive Disclosure & Zero-Jargon Static Guardrails", () => {
   const L0_NAMESPACES = [
     "errorBoundary.",
@@ -372,22 +435,52 @@ describe("HCI Progressive Disclosure & Zero-Jargon Static Guardrails", () => {
     assert.equal(/视图渲染/.test(i18nSrc), false);
   });
 
-  it("enforces ratchet ceiling on remaining raw err.message passthroughs across web/src/**/*.tsx", () => {
+  it("enforces zero raw err.message passthroughs across web/src/**/*.tsx (ratchet locked at 0)", () => {
     const rawErrPattern = /\b\w+\s+instanceof\s+Error\s*\?\s*\w+\.message/g;
-    let total = 0;
+    const leaks: string[] = [];
     for (const file of collectTsxFiles(SRC_DIR)) {
       const src = fs.readFileSync(file, "utf8");
-      total += src.match(rawErrPattern)?.length ?? 0;
+      const matches = src.match(rawErrPattern);
+      if (matches && matches.length > 0) {
+        leaks.push(`${path.relative(SRC_DIR, file)}: ${matches.length}`);
+      }
     }
-    // Wave 2 tightened baseline ceiling: 6 (down from 272 in Wave 1; remaining 6 are in
-    // DashboardView.tsx, dashboard/AuditDrilldownSheet.tsx, and lib/markdown-artifact.tsx).
-    assert.ok(
-      total <= 6,
-      `Raw err.message passthrough ratchet exceeded: found ${total}, max allowed is 6. Use formatHumanError() from @/lib/human-error.`,
+    assert.deepEqual(
+      leaks,
+      [],
+      `Raw err.message passthrough ratchet is locked at 0. Use formatHumanError() from @/lib/human-error:\n${leaks.join("\n")}`,
     );
   });
 
-  it("does not false-positive on legitimate single-dot labels (SourceBboxViewer) or common English substrings", () => {
+  it("enforces static guardrail against multi-segment machine-telemetry dot skewers in non-L2/non-DevStudio JSX", () => {
+    const s0Violations: string[] = [];
+    const settingsViolations: string[] = [];
+
+    for (const file of collectTsxFiles(SRC_DIR)) {
+      const rel = path.relative(SRC_DIR, file);
+      if (rel.includes("dev-studio/") || rel.includes("DevStudio")) continue;
+      const lines = fs.readFileSync(file, "utf8").split("\n");
+      lines.forEach((line, idx) => {
+        if (!hasMultiDotSkewer(line)) return;
+        const entry = `${rel}:${idx + 1}: ${line.trim().slice(0, 100)}`;
+        if (rel.includes("Settings") || rel.includes("settings/")) {
+          settingsViolations.push(entry);
+        } else {
+          s0Violations.push(entry);
+        }
+      });
+    }
+
+    assert.deepEqual(
+      s0Violations,
+      [],
+      `Forbidden 3+ segment technical dot skewers found in ordinary-user views:\n${s0Violations.join("\n")}`,
+    );
+    assert.ok(
+      settingsViolations.length <= 2,
+      `Technical dot skewer ratchet exceeded in Settings views (${settingsViolations.length} > 2):\n${settingsViolations.join("\n")}`,
+    );
+
     const bboxSrc = fs.readFileSync(path.join(SRC_DIR, "components/SourceBboxViewer.tsx"), "utf8");
     const bboxLines = bboxSrc.split("\n");
     const flaggedBboxLines = bboxLines.filter((line) => hasMultiDotSkewer(line));
@@ -395,6 +488,13 @@ describe("HCI Progressive Disclosure & Zero-Jargon Static Guardrails", () => {
       flaggedBboxLines,
       [],
       "SourceBboxViewer legitimate single-dot label must not trigger multi-dot skewer rule",
+    );
+
+    // Positive sample verification: 3+ segment technical dot skewer MUST be caught
+    assert.equal(
+      hasMultiDotSkewer("const s = `${name} · ${latency}ms · HTTP ${code}`;"),
+      true,
+      "Multi-segment technical dot skewer sample should be flagged",
     );
 
     // Ensure strict word boundaries do not misfire on ordinary English words

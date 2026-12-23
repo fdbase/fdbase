@@ -243,7 +243,7 @@ func (h *Handler) registerMeetingV2Routes(api huma.API) {
 		Tags:        []string{"Meetings"},
 	}, func(ctx context.Context, in *UpdateMeetingBodyInput) (*MeetingOutput, error) {
 		if h.Meetings == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "meetings module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "meetings module unavailable")
 		}
 		existing, err := h.Meetings.GetMeeting(ctx, in.ID)
 		if err != nil {
@@ -267,7 +267,7 @@ func (h *Handler) registerMeetingV2Routes(api huma.API) {
 		Tags:        []string{"Meetings"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*httpx.DeletedOutput, error) {
 		if h.Meetings == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "meetings module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "meetings module unavailable")
 		}
 		existing, err := h.Meetings.GetMeeting(ctx, in.ID)
 		if err != nil {
@@ -292,7 +292,7 @@ func (h *Handler) registerMeetingV2Routes(api huma.API) {
 		Tags:        []string{"Meetings"},
 	}, func(ctx context.Context, in *RetryMeetingTranscribeBodyInput) (*MeetingOutput, error) {
 		if h.Meetings == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "meetings module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "meetings module unavailable")
 		}
 		existing, err := h.Meetings.GetMeeting(ctx, in.ID)
 		if err != nil {
@@ -305,10 +305,10 @@ func (h *Handler) registerMeetingV2Routes(api huma.API) {
 			return nil, httpx.MapErr(modmeetings.ErrRawPurged)
 		}
 		if strings.TrimSpace(existing.AudioFileID) == "" {
-			return nil, huma.Error400BadRequest("meeting has no uploaded audio file to transcribe")
+			return nil, httpx.NewCodedError(http.StatusBadRequest, "INVALID_INPUT", "meeting has no uploaded audio file to transcribe")
 		}
 		if h.KBVFS == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "kb vfs service unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "kb vfs service unavailable")
 		}
 
 		asrClient, asrStatus := h.Meetings.ResolveASR(ctx, existing.OrgID)
@@ -318,12 +318,12 @@ func (h *Handler) registerMeetingV2Routes(api huma.API) {
 			if refreshed != nil {
 				return &MeetingOutput{Body: *refreshed}, nil
 			}
-			return nil, huma.NewError(http.StatusServiceUnavailable, asrStatus.Hint)
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", asrStatus.Hint)
 		}
 
 		relPath, ok := h.resolveSpaceFilePathByID(ctx, existing.SpaceID, existing.AudioFileID)
 		if !ok {
-			return nil, huma.Error404NotFound("stored meeting audio file not found")
+			return nil, httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "stored meeting audio file not found")
 		}
 		audioBytes, sf, readErr := h.KBVFS.ReadFile(ctx, existing.SpaceSlug, relPath)
 		if readErr != nil {
@@ -397,7 +397,7 @@ func (h *Handler) registerMeetingV2Routes(api huma.API) {
 		Tags:        []string{"Meetings"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*ListMeetingSpeakersOutput, error) {
 		if h.Meetings == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "meetings module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "meetings module unavailable")
 		}
 		existing, err := h.Meetings.GetMeeting(ctx, in.ID)
 		if err != nil {
@@ -422,7 +422,7 @@ func (h *Handler) registerMeetingV2Routes(api huma.API) {
 		Tags:        []string{"Meetings"},
 	}, func(ctx context.Context, in *RenameMeetingSpeakerBodyInput) (*MeetingOutput, error) {
 		if h.Meetings == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "meetings module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "meetings module unavailable")
 		}
 		existing, err := h.Meetings.GetMeeting(ctx, in.ID)
 		if err != nil {
@@ -446,7 +446,7 @@ func (h *Handler) registerMeetingV2Routes(api huma.API) {
 		Tags:        []string{"Meetings"},
 	}, func(ctx context.Context, in *UpdateMeetingSegmentBodyInput) (*MeetingOutput, error) {
 		if h.Meetings == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "meetings module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "meetings module unavailable")
 		}
 		existing, err := h.Meetings.GetMeeting(ctx, in.ID)
 		if err != nil {
@@ -471,7 +471,7 @@ func (h *Handler) registerMeetingV2Routes(api huma.API) {
 		DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, in *CreateMeetingActionItemBodyInput) (*MeetingOutput, error) {
 		if h.Meetings == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "meetings module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "meetings module unavailable")
 		}
 		existing, err := h.Meetings.GetMeeting(ctx, in.ID)
 		if err != nil {
@@ -495,7 +495,7 @@ func (h *Handler) registerMeetingV2Routes(api huma.API) {
 		Tags:        []string{"Meetings"},
 	}, func(ctx context.Context, in *DeleteMeetingActionItemPathInput) (*MeetingOutput, error) {
 		if h.Meetings == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "meetings module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "meetings module unavailable")
 		}
 		existing, err := h.Meetings.GetMeeting(ctx, in.ID)
 		if err != nil {
@@ -519,7 +519,7 @@ func (h *Handler) registerMeetingV2Routes(api huma.API) {
 		Tags:        []string{"Meetings"},
 	}, func(ctx context.Context, in *PushMeetingActionItemBodyInput) (*PushMeetingActionItemOutput, error) {
 		if h.Meetings == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "meetings module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "meetings module unavailable")
 		}
 		existing, err := h.Meetings.GetMeeting(ctx, in.ID)
 		if err != nil {
@@ -537,7 +537,7 @@ func (h *Handler) registerMeetingV2Routes(api huma.API) {
 			}
 		}
 		if item == nil {
-			return nil, huma.Error404NotFound("action item not found")
+			return nil, httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "action item not found")
 		}
 
 		targetKind := strings.ToLower(strings.TrimSpace(in.Body.TargetKind))
@@ -555,7 +555,7 @@ func (h *Handler) registerMeetingV2Routes(api huma.API) {
 		switch targetKind {
 		case "table":
 			if h.Tables == nil {
-				return nil, huma.NewError(http.StatusServiceUnavailable, "tables service unavailable")
+				return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "tables service unavailable")
 			}
 			tws, tErr := h.Tables.GetTableWithSchema(ctx, targetID)
 			if tErr != nil {
@@ -601,7 +601,7 @@ func (h *Handler) registerMeetingV2Routes(api huma.API) {
 
 		case "project":
 			if h.Projects == nil {
-				return nil, huma.NewError(http.StatusServiceUnavailable, "projects module unavailable")
+				return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "projects module unavailable")
 			}
 			proj, pErr := h.Projects.GetProject(ctx, targetID)
 			if pErr != nil {
@@ -635,7 +635,7 @@ func (h *Handler) registerMeetingV2Routes(api huma.API) {
 			out.Body.LinkID = link.ID
 
 		default:
-			return nil, huma.Error400BadRequest("target_kind must be 'table' or 'project'")
+			return nil, httpx.NewCodedError(http.StatusBadRequest, "INVALID_INPUT", "target_kind must be 'table' or 'project'")
 		}
 
 		updated, err := h.Meetings.RecordActionItemPush(ctx, existing.ID, item.ID, pushTarget)
@@ -654,7 +654,7 @@ func (h *Handler) registerMeetingV2Routes(api huma.API) {
 		Tags:        []string{"Meetings"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*ListMeetingAttachmentsOutput, error) {
 		if h.Meetings == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "meetings module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "meetings module unavailable")
 		}
 		existing, err := h.Meetings.GetMeeting(ctx, in.ID)
 		if err != nil {
@@ -680,7 +680,7 @@ func (h *Handler) registerMeetingV2Routes(api huma.API) {
 		Tags:        []string{"Meetings"},
 	}, func(ctx context.Context, in *DeleteMeetingAttachmentPathInput) (*httpx.DeletedOutput, error) {
 		if h.Meetings == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "meetings module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "meetings module unavailable")
 		}
 		existing, err := h.Meetings.GetMeeting(ctx, in.ID)
 		if err != nil {

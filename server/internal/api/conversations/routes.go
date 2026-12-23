@@ -308,7 +308,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, in *CreateConversationInput) (*ConversationOutput, error) {
 		if h.Conversations == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "conversations service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "conversations service requires PostgreSQL backend")
 		}
 		spaceID := strings.TrimSpace(in.Body.SpaceID)
 		spaceSlug := strings.TrimSpace(in.Body.SpaceSlug)
@@ -365,7 +365,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Conversations"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*ConversationOutput, error) {
 		if h.Conversations == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "conversations service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "conversations service requires PostgreSQL backend")
 		}
 		conv, err := h.Conversations.GetConversation(ctx, in.ID)
 		if err != nil {
@@ -388,23 +388,23 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Conversations"},
 	}, func(ctx context.Context, in *UpdateConversationInput) (*ConversationOutput, error) {
 		if h.Conversations == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "conversations service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "conversations service requires PostgreSQL backend")
 		}
 		conv, err := h.Conversations.GetConversation(ctx, in.ID)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
 		if h.Auth != nil && conv.OrgID != "" && conv.OrgID != httpx.CurrentOrgID(ctx) {
-			return nil, huma.Error404NotFound("conversation not found")
+			return nil, httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "conversation not found")
 		}
 		if err := httpx.CheckSpacePermission(ctx, h.Auth, conv.SpaceID, auth.PermWrite); err != nil {
 			return nil, err
 		}
 		if in.Body.Title == nil && in.Body.Pinned == nil && len(in.Body.Policy) == 0 {
-			return nil, huma.Error400BadRequest("at least one of title, pinned, or policy is required")
+			return nil, httpx.NewCodedError(http.StatusBadRequest, "INVALID_INPUT", "at least one of title, pinned, or policy is required")
 		}
 		if in.Body.Title != nil && strings.TrimSpace(*in.Body.Title) == "" {
-			return nil, huma.Error400BadRequest("title cannot be empty")
+			return nil, httpx.NewCodedError(http.StatusBadRequest, "INVALID_INPUT", "title cannot be empty")
 		}
 		updated, err := h.Conversations.UpdateConversation(ctx, conv.ID, coreconv.UpdateConversationInput{
 			Title:  in.Body.Title,
@@ -425,14 +425,14 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Conversations"},
 	}, func(ctx context.Context, in *UpdateConversationMemoryInput) (*UpdateConversationMemoryOutput, error) {
 		if h.Conversations == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "conversations service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "conversations service requires PostgreSQL backend")
 		}
 		conv, err := h.Conversations.GetConversation(ctx, in.ID)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
 		if h.Auth != nil && conv.OrgID != "" && conv.OrgID != httpx.CurrentOrgID(ctx) {
-			return nil, huma.Error404NotFound("conversation not found")
+			return nil, httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "conversation not found")
 		}
 		if err := httpx.CheckSpacePermission(ctx, h.Auth, conv.SpaceID, auth.PermWrite); err != nil {
 			return nil, err
@@ -456,14 +456,14 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Conversations"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*CompactConversationOutput, error) {
 		if h.Conversations == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "conversations service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "conversations service requires PostgreSQL backend")
 		}
 		conv, err := h.Conversations.GetConversation(ctx, in.ID)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
 		if h.Auth != nil && conv.OrgID != "" && conv.OrgID != httpx.CurrentOrgID(ctx) {
-			return nil, huma.Error404NotFound("conversation not found")
+			return nil, httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "conversation not found")
 		}
 		if err := httpx.CheckSpacePermission(ctx, h.Auth, conv.SpaceID, auth.PermWrite); err != nil {
 			return nil, err
@@ -483,14 +483,14 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Conversations"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*ListConversationRunsOutput, error) {
 		if h.Conversations == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "conversations service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "conversations service requires PostgreSQL backend")
 		}
 		conv, err := h.Conversations.GetConversation(ctx, in.ID)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
 		if h.Auth != nil && conv.OrgID != "" && conv.OrgID != httpx.CurrentOrgID(ctx) {
-			return nil, huma.Error404NotFound("conversation not found")
+			return nil, httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "conversation not found")
 		}
 		if err := httpx.CheckSpacePermission(ctx, h.Auth, conv.SpaceID, auth.PermRead); err != nil {
 			return nil, err
@@ -515,14 +515,14 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Conversations"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*httpx.DeletedOutput, error) {
 		if h.Conversations == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "conversations service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "conversations service requires PostgreSQL backend")
 		}
 		conv, err := h.Conversations.GetConversation(ctx, in.ID)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
 		if h.Auth != nil && conv.OrgID != "" && conv.OrgID != httpx.CurrentOrgID(ctx) {
-			return nil, huma.Error404NotFound("conversation not found")
+			return nil, httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "conversation not found")
 		}
 		if err := httpx.CheckSpacePermission(ctx, h.Auth, conv.SpaceID, auth.PermWrite); err != nil {
 			return nil, err
@@ -544,7 +544,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Conversations"},
 	}, func(ctx context.Context, in *ListConversationMessagesInput) (*ListConversationMessagesOutput, error) {
 		if h.Conversations == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "conversations service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "conversations service requires PostgreSQL backend")
 		}
 		conv, err := h.Conversations.GetConversation(ctx, in.ID)
 		if err != nil {
@@ -577,7 +577,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		DefaultStatus: http.StatusAccepted,
 	}, func(ctx context.Context, in *SendConversationMessageInput) (*SendConversationMessageOutput, error) {
 		if h.Conversations == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "conversations service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "conversations service requires PostgreSQL backend")
 		}
 		conv, err := h.Conversations.GetConversation(ctx, in.ID)
 		if err != nil {
@@ -595,7 +595,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			text = strings.TrimSpace(in.Body.Message)
 		}
 		if text == "" {
-			return nil, huma.Error400BadRequest("content is required")
+			return nil, httpx.NewCodedError(http.StatusBadRequest, "INVALID_INPUT", "content is required")
 		}
 
 		orgID := httpx.CurrentOrgID(ctx)
@@ -698,14 +698,14 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Conversations"},
 	}, func(ctx context.Context, in *SyncConversationRunInput) (*SyncConversationRunOutput, error) {
 		if h.Conversations == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "conversations service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "conversations service requires PostgreSQL backend")
 		}
 		conv, err := h.Conversations.GetConversation(ctx, in.ID)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
 		if h.Auth != nil && conv.OrgID != "" && conv.OrgID != httpx.CurrentOrgID(ctx) {
-			return nil, huma.Error404NotFound("conversation not found")
+			return nil, httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "conversation not found")
 		}
 		if err := httpx.CheckSpacePermission(ctx, h.Auth, conv.SpaceID, auth.PermWrite); err != nil {
 			return nil, err
@@ -716,19 +716,19 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			return nil, httpx.MapErr(err)
 		}
 		if existingRun.ConversationID != conv.ID {
-			return nil, huma.Error404NotFound("run not found")
+			return nil, httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "run not found")
 		}
 		if existingRun.ExecutionLocality != coreconv.LocalityDesktopLocal {
-			return nil, huma.Error403Forbidden("external run sync is only permitted for desktop_local runs")
+			return nil, httpx.NewCodedError(http.StatusForbidden, "FORBIDDEN", "external run sync is only permitted for desktop_local runs")
 		}
 		if h.Auth != nil {
 			p, ok := auth.PrincipalFromContext(ctx)
 			if !ok {
-				return nil, huma.Error401Unauthorized("authentication required")
+				return nil, httpx.NewCodedError(http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "authentication required")
 			}
 			isAdmin := p.User.Role == auth.RoleOwner || p.User.Role == auth.RoleAdmin
 			if !isAdmin && (existingRun.TriggeredByUserID == "" || existingRun.TriggeredByUserID != p.User.ID) {
-				return nil, huma.Error403Forbidden("only the run initiator or org admin may sync this run")
+				return nil, httpx.NewCodedError(http.StatusForbidden, "FORBIDDEN", "only the run initiator or org admin may sync this run")
 			}
 		}
 
@@ -780,7 +780,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 
 	abortHandler := func(ctx context.Context, in *httpx.IDPathInput) (*AbortOutput, error) {
 		if h.Conversations == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "conversations service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "conversations service requires PostgreSQL backend")
 		}
 		conv, err := h.Conversations.GetConversation(ctx, in.ID)
 		if err != nil {
@@ -821,7 +821,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Conversations"},
 	}, func(ctx context.Context, _ *struct{}) (*KillSwitchOutput, error) {
 		if h.Conversations == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "conversations service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "conversations service requires PostgreSQL backend")
 		}
 		p, err := httpx.RequireAdminOrOwner(ctx, h.Auth)
 		if err != nil {

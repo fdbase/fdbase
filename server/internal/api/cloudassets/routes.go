@@ -227,7 +227,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, in *CreateAssetStoreBodyInput) (*AssetStoreOutput, error) {
 		if h.CloudAssets == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "cloud-assets module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "cloud-assets module unavailable")
 		}
 		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
 		if err != nil {
@@ -275,7 +275,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"CloudAssets"},
 	}, func(ctx context.Context, in *TestAssetStoreInput) (*TestAssetStoreOutput, error) {
 		if h.CloudAssets == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "cloud-assets module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "cloud-assets module unavailable")
 		}
 		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
 		if err != nil {
@@ -289,7 +289,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			return nil, httpx.MapErr(err)
 		}
 		if st.SpaceID != sp.ID {
-			return nil, huma.NewError(http.StatusNotFound, "asset store not found in space")
+			return nil, httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "asset store not found in space")
 		}
 		res, testErr := h.CloudAssets.TestConnection(ctx, st.ID)
 		if res == nil && testErr != nil {
@@ -324,7 +324,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"CloudAssets"},
 	}, func(ctx context.Context, in *SyncAssetStoreBodyInput) (*AssetSyncRunOutput, error) {
 		if h.CloudAssets == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "cloud-assets module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "cloud-assets module unavailable")
 		}
 		st, err := h.CloudAssets.GetStore(ctx, in.ID)
 		if err != nil {
@@ -415,7 +415,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"CloudAssets"},
 	}, func(ctx context.Context, in *ResolveAssetConflictBodyInput) (*AssetConflictOutput, error) {
 		if h.CloudAssets == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "cloud-assets module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "cloud-assets module unavailable")
 		}
 		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
 		if err != nil {
@@ -439,7 +439,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"CloudAssets"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*httpx.DeletedOutput, error) {
 		if h.CloudAssets == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "cloud-assets module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "cloud-assets module unavailable")
 		}
 		st, err := h.CloudAssets.GetStore(ctx, in.ID)
 		if err != nil {

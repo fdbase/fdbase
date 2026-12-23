@@ -4,14 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/realchendahuang/fdbase/server/internal/core/auth"
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/go-chi/chi/v5"
 	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
+	"github.com/realchendahuang/fdbase/server/internal/core/auth"
 	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
 	"github.com/realchendahuang/fdbase/server/internal/core/kb"
 	coretables "github.com/realchendahuang/fdbase/server/internal/core/tables"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
-	"github.com/danielgtaylor/huma/v2"
-	"github.com/go-chi/chi/v5"
 	"io"
 	"net/http"
 	"sort"
@@ -85,12 +85,12 @@ type ListTablesOutput struct {
 type CreateSpaceTableInput struct {
 	Slug string `path:"slug"`
 	Body struct {
-		Slug               string                 `json:"slug,omitempty"`
-		Name               string                 `json:"name" minLength:"1"`
-		Description        string                 `json:"description,omitempty"`
-		ApprovalLockFields []string               `json:"approval_lock_fields,omitempty"`
+		Slug               string                     `json:"slug,omitempty"`
+		Name               string                     `json:"name" minLength:"1"`
+		Description        string                     `json:"description,omitempty"`
+		ApprovalLockFields []string                   `json:"approval_lock_fields,omitempty"`
 		Fields             []coretables.AddFieldInput `json:"fields,omitempty"`
-		DefaultViewName    string                 `json:"default_view_name,omitempty"`
+		DefaultViewName    string                     `json:"default_view_name,omitempty"`
 	}
 }
 
@@ -138,16 +138,16 @@ type TableSortSpec struct {
 type QueryTableRecordsInput struct {
 	ID   string `path:"id"`
 	Body struct {
-		Limit             int                  `json:"limit,omitempty" default:"100"`
-		Offset            int                  `json:"offset,omitempty" default:"0"`
-		Cursor            string               `json:"cursor,omitempty"`
-		Search            string               `json:"search,omitempty"`
-		FilterConjunction string               `json:"filter_conjunction,omitempty"`
+		Limit             int                      `json:"limit,omitempty" default:"100"`
+		Offset            int                      `json:"offset,omitempty" default:"0"`
+		Cursor            string                   `json:"cursor,omitempty"`
+		Search            string                   `json:"search,omitempty"`
+		FilterConjunction string                   `json:"filter_conjunction,omitempty"`
 		Filters           []coretables.QueryFilter `json:"filters,omitempty"`
-		Filter            map[string]any       `json:"filter,omitempty"`
+		Filter            map[string]any           `json:"filter,omitempty"`
 		Sorts             []coretables.QuerySort   `json:"sorts,omitempty"`
-		Sort              []TableSortSpec      `json:"sort,omitempty"`
-		RecordIDs         []string             `json:"record_ids,omitempty"`
+		Sort              []TableSortSpec          `json:"sort,omitempty"`
+		RecordIDs         []string                 `json:"record_ids,omitempty"`
 	}
 }
 
@@ -164,7 +164,7 @@ type QueryTableRecordsOutput struct {
 type CreateTableRecordInput struct {
 	ID   string `path:"id"`
 	Body struct {
-		Data        map[string]any               `json:"data,omitempty"`
+		Data        map[string]any                   `json:"data,omitempty"`
 		CellSources map[string]coretables.CellSource `json:"cell_sources,omitempty"`
 	}
 }
@@ -173,12 +173,12 @@ type UpdateTableRecordInput struct {
 	ID       string `path:"id"`
 	RecordID string `path:"record_id"`
 	Body     struct {
-		Data                map[string]any               `json:"data"`
+		Data                map[string]any                   `json:"data"`
 		CellSources         map[string]coretables.CellSource `json:"cell_sources,omitempty"`
-		ExpectedDataVersion int                          `json:"expected_data_version,omitempty"`
-		ExpectedVersion     int                          `json:"expected_version,omitempty"`
-		ReplaceData         bool                         `json:"replace_data,omitempty"`
-		Locked              *bool                        `json:"locked,omitempty"`
+		ExpectedDataVersion int                              `json:"expected_data_version,omitempty"`
+		ExpectedVersion     int                              `json:"expected_version,omitempty"`
+		ReplaceData         bool                             `json:"replace_data,omitempty"`
+		Locked              *bool                            `json:"locked,omitempty"`
 	}
 }
 
@@ -191,35 +191,35 @@ type BatchProposeInput struct {
 	Body struct {
 		Rows       []coretables.BatchRowInput `json:"rows,omitempty"`
 		Operations []coretables.BatchRowInput `json:"operations,omitempty"`
-		Summary    string                 `json:"summary,omitempty"`
+		Summary    string                     `json:"summary,omitempty"`
 	}
 }
 
 type BatchProposeOutput struct {
 	Body struct {
-		BatchID        string                      `json:"batch_id"`
-		ProposalID     string                      `json:"proposal_id"`
-		TableID        string                      `json:"table_id"`
-		SummaryText    string                      `json:"summary_text,omitempty"`
+		BatchID        string                          `json:"batch_id"`
+		ProposalID     string                          `json:"proposal_id"`
+		TableID        string                          `json:"table_id"`
+		SummaryText    string                          `json:"summary_text,omitempty"`
 		Summary        coretables.BatchProposalSummary `json:"summary"`
 		Rows           []coretables.ProposedRow        `json:"rows"`
 		Items          []coretables.ProposedRow        `json:"items"`
-		ExceptionCount int                         `json:"exception_count"`
-		TotalChanges   int                         `json:"total_changes"`
+		ExceptionCount int                             `json:"exception_count"`
+		TotalChanges   int                             `json:"total_changes"`
 	}
 }
 
 type StagedBatchProposalItem struct {
-	BatchID        string                      `json:"batch_id"`
-	ProposalID     string                      `json:"proposal_id"`
-	TableID        string                      `json:"table_id"`
-	SummaryText    string                      `json:"summary_text,omitempty"`
+	BatchID        string                          `json:"batch_id"`
+	ProposalID     string                          `json:"proposal_id"`
+	TableID        string                          `json:"table_id"`
+	SummaryText    string                          `json:"summary_text,omitempty"`
 	Summary        coretables.BatchProposalSummary `json:"summary"`
 	Rows           []coretables.ProposedRow        `json:"rows"`
 	Items          []coretables.ProposedRow        `json:"items"`
-	ExceptionCount int                         `json:"exception_count"`
-	TotalChanges   int                         `json:"total_changes"`
-	CreatedAt      time.Time                   `json:"created_at"`
+	ExceptionCount int                             `json:"exception_count"`
+	TotalChanges   int                             `json:"total_changes"`
+	CreatedAt      time.Time                       `json:"created_at"`
 }
 
 type ListTableBatchesOutput struct {
@@ -236,22 +236,22 @@ type DeleteTableBatchInput struct {
 type BatchCommitInput struct {
 	ID   string `path:"id"`
 	Body struct {
-		BatchID    string                 `json:"batch_id,omitempty"`
-		ProposalID string                 `json:"proposal_id,omitempty"`
+		BatchID    string                     `json:"batch_id,omitempty"`
+		ProposalID string                     `json:"proposal_id,omitempty"`
 		Rows       []coretables.BatchRowInput `json:"rows,omitempty"`
 		Operations []coretables.BatchRowInput `json:"operations,omitempty"`
-		Summary    string                 `json:"summary,omitempty"`
+		Summary    string                     `json:"summary,omitempty"`
 	}
 }
 
 type BatchCommitOutput struct {
 	Body struct {
-		BatchID    string                 `json:"batch_id"`
-		Inserted   int                    `json:"inserted"`
-		Created    int                    `json:"created"`
-		Updated    int                    `json:"updated"`
-		Applied    int                    `json:"applied"`
-		RecordIDs  []string               `json:"record_ids"`
+		BatchID    string                     `json:"batch_id"`
+		Inserted   int                        `json:"inserted"`
+		Created    int                        `json:"created"`
+		Updated    int                        `json:"updated"`
+		Applied    int                        `json:"applied"`
+		RecordIDs  []string                   `json:"record_ids"`
 		Exceptions []coretables.CellException `json:"exceptions"`
 	}
 }
@@ -354,7 +354,7 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 		DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, in *CreateSpaceTableInput) (*TableWithSchemaOutput, error) {
 		if h.Tables == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "tables service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "tables service requires PostgreSQL backend")
 		}
 		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
 		if err != nil {
@@ -389,7 +389,7 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 		Tags:        []string{"Tables"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*TableWithSchemaOutput, error) {
 		if h.Tables == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "tables service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "tables service requires PostgreSQL backend")
 		}
 		res, err := h.Tables.GetTableWithSchema(ctx, in.ID)
 		if err != nil {
@@ -410,7 +410,7 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 		DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, in *AddTableFieldInput) (*TableFieldOutput, error) {
 		if h.Tables == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "tables service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "tables service requires PostgreSQL backend")
 		}
 		tws, err := h.Tables.GetTableWithSchema(ctx, in.ID)
 		if err != nil {
@@ -434,7 +434,7 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 		Tags:        []string{"Tables"},
 	}, func(ctx context.Context, in *DeleteTableFieldInput) (*httpx.DeletedOutput, error) {
 		if h.Tables == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "tables service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "tables service requires PostgreSQL backend")
 		}
 		tws, err := h.Tables.GetTableWithSchema(ctx, in.ID)
 		if err != nil {
@@ -459,7 +459,7 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 		Tags:        []string{"Tables"},
 	}, func(ctx context.Context, in *ToggleFieldIndexInput) (*ToggleFieldIndexOutput, error) {
 		if h.Tables == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "tables service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "tables service requires PostgreSQL backend")
 		}
 		if _, err := httpx.RequireAdminOrOwner(ctx, h.Auth); err != nil {
 			return nil, err
@@ -483,7 +483,7 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 		Tags:        []string{"Tables"},
 	}, func(ctx context.Context, in *QueryTableRecordsInput) (*QueryTableRecordsOutput, error) {
 		if h.Tables == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "tables service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "tables service requires PostgreSQL backend")
 		}
 		tws, err := h.Tables.GetTableWithSchema(ctx, in.ID)
 		if err != nil {
@@ -542,7 +542,7 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 		Tags:        []string{"Tables"},
 	}, func(ctx context.Context, in *QueryTableRecordsGetInput) (*QueryTableRecordsOutput, error) {
 		if h.Tables == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "tables service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "tables service requires PostgreSQL backend")
 		}
 		tws, err := h.Tables.GetTableWithSchema(ctx, in.ID)
 		if err != nil {
@@ -574,7 +574,7 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 		DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, in *CreateTableRecordInput) (*TableRecordOutput, error) {
 		if h.Tables == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "tables service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "tables service requires PostgreSQL backend")
 		}
 		tws, err := h.Tables.GetTableWithSchema(ctx, in.ID)
 		if err != nil {
@@ -602,7 +602,7 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 		Tags:        []string{"Tables"},
 	}, func(ctx context.Context, in *UpdateTableRecordInput) (*TableRecordOutput, error) {
 		if h.Tables == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "tables service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "tables service requires PostgreSQL backend")
 		}
 		tws, err := h.Tables.GetTableWithSchema(ctx, in.ID)
 		if err != nil {
@@ -638,7 +638,7 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 		Tags:        []string{"Tables"},
 	}, func(ctx context.Context, in *BatchProposeInput) (*BatchProposeOutput, error) {
 		if h.Tables == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "tables service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "tables service requires PostgreSQL backend")
 		}
 		tws, err := h.Tables.GetTableWithSchema(ctx, in.ID)
 		if err != nil {
@@ -744,7 +744,7 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 		Tags:        []string{"Tables"},
 	}, func(ctx context.Context, in *DeleteTableBatchInput) (*httpx.DeletedOutput, error) {
 		if h.Tables == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "tables service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "tables service requires PostgreSQL backend")
 		}
 		tws, err := h.Tables.GetTableWithSchema(ctx, in.ID)
 		if err != nil {
@@ -768,7 +768,7 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 		Tags:        []string{"Tables"},
 	}, func(ctx context.Context, in *BatchCommitInput) (*BatchCommitOutput, error) {
 		if h.Tables == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "tables service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "tables service requires PostgreSQL backend")
 		}
 		tws, err := h.Tables.GetTableWithSchema(ctx, in.ID)
 		if err != nil {
@@ -822,7 +822,7 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 		Tags:        []string{"Tables"},
 	}, func(ctx context.Context, in *BatchUndoInput) (*BatchUndoOutput, error) {
 		if h.Tables == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "tables service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "tables service requires PostgreSQL backend")
 		}
 		tws, err := h.Tables.GetTableWithSchema(ctx, in.ID)
 		if err != nil {
@@ -853,7 +853,7 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 		Tags:        []string{"Tables"},
 	}, func(ctx context.Context, in *UpdateTableRouteInput) (*TableOutput, error) {
 		if h.Tables == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "tables service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "tables service requires PostgreSQL backend")
 		}
 		tws, err := h.Tables.GetTableWithSchema(ctx, in.ID)
 		if err != nil {
@@ -877,7 +877,7 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 		Tags:        []string{"Tables"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*httpx.DeletedOutput, error) {
 		if h.Tables == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "tables service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "tables service requires PostgreSQL backend")
 		}
 		tws, err := h.Tables.GetTableWithSchema(ctx, in.ID)
 		if err != nil {
@@ -903,7 +903,7 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 		DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, in *CreateTableViewInput) (*TableViewOutput, error) {
 		if h.Tables == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "tables service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "tables service requires PostgreSQL backend")
 		}
 		tws, err := h.Tables.GetTableWithSchema(ctx, in.ID)
 		if err != nil {
@@ -927,7 +927,7 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 		Tags:        []string{"Tables"},
 	}, func(ctx context.Context, in *UpdateTableViewRouteInput) (*TableViewOutput, error) {
 		if h.Tables == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "tables service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "tables service requires PostgreSQL backend")
 		}
 		tws, err := h.Tables.GetTableWithSchema(ctx, in.ID)
 		if err != nil {
@@ -951,7 +951,7 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 		Tags:        []string{"Tables"},
 	}, func(ctx context.Context, in *TableViewPathInput) (*httpx.DeletedOutput, error) {
 		if h.Tables == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "tables service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "tables service requires PostgreSQL backend")
 		}
 		tws, err := h.Tables.GetTableWithSchema(ctx, in.ID)
 		if err != nil {
@@ -976,7 +976,7 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 		Tags:        []string{"Tables"},
 	}, func(ctx context.Context, in *ReorderTableFieldsInput) (*ReorderTableFieldsOutput, error) {
 		if h.Tables == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "tables service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "tables service requires PostgreSQL backend")
 		}
 		tws, err := h.Tables.GetTableWithSchema(ctx, in.ID)
 		if err != nil {
@@ -1002,7 +1002,7 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 		Tags:        []string{"Tables"},
 	}, func(ctx context.Context, in *PreviewTableFormulaInput) (*PreviewTableFormulaOutput, error) {
 		if h.Tables == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "tables service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "tables service requires PostgreSQL backend")
 		}
 		tws, err := h.Tables.GetTableWithSchema(ctx, in.ID)
 		if err != nil {
@@ -1026,7 +1026,7 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 		Tags:        []string{"Tables"},
 	}, func(ctx context.Context, in *TableFieldPathInput) (*FieldImpactOutput, error) {
 		if h.Tables == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "tables service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "tables service requires PostgreSQL backend")
 		}
 		tws, err := h.Tables.GetTableWithSchema(ctx, in.ID)
 		if err != nil {
@@ -1050,7 +1050,7 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 		Tags:        []string{"Tables"},
 	}, func(ctx context.Context, in *UpdateTableFieldInput) (*TableFieldOutput, error) {
 		if h.Tables == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "tables service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "tables service requires PostgreSQL backend")
 		}
 		tws, err := h.Tables.GetTableWithSchema(ctx, in.ID)
 		if err != nil {
@@ -1074,7 +1074,7 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 		Tags:        []string{"Tables"},
 	}, func(ctx context.Context, in *TableRecordPathInput) (*TableRecordOutput, error) {
 		if h.Tables == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "tables service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "tables service requires PostgreSQL backend")
 		}
 		tws, err := h.Tables.GetTableWithSchema(ctx, in.ID)
 		if err != nil {
@@ -1098,7 +1098,7 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 		Tags:        []string{"Tables"},
 	}, func(ctx context.Context, in *TableRecordPathInput) (*httpx.DeletedOutput, error) {
 		if h.Tables == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "tables service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "tables service requires PostgreSQL backend")
 		}
 		tws, err := h.Tables.GetTableWithSchema(ctx, in.ID)
 		if err != nil {
@@ -1123,7 +1123,7 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 		Tags:        []string{"Tables"},
 	}, func(ctx context.Context, in *BulkTableRecordsRouteInput) (*BulkTableRecordsOutput, error) {
 		if h.Tables == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "tables service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "tables service requires PostgreSQL backend")
 		}
 		tws, err := h.Tables.GetTableWithSchema(ctx, in.ID)
 		if err != nil {
@@ -1149,7 +1149,7 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 		DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, in *TableRecordPathInput) (*TableRecordOutput, error) {
 		if h.Tables == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "tables service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "tables service requires PostgreSQL backend")
 		}
 		tws, err := h.Tables.GetTableWithSchema(ctx, in.ID)
 		if err != nil {
@@ -1174,7 +1174,7 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 		Tags:        []string{"Tables"},
 	}, func(ctx context.Context, in *SearchLinkCandidatesInput) (*SearchLinkCandidatesOutput, error) {
 		if h.Tables == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "tables service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "tables service requires PostgreSQL backend")
 		}
 		tws, err := h.Tables.GetTableWithSchema(ctx, in.ID)
 		if err != nil {
@@ -1230,7 +1230,7 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 		DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, in *ImportTableCSVInput) (*ImportTableCSVOutput, error) {
 		if h.Tables == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "tables service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "tables service requires PostgreSQL backend")
 		}
 		tws, err := h.Tables.GetTableWithSchema(ctx, in.ID)
 		if err != nil {
@@ -1256,7 +1256,7 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 		Tags:        []string{"Tables"},
 	}, func(ctx context.Context, in *AggregateTableInput) (*AggregateTableOutput, error) {
 		if h.Tables == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "tables service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "tables service requires PostgreSQL backend")
 		}
 		tws, err := h.Tables.GetTableWithSchema(ctx, in.ID)
 		if err != nil {
@@ -1286,7 +1286,7 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 		Tags:        []string{"Tables"},
 	}, func(ctx context.Context, in *AggregateTablePostInput) (*AggregateTableOutput, error) {
 		if h.Tables == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "tables service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "tables service requires PostgreSQL backend")
 		}
 		tws, err := h.Tables.GetTableWithSchema(ctx, in.ID)
 		if err != nil {
@@ -1452,13 +1452,13 @@ type AggregateTablePostInput struct {
 	ID   string `path:"id"`
 	Body struct {
 		Filters                []coretables.QueryFilter `json:"filters,omitempty"`
-		FilterConjunction      string               `json:"filter_conjunction,omitempty"`
-		Search                 string               `json:"search,omitempty"`
-		GroupBy                string               `json:"group_by,omitempty"`
-		Metric                 string               `json:"metric,omitempty"`
-		AggFn                  string               `json:"agg_fn,omitempty"`
-		MetricField            string               `json:"metric_field,omitempty"`
-		IncludeColumnSummaries bool                 `json:"include_column_summaries,omitempty"`
+		FilterConjunction      string                   `json:"filter_conjunction,omitempty"`
+		Search                 string                   `json:"search,omitempty"`
+		GroupBy                string                   `json:"group_by,omitempty"`
+		Metric                 string                   `json:"metric,omitempty"`
+		AggFn                  string                   `json:"agg_fn,omitempty"`
+		MetricField            string                   `json:"metric_field,omitempty"`
+		IncludeColumnSummaries bool                     `json:"include_column_summaries,omitempty"`
 	}
 }
 

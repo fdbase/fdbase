@@ -123,7 +123,7 @@ func (h *Handler) registerUpdateHumaRoutes(api huma.API) {
 			return nil, err
 		}
 		if h.Updates == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "system update service unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "system update service unavailable")
 		}
 		st, err := h.Updates.CheckNow(ctx)
 		if err != nil {
@@ -131,7 +131,7 @@ func (h *Handler) registerUpdateHumaRoutes(api huma.API) {
 			if status == http.StatusInternalServerError {
 				status = http.StatusBadGateway
 			}
-			return nil, huma.NewError(status, err.Error())
+			return nil, httpx.NewCodedError(status, "", err.Error())
 		}
 		return &SystemUpdateStatusOutput{Body: toUpdateStatusView(st)}, nil
 	})
@@ -147,7 +147,7 @@ func (h *Handler) registerUpdateHumaRoutes(api huma.API) {
 			return nil, err
 		}
 		if h.Updates == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "system update service unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "system update service unavailable")
 		}
 		plan, err := h.Updates.Plan(ctx, in.Target)
 		if err != nil {
@@ -172,7 +172,7 @@ func (h *Handler) registerUpdateHumaRoutes(api huma.API) {
 			return nil, err
 		}
 		if h.Updates == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "system update service unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "system update service unavailable")
 		}
 		st, err := h.Updates.SetChannel(ctx, in.Body.Channel)
 		if err != nil {
@@ -195,7 +195,7 @@ func (h *Handler) registerUpdateHumaRoutes(api huma.API) {
 			return nil, err
 		}
 		if h.Updates == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "system update service unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "system update service unavailable")
 		}
 		version := strings.TrimSpace(in.Body.Version)
 		if version == "" {
@@ -218,7 +218,7 @@ func (h *Handler) registerUpdateHumaRoutes(api huma.API) {
 			return nil, err
 		}
 		if h.Updates == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "system update service unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "system update service unavailable")
 		}
 		version := strings.TrimSpace(in.Body.Version)
 		if version == "" {
@@ -242,7 +242,7 @@ func (h *Handler) registerUpdateHumaRoutes(api huma.API) {
 			return nil, err
 		}
 		if h.Updates == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "system update service unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "system update service unavailable")
 		}
 		req := coreops.UpdaterUpgradeRequest{
 			TargetVersion: strings.TrimSpace(in.Body.TargetVersion),
@@ -252,7 +252,7 @@ func (h *Handler) registerUpdateHumaRoutes(api huma.API) {
 			SkipBackup:    in.Body.SkipBackup,
 		}
 		if req.TargetVersion == "" && req.BundlePath == "" {
-			return nil, huma.NewError(http.StatusBadRequest, "target_version or bundle_path is required")
+			return nil, httpx.NewCodedError(http.StatusBadRequest, "INVALID_INPUT", "target_version or bundle_path is required")
 		}
 		resp, err := h.Updates.TriggerUpgrade(ctx, req)
 		if err != nil {
@@ -279,7 +279,7 @@ func (h *Handler) registerUpdateHumaRoutes(api huma.API) {
 			return nil, err
 		}
 		if h.Updates == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "system update service unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "system update service unavailable")
 		}
 		reason := strings.TrimSpace(in.Body.Reason)
 		resp, err := h.Updates.TriggerRollback(ctx, coreops.UpdaterRollbackRequest{Reason: reason})
@@ -612,5 +612,5 @@ func mapUpdateErr(err error) error {
 	if err == nil {
 		return nil
 	}
-	return huma.NewError(mapUpdateErrStatus(err), err.Error())
+	return httpx.NewCodedError(mapUpdateErrStatus(err), "", err.Error())
 }

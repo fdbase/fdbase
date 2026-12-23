@@ -118,7 +118,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, in *CreateChannelBodyInput) (*ChannelOutput, error) {
 		if h.Channels == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "channels service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "channels service requires PostgreSQL backend")
 		}
 		if _, err := httpx.RequireAdminOrOwner(ctx, h.Auth); err != nil {
 			return nil, err
@@ -152,7 +152,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Channels"},
 	}, func(ctx context.Context, in *UpdateChannelBodyInput) (*ChannelOutput, error) {
 		if h.Channels == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "channels service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "channels service requires PostgreSQL backend")
 		}
 		if _, err := httpx.RequireAdminOrOwner(ctx, h.Auth); err != nil {
 			return nil, err
@@ -187,7 +187,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Channels"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*ChannelTestOutput, error) {
 		if h.Channels == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "channels service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "channels service requires PostgreSQL backend")
 		}
 		if _, err := httpx.RequireAdminOrOwner(ctx, h.Auth); err != nil {
 			return nil, err
@@ -207,7 +207,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Channels"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*httpx.DeletedOutput, error) {
 		if h.Channels == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "channels service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "channels service requires PostgreSQL backend")
 		}
 		if _, err := httpx.RequireAdminOrOwner(ctx, h.Auth); err != nil {
 			return nil, err

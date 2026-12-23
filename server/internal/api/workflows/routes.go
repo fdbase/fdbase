@@ -300,7 +300,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, in *CreateWorkflowBodyInput) (*WorkflowOutput, error) {
 		if h.Workflows == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "workflows module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "workflows module unavailable")
 		}
 		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
 		if err != nil {
@@ -342,7 +342,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Workflows"},
 	}, func(ctx context.Context, in *ToggleWorkflowInput) (*WorkflowOutput, error) {
 		if h.Workflows == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "workflows module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "workflows module unavailable")
 		}
 		existing, err := h.Workflows.GetWorkflow(ctx, in.ID)
 		if err != nil {
@@ -372,7 +372,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Workflows"},
 	}, func(ctx context.Context, in *TriggerWorkflowInput) (*WorkflowRunOutput, error) {
 		if h.Workflows == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "workflows module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "workflows module unavailable")
 		}
 		existing, err := h.Workflows.GetWorkflow(ctx, in.ID)
 		if err != nil {
@@ -431,14 +431,14 @@ func (h *Handler) RegisterHuma(api huma.API) {
 
 	updateWorkflowHandler := func(ctx context.Context, in *UpdateWorkflowBodyInput) (*WorkflowOutput, error) {
 		if h.Workflows == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "workflows module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "workflows module unavailable")
 		}
 		existing, err := h.Workflows.GetWorkflow(ctx, in.ID)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
 		if h.Auth != nil && existing.OrgID != "" && existing.OrgID != httpx.CurrentOrgID(ctx) {
-			return nil, huma.Error404NotFound("workflow not found")
+			return nil, httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "workflow not found")
 		}
 		if err := httpx.CheckSpacePermission(ctx, h.Auth, existing.SpaceID, auth.PermWrite); err != nil {
 			return nil, err
@@ -478,14 +478,14 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Workflows"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*httpx.DeletedOutput, error) {
 		if h.Workflows == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "workflows module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "workflows module unavailable")
 		}
 		existing, err := h.Workflows.GetWorkflow(ctx, in.ID)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
 		if h.Auth != nil && existing.OrgID != "" && existing.OrgID != httpx.CurrentOrgID(ctx) {
-			return nil, huma.Error404NotFound("workflow not found")
+			return nil, httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "workflow not found")
 		}
 		if err := httpx.CheckSpacePermission(ctx, h.Auth, existing.SpaceID, auth.PermWrite); err != nil {
 			return nil, err
@@ -506,7 +506,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Workflows"},
 	}, func(ctx context.Context, in *WorkflowRunIDPathInput) (*WorkflowRunWithNodesOutput, error) {
 		if h.Workflows == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "workflows module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "workflows module unavailable")
 		}
 		run, err := h.Workflows.GetRunWithNodesForOrg(ctx, httpx.CurrentOrgID(ctx), in.RunID)
 		if err != nil {
@@ -528,7 +528,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Workflows"},
 	}, func(ctx context.Context, in *CheckHolidayInput) (*CheckHolidayOutput, error) {
 		if h.Workflows == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "workflows module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "workflows module unavailable")
 		}
 		cc := strings.TrimSpace(in.Country)
 		if cc == "" {
@@ -543,7 +543,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		}
 		parsedDate, err := time.Parse("2006-01-02", dateStr)
 		if err != nil {
-			return nil, huma.Error400BadRequest("date must be formatted as YYYY-MM-DD")
+			return nil, httpx.NewCodedError(http.StatusBadRequest, "INVALID_INPUT", "date must be formatted as YYYY-MM-DD")
 		}
 		res, err := h.Workflows.CheckHoliday(ctx, httpx.CurrentOrgID(ctx), cc, parsedDate)
 		if err != nil {
@@ -571,7 +571,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Workflows"},
 	}, func(ctx context.Context, in *ImportHolidaysInput) (*ImportHolidaysOutput, error) {
 		if h.Workflows == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "workflows module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "workflows module unavailable")
 		}
 		if _, err := httpx.RequireAdminOrOwner(ctx, h.Auth); err != nil {
 			return nil, err
@@ -581,7 +581,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			cc = strings.TrimSpace(in.Body.Country)
 		}
 		if cc == "" {
-			return nil, huma.Error400BadRequest("country_code is required")
+			return nil, httpx.NewCodedError(http.StatusBadRequest, "INVALID_INPUT", "country_code is required")
 		}
 		var imported int
 		var err error
@@ -607,7 +607,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Workflows"},
 	}, func(ctx context.Context, in *PreviewScheduleBodyInput) (*PreviewScheduleOutput, error) {
 		if h.Workflows == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "workflows module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "workflows module unavailable")
 		}
 		res, err := h.Workflows.PreviewSchedule(ctx, httpx.CurrentOrgID(ctx), in.Body)
 		if err != nil {
@@ -645,7 +645,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Workflows"},
 	}, func(ctx context.Context, in *DryRunWorkflowBodyInput) (*WorkflowRunOutput, error) {
 		if h.Workflows == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "workflows module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "workflows module unavailable")
 		}
 		existing, err := h.Workflows.GetWorkflow(ctx, in.ID)
 		if err != nil {
@@ -672,7 +672,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Workflows"},
 	}, func(ctx context.Context, in *DryRunSpaceDraftBodyInput) (*WorkflowRunOutput, error) {
 		if h.Workflows == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "workflows module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "workflows module unavailable")
 		}
 		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
 		if err != nil {
@@ -703,7 +703,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Workflows"},
 	}, func(ctx context.Context, in *RetryWorkflowRunBodyInput) (*WorkflowRunOutput, error) {
 		if h.Workflows == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "workflows module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "workflows module unavailable")
 		}
 		existingRun, err := h.Workflows.GetRunWithNodesForOrg(ctx, httpx.CurrentOrgID(ctx), in.RunID)
 		if err != nil {
@@ -717,7 +717,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		retried, err := h.Workflows.RetryRun(ctx, httpx.CurrentOrgID(ctx), in.RunID, in.Body)
 		if err != nil {
 			if errors.Is(err, modworkflows.ErrRunNotRetryable) {
-				return nil, huma.Error409Conflict(err.Error())
+				return nil, httpx.NewCodedError(http.StatusConflict, "CONFLICT", err.Error())
 			}
 			return nil, httpx.MapErr(err)
 		}
@@ -735,14 +735,14 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Workflows"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*RotateWorkflowWebhookOutput, error) {
 		if h.Workflows == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "workflows module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "workflows module unavailable")
 		}
 		existing, err := h.Workflows.GetWorkflow(ctx, in.ID)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
 		if h.Auth != nil && existing.OrgID != "" && existing.OrgID != httpx.CurrentOrgID(ctx) {
-			return nil, huma.Error404NotFound("workflow not found")
+			return nil, httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "workflow not found")
 		}
 		if err := httpx.CheckSpacePermission(ctx, h.Auth, existing.SpaceID, auth.PermWrite); err != nil {
 			return nil, err
@@ -763,10 +763,10 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		DefaultStatus: http.StatusAccepted,
 	}, func(ctx context.Context, in *IngestWorkflowWebhookInput) (*IngestWorkflowWebhookOutput, error) {
 		if h.Workflows == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "workflows module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "workflows module unavailable")
 		}
 		if len(in.RawBody) > 1<<20 {
-			return nil, huma.NewError(http.StatusRequestEntityTooLarge, "webhook payload exceeds 1 MiB limit")
+			return nil, httpx.NewCodedError(http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "webhook payload exceeds 1 MiB limit")
 		}
 		start := time.Now()
 		wf, run, err := h.Workflows.TriggerByWebhook(ctx, modworkflows.WebhookTriggerInput{
@@ -817,9 +817,9 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		if err != nil {
 			switch {
 			case errors.Is(err, modworkflows.ErrWebhookUnauthorized), errors.Is(err, modworkflows.ErrWebhookReplay):
-				return nil, huma.Error401Unauthorized(err.Error())
+				return nil, httpx.NewCodedError(http.StatusUnauthorized, "AUTH_UNAUTHORIZED", err.Error())
 			case errors.Is(err, modworkflows.ErrWorkflowDisabled):
-				return nil, huma.Error409Conflict(err.Error())
+				return nil, httpx.NewCodedError(http.StatusConflict, "CONFLICT", err.Error())
 			default:
 				return nil, httpx.MapErr(err)
 			}

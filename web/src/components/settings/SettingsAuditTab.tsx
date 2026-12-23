@@ -58,6 +58,91 @@ function actionTone(action: string): ToneBadgeTone {
   return "neutral";
 }
 
+function humanizeAuditAction(action: string, isZh: boolean): string {
+  const key = action.trim().toLowerCase();
+  const exact: Record<string, [string, string]> = {
+    "user.create": ["新增成员", "User created"],
+    "user.created": ["新增成员", "User created"],
+    "user.update": ["更新成员信息", "User updated"],
+    "user.updated": ["更新成员信息", "User updated"],
+    "user.role.updated": ["调整成员角色", "Role updated"],
+    "user.role_updated": ["调整成员角色", "Role updated"],
+    "user.disable": ["停用成员账号", "User disabled"],
+    "user.disabled": ["停用成员账号", "User disabled"],
+    "user.enable": ["启用成员账号", "User enabled"],
+    "user.enabled": ["启用成员账号", "User enabled"],
+    "user.delete": ["移除成员", "User removed"],
+    "user.deleted": ["移除成员", "User removed"],
+    "user.password.reset": ["重置成员密码", "Password reset"],
+    "auth.login": ["账号登录", "Signed in"],
+    "auth.logout": ["退出登录", "Signed out"],
+    "auth.session.revoked": ["注销登录会话", "Session revoked"],
+    "auth.sessions.revoked": ["注销全部会话", "All sessions revoked"],
+    "auth.token.created": ["创建访问令牌", "Access token created"],
+    "auth.token.revoked": ["吊销访问令牌", "Access token revoked"],
+    "oidc.updated": ["更新企业单点登录", "Enterprise SSO updated"],
+    "oidc.config.updated": ["更新企业单点登录", "Enterprise SSO updated"],
+    "gateway.provider.upsert": ["更新模型连接", "Model connection saved"],
+    "gateway.provider.delete": ["移除模型连接", "Model connection removed"],
+    "gateway.route.updated": ["更新模型路由", "Model routing updated"],
+    "ops.backup.created": ["创建数据备份", "Backup created"],
+    "ops.backup.restored": ["恢复数据备份", "Backup restored"],
+    "ops.master_key.rotated": ["轮换加密主密钥", "Master key rotated"],
+    "org.updated": ["更新组织设置", "Organization updated"],
+    "approval.approved": ["批准审批申请", "Approval granted"],
+    "approval.rejected": ["驳回审批申请", "Approval rejected"],
+    "approval.created": ["发起审批申请", "Approval requested"],
+    "audit.export": ["导出审计日志", "Audit log exported"],
+  };
+  if (exact[key]) return isZh ? exact[key][0] : exact[key][1];
+  if (key.startsWith("user.")) return isZh ? "成员与权限变更" : "Member change";
+  if (key.startsWith("auth.")) return isZh ? "账号安全操作" : "Security action";
+  if (key.startsWith("oidc.")) return isZh ? "企业单点登录变更" : "Enterprise SSO change";
+  if (key.startsWith("gateway.")) return isZh ? "模型连接变更" : "Model connection change";
+  if (key.startsWith("ops.")) return isZh ? "系统运维操作" : "System operation";
+  if (key.startsWith("org.")) return isZh ? "组织设置变更" : "Organization change";
+  if (key.startsWith("approval.")) return isZh ? "审批状态更新" : "Approval update";
+  if (key.startsWith("audit.")) return isZh ? "审计记录操作" : "Audit action";
+  return action.replace(/[._]+/g, " ");
+}
+
+function humanizeAuditTarget(
+  targetType: string | undefined,
+  targetId: string | undefined,
+  isZh: boolean,
+): string {
+  if (!targetType && !targetId) return "—";
+  const key = (targetType || "").trim().toLowerCase();
+  const map: Record<string, [string, string]> = {
+    user: ["成员", "Member"],
+    users: ["成员", "Member"],
+    space: ["空间", "Space"],
+    document: ["文档", "Document"],
+    file: ["文件", "File"],
+    table: ["业务表", "Table"],
+    approval: ["审批", "Approval"],
+    project: ["项目", "Project"],
+    meeting: ["会议", "Meeting"],
+    workflow: ["自动化", "Automation"],
+    org: ["组织", "Organization"],
+    session: ["会话", "Session"],
+    token: ["访问令牌", "Token"],
+    oidc: ["企业登录", "Enterprise SSO"],
+    gateway: ["模型连接", "Model"],
+    provider: ["模型连接", "Model"],
+    backup: ["数据备份", "Backup"],
+    audit: ["审计日志", "Audit log"],
+  };
+  const typeLabel = map[key]
+    ? isZh
+      ? map[key][0]
+      : map[key][1]
+    : (targetType || "").replace(/[._-]+/g, " ");
+  if (!targetId) return typeLabel || "—";
+  const shortId = targetId.length > 14 ? `${targetId.slice(0, 8)}…` : targetId;
+  return typeLabel ? `${typeLabel}（${shortId}）` : shortId;
+}
+
 function resolveFromIso(range: RangeKey): string | undefined {
   if (range === "all") return undefined;
   const now = Date.now();
@@ -110,15 +195,15 @@ export function SettingsAuditTab({ refreshTick = 0 }: SettingsAuditTabProps) {
 
   const actionOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
     () => [
-      { value: "all", label: isZh ? "全部动作" : "All Actions" },
-      { value: "user.", label: isZh ? "成员与角色 (user.*)" : "Users & Roles (user.*)" },
-      { value: "auth.", label: isZh ? "认证与令牌 (auth.*)" : "Auth & Tokens (auth.*)" },
-      { value: "oidc.", label: isZh ? "企业单点登录 (oidc.*)" : "OIDC SSO (oidc.*)" },
-      { value: "gateway.", label: isZh ? "模型网关 (gateway.*)" : "Model Gateway (gateway.*)" },
-      { value: "ops.", label: isZh ? "平台运维 (ops.*)" : "Platform Ops (ops.*)" },
-      { value: "org.", label: isZh ? "组织设置 (org.*)" : "Organization (org.*)" },
-      { value: "approval.", label: isZh ? "审批拍板 (approval.*)" : "Approvals (approval.*)" },
-      { value: "audit.", label: isZh ? "审计导出 (audit.*)" : "Audit Exports (audit.*)" },
+      { value: "all", label: isZh ? "全部操作" : "All Actions" },
+      { value: "user.", label: isZh ? "成员与角色" : "Users & Roles" },
+      { value: "auth.", label: isZh ? "登录与安全" : "Sign-in & Security" },
+      { value: "oidc.", label: isZh ? "企业单点登录" : "Enterprise SSO" },
+      { value: "gateway.", label: isZh ? "模型连接" : "Model Connections" },
+      { value: "ops.", label: isZh ? "系统运维" : "System Operations" },
+      { value: "org.", label: isZh ? "组织设置" : "Organization Settings" },
+      { value: "approval.", label: isZh ? "审批拍板" : "Approvals" },
+      { value: "audit.", label: isZh ? "审计导出" : "Audit Exports" },
     ],
     [isZh],
   );
@@ -376,26 +461,38 @@ export function SettingsAuditTab({ refreshTick = 0 }: SettingsAuditTabProps) {
               </ToneTableHeader>
               <ToneTableBody>
                 {items.map((item) => {
-                  const actorDisplay = item.actor_name
-                    ? `${item.actor_name}${item.actor_username ? ` (@${item.actor_username})` : ""}`
-                    : item.actor_username
-                      ? `@${item.actor_username}`
-                      : item.actor_id;
+                  const actorDisplay =
+                    item.actor_name ||
+                    item.actor_username ||
+                    item.actor_id ||
+                    (isZh ? "系统" : "System");
+                  const actorTitle = item.actor_username
+                    ? `${actorDisplay} (@${item.actor_username})`
+                    : actorDisplay;
+                  const rawTarget = [item.target_type, item.target_id].filter(Boolean).join(":");
+                  const actionLabel = humanizeAuditAction(item.action, isZh);
+                  const targetLabel = humanizeAuditTarget(item.target_type, item.target_id, isZh);
                   return (
                     <ToneTableRow key={`${item.id}-${item.created_at}`}>
-                      <ToneTableCell className="tone-tabular whitespace-nowrap font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                      <ToneTableCell className="tone-tabular whitespace-nowrap text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
                         {formatTime(item.created_at)}
                       </ToneTableCell>
-                      <ToneTableCell className="max-w-[160px] truncate text-[length:var(--tone-text-xs)]">
+                      <ToneTableCell
+                        title={actorTitle}
+                        className="max-w-[160px] truncate text-[length:var(--tone-text-xs)]"
+                      >
                         {actorDisplay}
                       </ToneTableCell>
                       <ToneTableCell className="whitespace-nowrap">
-                        <ToneBadge tone={actionTone(item.action)} className="font-mono">
-                          {item.action}
+                        <ToneBadge tone={actionTone(item.action)} title={item.action}>
+                          {actionLabel}
                         </ToneBadge>
                       </ToneTableCell>
-                      <ToneTableCell className="max-w-[180px] truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
-                        {[item.target_type, item.target_id].filter(Boolean).join(":") || "—"}
+                      <ToneTableCell
+                        title={rawTarget || undefined}
+                        className="max-w-[180px] truncate text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]"
+                      >
+                        {targetLabel}
                       </ToneTableCell>
                       <ToneTableCell className="tone-tabular whitespace-nowrap font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
                         {item.ip_addr || "—"}
@@ -427,7 +524,11 @@ export function SettingsAuditTab({ refreshTick = 0 }: SettingsAuditTabProps) {
       <ToneDialog
         open={detailItem !== null}
         onClose={() => setDetailItem(null)}
-        title={detailItem ? `${isZh ? "审计详情" : "Audit Event"} · ${detailItem.action}` : ""}
+        title={
+          detailItem
+            ? `${isZh ? "审计详情" : "Audit Event"} · ${humanizeAuditAction(detailItem.action, isZh)}`
+            : ""
+        }
         maxWidth="md"
         locale={toneLocale}
         footer={
@@ -450,6 +551,12 @@ export function SettingsAuditTab({ refreshTick = 0 }: SettingsAuditTabProps) {
         {detailItem && (
           <div className="min-w-0 space-y-3">
             <div className="grid gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3 text-[length:var(--tone-text-xs)] sm:grid-cols-2">
+              <div className="min-w-0 break-all">
+                <span className="text-[var(--tone-ink-muted)]">
+                  {isZh ? "动作代码：" : "Action code: "}
+                </span>
+                <code className="font-mono">{detailItem.action}</code>
+              </div>
               <div className="min-w-0 break-all">
                 <span className="text-[var(--tone-ink-muted)]">
                   {isZh ? "事件 ID：" : "Event ID: "}

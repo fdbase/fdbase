@@ -443,7 +443,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		}
 		if h.Auth != nil {
 			if req.OrgID != "" && req.OrgID != httpx.CurrentOrgID(ctx) {
-				return nil, huma.Error404NotFound("approval not found")
+				return nil, httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "approval not found")
 			}
 			if req.SpaceID != "" {
 				if err := httpx.CheckSpacePermission(ctx, h.Auth, req.SpaceID, auth.PermRead); err != nil {
@@ -471,7 +471,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Approvals"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*ApprovalOutput, error) {
 		if h.Approvals == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "approvals service unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "approvals service unavailable")
 		}
 		req, err := h.Approvals.Get(ctx, in.ID)
 		if err != nil {
@@ -479,7 +479,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		}
 		if h.Auth != nil {
 			if req.OrgID != "" && req.OrgID != httpx.CurrentOrgID(ctx) {
-				return nil, huma.Error404NotFound("approval not found")
+				return nil, httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "approval not found")
 			}
 			if req.SpaceID != "" {
 				if err := httpx.CheckSpacePermission(ctx, h.Auth, req.SpaceID, auth.PermRead); err != nil {
@@ -499,7 +499,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		DefaultStatus: http.StatusAccepted,
 	}, func(ctx context.Context, in *CreateApprovalInput) (*CreateApprovalOutput, error) {
 		if h.Approvals == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "approvals service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "approvals service requires PostgreSQL backend")
 		}
 		kind := strings.TrimSpace(in.Body.Kind)
 		if !approvals.IsValidKind(kind) {
@@ -584,7 +584,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Approvals"},
 	}, func(ctx context.Context, in *DecideApprovalInput) (*DecideApprovalOutput, error) {
 		if h.Approvals == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "approvals service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "approvals service requires PostgreSQL backend")
 		}
 		p, err := httpx.RequireAdminOrOwner(ctx, h.Auth)
 		if err != nil {
@@ -596,7 +596,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 				return nil, httpx.MapErr(getErr)
 			}
 			if existing.OrgID != "" && existing.OrgID != p.Org.ID {
-				return nil, huma.Error404NotFound("approval not found")
+				return nil, httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "approval not found")
 			}
 		}
 		decision := strings.ToLower(strings.TrimSpace(in.Body.Decision))
@@ -630,7 +630,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Approvals"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*DecideApprovalOutput, error) {
 		if h.Approvals == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "approvals service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "approvals service requires PostgreSQL backend")
 		}
 		existing, err := h.Approvals.Get(ctx, in.ID)
 		if err != nil {
@@ -639,15 +639,15 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		if h.Auth != nil {
 			p, ok := auth.PrincipalFromContext(ctx)
 			if !ok {
-				return nil, huma.Error401Unauthorized("authentication required")
+				return nil, httpx.NewCodedError(http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "authentication required")
 			}
 			if existing.OrgID != "" && existing.OrgID != p.Org.ID {
-				return nil, huma.Error404NotFound("approval not found")
+				return nil, httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "approval not found")
 			}
 			isAdmin := p.User.Role == auth.RoleOwner || p.User.Role == auth.RoleAdmin
 			isRequester := existing.RequestedBy != "" && existing.RequestedBy == p.User.ID
 			if !isAdmin && !isRequester {
-				return nil, huma.Error403Forbidden("only the requester or an admin/owner may cancel this approval")
+				return nil, httpx.NewCodedError(http.StatusForbidden, "FORBIDDEN", "only the requester or an admin/owner may cancel this approval")
 			}
 		}
 		cancelled, err := h.Approvals.Cancel(ctx, in.ID, httpx.CurrentUserID(ctx))
@@ -670,7 +670,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Approvals"},
 	}, func(ctx context.Context, in *BatchDecideApprovalsInput) (*BatchDecideApprovalsOutput, error) {
 		if h.Approvals == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "approvals service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "approvals service requires PostgreSQL backend")
 		}
 		p, err := httpx.RequireAdminOrOwner(ctx, h.Auth)
 		if err != nil {
@@ -764,7 +764,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Samples"},
 	}, func(ctx context.Context, in *InstallSampleInput) (*InstallSampleOutput, error) {
 		if h.KBVFS == nil || h.Tables == nil || h.Approvals == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "sample installer requires PostgreSQL backend (kb, tables, approvals)")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "sample installer requires PostgreSQL backend (kb, tables, approvals)")
 		}
 		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
 		if err != nil {

@@ -60,7 +60,7 @@ func (h *Handler) registerAIRoutes(api huma.API) {
 		Tags:        []string{"Tables"},
 	}, func(ctx context.Context, in *AIExtractTableInput) (*AIExtractTableOutput, error) {
 		if h.Tables == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "tables service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "tables service requires PostgreSQL backend")
 		}
 		tws, err := h.Tables.GetTableWithSchema(ctx, in.ID)
 		if err != nil {
@@ -183,7 +183,7 @@ func (h *Handler) registerAIRoutes(api huma.API) {
 		res, err := h.Tables.AIExtractTable(ctx, tws.Table.ID, extractIn)
 		if err != nil {
 			if errors.Is(err, coretables.ErrNoExtractedRecords) {
-				return nil, huma.NewError(http.StatusUnprocessableEntity, err.Error())
+				return nil, httpx.NewCodedError(http.StatusUnprocessableEntity, "INVALID_INPUT", err.Error())
 			}
 			return nil, httpx.MapErr(err)
 		}

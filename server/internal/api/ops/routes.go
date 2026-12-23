@@ -360,7 +360,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Ops"},
 	}, func(ctx context.Context, in *DSARSubjectInput) (*DSARExportOutput, error) {
 		if h.GDPR == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "gdpr service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "gdpr service requires PostgreSQL backend")
 		}
 		targetUserID := strings.TrimSpace(in.Body.UserID)
 		callerID := httpx.CurrentUserID(ctx)
@@ -387,7 +387,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Ops"},
 	}, func(ctx context.Context, in *DSARSubjectInput) (*DSAREraseOutput, error) {
 		if h.GDPR == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "gdpr service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "gdpr service requires PostgreSQL backend")
 		}
 		if h.Auth != nil {
 			if _, err := httpx.RequireSessionCookie(ctx, h.Auth); err != nil {
@@ -438,7 +438,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			return nil, err
 		}
 		if h.Jobs == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "background jobs queue requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "background jobs queue requires PostgreSQL backend")
 		}
 		snap, err := h.Jobs.Stats(ctx)
 		if err != nil {
@@ -485,7 +485,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			return nil, err
 		}
 		if h.Jobs == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "background jobs queue requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "background jobs queue requires PostgreSQL backend")
 		}
 		retried, err := h.Jobs.RetryDiscarded(ctx, in.ID)
 		if err != nil {
@@ -538,7 +538,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			return nil, err
 		}
 		if h.Backups == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "backup manager requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "backup manager requires PostgreSQL backend")
 		}
 		rec, err := h.Backups.CreateBackup(ctx, coreops.BackupOptions{
 			Label:            in.Body.Label,
@@ -548,7 +548,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		})
 		if err != nil {
 			if errors.Is(err, coreops.ErrFullDumpRequired) {
-				return nil, huma.NewError(http.StatusUnprocessableEntity, err.Error())
+				return nil, httpx.NewCodedError(http.StatusUnprocessableEntity, "INVALID_INPUT", err.Error())
 			}
 			return nil, httpx.MapErr(err)
 		}
@@ -585,7 +585,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			return nil, err
 		}
 		if h.Backups == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "backup manager requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "backup manager requires PostgreSQL backend")
 		}
 		if err := h.Backups.DeleteBackup(ctx, in.ID); err != nil {
 			return nil, httpx.MapErr(err)
@@ -615,7 +615,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			return nil, err
 		}
 		if h.Backups == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "backup manager requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "backup manager requires PostgreSQL backend")
 		}
 		res, err := h.Backups.VerifyBackup(ctx, in.ID)
 		if err != nil {
@@ -635,7 +635,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			return nil, err
 		}
 		if h.Backups == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "backup manager requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "backup manager requires PostgreSQL backend")
 		}
 		rep, err := h.Backups.DryRunRestore(ctx, in.ID)
 		if err != nil {

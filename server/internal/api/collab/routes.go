@@ -250,7 +250,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, in *CreateBacklinkBodyInput) (*BacklinkOutput, error) {
 		if h.Collab == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "collab module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "collab module unavailable")
 		}
 		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
 		if err != nil {
@@ -286,7 +286,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Collab"},
 	}, func(ctx context.Context, in *DeleteBacklinkInput) (*httpx.DeletedOutput, error) {
 		if h.Collab == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "collab module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "collab module unavailable")
 		}
 		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
 		if err != nil {
@@ -355,7 +355,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, in *CreateCommentBodyInput) (*CommentOutput, error) {
 		if h.Collab == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "collab module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "collab module unavailable")
 		}
 		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
 		if err != nil {
@@ -391,7 +391,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Collab"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*CommentOutput, error) {
 		if h.Collab == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "collab module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "collab module unavailable")
 		}
 		existing, err := h.Collab.GetComment(ctx, in.ID)
 		if err != nil {
@@ -418,7 +418,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Collab"},
 	}, func(ctx context.Context, in *UpdateCommentBodyInput) (*CommentOutput, error) {
 		if h.Collab == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "collab module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "collab module unavailable")
 		}
 		existing, err := h.Collab.GetComment(ctx, in.ID)
 		if err != nil {
@@ -451,7 +451,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Collab"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*httpx.DeletedOutput, error) {
 		if h.Collab == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "collab module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "collab module unavailable")
 		}
 		existing, err := h.Collab.GetComment(ctx, in.ID)
 		if err != nil {
@@ -485,7 +485,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Collab"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*httpx.DeletedOutput, error) {
 		if h.Collab == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "collab module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "collab module unavailable")
 		}
 		if err := h.Collab.DeleteWidget(ctx, httpx.CurrentOrgID(ctx), httpx.CurrentUserID(ctx), in.ID); err != nil {
 			return nil, httpx.MapErr(err)
@@ -525,7 +525,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Collab"},
 	}, func(ctx context.Context, in *UpsertWidgetBodyInput) (*WidgetOutput, error) {
 		if h.Collab == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "collab module unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "collab module unavailable")
 		}
 		w, err := h.Collab.UpsertWidget(ctx, modcollab.UpsertWidgetInput{
 			ID:         in.Body.ID,

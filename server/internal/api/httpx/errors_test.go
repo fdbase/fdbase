@@ -251,3 +251,67 @@ func TestWriteRawErr_IncludesStableCode(t *testing.T) {
 		t.Fatalf("expected backward-compatible error field to be populated")
 	}
 }
+
+func TestNewCodedError_RFC9457ProblemWithExplicitAndFallbackCode(t *testing.T) {
+	err := httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "tables service requires PostgreSQL backend")
+
+	var se huma.StatusError
+	if !errors.As(err, &se) {
+		t.Fatalf("expected huma.StatusError, got %T", err)
+	}
+	if se.GetStatus() != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503, got %d", se.GetStatus())
+	}
+
+	var ctf huma.ContentTypeFilter
+	if !errors.As(err, &ctf) {
+		t.Fatalf("expected huma.ContentTypeFilter, got %T", err)
+	}
+	if ct := ctf.ContentType("application/json"); ct != "application/problem+json" {
+		t.Fatalf("expected application/problem+json, got %q", ct)
+	}
+
+	raw, marshalErr := json.Marshal(err)
+	if marshalErr != nil {
+		t.Fatalf("marshal NewCodedError: %v", marshalErr)
+	}
+	var payload map[string]any
+	if unmarshalErr := json.Unmarshal(raw, &payload); unmarshalErr != nil {
+		t.Fatalf("unmarshal NewCodedError: %v", unmarshalErr)
+	}
+	if payload["title"] != "Service Unavailable" {
+		t.Errorf("expected title=Service Unavailable, got %v", payload["title"])
+	}
+	if payload["status"] != float64(http.StatusServiceUnavailable) {
+		t.Errorf("expected status=503, got %v", payload["status"])
+	}
+	if payload["detail"] != "tables service requires PostgreSQL backend" {
+		t.Errorf("expected detail preserved, got %v", payload["detail"])
+	}
+	if payload["code"] != "DATABASE_REQUIRED" {
+		t.Errorf("expected code=DATABASE_REQUIRED, got %v", payload["code"])
+	}
+
+	// Empty code falls back to status-based stable code.
+	fallbackErr := httpx.NewCodedError(http.StatusTooManyRequests, "", "rate limit exceeded")
+	rawFallback, _ := json.Marshal(fallbackErr)
+	var fallbackPayload map[string]any
+	_ = json.Unmarshal(rawFallback, &fallbackPayload)
+	if fallbackPayload["code"] != "RATE_LIMITED" {
+		t.Errorf("expected fallback code=RATE_LIMITED, got %v", fallbackPayload["code"])
+	}
+
+	// WriteHumaOrPlainErr propagates ProblemError.Code to JSON body.
+	rec := httptest.NewRecorder()
+	httpx.WriteHumaOrPlainErr(rec, err)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 from WriteHumaOrPlainErr, got %d", rec.Code)
+	}
+	var rawResp map[string]string
+	if decodeErr := json.Unmarshal(rec.Body.Bytes(), &rawResp); decodeErr != nil {
+		t.Fatalf("decode WriteHumaOrPlainErr body: %v", decodeErr)
+	}
+	if rawResp["code"] != "DATABASE_REQUIRED" {
+		t.Errorf("expected WriteHumaOrPlainErr code=DATABASE_REQUIRED, got %q", rawResp["code"])
+	}
+}

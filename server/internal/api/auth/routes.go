@@ -414,7 +414,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, in *SetupBootstrapInput) (*SetupBootstrapOutput, error) {
 		if h.Auth == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "auth service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "auth service requires PostgreSQL backend")
 		}
 		if expectedToken := strings.TrimSpace(h.SetupToken); expectedToken != "" {
 			provided := strings.TrimSpace(in.SetupTokenHeader)
@@ -422,7 +422,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 				provided = strings.TrimSpace(in.Body.SetupToken)
 			}
 			if subtle.ConstantTimeCompare([]byte(provided), []byte(expectedToken)) != 1 {
-				return nil, huma.Error403Forbidden("valid setup token required")
+				return nil, httpx.NewCodedError(http.StatusForbidden, "FORBIDDEN", "valid setup token required")
 			}
 		}
 		meta := httpx.MetaFromContext(ctx)
@@ -522,7 +522,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Auth"},
 	}, func(ctx context.Context, in *LoginInput) (*LoginOutput, error) {
 		if h.Auth == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "auth service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "auth service requires PostgreSQL backend")
 		}
 		meta := httpx.MetaFromContext(ctx)
 		res, err := h.Auth.LoginWithUserAgent(ctx, in.Body.Username, in.Body.Password, meta.ClientIP, meta.UserAgent)
@@ -600,7 +600,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 				out.Body.AuthMethod = "none"
 				return out, nil
 			}
-			return nil, huma.Error401Unauthorized("authentication required")
+			return nil, httpx.NewCodedError(http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "authentication required")
 		}
 		out := &AuthMeOutput{}
 		out.Body.User = p.User
@@ -625,7 +625,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			return nil, err
 		}
 		if in.Body.Mode != nil && h.Auth != nil && p.User.Role != coreauth.RoleOwner {
-			return nil, huma.Error403Forbidden("only organization owner may switch operating mode")
+			return nil, httpx.NewCodedError(http.StatusForbidden, "FORBIDDEN", "only organization owner may switch operating mode")
 		}
 		if h.Auth == nil {
 			org := coreauth.Organization{
@@ -688,11 +688,11 @@ func (h *Handler) RegisterHuma(api huma.API) {
 
 	listAPITokensHandler := func(ctx context.Context, _ *struct{}) (*ListAPITokensOutput, error) {
 		if h.Auth == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "auth service unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "auth service unavailable")
 		}
 		p, ok := coreauth.PrincipalFromContext(ctx)
 		if !ok {
-			return nil, huma.Error401Unauthorized("authentication required")
+			return nil, httpx.NewCodedError(http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "authentication required")
 		}
 		items, err := h.Auth.ListAPITokens(ctx, p.User.ID)
 		if err != nil {
@@ -725,7 +725,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 	listAPITokenScopesHandler := func(ctx context.Context, _ *struct{}) (*ListAPITokenScopesOutput, error) {
 		if h.Auth != nil {
 			if _, ok := coreauth.PrincipalFromContext(ctx); !ok {
-				return nil, huma.Error401Unauthorized("authentication required")
+				return nil, httpx.NewCodedError(http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "authentication required")
 			}
 		}
 		out := &ListAPITokenScopesOutput{}
@@ -751,7 +751,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 
 	createAPITokenHandler := func(ctx context.Context, in *CreateAPITokenInput) (*CreateAPITokenOutput, error) {
 		if h.Auth == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "auth service unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "auth service unavailable")
 		}
 		p, err := httpx.RequireSessionCookie(ctx, h.Auth)
 		if err != nil {
@@ -802,7 +802,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 
 	rotateAPITokenHandler := func(ctx context.Context, in *RotateAPITokenInput) (*CreateAPITokenOutput, error) {
 		if h.Auth == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "auth service unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "auth service unavailable")
 		}
 		p, err := httpx.RequireSessionCookie(ctx, h.Auth)
 		if err != nil {
@@ -850,11 +850,11 @@ func (h *Handler) RegisterHuma(api huma.API) {
 
 	revokeAPITokenHandler := func(ctx context.Context, in *httpx.IDPathInput) (*httpx.DeletedOutput, error) {
 		if h.Auth == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "auth service unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "auth service unavailable")
 		}
 		p, ok := coreauth.PrincipalFromContext(ctx)
 		if !ok {
-			return nil, huma.Error401Unauthorized("authentication required")
+			return nil, httpx.NewCodedError(http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "authentication required")
 		}
 		if err := h.Auth.RevokeAPIToken(ctx, p.User, in.ID); err != nil {
 			return nil, httpx.MapErr(err)
@@ -897,7 +897,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Users"},
 	}, func(ctx context.Context, _ *struct{}) (*ListUsersOutput, error) {
 		if h.Auth == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "auth service unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "auth service unavailable")
 		}
 		p, err := httpx.RequireAdminOrOwner(ctx, h.Auth)
 		if err != nil {
@@ -924,7 +924,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, in *CreateUserInput) (*UserOutput, error) {
 		if h.Auth == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "auth service unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "auth service unavailable")
 		}
 		if _, err := httpx.RequireSessionCookie(ctx, h.Auth); err != nil {
 			return nil, err
@@ -961,7 +961,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Users"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*DisableUserOutput, error) {
 		if h.Auth == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "auth service unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "auth service unavailable")
 		}
 		if _, err := httpx.RequireSessionCookie(ctx, h.Auth); err != nil {
 			return nil, err
@@ -1006,7 +1006,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Spaces"},
 	}, func(ctx context.Context, in *SpaceSlugPathInput) (*ListSpaceGrantsOutput, error) {
 		if h.Auth == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "auth service unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "auth service unavailable")
 		}
 		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
 		if err != nil {
@@ -1037,11 +1037,11 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Spaces"},
 	}, func(ctx context.Context, in *UpsertSpaceGrantInput) (*SpaceGrantOutput, error) {
 		if h.Auth == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "auth service unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "auth service unavailable")
 		}
 		p, ok := coreauth.PrincipalFromContext(ctx)
 		if !ok {
-			return nil, huma.Error401Unauthorized("authentication required")
+			return nil, httpx.NewCodedError(http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "authentication required")
 		}
 		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
 		if err != nil {
@@ -1067,11 +1067,11 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Spaces"},
 	}, func(ctx context.Context, in *DeleteSpaceGrantInput) (*httpx.DeletedOutput, error) {
 		if h.Auth == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "auth service unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "auth service unavailable")
 		}
 		p, ok := coreauth.PrincipalFromContext(ctx)
 		if !ok {
-			return nil, huma.Error401Unauthorized("authentication required")
+			return nil, httpx.NewCodedError(http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "authentication required")
 		}
 		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
 		if err != nil {
@@ -1143,7 +1143,7 @@ func (h *Handler) registerOIDCRoutes(api huma.API) {
 			return nil, err
 		}
 		if h.OIDC == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "oidc service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "oidc service requires PostgreSQL backend")
 		}
 		p, err := h.OIDC.UpsertProvider(ctx, coreauth.UpsertOIDCProviderInput{
 			OrgID:             httpx.CurrentOrgID(ctx),
@@ -1194,7 +1194,7 @@ func (h *Handler) registerOIDCRoutes(api huma.API) {
 			return nil, err
 		}
 		if h.OIDC == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "oidc service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "oidc service requires PostgreSQL backend")
 		}
 		res := h.OIDC.TestDiscovery(ctx, in.Body.IssuerURL)
 		return &TestOIDCProviderOutput{Body: res}, nil
@@ -1231,7 +1231,7 @@ func (h *Handler) registerOIDCRoutes(api huma.API) {
 			return nil, err
 		}
 		if h.OIDC == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "oidc service requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "oidc service requires PostgreSQL backend")
 		}
 		if err := h.OIDC.DeleteProvider(ctx, p.Org.ID, in.Slug); err != nil {
 			return nil, httpx.MapErr(err)

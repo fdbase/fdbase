@@ -246,7 +246,7 @@ func (h *Handler) requireAuthOrUninitialized(ctx context.Context) error {
 	if h.isSystemUninitialized(ctx) {
 		return nil
 	}
-	return huma.Error401Unauthorized("authentication required")
+	return httpx.NewCodedError(http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "authentication required")
 }
 
 func (h *Handler) requireAdminOrUninitialized(ctx context.Context) error {
@@ -255,14 +255,14 @@ func (h *Handler) requireAdminOrUninitialized(ctx context.Context) error {
 	}
 	if p, ok := auth.PrincipalFromContext(ctx); ok {
 		if p.User.Role != auth.RoleOwner && p.User.Role != auth.RoleAdmin {
-			return huma.Error403Forbidden("owner or admin role required")
+			return httpx.NewCodedError(http.StatusForbidden, "FORBIDDEN", "owner or admin role required")
 		}
 		return nil
 	}
 	if h.isSystemUninitialized(ctx) {
 		return nil
 	}
-	return huma.Error401Unauthorized("authentication required")
+	return httpx.NewCodedError(http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "authentication required")
 }
 
 func (h *Handler) networkPolicy() coregateway.NetworkPolicyConfig {
@@ -371,7 +371,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Gateway"},
 	}, func(ctx context.Context, in *ProbeGatewayProviderInput) (*ProbeGatewayModelOutput, error) {
 		if h.Gateway == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "model gateway requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "model gateway requires PostgreSQL backend")
 		}
 		p, err := httpx.RequireAdminOrOwner(ctx, h.Auth)
 		if err != nil {
@@ -416,7 +416,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Gateway"},
 	}, func(ctx context.Context, in *DiscoverGatewayProviderInput) (*DiscoverGatewayModelsOutput, error) {
 		if h.Gateway == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "model gateway requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "model gateway requires PostgreSQL backend")
 		}
 		p, err := httpx.RequireAdminOrOwner(ctx, h.Auth)
 		if err != nil {
@@ -467,7 +467,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, in *CreateGatewayProviderInput) (*GatewayProviderOutput, error) {
 		if h.Gateway == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "model gateway requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "model gateway requires PostgreSQL backend")
 		}
 		if _, err := httpx.RequireAdminOrOwner(ctx, h.Auth); err != nil {
 			return nil, err
@@ -523,7 +523,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Gateway"},
 	}, func(ctx context.Context, in *UpdateGatewayProviderInput) (*GatewayProviderOutput, error) {
 		if h.Gateway == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "model gateway requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "model gateway requires PostgreSQL backend")
 		}
 		if _, err := httpx.RequireAdminOrOwner(ctx, h.Auth); err != nil {
 			return nil, err
@@ -582,7 +582,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Gateway"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*httpx.DeletedOutput, error) {
 		if h.Gateway == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "model gateway requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "model gateway requires PostgreSQL backend")
 		}
 		if _, err := httpx.RequireAdminOrOwner(ctx, h.Auth); err != nil {
 			return nil, err
@@ -612,7 +612,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Gateway"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*GatewayProviderTestOutput, error) {
 		if h.Gateway == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "model gateway requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "model gateway requires PostgreSQL backend")
 		}
 		p, err := httpx.RequireAdminOrOwner(ctx, h.Auth)
 		if err != nil {
@@ -657,7 +657,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Gateway"},
 	}, func(ctx context.Context, in *UpsertGatewayAliasInput) (*GatewayAliasOutput, error) {
 		if h.Gateway == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "model gateway requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "model gateway requires PostgreSQL backend")
 		}
 		if _, err := httpx.RequireAdminOrOwner(ctx, h.Auth); err != nil {
 			return nil, err
@@ -710,7 +710,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Gateway"},
 	}, func(ctx context.Context, in *GatewayAliasPathInput) (*ProbeGatewayAliasOutput, error) {
 		if h.Gateway == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "model gateway requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "model gateway requires PostgreSQL backend")
 		}
 		p, err := httpx.RequireAdminOrOwner(ctx, h.Auth)
 		if err != nil {
@@ -731,7 +731,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Gateway"},
 	}, func(ctx context.Context, in *GatewayAliasPathInput) (*httpx.DeletedOutput, error) {
 		if h.Gateway == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "model gateway requires PostgreSQL backend")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "model gateway requires PostgreSQL backend")
 		}
 		if _, err := httpx.RequireAdminOrOwner(ctx, h.Auth); err != nil {
 			return nil, err
@@ -799,7 +799,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, in *IssueRunTokenInput) (*IssueRunTokenOutput, error) {
 		if h.RunTokens == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "run token manager unavailable")
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "run token manager unavailable")
 		}
 		orgID := httpx.CurrentOrgID(ctx)
 		userID := httpx.CurrentUserID(ctx)
