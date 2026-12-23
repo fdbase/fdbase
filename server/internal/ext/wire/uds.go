@@ -64,19 +64,27 @@ func (t *udsTransport) ReadFrame(ctx context.Context) ([]byte, error) {
 	t.readMu.Lock()
 	defer t.readMu.Unlock()
 
-	if ctx.Done() != nil {
-		stopCancel := context.AfterFunc(ctx, func() {
-			_ = t.conn.SetReadDeadline(time.Now())
-		})
-		defer stopCancel()
-	}
+	// Clear read deadline on return (LIFO: runs AFTER stopCancel so no stale deadline leaks).
+	defer func() { _ = t.conn.SetReadDeadline(time.Time{}) }()
 
-	// Wait for the 4-byte length header honoring ctx deadline/cancellation.
+	// Set initial read deadline BEFORE registering AfterFunc so a concurrent ctx cancellation
+	// can never be overwritten by SetReadDeadline(time.Time{}).
 	if dl, ok := ctx.Deadline(); ok {
 		_ = t.conn.SetReadDeadline(dl)
 	} else {
 		_ = t.conn.SetReadDeadline(time.Time{})
 	}
+	if ctx.Done() != nil {
+		stopCancel := context.AfterFunc(ctx, func() {
+			_ = t.conn.SetReadDeadline(time.Now())
+		})
+		defer stopCancel()
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+
+	// Wait for the 4-byte length header honoring ctx deadline/cancellation.
 	if _, err := io.ReadFull(t.r, t.rdHdr[:]); err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -94,7 +102,9 @@ func (t *udsTransport) ReadFrame(ctx context.Context) ([]byte, error) {
 		bodyDeadline = dl
 	}
 	_ = t.conn.SetReadDeadline(bodyDeadline)
-	defer func() { _ = t.conn.SetReadDeadline(time.Time{}) }()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	if size <= udsInlineAllocThreshold {
 		buf := make([]byte, size)
@@ -108,7 +118,7 @@ func (t *udsTransport) ReadFrame(ctx context.Context) ([]byte, error) {
 	}
 
 	// Large frames: read incrementally so a forged 16 MiB header cannot pin 16 MiB before data arrives.
-	// Pre-grow only to the bounded 64 KiB inline threshold to eliminate 8 tiny doublings (512B..64KB).
+	// Pre-grow only to the bounded 128 KiB inline threshold to eliminate tiny doublings.
 	var buf bytes.Buffer
 	buf.Grow(udsInlineAllocThreshold)
 	if _, err := io.CopyN(&buf, t.r, int64(size)); err != nil {
@@ -174,12 +184,23 @@ func ListenUDS(socketPath string, hub *Hub, opts PeerOptions) (*UDSServer, error
 	if hub == nil {
 		return nil, errors.New("wire/uds: hub is required")
 	}
-	_ = os.Remove(socketPath)
+	if fi, err := os.Lstat(socketPath); err == nil {
+		if fi.Mode()&os.ModeSocket == 0 {
+			return nil, fmt.Errorf("wire/uds: refusing to remove non-socket path %q", socketPath)
+		}
+		if err := os.Remove(socketPath); err != nil {
+			return nil, fmt.Errorf("wire/uds: remove stale socket %q: %w", socketPath, err)
+		}
+	}
 	ln, err := net.Listen("unix", socketPath)
 	if err != nil {
 		return nil, fmt.Errorf("wire/uds: listen %q: %w", socketPath, err)
 	}
-	_ = os.Chmod(socketPath, 0o600)
+	if err := os.Chmod(socketPath, 0o600); err != nil {
+		_ = ln.Close()
+		_ = os.Remove(socketPath)
+		return nil, fmt.Errorf("wire/uds: chmod %q: %w", socketPath, err)
+	}
 
 	srv := &UDSServer{
 		socketPath: socketPath,

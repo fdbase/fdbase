@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -12,6 +14,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
@@ -21,10 +24,14 @@ const (
 	// HeaderWireSession identifies an active Streamable HTTP wire v2 full-duplex session.
 	HeaderWireSession = "X-FDBase-Wire-Session"
 
-	defaultHTTPInboundQueueSize = 128
-	sseEventFrame               = "frame"
-	sseEventPing                = "ping"
+	defaultHTTPInboundQueueSize  = 128
+	defaultMaxHTTPStreamSessions = 256
+	defaultMaxHTTPQueuedBytes    = 32 << 20 // 32 MiB per-session buffered inbound cap
+	sseEventFrame                = "frame"
+	sseEventPing                 = "ping"
 )
+
+var errHTTPStreamQueueFull = errors.New("wire/http: session inbound queue byte limit exceeded")
 
 type sseOutboundItem struct {
 	event   string
@@ -37,9 +44,16 @@ type sseOutboundItem struct {
 // - Plugin -> Host frames arrive via authenticated POST requests bearing X-FDBase-Wire-Session.
 // - Ping() writes an SSE ping event and flushes, enabling Peer.pingLoop liveness/stale checks.
 type httpStreamServerTransport struct {
-	sessionID  string
-	pinnedSlug string
-	maxBytes   uint32
+	sessionID      string
+	pinnedSlug     string
+	hasTokenHash   bool
+	tokenHash      [32]byte
+	maxBytes       uint32
+	writeTimeout   time.Duration
+	maxQueuedBytes int64
+	queuedBytes    atomic.Int64
+
+	peer atomic.Pointer[Peer]
 
 	inboundCh  chan []byte
 	outboundCh chan sseOutboundItem
@@ -47,18 +61,52 @@ type httpStreamServerTransport struct {
 	closeOnce  sync.Once
 }
 
-func newHTTPStreamServerTransport(sessionID, pinnedSlug string, maxBytes uint32) *httpStreamServerTransport {
+func newHTTPStreamServerTransport(sessionID, pinnedSlug string, maxBytes uint32, writeTimeout time.Duration) *httpStreamServerTransport {
 	if maxBytes == 0 {
 		maxBytes = DefaultMaxFrameBytes
 	}
-	return &httpStreamServerTransport{
-		sessionID:  sessionID,
-		pinnedSlug: pinnedSlug,
-		maxBytes:   maxBytes,
-		inboundCh:  make(chan []byte, defaultHTTPInboundQueueSize),
-		outboundCh: make(chan sseOutboundItem, defaultHTTPInboundQueueSize),
-		closed:     make(chan struct{}),
+	if writeTimeout <= 0 {
+		writeTimeout = defaultWriteTimeout
 	}
+	maxQueued := int64(defaultMaxHTTPQueuedBytes)
+	if int64(maxBytes) > maxQueued {
+		maxQueued = int64(maxBytes)
+	}
+	return &httpStreamServerTransport{
+		sessionID:      sessionID,
+		pinnedSlug:     strings.TrimSpace(pinnedSlug),
+		maxBytes:       maxBytes,
+		writeTimeout:   writeTimeout,
+		maxQueuedBytes: maxQueued,
+		inboundCh:      make(chan []byte, defaultHTTPInboundQueueSize),
+		outboundCh:     make(chan sseOutboundItem, defaultHTTPInboundQueueSize),
+		closed:         make(chan struct{}),
+	}
+}
+
+func (t *httpStreamServerTransport) setPeer(p *Peer) {
+	t.peer.Store(p)
+}
+
+func (t *httpStreamServerTransport) setTokenBinding(token string) {
+	tok := strings.TrimSpace(token)
+	if tok == "" {
+		return
+	}
+	t.tokenHash = sha256.Sum256([]byte(tok))
+	t.hasTokenHash = true
+}
+
+func (t *httpStreamServerTransport) effectivePinnedSlug() string {
+	if p := t.peer.Load(); p != nil {
+		if ps := strings.TrimSpace(p.PinnedSlug()); ps != "" {
+			return ps
+		}
+		if ps := strings.TrimSpace(p.PluginSlug()); ps != "" {
+			return ps
+		}
+	}
+	return t.pinnedSlug
 }
 
 func (t *httpStreamServerTransport) Kind() extsdk.TransportType {
@@ -71,6 +119,7 @@ func (t *httpStreamServerTransport) ReadFrame(ctx context.Context) ([]byte, erro
 	}
 	select {
 	case data := <-t.inboundCh:
+		t.queuedBytes.Add(-int64(len(data)))
 		return data, nil
 	case <-t.closed:
 		return nil, io.EOF
@@ -122,12 +171,24 @@ func (t *httpStreamServerTransport) pushInbound(ctx context.Context, payload []b
 		return ErrPeerClosed
 	default:
 	}
+	n := int64(len(payload))
+	for {
+		cur := t.queuedBytes.Load()
+		if cur+n > t.maxQueuedBytes {
+			return errHTTPStreamQueueFull
+		}
+		if t.queuedBytes.CompareAndSwap(cur, cur+n) {
+			break
+		}
+	}
 	select {
 	case t.inboundCh <- payload:
 		return nil
 	case <-t.closed:
+		t.queuedBytes.Add(-n)
 		return ErrPeerClosed
 	case <-ctx.Done():
+		t.queuedBytes.Add(-n)
 		return ctx.Err()
 	}
 }
@@ -146,6 +207,7 @@ var sseBufPool = sync.Pool{
 }
 
 func (t *httpStreamServerTransport) serveSSE(ctx context.Context, w http.ResponseWriter, flusher http.Flusher) {
+	rc := http.NewResponseController(w)
 	for {
 		select {
 		case <-ctx.Done():
@@ -153,7 +215,13 @@ func (t *httpStreamServerTransport) serveSSE(ctx context.Context, w http.Respons
 		case <-t.closed:
 			return
 		case item := <-t.outboundCh:
+			if t.writeTimeout > 0 {
+				_ = rc.SetWriteDeadline(time.Now().Add(t.writeTimeout))
+			}
 			err := writeSSEEvent(w, flusher, item.event, item.payload)
+			if t.writeTimeout > 0 {
+				_ = rc.SetWriteDeadline(time.Time{})
+			}
 			item.done <- err
 			if err != nil {
 				return
@@ -272,6 +340,33 @@ func (s *httpStreamRegistry) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (s *httpStreamRegistry) authorizeSession(tr *httpStreamServerTransport, authedSlug string, reqToken string) bool {
+	if s.auth == nil {
+		return true
+	}
+	// If the session was pinned upfront (by auth or opts.PinnedSlug/PluginSlug), require exact slug match.
+	if tr.pinnedSlug != "" {
+		return authedSlug == tr.pinnedSlug
+	}
+	// If the session was pinned post-register, reject any caller carrying a different authenticated slug.
+	if eff := tr.effectivePinnedSlug(); eff != "" && authedSlug != "" && authedSlug != eff {
+		return false
+	}
+	// When auth did not pin a slug at GET (e.g. shared/opaque token returning "", nil),
+	// bind POST/DELETE strictly to the exact token presented on GET so no other caller can hijack the session.
+	if tr.hasTokenHash {
+		tok := strings.TrimSpace(reqToken)
+		if tok == "" {
+			return false
+		}
+		got := sha256.Sum256([]byte(tok))
+		if subtle.ConstantTimeCompare(tr.tokenHash[:], got[:]) != 1 {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *httpStreamRegistry) handleSSE(w http.ResponseWriter, r *http.Request, authedSlug string) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -289,11 +384,21 @@ func (s *httpStreamRegistry) handleSSE(w http.ResponseWriter, r *http.Request, a
 	if authedSlug != "" {
 		peerOpts.PinnedSlug = authedSlug
 	}
+	initialPinned := strings.TrimSpace(peerOpts.PinnedSlug)
+	if initialPinned == "" {
+		initialPinned = strings.TrimSpace(peerOpts.PluginSlug)
+	}
 
 	sessionID := newWireSessionID()
-	tr := newHTTPStreamServerTransport(sessionID, authedSlug, s.maxFrameBytes())
+	tr := newHTTPStreamServerTransport(sessionID, initialPinned, s.maxFrameBytes(), peerOpts.WriteTimeout)
+	tr.setTokenBinding(ExtractPluginToken(r))
 
 	s.mu.Lock()
+	if len(s.sessions) >= defaultMaxHTTPStreamSessions {
+		s.mu.Unlock()
+		http.Error(w, "too many active wire sessions", http.StatusServiceUnavailable)
+		return
+	}
 	s.sessions[sessionID] = tr
 	s.mu.Unlock()
 	defer func() {
@@ -303,14 +408,22 @@ func (s *httpStreamRegistry) handleSSE(w http.ResponseWriter, r *http.Request, a
 		_ = tr.Close()
 	}()
 
+	rc := http.NewResponseController(w)
+	if tr.writeTimeout > 0 {
+		_ = rc.SetWriteDeadline(time.Now().Add(tr.writeTimeout))
+	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache, no-transform")
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set(HeaderWireSession, sessionID)
 	w.WriteHeader(http.StatusOK)
 	flusher.Flush()
+	if tr.writeTimeout > 0 {
+		_ = rc.SetWriteDeadline(time.Time{})
+	}
 
 	peer := s.hub.AttachTransport(tr, peerOpts)
+	tr.setPeer(peer)
 	tr.serveSSE(r.Context(), w, flusher)
 	_ = peer.Close()
 	<-peer.Closed()
@@ -323,21 +436,7 @@ func (s *httpStreamRegistry) handlePost(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	maxBytes := int64(s.maxFrameBytes())
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxBytes+1))
-	if err != nil {
-		http.Error(w, "read request body failed", http.StatusBadRequest)
-		return
-	}
-	if int64(len(body)) > maxBytes {
-		http.Error(w, fmt.Sprintf("frame exceeds max bytes (%d)", maxBytes), http.StatusRequestEntityTooLarge)
-		return
-	}
-	if len(bytes.TrimSpace(body)) == 0 {
-		http.Error(w, "empty frame payload", http.StatusBadRequest)
-		return
-	}
-
+	// Validate session existence and authorization BEFORE reading any request body bytes.
 	s.mu.RLock()
 	tr, ok := s.sessions[sessionID]
 	s.mu.RUnlock()
@@ -345,14 +444,35 @@ func (s *httpStreamRegistry) handlePost(w http.ResponseWriter, r *http.Request, 
 		http.Error(w, "wire session not found", http.StatusNotFound)
 		return
 	}
-	if tr.pinnedSlug != "" && authedSlug != tr.pinnedSlug {
+	if !s.authorizeSession(tr, authedSlug, ExtractPluginToken(r)) {
 		http.Error(w, "session slug mismatch", http.StatusForbidden)
+		return
+	}
+
+	maxBytes := int64(s.maxFrameBytes())
+	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			http.Error(w, fmt.Sprintf("frame exceeds max bytes (%d)", maxBytes), http.StatusRequestEntityTooLarge)
+			return
+		}
+		http.Error(w, "read request body failed", http.StatusBadRequest)
+		return
+	}
+	if len(bytes.TrimSpace(body)) == 0 {
+		http.Error(w, "empty frame payload", http.StatusBadRequest)
 		return
 	}
 
 	if err := tr.pushInbound(r.Context(), body); err != nil {
 		if errors.Is(err, ErrPeerClosed) {
 			http.Error(w, "wire session closed", http.StatusGone)
+			return
+		}
+		if errors.Is(err, errHTTPStreamQueueFull) {
+			http.Error(w, err.Error(), http.StatusTooManyRequests)
 			return
 		}
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
@@ -370,9 +490,11 @@ func (s *httpStreamRegistry) handleDelete(w http.ResponseWriter, r *http.Request
 		http.Error(w, "missing "+HeaderWireSession+" header", http.StatusBadRequest)
 		return
 	}
+	reqToken := ExtractPluginToken(r)
 	s.mu.Lock()
 	tr, ok := s.sessions[sessionID]
-	if ok && (tr.pinnedSlug == "" || authedSlug == tr.pinnedSlug) {
+	authorized := ok && s.authorizeSession(tr, authedSlug, reqToken)
+	if authorized {
 		delete(s.sessions, sessionID)
 	}
 	s.mu.Unlock()
@@ -380,7 +502,7 @@ func (s *httpStreamRegistry) handleDelete(w http.ResponseWriter, r *http.Request
 		http.Error(w, "wire session not found", http.StatusNotFound)
 		return
 	}
-	if tr.pinnedSlug != "" && authedSlug != tr.pinnedSlug {
+	if !authorized {
 		http.Error(w, "session slug mismatch", http.StatusForbidden)
 		return
 	}

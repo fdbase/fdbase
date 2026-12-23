@@ -978,20 +978,57 @@ func TestOfficialPacks_DeepSchemaSkillWorkflowAndCrossRefIntegrity(t *testing.T)
 						t.Fatalf("pack %s ApprovalActionCard approval_kind %q not documented in SKILL.md", slug, ak)
 					}
 				}
-				// Construct and validate the pack's canonical HITL workflow DAG (intake -> ai_review -> hitl_approval -> finalized).
+				// Build and validate the pack's real workflow DAG derived from sqpkg.json space_skeleton stages
+				// and the actual ApprovalActionCard HITL gates declared in tone-blocks.json.
+				if len(sq.SpaceSkeleton) < 2 {
+					t.Fatalf("pack %s expected >=2 space_skeleton workflow stages, got %d", slug, len(sq.SpaceSkeleton))
+				}
 				wf := workflowGraph{ID: slug + "-workflow"}
-				wf.Nodes = []struct {
+				for idx, stage := range sq.SpaceSkeleton {
+					stageID := strings.TrimSpace(stage)
+					var next []string
+					if idx+1 < len(sq.SpaceSkeleton) {
+						next = []string{strings.TrimSpace(sq.SpaceSkeleton[idx+1])}
+					} else {
+						next = []string{"hitl:" + approvalKinds[0]}
+					}
+					wf.Nodes = append(wf.Nodes, struct {
+						ID   string   `json:"id"`
+						Kind string   `json:"kind"`
+						Next []string `json:"next,omitempty"`
+					}{
+						ID:   stageID,
+						Kind: "space_stage",
+						Next: next,
+					})
+				}
+				for idx, ak := range approvalKinds {
+					var next []string
+					if idx+1 < len(approvalKinds) {
+						next = []string{"hitl:" + approvalKinds[idx+1]}
+					} else {
+						next = []string{"terminal"}
+					}
+					wf.Nodes = append(wf.Nodes, struct {
+						ID   string   `json:"id"`
+						Kind string   `json:"kind"`
+						Next []string `json:"next,omitempty"`
+					}{
+						ID:   "hitl:" + ak,
+						Kind: ak,
+						Next: next,
+					})
+				}
+				wf.Nodes = append(wf.Nodes, struct {
 					ID   string   `json:"id"`
 					Kind string   `json:"kind"`
 					Next []string `json:"next,omitempty"`
 				}{
-					{ID: "intake", Kind: "table_trigger", Next: []string{"ai_review"}},
-					{ID: "ai_review", Kind: "agent_step", Next: []string{"hitl_approval"}},
-					{ID: "hitl_approval", Kind: approvalKinds[0], Next: []string{"finalized"}},
-					{ID: "finalized", Kind: "terminal"},
-				}
+					ID:   "terminal",
+					Kind: "terminal",
+				})
 				if err := validateWorkflowGraph(wf); err != nil {
-					t.Fatalf("pack %s workflow DAG invalid: %v", slug, err)
+					t.Fatalf("pack %s derived workflow DAG invalid: %v", slug, err)
 				}
 			}
 		})

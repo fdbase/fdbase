@@ -64,19 +64,6 @@ const (
 	CodeCanceled       = -32800
 )
 
-var canonicalPrimitives = map[string]bool{
-	MethodPluginRegister:  true,
-	MethodPluginHealth:    true,
-	MethodToolList:        true,
-	MethodToolInvoke:      true,
-	MethodToolCall:        true,
-	MethodResourceResolve: true,
-	MethodSearchQuery:     true,
-	MethodEventDeliver:    true,
-	MethodHTTPInvoke:      true,
-	MethodRPCCancel:       true,
-}
-
 // CanonicalPrimitives returns the universal ext/wire v2 methods.
 func CanonicalPrimitives() []string {
 	return []string{
