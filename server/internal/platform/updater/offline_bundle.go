@@ -52,10 +52,11 @@ type OfflineBundleResult struct {
 	TotalBytes     int64             `json:"total_bytes"`
 }
 
-// VerifyAndExtractBundle streams a .fdbpkg (.tar.gz or uncompressed .tar) archive into an isolated
-// staging directory under StagingRoot, verifies the embedded manifest.json + manifest.json.sig
-// via Ed25519 + seq anti-rollback, and verifies SHA-256 checksums of all referenced artifacts.
-// On any failure, the staging directory is completely removed (fail-closed).
+// VerifyAndExtractBundle verifies the embedded manifest.json + manifest.json.sig (and optional
+// SHA256SUMS + SHA256SUMS.sig) IN MEMORY via Ed25519 + seq anti-rollback BEFORE writing any
+// payload files to disk, then extracts and verifies SHA-256 checksums of all payload artifacts
+// into an isolated staging directory under StagingRoot. On any failure, zero untrusted files
+// remain on disk (fail-closed).
 func VerifyAndExtractBundle(r io.Reader, opts OfflineBundleOptions) (*OfflineBundleResult, error) {
 	if r == nil {
 		return nil, ErrBundleInvalidFormat
@@ -75,16 +76,177 @@ func VerifyAndExtractBundle(r io.Reader, opts OfflineBundleOptions) (*OfflineBun
 		maxEntries = DefaultMaxBundleEntries
 	}
 
-	if err := os.MkdirAll(opts.StagingRoot, 0o750); err != nil {
-		return nil, fmt.Errorf("updater: create staging root: %w", err)
+	if rs, ok := r.(io.ReadSeeker); ok {
+		return verifyAndExtractSeekableBundle(rs, opts, maxBytes, maxEntries)
+	}
+	return verifyAndExtractStreamingBundle(r, opts, maxBytes, maxEntries)
+}
+
+func openTarStream(r io.Reader) (*tar.Reader, func(), error) {
+	br := bufio.NewReaderSize(r, 64*1024)
+	magic, err := br.Peek(4)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, func() {}, fmt.Errorf("%w: %v", ErrBundleInvalidFormat, err)
+	}
+	var tarStream io.Reader = br
+	cleanup := func() {}
+	if len(magic) >= 2 && magic[0] == 0x1f && magic[1] == 0x8b {
+		gzReader, gzErr := gzip.NewReader(br)
+		if gzErr != nil {
+			return nil, func() {}, fmt.Errorf("%w: gzip header: %v", ErrBundleInvalidFormat, gzErr)
+		}
+		cleanup = func() { _ = gzReader.Close() }
+		tarStream = gzReader
+	} else if len(magic) >= 4 && magic[0] == 0x28 && magic[1] == 0xb5 && magic[2] == 0x2f && magic[3] == 0xfd {
+		return nil, func() {}, fmt.Errorf("%w: zstd stream requires pre-decompression or tar.gz .fdbpkg in pure-stdlib mode", ErrBundleInvalidFormat)
+	}
+	return tar.NewReader(tarStream), cleanup, nil
+}
+
+func isBundleMetaEntry(cleanRel string) bool {
+	return cleanRel == "manifest.json" || cleanRel == "manifest.json.sig" || cleanRel == "SHA256SUMS" || cleanRel == "SHA256SUMS.sig"
+}
+
+func verifyBundleMetadata(verifier *Verifier, manifestBytes, sigBytes, checksumsRaw, checksumsSigRaw []byte) (*Manifest, bool, error) {
+	if len(manifestBytes) == 0 || len(sigBytes) == 0 {
+		return nil, false, ErrBundleMissingManifest
+	}
+	manifest, err := verifier.VerifyManifest(manifestBytes, sigBytes)
+	if err != nil {
+		return nil, false, err
+	}
+	checksumsVerified := false
+	if len(checksumsRaw) > 0 || len(checksumsSigRaw) > 0 {
+		if len(checksumsRaw) == 0 || len(checksumsSigRaw) == 0 {
+			return nil, false, fmt.Errorf("%w: SHA256SUMS inside .fdbpkg requires a valid Ed25519 SHA256SUMS.sig", ErrMissingSignature)
+		}
+		if _, err := verifier.VerifyDetachedFileWithRevoked(checksumsRaw, checksumsSigRaw, manifest.RevokedKeyIDs); err != nil {
+			return nil, false, fmt.Errorf("updater: verify SHA256SUMS.sig: %w", err)
+		}
+		checksumsVerified = true
+	}
+	return manifest, checksumsVerified, nil
+}
+
+func createBundleStagingDir(stagingRoot string) (string, error) {
+	if err := os.MkdirAll(stagingRoot, 0o750); err != nil {
+		return "", fmt.Errorf("updater: create staging root: %w", err)
 	}
 	var rnd [6]byte
 	_, _ = rand.Read(rnd[:])
-	stagingDir := filepath.Join(opts.StagingRoot, "pkg-"+hex.EncodeToString(rnd[:]))
+	stagingDir := filepath.Join(stagingRoot, "pkg-"+hex.EncodeToString(rnd[:]))
 	if err := os.MkdirAll(stagingDir, 0o750); err != nil {
-		return nil, fmt.Errorf("updater: create staging dir: %w", err)
+		return "", fmt.Errorf("updater: create staging dir: %w", err)
+	}
+	return stagingDir, nil
+}
+
+func writeVerifiedMetaFile(stagingDir, relPath string, data []byte, extracted map[string]string) error {
+	if len(data) == 0 {
+		return nil
+	}
+	destPath := filepath.Join(stagingDir, filepath.FromSlash(relPath))
+	if !isWithinDir(stagingDir, destPath) {
+		return fmt.Errorf("%w: %q escapes staging root", ErrBundlePathTraversal, relPath)
+	}
+	if err := os.WriteFile(destPath, data, 0o640); err != nil {
+		return err
+	}
+	sum := sha256.Sum256(data)
+	extracted[relPath] = hex.EncodeToString(sum[:])
+	return nil
+}
+
+// verifyAndExtractSeekableBundle performs Pass 1 completely in memory (reading ONLY metadata
+// entries, touching ZERO disk) to verify Ed25519 signatures before rewinding for Pass 2 extraction.
+func verifyAndExtractSeekableBundle(rs io.ReadSeeker, opts OfflineBundleOptions, maxBytes int64, maxEntries int) (*OfflineBundleResult, error) {
+	if _, err := rs.Seek(0, io.SeekStart); err != nil {
+		return nil, fmt.Errorf("%w: seek start: %v", ErrBundleInvalidFormat, err)
+	}
+	tr, closeTar, err := openTarStream(rs)
+	if err != nil {
+		return nil, err
 	}
 
+	var (
+		entries         int
+		manifestBytes   []byte
+		sigBytes        []byte
+		checksumsRaw    []byte
+		checksumsSigRaw []byte
+	)
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			closeTar()
+			return nil, fmt.Errorf("%w: tar read: %v", ErrBundleInvalidFormat, err)
+		}
+		entries++
+		if entries > maxEntries {
+			closeTar()
+			return nil, fmt.Errorf("%w: exceeded %d entries", ErrBundleTooLarge, maxEntries)
+		}
+		cleanRel, err := sanitizeTarPath(hdr.Name)
+		if err != nil {
+			closeTar()
+			return nil, err
+		}
+		if cleanRel == "" || cleanRel == "." {
+			continue
+		}
+		switch hdr.Typeflag {
+		case tar.TypeDir:
+			continue
+		case tar.TypeReg, tar.TypeRegA:
+			if hdr.Size < 0 || hdr.Size > maxBytes {
+				closeTar()
+				return nil, fmt.Errorf("%w: archive entry exceeds %d bytes", ErrBundleTooLarge, maxBytes)
+			}
+			switch cleanRel {
+			case "manifest.json":
+				manifestBytes, err = readAllCapped(tr, MaxManifestBytes)
+			case "manifest.json.sig":
+				sigBytes, err = readAllCapped(tr, MaxSignatureBytes)
+			case "SHA256SUMS":
+				checksumsRaw, err = readAllCapped(tr, MaxManifestBytes)
+			case "SHA256SUMS.sig":
+				checksumsSigRaw, err = readAllCapped(tr, MaxSignatureBytes)
+			default:
+				continue
+			}
+			if err != nil {
+				closeTar()
+				return nil, err
+			}
+		default:
+			closeTar()
+			return nil, fmt.Errorf("%w: disallowed tar entry type %d for %q", ErrBundlePathTraversal, hdr.Typeflag, hdr.Name)
+		}
+	}
+	closeTar()
+
+	manifest, checksumsVerified, err := verifyBundleMetadata(opts.Verifier, manifestBytes, sigBytes, checksumsRaw, checksumsSigRaw)
+	if err != nil {
+		return nil, err
+	}
+
+	// Pass 2: Rewind and extract ONLY after Ed25519 verification passed.
+	if _, err := rs.Seek(0, io.SeekStart); err != nil {
+		return nil, fmt.Errorf("%w: seek rewind: %v", ErrBundleInvalidFormat, err)
+	}
+	tr2, closeTar2, err := openTarStream(rs)
+	if err != nil {
+		return nil, err
+	}
+	defer closeTar2()
+
+	stagingDir, err := createBundleStagingDir(opts.StagingRoot)
+	if err != nil {
+		return nil, err
+	}
 	success := false
 	defer func() {
 		if !success {
@@ -92,34 +254,135 @@ func VerifyAndExtractBundle(r io.Reader, opts OfflineBundleOptions) (*OfflineBun
 		}
 	}()
 
-	// Sniff compression magic bytes (gzip: 0x1f 0x8b; zstd: 0x28 0xb5 0x2f 0xfd; otherwise raw tar).
-	br := bufio.NewReaderSize(r, 64*1024)
-	magic, err := br.Peek(4)
-	if err != nil && !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("%w: %v", ErrBundleInvalidFormat, err)
-	}
-	var tarStream io.Reader = br
-	var gzReader *gzip.Reader
-	if len(magic) >= 2 && magic[0] == 0x1f && magic[1] == 0x8b {
-		gzReader, err = gzip.NewReader(br)
-		if err != nil {
-			return nil, fmt.Errorf("%w: gzip header: %v", ErrBundleInvalidFormat, err)
+	extracted := make(map[string]string)
+	var totalBytes int64
+	entries = 0
+	for {
+		hdr, err := tr2.Next()
+		if errors.Is(err, io.EOF) {
+			break
 		}
-		defer gzReader.Close()
-		tarStream = gzReader
-	} else if len(magic) >= 4 && magic[0] == 0x28 && magic[1] == 0xb5 && magic[2] == 0x2f && magic[3] == 0xfd {
-		return nil, fmt.Errorf("%w: zstd stream requires pre-decompression or tar.gz .fdbpkg in pure-stdlib mode", ErrBundleInvalidFormat)
+		if err != nil {
+			return nil, fmt.Errorf("%w: tar read: %v", ErrBundleInvalidFormat, err)
+		}
+		entries++
+		if entries > maxEntries {
+			return nil, fmt.Errorf("%w: exceeded %d entries", ErrBundleTooLarge, maxEntries)
+		}
+		cleanRel, err := sanitizeTarPath(hdr.Name)
+		if err != nil {
+			return nil, err
+		}
+		if cleanRel == "" || cleanRel == "." {
+			continue
+		}
+		destPath := filepath.Join(stagingDir, filepath.FromSlash(cleanRel))
+		if !isWithinDir(stagingDir, destPath) {
+			return nil, fmt.Errorf("%w: %q escapes staging root", ErrBundlePathTraversal, hdr.Name)
+		}
+		switch hdr.Typeflag {
+		case tar.TypeDir:
+			if err := os.MkdirAll(destPath, 0o750); err != nil {
+				return nil, err
+			}
+		case tar.TypeReg, tar.TypeRegA:
+			if hdr.Size < 0 || totalBytes+hdr.Size > maxBytes {
+				return nil, fmt.Errorf("%w: archive exceeds %d bytes", ErrBundleTooLarge, maxBytes)
+			}
+			if err := os.MkdirAll(filepath.Dir(destPath), 0o750); err != nil {
+				return nil, err
+			}
+			outFile, err := os.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o640)
+			if err != nil {
+				return nil, err
+			}
+			h := sha256.New()
+			remaining := maxBytes - totalBytes
+			n, copyErr := io.Copy(io.MultiWriter(outFile, h), io.LimitReader(tr2, remaining+1))
+			closeErr := outFile.Close()
+			if copyErr != nil {
+				return nil, copyErr
+			}
+			if closeErr != nil {
+				return nil, closeErr
+			}
+			totalBytes += n
+			if totalBytes > maxBytes {
+				return nil, fmt.Errorf("%w: extracted bytes exceeded %d", ErrBundleTooLarge, maxBytes)
+			}
+			extracted[cleanRel] = hex.EncodeToString(h.Sum(nil))
+		default:
+			return nil, fmt.Errorf("%w: disallowed tar entry type %d for %q", ErrBundlePathTraversal, hdr.Typeflag, hdr.Name)
+		}
 	}
 
-	tr := tar.NewReader(tarStream)
+	if err := verifyExtractedArtifacts(manifest, extracted, checksumsRaw, checksumsVerified); err != nil {
+		return nil, err
+	}
+
+	success = true
+	return &OfflineBundleResult{
+		Manifest:       manifest,
+		ManifestBytes:  manifestBytes,
+		SigBytes:       sigBytes,
+		StagingDir:     stagingDir,
+		ExtractedFiles: extracted,
+		TotalBytes:     totalBytes,
+	}, nil
+}
+
+// verifyAndExtractStreamingBundle verifies manifest.json + manifest.json.sig in memory BEFORE
+// creating StagingDir or writing any payload file on non-seekable streams (e.g. HTTP uploads).
+func verifyAndExtractStreamingBundle(r io.Reader, opts OfflineBundleOptions, maxBytes int64, maxEntries int) (*OfflineBundleResult, error) {
+	tr, closeTar, err := openTarStream(r)
+	if err != nil {
+		return nil, err
+	}
+	defer closeTar()
+
 	extracted := make(map[string]string)
 	var (
-		totalBytes    int64
-		entries       int
-		manifestBytes []byte
-		sigBytes      []byte
-		checksumsRaw  []byte
+		stagingDir      string
+		manifest        *Manifest
+		totalBytes      int64
+		entries         int
+		manifestBytes   []byte
+		sigBytes        []byte
+		checksumsRaw    []byte
+		checksumsSigRaw []byte
+		success         bool
 	)
+	defer func() {
+		if !success && stagingDir != "" {
+			_ = os.RemoveAll(stagingDir)
+		}
+	}()
+
+	ensureVerifiedAndStaged := func() error {
+		if manifest != nil {
+			return nil
+		}
+		if len(manifestBytes) == 0 || len(sigBytes) == 0 {
+			return fmt.Errorf("%w: manifest.json and manifest.json.sig must precede payload files in streaming .fdbpkg", ErrBundleMissingManifest)
+		}
+		m, vErr := opts.Verifier.VerifyManifest(manifestBytes, sigBytes)
+		if vErr != nil {
+			return vErr
+		}
+		manifest = m
+		dir, dErr := createBundleStagingDir(opts.StagingRoot)
+		if dErr != nil {
+			return dErr
+		}
+		stagingDir = dir
+		if err := writeVerifiedMetaFile(stagingDir, "manifest.json", manifestBytes, extracted); err != nil {
+			return err
+		}
+		if err := writeVerifiedMetaFile(stagingDir, "manifest.json.sig", sigBytes, extracted); err != nil {
+			return err
+		}
+		return nil
+	}
 
 	for {
 		hdr, err := tr.Next()
@@ -133,7 +396,6 @@ func VerifyAndExtractBundle(r io.Reader, opts OfflineBundleOptions) (*OfflineBun
 		if entries > maxEntries {
 			return nil, fmt.Errorf("%w: exceeded %d entries", ErrBundleTooLarge, maxEntries)
 		}
-
 		cleanRel, err := sanitizeTarPath(hdr.Name)
 		if err != nil {
 			return nil, err
@@ -142,19 +404,57 @@ func VerifyAndExtractBundle(r io.Reader, opts OfflineBundleOptions) (*OfflineBun
 			continue
 		}
 
-		destPath := filepath.Join(stagingDir, filepath.FromSlash(cleanRel))
-		if !isWithinDir(stagingDir, destPath) {
-			return nil, fmt.Errorf("%w: %q escapes staging root", ErrBundlePathTraversal, hdr.Name)
-		}
-
 		switch hdr.Typeflag {
 		case tar.TypeDir:
+			if manifest == nil {
+				if err := ensureVerifiedAndStaged(); err != nil {
+					return nil, err
+				}
+			}
+			destPath := filepath.Join(stagingDir, filepath.FromSlash(cleanRel))
+			if !isWithinDir(stagingDir, destPath) {
+				return nil, fmt.Errorf("%w: %q escapes staging root", ErrBundlePathTraversal, hdr.Name)
+			}
 			if err := os.MkdirAll(destPath, 0o750); err != nil {
 				return nil, err
 			}
 		case tar.TypeReg, tar.TypeRegA:
 			if hdr.Size < 0 || totalBytes+hdr.Size > maxBytes {
 				return nil, fmt.Errorf("%w: archive exceeds %d bytes", ErrBundleTooLarge, maxBytes)
+			}
+			if isBundleMetaEntry(cleanRel) {
+				limit := int64(MaxManifestBytes)
+				if strings.HasSuffix(cleanRel, ".sig") {
+					limit = MaxSignatureBytes
+				}
+				data, rErr := readAllCapped(tr, limit)
+				if rErr != nil {
+					return nil, rErr
+				}
+				totalBytes += int64(len(data))
+				if totalBytes > maxBytes {
+					return nil, fmt.Errorf("%w: extracted bytes exceeded %d", ErrBundleTooLarge, maxBytes)
+				}
+				switch cleanRel {
+				case "manifest.json":
+					manifestBytes = data
+				case "manifest.json.sig":
+					sigBytes = data
+				case "SHA256SUMS":
+					checksumsRaw = data
+				case "SHA256SUMS.sig":
+					checksumsSigRaw = data
+				}
+				continue
+			}
+
+			// Payload file: MUST have verified manifest.json + manifest.json.sig in memory FIRST!
+			if err := ensureVerifiedAndStaged(); err != nil {
+				return nil, err
+			}
+			destPath := filepath.Join(stagingDir, filepath.FromSlash(cleanRel))
+			if !isWithinDir(stagingDir, destPath) {
+				return nil, fmt.Errorf("%w: %q escapes staging root", ErrBundlePathTraversal, hdr.Name)
 			}
 			if err := os.MkdirAll(filepath.Dir(destPath), 0o750); err != nil {
 				return nil, err
@@ -177,45 +477,34 @@ func VerifyAndExtractBundle(r io.Reader, opts OfflineBundleOptions) (*OfflineBun
 			if totalBytes > maxBytes {
 				return nil, fmt.Errorf("%w: extracted bytes exceeded %d", ErrBundleTooLarge, maxBytes)
 			}
-
-			sumHex := hex.EncodeToString(h.Sum(nil))
-			extracted[cleanRel] = sumHex
-
-			switch cleanRel {
-			case "manifest.json":
-				manifestBytes, err = os.ReadFile(destPath)
-				if err != nil {
-					return nil, err
-				}
-			case "manifest.json.sig":
-				sigBytes, err = os.ReadFile(destPath)
-				if err != nil {
-					return nil, err
-				}
-			case "SHA256SUMS":
-				checksumsRaw, err = os.ReadFile(destPath)
-				if err != nil {
-					return nil, err
-				}
-			}
+			extracted[cleanRel] = hex.EncodeToString(h.Sum(nil))
 		default:
-			// Reject symlinks, hardlinks, FIFOs, and device nodes inside offline bundles for defense-in-depth.
 			return nil, fmt.Errorf("%w: disallowed tar entry type %d for %q", ErrBundlePathTraversal, hdr.Typeflag, hdr.Name)
 		}
 	}
 
-	if len(manifestBytes) == 0 || len(sigBytes) == 0 {
-		return nil, ErrBundleMissingManifest
-	}
-
-	// Verify Ed25519 signature, certificate chain, revocation, seq anti-rollback, and expiry.
-	manifest, err := opts.Verifier.VerifyManifest(manifestBytes, sigBytes)
-	if err != nil {
+	if err := ensureVerifiedAndStaged(); err != nil {
 		return nil, err
 	}
 
-	// Verify SHA-256 of any extracted files referenced by manifest artifacts.
-	if err := verifyExtractedArtifacts(manifest, extracted, checksumsRaw); err != nil {
+	checksumsVerified := false
+	if len(checksumsRaw) > 0 || len(checksumsSigRaw) > 0 {
+		if len(checksumsRaw) == 0 || len(checksumsSigRaw) == 0 {
+			return nil, fmt.Errorf("%w: SHA256SUMS inside .fdbpkg requires a valid Ed25519 SHA256SUMS.sig", ErrMissingSignature)
+		}
+		if _, err := opts.Verifier.VerifyDetachedFileWithRevoked(checksumsRaw, checksumsSigRaw, manifest.RevokedKeyIDs); err != nil {
+			return nil, fmt.Errorf("updater: verify SHA256SUMS.sig: %w", err)
+		}
+		checksumsVerified = true
+		if err := writeVerifiedMetaFile(stagingDir, "SHA256SUMS", checksumsRaw, extracted); err != nil {
+			return nil, err
+		}
+		if err := writeVerifiedMetaFile(stagingDir, "SHA256SUMS.sig", checksumsSigRaw, extracted); err != nil {
+			return nil, err
+		}
+	}
+
+	if err := verifyExtractedArtifacts(manifest, extracted, checksumsRaw, checksumsVerified); err != nil {
 		return nil, err
 	}
 
@@ -230,7 +519,7 @@ func VerifyAndExtractBundle(r io.Reader, opts OfflineBundleOptions) (*OfflineBun
 	}, nil
 }
 
-func verifyExtractedArtifacts(m *Manifest, extracted map[string]string, checksumsRaw []byte) error {
+func verifyExtractedArtifacts(m *Manifest, extracted map[string]string, checksumsRaw []byte, checksumsVerified bool) error {
 	expectedByFile := make(map[string]string)
 	for _, rel := range m.Releases {
 		if rel.Artifacts == nil {
@@ -248,8 +537,11 @@ func verifyExtractedArtifacts(m *Manifest, extracted map[string]string, checksum
 		}
 	}
 
-	// Parse optional SHA256SUMS lines ("<hex>  <filename>").
+	// Only trust SHA256SUMS lines when SHA256SUMS.sig was cryptographically verified via Ed25519!
 	if len(checksumsRaw) > 0 {
+		if !checksumsVerified {
+			return fmt.Errorf("%w: unsigned SHA256SUMS is not trusted", ErrMissingSignature)
+		}
 		sc := bufio.NewScanner(bytes.NewReader(checksumsRaw))
 		for sc.Scan() {
 			line := strings.TrimSpace(sc.Text())
@@ -271,10 +563,13 @@ func verifyExtractedArtifacts(m *Manifest, extracted map[string]string, checksum
 		}
 	}
 
-	// Every extracted payload file (other than manifest/sig/checksums metadata) must match an expected checksum if declared,
-	// and every manifest-declared file present in the bundle must match its SHA-256 (fail-closed).
+	// Every extracted payload file (other than verified metadata) MUST match an expected checksum
+	// from the Ed25519-verified manifest (or Ed25519-verified SHA256SUMS) (fail-closed).
 	for relPath, gotSum := range extracted {
-		if relPath == "manifest.json" || relPath == "manifest.json.sig" || relPath == "SHA256SUMS" || relPath == "SHA256SUMS.sig" {
+		if relPath == "manifest.json" || relPath == "manifest.json.sig" {
+			continue
+		}
+		if (relPath == "SHA256SUMS" || relPath == "SHA256SUMS.sig") && checksumsVerified {
 			continue
 		}
 		base := filepath.Base(relPath)
@@ -283,7 +578,7 @@ func verifyExtractedArtifacts(m *Manifest, extracted map[string]string, checksum
 			want, ok = expectedByFile[base]
 		}
 		if !ok || want == "" {
-			return fmt.Errorf("%w: unverified payload file %q not listed in manifest or SHA256SUMS", ErrMissingChecksum, relPath)
+			return fmt.Errorf("%w: unverified payload file %q not listed in verified manifest or signed SHA256SUMS", ErrMissingChecksum, relPath)
 		}
 		if gotSum != want {
 			return fmt.Errorf("%w: %s got %s, want %s", ErrChecksumMismatch, relPath, gotSum, want)

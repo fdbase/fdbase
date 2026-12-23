@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
 )
 
 const (
@@ -41,6 +43,7 @@ type FetchResult struct {
 	NotModified   bool
 	ManifestBytes []byte
 	SigBytes      []byte
+	Manifest      *Manifest
 	ETag          string
 	SourceURL     string
 	FetchedAt     time.Time
@@ -49,6 +52,13 @@ type FetchResult struct {
 // ManifestFetcher retrieves signed static release manifests.
 type ManifestFetcher interface {
 	Fetch(ctx context.Context, etag string) (*FetchResult, error)
+}
+
+// VerifiedManifestFetcher extends ManifestFetcher with cryptographic verification during mirror failover
+// so a tampered HTTP 200 primary mirror automatically fails over to secondary mirrors.
+type VerifiedManifestFetcher interface {
+	ManifestFetcher
+	FetchVerified(ctx context.Context, etag string, verifier *Verifier) (*FetchResult, error)
 }
 
 // NoopFetcher is strictly injected whenever OfflineMode == true or UpdateCheckEnabled == false.
@@ -60,22 +70,33 @@ func (NoopFetcher) Fetch(context.Context, string) (*FetchResult, error) {
 	return nil, ErrOfflineMode
 }
 
+// FetchVerified always returns ErrOfflineMode without touching the network.
+func (NoopFetcher) FetchVerified(context.Context, string, *Verifier) (*FetchResult, error) {
+	return nil, ErrOfflineMode
+}
+
 // HTTPFetcherConfig configures the zero-telemetry multi-source HTTPFetcher.
 type HTTPFetcherConfig struct {
-	PrimaryURL    string
-	MirrorURL     string
-	FallbackURL   string
+	PrimaryURL      string
+	MirrorURL       string
+	FallbackURL     string
 	DisableFallback bool
-	Timeout       time.Duration
-	HTTPClient    *http.Client
+	Timeout         time.Duration
+	HTTPClient      *http.Client
+	NetPolicy       *netsec.Policy
+	Verifier        *Verifier
 }
 
 // HTTPFetcher fetches manifest.json + manifest.json.sig with zero telemetry, ETag 304 support,
-// strict JSON Content-Type enforcement, and automatic CDN -> CN Mirror -> GitHub fallback.
+// strict JSON Content-Type enforcement, netsec SSRF protection, and automatic Ed25519-verified
+// CDN -> CN Mirror -> GitHub fallback.
 type HTTPFetcher struct {
-	sources []string
-	timeout time.Duration
-	client  *http.Client
+	sources       []string
+	timeout       time.Duration
+	client        *http.Client
+	policy        netsec.Policy
+	enforcePolicy bool
+	verifier      *Verifier
 }
 
 // NewFetcher constructs a ManifestFetcher. When offlineMode is true, it strictly returns NoopFetcher.
@@ -86,15 +107,23 @@ func NewFetcher(offlineMode bool, cfg HTTPFetcherConfig) ManifestFetcher {
 	return NewHTTPFetcher(cfg)
 }
 
-// NewHTTPFetcher constructs a multi-source zero-telemetry HTTPFetcher.
+// NewHTTPFetcher constructs a multi-source zero-telemetry HTTPFetcher hardened with netsec.NewSafeHTTPClient.
 func NewHTTPFetcher(cfg HTTPFetcherConfig) *HTTPFetcher {
 	timeout := cfg.Timeout
 	if timeout <= 0 {
 		timeout = DefaultFetchTimeout
 	}
+	policy := netsec.Policy{
+		DisableProxy: true,
+		DialTimeout:  timeout,
+	}
+	if cfg.NetPolicy != nil {
+		policy = *cfg.NetPolicy
+	}
+	enforcePolicy := cfg.HTTPClient == nil || cfg.NetPolicy != nil
 	client := cfg.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: timeout}
+		client = netsec.NewSafeHTTPClient(policy, timeout)
 	}
 
 	var sources []string
@@ -130,9 +159,12 @@ func NewHTTPFetcher(cfg HTTPFetcherConfig) *HTTPFetcher {
 	}
 
 	return &HTTPFetcher{
-		sources: sources,
-		timeout: timeout,
-		client:  client,
+		sources:       sources,
+		timeout:       timeout,
+		client:        client,
+		policy:        policy,
+		enforcePolicy: enforcePolicy,
+		verifier:      cfg.Verifier,
 	}
 }
 
@@ -147,24 +179,59 @@ func (f *HTTPFetcher) Sources() []string {
 }
 
 // Fetch attempts each configured source in order (Primary -> Mirror -> GitHub fallback)
-// until one returns HTTP 304 or a valid manifest.json + manifest.json.sig pair.
+// until one returns HTTP 304 or a valid manifest.json + manifest.json.sig pair
+// (verified via Ed25519 when Verifier is configured).
 func (f *HTTPFetcher) Fetch(ctx context.Context, etag string) (*FetchResult, error) {
+	if f == nil {
+		return nil, errors.New("updater: no manifest sources configured")
+	}
+	return f.FetchVerified(ctx, etag, f.verifier)
+}
+
+// FetchVerified attempts each configured source in order, running verifier.VerifyManifest
+// on every HTTP 200 response so a tampered or stale primary mirror automatically fails over
+// to the next mirror.
+func (f *HTTPFetcher) FetchVerified(ctx context.Context, etag string, verifier *Verifier) (*FetchResult, error) {
 	if f == nil || len(f.sources) == 0 {
 		return nil, errors.New("updater: no manifest sources configured")
+	}
+	if verifier == nil {
+		verifier = f.verifier
 	}
 
 	var errs []string
 	for _, src := range f.sources {
 		res, err := f.fetchFromSource(ctx, src, etag)
-		if err == nil {
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("%s: %v", src, err))
+			continue
+		}
+		if res.NotModified {
+			if strings.TrimSpace(etag) == "" {
+				errs = append(errs, fmt.Sprintf("%s: unexpected HTTP 304 without ETag", src))
+				continue
+			}
 			return res, nil
 		}
-		errs = append(errs, fmt.Sprintf("%s: %v", src, err))
+		if verifier != nil {
+			m, vErr := verifier.VerifyManifest(res.ManifestBytes, res.SigBytes)
+			if vErr != nil {
+				errs = append(errs, fmt.Sprintf("%s: verify failed: %v", src, vErr))
+				continue
+			}
+			res.Manifest = m
+		}
+		return res, nil
 	}
 	return nil, fmt.Errorf("updater: all manifest sources failed (%s)", strings.Join(errs, "; "))
 }
 
 func (f *HTTPFetcher) fetchFromSource(ctx context.Context, manifestURL, etag string) (*FetchResult, error) {
+	if f.enforcePolicy {
+		if _, err := f.policy.ValidateURL(manifestURL); err != nil {
+			return nil, err
+		}
+	}
 	reqCtx, cancel := context.WithTimeout(ctx, f.timeout)
 	defer cancel()
 

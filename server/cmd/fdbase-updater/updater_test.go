@@ -25,7 +25,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/platform/updater"
 )
 
-func buildSignedReleaseBundle(t *testing.T, targetVer string, now time.Time) (bundlePath string, roots []updater.RootKey) {
+func buildSignedReleaseBundle(t *testing.T, dataDir, targetVer string, now time.Time) (bundlePath string, roots []updater.RootKey) {
 	t.Helper()
 	// Create an inner linux release tar.gz containing a dummy fdbased binary and web/dist marker.
 	var innerTar bytes.Buffer
@@ -99,7 +99,11 @@ func buildSignedReleaseBundle(t *testing.T, targetVer string, now time.Time) (bu
 		t.Fatal(err)
 	}
 
-	bundlePath = filepath.Join(t.TempDir(), "fdbase-"+targetVer+".fdbpkg")
+	bundleDir := filepath.Join(dataDir, "cache", "updates", "staging")
+	if err := os.MkdirAll(bundleDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	bundlePath = filepath.Join(bundleDir, "fdbase-"+targetVer+".fdbpkg")
 	f, err := os.Create(bundlePath)
 	if err != nil {
 		t.Fatal(err)
@@ -133,10 +137,9 @@ func readEventsFile(t *testing.T, path string) []upgradeEvent {
 
 func TestEngine_HappyPathAtomicSymlinkAndEvents(t *testing.T) {
 	now := time.Date(2026, 6, 25, 10, 0, 0, 0, time.UTC)
-	bundlePath, roots := buildSignedReleaseBundle(t, "0.5.0", now)
-
 	optDir := filepath.Join(t.TempDir(), "opt-fdbase")
 	dataDir := filepath.Join(t.TempDir(), "var-lib-fdbase")
+	bundlePath, roots := buildSignedReleaseBundle(t, dataDir, "0.5.0", now)
 	oldSlot := filepath.Join(optDir, "releases", "0.3.0")
 	if err := os.MkdirAll(oldSlot, 0o755); err != nil {
 		t.Fatal(err)
@@ -206,10 +209,9 @@ func TestEngine_HappyPathAtomicSymlinkAndEvents(t *testing.T) {
 
 func TestEngine_WatchdogFailureAutoRollsBackAtomically(t *testing.T) {
 	now := time.Date(2026, 6, 25, 10, 0, 0, 0, time.UTC)
-	bundlePath, roots := buildSignedReleaseBundle(t, "0.5.0", now)
-
 	optDir := filepath.Join(t.TempDir(), "opt-fdbase")
 	dataDir := filepath.Join(t.TempDir(), "var-lib-fdbase")
+	bundlePath, roots := buildSignedReleaseBundle(t, dataDir, "0.5.0", now)
 	oldSlot := filepath.Join(optDir, "releases", "0.3.0")
 	_ = os.MkdirAll(oldSlot, 0o755)
 	_ = atomicSetSymlink(filepath.Join(optDir, "current"), oldSlot)
@@ -268,12 +270,11 @@ func TestEngine_WatchdogFailureAutoRollsBackAtomically(t *testing.T) {
 
 func TestEngine_RejectsUntrustedBundleBeforeTouchingDisk(t *testing.T) {
 	now := time.Date(2026, 6, 25, 10, 0, 0, 0, time.UTC)
-	bundlePath, _ := buildSignedReleaseBundle(t, "0.5.0", now)
-	// Use a DIFFERENT root key so independent verification MUST fail!
-	otherRootPub, _, _ := ed25519.GenerateKey(rand.Reader)
-
 	optDir := filepath.Join(t.TempDir(), "opt-fdbase")
 	dataDir := filepath.Join(t.TempDir(), "var-lib-fdbase")
+	bundlePath, _ := buildSignedReleaseBundle(t, dataDir, "0.5.0", now)
+	// Use a DIFFERENT root key so independent verification MUST fail!
+	otherRootPub, _, _ := ed25519.GenerateKey(rand.Reader)
 	var backupCalled atomic.Int32
 	eng := NewEngine(EngineConfig{
 		OptDir:   optDir,
@@ -316,7 +317,7 @@ func TestDaemon_UnixSocketStatusAndIdleAutoExit(t *testing.T) {
 	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
 	sockPath := filepath.Join(sockDir, "u.sock")
 
-	ln, cleanup, err := acquireUnixListener(sockPath)
+	ln, cleanup, err := acquireUnixListener(sockPath, false)
 	if err != nil {
 		t.Fatalf("acquireUnixListener: %v", err)
 	}
@@ -325,8 +326,9 @@ func TestDaemon_UnixSocketStatusAndIdleAutoExit(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		done <- runDaemon(context.Background(), ln, EngineConfig{
-			OptDir:  t.TempDir(),
-			DataDir: t.TempDir(),
+			OptDir:           t.TempDir(),
+			DataDir:          t.TempDir(),
+			PeerCredVerifier: func(net.Conn, uint32) error { return nil },
 		}, 200*time.Millisecond, nil)
 	}()
 

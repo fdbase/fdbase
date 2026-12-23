@@ -28,3 +28,11 @@ func chownForFDBased(path string, uid, gid int) {
 	}
 	_ = os.Chown(path, uid, gid)
 }
+
+// chownRootOnly ensures privileged updater state and staging directories are owned strictly by root:root.
+func chownRootOnly(path string) {
+	if os.Geteuid() != 0 {
+		return
+	}
+	_ = os.Chown(path, 0, 0)
+}

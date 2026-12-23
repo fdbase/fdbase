@@ -26,6 +26,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/config"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/internal/platform/ha"
+	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
 	"github.com/realchendahuang/fdbase/server/internal/platform/updater"
 )
 
@@ -97,19 +98,21 @@ type UpdateServiceConfig struct {
 	Logger     *slog.Logger
 
 	// Optional test/extension hooks.
-	Fetcher        updater.ManifestFetcher
-	RootKeys       []updater.RootKey
-	PollInterval   time.Duration
-	PollJitter     time.Duration
-	ManualCooldown time.Duration
-	NoticeCallback UpdateNoticeCallback
-	Now            func() time.Time
+	Fetcher            updater.ManifestFetcher
+	ArtifactHTTPClient *http.Client
+	RootKeys           []updater.RootKey
+	PollInterval       time.Duration
+	PollJitter         time.Duration
+	ManualCooldown     time.Duration
+	NoticeCallback     UpdateNoticeCallback
+	Now                func() time.Time
 }
 
 // PersistedUpdateState is stored atomically at <DataDir>/cache/updates/update-state.json (0640).
 type PersistedUpdateState struct {
 	InstanceSalt         string               `json:"instance_salt"`
 	LastSeenSeq          uint64               `json:"last_seen_seq"`
+	RevokedKeyIDs        []string             `json:"revoked_key_ids,omitempty"`
 	ETag                 string               `json:"etag,omitempty"`
 	Channel              string               `json:"channel"`
 	LastCheckedAt        *time.Time           `json:"last_checked_at,omitempty"`
@@ -120,6 +123,7 @@ type PersistedUpdateState struct {
 	SnoozedVersions      map[string]time.Time `json:"snoozed_versions,omitempty"`
 	DismissedVersions    map[string]time.Time `json:"dismissed_versions,omitempty"`
 	NotifiedVersions     map[string]time.Time `json:"notified_versions,omitempty"`
+	OfflineBundleID      string               `json:"offline_bundle_id,omitempty"`
 	OfflineBundleStaging string               `json:"offline_bundle_staging,omitempty"`
 	OfflineBundleVersion string               `json:"offline_bundle_version,omitempty"`
 }
@@ -175,9 +179,11 @@ type UpgradeEvent struct {
 // UpdaterUpgradeRequest is sent over the privileged Unix socket to fdbase-updater.
 type UpdaterUpgradeRequest struct {
 	TargetVersion string `json:"target_version"`
+	BundleID      string `json:"bundle_id,omitempty"`
 	BundlePath    string `json:"bundle_path,omitempty"`
 	ManifestPath  string `json:"manifest_path,omitempty"`
 	SigPath       string `json:"sig_path,omitempty"`
+	ArchivePath   string `json:"archive_path,omitempty"`
 	SkipBackup    bool   `json:"skip_backup,omitempty"`
 }
 
@@ -617,13 +623,16 @@ func (s *UpdateService) ImportOfflineBundle(ctx context.Context, r io.Reader, fi
 	}
 	s.mu.RLock()
 	lastSeq := s.state.LastSeenSeq
+	revoked := append([]string(nil), s.state.RevokedKeyIDs...)
+	rootKeys := append([]updater.RootKey(nil), s.cfg.RootKeys...)
 	s.mu.RUnlock()
 
 	verifier := updater.NewVerifier(updater.VerifierConfig{
-		RootKeys:     s.cfg.RootKeys,
-		LastSeenSeq:  lastSeq,
-		AllowExpired: s.cfg.OfflineMode, // Air-gap allows archived bundles while still enforcing Ed25519 + seq!
-		Now:          s.nowFn,
+		RootKeys:      rootKeys,
+		RevokedKeyIDs: revoked,
+		LastSeenSeq:   lastSeq,
+		AllowExpired:  s.cfg.OfflineMode, // Air-gap allows archived bundles while still enforcing Ed25519 + seq + signing window!
+		Now:           s.nowFn,
 	})
 	res, err := updater.VerifyAndExtractBundle(r, updater.OfflineBundleOptions{
 		StagingRoot: filepath.Join(s.cacheDir, "staging"),
@@ -635,14 +644,22 @@ func (s *UpdateService) ImportOfflineBundle(ctx context.Context, r io.Reader, fi
 
 	now := s.nowFn()
 	s.mu.Lock()
+	if s.state.LastSeenSeq > 0 && res.Manifest.Seq < s.state.LastSeenSeq {
+		currentSeq := s.state.LastSeenSeq
+		s.mu.Unlock()
+		_ = os.RemoveAll(res.StagingDir)
+		return nil, fmt.Errorf("%w: offline bundle seq %d < last_seen_seq %d", updater.ErrRollbackDetected, res.Manifest.Seq, currentSeq)
+	}
 	s.state.Manifest = res.Manifest
 	if res.Manifest.Seq > s.state.LastSeenSeq {
 		s.state.LastSeenSeq = res.Manifest.Seq
 	}
+	s.state.RevokedKeyIDs = mergeUniqueStrings(s.state.RevokedKeyIDs, res.Manifest.RevokedKeyIDs)
 	s.state.LastCheckedAt = &now
 	s.state.LastSuccessAt = &now
 	s.state.LastError = ""
 	s.state.LastSourceURL = "offline://" + filepath.Base(strings.TrimSpace(filename))
+	s.state.OfflineBundleID = filepath.Base(res.StagingDir)
 	s.state.OfflineBundleStaging = res.StagingDir
 	if ch, ok := res.Manifest.Channels[s.state.Channel]; ok {
 		s.state.OfflineBundleVersion = ch.Latest
@@ -736,16 +753,289 @@ func (s *UpdateService) EventsFilePath() string {
 	return s.eventsPath
 }
 
-// TriggerUpgrade sends POST /v1/upgrade to the privileged fdbase-updater Unix domain socket.
+// ExternalDBBackup reports whether external PostgreSQL backup management (e.g. Pigsty/pgBackRest)
+// is explicitly attested for this instance.
+func (s *UpdateService) ExternalDBBackup() bool {
+	return s != nil && s.cfg.ExternalDBBackup
+}
+
+// TriggerUpgrade resolves staged offline bundle IDs or downloads & verifies online release archives
+// inside <DataDir>/cache/updates/, then sends POST /v1/upgrade to the privileged fdbase-updater socket.
 func (s *UpdateService) TriggerUpgrade(ctx context.Context, req UpdaterUpgradeRequest) (*UpdaterJobResponse, error) {
 	if !s.UpdaterAvailable() {
 		return nil, ErrUpdaterNotAvail
 	}
+	resolved, err := s.prepareUpgradeRequest(ctx, req)
+	if err != nil {
+		return nil, err
+	}
 	var out UpdaterJobResponse
-	if err := s.doUpdaterUnixJSON(ctx, http.MethodPost, "/v1/upgrade", req, &out); err != nil {
+	if err := s.doUpdaterUnixJSON(ctx, http.MethodPost, "/v1/upgrade", resolved, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
+}
+
+func (s *UpdateService) prepareUpgradeRequest(ctx context.Context, req UpdaterUpgradeRequest) (UpdaterUpgradeRequest, error) {
+	req.TargetVersion = strings.TrimSpace(req.TargetVersion)
+	req.BundleID = strings.TrimSpace(req.BundleID)
+	req.BundlePath = strings.TrimSpace(req.BundlePath)
+	req.ManifestPath = strings.TrimSpace(req.ManifestPath)
+	req.SigPath = strings.TrimSpace(req.SigPath)
+	req.ArchivePath = strings.TrimSpace(req.ArchivePath)
+
+	// 1. Explicit staged bundle ID: resolve strictly inside <cacheDir>/staging/<bundle_id> via os.OpenRoot.
+	if req.BundleID != "" {
+		if !isSafeBundleID(req.BundleID) {
+			return UpdaterUpgradeRequest{}, fmt.Errorf("%w: invalid bundle_id %q", ErrInvalidInput, req.BundleID)
+		}
+		stagingRoot := filepath.Join(s.cacheDir, "staging")
+		root, err := os.OpenRoot(stagingRoot)
+		if err != nil {
+			return UpdaterUpgradeRequest{}, fmt.Errorf("%w: staged bundle %q not found", ErrInvalidInput, req.BundleID)
+		}
+		defer root.Close()
+		manifestRel := filepath.Join(req.BundleID, "manifest.json")
+		sigRel := filepath.Join(req.BundleID, "manifest.json.sig")
+		mBytes, err := readFileFromRoot(root, manifestRel, updater.MaxManifestBytes)
+		if err != nil {
+			return UpdaterUpgradeRequest{}, fmt.Errorf("%w: staged bundle %q missing manifest.json", ErrInvalidInput, req.BundleID)
+		}
+		if _, err := root.Stat(sigRel); err != nil {
+			return UpdaterUpgradeRequest{}, fmt.Errorf("%w: staged bundle %q missing manifest.json.sig", ErrInvalidInput, req.BundleID)
+		}
+		var m updater.Manifest
+		if err := json.Unmarshal(mBytes, &m); err != nil {
+			return UpdaterUpgradeRequest{}, fmt.Errorf("%w: invalid staged manifest: %v", ErrInvalidInput, err)
+		}
+		if req.TargetVersion == "" {
+			s.mu.RLock()
+			chName := s.state.Channel
+			s.mu.RUnlock()
+			if ch, ok := m.Channels[chName]; ok {
+				req.TargetVersion = strings.TrimSpace(ch.Latest)
+			}
+		}
+		rel, ok := m.Releases[strings.TrimPrefix(req.TargetVersion, "v")]
+		if !ok {
+			return UpdaterUpgradeRequest{}, fmt.Errorf("%w: version %q not found in staged bundle %q", updater.ErrUnknownVersion, req.TargetVersion, req.BundleID)
+		}
+		if rel.Artifacts == nil {
+			return UpdaterUpgradeRequest{}, fmt.Errorf("%w: staged bundle %q has no linux_tarball artifacts", ErrInvalidInput, req.BundleID)
+		}
+		art, ok := rel.Artifacts.LinuxTarball[runtime.GOARCH]
+		if !ok || strings.TrimSpace(art.Filename) == "" {
+			return UpdaterUpgradeRequest{}, fmt.Errorf("%w: staged bundle %q has no linux_tarball for %s", ErrInvalidInput, req.BundleID, runtime.GOARCH)
+		}
+		tarBase := filepath.Base(art.Filename)
+		if _, err := root.Stat(filepath.Join(req.BundleID, tarBase)); err != nil {
+			return UpdaterUpgradeRequest{}, fmt.Errorf("%w: staged bundle %q missing archive %s", ErrInvalidInput, req.BundleID, tarBase)
+		}
+		bundleDir := filepath.Join(stagingRoot, req.BundleID)
+		req.ManifestPath = filepath.Join(bundleDir, "manifest.json")
+		req.SigPath = filepath.Join(bundleDir, "manifest.json.sig")
+		req.ArchivePath = filepath.Join(bundleDir, tarBase)
+		return req, nil
+	}
+
+	// 2. Auto-wire already staged offline bundle or download & verify online release archive.
+	if req.BundlePath == "" && req.ArchivePath == "" && req.TargetVersion != "" {
+		s.mu.RLock()
+		st := s.cloneStateLocked()
+		s.mu.RUnlock()
+
+		// 2a. Check if the most recently imported offline staging dir already has this version/arch.
+		if st.OfflineBundleStaging != "" && st.Manifest != nil {
+			if rel, ok := st.Manifest.Releases[strings.TrimPrefix(req.TargetVersion, "v")]; ok && rel.Artifacts != nil {
+				if art, ok2 := rel.Artifacts.LinuxTarball[runtime.GOARCH]; ok2 && strings.TrimSpace(art.Filename) != "" {
+					candTar := filepath.Join(st.OfflineBundleStaging, filepath.Base(art.Filename))
+					candMan := filepath.Join(st.OfflineBundleStaging, "manifest.json")
+					candSig := filepath.Join(st.OfflineBundleStaging, "manifest.json.sig")
+					if fileExistsRegular(candTar) && fileExistsRegular(candMan) && fileExistsRegular(candSig) {
+						req.BundleID = filepath.Base(st.OfflineBundleStaging)
+						req.ManifestPath = candMan
+						req.SigPath = candSig
+						req.ArchivePath = candTar
+						return req, nil
+					}
+				}
+			}
+		}
+
+		// 2b. Online archive staging: if manifest declares a downloadable URL (or mirror base) for runtime.GOARCH,
+		// download it via netsec.NewSafeHTTPClient, verify SHA-256 against the verified manifest, and wire paths.
+		if !s.cfg.OfflineMode && st.Manifest != nil {
+			ver := strings.TrimPrefix(req.TargetVersion, "v")
+			if rel, ok := st.Manifest.Releases[ver]; ok && rel.Artifacts != nil {
+				if art, ok2 := rel.Artifacts.LinuxTarball[runtime.GOARCH]; ok2 && strings.TrimSpace(art.Filename) != "" {
+					urls := buildArchiveDownloadURLs(st.Manifest, ver, art)
+					if len(urls) > 0 {
+						archivePath, err := s.stageOnlineArchive(ctx, art, urls)
+						if err != nil {
+							return UpdaterUpgradeRequest{}, err
+						}
+						req.ManifestPath = filepath.Join(s.cacheDir, "manifest.json")
+						req.SigPath = filepath.Join(s.cacheDir, "manifest.json.sig")
+						req.ArchivePath = archivePath
+					}
+				}
+			}
+		}
+	}
+
+	return req, nil
+}
+
+func buildArchiveDownloadURLs(m *updater.Manifest, ver string, art updater.FileArtifact) []string {
+	var urls []string
+	add := func(u string) {
+		u = strings.TrimSpace(u)
+		if u == "" {
+			return
+		}
+		for _, prev := range urls {
+			if prev == u {
+				return
+			}
+		}
+		urls = append(urls, u)
+	}
+	if strings.TrimSpace(art.URL) != "" {
+		add(art.URL)
+	}
+	fname := filepath.Base(strings.TrimSpace(art.Filename))
+	if m != nil && fname != "" && fname != "." {
+		for _, base := range []string{m.Mirrors.Global, m.Mirrors.CN, m.Mirrors.GitHub} {
+			b := strings.TrimRight(strings.TrimSpace(base), "/")
+			if b != "" {
+				add(fmt.Sprintf("%s/v%s/%s", b, ver, fname))
+			}
+		}
+	}
+	return urls
+}
+
+func (s *UpdateService) stageOnlineArchive(ctx context.Context, art updater.FileArtifact, urls []string) (string, error) {
+	downloadsDir := filepath.Join(s.cacheDir, "downloads")
+	if err := os.MkdirAll(downloadsDir, 0o750); err != nil {
+		return "", fmt.Errorf("ops: create downloads cache dir: %w", err)
+	}
+	fname := filepath.Base(strings.TrimSpace(art.Filename))
+	destPath := filepath.Join(downloadsDir, fname)
+	// Reuse cached file only if its SHA-256 already matches the verified manifest!
+	if err := updater.VerifyFileSHA256(destPath, art.SHA256); err == nil {
+		return destPath, nil
+	}
+
+	client := s.cfg.ArtifactHTTPClient
+	policy := netsec.Policy{DisableProxy: true, DialTimeout: 15 * time.Second}
+	enforcePolicy := client == nil
+	if client == nil {
+		client = netsec.NewSafeHTTPClient(policy, 5*time.Minute)
+	}
+
+	var errs []string
+	for _, rawURL := range urls {
+		if enforcePolicy {
+			if _, err := policy.ValidateURL(rawURL); err != nil {
+				errs = append(errs, fmt.Sprintf("%s: %v", rawURL, err))
+				continue
+			}
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("%s: %v", rawURL, err))
+			continue
+		}
+		req.Header.Set("User-Agent", updater.UpdaterUserAgent)
+		resp, err := client.Do(req)
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("%s: %v", rawURL, err))
+			continue
+		}
+		if resp.StatusCode != http.StatusOK {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			_ = resp.Body.Close()
+			errs = append(errs, fmt.Sprintf("%s: HTTP %d", rawURL, resp.StatusCode))
+			continue
+		}
+		tmpPath := destPath + ".tmp"
+		tmpFile, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o640)
+		if err != nil {
+			_ = resp.Body.Close()
+			return "", err
+		}
+		const maxArchiveBytes = 1 << 30
+		_, _, verifyErr := updater.VerifySHA256(io.TeeReader(io.LimitReader(resp.Body, maxArchiveBytes), tmpFile), art.SHA256)
+		closeErr := tmpFile.Close()
+		_ = resp.Body.Close()
+		if verifyErr != nil || closeErr != nil {
+			_ = os.Remove(tmpPath)
+			if verifyErr != nil {
+				errs = append(errs, fmt.Sprintf("%s: %v", rawURL, verifyErr))
+			} else {
+				errs = append(errs, fmt.Sprintf("%s: %v", rawURL, closeErr))
+			}
+			continue
+		}
+		if err := os.Rename(tmpPath, destPath); err != nil {
+			_ = os.Remove(tmpPath)
+			return "", err
+		}
+		return destPath, nil
+	}
+	return "", fmt.Errorf("ops: failed to download verified release archive %s (%s)", fname, strings.Join(errs, "; "))
+}
+
+func isSafeBundleID(id string) bool {
+	if len(id) == 0 || len(id) > 128 || strings.Contains(id, "..") {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.'
+		if !ok || (i == 0 && c == '.') {
+			return false
+		}
+	}
+	return true
+}
+
+func readFileFromRoot(root *os.Root, rel string, maxBytes int64) ([]byte, error) {
+	f, err := root.Open(rel)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, updater.ErrResponseTooLarge
+	}
+	return data, nil
+}
+
+func fileExistsRegular(path string) bool {
+	fi, err := os.Lstat(path)
+	return err == nil && fi.Mode().IsRegular()
+}
+
+func mergeUniqueStrings(base, extra []string) []string {
+	seen := make(map[string]bool, len(base)+len(extra))
+	var out []string
+	for _, list := range [][]string{base, extra} {
+		for _, item := range list {
+			trimmed := strings.TrimSpace(item)
+			if trimmed == "" || seen[trimmed] {
+				continue
+			}
+			seen[trimmed] = true
+			out = append(out, trimmed)
+		}
+	}
+	return out
 }
 
 // TriggerRollback sends POST /v1/rollback to the privileged fdbase-updater Unix domain socket.
@@ -943,10 +1233,27 @@ func (s *UpdateService) fetchAndVerify(ctx context.Context, broadcastHA bool) er
 	s.mu.RLock()
 	etag := s.state.ETag
 	lastSeq := s.state.LastSeenSeq
+	revokedKeys := append([]string(nil), s.state.RevokedKeyIDs...)
+	rootKeys := append([]updater.RootKey(nil), s.cfg.RootKeys...)
 	s.mu.RUnlock()
 
 	now := s.nowFn()
-	res, err := s.fetcher.Fetch(ctx, etag)
+	verifier := updater.NewVerifier(updater.VerifierConfig{
+		RootKeys:      rootKeys,
+		RevokedKeyIDs: revokedKeys,
+		LastSeenSeq:   lastSeq,
+		Now:           s.nowFn,
+	})
+
+	var (
+		res *updater.FetchResult
+		err error
+	)
+	if vf, ok := s.fetcher.(updater.VerifiedManifestFetcher); ok {
+		res, err = vf.FetchVerified(ctx, etag, verifier)
+	} else {
+		res, err = s.fetcher.Fetch(ctx, etag)
+	}
 	if err != nil {
 		s.mu.Lock()
 		s.state.LastCheckedAt = &now
@@ -958,6 +1265,14 @@ func (s *UpdateService) fetchAndVerify(ctx context.Context, broadcastHA bool) er
 
 	if res.NotModified {
 		s.mu.Lock()
+		// Anti-freeze check on HTTP 304: NEVER refresh LastSuccessAt if cached manifest is missing or expired!
+		if s.state.Manifest == nil || s.state.Manifest.ExpiresAt.IsZero() || now.After(s.state.Manifest.ExpiresAt.UTC()) {
+			s.state.LastCheckedAt = &now
+			s.state.LastError = updater.ErrManifestExpired.Error()
+			_ = s.saveStateLocked()
+			s.mu.Unlock()
+			return updater.ErrManifestExpired
+		}
 		s.state.LastCheckedAt = &now
 		s.state.LastSuccessAt = &now
 		s.state.LastError = ""
@@ -969,31 +1284,42 @@ func (s *UpdateService) fetchAndVerify(ctx context.Context, broadcastHA bool) er
 		return nil
 	}
 
-	verifier := updater.NewVerifier(updater.VerifierConfig{
-		RootKeys:    s.cfg.RootKeys,
-		LastSeenSeq: lastSeq,
-		Now:         s.nowFn,
-	})
-	manifest, err := verifier.VerifyManifest(res.ManifestBytes, res.SigBytes)
-	if err != nil {
-		s.mu.Lock()
-		s.state.LastCheckedAt = &now
-		s.state.LastError = err.Error()
-		_ = s.saveStateLocked()
-		s.mu.Unlock()
-		return err
+	manifest := res.Manifest
+	if manifest == nil {
+		manifest, err = verifier.VerifyManifest(res.ManifestBytes, res.SigBytes)
+		if err != nil {
+			s.mu.Lock()
+			s.state.LastCheckedAt = &now
+			s.state.LastError = err.Error()
+			_ = s.saveStateLocked()
+			s.mu.Unlock()
+			return err
+		}
 	}
 
 	s.mu.Lock()
+	// Re-check monotonic anti-rollback seq under lock so a slower online fetch can NEVER
+	// overwrite a newer manifest imported concurrently (e.g. via offline bundle import).
+	if s.state.LastSeenSeq > 0 && manifest.Seq < s.state.LastSeenSeq {
+		currentSeq := s.state.LastSeenSeq
+		s.state.LastCheckedAt = &now
+		s.state.LastError = fmt.Sprintf("%v: manifest seq %d < last_seen_seq %d", updater.ErrRollbackDetected, manifest.Seq, currentSeq)
+		_ = s.saveStateLocked()
+		s.mu.Unlock()
+		return fmt.Errorf("%w: manifest seq %d < last_seen_seq %d", updater.ErrRollbackDetected, manifest.Seq, currentSeq)
+	}
 	s.state.Manifest = manifest
 	if manifest.Seq > s.state.LastSeenSeq {
 		s.state.LastSeenSeq = manifest.Seq
 	}
+	s.state.RevokedKeyIDs = mergeUniqueStrings(s.state.RevokedKeyIDs, manifest.RevokedKeyIDs)
 	s.state.ETag = res.ETag
 	s.state.LastCheckedAt = &now
 	s.state.LastSuccessAt = &now
 	s.state.LastError = ""
 	s.state.LastSourceURL = res.SourceURL
+	_ = writeAtomicFile(filepath.Join(s.cacheDir, "manifest.json"), res.ManifestBytes, 0o640)
+	_ = writeAtomicFile(filepath.Join(s.cacheDir, "manifest.json.sig"), res.SigBytes, 0o640)
 	_ = s.saveStateLocked()
 	s.mu.Unlock()
 
@@ -1009,6 +1335,21 @@ func (s *UpdateService) fetchAndVerify(ctx context.Context, broadcastHA bool) er
 	}
 
 	s.evaluateAndNotify(ctx)
+	return nil
+}
+
+func writeAtomicFile(path string, data []byte, perm os.FileMode) error {
+	if len(data) == 0 {
+		return nil
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, perm); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
 	return nil
 }
 

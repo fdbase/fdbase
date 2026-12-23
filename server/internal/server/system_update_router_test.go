@@ -131,8 +131,8 @@ func TestRouter_BootIDHeaderAndEnrichedSystemInfoAndCapabilities(t *testing.T) {
 		Updates: updateSvc,
 	})
 
-	// 1. X-FDBase-Boot-Id injected on /api/v1/healthz, /api/v1/capabilities, /api/v1/system/info.
-	for _, p := range []string{"/api/v1/healthz", "/api/v1/capabilities", "/api/v1/system/info"} {
+	// 1. X-FDBase-Boot-Id injected on /api/v1/healthz, /api/v1/readyz, /api/v1/capabilities, /api/v1/system/info.
+	for _, p := range []string{"/api/v1/healthz", "/api/v1/readyz", "/api/v1/capabilities", "/api/v1/system/info"} {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, p, nil)
 		req.Host = "fdbase.corp.local"
@@ -142,6 +142,15 @@ func TestRouter_BootIDHeaderAndEnrichedSystemInfoAndCapabilities(t *testing.T) {
 		}
 		if got := rec.Header().Get("X-FDBase-Boot-Id"); got != config.CurrentBootID() {
 			t.Fatalf("GET %s expected X-FDBase-Boot-Id=%q, got %q", p, config.CurrentBootID(), got)
+		}
+		if p == "/api/v1/readyz" {
+			var rBody map[string]any
+			if err := json.Unmarshal(rec.Body.Bytes(), &rBody); err != nil {
+				t.Fatalf("decode /api/v1/readyz: %v", err)
+			}
+			if rBody["version"] != config.Version || rBody["boot_id"] != config.CurrentBootID() {
+				t.Fatalf("expected /api/v1/readyz version=%q boot_id=%q, got %+v", config.Version, config.CurrentBootID(), rBody)
+			}
 		}
 	}
 
