@@ -372,7 +372,11 @@ func TestPeerLoopsBackpressurePingErrorsAndConcurrency(t *testing.T) {
 	frameWritten := make(chan Frame, 16)
 
 	blockHandler := make(chan struct{})
-	handlerStarted := make(chan struct{})
+	var unblockOnce sync.Once
+	unblockHandlers := func() { unblockOnce.Do(func() { close(blockHandler) }) }
+	defer unblockHandlers()
+	handlerStarted := make(chan struct{}, 4)
+	notifDone := make(chan struct{}, 2)
 	mtReq := newMockTransport(extsdk.TransportUnixSocket)
 	mtReq.writeFn = func(_ context.Context, payload []byte) error {
 		var f Frame
@@ -389,11 +393,7 @@ func TestPeerLoopsBackpressurePingErrorsAndConcurrency(t *testing.T) {
 		Handler: func(ctx context.Context, method string, params json.RawMessage, _ []AttachmentRef) (json.RawMessage, []AttachmentRef, error) {
 			switch method {
 			case MethodToolInvoke:
-				select {
-				case <-handlerStarted:
-				default:
-					close(handlerStarted)
-				}
+				handlerStarted <- struct{}{}
 				<-blockHandler
 				return nil, nil, context.Canceled
 			case MethodSearchQuery:
@@ -401,6 +401,10 @@ func TestPeerLoopsBackpressurePingErrorsAndConcurrency(t *testing.T) {
 			case MethodResourceResolve:
 				return nil, nil, errors.New("plain failure")
 			default:
+				select {
+				case notifDone <- struct{}{}:
+				default:
+				}
 				return json.RawMessage(`{"ok":true}`), nil, nil
 			}
 		},
@@ -445,6 +449,15 @@ func TestPeerLoopsBackpressurePingErrorsAndConcurrency(t *testing.T) {
 	// Notification (ID==0) -> executes, no response written
 	notif, _ := json.Marshal(Frame{JSONRPC: JSONRPCVersion, Method: MethodPluginHealth})
 	mtReq.readCh <- notif
+	select {
+	case <-notifDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for notification handler")
+	}
+	// Ensure notification goroutine has released its reqSem slot before testing duplicate ID + reqSem=2
+	syncReq, _ := json.Marshal(Frame{JSONRPC: JSONRPCVersion, ID: 13, Method: MethodPluginHealth})
+	mtReq.readCh <- syncReq
+	<-frameWritten
 
 	// Duplicate in-flight ID + reqSem saturation + context.Canceled
 	inFlight1, _ := json.Marshal(Frame{JSONRPC: JSONRPCVersion, ID: 20, Method: MethodToolInvoke})
@@ -461,7 +474,7 @@ func TestPeerLoopsBackpressurePingErrorsAndConcurrency(t *testing.T) {
 	// Hold 2nd slot and send 3rd to saturate reqSem=2
 	inFlight2, _ := json.Marshal(Frame{JSONRPC: JSONRPCVersion, ID: 21, Method: MethodToolInvoke})
 	mtReq.readCh <- inFlight2
-	time.Sleep(20 * time.Millisecond)
+	<-handlerStarted
 	satReq, _ := json.Marshal(Frame{JSONRPC: JSONRPCVersion, ID: 22, Method: MethodPluginHealth})
 	mtReq.readCh <- satReq
 	fSat := <-frameWritten
@@ -469,7 +482,7 @@ func TestPeerLoopsBackpressurePingErrorsAndConcurrency(t *testing.T) {
 		t.Fatalf("expected reqSem saturation error, got %+v", fSat)
 	}
 
-	close(blockHandler)
+	unblockHandlers()
 	f1 := <-frameWritten
 	f2 := <-frameWritten
 	if (f1.Error == nil || f1.Error.Code != CodeCanceled) || (f2.Error == nil || f2.Error.Code != CodeCanceled) {
