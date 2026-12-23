@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -22,10 +23,14 @@ import (
 )
 
 const (
-	wireJSONRPCVersion   = "2.0"
-	wireProtocolVersion  = "fdbase.wire/v2"
-	headerPluginToken    = "X-FDBase-Plugin-Token"
-	defaultMaxFrameBytes = 16 << 20
+	wireJSONRPCVersion      = "2.0"
+	wireProtocolVersion     = "fdbase.wire/v2"
+	headerPluginToken       = "X-FDBase-Plugin-Token"
+	headerWireSession       = "X-FDBase-Wire-Session"
+	defaultMaxFrameBytes    = 16 << 20
+	defaultReadTimeout      = 10 * time.Second
+	udsInlineAllocThreshold = 128 * 1024
+	defaultMaxConcurrentReq = 64
 
 	methodPluginRegister  = "plugin.register"
 	methodPluginHealth    = "plugin.health"
@@ -38,6 +43,7 @@ const (
 	methodRPCCancel       = "rpc.cancel"
 
 	codeParseError     = -32700
+	codeInvalidRequest = -32600
 	codeMethodNotFound = -32601
 	codeInvalidParams  = -32602
 	codeInternalError  = -32603
@@ -147,22 +153,72 @@ func newUDSLink(conn net.Conn) *udsLink {
 	}
 }
 
-func (l *udsLink) ReadFrame(_ context.Context) ([]byte, error) {
+func (l *udsLink) ReadFrame(ctx context.Context) ([]byte, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	l.rmu.Lock()
 	defer l.rmu.Unlock()
+	defer func() { _ = l.conn.SetReadDeadline(time.Time{}) }()
+
+	if dl, ok := ctx.Deadline(); ok {
+		_ = l.conn.SetReadDeadline(dl)
+	} else {
+		_ = l.conn.SetReadDeadline(time.Time{})
+	}
+	if ctx.Done() != nil {
+		stopCancel := context.AfterFunc(ctx, func() {
+			_ = l.conn.SetReadDeadline(time.Now())
+		})
+		defer stopCancel()
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+
 	var hdr [4]byte
 	if _, err := io.ReadFull(l.r, hdr[:]); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, err
 	}
 	n := binary.BigEndian.Uint32(hdr[:])
 	if n == 0 || n > defaultMaxFrameBytes {
 		return nil, fmt.Errorf("invalid frame length %d", n)
 	}
-	buf := make([]byte, n)
-	if _, err := io.ReadFull(l.r, buf); err != nil {
+
+	bodyDeadline := time.Now().Add(defaultReadTimeout)
+	if dl, ok := ctx.Deadline(); ok && dl.Before(bodyDeadline) {
+		bodyDeadline = dl
+	}
+	_ = l.conn.SetReadDeadline(bodyDeadline)
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return buf, nil
+
+	if n <= udsInlineAllocThreshold {
+		buf := make([]byte, n)
+		if _, err := io.ReadFull(l.r, buf); err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, err
+		}
+		return buf, nil
+	}
+	var buf bytes.Buffer
+	buf.Grow(udsInlineAllocThreshold)
+	if _, err := io.CopyN(&buf, l.r, int64(n)); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 func (l *udsLink) WriteFrame(ctx context.Context, payload []byte) error {
@@ -201,6 +257,247 @@ func (l *wsLink) WriteFrame(ctx context.Context, payload []byte) error {
 
 func (l *wsLink) Close() error { return l.conn.CloseNow() }
 
+type httpStreamLink struct {
+	endpointURL  string
+	pluginToken  string
+	sessionID    string
+	maxBytes     int
+	client       *http.Client
+	httpTr       *http.Transport
+	streamCancel context.CancelFunc
+	streamBody   io.ReadCloser
+	reader       *bufio.Reader
+	readMu       sync.Mutex
+	closeOnce    sync.Once
+	closed       chan struct{}
+}
+
+func dialHTTPStreamLink(ctx context.Context, endpointURL, token string) (*httpStreamLink, error) {
+	if strings.TrimSpace(endpointURL) == "" {
+		return nil, errors.New("ext-reference: --endpoint is required for streamable_http transport")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	httpTr := &http.Transport{
+		MaxIdleConns:        16,
+		MaxIdleConnsPerHost: 16,
+		IdleConnTimeout:     60 * time.Second,
+	}
+	client := &http.Client{Transport: httpTr}
+	streamCtx, streamCancel := context.WithCancel(context.Background())
+	stopDialCancel := context.AfterFunc(ctx, streamCancel)
+
+	req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, endpointURL, nil)
+	if err != nil {
+		stopDialCancel()
+		streamCancel()
+		httpTr.CloseIdleConnections()
+		return nil, fmt.Errorf("ext-reference: build http stream request %q: %w", endpointURL, err)
+	}
+	req.Header.Set("Accept", "text/event-stream")
+	if tok := strings.TrimSpace(token); tok != "" {
+		req.Header.Set(headerPluginToken, tok)
+	}
+	resp, err := client.Do(req)
+	stopDialCancel()
+	if err != nil {
+		streamCancel()
+		httpTr.CloseIdleConnections()
+		return nil, fmt.Errorf("ext-reference: dial streamable_http %q: %w", endpointURL, err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+		streamCancel()
+		httpTr.CloseIdleConnections()
+		return nil, fmt.Errorf("ext-reference: dial streamable_http %q returned HTTP %d: %s", endpointURL, resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	sessionID := strings.TrimSpace(resp.Header.Get(headerWireSession))
+	if sessionID == "" {
+		_ = resp.Body.Close()
+		streamCancel()
+		httpTr.CloseIdleConnections()
+		return nil, errors.New("ext-reference: streamable_http response missing " + headerWireSession)
+	}
+	return &httpStreamLink{
+		endpointURL:  endpointURL,
+		pluginToken:  strings.TrimSpace(token),
+		sessionID:    sessionID,
+		maxBytes:     defaultMaxFrameBytes,
+		client:       client,
+		httpTr:       httpTr,
+		streamCancel: streamCancel,
+		streamBody:   resp.Body,
+		reader:       bufio.NewReaderSize(resp.Body, 64*1024),
+		closed:       make(chan struct{}),
+	}, nil
+}
+
+func (l *httpStreamLink) ReadFrame(ctx context.Context) ([]byte, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	l.readMu.Lock()
+	defer l.readMu.Unlock()
+	for {
+		ev, data, err := readSSEBlock(l.reader, l.maxBytes)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, err
+		}
+		if ev == "ping" || len(data) == 0 {
+			continue
+		}
+		return data, nil
+	}
+}
+
+func (l *httpStreamLink) WriteFrame(ctx context.Context, payload []byte) error {
+	if len(payload) > l.maxBytes {
+		return fmt.Errorf("ext-reference: frame exceeds max bytes (%d > %d)", len(payload), l.maxBytes)
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	select {
+	case <-l.closed:
+		return io.EOF
+	default:
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, l.endpointURL, bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(headerWireSession, l.sessionID)
+	if l.pluginToken != "" {
+		req.Header.Set(headerPluginToken, l.pluginToken)
+	}
+	resp, err := l.client.Do(req)
+	if err != nil {
+		return err
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	_ = resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("ext-reference: streamable_http POST returned HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
+func (l *httpStreamLink) Close() error {
+	l.closeOnce.Do(func() {
+		close(l.closed)
+		l.streamCancel()
+		_ = l.streamBody.Close()
+		delCtx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		if req, err := http.NewRequestWithContext(delCtx, http.MethodDelete, l.endpointURL, nil); err == nil {
+			req.Header.Set(headerWireSession, l.sessionID)
+			if l.pluginToken != "" {
+				req.Header.Set(headerPluginToken, l.pluginToken)
+			}
+			if resp, err := l.client.Do(req); err == nil {
+				_, _ = io.Copy(io.Discard, resp.Body)
+				_ = resp.Body.Close()
+			}
+		}
+		cancel()
+		l.httpTr.CloseIdleConnections()
+	})
+	return nil
+}
+
+func readSSEBlock(r *bufio.Reader, maxBytes int) (string, []byte, error) {
+	var (
+		event     string
+		dataBuf   bytes.Buffer
+		dataLines int
+	)
+	for {
+		line, err := readBoundedSSELine(r, maxBytes+64)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return "", nil, err
+		}
+		line = bytes.TrimSuffix(line, []byte("\n"))
+		line = bytes.TrimSuffix(line, []byte("\r"))
+		if len(line) == 0 {
+			if dataLines > 0 || event != "" {
+				return event, append([]byte(nil), dataBuf.Bytes()...), nil
+			}
+			if errors.Is(err, io.EOF) {
+				return "", nil, io.EOF
+			}
+			continue
+		}
+		if line[0] == ':' {
+			if errors.Is(err, io.EOF) {
+				return "", nil, io.EOF
+			}
+			continue
+		}
+		switch {
+		case bytes.HasPrefix(line, []byte("event:")):
+			event = strings.TrimSpace(string(line[len("event:"):]))
+		case bytes.HasPrefix(line, []byte("data:")):
+			chunk := line[len("data:"):]
+			if len(chunk) > 0 && chunk[0] == ' ' {
+				chunk = chunk[1:]
+			}
+			if dataLines > 0 {
+				if dataBuf.Len()+1+len(chunk) > maxBytes {
+					return "", nil, fmt.Errorf("ext-reference: sse frame exceeds max bytes (%d)", maxBytes)
+				}
+				dataBuf.WriteByte('\n')
+			} else if len(chunk) > maxBytes {
+				return "", nil, fmt.Errorf("ext-reference: sse frame exceeds max bytes (%d)", maxBytes)
+			}
+			dataBuf.Write(chunk)
+			dataLines++
+		}
+		if errors.Is(err, io.EOF) {
+			if dataLines > 0 {
+				return event, append([]byte(nil), dataBuf.Bytes()...), nil
+			}
+			return "", nil, io.EOF
+		}
+	}
+}
+
+func readBoundedSSELine(r *bufio.Reader, maxLine int) ([]byte, error) {
+	var out []byte
+	for {
+		frag, err := r.ReadSlice('\n')
+		if len(out)+len(frag) > maxLine {
+			return nil, fmt.Errorf("ext-reference: sse line exceeds max bytes (%d)", maxLine)
+		}
+		if err == nil {
+			if len(out) == 0 {
+				return frag, nil
+			}
+			return append(out, frag...), nil
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			out = append(out, frag...)
+			continue
+		}
+		if len(out) == 0 {
+			return frag, err
+		}
+		return append(out, frag...), err
+	}
+}
+
+type inFlightEntry struct {
+	seq    uint64
+	cancel context.CancelFunc
+}
+
 // ReferencePlugin is a zero-external-dep Tier C non-channel FDBase plugin speaking ext/wire v2
 // over Unix Domain Socket or Reverse WebSocket.
 type ReferencePlugin struct {
@@ -210,11 +507,13 @@ type ReferencePlugin struct {
 	docs           map[string]ReferenceDoc
 	deliveredTypes []string
 
-	nextID     atomic.Uint64
-	pendingMu  sync.Mutex
-	pending    map[uint64]chan wireFrame
-	inFlightMu sync.Mutex
-	inFlight   map[uint64]context.CancelFunc
+	nextID      atomic.Uint64
+	pendingMu   sync.Mutex
+	pending     map[uint64]chan wireFrame
+	inFlightMu  sync.Mutex
+	inFlight    map[uint64]inFlightEntry
+	inFlightSeq uint64
+	reqSem      chan struct{}
 
 	readyOnce sync.Once
 	readyCh   chan struct{}
@@ -268,9 +567,22 @@ func NewReferencePlugin(cfg Config) *ReferencePlugin {
 		cfg:      cfg,
 		docs:     docs,
 		pending:  make(map[uint64]chan wireFrame),
-		inFlight: make(map[uint64]context.CancelFunc),
+		inFlight: make(map[uint64]inFlightEntry),
+		reqSem:   make(chan struct{}, defaultMaxConcurrentReq),
 		readyCh:  make(chan struct{}),
 	}
+}
+
+func (p *ReferencePlugin) searchProviderName() string {
+	return "ext:" + p.cfg.Slug
+}
+
+func (p *ReferencePlugin) resourceProviderNames() []string {
+	extName := "ext:" + p.cfg.Slug
+	if strings.HasPrefix(p.cfg.Slug, "ext-") {
+		return []string{extName, p.cfg.Slug}
+	}
+	return []string{extName}
 }
 
 // Ready returns a channel closed once `plugin.register` completes.
@@ -328,6 +640,9 @@ func (p *ReferencePlugin) ManifestV2() *extsdk.ManifestV2 {
 	}
 	if p.cfg.Transport == string(extsdk.TransportReverseWS) {
 		tr = extsdk.TransportReverseWS
+		ep = p.cfg.Endpoint
+	} else if p.cfg.Transport == string(extsdk.TransportStreamableHTTP) {
+		tr = extsdk.TransportStreamableHTTP
 		ep = p.cfg.Endpoint
 	}
 	return &extsdk.ManifestV2{
@@ -412,6 +727,24 @@ func (p *ReferencePlugin) Run(ctx context.Context) error {
 		}
 	}
 
+	tryEnqueue := func(f wireFrame) bool {
+		raw, err := json.Marshal(f)
+		if err != nil {
+			return false
+		}
+		select {
+		case <-sessCtx.Done():
+			return false
+		default:
+		}
+		select {
+		case sendCh <- raw:
+			return true
+		default:
+			return false
+		}
+	}
+
 	callHost := func(callCtx context.Context, method string, params any) (json.RawMessage, error) {
 		id := p.nextID.Add(1)
 		var rawParams json.RawMessage
@@ -475,10 +808,20 @@ func (p *ReferencePlugin) Run(ctx context.Context) error {
 			}
 			var frame wireFrame
 			if err := json.Unmarshal(raw, &frame); err != nil {
-				_ = enqueue(sessCtx, wireFrame{
+				_ = tryEnqueue(wireFrame{
 					JSONRPC: wireJSONRPCVersion,
 					Error:   &wireRPCError{Code: codeParseError, Message: "invalid json"},
 				})
+				continue
+			}
+			if frame.JSONRPC != wireJSONRPCVersion {
+				if frame.ID != 0 && frame.Method != "" {
+					_ = tryEnqueue(wireFrame{
+						JSONRPC: wireJSONRPCVersion,
+						ID:      frame.ID,
+						Error:   &wireRPCError{Code: codeInvalidRequest, Message: fmt.Sprintf("invalid jsonrpc version %q", frame.JSONRPC)},
+					})
+				}
 				continue
 			}
 			if frame.Method == "" && frame.ID != 0 {
@@ -494,23 +837,58 @@ func (p *ReferencePlugin) Run(ctx context.Context) error {
 				}
 				continue
 			}
+			if frame.Method == "" {
+				continue
+			}
 			if frame.Method == methodRPCCancel {
 				var cp wireCancelParams
 				if json.Unmarshal(frame.Params, &cp) == nil && cp.ID != 0 {
 					p.inFlightMu.Lock()
-					fn := p.inFlight[cp.ID]
+					entry, ok := p.inFlight[cp.ID]
 					p.inFlightMu.Unlock()
-					if fn != nil {
-						fn()
+					if ok && entry.cancel != nil {
+						entry.cancel()
 					}
 				}
 				continue
 			}
-			wg.Add(1)
-			go func(f wireFrame) {
-				defer wg.Done()
-				p.handleRequest(sessCtx, f, enqueue)
-			}(frame)
+			select {
+			case p.reqSem <- struct{}{}:
+				reqCtx, reqCancel := context.WithCancel(sessCtx)
+				var entry inFlightEntry
+				if frame.ID != 0 {
+					p.inFlightMu.Lock()
+					if _, dup := p.inFlight[frame.ID]; dup {
+						p.inFlightMu.Unlock()
+						reqCancel()
+						<-p.reqSem
+						_ = tryEnqueue(wireFrame{
+							JSONRPC: wireJSONRPCVersion,
+							ID:      frame.ID,
+							Error:   &wireRPCError{Code: codeInvalidRequest, Message: fmt.Sprintf("duplicate in-flight request id %d", frame.ID)},
+						})
+						continue
+					}
+					p.inFlightSeq++
+					entry = inFlightEntry{seq: p.inFlightSeq, cancel: reqCancel}
+					p.inFlight[frame.ID] = entry
+					p.inFlightMu.Unlock()
+				}
+				wg.Add(1)
+				go func(f wireFrame, rCtx context.Context, rCancel context.CancelFunc, e inFlightEntry) {
+					defer wg.Done()
+					defer func() { <-p.reqSem }()
+					p.handleRequestWithEntry(sessCtx, rCtx, rCancel, f, e, enqueue)
+				}(frame, reqCtx, reqCancel, entry)
+			default:
+				if frame.ID != 0 {
+					_ = tryEnqueue(wireFrame{
+						JSONRPC: wireJSONRPCVersion,
+						ID:      frame.ID,
+						Error:   &wireRPCError{Code: codeInternalError, Message: "too many concurrent requests"},
+					})
+				}
+			}
 		}
 	}()
 
@@ -522,8 +900,8 @@ func (p *ReferencePlugin) Run(ctx context.Context) error {
 		Transport:         p.cfg.Transport,
 		Capabilities:      []string{methodToolList, methodToolInvoke, methodSearchQuery, methodResourceResolve, methodEventDeliver, methodPluginHealth, methodRPCCancel},
 		Tools:             p.Tools(),
-		SearchProvider:    p.cfg.Slug,
-		ResourceProviders: []string{p.cfg.Slug},
+		SearchProvider:    p.searchProviderName(),
+		ResourceProviders: p.resourceProviderNames(),
 		Manifest:          p.ManifestV2(),
 	})
 	regCancel()
@@ -595,6 +973,10 @@ func (p *ReferencePlugin) dial(ctx context.Context) (frameLink, error) {
 		return newUDSLink(conn), nil
 	}
 
+	if p.cfg.Transport == string(extsdk.TransportStreamableHTTP) {
+		return dialHTTPStreamLink(ctx, p.cfg.Endpoint, p.cfg.Token)
+	}
+
 	if strings.TrimSpace(p.cfg.Endpoint) == "" {
 		return nil, errors.New("ext-reference: --endpoint is required for reverse_ws transport")
 	}
@@ -612,8 +994,10 @@ func (p *ReferencePlugin) dial(ctx context.Context) (frameLink, error) {
 
 func (p *ReferencePlugin) cancelAllInFlight() {
 	p.inFlightMu.Lock()
-	for id, fn := range p.inFlight {
-		fn()
+	for id, entry := range p.inFlight {
+		if entry.cancel != nil {
+			entry.cancel()
+		}
 		delete(p.inFlight, id)
 	}
 	p.inFlightMu.Unlock()
@@ -621,13 +1005,24 @@ func (p *ReferencePlugin) cancelAllInFlight() {
 
 func (p *ReferencePlugin) handleRequest(parentCtx context.Context, frame wireFrame, enqueue func(context.Context, wireFrame) error) {
 	reqCtx, reqCancel := context.WithCancel(parentCtx)
+	var entry inFlightEntry
 	if frame.ID != 0 {
 		p.inFlightMu.Lock()
-		p.inFlight[frame.ID] = reqCancel
+		p.inFlightSeq++
+		entry = inFlightEntry{seq: p.inFlightSeq, cancel: reqCancel}
+		p.inFlight[frame.ID] = entry
 		p.inFlightMu.Unlock()
+	}
+	p.handleRequestWithEntry(parentCtx, reqCtx, reqCancel, frame, entry, enqueue)
+}
+
+func (p *ReferencePlugin) handleRequestWithEntry(parentCtx, reqCtx context.Context, reqCancel context.CancelFunc, frame wireFrame, entry inFlightEntry, enqueue func(context.Context, wireFrame) error) {
+	if frame.ID != 0 {
 		defer func() {
 			p.inFlightMu.Lock()
-			delete(p.inFlight, frame.ID)
+			if cur, ok := p.inFlight[frame.ID]; ok && cur.seq == entry.seq {
+				delete(p.inFlight, frame.ID)
+			}
 			p.inFlightMu.Unlock()
 			reqCancel()
 		}()
@@ -781,12 +1176,13 @@ func (p *ReferencePlugin) handleSearch(q extsdk.SearchQuery) *extsdk.SearchRespo
 		}
 		hay := strings.ToLower(doc.Title + " " + doc.Body)
 		if needle == "" || strings.Contains(hay, needle) {
+			prov := p.searchProviderName()
 			hits = append(hits, extsdk.SearchHit{
-				URI:       fmt.Sprintf("fdb://%s/%s/doc/%s", doc.SpaceSlug, p.cfg.Slug, doc.ID),
+				URI:       fmt.Sprintf("fdb://%s/%s/doc/%s", doc.SpaceSlug, prov, doc.ID),
 				Title:     doc.Title,
 				Snippet:   doc.Body,
 				Kind:      "doc",
-				Provider:  p.cfg.Slug,
+				Provider:  prov,
 				SpaceSlug: doc.SpaceSlug,
 				Score:     1.0,
 				UpdatedAt: doc.UpdatedAt,
@@ -820,7 +1216,7 @@ func (p *ReferencePlugin) handleResolve(rawURI string) (*extsdk.ResolvedResource
 		URI:       uri.String(),
 		Title:     doc.Title,
 		Kind:      "doc",
-		Provider:  p.cfg.Slug,
+		Provider:  p.searchProviderName(),
 		SpaceSlug: doc.SpaceSlug,
 		MimeType:  "text/markdown",
 		Summary:   doc.Body,

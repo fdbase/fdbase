@@ -108,13 +108,14 @@ type Peer struct {
 	inFlight    map[uint64]inFlightEntry
 	inFlightSeq uint64
 
-	reqSem    chan struct{}
-	sendCh    chan []byte
-	closed    chan struct{}
-	closeOnce sync.Once
-	ctx       context.Context
-	cancel    context.CancelFunc
-	wg        sync.WaitGroup
+	reqSem      chan struct{}
+	sendCh      chan []byte
+	closed      chan struct{}
+	closeOnce   sync.Once
+	onCloseOnce sync.Once
+	ctx         context.Context
+	cancel      context.CancelFunc
+	wg          sync.WaitGroup
 }
 
 // NewPeer wraps transport in an active Peer and starts its reader and writer loops.
@@ -282,6 +283,16 @@ func (p *Peer) Closed() <-chan struct{} {
 	return p.closed
 }
 
+// IsClosed reports whether the Peer has started closing.
+func (p *Peer) IsClosed() bool {
+	select {
+	case <-p.closed:
+		return true
+	default:
+		return false
+	}
+}
+
 var rpcOutcomeChanPool = sync.Pool{
 	New: func() any {
 		return make(chan rpcOutcome, 1)
@@ -416,7 +427,8 @@ func (p *Peer) deletePending(id uint64) {
 }
 
 // Close shuts down the Peer, cancels all in-flight handlers, unblocks all pending calls,
-// and waits for reader/writer goroutines to exit (zero goroutine leaks).
+// waits for all reader/writer/handler goroutines to exit (zero goroutine leaks), and only
+// then invokes OnClose so teardown cannot race with in-flight registration/mounting.
 func (p *Peer) Close() error {
 	var closeErr error
 	p.closeOnce.Do(func() {
@@ -441,12 +453,13 @@ func (p *Peer) Close() error {
 			delete(p.pending, id)
 		}
 		p.pendingMu.Unlock()
-
+	})
+	p.wg.Wait()
+	p.onCloseOnce.Do(func() {
 		if p.onClose != nil {
 			p.onClose(p)
 		}
 	})
-	p.wg.Wait()
 	return closeErr
 }
 
@@ -511,6 +524,19 @@ func (p *Peer) readerLoop() {
 			continue
 		}
 
+		// Strictly enforce JSON-RPC 2.0 version on all incoming frames.
+		if frame.JSONRPC != JSONRPCVersion {
+			if frame.ID != 0 && frame.Method != "" {
+				errFrame, _ := json.Marshal(Frame{
+					JSONRPC: JSONRPCVersion,
+					ID:      frame.ID,
+					Error:   &RPCError{Code: CodeInvalidRequest, Message: fmt.Sprintf("invalid jsonrpc version %q", frame.JSONRPC)},
+				})
+				_ = p.tryEnqueue(errFrame)
+			}
+			continue
+		}
+
 		// Response frame (no method, has ID).
 		if frame.Method == "" && frame.ID != 0 {
 			p.dispatchResponse(frame)
@@ -539,11 +565,34 @@ func (p *Peer) readerLoop() {
 		// Incoming RPC request or notification bounded by reqSem (non-blocking so rpc.cancel & responses keep flowing).
 		select {
 		case p.reqSem <- struct{}{}:
+			reqCtx, reqCancel := context.WithCancel(p.ctx)
+			var entry inFlightEntry
+			if frame.ID != 0 {
+				// Register inFlight synchronously on readerLoop before spawning goroutine so
+				// back-to-back rpc.cancel frames can never race ahead of registration.
+				p.inFlightMu.Lock()
+				if _, dup := p.inFlight[frame.ID]; dup {
+					p.inFlightMu.Unlock()
+					reqCancel()
+					<-p.reqSem
+					errFrame, _ := json.Marshal(Frame{
+						JSONRPC: JSONRPCVersion,
+						ID:      frame.ID,
+						Error:   &RPCError{Code: CodeInvalidRequest, Message: fmt.Sprintf("duplicate in-flight request id %d", frame.ID)},
+					})
+					_ = p.tryEnqueue(errFrame)
+					continue
+				}
+				p.inFlightSeq++
+				entry = inFlightEntry{seq: p.inFlightSeq, cancel: reqCancel}
+				p.inFlight[frame.ID] = entry
+				p.inFlightMu.Unlock()
+			}
 			p.wg.Add(1)
-			go func(f Frame) {
+			go func(f Frame, rCtx context.Context, rCancel context.CancelFunc, e inFlightEntry) {
 				defer func() { <-p.reqSem }()
-				p.handleRequest(f)
-			}(frame)
+				p.handleRequest(f, rCtx, rCancel, e)
+			}(frame, reqCtx, reqCancel, entry)
 		default:
 			if frame.ID != 0 {
 				errFrame, _ := json.Marshal(Frame{
@@ -578,29 +627,10 @@ func (p *Peer) dispatchResponse(frame Frame) {
 	}
 }
 
-func (p *Peer) handleRequest(frame Frame) {
+func (p *Peer) handleRequest(frame Frame, reqCtx context.Context, reqCancel context.CancelFunc, entry inFlightEntry) {
 	defer p.wg.Done()
 
-	reqCtx, reqCancel := context.WithCancel(p.ctx)
 	if frame.ID != 0 {
-		p.inFlightMu.Lock()
-		if _, dup := p.inFlight[frame.ID]; dup {
-			p.inFlightMu.Unlock()
-			reqCancel()
-			resp := Frame{
-				JSONRPC: JSONRPCVersion,
-				ID:      frame.ID,
-				Error:   &RPCError{Code: CodeInvalidRequest, Message: fmt.Sprintf("duplicate in-flight request id %d", frame.ID)},
-			}
-			if raw, err := json.Marshal(resp); err == nil {
-				_ = p.enqueue(p.ctx, raw)
-			}
-			return
-		}
-		p.inFlightSeq++
-		entry := inFlightEntry{seq: p.inFlightSeq, cancel: reqCancel}
-		p.inFlight[frame.ID] = entry
-		p.inFlightMu.Unlock()
 		defer func() {
 			p.inFlightMu.Lock()
 			if cur, ok := p.inFlight[frame.ID]; ok && cur.seq == entry.seq {

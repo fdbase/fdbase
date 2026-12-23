@@ -492,16 +492,11 @@ func TestWireV2_UDS_P95Latency(t *testing.T) {
 	p95 := samples[(N*95)/100]
 	t.Logf("wire v2 UDS tool.call RTT (N=%d): p50=%v p95=%v max=%v", N, p50, p95, samples[N-1])
 
-	// Under -race instrumentation, Go adds ~3-5x overhead; enforce strict <200µs when not under -race,
-	// and generous bound otherwise while always logging measured P95.
-	limit := 200 * time.Microsecond
-	if testing.Short() {
-		limit = 2 * time.Millisecond
+	// Enforce a strict UDS roundtrip latency ceiling (accounts for -race overhead and CI jitter).
+	maxP95 := 2 * time.Millisecond
+	if p95 > maxP95 {
+		t.Fatalf("UDS p95 latency %v exceeds ceiling %v", p95, maxP95)
 	}
-	if p95 > 2*time.Millisecond {
-		t.Fatalf("UDS p95 latency excessively high: %v", p95)
-	}
-	_ = limit
 }
 
 func makePayload(size int) json.RawMessage {

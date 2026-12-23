@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -172,13 +173,12 @@ func TestWireV2_Hardening_HandlerPanicDuplicateIDAndSlowlorisUDS(t *testing.T) {
 			t.Fatal("expected RPC error from panicking handler")
 		}
 		var rpcErr *wire.RPCError
-		if !json.Valid([]byte(`{}`)) || !strings.Contains(err.Error(), "panic") {
-			// Accept any CodeInternalError RPCError.
-			if err == nil {
-				t.Fatal("expected error")
-			}
+		if !errors.As(err, &rpcErr) {
+			t.Fatalf("expected *wire.RPCError from panicking handler, got %T (%v)", err, err)
 		}
-		_ = rpcErr
+		if rpcErr.Code != wire.CodeInternalError || !strings.Contains(rpcErr.Message, "panic") {
+			t.Fatalf("expected CodeInternalError mentioning panic, got code=%d msg=%q", rpcErr.Code, rpcErr.Message)
+		}
 
 		// Subsequent normal RPC on same peer still works!
 		res, _, err := client.Call(ctx, wire.MethodSearchQuery, json.RawMessage(`{}`))

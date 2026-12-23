@@ -1,6 +1,7 @@
 package wire
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -147,9 +148,20 @@ func validateRegisterParams(slug string, params *RegisterParams, requireManifest
 	return nil
 }
 
-func (b *runtimeBinding) mountPeer(slug string, peer *Peer, params *RegisterParams) error {
+func (b *runtimeBinding) mountPeer(ctx context.Context, slug string, peer *Peer, params *RegisterParams) error {
 	if b == nil || b.container == nil || peer == nil || slug == "" {
 		return nil
+	}
+	tools := collectPeerTools(ctx, peer, params, b.toolListTimeout)
+	return b.mountPeerWithTools(ctx, slug, peer, params, tools)
+}
+
+func (b *runtimeBinding) mountPeerWithTools(ctx context.Context, slug string, peer *Peer, params *RegisterParams, tools []extsdk.ToolSpec) error {
+	if b == nil || b.container == nil || peer == nil || slug == "" {
+		return nil
+	}
+	if peer.IsClosed() || (ctx != nil && ctx.Err() != nil) {
+		return ErrPeerClosed
 	}
 	if err := validateRegisterParams(slug, params, true); err != nil {
 		return err
@@ -201,7 +213,6 @@ func (b *runtimeBinding) mountPeer(slug string, peer *Peer, params *RegisterPara
 	}
 
 	// 3. Register remote tools (`tool.invoke` with automatic fallback to `tool.call`).
-	tools := collectPeerTools(peer, params, b.toolListTimeout)
 	for _, spec := range tools {
 		toolSpec := spec
 		toolSpec.PluginSlug = slug
@@ -258,15 +269,19 @@ func (b *runtimeBinding) mountPeer(slug string, peer *Peer, params *RegisterPara
 		}
 	}
 
+	if peer.IsClosed() || (ctx != nil && ctx.Err() != nil) {
+		return rollback(ErrPeerClosed)
+	}
+
 	if b.onMount != nil {
 		b.onMount(slug, pluginScope, params)
 	}
 	return nil
 }
 
-func (b *runtimeBinding) unmountPeer(peer *Peer) {
+func (b *runtimeBinding) unmountPeer(peer *Peer) bool {
 	if b == nil || peer == nil {
-		return
+		return false
 	}
 	b.mu.Lock()
 	entry, ok := b.scopes[peer]
@@ -275,7 +290,7 @@ func (b *runtimeBinding) unmountPeer(peer *Peer) {
 	}
 	b.mu.Unlock()
 	if !ok || entry == nil {
-		return
+		return false
 	}
 	if entry.scope != nil {
 		_ = entry.scope.Dispose(context.Background())
@@ -283,6 +298,7 @@ func (b *runtimeBinding) unmountPeer(peer *Peer) {
 	if b.onUnmount != nil {
 		b.onUnmount(entry.slug)
 	}
+	return true
 }
 
 func (b *runtimeBinding) closeAll() error {
@@ -485,7 +501,95 @@ func deliverPeerEvent(ctx context.Context, peer *Peer, evt *extsdk.DomainEvent) 
 	return err
 }
 
+var hopByHopHeaders = map[string]bool{
+	"connection":          true,
+	"content-length":      true,
+	"host":                true,
+	"keep-alive":          true,
+	"proxy-authenticate":  true,
+	"proxy-authorization": true,
+	"proxy-connection":    true,
+	"te":                  true,
+	"trailer":             true,
+	"transfer-encoding":   true,
+	"upgrade":             true,
+}
+
+func containsHeaderCtl(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\r' || s[i] == '\n' || s[i] == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func validateHTTPInvokePath(p string) error {
+	if p == "" || p[0] != '/' {
+		return fmt.Errorf("wire: invalid http.invoke path %q: must start with '/'", p)
+	}
+	if containsHeaderCtl(p) || strings.ContainsAny(p, "?#\\") || strings.Contains(p, "://") {
+		return fmt.Errorf("wire: invalid http.invoke path %q", p)
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == ".." {
+			return fmt.Errorf("wire: invalid http.invoke path %q: path traversal forbidden", p)
+		}
+	}
+	return nil
+}
+
+func sanitizeHTTPHeaders(headers map[string]string, rejectCRLF bool) (map[string]string, error) {
+	if len(headers) == 0 {
+		return nil, nil
+	}
+	extraHop := make(map[string]bool)
+	for k, v := range headers {
+		if rejectCRLF && (containsHeaderCtl(k) || containsHeaderCtl(v)) {
+			return nil, fmt.Errorf("wire: http.invoke header %q contains forbidden control characters", k)
+		}
+		if strings.EqualFold(strings.TrimSpace(k), "Connection") {
+			for _, tok := range strings.Split(v, ",") {
+				if name := strings.ToLower(strings.TrimSpace(tok)); name != "" {
+					extraHop[name] = true
+				}
+			}
+		}
+	}
+	clean := make(map[string]string, len(headers))
+	for k, v := range headers {
+		if containsHeaderCtl(k) || containsHeaderCtl(v) {
+			continue
+		}
+		lk := strings.ToLower(strings.TrimSpace(k))
+		if lk == "" || hopByHopHeaders[lk] || extraHop[lk] {
+			continue
+		}
+		clean[k] = v
+	}
+	if len(clean) == 0 {
+		return nil, nil
+	}
+	return clean, nil
+}
+
 func invokePeerHTTP(ctx context.Context, peer *Peer, params HTTPInvokeParams) (*HTTPInvokeResult, error) {
+	params.Method = strings.ToUpper(strings.TrimSpace(params.Method))
+	if params.Method == "" || containsHeaderCtl(params.Method) {
+		return nil, fmt.Errorf("wire: invalid http.invoke method %q", params.Method)
+	}
+	if err := validateHTTPInvokePath(params.Path); err != nil {
+		return nil, err
+	}
+	if containsHeaderCtl(params.Query) {
+		return nil, errors.New("wire: http.invoke query contains forbidden control characters")
+	}
+	cleanReqHdrs, err := sanitizeHTTPHeaders(params.Headers, true)
+	if err != nil {
+		return nil, err
+	}
+	params.Headers = cleanReqHdrs
+
 	payload, err := json.Marshal(params)
 	if err != nil {
 		return nil, fmt.Errorf("wire: marshal http.invoke: %w", err)
@@ -500,7 +604,67 @@ func invokePeerHTTP(ctx context.Context, peer *Peer, params HTTPInvokeParams) (*
 			return nil, fmt.Errorf("wire: decode http.invoke result: %w", err)
 		}
 	}
+	if res.StatusCode < 100 || res.StatusCode > 599 {
+		return nil, fmt.Errorf("wire: http.invoke returned invalid status_code %d", res.StatusCode)
+	}
+	res.Headers, _ = sanitizeHTTPHeaders(res.Headers, false)
 	return &res, nil
+}
+
+func decodeHealthStatus(raw json.RawMessage, now time.Time) extsdk.HealthStatus {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return extsdk.HealthStatus{
+			Healthy:   true,
+			State:     "ready",
+			CheckedAt: now,
+		}
+	}
+	var wireSt struct {
+		Healthy   *bool             `json:"healthy"`
+		State     string            `json:"state"`
+		Message   string            `json:"message"`
+		CheckedAt time.Time         `json:"checked_at"`
+		Details   map[string]string `json:"details"`
+	}
+	if err := json.Unmarshal(trimmed, &wireSt); err != nil {
+		return extsdk.HealthStatus{
+			Healthy:   false,
+			State:     "unhealthy",
+			Message:   fmt.Sprintf("invalid health response: %v", err),
+			CheckedAt: now,
+		}
+	}
+	state := strings.TrimSpace(wireSt.State)
+	var healthy bool
+	if wireSt.Healthy != nil {
+		healthy = *wireSt.Healthy
+		if state == "" {
+			if healthy {
+				state = "ready"
+			} else {
+				state = "unhealthy"
+			}
+		}
+	} else {
+		if state == "" {
+			healthy = true
+			state = "ready"
+		} else {
+			healthy = strings.EqualFold(state, "ready") || strings.EqualFold(state, "healthy") || strings.EqualFold(state, "ok")
+		}
+	}
+	checkedAt := wireSt.CheckedAt
+	if checkedAt.IsZero() {
+		checkedAt = now
+	}
+	return extsdk.HealthStatus{
+		Healthy:   healthy,
+		State:     state,
+		Message:   wireSt.Message,
+		CheckedAt: checkedAt,
+		Details:   wireSt.Details,
+	}
 }
 
 func checkPeerHealth(ctx context.Context, peer *Peer) extsdk.HealthStatus {
@@ -514,18 +678,7 @@ func checkPeerHealth(ctx context.Context, peer *Peer) extsdk.HealthStatus {
 			CheckedAt: now,
 		}
 	}
-	var st extsdk.HealthStatus
-	if len(raw) > 0 {
-		_ = json.Unmarshal(raw, &st)
-	}
-	if st.State == "" {
-		st.Healthy = true
-		st.State = "ready"
-	}
-	if st.CheckedAt.IsZero() {
-		st.CheckedAt = now
-	}
-	return st
+	return decodeHealthStatus(raw, now)
 }
 
 func resolveV1Manifest(slug string, peer *Peer, params *RegisterParams) *extsdk.Manifest {
@@ -558,14 +711,17 @@ func resolveV1Manifest(slug string, peer *Peer, params *RegisterParams) *extsdk.
 	}
 }
 
-func collectPeerTools(peer *Peer, params *RegisterParams, timeout time.Duration) []extsdk.ToolSpec {
+func collectPeerTools(parentCtx context.Context, peer *Peer, params *RegisterParams, timeout time.Duration) []extsdk.ToolSpec {
 	if params != nil && len(params.Tools) > 0 {
 		return params.Tools
 	}
 	if !hasCapTag(params, MethodToolList, MethodToolInvoke, MethodToolCall, "tools", "tool") {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parentCtx, timeout)
 	defer cancel()
 	specs, err := listPeerTools(ctx, peer)
 	if err != nil {
