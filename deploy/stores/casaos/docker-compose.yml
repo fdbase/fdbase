@@ -42,7 +42,7 @@ services:
             zh_cn: PostgreSQL 17 + pgvector 数据库持久化目录
 
   fdbase:
-    image: ghcr.io/realchendahuang/fdbase:1.0.0
+    image: ghcr.io/realchendahuang/fdbase:${FDBASE_VERSION:-0.3.0}
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
@@ -61,13 +61,15 @@ services:
       FDBASE_GATEWAY_URL: http://127.0.0.1:8080
       FDBASE_DATABASE_URL: postgres://${POSTGRES_USER:-fdbase}:${POSTGRES_PASSWORD:-fdbase_casaos_change_me}@postgres:5432/${POSTGRES_DB:-fdbase}?sslmode=disable
       FDBASE_DATABASE_DIRECT_URL: postgres://${POSTGRES_USER:-fdbase}:${POSTGRES_PASSWORD:-fdbase_casaos_change_me}@postgres:5432/${POSTGRES_DB:-fdbase}?sslmode=disable
-      DATABASE_URL: postgres://${POSTGRES_USER:-fdbase}:${POSTGRES_PASSWORD:-fdbase_casaos_change_me}@postgres:5432/${POSTGRES_DB:-fdbase}?sslmode=disable
       FDBASE_MASTER_KEY: ${FDBASE_MASTER_KEY:-}
       FDBASE_AGENT_UID: "10002"
       FDBASE_AGENT_GID: "10002"
       FDBASE_GATEWAY_ALLOW_PRIVATE_LAN: ${FDBASE_GATEWAY_ALLOW_PRIVATE_LAN:-false}
       FDBASE_ACP_ALLOWED_BINS: ${FDBASE_ACP_ALLOWED_BINS:-}
       FDBASE_CATALOG_REFRESH_URL: ${FDBASE_CATALOG_REFRESH_URL:-}
+      FDBASE_REFINERY_URL: ${FDBASE_REFINERY_URL:-}
+      FDBASE_REFINERY_ENGINE: ${FDBASE_REFINERY_ENGINE:-auto}
+      FDBASE_REFINERY_API_KEY: ${FDBASE_REFINERY_API_KEY:-}
     volumes:
       - type: bind
         source: /DATA/AppData/fdbase/data

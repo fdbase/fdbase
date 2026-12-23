@@ -553,9 +553,6 @@ func (s *Service) IngestTranscript(ctx context.Context, in IngestInput) (*Meetin
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	if in.EnableCrossMeetingVoiceprint {
 		return nil, ErrVoiceprintForbidden
 	}
@@ -804,7 +801,7 @@ func (s *Service) IngestTranscript(ctx context.Context, in IngestInput) (*Meetin
 // `document_chunks` table with source_provider='ext:meetings', source_kind='meeting',
 // millisecond timestamp anchors (`start_ms`/`end_ms`), and dual-track CJK+English tsvector.
 func (s *Service) indexMeetingChunks(ctx context.Context, m *Meeting) error {
-	if s.pool == nil || m == nil {
+	if m == nil {
 		return nil
 	}
 	spaceSlug := m.SpaceSlug

@@ -192,9 +192,6 @@ func NewGDPRService(pool *pgxpool.Pool, bus drivers.EventBus) *GDPRService {
 // ExportSubject gathers all personal data for userID in orgID as a portable JSON structure,
 // strictly stripping password_hash and token hashes.
 func (s *GDPRService) ExportSubject(ctx context.Context, orgID, userID string) (*DSARExport, error) {
-	if s == nil || s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	orgID = strings.TrimSpace(orgID)
 	userID = strings.TrimSpace(userID)
 	if _, err := uuid.Parse(orgID); err != nil {
@@ -474,9 +471,6 @@ func (s *GDPRService) ExportSubject(ctx context.Context, orgID, userID string) (
 //  5. Writes an immutable compliance erasure certificate into partitioned audit_logs.
 //  6. Broadcasts an auth.revoked CloudEvent (when EventBus is configured).
 func (s *GDPRService) EraseSubject(ctx context.Context, orgID, actorID, targetUserID string) (*DSAREraseCertificate, error) {
-	if s == nil || s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	orgID = strings.TrimSpace(orgID)
 	actorID = strings.TrimSpace(actorID)
 	targetUserID = strings.TrimSpace(targetUserID)

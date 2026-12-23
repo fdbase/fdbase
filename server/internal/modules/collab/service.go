@@ -35,9 +35,6 @@ func NewService(pool *pgxpool.Pool, bus drivers.EventBus) *Service {
 
 // AddBacklink validates both fdb:// URIs and idempotently upserts a directed backlink edge.
 func (s *Service) AddBacklink(ctx context.Context, in AddBacklinkInput) (Backlink, error) {
-	if s.pool == nil {
-		return Backlink{}, ErrDatabaseRequired
-	}
 	spaceID, err := validateUUID("space_id", in.SpaceID, true)
 	if err != nil {
 		return Backlink{}, err
@@ -104,9 +101,6 @@ func (s *Service) AddBacklink(ctx context.Context, in AddBacklinkInput) (Backlin
 // node/edge graph for targetURI within spaceID. If targetURI is empty, all links in the
 // space are returned as a space-level graph. All slices are guaranteed non-nil ([]).
 func (s *Service) ListBacklinks(ctx context.Context, spaceID, targetURI string) (BacklinkGraph, error) {
-	if s.pool == nil {
-		return BacklinkGraph{}, ErrDatabaseRequired
-	}
 	normSpaceID, err := validateUUID("space_id", spaceID, true)
 	if err != nil {
 		return BacklinkGraph{}, err
@@ -248,9 +242,6 @@ func (s *Service) ListBacklinks(ctx context.Context, spaceID, targetURI string) 
 
 // DeleteBacklink removes a backlink by ID (scoped to spaceID when provided).
 func (s *Service) DeleteBacklink(ctx context.Context, spaceID, linkID string) error {
-	if s.pool == nil {
-		return ErrDatabaseRequired
-	}
 	normLinkID, err := validateUUID("link_id", linkID, true)
 	if err != nil {
 		return err
@@ -327,7 +318,7 @@ func RewriteMovedFDBURI(uri, spaceSlug, fromPath, toPath, kind string) (string, 
 // HandleVFSEntryMoved processes a `vfs.entry.moved` CloudEvent and rewrites path-based
 // URIs in space_file_links and comments.target_uri atomically.
 func (s *Service) HandleVFSEntryMoved(ctx context.Context, evt drivers.Event) error {
-	if s == nil || s.pool == nil || len(evt.Data) == 0 {
+	if s == nil || len(evt.Data) == 0 {
 		return nil
 	}
 	var payload vfsEntryMovedPayload
@@ -343,9 +334,6 @@ func (s *Service) HandleVFSEntryMoved(ctx context.Context, evt drivers.Event) er
 
 // RewriteMovedPaths rewrites path-based fdb:// backlinks and comment target_uris for a moved file or folder.
 func (s *Service) RewriteMovedPaths(ctx context.Context, spaceID, spaceSlug, fromPath, toPath, kind string) error {
-	if s == nil || s.pool == nil {
-		return nil
-	}
 	if spaceID == "" || spaceSlug == "" || fromPath == "" || toPath == "" || fromPath == toPath {
 		return nil
 	}
@@ -463,9 +451,6 @@ func (s *Service) RewriteMovedPaths(ctx context.Context, spaceID, spaceSlug, fro
 // CreateComment validates target_uri as a strict fdb:// URI, persists the anchored comment,
 // and emits the `ext.collab.comment.created` CloudEvent.
 func (s *Service) CreateComment(ctx context.Context, in CreateCommentInput) (Comment, error) {
-	if s.pool == nil {
-		return Comment{}, ErrDatabaseRequired
-	}
 	spaceID, err := validateUUID("space_id", in.SpaceID, true)
 	if err != nil {
 		return Comment{}, err
@@ -579,9 +564,6 @@ func (s *Service) ListComments(ctx context.Context, spaceID, targetURI string) (
 // ListCommentsFiltered lists comments for a space with optional targetURI and resolved status filters.
 // Always returns a non-nil slice ([]).
 func (s *Service) ListCommentsFiltered(ctx context.Context, filter ListCommentsFilter) ([]Comment, error) {
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	normSpaceID, err := validateUUID("space_id", filter.SpaceID, true)
 	if err != nil {
 		return nil, err
@@ -647,9 +629,6 @@ func (s *Service) ListCommentsFiltered(ctx context.Context, filter ListCommentsF
 
 // ListMentionsInbox returns comments in orgID that @mention userID, leveraging idx_comments_org_mentions GIN index.
 func (s *Service) ListMentionsInbox(ctx context.Context, orgID, userID string, onlyOpen bool, limit int) ([]Comment, error) {
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	normOrgID, err := validateUUID("org_id", orgID, true)
 	if err != nil {
 		return nil, err
@@ -709,9 +688,6 @@ func (s *Service) ListMentionsInbox(ctx context.Context, orgID, userID string, o
 
 // ListMentionableUsers returns safe directory entries (id, username, display_name) for @mention autocomplete.
 func (s *Service) ListMentionableUsers(ctx context.Context, orgID, query string, limit int) ([]MentionUser, error) {
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	normOrgID, err := validateUUID("org_id", orgID, true)
 	if err != nil {
 		return nil, err
@@ -764,9 +740,6 @@ func (s *Service) ListMentionableUsers(ctx context.Context, orgID, query string,
 
 // GetComment fetches a single comment by ID.
 func (s *Service) GetComment(ctx context.Context, commentID string) (Comment, error) {
-	if s.pool == nil {
-		return Comment{}, ErrDatabaseRequired
-	}
 	normID, err := validateUUID("comment_id", commentID, true)
 	if err != nil {
 		return Comment{}, err
@@ -799,9 +772,6 @@ func (s *Service) GetComment(ctx context.Context, commentID string) (Comment, er
 // ResolveComment marks a comment as resolved (idempotently preserving original resolved_at)
 // and emits the `ext.collab.comment.resolved` CloudEvent on first resolution.
 func (s *Service) ResolveComment(ctx context.Context, commentID string) (Comment, error) {
-	if s.pool == nil {
-		return Comment{}, ErrDatabaseRequired
-	}
 	normID, err := validateUUID("comment_id", commentID, true)
 	if err != nil {
 		return Comment{}, err
@@ -846,9 +816,6 @@ func (s *Service) ResolveComment(ctx context.Context, commentID string) (Comment
 // UpdateComment edits an existing comment's body and/or resolved status, enforcing that
 // only the comment author or an org/space admin may modify it.
 func (s *Service) UpdateComment(ctx context.Context, commentID, actorID string, isAdmin bool, in UpdateCommentInput) (Comment, error) {
-	if s.pool == nil {
-		return Comment{}, ErrDatabaseRequired
-	}
 	normID, err := validateUUID("comment_id", commentID, true)
 	if err != nil {
 		return Comment{}, err
@@ -910,9 +877,6 @@ func (s *Service) UpdateComment(ctx context.Context, commentID, actorID string, 
 
 // DeleteComment deletes a comment after verifying actorID is the author or an admin.
 func (s *Service) DeleteComment(ctx context.Context, commentID, actorID string, isAdmin bool) error {
-	if s.pool == nil {
-		return ErrDatabaseRequired
-	}
 	normID, err := validateUUID("comment_id", commentID, true)
 	if err != nil {
 		return err
@@ -944,9 +908,6 @@ func (s *Service) DeleteComment(ctx context.Context, commentID, actorID string, 
 // ListWidgets returns all dashboard widgets configured for a user in an organization.
 // Always returns a non-nil slice ([]).
 func (s *Service) ListWidgets(ctx context.Context, orgID, userID string) ([]DashboardWidget, error) {
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	normOrgID, err := validateUUID("org_id", orgID, true)
 	if err != nil {
 		return nil, err
@@ -984,9 +945,6 @@ func (s *Service) ListWidgets(ctx context.Context, orgID, userID string) ([]Dash
 
 // UpsertWidget creates a new dashboard widget or updates an existing widget owned by (orgID, userID).
 func (s *Service) UpsertWidget(ctx context.Context, in UpsertWidgetInput) (DashboardWidget, error) {
-	if s.pool == nil {
-		return DashboardWidget{}, ErrDatabaseRequired
-	}
 	orgID, err := validateUUID("org_id", in.OrgID, true)
 	if err != nil {
 		return DashboardWidget{}, err
@@ -1053,9 +1011,6 @@ func (s *Service) UpsertWidget(ctx context.Context, in UpsertWidgetInput) (Dashb
 
 // DeleteWidget removes a dashboard widget owned by (orgID, userID).
 func (s *Service) DeleteWidget(ctx context.Context, orgID, userID, widgetID string) error {
-	if s.pool == nil {
-		return ErrDatabaseRequired
-	}
 	normOrgID, err := validateUUID("org_id", orgID, true)
 	if err != nil {
 		return err
@@ -1120,7 +1075,7 @@ type rowScanner interface {
 }
 
 func (s *Service) hydrateCommentsMeta(ctx context.Context, comments []Comment) {
-	if len(comments) == 0 || s.pool == nil {
+	if len(comments) == 0 {
 		return
 	}
 	replyCounts := make(map[string]int)

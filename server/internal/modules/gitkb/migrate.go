@@ -32,9 +32,6 @@ var migrationsFS embed.FS
 // `module_schema_migrations(module_slug='git-kb', version, applied_at)` table.
 // It never alters microkernel tables such as document_chunks.
 func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
-	if pool == nil {
-		return fmt.Errorf("%w: database pool is nil", ErrDatabaseRequired)
-	}
 
 	if _, err := pool.Exec(ctx, `
 		CREATE TABLE IF NOT EXISTS module_schema_migrations (

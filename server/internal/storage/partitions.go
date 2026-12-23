@@ -33,9 +33,6 @@ func MonthlyPartitionName(parent string, monthStart time.Time) string {
 // have their DEFAULT fallback partitions as well as monthly partitions for the
 // month containing `now` and the next 3 months (UTC boundaries).
 func EnsureMonthlyPartitions(ctx context.Context, pool *pgxpool.Pool, now time.Time) error {
-	if pool == nil {
-		return fmt.Errorf("ensure monthly partitions: nil pool")
-	}
 	if now.IsZero() {
 		now = time.Now().UTC()
 	} else {

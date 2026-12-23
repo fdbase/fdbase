@@ -56,9 +56,6 @@ func ValidateProfileForSpace(profile AgentProfile, spaceModelPolicy string) erro
 // When SpaceID is provided, the space's model_policy is checked and external agents
 // are hard-blocked with ErrExternalAgentBlocked in local_only spaces.
 func (s *Service) CreateProfile(ctx context.Context, in CreateProfileInput) (AgentProfile, error) {
-	if s == nil || s.pool == nil {
-		return AgentProfile{}, fmt.Errorf("%w: database pool is nil", ErrInvalidInput)
-	}
 
 	orgID := strings.TrimSpace(in.OrgID)
 	if _, err := uuid.Parse(orgID); err != nil {
@@ -201,9 +198,6 @@ func (s *Service) CreateProfile(ctx context.Context, in CreateProfileInput) (Age
 
 // ListProfiles returns agent profiles matching the filter. Always returns a non-nil slice ([]).
 func (s *Service) ListProfiles(ctx context.Context, filter ListProfilesFilter) ([]AgentProfile, error) {
-	if s == nil || s.pool == nil {
-		return nil, fmt.Errorf("%w: database pool is nil", ErrInvalidInput)
-	}
 
 	orgID := strings.TrimSpace(filter.OrgID)
 	if _, err := uuid.Parse(orgID); err != nil {
@@ -272,9 +266,6 @@ func (s *Service) ListProfiles(ctx context.Context, filter ListProfilesFilter) (
 
 // GetProfile fetches a single agent profile by ID (scoped to orgID when orgID is non-empty).
 func (s *Service) GetProfile(ctx context.Context, orgID, id string) (AgentProfile, error) {
-	if s == nil || s.pool == nil {
-		return AgentProfile{}, fmt.Errorf("%w: database pool is nil", ErrInvalidInput)
-	}
 	id = strings.TrimSpace(id)
 	if _, err := uuid.Parse(id); err != nil {
 		return AgentProfile{}, fmt.Errorf("%w: invalid profile id", ErrInvalidInput)
@@ -311,9 +302,6 @@ func (s *Service) GetProfile(ctx context.Context, orgID, id string) (AgentProfil
 
 // GetProfileBySlug fetches a single agent profile by (orgID, slug).
 func (s *Service) GetProfileBySlug(ctx context.Context, orgID, slug string) (AgentProfile, error) {
-	if s == nil || s.pool == nil {
-		return AgentProfile{}, fmt.Errorf("%w: database pool is nil", ErrInvalidInput)
-	}
 	orgID = strings.TrimSpace(orgID)
 	if _, err := uuid.Parse(orgID); err != nil {
 		return AgentProfile{}, fmt.Errorf("%w: valid org_id is required", ErrInvalidInput)
@@ -341,9 +329,6 @@ func (s *Service) GetProfileBySlug(ctx context.Context, orgID, slug string) (Age
 
 // DisableProfile transitions an agent profile to status="disabled".
 func (s *Service) DisableProfile(ctx context.Context, orgID, id string) (AgentProfile, error) {
-	if s == nil || s.pool == nil {
-		return AgentProfile{}, fmt.Errorf("%w: database pool is nil", ErrInvalidInput)
-	}
 	id = strings.TrimSpace(id)
 	if _, err := uuid.Parse(id); err != nil {
 		return AgentProfile{}, fmt.Errorf("%w: invalid profile id", ErrInvalidInput)
@@ -382,9 +367,6 @@ func (s *Service) DisableProfile(ctx context.Context, orgID, id string) (AgentPr
 
 // UpdateProfile partially updates an existing agent profile while re-enforcing local_only space isolation.
 func (s *Service) UpdateProfile(ctx context.Context, orgID, id string, in UpdateProfileInput) (AgentProfile, error) {
-	if s == nil || s.pool == nil {
-		return AgentProfile{}, fmt.Errorf("%w: database pool is nil", ErrInvalidInput)
-	}
 	id = strings.TrimSpace(id)
 	if _, err := uuid.Parse(id); err != nil {
 		return AgentProfile{}, fmt.Errorf("%w: invalid profile id", ErrInvalidInput)
@@ -542,9 +524,6 @@ func (s *Service) UpdateProfile(ctx context.Context, orgID, id string, in Update
 
 // DeleteProfile permanently removes an agent profile by ID (scoped to orgID when non-empty).
 func (s *Service) DeleteProfile(ctx context.Context, orgID, id string) error {
-	if s == nil || s.pool == nil {
-		return fmt.Errorf("%w: database pool is nil", ErrInvalidInput)
-	}
 	id = strings.TrimSpace(id)
 	if _, err := uuid.Parse(id); err != nil {
 		return fmt.Errorf("%w: invalid profile id", ErrInvalidInput)

@@ -133,10 +133,35 @@ type DesktopExchangeInput struct {
 	Body struct {
 		Code         string `json:"code" minLength:"1"`
 		CodeVerifier string `json:"code_verifier" minLength:"1"`
+		DeviceName   string `json:"device_name,omitempty"`
 	}
 }
 
 type DesktopExchangeOutput struct {
+	SetCookie string `header:"Set-Cookie"`
+	Body      struct {
+		User                  auth.User         `json:"user"`
+		Org                   auth.Organization `json:"org"`
+		SessionID             string            `json:"session_id"`
+		ExpiresAt             time.Time         `json:"expires_at"`
+		DesktopToken          string            `json:"desktop_token,omitempty"`
+		DesktopTokenID        string            `json:"desktop_token_id,omitempty"`
+		DesktopTokenExpiresAt *time.Time        `json:"desktop_token_expires_at,omitempty"`
+		DesktopTokenScopes    []string          `json:"desktop_token_scopes,omitempty"`
+	}
+}
+
+type WebSessionTicketOutput struct {
+	Body auth.WebSessionTicketResult
+}
+
+type WebSessionTicketExchangeInput struct {
+	Body struct {
+		Ticket string `json:"ticket" minLength:"1"`
+	}
+}
+
+type WebSessionTicketExchangeOutput struct {
 	SetCookie string `header:"Set-Cookie"`
 	Body      struct {
 		User      auth.User         `json:"user"`
@@ -177,12 +202,16 @@ type PairCodeRedeemInput struct {
 type PairCodeRedeemOutput struct {
 	SetCookie string `header:"Set-Cookie"`
 	Body      struct {
-		User      auth.User              `json:"user"`
-		Org       auth.Organization      `json:"org"`
-		SessionID string                 `json:"session_id"`
-		ExpiresAt time.Time              `json:"expires_at"`
-		Node      *devstudio.ComputeNode `json:"node,omitempty"`
-		NodeToken string                 `json:"node_token,omitempty"`
+		User                  auth.User              `json:"user"`
+		Org                   auth.Organization      `json:"org"`
+		SessionID             string                 `json:"session_id"`
+		ExpiresAt             time.Time              `json:"expires_at"`
+		DesktopToken          string                 `json:"desktop_token,omitempty"`
+		DesktopTokenID        string                 `json:"desktop_token_id,omitempty"`
+		DesktopTokenExpiresAt *time.Time             `json:"desktop_token_expires_at,omitempty"`
+		DesktopTokenScopes    []string               `json:"desktop_token_scopes,omitempty"`
+		Node                  *devstudio.ComputeNode `json:"node,omitempty"`
+		NodeToken             string                 `json:"node_token,omitempty"`
 	}
 }
 
@@ -640,6 +669,67 @@ func registerAuthLifecycleRoutes(api huma.API, deps Dependencies) {
 		out.Body.Org = res.Org
 		out.Body.SessionID = res.SessionID
 		out.Body.ExpiresAt = res.ExpiresAt
+		if deps.Auth != nil {
+			dt, dtErr := deps.Auth.CreateDesktopToken(ctx, res.User, in.Body.DeviceName, nil, nil)
+			if dtErr != nil {
+				return nil, mapErr(dtErr)
+			}
+			out.Body.DesktopToken = dt.RawToken
+			out.Body.DesktopTokenID = dt.Token.ID
+			out.Body.DesktopTokenExpiresAt = dt.Token.ExpiresAt
+			out.Body.DesktopTokenScopes = dt.Token.Scopes
+		}
+		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "create-web-session-ticket",
+		Method:        http.MethodPost,
+		Path:          "/api/v1/auth/web-ticket",
+		Summary:       "Mint a 60s single-use Web Session Ticket from an authenticated Desktop Bearer Token or session",
+		Tags:          []string{"Auth"},
+		DefaultStatus: http.StatusCreated,
+	}, func(ctx context.Context, _ *struct{}) (*WebSessionTicketOutput, error) {
+		if deps.Auth == nil {
+			return nil, huma.NewError(http.StatusServiceUnavailable, "auth service unavailable")
+		}
+		p, ok := auth.PrincipalFromContext(ctx)
+		if !ok {
+			return nil, huma.Error401Unauthorized("authentication required")
+		}
+		meta := metaFromContext(ctx)
+		ticket, err := deps.Auth.CreateWebSessionTicket(ctx, p.User, meta.origin)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		return &WebSessionTicketOutput{Body: ticket}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "exchange-web-session-ticket",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/auth/web-ticket/exchange",
+		Summary:     "Atomically consume a single-use Web Session Ticket and set an HttpOnly fdbase_session cookie for WebView",
+		Tags:        []string{"Auth"},
+	}, func(ctx context.Context, in *WebSessionTicketExchangeInput) (*WebSessionTicketExchangeOutput, error) {
+		if deps.Auth == nil {
+			return nil, huma.NewError(http.StatusServiceUnavailable, "auth service unavailable")
+		}
+		meta := metaFromContext(ctx)
+		if allowed, _ := pairLimiter.AllowIP(meta.clientIP); !allowed {
+			return nil, huma.NewError(http.StatusTooManyRequests, "too many web ticket exchange attempts")
+		}
+		res, err := deps.Auth.ExchangeWebSessionTicket(ctx, in.Body.Ticket, meta.clientIP, meta.userAgent)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		out := &WebSessionTicketExchangeOutput{
+			SetCookie: buildSessionCookieHeader(res.SessionToken, res.ExpiresAt, meta.isSecure),
+		}
+		out.Body.User = res.User
+		out.Body.Org = res.Org
+		out.Body.SessionID = res.SessionID
+		out.Body.ExpiresAt = res.ExpiresAt
 		return out, nil
 	})
 
@@ -721,6 +811,14 @@ func registerAuthLifecycleRoutes(api huma.API, deps Dependencies) {
 		out.Body.Org = res.Org
 		out.Body.SessionID = res.SessionID
 		out.Body.ExpiresAt = res.ExpiresAt
+		dt, dtErr := deps.Auth.CreateDesktopToken(ctx, res.User, in.Body.DeviceName, nil, nil)
+		if dtErr != nil {
+			return nil, mapErr(dtErr)
+		}
+		out.Body.DesktopToken = dt.RawToken
+		out.Body.DesktopTokenID = dt.Token.ID
+		out.Body.DesktopTokenExpiresAt = dt.Token.ExpiresAt
+		out.Body.DesktopTokenScopes = dt.Token.Scopes
 
 		if in.Body.EnrollNode && deps.DevStudio != nil {
 			slug := buildPairNodeSlug(res.User.Username, in.Body.DeviceID, in.Body.DeviceName)
@@ -736,7 +834,7 @@ func registerAuthLifecycleRoutes(api huma.API, deps Dependencies) {
 				OwnerUserID:  res.User.ID,
 				Slug:         slug,
 				Name:         name,
-				Kind:         devstudio.NodeKindElectronLocal,
+				Kind:         devstudio.NodeKindDesktopLocal,
 				Transport:    devstudio.NodeTransportReverseWS,
 				Capabilities: in.Body.Capabilities,
 			})

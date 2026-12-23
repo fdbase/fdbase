@@ -111,9 +111,6 @@ type BatchDecideResult struct {
 // By default (AllowHighRisk=false), high-risk approvals are rejected from batch execution
 // and require individual human review.
 func (s *Service) BatchDecide(ctx context.Context, in BatchDecideInput) (BatchDecideResult, error) {
-	if s == nil || s.pool == nil {
-		return BatchDecideResult{}, fmt.Errorf("%w: database pool is not configured", ErrInvalidInput)
-	}
 	decision := strings.ToLower(strings.TrimSpace(in.Decision))
 	switch decision {
 	case "approve":

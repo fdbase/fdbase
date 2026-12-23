@@ -94,11 +94,14 @@ func buildMinimalPDFBytes(t *testing.T, pages []string, flateCompress bool) []by
 }
 
 func TestTier0PureGoExtractorsAndCanonicalIRCache(t *testing.T) {
+	pool, orgID, userID := openTestPG(t)
 	ctx := context.Background()
 	dataDir := t.TempDir()
+	_, slug := createTempSpace(t, pool, orgID, userID, "tier0-space", nil)
 
 	vfs, err := NewVFSService(VFSConfig{
 		DataDir: dataDir,
+		Pool:    pool,
 		DiskStatFn: func(p string) (DiskWatermark, error) {
 			return DiskWatermark{Path: p, TotalBytes: 100 << 30, AvailBytes: 80 << 30, UsedBytes: 20 << 30, UsedPercent: 20}, nil
 		},
@@ -110,14 +113,13 @@ func TestTier0PureGoExtractorsAndCanonicalIRCache(t *testing.T) {
 
 	refinery, err := NewRefineryService(RefineryConfig{
 		DataDir: dataDir,
+		Pool:    pool,
 		VFS:     vfs,
 	})
 	if err != nil {
 		t.Fatalf("NewRefineryService: %v", err)
 	}
 	defer refinery.Close()
-
-	slug := "tier0-space"
 
 	// 1. DOCX with heading, paragraph, and table
 	docxBytes := buildMinimalDOCXBytes(t, `
@@ -335,8 +337,12 @@ func TestLocalTreeFoldersMoveCycleGuardAndSoftDelete(t *testing.T) {
 	}
 	defer sub.Unsubscribe()
 
+	pool, orgID, userID := openTestPG(t)
+	_, slug := createTempSpace(t, pool, orgID, userID, "tree-local", nil)
+
 	vfs, err := NewVFSService(VFSConfig{
 		DataDir:  dataDir,
+		Pool:     pool,
 		EventBus: bus,
 		DiskStatFn: func(p string) (DiskWatermark, error) {
 			return DiskWatermark{Path: p, TotalBytes: 100 << 30, AvailBytes: 80 << 30, UsedBytes: 20 << 30, UsedPercent: 20}, nil
@@ -346,8 +352,6 @@ func TestLocalTreeFoldersMoveCycleGuardAndSoftDelete(t *testing.T) {
 		t.Fatalf("NewVFSService: %v", err)
 	}
 	defer vfs.Close()
-
-	slug := "tree-local"
 	if _, err := vfs.CreateFolder(ctx, slug, "projects/alpha"); err != nil {
 		t.Fatalf("CreateFolder: %v", err)
 	}

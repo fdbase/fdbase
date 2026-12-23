@@ -25,9 +25,6 @@ var migrationsFS embed.FS
 // `module_schema_migrations(module_slug, version, applied_at)` table and seeds
 // built-in 2026-2027 global holiday calendars (CN/US/GB/DE/JP/SG/HK).
 func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
-	if pool == nil {
-		return fmt.Errorf("%w: database pool is nil", ErrInvalidInput)
-	}
 
 	if _, err := pool.Exec(ctx, `
 		CREATE TABLE IF NOT EXISTS module_schema_migrations (

@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
-	"os"
 	"sort"
 	"strings"
 	"time"
@@ -170,14 +169,6 @@ func WithClientLogger(l *slog.Logger) ClientOption {
 	}
 }
 
-// WithAllowEnvFallback controls whether Client falls back to OPENAI_API_KEY / ANTHROPIC_API_KEY /
-// MINIMAX_API_KEY environment variables when no DB provider is configured (default: true).
-func WithAllowEnvFallback(allow bool) ClientOption {
-	return func(cl *Client) {
-		cl.allowEnvFallback = allow
-	}
-}
-
 // Client executes control-plane LLM chat completions (OpenAI-compatible & Anthropic) and
 // embeddings using decrypted organization credentials resolved from the Model Gateway backend.
 // Decrypted keys never leave control-plane memory and all outbound traffic is SSRF-guarded via netsec.
@@ -188,15 +179,13 @@ type Client struct {
 	remoteHTTPClient *http.Client
 	localHTTPClient  *http.Client
 	logger           *slog.Logger
-	allowEnvFallback bool
 }
 
 // NewClient constructs a control-plane Gateway Client backed by netsec.NewSafeTransport.
 func NewClient(backend ProxyBackend, opts ...ClientOption) *Client {
 	cl := &Client{
-		backend:          backend,
-		logger:           slog.Default(),
-		allowEnvFallback: true,
+		backend: backend,
+		logger:  slog.Default(),
 	}
 	cl.rebuildSafeClients()
 	for _, opt := range opts {
@@ -265,12 +254,6 @@ func (c *Client) ResolveUsableModel(ctx context.Context, orgID, spaceID, protoco
 		}
 		if err != nil && !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrModelNotFound) {
 			return nil, err
-		}
-	}
-
-	if c.allowEnvFallback && !localOnly {
-		if envModel := resolveEnvFallbackModel(protocol, aliasOrModel); envModel != nil {
-			return envModel, nil
 		}
 	}
 
@@ -1299,90 +1282,6 @@ func pickEmbeddingModelFromProvider(p Provider) string {
 func supportsDimensionsParam(model string) bool {
 	lm := strings.ToLower(strings.TrimSpace(model))
 	return strings.Contains(lm, "text-embedding-3") || strings.Contains(lm, "text-embedding-v3") || strings.Contains(lm, "text-embedding-v4")
-}
-
-func resolveEnvFallbackModel(protocol, aliasOrModel string) *ResolvedModel {
-	wantAnthro := strings.EqualFold(strings.TrimSpace(protocol), ProtocolAnthropic)
-	wantOpenAI := strings.EqualFold(strings.TrimSpace(protocol), ProtocolOpenAI)
-
-	if !wantAnthro {
-		if key := strings.TrimSpace(os.Getenv("OPENAI_API_KEY")); key != "" {
-			baseURL := strings.TrimSpace(os.Getenv("OPENAI_BASE_URL"))
-			if baseURL == "" {
-				baseURL = "https://api.openai.com/v1"
-			}
-			model := strings.TrimSpace(os.Getenv("OPENAI_MODEL"))
-			if strings.EqualFold(strings.TrimSpace(aliasOrModel), "embedding") {
-				model = strings.TrimSpace(os.Getenv("OPENAI_EMBEDDING_MODEL"))
-				if model == "" {
-					model = "text-embedding-3-small"
-				}
-			} else if model == "" {
-				model = "gpt-4.1-mini"
-			}
-			return &ResolvedModel{
-				Alias:         aliasOrModel,
-				UpstreamModel: model,
-				Provider: Provider{
-					Slug:            "env-openai",
-					Name:            "OpenAI (Env)",
-					ProviderPreset:  "openai",
-					Protocol:        ProtocolOpenAI,
-					PricingCurrency: "USD",
-					BaseURL:         baseURL,
-					HasAPIKey:       true,
-					Enabled:         true,
-				},
-				APIKey: key,
-			}
-		}
-	}
-
-	if !wantOpenAI {
-		if key := strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY")); key != "" {
-			baseURL := strings.TrimSpace(os.Getenv("ANTHROPIC_BASE_URL"))
-			if baseURL == "" {
-				baseURL = "https://api.anthropic.com"
-			}
-			model := strings.TrimSpace(os.Getenv("ANTHROPIC_MODEL"))
-			if model == "" {
-				model = "claude-sonnet-4-6"
-			}
-			return &ResolvedModel{
-				Alias:         aliasOrModel,
-				UpstreamModel: model,
-				Provider: Provider{
-					Slug:            "env-anthropic",
-					Name:            "Anthropic (Env)",
-					ProviderPreset:  "anthropic",
-					Protocol:        ProtocolAnthropic,
-					PricingCurrency: "USD",
-					BaseURL:         baseURL,
-					HasAPIKey:       true,
-					Enabled:         true,
-				},
-				APIKey: key,
-			}
-		}
-		if key := strings.TrimSpace(os.Getenv("MINIMAX_API_KEY")); key != "" {
-			return &ResolvedModel{
-				Alias:         aliasOrModel,
-				UpstreamModel: "MiniMax-M2.7",
-				Provider: Provider{
-					Slug:            "env-minimax",
-					Name:            "MiniMax (Env)",
-					ProviderPreset:  "minimax",
-					Protocol:        ProtocolAnthropic,
-					PricingCurrency: "CNY",
-					BaseURL:         "https://api.minimaxi.com/anthropic",
-					HasAPIKey:       true,
-					Enabled:         true,
-				},
-				APIKey: key,
-			}
-		}
-	}
-	return nil
 }
 
 func estimateCostCents(resolved *ResolvedModel, promptTokens, completionTokens, cachedTokens int) int64 {

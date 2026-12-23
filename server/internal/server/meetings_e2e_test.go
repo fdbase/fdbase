@@ -35,7 +35,6 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	platformmem "github.com/realchendahuang/fdbase/server/internal/platform/memory"
 	"github.com/realchendahuang/fdbase/server/internal/server"
-	"github.com/realchendahuang/fdbase/server/internal/spaces"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 )
 
@@ -123,7 +122,10 @@ func buildTestPDF(t *testing.T, text string) []byte {
 // against an isolated PG17 database, mock Whisper ASR, mock LLM Gateway, synthesized WAV audio,
 // and real .srt/.vtt/.md/.docx/.pdf attachments.
 func TestMeetingsFullE2E_PG17(t *testing.T) {
-	baseDSN := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	baseDSN := strings.TrimSpace(os.Getenv("FDBASE_DATABASE_URL"))
+	if baseDSN == "" {
+		baseDSN = strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	}
 	if baseDSN == "" {
 		baseDSN = strings.TrimSpace(os.Getenv("FDBASE_DATABASE_URL"))
 	}
@@ -218,7 +220,6 @@ func TestMeetingsFullE2E_PG17(t *testing.T) {
 		Config:      config.Config{Port: "8080", DataDir: dir, PublicURL: "http://example.com"},
 		DBPool:      pool,
 		Store:       storage.NewPostgresStore(pool),
-		VFS:         spaces.NewVFS(dir),
 		Auth:        authSvc,
 		Brand:       brand.NewManager(dir),
 		KBVFS:       kbVFS,

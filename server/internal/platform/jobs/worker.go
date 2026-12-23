@@ -460,9 +460,6 @@ func (w *WorkerPool) Stats(ctx context.Context) (*StatsSnapshot, error) {
 // jobs that already exhausted max_attempts transition to 'discarded'.
 // Returns the total number of reclaimed jobs.
 func (w *WorkerPool) ReapStaleLeases(ctx context.Context) (int64, error) {
-	if w == nil || w.pool == nil {
-		return 0, ErrNilPool
-	}
 
 	const reapSQL = `
 WITH reaped AS (

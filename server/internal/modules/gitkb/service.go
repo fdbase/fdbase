@@ -95,9 +95,6 @@ func (s *Service) Git() *GitExecutor {
 // BindRepository validates SSRF policy, encrypts auth/webhook secrets with row-level AAD,
 // and binds a Git repository to a space.
 func (s *Service) BindRepository(ctx context.Context, in BindRepositoryInput) (*Repository, error) {
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 
 	orgID, spaceID, spaceSlug, modelPolicy, err := s.resolveSpace(ctx, in.OrgID, in.SpaceID, in.SpaceSlug)
 	if err != nil {
@@ -262,9 +259,6 @@ func (s *Service) BindRepository(ctx context.Context, in BindRepositoryInput) (*
 
 // GetRepository returns a single repository binding by UUID (never exposing encrypted secrets).
 func (s *Service) GetRepository(ctx context.Context, repoID string) (*Repository, error) {
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	if _, err := uuid.Parse(strings.TrimSpace(repoID)); err != nil {
 		return nil, fmt.Errorf("%w: invalid repo_id %q", ErrInvalidInput, repoID)
 	}
@@ -278,9 +272,6 @@ func (s *Service) GetRepository(ctx context.Context, repoID string) (*Repository
 
 // ListRepositories returns all bound Git repositories for spaceID (always non-nil slice).
 func (s *Service) ListRepositories(ctx context.Context, spaceID string) ([]Repository, error) {
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	if _, err := uuid.Parse(strings.TrimSpace(spaceID)); err != nil {
 		return nil, fmt.Errorf("%w: invalid space_id %q", ErrInvalidInput, spaceID)
 	}
@@ -320,9 +311,6 @@ func (s *Service) ListRepositories(ctx context.Context, spaceID string) ([]Repos
 
 // ListRepositoriesBySpaceSlug lists all bound Git repositories in the space identified by spaceSlug.
 func (s *Service) ListRepositoriesBySpaceSlug(ctx context.Context, spaceSlug string) ([]Repository, error) {
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	_, spaceID, _, _, err := s.resolveSpace(ctx, "", "", spaceSlug)
 	if err != nil {
 		return nil, err
@@ -333,9 +321,6 @@ func (s *Service) ListRepositoriesBySpaceSlug(ctx context.Context, spaceSlug str
 // SyncRepository synchronizes the read-only bare mirror for repoID and incrementally indexes
 // changed code/doc files into polymorphic document_chunks while deleting removed/renamed paths.
 func (s *Service) SyncRepository(ctx context.Context, repoID string, in SyncRepositoryInput) (*SyncRun, error) {
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	start := time.Now().UTC()
 
 	repo, authEnc, _, err := s.loadRepositoryRow(ctx, repoID)
@@ -777,9 +762,6 @@ func recordSkipped(stats *SyncStats, relPath, reason string) {
 
 // ListSyncRuns returns recent sync runs for repoID ordered newest first.
 func (s *Service) ListSyncRuns(ctx context.Context, repoID string, limit int) ([]SyncRun, error) {
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	if _, err := uuid.Parse(strings.TrimSpace(repoID)); err != nil {
 		return nil, fmt.Errorf("%w: invalid repo_id %q", ErrInvalidInput, repoID)
 	}
@@ -830,9 +812,6 @@ func (s *Service) ListSyncRuns(ctx context.Context, repoID string, limit int) ([
 // UpsertIssues mirrors issues into git_issues and indexes them into polymorphic document_chunks
 // with source_provider='ext:git-kb', source_kind='issue', and source_uri='fdb://<space>/ext:git-kb/issue/<repo_id>#<number>'.
 func (s *Service) UpsertIssues(ctx context.Context, repoID string, issues []IssueInput) ([]Issue, error) {
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	repo, _, _, err := s.loadRepositoryRow(ctx, repoID)
 	if err != nil {
 		return nil, err
@@ -994,9 +973,6 @@ func (s *Service) UpsertIssues(ctx context.Context, repoID string, issues []Issu
 
 // ListIssues returns mirrored issues for repoID (always returning a non-nil slice).
 func (s *Service) ListIssues(ctx context.Context, repoID string, filter ListIssuesFilter) ([]Issue, error) {
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	if _, err := uuid.Parse(strings.TrimSpace(repoID)); err != nil {
 		return nil, fmt.Errorf("%w: invalid repo_id %q", ErrInvalidInput, repoID)
 	}
@@ -1064,9 +1040,6 @@ func (s *Service) ListIssues(ctx context.Context, repoID string, filter ListIssu
 // UnbindRepository deletes the repository binding, cascades git_sync_runs & git_issues,
 // purges ALL associated document_chunks rows for this repository, and removes the bare mirror directory.
 func (s *Service) UnbindRepository(ctx context.Context, repoID string) error {
-	if s.pool == nil {
-		return ErrDatabaseRequired
-	}
 	repo, _, _, err := s.loadRepositoryRow(ctx, repoID)
 	if err != nil {
 		return err
@@ -1117,9 +1090,6 @@ func (s *Service) UnbindRepository(ctx context.Context, repoID string) error {
 // VerifyRepoWebhook decrypts the repository's webhook_secret_enc using row-level AAD
 // and validates the incoming webhook request signature.
 func (s *Service) VerifyRepoWebhook(ctx context.Context, repoID string, headers http.Header, body []byte) error {
-	if s.pool == nil {
-		return ErrDatabaseRequired
-	}
 	repo, _, webhookSecretEnc, err := s.loadRepositoryRow(ctx, repoID)
 	if err != nil {
 		return err
@@ -1140,9 +1110,6 @@ func (s *Service) VerifyRepoWebhook(ctx context.Context, repoID string, headers 
 
 // ReadRepoFile reads a file directly from the repository's read-only bare mirror without checkout.
 func (s *Service) ReadRepoFile(ctx context.Context, repoID, ref, filePath string) ([]byte, error) {
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	repo, _, _, err := s.loadRepositoryRow(ctx, repoID)
 	if err != nil {
 		return nil, err
@@ -1161,9 +1128,6 @@ func (s *Service) ReadRepoFile(ctx context.Context, repoID, ref, filePath string
 // returning structured metadata (language, size, binary indicator, canonical fdb:// source_uri)
 // without checking out a working tree.
 func (s *Service) ReadFileBlob(ctx context.Context, repoID, ref, filePath string) (*FileBlob, error) {
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	cleanPath := strings.TrimPrefix(strings.TrimSpace(filePath), "/")
 	if cleanPath == "" || strings.Contains(cleanPath, "..") || strings.ContainsRune(cleanPath, '\x00') {
 		return nil, fmt.Errorf("%w: invalid file path %q", ErrInvalidInput, filePath)
@@ -1215,9 +1179,6 @@ func (s *Service) ReadFileBlob(ctx context.Context, repoID, ref, filePath string
 // ListRepoTree lists immediate children of dirPath in a synced repository's read-only bare mirror
 // using non-recursive `git ls-tree -z -l` (hard-filtering symlinks and submodules).
 func (s *Service) ListRepoTree(ctx context.Context, repoID, ref, dirPath string) (*RepoTreeResult, error) {
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	repo, _, _, err := s.loadRepositoryRow(ctx, repoID)
 	if err != nil {
 		return nil, err
@@ -1265,9 +1226,6 @@ func (s *Service) ListRepoTree(ctx context.Context, repoID, ref, dirPath string)
 
 // RepoLog returns commit log entries directly from the repository's read-only bare mirror.
 func (s *Service) RepoLog(ctx context.Context, repoID, ref string, limit int) ([]LogEntry, error) {
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	repo, _, _, err := s.loadRepositoryRow(ctx, repoID)
 	if err != nil {
 		return nil, err
@@ -1284,9 +1242,6 @@ func (s *Service) RepoLog(ctx context.Context, repoID, ref string, limit int) ([
 
 // RepoGrep performs exact text grep directly against the repository's read-only bare mirror.
 func (s *Service) RepoGrep(ctx context.Context, repoID, ref, pattern string, limit int) ([]GrepMatch, error) {
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	repo, _, _, err := s.loadRepositoryRow(ctx, repoID)
 	if err != nil {
 		return nil, err

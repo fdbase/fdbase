@@ -179,9 +179,6 @@ func Enqueue(ctx context.Context, pool *pgxpool.Pool, in JobInput) (*Job, error)
 }
 
 func enqueueWithChannel(ctx context.Context, pool *pgxpool.Pool, in JobInput, channel string) (*Job, error) {
-	if pool == nil {
-		return nil, ErrNilPool
-	}
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("jobs: begin enqueue tx: %w", err)
@@ -289,9 +286,6 @@ LIMIT 1`
 
 // GetJob fetches a single job by UUID.
 func GetJob(ctx context.Context, pool *pgxpool.Pool, jobID string) (*Job, error) {
-	if pool == nil {
-		return nil, ErrNilPool
-	}
 	id := strings.TrimSpace(jobID)
 	if _, err := uuid.Parse(id); err != nil {
 		return nil, fmt.Errorf("%w: invalid job id %q", ErrInvalidInput, jobID)
@@ -310,9 +304,6 @@ func GetJob(ctx context.Context, pool *pgxpool.Pool, jobID string) (*Job, error)
 
 // ListJobs returns recent jobs ordered by created_at DESC, filtered optionally by queue/state.
 func ListJobs(ctx context.Context, pool *pgxpool.Pool, filter ListFilter) ([]Job, error) {
-	if pool == nil {
-		return nil, ErrNilPool
-	}
 	limit := filter.Limit
 	if limit <= 0 {
 		limit = DefaultListLimit
@@ -359,9 +350,6 @@ func RetryDiscarded(ctx context.Context, pool *pgxpool.Pool, jobID string) (*Job
 }
 
 func retryDiscardedWithChannel(ctx context.Context, pool *pgxpool.Pool, jobID, channel string) (*Job, error) {
-	if pool == nil {
-		return nil, ErrNilPool
-	}
 	id := strings.TrimSpace(jobID)
 	if _, err := uuid.Parse(id); err != nil {
 		return nil, fmt.Errorf("%w: invalid job id %q", ErrInvalidInput, jobID)
@@ -424,9 +412,6 @@ RETURNING ` + jobSelectColumns
 
 // Stats returns a real-time per-queue and global count snapshot across all job states.
 func Stats(ctx context.Context, pool *pgxpool.Pool) (*StatsSnapshot, error) {
-	if pool == nil {
-		return nil, ErrNilPool
-	}
 
 	const q = `
 SELECT queue, state, COUNT(*)

@@ -22,5 +22,6 @@ desktop/
 docs/
 deploy/
 brand/
-plugins/
+edge/
+site/
 .github/

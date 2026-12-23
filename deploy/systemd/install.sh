@@ -5,8 +5,8 @@
 # Features:
 #   - Architecture validation (amd64 / arm64)
 #   - Dual-UID account creation: fdbased (10001) & fdbase-agent (10002)
-#   - Least-privilege /var/lib/fdbase directory tree & 0600 .master.key
-#   - Static binary installation (/usr/local/bin/fdbased, fdbase) & systemd unit
+#   - Static binary installation (/usr/local/bin/fdbased, fdbase, fdbase-conformance, fdbase-channel-plugin)
+#   - Single-source-of-truth /var/lib/fdbase initialization via `fdbased --init-dirs` & 0600 .master.key
 #   - Pigsty Pooled (PgBouncer :6432) + Direct (PG17 :5432) env template setup
 #   - Full --dry-run mode for safe CI & operator preview
 #
@@ -21,7 +21,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 DRY_RUN=false
-VERSION="${FDBASE_VERSION:-1.0.0}"
+VERSION="${FDBASE_VERSION:-0.3.0}"
 RELEASE_BASE_URL="${FDBASE_RELEASE_BASE_URL:-https://github.com/realchendahuang/fdbase/releases/download}"
 FROM_LOCAL=""
 WEB_DIST_SRC=""
@@ -46,7 +46,7 @@ Usage:
 
 Options:
   --dry-run                Print all actions without modifying the system
-  --version <ver>          Release version to install (default: 1.0.0)
+  --version <ver>          Release version to install (default: 0.3.0)
   --from-local <dir>       Install prebuilt fdbased & fdbase binaries from local directory
   --web-dist <dir>         Copy Web OS static dist directory into /usr/share/fdbase/web
   --bin-dir <dir>          Binary installation directory (default: /usr/local/bin)
@@ -202,32 +202,70 @@ ensure_dual_uid_users() {
   fi
 }
 
+install_binaries() {
+  log "Installing FDBase binaries into ${BIN_DIR} (arch=${ARCH})"
+  run_cmd mkdir -p "$BIN_DIR" "$WEB_DIST_DIR"
+
+  if [[ -n "$FROM_LOCAL" ]]; then
+    for bin in fdbased fdbase; do
+      if [[ "$DRY_RUN" == "false" && ! -f "${FROM_LOCAL}/${bin}" ]]; then
+        die "Missing local binary: ${FROM_LOCAL}/${bin}"
+      fi
+      run_cmd install -m 0755 "${FROM_LOCAL}/${bin}" "${BIN_DIR}/${bin}"
+    done
+    for opt_bin in fdbase-conformance fdbase-channel-plugin; do
+      if [[ -f "${FROM_LOCAL}/${opt_bin}" ]]; then
+        run_cmd install -m 0755 "${FROM_LOCAL}/${opt_bin}" "${BIN_DIR}/${opt_bin}"
+      fi
+    done
+  else
+    local tarball="fdbase_${VERSION}_linux_${ARCH}.tar.gz"
+    local url="${RELEASE_BASE_URL}/v${VERSION}/${tarball}"
+    local sums_url="${RELEASE_BASE_URL}/v${VERSION}/SHA256SUMS"
+    if [[ "$DRY_RUN" == "true" ]]; then
+      printf '[dry-run] curl -fsSL %s -o /tmp/%s\n' "$url" "$tarball"
+      printf '[dry-run] curl -fsSL %s -o /tmp/SHA256SUMS && verify sha256 of %s\n' "$sums_url" "$tarball"
+      printf '[dry-run] tar -xzf /tmp/%s -C /tmp/fdbase-release && install -m 0755 fdbased fdbase fdbase-conformance fdbase-channel-plugin %s/\n' "$tarball" "$BIN_DIR"
+      printf '[dry-run] sync bundled web/dist -> %s (if --web-dist not set)\n' "$WEB_DIST_DIR"
+    else
+      local tmpdir
+      tmpdir="$(mktemp -d)"
+      trap 'rm -rf "$tmpdir"' RETURN
+      curl -fsSL "$url" -o "${tmpdir}/${tarball}"
+      if command -v sha256sum >/dev/null 2>&1; then
+        curl -fsSL "$sums_url" -o "${tmpdir}/SHA256SUMS"
+        (cd "$tmpdir" && grep "  ${tarball}\$" SHA256SUMS | sha256sum -c -)
+      else
+        warn "sha256sum not found; skipping release archive checksum verification."
+      fi
+      tar -xzf "${tmpdir}/${tarball}" -C "$tmpdir"
+      install -m 0755 "${tmpdir}/fdbased" "${BIN_DIR}/fdbased"
+      install -m 0755 "${tmpdir}/fdbase" "${BIN_DIR}/fdbase"
+      for opt_bin in fdbase-conformance fdbase-channel-plugin; do
+        if [[ -f "${tmpdir}/${opt_bin}" ]]; then
+          install -m 0755 "${tmpdir}/${opt_bin}" "${BIN_DIR}/${opt_bin}"
+        fi
+      done
+      if [[ -z "$WEB_DIST_SRC" && -d "${tmpdir}/web/dist" ]]; then
+        log "Installing bundled Web OS assets -> ${WEB_DIST_DIR}"
+        cp -a "${tmpdir}/web/dist/." "${WEB_DIST_DIR}/"
+        chown -R "${FDBASED_USER}:${FDBASED_USER}" "$WEB_DIST_DIR"
+      fi
+    fi
+  fi
+
+  if [[ -n "$WEB_DIST_SRC" ]]; then
+    log "Installing Web OS assets from ${WEB_DIST_SRC} -> ${WEB_DIST_DIR}"
+    run_cmd cp -a "${WEB_DIST_SRC}/." "${WEB_DIST_DIR}/"
+    run_cmd chown -R "${FDBASED_USER}:${FDBASED_USER}" "$WEB_DIST_DIR"
+  fi
+}
+
 prepare_directories_and_master_key() {
-  log "Preparing ${DATA_DIR} hierarchy (ARCHITECTURE.md §7) and ${CONFIG_DIR}"
+  log "Initializing ${DATA_DIR} hierarchy via fdbased --init-dirs and preparing ${CONFIG_DIR}"
 
-  local subdirs=(
-    brand
-    spaces
-    git
-    cache/assets
-    refinery/.cache
-    meetings
-    sessions
-    agents
-    runtime/sessions
-    runtime/git
-    runtime/pids
-    runtime/tokens
-    shared-cache
-    skills
-    apps
-    backups
-  )
-
-  run_cmd mkdir -p "$DATA_DIR" "$CONFIG_DIR" "$WEB_DIST_DIR"
-  for sub in "${subdirs[@]}"; do
-    run_cmd mkdir -p "${DATA_DIR}/${sub}"
-  done
+  run_cmd mkdir -p "$CONFIG_DIR" "$WEB_DIST_DIR"
+  run_cmd "${BIN_DIR}/fdbased" --init-dirs --data-dir "$DATA_DIR"
 
   run_cmd chown -R "${FDBASED_USER}:${FDBASED_USER}" "$DATA_DIR"
   run_cmd chown "${FDBASED_USER}:${AGENT_USER}" \
@@ -240,8 +278,6 @@ prepare_directories_and_master_key() {
     "${DATA_DIR}/skills"
   run_cmd chmod 0750 "${DATA_DIR}/backups" "${DATA_DIR}/cache" "${DATA_DIR}/git" "${DATA_DIR}/runtime/tokens"
   run_cmd chmod 0775 "${DATA_DIR}/spaces" "${DATA_DIR}/sessions" "${DATA_DIR}/runtime/sessions"
-  run_cmd chmod 0755 "$DATA_DIR" "${DATA_DIR}/brand" "${DATA_DIR}/refinery" "${DATA_DIR}/meetings" \
-    "${DATA_DIR}/runtime" "${DATA_DIR}/shared-cache" "${DATA_DIR}/skills" "${DATA_DIR}/apps"
 
   local key_file="${DATA_DIR}/.master.key"
   if [[ "$DRY_RUN" == "true" ]]; then
@@ -265,47 +301,6 @@ prepare_directories_and_master_key() {
     log "Existing ${key_file} preserved; enforcing 0600 ownership (${FDBASED_USER}:${FDBASED_USER})"
     chown "${FDBASED_USER}:${FDBASED_USER}" "$key_file"
     chmod 0600 "$key_file"
-  fi
-}
-
-install_binaries() {
-  log "Installing fdbased & fdbase binaries into ${BIN_DIR} (arch=${ARCH})"
-  run_cmd mkdir -p "$BIN_DIR"
-
-  if [[ -n "$FROM_LOCAL" ]]; then
-    for bin in fdbased fdbase; do
-      if [[ "$DRY_RUN" == "false" && ! -f "${FROM_LOCAL}/${bin}" ]]; then
-        die "Missing local binary: ${FROM_LOCAL}/${bin}"
-      fi
-      run_cmd install -m 0755 "${FROM_LOCAL}/${bin}" "${BIN_DIR}/${bin}"
-    done
-    if [[ -f "${FROM_LOCAL}/fdbase-conformance" ]]; then
-      run_cmd install -m 0755 "${FROM_LOCAL}/fdbase-conformance" "${BIN_DIR}/fdbase-conformance"
-    fi
-  else
-    local tarball="fdbase_${VERSION}_linux_${ARCH}.tar.gz"
-    local url="${RELEASE_BASE_URL}/v${VERSION}/${tarball}"
-    if [[ "$DRY_RUN" == "true" ]]; then
-      printf '[dry-run] curl -fsSL %s -o /tmp/%s\n' "$url" "$tarball"
-      printf '[dry-run] tar -xzf /tmp/%s -C /tmp/fdbase-release && install -m 0755 fdbased fdbase %s/\n' "$tarball" "$BIN_DIR"
-    else
-      local tmpdir
-      tmpdir="$(mktemp -d)"
-      trap 'rm -rf "$tmpdir"' RETURN
-      curl -fsSL "$url" -o "${tmpdir}/${tarball}"
-      tar -xzf "${tmpdir}/${tarball}" -C "$tmpdir"
-      install -m 0755 "${tmpdir}/fdbased" "${BIN_DIR}/fdbased"
-      install -m 0755 "${tmpdir}/fdbase" "${BIN_DIR}/fdbase"
-      if [[ -f "${tmpdir}/fdbase-conformance" ]]; then
-        install -m 0755 "${tmpdir}/fdbase-conformance" "${BIN_DIR}/fdbase-conformance"
-      fi
-    fi
-  fi
-
-  if [[ -n "$WEB_DIST_SRC" ]]; then
-    log "Installing Web OS assets from ${WEB_DIST_SRC} -> ${WEB_DIST_DIR}"
-    run_cmd cp -a "${WEB_DIST_SRC}/." "${WEB_DIST_DIR}/"
-    run_cmd chown -R "${FDBASED_USER}:${FDBASED_USER}" "$WEB_DIST_DIR"
   fi
 }
 
@@ -347,8 +342,8 @@ main() {
   detect_platform
   require_root
   ensure_dual_uid_users
-  prepare_directories_and_master_key
   install_binaries
+  prepare_directories_and_master_key
   install_config_and_unit
   log "Done. Next steps: edit ${CONFIG_DIR}/fdbase.env (Pigsty Pooled + Direct DSNs), then run 'systemctl start fdbased && fdbase doctor'."
 }

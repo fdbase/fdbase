@@ -225,9 +225,6 @@ func (s *DualLedgerService) GetDualLedger(ctx context.Context, orgID string, day
 // and enriches the report with previous-period deltas, daily time-series sparklines, cache hit ratio,
 // and approval SLA urgency metrics.
 func (s *DualLedgerService) GetDualLedgerFiltered(ctx context.Context, orgID string, days int, spaceID string) (DualLedgerReport, error) {
-	if s == nil || s.pool == nil {
-		return DualLedgerReport{}, ErrDatabaseRequired
-	}
 	orgID = strings.TrimSpace(orgID)
 	if _, err := uuid.Parse(orgID); err != nil {
 		return DualLedgerReport{}, fmt.Errorf("%w: invalid org_id %q", ErrInvalidInput, orgID)
@@ -860,9 +857,6 @@ func (s *DualLedgerService) aggregateDailySeries(
 
 // ListAuditEvents queries partitioned audit_logs for executive dashboard drill-downs.
 func (s *DualLedgerService) ListAuditEvents(ctx context.Context, filter AuditEventsFilter) ([]AuditEventRecord, int64, error) {
-	if s == nil || s.pool == nil {
-		return nil, 0, ErrDatabaseRequired
-	}
 	orgID := strings.TrimSpace(filter.OrgID)
 	if _, err := uuid.Parse(orgID); err != nil {
 		return nil, 0, fmt.Errorf("%w: invalid org_id %q", ErrInvalidInput, orgID)
@@ -984,7 +978,7 @@ func (s *DualLedgerService) ListAuditEvents(ctx context.Context, filter AuditEve
 
 // CountFailedWorkflowRuns24h safely counts recent workflow run failures via to_regclass (AST-safe).
 func (s *DualLedgerService) CountFailedWorkflowRuns24h(ctx context.Context, orgID string) int64 {
-	if s == nil || s.pool == nil || !tableExists(ctx, s.pool, "public.workflow_runs") {
+	if s == nil || !tableExists(ctx, s.pool, "public.workflow_runs") {
 		return 0
 	}
 	var cnt int64

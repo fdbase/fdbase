@@ -21,6 +21,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
 )
 
 // Sentinel errors for real external storage adapters.
@@ -57,7 +59,7 @@ type AdapterFactoryOptions struct {
 }
 
 // ============================================================================
-// Shared SSRF Endpoint Guard (zero external dependencies)
+// Shared SSRF Endpoint Guard (delegates to internal/platform/netsec)
 // ============================================================================
 
 type endpointSSRFOptions struct {
@@ -66,23 +68,28 @@ type endpointSSRFOptions struct {
 	LookupIP        func(ctx context.Context, host string) ([]net.IP, error)
 }
 
-var (
-	ssrfMetadataPrefixes = []netip.Prefix{
-		netip.MustParsePrefix("169.254.0.0/16"), // AWS/GCP/Azure/Alibaba IMDS & link-local
-		netip.MustParsePrefix("fe80::/10"),      // IPv6 link-local
-		netip.MustParsePrefix("0.0.0.0/8"),      // Unspecified / current network
-		netip.MustParsePrefix("::/128"),         // IPv6 unspecified
-		netip.MustParsePrefix("224.0.0.0/4"),    // IPv4 multicast
-		netip.MustParsePrefix("ff00::/8"),       // IPv6 multicast
+func (o endpointSSRFOptions) toNetsecPolicy() netsec.Policy {
+	p := netsec.Policy{
+		AllowLoopback:   o.AllowLoopback,
+		AllowPrivateLAN: o.AllowPrivateLAN,
 	}
-	ssrfPrivatePrefixes = []netip.Prefix{
-		netip.MustParsePrefix("10.0.0.0/8"),     // RFC1918
-		netip.MustParsePrefix("172.16.0.0/12"),  // RFC1918
-		netip.MustParsePrefix("192.168.0.0/16"), // RFC1918
-		netip.MustParsePrefix("100.64.0.0/10"),  // RFC6598 CGNAT
-		netip.MustParsePrefix("fc00::/7"),       // RFC4193 ULA
+	if o.LookupIP != nil {
+		p.LookupNetIP = func(ctx context.Context, _, host string) ([]netip.Addr, error) {
+			ips, err := o.LookupIP(ctx, host)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]netip.Addr, 0, len(ips))
+			for _, ip := range ips {
+				if addr, ok := netip.AddrFromSlice(ip); ok {
+					out = append(out, addr.Unmap())
+				}
+			}
+			return out, nil
+		}
 	}
-)
+	return p
+}
 
 func validateEndpointURL(rawURL string, opts endpointSSRFOptions) (*url.URL, error) {
 	trimmed := strings.TrimSpace(rawURL)
@@ -94,156 +101,75 @@ func validateEndpointURL(rawURL string, opts endpointSSRFOptions) (*url.URL, err
 			return nil, fmt.Errorf("%w: endpoint URL contains whitespace or control characters", ErrSSRFBlocked)
 		}
 	}
-	parsed, err := url.Parse(trimmed)
+	policy := opts.toNetsecPolicy()
+	parsed, err := policy.ValidateURL(trimmed)
 	if err != nil {
-		return nil, fmt.Errorf("%w: malformed endpoint URL: %v", ErrInvalidInput, err)
-	}
-	scheme := strings.ToLower(parsed.Scheme)
-	if scheme != "http" && scheme != "https" {
-		return nil, fmt.Errorf("%w: unsupported scheme %q (only http/https allowed)", ErrSSRFBlocked, parsed.Scheme)
-	}
-	host := strings.TrimSpace(parsed.Hostname())
-	if host == "" {
-		return nil, fmt.Errorf("%w: endpoint host is required", ErrSSRFBlocked)
-	}
-	hostLower := strings.ToLower(strings.TrimSuffix(host, "."))
-
-	// Unconditionally block cloud metadata hostnames even if AllowLoopback is true.
-	if isBlockedMetadataHost(hostLower) {
-		return nil, fmt.Errorf("%w: cloud metadata host %q is forbidden", ErrSSRFBlocked, host)
-	}
-
-	// Block localhost aliases unless explicitly enabled for unit tests.
-	if hostLower == "localhost" || strings.HasSuffix(hostLower, ".localhost") {
-		if !opts.AllowLoopback {
-			return nil, fmt.Errorf("%w: loopback host %q is forbidden", ErrSSRFBlocked, host)
+		if errors.Is(err, netsec.ErrSSRFBlocked) {
+			return nil, fmt.Errorf("%w: %v", ErrSSRFBlocked, err)
 		}
-		return parsed, nil
-	}
-
-	if addr, err := netip.ParseAddr(hostLower); err == nil {
-		if err := checkEndpointIP(addr, opts.AllowLoopback, opts.AllowPrivateLAN); err != nil {
-			return nil, err
-		}
-		return parsed, nil
-	}
-
-	lookup := opts.LookupIP
-	if lookup == nil {
-		lookup = func(ctx context.Context, h string) ([]net.IP, error) {
-			addrs, err := net.DefaultResolver.LookupIPAddr(ctx, h)
-			if err != nil {
-				return nil, err
+		if u, uErr := url.Parse(trimmed); uErr == nil && u.Scheme != "" {
+			scheme := strings.ToLower(u.Scheme)
+			if scheme != "http" && scheme != "https" {
+				return nil, fmt.Errorf("%w: unsupported scheme %q (only http/https allowed)", ErrSSRFBlocked, u.Scheme)
 			}
-			ips := make([]net.IP, 0, len(addrs))
-			for _, a := range addrs {
-				ips = append(ips, a.IP)
+			if strings.TrimSpace(u.Hostname()) == "" {
+				return nil, fmt.Errorf("%w: endpoint host is required", ErrSSRFBlocked)
 			}
-			return ips, nil
 		}
+		return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
 	}
 
-	resolveCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	if ips, err := lookup(resolveCtx, hostLower); err == nil {
-		for _, ip := range ips {
-			if addr, ok := netip.AddrFromSlice(ip); ok {
-				if err := checkEndpointIP(addr, opts.AllowLoopback, opts.AllowPrivateLAN); err != nil {
-					return nil, fmt.Errorf("%w: host %q resolved to %s", err, host, addr.Unmap())
+	// Pre-flight DNS validation when hostname is not an IP literal.
+	hostLower := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(parsed.Hostname()), "."))
+	if _, ok := netsec.ParseIPOrObfuscated(hostLower); !ok && !netsec.IsLoopbackHost(hostLower) {
+		lookup := opts.LookupIP
+		if lookup == nil {
+			lookup = func(ctx context.Context, h string) ([]net.IP, error) {
+				addrs, err := net.DefaultResolver.LookupIPAddr(ctx, h)
+				if err != nil {
+					return nil, err
+				}
+				ips := make([]net.IP, 0, len(addrs))
+				for _, a := range addrs {
+					ips = append(ips, a.IP)
+				}
+				return ips, nil
+			}
+		}
+		resolveCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if ips, lErr := lookup(resolveCtx, hostLower); lErr == nil {
+			for _, ip := range ips {
+				if addr, ok := netip.AddrFromSlice(ip); ok {
+					if vErr := policy.ValidateAddr(addr); vErr != nil {
+						return nil, fmt.Errorf("%w: host %q resolved to %s: %v", ErrSSRFBlocked, parsed.Hostname(), addr.Unmap(), vErr)
+					}
 				}
 			}
 		}
 	}
-
 	return parsed, nil
-}
-
-func isBlockedMetadataHost(hostLower string) bool {
-	switch hostLower {
-	case "metadata.google.internal", "metadata.goog", "metadata.azure.internal", "instance-data", "169.254.169.254":
-		return true
-	default:
-		return false
-	}
-}
-
-func checkEndpointIP(addr netip.Addr, allowLoopback, allowPrivateLAN bool) error {
-	addr = addr.Unmap()
-	if !addr.IsValid() {
-		return fmt.Errorf("%w: invalid IP address", ErrSSRFBlocked)
-	}
-	for _, p := range ssrfMetadataPrefixes {
-		if p.Contains(addr) {
-			return fmt.Errorf("%w: link-local/metadata/reserved IP %s is forbidden", ErrSSRFBlocked, addr)
-		}
-	}
-	if addr.IsLoopback() {
-		if !allowLoopback {
-			return fmt.Errorf("%w: loopback IP %s is forbidden", ErrSSRFBlocked, addr)
-		}
-		return nil
-	}
-	for _, p := range ssrfPrivatePrefixes {
-		if p.Contains(addr) {
-			if !allowPrivateLAN {
-				return fmt.Errorf("%w: private/LAN IP %s is forbidden", ErrSSRFBlocked, addr)
-			}
-			return nil
-		}
-	}
-	return nil
 }
 
 func newSSRFSafeHTTPClient(timeout time.Duration, opts endpointSSRFOptions) *http.Client {
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
-	dialer := &net.Dialer{
-		Timeout:   10 * time.Second,
-		KeepAlive: 30 * time.Second,
-	}
-	transport := &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
-		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-			host, port, err := net.SplitHostPort(address)
-			if err != nil {
-				return nil, fmt.Errorf("%w: invalid dial address %q", ErrSSRFBlocked, address)
-			}
-			hostLower := strings.ToLower(strings.TrimSuffix(host, "."))
-			if isBlockedMetadataHost(hostLower) {
-				return nil, fmt.Errorf("%w: cloud metadata host %q is forbidden", ErrSSRFBlocked, host)
-			}
-			if addr, parseErr := netip.ParseAddr(hostLower); parseErr == nil {
-				if err := checkEndpointIP(addr, opts.AllowLoopback, opts.AllowPrivateLAN); err != nil {
-					return nil, err
-				}
-				return dialer.DialContext(ctx, network, net.JoinHostPort(addr.Unmap().String(), port))
-			}
-			ips, lookupErr := net.DefaultResolver.LookupIPAddr(ctx, hostLower)
-			if lookupErr != nil {
-				return nil, lookupErr
-			}
-			if len(ips) == 0 {
-				return nil, fmt.Errorf("cloudassets: dns lookup returned no addresses for %q", host)
-			}
-			for _, ipAddr := range ips {
-				if addr, ok := netip.AddrFromSlice(ipAddr.IP); ok {
-					if err := checkEndpointIP(addr, opts.AllowLoopback, opts.AllowPrivateLAN); err != nil {
-						return nil, err
-					}
-				}
-			}
-			// Connect directly to the first validated IP to prevent DNS rebinding TOCTOU.
-			return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
-		},
-		MaxIdleConns:          32,
-		IdleConnTimeout:       60 * time.Second,
-		TLSHandshakeTimeout:   10 * time.Second,
-		ExpectContinueTimeout: 1 * time.Second,
+	policy := opts.toNetsecPolicy()
+	tr := netsec.NewSafeTransport(policy)
+	tr.MaxIdleConns = 32
+	tr.IdleConnTimeout = 60 * time.Second
+	baseDial := tr.DialContext
+	tr.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := baseDial(ctx, network, address)
+		if err != nil && errors.Is(err, netsec.ErrSSRFBlocked) {
+			return nil, fmt.Errorf("%w: %v", ErrSSRFBlocked, err)
+		}
+		return conn, err
 	}
 	return &http.Client{
 		Timeout:   timeout,
-		Transport: transport,
+		Transport: tr,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 5 {
 				return errors.New("cloudassets: stopped after 5 redirects")

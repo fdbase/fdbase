@@ -4,12 +4,12 @@ This directory contains the turnkey **OEM Appliance Delivery Kit** (Delivery Mod
 
 > **Architecture Red Line — Zero Electron-Embedded PG17**:
 > - The **hardware appliance (server)** runs **native Linux PostgreSQL 17 + `pgvector`** and **native `fdbased`** (with Dual-UID isolation `10001`/`10002` and zero custom Linux kernel maintenance).
-> - The companion **FDBase Desktop (Electron)** client is strictly a **thin security shell + optional local compute node** that auto-discovers the box over LAN mDNS (`_fdbase._tcp`) or `tsnet`—it **NEVER embeds PostgreSQL 17 or `pgvector` inside the Electron installer**.
+> - The companion **FDBase Desktop (Electron)** client is strictly a **thin security shell + optional local compute node** that auto-discovers the box over LAN mDNS (`_fdbase._tcp`)—it **NEVER embeds PostgreSQL 17 or `pgvector` inside the Electron installer**.
 
 ## Contents
 
 - `cloud-init/user-data.yaml` — Standard `#cloud-config` provisioning profile that installs native PostgreSQL 17 + `pgvector`, optional Docker Engine, Avahi mDNS (`_fdbase._tcp`), Dual-UID users (`fdbased:10001`, `fdbase-agent:10002`), OEM white-label template (`/etc/fdbase/oem-brand.json`), `fdbase-first-boot.service`, and hardened `fdbased.service`.
-- `first-boot.sh` — One-shot first-power-on initializer (`/usr/local/sbin/fdbase-first-boot.sh`). Generates a **per-device unique** 32-byte `/var/lib/fdbase/.master.key` (`chmod 0600`), injects `/var/lib/fdbase/brand.json`, prints the LAN `/setup` URL + ANSI QR code, and writes `/etc/issue.d/fdbase.issue` for HDMI/serial consoles.
+- `first-boot.sh` — One-shot first-power-on initializer (`/usr/local/sbin/fdbase-first-boot.sh`). Initializes `/var/lib/fdbase` via `fdbased --init-dirs`, generates a **per-device unique** 32-byte `/var/lib/fdbase/.master.key` (`chmod 0600`), injects `/var/lib/fdbase/brand.json`, prints the LAN `/setup` URL + ANSI QR code, and writes `/etc/issue.d/fdbase.issue` for HDMI/serial consoles.
 
 ## Security Hygiene for Factory Golden Images
 
@@ -25,9 +25,13 @@ This directory contains the turnkey **OEM Appliance Delivery Kit** (Delivery Mod
 
 ```bash
 # For amd64 (or GOARCH=arm64 for RK3588 / Raspberry Pi 5 / ARM64 mini-PCs)
-cd web && pnpm install && pnpm build && cd ..
-cd server && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o ../dist/fdbased ./cmd/fdbased
-cd server && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o ../dist/fdbase ./cmd/fdbase
+VERSION="$(tr -d '[:space:]' < VERSION)"
+GO_LDFLAGS="-s -w -X github.com/realchendahuang/fdbase/server/internal/config.Version=${VERSION}"
+pnpm --dir web install && pnpm --dir web build
+mkdir -p dist
+(cd server && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="${GO_LDFLAGS}" -o ../dist/fdbased ./cmd/fdbased)
+(cd server && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="${GO_LDFLAGS}" -o ../dist/fdbase ./cmd/fdbase)
+(cd plugins && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="${GO_LDFLAGS}" -o ../dist/fdbase-channel-plugin ./cmd/fdbase-channel-plugin)
 ```
 
 2. Download a clean Debian 12 or Ubuntu 24.04 LTS cloud image and inject FDBase artifacts:
@@ -38,9 +42,10 @@ wget https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.i
 virt-customize -a fdbase-oem-amd64.img \
   --copy-in dist/fdbased:/usr/local/bin/ \
   --copy-in dist/fdbase:/usr/local/bin/ \
+  --copy-in dist/fdbase-channel-plugin:/usr/local/bin/ \
   --copy-in web/dist:/usr/share/fdbase/web \
   --copy-in deploy/oem/first-boot.sh:/usr/local/sbin/ \
-  --run-command 'mv /usr/local/sbin/first-boot.sh /usr/local/sbin/fdbase-first-boot.sh && chmod 0755 /usr/local/bin/fdbased /usr/local/bin/fdbase /usr/local/sbin/fdbase-first-boot.sh' \
+  --run-command 'mv /usr/local/sbin/first-boot.sh /usr/local/sbin/fdbase-first-boot.sh && chmod 0755 /usr/local/bin/fdbased /usr/local/bin/fdbase /usr/local/bin/fdbase-channel-plugin /usr/local/sbin/fdbase-first-boot.sh' \
   --mkdir /var/lib/cloud/seed/nocloud \
   --copy-in deploy/oem/cloud-init/user-data.yaml:/var/lib/cloud/seed/nocloud/ \
   --run-command 'mv /var/lib/cloud/seed/nocloud/user-data.yaml /var/lib/cloud/seed/nocloud/user-data && printf "instance-id: fdbase-oem-01\nlocal-hostname: fdbase-appliance\n" > /var/lib/cloud/seed/nocloud/meta-data' \

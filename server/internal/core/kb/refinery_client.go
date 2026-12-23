@@ -9,20 +9,22 @@ import (
 	"io"
 	"math"
 	"mime/multipart"
-	"net"
 	"net/http"
-	"net/netip"
 	"net/textproto"
 	"net/url"
 	"path"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
 )
 
 const (
-	// RefineryEngineAuto lets the external refinery service pick its preferred backend (Docling/MarkItDown).
+	// RefineryEngineAuto lets the external refinery service pick its preferred backend (Kreuzberg/Docling/MarkItDown).
 	RefineryEngineAuto = "auto"
+	// RefineryEngineKreuzberg targets a Kreuzberg HTTP server (`POST /extract`).
+	RefineryEngineKreuzberg = "kreuzberg"
 	// RefineryEngineDocling targets a Docling Serve v1 compatible HTTP endpoint.
 	RefineryEngineDocling = "docling"
 	// RefineryEngineMarkItDown targets a MarkItDown compatible HTTP endpoint.
@@ -123,83 +125,18 @@ type ExternalRefineryClient struct {
 // ValidateExternalRefineryURL validates scheme, host, and SSRF IP restrictions for a configured refinery BaseURL.
 // Cloud metadata and link-local addresses are always rejected; loopback and RFC1918 addresses require allowPrivateLoopback=true.
 func ValidateExternalRefineryURL(rawURL string, allowPrivateLoopback bool) (*url.URL, error) {
-	trimmed := strings.TrimSpace(rawURL)
-	if trimmed == "" {
-		return nil, fmt.Errorf("%w: %w: base_url is required", ErrInvalidInput, ErrUnsafeRefineryURL)
-	}
-	u, err := url.Parse(trimmed)
+	policy := netsec.Policy{AllowPrivateLocal: allowPrivateLoopback}
+	u, err := policy.ValidateURL(rawURL)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w: invalid URL %q: %v", ErrInvalidInput, ErrUnsafeRefineryURL, rawURL, err)
-	}
-	scheme := strings.ToLower(u.Scheme)
-	if scheme != "http" && scheme != "https" {
-		return nil, fmt.Errorf("%w: %w: unsupported scheme %q (only http/https allowed)", ErrInvalidInput, ErrUnsafeRefineryURL, u.Scheme)
-	}
-	if u.User != nil {
-		return nil, fmt.Errorf("%w: %w: credentials in URL are not allowed", ErrInvalidInput, ErrUnsafeRefineryURL)
-	}
-	host := strings.TrimSpace(u.Hostname())
-	if host == "" {
-		return nil, fmt.Errorf("%w: %w: host is required", ErrInvalidInput, ErrUnsafeRefineryURL)
-	}
-	lowerHost := strings.ToLower(strings.TrimSuffix(host, "."))
-
-	// Unconditionally reject cloud metadata hostnames.
-	if isCloudMetadataHost(lowerHost) {
-		return nil, fmt.Errorf("%w: %w: host %q is blocked", ErrInvalidInput, ErrUnsafeRefineryURL, host)
-	}
-
-	if addr, parseErr := netip.ParseAddr(host); parseErr == nil {
-		if err := validateRefineryIP(addr, allowPrivateLoopback); err != nil {
-			return nil, fmt.Errorf("%w: %w: %v", ErrInvalidInput, ErrUnsafeRefineryURL, err)
-		}
-	} else if !allowPrivateLoopback {
-		if lowerHost == "localhost" || strings.HasSuffix(lowerHost, ".localhost") || strings.HasSuffix(lowerHost, ".local") {
-			return nil, fmt.Errorf("%w: %w: loopback/local host %q requires AllowPrivateLoopback=true", ErrInvalidInput, ErrUnsafeRefineryURL, host)
-		}
-	}
-
-	return u, nil
-}
-
-func isCloudMetadataHost(lowerHost string) bool {
-	switch lowerHost {
-	case "metadata.google.internal", "metadata.goog", "metadata", "instance-data", "169.254.169.254", "169.254.170.2", "100.100.100.200", "fd00:ec2::254":
-		return true
-	default:
-		return false
-	}
-}
-
-var (
-	aliyunMetaAddr = netip.MustParseAddr("100.100.100.200")
-	awsIPv6Meta    = netip.MustParseAddr("fd00:ec2::254")
-)
-
-func validateRefineryIP(addr netip.Addr, allowPrivateLoopback bool) error {
-	addr = addr.Unmap()
-	if !addr.IsValid() {
-		return errors.New("invalid IP address")
-	}
-	// Always block unspecified, link-local (including AWS/GCP/Azure 169.254.169.254), multicast, and cloud metadata IPs.
-	if addr.IsUnspecified() {
-		return fmt.Errorf("unspecified IP %s is blocked", addr)
-	}
-	if addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() {
-		return fmt.Errorf("link-local/multicast IP %s is blocked", addr)
-	}
-	if addr == aliyunMetaAddr || addr == awsIPv6Meta {
-		return fmt.Errorf("cloud metadata IP %s is blocked", addr)
+		return nil, fmt.Errorf("%w: %w: %v", ErrInvalidInput, ErrUnsafeRefineryURL, err)
 	}
 	if !allowPrivateLoopback {
-		if addr.IsLoopback() {
-			return fmt.Errorf("loopback IP %s requires AllowPrivateLoopback=true", addr)
-		}
-		if addr.IsPrivate() {
-			return fmt.Errorf("private IP %s requires AllowPrivateLoopback=true", addr)
+		lowerHost := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(u.Hostname()), "."))
+		if strings.HasSuffix(lowerHost, ".local") {
+			return nil, fmt.Errorf("%w: %w: loopback/local host %q requires AllowPrivateLoopback=true", ErrInvalidInput, ErrUnsafeRefineryURL, u.Hostname())
 		}
 	}
-	return nil
+	return u, nil
 }
 
 func normalizeRefineryEngine(raw string) (string, error) {
@@ -208,10 +145,10 @@ func normalizeRefineryEngine(raw string) (string, error) {
 		return RefineryEngineAuto, nil
 	}
 	switch eng {
-	case RefineryEngineAuto, RefineryEngineDocling, RefineryEngineMarkItDown:
+	case RefineryEngineAuto, RefineryEngineKreuzberg, RefineryEngineDocling, RefineryEngineMarkItDown:
 		return eng, nil
 	default:
-		return "", fmt.Errorf("%w: unsupported refinery engine %q (want docling|markitdown|auto)", ErrInvalidInput, raw)
+		return "", fmt.Errorf("%w: unsupported refinery engine %q (want kreuzberg|docling|markitdown|auto)", ErrInvalidInput, raw)
 	}
 }
 
@@ -220,6 +157,8 @@ func buildRefineryEndpoint(u *url.URL, engine string) string {
 	cleanPath := strings.TrimSpace(cloned.Path)
 	if cleanPath == "" || cleanPath == "/" {
 		switch engine {
+		case RefineryEngineKreuzberg:
+			cloned.Path = "/extract"
 		case RefineryEngineDocling:
 			cloned.Path = "/v1/convert/file"
 		case RefineryEngineMarkItDown:
@@ -248,50 +187,9 @@ func NewExternalRefineryClient(cfg ExternalRefineryConfig) (*ExternalRefineryCli
 
 	httpClient := cfg.HTTPClient
 	if httpClient == nil {
-		dialer := &net.Dialer{
-			Timeout:   10 * time.Second,
-			KeepAlive: 30 * time.Second,
-		}
-		transport := &http.Transport{
-			Proxy:               http.ProxyFromEnvironment,
-			MaxIdleConns:        16,
-			IdleConnTimeout:     60 * time.Second,
-			TLSHandshakeTimeout: 10 * time.Second,
-			DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-				host, port, splitErr := net.SplitHostPort(address)
-				if splitErr != nil {
-					return nil, splitErr
-				}
-				if isCloudMetadataHost(strings.ToLower(strings.TrimSuffix(host, "."))) {
-					return nil, fmt.Errorf("%w: host %q is blocked", ErrUnsafeRefineryURL, host)
-				}
-				if ip, ipErr := netip.ParseAddr(host); ipErr == nil {
-					if err := validateRefineryIP(ip, cfg.AllowPrivateLoopback); err != nil {
-						return nil, fmt.Errorf("%w: %v", ErrUnsafeRefineryURL, err)
-					}
-					return dialer.DialContext(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
-				}
-				addrs, lookupErr := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-				if lookupErr != nil {
-					return nil, lookupErr
-				}
-				if len(addrs) == 0 {
-					return nil, fmt.Errorf("%w: host %q resolved to no addresses", ErrUnsafeRefineryURL, host)
-				}
-				var lastErr error
-				for _, ip := range addrs {
-					if err := validateRefineryIP(ip, cfg.AllowPrivateLoopback); err != nil {
-						return nil, fmt.Errorf("%w: resolved %s -> %v", ErrUnsafeRefineryURL, host, err)
-					}
-					conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
-					if dialErr == nil {
-						return conn, nil
-					}
-					lastErr = dialErr
-				}
-				return nil, lastErr
-			},
-		}
+		transport := netsec.NewSafeTransport(netsec.Policy{AllowPrivateLocal: cfg.AllowPrivateLoopback})
+		transport.MaxIdleConns = 16
+		transport.IdleConnTimeout = 60 * time.Second
 		httpClient = &http.Client{
 			Timeout:   timeout,
 			Transport: transport,
@@ -327,35 +225,47 @@ func (c *ExternalRefineryClient) Engine() string {
 	return c.engine
 }
 
-// HealthCheck probes the sidecar's /health endpoint with a short bounded timeout.
+// HealthCheck probes the sidecar's /health endpoint (falling back to /healthz on 404/405)
+// with a short bounded timeout.
 func (c *ExternalRefineryClient) HealthCheck(ctx context.Context) bool {
 	if c == nil || c.endpoint == "" || c.httpClient == nil {
 		return false
 	}
-	u, err := url.Parse(c.endpoint)
+	base, err := url.Parse(c.endpoint)
 	if err != nil {
 		return false
 	}
-	u.Path = "/health"
-	u.RawQuery = ""
+	for _, probePath := range []string{"/health", "/healthz"} {
+		u := *base
+		u.Path = probePath
+		u.RawQuery = ""
 
-	hCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-
-	req, err := http.NewRequestWithContext(hCtx, http.MethodGet, u.String(), nil)
-	if err != nil {
-		return false
+		hCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		req, reqErr := http.NewRequestWithContext(hCtx, http.MethodGet, u.String(), nil)
+		if reqErr != nil {
+			cancel()
+			return false
+		}
+		if c.apiKey != "" {
+			req.Header.Set("Authorization", "Bearer "+c.apiKey)
+			req.Header.Set("X-API-Key", c.apiKey)
+		}
+		resp, doErr := c.httpClient.Do(req)
+		if doErr != nil {
+			cancel()
+			return false
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+		cancel()
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			return true
+		}
+		if resp.StatusCode != http.StatusNotFound && resp.StatusCode != http.StatusMethodNotAllowed {
+			return false
+		}
 	}
-	if c.apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+c.apiKey)
-	}
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return false
-	}
-	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-	return resp.StatusCode >= 200 && resp.StatusCode < 300
+	return false
 }
 
 // Name satisfies ExternalParser.
@@ -460,22 +370,29 @@ func (c *ExternalRefineryClient) Refine(ctx context.Context, req ParseRequest) (
 		return nil, fmt.Errorf("kb: write multipart file bytes: %w", err)
 	}
 
-	_ = mw.WriteField("engine", c.engine)
-	_ = mw.WriteField("filename", filename)
-	if req.RelPath != "" {
-		_ = mw.WriteField("rel_path", req.RelPath)
-	}
-	if req.MimeType != "" {
-		_ = mw.WriteField("mime_type", mimeType)
-	}
-	if req.SHA256 != "" {
-		_ = mw.WriteField("sha256", req.SHA256)
-	}
-	// Request both Markdown and structured JSON so Docling Serve returns prov/bbox coordinates.
-	_ = mw.WriteField("to_formats", "md")
-	_ = mw.WriteField("to_formats", "json")
-	if req.ForceOCR {
-		_ = mw.WriteField("do_ocr", "true")
+	if c.engine != RefineryEngineKreuzberg {
+		_ = mw.WriteField("engine", c.engine)
+		_ = mw.WriteField("filename", filename)
+		if req.RelPath != "" {
+			_ = mw.WriteField("rel_path", req.RelPath)
+		}
+		if req.MimeType != "" {
+			_ = mw.WriteField("mime_type", mimeType)
+		}
+		if req.SHA256 != "" {
+			_ = mw.WriteField("sha256", req.SHA256)
+		}
+		// Request both Markdown and structured JSON so Docling Serve returns prov/bbox coordinates.
+		_ = mw.WriteField("to_formats", "md")
+		_ = mw.WriteField("to_formats", "json")
+		if req.ForceOCR {
+			_ = mw.WriteField("do_ocr", "true")
+		}
+	} else {
+		// Kreuzberg HTTP API: POST /extract accepts multipart "files" + optional JSON "config".
+		if req.ForceOCR {
+			_ = mw.WriteField("config", `{"force_ocr":true}`)
+		}
 	}
 	if err := mw.Close(); err != nil {
 		return nil, fmt.Errorf("kb: close multipart writer: %w", err)
@@ -489,6 +406,7 @@ func (c *ExternalRefineryClient) Refine(ctx context.Context, req ParseRequest) (
 	httpReq.Header.Set("Accept", "application/json, text/markdown;q=0.9, text/plain;q=0.8")
 	if c.apiKey != "" {
 		httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
+		httpReq.Header.Set("X-API-Key", c.apiKey)
 	}
 
 	resp, err := c.httpClient.Do(httpReq)
@@ -595,11 +513,74 @@ func parseExternalRefinePayload(contentType string, rawBody []byte, defaultEngin
 	}
 
 	ctBase := strings.ToLower(strings.TrimSpace(strings.Split(contentType, ";")[0]))
-	if (ctBase == "text/markdown" || ctBase == "text/plain") && trimmed[0] != '{' {
+	if (ctBase == "text/markdown" || ctBase == "text/plain") && trimmed[0] != '{' && trimmed[0] != '[' {
 		return &ExternalRefineResponse{
 			Markdown: string(trimmed),
 			Anchors:  []SourceAnchor{},
 			Engine:   defaultEngine,
+		}, nil
+	}
+
+	// Kreuzberg `/extract` returns a JSON array of extraction results (one per uploaded file).
+	if trimmed[0] == '[' {
+		var items []struct {
+			Content  string         `json:"content"`
+			Markdown string         `json:"markdown"`
+			MimeType string         `json:"mime_type"`
+			Metadata map[string]any `json:"metadata"`
+			Tables   []struct {
+				Markdown   string `json:"markdown"`
+				PageNumber int    `json:"page_number"`
+			} `json:"tables"`
+		}
+		if err := json.Unmarshal(trimmed, &items); err != nil {
+			return nil, fmt.Errorf("decode JSON array response: %w", err)
+		}
+		if len(items) == 0 {
+			return nil, errors.New("external refinery returned empty result array")
+		}
+		var parts []string
+		meta := map[string]any{}
+		pageCount := 0
+		for _, it := range items {
+			text := strings.TrimSpace(firstNonEmptyStr(it.Markdown, it.Content))
+			if text != "" {
+				parts = append(parts, text)
+			}
+			for _, tbl := range it.Tables {
+				if tbl.PageNumber > pageCount {
+					pageCount = tbl.PageNumber
+				}
+				if md := strings.TrimSpace(tbl.Markdown); md != "" && !strings.Contains(text, md) {
+					parts = append(parts, md)
+				}
+			}
+			for k, v := range it.Metadata {
+				if _, exists := meta[k]; !exists {
+					meta[k] = v
+				}
+			}
+			if it.MimeType != "" {
+				meta["mime_type"] = it.MimeType
+			}
+		}
+		md := strings.TrimSpace(strings.Join(parts, "\n\n"))
+		if md == "" {
+			return nil, errors.New("external refinery returned empty markdown")
+		}
+		if pc, ok := meta["page_count"].(float64); ok && int(pc) > pageCount {
+			pageCount = int(pc)
+		}
+		eng := defaultEngine
+		if eng == "" || eng == RefineryEngineAuto {
+			eng = RefineryEngineKreuzberg
+		}
+		return &ExternalRefineResponse{
+			Markdown:  md,
+			Anchors:   []SourceAnchor{},
+			Engine:    eng,
+			PageCount: pageCount,
+			Metadata:  meta,
 		}, nil
 	}
 

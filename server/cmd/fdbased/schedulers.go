@@ -30,6 +30,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/modules/meetings"
 	"github.com/realchendahuang/fdbase/server/internal/modules/workflows"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
+	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
 
@@ -662,129 +663,55 @@ func waitForAgentPromptOutput(
 	}
 }
 
-// --- SSRF-Hardened Webhook HTTP Client ---
+// --- SSRF-Hardened Webhook HTTP Client (delegates to internal/platform/netsec) ---
 
-var blockedWebhookCIDRs = mustParseCIDRs([]string{
-	"0.0.0.0/8",
-	"10.0.0.0/8",
-	"100.64.0.0/10",
-	"127.0.0.0/8",
-	"169.254.0.0/16",
-	"172.16.0.0/12",
-	"192.168.0.0/16",
-	"::/128",
-	"::1/128",
-	"fc00::/7",
-	"fe80::/10",
-	"ff00::/8",
-})
-
-func mustParseCIDRs(cidrs []string) []*net.IPNet {
-	out := make([]*net.IPNet, 0, len(cidrs))
-	for _, raw := range cidrs {
-		_, ipNet, err := net.ParseCIDR(raw)
-		if err == nil {
-			out = append(out, ipNet)
-		}
+func webhookNetsecPolicy(allowPrivate bool) netsec.Policy {
+	return netsec.Policy{
+		AllowPrivateLocal: allowPrivate,
+		DisableProxy:      true,
+		DialTimeout:       5 * time.Second,
+		KeepAlive:         30 * time.Second,
 	}
-	return out
-}
-
-func isPrivateOrBlockedWebhookIP(ip net.IP) bool {
-	if ip == nil {
-		return true
-	}
-	if ip4 := ip.To4(); ip4 != nil {
-		ip = ip4
-	}
-	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
-		return true
-	}
-	for _, cidr := range blockedWebhookCIDRs {
-		if cidr.Contains(ip) {
-			return true
-		}
-	}
-	return false
 }
 
 func validateWebhookURL(ctx context.Context, rawURL string, allowPrivate bool) (*url.URL, error) {
-	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
-		return nil, fmt.Errorf("workflows http_webhook: valid http/https url is required")
+	policy := webhookNetsecPolicy(allowPrivate)
+	u, err := policy.ValidateURL(rawURL)
+	if err != nil {
+		return nil, fmt.Errorf("workflows http_webhook: %w", err)
 	}
 	if allowPrivate {
 		return u, nil
 	}
-	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
-	if host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".internal") {
+	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(u.Hostname()), "."))
+	if strings.HasSuffix(host, ".internal") {
 		return nil, fmt.Errorf("workflows http_webhook: private/local hostname %q is blocked by SSRF policy", host)
 	}
-	if ip := net.ParseIP(host); ip != nil {
-		if isPrivateOrBlockedWebhookIP(ip) {
-			return nil, fmt.Errorf("workflows http_webhook: private/loopback/link-local IP %q is blocked by SSRF policy", host)
-		}
+	if _, ok := netsec.ParseIPOrObfuscated(host); ok {
 		return u, nil
 	}
 	lookupCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	addrs, err := net.DefaultResolver.LookupIPAddr(lookupCtx, host)
+	addrs, err := net.DefaultResolver.LookupNetIP(lookupCtx, "ip", host)
 	if err != nil {
 		return nil, fmt.Errorf("workflows http_webhook: DNS resolution failed for %q: %w", host, err)
 	}
 	if len(addrs) == 0 {
 		return nil, fmt.Errorf("workflows http_webhook: DNS returned no addresses for %q", host)
 	}
-	for _, a := range addrs {
-		if isPrivateOrBlockedWebhookIP(a.IP) {
-			return nil, fmt.Errorf("workflows http_webhook: resolved IP %s for %q is blocked by SSRF policy", a.IP.String(), host)
+	for _, addr := range addrs {
+		if err := policy.ValidateAddr(addr); err != nil {
+			return nil, fmt.Errorf("workflows http_webhook: resolved IP %s for %q blocked by SSRF policy: %w", addr.Unmap(), host, err)
 		}
 	}
 	return u, nil
 }
 
 func newHardenedWebhookClient(allowPrivate bool) *http.Client {
-	dialer := &net.Dialer{
-		Timeout:   5 * time.Second,
-		KeepAlive: 30 * time.Second,
-	}
-	transport := &http.Transport{
-		Proxy: nil, // prevent proxy SSRF bypass
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			host, port, err := net.SplitHostPort(addr)
-			if err != nil {
-				return nil, err
-			}
-			if allowPrivate {
-				return dialer.DialContext(ctx, network, addr)
-			}
-			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
-			if err != nil {
-				return nil, fmt.Errorf("webhook DNS resolve %q: %w", host, err)
-			}
-			for _, ipAddr := range ips {
-				if isPrivateOrBlockedWebhookIP(ipAddr.IP) {
-					return nil, fmt.Errorf("webhook target %s (%s) blocked by SSRF policy", host, ipAddr.IP.String())
-				}
-			}
-			// Dial the verified IP literal directly to defeat DNS rebinding.
-			var lastErr error
-			for _, ipAddr := range ips {
-				conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ipAddr.IP.String(), port))
-				if dialErr == nil {
-					return conn, nil
-				}
-				lastErr = dialErr
-			}
-			if lastErr != nil {
-				return nil, lastErr
-			}
-			return nil, fmt.Errorf("webhook target %q has no reachable public IP", host)
-		},
-		MaxIdleConns:        16,
-		IdleConnTimeout:     30 * time.Second,
-		TLSHandshakeTimeout: 5 * time.Second,
-	}
+	transport := netsec.NewSafeTransport(webhookNetsecPolicy(allowPrivate))
+	transport.MaxIdleConns = 16
+	transport.IdleConnTimeout = 30 * time.Second
+	transport.TLSHandshakeTimeout = 5 * time.Second
 	return &http.Client{
 		Timeout:   15 * time.Second,
 		Transport: transport,
@@ -804,7 +731,7 @@ func newHardenedWebhookClient(allowPrivate bool) *http.Client {
 // so burn_24h/burn_7d PurgeExpiredRaw cleanly soft-deletes stored raw audio files.
 func BuildMeetingsAudioDeleter(pool *pgxpool.Pool, vfs *kb.VFSService) meetings.AudioDeleter {
 	return func(ctx context.Context, spaceID, audioFileID string) error {
-		if pool == nil || vfs == nil || strings.TrimSpace(audioFileID) == "" {
+		if vfs == nil || strings.TrimSpace(audioFileID) == "" {
 			return nil
 		}
 		var spaceSlug, relPath string

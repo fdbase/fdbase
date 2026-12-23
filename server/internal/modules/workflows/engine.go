@@ -219,9 +219,6 @@ func (s *Service) now() time.Time {
 
 // CreateWorkflow validates and creates a new space-scoped workflow (default run_as_service_principal=true).
 func (s *Service) CreateWorkflow(ctx context.Context, in CreateWorkflowInput) (Workflow, error) {
-	if s == nil || s.pool == nil {
-		return Workflow{}, fmt.Errorf("%w: database pool is not configured", ErrInvalidInput)
-	}
 	name := strings.TrimSpace(in.Name)
 	if name == "" {
 		return Workflow{}, fmt.Errorf("%w: name is required", ErrInvalidInput)
@@ -312,9 +309,6 @@ func (s *Service) CreateWorkflow(ctx context.Context, in CreateWorkflowInput) (W
 
 // ListWorkflows queries workflows matching filter. Empty results always return a non-nil []Workflow{}.
 func (s *Service) ListWorkflows(ctx context.Context, filter ListWorkflowsFilter) ([]Workflow, error) {
-	if s == nil || s.pool == nil {
-		return nil, fmt.Errorf("%w: database pool is not configured", ErrInvalidInput)
-	}
 
 	conds := make([]string, 0, 5)
 	args := make([]any, 0, 5)
@@ -410,9 +404,6 @@ func (s *Service) ListWorkflows(ctx context.Context, filter ListWorkflowsFilter)
 
 // GetWorkflow retrieves a single workflow and its optional attached schedule by ID.
 func (s *Service) GetWorkflow(ctx context.Context, id string) (Workflow, error) {
-	if s == nil || s.pool == nil {
-		return Workflow{}, fmt.Errorf("%w: database pool is not configured", ErrInvalidInput)
-	}
 	id = strings.TrimSpace(id)
 	if _, err := uuid.Parse(id); err != nil {
 		return Workflow{}, fmt.Errorf("%w: invalid workflow id %q", ErrInvalidInput, id)
@@ -466,9 +457,6 @@ func (s *Service) GetWorkflow(ctx context.Context, id string) (Workflow, error) 
 // UpdateWorkflow patches mutable fields of an existing workflow, bumps its version counter,
 // and optionally upserts its attached cron schedule.
 func (s *Service) UpdateWorkflow(ctx context.Context, id string, in UpdateWorkflowInput) (Workflow, error) {
-	if s == nil || s.pool == nil {
-		return Workflow{}, fmt.Errorf("%w: database pool is not configured", ErrInvalidInput)
-	}
 	id = strings.TrimSpace(id)
 	if _, err := uuid.Parse(id); err != nil {
 		return Workflow{}, fmt.Errorf("%w: invalid workflow id %q", ErrInvalidInput, id)
@@ -571,9 +559,6 @@ func (s *Service) UpdateWorkflow(ctx context.Context, id string, in UpdateWorkfl
 // When re-enabling a workflow with an active cron schedule whose next_run_at is stale or unset,
 // it recomputes next_run_at immediately so the UI and scheduler stay in sync.
 func (s *Service) ToggleWorkflow(ctx context.Context, id string, enabled bool) (Workflow, error) {
-	if s == nil || s.pool == nil {
-		return Workflow{}, fmt.Errorf("%w: database pool is not configured", ErrInvalidInput)
-	}
 	id = strings.TrimSpace(id)
 	if _, err := uuid.Parse(id); err != nil {
 		return Workflow{}, fmt.Errorf("%w: invalid workflow id %q", ErrInvalidInput, id)
@@ -617,9 +602,6 @@ func (s *Service) ToggleWorkflow(ctx context.Context, id string, enabled bool) (
 
 // DeleteWorkflow removes a workflow (cascading schedules, runs, and node runs).
 func (s *Service) DeleteWorkflow(ctx context.Context, id string) error {
-	if s == nil || s.pool == nil {
-		return fmt.Errorf("%w: database pool is not configured", ErrInvalidInput)
-	}
 	id = strings.TrimSpace(id)
 	if _, err := uuid.Parse(id); err != nil {
 		return fmt.Errorf("%w: invalid workflow id %q", ErrInvalidInput, id)
@@ -638,9 +620,6 @@ func (s *Service) DeleteWorkflow(ctx context.Context, id string) error {
 // UpsertSchedule creates or updates the holiday-aware cron schedule for a workflow
 // and precomputes `next_run_at` using NextScheduledRun.
 func (s *Service) UpsertSchedule(ctx context.Context, in UpsertScheduleInput) (WorkflowSchedule, error) {
-	if s == nil || s.pool == nil {
-		return WorkflowSchedule{}, fmt.Errorf("%w: database pool is not configured", ErrInvalidInput)
-	}
 	wfID := strings.TrimSpace(in.WorkflowID)
 	if _, err := uuid.Parse(wfID); err != nil {
 		return WorkflowSchedule{}, fmt.Errorf("%w: invalid workflow_id %q", ErrInvalidInput, in.WorkflowID)
@@ -743,9 +722,6 @@ func (s *Service) UpsertSchedule(ctx context.Context, in UpsertScheduleInput) (W
 // Schedules with misfire_policy='skip' whose scheduled time is older than the 5-minute grace window
 // are silently advanced without firing; 'fire_once' schedules fire once and advance to the next future slot.
 func (s *Service) ClaimDueSchedules(ctx context.Context, now time.Time, limit int) ([]DueScheduleClaim, error) {
-	if s == nil || s.pool == nil {
-		return nil, fmt.Errorf("%w: database pool is not configured", ErrInvalidInput)
-	}
 	if now.IsZero() {
 		now = s.now()
 	} else {
@@ -917,9 +893,6 @@ func (s *Service) ProcessDueSchedules(ctx context.Context, now time.Time, limit 
 //  2. Dedupe window: matching (workflow_id, dedupe_key) within window records status='deduped' without running steps.
 //  3. Digest buffer: notify steps with digest_by_user=true coalesce into a single per-recipient summary card.
 func (s *Service) TriggerRun(ctx context.Context, workflowID string, in TriggerRunInput) (WorkflowRunWithNodes, error) {
-	if s == nil || s.pool == nil {
-		return WorkflowRunWithNodes{}, fmt.Errorf("%w: database pool is not configured", ErrInvalidInput)
-	}
 	if in.Depth < 0 {
 		return WorkflowRunWithNodes{}, fmt.Errorf("%w: depth must be >= 0", ErrInvalidInput)
 	}
@@ -994,9 +967,6 @@ func (s *Service) TriggerRun(ctx context.Context, workflowID string, in TriggerR
 // If decision == "approved", execution resumes from current_step_index + 1;
 // otherwise the gate node and workflow run transition to "failed".
 func (s *Service) ResumeFromApproval(ctx context.Context, approvalID, decision string) (WorkflowRunWithNodes, error) {
-	if s == nil || s.pool == nil {
-		return WorkflowRunWithNodes{}, fmt.Errorf("%w: database pool is not configured", ErrInvalidInput)
-	}
 	approvalID = strings.TrimSpace(approvalID)
 	if approvalID == "" {
 		return WorkflowRunWithNodes{}, fmt.Errorf("%w: approval_id is required", ErrInvalidInput)
@@ -1545,7 +1515,7 @@ func (s *Service) executeKBSearchStep(ctx context.Context, sc StepContext, confi
 	}
 
 	parts := db.SplitSearchQuery(query)
-	if parts.IsEmpty() || s.pool == nil {
+	if parts.IsEmpty() {
 		out, _ := json.Marshal(map[string]any{
 			"query": query,
 			"count": 0,
@@ -1719,7 +1689,7 @@ func (s *Service) failRun(
 // markRunFailedBestEffort guarantees a claimed run transitions to `failed` with a structured error
 // even when the caller's context was canceled or an intermediate DB/metadata lookup failed.
 func (s *Service) markRunFailedBestEffort(ctx context.Context, run WorkflowRun, wf *Workflow, errMsg string) {
-	if s == nil || s.pool == nil || strings.TrimSpace(run.ID) == "" {
+	if s == nil || strings.TrimSpace(run.ID) == "" {
 		return
 	}
 	baseCtx := context.Background()
@@ -1771,9 +1741,6 @@ func (s *Service) markRunFailedBestEffort(ctx context.Context, run WorkflowRun, 
 // ListRuns lists execution runs for a workflow ordered newest first.
 // Empty results always return a non-nil []WorkflowRun{}.
 func (s *Service) ListRuns(ctx context.Context, workflowID string, limit int) ([]WorkflowRun, error) {
-	if s == nil || s.pool == nil {
-		return nil, fmt.Errorf("%w: database pool is not configured", ErrInvalidInput)
-	}
 	workflowID = strings.TrimSpace(workflowID)
 	if _, err := uuid.Parse(workflowID); err != nil {
 		return nil, fmt.Errorf("%w: invalid workflow_id %q", ErrInvalidInput, workflowID)
@@ -1843,9 +1810,6 @@ func (s *Service) GetRunWithNodesForOrg(ctx context.Context, orgID, runID string
 // GetRunWithNodes returns a single workflow run together with all ordered step node runs.
 // Empty node lists always return a non-nil []WorkflowNodeRun{}.
 func (s *Service) GetRunWithNodes(ctx context.Context, runID string) (WorkflowRunWithNodes, error) {
-	if s == nil || s.pool == nil {
-		return WorkflowRunWithNodes{}, fmt.Errorf("%w: database pool is not configured", ErrInvalidInput)
-	}
 	runID = strings.TrimSpace(runID)
 	if _, err := uuid.Parse(runID); err != nil {
 		return WorkflowRunWithNodes{}, fmt.Errorf("%w: invalid run_id %q", ErrInvalidInput, runID)

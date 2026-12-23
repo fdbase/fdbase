@@ -25,31 +25,16 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/platform/crypto"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/internal/platform/memory"
-	"github.com/realchendahuang/fdbase/server/internal/spaces"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 )
 
-func TestGlobalSearchAndResourceResolveLocalMode(t *testing.T) {
+func TestGlobalSearchAndResourceResolveHelpers(t *testing.T) {
 	dir := t.TempDir()
-	st, err := storage.NewLocalStore(dir)
-	if err != nil {
-		t.Fatalf("NewLocalStore: %v", err)
-	}
-	vfs := spaces.NewVFS(dir)
-	if _, err := vfs.EnsureSpaceRoot("org-all", "Org All", ""); err != nil {
-		t.Fatalf("EnsureSpaceRoot: %v", err)
-	}
-	if _, err := vfs.WriteFile("org-all", "docs/readme.md", "# Welcome to FDBase\nGlobal search works."); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
-
 	router, _ := NewRouter(Dependencies{
 		Config: config.Config{DataDir: dir},
-		Store:  st,
-		VFS:    vfs,
 	})
 
-	// 1. Federated search returns valid structured envelope even without PG services.
+	// 1. Federated search returns valid structured empty envelope when store is unconfigured.
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/search?q=Welcome&types=documents,tables", nil)
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
@@ -69,28 +54,7 @@ func TestGlobalSearchAndResourceResolveLocalMode(t *testing.T) {
 		t.Fatalf("expected query=Welcome, got %q", searchResp.Query)
 	}
 
-	// 2. Universal fdb:// resolver resolves VFS file in local mode.
-	req = httptest.NewRequest(http.MethodGet, "/api/v1/resources/resolve?uri=fdb://org-all/vfs/file/docs/readme.md", nil)
-	rec = httptest.NewRecorder()
-	router.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /api/v1/resources/resolve expected 200, got %d: %s", rec.Code, rec.Body.String())
-	}
-	var resResp struct {
-		URI       string `json:"uri"`
-		Found     bool   `json:"found"`
-		Title     string `json:"title"`
-		SpaceSlug string `json:"space_slug"`
-		RouteHint string `json:"route_hint"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &resResp); err != nil {
-		t.Fatalf("decode resolve response: %v", err)
-	}
-	if !resResp.Found || resResp.Title != "readme.md" || resResp.SpaceSlug != "org-all" {
-		t.Fatalf("unexpected resolve response: %+v", resResp)
-	}
-
-	// 3. Invalid fdb:// URI with path traversal is rejected with 400.
+	// 2. Invalid fdb:// URI with path traversal is rejected with 400.
 	req = httptest.NewRequest(http.MethodGet, "/api/v1/resources/resolve?uri=fdb://org-all/vfs/file/../secret.txt", nil)
 	rec = httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
@@ -98,14 +62,14 @@ func TestGlobalSearchAndResourceResolveLocalMode(t *testing.T) {
 		t.Fatalf("expected 400 for traversal fdb:// URI, got %d: %s", rec.Code, rec.Body.String())
 	}
 
-	// 4. stripMarkdown removes headings (both line-start & mid-line), bold, inline code, links,
+	// 3. stripMarkdown removes headings (both line-start & mid-line), bold, inline code, links,
 	//    italic underscores, and Granola template metadata markers cleanly.
 	got := stripMarkdown("_Template: Granola Standard Co-Write_\n## **Q4 Margin** — see [Report](https://example.com) and `SKU-1` _draft_ ### Next Steps")
 	if strings.ContainsAny(got, "#*`[") || strings.Contains(got, "Template:") || strings.Contains(got, "_draft_") || !strings.Contains(got, "Q4 Margin") || !strings.Contains(got, "Next Steps") || !strings.Contains(got, "draft") {
 		t.Fatalf("stripMarkdown did not clean markdown properly: %q", got)
 	}
 
-	// 5. parseSearchTypes includes approvals by default and supports explicit approval filter.
+	// 4. parseSearchTypes includes approvals by default and supports explicit approval filter.
 	allTypes := parseSearchTypes("")
 	if !allTypes["approvals"] {
 		t.Fatalf("expected parseSearchTypes(\"\") to include approvals: %+v", allTypes)
@@ -115,7 +79,7 @@ func TestGlobalSearchAndResourceResolveLocalMode(t *testing.T) {
 		t.Fatalf("expected parseSearchTypes(\"approval\") to enable only approvals: %+v", onlyApv)
 	}
 
-	// 6. Meeting/document dedupe helpers recognize internal .meetings/ files and strip anchors.
+	// 5. Meeting/document dedupe helpers recognize internal .meetings/ files and strip anchors.
 	if !isInternalMeetingPath(".meetings/abc/notes.md") || isInternalMeetingPath("docs/meeting-notes.md") {
 		t.Fatalf("isInternalMeetingPath mismatch")
 	}
@@ -125,7 +89,10 @@ func TestGlobalSearchAndResourceResolveLocalMode(t *testing.T) {
 }
 
 func TestB3SecurityAndOverhaulEndpoints_PG17(t *testing.T) {
-	baseDSN := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	baseDSN := strings.TrimSpace(os.Getenv("FDBASE_DATABASE_URL"))
+	if baseDSN == "" {
+		baseDSN = strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	}
 	if baseDSN == "" {
 		t.Skip("DATABASE_URL not set; skipping PG17 B3 overhaul test")
 	}
@@ -200,7 +167,6 @@ func TestB3SecurityAndOverhaulEndpoints_PG17(t *testing.T) {
 		Config:        config.Config{DataDir: dir, PublicURL: "http://example.com"},
 		DBPool:        pool,
 		Store:         pgStore,
-		VFS:           spaces.NewVFS(dir),
 		Auth:          authSvc,
 		Conversations: convSvc,
 		KBVFS:         vfsSvc,
@@ -497,6 +463,10 @@ func TestB3SecurityAndOverhaulEndpoints_PG17(t *testing.T) {
 	rec = doReq(http.MethodGet, "/api/v1/resources/resolve?uri=fdb://org-all/tables/table/"+sampleRes.TableID, ownerCookie, "")
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"found":true`) {
 		t.Fatalf("resolve table fdb:// URI failed: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(http.MethodGet, "/api/v1/resources/resolve?uri=fdb://org-all/vfs/file/notes/alpha-v2.md", ownerCookie, "")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"found":true`) {
+		t.Fatalf("resolve vfs file fdb:// URI failed: %d %s", rec.Code, rec.Body.String())
 	}
 
 	// Delete conversation

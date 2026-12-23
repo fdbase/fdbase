@@ -873,7 +873,7 @@ describe("api.ts client contract & M6 endpoints", () => {
               id: "node-1",
               slug: "macbook-pro",
               name: "MacBook Pro",
-              kind: "electron_local",
+              kind: "desktop_local",
               runtime_driver: "local",
               max_slots: 4,
               active_slots: 0,
@@ -944,7 +944,7 @@ describe("api.ts client contract & M6 endpoints", () => {
       slug: "macbook-pro",
       name: "MacBook Pro",
       scope: "personal",
-      kind: "electron_local",
+      kind: "desktop_local",
       transport: "reverse_ws",
       max_slots: 4,
     });

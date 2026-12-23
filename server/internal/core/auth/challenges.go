@@ -13,16 +13,18 @@ import (
 )
 
 const (
-	ChallengeKindOIDCState       = "oidc_state"
-	ChallengeKindDesktopOIDCCode = "desktop_oidc_code"
-	ChallengeKindPairCode        = "pair_code"
-	ChallengeKindCLIAuthCode     = "cli_auth_code"
-	ChallengeKindCLIDeviceCode   = "cli_device_code"
+	ChallengeKindOIDCState        = "oidc_state"
+	ChallengeKindDesktopOIDCCode  = "desktop_oidc_code"
+	ChallengeKindPairCode         = "pair_code"
+	ChallengeKindCLIAuthCode      = "cli_auth_code"
+	ChallengeKindCLIDeviceCode    = "cli_device_code"
+	ChallengeKindWebSessionTicket = "web_session_ticket"
 
-	DefaultDesktopOIDCCodeTTL = 60 * time.Second
-	DefaultPairCodeTTL        = 120 * time.Second
-	DefaultCLIAuthCodeTTL     = 120 * time.Second
-	DefaultCLIDeviceCodeTTL   = 10 * time.Minute
+	DefaultDesktopOIDCCodeTTL  = 60 * time.Second
+	DefaultPairCodeTTL         = 120 * time.Second
+	DefaultCLIAuthCodeTTL      = 120 * time.Second
+	DefaultCLIDeviceCodeTTL    = 10 * time.Minute
+	DefaultWebSessionTicketTTL = 60 * time.Second
 )
 
 // AuthChallenge models a row in the short-lived auth_challenges table.
@@ -54,9 +56,6 @@ type CreateChallengeInput struct {
 
 // EnsureAuthChallengesSchema idempotently ensures auth_challenges and users.must_change_password exist.
 func EnsureAuthChallengesSchema(ctx context.Context, pool *pgxpool.Pool) error {
-	if pool == nil {
-		return fmt.Errorf("%w: database pool is nil", ErrInvalidInput)
-	}
 	_, err := pool.Exec(ctx, `
 		CREATE TABLE IF NOT EXISTS auth_challenges (
 			code_hash      BYTEA PRIMARY KEY,
@@ -65,7 +64,8 @@ func EnsureAuthChallengesSchema(ctx context.Context, pool *pgxpool.Pool) error {
 			                   'desktop_oidc_code',
 			                   'pair_code',
 			                   'cli_auth_code',
-			                   'cli_device_code'
+			                   'cli_device_code',
+			                   'web_session_ticket'
 			               )),
 			org_id         UUID REFERENCES organizations(id) ON DELETE CASCADE,
 			user_id        UUID REFERENCES users(id) ON DELETE CASCADE,
@@ -92,9 +92,6 @@ func EnsureAuthChallengesSchema(ctx context.Context, pool *pgxpool.Pool) error {
 // CreateChallenge hashes RawCode (generating a 128-bit/256-bit CSPRNG code if empty) and inserts
 // a short-lived single-use challenge row into PostgreSQL auth_challenges.
 func (s *Service) CreateChallenge(ctx context.Context, in CreateChallengeInput) (rawCode string, expiresAt time.Time, err error) {
-	if s == nil || s.pool == nil {
-		return "", time.Time{}, fmt.Errorf("%w: auth service pool unavailable", ErrInvalidInput)
-	}
 	rawCode = strings.TrimSpace(in.RawCode)
 	if rawCode == "" {
 		rawCode, err = randomURLToken(24) // 192-bit CSPRNG (>= 128-bit)
@@ -142,9 +139,6 @@ func (s *Service) CreateChallenge(ctx context.Context, in CreateChallengeInput) 
 
 // PeekChallenge fetches an unconsumed, non-expired challenge without consuming it.
 func (s *Service) PeekChallenge(ctx context.Context, kind, rawCode string) (AuthChallenge, error) {
-	if s == nil || s.pool == nil {
-		return AuthChallenge{}, fmt.Errorf("%w: auth service pool unavailable", ErrInvalidInput)
-	}
 	rawCode = strings.TrimSpace(rawCode)
 	if rawCode == "" {
 		return AuthChallenge{}, ErrInvalidChallenge
@@ -186,9 +180,6 @@ func (s *Service) PeekChallenge(ctx context.Context, kind, rawCode string) (Auth
 // ConsumeChallenge atomically marks a challenge as consumed in PostgreSQL (safe across HA replicas)
 // and returns the challenge record. If expectedOrigin is non-empty, origin must match.
 func (s *Service) ConsumeChallenge(ctx context.Context, kind, rawCode, expectedOrigin string) (AuthChallenge, error) {
-	if s == nil || s.pool == nil {
-		return AuthChallenge{}, fmt.Errorf("%w: auth service pool unavailable", ErrInvalidInput)
-	}
 	rawCode = strings.TrimSpace(rawCode)
 	if rawCode == "" {
 		return AuthChallenge{}, ErrInvalidChallenge
@@ -231,14 +222,49 @@ func (s *Service) ConsumeChallenge(ctx context.Context, kind, rawCode, expectedO
 
 // PruneExpiredChallenges removes expired rows from auth_challenges.
 func (s *Service) PruneExpiredChallenges(ctx context.Context) (int64, error) {
-	if s == nil || s.pool == nil {
-		return 0, nil
-	}
 	tag, err := s.pool.Exec(ctx, `DELETE FROM auth_challenges WHERE expires_at < $1`, s.now())
 	if err != nil {
 		return 0, fmt.Errorf("auth: prune expired challenges: %w", err)
 	}
 	return tag.RowsAffected(), nil
+}
+
+// CreateWebSessionTicket mints a single-use short-lived (60s) ticket that a Desktop WebView
+// can exchange via POST /api/v1/auth/web-ticket/exchange for a standard HttpOnly session cookie.
+func (s *Service) CreateWebSessionTicket(ctx context.Context, user User, origin string) (WebSessionTicketResult, error) {
+	if strings.TrimSpace(user.ID) == "" || strings.TrimSpace(user.OrgID) == "" {
+		return WebSessionTicketResult{}, fmt.Errorf("%w: user id and org id are required", ErrInvalidInput)
+	}
+	if user.Status != "" && user.Status != StatusActive {
+		return WebSessionTicketResult{}, ErrUserDisabled
+	}
+	rawTicket, expiresAt, err := s.CreateChallenge(ctx, CreateChallengeInput{
+		Kind:   ChallengeKindWebSessionTicket,
+		OrgID:  user.OrgID,
+		UserID: user.ID,
+		Origin: strings.TrimSpace(origin),
+		TTL:    DefaultWebSessionTicketTTL,
+	})
+	if err != nil {
+		return WebSessionTicketResult{}, err
+	}
+	return WebSessionTicketResult{
+		Ticket:    rawTicket,
+		ExpiresAt: expiresAt,
+	}, nil
+}
+
+// ExchangeWebSessionTicket atomically consumes a single-use web_session_ticket and issues a
+// fresh interactive HttpOnly session for the owning active user.
+func (s *Service) ExchangeWebSessionTicket(ctx context.Context, rawTicket, ip, userAgent string) (LoginResult, error) {
+	ch, err := s.ConsumeChallenge(ctx, ChallengeKindWebSessionTicket, rawTicket, "")
+	if err != nil {
+		return LoginResult{}, err
+	}
+	if ch.UserID == "" {
+		return LoginResult{}, ErrInvalidChallenge
+	}
+	return s.CreateSessionForUser(ctx, ch.UserID, ip, userAgent)
 }
 
 // VerifyPKCES256 validates a raw PKCE code_verifier against an S256 code_challenge.

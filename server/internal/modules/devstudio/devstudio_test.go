@@ -38,7 +38,10 @@ type testPGFixture struct {
 
 func openTestPG(t *testing.T) testPGFixture {
 	t.Helper()
-	dsn := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	dsn := strings.TrimSpace(os.Getenv("FDBASE_DATABASE_URL"))
+	if dsn == "" {
+		dsn = strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	}
 	if dsn == "" {
 		t.Skip("DATABASE_URL not set; skipping PostgreSQL 17 integration test")
 	}
@@ -975,7 +978,7 @@ func TestPG17ComputeNodesHeartbeatAndLeaseReaping(t *testing.T) {
 		OrgID:         fx.orgID,
 		Slug:          "macbook-dev-" + suffix,
 		Name:          "Dev MacBook M4 Max",
-		Kind:          NodeKindElectronLocal,
+		Kind:          NodeKindDesktopLocal,
 		RuntimeDriver: RuntimeDriverDocker,
 		Labels:        map[string]any{"arch": "arm64", "gpu": "apple_silicon"},
 		Capabilities:  map[string]any{"playwright": true, "esbuild": true},

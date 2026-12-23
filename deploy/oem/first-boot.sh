@@ -3,7 +3,7 @@
 # FDBase OEM Hardware Appliance First-Boot Initializer
 # ==============================================================================
 # Runs once on initial hardware power-on (`fdbase-first-boot.service`):
-#   1. Creates `/var/lib/fdbase` hierarchy with Dual-UID ownership (10001/10002)
+#   1. Initializes `/var/lib/fdbase` via `fdbased --init-dirs` with Dual-UID ownership (10001/10002)
 #   2. Generates a hardware-unique 32-byte hex `.master.key` with mode 0600
 #      (NEVER pre-baked into the factory golden ISO/IMG!)
 #   3. Injects OEM white-label `/var/lib/fdbase/brand.json` (Zero-FOUC bilingual)
@@ -19,6 +19,7 @@
 set -euo pipefail
 
 DRY_RUN=false
+FDBASED_BIN="${FDBASED_BIN:-/usr/local/bin/fdbased}"
 DATA_DIR="${FDBASE_DATA_DIR:-/var/lib/fdbase}"
 PORT="${FDBASE_PORT:-8080}"
 BRAND_SOURCE="${FDBASE_OEM_BRAND_SOURCE:-/etc/fdbase/oem-brand.json}"
@@ -38,6 +39,7 @@ Usage:
 
 Options:
   --dry-run                  Simulate all first-boot actions without modifying disk
+  --fdbased-bin <path>       Path to fdbased binary (default: /usr/local/bin/fdbased)
   --data-dir <dir>           Target FDBASE_DATA_DIR (default: /var/lib/fdbase)
   --port <port>              HTTP service port for onboarding URL (default: 8080)
   --brand-source <file>      Pre-staged OEM brand.json source file (default: /etc/fdbase/oem-brand.json)
@@ -71,6 +73,11 @@ parse_args() {
       --dry-run)
         DRY_RUN=true
         shift
+        ;;
+      --fdbased-bin)
+        [[ $# -ge 2 ]] || die "--fdbased-bin requires a path"
+        FDBASED_BIN="$2"
+        shift 2
         ;;
       --data-dir)
         [[ $# -ge 2 ]] || die "--data-dir requires a directory"
@@ -138,36 +145,23 @@ detect_mdns_host() {
 }
 
 prepare_data_dir() {
-  local subdirs=(
-    brand
-    spaces
-    git
-    cache/assets
-    refinery/.cache
-    meetings
-    sessions
-    agents
-    runtime/sessions
-    runtime/git
-    runtime/pids
-    runtime/tokens
-    shared-cache
-    skills
-    apps
-    backups
-  )
+  log "Initializing data directory hierarchy at ${DATA_DIR} via ${FDBASED_BIN} --init-dirs"
+  if [[ "$DRY_RUN" == "false" && ! -x "$FDBASED_BIN" ]]; then
+    if command -v fdbased >/dev/null 2>&1; then
+      FDBASED_BIN="$(command -v fdbased)"
+    else
+      die "fdbased binary not found at ${FDBASED_BIN} (needed for --init-dirs)"
+    fi
+  fi
 
-  log "Initializing data directory hierarchy at ${DATA_DIR}"
-  run_cmd mkdir -p "$DATA_DIR"
-  for sub in "${subdirs[@]}"; do
-    run_cmd mkdir -p "${DATA_DIR}/${sub}"
-  done
+  run_cmd "$FDBASED_BIN" --init-dirs --data-dir "$DATA_DIR"
 
   if [[ "$DRY_RUN" == "true" ]]; then
     printf '[dry-run] chown -R %s:%s %s\n' "$FDBASED_USER" "$FDBASED_USER" "$DATA_DIR"
     printf '[dry-run] chown %s:%s %s/{spaces,sessions,runtime,runtime/sessions,runtime/tokens,shared-cache,skills}\n' \
       "$FDBASED_USER" "$AGENT_USER" "$DATA_DIR"
-    printf '[dry-run] chmod 0750 %s/runtime/tokens\n' "$DATA_DIR"
+    printf '[dry-run] chmod 0750 %s/{backups,cache,git,runtime/tokens}\n' "$DATA_DIR"
+    printf '[dry-run] chmod 0775 %s/{spaces,sessions,runtime/sessions}\n' "$DATA_DIR"
   elif id -u "$FDBASED_USER" >/dev/null 2>&1; then
     chown -R "${FDBASED_USER}:${FDBASED_USER}" "$DATA_DIR"
     if getent group "$AGENT_USER" >/dev/null 2>&1; then
@@ -180,7 +174,8 @@ prepare_data_dir() {
         "${DATA_DIR}/shared-cache" \
         "${DATA_DIR}/skills"
     fi
-    chmod 0750 "${DATA_DIR}/runtime/tokens"
+    chmod 0750 "${DATA_DIR}/backups" "${DATA_DIR}/cache" "${DATA_DIR}/git" "${DATA_DIR}/runtime/tokens"
+    chmod 0775 "${DATA_DIR}/spaces" "${DATA_DIR}/sessions" "${DATA_DIR}/runtime/sessions"
   fi
 }
 

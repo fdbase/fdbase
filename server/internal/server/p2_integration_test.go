@@ -34,9 +34,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/modules/devstudio"
 	platformcrypto "github.com/realchendahuang/fdbase/server/internal/platform/crypto"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
-	platformnetmesh "github.com/realchendahuang/fdbase/server/internal/platform/netmesh"
 	"github.com/realchendahuang/fdbase/server/internal/server"
-	"github.com/realchendahuang/fdbase/server/internal/spaces"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 )
 
@@ -49,7 +47,6 @@ type p2TestEnv struct {
 	oidcSvc      *auth.OIDCService
 	devStudioSvc *devstudio.Service
 	backupMgr    *coreops.BackupManager
-	netMeshCtrl  *platformnetmesh.MeshController
 	srv          *httptest.Server
 	ownerCookie  string
 	memberCookie string
@@ -59,7 +56,10 @@ type p2TestEnv struct {
 func setupP2TestEnv(t *testing.T) *p2TestEnv {
 	t.Helper()
 
-	baseDSN := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	baseDSN := strings.TrimSpace(os.Getenv("FDBASE_DATABASE_URL"))
+	if baseDSN == "" {
+		baseDSN = strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	}
 	if baseDSN == "" {
 		t.Skip("DATABASE_URL not set; skipping PG17 P2 integration test")
 	}
@@ -164,9 +164,6 @@ func setupP2TestEnv(t *testing.T) *p2TestEnv {
 		t.Fatalf("init backup manager: %v", err)
 	}
 
-	netMeshCtrl := platformnetmesh.NewMeshController()
-	t.Cleanup(func() { _ = netMeshCtrl.Stop(context.Background()) })
-
 	cfg := config.Config{
 		DataDir: dataDir,
 		AppsDir: appsDir,
@@ -174,14 +171,13 @@ func setupP2TestEnv(t *testing.T) *p2TestEnv {
 
 	router, _ := server.NewRouter(server.Dependencies{
 		Config:    cfg,
+		DBPool:    pool,
 		Store:     pgStore,
-		VFS:       spaces.NewVFS(dataDir),
 		Auth:      authSvc,
 		OIDC:      oidcSvc,
 		Brand:     brandMgr,
 		DevStudio: devMod.Service(),
 		Backups:   backupMgr,
-		NetMesh:   netMeshCtrl,
 		EventBus:  evBus,
 	})
 
@@ -197,7 +193,6 @@ func setupP2TestEnv(t *testing.T) *p2TestEnv {
 		oidcSvc:      oidcSvc,
 		devStudioSvc: devMod.Service(),
 		backupMgr:    backupMgr,
-		netMeshCtrl:  netMeshCtrl,
 		srv:          srv,
 	}
 
@@ -1084,87 +1079,5 @@ func TestP2_PG17BackupsVerifyAndDryRunRestore(t *testing.T) {
 	_ = list1.Body.Close()
 	if len(list1Body.Items) != 1 || list1Body.Items[0].ID != rec.ID {
 		t.Fatalf("expected backup %q in list, got %+v", rec.ID, list1Body.Items)
-	}
-}
-
-func TestP2_LazyNetMeshDefaultDisabledAndToggle(t *testing.T) {
-	env := setupP2TestEnv(t)
-
-	// Member RBAC blocked.
-	memberMesh := env.doJSON(t, http.MethodGet, "/api/v1/ops/netmesh", env.memberCookie, nil)
-	_ = memberMesh.Body.Close()
-	if memberMesh.StatusCode != http.StatusForbidden {
-		t.Fatalf("expected 403 for member netmesh status, got %d", memberMesh.StatusCode)
-	}
-
-	// Default disabled with zero overhead.
-	st0Resp := env.doJSON(t, http.MethodGet, "/api/v1/ops/netmesh", env.ownerCookie, nil)
-	st0Raw, _ := io.ReadAll(st0Resp.Body)
-	_ = st0Resp.Body.Close()
-	if st0Resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET netmesh failed (%d): %s", st0Resp.StatusCode, string(st0Raw))
-	}
-	var st0 struct {
-		Enabled      bool   `json:"enabled"`
-		Status       string `json:"status"`
-		State        string `json:"state"`
-		HasAuthKey   bool   `json:"has_auth_key"`
-		ZeroOverhead bool   `json:"zero_overhead"`
-	}
-	_ = json.Unmarshal(st0Raw, &st0)
-	if st0.Enabled || st0.Status != "disabled" || st0.State != "disabled" || st0.HasAuthKey || !st0.ZeroOverhead {
-		t.Fatalf("expected default disabled zero-overhead netmesh, got %+v", st0)
-	}
-
-	// Enable NetMesh with auth_key and verify auth_key is NEVER echoed back.
-	const authKeySecret = "tskey-auth-k9X2p-secret-never-echo"
-	enResp := env.doJSON(t, http.MethodPut, "/api/v1/ops/netmesh", env.ownerCookie, map[string]any{
-		"enabled":        true,
-		"control_url":    "https://headscale.corp.example",
-		"hostname":       "fdbase-hq",
-		"auth_key":       authKeySecret,
-		"advertise_port": 8080,
-	})
-	enRaw, _ := io.ReadAll(enResp.Body)
-	_ = enResp.Body.Close()
-	if enResp.StatusCode != http.StatusOK {
-		t.Fatalf("PUT netmesh enable failed (%d): %s", enResp.StatusCode, string(enRaw))
-	}
-	if strings.Contains(string(enRaw), authKeySecret) {
-		t.Fatalf("CRITICAL: PUT /api/v1/ops/netmesh echoed auth_key plaintext!")
-	}
-	var st1 struct {
-		Enabled      bool     `json:"enabled"`
-		Status       string   `json:"status"`
-		State        string   `json:"state"`
-		MagicDNS     string   `json:"magic_dns"`
-		TailscaleIP  string   `json:"tailscale_ip"`
-		TailnetIPs   []string `json:"tailnet_ips"`
-		HasAuthKey   bool     `json:"has_auth_key"`
-		ZeroOverhead bool     `json:"zero_overhead"`
-	}
-	_ = json.Unmarshal(enRaw, &st1)
-	if !st1.Enabled || st1.Status != "connected" || st1.State != "connected" || !st1.HasAuthKey || st1.MagicDNS == "" || st1.ZeroOverhead {
-		t.Fatalf("unexpected enabled netmesh status: %+v", st1)
-	}
-
-	// Disable NetMesh and verify resources + in-memory auth_key released.
-	disResp := env.doJSON(t, http.MethodPut, "/api/v1/ops/netmesh", env.ownerCookie, map[string]any{
-		"enabled": false,
-	})
-	disRaw, _ := io.ReadAll(disResp.Body)
-	_ = disResp.Body.Close()
-	if disResp.StatusCode != http.StatusOK {
-		t.Fatalf("PUT netmesh disable failed (%d): %s", disResp.StatusCode, string(disRaw))
-	}
-	var st2 struct {
-		Enabled      bool   `json:"enabled"`
-		Status       string `json:"status"`
-		HasAuthKey   bool   `json:"has_auth_key"`
-		ZeroOverhead bool   `json:"zero_overhead"`
-	}
-	_ = json.Unmarshal(disRaw, &st2)
-	if st2.Enabled || st2.Status != "disabled" || st2.HasAuthKey || !st2.ZeroOverhead {
-		t.Fatalf("expected netmesh fully disabled after toggle off, got %+v", st2)
 	}
 }

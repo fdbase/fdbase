@@ -19,6 +19,19 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/platform/db"
 )
 
+// Canonical step roles emitted by the room orchestrator and consumed by TurnExecutor implementations.
+const (
+	StepRoleResponder          = "responder"
+	StepRoleRoundRobin         = "round_robin"
+	StepRoleModeratorDispatch  = "moderator_dispatch"
+	StepRoleAssigned           = "assigned"
+	StepRolePanelist           = "panelist"
+	StepRoleModeratorSynthesis = "moderator_synthesis"
+	StepRolePro                = "pro"
+	StepRoleCon                = "con"
+	StepRoleJudge              = "judge"
+)
+
 var reMentionToken = regexp.MustCompile(`@([a-zA-Z0-9][a-zA-Z0-9_-]{0,63})`)
 
 // RoomMessage represents a normalized message exchanged through ConversationBridge.
@@ -1018,9 +1031,6 @@ func (b *PGConversationBridge) SetMessageObserver(fn MessageObserver) {
 
 // AppendMessage atomically allocates seq via FOR UPDATE on conversations and appends to conversation_messages.
 func (b *PGConversationBridge) AppendMessage(ctx context.Context, in AppendRoomMessageInput) (RoomMessage, error) {
-	if b == nil || b.pool == nil {
-		return RoomMessage{}, fmt.Errorf("%w: database pool is nil", ErrInvalidInput)
-	}
 	convID := strings.TrimSpace(in.ConversationID)
 	if _, err := uuid.Parse(convID); err != nil {
 		return RoomMessage{}, fmt.Errorf("%w: invalid conversation_id", ErrInvalidInput)
@@ -1159,9 +1169,6 @@ func (b *PGConversationBridge) AppendMessage(ctx context.Context, in AppendRoomM
 
 // ListMessages fetches ordered messages from conversation_messages after afterSeq.
 func (b *PGConversationBridge) ListMessages(ctx context.Context, convID string, afterSeq int64, limit int) ([]RoomMessage, error) {
-	if b == nil || b.pool == nil {
-		return nil, fmt.Errorf("%w: database pool is nil", ErrInvalidInput)
-	}
 	convID = strings.TrimSpace(convID)
 	if _, err := uuid.Parse(convID); err != nil {
 		return nil, fmt.Errorf("%w: invalid conversation_id", ErrInvalidInput)
@@ -1214,9 +1221,6 @@ func (b *PGConversationBridge) ListMessages(ctx context.Context, convID string, 
 
 // UpdateLastSeq ensures conversations.last_seq is at least lastSeq.
 func (b *PGConversationBridge) UpdateLastSeq(ctx context.Context, convID string, lastSeq int64) error {
-	if b == nil || b.pool == nil {
-		return nil
-	}
 	if _, err := uuid.Parse(strings.TrimSpace(convID)); err != nil {
 		return fmt.Errorf("%w: invalid conversation_id", ErrInvalidInput)
 	}

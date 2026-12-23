@@ -808,9 +808,6 @@ func (s *Service) RedeemPairCode(ctx context.Context, rawCode, ip, userAgent str
 
 // PasswordLoginEnabled reports whether password login is enabled for the default organization.
 func (s *Service) PasswordLoginEnabled(ctx context.Context) bool {
-	if s == nil || s.pool == nil {
-		return true
-	}
 	var raw json.RawMessage
 	err := s.pool.QueryRow(ctx, `
 		SELECT settings

@@ -61,9 +61,6 @@ func (s *Service) Pool() *pgxpool.Pool {
 // Create validates and persists a new pending HITL approval request (default 7-day TTL),
 // records an atomic audit_logs entry in the same transaction, and emits approval.created.
 func (s *Service) Create(ctx context.Context, in CreateInput) (ApprovalRequest, error) {
-	if s == nil || s.pool == nil {
-		return ApprovalRequest{}, fmt.Errorf("%w: database pool is not configured", ErrInvalidInput)
-	}
 	kind := strings.TrimSpace(in.Kind)
 	if !IsValidKind(kind) {
 		return ApprovalRequest{}, fmt.Errorf("%w: unsupported approval kind %q", ErrInvalidInput, in.Kind)
@@ -208,9 +205,6 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (ApprovalRequest, 
 // conditional UPDATE lock (`WHERE id = $1 AND status = 'pending'`). Under concurrent
 // multi-channel decisions, exactly one caller succeeds and all others receive ErrAlreadyDecided.
 func (s *Service) Decide(ctx context.Context, id, actor, decision, note string) (ApprovalRequest, error) {
-	if s == nil || s.pool == nil {
-		return ApprovalRequest{}, fmt.Errorf("%w: database pool is not configured", ErrInvalidInput)
-	}
 	id = strings.TrimSpace(id)
 	if _, err := uuid.Parse(id); err != nil {
 		return ApprovalRequest{}, fmt.Errorf("%w: invalid approval id %q", ErrInvalidInput, id)
@@ -318,9 +312,6 @@ func (s *Service) Decide(ctx context.Context, id, actor, decision, note string) 
 
 // Cancel transitions a pending approval request to cancelled atomically.
 func (s *Service) Cancel(ctx context.Context, id, actor string) (ApprovalRequest, error) {
-	if s == nil || s.pool == nil {
-		return ApprovalRequest{}, fmt.Errorf("%w: database pool is not configured", ErrInvalidInput)
-	}
 	id = strings.TrimSpace(id)
 	if _, err := uuid.Parse(id); err != nil {
 		return ApprovalRequest{}, fmt.Errorf("%w: invalid approval id %q", ErrInvalidInput, id)
@@ -410,9 +401,6 @@ func (s *Service) Cancel(ctx context.Context, id, actor string) (ApprovalRequest
 // ExpirePending marks all overdue pending approval requests as expired in a single transaction,
 // records audit entries, and emits approval.decided notifications for any waiting callers.
 func (s *Service) ExpirePending(ctx context.Context) (int64, error) {
-	if s == nil || s.pool == nil {
-		return 0, fmt.Errorf("%w: database pool is not configured", ErrInvalidInput)
-	}
 
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -490,9 +478,6 @@ func (s *Service) ExpirePending(ctx context.Context) (int64, error) {
 
 // Get retrieves a single approval request by ID.
 func (s *Service) Get(ctx context.Context, id string) (ApprovalRequest, error) {
-	if s == nil || s.pool == nil {
-		return ApprovalRequest{}, fmt.Errorf("%w: database pool is not configured", ErrInvalidInput)
-	}
 	id = strings.TrimSpace(id)
 	if _, err := uuid.Parse(id); err != nil {
 		return ApprovalRequest{}, fmt.Errorf("%w: invalid approval id %q", ErrInvalidInput, id)
@@ -540,9 +525,6 @@ func (s *Service) List(ctx context.Context, filter ListFilter) ([]ApprovalReques
 // ListWithMeta queries approval requests with enriched requester/decider names, unified risk level,
 // SLA countdown metadata, total count, and status breakdown counts.
 func (s *Service) ListWithMeta(ctx context.Context, filter ListFilter) ([]ApprovalRequest, int64, ApprovalCounts, error) {
-	if s == nil || s.pool == nil {
-		return nil, 0, ApprovalCounts{}, fmt.Errorf("%w: database pool is not configured", ErrInvalidInput)
-	}
 
 	baseConds := make([]string, 0, 6)
 	baseArgs := make([]any, 0, 7)
@@ -753,9 +735,6 @@ func (s *Service) ListWithMeta(ctx context.Context, filter ListFilter) ([]Approv
 
 // GetTimeline returns the chronological audit trail for a single approval request.
 func (s *Service) GetTimeline(ctx context.Context, orgID, approvalID string) ([]ApprovalTimelineEvent, error) {
-	if s == nil || s.pool == nil {
-		return nil, fmt.Errorf("%w: database pool is not configured", ErrInvalidInput)
-	}
 	if _, err := uuid.Parse(strings.TrimSpace(approvalID)); err != nil {
 		return nil, fmt.Errorf("%w: invalid approval id %q", ErrInvalidInput, approvalID)
 	}
@@ -860,18 +839,12 @@ func statusSortWeight(status string) int {
 // RecordAudit writes an immutable audit log entry (with optional Impact ROI metrics)
 // into the monthly partitioned `audit_logs` table.
 func (s *Service) RecordAudit(ctx context.Context, entry AuditEntry) error {
-	if s == nil || s.pool == nil {
-		return fmt.Errorf("%w: database pool is not configured", ErrInvalidInput)
-	}
 	return insertAuditLog(ctx, s.pool, entry)
 }
 
 // ImpactSummary aggregates the boss business-outcome ROI ledger (Business Impact)
 // over the past `days` days (defaults to 7 when days <= 0).
 func (s *Service) ImpactSummary(ctx context.Context, orgID string, days int) (ImpactSummary, error) {
-	if s == nil || s.pool == nil {
-		return ImpactSummary{}, fmt.Errorf("%w: database pool is not configured", ErrInvalidInput)
-	}
 	orgID = strings.TrimSpace(orgID)
 	if _, err := uuid.Parse(orgID); err != nil {
 		return ImpactSummary{}, fmt.Errorf("%w: invalid org_id %q", ErrInvalidInput, orgID)

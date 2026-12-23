@@ -54,7 +54,7 @@ const (
 	// Compute node kinds, runtime drivers, and statuses.
 	NodeKindEmbedded      = "embedded"
 	NodeKindServer        = "server"
-	NodeKindElectronLocal = "electron_local"
+	NodeKindDesktopLocal = "desktop_local"
 	NodeKindRemoteGPU     = "remote_gpu"
 	NodeKindK8s           = "k8s"
 
@@ -345,7 +345,7 @@ func IsValidDevWorkStatus(status string) bool {
 // IsValidNodeKind checks whether kind is a supported compute_nodes.kind value.
 func IsValidNodeKind(kind string) bool {
 	switch kind {
-	case NodeKindEmbedded, NodeKindServer, NodeKindElectronLocal, NodeKindRemoteGPU, NodeKindK8s:
+	case NodeKindEmbedded, NodeKindServer, NodeKindDesktopLocal, NodeKindRemoteGPU, NodeKindK8s:
 		return true
 	default:
 		return false

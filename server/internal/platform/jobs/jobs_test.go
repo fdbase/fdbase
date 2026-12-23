@@ -40,14 +40,8 @@ func TestCalculateBackoffAndValidation(t *testing.T) {
 		}
 	}
 
-	if _, err := Enqueue(context.Background(), nil, JobInput{Queue: QueueHITLResume, Kind: "test"}); !errors.Is(err, ErrNilPool) {
-		t.Fatalf("expected ErrNilPool, got %v", err)
-	}
 	if _, err := EnqueueTx(context.Background(), nil, JobInput{Queue: QueueHITLResume, Kind: "test"}); !errors.Is(err, ErrNilTx) {
 		t.Fatalf("expected ErrNilTx, got %v", err)
-	}
-	if err := EnsureSchema(context.Background(), nil); !errors.Is(err, ErrNilPool) {
-		t.Fatalf("expected ErrNilPool from EnsureSchema, got %v", err)
 	}
 	if _, err := validateChannel("bad;DROP TABLE fdbase_jobs"); !errors.Is(err, ErrInvalidChannel) {
 		t.Fatalf("expected ErrInvalidChannel, got %v", err)
@@ -70,7 +64,10 @@ func TestCalculateBackoffAndValidation(t *testing.T) {
 // via DROP DATABASE ... WITH (FORCE) so tests leave zero database leaks.
 func openTempJobsDB(t *testing.T) (*pgxpool.Pool, *pgxpool.Pool) {
 	t.Helper()
-	baseDSN := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	baseDSN := strings.TrimSpace(os.Getenv("FDBASE_DATABASE_URL"))
+	if baseDSN == "" {
+		baseDSN = strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	}
 	if baseDSN == "" {
 		t.Skip("DATABASE_URL not set; skipping PG17 jobs integration test")
 	}

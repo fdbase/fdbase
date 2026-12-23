@@ -53,12 +53,12 @@ type keyEntry struct {
 // VaultConfig configures the master key manager and zero-downtime key rotation.
 type VaultConfig struct {
 	// MasterKey is optional raw/hex/base64-encoded 32-byte primary key.
-	// If empty, Vault reads FDBASE_MASTER_KEY (fallback STELLQORE_MASTER_KEY),
+	// If empty, Vault reads FDBASE_MASTER_KEY,
 	// or loads/auto-generates <DataDir>/.master.key with 0600 permissions.
 	MasterKey string
 
 	// MasterKeyPrev is an optional previous 32-byte key for zero-downtime rotation.
-	// If empty, Vault reads FDBASE_MASTER_KEY_PREV (fallback STELLQORE_MASTER_KEY_PREV).
+	// If empty, Vault reads FDBASE_MASTER_KEY_PREV.
 	MasterKeyPrev string
 
 	// DataDir holds .master.key when MasterKey is not supplied via config or env.
@@ -82,10 +82,10 @@ func NewVault(cfg VaultConfig) (*Vault, error) {
 
 	if !cfg.DisableEnv {
 		if primaryStr == "" {
-			primaryStr = firstNonEmpty(os.Getenv("FDBASE_MASTER_KEY"), os.Getenv("STELLQORE_MASTER_KEY"))
+			primaryStr = strings.TrimSpace(os.Getenv("FDBASE_MASTER_KEY"))
 		}
 		if prevStr == "" {
-			prevStr = firstNonEmpty(os.Getenv("FDBASE_MASTER_KEY_PREV"), os.Getenv("STELLQORE_MASTER_KEY_PREV"))
+			prevStr = strings.TrimSpace(os.Getenv("FDBASE_MASTER_KEY_PREV"))
 		}
 	}
 
@@ -398,13 +398,4 @@ func loadOrCreateKeyFile(path string) ([]byte, error) {
 	// Explicitly enforce 0600 in case umask interfered.
 	_ = os.Chmod(path, 0o600)
 	return raw, nil
-}
-
-func firstNonEmpty(vals ...string) string {
-	for _, v := range vals {
-		if trimmed := strings.TrimSpace(v); trimmed != "" {
-			return trimmed
-		}
-	}
-	return ""
 }

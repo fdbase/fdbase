@@ -177,9 +177,6 @@ func (s *Service) TranscribeAndIngest(ctx context.Context, in TranscribeInput) (
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	if in.EnableCrossMeetingVoiceprint {
 		return nil, ErrVoiceprintForbidden
 	}
@@ -360,9 +357,6 @@ func (s *Service) ListMeetingsFiltered(ctx context.Context, spaceID string, filt
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	if _, err := uuid.Parse(strings.TrimSpace(spaceID)); err != nil {
 		return nil, fmt.Errorf("%w: invalid space_id %q", ErrInvalidInput, spaceID)
 	}
@@ -442,9 +436,6 @@ func (s *Service) GetMeeting(ctx context.Context, id string) (*Meeting, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	if _, err := uuid.Parse(strings.TrimSpace(id)); err != nil {
 		return nil, fmt.Errorf("%w: invalid meeting id %q", ErrInvalidInput, id)
 	}
@@ -476,9 +467,6 @@ func (s *Service) GetMeeting(ctx context.Context, id string) (*Meeting, error) {
 func (s *Service) UpdateUserNotes(ctx context.Context, id, userNotesMD string) (*Meeting, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
-	}
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
 	}
 	if _, err := uuid.Parse(strings.TrimSpace(id)); err != nil {
 		return nil, fmt.Errorf("%w: invalid meeting id %q", ErrInvalidInput, id)
@@ -525,9 +513,6 @@ func (s *Service) EnhanceMeeting(ctx context.Context, id, templateID string) (*M
 func (s *Service) EnhanceMeetingWithOptions(ctx context.Context, id string, opts EnhanceOptions) (*Meeting, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
-	}
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
 	}
 
 	m, err := s.GetMeeting(ctx, id)
@@ -695,9 +680,6 @@ func (s *Service) UpdateActionItem(ctx context.Context, meetingID, actionItemID 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	actionItemID = strings.TrimSpace(actionItemID)
 	if actionItemID == "" {
 		return nil, fmt.Errorf("%w: action_item_id is required", ErrInvalidInput)
@@ -782,9 +764,6 @@ func (s *Service) UpdateActionItem(ctx context.Context, meetingID, actionItemID 
 func (s *Service) RunRecipe(ctx context.Context, recipeID string, meetingIDs []string) (*RecipeRunResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
-	}
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
 	}
 	if len(meetingIDs) == 0 {
 		return nil, fmt.Errorf("%w: at least one meeting_id is required", ErrInvalidInput)
@@ -952,9 +931,6 @@ func (s *Service) PurgeExpiredRaw(ctx context.Context, now time.Time) (*PurgeRes
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	if now.IsZero() {
 		now = time.Now().UTC()
 	} else {
@@ -1062,9 +1038,6 @@ func (s *Service) CreateRule(ctx context.Context, in CreateRuleInput) (*MeetingR
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	spaceID := strings.TrimSpace(in.SpaceID)
 	if _, err := uuid.Parse(spaceID); err != nil {
 		return nil, fmt.Errorf("%w: invalid space_id %q", ErrInvalidInput, in.SpaceID)
@@ -1129,9 +1102,6 @@ func (s *Service) ListRules(ctx context.Context, spaceID, kind string) ([]Meetin
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	if _, err := uuid.Parse(strings.TrimSpace(spaceID)); err != nil {
 		return nil, fmt.Errorf("%w: invalid space_id %q", ErrInvalidInput, spaceID)
 	}
@@ -1189,9 +1159,6 @@ func (s *Service) ListRules(ctx context.Context, spaceID, kind string) ([]Meetin
 
 // HandleDomainEvent reacts to subscribed microkernel CloudEvents (e.g. `space.deleted`).
 func (s *Service) HandleDomainEvent(ctx context.Context, evt *extsdk.DomainEvent) error {
-	if evt == nil || s.pool == nil {
-		return nil
-	}
 	if evt.Type == extsdk.EventSpaceDeleted && evt.SpaceID != "" {
 		if _, err := uuid.Parse(evt.SpaceID); err == nil {
 			_, _ = s.pool.Exec(ctx, `

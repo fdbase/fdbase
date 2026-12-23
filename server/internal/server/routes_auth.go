@@ -84,18 +84,25 @@ type SetupBootstrapOutput struct {
 
 type LoginInput struct {
 	Body struct {
-		Username string `json:"username" minLength:"1"`
-		Password string `json:"password" minLength:"1"`
+		Username          string `json:"username" minLength:"1"`
+		Password          string `json:"password" minLength:"1"`
+		ClientType        string `json:"client_type,omitempty" doc:"Optional client type (e.g. 'desktop') to also mint a scoped fdb_dt_ Desktop Bearer Token"`
+		IssueDesktopToken bool   `json:"issue_desktop_token,omitempty"`
+		DeviceName        string `json:"device_name,omitempty"`
 	}
 }
 
 type LoginOutput struct {
 	SetCookie string `header:"Set-Cookie"`
 	Body      struct {
-		SessionID string            `json:"session_id"`
-		ExpiresAt time.Time         `json:"expires_at"`
-		User      auth.User         `json:"user"`
-		Org       auth.Organization `json:"org"`
+		SessionID             string            `json:"session_id"`
+		ExpiresAt             time.Time         `json:"expires_at"`
+		User                  auth.User         `json:"user"`
+		Org                   auth.Organization `json:"org"`
+		DesktopToken          string            `json:"desktop_token,omitempty"`
+		DesktopTokenID        string            `json:"desktop_token_id,omitempty"`
+		DesktopTokenExpiresAt *time.Time        `json:"desktop_token_expires_at,omitempty"`
+		DesktopTokenScopes    []string          `json:"desktop_token_scopes,omitempty"`
 	}
 }
 
@@ -486,8 +493,8 @@ func registerAuthAndSetupRoutes(api huma.API, deps Dependencies) {
 			return nil, mapErr(err)
 		}
 
-		if deps.VFS != nil && res.PersonalSpaceSlug != "" {
-			_, _ = deps.VFS.EnsureSpaceRoot(res.PersonalSpaceSlug, res.User.DisplayName+" Space", "Personal workspace")
+		if deps.KBVFS != nil && res.PersonalSpaceSlug != "" {
+			_, _ = deps.KBVFS.EnsureSpaceRoot(res.PersonalSpaceSlug, res.User.DisplayName+" Space", "Personal workspace")
 		}
 
 		// Reconcile the empty seeded "personal" placeholder space after bootstrap creates the
@@ -579,6 +586,16 @@ func registerAuthAndSetupRoutes(api huma.API, deps Dependencies) {
 		out.Body.ExpiresAt = res.ExpiresAt
 		out.Body.User = res.User
 		out.Body.Org = res.Org
+		if in.Body.IssueDesktopToken || strings.EqualFold(strings.TrimSpace(in.Body.ClientType), "desktop") {
+			dt, dtErr := deps.Auth.CreateDesktopToken(ctx, res.User, in.Body.DeviceName, nil, nil)
+			if dtErr != nil {
+				return nil, mapErr(dtErr)
+			}
+			out.Body.DesktopToken = dt.RawToken
+			out.Body.DesktopTokenID = dt.Token.ID
+			out.Body.DesktopTokenExpiresAt = dt.Token.ExpiresAt
+			out.Body.DesktopTokenScopes = dt.Token.Scopes
+		}
 		return out, nil
 	})
 
@@ -2128,7 +2145,7 @@ var placeholderPersonalSpaceOptionalGuards = []optionalSpaceGuard{
 // once bootstrap creates the owner's personal-<username> space. Optional module tables are
 // probed via to_regclass so microkernel-only deployments/tests never hit SQLSTATE 42P01.
 func reconcilePlaceholderPersonalSpace(ctx context.Context, pool *pgxpool.Pool, orgID string) {
-	if pool == nil || strings.TrimSpace(orgID) == "" {
+	if strings.TrimSpace(orgID) == "" {
 		return
 	}
 

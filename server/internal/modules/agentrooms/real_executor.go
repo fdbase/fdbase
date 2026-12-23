@@ -126,7 +126,7 @@ func (e *RealTurnExecutor) ExecuteTurn(ctx context.Context, req AgentTurnRequest
 	if len(resp.Mentions) == 0 && resp.ContentMD != "" {
 		resp.Mentions = extractRoomMentions(resp.ContentMD)
 	}
-	if req.StepRole == "moderator_plan" && len(resp.AssignedAgents) == 0 && len(resp.Mentions) > 0 {
+	if req.StepRole == StepRoleModeratorDispatch && len(resp.AssignedAgents) == 0 && len(resp.Mentions) > 0 {
 		resp.AssignedAgents = append([]string(nil), resp.Mentions...)
 	}
 	billing := strings.ToLower(strings.TrimSpace(req.Agent.BillingMode))
@@ -159,19 +159,19 @@ func BuildAgentSystemPrompt(req AgentTurnRequest) string {
 	var sb strings.Builder
 	name := defaultStr(req.Agent.Name, req.Agent.Slug)
 	fmt.Fprintf(&sb, "You are %s (@%s) participating in a multi-agent room (mode=%s, round=%d, role=%s).",
-		name, req.Agent.Slug, defaultStr(req.Mode, ModeMention), req.Round, defaultStr(req.StepRole, "member"))
+		name, req.Agent.Slug, defaultStr(req.Mode, ModeMention), req.Round, defaultStr(req.StepRole, StepRoleResponder))
 	if persona := strings.TrimSpace(req.Agent.PersonaMD); persona != "" {
 		sb.WriteString("\n\nPersona & Instructions:\n")
 		sb.WriteString(persona)
 	}
 	switch req.StepRole {
-	case "moderator_plan":
+	case StepRoleModeratorDispatch:
 		sb.WriteString("\n\nAs moderator, decide which agents should speak next by mentioning their @slug handles.")
-	case "moderator_synthesis", "judge":
+	case StepRoleModeratorSynthesis, StepRoleJudge:
 		sb.WriteString("\n\nSynthesize the prior agents' viewpoints into a clear, actionable conclusion.")
-	case "debate_pro":
+	case StepRolePro:
 		sb.WriteString("\n\nArgue constructively in favor of the proposition with concrete evidence.")
-	case "debate_con":
+	case StepRoleCon:
 		sb.WriteString("\n\nChallenge the proposition critically, identifying risks and counter-arguments.")
 	}
 	return strings.TrimSpace(sb.String())

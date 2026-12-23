@@ -31,7 +31,7 @@ type EnrollComputeNodeInput struct {
 	OwnerUserID   string         `json:"owner_user_id,omitempty"` // Optional override (admin/owner only)
 	Slug          string         `json:"slug"`
 	Name          string         `json:"name,omitempty"`
-	Kind          string         `json:"kind,omitempty"`           // Defaults to electron_local
+	Kind          string         `json:"kind,omitempty"`           // Defaults to desktop_local
 	RuntimeDriver string         `json:"runtime_driver,omitempty"` // Defaults to process
 	Transport     string         `json:"transport,omitempty"`      // Defaults to reverse_ws
 	MaxSlots      int            `json:"max_slots,omitempty"`
@@ -91,9 +91,6 @@ func generateNodeToken() (rawToken string, hash []byte, err error) {
 // Regular members may enroll personal nodes bound to their own user ID; only Admin/Owner may
 // enroll organization-wide shared nodes (owner_user_id IS NULL) or re-enroll another user's node.
 func (s *Service) EnrollComputeNode(ctx context.Context, in EnrollComputeNodeInput) (*EnrollComputeNodeResult, error) {
-	if s == nil || s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 
 	orgID := strings.TrimSpace(in.OrgID)
 	if _, err := uuid.Parse(orgID); err != nil {
@@ -175,7 +172,7 @@ func (s *Service) EnrollComputeNode(ctx context.Context, in EnrollComputeNodeInp
 
 	kind := strings.TrimSpace(in.Kind)
 	if kind == "" {
-		kind = NodeKindElectronLocal
+		kind = NodeKindDesktopLocal
 	}
 	if !IsValidNodeKind(kind) {
 		return nil, fmt.Errorf("%w: unsupported compute node kind %q", ErrInvalidInput, kind)
@@ -272,9 +269,6 @@ func (s *Service) EnrollComputeNode(ctx context.Context, in EnrollComputeNodeInp
 // using SHA-256 lookup + constant-time hash comparison. When slug is non-empty, it also enforces
 // exact slug binding so one node's token cannot impersonate another slug.
 func (s *Service) VerifyNodeToken(ctx context.Context, slug, rawToken string) (*ComputeNode, error) {
-	if s == nil || s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	rawToken = strings.TrimSpace(rawToken)
 	if !strings.HasPrefix(rawToken, NodeTokenPrefix) || len(rawToken) <= len(NodeTokenPrefix)+16 {
 		return nil, ErrInvalidNodeToken
@@ -351,9 +345,6 @@ func (s *Service) VerifyNodeToken(ctx context.Context, slug, rawToken string) (*
 
 // GetNodeBySlug fetches a single compute node by slug (optionally scoped to orgID).
 func (s *Service) GetNodeBySlug(ctx context.Context, orgID, slug string) (*ComputeNode, error) {
-	if s == nil || s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	slug = strings.ToLower(strings.TrimSpace(slug))
 	if slug == "" {
 		return nil, fmt.Errorf("%w: slug is required", ErrInvalidInput)
@@ -386,9 +377,6 @@ func (s *Service) GetNodeBySlug(ctx context.Context, orgID, slug string) (*Compu
 // UpdateNodeCapabilities updates a connected compute node's reported installed_agents,
 // local_models, transport, slots, and heartbeat lease in PostgreSQL.
 func (s *Service) UpdateNodeCapabilities(ctx context.Context, slug string, in UpdateNodeCapabilitiesInput) (*ComputeNode, error) {
-	if s == nil || s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	slug = strings.ToLower(strings.TrimSpace(slug))
 	if slug == "" {
 		return nil, fmt.Errorf("%w: slug is required", ErrInvalidInput)
@@ -496,9 +484,6 @@ func (s *Service) UpdateNodeCapabilities(ctx context.Context, slug string, in Up
 // RevokeNodesByOwner wipes node_token_hash and marks all personal compute nodes owned by
 // userID as offline, returning the revoked node slugs so callers can disconnect active WS sessions.
 func (s *Service) RevokeNodesByOwner(ctx context.Context, orgID, userID string) ([]string, error) {
-	if s == nil || s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	userID = strings.TrimSpace(userID)
 	if _, err := uuid.Parse(userID); err != nil {
 		return nil, fmt.Errorf("%w: invalid owner_user_id", ErrInvalidInput)
@@ -554,9 +539,6 @@ func (s *Service) RevokeNodesByOwner(ctx context.Context, orgID, userID string) 
 // DeleteNode revokes and removes a compute node by slug.
 // Personal nodes may be deleted by their owner or an org admin/owner; org-wide nodes require admin/owner.
 func (s *Service) DeleteNode(ctx context.Context, orgID, actorUserID, actorRole, slug string) error {
-	if s == nil || s.pool == nil {
-		return ErrDatabaseRequired
-	}
 	orgID = strings.TrimSpace(orgID)
 	if _, err := uuid.Parse(orgID); err != nil {
 		return fmt.Errorf("%w: valid org_id is required", ErrInvalidInput)

@@ -48,7 +48,7 @@ func SafeDialContext(policy Policy) func(ctx context.Context, network, address s
 
 		// Fast-fail localhost names when loopback is disallowed.
 		lowerHost := normalizeHost(host)
-		if isLoopbackHostname(lowerHost) && !policy.AllowPrivateLocal {
+		if isLoopbackHostname(lowerHost) && !policy.AllowPrivateLocal && !policy.AllowLoopback {
 			return nil, fmt.Errorf("%w: loopback host %q is blocked", ErrSSRFBlocked, host)
 		}
 
@@ -111,6 +111,9 @@ func NewSafeTransport(policy Policy) *http.Transport {
 			ExpectContinueTimeout: 1 * time.Second,
 			ForceAttemptHTTP2:     true,
 		}
+	}
+	if policy.DisableProxy {
+		tr.Proxy = nil
 	}
 	tr.DialContext = SafeDialContext(policy)
 	tr.DialTLSContext = nil

@@ -57,6 +57,7 @@ var (
 	prefixIPv4ThisNetwork = netip.MustParsePrefix("0.0.0.0/8")
 	prefixIPv6Unspecified = netip.MustParsePrefix("::/128")
 	prefixIPv4Broadcast   = netip.MustParsePrefix("255.255.255.255/32")
+	prefixIPv4Reserved    = netip.MustParsePrefix("240.0.0.0/4")
 	prefixTailnetCGNAT    = netip.MustParsePrefix("100.64.0.0/10")
 
 	prefixRFC1918_10  = netip.MustParsePrefix("10.0.0.0/8")
@@ -80,11 +81,19 @@ type Policy struct {
 	// Unconditionally blocked metadata ranges and BlockedPorts remain enforced.
 	AllowPrivateLocal bool
 
+	// AllowLoopback permits loopback (127.0.0.0/8, ::1, localhost) destinations independently
+	// of RFC1918/ULA private LAN access (useful for local loopback test servers without
+	// opening private LAN ranges).
+	AllowLoopback bool
+
 	// AllowPrivateLAN permits RFC1918/ULA private LAN (10/8, 172.16/12, 192.168/16, fc00::/7)
 	// and Tailnet/CGNAT (100.64.0.0/10) destinations even when AllowPrivateLocal is false
 	// (controlled by FDBASE_GATEWAY_ALLOW_PRIVATE_LAN). Loopback remains blocked unless
-	// AllowPrivateLocal is true.
+	// AllowPrivateLocal or AllowLoopback is true.
 	AllowPrivateLAN bool
+
+	// DisableProxy clears http.Transport.Proxy (preventing HTTP_PROXY SSRF bypasses on webhooks).
+	DisableProxy bool
 
 	// BlockedPorts lists TCP destination ports denied on loopback and private/Tailnet targets
 	// (such as fdbased's own listening port) to prevent self-loop DoS.
@@ -149,6 +158,7 @@ func IsBlockedMetadataHost(host string) bool {
 	switch h {
 	case "metadata.google.internal",
 		"metadata.goog",
+		"metadata.azure.internal",
 		"metadata",
 		"instance-data",
 		"169.254.169.254",
@@ -161,6 +171,64 @@ func IsBlockedMetadataHost(host string) bool {
 		return true
 	}
 	return false
+}
+
+// IsLoopbackHost reports whether host is a standard loopback hostname alias.
+func IsLoopbackHost(host string) bool {
+	return isLoopbackHostname(normalizeHost(host))
+}
+
+// ParseIPOrObfuscated parses standard IP literals as well as integer/octal/hex/shortened IPv4 forms
+// (e.g. 2130706433, 0x7f000001, 0177.0.0.1, 127.1) to block SSRF parser differentials.
+func ParseIPOrObfuscated(host string) (netip.Addr, bool) {
+	h := normalizeHost(host)
+	if h == "" {
+		return netip.Addr{}, false
+	}
+	if addr, err := netip.ParseAddr(h); err == nil {
+		return addr.WithZone("").Unmap(), true
+	}
+	parts := strings.Split(h, ".")
+	if len(parts) == 0 || len(parts) > 4 {
+		return netip.Addr{}, false
+	}
+	vals := make([]uint64, len(parts))
+	for i, part := range parts {
+		if part == "" {
+			return netip.Addr{}, false
+		}
+		v, err := strconv.ParseUint(part, 0, 32)
+		if err != nil {
+			return netip.Addr{}, false
+		}
+		vals[i] = v
+	}
+	var combined uint32
+	switch len(vals) {
+	case 1:
+		combined = uint32(vals[0])
+	case 2:
+		if vals[0] > 0xff || vals[1] > 0xffffff {
+			return netip.Addr{}, false
+		}
+		combined = uint32(vals[0]<<24 | vals[1])
+	case 3:
+		if vals[0] > 0xff || vals[1] > 0xff || vals[2] > 0xffff {
+			return netip.Addr{}, false
+		}
+		combined = uint32(vals[0]<<24 | vals[1]<<16 | vals[2])
+	case 4:
+		if vals[0] > 0xff || vals[1] > 0xff || vals[2] > 0xff || vals[3] > 0xff {
+			return netip.Addr{}, false
+		}
+		combined = uint32(vals[0]<<24 | vals[1]<<16 | vals[2]<<8 | vals[3])
+	}
+	return netip.AddrFrom4([4]byte{
+		byte(combined >> 24),
+		byte(combined >> 16),
+		byte(combined >> 8),
+		byte(combined),
+	}), true
 }
 
 // ValidateAddr checks whether addr is allowed by p without checking a destination port.
@@ -182,9 +250,9 @@ func (p Policy) ValidateIPPort(addr netip.Addr, port int) error {
 		return fmt.Errorf("%w: %s (%s)", ErrSSRFBlocked, reason, addr)
 	}
 
-	// 2. Loopback: allowed ONLY when AllowPrivateLocal is true (is_local=true).
+	// 2. Loopback: allowed ONLY when AllowPrivateLocal or AllowLoopback is true.
 	if addr.IsLoopback() {
-		if !p.AllowPrivateLocal {
+		if !p.AllowPrivateLocal && !p.AllowLoopback {
 			return fmt.Errorf("%w: loopback address %s is blocked", ErrSSRFBlocked, addr)
 		}
 		if p.isBlockedPort(port) {
@@ -239,7 +307,7 @@ func (p Policy) ValidateURL(rawURL string) (*url.URL, error) {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidURL, err)
 	}
 
-	if addr, parseErr := netip.ParseAddr(host); parseErr == nil {
+	if addr, ok := ParseIPOrObfuscated(host); ok {
 		if err := p.ValidateIPPort(addr, port); err != nil {
 			return nil, err
 		}
@@ -248,7 +316,7 @@ func (p Policy) ValidateURL(rawURL string) (*url.URL, error) {
 
 	lowerHost := normalizeHost(host)
 	if isLoopbackHostname(lowerHost) {
-		if !p.AllowPrivateLocal {
+		if !p.AllowPrivateLocal && !p.AllowLoopback {
 			return nil, fmt.Errorf("%w: loopback host %q is blocked", ErrSSRFBlocked, host)
 		}
 		if p.isBlockedPort(port) {
@@ -317,6 +385,8 @@ func permanentBlockReason(addr netip.Addr) string {
 		return "link-local address is permanently blocked"
 	case addr.IsMulticast() || prefixIPv4Broadcast.Contains(addr):
 		return "multicast/broadcast address is permanently blocked"
+	case prefixIPv4Reserved.Contains(addr):
+		return "reserved ipv4 range 240.0.0.0/4 is permanently blocked"
 	default:
 		return ""
 	}
@@ -338,7 +408,11 @@ func normalizeHost(host string) string {
 }
 
 func isLoopbackHostname(lowerHost string) bool {
-	return lowerHost == "localhost" || strings.HasSuffix(lowerHost, ".localhost")
+	switch lowerHost {
+	case "localhost", "ip6-localhost", "ip6-loopback":
+		return true
+	}
+	return strings.HasSuffix(lowerHost, ".localhost")
 }
 
 func effectiveURLPort(u *url.URL) (int, error) {

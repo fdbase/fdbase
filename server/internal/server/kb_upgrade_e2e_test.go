@@ -4,9 +4,13 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -16,11 +20,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/realchendahuang/fdbase/server/internal/config"
+	"github.com/realchendahuang/fdbase/server/internal/core/auth"
 	"github.com/realchendahuang/fdbase/server/internal/core/kb"
 	"github.com/realchendahuang/fdbase/server/internal/modules/collab"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/internal/server"
-	"github.com/realchendahuang/fdbase/server/internal/spaces"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 )
 
@@ -42,7 +46,7 @@ func buildKBTestDOCX(t *testing.T, heading, body string) []byte {
 	return buf.Bytes()
 }
 
-func doJSONReq(t *testing.T, h http.Handler, method, url string, body any) *httptest.ResponseRecorder {
+func doJSONReq(t *testing.T, h http.Handler, method, targetURL string, cookie *http.Cookie, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	var rBody *bytes.Reader
 	if body != nil {
@@ -54,28 +58,73 @@ func doJSONReq(t *testing.T, h http.Handler, method, url string, body any) *http
 	} else {
 		rBody = bytes.NewReader(nil)
 	}
-	req := httptest.NewRequest(method, url, rBody)
+	req := httptest.NewRequest(method, "http://example.com"+targetURL, rBody)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	if cookie != nil {
+		req.AddCookie(cookie)
+		req.Header.Set("Origin", "http://example.com")
 	}
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	return rec
 }
 
-func TestKBUpgradeHTTPContractsLocalMode(t *testing.T) {
-	dataDir := t.TempDir()
-	store, err := storage.NewLocalStore(dataDir)
-	if err != nil {
-		t.Fatalf("NewLocalStore: %v", err)
+func TestKBUpgradeHTTPContractsPG17(t *testing.T) {
+	baseDSN := strings.TrimSpace(os.Getenv("FDBASE_DATABASE_URL"))
+	if baseDSN == "" {
+		baseDSN = strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	}
+	if baseDSN == "" {
+		t.Skip("DATABASE_URL not set; skipping PG17 KB upgrade HTTP contract test")
 	}
 
-	vfsLegacy := spaces.NewVFS(dataDir)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	adminPool, err := pgxpool.New(ctx, baseDSN)
+	if err != nil {
+		t.Fatalf("connect base PG17: %v", err)
+	}
+	var rnd [4]byte
+	_, _ = rand.Read(rnd[:])
+	tempDB := "fdbase_kbhttp_" + hex.EncodeToString(rnd[:])
+	if _, err := adminPool.Exec(ctx, fmt.Sprintf(`CREATE DATABASE %s`, tempDB)); err != nil {
+		adminPool.Close()
+		t.Fatalf("create isolated test db %s: %v", tempDB, err)
+	}
+	t.Cleanup(func() {
+		defer adminPool.Close()
+		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cleanCancel()
+		_, _ = adminPool.Exec(cleanCtx, fmt.Sprintf(`DROP DATABASE IF EXISTS %s WITH (FORCE)`, tempDB))
+	})
+
+	u, err := url.Parse(baseDSN)
+	if err != nil {
+		t.Fatalf("parse DATABASE_URL: %v", err)
+	}
+	u.Path = "/" + tempDB
+	pool, err := pgxpool.New(ctx, u.String())
+	if err != nil {
+		t.Fatalf("connect isolated test db: %v", err)
+	}
+	t.Cleanup(pool.Close)
+
+	if err := storage.Migrate(ctx, pool); err != nil {
+		t.Fatalf("storage.Migrate: %v", err)
+	}
+
+	dataDir := t.TempDir()
+	store := storage.NewPostgresStore(pool)
 	bus := drivers.NewMemoryEventBus()
 	defer bus.Close()
+	authSvc := auth.NewService(pool, bus)
 
 	kbVFS, err := kb.NewVFSService(kb.VFSConfig{
 		DataDir:  dataDir,
+		Pool:     pool,
 		EventBus: bus,
 		DiskStatFn: func(p string) (kb.DiskWatermark, error) {
 			return kb.DiskWatermark{Path: p, TotalBytes: 100 << 30, AvailBytes: 80 << 30, UsedBytes: 20 << 30, UsedPercent: 20}, nil
@@ -88,6 +137,7 @@ func TestKBUpgradeHTTPContractsLocalMode(t *testing.T) {
 
 	kbRefinery, err := kb.NewRefineryService(kb.RefineryConfig{
 		DataDir:  dataDir,
+		Pool:     pool,
 		VFS:      kbVFS,
 		EventBus: bus,
 	})
@@ -97,16 +147,36 @@ func TestKBUpgradeHTTPContractsLocalMode(t *testing.T) {
 	defer kbRefinery.Close()
 
 	router, _ := server.NewRouter(server.Dependencies{
-		Config:     config.Config{DataDir: dataDir},
+		Config:     config.Config{DataDir: dataDir, PublicURL: "http://example.com"},
+		DBPool:     pool,
 		Store:      store,
-		VFS:        vfsLegacy,
+		Auth:       authSvc,
 		KBVFS:      kbVFS,
 		KBRefinery: kbRefinery,
 		EventBus:   bus,
 	})
 
+	bootRec := doJSONReq(t, router, http.MethodPost, "/api/v1/setup/bootstrap", nil, map[string]any{
+		"org_name": "KB Upgrade Org",
+		"mode":     "enterprise",
+		"username": "kbowner",
+		"password": "KBPassword123!",
+	})
+	if bootRec.Code != http.StatusCreated {
+		t.Fatalf("bootstrap: expected 201, got %d: %s", bootRec.Code, bootRec.Body.String())
+	}
+	var ownerCookie *http.Cookie
+	for _, c := range bootRec.Result().Cookies() {
+		if c.Name == auth.SessionCookieName {
+			ownerCookie = c
+		}
+	}
+	if ownerCookie == nil {
+		t.Fatalf("missing session cookie after bootstrap")
+	}
+
 	// Create space
-	spRec := doJSONReq(t, router, http.MethodPost, "/api/v1/spaces", map[string]any{
+	spRec := doJSONReq(t, router, http.MethodPost, "/api/v1/spaces", ownerCookie, map[string]any{
 		"slug": "kb-upgrade",
 		"name": "KB Upgrade Space",
 	})
@@ -115,7 +185,7 @@ func TestKBUpgradeHTTPContractsLocalMode(t *testing.T) {
 	}
 
 	// 1. Create real folder
-	fRec := doJSONReq(t, router, http.MethodPost, "/api/v1/spaces/kb-upgrade/folders", map[string]any{
+	fRec := doJSONReq(t, router, http.MethodPost, "/api/v1/spaces/kb-upgrade/folders", ownerCookie, map[string]any{
 		"path": "contracts/2026",
 	})
 	if fRec.Code != http.StatusCreated {
@@ -123,7 +193,7 @@ func TestKBUpgradeHTTPContractsLocalMode(t *testing.T) {
 	}
 
 	// 2. Write markdown & DOCX files
-	wRec := doJSONReq(t, router, http.MethodPut, "/api/v1/spaces/kb-upgrade/file", map[string]any{
+	wRec := doJSONReq(t, router, http.MethodPut, "/api/v1/spaces/kb-upgrade/file", ownerCookie, map[string]any{
 		"path":    "MEMORY.md",
 		"content": "# Space Memory\n\nKey operating principles.",
 	})
@@ -137,7 +207,7 @@ func TestKBUpgradeHTTPContractsLocalMode(t *testing.T) {
 	}
 
 	// 3. Reindex DOCX via POST /files/reindex
-	riRec := doJSONReq(t, router, http.MethodPost, "/api/v1/spaces/kb-upgrade/files/reindex", map[string]any{
+	riRec := doJSONReq(t, router, http.MethodPost, "/api/v1/spaces/kb-upgrade/files/reindex", ownerCookie, map[string]any{
 		"path":  "contracts/2026/msa.docx",
 		"tier":  "tier0_builtin",
 		"force": true,
@@ -157,7 +227,7 @@ func TestKBUpgradeHTTPContractsLocalMode(t *testing.T) {
 
 	// 4. Read refined markdown + IR + chunks via GET /files/refined
 	for _, format := range []string{"markdown", "ir", "chunks"} {
-		refRec := doJSONReq(t, router, http.MethodGet, "/api/v1/spaces/kb-upgrade/files/refined?path=contracts/2026/msa.docx&format="+format, nil)
+		refRec := doJSONReq(t, router, http.MethodGet, "/api/v1/spaces/kb-upgrade/files/refined?path=contracts/2026/msa.docx&format="+format, ownerCookie, nil)
 		if refRec.Code != http.StatusOK {
 			t.Fatalf("GET /files/refined?format=%s: expected 200, got %d: %s", format, refRec.Code, refRec.Body.String())
 		}
@@ -177,7 +247,7 @@ func TestKBUpgradeHTTPContractsLocalMode(t *testing.T) {
 	}
 
 	// 5. GET /refinery/status
-	stRec := doJSONReq(t, router, http.MethodGet, "/api/v1/spaces/kb-upgrade/refinery/status", nil)
+	stRec := doJSONReq(t, router, http.MethodGet, "/api/v1/spaces/kb-upgrade/refinery/status", ownerCookie, nil)
 	if stRec.Code != http.StatusOK {
 		t.Fatalf("GET /refinery/status: expected 200, got %d: %s", stRec.Code, stRec.Body.String())
 	}
@@ -187,7 +257,7 @@ func TestKBUpgradeHTTPContractsLocalMode(t *testing.T) {
 	}
 
 	// 6. GET /tree & POST /tree/batch
-	treeRec := doJSONReq(t, router, http.MethodGet, "/api/v1/spaces/kb-upgrade/tree?path=&include_counts=true", nil)
+	treeRec := doJSONReq(t, router, http.MethodGet, "/api/v1/spaces/kb-upgrade/tree?path=&include_counts=true", ownerCookie, nil)
 	if treeRec.Code != http.StatusOK {
 		t.Fatalf("GET /tree: expected 200, got %d: %s", treeRec.Code, treeRec.Body.String())
 	}
@@ -199,7 +269,7 @@ func TestKBUpgradeHTTPContractsLocalMode(t *testing.T) {
 		t.Fatalf("expected space_slug=kb-upgrade and pinned MEMORY.md, got %+v", treeOut)
 	}
 
-	batchRec := doJSONReq(t, router, http.MethodPost, "/api/v1/spaces/kb-upgrade/tree/batch", map[string]any{
+	batchRec := doJSONReq(t, router, http.MethodPost, "/api/v1/spaces/kb-upgrade/tree/batch", ownerCookie, map[string]any{
 		"paths": []string{"", "contracts/2026"},
 	})
 	if batchRec.Code != http.StatusOK {
@@ -214,7 +284,7 @@ func TestKBUpgradeHTTPContractsLocalMode(t *testing.T) {
 	}
 
 	// 7. POST /entries/move cycle rejection (400) + valid move (200)
-	cycRec := doJSONReq(t, router, http.MethodPost, "/api/v1/spaces/kb-upgrade/entries/move", map[string]any{
+	cycRec := doJSONReq(t, router, http.MethodPost, "/api/v1/spaces/kb-upgrade/entries/move", ownerCookie, map[string]any{
 		"from_path": "contracts",
 		"to_path":   "contracts/2026/loop",
 	})
@@ -222,7 +292,7 @@ func TestKBUpgradeHTTPContractsLocalMode(t *testing.T) {
 		t.Fatalf("expected 400 on cycle move, got %d: %s", cycRec.Code, cycRec.Body.String())
 	}
 
-	mvRec := doJSONReq(t, router, http.MethodPost, "/api/v1/spaces/kb-upgrade/entries/move", map[string]any{
+	mvRec := doJSONReq(t, router, http.MethodPost, "/api/v1/spaces/kb-upgrade/entries/move", ownerCookie, map[string]any{
 		"from_path": "contracts/2026",
 		"to_path":   "contracts/2027",
 	})
@@ -235,7 +305,7 @@ func TestKBUpgradeHTTPContractsLocalMode(t *testing.T) {
 	}
 
 	// 8. PATCH /entries/pin & POST /entries/batch
-	pinRec := doJSONReq(t, router, http.MethodPatch, "/api/v1/spaces/kb-upgrade/entries/pin", map[string]any{
+	pinRec := doJSONReq(t, router, http.MethodPatch, "/api/v1/spaces/kb-upgrade/entries/pin", ownerCookie, map[string]any{
 		"path":   "contracts/2027",
 		"kind":   "folder",
 		"pinned": true,
@@ -244,7 +314,7 @@ func TestKBUpgradeHTTPContractsLocalMode(t *testing.T) {
 		t.Fatalf("PATCH /entries/pin: expected 200, got %d: %s", pinRec.Code, pinRec.Body.String())
 	}
 
-	bOpRec := doJSONReq(t, router, http.MethodPost, "/api/v1/spaces/kb-upgrade/entries/batch", map[string]any{
+	bOpRec := doJSONReq(t, router, http.MethodPost, "/api/v1/spaces/kb-upgrade/entries/batch", ownerCookie, map[string]any{
 		"action": "trash",
 		"paths":  []string{"contracts/2027", "does-not-exist.md"},
 	})
@@ -268,7 +338,10 @@ func TestKBUpgradeHTTPContractsLocalMode(t *testing.T) {
 }
 
 func TestKBUpgradePG17EndToEnd(t *testing.T) {
-	dsn := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	dsn := strings.TrimSpace(os.Getenv("FDBASE_DATABASE_URL"))
+	if dsn == "" {
+		dsn = strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	}
 	if dsn == "" {
 		t.Skip("DATABASE_URL not set; skipping PG17 KB upgrade E2E test")
 	}
@@ -295,10 +368,22 @@ func TestKBUpgradePG17EndToEnd(t *testing.T) {
 
 	var orgID, userID string
 	if err := pool.QueryRow(ctx, `SELECT id::text FROM organizations ORDER BY created_at ASC LIMIT 1`).Scan(&orgID); err != nil {
-		t.Fatalf("lookup org: %v", err)
+		orgID = uuid.NewString()
+		if _, insErr := pool.Exec(ctx, `
+			INSERT INTO organizations (id, slug, name, mode, base_currency, default_locale, default_timezone)
+			VALUES ($1::uuid, $2, 'KB PG Test Org', 'enterprise', 'USD', 'en', 'UTC')
+		`, orgID, "kb-org-"+strings.ReplaceAll(uuid.NewString()[:8], "-", "")); insErr != nil {
+			t.Fatalf("seed org: %v", insErr)
+		}
 	}
 	if err := pool.QueryRow(ctx, `SELECT id::text FROM users ORDER BY created_at ASC LIMIT 1`).Scan(&userID); err != nil {
-		t.Fatalf("lookup user: %v", err)
+		userID = uuid.NewString()
+		if _, insErr := pool.Exec(ctx, `
+			INSERT INTO users (id, org_id, username, display_name, role, status)
+			VALUES ($1::uuid, $2::uuid, $3, 'KB PG User', 'owner', 'active')
+		`, userID, orgID, "kbuser-"+strings.ReplaceAll(uuid.NewString()[:8], "-", "")); insErr != nil {
+			t.Fatalf("seed user: %v", insErr)
+		}
 	}
 
 	slug := "kb-pg-e2e-" + strings.ReplaceAll(uuid.NewString()[:8], "-", "")

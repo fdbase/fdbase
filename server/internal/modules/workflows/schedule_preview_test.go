@@ -2,12 +2,14 @@ package workflows
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 )
 
 func TestPreviewSchedule_ValidInvalidAndClamping(t *testing.T) {
-	svc := &Service{}
+	fx := openTestPG(t)
+	svc := NewService(fx.pool, nil, nil)
 	ctx := context.Background()
 
 	t.Run("valid workday schedule returns 3 upcoming occurrences", func(t *testing.T) {
@@ -88,5 +90,15 @@ func TestStepOutputKey_UsesIDThenNameThenIndex(t *testing.T) {
 	}
 	if got := stepOutputKey(WorkflowStep{}, 2); got != "step_2" {
 		t.Fatalf("expected step_2, got %q", got)
+	}
+}
+
+func TestWebhookSecretRequiresVault(t *testing.T) {
+	svc := &Service{}
+	if _, err := svc.encryptWebhookSecret("wf-1", "whsec_secret"); !errors.Is(err, ErrVaultRequired) {
+		t.Fatalf("expected ErrVaultRequired on encrypt without vault, got %v", err)
+	}
+	if _, err := svc.decryptWebhookSecret("wf-1", "enc:v1:abc"); !errors.Is(err, ErrVaultRequired) {
+		t.Fatalf("expected ErrVaultRequired on decrypt without vault, got %v", err)
 	}
 }

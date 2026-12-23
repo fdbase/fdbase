@@ -13,7 +13,7 @@ func TestMigrate_PG17_IntelligenceFabric0005(t *testing.T) {
 	pool := openTestPG(t)
 	ctx := context.Background()
 
-	// 1. Run Migrate twice to ensure idempotent application of 0005_intelligence_fabric.sql.
+	// 1. Run Migrate twice to ensure idempotent application of squashed 0001_init.sql.
 	if err := Migrate(ctx, pool); err != nil {
 		t.Fatalf("first Migrate failed: %v", err)
 	}
@@ -21,18 +21,18 @@ func TestMigrate_PG17_IntelligenceFabric0005(t *testing.T) {
 		t.Fatalf("second Migrate failed: %v", err)
 	}
 
-	// Verify 0005_intelligence_fabric.sql is recorded.
+	// Verify 0001_init.sql is recorded.
 	var recorded bool
 	if err := pool.QueryRow(ctx,
-		`SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = '0005_intelligence_fabric.sql')`,
+		`SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = '0001_init.sql')`,
 	).Scan(&recorded); err != nil {
-		t.Fatalf("check schema_migrations 0005: %v", err)
+		t.Fatalf("check schema_migrations 0001: %v", err)
 	}
 	if !recorded {
-		t.Fatalf("0005_intelligence_fabric.sql was not recorded in schema_migrations")
+		t.Fatalf("0001_init.sql was not recorded in schema_migrations")
 	}
 
-	// 2. Verify raw SQL idempotency: executing 0005_intelligence_fabric.sql directly a second time
+	// 2. Verify raw SQL idempotency: executing 0001_init.sql directly a second time
 	// inside a transaction must succeed with zero errors and add 0 new tables.
 	var beforeTableCount int
 	if err := pool.QueryRow(ctx, `
@@ -46,9 +46,9 @@ func TestMigrate_PG17_IntelligenceFabric0005(t *testing.T) {
 		t.Fatalf("count tables before raw replay: %v", err)
 	}
 
-	sqlBytes, err := fs.ReadFile(migrationsFS, "migrations/0005_intelligence_fabric.sql")
+	sqlBytes, err := fs.ReadFile(migrationsFS, "migrations/0001_init.sql")
 	if err != nil {
-		t.Fatalf("read embedded 0005_intelligence_fabric.sql: %v", err)
+		t.Fatalf("read embedded 0001_init.sql: %v", err)
 	}
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -56,7 +56,7 @@ func TestMigrate_PG17_IntelligenceFabric0005(t *testing.T) {
 	}
 	if _, err := tx.Exec(ctx, string(sqlBytes)); err != nil {
 		_ = tx.Rollback(ctx)
-		t.Fatalf("direct idempotent replay of 0005_intelligence_fabric.sql failed: %v", err)
+		t.Fatalf("direct idempotent replay of 0001_init.sql failed: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit replay tx: %v", err)
@@ -74,7 +74,7 @@ func TestMigrate_PG17_IntelligenceFabric0005(t *testing.T) {
 		t.Fatalf("count tables after raw replay: %v", err)
 	}
 	if afterTableCount != beforeTableCount {
-		t.Fatalf("0005_intelligence_fabric.sql changed table count: before=%d after=%d", beforeTableCount, afterTableCount)
+		t.Fatalf("0001_init.sql changed table count: before=%d after=%d", beforeTableCount, afterTableCount)
 	}
 
 	// 3. Verify all expected columns exist across the 4 evolved tables.
@@ -290,6 +290,13 @@ func TestMigrate_PG17_IntelligenceFabric0005(t *testing.T) {
 			VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, 'acp:opencode', 'remote_node', 'byos_subscription', 'sess-ext-1', '{"protocol":"acp-stdio"}'::jsonb)
 		`, orgID, spaceID, convID, nodeID); err != nil {
 			t.Fatalf("valid agent_runs insert failed: %v", err)
+		}
+
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO agent_runs (org_id, space_id, conversation_id, execution_locality)
+			VALUES ($1::uuid, $2::uuid, $3::uuid, 'desktop_local')
+		`, orgID, spaceID, convID); err != nil {
+			t.Fatalf("expected execution_locality 'desktop_local' to be accepted, got: %v", err)
 		}
 
 		if _, err := pool.Exec(ctx, `

@@ -99,7 +99,7 @@ func TestClient_StreamChatCompletion_OpenAI_ToolsAndThinking(t *testing.T) {
 		},
 	}
 
-	cl := NewClient(backend, WithAllowEnvFallback(false), WithClientHTTP(srv.Client()))
+	cl := NewClient(backend, WithClientHTTP(srv.Client()))
 	var gotThink, gotText strings.Builder
 	resp, err := cl.StreamChatCompletion(context.Background(), ChatRequest{
 		OrgID:      "00000000-0000-0000-0000-000000000001",
@@ -188,7 +188,7 @@ func TestClient_StreamChatCompletion_Anthropic_Protocol(t *testing.T) {
 		},
 	}
 
-	cl := NewClient(backend, WithAllowEnvFallback(false), WithClientHTTP(srv.Client()))
+	cl := NewClient(backend, WithClientHTTP(srv.Client()))
 	var streamed strings.Builder
 	resp, err := cl.StreamChatCompletion(context.Background(), ChatRequest{
 		OrgID: "org-1",
@@ -238,7 +238,7 @@ func TestClient_LocalOnlyBlocksRemote(t *testing.T) {
 			APIKey: "sk-cloud",
 		},
 	}
-	cl := NewClient(backend, WithAllowEnvFallback(false))
+	cl := NewClient(backend)
 	_, err := cl.ResolveUsableModel(context.Background(), "org-1", "space-1", "", "default")
 	if !errors.Is(err, ErrLocalOnlyViolation) {
 		t.Fatalf("expected ErrLocalOnlyViolation, got %v", err)
@@ -272,7 +272,7 @@ func TestClient_Embed(t *testing.T) {
 			APIKey: "sk-emb",
 		},
 	}
-	cl := NewClient(backend, WithAllowEnvFallback(false), WithClientHTTP(srv.Client()))
+	cl := NewClient(backend, WithClientHTTP(srv.Client()))
 	res, err := cl.Embed(context.Background(), EmbedRequest{
 		OrgID: "org-1",
 		Texts: []string{"first", "second"},

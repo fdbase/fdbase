@@ -33,7 +33,10 @@ type testPGFixture struct {
 
 func openTestPG(t *testing.T) testPGFixture {
 	t.Helper()
-	dsn := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	dsn := strings.TrimSpace(os.Getenv("FDBASE_DATABASE_URL"))
+	if dsn == "" {
+		dsn = strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	}
 	if dsn == "" {
 		t.Skip("DATABASE_URL not set; skipping PostgreSQL 17 integration test")
 	}

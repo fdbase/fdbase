@@ -115,9 +115,6 @@ func (s *Service) ResolveAdapter(ctx context.Context, storeID string) (ProviderA
 // and probes connectivity against the remote storage provider.
 // Security invariant: plaintext credentials, secrets, and tokens are NEVER returned.
 func (s *Service) TestConnection(ctx context.Context, storeID string) (*ConnectionTestResult, error) {
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	store, err := s.GetStore(ctx, storeID)
 	if err != nil {
 		return nil, err
@@ -176,9 +173,6 @@ func (s *Service) resolveAdapterForStore(ctx context.Context, store AssetStore) 
 	if adapter, ok := s.AdapterFor(store.ID, store.Provider); ok {
 		return adapter, nil
 	}
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 
 	var credEnc *string
 	err := s.pool.QueryRow(ctx, `
@@ -214,9 +208,6 @@ func (s *Service) resolveAdapterForStore(ctx context.Context, store AssetStore) 
 // BindStore validates space policy (hard-blocking public clouds on local_only spaces),
 // encrypts credentials & webhook secrets via Vault with row-level AAD, and mounts the store.
 func (s *Service) BindStore(ctx context.Context, in BindStoreInput) (AssetStore, error) {
-	if s.pool == nil {
-		return AssetStore{}, ErrDatabaseRequired
-	}
 
 	orgID, spaceID, spaceSlug, modelPolicy, err := s.resolveSpace(ctx, in.OrgID, in.SpaceID, in.SpaceSlug)
 	if err != nil {
@@ -382,9 +373,6 @@ func (s *Service) BindStore(ctx context.Context, in BindStoreInput) (AssetStore,
 
 // GetStore fetches a single mounted asset store without exposing any credentials.
 func (s *Service) GetStore(ctx context.Context, storeID string) (AssetStore, error) {
-	if s.pool == nil {
-		return AssetStore{}, ErrDatabaseRequired
-	}
 	normID, err := validateUUID("store_id", storeID, true)
 	if err != nil {
 		return AssetStore{}, err
@@ -413,9 +401,6 @@ func (s *Service) GetStore(ctx context.Context, storeID string) (AssetStore, err
 
 // ListStores returns all asset stores mounted in spaceID. Always returns a non-nil slice ([]).
 func (s *Service) ListStores(ctx context.Context, spaceID string) ([]AssetStore, error) {
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	normSpaceID, err := validateUUID("space_id", spaceID, true)
 	if err != nil {
 		return nil, err
@@ -453,9 +438,6 @@ func (s *Service) ListStores(ctx context.Context, spaceID string) ([]AssetStore,
 
 // DeleteStore unmounts an asset store (cascading its sync runs and mapped store files).
 func (s *Service) DeleteStore(ctx context.Context, storeID string) error {
-	if s.pool == nil {
-		return ErrDatabaseRequired
-	}
 	normID, err := validateUUID("store_id", storeID, true)
 	if err != nil {
 		return err
@@ -472,9 +454,6 @@ func (s *Service) DeleteStore(ctx context.Context, storeID string) error {
 
 // ListSyncRuns returns recent delta sync audit entries for a store. Always returns a non-nil slice ([]).
 func (s *Service) ListSyncRuns(ctx context.Context, storeID string, limit int) ([]SyncRun, error) {
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	normID, err := validateUUID("store_id", storeID, true)
 	if err != nil {
 		return nil, err
@@ -513,9 +492,6 @@ func (s *Service) ListSyncRuns(ctx context.Context, storeID string, limit int) (
 // MarkLocalModified marks a tracked space_file as locally edited so a subsequent remote revision
 // change will trigger a conflict copy instead of silently overwriting local edits.
 func (s *Service) MarkLocalModified(ctx context.Context, fileID, newSHA256 string, newSizeBytes int64) error {
-	if s.pool == nil {
-		return ErrDatabaseRequired
-	}
 	normID, err := validateUUID("file_id", fileID, true)
 	if err != nil {
 		return err
@@ -570,9 +546,6 @@ func (s *Service) SyncStore(ctx context.Context, storeID, trigger string) (SyncR
 
 // SyncDeltaWithOptions executes an audited delta sync run with configurable trigger, cursor, and clock.
 func (s *Service) SyncDeltaWithOptions(ctx context.Context, in SyncDeltaInput) (SyncRun, error) {
-	if s.pool == nil {
-		return SyncRun{}, ErrDatabaseRequired
-	}
 	store, err := s.GetStore(ctx, in.StoreID)
 	if err != nil {
 		return SyncRun{}, err
@@ -991,9 +964,6 @@ func (s *Service) SyncDeltaWithOptions(ctx context.Context, in SyncDeltaInput) (
 // ListConflicts returns all active conflicted files & conflict copies in spaceID.
 // Always returns a non-nil slice ([]).
 func (s *Service) ListConflicts(ctx context.Context, spaceID string) ([]ConflictRecord, error) {
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	normSpaceID, err := validateUUID("space_id", spaceID, true)
 	if err != nil {
 		return nil, err
@@ -1033,9 +1003,6 @@ func (s *Service) ListConflicts(ctx context.Context, spaceID string) ([]Conflict
 // ResolveConflict resolves a conflicted file (or its linked conflict copy) using one of:
 // `keep_local`, `keep_remote`, or `keep_both`.
 func (s *Service) ResolveConflict(ctx context.Context, fileID, resolution string) (ConflictRecord, error) {
-	if s.pool == nil {
-		return ConflictRecord{}, ErrDatabaseRequired
-	}
 	normFileID, err := validateUUID("file_id", fileID, true)
 	if err != nil {
 		return ConflictRecord{}, err
@@ -1239,9 +1206,6 @@ func (s *Service) ResolveConflict(ctx context.Context, fileID, resolution string
 
 // ListStorageEntries implements the backing query for extsdk.StorageExtension.List.
 func (s *Service) ListStorageEntries(ctx context.Context, prefix string) ([]extsdk.StorageEntry, error) {
-	if s.pool == nil {
-		return make([]extsdk.StorageEntry, 0), nil
-	}
 	cleanPrefix := strings.TrimPrefix(strings.TrimSpace(prefix), "/")
 	rows, err := s.pool.Query(ctx, `
 		SELECT COALESCE(external_id, id::text), COALESCE(external_rev, ''), rel_path,
@@ -1274,9 +1238,6 @@ func (s *Service) ListStorageEntries(ctx context.Context, prefix string) ([]exts
 
 // StatStorageEntry implements the backing lookup for extsdk.StorageExtension.Stat.
 func (s *Service) StatStorageEntry(ctx context.Context, externalID string) (*extsdk.StorageEntry, error) {
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	extID := strings.TrimSpace(externalID)
 	if extID == "" {
 		return nil, fmt.Errorf("%w: external_id is required", ErrInvalidInput)

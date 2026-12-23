@@ -1,0 +1,280 @@
+name: Release (Server Images & Static Tarballs)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release SemVer without leading v (leave blank to read root VERSION)"
+        required: false
+        default: ""
+        type: string
+      publish_release:
+        description: "Create/update GitHub Release & push GHCR images"
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+  packages: write
+  id-token: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Resolve & Verify Release Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      tag: ${{ steps.ver.outputs.tag }}
+      is_prerelease: ${{ steps.ver.outputs.is_prerelease }}
+      publish: ${{ steps.ver.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version from VERSION file & validate tag parity
+        id: ver
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PUBLISH: ${{ inputs.publish_release }}
+        run: |
+          set -euo pipefail
+          FILE_VERSION="$(tr -d '[:space:]' < VERSION)"
+          if [[ -z "${FILE_VERSION}" ]]; then
+            echo "ERROR: root VERSION file is empty" >&2
+            exit 1
+          fi
+
+          if [[ "${EVENT_NAME}" == "push" ]]; then
+            TAG_VERSION="${REF_NAME#v}"
+            if [[ "${TAG_VERSION}" != "${FILE_VERSION}" ]]; then
+              echo "ERROR: Git tag ${REF_NAME} does not match root VERSION (${FILE_VERSION})" >&2
+              exit 1
+            fi
+            VERSION="${FILE_VERSION}"
+            PUBLISH="true"
+          else
+            VERSION="${INPUT_VERSION:-${FILE_VERSION}}"
+            VERSION="${VERSION#v}"
+            PUBLISH="${INPUT_PUBLISH:-true}"
+          fi
+
+          if [[ ! "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "ERROR: invalid SemVer version: ${VERSION}" >&2
+            exit 1
+          fi
+
+          IS_PRE="false"
+          if [[ "${VERSION}" == *-* ]]; then
+            IS_PRE="true"
+          fi
+
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "tag=v${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "is_prerelease=${IS_PRE}" >> "${GITHUB_OUTPUT}"
+          echo "publish=${PUBLISH}" >> "${GITHUB_OUTPUT}"
+          echo "Resolved release: version=${VERSION} tag=v${VERSION} prerelease=${IS_PRE} publish=${PUBLISH}"
+
+  gate:
+    name: Deploy Manifest & Version Sync Gate
+    needs: [prepare]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.16.4
+
+      - name: Run deploy manifest sync & full verify-deploy gate
+        run: make verify-deploy
+
+  docker:
+    name: Build & Push Multi-Arch GHCR Images (Full + Slim)
+    needs: [prepare, gate]
+    runs-on: ubuntu-latest
+    env:
+      IMAGE_NAME: ghcr.io/realchendahuang/fdbase
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-qemu-action@v3
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        if: ${{ needs.prepare.outputs.publish == 'true' }}
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compute Full & Slim image tags
+        id: tags
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          IS_PRE: ${{ needs.prepare.outputs.is_prerelease }}
+        run: |
+          set -euo pipefail
+          {
+            echo "full_tags<<EOF"
+            echo "${IMAGE_NAME}:${VERSION}"
+            if [[ "${IS_PRE}" != "true" ]]; then
+              echo "${IMAGE_NAME}:latest"
+            fi
+            echo "EOF"
+            echo "slim_tags<<EOF"
+            echo "${IMAGE_NAME}:${VERSION}-slim"
+            if [[ "${IS_PRE}" != "true" ]]; then
+              echo "${IMAGE_NAME}:slim"
+            fi
+            echo "EOF"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Build & push runtime-full (linux/amd64, linux/arm64)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          target: runtime-full
+          platforms: linux/amd64,linux/arm64
+          push: ${{ needs.prepare.outputs.publish == 'true' }}
+          tags: ${{ steps.tags.outputs.full_tags }}
+          build-args: |
+            VERSION=${{ needs.prepare.outputs.version }}
+          labels: |
+            org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source=https://github.com/realchendahuang/fdbase
+            org.opencontainers.image.licenses=Apache-2.0
+          cache-from: type=gha,scope=fdbase-full
+          cache-to: type=gha,mode=max,scope=fdbase-full
+
+      - name: Build & push runtime-slim (linux/amd64, linux/arm64)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          target: runtime-slim
+          platforms: linux/amd64,linux/arm64
+          push: ${{ needs.prepare.outputs.publish == 'true' }}
+          tags: ${{ steps.tags.outputs.slim_tags }}
+          build-args: |
+            VERSION=${{ needs.prepare.outputs.version }}
+          labels: |
+            org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source=https://github.com/realchendahuang/fdbase
+            org.opencontainers.image.licenses=Apache-2.0
+          cache-from: type=gha,scope=fdbase-slim
+          cache-to: type=gha,mode=max,scope=fdbase-slim
+
+  release-binaries:
+    name: Build Linux Tarballs & Publish GitHub Release
+    needs: [prepare, gate, docker]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Build Web OS static bundle (web/dist)
+        working-directory: web
+        run: |
+          pnpm install --frozen-lockfile || pnpm install
+          pnpm build
+
+      - name: Cross-compile static Linux tarballs & SHA256SUMS
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          GO_LDFLAGS="-s -w -X github.com/realchendahuang/fdbase/server/internal/config.Version=${VERSION}"
+          OUT_DIR="${PWD}/dist/release"
+          mkdir -p "${OUT_DIR}"
+
+          for ARCH in amd64 arm64; do
+            STAGE_DIR="$(mktemp -d)"
+            echo "==> Building linux/${ARCH} bundle (v${VERSION})..."
+            (
+              cd server
+              CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" go build -ldflags="${GO_LDFLAGS}" -o "${STAGE_DIR}/fdbased" ./cmd/fdbased
+              CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" go build -ldflags="${GO_LDFLAGS}" -o "${STAGE_DIR}/fdbase" ./cmd/fdbase
+              CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" go build -ldflags="${GO_LDFLAGS}" -o "${STAGE_DIR}/fdbase-conformance" ./cmd/fdbase-conformance
+            )
+            (
+              cd plugins
+              CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" go build -ldflags="${GO_LDFLAGS}" -o "${STAGE_DIR}/fdbase-channel-plugin" ./cmd/fdbase-channel-plugin
+            )
+            chmod 0755 \
+              "${STAGE_DIR}/fdbased" \
+              "${STAGE_DIR}/fdbase" \
+              "${STAGE_DIR}/fdbase-conformance" \
+              "${STAGE_DIR}/fdbase-channel-plugin"
+
+            mkdir -p "${STAGE_DIR}/web"
+            cp -a web/dist "${STAGE_DIR}/web/dist"
+            printf '%s\n' "${VERSION}" > "${STAGE_DIR}/VERSION"
+
+            TARBALL="fdbase_${VERSION}_linux_${ARCH}.tar.gz"
+            tar -czf "${OUT_DIR}/${TARBALL}" -C "${STAGE_DIR}" \
+              fdbased \
+              fdbase \
+              fdbase-conformance \
+              fdbase-channel-plugin \
+              web/dist \
+              VERSION
+            rm -rf "${STAGE_DIR}"
+          done
+
+          (
+            cd "${OUT_DIR}"
+            sha256sum "fdbase_${VERSION}_linux_amd64.tar.gz" "fdbase_${VERSION}_linux_arm64.tar.gz" > SHA256SUMS
+            cat SHA256SUMS
+          )
+
+      - name: Upload release tarballs & SHA256SUMS as workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fdbase-release-${{ needs.prepare.outputs.version }}
+          path: |
+            dist/release/fdbase_${{ needs.prepare.outputs.version }}_linux_amd64.tar.gz
+            dist/release/fdbase_${{ needs.prepare.outputs.version }}_linux_arm64.tar.gz
+            dist/release/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: ${{ needs.prepare.outputs.publish == 'true' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: FDBase ${{ needs.prepare.outputs.tag }}
+          prerelease: ${{ needs.prepare.outputs.is_prerelease == 'true' }}
+          generate_release_notes: true
+          files: |
+            dist/release/fdbase_${{ needs.prepare.outputs.version }}_linux_amd64.tar.gz
+            dist/release/fdbase_${{ needs.prepare.outputs.version }}_linux_arm64.tar.gz
+            dist/release/SHA256SUMS

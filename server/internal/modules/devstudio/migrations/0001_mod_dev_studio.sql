@@ -167,7 +167,7 @@ CREATE TABLE IF NOT EXISTS compute_nodes (
     slug              TEXT NOT NULL UNIQUE,
     name              TEXT NOT NULL DEFAULT '',
     kind              TEXT NOT NULL
-                      CHECK (kind IN ('embedded', 'server', 'electron_local', 'remote_gpu', 'k8s')),
+                      CHECK (kind IN ('embedded', 'server', 'desktop_local', 'remote_gpu', 'k8s')),
     runtime_driver    TEXT NOT NULL DEFAULT 'process'
                       CHECK (runtime_driver IN ('process', 'docker', 'podman', 'runsc', 'k8s')),
     labels            JSONB NOT NULL DEFAULT '{}'::jsonb,

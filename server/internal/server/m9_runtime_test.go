@@ -33,7 +33,6 @@ import (
 	platformjobs "github.com/realchendahuang/fdbase/server/internal/platform/jobs"
 	platformmem "github.com/realchendahuang/fdbase/server/internal/platform/memory"
 	"github.com/realchendahuang/fdbase/server/internal/server"
-	"github.com/realchendahuang/fdbase/server/internal/spaces"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 )
 
@@ -126,7 +125,10 @@ type m9TestEnv struct {
 
 func setupM9TestEnv(t *testing.T, customRunner func(srvURL string, runTokens *gateway.RunTokenManager, mem *platformmem.Admission, dataDir string) conversations.Runner) *m9TestEnv {
 	t.Helper()
-	baseDSN := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	baseDSN := strings.TrimSpace(os.Getenv("FDBASE_DATABASE_URL"))
+	if baseDSN == "" {
+		baseDSN = strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	}
 	if baseDSN == "" {
 		t.Skip("DATABASE_URL not set; skipping PG17 M9 runtime wiring test")
 	}
@@ -262,7 +264,6 @@ func setupM9TestEnv(t *testing.T, customRunner func(srvURL string, runTokens *ga
 			NodeID:      "m9-test-node",
 		},
 		Store:         pgStore,
-		VFS:           spaces.NewVFS(dataDir),
 		Auth:          authSvc,
 		Brand:         brandMgr,
 		RunTokens:     runTokens,
@@ -635,7 +636,6 @@ func TestM9_PiRPCRunnerWiring_PG17(t *testing.T) {
 		tokenDirSaved = tokenDir
 		runner, err := conversations.NewPiRPCRunner(conversations.PiRunnerConfig{
 			Driver:         drivers.NewProcessRuntime(0, 0),
-			Admission:      mem,
 			Binary:         os.Args[0],
 			ExtraArgs:      []string{"-test.run=^TestHelperM9PiRPC$", "--"},
 			ExtraEnv:       map[string]string{m9PiHelperSentinelEnv: "1"},

@@ -46,20 +46,18 @@ func SetSessionCookie(w http.ResponseWriter, r *http.Request, rawToken string, e
 	})
 }
 
-// ClearSessionCookie expires both fdbase_session and legacy fdbox_session cookies on the client.
+// ClearSessionCookie expires the fdbase_session cookie on the client.
 func ClearSessionCookie(w http.ResponseWriter, r *http.Request) {
-	for _, name := range []string{SessionCookieName, LegacySessionCookieName} {
-		http.SetCookie(w, &http.Cookie{
-			Name:     name,
-			Value:    "",
-			Path:     "/",
-			HttpOnly: true,
-			SameSite: http.SameSiteLaxMode,
-			Secure:   IsRequestSecure(r),
-			Expires:  time.Unix(0, 0).UTC(),
-			MaxAge:   -1,
-		})
-	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     SessionCookieName,
+		Value:    "",
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   IsRequestSecure(r),
+		Expires:  time.Unix(0, 0).UTC(),
+		MaxAge:   -1,
+	})
 }
 
 // IsRequestSecure returns true when the request arrived over TLS or via a reverse proxy
@@ -271,11 +269,8 @@ func authenticateRequest(svc *Service, r *http.Request, publicURL string) (Princ
 		return principal, 0, "", ""
 	}
 
-	// Path 2: HttpOnly fdbase_session cookie (falling back to legacy fdbox_session during upgrades).
+	// Path 2: HttpOnly fdbase_session cookie.
 	cookie, err := r.Cookie(SessionCookieName)
-	if err != nil || strings.TrimSpace(cookie.Value) == "" {
-		cookie, err = r.Cookie(LegacySessionCookieName)
-	}
 	if err != nil || strings.TrimSpace(cookie.Value) == "" {
 		return Principal{}, http.StatusUnauthorized, "unauthorized", "authentication required"
 	}

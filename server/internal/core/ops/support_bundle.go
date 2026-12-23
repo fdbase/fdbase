@@ -30,7 +30,7 @@ var (
 	rePrivateKeyBlock = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
 	reConnURI         = regexp.MustCompile(`(?i)\b(postgres(?:ql)?|mysql|mariadb|redis|rediss|mongodb(?:\+srv)?|amqps?)://[^\s"'` + "`" + `<>\)\}\]]+`)
 	reHTTPUserInfo    = regexp.MustCompile(`(?i)\b(https?://)[^:\s/@"'` + "`" + `]+:[^@\s"'` + "`" + `]+@`)
-	reEnvSecretAssign = regexp.MustCompile(`(?i)\b(FDBASE_MASTER_KEY(?:_PREV)?|STELLQORE_MASTER_KEY(?:_PREV)?|FDBASE_DATABASE(?:_DIRECT)?_URL|STELLQORE_DATABASE(?:_DIRECT)?_URL|DATABASE(?:_DIRECT)?_URL|OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY|DEEPSEEK_API_KEY|OPENROUTER_API_KEY|AWS_SECRET_ACCESS_KEY|POSTGRES_PASSWORD|PGPASSWORD|FDBASE_BOOTSTRAP_ADMIN_PASSWORD)\s*([:=])\s*("[^"]*"|'[^']*'|[^\s,;\}\]]+)`)
+	reEnvSecretAssign = regexp.MustCompile(`(?i)\b(FDBASE_MASTER_KEY(?:_PREV)?|FDBASE_DATABASE(?:_DIRECT)?_URL|DATABASE(?:_DIRECT)?_URL|OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY|DEEPSEEK_API_KEY|OPENROUTER_API_KEY|AWS_SECRET_ACCESS_KEY|POSTGRES_PASSWORD|PGPASSWORD|FDBASE_BOOTSTRAP_ADMIN_PASSWORD)\s*([:=])\s*("[^"]*"|'[^']*'|[^\s,;\}\]]+)`)
 	reEncCiphertext   = regexp.MustCompile(`\benc:v1:[A-Za-z0-9_.:+/-]+`)
 	reSKAPIKey        = regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{8,}`)
 	reFDBToken        = regexp.MustCompile(`\bfdb_[A-Za-z0-9_-]{6,}`)
@@ -298,10 +298,6 @@ func buildDBHealthSnapshot(ctx context.Context, pool *pgxpool.Pool) dbHealthSnap
 		Partitions: make([]string, 0),
 		Migrations: make([]migrationRecord, 0),
 	}
-	if pool == nil {
-		snap.Error = "database pool not configured"
-		return snap
-	}
 
 	qctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -438,9 +434,6 @@ type sanitizedChannelEntry struct {
 
 func buildSanitizedChannels(ctx context.Context, pool *pgxpool.Pool, orgID string) []sanitizedChannelEntry {
 	out := make([]sanitizedChannelEntry, 0)
-	if pool == nil {
-		return out
-	}
 
 	qctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -513,9 +506,6 @@ type sanitizedAuditEntry struct {
 
 func buildRecentAudit(ctx context.Context, pool *pgxpool.Pool, orgID string, limit int) []sanitizedAuditEntry {
 	out := make([]sanitizedAuditEntry, 0)
-	if pool == nil {
-		return out
-	}
 
 	qctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -605,12 +595,8 @@ func collectRuntimeSecrets(dataDir string, extra []string) []string {
 	envSecretKeys := []string{
 		"FDBASE_MASTER_KEY",
 		"FDBASE_MASTER_KEY_PREV",
-		"STELLQORE_MASTER_KEY",
-		"STELLQORE_MASTER_KEY_PREV",
 		"FDBASE_DATABASE_URL",
 		"FDBASE_DATABASE_DIRECT_URL",
-		"STELLQORE_DATABASE_URL",
-		"STELLQORE_DATABASE_DIRECT_URL",
 		"DATABASE_URL",
 		"DATABASE_DIRECT_URL",
 	}

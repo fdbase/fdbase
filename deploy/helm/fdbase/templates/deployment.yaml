@@ -77,11 +77,6 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.database.existingSecret | quote }}
                   key: {{ .Values.database.pooledUrlKey | quote }}
-            - name: DATABASE_URL
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.database.existingSecret | quote }}
-                  key: {{ .Values.database.pooledUrlKey | quote }}
             - name: FDBASE_DATABASE_DIRECT_URL
               valueFrom:
                 secretKeyRef:
@@ -91,8 +86,6 @@ spec:
             {{- else }}
             {{- if .Values.database.pooledUrl }}
             - name: FDBASE_DATABASE_URL
-              value: {{ .Values.database.pooledUrl | quote }}
-            - name: DATABASE_URL
               value: {{ .Values.database.pooledUrl | quote }}
             {{- end }}
             {{- if .Values.database.directUrl }}
@@ -112,6 +105,14 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.masterKey.existingSecret | quote }}
                   key: {{ .Values.masterKey.prevKey | quote }}
+                  optional: true
+            {{- end }}
+            {{- if .Values.refinery.existingSecret }}
+            - name: FDBASE_REFINERY_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.refinery.existingSecret | quote }}
+                  key: {{ .Values.refinery.apiKeyKey | quote }}
                   optional: true
             {{- end }}
             {{- if and .Values.ha.enabled .Values.ha.existingSecret }}

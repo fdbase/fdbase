@@ -207,9 +207,6 @@ func IsValidRiskLevel(riskLevel string) bool {
 // Create validates input, enforces mandatory risk_ack for unofficial_bridge, encrypts
 // credentials_enc and webhook_secret_enc with row-level AAD, and persists the im_channels row.
 func (s *Store) Create(ctx context.Context, in CreateChannelInput) (Channel, error) {
-	if s == nil || s.pool == nil {
-		return Channel{}, fmt.Errorf("%w: database pool is not configured", ErrInvalidInput)
-	}
 
 	orgID := strings.TrimSpace(in.OrgID)
 	if _, err := uuid.Parse(orgID); err != nil {
@@ -317,9 +314,6 @@ func (s *Store) Create(ctx context.Context, in CreateChannelInput) (Channel, err
 
 // Get retrieves a single masked Channel by orgID and id.
 func (s *Store) Get(ctx context.Context, orgID, id string) (Channel, error) {
-	if s == nil || s.pool == nil {
-		return Channel{}, fmt.Errorf("%w: database pool is not configured", ErrInvalidInput)
-	}
 	if _, err := uuid.Parse(strings.TrimSpace(orgID)); err != nil {
 		return Channel{}, fmt.Errorf("%w: invalid org_id", ErrInvalidInput)
 	}
@@ -345,9 +339,6 @@ func (s *Store) Get(ctx context.Context, orgID, id string) (Channel, error) {
 
 // GetBySlug retrieves a single masked Channel by orgID and slug.
 func (s *Store) GetBySlug(ctx context.Context, orgID, slug string) (Channel, error) {
-	if s == nil || s.pool == nil {
-		return Channel{}, fmt.Errorf("%w: database pool is not configured", ErrInvalidInput)
-	}
 	if _, err := uuid.Parse(strings.TrimSpace(orgID)); err != nil {
 		return Channel{}, fmt.Errorf("%w: invalid org_id", ErrInvalidInput)
 	}
@@ -374,9 +365,6 @@ func (s *Store) GetBySlug(ctx context.Context, orgID, slug string) (Channel, err
 
 // GetSecrets decrypts and returns credentials and webhook secret for control-plane use only.
 func (s *Store) GetSecrets(ctx context.Context, orgID, id string) (ChannelSecrets, error) {
-	if s == nil || s.pool == nil {
-		return ChannelSecrets{}, fmt.Errorf("%w: database pool is not configured", ErrInvalidInput)
-	}
 	if _, err := uuid.Parse(strings.TrimSpace(orgID)); err != nil {
 		return ChannelSecrets{}, fmt.Errorf("%w: invalid org_id", ErrInvalidInput)
 	}
@@ -399,9 +387,6 @@ func (s *Store) GetSecrets(ctx context.Context, orgID, id string) (ChannelSecret
 // GetSecretsBySlug looks up a channel by slug across the database (preferring enabled rows)
 // and decrypts its credentials and webhook secret for Reverse WS / Mode B Webhook verification.
 func (s *Store) GetSecretsBySlug(ctx context.Context, slug string) (ChannelSecrets, error) {
-	if s == nil || s.pool == nil {
-		return ChannelSecrets{}, fmt.Errorf("%w: database pool is not configured", ErrInvalidInput)
-	}
 	slug = strings.ToLower(strings.TrimSpace(slug))
 	if slug == "" {
 		return ChannelSecrets{}, fmt.Errorf("%w: slug is required", ErrInvalidInput)
@@ -423,9 +408,6 @@ func (s *Store) GetSecretsBySlug(ctx context.Context, slug string) (ChannelSecre
 
 // List returns all masked channels belonging to orgID ordered by created_at ASC.
 func (s *Store) List(ctx context.Context, orgID string) ([]Channel, error) {
-	if s == nil || s.pool == nil {
-		return nil, fmt.Errorf("%w: database pool is not configured", ErrInvalidInput)
-	}
 	if _, err := uuid.Parse(strings.TrimSpace(orgID)); err != nil {
 		return nil, fmt.Errorf("%w: invalid org_id", ErrInvalidInput)
 	}
@@ -461,9 +443,6 @@ func (s *Store) List(ctx context.Context, orgID string) ([]Channel, error) {
 
 // ListEnabled returns all enabled masked channels for orgID (or across all orgs when orgID is empty).
 func (s *Store) ListEnabled(ctx context.Context, orgID string) ([]Channel, error) {
-	if s == nil || s.pool == nil {
-		return nil, fmt.Errorf("%w: database pool is not configured", ErrInvalidInput)
-	}
 
 	var (
 		rows pgx.Rows
@@ -517,9 +496,6 @@ func (s *Store) ListEnabled(ctx context.Context, orgID string) ([]Channel, error
 // Update modifies an existing channel, re-encrypting secrets under row-level AAD if changed
 // and enforcing ErrRiskAckRequired whenever risk_level is unofficial_bridge without prior or explicit ack.
 func (s *Store) Update(ctx context.Context, in UpdateChannelInput) (Channel, error) {
-	if s == nil || s.pool == nil {
-		return Channel{}, fmt.Errorf("%w: database pool is not configured", ErrInvalidInput)
-	}
 	orgID := strings.TrimSpace(in.OrgID)
 	id := strings.TrimSpace(in.ID)
 	if _, err := uuid.Parse(orgID); err != nil {
@@ -657,9 +633,6 @@ func (s *Store) Update(ctx context.Context, in UpdateChannelInput) (Channel, err
 
 // Delete removes a channel row by orgID and id.
 func (s *Store) Delete(ctx context.Context, orgID, id string) error {
-	if s == nil || s.pool == nil {
-		return fmt.Errorf("%w: database pool is not configured", ErrInvalidInput)
-	}
 	if _, err := uuid.Parse(strings.TrimSpace(orgID)); err != nil {
 		return fmt.Errorf("%w: invalid org_id", ErrInvalidInput)
 	}

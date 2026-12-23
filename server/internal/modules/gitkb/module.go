@@ -297,9 +297,6 @@ func (m *Module) Sync(ctx context.Context, req extsdk.SourceSyncRequest) (*extsd
 	if m == nil || m.service == nil {
 		return nil, fmt.Errorf("%w: git-kb service not initialized", ErrInvalidInput)
 	}
-	if m.pool == nil {
-		return &extsdk.SourceSyncResult{Documents: []extsdk.SourceDocument{}}, nil
-	}
 
 	repos, err := m.service.ListRepositoriesBySpaceSlug(ctx, req.SpaceSlug)
 	if err != nil {

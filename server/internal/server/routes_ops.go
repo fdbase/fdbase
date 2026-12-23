@@ -4,10 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/realchendahuang/fdbase/server/internal/config"
 	coreops "github.com/realchendahuang/fdbase/server/internal/core/ops"
 	"github.com/realchendahuang/fdbase/server/internal/platform/ha"
 	platformjobs "github.com/realchendahuang/fdbase/server/internal/platform/jobs"
-	platformnetmesh "github.com/realchendahuang/fdbase/server/internal/platform/netmesh"
 	"github.com/danielgtaylor/huma/v2"
 	"log/slog"
 	"net/http"
@@ -356,74 +356,6 @@ type BackupDryRunOutput struct {
 	Body BackupDryRunView
 }
 
-type NetMeshStatusView struct {
-	Enabled          bool       `json:"enabled"`
-	Status           string     `json:"status"`
-	State            string     `json:"state"`
-	Backend          string     `json:"backend"`
-	ControlURL       string     `json:"control_url,omitempty"`
-	Hostname         string     `json:"hostname,omitempty"`
-	MagicDNS         string     `json:"magic_dns,omitempty"`
-	TailscaleIP      string     `json:"tailscale_ip,omitempty"`
-	TailnetIPs       []string   `json:"tailnet_ips"`
-	AdvertisePort    int        `json:"advertise_port,omitempty"`
-	HasAuthKey       bool       `json:"has_auth_key"`
-	PeerCount        int        `json:"peer_count"`
-	GoroutinesActive int        `json:"goroutines_active"`
-	ZeroOverhead     bool       `json:"zero_overhead"`
-	LastError        string     `json:"last_error,omitempty"`
-	ConnectedAt      *time.Time `json:"connected_at,omitempty"`
-	UpdatedAt        time.Time  `json:"updated_at"`
-}
-
-func toNetMeshStatusView(st platformnetmesh.MeshStatus) NetMeshStatusView {
-	ips := st.TailnetIPs
-	if ips == nil {
-		ips = []string{}
-	}
-	primaryIP := ""
-	if len(ips) > 0 {
-		primaryIP = ips[0]
-	}
-	stateStr := string(st.State)
-	if stateStr == "" {
-		stateStr = string(platformnetmesh.StateDisabled)
-	}
-	return NetMeshStatusView{
-		Enabled:          st.Enabled,
-		Status:           stateStr,
-		State:            stateStr,
-		Backend:          st.Backend,
-		ControlURL:       st.ControlURL,
-		Hostname:         st.Hostname,
-		MagicDNS:         st.MagicDNS,
-		TailscaleIP:      primaryIP,
-		TailnetIPs:       ips,
-		AdvertisePort:    st.AdvertisePort,
-		HasAuthKey:       st.HasAuthKey,
-		PeerCount:        st.PeerCount,
-		GoroutinesActive: 0,
-		ZeroOverhead:     !st.Enabled,
-		LastError:        st.LastError,
-		ConnectedAt:      st.ConnectedAt,
-		UpdatedAt:        st.UpdatedAt,
-	}
-}
-
-type NetMeshStatusOutput struct {
-	Body NetMeshStatusView
-}
-
-type ConfigureNetMeshBodyInput struct {
-	Body struct {
-		Enabled       bool   `json:"enabled"`
-		ControlURL    string `json:"control_url,omitempty"`
-		Hostname      string `json:"hostname,omitempty"`
-		AuthKey       string `json:"auth_key,omitempty"`
-		AdvertisePort int    `json:"advertise_port,omitempty"`
-	}
-}
-
 type ListAuditLogsInput struct {
 	From       string `query:"from" doc:"ISO-8601 UTC start timestamp"`
 	To         string `query:"to" doc:"ISO-8601 UTC end timestamp"`
@@ -468,7 +400,6 @@ type HealthSubsystemsSummary struct {
 	JobsDiscarded           int64  `json:"jobs_discarded"`
 	HAEnabled               bool   `json:"ha_enabled"`
 	HANodesOnline           int    `json:"ha_nodes_online"`
-	NetMeshStatus           string `json:"netmesh_status"`
 }
 
 type HealthOverviewResponse struct {
@@ -504,13 +435,12 @@ func buildControlPlaneHealthOverview(ctx context.Context, deps Dependencies) Hea
 	base := coreops.BuildHealthOverview(ctx, coreops.HealthOverviewInput{
 		Pool:        pgPoolFromDeps(deps),
 		DataDir:     deps.Config.DataDir,
-		Version:     Version,
+		Version:     config.Version,
 		AuthEnabled: deps.Auth != nil,
 		Backups:     deps.Backups,
 	})
 	sub := HealthSubsystemsSummary{
-		ASRSource:     "unconfigured",
-		NetMeshStatus: "disabled",
+		ASRSource: "unconfigured",
 	}
 	orgID := currentOrgID(ctx)
 	if deps.Gateway != nil {
@@ -575,12 +505,6 @@ func buildControlPlaneHealthOverview(ctx context.Context, deps Dependencies) Hea
 		}
 	} else {
 		sub.HANodesOnline = 1
-	}
-	if deps.NetMesh != nil {
-		st := deps.NetMesh.GetStatus()
-		if string(st.State) != "" {
-			sub.NetMeshStatus = string(st.State)
-		}
 	}
 	return HealthOverviewResponse{
 		HealthOverview: base,
@@ -730,61 +654,6 @@ func registerP2OpsRoutes(api huma.API, deps Dependencies) {
 			return nil, mapErr(err)
 		}
 		return &BackupDryRunOutput{Body: toBackupDryRunView(rep)}, nil
-	})
-
-	huma.Register(api, huma.Operation{
-		OperationID: "get-ops-netmesh",
-		Method:      http.MethodGet,
-		Path:        "/api/v1/ops/netmesh",
-		Summary:     "Inspect lazy-loaded Tailscale/Headscale NetMesh overlay status (zero overhead when disabled; never echoes auth_key; owner/admin only)",
-		Tags:        []string{"Ops"},
-	}, func(ctx context.Context, _ *struct{}) (*NetMeshStatusOutput, error) {
-		if _, err := requireAdminOrOwner(ctx, deps); err != nil {
-			return nil, err
-		}
-		return &NetMeshStatusOutput{Body: toNetMeshStatusView(deps.NetMesh.GetStatus())}, nil
-	})
-
-	huma.Register(api, huma.Operation{
-		OperationID: "configure-ops-netmesh",
-		Method:      http.MethodPut,
-		Path:        "/api/v1/ops/netmesh",
-		Summary:     "Configure, enable, or disable the lazy-loaded NetMesh overlay (never echoes auth_key; owner/admin cookie-only)",
-		Tags:        []string{"Ops"},
-	}, func(ctx context.Context, in *ConfigureNetMeshBodyInput) (*NetMeshStatusOutput, error) {
-		if deps.Auth != nil {
-			if _, err := requireSessionCookie(ctx, deps); err != nil {
-				return nil, err
-			}
-		}
-		if _, err := requireAdminOrOwner(ctx, deps); err != nil {
-			return nil, err
-		}
-		st, err := deps.NetMesh.Configure(ctx, platformnetmesh.MeshConfig{
-			Enabled:       in.Body.Enabled,
-			ControlURL:    in.Body.ControlURL,
-			Hostname:      in.Body.Hostname,
-			AuthKey:       in.Body.AuthKey,
-			AdvertisePort: in.Body.AdvertisePort,
-		})
-		if err != nil {
-			return nil, mapErr(err)
-		}
-		coreops.RecordAudit(ctx, pgPoolFromDeps(deps), coreops.AuditWriteInput{
-			OrgID:      currentOrgID(ctx),
-			ActorType:  "user",
-			ActorID:    currentUserID(ctx),
-			Action:     "ops.netmesh_updated",
-			TargetType: "netmesh",
-			TargetID:   st.Hostname,
-			IPAddr:     metaFromContext(ctx).clientIP,
-			Detail: map[string]any{
-				"enabled":  st.Enabled,
-				"state":    string(st.State),
-				"hostname": st.Hostname,
-			},
-		})
-		return &NetMeshStatusOutput{Body: toNetMeshStatusView(st)}, nil
 	})
 
 	huma.Register(api, huma.Operation{

@@ -32,7 +32,6 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/platform/ha"
 	platformmem "github.com/realchendahuang/fdbase/server/internal/platform/memory"
 	"github.com/realchendahuang/fdbase/server/internal/server"
-	"github.com/realchendahuang/fdbase/server/internal/spaces"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 )
 
@@ -63,7 +62,10 @@ type haTwoNodeCluster struct {
 
 func setupHATwoNodeCluster(t *testing.T, runnerA, runnerB conversations.Runner) *haTwoNodeCluster {
 	t.Helper()
-	baseDSN := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	baseDSN := strings.TrimSpace(os.Getenv("FDBASE_DATABASE_URL"))
+	if baseDSN == "" {
+		baseDSN = strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	}
 	if baseDSN == "" {
 		t.Skip("DATABASE_URL not set; skipping PG17 2-node HA integration test")
 	}
@@ -186,7 +188,6 @@ func setupHATwoNodeCluster(t *testing.T, runnerA, runnerB conversations.Runner) 
 				ClusterChannel: ha.DefaultChannel,
 			},
 			Store:         pgStore,
-			VFS:           spaces.NewVFS(sharedDir),
 			Auth:          authSvc,
 			Brand:         brandMgr,
 			RunTokens:     runTokens,

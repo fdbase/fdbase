@@ -410,7 +410,7 @@ type UpdateRunSyncInput struct {
 }
 
 // CompleteExternalRunInput carries checkpoint or final state from an externally executed
-// run (e.g. electron_local utilityProcess).
+// run (e.g. desktop_local sidecar).
 type CompleteExternalRunInput struct {
 	ConversationID    string
 	RunID             string

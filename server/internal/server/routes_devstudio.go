@@ -1497,10 +1497,6 @@ func handleSQPKGExport(deps Dependencies) http.HandlerFunc {
 			if rawMem, _, mErr := deps.KBVFS.ReadFile(r.Context(), sp.Slug, "MEMORY.md"); mErr == nil && strings.TrimSpace(string(rawMem)) != "" {
 				pkg.MemoryMD = string(rawMem)
 			}
-		} else if deps.VFS != nil {
-			if fc, mErr := deps.VFS.ReadFile(sp.Slug, "MEMORY.md"); mErr == nil && strings.TrimSpace(fc.Content) != "" {
-				pkg.MemoryMD = fc.Content
-			}
 		}
 
 		if skills, sErr := deps.DevStudio.ListSkills(r.Context(), devstudio.ListSkillsFilter{OrgID: currentOrgID(r.Context()), SpaceID: sp.ID}); sErr == nil {
@@ -1628,12 +1624,12 @@ func handleSQPKGImport(deps Dependencies) http.HandlerFunc {
 		// 1. Materialize space skeleton directories.
 		dirsCreated := 0
 		if len(pkg.SpaceSkeleton) > 0 {
-			if deps.VFS == nil {
+			if deps.KBVFS == nil {
 				warnings = append(warnings, fmt.Sprintf("vfs unavailable: skipped %d skeleton directories", len(pkg.SpaceSkeleton)))
 			} else {
-				_, _ = deps.VFS.EnsureSpaceRoot(sp.Slug, sp.Name, sp.Description)
+				_, _ = deps.KBVFS.EnsureSpaceRoot(sp.Slug, sp.Name, sp.Description)
 				for _, dir := range pkg.SpaceSkeleton {
-					if _, dErr := deps.VFS.CreateFolder(sp.Slug, dir); dErr != nil {
+					if _, dErr := deps.KBVFS.CreateFolder(r.Context(), sp.Slug, dir); dErr != nil {
 						warnings = append(warnings, fmt.Sprintf("skeleton dir %q: %v", dir, dErr))
 						continue
 					}
@@ -1656,11 +1652,6 @@ func handleSQPKGImport(deps Dependencies) http.HandlerFunc {
 			}
 			if deps.KBVFS != nil {
 				_, err := deps.KBVFS.WriteFile(r.Context(), sp.Slug, relPath, []byte(content), mimeType, actorID)
-				return err
-			}
-			if deps.VFS != nil {
-				_, _ = deps.VFS.EnsureSpaceRoot(sp.Slug, sp.Name, sp.Description)
-				_, err := deps.VFS.WriteFile(sp.Slug, relPath, content)
 				return err
 			}
 			return errors.New("vfs service unavailable")

@@ -32,7 +32,6 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	platformjobs "github.com/realchendahuang/fdbase/server/internal/platform/jobs"
 	"github.com/realchendahuang/fdbase/server/internal/platform/memory"
-	"github.com/realchendahuang/fdbase/server/internal/spaces"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 )
 
@@ -78,7 +77,10 @@ func TestAppAssetTokenSignerAndHTMLInjection(t *testing.T) {
 }
 
 func TestOptServerFullStackSecurityReliabilityAndPerf_PG17(t *testing.T) {
-	baseDSN := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	baseDSN := strings.TrimSpace(os.Getenv("FDBASE_DATABASE_URL"))
+	if baseDSN == "" {
+		baseDSN = strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	}
 	if baseDSN == "" {
 		t.Skip("DATABASE_URL not set; skipping PG17 opt-server full-stack test")
 	}
@@ -210,7 +212,6 @@ func TestOptServerFullStackSecurityReliabilityAndPerf_PG17(t *testing.T) {
 		Config:     config.Config{DataDir: dataDir, AppsDir: appsDir, PublicURL: "http://example.com"},
 		DBPool:     pool,
 		Store:      pgStore,
-		VFS:        spaces.NewVFS(dataDir),
 		Auth:       authSvc,
 		Brand:      brandMgr,
 		KBVFS:      kbVFS,

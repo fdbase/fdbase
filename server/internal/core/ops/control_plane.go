@@ -137,9 +137,6 @@ func sanitizeAuditValue(v any) any {
 // RecordAudit writes a best-effort sanitized event to the partitioned audit_logs table.
 // Never persists raw credentials or blocks caller workflows when pool is nil.
 func RecordAudit(ctx context.Context, pool *pgxpool.Pool, in AuditWriteInput) {
-	if pool == nil {
-		return
-	}
 	orgID := strings.TrimSpace(in.OrgID)
 	if _, err := uuid.Parse(orgID); err != nil {
 		return
@@ -236,9 +233,6 @@ func ListAuditLogs(ctx context.Context, pool *pgxpool.Pool, filter AuditListFilt
 	res := AuditListResult{
 		Items:        make([]AuditLogEntry, 0),
 		ActionFacets: make([]string, 0),
-	}
-	if pool == nil {
-		return res, nil
 	}
 	orgID := strings.TrimSpace(filter.OrgID)
 	if _, err := uuid.Parse(orgID); err != nil {

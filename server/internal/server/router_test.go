@@ -34,7 +34,6 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/core/tables"
 	"github.com/realchendahuang/fdbase/server/internal/ext/bridge"
 	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
-	"github.com/realchendahuang/fdbase/server/internal/harness"
 	"github.com/realchendahuang/fdbase/server/internal/modules/agentrooms"
 	"github.com/realchendahuang/fdbase/server/internal/modules/cloudassets"
 	"github.com/realchendahuang/fdbase/server/internal/modules/collab"
@@ -47,50 +46,28 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	platformmem "github.com/realchendahuang/fdbase/server/internal/platform/memory"
 	"github.com/realchendahuang/fdbase/server/internal/server"
-	"github.com/realchendahuang/fdbase/server/internal/spaces"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 )
 
 func newTestRouter(t *testing.T) (http.Handler, func()) {
 	t.Helper()
 	dir := t.TempDir()
-	store, err := storage.NewLocalStore(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	vfs := spaces.NewVFS(dir)
-	mgr := harness.NewManager("pi", dir, store, func(ctx context.Context, spec harness.SessionSpec) *exec.Cmd {
-		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=TestHelperServerPiRPC")
-		cmd.Env = append(os.Environ(), "STELLQORE_SERVER_TEST_PI=1")
-		return cmd
-	})
-
 	r, _ := server.NewRouter(server.Dependencies{
 		Config: config.Config{
 			Port:    "8080",
 			DataDir: dir,
 			PiBin:   "pi",
 		},
-		Store:   store,
-		VFS:     vfs,
-		Harness: mgr,
-		HarnessInfo: func(_ context.Context) harness.ProbeStatus {
-			return harness.ProbeStatus{
-				Engine:    "pi-rpc",
-				Binary:    "/usr/local/bin/pi",
-				Available: true,
-				Version:   "1.7.0",
+		HarnessInfo: func(_ context.Context) server.HarnessProbeStatus {
+			return server.HarnessProbeStatus{
+				Engine:     "pi-rpc",
+				BinaryPath: "/usr/local/bin/pi",
+				Available:  true,
+				Version:    "1.7.0",
 			}
 		},
 	})
-	return r, mgr.Close
-}
-
-func TestHelperServerPiRPC(t *testing.T) {
-	if os.Getenv("STELLQORE_SERVER_TEST_PI") != "1" {
-		return
-	}
-	os.Exit(0)
+	return r, func() {}
 }
 
 func TestHealthAndSystemInfo(t *testing.T) {
@@ -113,20 +90,96 @@ func TestHealthAndSystemInfo(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &info); err != nil {
 		t.Fatalf("invalid json response: %v", err)
 	}
-	if info["name"] != "FDBase" || info["storage_backend"] != "local-json" {
+	if info["name"] != "FDBase" || info["version"] != config.Version || info["storage_backend"] != "postgresql" {
 		t.Fatalf("unexpected info payload: %#v", info)
 	}
 }
 
 func TestSpaceCRUDAndVFSAPI(t *testing.T) {
-	router, cleanup := newTestRouter(t)
-	defer cleanup()
+	baseDSN := strings.TrimSpace(os.Getenv("FDBASE_DATABASE_URL"))
+	if baseDSN == "" {
+		baseDSN = strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	}
+	if baseDSN == "" {
+		t.Skip("DATABASE_URL not set; skipping PG17 space/VFS API test")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	adminPool, err := pgxpool.New(ctx, baseDSN)
+	if err != nil {
+		t.Fatalf("connect base PG17: %v", err)
+	}
+	var rnd [4]byte
+	_, _ = rand.Read(rnd[:])
+	tempDB := "fdbase_spacetest_" + hex.EncodeToString(rnd[:])
+	if _, err := adminPool.Exec(ctx, fmt.Sprintf(`CREATE DATABASE %s`, tempDB)); err != nil {
+		adminPool.Close()
+		t.Fatalf("create isolated test db %s: %v", tempDB, err)
+	}
+	t.Cleanup(func() {
+		defer adminPool.Close()
+		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cleanCancel()
+		_, _ = adminPool.Exec(cleanCtx, fmt.Sprintf(`DROP DATABASE IF EXISTS %s WITH (FORCE)`, tempDB))
+	})
+
+	u, err := url.Parse(baseDSN)
+	if err != nil {
+		t.Fatalf("parse DATABASE_URL: %v", err)
+	}
+	u.Path = "/" + tempDB
+	pool, err := pgxpool.New(ctx, u.String())
+	if err != nil {
+		t.Fatalf("connect isolated test db: %v", err)
+	}
+	t.Cleanup(pool.Close)
+
+	if err := storage.Migrate(ctx, pool); err != nil {
+		t.Fatalf("migrate isolated test db: %v", err)
+	}
+
+	dir := t.TempDir()
+	bus := drivers.NewMemoryEventBus()
+	t.Cleanup(func() { _ = bus.Close() })
+	authSvc := auth.NewService(pool, bus)
+	kbVFS, err := kb.NewVFSService(kb.VFSConfig{DataDir: dir, Pool: pool, EventBus: bus})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = kbVFS.Close() })
+
+	router, _ := server.NewRouter(server.Dependencies{
+		Config: config.Config{Port: "8080", DataDir: dir, PublicURL: "http://example.com"},
+		DBPool: pool,
+		Store:  storage.NewPostgresStore(pool),
+		Auth:   authSvc,
+		KBVFS:  kbVFS,
+	})
+
+	// Bootstrap owner
+	bootReq := httptest.NewRequest(http.MethodPost, "http://example.com/api/v1/setup/bootstrap", strings.NewReader(`{"org_name":"Space Org","mode":"enterprise","username":"sowner","password":"Password123!"}`))
+	bootReq.Header.Set("Content-Type", "application/json")
+	bootRec := httptest.NewRecorder()
+	router.ServeHTTP(bootRec, bootReq)
+	if bootRec.Code != http.StatusCreated {
+		t.Fatalf("bootstrap failed: %d %s", bootRec.Code, bootRec.Body.String())
+	}
+	var ownerCookie *http.Cookie
+	for _, c := range bootRec.Result().Cookies() {
+		if c.Name == auth.SessionCookieName {
+			ownerCookie = c
+		}
+	}
 
 	// Create a new department space
 	body := `{"slug":"sales-dept","name":"销售部","kind":"department","description":"销售资料与报价沉淀"}`
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/spaces", strings.NewReader(body))
+	req := httptest.NewRequest(http.MethodPost, "http://example.com/api/v1/spaces", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "http://example.com")
+	req.AddCookie(ownerCookie)
 	router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("expected 201 for POST /api/v1/spaces, got %d: %s", rec.Code, rec.Body.String())
@@ -138,8 +191,10 @@ func TestSpaceCRUDAndVFSAPI(t *testing.T) {
 		"content": "# Q3 销售策略\n",
 	})
 	rec = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodPut, "/api/v1/spaces/sales-dept/file", bytes.NewReader(fileBody))
+	req = httptest.NewRequest(http.MethodPut, "http://example.com/api/v1/spaces/sales-dept/file", bytes.NewReader(fileBody))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "http://example.com")
+	req.AddCookie(ownerCookie)
 	router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 for PUT file, got %d: %s", rec.Code, rec.Body.String())
@@ -147,7 +202,9 @@ func TestSpaceCRUDAndVFSAPI(t *testing.T) {
 
 	// Read it back
 	rec = httptest.NewRecorder()
-	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/spaces/sales-dept/file?path=playbook/q3.md", nil))
+	req = httptest.NewRequest(http.MethodGet, "http://example.com/api/v1/spaces/sales-dept/file?path=playbook/q3.md", nil)
+	req.AddCookie(ownerCookie)
+	router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 for GET file, got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -157,13 +214,15 @@ func TestSpaceCRUDAndVFSAPI(t *testing.T) {
 
 	// Reject path traversal
 	rec = httptest.NewRecorder()
-	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/spaces/sales-dept/file?path=../../etc/passwd", nil))
+	req = httptest.NewRequest(http.MethodGet, "http://example.com/api/v1/spaces/sales-dept/file?path=../../etc/passwd", nil)
+	req.AddCookie(ownerCookie)
+	router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 on traversal, got %d", rec.Code)
 	}
 }
 
-func TestOpenAPISchemaAndSessions(t *testing.T) {
+func TestOpenAPISchema(t *testing.T) {
 	router, cleanup := newTestRouter(t)
 	defer cleanup()
 
@@ -172,32 +231,9 @@ func TestOpenAPISchemaAndSessions(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 for /openapi.json, got %d", rec.Code)
 	}
-
-	rec = httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/sessions", strings.NewReader(`{"space_slug":"org-all","mode":"plan"}`))
-	req.Header.Set("Content-Type", "application/json")
-	router.ServeHTTP(rec, req)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("expected 201 for POST /api/v1/sessions, got %d: %s", rec.Code, rec.Body.String())
-	}
-}
-
-func TestHarnessBuildArgs(t *testing.T) {
-	spec := harness.SessionSpec{
-		SessionID:    "sess-01",
-		SessionDir:   "/data/sessions/org-all/sess-01",
-		AgentDir:     "/data/agents/org/member",
-		AllowedTools: []string{"read", "bash"},
-		ExcludeTools: []string{"edit"},
-		Extensions:   []string{"/data/skills/feishu/ext.ts"},
-		ModelPattern: "anthropic/*",
-	}
-	args := spec.BuildArgs()
-	joined := strings.Join(args, " ")
-	for _, want := range []string{"--mode rpc", "--session-id sess-01", "--session-dir /data/sessions/org-all/sess-01", "--tools read,bash"} {
-		if !strings.Contains(joined, want) {
-			t.Fatalf("expected %q in args %q", want, joined)
-		}
+	body := rec.Body.String()
+	if strings.Contains(body, `"/api/v1/sessions"`) || strings.Contains(body, `"/api/v1/ops/netmesh"`) {
+		t.Fatalf("OpenAPI must not expose deleted legacy routes /api/v1/sessions or /api/v1/ops/netmesh")
 	}
 }
 
@@ -220,11 +256,6 @@ func TestHealthzReadyzAndBrandZeroFOUC(t *testing.T) {
 		return drivers.CheckResult{Name: "store", Status: drivers.StatusOK}
 	})
 
-	store, err := storage.NewLocalStore(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	r, _ := server.NewRouter(server.Dependencies{
 		Config: config.Config{
 			Port:       "8080",
@@ -232,8 +263,6 @@ func TestHealthzReadyzAndBrandZeroFOUC(t *testing.T) {
 			WebDistDir: webDist,
 			PiBin:      "pi",
 		},
-		Store: store,
-		VFS:   spaces.NewVFS(dir),
 		Brand: brand.NewManager(dir),
 		Ops:   ops,
 	})
@@ -353,15 +382,8 @@ func TestGatewayProxyMountAndLocalOnlyGuard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := storage.NewLocalStore(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	r, _ := server.NewRouter(server.Dependencies{
 		Config:       config.Config{Port: "8080", DataDir: dir},
-		Store:        store,
-		VFS:          spaces.NewVFS(dir),
 		RunTokens:    runTokens,
 		GatewayProxy: proxy,
 	})
@@ -406,7 +428,10 @@ func TestGatewayProxyMountAndLocalOnlyGuard(t *testing.T) {
 // TestRouterM2FullStack_PG17 exercises the full M2.2 + M2.3 control-plane assembly against
 // a dedicated temporary PG17 database (isolated from parallel package tests).
 func TestRouterM2FullStack_PG17(t *testing.T) {
-	baseDSN := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	baseDSN := strings.TrimSpace(os.Getenv("FDBASE_DATABASE_URL"))
+	if baseDSN == "" {
+		baseDSN = strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	}
 	if baseDSN == "" {
 		t.Skip("DATABASE_URL not set; skipping PG17 full-stack router test")
 	}
@@ -515,7 +540,7 @@ func TestRouterM2FullStack_PG17(t *testing.T) {
 			DatabaseURL: testDSN,
 		},
 		Store:         storage.NewPostgresStore(pool),
-		VFS:           spaces.NewVFS(dir),
+		DBPool:        pool,
 		Auth:          authSvc,
 		Brand:         brandMgr,
 		Gateway:       gwStore,
@@ -760,7 +785,10 @@ func TestRouterM2FullStack_PG17(t *testing.T) {
 // sample kit install -> KB search -> chunked .svg upload + XSS safe download headers ->
 // owner vs member sensitive column stripping -> batch propose/commit/undo -> L3 approval 202/decide/409 + Impact.
 func TestRouterM3Spine_PG17(t *testing.T) {
-	baseDSN := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	baseDSN := strings.TrimSpace(os.Getenv("FDBASE_DATABASE_URL"))
+	if baseDSN == "" {
+		baseDSN = strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	}
 	if baseDSN == "" {
 		t.Skip("DATABASE_URL not set; skipping PG17 M3 spine router test")
 	}
@@ -848,7 +876,7 @@ func TestRouterM3Spine_PG17(t *testing.T) {
 			DatabaseURL: testDSN,
 		},
 		Store:      storage.NewPostgresStore(pool),
-		VFS:        spaces.NewVFS(dir),
+		DBPool:     pool,
 		Auth:       authSvc,
 		Brand:      brand.NewManager(dir),
 		KBVFS:      kbVFS,
@@ -1158,7 +1186,10 @@ func (d *testChannelApprovalDecider) DecideByShortID(ctx context.Context, shortI
 // resume), Channel Plugin Protocol v1.0 (risk_ack + signed HMAC webhook decision), Boss Dual Ledger,
 // redacted Support Bundle ZIP (0 secret leak), and GDPR DSAR export + erase.
 func TestRouterM4RetentionAndEcosystem_PG17(t *testing.T) {
-	baseDSN := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	baseDSN := strings.TrimSpace(os.Getenv("FDBASE_DATABASE_URL"))
+	if baseDSN == "" {
+		baseDSN = strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	}
 	if baseDSN == "" {
 		t.Skip("DATABASE_URL not set; skipping PG17 M4 router test")
 	}
@@ -1273,7 +1304,7 @@ func TestRouterM4RetentionAndEcosystem_PG17(t *testing.T) {
 		Pool:         pool,
 		Admission:    memAdm,
 		DataDir:      dir,
-		Version:      server.Version,
+		Version:      config.Version,
 		StartedAt:    time.Now().UTC(),
 		ExtraSecrets: []string{"whsec_super_secret_plugin_999"},
 	})
@@ -1287,7 +1318,7 @@ func TestRouterM4RetentionAndEcosystem_PG17(t *testing.T) {
 			DatabaseURL: testDSN,
 		},
 		Store:         storage.NewPostgresStore(pool),
-		VFS:           spaces.NewVFS(dir),
+		DBPool:        pool,
 		Auth:          authSvc,
 		Brand:         brand.NewManager(dir),
 		Conversations: convSvc,
@@ -1536,7 +1567,10 @@ func runGitCmd(t *testing.T, dir string, args ...string) {
 // mod-git-kb (SSRF block on 169.254.169.254 + local temp git bare mirror + .env skip + cross-source KB hit),
 // and mod-meetings (SRT ingest + burn_24h + Granola enhance preserving black-ink notes + cross-source KB hit).
 func TestRouterM5ModulesAndCrossSourceKB_PG17(t *testing.T) {
-	baseDSN := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	baseDSN := strings.TrimSpace(os.Getenv("FDBASE_DATABASE_URL"))
+	if baseDSN == "" {
+		baseDSN = strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	}
 	if baseDSN == "" {
 		t.Skip("DATABASE_URL not set; skipping PG17 M5 router test")
 	}
@@ -1688,7 +1722,7 @@ func TestRouterM5ModulesAndCrossSourceKB_PG17(t *testing.T) {
 	r, _ := server.NewRouter(server.Dependencies{
 		Config:        config.Config{Port: "8080", DataDir: dir, PublicURL: "http://example.com"},
 		Store:         pgStore,
-		VFS:           spaces.NewVFS(dir),
+		DBPool:        pool,
 		Auth:          authSvc,
 		Brand:         brand.NewManager(dir),
 		Conversations: convSvc,
@@ -2042,7 +2076,10 @@ func TestRouterM5ModulesAndCrossSourceKB_PG17(t *testing.T) {
 // public-cloud rejection + conflict copy generation, mod-dev-studio 1s rollback + malicious SKILL.md
 // block + read-only ERP SQL guardrails + pure-declarative SQPKG export/import/ELF-block.
 func TestRouterM6CollabCloudAssetsDevStudioAnd55Tables_PG17(t *testing.T) {
-	baseDSN := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	baseDSN := strings.TrimSpace(os.Getenv("FDBASE_DATABASE_URL"))
+	if baseDSN == "" {
+		baseDSN = strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	}
 	if baseDSN == "" {
 		t.Skip("DATABASE_URL not set; skipping PG17 M6 router test")
 	}
@@ -2162,7 +2199,7 @@ func TestRouterM6CollabCloudAssetsDevStudioAnd55Tables_PG17(t *testing.T) {
 	r, _ := server.NewRouter(server.Dependencies{
 		Config:      config.Config{Port: "8080", DataDir: dir, PublicURL: "http://example.com"},
 		Store:       pgStore,
-		VFS:         spaces.NewVFS(dir),
+		DBPool:      pool,
 		Auth:        authSvc,
 		Brand:       brand.NewManager(dir),
 		Tables:      tablesStore,

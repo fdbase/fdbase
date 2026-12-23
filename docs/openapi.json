@@ -4312,40 +4312,6 @@
         ],
         "type": "object"
       },
-      "ConfigureNetMeshBodyInputBody": {
-        "additionalProperties": false,
-        "properties": {
-          "$schema": {
-            "description": "A URL to the JSON Schema for this object.",
-            "examples": [
-              "https://example.com/schemas/ConfigureNetMeshBodyInputBody.json"
-            ],
-            "format": "uri",
-            "readOnly": true,
-            "type": "string"
-          },
-          "advertise_port": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "auth_key": {
-            "type": "string"
-          },
-          "control_url": {
-            "type": "string"
-          },
-          "enabled": {
-            "type": "boolean"
-          },
-          "hostname": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "enabled"
-        ],
-        "type": "object"
-      },
       "ConflictRecord": {
         "additionalProperties": false,
         "properties": {
@@ -5891,44 +5857,6 @@
         ],
         "type": "object"
       },
-      "CreateSessionInputBody": {
-        "additionalProperties": false,
-        "properties": {
-          "$schema": {
-            "description": "A URL to the JSON Schema for this object.",
-            "examples": [
-              "https://example.com/schemas/CreateSessionInputBody.json"
-            ],
-            "format": "uri",
-            "readOnly": true,
-            "type": "string"
-          },
-          "mode": {
-            "default": "execute",
-            "enum": [
-              "execute",
-              "plan",
-              "deep_plan"
-            ],
-            "type": "string"
-          },
-          "model_pattern": {
-            "type": "string"
-          },
-          "space_slug": {
-            "default": "org-all",
-            "type": "string"
-          },
-          "title": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "space_slug",
-          "mode"
-        ],
-        "type": "object"
-      },
       "CreateSkillBodyInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -7433,6 +7361,9 @@
           "code_verifier": {
             "minLength": 1,
             "type": "string"
+          },
+          "device_name": {
+            "type": "string"
           }
         },
         "required": [
@@ -7452,6 +7383,25 @@
             "format": "uri",
             "readOnly": true,
             "type": "string"
+          },
+          "desktop_token": {
+            "type": "string"
+          },
+          "desktop_token_expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "desktop_token_id": {
+            "type": "string"
+          },
+          "desktop_token_scopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "expires_at": {
             "format": "date-time",
@@ -9891,6 +9841,31 @@
         ],
         "type": "object"
       },
+      "HarnessProbeStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "available": {
+            "type": "boolean"
+          },
+          "binary_path": {
+            "type": "string"
+          },
+          "engine": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "engine",
+          "available"
+        ],
+        "type": "object"
+      },
       "HealthDatabaseStatus": {
         "additionalProperties": false,
         "properties": {
@@ -9962,7 +9937,7 @@
           },
           "version": {
             "examples": [
-              "0.2.0-dev"
+              "0.3.0-dev"
             ],
             "type": "string"
           }
@@ -10236,9 +10211,6 @@
           "jobs_running": {
             "format": "int64",
             "type": "integer"
-          },
-          "netmesh_status": {
-            "type": "string"
           }
         },
         "required": [
@@ -10255,8 +10227,7 @@
           "jobs_running",
           "jobs_discarded",
           "ha_enabled",
-          "ha_nodes_online",
-          "netmesh_status"
+          "ha_nodes_online"
         ],
         "type": "object"
       },
@@ -13036,33 +13007,6 @@
         ],
         "type": "object"
       },
-      "ListSessionsOutputBody": {
-        "additionalProperties": false,
-        "properties": {
-          "$schema": {
-            "description": "A URL to the JSON Schema for this object.",
-            "examples": [
-              "https://example.com/schemas/ListSessionsOutputBody.json"
-            ],
-            "format": "uri",
-            "readOnly": true,
-            "type": "string"
-          },
-          "items": {
-            "items": {
-              "$ref": "#/components/schemas/SessionRecord"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "items"
-        ],
-        "type": "object"
-      },
       "ListSkillsOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -13605,6 +13549,16 @@
             "readOnly": true,
             "type": "string"
           },
+          "client_type": {
+            "description": "Optional client type (e.g. 'desktop') to also mint a scoped fdb_dt_ Desktop Bearer Token",
+            "type": "string"
+          },
+          "device_name": {
+            "type": "string"
+          },
+          "issue_desktop_token": {
+            "type": "boolean"
+          },
           "password": {
             "minLength": 1,
             "type": "string"
@@ -13631,6 +13585,25 @@
             "format": "uri",
             "readOnly": true,
             "type": "string"
+          },
+          "desktop_token": {
+            "type": "string"
+          },
+          "desktop_token_expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "desktop_token_id": {
+            "type": "string"
+          },
+          "desktop_token_scopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "expires_at": {
             "format": "date-time",
@@ -14837,95 +14810,6 @@
         },
         "type": "object"
       },
-      "NetMeshStatusView": {
-        "additionalProperties": false,
-        "properties": {
-          "$schema": {
-            "description": "A URL to the JSON Schema for this object.",
-            "examples": [
-              "https://example.com/schemas/NetMeshStatusView.json"
-            ],
-            "format": "uri",
-            "readOnly": true,
-            "type": "string"
-          },
-          "advertise_port": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "backend": {
-            "type": "string"
-          },
-          "connected_at": {
-            "format": "date-time",
-            "type": "string"
-          },
-          "control_url": {
-            "type": "string"
-          },
-          "enabled": {
-            "type": "boolean"
-          },
-          "goroutines_active": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "has_auth_key": {
-            "type": "boolean"
-          },
-          "hostname": {
-            "type": "string"
-          },
-          "last_error": {
-            "type": "string"
-          },
-          "magic_dns": {
-            "type": "string"
-          },
-          "peer_count": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "state": {
-            "type": "string"
-          },
-          "status": {
-            "type": "string"
-          },
-          "tailnet_ips": {
-            "items": {
-              "type": "string"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
-          "tailscale_ip": {
-            "type": "string"
-          },
-          "updated_at": {
-            "format": "date-time",
-            "type": "string"
-          },
-          "zero_overhead": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "enabled",
-          "status",
-          "state",
-          "backend",
-          "tailnet_ips",
-          "has_auth_key",
-          "peer_count",
-          "goroutines_active",
-          "zero_overhead",
-          "updated_at"
-        ],
-        "type": "object"
-      },
       "OIDCDiscoveryTestResult": {
         "additionalProperties": false,
         "properties": {
@@ -15387,6 +15271,25 @@
             "format": "uri",
             "readOnly": true,
             "type": "string"
+          },
+          "desktop_token": {
+            "type": "string"
+          },
+          "desktop_token_expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "desktop_token_id": {
+            "type": "string"
+          },
+          "desktop_token_scopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "expires_at": {
             "format": "date-time",
@@ -15988,32 +15891,6 @@
           "latency_ms",
           "health_status",
           "message"
-        ],
-        "type": "object"
-      },
-      "ProbeStatus": {
-        "additionalProperties": false,
-        "properties": {
-          "available": {
-            "type": "boolean"
-          },
-          "binary": {
-            "type": "string"
-          },
-          "engine": {
-            "type": "string"
-          },
-          "error": {
-            "type": "string"
-          },
-          "version": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "engine",
-          "binary",
-          "available"
         ],
         "type": "object"
       },
@@ -19444,7 +19321,7 @@
               "",
               "server_process",
               "server_container",
-              "electron_local",
+              "desktop_local",
               "remote_node"
             ],
             "type": "string"
@@ -19476,36 +19353,6 @@
             "type": "string"
           }
         },
-        "type": "object"
-      },
-      "SendMessageInputBody": {
-        "additionalProperties": false,
-        "properties": {
-          "$schema": {
-            "description": "A URL to the JSON Schema for this object.",
-            "examples": [
-              "https://example.com/schemas/SendMessageInputBody.json"
-            ],
-            "format": "uri",
-            "readOnly": true,
-            "type": "string"
-          },
-          "message": {
-            "minLength": 1,
-            "type": "string"
-          },
-          "streaming_behavior": {
-            "enum": [
-              "",
-              "steer",
-              "followUp"
-            ],
-            "type": "string"
-          }
-        },
-        "required": [
-          "message"
-        ],
         "type": "object"
       },
       "SendUserMessageResult": {
@@ -19578,71 +19425,6 @@
           "last_seen_at",
           "expires_at",
           "current"
-        ],
-        "type": "object"
-      },
-      "SessionRecord": {
-        "additionalProperties": false,
-        "properties": {
-          "$schema": {
-            "description": "A URL to the JSON Schema for this object.",
-            "examples": [
-              "https://example.com/schemas/SessionRecord.json"
-            ],
-            "format": "uri",
-            "readOnly": true,
-            "type": "string"
-          },
-          "created_at": {
-            "format": "date-time",
-            "type": "string"
-          },
-          "id": {
-            "type": "string"
-          },
-          "last_seq": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "messages": {},
-          "mode": {
-            "type": "string"
-          },
-          "model_pattern": {
-            "type": "string"
-          },
-          "session_dir": {
-            "type": "string"
-          },
-          "space_id": {
-            "type": "string"
-          },
-          "space_slug": {
-            "type": "string"
-          },
-          "status": {
-            "type": "string"
-          },
-          "title": {
-            "type": "string"
-          },
-          "updated_at": {
-            "format": "date-time",
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "space_slug",
-          "space_id",
-          "title",
-          "mode",
-          "status",
-          "session_dir",
-          "last_seq",
-          "messages",
-          "created_at",
-          "updated_at"
         ],
         "type": "object"
       },
@@ -20148,6 +19930,9 @@
             "type": "string"
           },
           "name": {
+            "type": "string"
+          },
+          "org_id": {
             "type": "string"
           },
           "slug": {
@@ -21107,7 +20892,7 @@
             "type": "boolean"
           },
           "harness": {
-            "$ref": "#/components/schemas/ProbeStatus"
+            "$ref": "#/components/schemas/HarnessProbeStatus"
           },
           "modules": {
             "items": {
@@ -23732,6 +23517,88 @@
         ],
         "type": "object"
       },
+      "WebSessionTicketExchangeInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/WebSessionTicketExchangeInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "ticket": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "ticket"
+        ],
+        "type": "object"
+      },
+      "WebSessionTicketExchangeOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/WebSessionTicketExchangeOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "org": {
+            "$ref": "#/components/schemas/Organization"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "user": {
+            "$ref": "#/components/schemas/User"
+          }
+        },
+        "required": [
+          "user",
+          "org",
+          "session_id",
+          "expires_at"
+        ],
+        "type": "object"
+      },
+      "WebSessionTicketResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/WebSessionTicketResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "ticket": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ticket",
+          "expires_at"
+        ],
+        "type": "object"
+      },
       "WebhookDelivery": {
         "additionalProperties": false,
         "properties": {
@@ -24486,9 +24353,9 @@
     }
   },
   "info": {
-    "description": "The Open-Source AI Box for FDB, FDO \u0026 FDE (Part of FDBase, built by StellQore).",
+    "description": "The Open-Source AI Box for FDB, FDO \u0026 FDE.",
     "title": "FDBase Control Plane API",
-    "version": "0.2.0-dev"
+    "version": "0.3.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -26948,6 +26815,85 @@
         ]
       }
     },
+    "/api/v1/auth/web-ticket": {
+      "post": {
+        "operationId": "create-web-session-ticket",
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebSessionTicketResult"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Mint a 60s single-use Web Session Ticket from an authenticated Desktop Bearer Token or session",
+        "tags": [
+          "Auth"
+        ]
+      }
+    },
+    "/api/v1/auth/web-ticket/exchange": {
+      "post": {
+        "operationId": "exchange-web-session-ticket",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebSessionTicketExchangeInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebSessionTicketExchangeOutputBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Atomically consume a single-use Web Session Ticket and set an HttpOnly fdbase_session cookie for WebView",
+        "tags": [
+          "Auth"
+        ]
+      }
+    },
     "/api/v1/brand": {
       "get": {
         "operationId": "get-brand",
@@ -28359,7 +28305,7 @@
             "description": "Error"
           }
         },
-        "summary": "Sync checkpoint or terminal state for an externally executed run (electron_local)",
+        "summary": "Sync checkpoint or terminal state for an externally executed run (desktop_local)",
         "tags": [
           "Conversations"
         ]
@@ -32983,76 +32929,6 @@
         ]
       }
     },
-    "/api/v1/ops/netmesh": {
-      "get": {
-        "operationId": "get-ops-netmesh",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/NetMeshStatusView"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorModel"
-                }
-              }
-            },
-            "description": "Error"
-          }
-        },
-        "summary": "Inspect lazy-loaded Tailscale/Headscale NetMesh overlay status (zero overhead when disabled; never echoes auth_key; owner/admin only)",
-        "tags": [
-          "Ops"
-        ]
-      },
-      "put": {
-        "operationId": "configure-ops-netmesh",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ConfigureNetMeshBodyInputBody"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/NetMeshStatusView"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorModel"
-                }
-              }
-            },
-            "description": "Error"
-          }
-        },
-        "summary": "Configure, enable, or disable the lazy-loaded NetMesh overlay (never echoes auth_key; owner/admin cookie-only)",
-        "tags": [
-          "Ops"
-        ]
-      }
-    },
     "/api/v1/ops/sessions": {
       "get": {
         "operationId": "list-org-sessions",
@@ -34076,219 +33952,6 @@
         "summary": "Permission-first federated global search across documents, tables, records, projects, meetings, conversations, approvals, workflows, and apps",
         "tags": [
           "Search"
-        ]
-      }
-    },
-    "/api/v1/sessions": {
-      "get": {
-        "operationId": "list-sessions",
-        "parameters": [
-          {
-            "explode": false,
-            "in": "query",
-            "name": "space_slug",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ListSessionsOutputBody"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorModel"
-                }
-              }
-            },
-            "description": "Error"
-          }
-        },
-        "summary": "List pi agent sessions",
-        "tags": [
-          "Sessions"
-        ]
-      },
-      "post": {
-        "operationId": "create-session",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CreateSessionInputBody"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "201": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SessionRecord"
-                }
-              }
-            },
-            "description": "Created"
-          },
-          "default": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorModel"
-                }
-              }
-            },
-            "description": "Error"
-          }
-        },
-        "summary": "Create a new pi agent session bound to a space",
-        "tags": [
-          "Sessions"
-        ]
-      }
-    },
-    "/api/v1/sessions/{id}": {
-      "get": {
-        "operationId": "get-session",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SessionRecord"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorModel"
-                }
-              }
-            },
-            "description": "Error"
-          }
-        },
-        "summary": "Get session state and message snapshot",
-        "tags": [
-          "Sessions"
-        ]
-      }
-    },
-    "/api/v1/sessions/{id}/abort": {
-      "post": {
-        "operationId": "abort-session",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AbortOutputBody"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorModel"
-                }
-              }
-            },
-            "description": "Error"
-          }
-        },
-        "summary": "Abort active agent execution",
-        "tags": [
-          "Sessions"
-        ]
-      }
-    },
-    "/api/v1/sessions/{id}/messages": {
-      "post": {
-        "operationId": "send-session-message",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SendMessageInputBody"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "202": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SessionRecord"
-                }
-              }
-            },
-            "description": "Accepted"
-          },
-          "default": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorModel"
-                }
-              }
-            },
-            "description": "Error"
-          }
-        },
-        "summary": "Send a prompt to the session pi RPC worker",
-        "tags": [
-          "Sessions"
         ]
       }
     },

@@ -12,133 +12,17 @@ import (
 	"net/http"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 )
-
-type stagedProposalCache struct {
-	mu    sync.Mutex
-	items map[string]stagedProposalEntry
-}
-
-type stagedProposalEntry struct {
-	proposalID  string
-	tableID     string
-	rows        []tables.BatchRowInput
-	proposal    *tables.BatchProposal
-	summaryText string
-	extractMode string
-	createdAt   time.Time
-}
-
-func newStagedProposalCache() *stagedProposalCache {
-	return &stagedProposalCache{items: make(map[string]stagedProposalEntry)}
-}
-
-func (c *stagedProposalCache) pruneLocked(now time.Time) {
-	if len(c.items) > 128 {
-		for k, v := range c.items {
-			if now.Sub(v.createdAt) > 30*time.Minute {
-				delete(c.items, k)
-			}
-		}
-	}
-}
-
-func (c *stagedProposalCache) put(proposalID, tableID string, rows []tables.BatchRowInput) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	now := time.Now().UTC()
-	c.pruneLocked(now)
-	copied := make([]tables.BatchRowInput, len(rows))
-	copy(copied, rows)
-	c.items[proposalID] = stagedProposalEntry{
-		proposalID: proposalID,
-		tableID:    tableID,
-		rows:       copied,
-		createdAt:  now,
-	}
-}
-
-func (c *stagedProposalCache) putProposal(prop tables.BatchProposal, rows []tables.BatchRowInput, summaryText string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	now := time.Now().UTC()
-	c.pruneLocked(now)
-	copiedRows := make([]tables.BatchRowInput, len(rows))
-	copy(copiedRows, rows)
-	propCopy := prop
-	if prop.Rows != nil {
-		propCopy.Rows = make([]tables.ProposedRow, len(prop.Rows))
-		copy(propCopy.Rows, prop.Rows)
-	}
-	c.items[prop.ProposalID] = stagedProposalEntry{
-		proposalID:  prop.ProposalID,
-		tableID:     prop.TableID,
-		rows:        copiedRows,
-		proposal:    &propCopy,
-		summaryText: strings.TrimSpace(summaryText),
-		createdAt:   now,
-	}
-}
-
-func (c *stagedProposalCache) listForTable(tableID string) []stagedProposalEntry {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	out := make([]stagedProposalEntry, 0)
-	for _, entry := range c.items {
-		if entry.tableID == tableID {
-			out = append(out, entry)
-		}
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].createdAt.Equal(out[j].createdAt) {
-			return out[i].proposalID > out[j].proposalID
-		}
-		return out[i].createdAt.After(out[j].createdAt)
-	})
-	return out
-}
-
-func (c *stagedProposalCache) get(proposalID, tableID string) ([]tables.BatchRowInput, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	entry, ok := c.items[proposalID]
-	if !ok || entry.tableID != tableID {
-		return nil, false
-	}
-	return entry.rows, true
-}
-
-func (c *stagedProposalCache) delete(proposalID string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	delete(c.items, proposalID)
-}
-
-func (c *stagedProposalCache) deleteForTable(proposalID, tableID string) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	entry, ok := c.items[proposalID]
-	if !ok || entry.tableID != tableID {
-		return false
-	}
-	delete(c.items, proposalID)
-	return true
-}
 
 func persistStagedProposal(
 	ctx context.Context,
 	deps Dependencies,
-	proposals *stagedProposalCache,
 	tbl tables.Table,
 	prop tables.BatchProposal,
 	rows []tables.BatchRowInput,
 	summaryText, extractMode, createdBy string,
 ) {
-	if proposals != nil {
-		proposals.putProposal(prop, rows, summaryText)
-	}
 	if deps.Tables != nil && deps.Tables.Pool() != nil {
 		_ = deps.Tables.SaveStagedBatch(ctx, tables.StagedBatchRecord{
 			ID:          prop.ProposalID,
@@ -357,7 +241,7 @@ type BatchUndoOutput struct {
 	}
 }
 
-func registerTableRoutes(api huma.API, deps Dependencies, proposals *stagedProposalCache) {
+func registerTableRoutes(api huma.API, deps Dependencies) {
 	huma.Register(api, huma.Operation{
 		OperationID: "list-tables",
 		Method:      http.MethodGet,
@@ -740,7 +624,7 @@ func registerTableRoutes(api huma.API, deps Dependencies, proposals *stagedPropo
 		if err != nil {
 			return nil, mapErr(err)
 		}
-		persistStagedProposal(ctx, deps, proposals, tws.Table, prop, rows, in.Body.Summary, "", currentUserID(ctx))
+		persistStagedProposal(ctx, deps, tws.Table, prop, rows, in.Body.Summary, "", currentUserID(ctx))
 		tables.StripSensitiveProposal(tws.Fields, &prop, canViewSensitiveColumns(ctx, deps))
 
 		out := &BatchProposeOutput{}
@@ -810,47 +694,6 @@ func registerTableRoutes(api huma.API, deps Dependencies, proposals *stagedPropo
 			}
 		}
 
-		// 2. Merge any in-memory-only proposals (e.g., MCP or unit-test staged entries).
-		entries := proposals.listForTable(in.ID)
-		for _, entry := range entries {
-			if _, exists := seenIDs[entry.proposalID]; exists {
-				continue
-			}
-			var prop tables.BatchProposal
-			if entry.proposal != nil {
-				prop = *entry.proposal
-				if entry.proposal.Rows != nil {
-					prop.Rows = make([]tables.ProposedRow, len(entry.proposal.Rows))
-					copy(prop.Rows, entry.proposal.Rows)
-				}
-			} else if len(entry.rows) > 0 {
-				rebuilt, pErr := deps.Tables.ProposeUpsertBatch(ctx, in.ID, currentTableActor(ctx), entry.rows)
-				if pErr != nil {
-					continue
-				}
-				rebuilt.ProposalID = entry.proposalID
-				prop = rebuilt
-			} else {
-				continue
-			}
-			tables.StripSensitiveProposal(tws.Fields, &prop, canSensitive)
-			rowsOut := prop.Rows
-			if rowsOut == nil {
-				rowsOut = []tables.ProposedRow{}
-			}
-			items = append(items, StagedBatchProposalItem{
-				BatchID:        entry.proposalID,
-				ProposalID:     entry.proposalID,
-				TableID:        entry.tableID,
-				SummaryText:    entry.summaryText,
-				Summary:        prop.Summary,
-				Rows:           rowsOut,
-				Items:          rowsOut,
-				ExceptionCount: prop.ExceptionCount,
-				TotalChanges:   len(rowsOut),
-				CreatedAt:      entry.createdAt,
-			})
-		}
 		sort.Slice(items, func(i, j int) bool {
 			if items[i].CreatedAt.Equal(items[j].CreatedAt) {
 				return items[i].ProposalID > items[j].ProposalID
@@ -881,7 +724,6 @@ func registerTableRoutes(api huma.API, deps Dependencies, proposals *stagedPropo
 		}
 		bid := strings.TrimSpace(in.BatchID)
 		_, _ = deps.Tables.DeleteStagedBatch(ctx, in.ID, bid)
-		proposals.deleteForTable(bid, in.ID)
 		out := &DeletedOutput{}
 		out.Body.Deleted = in.BatchID
 		return out, nil
@@ -915,8 +757,6 @@ func registerTableRoutes(api huma.API, deps Dependencies, proposals *stagedPropo
 		if len(rows) == 0 && batchID != "" {
 			if dbRec, found, dbErr := deps.Tables.GetStagedBatch(ctx, in.ID, batchID); dbErr == nil && found && len(dbRec.Rows) > 0 {
 				rows = dbRec.Rows
-			} else if cached, ok := proposals.get(batchID, in.ID); ok {
-				rows = cached
 			}
 		}
 		res, err := deps.Tables.CommitBatch(ctx, in.ID, currentTableActor(ctx), batchID, rows)
@@ -925,7 +765,6 @@ func registerTableRoutes(api huma.API, deps Dependencies, proposals *stagedPropo
 		}
 		if batchID != "" {
 			_, _ = deps.Tables.DeleteStagedBatch(ctx, in.ID, batchID)
-			proposals.delete(batchID)
 		}
 		if res.RecordIDs == nil {
 			res.RecordIDs = []string{}
@@ -1445,7 +1284,7 @@ func registerTableRoutes(api huma.API, deps Dependencies, proposals *stagedPropo
 		return &AggregateTableOutput{Body: res}, nil
 	})
 
-	registerTableAIRoutes(api, deps, proposals)
+	registerTableAIRoutes(api, deps)
 }
 
 type CreateTableViewInput struct {
@@ -1687,7 +1526,7 @@ func handleTableImportPreview(deps Dependencies) http.HandlerFunc {
 	}
 }
 
-func handleTableImportCommit(deps Dependencies, proposals *stagedProposalCache) http.HandlerFunc {
+func handleTableImportCommit(deps Dependencies) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if deps.Tables == nil {
 			http.Error(w, "tables service unavailable", http.StatusServiceUnavailable)
@@ -1728,7 +1567,7 @@ func handleTableImportCommit(deps Dependencies, proposals *stagedProposalCache) 
 					CellSources: pr.CellSources,
 				})
 			}
-			persistStagedProposal(r.Context(), deps, proposals, tws.Table, prop, stagedRows, "智能导入预审批次", "import_wizard", currentUserID(r.Context()))
+			persistStagedProposal(r.Context(), deps, tws.Table, prop, stagedRows, "智能导入预审批次", "import_wizard", currentUserID(r.Context()))
 			tables.StripSensitiveProposal(tws.Fields, res.StagedProposal, canViewSensitiveColumns(r.Context(), deps))
 		}
 

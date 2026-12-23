@@ -1,17 +1,13 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"log/slog"
-	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -21,8 +17,6 @@ import (
 	"syscall"
 	"time"
 	_ "time/tzdata"
-
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/realchendahuang/fdbase/server/internal/config"
 	"github.com/realchendahuang/fdbase/server/internal/core/approvals"
@@ -36,7 +30,6 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/core/tables"
 	"github.com/realchendahuang/fdbase/server/internal/ext/bridge"
 	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
-	"github.com/realchendahuang/fdbase/server/internal/harness"
 	"github.com/realchendahuang/fdbase/server/internal/modules/agentrooms"
 	"github.com/realchendahuang/fdbase/server/internal/modules/cloudassets"
 	"github.com/realchendahuang/fdbase/server/internal/modules/collab"
@@ -51,10 +44,8 @@ import (
 	platformha "github.com/realchendahuang/fdbase/server/internal/platform/ha"
 	platformjobs "github.com/realchendahuang/fdbase/server/internal/platform/jobs"
 	platformmem "github.com/realchendahuang/fdbase/server/internal/platform/memory"
-	platformnetmesh "github.com/realchendahuang/fdbase/server/internal/platform/netmesh"
 	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
 	"github.com/realchendahuang/fdbase/server/internal/server"
-	"github.com/realchendahuang/fdbase/server/internal/spaces"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
@@ -66,25 +57,32 @@ func main() {
 
 	dumpOpenAPI := flag.Bool("dump-openapi", false, "Print OpenAPI 3.1 JSON schema and exit")
 	showVersion := flag.Bool("version", false, "Print fdbased version and exit")
+	initDirs := flag.Bool("init-dirs", false, "Initialize standard data directories and permissions, then exit")
+	dataDirFlag := flag.String("data-dir", "", "Override FDBASE_DATA_DIR")
 	flag.Parse()
 
 	if *showVersion {
-		fmt.Printf("fdbased %s\n", server.Version)
+		fmt.Printf("fdbased %s\n", config.Version)
 		return
 	}
 
 	cfg := config.Load()
+	if strings.TrimSpace(*dataDirFlag) != "" {
+		cfg.DataDir = strings.TrimSpace(*dataDirFlag)
+	}
+
+	if *initDirs {
+		if err := cfg.EnsureDataDirs(); err != nil {
+			slog.Error("failed to initialize data directories", "data_dir", cfg.DataDir, "error", err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	if *dumpOpenAPI {
-		localStore, _ := storage.NewLocalStore(os.TempDir())
-		mgr := harness.NewManager(cfg.PiBin, cfg.DataDir, localStore, nil)
-		defer mgr.Close()
 		_, api := server.NewRouter(server.Dependencies{
-			Config:  cfg,
-			Store:   localStore,
-			VFS:     spaces.NewVFS(cfg.DataDir),
-			Harness: mgr,
-			Brand:   brand.NewManager(""),
+			Config: cfg,
+			Brand:  brand.NewManager(""),
 		})
 		b, err := json.MarshalIndent(api.OpenAPI(), "", "  ")
 		if err != nil {
@@ -154,51 +152,34 @@ func main() {
 	opsProbe.SetMigrating(true)
 	store, dbMgr, cleanupDB := initStore(ctx, cfg)
 	opsProbe.SetMigrating(false)
-	if cleanupDB != nil {
-		defer cleanupDB()
-	}
+	defer cleanupDB()
 
-	if dbMgr != nil {
-		opsProbe.RegisterReadiness("postgres", func(pCtx context.Context) drivers.CheckResult {
-			start := time.Now()
-			if err := dbMgr.Ping(pCtx); err != nil {
-				return drivers.CheckResult{
-					Name:      "postgres",
-					Status:    drivers.StatusDown,
-					Message:   err.Error(),
-					LatencyMS: time.Since(start).Milliseconds(),
-					CheckedAt: time.Now().UTC(),
-				}
-			}
+	opsProbe.RegisterReadiness("postgres", func(pCtx context.Context) drivers.CheckResult {
+		start := time.Now()
+		if err := dbMgr.Ping(pCtx); err != nil {
 			return drivers.CheckResult{
 				Name:      "postgres",
-				Status:    drivers.StatusOK,
-				Message:   "connected",
+				Status:    drivers.StatusDown,
+				Message:   err.Error(),
 				LatencyMS: time.Since(start).Milliseconds(),
 				CheckedAt: time.Now().UTC(),
 			}
-		})
-		go startPartitionMaintainer(ctx, dbMgr)
-	} else {
-		opsProbe.RegisterReadiness("local_store", func(_ context.Context) drivers.CheckResult {
-			return drivers.CheckResult{
-				Name:      "local_store",
-				Status:    drivers.StatusOK,
-				Message:   store.BackendName(),
-				CheckedAt: time.Now().UTC(),
-			}
-		})
-	}
+		}
+		return drivers.CheckResult{
+			Name:      "postgres",
+			Status:    drivers.StatusOK,
+			Message:   "connected",
+			LatencyMS: time.Since(start).Milliseconds(),
+			CheckedAt: time.Now().UTC(),
+		}
+	})
+	go startPartitionMaintainer(ctx, dbMgr)
 
-	vfs := spaces.NewVFS(cfg.DataDir)
 	if spList, err := store.ListSpaces(ctx); err == nil {
 		for _, sp := range spList {
-			_, _ = vfs.EnsureSpaceRoot(sp.Slug, sp.Name, sp.Description)
+			_, _ = kb.EnsureSpaceRoot(cfg.DataDir, sp.Slug, sp.Name, sp.Description)
 		}
 	}
-
-	mgr := harness.NewManager(cfg.PiBin, cfg.DataDir, store, nil)
-	defer mgr.Close()
 
 	runTokens, err := gateway.NewRunTokenManager(vault, gateway.DefaultRunTokenTTL)
 	if err != nil {
@@ -363,36 +344,23 @@ func main() {
 			return gwStore.SpaceModelPolicy(pCtx, spaceID)
 		}),
 	)
-	registerServerACPRunners(runnerRegistry, cfg, runtimeDriver, vfs, tierAHITL)
-	netMeshCtrl := platformnetmesh.NewMeshController()
-	if cfg.NetMeshEnabled {
-		if _, mErr := netMeshCtrl.Configure(ctx, platformnetmesh.MeshConfig{
-			Enabled:       true,
-			ControlURL:    cfg.NetMeshControlURL,
-			Hostname:      cfg.NetMeshHostname,
-			AuthKey:       cfg.NetMeshAuthKey,
-			AdvertisePort: cfg.NetMeshAdvertisePort,
-		}); mErr != nil {
-			slog.Warn("failed to initialize optional netmesh overlay; keeping controller available for reconfiguration", "error", mErr)
-		}
-	}
+	registerServerACPRunners(runnerRegistry, cfg, runtimeDriver, tierAHITL)
 
 	metricsCfg := coreops.MetricsConfig{
+		Pool:      dbMgr.Pooled(),
 		Admission: memAdmission,
 		DataDir:   cfg.DataDir,
 		StartedAt: startedAt,
 	}
 	bundleCfg := coreops.SupportBundleConfig{
+		Pool:      dbMgr.Pooled(),
 		Admission: memAdmission,
 		DataDir:   cfg.DataDir,
-		Version:   server.Version,
+		Version:   config.Version,
 		StartedAt: startedAt,
 	}
 
-	if dbMgr != nil {
-		metricsCfg.Pool = dbMgr.Pooled()
-		bundleCfg.Pool = dbMgr.Pooled()
-
+	{
 		authSvc = auth.NewService(dbMgr.Pooled(), eventBus)
 		if err := auth.EnsureAuthChallengesSchema(ctx, dbMgr.Direct()); err != nil {
 			slog.Error("failed to initialize auth_challenges schema", "error", err)
@@ -526,7 +494,7 @@ func main() {
 			os.Exit(1)
 		}
 
-		piRunner, err = buildPiRPCRunner(cfg, runtimeDriver, memAdmission, vfs, gwStore, runTokens)
+		piRunner, err = buildPiRPCRunner(cfg, runtimeDriver, gwStore, runTokens)
 		if err != nil {
 			slog.Error("failed to initialize PiRPCRunner", "error", err)
 			os.Exit(1)
@@ -549,7 +517,7 @@ func main() {
 					rCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 					run, err := convStore.GetRun(rCtx, ev.RunID)
 					cancel()
-					if err != nil || run.ExecutionLocality != conversations.LocalityElectronLocal {
+					if err != nil || run.ExecutionLocality != conversations.LocalityDesktopLocal {
 						return
 					}
 					var meta struct {
@@ -1039,65 +1007,54 @@ func main() {
 	metricsCollector := coreops.NewMetricsCollector(metricsCfg)
 	supportBundleSvc := coreops.NewSupportBundleService(bundleCfg)
 
-	var dbPool *pgxpool.Pool
-	if dbMgr != nil {
-		dbPool = dbMgr.Pooled()
-	}
-
 	router, _ := server.NewRouter(server.Dependencies{
-		Config:        cfg,
-		DBPool:        dbPool,
-		Store:         store,
-		VFS:           vfs,
-		Harness:       mgr,
-		Ops:           opsProbe,
-		Auth:          authSvc,
-		AuthEvents:    authEvents,
-		OIDC:          oidcSvc,
-		Brand:         brandMgr,
-		Gateway:       gwStore,
-		RunTokens:     runTokens,
+		Config:         cfg,
+		DBPool:         dbMgr.Pooled(),
+		Store:          store,
+		Ops:            opsProbe,
+		Auth:           authSvc,
+		AuthEvents:     authEvents,
+		OIDC:           oidcSvc,
+		Brand:          brandMgr,
+		Gateway:        gwStore,
+		RunTokens:      runTokens,
 		GatewayProxy:   gwProxy,
 		Conversations:  convSvc,
 		RunnerRegistry: runnerRegistry,
 		ComputeNodeHub: computeNodeHub,
 		KBVFS:          kbVFS,
-		KBRefinery:    kbRefinery,
-		KBSearch:      kbSearch,
-		KBEmbedder:    kbEmbedder,
-		Tables:        tablesStore,
-		Approvals:     approvalSvc,
-		Workflows:     wfSvc,
-		Projects:      projectsSvc,
-		AgentRooms:    agentRoomsSvc,
-		GitKB:         gitKBSvc,
-		Meetings:      meetingsSvc,
-		ExtRegistry:   extRegistry,
-		Collab:        collabSvc,
-		CloudAssets:   cloudAssetsSvc,
-		DevStudio:     devStudioSvc,
-		Channels:      channelsSvc,
-		Metrics:       metricsCollector,
-		DualLedger:    dualLedgerSvc,
-		SupportBundle: supportBundleSvc,
-		GDPR:          gdprSvc,
-		Backups:       backupMgr,
-		NetMesh:       netMeshCtrl,
-		HA:            haBus,
-		Jobs:          jobPool,
-		EventBus:      eventBus,
+		KBRefinery:     kbRefinery,
+		KBSearch:       kbSearch,
+		KBEmbedder:     kbEmbedder,
+		Tables:         tablesStore,
+		Approvals:      approvalSvc,
+		Workflows:      wfSvc,
+		Projects:       projectsSvc,
+		AgentRooms:     agentRoomsSvc,
+		GitKB:          gitKBSvc,
+		Meetings:       meetingsSvc,
+		ExtRegistry:    extRegistry,
+		Collab:         collabSvc,
+		CloudAssets:    cloudAssetsSvc,
+		DevStudio:      devStudioSvc,
+		Channels:       channelsSvc,
+		Metrics:        metricsCollector,
+		DualLedger:     dualLedgerSvc,
+		SupportBundle:  supportBundleSvc,
+		GDPR:           gdprSvc,
+		Backups:        backupMgr,
+		HA:             haBus,
+		Jobs:           jobPool,
+		EventBus:       eventBus,
 		SetSpaceModelPolicy: func(pCtx context.Context, spaceID, policy string) error {
-			if dbMgr == nil {
-				return nil
-			}
 			_, err := dbMgr.Pooled().Exec(pCtx, `UPDATE spaces SET model_policy = $2 WHERE id = $1::uuid`, spaceID, policy)
 			return err
 		},
 	})
 
-	probe := harness.Probe(ctx, cfg.PiBin)
+	probe := server.ProbePiRuntime(ctx, cfg.PiBin)
 	slog.Info("starting fdbased control plane",
-		"version", server.Version,
+		"version", config.Version,
 		"port", cfg.Port,
 		"data_dir", cfg.DataDir,
 		"storage_backend", store.BackendName(),
@@ -1105,10 +1062,9 @@ func main() {
 		"oidc_enabled", oidcSvc != nil,
 		"backups_enabled", backupMgr != nil,
 		"apps_dir", cfg.EffectiveAppsDir(),
-		"netmesh_state", netMeshCtrl.GetStatus().State,
 		"gateway_enabled", gwProxy != nil,
 		"conversations_enabled", convSvc != nil,
-		"dual_dsn_split", dbMgr != nil && dbMgr.IsSplit(),
+		"dual_dsn_split", dbMgr.IsSplit(),
 		"node_id", cfg.NodeID,
 		"ha_enabled", haBus != nil,
 		"jobs_enabled", jobPool != nil,
@@ -1180,9 +1136,6 @@ func main() {
 	if devStudioModule != nil {
 		_ = devStudioModule.Stop(shutdownCtx)
 	}
-	if netMeshCtrl != nil {
-		_ = netMeshCtrl.Stop(shutdownCtx)
-	}
 	if wsHub != nil {
 		_ = wsHub.Close()
 	}
@@ -1206,46 +1159,42 @@ func main() {
 }
 
 func initStore(ctx context.Context, cfg config.Config) (storage.Store, *platformdb.Manager, func()) {
-	if cfg.DatabaseURL != "" {
-		poolCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		defer cancel()
-
-		dbMgr, err := platformdb.NewManager(poolCtx, platformdb.Config{
-			PooledURL: cfg.DatabaseURL,
-			DirectURL: cfg.DatabaseDirectURL,
-		})
-		if err != nil {
-			slog.Error("postgres dual-dsn manager init failed", "error", err)
-			os.Exit(1)
-		}
-
-		if err := dbMgr.Ping(poolCtx); err != nil {
-			dbMgr.Close()
-			slog.Error("postgres ping failed", "error", err)
-			os.Exit(1)
-		}
-
-		if err := storage.Migrate(poolCtx, dbMgr.Direct()); err != nil {
-			dbMgr.Close()
-			slog.Error("postgres migration failed", "error", err)
-			os.Exit(1)
-		}
-
-		if err := storage.EnsureMonthlyPartitions(poolCtx, dbMgr.Direct(), time.Now().UTC()); err != nil {
-			dbMgr.Close()
-			slog.Error("postgres partition bootstrap failed", "error", err)
-			os.Exit(1)
-		}
-
-		return storage.NewPostgresStore(dbMgr.Pooled()), dbMgr, dbMgr.Close
-	}
-
-	localStore, err := storage.NewLocalStore(cfg.DataDir)
-	if err != nil {
-		slog.Error("failed to initialize local metadata store", "error", err)
+	if strings.TrimSpace(cfg.DatabaseURL) == "" {
+		slog.Error("FDBASE_DATABASE_URL (PostgreSQL 17) is required; no-database fallback mode is not supported")
 		os.Exit(1)
 	}
-	return localStore, nil, nil
+
+	poolCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+
+	dbMgr, err := platformdb.NewManager(poolCtx, platformdb.Config{
+		PooledURL: cfg.DatabaseURL,
+		DirectURL: cfg.DatabaseDirectURL,
+	})
+	if err != nil {
+		slog.Error("postgres dual-dsn manager init failed", "error", err)
+		os.Exit(1)
+	}
+
+	if err := dbMgr.Ping(poolCtx); err != nil {
+		dbMgr.Close()
+		slog.Error("postgres ping failed", "error", err)
+		os.Exit(1)
+	}
+
+	if err := storage.Migrate(poolCtx, dbMgr.Direct()); err != nil {
+		dbMgr.Close()
+		slog.Error("postgres migration failed", "error", err)
+		os.Exit(1)
+	}
+
+	if err := storage.EnsureMonthlyPartitions(poolCtx, dbMgr.Direct(), time.Now().UTC()); err != nil {
+		dbMgr.Close()
+		slog.Error("postgres partition bootstrap failed", "error", err)
+		os.Exit(1)
+	}
+
+	return storage.NewPostgresStore(dbMgr.Pooled()), dbMgr, dbMgr.Close
 }
 
 // startPartitionMaintainer periodically pre-creates monthly partitions for audit_logs
@@ -1274,8 +1223,6 @@ func startPartitionMaintainer(ctx context.Context, dbMgr *platformdb.Manager) {
 func buildPiRPCRunner(
 	cfg config.Config,
 	runtimeDriver drivers.RuntimeDriver,
-	memAdmission *platformmem.Admission,
-	vfs *spaces.VFS,
 	gwStore *gateway.Store,
 	runTokens *gateway.RunTokenManager,
 ) (*conversations.PiRPCRunner, error) {
@@ -1288,7 +1235,6 @@ func buildPiRPCRunner(
 
 	return conversations.NewPiRPCRunner(conversations.PiRunnerConfig{
 		Driver:         runtimeDriver,
-		Admission:      memAdmission,
 		Binary:         cfg.PiBin,
 		TokenDir:       tokenDir,
 		GatewayURL:     gatewayURL,
@@ -1298,10 +1244,8 @@ func buildPiRPCRunner(
 			if slug == "" {
 				slug = "org-all"
 			}
-			if vfs != nil {
-				if dir, err := vfs.EnsureSpaceRoot(slug, slug, ""); err == nil && dir != "" {
-					return dir
-				}
+			if dir, err := kb.EnsureSpaceRoot(cfg.DataDir, slug, slug, ""); err == nil && dir != "" {
+				return dir
 			}
 			return cfg.DataDir
 		},
@@ -1345,7 +1289,6 @@ func registerServerACPRunners(
 	reg *conversations.RunnerRegistry,
 	cfg config.Config,
 	runtimeDriver drivers.RuntimeDriver,
-	vfs *spaces.VFS,
 	hitlApprover conversations.HITLApprovalFunc,
 ) {
 	if reg == nil {
@@ -1356,10 +1299,8 @@ func registerServerACPRunners(
 		if slug == "" {
 			slug = "org-all"
 		}
-		if vfs != nil {
-			if dir, err := vfs.EnsureSpaceRoot(slug, slug, ""); err == nil && dir != "" {
-				return dir
-			}
+		if dir, err := kb.EnsureSpaceRoot(cfg.DataDir, slug, slug, ""); err == nil && dir != "" {
+			return dir
 		}
 		return cfg.DataDir
 	}
@@ -1617,169 +1558,6 @@ func registerJobHandlers(
 	})
 }
 
-// newHarnessConversationRunner bridges core/conversations runs to PiRPCRunner
-// (RunToken 0600 ephemeral files + RuntimeDriver isolation + local OpenAI gateway),
-// gracefully falling back to zero-key sandbox mode when no upstream provider is configured.
-func newHarnessConversationRunner(
-	cfg config.Config,
-	piRunner *conversations.PiRPCRunner,
-	mgr *harness.Manager,
-	store storage.Store,
-	gwStore *gateway.Store,
-	runTokens *gateway.RunTokenManager,
-) conversations.Runner {
-	return conversations.RunnerFunc(func(ctx context.Context, req conversations.RunRequest, emit func(conversations.RunEvent)) (conversations.RunResult, error) {
-		if err := ctx.Err(); err != nil {
-			return conversations.RunResult{}, err
-		}
-
-		runDir := filepath.Join(cfg.DataDir, "runtime", "sessions", req.Run.ID)
-
-		hasEnvProvider := strings.TrimSpace(os.Getenv("OPENAI_API_KEY")) != "" ||
-			strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY")) != "" ||
-			strings.TrimSpace(os.Getenv("MINIMAX_API_KEY")) != ""
-
-		hasConfiguredProvider := false
-		if gwStore != nil && req.OrgID != "" {
-			if providers, err := gwStore.ListProviders(ctx, req.OrgID); err == nil {
-				for _, p := range providers {
-					if p.Enabled && (p.HasAPIKey || p.IsLocal) {
-						hasConfiguredProvider = true
-						break
-					}
-				}
-			}
-		}
-
-		// Zero-key sandbox fallback when neither gateway provider nor env API key is configured.
-		if !hasEnvProvider && !hasConfiguredProvider {
-			msg := "已收到消息。当前尚未配置上游模型密钥，系统处于零密钥体验模式；前往「系统设置 → 模型网关」配置供应商后即可启动满血 AI 员工。"
-			emit(conversations.RunEvent{Type: conversations.RunEventTextDelta, Delta: msg})
-			return conversations.RunResult{
-				ContentMD:  msg,
-				SessionDir: runDir,
-			}, nil
-		}
-
-		probe := harness.Probe(ctx, cfg.PiBin)
-		if !probe.Available {
-			msg := "已收到消息（当前主机未检测到 `pi` 运行时，已由控制面记录上下文）。"
-			emit(conversations.RunEvent{Type: conversations.RunEventTextDelta, Delta: msg})
-			return conversations.RunResult{
-				ContentMD:  msg,
-				SessionDir: runDir,
-			}, nil
-		}
-
-		// Delegate default/pi engine runs directly to production PiRPCRunner (0600 RunToken + RuntimeDriver).
-		engine := strings.ToLower(strings.TrimSpace(req.Run.Engine))
-		if (engine == "" || engine == "pi") && piRunner != nil {
-			return piRunner.Run(ctx, req, emit)
-		}
-
-		policy := gateway.ModelPolicyAny
-		if gwStore != nil && req.SpaceID != "" {
-			if p, err := gwStore.SpaceModelPolicy(ctx, req.SpaceID); err == nil && p != "" {
-				policy = p
-			}
-		}
-		tokenPath := filepath.Join(runDir, "token")
-		if runTokens != nil {
-			tok, err := runTokens.Issue(gateway.RunTokenClaims{
-				RunID:          req.Run.ID,
-				OrgID:          req.OrgID,
-				UserID:         req.Actor.UserID,
-				SpaceID:        req.SpaceID,
-				ConversationID: req.Conversation.ID,
-				ModelPolicy:    policy,
-			}, 0)
-			if err != nil {
-				return conversations.RunResult{}, err
-			}
-			if err := gateway.WriteTokenFile(tokenPath, tok); err != nil {
-				return conversations.RunResult{}, err
-			}
-			defer func() {
-				_ = gateway.ClearTokenFile(tokenPath)
-				runTokens.RevokeRun(req.Run.ID)
-			}()
-		}
-
-		// Fallback to harness.Manager when explicitly requested for non-pi engines.
-		if mgr == nil || !hasEnvProvider || store == nil {
-			msg := fmt.Sprintf("已签发受控 RunToken（policy=%s）并准备就绪，等待模型路由执行。", policy)
-			emit(conversations.RunEvent{Type: conversations.RunEventTextDelta, Delta: msg})
-			return conversations.RunResult{
-				ContentMD:  msg,
-				SessionDir: runDir,
-			}, nil
-		}
-
-		spaceSlug := req.Conversation.SpaceSlug
-		if spaceSlug == "" {
-			spaceSlug = "org-all"
-		}
-		sp, err := store.GetSpaceBySlug(ctx, spaceSlug)
-		if err != nil {
-			return conversations.RunResult{}, err
-		}
-		sess, err := mgr.CreateSession(ctx, sp, req.Conversation.Title, req.Mode, req.ModelAlias)
-		if err != nil {
-			return conversations.RunResult{}, err
-		}
-		_, ch, cancelSub, err := mgr.Subscribe(ctx, sess.ID, 0)
-		if err != nil {
-			return conversations.RunResult{}, err
-		}
-		defer cancelSub()
-
-		if _, err := mgr.SendPrompt(ctx, sess.ID, req.UserMessage.ContentMD, req.StreamingMode); err != nil {
-			return conversations.RunResult{}, err
-		}
-
-		var outText strings.Builder
-		for {
-			select {
-			case <-ctx.Done():
-				_ = mgr.Abort(context.Background(), sess.ID)
-				return conversations.RunResult{
-					ContentMD:  outText.String(),
-					SessionDir: sess.SessionDir,
-				}, ctx.Err()
-			case ev, open := <-ch:
-				if !open {
-					return conversations.RunResult{
-						ContentMD:  outText.String(),
-						SessionDir: sess.SessionDir,
-					}, nil
-				}
-				switch ev.Type {
-				case "text_delta":
-					var d struct {
-						Delta string `json:"delta"`
-					}
-					if json.Unmarshal(ev.Data, &d) == nil && d.Delta != "" {
-						outText.WriteString(d.Delta)
-						emit(conversations.RunEvent{Type: conversations.RunEventTextDelta, Delta: d.Delta})
-					}
-				case "thinking_delta":
-					var d struct {
-						Delta string `json:"delta"`
-					}
-					if json.Unmarshal(ev.Data, &d) == nil && d.Delta != "" {
-						emit(conversations.RunEvent{Type: conversations.RunEventThinkingDelta, Delta: d.Delta})
-					}
-				case "agent_settled", "turn_end":
-					return conversations.RunResult{
-						ContentMD:  outText.String(),
-						SessionDir: sess.SessionDir,
-					}, nil
-				}
-			}
-		}
-	})
-}
-
 // channelApprovalAdapter bridges Channel Plugin Protocol v1.0 card_action & plaintext
 // "/批准 <shortID>" / "/驳回 <shortID>" commands to microkernel approvals.Service.Decide.
 type channelApprovalAdapter struct {
@@ -1958,366 +1736,5 @@ func initRuntimeDriver(cfg config.Config) (drivers.RuntimeDriver, string, error)
 		return cr, label, nil
 	default:
 		return nil, "", fmt.Errorf("unsupported FDBASE_RUNTIME_DRIVER %q (expected process|container|docker|podman|runsc)", cfg.RuntimeDriver)
-	}
-}
-
-// buildWorkflowActionExecutor wires mod-workflows steps directly to real microkernel services
-// in the cmd/fdbased composition root so zero cross-module imports exist and no production step runs as a stub.
-func buildWorkflowActionExecutor(
-	approvalSvc *approvals.Service,
-	tablesStore *tables.Store,
-	convSvc *conversations.Service,
-	eventBus drivers.EventBus,
-	channelsSvc *channels.Service,
-	publicURL string,
-) workflows.ActionExecutor {
-	webhookClient := &http.Client{Timeout: 10 * time.Second}
-
-	return workflows.ActionExecutorFuncs{
-		CreateApprovalFunc: func(aCtx context.Context, sc workflows.StepContext, req workflows.ApprovalCreateRequest) (string, json.RawMessage, error) {
-			if approvalSvc == nil {
-				return "", nil, fmt.Errorf("workflows: approvals service unavailable")
-			}
-			created, err := approvalSvc.Create(aCtx, approvals.CreateInput{
-				OrgID:          req.OrgID,
-				SpaceID:        req.SpaceID,
-				SpaceSlug:      req.SpaceSlug,
-				Kind:           approvals.KindWorkflowGate,
-				ContextSummary: req.ContextSummary,
-				Payload:        req.Payload,
-				ActorType:      "workflow",
-				ActorID:        sc.WorkflowID,
-			})
-			if err != nil {
-				return "", nil, err
-			}
-			outJSON, _ := json.Marshal(map[string]any{
-				"approval_id": created.ID,
-				"status":      created.Status,
-				"kind":        created.Kind,
-				"mode":        "kernel",
-			})
-			return created.ID, outJSON, nil
-		},
-
-		TableUpsertFunc: func(tCtx context.Context, sc workflows.StepContext, stepCfg json.RawMessage) (json.RawMessage, error) {
-			if tablesStore == nil {
-				return nil, fmt.Errorf("workflows: tables store unavailable")
-			}
-			var cfg struct {
-				TableID     string                 `json:"table_id"`
-				TableSlug   string                 `json:"table_slug"`
-				RecordID    string                 `json:"record_id"`
-				BatchID     string                 `json:"batch_id"`
-				ReplaceData bool                   `json:"replace_data"`
-				Data        map[string]any         `json:"data"`
-				Fields      map[string]any         `json:"fields"`
-				Rows        []tables.BatchRowInput `json:"rows"`
-			}
-			if len(stepCfg) > 0 {
-				if err := json.Unmarshal(stepCfg, &cfg); err != nil {
-					return nil, fmt.Errorf("workflows table_upsert: invalid config: %w", err)
-				}
-			}
-
-			tableID := strings.TrimSpace(cfg.TableID)
-			if tableID == "" && strings.TrimSpace(cfg.TableSlug) != "" {
-				spaceRef := strings.TrimSpace(sc.SpaceID)
-				if spaceRef == "" {
-					spaceRef = strings.TrimSpace(sc.SpaceSlug)
-				}
-				tws, err := tablesStore.GetTableBySlug(tCtx, spaceRef, strings.TrimSpace(cfg.TableSlug))
-				if err != nil {
-					return nil, fmt.Errorf("workflows table_upsert: resolve table %q: %w", cfg.TableSlug, err)
-				}
-				tableID = tws.Table.ID
-			}
-			if tableID == "" {
-				return nil, fmt.Errorf("workflows table_upsert: table_id or table_slug is required")
-			}
-
-			actor := tables.Actor{
-				Type: tables.ActorWorkflow,
-				ID:   "workflow:" + sc.WorkflowID,
-			}
-
-			if len(cfg.Rows) > 0 {
-				res, err := tablesStore.CommitBatch(tCtx, tableID, actor, cfg.BatchID, cfg.Rows)
-				if err != nil {
-					return nil, err
-				}
-				out, _ := json.Marshal(map[string]any{
-					"table_id":   tableID,
-					"batch_id":   res.BatchID,
-					"inserted":   res.Inserted,
-					"updated":    res.Updated,
-					"record_ids": res.RecordIDs,
-					"mode":       "kernel",
-				})
-				return out, nil
-			}
-
-			data := cfg.Data
-			if len(data) == 0 {
-				data = cfg.Fields
-			}
-			rec, err := tablesStore.UpsertRecord(tCtx, tableID, actor, tables.UpsertRecordInput{
-				RecordID:    strings.TrimSpace(cfg.RecordID),
-				Data:        data,
-				ReplaceData: cfg.ReplaceData,
-				BatchID:     strings.TrimSpace(cfg.BatchID),
-			})
-			if err != nil {
-				return nil, err
-			}
-			out, _ := json.Marshal(map[string]any{
-				"table_id":     tableID,
-				"record_id":    rec.ID,
-				"auto_number":  rec.AutoNumber,
-				"data_version": rec.DataVersion,
-				"mode":         "kernel",
-			})
-			return out, nil
-		},
-
-		NotifyFunc: func(nCtx context.Context, sc workflows.StepContext, stepCfg json.RawMessage) (json.RawMessage, error) {
-			if eventBus == nil {
-				return nil, fmt.Errorf("workflows: event bus unavailable")
-			}
-			var cfg struct {
-				Recipient        string         `json:"recipient"`
-				UserID           string         `json:"user_id"`
-				Channel          string         `json:"channel"`
-				BroadcastChannel bool           `json:"broadcast_channel"`
-				Title            string         `json:"title"`
-				Message          string         `json:"message"`
-				Body             string         `json:"body"`
-				Digest           bool           `json:"digest"`
-				Count            int            `json:"count"`
-				Summary          string         `json:"summary"`
-				Metadata         map[string]any `json:"metadata"`
-			}
-			if len(stepCfg) > 0 {
-				_ = json.Unmarshal(stepCfg, &cfg)
-			}
-
-			recipient := strings.TrimSpace(cfg.Recipient)
-			if recipient == "" {
-				recipient = strings.TrimSpace(cfg.UserID)
-			}
-			title := strings.TrimSpace(cfg.Title)
-			if title == "" {
-				title = sc.WorkflowName
-			}
-			if title == "" {
-				title = "Workflow Notification"
-			}
-			body := strings.TrimSpace(cfg.Message)
-			if body == "" {
-				body = strings.TrimSpace(cfg.Body)
-			}
-			if body == "" {
-				body = strings.TrimSpace(cfg.Summary)
-			}
-			if body == "" {
-				body = title
-			}
-
-			payload, err := json.Marshal(map[string]any{
-				"workflow_id":   sc.WorkflowID,
-				"workflow_name": sc.WorkflowName,
-				"run_id":        sc.RunID,
-				"step_index":    sc.StepIndex,
-				"step_name":     sc.StepName,
-				"recipient":     recipient,
-				"channel":       strings.TrimSpace(cfg.Channel),
-				"title":         title,
-				"message":       body,
-				"digest":        cfg.Digest,
-				"count":         cfg.Count,
-				"metadata":      cfg.Metadata,
-			})
-			if err != nil {
-				return nil, fmt.Errorf("workflows notify: marshal payload: %w", err)
-			}
-
-			subjectURI := ""
-			if sc.SpaceSlug != "" && sc.RunID != "" {
-				subjectURI = fmt.Sprintf("fdb://%s/ext:workflows/run/%s", sc.SpaceSlug, sc.RunID)
-			}
-			if err := eventBus.Publish(nCtx, drivers.Event{
-				SpecVersion: drivers.CloudEventsSpecVersion,
-				Type:        "ext.workflows.notification.sent",
-				Source:      "fdbase/modules/workflows",
-				OrgID:       sc.OrgID,
-				SpaceID:     sc.SpaceID,
-				SubjectURI:  subjectURI,
-				Time:        time.Now().UTC(),
-				Data:        payload,
-			}); err != nil {
-				return nil, fmt.Errorf("workflows notify: publish event: %w", err)
-			}
-
-			channelsDelivered := 0
-			if channelsSvc != nil && (cfg.BroadcastChannel || strings.TrimSpace(cfg.Channel) != "") {
-				card := &extsdk.AbstractCardIR{
-					CardID:       fmt.Sprintf("wf-%s-%d", sc.RunID, sc.StepIndex),
-					Title:        title,
-					Summary:      body,
-					FallbackText: fmt.Sprintf("[%s] %s", title, body),
-					FallbackURL:  publicURL,
-				}
-				if results, bErr := channelsSvc.BroadcastApprovalCard(nCtx, card); bErr == nil {
-					for _, r := range results {
-						if r.OK {
-							channelsDelivered++
-						}
-					}
-				}
-			}
-
-			out, _ := json.Marshal(map[string]any{
-				"delivered":          true,
-				"event_type":         "ext.workflows.notification.sent",
-				"recipient":          recipient,
-				"title":              title,
-				"channels_delivered": channelsDelivered,
-				"mode":               "kernel",
-			})
-			return out, nil
-		},
-
-		AgentPromptFunc: func(pCtx context.Context, sc workflows.StepContext, stepCfg json.RawMessage) (json.RawMessage, error) {
-			if convSvc == nil {
-				return nil, fmt.Errorf("workflows: conversations service unavailable")
-			}
-			var cfg struct {
-				ConversationID string `json:"conversation_id"`
-				Title          string `json:"title"`
-				Prompt         string `json:"prompt"`
-				Message        string `json:"message"`
-				Mode           string `json:"mode"`
-			}
-			if len(stepCfg) > 0 {
-				if err := json.Unmarshal(stepCfg, &cfg); err != nil {
-					return nil, fmt.Errorf("workflows agent_prompt: invalid config: %w", err)
-				}
-			}
-
-			prompt := strings.TrimSpace(cfg.Prompt)
-			if prompt == "" {
-				prompt = strings.TrimSpace(cfg.Message)
-			}
-			if prompt == "" {
-				return nil, fmt.Errorf("workflows agent_prompt: prompt is required")
-			}
-
-			convID := strings.TrimSpace(cfg.ConversationID)
-			if convID == "" {
-				title := strings.TrimSpace(cfg.Title)
-				if title == "" {
-					title = fmt.Sprintf("Workflow: %s", sc.WorkflowName)
-				}
-				conv, err := convSvc.CreateConversation(pCtx, conversations.CreateConversationInput{
-					OrgID:        sc.OrgID,
-					SpaceID:      sc.SpaceID,
-					SpaceSlug:    sc.SpaceSlug,
-					Origin:       conversations.OriginNative,
-					SourceDriver: conversations.SourceDriverFDBase,
-					Title:        title,
-					Kind:         conversations.KindDM,
-					Mode:         conversations.ModeDirect,
-				})
-				if err != nil {
-					return nil, fmt.Errorf("workflows agent_prompt: create conversation: %w", err)
-				}
-				convID = conv.ID
-			}
-
-			runMode := strings.TrimSpace(cfg.Mode)
-			if runMode == "" {
-				runMode = conversations.RunModeExecute
-			}
-			sendRes, err := convSvc.SendUserMessage(pCtx, conversations.Actor{
-				OrgID:       sc.OrgID,
-				DisplayName: fmt.Sprintf("Workflow %s", sc.WorkflowName),
-			}, convID, prompt, runMode)
-			if err != nil {
-				return nil, fmt.Errorf("workflows agent_prompt: send message: %w", err)
-			}
-
-			out, _ := json.Marshal(map[string]any{
-				"conversation_id": convID,
-				"agent_run_id":    sendRes.Run.ID,
-				"message_seq":     sendRes.UserMessage.Seq,
-				"status":          sendRes.Run.Status,
-				"mode":            "kernel",
-			})
-			return out, nil
-		},
-
-		HTTPWebhookFunc: func(wCtx context.Context, sc workflows.StepContext, stepCfg json.RawMessage) (json.RawMessage, error) {
-			var cfg struct {
-				URL     string            `json:"url"`
-				Method  string            `json:"method"`
-				Headers map[string]string `json:"headers"`
-				Body    json.RawMessage   `json:"body"`
-			}
-			if len(stepCfg) > 0 {
-				if err := json.Unmarshal(stepCfg, &cfg); err != nil {
-					return nil, fmt.Errorf("workflows http_webhook: invalid config: %w", err)
-				}
-			}
-			rawURL := strings.TrimSpace(cfg.URL)
-			u, err := url.Parse(rawURL)
-			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
-				return nil, fmt.Errorf("workflows http_webhook: valid http/https url is required")
-			}
-			if ip := net.ParseIP(u.Hostname()); ip != nil && ip.IsLinkLocalUnicast() {
-				return nil, fmt.Errorf("workflows http_webhook: link-local metadata endpoint %q is blocked", u.Hostname())
-			}
-
-			method := strings.ToUpper(strings.TrimSpace(cfg.Method))
-			if method == "" {
-				method = http.MethodPost
-			}
-			bodyBytes := cfg.Body
-			if len(bodyBytes) == 0 {
-				bodyBytes, _ = json.Marshal(map[string]any{
-					"workflow_id":   sc.WorkflowID,
-					"workflow_name": sc.WorkflowName,
-					"run_id":        sc.RunID,
-					"step_index":    sc.StepIndex,
-					"trigger_event": sc.TriggerEvent,
-				})
-			}
-
-			req, err := http.NewRequestWithContext(wCtx, method, u.String(), bytes.NewReader(bodyBytes))
-			if err != nil {
-				return nil, fmt.Errorf("workflows http_webhook: build request: %w", err)
-			}
-			req.Header.Set("Content-Type", "application/json")
-			for k, v := range cfg.Headers {
-				if strings.TrimSpace(k) != "" {
-					req.Header.Set(k, v)
-				}
-			}
-			resp, err := webhookClient.Do(req)
-			if err != nil {
-				return nil, fmt.Errorf("workflows http_webhook: request failed: %w", err)
-			}
-			defer resp.Body.Close()
-			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
-			if resp.StatusCode >= 400 {
-				return nil, fmt.Errorf("workflows http_webhook: remote returned HTTP %d", resp.StatusCode)
-			}
-			out, _ := json.Marshal(map[string]any{
-				"dispatched":  true,
-				"status_code": resp.StatusCode,
-				"url":         u.String(),
-				"mode":        "kernel",
-			})
-			return out, nil
-		},
 	}
 }

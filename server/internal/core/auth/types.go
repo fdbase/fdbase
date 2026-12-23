@@ -3,6 +3,7 @@ package auth
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -37,11 +38,14 @@ const (
 
 	// SessionCookieName is the HttpOnly session cookie name.
 	SessionCookieName = "fdbase_session"
-	// LegacySessionCookieName is accepted during upgrade from FDBox to FDBase.
-	LegacySessionCookieName = "fdbox_session"
 
 	// APITokenPrefix prefixes all generated personal/service API tokens.
 	APITokenPrefix = "fdb_"
+	// DesktopTokenPrefix prefixes scoped Desktop Bearer Tokens issued to the native desktop shell/sidecar.
+	DesktopTokenPrefix = "fdb_dt_"
+
+	// DefaultDesktopTokenTTL is the default lifetime for scoped Desktop Bearer Tokens.
+	DefaultDesktopTokenTTL = 30 * 24 * time.Hour
 
 	// EventTypeAuthRevoked is the CloudEvents v1.0 control event emitted when a user is disabled/revoked.
 	EventTypeAuthRevoked = "auth.revoked"
@@ -219,6 +223,13 @@ type APITokenScopeInfo struct {
 func DefaultAPITokenScopes() []APITokenScopeInfo {
 	return []APITokenScopeInfo{
 		{
+			Scope:       "desktop",
+			Label:       "Desktop Sidecar",
+			LabelZh:     "桌面端后台服务",
+			Description: "Scoped desktop bearer token for background sync, compute node, and WebView ticket minting.",
+			DescZh:      "桌面端受限 Bearer Token，用于后台同步、算力节点接入与一次性 WebView 会话票据换取。",
+		},
+		{
 			Scope:       "read",
 			Label:       "Read Only",
 			LabelZh:     "只读访问",
@@ -333,14 +344,46 @@ type User struct {
 	UpdatedAt          time.Time `json:"updated_at"`
 }
 
+// DefaultDesktopTokenScopes returns the canonical scope set granted to Desktop Bearer Tokens.
+func DefaultDesktopTokenScopes() []string {
+	return []string{"desktop", "read", "write", "compute_node"}
+}
+
+// WebSessionTicketResult returns a single-use short-lived ticket redeemable by an embedded WebView
+// to obtain a standard HttpOnly fdbase_session cookie without exposing the Desktop Bearer Token.
+type WebSessionTicketResult struct {
+	Ticket    string    `json:"ticket"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
 // Principal represents the authenticated actor attached to a request context.
 type Principal struct {
-	User       User         `json:"user"`
-	Org        Organization `json:"org"`
-	AuthMethod string       `json:"auth_method"`
-	SessionID  string       `json:"session_id,omitempty"`
-	TokenID    string       `json:"token_id,omitempty"`
-	Scopes     []string     `json:"scopes,omitempty"`
+	User        User         `json:"user"`
+	Org         Organization `json:"org"`
+	AuthMethod  string       `json:"auth_method"`
+	SessionID   string       `json:"session_id,omitempty"`
+	TokenID     string       `json:"token_id,omitempty"`
+	TokenPrefix string       `json:"token_prefix,omitempty"`
+	Scopes      []string     `json:"scopes,omitempty"`
+}
+
+// IsDesktopToken reports whether this principal authenticated using a scoped fdb_dt_ Desktop Bearer Token.
+func (p Principal) IsDesktopToken() bool {
+	return p.AuthMethod == AuthMethodBearer && strings.HasPrefix(p.TokenPrefix, DesktopTokenPrefix)
+}
+
+// HasScope reports whether this principal's token grants scope (or wildcard "*").
+func (p Principal) HasScope(scope string) bool {
+	if p.AuthMethod == AuthMethodCookie {
+		return true
+	}
+	want := strings.TrimSpace(scope)
+	for _, s := range p.Scopes {
+		if s == "*" || s == want {
+			return true
+		}
+	}
+	return false
 }
 
 // SetupStatus describes whether the instance has completed initial /setup bootstrap.

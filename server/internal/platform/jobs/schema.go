@@ -46,9 +46,6 @@ CREATE INDEX IF NOT EXISTS idx_fdbase_jobs_created_at
 // EnsureSchema idempotently creates the fdbase_jobs infrastructure table and its indexes.
 // It never touches any business tables.
 func EnsureSchema(ctx context.Context, pool *pgxpool.Pool) error {
-	if pool == nil {
-		return ErrNilPool
-	}
 	if _, err := pool.Exec(ctx, schemaDDL); err != nil {
 		return fmt.Errorf("jobs: ensure schema: %w", err)
 	}

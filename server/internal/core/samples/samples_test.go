@@ -283,7 +283,10 @@ func TestInstallTradeQuoteKit_UnknownKitAndValidation(t *testing.T) {
 }
 
 func TestInstallTradeQuoteKit_PG_IdempotentWithRealApprovalsService(t *testing.T) {
-	dsn := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	dsn := strings.TrimSpace(os.Getenv("FDBASE_DATABASE_URL"))
+	if dsn == "" {
+		dsn = strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	}
 	if dsn == "" {
 		t.Skip("DATABASE_URL not set; skipping PostgreSQL 17 integration test")
 	}

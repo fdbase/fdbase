@@ -22,9 +22,6 @@ func (s *Service) UpdateMeeting(ctx context.Context, id string, in UpdateMeeting
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	m, err := s.GetMeeting(ctx, id)
 	if err != nil {
 		return nil, err
@@ -107,9 +104,6 @@ func (s *Service) DeleteMeeting(ctx context.Context, id string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if s.pool == nil {
-		return ErrDatabaseRequired
-	}
 	m, err := s.GetMeeting(ctx, id)
 	if err != nil {
 		return err
@@ -151,9 +145,6 @@ func (s *Service) DeleteMeeting(ctx context.Context, id string) error {
 func (s *Service) AttachAudio(ctx context.Context, id, fileID, filename, mimeType string, sizeBytes int64, durationSec int, status, stageMsg string) (*Meeting, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
-	}
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
 	}
 	m, err := s.GetMeeting(ctx, id)
 	if err != nil {
@@ -198,9 +189,6 @@ func (s *Service) AttachAudio(ctx context.Context, id, fileID, filename, mimeTyp
 
 // UpdateTranscriptionState updates the live transcription stage/progress/error state machine on a meeting.
 func (s *Service) UpdateTranscriptionState(ctx context.Context, id, status string, progressPct int, stageMsg, errMsg string) error {
-	if s.pool == nil {
-		return ErrDatabaseRequired
-	}
 	if !isValidStatus(status) {
 		return fmt.Errorf("%w: invalid status %q", ErrInvalidInput, status)
 	}
@@ -227,9 +215,6 @@ func (s *Service) UpdateTranscriptionState(ctx context.Context, id, status strin
 func (s *Service) ApplyTranscriptionResult(ctx context.Context, id string, res *TranscribeResult, templateKey string, autoEnhance bool) (*Meeting, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
-	}
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
 	}
 	if res == nil || len(res.Segments) == 0 {
 		return nil, fmt.Errorf("%w: empty transcription result", ErrASRFailed)
@@ -326,9 +311,6 @@ func (s *Service) UpdateSegment(ctx context.Context, meetingID, segID string, in
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	segID = strings.TrimSpace(segID)
 	if segID == "" {
 		return nil, fmt.Errorf("%w: segment id is required", ErrInvalidInput)
@@ -374,9 +356,6 @@ func (s *Service) UpdateSegment(ctx context.Context, meetingID, segID string, in
 func (s *Service) RenameSpeaker(ctx context.Context, meetingID string, in RenameSpeakerInput) (*Meeting, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
-	}
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
 	}
 	from := strings.TrimSpace(in.From)
 	to := strings.TrimSpace(in.To)
@@ -477,9 +456,6 @@ func (s *Service) CreateActionItem(ctx context.Context, meetingID string, in Cre
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	title := strings.TrimSpace(in.Title)
 	if title == "" {
 		return nil, fmt.Errorf("%w: action item title is required", ErrInvalidInput)
@@ -553,9 +529,6 @@ func (s *Service) DeleteActionItem(ctx context.Context, meetingID, actionItemID 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	m, err := s.GetMeeting(ctx, meetingID)
 	if err != nil {
 		return nil, err
@@ -621,9 +594,6 @@ func (s *Service) RecordActionItemPush(ctx context.Context, meetingID, actionIte
 func (s *Service) CreateAttachment(ctx context.Context, in CreateAttachmentInput) (*Attachment, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
-	}
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
 	}
 	m, err := s.GetMeeting(ctx, in.MeetingID)
 	if err != nil {
@@ -707,9 +677,6 @@ func (s *Service) CreateAttachment(ctx context.Context, in CreateAttachmentInput
 
 // ListAttachments returns all attachments belonging to a meeting ordered newest-first.
 func (s *Service) ListAttachments(ctx context.Context, meetingID string) ([]Attachment, error) {
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	if _, err := uuid.Parse(strings.TrimSpace(meetingID)); err != nil {
 		return nil, fmt.Errorf("%w: invalid meeting id %q", ErrInvalidInput, meetingID)
 	}
@@ -755,9 +722,6 @@ func (s *Service) ListAttachments(ctx context.Context, meetingID string) ([]Atta
 func (s *Service) DeleteAttachment(ctx context.Context, meetingID, attID string) error {
 	if err := ctx.Err(); err != nil {
 		return err
-	}
-	if s.pool == nil {
-		return ErrDatabaseRequired
 	}
 	if _, err := uuid.Parse(strings.TrimSpace(attID)); err != nil {
 		return fmt.Errorf("%w: invalid attachment id %q", ErrInvalidInput, attID)

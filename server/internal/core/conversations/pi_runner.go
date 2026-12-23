@@ -19,7 +19,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
-	"github.com/realchendahuang/fdbase/server/internal/platform/memory"
 )
 
 const (
@@ -46,22 +45,17 @@ var (
 
 	// piForbiddenExactEnvKeys are control-plane secrets that MUST NEVER enter child env.
 	piForbiddenExactEnvKeys = map[string]struct{}{
-		"DATABASE_URL":                  {},
-		"DATABASE_DIRECT_URL":           {},
-		"FDBASE_DATABASE_URL":           {},
-		"FDBASE_DATABASE_DIRECT_URL":    {},
-		"STELLQORE_DATABASE_URL":        {},
-		"STELLQORE_DATABASE_DIRECT_URL": {},
-		"FDBASE_MASTER_KEY":             {},
-		"FDBASE_MASTER_KEY_PREV":        {},
-		"STELLQORE_MASTER_KEY":          {},
-		"STELLQORE_MASTER_KEY_PREV":     {},
-		"FDBASE_CLUSTER_SECRET":         {},
-		"STELLQORE_CLUSTER_SECRET":      {},
-		"FDBASE_API_TOKEN":              {},
-		"API_KEY":                       {},
-		"AWS_SECRET_ACCESS_KEY":         {},
-		"AWS_SESSION_TOKEN":             {},
+		"DATABASE_URL":               {},
+		"DATABASE_DIRECT_URL":        {},
+		"FDBASE_DATABASE_URL":        {},
+		"FDBASE_DATABASE_DIRECT_URL": {},
+		"FDBASE_MASTER_KEY":          {},
+		"FDBASE_MASTER_KEY_PREV":     {},
+		"FDBASE_CLUSTER_SECRET":      {},
+		"FDBASE_API_TOKEN":           {},
+		"API_KEY":                    {},
+		"AWS_SECRET_ACCESS_KEY":      {},
+		"AWS_SESSION_TOKEN":          {},
 	}
 
 	// piForbiddenEnvSuffixes block arbitrary upstream provider credentials (*_API_KEY, etc.).
@@ -85,11 +79,6 @@ type PiRunnerConfig struct {
 	// Driver launches isolated child processes (ProcessRuntime, ContainerRuntime, etc.).
 	// Defaults to drivers.NewProcessRuntime(AgentUID, AgentGID) when nil.
 	Driver drivers.RuntimeDriver
-
-	// Admission is deprecated on PiRunnerConfig and ignored by PiRPCRunner.Run.
-	// Memory admission for KindPi is owned exclusively by conversations.Service
-	// so each agent run deducts quota once rather than 2x. Retained for source compatibility.
-	Admission *memory.Admission
 
 	// Binary is the pi executable path or command name. Defaults to "pi".
 	Binary string

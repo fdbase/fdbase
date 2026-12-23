@@ -30,9 +30,6 @@ func NewPGStore(pool *pgxpool.Pool) *PGStore {
 // (if OwnerID is provided) and the default internal agent in conversation_participants
 // inside a single atomic transaction.
 func (s *PGStore) CreateConversation(ctx context.Context, in CreateConversationInput) (Conversation, error) {
-	if s.pool == nil {
-		return Conversation{}, fmt.Errorf("%w: database pool is nil", ErrInvalid)
-	}
 
 	kind := defaultIfEmpty(strings.TrimSpace(in.Kind), KindDM)
 	mode := defaultIfEmpty(strings.TrimSpace(in.Mode), ModeDirect)
@@ -204,9 +201,6 @@ func (s *PGStore) CreateConversation(ctx context.Context, in CreateConversationI
 // ordered by pinned DESC, COALESCE(last_message_at, created_at) DESC.
 // Always returns a non-nil slice (JSON `[]` when empty).
 func (s *PGStore) ListConversations(ctx context.Context, filter ListConversationsFilter) ([]Conversation, error) {
-	if s.pool == nil {
-		return nil, fmt.Errorf("%w: database pool is nil", ErrInvalid)
-	}
 
 	limit := filter.Limit
 	if limit <= 0 {
@@ -298,9 +292,6 @@ func (s *PGStore) ListConversations(ctx context.Context, filter ListConversation
 
 // GetConversation retrieves a single conversation by UUID.
 func (s *PGStore) GetConversation(ctx context.Context, id string) (Conversation, error) {
-	if s.pool == nil {
-		return Conversation{}, fmt.Errorf("%w: database pool is nil", ErrInvalid)
-	}
 	id = strings.TrimSpace(id)
 	if _, err := uuid.Parse(id); err != nil {
 		return Conversation{}, fmt.Errorf("%w: invalid conversation id", ErrInvalid)
@@ -332,9 +323,6 @@ func (s *PGStore) GetConversation(ctx context.Context, id string) (Conversation,
 
 // UpdateConversationTitle renames a conversation and returns the updated record.
 func (s *PGStore) UpdateConversationTitle(ctx context.Context, id, title string) (Conversation, error) {
-	if s.pool == nil {
-		return Conversation{}, fmt.Errorf("%w: database pool is nil", ErrInvalid)
-	}
 	id = strings.TrimSpace(id)
 	if _, err := uuid.Parse(id); err != nil {
 		return Conversation{}, fmt.Errorf("%w: invalid conversation id", ErrInvalid)
@@ -370,9 +358,6 @@ func (s *PGStore) UpdateConversationTitle(ctx context.Context, id, title string)
 
 // UpdateConversationSummary updates conversations.summary_text for context-pack session digests.
 func (s *PGStore) UpdateConversationSummary(ctx context.Context, id, summaryText string) error {
-	if s.pool == nil {
-		return fmt.Errorf("%w: database pool is nil", ErrInvalid)
-	}
 	id = strings.TrimSpace(id)
 	if _, err := uuid.Parse(id); err != nil {
 		return fmt.Errorf("%w: invalid conversation id", ErrInvalid)
@@ -393,9 +378,6 @@ func (s *PGStore) UpdateConversationSummary(ctx context.Context, id, summaryText
 
 // UpdateConversation partially updates conversation title, pinned state, and/or policy JSON.
 func (s *PGStore) UpdateConversation(ctx context.Context, id string, in UpdateConversationInput) (Conversation, error) {
-	if s.pool == nil {
-		return Conversation{}, fmt.Errorf("%w: database pool is nil", ErrInvalid)
-	}
 	id = strings.TrimSpace(id)
 	if _, err := uuid.Parse(id); err != nil {
 		return Conversation{}, fmt.Errorf("%w: invalid conversation id", ErrInvalid)
@@ -466,9 +448,6 @@ func (s *PGStore) UpdateConversation(ctx context.Context, id string, in UpdateCo
 
 // UpdateConversationMemory updates conversations.memory_md and increments memory_version.
 func (s *PGStore) UpdateConversationMemory(ctx context.Context, id, memoryMD string) (Conversation, error) {
-	if s.pool == nil {
-		return Conversation{}, fmt.Errorf("%w: database pool is nil", ErrInvalid)
-	}
 	id = strings.TrimSpace(id)
 	if _, err := uuid.Parse(id); err != nil {
 		return Conversation{}, fmt.Errorf("%w: invalid conversation id", ErrInvalid)
@@ -499,7 +478,7 @@ func (s *PGStore) UpdateConversationMemory(ctx context.Context, id, memoryMD str
 
 // UpdateRunContextManifest persists the resolved runtime ContextManifest JSON onto agent_runs.
 func (s *PGStore) UpdateRunContextManifest(ctx context.Context, runID string, manifest json.RawMessage) error {
-	if s.pool == nil || len(manifest) == 0 || !json.Valid(manifest) {
+	if len(manifest) == 0 || !json.Valid(manifest) {
 		return nil
 	}
 	runID = strings.TrimSpace(runID)
@@ -519,9 +498,6 @@ func (s *PGStore) UpdateRunContextManifest(ctx context.Context, runID string, ma
 
 // DeleteConversation permanently removes a conversation and its cascaded child records.
 func (s *PGStore) DeleteConversation(ctx context.Context, id string) error {
-	if s.pool == nil {
-		return fmt.Errorf("%w: database pool is nil", ErrInvalid)
-	}
 	id = strings.TrimSpace(id)
 	if _, err := uuid.Parse(id); err != nil {
 		return fmt.Errorf("%w: invalid conversation id", ErrInvalid)
@@ -538,9 +514,6 @@ func (s *PGStore) DeleteConversation(ctx context.Context, id string) error {
 
 // ListParticipants returns all participants registered in a conversation.
 func (s *PGStore) ListParticipants(ctx context.Context, convID string) ([]Participant, error) {
-	if s.pool == nil {
-		return nil, fmt.Errorf("%w: database pool is nil", ErrInvalid)
-	}
 	if _, err := uuid.Parse(strings.TrimSpace(convID)); err != nil {
 		return nil, fmt.Errorf("%w: invalid conversation id", ErrInvalid)
 	}
@@ -585,9 +558,6 @@ func (s *PGStore) ListParticipants(ctx context.Context, convID string) ([]Partic
 // append-only row into conversation_messages with dual-track CJK/English FTS search_tokens,
 // and deduplicates idempotently on external_message_id when supplied.
 func (s *PGStore) AppendMessage(ctx context.Context, in AppendMessageInput) (Message, error) {
-	if s.pool == nil {
-		return Message{}, fmt.Errorf("%w: database pool is nil", ErrInvalid)
-	}
 	convID := strings.TrimSpace(in.ConversationID)
 	if _, err := uuid.Parse(convID); err != nil {
 		return Message{}, fmt.Errorf("%w: invalid conversation_id", ErrInvalid)
@@ -759,9 +729,6 @@ func (s *PGStore) AppendMessage(ctx context.Context, in AppendMessageInput) (Mes
 // ListMessages fetches conversation messages ordered by seq ASC after afterSeq.
 // Always returns a non-nil slice (JSON `[]` when empty).
 func (s *PGStore) ListMessages(ctx context.Context, convID string, afterSeq int64, limit int) ([]Message, error) {
-	if s.pool == nil {
-		return nil, fmt.Errorf("%w: database pool is nil", ErrInvalid)
-	}
 	if _, err := uuid.Parse(strings.TrimSpace(convID)); err != nil {
 		return nil, fmt.Errorf("%w: invalid conversation id", ErrInvalid)
 	}
@@ -801,9 +768,6 @@ func (s *PGStore) ListMessages(ctx context.Context, convID string, afterSeq int6
 
 // SearchMessages executes dual-track CJK/English FTS over conversation_messages.search_tokens.
 func (s *PGStore) SearchMessages(ctx context.Context, convID, query string, limit int) ([]Message, error) {
-	if s.pool == nil {
-		return nil, fmt.Errorf("%w: database pool is nil", ErrInvalid)
-	}
 	if _, err := uuid.Parse(strings.TrimSpace(convID)); err != nil {
 		return nil, fmt.Errorf("%w: invalid conversation id", ErrInvalid)
 	}
@@ -855,9 +819,6 @@ func (s *PGStore) SearchMessages(ctx context.Context, convID, query string, limi
 
 // CreateRun inserts a new execution record into agent_runs.
 func (s *PGStore) CreateRun(ctx context.Context, in CreateRunInput) (AgentRun, error) {
-	if s.pool == nil {
-		return AgentRun{}, fmt.Errorf("%w: database pool is nil", ErrInvalid)
-	}
 	convID := strings.TrimSpace(in.ConversationID)
 	if _, err := uuid.Parse(convID); err != nil {
 		return AgentRun{}, fmt.Errorf("%w: invalid conversation_id", ErrInvalid)
@@ -958,9 +919,6 @@ func (s *PGStore) CreateRun(ctx context.Context, in CreateRunInput) (AgentRun, e
 
 // GetRun retrieves an agent run by UUID.
 func (s *PGStore) GetRun(ctx context.Context, runID string) (AgentRun, error) {
-	if s.pool == nil {
-		return AgentRun{}, fmt.Errorf("%w: database pool is nil", ErrInvalid)
-	}
 	if _, err := uuid.Parse(strings.TrimSpace(runID)); err != nil {
 		return AgentRun{}, fmt.Errorf("%w: invalid run_id", ErrInvalid)
 	}
@@ -981,9 +939,6 @@ func (s *PGStore) GetRun(ctx context.Context, runID string) (AgentRun, error) {
 
 // UpdateRunStatus updates an agent_runs row's status, error message, and finished_at (for terminal states).
 func (s *PGStore) UpdateRunStatus(ctx context.Context, runID, status, errMsg string) error {
-	if s.pool == nil {
-		return fmt.Errorf("%w: database pool is nil", ErrInvalid)
-	}
 	if _, err := uuid.Parse(strings.TrimSpace(runID)); err != nil {
 		return fmt.Errorf("%w: invalid run_id", ErrInvalid)
 	}
@@ -1011,9 +966,6 @@ func (s *PGStore) UpdateRunStatus(ctx context.Context, runID, status, errMsg str
 
 // UpdateRunSync updates an agent_runs record with checkpoint/final sync metadata from an external runner.
 func (s *PGStore) UpdateRunSync(ctx context.Context, in UpdateRunSyncInput) (AgentRun, error) {
-	if s.pool == nil {
-		return AgentRun{}, fmt.Errorf("%w: database pool is nil", ErrInvalid)
-	}
 	runID := strings.TrimSpace(in.RunID)
 	if _, err := uuid.Parse(runID); err != nil {
 		return AgentRun{}, fmt.Errorf("%w: invalid run_id", ErrInvalid)
@@ -1065,9 +1017,6 @@ func (s *PGStore) UpdateRunSync(ctx context.Context, in UpdateRunSyncInput) (Age
 // ListRuns returns agent runs for a conversation ordered by started_at DESC.
 // Always returns a non-nil slice.
 func (s *PGStore) ListRuns(ctx context.Context, convID string) ([]AgentRun, error) {
-	if s.pool == nil {
-		return nil, fmt.Errorf("%w: database pool is nil", ErrInvalid)
-	}
 	if _, err := uuid.Parse(strings.TrimSpace(convID)); err != nil {
 		return nil, fmt.Errorf("%w: invalid conversation id", ErrInvalid)
 	}
@@ -1099,9 +1048,6 @@ func (s *PGStore) ListRuns(ctx context.Context, convID string) ([]AgentRun, erro
 
 // AbortActiveRunsByConversation transitions all non-terminal runs of convID to aborted.
 func (s *PGStore) AbortActiveRunsByConversation(ctx context.Context, convID, reason string) ([]string, error) {
-	if s.pool == nil {
-		return nil, fmt.Errorf("%w: database pool is nil", ErrInvalid)
-	}
 	if _, err := uuid.Parse(strings.TrimSpace(convID)); err != nil {
 		return nil, fmt.Errorf("%w: invalid conversation id", ErrInvalid)
 	}
@@ -1133,9 +1079,6 @@ func (s *PGStore) AbortActiveRunsByConversation(ctx context.Context, convID, rea
 
 // AbortActiveRunsByOrg transitions all non-terminal runs in orgID (or all orgs when orgID is empty) to aborted.
 func (s *PGStore) AbortActiveRunsByOrg(ctx context.Context, orgID, reason string) ([]AbortedRunRef, error) {
-	if s.pool == nil {
-		return nil, fmt.Errorf("%w: database pool is nil", ErrInvalid)
-	}
 	orgID = strings.TrimSpace(orgID)
 	if orgID != "" {
 		if _, err := uuid.Parse(orgID); err != nil {
@@ -1506,7 +1449,7 @@ func isTerminalRunStatus(v string) bool {
 
 func isValidExecutionLocality(v string) bool {
 	switch v {
-	case LocalityServerProcess, LocalityServerContainer, LocalityElectronLocal, LocalityRemoteNode:
+	case LocalityServerProcess, LocalityServerContainer, LocalityDesktopLocal, LocalityRemoteNode:
 		return true
 	default:
 		return false

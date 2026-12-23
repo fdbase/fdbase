@@ -133,13 +133,10 @@ func BuildKBEmbedder(deps *AIWiringDeps) *kb.GatewayEmbedder {
 		Client:     client,
 		ModelAlias: "embedding",
 		OrgIDResolver: func(ctx context.Context) string {
-			if pool == nil {
-				return ""
-			}
 			var orgID string
 			qCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 			defer cancel()
-			_ = pool.QueryRow(qCtx, `SELECT id::text FROM organizations ORDER BY created_at ASC LIMIT 1`).Scan(&orgID)
+			_ = pool.QueryRow(qCtx, `SELECT id::text FROM organizations ORDER BY (slug = 'default') DESC, created_at ASC LIMIT 1`).Scan(&orgID)
 			return orgID
 		},
 	})

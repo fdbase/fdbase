@@ -23,7 +23,10 @@ import (
 
 func openTestPG(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	dsn := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	dsn := strings.TrimSpace(os.Getenv("FDBASE_DATABASE_URL"))
+	if dsn == "" {
+		dsn = strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	}
 	if dsn == "" {
 		t.Skip("DATABASE_URL not set; skipping PostgreSQL 17 auth integration tests")
 	}
@@ -447,7 +450,7 @@ func TestAuthService_PG17_EndToEnd(t *testing.T) {
 		t.Fatalf("member Login: %v", err)
 	}
 
-	protected := auth.RequireAuth(svc, "https://box.stellqore.com")(
+	protected := auth.RequireAuth(svc, "https://app.fdbase.com")(
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			p, _ := auth.PrincipalFromContext(r.Context())
 			w.WriteHeader(http.StatusOK)

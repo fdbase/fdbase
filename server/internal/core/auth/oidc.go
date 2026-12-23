@@ -272,9 +272,6 @@ func NewOIDCService(pool *pgxpool.Pool, authSvc *Service, vault *fdcrypto.Vault,
 
 // EnsureOIDCSchema idempotently creates the oidc_providers table and its indexes.
 func EnsureOIDCSchema(ctx context.Context, pool *pgxpool.Pool) error {
-	if pool == nil {
-		return fmt.Errorf("%w: database pool is nil", ErrInvalidInput)
-	}
 	_, err := pool.Exec(ctx, `
 		CREATE TABLE IF NOT EXISTS oidc_providers (
 			id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -304,9 +301,6 @@ func EnsureOIDCSchema(ctx context.Context, pool *pgxpool.Pool) error {
 // UpsertProvider creates or updates an OIDC provider configuration, encrypting any supplied
 // client_secret with Vault AAD bound to ("oidc_providers", id, "client_secret_enc").
 func (s *OIDCService) UpsertProvider(ctx context.Context, in UpsertOIDCProviderInput) (OIDCProvider, error) {
-	if s == nil || s.pool == nil {
-		return OIDCProvider{}, fmt.Errorf("%w: oidc service not initialized", ErrInvalidInput)
-	}
 
 	slug, err := normalizeOIDCSlug(in.Slug)
 	if err != nil {
@@ -432,9 +426,6 @@ func (s *OIDCService) UpsertProvider(ctx context.Context, in UpsertOIDCProviderI
 // ListProviders lists configured OIDC providers (never returning client_secret plaintext/ciphertext).
 // Always returns a non-nil slice.
 func (s *OIDCService) ListProviders(ctx context.Context, orgID string, onlyEnabled bool) ([]OIDCProvider, error) {
-	if s == nil || s.pool == nil {
-		return nil, fmt.Errorf("%w: oidc service not initialized", ErrInvalidInput)
-	}
 	orgID = strings.TrimSpace(orgID)
 	if orgID != "" {
 		if _, err := uuid.Parse(orgID); err != nil {
@@ -506,9 +497,6 @@ func (s *OIDCService) GetProvider(ctx context.Context, slug string) (OIDCProvide
 
 // DeleteProvider removes an OIDC provider by orgID and slug, strictly enforcing tenant isolation.
 func (s *OIDCService) DeleteProvider(ctx context.Context, orgID, slug string) error {
-	if s == nil || s.pool == nil {
-		return fmt.Errorf("%w: oidc service not initialized", ErrInvalidInput)
-	}
 	orgID = strings.TrimSpace(orgID)
 	if _, err := uuid.Parse(orgID); err != nil {
 		return fmt.Errorf("%w: invalid org_id", ErrInvalidInput)
@@ -1507,9 +1495,6 @@ func (s *OIDCService) resolveUserAndMaybeIssueSession(ctx context.Context, provi
 }
 
 func (s *OIDCService) loadProviderRow(ctx context.Context, slug string) (oidcProviderRow, error) {
-	if s == nil || s.pool == nil {
-		return oidcProviderRow{}, fmt.Errorf("%w: oidc service not initialized", ErrInvalidInput)
-	}
 	normSlug, err := normalizeOIDCSlug(slug)
 	if err != nil {
 		return oidcProviderRow{}, err

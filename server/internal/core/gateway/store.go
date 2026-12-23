@@ -399,9 +399,6 @@ type Store struct {
 
 // NewStore creates a gateway Store backed by PostgreSQL 17 and Vault encryption.
 func NewStore(pool *pgxpool.Pool, vault *platformcrypto.Vault) (*Store, error) {
-	if pool == nil {
-		return nil, errors.New("gateway: pgxpool.Pool is required")
-	}
 	if vault == nil {
 		return nil, errors.New("gateway: crypto.Vault is required")
 	}

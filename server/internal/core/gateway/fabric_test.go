@@ -1004,7 +1004,7 @@ func TestProxyAndClient_DefaultSSRFProtection(t *testing.T) {
 	}
 
 	// Default Client MUST also block SSRF targets.
-	cl := NewClient(backend, WithAllowEnvFallback(false))
+	cl := NewClient(backend)
 	_, err = cl.ChatCompletion(context.Background(), ChatRequest{
 		OrgID:      "00000000-0000-0000-0000-000000000010",
 		ModelAlias: "evil",

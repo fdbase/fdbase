@@ -28,7 +28,10 @@ import (
 
 func openTestPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	dsn := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	dsn := strings.TrimSpace(os.Getenv("FDBASE_DATABASE_URL"))
+	if dsn == "" {
+		dsn = strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	}
 	if dsn == "" {
 		dsn = strings.TrimSpace(os.Getenv("FDBASE_DATABASE_URL"))
 	}
@@ -570,8 +573,10 @@ func TestGenerateSupportBundleZeroSecretLeakPG17(t *testing.T) {
 	}
 
 	// Also assert current DATABASE_URL password never leaks if present in env.
-	if envDSN := os.Getenv("DATABASE_URL"); envDSN != "" {
-		forbiddenCanaries = append(forbiddenCanaries, envDSN)
+	for _, envKey := range []string{"FDBASE_DATABASE_URL", "DATABASE_URL"} {
+		if envDSN := strings.TrimSpace(os.Getenv(envKey)); envDSN != "" {
+			forbiddenCanaries = append(forbiddenCanaries, envDSN)
+		}
 	}
 
 	for _, f := range zr.File {

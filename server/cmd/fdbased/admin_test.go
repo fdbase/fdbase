@@ -21,7 +21,10 @@ import (
 )
 
 func TestAdminCLI_ResetPasswordAndRevokeAll_PG17(t *testing.T) {
-	baseDSN := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	baseDSN := strings.TrimSpace(os.Getenv("FDBASE_DATABASE_URL"))
+	if baseDSN == "" {
+		baseDSN = strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	}
 	if baseDSN == "" {
 		t.Skip("DATABASE_URL not set; skipping PG17 admin CLI test")
 	}

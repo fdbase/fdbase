@@ -112,9 +112,6 @@ var blockedL2Extensions = map[string]struct{}{
 // writes immutable static assets under <ArtifactsDir>/<slug>/<version>/, computes a deterministic SHA256,
 // and publishes an immutable release via PublishRelease so 1-second atomic rollback works natively.
 func (s *Service) BuildAndPublishL2(ctx context.Context, in L2BuildInput) (*L2BuildResult, error) {
-	if s == nil || s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 
 	appID := strings.TrimSpace(in.AppID)
 	if appID == "" {
@@ -361,9 +358,6 @@ func (s *Service) ResolveAppAsset(ctx context.Context, slug, relPath string) ([]
 // ResolveAppAssetForOrg enforces optional tenant orgID scoping while resolving an immutable static asset
 // from the app's current active_release_version.
 func (s *Service) ResolveAppAssetForOrg(ctx context.Context, orgID, slug, relPath string) ([]byte, string, map[string]string, error) {
-	if s == nil || s.pool == nil {
-		return nil, "", nil, ErrDatabaseRequired
-	}
 
 	slug = strings.TrimSpace(slug)
 	if err := validateSafePathSegment(slug); err != nil {

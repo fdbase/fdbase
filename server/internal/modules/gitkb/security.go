@@ -20,6 +20,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
 )
 
 const (
@@ -30,29 +32,6 @@ const (
 )
 
 var (
-	// Always-blocked networks (even when allowLAN is true):
-	// unspecified, loopback, link-local / cloud metadata, multicast, reserved.
-	alwaysBlockedPrefixes = mustParsePrefixes(
-		"0.0.0.0/8",
-		"127.0.0.0/8",
-		"169.254.0.0/16", // includes AWS/GCP/Azure metadata 169.254.169.254
-		"224.0.0.0/4",
-		"240.0.0.0/4",
-		"::/128",
-		"::1/128",
-		"fe80::/10",
-		"ff00::/8",
-	)
-
-	// Private/LAN networks blocked by default unless allowLAN is explicitly enabled.
-	lanPrefixes = mustParsePrefixes(
-		"10.0.0.0/8",
-		"172.16.0.0/12",
-		"192.168.0.0/16",
-		"100.64.0.0/10", // CGNAT / Tailscale
-		"fc00::/7",      // IPv6 ULA
-	)
-
 	// Pre-index secret detection regular expressions.
 	rePrivateKeyBlock = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`)
 	reGitHubToken     = regexp.MustCompile(`(?:^|[^A-Za-z0-9_])(gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})`)
@@ -76,14 +55,6 @@ var (
 		"id_ed25519": true,
 	}
 )
-
-func mustParsePrefixes(cidrs ...string) []netip.Prefix {
-	out := make([]netip.Prefix, 0, len(cidrs))
-	for _, c := range cidrs {
-		out = append(out, netip.MustParsePrefix(c))
-	}
-	return out
-}
 
 // URLValidationOptions configures SSRF validation for ValidateRemoteURLWithOptions.
 type URLValidationOptions struct {
@@ -172,12 +143,12 @@ func ValidateRemoteURLWithOptions(rawURL string, opts URLValidationOptions) erro
 	hostLower := strings.ToLower(strings.TrimSuffix(host, "."))
 
 	// Unconditionally block cloud metadata hostnames.
-	if isCloudMetadataHost(hostLower) {
+	if netsec.IsBlockedMetadataHost(hostLower) {
 		return fmt.Errorf("%w: cloud metadata host %q is forbidden", ErrSSRFBlocked, host)
 	}
 
 	// Block localhost aliases unless explicitly allowed for non-production local testing.
-	if isLoopbackHost(hostLower) {
+	if netsec.IsLoopbackHost(hostLower) {
 		if !opts.AllowLocalForTest {
 			return fmt.Errorf("%w: loopback host %q is forbidden", ErrSSRFBlocked, host)
 		}
@@ -188,9 +159,17 @@ func ValidateRemoteURLWithOptions(rawURL string, opts URLValidationOptions) erro
 		return fmt.Errorf("%w: mDNS .local host %q is forbidden without allowLAN", ErrSSRFBlocked, host)
 	}
 
+	policy := netsec.Policy{
+		AllowLoopback:   opts.AllowLocalForTest,
+		AllowPrivateLAN: opts.AllowLAN,
+	}
+
 	// Direct IP literal (including IPv4-mapped IPv6 and integer/octal/hex obfuscated IPv4).
-	if addr, ok := parseIPOrObfuscated(hostLower); ok {
-		return checkIPAddress(addr, opts.AllowLAN, opts.AllowLocalForTest)
+	if addr, ok := netsec.ParseIPOrObfuscated(hostLower); ok {
+		if err := policy.ValidateAddr(addr); err != nil {
+			return fmt.Errorf("%w: %v", ErrSSRFBlocked, err)
+		}
+		return nil
 	}
 
 	// DNS resolution check to catch domains pointing to internal/metadata IPs.
@@ -205,8 +184,8 @@ func ValidateRemoteURLWithOptions(rawURL string, opts URLValidationOptions) erro
 	if lookupErr == nil && len(ips) > 0 {
 		for _, ip := range ips {
 			if addr, ok := netip.AddrFromSlice(ip); ok {
-				if err := checkIPAddress(addr, opts.AllowLAN, opts.AllowLocalForTest); err != nil {
-					return fmt.Errorf("%w: host %q resolved to blocked IP %s", err, host, addr.Unmap())
+				if err := policy.ValidateAddr(addr); err != nil {
+					return fmt.Errorf("%w: host %q resolved to blocked IP %s: %v", ErrSSRFBlocked, host, addr.Unmap(), err)
 				}
 			}
 		}
@@ -228,119 +207,7 @@ func defaultLookupIP(ctx context.Context, host string) ([]net.IP, error) {
 }
 
 func isLocalFilesystemPath(raw string) bool {
-	if strings.HasPrefix(raw, "/") {
-		return true
-	}
-	return false
-}
-
-func isCloudMetadataHost(host string) bool {
-	switch host {
-	case "metadata", "metadata.google.internal", "metadata.goog", "instance-data", "169.254.169.254":
-		return true
-	}
-	return strings.HasSuffix(host, ".metadata.google.internal")
-}
-
-func isLoopbackHost(host string) bool {
-	switch host {
-	case "localhost", "ip6-localhost", "ip6-loopback":
-		return true
-	}
-	return strings.HasSuffix(host, ".localhost")
-}
-
-func parseIPOrObfuscated(host string) (netip.Addr, bool) {
-	if addr, err := netip.ParseAddr(host); err == nil {
-		return addr.Unmap(), true
-	}
-	// Handle single integer IPv4 (e.g. 2130706433 or 0x7f000001) and dotted octal/hex IPv4 (e.g. 0177.0.0.1, 127.1).
-	if ip, ok := parseObfuscatedIPv4(host); ok {
-		return ip, true
-	}
-	return netip.Addr{}, false
-}
-
-func parseObfuscatedIPv4(host string) (netip.Addr, bool) {
-	parts := strings.Split(host, ".")
-	if len(parts) == 0 || len(parts) > 4 {
-		return netip.Addr{}, false
-	}
-	vals := make([]uint64, len(parts))
-	for i, p := range parts {
-		if p == "" {
-			return netip.Addr{}, false
-		}
-		v, err := strconv.ParseUint(p, 0, 32)
-		if err != nil {
-			return netip.Addr{}, false
-		}
-		vals[i] = v
-	}
-
-	var combined uint32
-	switch len(vals) {
-	case 1:
-		combined = uint32(vals[0])
-	case 2:
-		if vals[0] > 0xff || vals[1] > 0xffffff {
-			return netip.Addr{}, false
-		}
-		combined = uint32(vals[0]<<24 | vals[1])
-	case 3:
-		if vals[0] > 0xff || vals[1] > 0xff || vals[2] > 0xffff {
-			return netip.Addr{}, false
-		}
-		combined = uint32(vals[0]<<24 | vals[1]<<16 | vals[2])
-	case 4:
-		if vals[0] > 0xff || vals[1] > 0xff || vals[2] > 0xff || vals[3] > 0xff {
-			return netip.Addr{}, false
-		}
-		combined = uint32(vals[0]<<24 | vals[1]<<16 | vals[2]<<8 | vals[3])
-	}
-
-	return netip.AddrFrom4([4]byte{
-		byte(combined >> 24),
-		byte(combined >> 16),
-		byte(combined >> 8),
-		byte(combined),
-	}), true
-}
-
-func checkIPAddress(addr netip.Addr, allowLAN, allowLocalForTest bool) error {
-	addr = addr.Unmap()
-	if !addr.IsValid() {
-		return fmt.Errorf("%w: invalid IP address", ErrSSRFBlocked)
-	}
-
-	// Cloud metadata / link-local is ALWAYS blocked, even in test mode.
-	if addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() {
-		return fmt.Errorf("%w: link-local / cloud metadata IP %s is forbidden", ErrSSRFBlocked, addr)
-	}
-
-	// Loopback is blocked unless explicitly enabled for non-production tests.
-	if addr.IsLoopback() {
-		if allowLocalForTest {
-			return nil
-		}
-		return fmt.Errorf("%w: loopback IP %s is forbidden", ErrSSRFBlocked, addr)
-	}
-
-	for _, pfx := range alwaysBlockedPrefixes {
-		if pfx.Contains(addr) {
-			return fmt.Errorf("%w: reserved/blocked IP %s is forbidden", ErrSSRFBlocked, addr)
-		}
-	}
-
-	if !allowLAN {
-		for _, pfx := range lanPrefixes {
-			if pfx.Contains(addr) {
-				return fmt.Errorf("%w: private/LAN IP %s is forbidden without allowLAN", ErrSSRFBlocked, addr)
-			}
-		}
-	}
-
-	return nil
+	return strings.HasPrefix(raw, "/")
 }
 
 // ShouldSkipFile runs the pre-index security, binary, LFS pointer, and default size (1 MiB) scan.

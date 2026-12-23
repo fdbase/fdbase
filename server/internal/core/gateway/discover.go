@@ -208,9 +208,6 @@ func (s *Store) DiscoverModels(ctx context.Context, orgID, providerID string) (D
 
 // DiscoverModelsWithOptions fetches live models for a saved provider and optionally persists them.
 func (s *Store) DiscoverModelsWithOptions(ctx context.Context, orgID, providerID string, persist bool) (DiscoverModelsResult, error) {
-	if s == nil || s.pool == nil {
-		return DiscoverModelsResult{}, NewGatewayError(ErrCodeInvalidAPI, "gateway store not initialized")
-	}
 	sec, err := s.GetProviderDecrypted(ctx, orgID, providerID)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {

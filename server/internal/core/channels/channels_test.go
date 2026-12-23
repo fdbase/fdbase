@@ -32,7 +32,10 @@ type pgChannelFixture struct {
 
 func openPGChannelFixture(t *testing.T) pgChannelFixture {
 	t.Helper()
-	dsn := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	dsn := strings.TrimSpace(os.Getenv("FDBASE_DATABASE_URL"))
+	if dsn == "" {
+		dsn = strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	}
 	if dsn == "" {
 		t.Skip("DATABASE_URL not set; skipping PostgreSQL 17 channel integration test")
 	}
@@ -338,7 +341,11 @@ func TestBuiltinDrivers_Feishu_WeComLeaderLock_Email_AndPanicRecovery(t *testing
 
 	// 2. WeCom OpenWS single-active leader election (uses PGAdvisoryLocker when DATABASE_URL is set, else MemoryLocker).
 	var locker drivers.Locker = drivers.NewMemoryLocker()
-	if dsn := strings.TrimSpace(os.Getenv("DATABASE_URL")); dsn != "" {
+	dsn := strings.TrimSpace(os.Getenv("FDBASE_DATABASE_URL"))
+	if dsn == "" {
+		dsn = strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	}
+	if dsn != "" {
 		pool, err := pgxpool.New(ctx, dsn)
 		if err == nil {
 			t.Cleanup(pool.Close)

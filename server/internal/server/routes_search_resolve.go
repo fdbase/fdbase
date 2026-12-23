@@ -1229,12 +1229,12 @@ func resolveVFSFile(ctx context.Context, deps Dependencies, pool *pgxpool.Pool, 
 		}
 	}
 
-	if !found && deps.VFS != nil {
+	if !found && deps.KBVFS != nil {
 		vfsTarget := parsed.ResourceID
 		if unesc, uErr := url.PathUnescape(vfsTarget); uErr == nil && unesc != "" {
 			vfsTarget = unesc
 		}
-		if fc, err := deps.VFS.ReadFile(sp.Slug, vfsTarget); err == nil {
+		if fc, err := deps.KBVFS.ReadTextFile(ctx, sp.Slug, vfsTarget); err == nil {
 			found = true
 			relPath = fc.RelPath
 			mimeType = fc.MimeType

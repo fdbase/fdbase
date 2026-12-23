@@ -21,7 +21,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/realchendahuang/fdbase/server/internal/ext/isolation"
 	"github.com/realchendahuang/fdbase/server/internal/platform/crypto"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 )
@@ -130,7 +129,7 @@ type ProvisionResult struct {
 	RoleName   string                   `json:"role_name"`
 	SchemaName string                   `json:"schema_name"`
 	Password   string                   `json:"password"`
-	Plan       *isolation.ProvisionPlan `json:"plan"`
+	Plan       *ProvisionPlan `json:"plan"`
 }
 
 // CreateDevWorkInput defines parameters for creating a Dev Studio work item.
@@ -158,15 +157,12 @@ type ListDevWorksFilter struct {
 
 // RegisterApp registers a new L1/L2/L3 hosted application in `apps`.
 func (s *Service) RegisterApp(ctx context.Context, in RegisterAppInput) (*App, error) {
-	if s == nil || s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	orgID := strings.TrimSpace(in.OrgID)
 	if _, err := uuid.Parse(orgID); err != nil {
 		return nil, fmt.Errorf("%w: valid org_id is required", ErrInvalidInput)
 	}
 	slug := strings.TrimSpace(in.Slug)
-	normSlug, err := isolation.ValidateAndNormalizeSlug(slug)
+	normSlug, err := ValidateAndNormalizeAppSlug(slug)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
 	}
@@ -283,9 +279,6 @@ func (s *Service) RegisterApp(ctx context.Context, in RegisterAppInput) (*App, e
 
 // GetApp retrieves an application by UUID or slug within an organization.
 func (s *Service) GetApp(ctx context.Context, orgID, idOrSlug string) (*App, error) {
-	if s == nil || s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	idOrSlug = strings.TrimSpace(idOrSlug)
 	if idOrSlug == "" {
 		return nil, fmt.Errorf("%w: app id or slug is required", ErrInvalidInput)
@@ -315,9 +308,6 @@ func (s *Service) GetApp(ctx context.Context, orgID, idOrSlug string) (*App, err
 
 // ListApps lists hosted applications matching filter. Always returns a non-nil slice.
 func (s *Service) ListApps(ctx context.Context, filter ListAppsFilter) ([]App, error) {
-	if s == nil || s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	limit := clampLimit(filter.Limit, 50, 200)
 
 	args := make([]any, 0, 5)
@@ -364,9 +354,6 @@ func (s *Service) ListApps(ctx context.Context, filter ListAppsFilter) ([]App, e
 
 // DeleteApp removes a hosted application owned by orgID and best-effort cleans up its local L2 artifacts directory.
 func (s *Service) DeleteApp(ctx context.Context, orgID, idOrSlug string) error {
-	if s == nil || s.pool == nil {
-		return ErrDatabaseRequired
-	}
 	app, err := s.GetApp(ctx, orgID, idOrSlug)
 	if err != nil {
 		return err
@@ -406,9 +393,6 @@ func (s *Service) ListAppReleases(ctx context.Context, orgID, idOrSlug string) (
 }
 // and atomically switches `active_release_version` to the new version.
 func (s *Service) PublishRelease(ctx context.Context, appID, version string, artifactPayload map[string]any) (*App, error) {
-	if s == nil || s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	appID = strings.TrimSpace(appID)
 	version = strings.TrimSpace(version)
 	if appID == "" || version == "" || len(version) > 64 {
@@ -521,9 +505,6 @@ func (s *Service) PublishRelease(ctx context.Context, appID, version string, art
 // (or the immediately preceding release when targetVersion is empty) in <1s while keeping
 // the immutable `releases_json` history intact.
 func (s *Service) RollbackRelease(ctx context.Context, appID, targetVersion string) (*App, error) {
-	if s == nil || s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	appID = strings.TrimSpace(appID)
 	targetVersion = strings.TrimSpace(targetVersion)
 	if appID == "" {
@@ -622,18 +603,18 @@ func (s *Service) RollbackRelease(ctx context.Context, appID, targetVersion stri
 }
 
 // ProvisionAppDatabase orchestrates real PostgreSQL 17 least-privilege isolation for an L2/L3 app
-// using `internal/ext/isolation.BuildProvisionPlan`:
+// using `BuildAppProvisionPlan`:
 //   - creates/updates `ROLE fdbase_app_<slug>` (NOSUPERUSER, NOCREATEDB, NOCREATEROLE, NOINHERIT, NOBYPASSRLS)
 //   - creates `SCHEMA app_<slug> AUTHORIZATION fdbase_app_<slug>`
 //   - executes `REVOKE ALL ON SCHEMA public FROM fdbase_app_<slug>` and pins `search_path = app_<slug>`
 //
 // If a matching `apps` record exists in `s.pool`, updates its `pg_role_name` and `pg_schema_name`.
 func (s *Service) ProvisionAppDatabase(ctx context.Context, directPool *pgxpool.Pool, slug string) (*ProvisionResult, error) {
-	pool := directPool
-	if pool == nil && s != nil {
-		pool = s.directPool
+	targetDB := s.directPool
+	if directPool != nil {
+		targetDB = directPool
 	}
-	if pool == nil {
+	if targetDB == nil {
 		return nil, ErrDatabaseRequired
 	}
 
@@ -642,13 +623,13 @@ func (s *Service) ProvisionAppDatabase(ctx context.Context, directPool *pgxpool.
 		return nil, fmt.Errorf("devstudio: generate role password: %w", err)
 	}
 
-	plan, err := isolation.BuildProvisionPlan(slug, password, DefaultAppPGConnLimit, DefaultAppPGStmtTimeoutSec)
+	plan, err := BuildAppProvisionPlan(slug, password, DefaultAppPGConnLimit, DefaultAppPGStmtTimeoutSec)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
 	}
 
 	for i, stmt := range plan.Statements {
-		if _, err := pool.Exec(ctx, stmt); err != nil {
+		if _, err := targetDB.Exec(ctx, stmt); err != nil {
 			return nil, fmt.Errorf("devstudio: execute provision statement[%d] for %q: %w", i, slug, err)
 		}
 	}
@@ -675,18 +656,18 @@ func (s *Service) ProvisionAppDatabase(ctx context.Context, directPool *pgxpool.
 }
 
 // DeprovisionAppDatabase cleanly drops an isolated app's `app_<slug>` schema and `fdbase_app_<slug>` role.
-// Identifiers are strictly validated through `isolation.ValidateAndNormalizeSlug` so only
+// Identifiers are strictly validated through `ValidateAndNormalizeAppSlug` so only
 // isolated app namespaces can ever be dropped.
 func (s *Service) DeprovisionAppDatabase(ctx context.Context, directPool *pgxpool.Pool, slug string) error {
-	pool := directPool
-	if pool == nil && s != nil {
-		pool = s.directPool
+	targetDB := s.directPool
+	if directPool != nil {
+		targetDB = directPool
 	}
-	if pool == nil {
+	if targetDB == nil {
 		return ErrDatabaseRequired
 	}
 
-	norm, err := isolation.ValidateAndNormalizeSlug(slug)
+	norm, err := ValidateAndNormalizeAppSlug(slug)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidInput, err)
 	}
@@ -703,7 +684,7 @@ func (s *Service) DeprovisionAppDatabase(ctx context.Context, directPool *pgxpoo
 		fmt.Sprintf("DROP ROLE IF EXISTS %s;", roleName),
 	}
 	for i, stmt := range cleanupStmts {
-		if _, err := pool.Exec(ctx, stmt); err != nil {
+		if _, err := targetDB.Exec(ctx, stmt); err != nil {
 			return fmt.Errorf("devstudio: deprovision statement[%d] for %q: %w", i, slug, err)
 		}
 	}
@@ -712,9 +693,6 @@ func (s *Service) DeprovisionAppDatabase(ctx context.Context, directPool *pgxpoo
 
 // CreateDevWork creates a new Dev Studio work record (`view_app|static_microapp|container_app|widget|sqpkg`).
 func (s *Service) CreateDevWork(ctx context.Context, in CreateDevWorkInput) (*DevWork, error) {
-	if s == nil || s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	orgID := strings.TrimSpace(in.OrgID)
 	if _, err := uuid.Parse(orgID); err != nil {
 		return nil, fmt.Errorf("%w: valid org_id is required", ErrInvalidInput)
@@ -788,9 +766,6 @@ func (s *Service) CreateDevWork(ctx context.Context, in CreateDevWorkInput) (*De
 
 // ListDevWorks returns Dev Studio works matching filter. Always returns a non-nil slice.
 func (s *Service) ListDevWorks(ctx context.Context, filter ListDevWorksFilter) ([]DevWork, error) {
-	if s == nil || s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	limit := clampLimit(filter.Limit, 50, 200)
 
 	args := make([]any, 0, 5)
@@ -844,9 +819,6 @@ func (s *Service) ListDevWorks(ctx context.Context, filter ListDevWorksFilter) (
 
 // UpdateDevWorkStatus transitions a DevWork to a new valid lifecycle status.
 func (s *Service) UpdateDevWorkStatus(ctx context.Context, workID, status string) (*DevWork, error) {
-	if s == nil || s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	workID = strings.TrimSpace(workID)
 	if _, err := uuid.Parse(workID); err != nil {
 		return nil, fmt.Errorf("%w: valid workID is required", ErrInvalidInput)

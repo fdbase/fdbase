@@ -264,7 +264,7 @@ func (r *RefineryService) WithExternalClient(client *ExternalRefineryClient) *Re
 
 // MarkFileQueued marks a file as queued for asynchronous refinement and records its job_id.
 func (r *RefineryService) MarkFileQueued(ctx context.Context, spaceSlug, relPath, jobID string) error {
-	if r == nil || r.pool == nil || r.vfs == nil {
+	if r == nil || r.vfs == nil {
 		return nil
 	}
 	cleanPath, err := sanitizeRelPath(relPath, false)
@@ -317,7 +317,7 @@ func (r *RefineryService) RefineFileWithOptions(ctx context.Context, spaceSlug, 
 	}
 
 	// Mark file as parsing in PG before running heavy extractors.
-	if r.pool != nil && sf.ID != "" {
+	if sf.ID != "" {
 		_, _ = r.pool.Exec(ctx, `
 			UPDATE space_files
 			SET refinery_status = 'parsing',
@@ -492,7 +492,7 @@ func (r *RefineryService) RefineFileWithOptions(ctx context.Context, spaceSlug, 
 	}
 
 	// 4. Optional embedding + atomic PG17 document_chunks upsert + space_files observability update.
-	if r.pool != nil && sf.SpaceID != "" {
+	if sf.SpaceID != "" {
 		var embeddings [][]float32
 		var embModel string
 		var embDim int
@@ -617,7 +617,7 @@ func (r *RefineryService) RefineFileWithOptions(ctx context.Context, spaceSlug, 
 }
 
 func (r *RefineryService) recordRefineryFailure(ctx context.Context, fileID string, err error) {
-	if r == nil || r.pool == nil || fileID == "" || err == nil {
+	if r == nil || fileID == "" || err == nil {
 		return
 	}
 	msg := strings.TrimSpace(err.Error())
@@ -659,7 +659,7 @@ func (r *RefineryService) GetRefinedFile(ctx context.Context, spaceSlug, relPath
 	}
 
 	var fileID, shaDigest, profileHash string
-	if r.pool != nil && space.ID != "" {
+	if space.ID != "" {
 		var warningsRaw, metaRaw []byte
 		err := r.pool.QueryRow(ctx, `
 			SELECT id::text, COALESCE(sha256, ''), refinery_status, refinery_tier,
@@ -753,7 +753,7 @@ func (r *RefineryService) GetRefinedFile(ctx context.Context, spaceSlug, relPath
 
 	if normFmt == "chunks" {
 		view.Chunks = []RefinedChunkView{}
-		if r.pool != nil && space.ID != "" && fileID != "" {
+		if space.ID != "" && fileID != "" {
 			sourceURI := BuildFileSourceURI(space.Slug, fileID)
 			rows, qErr := r.pool.Query(ctx, `
 				SELECT chunk_index, parent_chunk_index, block_type, heading_path, content, anchor_meta
@@ -825,7 +825,7 @@ func (r *RefineryService) GetRefineryStatus(ctx context.Context, spaceSlug strin
 		SidecarHealthy:    extClient != nil && extClient.HealthCheck(ctx),
 	}
 
-	if r.pool != nil && space.ID != "" {
+	if space.ID != "" {
 		rows, err := r.pool.Query(ctx, `
 			SELECT refinery_status, COUNT(*)::int
 			FROM space_files
@@ -870,9 +870,6 @@ func (r *RefineryService) GetRefineryStatus(ctx context.Context, spaceSlug strin
 func (r *RefineryService) IndexPolymorphicChunks(ctx context.Context, in PolymorphicIndexInput) error {
 	if err := ctx.Err(); err != nil {
 		return err
-	}
-	if r.pool == nil {
-		return ErrDatabaseRequired
 	}
 	if strings.TrimSpace(in.SpaceID) == "" || strings.TrimSpace(in.SourceURI) == "" {
 		return fmt.Errorf("%w: space_id and source_uri are required", ErrInvalidInput)
@@ -997,7 +994,7 @@ func HNSWIndexNameForModel(embeddingModel string, embeddingDim int) string {
 }
 
 func (r *RefineryService) triggerAsyncHNSWIndex(embeddingModel string, embeddingDim int) {
-	if r == nil || r.pool == nil {
+	if r == nil {
 		return
 	}
 	key := fmt.Sprintf("%s:%d", embeddingModel, embeddingDim)

@@ -13,6 +13,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
 
+	"github.com/realchendahuang/fdbase/server/internal/config"
 	"github.com/realchendahuang/fdbase/server/internal/core/approvals"
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
 	"github.com/realchendahuang/fdbase/server/internal/core/conversations"
@@ -161,7 +162,7 @@ func mcpToolDefinitions() []mcpToolDef {
 }
 
 // handleMCPPost serves standard MCP Streamable HTTP JSON-RPC 2.0 requests on POST /api/v1/mcp.
-func handleMCPPost(deps Dependencies, proposals *stagedProposalCache) http.HandlerFunc {
+func handleMCPPost(deps Dependencies) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		raw, err := io.ReadAll(io.LimitReader(r.Body, maxMCPRequestBytes+1))
 		if err != nil {
@@ -194,7 +195,7 @@ func handleMCPPost(deps Dependencies, proposals *stagedProposalCache) http.Handl
 			}
 			responses := make([]mcpRPCResponse, 0, len(batch))
 			for _, req := range batch {
-				resp, hasResp, newSessID := dispatchMCPRequest(ctx, deps, proposals, req, sessionID)
+				resp, hasResp, newSessID := dispatchMCPRequest(ctx, deps, req, sessionID)
 				if newSessID != "" {
 					sessionID = newSessID
 				}
@@ -221,7 +222,7 @@ func handleMCPPost(deps Dependencies, proposals *stagedProposalCache) http.Handl
 			return
 		}
 
-		resp, hasResp, newSessID := dispatchMCPRequest(ctx, deps, proposals, req, sessionID)
+		resp, hasResp, newSessID := dispatchMCPRequest(ctx, deps, req, sessionID)
 		if newSessID != "" {
 			w.Header().Set(mcpSessionHeader, newSessID)
 		} else if sessionID != "" {
@@ -281,7 +282,6 @@ func handleMCPDelete() http.HandlerFunc {
 func dispatchMCPRequest(
 	ctx context.Context,
 	deps Dependencies,
-	proposals *stagedProposalCache,
 	req mcpRPCRequest,
 	sessionID string,
 ) (mcpRPCResponse, bool, string) {
@@ -311,7 +311,7 @@ func dispatchMCPRequest(
 				},
 				"serverInfo": map[string]any{
 					"name":    "fdbase-mcp",
-					"version": Version,
+					"version": config.Version,
 				},
 			},
 		}, true, sessionID
@@ -384,7 +384,7 @@ func dispatchMCPRequest(
 				Error:   &mcpRPCError{Code: -32602, Message: "invalid tools/call params: name is required"},
 			}, true, ""
 		}
-		toolRes := executeMCPTool(ctx, deps, proposals, strings.TrimSpace(params.Name), params.Arguments)
+		toolRes := executeMCPTool(ctx, deps, strings.TrimSpace(params.Name), params.Arguments)
 		return mcpRPCResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
@@ -406,7 +406,6 @@ func dispatchMCPRequest(
 func executeMCPTool(
 	ctx context.Context,
 	deps Dependencies,
-	proposals *stagedProposalCache,
 	name string,
 	rawArgs json.RawMessage,
 ) mcpToolResult {
@@ -598,14 +597,20 @@ func executeMCPTool(
 		if err := checkSpacePermission(ctx, deps, tws.Table.SpaceID, auth.PermWrite); err != nil {
 			return mcpErrorResult(err)
 		}
-		proposalID := uuid.NewString()
-		if proposals != nil {
-			proposals.put(proposalID, tws.Table.ID, args.Rows)
-		}
 		summaryText := strings.TrimSpace(args.Summary)
 		if summaryText == "" {
 			summaryText = fmt.Sprintf("MCP staged upsert of %d row(s) into table %s", len(args.Rows), tws.Table.Name)
 		}
+		prop, err := deps.Tables.ProposeUpsertBatch(ctx, tws.Table.ID, currentTableActor(ctx), args.Rows)
+		if err != nil {
+			return mcpErrorResult(err)
+		}
+		proposalID := prop.ProposalID
+		if proposalID == "" {
+			proposalID = uuid.NewString()
+			prop.ProposalID = proposalID
+		}
+		persistStagedProposal(ctx, deps, tws.Table, prop, args.Rows, summaryText, "mcp", currentUserID(ctx))
 		payloadRaw, _ := json.Marshal(map[string]any{
 			"source":      "mcp",
 			"proposal_id": proposalID,
@@ -881,7 +886,7 @@ func registerMCPCatalogRoute(api huma.API, deps Dependencies) {
 		resources := listMCPResources(ctx, deps)
 		out := &MCPCatalogOutput{}
 		out.Body.ServerName = "fdbase-mcp"
-		out.Body.ServerVersion = Version
+		out.Body.ServerVersion = config.Version
 		out.Body.ProtocolVersion = mcpProtocolVersion
 		out.Body.Transport = "streamable_http"
 		out.Body.EndpointPath = "/api/v1/mcp"

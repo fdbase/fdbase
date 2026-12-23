@@ -15,6 +15,7 @@ import (
 
 var (
 	ErrEmptyLockKey = errors.New("locker: lock key must not be empty")
+	ErrNilPGPool    = errors.New("locker: direct pgxpool.Pool is required")
 )
 
 // LockLease represents an acquired distributed or process-local lock.

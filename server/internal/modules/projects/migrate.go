@@ -24,9 +24,6 @@ var migrationsFS embed.FS
 // Migrate idempotently applies mod-projects SQL migrations tracked in the isolated
 // `module_schema_migrations(module_slug, version, applied_at)` table.
 func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
-	if pool == nil {
-		return fmt.Errorf("%w: database pool is nil", ErrInvalidInput)
-	}
 
 	if _, err := pool.Exec(ctx, `
 		CREATE TABLE IF NOT EXISTS module_schema_migrations (

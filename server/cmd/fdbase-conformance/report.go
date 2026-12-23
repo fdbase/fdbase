@@ -7,6 +7,8 @@ import (
 	"strings"
 	"text/tabwriter"
 	"time"
+
+	"github.com/realchendahuang/fdbase/server/internal/config"
 )
 
 // CheckStatus represents the outcome of a single conformance check.
@@ -67,7 +69,7 @@ type Report struct {
 func newReport(suite, standard, target string) *Report {
 	return &Report{
 		Tool:        "fdbase-conformance",
-		ToolVersion: Version,
+		ToolVersion: config.Version,
 		Suite:       suite,
 		Standard:    standard,
 		Target:      target,

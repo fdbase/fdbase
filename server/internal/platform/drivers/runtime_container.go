@@ -56,18 +56,13 @@ var (
 
 	// containerForbiddenEnvKeys strictly extends forbiddenChildEnvKeys with control-plane cluster secrets.
 	containerForbiddenEnvKeys = map[string]struct{}{
-		"FDBASE_MASTER_KEY":             {},
-		"FDBASE_MASTER_KEY_PREV":        {},
-		"STELLQORE_MASTER_KEY":         {},
-		"STELLQORE_MASTER_KEY_PREV":    {},
-		"DATABASE_URL":                 {},
-		"DATABASE_DIRECT_URL":          {},
-		"FDBASE_DATABASE_URL":           {},
-		"FDBASE_DATABASE_DIRECT_URL":    {},
-		"STELLQORE_DATABASE_URL":       {},
-		"STELLQORE_DATABASE_DIRECT_URL": {},
-		"FDBASE_CLUSTER_SECRET":         {},
-		"STELLQORE_CLUSTER_SECRET":     {},
+		"FDBASE_MASTER_KEY":          {},
+		"FDBASE_MASTER_KEY_PREV":     {},
+		"DATABASE_URL":               {},
+		"DATABASE_DIRECT_URL":        {},
+		"FDBASE_DATABASE_URL":        {},
+		"FDBASE_DATABASE_DIRECT_URL": {},
+		"FDBASE_CLUSTER_SECRET":      {},
 	}
 
 	// forbiddenHostMountPrefixes are unconditionally blocked even if misconfigured.

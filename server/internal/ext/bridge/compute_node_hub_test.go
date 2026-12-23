@@ -113,7 +113,7 @@ func TestComputeNodeWSHub_AuthAndRegisterCapabilities(t *testing.T) {
 		"params": NodeCapabilitiesPayload{
 			Slug:            "mac-1",
 			Name:            "Mac Studio",
-			Kind:            "electron_local",
+			Kind:            "desktop_local",
 			ProtocolVersion: "1.0",
 			MaxSlots:        4,
 			InstalledAgents: []conversations.RemoteInstalledAgent{
@@ -371,7 +371,7 @@ func TestComputeNodeWSHub_ExternalRunEventObserver(t *testing.T) {
 	_, sseCh, cancelSub := convHub.Subscribe("conv-live-watch", 0)
 	defer cancelSub()
 
-	// Emit run.event for an electron_local run NOT present in nc.runs (not server-dispatched).
+	// Emit run.event for an desktop_local run NOT present in nc.runs (not server-dispatched).
 	writeNodeJSON(t, conn, map[string]any{
 		"jsonrpc": "2.0",
 		"method":  MethodRunEvent,

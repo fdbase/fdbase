@@ -43,9 +43,6 @@ type resolvedSpace struct {
 }
 
 func (s *Service) requirePool() error {
-	if s == nil || s.pool == nil {
-		return fmt.Errorf("%w: database pool is nil", ErrInvalidInput)
-	}
 	return nil
 }
 
@@ -1793,7 +1790,7 @@ func (s *Service) MarkStaleBySourceURI(ctx context.Context, sourceURI, reason st
 //   - On move/rename: rewrites matching path-based URIs in project_links and project_memory.source_links
 //     when old_path/from_path is present, and otherwise marks affected memories stale.
 func (s *Service) HandleDomainEvent(ctx context.Context, evt *extsdk.DomainEvent) error {
-	if evt == nil || s == nil || s.pool == nil {
+	if evt == nil || s == nil {
 		return nil
 	}
 	switch evt.Type {
@@ -1944,7 +1941,7 @@ func (s *Service) extractEventCandidateURIs(ctx context.Context, evt *extsdk.Dom
 }
 
 func (s *Service) rewriteMovedPathURIs(ctx context.Context, evt *extsdk.DomainEvent) (bool, error) {
-	if len(evt.Data) == 0 || s.pool == nil {
+	if len(evt.Data) == 0 {
 		return false, nil
 	}
 	var payload struct {

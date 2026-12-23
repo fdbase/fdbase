@@ -77,7 +77,7 @@ type extractEvidenceChunk struct {
 	Content     string
 }
 
-func registerTableAIRoutes(api huma.API, deps Dependencies, proposals *stagedProposalCache) {
+func registerTableAIRoutes(api huma.API, deps Dependencies) {
 	huma.Register(api, huma.Operation{
 		OperationID: "ai-extract-table",
 		Method:      http.MethodPost,
@@ -200,7 +200,7 @@ func registerTableAIRoutes(api huma.API, deps Dependencies, proposals *stagedPro
 
 		summaryText := buildAIExtractSummary(extractMode, sourceDocs, len(extractedRows), in.Body.Instructions)
 		createdAt := time.Now().UTC()
-		persistStagedProposal(ctx, deps, proposals, tws.Table, prop, extractedRows, summaryText, extractMode, currentUserID(ctx))
+		persistStagedProposal(ctx, deps, tws.Table, prop, extractedRows, summaryText, extractMode, currentUserID(ctx))
 
 		tables.StripSensitiveProposal(tws.Fields, &prop, canSensitive)
 		rowsOut := prop.Rows

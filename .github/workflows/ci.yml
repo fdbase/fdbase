@@ -29,13 +29,12 @@ jobs:
           --health-timeout 5s
           --health-retries 12
     env:
-      DATABASE_URL: postgres://fdbase:fdbase_ci_password@127.0.0.1:5432/fdbase?sslmode=disable
       FDBASE_DATABASE_URL: postgres://fdbase:fdbase_ci_password@127.0.0.1:5432/fdbase?sslmode=disable
       FDBASE_DATABASE_DIRECT_URL: postgres://fdbase:fdbase_ci_password@127.0.0.1:5432/fdbase?sslmode=disable
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@v5
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
@@ -57,12 +56,15 @@ jobs:
       - name: Cross-compile static binaries (fdbased, fdbase, fdbase-conformance)
         working-directory: server
         run: |
+          set -euo pipefail
+          VERSION="$(tr -d '[:space:]' < ../VERSION)"
+          GO_LDFLAGS="-s -w -X github.com/realchendahuang/fdbase/server/internal/config.Version=${VERSION}"
           mkdir -p bin/dist
           for arch in amd64 arm64; do
-            echo "Building linux/${arch} static binaries..."
-            CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -ldflags="-s -w" -o "bin/dist/fdbased-linux-${arch}" ./cmd/fdbased
-            CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -ldflags="-s -w" -o "bin/dist/fdbase-linux-${arch}" ./cmd/fdbase
-            CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -ldflags="-s -w" -o "bin/dist/fdbase-conformance-linux-${arch}" ./cmd/fdbase-conformance
+            echo "Building linux/${arch} static binaries (v${VERSION})..."
+            CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -ldflags="${GO_LDFLAGS}" -o "bin/dist/fdbased-linux-${arch}" ./cmd/fdbased
+            CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -ldflags="${GO_LDFLAGS}" -o "bin/dist/fdbase-linux-${arch}" ./cmd/fdbase
+            CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -ldflags="${GO_LDFLAGS}" -o "bin/dist/fdbase-conformance-linux-${arch}" ./cmd/fdbase-conformance
           done
           cp bin/dist/fdbased-linux-amd64 bin/fdbased
           cp bin/dist/fdbase-linux-amd64 bin/fdbase
@@ -95,7 +97,6 @@ jobs:
           FDBASE_PUBLIC_URL="http://127.0.0.1:18080" \
           FDBASE_DATABASE_URL="postgres://fdbase:fdbase_ci_password@127.0.0.1:5432/fdbase_conf?sslmode=disable" \
           FDBASE_DATABASE_DIRECT_URL="postgres://fdbase:fdbase_ci_password@127.0.0.1:5432/fdbase_conf?sslmode=disable" \
-          DATABASE_URL="postgres://fdbase:fdbase_ci_password@127.0.0.1:5432/fdbase_conf?sslmode=disable" \
           ./server/bin/fdbased > "${CONF_DATA_DIR}/fdbased.log" 2>&1 &
           FDBASE_PID=$!
           trap 'kill "${FDBASE_PID}" 2>/dev/null || true; wait "${FDBASE_PID}" 2>/dev/null || true' EXIT
@@ -150,13 +151,13 @@ jobs:
       run:
         working-directory: web
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
 
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@v4
         with:
           version: 12
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: pnpm
@@ -208,13 +209,13 @@ jobs:
     env:
       ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
 
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@v4
         with:
           version: 12
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@v4
         with:
           node-version: 22
 
@@ -244,16 +245,21 @@ jobs:
     name: Deploy & Packaging Gates
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
 
-      - uses: azure/setup-helm@v5
+      - uses: azure/setup-helm@v4
         with:
           version: v3.16.4
+
+      - name: Check VERSION single source of truth & deploy manifest invariants
+        run: bash scripts/sync-deploy-manifests.sh --check
 
       - name: Validate Docker Compose manifests (root, prod + profiles, 1Panel, CasaOS)
         run: |
           set -euo pipefail
           docker compose -f docker-compose.yml config -q
+          docker compose -f docker-compose.yml --profile refinery config -q
+          docker compose -f docker-compose.yml --profile observability config -q
           docker compose -f deploy/compose/docker-compose.prod.yml config -q
           docker compose -f deploy/compose/docker-compose.prod.yml --profile refinery config -q
           docker compose -f deploy/compose/docker-compose.prod.yml --profile observability config -q
@@ -267,21 +273,22 @@ jobs:
           while IFS= read -r script; do
             echo "==> bash -n ${script}"
             bash -n "${script}"
-          done < <(find deploy -type f -name '*.sh' | sort)
+          done < <(find deploy scripts -type f -name '*.sh' | sort)
           bash deploy/systemd/install.sh --dry-run
           bash deploy/oem/first-boot.sh --dry-run
 
-      - name: Validate YAML files (CI, cloud-init, stores, observability, Helm values)
+      - name: Validate YAML files (CI, release, cloud-init, stores, observability, Helm values)
         run: |
           python3 - <<'PY'
-          import sys, yaml
+          import yaml
 
           files = [
               ".github/workflows/ci.yml",
+              ".github/workflows/release.yml",
+              ".github/workflows/desktop-release.yml",
               "docker-compose.yml",
               "deploy/compose/docker-compose.prod.yml",
               "deploy/compose/prometheus.yml",
-              "deploy/compose/otel-collector.yaml",
               "deploy/stores/1panel/data.yml",
               "deploy/stores/1panel/docker-compose.yml",
               "deploy/stores/casaos/docker-compose.yml",

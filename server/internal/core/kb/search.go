@@ -40,9 +40,6 @@ func (s *SearchService) Search(ctx context.Context, in SearchInput) ([]SearchHit
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 
 	allowedSpaces, err := normalizeUUIDList(in.AllowedSpaceIDs)
 	if err != nil {
@@ -331,9 +328,6 @@ ORDER BY r.rrf_score DESC LIMIT $4`,
 func (s *SearchService) EnsureHNSWIndex(ctx context.Context, indexName, embeddingModel string, embeddingDim int, admission *memory.Admission) error {
 	if err := ctx.Err(); err != nil {
 		return err
-	}
-	if s.pool == nil {
-		return ErrDatabaseRequired
 	}
 	ddl, err := db.BuildHNSWIndexDDL(db.HNSWIndexSpec{
 		IndexName:      indexName,

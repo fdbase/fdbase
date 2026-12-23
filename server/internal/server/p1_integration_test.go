@@ -31,7 +31,6 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	platformmem "github.com/realchendahuang/fdbase/server/internal/platform/memory"
 	"github.com/realchendahuang/fdbase/server/internal/server"
-	"github.com/realchendahuang/fdbase/server/internal/spaces"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 )
 
@@ -54,7 +53,10 @@ type p1TestEnv struct {
 func setupP1TestEnv(t *testing.T, extRefinery *kb.ExternalRefineryClient, asrClient meetings.ASRClient) *p1TestEnv {
 	t.Helper()
 
-	baseDSN := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	baseDSN := strings.TrimSpace(os.Getenv("FDBASE_DATABASE_URL"))
+	if baseDSN == "" {
+		baseDSN = strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	}
 	if baseDSN == "" {
 		t.Skip("DATABASE_URL not set; skipping PG17 P1 integration test")
 	}
@@ -187,7 +189,6 @@ func setupP1TestEnv(t *testing.T, extRefinery *kb.ExternalRefineryClient, asrCli
 	router, _ := server.NewRouter(server.Dependencies{
 		Config:      cfg,
 		Store:       pgStore,
-		VFS:         spaces.NewVFS(dataDir),
 		Auth:        authSvc,
 		Brand:       brandMgr,
 		KBVFS:       kbVFS,

@@ -18,7 +18,7 @@ import (
 const (
 	LocalityServerProcess   = "server_process"
 	LocalityServerContainer = "server_container"
-	LocalityElectronLocal   = "electron_local"
+	LocalityDesktopLocal    = "desktop_local"
 	LocalityRemoteNode      = "remote_node"
 
 	BillingModeBYOK      = "byok_api"
@@ -47,7 +47,7 @@ type RunnerCapabilities struct {
 	SupportsFork      bool     `json:"supports_fork"`
 	SupportsHITL      bool     `json:"supports_hitl"`
 	SupportsLocalOnly bool     `json:"supports_local_only"` // true only if context never leaves local/private boundary
-	Locality          string   `json:"locality"`            // "server_process" | "server_container" | "electron_local" | "remote_node"
+	Locality          string   `json:"locality"`            // "server_process" | "server_container" | "desktop_local" | "remote_node"
 	Tools             []string `json:"tools,omitempty"`
 }
 

@@ -30,14 +30,15 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/modules/meetings"
 	platformcrypto "github.com/realchendahuang/fdbase/server/internal/platform/crypto"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
-	platformnetmesh "github.com/realchendahuang/fdbase/server/internal/platform/netmesh"
 	"github.com/realchendahuang/fdbase/server/internal/server"
-	"github.com/realchendahuang/fdbase/server/internal/spaces"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 )
 
 func TestPlatformSettingsOpsE2E(t *testing.T) {
-	baseDSN := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	baseDSN := strings.TrimSpace(os.Getenv("FDBASE_DATABASE_URL"))
+	if baseDSN == "" {
+		baseDSN = strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	}
 	if baseDSN == "" {
 		t.Skip("DATABASE_URL not set; skipping PG17 settings control plane E2E test")
 	}
@@ -117,8 +118,6 @@ func TestPlatformSettingsOpsE2E(t *testing.T) {
 	if err != nil {
 		t.Fatalf("init backup manager: %v", err)
 	}
-	netMeshCtrl := platformnetmesh.NewMeshController()
-	t.Cleanup(func() { _ = netMeshCtrl.Stop(context.Background()) })
 	gdprSvc := coreops.NewGDPRService(pool, evBus)
 
 	// Mock ASR HTTP endpoint (OpenAI-compatible /audio/transcriptions)
@@ -185,13 +184,11 @@ func TestPlatformSettingsOpsE2E(t *testing.T) {
 		Config:   config.Config{DataDir: dataDir},
 		DBPool:   pool,
 		Store:    pgStore,
-		VFS:      spaces.NewVFS(dataDir),
 		Auth:     authSvc,
 		OIDC:     oidcSvc,
 		Brand:    brandMgr,
 		Gateway:  gwStore,
 		Backups:  backupMgr,
-		NetMesh:  netMeshCtrl,
 		GDPR:     gdprSvc,
 		Meetings: meetingsSvc,
 		EventBus: evBus,
@@ -409,7 +406,6 @@ func TestPlatformSettingsOpsE2E(t *testing.T) {
 			body   any
 		}{
 			{http.MethodPost, "/api/v1/ops/backups", map[string]any{"label": "pat-blocked"}},
-			{http.MethodPut, "/api/v1/ops/netmesh", map[string]any{"enabled": false}},
 			{http.MethodPost, "/api/v1/gdpr/dsar/erase", map[string]any{"user_id": memberUser.ID}},
 			{http.MethodGet, "/api/v1/ops/audit-logs/export?format=csv", nil},
 		} {

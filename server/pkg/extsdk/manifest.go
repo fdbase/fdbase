@@ -90,6 +90,7 @@ var AllSlots = []SlotType{
 const (
 	RoleOwner  = "owner"
 	RoleAdmin  = "admin"
+	RoleFDE    = "fde"
 	RoleMember = "member"
 	RoleViewer = "viewer"
 )
@@ -655,10 +656,10 @@ func (m *Manifest) validatePermissions() error {
 	return nil
 }
 
-// IsValidRole reports whether role is one of owner|admin|member|viewer.
+// IsValidRole reports whether role is one of owner|admin|fde|member|viewer.
 func IsValidRole(role string) bool {
 	switch role {
-	case RoleOwner, RoleAdmin, RoleMember, RoleViewer:
+	case RoleOwner, RoleAdmin, RoleFDE, RoleMember, RoleViewer:
 		return true
 	default:
 		return false

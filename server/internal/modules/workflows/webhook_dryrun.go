@@ -2,16 +2,13 @@ package workflows
 
 import (
 	"context"
-	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
-	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -26,8 +23,6 @@ const (
 	WebhookSecretPrefix = "whsec_"
 	// DefaultWebhookReplayWindowSec is the ±5m default replay tolerance for X-FDBase-Timestamp.
 	DefaultWebhookReplayWindowSec = 300
-
-	plaintextSecretPrefix = "plain:"
 )
 
 // Additional sentinel errors for webhook auth & run replay.
@@ -35,6 +30,7 @@ var (
 	ErrWebhookUnauthorized = errors.New("workflows: webhook signature verification failed")
 	ErrWebhookReplay       = errors.New("workflows: webhook timestamp outside allowed replay window")
 	ErrRunNotRetryable     = errors.New("workflows: run is not in a retryable failed state")
+	ErrVaultRequired       = errors.New("workflows: crypto vault is required for webhook signing secrets")
 )
 
 // RotateWebhookResult returns the newly generated inbound webhook token and one-time plaintext signing secret.
@@ -92,10 +88,10 @@ func (s *Service) encryptWebhookSecret(wfID, secret string) (string, error) {
 	if strings.TrimSpace(secret) == "" {
 		return "", nil
 	}
-	if s.vault != nil {
-		return s.vault.EncryptSecret([]byte(secret), crypto.RowAAD("workflows", wfID, "webhook_secret_enc"))
+	if s.vault == nil {
+		return "", ErrVaultRequired
 	}
-	return plaintextSecretPrefix + secret, nil
+	return s.vault.EncryptSecret([]byte(secret), crypto.RowAAD("workflows", wfID, "webhook_secret_enc"))
 }
 
 func (s *Service) decryptWebhookSecret(wfID, stored string) (string, error) {
@@ -103,11 +99,8 @@ func (s *Service) decryptWebhookSecret(wfID, stored string) (string, error) {
 	if stored == "" {
 		return "", nil
 	}
-	if strings.HasPrefix(stored, plaintextSecretPrefix) {
-		return strings.TrimPrefix(stored, plaintextSecretPrefix), nil
-	}
 	if s.vault == nil {
-		return "", fmt.Errorf("workflows: crypto vault unavailable to decrypt webhook secret")
+		return "", ErrVaultRequired
 	}
 	plain, err := s.vault.DecryptSecret(stored, crypto.RowAAD("workflows", wfID, "webhook_secret_enc"))
 	if err != nil {
@@ -126,18 +119,11 @@ func randomHexToken(prefix string, byteLen int) (string, error) {
 
 // ComputeWebhookSignature returns the canonical `v1=<hex>` HMAC-SHA256 signature for `<timestamp>.<body>`.
 func ComputeWebhookSignature(secret, timestamp string, body []byte) string {
-	mac := hmac.New(sha256.New, []byte(secret))
-	_, _ = mac.Write([]byte(timestamp))
-	_, _ = mac.Write([]byte("."))
-	_, _ = mac.Write(body)
-	return "v1=" + hex.EncodeToString(mac.Sum(nil))
+	return crypto.SignWebhookHMAC(secret, timestamp, body, "v1=")
 }
 
 // RotateWebhook generates a fresh inbound webhook token and signing secret for workflowID.
 func (s *Service) RotateWebhook(ctx context.Context, workflowID string) (RotateWebhookResult, error) {
-	if s == nil || s.pool == nil {
-		return RotateWebhookResult{}, fmt.Errorf("%w: database pool is not configured", ErrInvalidInput)
-	}
 	workflowID = strings.TrimSpace(workflowID)
 	if _, err := uuid.Parse(workflowID); err != nil {
 		return RotateWebhookResult{}, fmt.Errorf("%w: invalid workflow id %q", ErrInvalidInput, workflowID)
@@ -188,9 +174,6 @@ func (s *Service) RotateWebhook(ctx context.Context, workflowID string) (RotateW
 // TriggerByWebhook validates an inbound webhook token + HMAC-SHA256 signature + replay window
 // and executes the targeted workflow with the decoded JSON payload as trigger_event.
 func (s *Service) TriggerByWebhook(ctx context.Context, in WebhookTriggerInput) (Workflow, WorkflowRunWithNodes, error) {
-	if s == nil || s.pool == nil {
-		return Workflow{}, WorkflowRunWithNodes{}, fmt.Errorf("%w: database pool is not configured", ErrInvalidInput)
-	}
 	token := strings.TrimSpace(in.Token)
 	if token == "" {
 		return Workflow{}, WorkflowRunWithNodes{}, fmt.Errorf("%w: webhook token is required", ErrInvalidInput)
@@ -239,26 +222,12 @@ func (s *Service) TriggerByWebhook(ctx context.Context, in WebhookTriggerInput) 
 	}
 
 	if secret != "" && (requireSig || strings.TrimSpace(in.SignatureHeader) != "") {
-		tsRaw := strings.TrimSpace(in.TimestampHeader)
-		sigRaw := strings.TrimSpace(in.SignatureHeader)
-		if tsRaw == "" || sigRaw == "" {
-			return wf, WorkflowRunWithNodes{}, fmt.Errorf("%w: missing X-FDBase-Timestamp or X-FDBase-Signature header", ErrWebhookUnauthorized)
-		}
-		tsInt, err := strconv.ParseInt(tsRaw, 10, 64)
-		if err != nil {
-			return wf, WorkflowRunWithNodes{}, fmt.Errorf("%w: invalid timestamp header", ErrWebhookUnauthorized)
-		}
-		skew := math.Abs(float64(s.now().Unix() - tsInt))
-		if skew > float64(replayWindowSec) {
-			return wf, WorkflowRunWithNodes{}, fmt.Errorf("%w: timestamp skew %.0fs exceeds %ds", ErrWebhookReplay, skew, replayWindowSec)
-		}
-		expected := ComputeWebhookSignature(secret, tsRaw, in.RawBody)
-		if !hmac.Equal([]byte(sigRaw), []byte(expected)) {
-			// Also accept bare hex without v1= prefix if caller omitted it.
-			bareExpected := strings.TrimPrefix(expected, "v1=")
-			if !hmac.Equal([]byte(sigRaw), []byte(bareExpected)) {
-				return wf, WorkflowRunWithNodes{}, fmt.Errorf("%w: signature mismatch", ErrWebhookUnauthorized)
+		window := time.Duration(replayWindowSec) * time.Second
+		if err := crypto.VerifyWebhookHMAC(secret, in.TimestampHeader, in.SignatureHeader, in.RawBody, "v1=", true, s.now(), window); err != nil {
+			if errors.Is(err, crypto.ErrWebhookTimestampSkew) {
+				return wf, WorkflowRunWithNodes{}, fmt.Errorf("%w: %v", ErrWebhookReplay, err)
 			}
+			return wf, WorkflowRunWithNodes{}, fmt.Errorf("%w: %v", ErrWebhookUnauthorized, err)
 		}
 	}
 
@@ -289,9 +258,6 @@ func (s *Service) TriggerByWebhook(ctx context.Context, in WebhookTriggerInput) 
 // DryRunWorkflow simulates a saved workflow end-to-end without performing side effects,
 // recording an auditable run with is_dry_run=true and step-by-step interpolated input/output traces.
 func (s *Service) DryRunWorkflow(ctx context.Context, workflowID string, in DryRunInput) (WorkflowRunWithNodes, error) {
-	if s == nil || s.pool == nil {
-		return WorkflowRunWithNodes{}, fmt.Errorf("%w: database pool is not configured", ErrInvalidInput)
-	}
 	wf, err := s.GetWorkflow(ctx, workflowID)
 	if err != nil {
 		return WorkflowRunWithNodes{}, err
@@ -572,9 +538,6 @@ func (s *Service) simulateStepDryRun(ctx context.Context, sc StepContext, step W
 // RetryRun creates a child execution run starting from the failed step (or fromStepIndex) of a prior run,
 // preserving the original trigger_event and all upstream step outputs in context_json.
 func (s *Service) RetryRun(ctx context.Context, orgID, runID string, in RetryRunInput) (WorkflowRunWithNodes, error) {
-	if s == nil || s.pool == nil {
-		return WorkflowRunWithNodes{}, fmt.Errorf("%w: database pool is not configured", ErrInvalidInput)
-	}
 	prevRun, err := s.GetRunWithNodesForOrg(ctx, orgID, runID)
 	if err != nil {
 		return WorkflowRunWithNodes{}, err

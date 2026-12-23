@@ -312,9 +312,6 @@ func ProbeModel(
 // ProbeModel loads a saved provider (with decrypted API key and extra_headers in memory),
 // executes a real minimal probe, and persists health_status/last_probe_at/last_probe_latency_ms/last_probe_error.
 func (s *Store) ProbeModel(ctx context.Context, orgID, providerID, model string) (ProbeModelResult, error) {
-	if s == nil || s.pool == nil {
-		return ProbeModelResult{}, NewGatewayError(ErrCodeInvalidAPI, "gateway store not initialized")
-	}
 	sec, err := s.GetProviderDecrypted(ctx, orgID, providerID)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
@@ -387,9 +384,6 @@ type ProbeAliasResult struct {
 
 // ProbeAlias tests the primary model and every configured fallback hop of a logical model alias.
 func (s *Store) ProbeAlias(ctx context.Context, orgID, aliasName string) (ProbeAliasResult, error) {
-	if s == nil || s.pool == nil {
-		return ProbeAliasResult{}, NewGatewayError(ErrCodeInvalidAPI, "gateway store not initialized")
-	}
 	aliasName = strings.ToLower(strings.TrimSpace(aliasName))
 	if aliasName == "" {
 		return ProbeAliasResult{}, NewGatewayError(ErrCodeInvalidAPI, "alias is required")
@@ -760,9 +754,6 @@ func classifyUpstreamProbeHTTPError(status int, body []byte, isProbe bool) *Gate
 // (OpenAI-compatible /models, Anthropic /v1/models with minimal reachability fallback,
 // or Ollama /api/tags) using the decrypted API key in control-plane memory through netsec.
 func (s *Store) TestProvider(ctx context.Context, orgID, providerID string) (*ProviderTestResult, error) {
-	if s == nil || s.pool == nil {
-		return nil, fmt.Errorf("%w: gateway store not initialized", ErrInvalid)
-	}
 	sec, err := s.GetProviderDecrypted(ctx, orgID, providerID)
 	if err != nil {
 		return nil, err

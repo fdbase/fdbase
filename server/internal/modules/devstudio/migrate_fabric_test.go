@@ -64,7 +64,7 @@ func TestMigrate_PG17_DevStudioFabric0002(t *testing.T) {
 			org_id, slug, name, kind, owner_user_id, transport, node_token_hash, installed_agents, local_models
 		)
 		VALUES (
-			$1::uuid, $2, 'Personal Mac', 'electron_local', $3::uuid, 'reverse_ws', $4,
+			$1::uuid, $2, 'Personal Mac', 'desktop_local', $3::uuid, 'reverse_ws', $4,
 			'[{"id":"codex","protocol":"acp-stdio","auth_ready":true}]'::jsonb,
 			'[{"provider":"ollama","id":"qwen2.5:14b"}]'::jsonb
 		)
@@ -85,7 +85,7 @@ func TestMigrate_PG17_DevStudioFabric0002(t *testing.T) {
 	// Duplicate non-NULL node_token_hash must fail UNIQUE constraint.
 	if _, err := fx.pool.Exec(ctx, `
 		INSERT INTO compute_nodes (org_id, slug, name, kind, transport, node_token_hash)
-		VALUES ($1::uuid, $2, 'Dup Token', 'electron_local', 'netmesh_http', $3)
+		VALUES ($1::uuid, $2, 'Dup Token', 'desktop_local', 'netmesh_http', $3)
 	`, fx.orgID, slugDup, tok1[:]); err == nil {
 		t.Fatalf("expected duplicate node_token_hash to fail UNIQUE constraint")
 	}

@@ -24,8 +24,8 @@ data:
   {{- if .Values.config.refineryUrl }}
   FDBASE_REFINERY_URL: {{ .Values.config.refineryUrl | quote }}
   {{- end }}
-  {{- if .Values.config.otlpEndpoint }}
-  OTEL_EXPORTER_OTLP_ENDPOINT: {{ .Values.config.otlpEndpoint | quote }}
+  {{- if .Values.config.refineryEngine }}
+  FDBASE_REFINERY_ENGINE: {{ .Values.config.refineryEngine | quote }}
   {{- end }}
   {{- if and .Values.ha.enabled .Values.ha.peers }}
   FDBASE_CLUSTER_PEERS: {{ .Values.ha.peers | quote }}

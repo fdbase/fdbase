@@ -42,7 +42,7 @@ func TestRealTurnExecutor_RunnerAndGatewayRouting(t *testing.T) {
 	byosResp, err := exec.ExecuteTurn(ctx, AgentTurnRequest{
 		Mode:     ModeModerator,
 		Round:    1,
-		StepRole: "moderator_plan",
+		StepRole: StepRoleModeratorDispatch,
 		Agent: AgentProfile{
 			Slug:        "arch-dsh",
 			Name:        "DSH Architect",
@@ -61,15 +61,23 @@ func TestRealTurnExecutor_RunnerAndGatewayRouting(t *testing.T) {
 	if len(byosResp.AssignedAgents) != 1 || byosResp.AssignedAgents[0] != "qa-bot" {
 		t.Fatalf("expected assigned agent qa-bot, got %+v", byosResp.AssignedAgents)
 	}
-	if !strings.Contains(capturedPrompt, "Focus on simplicity") {
-		t.Fatalf("expected persona in prompt, got %q", capturedPrompt)
+	if !strings.Contains(capturedPrompt, "Focus on simplicity") || !strings.Contains(capturedPrompt, "As moderator, decide which agents should speak next") {
+		t.Fatalf("expected persona and moderator dispatch prompt, got %q", capturedPrompt)
+	}
+
+	// Verify debate StepRole prompts match orchestrator roles ("pro" / "con").
+	if p := BuildAgentSystemPrompt(AgentTurnRequest{Mode: ModeDebate, Round: 1, StepRole: StepRolePro, Agent: AgentProfile{Slug: "a"}}); !strings.Contains(p, "Argue constructively in favor") {
+		t.Fatalf("expected pro debate prompt, got %q", p)
+	}
+	if p := BuildAgentSystemPrompt(AgentTurnRequest{Mode: ModeDebate, Round: 1, StepRole: StepRoleCon, Agent: AgentProfile{Slug: "b"}}); !strings.Contains(p, "Challenge the proposition critically") {
+		t.Fatalf("expected con debate prompt, got %q", p)
 	}
 
 	// 2. When runner returns ErrRunnerNotApplicable, falls through to CompleteWithGateway.
 	gwResp, err := exec.ExecuteTurn(ctx, AgentTurnRequest{
 		Mode:     ModeMention,
 		Round:    1,
-		StepRole: "member",
+		StepRole: StepRoleResponder,
 		Agent: AgentProfile{
 			Slug:        "helper",
 			Name:        "Helper",

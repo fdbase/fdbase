@@ -184,6 +184,79 @@ func TestExternalRefineryClientDoclingNativeAndRedirectBlock(t *testing.T) {
 			t.Fatalf("expected redirect to fail with ErrExternalRefineryFailed, got %v", err)
 		}
 	})
+
+	t.Run("kreuzberg multipart /extract JSON array and X-API-Key + /healthz fallback", func(t *testing.T) {
+		var gotAuth, gotAPIKey, gotPath, gotConfig string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/health" {
+				http.NotFound(w, r)
+				return
+			}
+			if r.URL.Path == "/healthz" {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"status":"ok"}`))
+				return
+			}
+			gotPath = r.URL.Path
+			gotAuth = r.Header.Get("Authorization")
+			gotAPIKey = r.Header.Get("X-API-Key")
+			if err := r.ParseMultipartForm(8 << 20); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			gotConfig = r.FormValue("config")
+			f, _, err := r.FormFile("files")
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			_ = f.Close()
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{
+					"content":   "# Kreuzberg Extracted Spec\n\nNet 30 FOB Shenzhen.",
+					"mime_type": "application/pdf",
+					"metadata":  map[string]any{"page_count": 3},
+					"tables": []map[string]any{
+						{"markdown": "| SKU | Price |\n|---|---|\n| X1 | 100 |", "page_number": 2},
+					},
+				},
+			})
+		}))
+		defer srv.Close()
+
+		client, err := NewExternalRefineryClient(ExternalRefineryConfig{
+			BaseURL:              srv.URL,
+			APIKey:               "kz-secret-key",
+			Engine:               RefineryEngineKreuzberg,
+			Timeout:              5 * time.Second,
+			AllowPrivateLoopback: true,
+		})
+		if err != nil {
+			t.Fatalf("NewExternalRefineryClient(kreuzberg): %v", err)
+		}
+		if !client.HealthCheck(context.Background()) {
+			t.Fatalf("expected HealthCheck to fall back from /health (404) to /healthz (200)")
+		}
+		res, err := client.Refine(context.Background(), ParseRequest{
+			RelPath:  "docs/spec.pdf",
+			MimeType: "application/pdf",
+			Data:     []byte("%PDF-1.7 kreuzberg-bytes"),
+			ForceOCR: true,
+		})
+		if err != nil {
+			t.Fatalf("Refine(kreuzberg): %v", err)
+		}
+		if gotPath != "/extract" || gotAuth != "Bearer kz-secret-key" || gotAPIKey != "kz-secret-key" {
+			t.Fatalf("unexpected kreuzberg request: path=%q auth=%q x-api-key=%q", gotPath, gotAuth, gotAPIKey)
+		}
+		if !strings.Contains(gotConfig, `"force_ocr":true`) {
+			t.Fatalf("expected force_ocr config field, got %q", gotConfig)
+		}
+		if res.Engine != RefineryEngineKreuzberg || res.PageCount != 3 || !strings.Contains(res.Markdown, "Kreuzberg Extracted Spec") || !strings.Contains(res.Markdown, "| SKU | Price |") {
+			t.Fatalf("unexpected kreuzberg refine response: %+v", res)
+		}
+	})
 }
 
 func TestExternalRefineryPGAnchorsAndGracefulFallback(t *testing.T) {

@@ -21,12 +21,11 @@ import (
 	"text/tabwriter"
 	"time"
 	"unicode/utf8"
+
+	"github.com/realchendahuang/fdbase/server/internal/config"
 )
 
 const (
-	// Version matches the FDBase control plane release line.
-	Version = "0.2.0-dev"
-
 	// MaxInlineStdoutBytes is the hard inline stdout threshold (12 KiB).
 	// Any payload larger than this is automatically spilled to $TMPDIR/fdbase-out/*.json.
 	MaxInlineStdoutBytes = 12288
@@ -377,9 +376,7 @@ func resolveGatewayURL(override string, getenv func(string) string) string {
 		override,
 		getenv("FDBASE_GATEWAY_URL"),
 		getenv("FDBASE_URL"),
-		getenv("STELLQORE_GATEWAY_URL"),
 		getenv("FDBASE_PUBLIC_URL"),
-		getenv("STELLQORE_PUBLIC_URL"),
 	} {
 		if s := strings.TrimSpace(v); s != "" {
 			return strings.TrimRight(s, "/")
@@ -446,9 +443,6 @@ func resolveToken(getenv func(string) string) (token string, source string, err 
 	if v := strings.TrimSpace(getenv("FDBASE_TOKEN")); v != "" {
 		return v, "api_token", nil
 	}
-	if v := strings.TrimSpace(getenv("STELLQORE_API_TOKEN")); v != "" {
-		return v, "api_token", nil
-	}
 	return "", "none", nil
 }
 
@@ -481,7 +475,7 @@ func mapHTTPStatusToExitCode(status int) int {
 func cmdVersion(env cliEnv) int {
 	payload := map[string]string{
 		"name":       "fdbase",
-		"version":    Version,
+		"version":    config.Version,
 		"go_version": runtime.Version(),
 		"os":         runtime.GOOS,
 		"arch":       runtime.GOARCH,
@@ -1196,7 +1190,7 @@ func performRawRequest(ctx context.Context, env cliEnv, method, targetURL, token
 	if accept != "" {
 		req.Header.Set("Accept", accept)
 	}
-	req.Header.Set("X-FDBase-Client", "fdbase-cli/"+Version)
+	req.Header.Set("X-FDBase-Client", "fdbase-cli/"+config.Version)
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}

@@ -1,10 +1,6 @@
 package bridge
 
 import (
-	"crypto/hmac"
-	"crypto/sha256"
-	"crypto/subtle"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -12,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	platformcrypto "github.com/realchendahuang/fdbase/server/internal/platform/crypto"
 )
 
 const (
@@ -46,11 +44,7 @@ var (
 // header ("sha256=<hex>") over "<timestamp>.<body>" using secret.
 // timestamp should be Unix seconds as a decimal string (e.g. strconv.FormatInt(t.Unix(), 10)).
 func SignWebhook(secret, timestamp string, body []byte) string {
-	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write([]byte(strings.TrimSpace(timestamp)))
-	mac.Write([]byte("."))
-	mac.Write(body)
-	return SignaturePrefix + hex.EncodeToString(mac.Sum(nil))
+	return platformcrypto.SignWebhookHMAC(secret, timestamp, body, SignaturePrefix)
 }
 
 // SignWebhookAt is a convenience helper that formats ts as Unix seconds and returns both
@@ -132,50 +126,22 @@ func NewWebhookVerifier(opts ...WebhookVerifierOption) *WebhookVerifier {
 //  3. Performs constant-time comparison against "sha256=<hex>" HMAC-SHA256.
 //  4. Deduplicates non-empty deliveryID via an in-memory TTL table (only recorded after auth succeeds).
 func (v *WebhookVerifier) Verify(secret, timestampHeader, sigHeader, deliveryID string, body []byte) error {
-	if strings.TrimSpace(secret) == "" {
-		return ErrEmptySecret
-	}
-
-	tsRaw := strings.TrimSpace(timestampHeader)
-	if tsRaw == "" {
-		return ErrMissingTimestamp
-	}
-	unixSec, err := strconv.ParseInt(tsRaw, 10, 64)
-	if err != nil {
-		return fmt.Errorf("%w: %v", ErrInvalidTimestamp, err)
-	}
-
 	now := v.now()
-	ts := time.Unix(unixSec, 0).UTC()
-	delta := now.Sub(ts)
-	if delta < 0 {
-		delta = -delta
-	}
-	if delta > v.window {
-		return fmt.Errorf("%w: skew=%s max=%s", ErrTimestampOutOfWindow, delta.Round(time.Second), v.window)
-	}
-
-	sigTrim := strings.TrimSpace(sigHeader)
-	if sigTrim == "" {
-		return ErrMissingSignature
-	}
-	if !strings.HasPrefix(sigTrim, SignaturePrefix) {
-		return ErrInvalidSignature
-	}
-	gotHex := strings.TrimPrefix(sigTrim, SignaturePrefix)
-	gotMAC, err := hex.DecodeString(gotHex)
-	if err != nil || len(gotMAC) != sha256.Size {
-		return ErrInvalidSignature
-	}
-
-	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write([]byte(tsRaw))
-	mac.Write([]byte("."))
-	mac.Write(body)
-	expectedMAC := mac.Sum(nil)
-
-	if subtle.ConstantTimeCompare(expectedMAC, gotMAC) != 1 {
-		return ErrInvalidSignature
+	if err := platformcrypto.VerifyWebhookHMAC(secret, timestampHeader, sigHeader, body, SignaturePrefix, false, now, v.window); err != nil {
+		switch {
+		case errors.Is(err, platformcrypto.ErrWebhookEmptySecret):
+			return ErrEmptySecret
+		case errors.Is(err, platformcrypto.ErrWebhookMissingTimestamp):
+			return ErrMissingTimestamp
+		case errors.Is(err, platformcrypto.ErrWebhookInvalidTimestamp):
+			return fmt.Errorf("%w: %v", ErrInvalidTimestamp, err)
+		case errors.Is(err, platformcrypto.ErrWebhookTimestampSkew):
+			return fmt.Errorf("%w: %v", ErrTimestampOutOfWindow, err)
+		case errors.Is(err, platformcrypto.ErrWebhookMissingSignature):
+			return ErrMissingSignature
+		default:
+			return ErrInvalidSignature
+		}
 	}
 
 	deliveryKey := strings.TrimSpace(deliveryID)

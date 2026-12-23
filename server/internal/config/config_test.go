@@ -9,15 +9,15 @@ import (
 func clearConfigEnv(t *testing.T) {
 	t.Helper()
 	keys := []string{
-		"FDBASE_PORT", "STELLQORE_PORT",
-		"FDBASE_DATA_DIR", "STELLQORE_DATA_DIR",
-		"FDBASE_WEB_DIST_DIR", "STELLQORE_WEB_DIST_DIR",
-		"FDBASE_PI_BIN", "STELLQORE_PI_BIN",
-		"FDBASE_DATABASE_URL", "STELLQORE_DATABASE_URL", "DATABASE_URL",
-		"FDBASE_DATABASE_DIRECT_URL", "STELLQORE_DATABASE_DIRECT_URL", "DATABASE_DIRECT_URL",
-		"FDBASE_PUBLIC_URL", "STELLQORE_PUBLIC_URL",
-		"FDBASE_MASTER_KEY", "STELLQORE_MASTER_KEY",
-		"FDBASE_MASTER_KEY_PREV", "STELLQORE_MASTER_KEY_PREV",
+		"FDBASE_PORT",
+		"FDBASE_DATA_DIR",
+		"FDBASE_WEB_DIST_DIR",
+		"FDBASE_PI_BIN",
+		"FDBASE_DATABASE_URL", "DATABASE_URL",
+		"FDBASE_DATABASE_DIRECT_URL", "DATABASE_DIRECT_URL",
+		"FDBASE_PUBLIC_URL",
+		"FDBASE_MASTER_KEY",
+		"FDBASE_MASTER_KEY_PREV",
 		"FDBASE_HOST_MEMORY_LIMIT_MB",
 		"FDBASE_AGENT_UID", "FDBASE_AGENT_GID",
 		"FDBASE_GATEWAY_ALLOW_PRIVATE_LAN",
@@ -65,9 +65,8 @@ func TestLoadDefaults(t *testing.T) {
 func TestLoadPrecedenceAndDualDSN(t *testing.T) {
 	clearConfigEnv(t)
 
-	t.Setenv("STELLQORE_PORT", "9000")
 	t.Setenv("FDBASE_PORT", "8090")
-	t.Setenv("DATABASE_URL", "postgres://legacy@localhost:5432/db")
+	t.Setenv("DATABASE_URL", "postgres://fallback@localhost:5432/db")
 	t.Setenv("FDBASE_DATABASE_URL", "postgres://pooled@localhost:6432/fdbase")
 	t.Setenv("FDBASE_MASTER_KEY", "cur-key-material")
 	t.Setenv("FDBASE_MASTER_KEY_PREV", "prev-key-material")
@@ -138,27 +137,7 @@ func TestEnsureDataDirs(t *testing.T) {
 		t.Fatalf("EnsureDataDirs failed: %v", err)
 	}
 
-	required := []string{
-		"brand",
-		"spaces",
-		"git",
-		"cache",
-		"cache/assets",
-		"refinery",
-		"refinery/.cache",
-		"meetings",
-		"sessions",
-		"runtime",
-		"runtime/sessions",
-		"runtime/git",
-		"runtime/pids",
-		"runtime/tokens",
-		"shared-cache",
-		"skills",
-		"apps",
-		"backups",
-	}
-	for _, sub := range required {
+	for _, sub := range StandardDataDirs {
 		p := filepath.Join(root, sub)
 		info, err := os.Stat(p)
 		if err != nil {

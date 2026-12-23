@@ -35,13 +35,15 @@ import (
 	platformcrypto "github.com/realchendahuang/fdbase/server/internal/platform/crypto"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/internal/server"
-	"github.com/realchendahuang/fdbase/server/internal/spaces"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 )
 
 func setupBlueprintPGTestEnv(t *testing.T, setupToken string) (ts *httptest.Server, deps server.Dependencies, pool *pgxpool.Pool) {
 	t.Helper()
-	baseDSN := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	baseDSN := strings.TrimSpace(os.Getenv("FDBASE_DATABASE_URL"))
+	if baseDSN == "" {
+		baseDSN = strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	}
 	if baseDSN == "" {
 		t.Skip("DATABASE_URL not set; skipping PG17 blueprint integration test")
 	}
@@ -130,7 +132,6 @@ func setupBlueprintPGTestEnv(t *testing.T, setupToken string) (ts *httptest.Serv
 		},
 		DBPool:         pool,
 		Store:          pgStore,
-		VFS:            spaces.NewVFS(dir),
 		Auth:           authSvc,
 		AuthEvents:     authEvents,
 		Brand:          brand.NewManager(dir),
@@ -634,15 +635,15 @@ func TestBlueprint_CapabilitiesSetupTokenSystemInfoAndLifecycle_PG17(t *testing.
 	var conv conversations.Conversation
 	_ = json.Unmarshal(raw, &conv)
 
-	// Owner starts an electron_local run.
+	// Owner starts an desktop_local run.
 	resp, raw = doAPIReq(t, http.MethodPost, ts.URL+"/api/v1/conversations/"+conv.ID+"/messages", ownerCookie, "", nil, map[string]any{
 		"content":            "run local",
 		"engine":             "acp:codex",
-		"execution_locality": "electron_local",
+		"execution_locality": "desktop_local",
 		"billing_mode":       "byos_subscription",
 	})
 	if resp.StatusCode != http.StatusAccepted {
-		t.Fatalf("send electron_local message failed: %d %s", resp.StatusCode, raw)
+		t.Fatalf("send desktop_local message failed: %d %s", resp.StatusCode, raw)
 	}
 	var sendRes conversations.SendUserMessageResult
 	_ = json.Unmarshal(raw, &sendRes)
@@ -728,7 +729,10 @@ func TestBlueprint_CapabilitiesSetupTokenSystemInfoAndLifecycle_PG17(t *testing.
 }
 
 func TestBlueprint_DesktopOIDCExchangePKCE_PG17(t *testing.T) {
-	baseDSN := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	baseDSN := strings.TrimSpace(os.Getenv("FDBASE_DATABASE_URL"))
+	if baseDSN == "" {
+		baseDSN = strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	}
 	if baseDSN == "" {
 		t.Skip("DATABASE_URL not set; skipping PG17 desktop OIDC test")
 	}

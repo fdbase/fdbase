@@ -91,7 +91,10 @@ func TestMCP_InitializeToolsListAndNotification(t *testing.T) {
 }
 
 func TestMCP_SensitiveStripAndPendingApproval_PG17(t *testing.T) {
-	baseDSN := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	baseDSN := strings.TrimSpace(os.Getenv("FDBASE_DATABASE_URL"))
+	if baseDSN == "" {
+		baseDSN = strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	}
 	if baseDSN == "" {
 		t.Skip("DATABASE_URL not set; skipping PG17 MCP integration test")
 	}
@@ -174,9 +177,10 @@ func TestMCP_SensitiveStripAndPendingApproval_PG17(t *testing.T) {
 	}
 
 	sp, err := store.CreateSpace(ctx, storage.CreateSpaceInput{
-		Slug: "mcp-test-space",
-		Name: "MCP Test Space",
-		Kind: "team",
+		OrgID: setupRes.Org.ID,
+		Slug:  "mcp-test-space",
+		Name:  "MCP Test Space",
+		Kind:  "team",
 	})
 	if err != nil {
 		t.Fatalf("create space: %v", err)

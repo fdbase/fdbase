@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/realchendahuang/fdbase/server/internal/config"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
 
@@ -721,7 +722,7 @@ func TestManifestConformanceNegativeCases(t *testing.T) {
 
 func TestCLIUsageAndVersion(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	if code := run(context.Background(), []string{"version"}, cliEnv{stdout: &stdout, stderr: &stderr}); code != exitPass || !strings.Contains(stdout.String(), Version) {
+	if code := run(context.Background(), []string{"version"}, cliEnv{stdout: &stdout, stderr: &stderr}); code != exitPass || !strings.Contains(stdout.String(), config.Version) {
 		t.Fatalf("unexpected version output: code=%d out=%q", code, stdout.String())
 	}
 	stdout.Reset()
@@ -736,7 +737,7 @@ func TestCLIUsageAndVersion(t *testing.T) {
 	}
 }
 
-// TestZeroInternalImports guarantees fdbase-conformance depends ONLY on Go stdlib and pkg/extsdk.
+// TestZeroInternalImports guarantees fdbase-conformance depends ONLY on Go stdlib, pkg/extsdk, and pure-stdlib internal/config (for config.Version).
 func TestZeroInternalImports(t *testing.T) {
 	entries, err := os.ReadDir(".")
 	if err != nil {
@@ -756,11 +757,14 @@ func TestZeroInternalImports(t *testing.T) {
 			if err != nil {
 				t.Fatalf("unquote import in %s: %v", e.Name(), err)
 			}
+			if p == "github.com/realchendahuang/fdbase/server/internal/config" {
+				continue
+			}
 			if strings.Contains(p, "/internal/") || strings.HasSuffix(p, "/internal") {
 				t.Errorf("%s imports forbidden internal package %q", e.Name(), p)
 			}
 			if strings.Contains(p, ".") && p != "github.com/realchendahuang/fdbase/server/pkg/extsdk" {
-				t.Errorf("%s imports unexpected external dependency %q (only stdlib and pkg/extsdk allowed)", e.Name(), p)
+				t.Errorf("%s imports unexpected external dependency %q (only stdlib, pkg/extsdk, and internal/config allowed)", e.Name(), p)
 			}
 		}
 	}

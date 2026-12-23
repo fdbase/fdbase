@@ -167,7 +167,7 @@ func WithOnNodeOffline(fn func(slug, reason string)) ComputeNodeHubOption {
 }
 
 // ExternalRunEvent represents a live `run.event` frame received from a compute node for a run
-// not dispatched by the server (e.g. an `electron_local` direct run), forwarded in-memory to
+// not dispatched by the server (e.g. an `desktop_local` direct run), forwarded in-memory to
 // online SSE subscribers without writing to PostgreSQL.
 type ExternalRunEvent struct {
 	NodeSlug       string
@@ -180,7 +180,7 @@ type ExternalRunEvent struct {
 }
 
 // WithOnExternalRunEvent registers an optional in-memory observer invoked when `run.event`
-// arrives for a run not tracked in server-dispatched nc.runs (e.g. electron_local runs).
+// arrives for a run not tracked in server-dispatched nc.runs (e.g. desktop_local runs).
 func WithOnExternalRunEvent(fn func(ev ExternalRunEvent)) ComputeNodeHubOption {
 	return func(h *ComputeNodeWSHub) {
 		h.onExternalRunEvent = fn

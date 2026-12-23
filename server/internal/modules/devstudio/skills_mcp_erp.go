@@ -51,9 +51,6 @@ type ListSkillsFilter struct {
 // on the SKILL.md content before persisting it. Any malicious social-engineering command,
 // credential exfiltration, obfuscated execution, or prompt injection is rejected with ErrMaliciousSkill.
 func (s *Service) InstallSkill(ctx context.Context, in InstallSkillInput) (*Skill, error) {
-	if s == nil || s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	orgID := strings.TrimSpace(in.OrgID)
 	if _, err := uuid.Parse(orgID); err != nil {
 		return nil, fmt.Errorf("%w: valid org_id is required", ErrInvalidInput)
@@ -148,9 +145,6 @@ func (s *Service) InstallSkill(ctx context.Context, in InstallSkillInput) (*Skil
 
 // ListSkills returns installed skills matching filter. Always returns a non-nil slice.
 func (s *Service) ListSkills(ctx context.Context, filter ListSkillsFilter) ([]Skill, error) {
-	if s == nil || s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	limit := clampLimit(filter.Limit, 50, 200)
 
 	args := make([]any, 0, 4)
@@ -212,9 +206,6 @@ type UpdateSkillInput struct {
 // UpdateSkill patches an installed skill scoped to orgID. Whenever `Content` is updated,
 // mandatory static security scanning (`manifest.ScanSkillMarkdown`) runs before persisting.
 func (s *Service) UpdateSkill(ctx context.Context, orgID, skillID string, in UpdateSkillInput) (*Skill, error) {
-	if s == nil || s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	orgID = strings.TrimSpace(orgID)
 	if _, err := uuid.Parse(orgID); err != nil {
 		return nil, fmt.Errorf("%w: valid org_id is required", ErrInvalidInput)
@@ -314,9 +305,6 @@ func (s *Service) UpdateSkill(ctx context.Context, orgID, skillID string, in Upd
 
 // DeleteSkill deletes an installed skill owned by orgID.
 func (s *Service) DeleteSkill(ctx context.Context, orgID, skillID string) error {
-	if s == nil || s.pool == nil {
-		return ErrDatabaseRequired
-	}
 	orgID = strings.TrimSpace(orgID)
 	if _, err := uuid.Parse(orgID); err != nil {
 		return fmt.Errorf("%w: valid org_id is required", ErrInvalidInput)
@@ -363,9 +351,6 @@ type ListMCPServersFilter struct {
 // RegisterMCPServer registers an external MCP server with encrypted `auth_config_enc`
 // and configurable `deferred|eager` exposure policy.
 func (s *Service) RegisterMCPServer(ctx context.Context, in RegisterMCPServerInput) (*MCPServer, error) {
-	if s == nil || s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	orgID := strings.TrimSpace(in.OrgID)
 	if _, err := uuid.Parse(orgID); err != nil {
 		return nil, fmt.Errorf("%w: valid org_id is required", ErrInvalidInput)
@@ -449,9 +434,6 @@ func (s *Service) RegisterMCPServer(ctx context.Context, in RegisterMCPServerInp
 
 // ListMCPServers lists registered MCP servers, optionally filtered by exposure (`deferred|eager`).
 func (s *Service) ListMCPServers(ctx context.Context, filter ListMCPServersFilter) ([]MCPServer, error) {
-	if s == nil || s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	limit := clampLimit(filter.Limit, 50, 200)
 
 	args := make([]any, 0, 5)
@@ -519,9 +501,6 @@ type UpdateMCPServerInput struct {
 
 // UpdateMCPServer updates a registered MCP server owned by orgID.
 func (s *Service) UpdateMCPServer(ctx context.Context, orgID, serverID string, in UpdateMCPServerInput) (*MCPServer, error) {
-	if s == nil || s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	orgID = strings.TrimSpace(orgID)
 	if _, err := uuid.Parse(orgID); err != nil {
 		return nil, fmt.Errorf("%w: valid org_id is required", ErrInvalidInput)
@@ -645,9 +624,6 @@ func (s *Service) UpdateMCPServer(ctx context.Context, orgID, serverID string, i
 
 // DeleteMCPServer deletes a registered MCP server owned by orgID.
 func (s *Service) DeleteMCPServer(ctx context.Context, orgID, serverID string) error {
-	if s == nil || s.pool == nil {
-		return ErrDatabaseRequired
-	}
 	orgID = strings.TrimSpace(orgID)
 	if _, err := uuid.Parse(orgID); err != nil {
 		return fmt.Errorf("%w: valid org_id is required", ErrInvalidInput)
@@ -762,9 +738,6 @@ func (s *Service) ListMCPServerTools(ctx context.Context, orgID, serverID string
 // CallMCPTool executes a JSON-RPC 2.0 `initialize` + `tools/call` against an enabled streamable_http
 // MCP server owned by orgID, decrypting its Vault-protected auth headers on demand.
 func (s *Service) CallMCPTool(ctx context.Context, orgID, serverID, toolName string, arguments map[string]any) (*MCPToolCallResult, error) {
-	if s == nil || s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	orgID = strings.TrimSpace(orgID)
 	if _, err := uuid.Parse(orgID); err != nil {
 		return nil, fmt.Errorf("%w: valid org_id is required", ErrInvalidInput)
@@ -868,9 +841,6 @@ func (s *Service) CallMCPTool(ctx context.Context, orgID, serverID, toolName str
 // a streamable_http MCP server (handling both JSON and SSE responses), or returns a graceful
 // capability report for stdio MCP servers.
 func (s *Service) ProbeMCPServer(ctx context.Context, orgID, serverID string) (*MCPProbeResult, error) {
-	if s == nil || s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	orgID = strings.TrimSpace(orgID)
 	if _, err := uuid.Parse(orgID); err != nil {
 		return nil, fmt.Errorf("%w: valid org_id is required", ErrInvalidInput)
@@ -1125,9 +1095,6 @@ type RegisterERPConnectorInput struct {
 
 // RegisterERPConnector stores an encrypted external database connector with strict table whitelist.
 func (s *Service) RegisterERPConnector(ctx context.Context, in RegisterERPConnectorInput) (*ERPConnector, error) {
-	if s == nil || s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	if s.vault == nil {
 		return nil, ErrVaultRequired
 	}
@@ -1221,9 +1188,6 @@ func (s *Service) RegisterERPConnector(ctx context.Context, in RegisterERPConnec
 
 // ListERPConnectors lists registered read-only ERP connectors for an organization.
 func (s *Service) ListERPConnectors(ctx context.Context, orgID string) ([]ERPConnector, error) {
-	if s == nil || s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	args := make([]any, 0, 1)
 	where := "1=1"
 	if trimmed := strings.TrimSpace(orgID); trimmed != "" {
@@ -1301,9 +1265,6 @@ type ERPSchemaResult struct {
 
 // UpdateERPConnector patches an external ERP connector owned by orgID.
 func (s *Service) UpdateERPConnector(ctx context.Context, orgID, connectorID string, in UpdateERPConnectorInput) (*ERPConnector, error) {
-	if s == nil || s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	orgID = strings.TrimSpace(orgID)
 	connectorID = strings.TrimSpace(connectorID)
 	if _, err := uuid.Parse(orgID); err != nil {
@@ -1398,9 +1359,6 @@ func (s *Service) UpdateERPConnector(ctx context.Context, orgID, connectorID str
 
 // DeleteERPConnector deletes an external ERP connector owned by orgID.
 func (s *Service) DeleteERPConnector(ctx context.Context, orgID, connectorID string) error {
-	if s == nil || s.pool == nil {
-		return ErrDatabaseRequired
-	}
 	tag, err := s.pool.Exec(ctx, `DELETE FROM external_db_connectors WHERE id = $1::uuid AND org_id = $2::uuid`,
 		strings.TrimSpace(connectorID), strings.TrimSpace(orgID))
 	if err != nil {
@@ -1414,9 +1372,6 @@ func (s *Service) DeleteERPConnector(ctx context.Context, orgID, connectorID str
 
 // TestERPConnector opens a short-lived read-only connection and executes `SELECT version()` to verify connectivity.
 func (s *Service) TestERPConnector(ctx context.Context, orgID, connectorID string) (*ERPTestResult, error) {
-	if s == nil || s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	if s.vault == nil {
 		return nil, ErrVaultRequired
 	}
@@ -1479,9 +1434,6 @@ func (s *Service) TestERPConnector(ctx context.Context, orgID, connectorID strin
 
 // InspectERPSchema introspects column names and types strictly for the connector's allowed_tables whitelist.
 func (s *Service) InspectERPSchema(ctx context.Context, orgID, connectorID string) (*ERPSchemaResult, error) {
-	if s == nil || s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	if s.vault == nil {
 		return nil, ErrVaultRequired
 	}
@@ -1588,9 +1540,6 @@ func (s *Service) ExecuteReadOnlyQueryForOrg(ctx context.Context, orgID, connect
 }
 
 func (s *Service) executeReadOnlyQuery(ctx context.Context, orgID, connectorID, sqlQuery string, requireOrg bool) (*ERPQueryResult, error) {
-	if s == nil || s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	if s.vault == nil {
 		return nil, ErrVaultRequired
 	}
@@ -1737,7 +1686,7 @@ func (s *Service) validateExternalERPDSN(rawDSN string) error {
 	if s.allowSelfDBERP || strings.EqualFold(strings.TrimSpace(os.Getenv("FDBASE_ALLOW_SELF_DB_ERP")), "true") {
 		return nil
 	}
-	if s.pool == nil || s.pool.Config() == nil || s.pool.Config().ConnConfig == nil {
+	if s.pool.Config() == nil || s.pool.Config().ConnConfig == nil {
 		return nil
 	}
 	selfCfg := s.pool.Config().ConnConfig
@@ -2411,7 +2360,7 @@ type HeartbeatNodeInput struct {
 	OwnerUserID     string                 `json:"owner_user_id,omitempty"`
 	Slug            string                 `json:"slug"`
 	Name            string                 `json:"name,omitempty"`
-	Kind            string                 `json:"kind"`                     // embedded | server | electron_local | remote_gpu | k8s
+	Kind            string                 `json:"kind"`                     // embedded | server | desktop_local | remote_gpu | k8s
 	RuntimeDriver   string                 `json:"runtime_driver,omitempty"` // process | docker | podman | runsc | k8s
 	Transport       string                 `json:"transport,omitempty"`      // heartbeat_only | reverse_ws | netmesh_http
 	Labels          map[string]any         `json:"labels,omitempty"`
@@ -2438,9 +2387,6 @@ type ListNodesFilter struct {
 
 // HeartbeatNode registers a compute node or renews its active heartbeat lease.
 func (s *Service) HeartbeatNode(ctx context.Context, in HeartbeatNodeInput) (*ComputeNode, error) {
-	if s == nil || s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	orgID := strings.TrimSpace(in.OrgID)
 	if _, err := uuid.Parse(orgID); err != nil {
 		return nil, fmt.Errorf("%w: valid org_id is required", ErrInvalidInput)
@@ -2590,9 +2536,6 @@ func (s *Service) HeartbeatNode(ctx context.Context, in HeartbeatNodeInput) (*Co
 
 // ListNodes returns compute nodes matching filter. Always returns a non-nil slice.
 func (s *Service) ListNodes(ctx context.Context, filter ListNodesFilter) ([]ComputeNode, error) {
-	if s == nil || s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	limit := clampLimit(filter.Limit, 50, 200)
 
 	args := make([]any, 0, 4)
@@ -2660,9 +2603,6 @@ func (s *Service) ReapExpiredNodes(ctx context.Context) (int, error) {
 // ReapStaleNodes transitions all non-offline compute nodes whose `lease_expires_at <= now`
 // to `offline` and reclaims their `active_slots` back to 0.
 func (s *Service) ReapStaleNodes(ctx context.Context, now time.Time) ([]ComputeNode, error) {
-	if s == nil || s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	if now.IsZero() {
 		now = time.Now().UTC()
 	} else {

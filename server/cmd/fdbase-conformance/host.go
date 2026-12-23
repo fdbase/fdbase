@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/realchendahuang/fdbase/server/internal/config"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
 
@@ -95,7 +96,7 @@ func (r *hostRunner) doGET(ctx context.Context, path string, withAuth bool) (int
 	if err != nil {
 		return 0, nil, nil, err
 	}
-	req.Header.Set("User-Agent", "fdbase-conformance/"+Version)
+	req.Header.Set("User-Agent", "fdbase-conformance/"+config.Version)
 	if withAuth {
 		if tok := strings.TrimSpace(r.cfg.Token); tok != "" {
 			req.Header.Set("Authorization", "Bearer "+tok)

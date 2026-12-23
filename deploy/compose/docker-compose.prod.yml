@@ -4,8 +4,8 @@
 #   docker compose -f deploy/compose/docker-compose.prod.yml --env-file .env.prod up -d
 #
 # Optional profiles (composable):
-#   --profile refinery       Stateless MarkItDown / Docling document refinery sidecar
-#   --profile observability  Prometheus + OpenTelemetry Collector scraping /metrics
+#   --profile refinery       Stateless Kreuzberg (MIT) document refinery sidecar
+#   --profile observability  Prometheus scraping fdbased /metrics
 #   --profile ha             2-node stateless fdbase-a + fdbase-b + Caddy sticky-cookie LB
 #
 # Security & Dual-UID Hardening (ARCHITECTURE.md §1.1 & §7):
@@ -19,7 +19,7 @@
 name: fdbase-prod
 
 x-fdbase-common: &fdbase-common
-  image: ${FDBASE_IMAGE:-ghcr.io/realchendahuang/fdbase:${FDBASE_VERSION:-1.0.0}}
+  image: ${FDBASE_IMAGE:-ghcr.io/realchendahuang/fdbase:${FDBASE_VERSION:-0.3.0}}
   restart: unless-stopped
   security_opt:
     - no-new-privileges:true
@@ -48,7 +48,6 @@ x-fdbase-env: &fdbase-env
   # Pooled + Direct dual DSN (defaults to bundled PG17; point to Pigsty PgBouncer:6432 + Direct:5432 for HA)
   FDBASE_DATABASE_URL: ${FDBASE_DATABASE_URL:-postgres://${POSTGRES_USER:-fdbase}:${POSTGRES_PASSWORD:-change_me_strong_password}@postgres:5432/${POSTGRES_DB:-fdbase}?sslmode=disable}
   FDBASE_DATABASE_DIRECT_URL: ${FDBASE_DATABASE_DIRECT_URL:-postgres://${POSTGRES_USER:-fdbase}:${POSTGRES_PASSWORD:-change_me_strong_password}@postgres:5432/${POSTGRES_DB:-fdbase}?sslmode=disable}
-  DATABASE_URL: ${FDBASE_DATABASE_URL:-postgres://${POSTGRES_USER:-fdbase}:${POSTGRES_PASSWORD:-change_me_strong_password}@postgres:5432/${POSTGRES_DB:-fdbase}?sslmode=disable}
   FDBASE_MASTER_KEY: ${FDBASE_MASTER_KEY:-}
   FDBASE_MASTER_KEY_PREV: ${FDBASE_MASTER_KEY_PREV:-}
   FDBASE_HOST_MEMORY_LIMIT_MB: ${FDBASE_HOST_MEMORY_LIMIT_MB:-0}
@@ -58,7 +57,8 @@ x-fdbase-env: &fdbase-env
   FDBASE_ACP_ALLOWED_BINS: ${FDBASE_ACP_ALLOWED_BINS:-}
   FDBASE_CATALOG_REFRESH_URL: ${FDBASE_CATALOG_REFRESH_URL:-}
   FDBASE_REFINERY_URL: ${FDBASE_REFINERY_URL:-}
-  OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+  FDBASE_REFINERY_ENGINE: ${FDBASE_REFINERY_ENGINE:-auto}
+  FDBASE_REFINERY_API_KEY: ${FDBASE_REFINERY_API_KEY:-}
   OPENAI_API_KEY: ${OPENAI_API_KEY:-}
   ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
   MINIMAX_API_KEY: ${MINIMAX_API_KEY:-}
@@ -121,11 +121,22 @@ services:
 
   # ----------------------------------------------------------------------------
   # Optional Profile: --profile refinery
-  # Stateless MarkItDown / Docling document refinery sidecar placeholder.
-  # Replace image with your preferred stateless MarkItDown or Docling runner.
+  # Default: Kreuzberg (MIT, standard HTTP /extract & /health on port 8000).
+  # Set FDBASE_REFINERY_URL=http://refinery:8000 and FDBASE_REFINERY_ENGINE=kreuzberg.
+  #
+  # Alternative Docling Serve example (MIT, port 5001, FDBASE_REFINERY_ENGINE=docling):
+  #   refinery:
+  #     image: ghcr.io/docling-project/docling-serve:latest
+  #     profiles: ["refinery"]
+  #     environment:
+  #       DOCLING_SERVE_ENABLE_UI: "false"
+  #     networks:
+  #       - fdbase-internal
+  #     healthcheck:
+  #       test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:5001/health >/dev/null || exit 1"]
   # ----------------------------------------------------------------------------
   refinery:
-    image: ${FDBASE_REFINERY_IMAGE:-ghcr.io/realchendahuang/fdbase-refinery:latest}
+    image: ${FDBASE_REFINERY_IMAGE:-ghcr.io/kreuzberg-dev/kreuzberg:latest}
     profiles: ["refinery"]
     restart: unless-stopped
     security_opt:
@@ -135,15 +146,10 @@ services:
     read_only: true
     tmpfs:
       - /tmp:size=512M,noexec,nosuid
-    environment:
-      REFINERY_PORT: "8091"
-      REFINERY_BACKEND: ${FDBASE_REFINERY_BACKEND:-markitdown}
-      REFINERY_MAX_CONCURRENCY: ${FDBASE_REFINERY_MAX_CONCURRENCY:-2}
-      REFINERY_AUTH_TOKEN: ${FDBASE_REFINERY_AUTH_TOKEN:-}
     networks:
       - fdbase-internal
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8091/healthz >/dev/null || exit 1"]
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8000/health >/dev/null || exit 1"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -151,7 +157,7 @@ services:
 
   # ----------------------------------------------------------------------------
   # Optional Profile: --profile observability
-  # Prometheus + OpenTelemetry Collector scraping fdbased /metrics & OTLP traces.
+  # Prometheus scraping fdbased /metrics.
   # ----------------------------------------------------------------------------
   prometheus:
     image: prom/prometheus:v2.55.1
@@ -176,21 +182,6 @@ services:
       interval: 15s
       timeout: 5s
       retries: 3
-
-  otel-collector:
-    image: otel/opentelemetry-collector-contrib:0.114.0
-    profiles: ["observability"]
-    restart: unless-stopped
-    security_opt:
-      - no-new-privileges:true
-    command: ["--config=/etc/otelcol/config.yaml"]
-    volumes:
-      - ./otel-collector.yaml:/etc/otelcol/config.yaml:ro
-    ports:
-      - "127.0.0.1:${OTEL_GRPC_PORT:-4317}:4317"
-      - "127.0.0.1:${OTEL_HTTP_PORT:-4318}:4318"
-    networks:
-      - fdbase-internal
 
   # ----------------------------------------------------------------------------
   # Optional Profile: --profile ha

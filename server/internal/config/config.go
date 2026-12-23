@@ -7,6 +7,10 @@ import (
 	"strings"
 )
 
+// Version is the single Go-side version anchor injected at build time via:
+// -ldflags "-X github.com/realchendahuang/fdbase/server/internal/config.Version=<ver>"
+var Version = "0.3.0-dev"
+
 const (
 	// DefaultAgentUID is the dedicated unprivileged UID for agent subprocesses (fdbase-agent).
 	DefaultAgentUID = 10002
@@ -80,7 +84,7 @@ type Config struct {
 	RunnerCPUs          float64
 	RunnerOCIRuntime    string
 
-	// External stateless document refinery (Docling / MarkItDown) settings.
+	// External stateless document refinery (Kreuzberg / Docling / MarkItDown) settings.
 	RefineryURL    string
 	RefineryAPIKey string
 	RefineryEngine string
@@ -90,71 +94,60 @@ type Config struct {
 	ASRAPIKey string
 	ASRModel  string
 
-	// P2: Dev Studio L2/L3 artifacts, PG17 backups, and lazy NetMesh (Tailscale/Headscale) settings.
-	AppsDir              string
-	BackupsDir           string
-	NetMeshEnabled       bool
-	NetMeshControlURL    string
-	NetMeshHostname      string
-	NetMeshAuthKey       string
-	NetMeshAdvertisePort int
+	// Dev Studio L2/L3 artifacts and PG17 backups.
+	AppsDir    string
+	BackupsDir string
 }
 
-// Load reads configuration from environment variables with Docker and local-dev defaults.
-// FDBASE_* variables take precedence; legacy FDBOX_* and STELLQORE_* variables remain supported as fallback.
+// Load reads configuration from FDBASE_* environment variables with Docker and local-dev defaults.
 func Load() Config {
-	dataDir := envFirstOrDefault("./data/fdbase", "FDBASE_DATA_DIR", "FDBOX_DATA_DIR", "STELLQORE_DATA_DIR")
-	dbURL := envFirstNonEmpty("FDBASE_DATABASE_URL", "FDBOX_DATABASE_URL", "STELLQORE_DATABASE_URL", "DATABASE_URL")
-	dbDirectURL := envFirstNonEmpty("FDBASE_DATABASE_DIRECT_URL", "FDBOX_DATABASE_DIRECT_URL", "STELLQORE_DATABASE_DIRECT_URL", "DATABASE_DIRECT_URL")
+	dataDir := envFirstOrDefault("./data/fdbase", "FDBASE_DATA_DIR")
+	dbURL := envFirstNonEmpty("FDBASE_DATABASE_URL", "DATABASE_URL")
+	dbDirectURL := envFirstNonEmpty("FDBASE_DATABASE_DIRECT_URL", "DATABASE_DIRECT_URL")
 	defaultNodeID, _ := os.Hostname()
 	if strings.TrimSpace(defaultNodeID) == "" {
 		defaultNodeID = "fdbase-node-local"
 	}
 
 	return Config{
-		Port:                   envFirstOrDefault("8080", "FDBASE_PORT", "FDBOX_PORT", "STELLQORE_PORT"),
+		Port:                   envFirstOrDefault("8080", "FDBASE_PORT"),
 		DataDir:                dataDir,
-		WebDistDir:             envFirstOrDefault("../web/dist", "FDBASE_WEB_DIST_DIR", "FDBOX_WEB_DIST_DIR", "STELLQORE_WEB_DIST_DIR"),
-		PiBin:                  envFirstOrDefault("pi", "FDBASE_PI_BIN", "FDBOX_PI_BIN", "STELLQORE_PI_BIN"),
+		WebDistDir:             envFirstOrDefault("../web/dist", "FDBASE_WEB_DIST_DIR"),
+		PiBin:                  envFirstOrDefault("pi", "FDBASE_PI_BIN"),
 		DatabaseURL:            dbURL,
 		DatabaseDirectURL:      dbDirectURL,
-		PublicURL:              envFirstOrDefault("http://localhost:8080", "FDBASE_PUBLIC_URL", "FDBOX_PUBLIC_URL", "STELLQORE_PUBLIC_URL"),
-		SetupToken:             envFirstNonEmpty("FDBASE_SETUP_TOKEN", "FDBASE_BOOTSTRAP_TOKEN", "FDBOX_SETUP_TOKEN", "FDBOX_BOOTSTRAP_TOKEN"),
-		TrustedProxies:         envCSVFirst("FDBASE_TRUSTED_PROXIES", "FDBOX_TRUSTED_PROXIES"),
-		MasterKey:              envFirstNonEmpty("FDBASE_MASTER_KEY", "FDBOX_MASTER_KEY", "STELLQORE_MASTER_KEY"),
-		MasterKeyPrev:          envFirstNonEmpty("FDBASE_MASTER_KEY_PREV", "FDBOX_MASTER_KEY_PREV", "STELLQORE_MASTER_KEY_PREV"),
-		HostMemoryLimitMB:      envIntOrDefaultFirst(0, 0, "FDBASE_HOST_MEMORY_LIMIT_MB", "FDBOX_HOST_MEMORY_LIMIT_MB"),
-		AgentUID:               envIntOrDefaultFirst(DefaultAgentUID, 0, "FDBASE_AGENT_UID", "FDBOX_AGENT_UID"),
-		AgentGID:               envIntOrDefaultFirst(DefaultAgentGID, 0, "FDBASE_AGENT_GID", "FDBOX_AGENT_GID"),
-		GatewayAllowPrivateLAN: envBoolOrDefaultFirst(false, "FDBASE_GATEWAY_ALLOW_PRIVATE_LAN", "FDBOX_GATEWAY_ALLOW_PRIVATE_LAN"),
-		ACPAllowedBins:         envCSVFirst("FDBASE_ACP_ALLOWED_BINS", "FDBOX_ACP_ALLOWED_BINS"),
-		CatalogRefreshURL:      envFirstNonEmpty("FDBASE_CATALOG_REFRESH_URL", "FDBOX_CATALOG_REFRESH_URL"),
-		NodeID:                 envFirstOrDefault(defaultNodeID, "FDBASE_NODE_ID", "FDBOX_NODE_ID"),
-		NodePeerURL:            envFirstNonEmpty("FDBASE_NODE_PEER_URL", "FDBOX_NODE_PEER_URL"),
-		ClusterPeers:           envFirstNonEmpty("FDBASE_CLUSTER_PEERS", "FDBOX_CLUSTER_PEERS"),
-		ClusterSecret:          envFirstNonEmpty("FDBASE_CLUSTER_SECRET", "FDBOX_CLUSTER_SECRET"),
-		ClusterChannel:         envFirstOrDefault("fdbase_ctrl", "FDBASE_CLUSTER_CHANNEL", "FDBOX_CLUSTER_CHANNEL"),
-		RuntimeDriver:          strings.ToLower(envFirstOrDefault("process", "FDBASE_RUNTIME_DRIVER", "FDBOX_RUNTIME_DRIVER")),
-		RunnerImage:            envFirstOrDefault("fdbase-runner:latest", "FDBASE_RUNNER_IMAGE", "FDBOX_RUNNER_IMAGE"),
-		RunnerBinary:           envFirstOrDefault("docker", "FDBASE_RUNNER_BINARY", "FDBOX_RUNNER_BINARY"),
-		RunnerNetwork:          envFirstOrDefault("none", "FDBASE_RUNNER_NETWORK", "FDBOX_RUNNER_NETWORK"),
-		RunnerMemoryLimitMB:    envIntOrDefaultFirst(512, 64, "FDBASE_RUNNER_MEMORY_MB", "FDBOX_RUNNER_MEMORY_MB"),
-		RunnerPIDsLimit:        envIntOrDefaultFirst(128, 16, "FDBASE_RUNNER_PIDS_LIMIT", "FDBOX_RUNNER_PIDS_LIMIT"),
-		RunnerCPUs:             envFloatOrDefaultFirst(1.0, 0.1, "FDBASE_RUNNER_CPUS", "FDBOX_RUNNER_CPUS"),
-		RunnerOCIRuntime:       envFirstNonEmpty("FDBASE_RUNNER_OCI_RUNTIME", "FDBOX_RUNNER_OCI_RUNTIME"),
-		RefineryURL:            envFirstNonEmpty("FDBASE_REFINERY_URL", "FDBOX_REFINERY_URL"),
-		RefineryAPIKey:         envFirstNonEmpty("FDBASE_REFINERY_API_KEY", "FDBOX_REFINERY_API_KEY"),
-		RefineryEngine:         strings.ToLower(envFirstOrDefault("auto", "FDBASE_REFINERY_ENGINE", "FDBOX_REFINERY_ENGINE")),
-		ASRURL:                 envFirstNonEmpty("FDBASE_ASR_URL", "FDBOX_ASR_URL"),
-		ASRAPIKey:              envFirstNonEmpty("FDBASE_ASR_API_KEY", "FDBOX_ASR_API_KEY"),
-		ASRModel:               envFirstOrDefault("whisper-1", "FDBASE_ASR_MODEL", "FDBOX_ASR_MODEL"),
-		AppsDir:                envFirstNonEmpty("FDBASE_APPS_DIR", "FDBOX_APPS_DIR"),
-		BackupsDir:             envFirstNonEmpty("FDBASE_BACKUPS_DIR", "FDBOX_BACKUPS_DIR"),
-		NetMeshEnabled:         envBoolOrDefaultFirst(false, "FDBASE_NETMESH_ENABLED", "FDBOX_NETMESH_ENABLED"),
-		NetMeshControlURL:      envFirstNonEmpty("FDBASE_NETMESH_CONTROL_URL", "FDBOX_NETMESH_CONTROL_URL"),
-		NetMeshHostname:        envFirstNonEmpty("FDBASE_NETMESH_HOSTNAME", "FDBOX_NETMESH_HOSTNAME"),
-		NetMeshAuthKey:         envFirstNonEmpty("FDBASE_NETMESH_AUTH_KEY", "FDBOX_NETMESH_AUTH_KEY"),
-		NetMeshAdvertisePort:   envIntOrDefaultFirst(0, 0, "FDBASE_NETMESH_ADVERTISE_PORT", "FDBOX_NETMESH_ADVERTISE_PORT"),
+		PublicURL:              envFirstOrDefault("http://localhost:8080", "FDBASE_PUBLIC_URL"),
+		SetupToken:             envFirstNonEmpty("FDBASE_SETUP_TOKEN", "FDBASE_BOOTSTRAP_TOKEN"),
+		TrustedProxies:         envCSVFirst("FDBASE_TRUSTED_PROXIES"),
+		MasterKey:              envFirstNonEmpty("FDBASE_MASTER_KEY"),
+		MasterKeyPrev:          envFirstNonEmpty("FDBASE_MASTER_KEY_PREV"),
+		HostMemoryLimitMB:      envIntOrDefaultFirst(0, 0, "FDBASE_HOST_MEMORY_LIMIT_MB"),
+		AgentUID:               envIntOrDefaultFirst(DefaultAgentUID, 0, "FDBASE_AGENT_UID"),
+		AgentGID:               envIntOrDefaultFirst(DefaultAgentGID, 0, "FDBASE_AGENT_GID"),
+		GatewayAllowPrivateLAN: envBoolOrDefaultFirst(false, "FDBASE_GATEWAY_ALLOW_PRIVATE_LAN"),
+		ACPAllowedBins:         envCSVFirst("FDBASE_ACP_ALLOWED_BINS"),
+		CatalogRefreshURL:      envFirstNonEmpty("FDBASE_CATALOG_REFRESH_URL"),
+		NodeID:                 envFirstOrDefault(defaultNodeID, "FDBASE_NODE_ID"),
+		NodePeerURL:            envFirstNonEmpty("FDBASE_NODE_PEER_URL"),
+		ClusterPeers:           envFirstNonEmpty("FDBASE_CLUSTER_PEERS"),
+		ClusterSecret:          envFirstNonEmpty("FDBASE_CLUSTER_SECRET"),
+		ClusterChannel:         envFirstOrDefault("fdbase_ctrl", "FDBASE_CLUSTER_CHANNEL"),
+		RuntimeDriver:          strings.ToLower(envFirstOrDefault("process", "FDBASE_RUNTIME_DRIVER")),
+		RunnerImage:            envFirstOrDefault("fdbase-runner:latest", "FDBASE_RUNNER_IMAGE"),
+		RunnerBinary:           envFirstOrDefault("docker", "FDBASE_RUNNER_BINARY"),
+		RunnerNetwork:          envFirstOrDefault("none", "FDBASE_RUNNER_NETWORK"),
+		RunnerMemoryLimitMB:    envIntOrDefaultFirst(512, 64, "FDBASE_RUNNER_MEMORY_MB"),
+		RunnerPIDsLimit:        envIntOrDefaultFirst(128, 16, "FDBASE_RUNNER_PIDS_LIMIT"),
+		RunnerCPUs:             envFloatOrDefaultFirst(1.0, 0.1, "FDBASE_RUNNER_CPUS"),
+		RunnerOCIRuntime:       envFirstNonEmpty("FDBASE_RUNNER_OCI_RUNTIME"),
+		RefineryURL:            envFirstNonEmpty("FDBASE_REFINERY_URL"),
+		RefineryAPIKey:         envFirstNonEmpty("FDBASE_REFINERY_API_KEY"),
+		RefineryEngine:         strings.ToLower(envFirstOrDefault("auto", "FDBASE_REFINERY_ENGINE")),
+		ASRURL:                 envFirstNonEmpty("FDBASE_ASR_URL"),
+		ASRAPIKey:              envFirstNonEmpty("FDBASE_ASR_API_KEY"),
+		ASRModel:               envFirstOrDefault("whisper-1", "FDBASE_ASR_MODEL"),
+		AppsDir:                envFirstNonEmpty("FDBASE_APPS_DIR"),
+		BackupsDir:             envFirstNonEmpty("FDBASE_BACKUPS_DIR"),
 	}
 }
 
@@ -193,8 +186,14 @@ func (c Config) EnsureDataDirs() error {
 		perm := os.FileMode(0o755)
 		if sub == "runtime/tokens" {
 			perm = 0o750
+		} else if sub == "backups" {
+			perm = 0o700
 		}
-		if err := os.MkdirAll(filepath.Join(c.DataDir, sub), perm); err != nil {
+		target := filepath.Join(c.DataDir, sub)
+		if err := os.MkdirAll(target, perm); err != nil {
+			return err
+		}
+		if err := os.Chmod(target, perm); err != nil {
 			return err
 		}
 	}
@@ -202,6 +201,9 @@ func (c Config) EnsureDataDirs() error {
 		return err
 	}
 	if err := os.MkdirAll(c.EffectiveBackupsDir(), 0o700); err != nil {
+		return err
+	}
+	if err := os.Chmod(c.EffectiveBackupsDir(), 0o700); err != nil {
 		return err
 	}
 	return nil

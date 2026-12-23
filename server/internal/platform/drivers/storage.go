@@ -20,7 +20,7 @@ var (
 	ErrStorageClosed   = errors.New("storage: driver is closed")
 )
 
-// FileInfo describes a file or directory stored behind a StorageDriver.
+// FileInfo describes a file or directory stored inside LocalRootStorage.
 type FileInfo struct {
 	RelPath string      `json:"rel_path"`
 	Name    string      `json:"name"`
@@ -30,18 +30,7 @@ type FileInfo struct {
 	ModTime time.Time   `json:"mod_time"`
 }
 
-// StorageDriver is the decoupled L0 storage abstraction (local os.Root POSIX, NFS/SMB, S3/RustFS, cloud drives).
-type StorageDriver interface {
-	Name() string
-	Read(ctx context.Context, relPath string) ([]byte, error)
-	WriteAtomic(ctx context.Context, relPath string, data []byte, perm fs.FileMode) error
-	Stat(ctx context.Context, relPath string) (FileInfo, error)
-	Delete(ctx context.Context, relPath string) error
-	List(ctx context.Context, relDir string) ([]FileInfo, error)
-	Close() error
-}
-
-// LocalRootStorage implements StorageDriver backed by Go's native os.Root
+// LocalRootStorage provides os.Root-confined local POSIX file storage
 // (kernel-level openat2/O_NOFOLLOW directory descriptor confinement) to eliminate
 // symlink TOCTOU escape vulnerabilities.
 type LocalRootStorage struct {
@@ -71,6 +60,10 @@ func (s *LocalRootStorage) Name() string { return "local-os-root" }
 
 // RootDir returns the host path originally opened by this LocalRootStorage.
 func (s *LocalRootStorage) RootDir() string { return s.dir }
+
+// Root returns the underlying os.Root handle owned by this LocalRootStorage.
+// Callers must NOT close the returned *os.Root directly; call LocalRootStorage.Close instead.
+func (s *LocalRootStorage) Root() *os.Root { return s.root }
 
 // Close releases the underlying os.Root directory handle.
 func (s *LocalRootStorage) Close() error {

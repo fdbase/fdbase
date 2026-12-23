@@ -36,8 +36,6 @@ var (
 	forbiddenChildEnvKeys = map[string]struct{}{
 		"FDBASE_MASTER_KEY":          {},
 		"FDBASE_MASTER_KEY_PREV":     {},
-		"STELLQORE_MASTER_KEY":      {},
-		"STELLQORE_MASTER_KEY_PREV": {},
 		"DATABASE_URL":              {},
 		"FDBASE_DATABASE_URL":        {},
 		"FDBASE_DATABASE_DIRECT_URL": {},

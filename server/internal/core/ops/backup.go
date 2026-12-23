@@ -214,9 +214,6 @@ func (m *BackupManager) CreateBackup(ctx context.Context, opts BackupOptions) (B
 	if m == nil {
 		return BackupRecord{}, fmt.Errorf("%w: backup manager is nil", ErrInvalidInput)
 	}
-	if m.pool == nil && m.directDSN == "" {
-		return BackupRecord{}, ErrDatabaseRequired
-	}
 
 	now := m.now().UTC()
 	backupID, err := generateBackupID(now)
@@ -249,7 +246,8 @@ func (m *BackupManager) CreateBackup(ctx context.Context, opts BackupOptions) (B
 		}
 	}
 
-	// Prefer pg_dump when DirectDSN is configured and pg_dump binary is available on the host.
+	// Prefer pg_dump when DirectDSN is configured and pg_dump binary is available on the host;
+	// otherwise keep the logical snapshot populated above.
 	var dumpTempPath string
 	if m.directDSN != "" {
 		if resolvedBin, lookErr := exec.LookPath(m.pgDumpBin); lookErr == nil && resolvedBin != "" {
@@ -258,12 +256,7 @@ func (m *BackupManager) CreateBackup(ctx context.Context, opts BackupOptions) (B
 				dumpTempPath = tmpDump
 				manifest.Mode = backupModePgDump
 				defer func() { _ = os.Remove(dumpTempPath) }()
-			} else if m.pool == nil {
-				return BackupRecord{}, dumpErr
 			}
-			// If pool is available and pg_dump failed (e.g. client/server mismatch), fall back cleanly to logical snapshot.
-		} else if m.pool == nil {
-			return BackupRecord{}, fmt.Errorf("ops/backup: pg_dump not found and no pool available: %w", lookErr)
 		}
 	}
 

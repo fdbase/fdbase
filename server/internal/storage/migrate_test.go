@@ -52,7 +52,10 @@ var kernelTables29 = []string{
 
 func openTestPG(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	dsn := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	dsn := strings.TrimSpace(os.Getenv("FDBASE_DATABASE_URL"))
+	if dsn == "" {
+		dsn = strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	}
 	if dsn == "" {
 		t.Skip("DATABASE_URL not set; skipping PostgreSQL 17 integration test")
 	}
@@ -84,27 +87,20 @@ func TestMigrate_PG17_MicrokernelSchema(t *testing.T) {
 		t.Fatalf("second (idempotent) Migrate failed: %v", err)
 	}
 
-	// Verify all 4 migrations are recorded.
-	for _, ver := range []string{
-		"0001_init.sql",
-		"0002_sessions_detail.sql",
-		"0003_kernel_core.sql",
-		"0004_kernel_tables.sql",
-	} {
-		var exists bool
-		if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = $1)`, ver).Scan(&exists); err != nil {
-			t.Fatalf("check schema_migrations %s: %v", ver, err)
-		}
-		if !exists {
-			t.Errorf("migration %s not recorded in schema_migrations", ver)
-		}
+	// Verify squashed baseline migration is recorded.
+	var exists bool
+	if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = '0001_init.sql')`).Scan(&exists); err != nil {
+		t.Fatalf("check schema_migrations 0001_init.sql: %v", err)
+	}
+	if !exists {
+		t.Errorf("migration 0001_init.sql not recorded in schema_migrations")
 	}
 
-	// 2. Verify all 29 microkernel tables exist (plus legacy agent_sessions retained).
+	// 2. Verify all 29 microkernel tables plus additive kernel tables exist (and legacy agent_sessions is gone).
 	if len(kernelTables29) != 29 {
 		t.Fatalf("expected 29 kernel tables in test list, got %d", len(kernelTables29))
 	}
-	for _, tbl := range append(append([]string{}, kernelTables29...), "agent_sessions") {
+	for _, tbl := range append(append([]string{}, kernelTables29...), "auth_challenges", "space_folders", "table_staged_batches") {
 		var reg *string
 		if err := pool.QueryRow(ctx, `SELECT to_regclass($1)::text`, "public."+tbl).Scan(&reg); err != nil {
 			t.Fatalf("check table %s: %v", tbl, err)

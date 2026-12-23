@@ -60,18 +60,10 @@ type spaceHandle struct {
 }
 
 func (h *spaceHandle) close() error {
-	var firstErr error
-	if h.root != nil {
-		if err := h.root.Close(); err != nil && firstErr == nil {
-			firstErr = err
-		}
-	}
 	if h.storage != nil {
-		if err := h.storage.Close(); err != nil && firstErr == nil {
-			firstErr = err
-		}
+		return h.storage.Close()
 	}
-	return firstErr
+	return nil
 }
 
 type spaceRecord struct {
@@ -250,12 +242,7 @@ func (s *VFSService) getSpaceHandle(spaceSlug string) (*spaceHandle, error) {
 	if err != nil {
 		return nil, fmt.Errorf("kb: open LocalRootStorage for %s: %w", spaceSlug, err)
 	}
-	root, err := os.OpenRoot(st.RootDir())
-	if err != nil {
-		_ = st.Close()
-		return nil, fmt.Errorf("kb: open os.Root for %s: %w", spaceSlug, err)
-	}
-	h := &spaceHandle{storage: st, root: root}
+	h := &spaceHandle{storage: st, root: st.Root()}
 	s.handles[spaceSlug] = h
 	return h, nil
 }
@@ -263,9 +250,6 @@ func (s *VFSService) getSpaceHandle(spaceSlug string) (*spaceHandle, error) {
 func (s *VFSService) lookupSpace(ctx context.Context, spaceSlug string) (spaceRecord, error) {
 	if err := validateSpaceSlug(spaceSlug); err != nil {
 		return spaceRecord{}, err
-	}
-	if s.pool == nil {
-		return spaceRecord{Slug: spaceSlug}, nil
 	}
 	var rec spaceRecord
 	var quota sql.NullInt64
@@ -289,7 +273,7 @@ func (s *VFSService) lookupSpace(ctx context.Context, spaceSlug string) (spaceRe
 }
 
 func (s *VFSService) checkSpaceQuota(ctx context.Context, space spaceRecord, relPath string, incomingSize int64) error {
-	if s.pool == nil || space.StorageQuotaBytes == nil || *space.StorageQuotaBytes <= 0 {
+	if space.StorageQuotaBytes == nil || *space.StorageQuotaBytes <= 0 {
 		return nil
 	}
 	var used int64
@@ -892,9 +876,6 @@ func (s *VFSService) SoftDeleteFile(ctx context.Context, spaceSlug, relPath stri
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	cleanPath, err := sanitizeRelPath(relPath, false)
 	if err != nil {
 		return nil, err
@@ -964,9 +945,6 @@ func (s *VFSService) SoftDeleteFile(ctx context.Context, spaceSlug, relPath stri
 func (s *VFSService) RestoreFile(ctx context.Context, spaceSlug, fileIDOrPath string, actorID string) (*SpaceFile, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
-	}
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
 	}
 	target := strings.TrimSpace(fileIDOrPath)
 	if target == "" {
@@ -1085,9 +1063,6 @@ func (s *VFSService) ListFileVersions(ctx context.Context, spaceSlug, relPath st
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	cleanPath, err := sanitizeRelPath(relPath, false)
 	if err != nil {
 		return nil, err
@@ -1134,9 +1109,6 @@ func (s *VFSService) ListFileVersions(ctx context.Context, spaceSlug, relPath st
 func (s *VFSService) ListTrashedFiles(ctx context.Context, spaceSlug string) ([]SpaceFile, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
-	}
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
 	}
 	space, err := s.lookupSpace(ctx, spaceSlug)
 	if err != nil {
@@ -1192,9 +1164,6 @@ func (s *VFSService) ListTrashedFiles(ctx context.Context, spaceSlug string) ([]
 func (s *VFSService) MoveFile(ctx context.Context, spaceSlug, fromPath, toPath, actorID string) (*SpaceFile, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
-	}
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
 	}
 	srcClean, err := sanitizeRelPath(fromPath, false)
 	if err != nil {
@@ -1296,9 +1265,6 @@ func (s *VFSService) MoveFile(ctx context.Context, spaceSlug, fromPath, toPath, 
 func (s *VFSService) RestoreFileVersion(ctx context.Context, spaceSlug, versionID, relPathHint, actorID string) (*SpaceFile, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
-	}
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
 	}
 	vid := strings.TrimSpace(versionID)
 	if _, err := uuid.Parse(vid); err != nil {
@@ -1527,25 +1493,6 @@ func (s *VFSService) PreviewSheet(ctx context.Context, spaceSlug, relPath, sheet
 }
 
 func (s *VFSService) recordFileUpsert(ctx context.Context, space spaceRecord, relPath string, sizeBytes int64, mimeType, sha256Hex, actorID, note string) (*SpaceFile, error) {
-	now := time.Now().UTC()
-	if s.pool == nil {
-		return &SpaceFile{
-			ID:             uuid.NewString(),
-			SpaceID:        space.ID,
-			SpaceSlug:      space.Slug,
-			RelPath:        relPath,
-			SizeBytes:      sizeBytes,
-			MimeType:       mimeType,
-			SHA256:         sha256Hex,
-			VersionNo:      1,
-			RefineryTier:   "meta_only",
-			RefineryStatus: "pending",
-			UpdatedBy:      actorID,
-			UpdatedAt:      now,
-			CreatedAt:      now,
-		}, nil
-	}
-
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("kb: begin upsert tx: %w", err)
@@ -1633,7 +1580,7 @@ func (s *VFSService) recordFileUpsert(ctx context.Context, space spaceRecord, re
 }
 
 func (s *VFSService) lookupFileMeta(ctx context.Context, space spaceRecord, relPath string) (active *SpaceFile, deletedOnly bool, err error) {
-	if s.pool == nil || space.ID == "" {
+	if space.ID == "" {
 		return nil, false, nil
 	}
 	sf, err := scanSpaceFileRow(s.pool.QueryRow(ctx, `

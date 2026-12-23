@@ -9,14 +9,14 @@ import (
 	"io"
 	"math"
 	"mime/multipart"
-	"net"
 	"net/http"
-	"net/netip"
 	"net/textproto"
 	"net/url"
 	"path"
 	"strings"
 	"time"
+
+	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
 )
 
 const (
@@ -142,65 +142,15 @@ type OpenAICompatibleASRClient struct {
 var (
 	_ ASRClient = (*OpenAICompatibleASRClient)(nil)
 
-	asrAliyunMetaAddr = netip.MustParseAddr("100.100.100.200")
-	asrAWSIPv6Meta    = netip.MustParseAddr("fd00:ec2::254")
+	asrNetsecPolicy = netsec.Policy{AllowPrivateLocal: true}
 )
 
 func validateASRBaseURL(rawURL string) (*url.URL, error) {
-	trimmed := strings.TrimSpace(rawURL)
-	if trimmed == "" {
-		return nil, fmt.Errorf("%w: %w: base_url is required", ErrInvalidInput, ErrUnsafeASRURL)
-	}
-	u, err := url.Parse(trimmed)
+	u, err := asrNetsecPolicy.ValidateURL(rawURL)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w: invalid URL %q: %v", ErrInvalidInput, ErrUnsafeASRURL, rawURL, err)
-	}
-	scheme := strings.ToLower(u.Scheme)
-	if scheme != "http" && scheme != "https" {
-		return nil, fmt.Errorf("%w: %w: unsupported scheme %q (only http/https allowed)", ErrInvalidInput, ErrUnsafeASRURL, u.Scheme)
-	}
-	if u.User != nil {
-		return nil, fmt.Errorf("%w: %w: credentials in URL are not allowed", ErrInvalidInput, ErrUnsafeASRURL)
-	}
-	host := strings.TrimSpace(u.Hostname())
-	if host == "" {
-		return nil, fmt.Errorf("%w: %w: host is required", ErrInvalidInput, ErrUnsafeASRURL)
-	}
-	if isASRMetadataHost(strings.ToLower(strings.TrimSuffix(host, "."))) {
-		return nil, fmt.Errorf("%w: %w: host %q is blocked", ErrInvalidInput, ErrUnsafeASRURL, host)
-	}
-	if ip, ipErr := netip.ParseAddr(host); ipErr == nil {
-		if err := validateASRDialIP(ip); err != nil {
-			return nil, fmt.Errorf("%w: %w: %v", ErrInvalidInput, ErrUnsafeASRURL, err)
-		}
+		return nil, fmt.Errorf("%w: %w: %v", ErrInvalidInput, ErrUnsafeASRURL, err)
 	}
 	return u, nil
-}
-
-func isASRMetadataHost(lowerHost string) bool {
-	switch lowerHost {
-	case "metadata.google.internal", "metadata.goog", "metadata", "instance-data", "169.254.169.254", "169.254.170.2", "100.100.100.200", "fd00:ec2::254":
-		return true
-	default:
-		return false
-	}
-}
-
-func validateASRDialIP(addr netip.Addr) error {
-	addr = addr.Unmap()
-	if !addr.IsValid() {
-		return errors.New("invalid IP address")
-	}
-	if addr.IsUnspecified() {
-		return fmt.Errorf("unspecified IP %s is blocked", addr)
-	}
-	if addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() {
-		return fmt.Errorf("link-local/multicast IP %s is blocked", addr)
-	}
-	if addr == asrAliyunMetaAddr || addr == asrAWSIPv6Meta {
-		return fmt.Errorf("cloud metadata IP %s is blocked", addr)
-	}
-	return nil
 }
 
 func buildASREndpoint(u *url.URL) string {
@@ -238,50 +188,9 @@ func NewOpenAICompatibleASRClient(cfg ASRConfig) (*OpenAICompatibleASRClient, er
 
 	httpClient := cfg.HTTPClient
 	if httpClient == nil {
-		dialer := &net.Dialer{
-			Timeout:   10 * time.Second,
-			KeepAlive: 30 * time.Second,
-		}
-		transport := &http.Transport{
-			Proxy:               http.ProxyFromEnvironment,
-			MaxIdleConns:        16,
-			IdleConnTimeout:     60 * time.Second,
-			TLSHandshakeTimeout: 10 * time.Second,
-			DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-				host, port, splitErr := net.SplitHostPort(address)
-				if splitErr != nil {
-					return nil, splitErr
-				}
-				if isASRMetadataHost(strings.ToLower(strings.TrimSuffix(host, "."))) {
-					return nil, fmt.Errorf("%w: host %q is blocked", ErrUnsafeASRURL, host)
-				}
-				if ip, ipErr := netip.ParseAddr(host); ipErr == nil {
-					if err := validateASRDialIP(ip); err != nil {
-						return nil, fmt.Errorf("%w: %v", ErrUnsafeASRURL, err)
-					}
-					return dialer.DialContext(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
-				}
-				addrs, lookupErr := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-				if lookupErr != nil {
-					return nil, lookupErr
-				}
-				if len(addrs) == 0 {
-					return nil, fmt.Errorf("%w: host %q resolved to no addresses", ErrUnsafeASRURL, host)
-				}
-				var lastErr error
-				for _, ip := range addrs {
-					if err := validateASRDialIP(ip); err != nil {
-						return nil, fmt.Errorf("%w: resolved %s -> %v", ErrUnsafeASRURL, host, err)
-					}
-					conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
-					if dialErr == nil {
-						return conn, nil
-					}
-					lastErr = dialErr
-				}
-				return nil, lastErr
-			},
-		}
+		transport := netsec.NewSafeTransport(asrNetsecPolicy)
+		transport.MaxIdleConns = 16
+		transport.IdleConnTimeout = 60 * time.Second
 		httpClient = &http.Client{
 			Timeout:   timeout,
 			Transport: transport,

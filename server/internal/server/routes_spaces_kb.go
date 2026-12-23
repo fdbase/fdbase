@@ -10,7 +10,6 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/modules/cloudassets"
 	"github.com/realchendahuang/fdbase/server/internal/modules/gitkb"
 	platformjobs "github.com/realchendahuang/fdbase/server/internal/platform/jobs"
-	"github.com/realchendahuang/fdbase/server/internal/spaces"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/go-chi/chi/v5"
@@ -21,40 +20,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
-
-type uploadIndexTracker struct {
-	mu        sync.Mutex
-	zeroBased map[string]bool
-}
-
-func newUploadIndexTracker() *uploadIndexTracker {
-	return &uploadIndexTracker{zeroBased: make(map[string]bool)}
-}
-
-func (u *uploadIndexTracker) resolve(uploadID string, rawPart, totalParts int) int {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	if rawPart == 0 {
-		u.zeroBased[uploadID] = true
-		return 0
-	}
-	if u.zeroBased[uploadID] {
-		return rawPart
-	}
-	if rawPart >= 1 && rawPart <= totalParts {
-		return rawPart - 1
-	}
-	return rawPart
-}
-
-func (u *uploadIndexTracker) clear(uploadID string) {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	delete(u.zeroBased, uploadID)
-}
 
 // --- M3: KB / Space VFS Chunked Uploads, Preview & Search Schemas ---
 
@@ -203,9 +170,9 @@ type ListSpaceFilesInput struct {
 
 type ListSpaceFilesOutput struct {
 	Body struct {
-		Space string             `json:"space"`
-		Path  string             `json:"path"`
-		Items []spaces.FileEntry `json:"items"`
+		Space string         `json:"space"`
+		Path  string         `json:"path"`
+		Items []kb.FileEntry `json:"items"`
 	}
 }
 
@@ -228,7 +195,7 @@ type SpaceFilePathInput struct {
 }
 
 type ReadSpaceFileOutput struct {
-	Body spaces.FileContent
+	Body kb.FileContent
 }
 
 type WriteSpaceFileInput struct {
@@ -240,7 +207,7 @@ type WriteSpaceFileInput struct {
 }
 
 type WriteSpaceFileOutput struct {
-	Body spaces.FileEntry
+	Body kb.FileEntry
 }
 
 type DeleteSpaceFileOutput struct {
@@ -252,7 +219,7 @@ type DeleteSpaceFileOutput struct {
 	}
 }
 
-func registerKBRoutes(api huma.API, deps Dependencies, uploadIndexes *uploadIndexTracker) {
+func registerKBRoutes(api huma.API, deps Dependencies) {
 	huma.Register(api, huma.Operation{
 		OperationID:   "init-space-upload",
 		Method:        http.MethodPost,
@@ -312,7 +279,6 @@ func registerKBRoutes(api huma.API, deps Dependencies, uploadIndexes *uploadInde
 		if err != nil {
 			return nil, mapErr(err)
 		}
-		uploadIndexes.clear(in.UploadID)
 
 		var refineryStatus, refineryWarning string
 		var chunksIndexed int
@@ -542,7 +508,7 @@ func registerKBRoutes(api huma.API, deps Dependencies, uploadIndexes *uploadInde
 	})
 }
 
-func handleUploadPart(deps Dependencies, uploadIndexes *uploadIndexTracker) http.HandlerFunc {
+func handleUploadPart(deps Dependencies) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if deps.KBVFS == nil {
 			http.Error(w, "kb vfs service unavailable", http.StatusServiceUnavailable)
@@ -552,8 +518,8 @@ func handleUploadPart(deps Dependencies, uploadIndexes *uploadIndexTracker) http
 		uploadID := chi.URLParam(r, "upload_id")
 		partStr := chi.URLParam(r, "part")
 		rawPart, err := strconv.Atoi(partStr)
-		if err != nil || rawPart < 0 {
-			http.Error(w, "invalid part number", http.StatusBadRequest)
+		if err != nil || rawPart < 1 {
+			http.Error(w, "invalid part number (must be >= 1)", http.StatusBadRequest)
 			return
 		}
 
@@ -576,9 +542,12 @@ func handleUploadPart(deps Dependencies, uploadIndexes *uploadIndexTracker) http
 			http.Error(w, "upload session does not belong to space", http.StatusForbidden)
 			return
 		}
+		if rawPart > sess.TotalParts {
+			http.Error(w, "part number exceeds total parts", http.StatusBadRequest)
+			return
+		}
 
-		partIndex := uploadIndexes.resolve(uploadID, rawPart, sess.TotalParts)
-		uploaded, err := deps.KBVFS.UploadPart(r.Context(), uploadID, partIndex, r.Body)
+		uploaded, err := deps.KBVFS.UploadPart(r.Context(), uploadID, rawPart-1, r.Body)
 		if err != nil {
 			writeRawErr(w, err)
 			return
@@ -635,9 +604,6 @@ func resolveSpaceFilePathByID(ctx context.Context, deps Dependencies, spaceID, c
 		return "", false
 	}
 	pool := pgPoolFromDeps(deps)
-	if pool == nil {
-		return "", false
-	}
 	var relPath string
 	if err := pool.QueryRow(ctx, `
 		SELECT rel_path
@@ -689,7 +655,8 @@ func registerSpaceRoutes(api huma.API, deps Dependencies) {
 		Tags:          []string{"Spaces"},
 		DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, in *CreateSpaceInput) (*SpaceOutput, error) {
-		if _, err := requireAdminOrOwner(ctx, deps); err != nil {
+		p, err := requireAdminOrOwner(ctx, deps)
+		if err != nil {
 			return nil, err
 		}
 		kind := strings.TrimSpace(in.Body.Kind)
@@ -697,6 +664,8 @@ func registerSpaceRoutes(api huma.API, deps Dependencies) {
 			kind = "department"
 		}
 		sp, err := deps.Store.CreateSpace(ctx, storage.CreateSpaceInput{
+			OrgID:       p.Org.ID,
+			OwnerID:     p.User.ID,
 			Slug:        in.Body.Slug,
 			Name:        in.Body.Name,
 			Kind:        kind,
@@ -710,8 +679,8 @@ func registerSpaceRoutes(api huma.API, deps Dependencies) {
 				return nil, mapErr(err)
 			}
 		}
-		if deps.VFS != nil {
-			if _, err := deps.VFS.EnsureSpaceRoot(sp.Slug, sp.Name, sp.Description); err != nil {
+		if deps.KBVFS != nil {
+			if _, err := deps.KBVFS.EnsureSpaceRoot(sp.Slug, sp.Name, sp.Description); err != nil {
 				return nil, huma.Error500InternalServerError("failed to initialize space directory", err)
 			}
 		}
@@ -771,9 +740,6 @@ func registerSpaceRoutes(api huma.API, deps Dependencies) {
 			return nil, err
 		}
 		pool := pgPoolFromDeps(deps)
-		if pool == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "space updates require PostgreSQL backend")
-		}
 
 		var curName, curDesc, curModelPolicy string
 		var curAllowCrossRef bool
@@ -848,9 +814,6 @@ func registerSpaceRoutes(api huma.API, deps Dependencies) {
 			return nil, mapErr(err)
 		}
 		pool := pgPoolFromDeps(deps)
-		if pool == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "space deletion requires PostgreSQL backend")
-		}
 		tag, err := pool.Exec(ctx, `DELETE FROM spaces WHERE id = $1::uuid AND org_id = $2::uuid`, sp.ID, currentOrgID(ctx))
 		if err != nil {
 			return nil, mapErr(err)
@@ -877,46 +840,28 @@ func registerSpaceRoutes(api huma.API, deps Dependencies) {
 		if err := checkSpacePermission(ctx, deps, sp.ID, auth.PermRead); err != nil {
 			return nil, err
 		}
-		if deps.KBVFS != nil {
-			listing, err := deps.KBVFS.ListTreeChildren(ctx, sp.Slug, in.Path, false)
-			if err != nil {
-				return nil, mapErr(err)
-			}
-			items := make([]spaces.FileEntry, 0, len(listing.Entries))
-			for _, e := range listing.Entries {
-				items = append(items, spaces.FileEntry{
-					Name:      e.Name,
-					RelPath:   e.RelPath,
-					IsDir:     e.IsDir,
-					SizeBytes: e.SizeBytes,
-					MimeType:  e.MimeType,
-					UpdatedAt: e.UpdatedAt,
-				})
-			}
-			out := &ListSpaceFilesOutput{}
-			out.Body.Space = sp.Slug
-			out.Body.Path = listing.Path
-			out.Body.Items = items
-			return out, nil
+		if deps.KBVFS == nil {
+			return nil, huma.NewError(http.StatusServiceUnavailable, "kb vfs service unavailable")
 		}
-		if _, err := deps.VFS.EnsureSpaceRoot(sp.Slug, sp.Name, sp.Description); err != nil {
-			return nil, mapErr(err)
-		}
-		entries, err := deps.VFS.ListEntries(sp.Slug, in.Path)
+		listing, err := deps.KBVFS.ListTreeChildren(ctx, sp.Slug, in.Path, false)
 		if err != nil {
 			return nil, mapErr(err)
 		}
-		filtered := make([]spaces.FileEntry, 0, len(entries))
-		for _, e := range entries {
-			if isInternalVFSPath(e.Name) || isInternalVFSPath(e.RelPath) {
-				continue
-			}
-			filtered = append(filtered, e)
+		items := make([]kb.FileEntry, 0, len(listing.Entries))
+		for _, e := range listing.Entries {
+			items = append(items, kb.FileEntry{
+				Name:      e.Name,
+				RelPath:   e.RelPath,
+				IsDir:     e.IsDir,
+				SizeBytes: e.SizeBytes,
+				MimeType:  e.MimeType,
+				UpdatedAt: e.UpdatedAt,
+			})
 		}
 		out := &ListSpaceFilesOutput{}
 		out.Body.Space = sp.Slug
-		out.Body.Path = strings.Trim(strings.TrimSpace(in.Path), "/")
-		out.Body.Items = filtered
+		out.Body.Path = listing.Path
+		out.Body.Items = items
 		return out, nil
 	})
 
@@ -934,53 +879,18 @@ func registerSpaceRoutes(api huma.API, deps Dependencies) {
 		if err := checkSpacePermission(ctx, deps, sp.ID, auth.PermRead); err != nil {
 			return nil, err
 		}
+		if deps.KBVFS == nil {
+			return nil, huma.NewError(http.StatusServiceUnavailable, "kb vfs service unavailable")
+		}
 		includeCounts := true
 		if strings.EqualFold(strings.TrimSpace(in.IncludeCounts), "false") || strings.TrimSpace(in.IncludeCounts) == "0" {
 			includeCounts = false
 		}
-		if deps.KBVFS != nil {
-			listing, err := deps.KBVFS.ListTreeChildren(ctx, sp.Slug, in.Path, includeCounts)
-			if err != nil {
-				return nil, mapErr(err)
-			}
-			return &SpaceTreeOutput{Body: *listing}, nil
-		}
-		if _, err := deps.VFS.EnsureSpaceRoot(sp.Slug, sp.Name, sp.Description); err != nil {
-			return nil, mapErr(err)
-		}
-		rawEntries, err := deps.VFS.ListEntries(sp.Slug, in.Path)
+		listing, err := deps.KBVFS.ListTreeChildren(ctx, sp.Slug, in.Path, includeCounts)
 		if err != nil {
 			return nil, mapErr(err)
 		}
-		normPath := strings.Trim(strings.TrimSpace(in.Path), "/")
-		entries := make([]kb.TreeEntry, 0, len(rawEntries))
-		for _, e := range rawEntries {
-			if isInternalVFSPath(e.Name) || isInternalVFSPath(e.RelPath) {
-				continue
-			}
-			kind := "file"
-			if e.IsDir {
-				kind = "folder"
-			}
-			entries = append(entries, kb.TreeEntry{
-				Name:       e.Name,
-				RelPath:    e.RelPath,
-				ParentPath: normPath,
-				Kind:       kind,
-				IsDir:      e.IsDir,
-				SizeBytes:  e.SizeBytes,
-				MimeType:   e.MimeType,
-				Source:     "local",
-				UpdatedAt:  e.UpdatedAt,
-			})
-		}
-		return &SpaceTreeOutput{Body: kb.TreeListing{
-			SpaceSlug: sp.Slug,
-			Path:      normPath,
-			Entries:   entries,
-			Pinned:    []kb.TreeEntry{},
-			Quota:     kb.SpaceQuota{},
-		}}, nil
+		return &SpaceTreeOutput{Body: *listing}, nil
 	})
 
 	huma.Register(api, huma.Operation{
@@ -997,58 +907,18 @@ func registerSpaceRoutes(api huma.API, deps Dependencies) {
 		if err := checkSpacePermission(ctx, deps, sp.ID, auth.PermRead); err != nil {
 			return nil, err
 		}
+		if deps.KBVFS == nil {
+			return nil, huma.NewError(http.StatusServiceUnavailable, "kb vfs service unavailable")
+		}
 		includeCounts := true
 		if in.Body.IncludeCounts != nil {
 			includeCounts = *in.Body.IncludeCounts
 		}
-		if deps.KBVFS != nil {
-			res, err := deps.KBVFS.ListTreeBatch(ctx, sp.Slug, in.Body.Paths, includeCounts)
-			if err != nil {
-				return nil, mapErr(err)
-			}
-			return &SpaceTreeBatchOutput{Body: *res}, nil
+		res, err := deps.KBVFS.ListTreeBatch(ctx, sp.Slug, in.Body.Paths, includeCounts)
+		if err != nil {
+			return nil, mapErr(err)
 		}
-		paths := in.Body.Paths
-		if len(paths) == 0 {
-			paths = []string{""}
-		}
-		byPath := make(map[string][]kb.TreeEntry, len(paths))
-		for _, p := range paths {
-			norm := strings.Trim(strings.TrimSpace(p), "/")
-			rawEntries, listErr := deps.VFS.ListEntries(sp.Slug, norm)
-			if listErr != nil {
-				byPath[norm] = []kb.TreeEntry{}
-				continue
-			}
-			entries := make([]kb.TreeEntry, 0, len(rawEntries))
-			for _, e := range rawEntries {
-				if isInternalVFSPath(e.Name) || isInternalVFSPath(e.RelPath) {
-					continue
-				}
-				kind := "file"
-				if e.IsDir {
-					kind = "folder"
-				}
-				entries = append(entries, kb.TreeEntry{
-					Name:       e.Name,
-					RelPath:    e.RelPath,
-					ParentPath: norm,
-					Kind:       kind,
-					IsDir:      e.IsDir,
-					SizeBytes:  e.SizeBytes,
-					MimeType:   e.MimeType,
-					Source:     "local",
-					UpdatedAt:  e.UpdatedAt,
-				})
-			}
-			byPath[norm] = entries
-		}
-		return &SpaceTreeBatchOutput{Body: kb.TreeBatchResult{
-			SpaceSlug:      sp.Slug,
-			ChildrenByPath: byPath,
-			Pinned:         []kb.TreeEntry{},
-			Quota:          kb.SpaceQuota{},
-		}}, nil
+		return &SpaceTreeBatchOutput{Body: *res}, nil
 	})
 
 	huma.Register(api, huma.Operation{
@@ -1211,21 +1081,15 @@ func registerSpaceRoutes(api huma.API, deps Dependencies) {
 		if err := checkSpacePermission(ctx, deps, sp.ID, auth.PermWrite); err != nil {
 			return nil, err
 		}
-		if deps.KBVFS != nil {
-			folder, err := deps.KBVFS.CreateFolder(ctx, sp.Slug, in.Body.Path)
-			if err != nil {
-				return nil, mapErr(err)
-			}
-			out := &CreateFolderOutput{}
-			out.Body.Path = folder.RelPath
-			return out, nil
+		if deps.KBVFS == nil {
+			return nil, huma.NewError(http.StatusServiceUnavailable, "kb vfs service unavailable")
 		}
-		norm, err := deps.VFS.CreateFolder(sp.Slug, in.Body.Path)
+		folder, err := deps.KBVFS.CreateFolder(ctx, sp.Slug, in.Body.Path)
 		if err != nil {
 			return nil, mapErr(err)
 		}
 		out := &CreateFolderOutput{}
-		out.Body.Path = norm
+		out.Body.Path = folder.RelPath
 		return out, nil
 	})
 
@@ -1236,6 +1100,9 @@ func registerSpaceRoutes(api huma.API, deps Dependencies) {
 		Summary:     "Read text file content inside a space",
 		Tags:        []string{"Spaces"},
 	}, func(ctx context.Context, in *SpaceFilePathInput) (*ReadSpaceFileOutput, error) {
+		if deps.KBVFS == nil {
+			return nil, huma.NewError(http.StatusServiceUnavailable, "kb vfs service unavailable")
+		}
 		sp, err := deps.Store.GetSpaceBySlug(ctx, in.Slug)
 		if err != nil {
 			return nil, mapErr(err)
@@ -1244,12 +1111,10 @@ func registerSpaceRoutes(api huma.API, deps Dependencies) {
 			return nil, err
 		}
 		reqPath := strings.TrimSpace(in.Path)
-		fc, err := deps.VFS.ReadFile(sp.Slug, reqPath)
+		fc, err := deps.KBVFS.ReadTextFile(ctx, sp.Slug, reqPath)
 		if err != nil {
-			// Belt-and-suspenders: if caller passed a space_files UUID (e.g. from fdb://<space>/vfs/file/<uuid>),
-			// resolve its active rel_path in this space so both path-based and UUID-based links return 200 OK.
 			if resolvedPath, ok := resolveSpaceFilePathByID(ctx, deps, sp.ID, reqPath); ok {
-				fc, err = deps.VFS.ReadFile(sp.Slug, resolvedPath)
+				fc, err = deps.KBVFS.ReadTextFile(ctx, sp.Slug, resolvedPath)
 			}
 		}
 		if err != nil {
@@ -1265,6 +1130,9 @@ func registerSpaceRoutes(api huma.API, deps Dependencies) {
 		Summary:     "Create or update a text file inside a space",
 		Tags:        []string{"Spaces"},
 	}, func(ctx context.Context, in *WriteSpaceFileInput) (*WriteSpaceFileOutput, error) {
+		if deps.KBVFS == nil {
+			return nil, huma.NewError(http.StatusServiceUnavailable, "kb vfs service unavailable")
+		}
 		sp, err := deps.Store.GetSpaceBySlug(ctx, in.Slug)
 		if err != nil {
 			return nil, mapErr(err)
@@ -1272,31 +1140,21 @@ func registerSpaceRoutes(api huma.API, deps Dependencies) {
 		if err := checkSpacePermission(ctx, deps, sp.ID, auth.PermWrite); err != nil {
 			return nil, err
 		}
-		if deps.KBVFS != nil {
-			sf, err := deps.KBVFS.WriteFile(ctx, sp.Slug, in.Body.Path, []byte(in.Body.Content), "", currentUserID(ctx))
-			if err != nil {
-				return nil, mapErr(err)
-			}
-			if deps.KBRefinery != nil {
-				_, _ = deps.KBRefinery.RefineFile(ctx, sp.Slug, sf.RelPath)
-			}
-			return &WriteSpaceFileOutput{Body: spaces.FileEntry{
-				Name:      filepath.Base(sf.RelPath),
-				RelPath:   sf.RelPath,
-				IsDir:     false,
-				SizeBytes: sf.SizeBytes,
-				MimeType:  sf.MimeType,
-				UpdatedAt: sf.UpdatedAt,
-			}}, nil
-		}
-		if _, err := deps.VFS.EnsureSpaceRoot(sp.Slug, sp.Name, sp.Description); err != nil {
-			return nil, mapErr(err)
-		}
-		entry, err := deps.VFS.WriteFile(sp.Slug, in.Body.Path, in.Body.Content)
+		sf, err := deps.KBVFS.WriteFile(ctx, sp.Slug, in.Body.Path, []byte(in.Body.Content), "", currentUserID(ctx))
 		if err != nil {
 			return nil, mapErr(err)
 		}
-		return &WriteSpaceFileOutput{Body: entry}, nil
+		if deps.KBRefinery != nil {
+			_, _ = deps.KBRefinery.RefineFile(ctx, sp.Slug, sf.RelPath)
+		}
+		return &WriteSpaceFileOutput{Body: kb.FileEntry{
+			Name:      filepath.Base(sf.RelPath),
+			RelPath:   sf.RelPath,
+			IsDir:     false,
+			SizeBytes: sf.SizeBytes,
+			MimeType:  sf.MimeType,
+			UpdatedAt: sf.UpdatedAt,
+		}}, nil
 	})
 
 	huma.Register(api, huma.Operation{
@@ -1306,6 +1164,9 @@ func registerSpaceRoutes(api huma.API, deps Dependencies) {
 		Summary:     "Delete a file or folder inside a space",
 		Tags:        []string{"Spaces"},
 	}, func(ctx context.Context, in *SpaceFilePathInput) (*DeleteSpaceFileOutput, error) {
+		if deps.KBVFS == nil {
+			return nil, huma.NewError(http.StatusServiceUnavailable, "kb vfs service unavailable")
+		}
 		sp, err := deps.Store.GetSpaceBySlug(ctx, in.Slug)
 		if err != nil {
 			return nil, mapErr(err)
@@ -1313,23 +1174,15 @@ func registerSpaceRoutes(api huma.API, deps Dependencies) {
 		if err := checkSpacePermission(ctx, deps, sp.ID, auth.PermWrite); err != nil {
 			return nil, err
 		}
-		if deps.KBVFS != nil {
-			res, err := deps.KBVFS.SoftDeleteEntry(ctx, sp.Slug, in.Path, currentUserID(ctx))
-			if err != nil {
-				return nil, mapErr(err)
-			}
-			out := &DeleteSpaceFileOutput{}
-			out.Body.Deleted = res.RelPath
-			out.Body.TrashBatchID = res.TrashBatchID
-			out.Body.Kind = res.Kind
-			out.Body.DeletedCount = res.DeletedCount
-			return out, nil
-		}
-		if err := deps.VFS.DeleteEntry(sp.Slug, in.Path); err != nil {
+		res, err := deps.KBVFS.SoftDeleteEntry(ctx, sp.Slug, in.Path, currentUserID(ctx))
+		if err != nil {
 			return nil, mapErr(err)
 		}
 		out := &DeleteSpaceFileOutput{}
-		out.Body.Deleted = in.Path
+		out.Body.Deleted = res.RelPath
+		out.Body.TrashBatchID = res.TrashBatchID
+		out.Body.Kind = res.Kind
+		out.Body.DeletedCount = res.DeletedCount
 		return out, nil
 	})
 

@@ -318,7 +318,7 @@ export interface RunnerCapabilities {
   supports_fork: boolean;
   supports_hitl: boolean;
   supports_local_only: boolean;
-  locality: "server_process" | "server_container" | "electron_local" | "remote_node" | string;
+  locality: "server_process" | "server_container" | "desktop_local" | "remote_node" | string;
   tools?: string[];
 }
 
@@ -337,7 +337,7 @@ export interface RuntimeInfo {
   display_name: string;
   protocol: string;
   billing_mode: "byok_api" | "byos_subscription" | "local_free" | string;
-  locality: "server_process" | "server_container" | "electron_local" | "remote_node" | string;
+  locality: "server_process" | "server_container" | "desktop_local" | "remote_node" | string;
   node_slug?: string;
   node_name?: string;
   available: boolean;
@@ -718,7 +718,7 @@ export interface SendConversationMessageInput {
   execution_locality?:
     | "server_process"
     | "server_container"
-    | "electron_local"
+    | "desktop_local"
     | "remote_node"
     | string;
   billing_mode?: "byok_api" | "byos_subscription" | "local_free" | string;
@@ -2491,7 +2491,7 @@ export interface ERPQueryResponse {
 export type ComputeNodeKind =
   | "embedded"
   | "server"
-  | "electron_local"
+  | "desktop_local"
   | "remote_gpu"
   | "k8s"
   | string;

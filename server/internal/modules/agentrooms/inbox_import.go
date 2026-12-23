@@ -111,9 +111,6 @@ func NewPGKBIndexer(pool *pgxpool.Pool) *PGKBIndexer {
 
 // UpsertChunk atomically upserts a single promoted chunk into microkernel `document_chunks`.
 func (idx *PGKBIndexer) UpsertChunk(ctx context.Context, in KBChunkInput) (string, error) {
-	if idx == nil || idx.pool == nil {
-		return "", fmt.Errorf("%w: database pool is nil", ErrInvalidInput)
-	}
 	if _, err := uuid.Parse(strings.TrimSpace(in.SpaceID)); err != nil {
 		return "", fmt.Errorf("%w: invalid space_id", ErrInvalidInput)
 	}
@@ -222,9 +219,6 @@ type parsedChatArchive struct {
 // Raw imported messages are indexed ONLY in conversation_messages.search_tokens (FTS) and NOT
 // vectorized into document_chunks by default.
 func (s *Service) ImportHistory(ctx context.Context, in ImportInput) (ImportResult, error) {
-	if s == nil || s.pool == nil {
-		return ImportResult{}, fmt.Errorf("%w: database pool is nil", ErrInvalidInput)
-	}
 
 	format := strings.ToLower(strings.TrimSpace(in.Format))
 	if !isSupportedImportFormat(format) {
@@ -522,9 +516,6 @@ func (s *Service) ImportHistory(ctx context.Context, in ImportInput) (ImportResu
 //
 // Raw chat messages are never vectorized automatically; only explicitly promoted messages enter document_chunks.
 func (s *Service) PromoteMessageToKB(ctx context.Context, convID string, seq int64, kbIndexer KBChunkIndexer) (PromoteResult, error) {
-	if s == nil || s.pool == nil {
-		return PromoteResult{}, fmt.Errorf("%w: database pool is nil", ErrInvalidInput)
-	}
 	convID = strings.TrimSpace(convID)
 	if _, err := uuid.Parse(convID); err != nil {
 		return PromoteResult{}, fmt.Errorf("%w: invalid conversation_id", ErrInvalidInput)

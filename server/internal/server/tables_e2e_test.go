@@ -28,7 +28,6 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	platformmem "github.com/realchendahuang/fdbase/server/internal/platform/memory"
 	"github.com/realchendahuang/fdbase/server/internal/server"
-	"github.com/realchendahuang/fdbase/server/internal/spaces"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 )
 
@@ -45,7 +44,10 @@ import (
 //  9. AI Extract end-to-end (Space VFS markdown + heuristic fallback + durable staging across router restart + commit/undo)
 // 10. Smart CSV & XLSX 2-step import (preview + multipart XLSX commit with custom mapping + upsert_key_field)
 func TestTables100xFullE2E(t *testing.T) {
-	baseDSN := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	baseDSN := strings.TrimSpace(os.Getenv("FDBASE_DATABASE_URL"))
+	if baseDSN == "" {
+		baseDSN = strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	}
 	if baseDSN == "" {
 		baseDSN = strings.TrimSpace(os.Getenv("FDBASE_DATABASE_URL"))
 	}
@@ -115,7 +117,6 @@ func TestTables100xFullE2E(t *testing.T) {
 			Config:   config.Config{Port: "8080", DataDir: dir, PublicURL: "http://example.com"},
 			DBPool:   pool,
 			Store:    storage.NewPostgresStore(pool),
-			VFS:      spaces.NewVFS(dir),
 			Auth:     authSvc,
 			Brand:    brand.NewManager(dir),
 			KBVFS:    kbVFS,
@@ -641,7 +642,7 @@ func TestTables100xFullE2E(t *testing.T) {
 		t.Fatalf("expected human-readable source_title=q3-rfq.md, got %+v", aiRes.Rows[0].CellSources["title"])
 	}
 
-	// Simulate server restart with a brand-new router (empty in-memory stagedProposalCache) -> GET /batches must STILL return it from PostgreSQL!
+	// Simulate server restart with a brand-new stateless router -> GET /batches must STILL return it from PostgreSQL!
 	freshRouter := makeRouter()
 	rec = doReqOn(freshRouter, memberCookie, http.MethodGet, "/api/v1/tables/"+dealTbl.Table.ID+"/batches", "", nil)
 	if rec.Code != http.StatusOK {

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path"
 	"sort"
 	"strings"
@@ -93,25 +92,6 @@ func (s *VFSService) CreateFolder(ctx context.Context, spaceSlug, relPath string
 	handle, err := s.getSpaceHandle(spaceSlug)
 	if err != nil {
 		return nil, err
-	}
-
-	now := time.Now().UTC()
-	if s.pool == nil {
-		if info, statErr := handle.root.Lstat(cleanPath); statErr == nil && !info.IsDir() {
-			return nil, fmt.Errorf("%w: active file exists at %s", ErrPathConflict, cleanPath)
-		}
-		if err := handle.root.MkdirAll(cleanPath, 0o755); err != nil {
-			return nil, fmt.Errorf("kb: mkdir %s: %w", cleanPath, err)
-		}
-		return &SpaceFolder{
-			ID:         uuid.NewString(),
-			SpaceID:    space.ID,
-			SpaceSlug:  space.Slug,
-			RelPath:    cleanPath,
-			ParentPath: parentOfRelPath(cleanPath),
-			CreatedAt:  now,
-			UpdatedAt:  now,
-		}, nil
 	}
 
 	tx, err := s.pool.Begin(ctx)
@@ -253,7 +233,7 @@ func (s *VFSService) ListTreeBatch(ctx context.Context, spaceSlug string, paths 
 func (s *VFSService) listSingleDirTreeEntries(ctx context.Context, space spaceRecord, normParent string, includeCounts bool) ([]TreeEntry, error) {
 	byRelPath := make(map[string]TreeEntry)
 
-	if s.pool != nil && space.ID != "" {
+	if space.ID != "" {
 		// 1. Explicit first-class folders in space_folders.
 		folderRows, err := s.pool.Query(ctx, `
 			SELECT id::text, rel_path, parent_path, pinned, updated_at
@@ -507,7 +487,7 @@ func (s *VFSService) populateFolderCounts(ctx context.Context, space spaceRecord
 		return
 	}
 
-	if s.pool != nil && space.ID != "" {
+	if space.ID != "" {
 		likePattern := "%"
 		if normParent != "" {
 			likePattern = escapeLikePrefix(normParent) + "/%"
@@ -613,7 +593,7 @@ func (s *VFSService) populateFolderCounts(ctx context.Context, space spaceRecord
 func (s *VFSService) listPinnedEntries(ctx context.Context, space spaceRecord) ([]TreeEntry, error) {
 	pinnedMap := make(map[string]TreeEntry)
 
-	if s.pool != nil && space.ID != "" {
+	if space.ID != "" {
 		fRows, err := s.pool.Query(ctx, `
 			SELECT id::text, rel_path, parent_path, updated_at
 			FROM space_folders
@@ -729,7 +709,7 @@ func (s *VFSService) computeSpaceQuota(ctx context.Context, space spaceRecord) (
 	q := SpaceQuota{
 		LimitBytes: space.StorageQuotaBytes,
 	}
-	if s.pool == nil || space.ID == "" {
+	if space.ID == "" {
 		return q, nil
 	}
 	if err := s.pool.QueryRow(ctx, `
@@ -785,41 +765,6 @@ func (s *VFSService) MoveEntry(ctx context.Context, spaceSlug, fromPath, toPath,
 	handle, err := s.getSpaceHandle(spaceSlug)
 	if err != nil {
 		return nil, err
-	}
-
-	// Local-only mode (no PG pool)
-	if s.pool == nil {
-		info, statErr := handle.root.Lstat(srcClean)
-		if statErr != nil {
-			if os.IsNotExist(statErr) {
-				return nil, fmt.Errorf("%w: %s", ErrFileNotFound, srcClean)
-			}
-			return nil, statErr
-		}
-		if _, dstErr := handle.root.Lstat(dstClean); dstErr == nil {
-			return nil, fmt.Errorf("%w: %s", ErrPathConflict, dstClean)
-		}
-		if parent := path.Dir(dstClean); parent != "." && parent != "" {
-			if err := handle.root.MkdirAll(parent, 0o755); err != nil {
-				return nil, fmt.Errorf("kb: create destination parent dir: %w", err)
-			}
-		}
-		if err := handle.root.Rename(srcClean, dstClean); err != nil {
-			return nil, fmt.Errorf("kb: rename entry: %w", err)
-		}
-		kind := "file"
-		if info.IsDir() {
-			kind = "folder"
-		}
-		res := &MoveEntryResult{
-			Moved:        true,
-			FromPath:     srcClean,
-			ToPath:       dstClean,
-			Kind:         kind,
-			UpdatedCount: 1,
-		}
-		s.publishEntryMovedEvent(ctx, space, res, "", actorID)
-		return res, nil
 	}
 
 	tx, err := s.pool.Begin(ctx)
@@ -1079,9 +1024,6 @@ func (s *VFSService) SetEntryPinned(ctx context.Context, spaceSlug, relPath, kin
 	if err != nil {
 		return "", false, err
 	}
-	if s.pool == nil {
-		return cleanPath, pinned, nil
-	}
 	space, err := s.lookupSpace(ctx, spaceSlug)
 	if err != nil {
 		return "", false, err
@@ -1175,34 +1117,6 @@ func (s *VFSService) SoftDeleteEntry(ctx context.Context, spaceSlug, relPath, ac
 	handle, err := s.getSpaceHandle(spaceSlug)
 	if err != nil {
 		return nil, err
-	}
-
-	// Local-only fallback without PG: move into .trash/<batchID>/tree
-	if s.pool == nil {
-		info, statErr := handle.root.Lstat(cleanPath)
-		if statErr != nil {
-			if os.IsNotExist(statErr) {
-				return nil, fmt.Errorf("%w: %s", ErrFileNotFound, cleanPath)
-			}
-			return nil, statErr
-		}
-		batchID := uuid.NewString()
-		if err := handle.root.MkdirAll(trashDirName+"/"+batchID, 0o755); err != nil {
-			return nil, err
-		}
-		if err := handle.root.Rename(cleanPath, trashDirName+"/"+batchID+"/tree"); err != nil {
-			return nil, err
-		}
-		kind := "file"
-		if info.IsDir() {
-			kind = "folder"
-		}
-		return &TrashEntryResult{
-			TrashBatchID: batchID,
-			RelPath:      cleanPath,
-			Kind:         kind,
-			DeletedCount: 1,
-		}, nil
 	}
 
 	// Check if cleanPath is an active file first.
@@ -1382,9 +1296,6 @@ func (s *VFSService) SoftDeleteEntry(ctx context.Context, spaceSlug, relPath, ac
 func (s *VFSService) RestoreTrashBatch(ctx context.Context, spaceSlug, trashBatchID, actorID string) (*RestoreBatchResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
-	}
-	if s.pool == nil {
-		return nil, ErrDatabaseRequired
 	}
 	batchID := strings.TrimSpace(trashBatchID)
 	if _, err := uuid.Parse(batchID); err != nil {

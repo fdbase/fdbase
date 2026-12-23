@@ -16,8 +16,6 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/config"
 	"github.com/realchendahuang/fdbase/server/internal/core/conversations"
 	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
-	"github.com/realchendahuang/fdbase/server/internal/spaces"
-	"github.com/realchendahuang/fdbase/server/internal/storage"
 )
 
 type routeMemConvStore struct {
@@ -308,12 +306,8 @@ func (m *routeMemConvStore) AbortActiveRunsByOrg(_ context.Context, _, reason st
 	return nil, nil
 }
 
-func TestConversationSyncRoute_ElectronLocalIdempotentAndLeaseStale409(t *testing.T) {
+func TestConversationSyncRoute_DesktopLocalIdempotentAndLeaseStale409(t *testing.T) {
 	dir := t.TempDir()
-	localStore, err := storage.NewLocalStore(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
 	memStore := newRouteMemConvStore()
 	convSvc := conversations.NewService(memStore, nil, nil, nil)
 
@@ -329,17 +323,15 @@ func TestConversationSyncRoute_ElectronLocalIdempotentAndLeaseStale409(t *testin
 
 	router, _ := NewRouter(Dependencies{
 		Config:        config.Config{Port: "18080", DataDir: dir},
-		Store:         localStore,
-		VFS:           spaces.NewVFS(dir),
 		Conversations: convSvc,
 	})
 
-	// 1. POST /api/v1/conversations/{id}/messages with electron_local + work_dir + billing_mode
+	// 1. POST /api/v1/conversations/{id}/messages with desktop_local + work_dir + billing_mode
 	sendPayload := map[string]any{
 		"content":            "Run local harness",
 		"engine":             "acp:codex",
 		"model_alias":        "gpt-5.4",
-		"execution_locality": "electron_local",
+		"execution_locality": "desktop_local",
 		"billing_mode":       "byos_subscription",
 		"work_dir":           "/Users/dev/project",
 		"compute_node_slug":  "desk-mac-01",
@@ -357,8 +349,8 @@ func TestConversationSyncRoute_ElectronLocalIdempotentAndLeaseStale409(t *testin
 	if err := json.Unmarshal(rec.Body.Bytes(), &sendResp); err != nil {
 		t.Fatalf("unmarshal send response: %v", err)
 	}
-	if sendResp.Run == nil || sendResp.Run.ExecutionLocality != conversations.LocalityElectronLocal {
-		t.Fatalf("expected electron_local run, got %+v", sendResp.Run)
+	if sendResp.Run == nil || sendResp.Run.ExecutionLocality != conversations.LocalityDesktopLocal {
+		t.Fatalf("expected desktop_local run, got %+v", sendResp.Run)
 	}
 	runID := sendResp.Run.ID
 

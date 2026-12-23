@@ -4,12 +4,11 @@ description: >-
   FDBase (FDBase Reference Implementation) — 100% Apache-2.0 open-source AI
   workspace control plane with PostgreSQL 17 Dual DSN & multi-node HA support.
 type: application
-version: 1.0.0
-appVersion: "1.0.0"
+version: 0.3.0
+appVersion: "0.3.0"
 home: https://fdbase.com
 icon: https://raw.githubusercontent.com/realchendahuang/fdbase/main/brand/fdbase-icon-512.png
 keywords:
-  - fdbase
   - fdbase
   - ai-workspace
   - pgvector

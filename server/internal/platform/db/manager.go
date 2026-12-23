@@ -38,17 +38,15 @@ type Config struct {
 }
 
 // ConfigFromEnv loads dual-DSN configuration from standard FDBASE_* variables
-// with compatibility fallbacks for DATABASE_URL and STELLQORE_*.
+// with fallback to DATABASE_URL / DATABASE_DIRECT_URL.
 func ConfigFromEnv() Config {
 	pooled := firstNonEmpty(
 		os.Getenv("FDBASE_DATABASE_URL"),
 		os.Getenv("DATABASE_URL"),
-		os.Getenv("STELLQORE_DATABASE_URL"),
 	)
 	direct := firstNonEmpty(
 		os.Getenv("FDBASE_DATABASE_DIRECT_URL"),
 		os.Getenv("DATABASE_DIRECT_URL"),
-		os.Getenv("STELLQORE_DATABASE_DIRECT_URL"),
 	)
 	return Config{
 		PooledURL:   pooled,

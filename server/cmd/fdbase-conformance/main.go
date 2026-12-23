@@ -10,12 +10,11 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/realchendahuang/fdbase/server/internal/config"
 )
 
 const (
-	// Version identifies the fdbase-conformance CLI release.
-	Version = "1.0.0"
-
 	exitPass = 0
 	exitFail = 1
 )
@@ -50,7 +49,7 @@ func run(ctx context.Context, args []string, env cliEnv) int {
 			printUsage(env.stdout)
 			return exitPass
 		case "-v", "--version":
-			fmt.Fprintf(env.stdout, "fdbase-conformance %s\n", Version)
+			fmt.Fprintf(env.stdout, "fdbase-conformance %s\n", config.Version)
 			return exitPass
 		case "--json":
 			globalJSON = true
@@ -75,7 +74,7 @@ func run(ctx context.Context, args []string, env cliEnv) int {
 		printUsage(env.stdout)
 		return exitPass
 	case "version":
-		fmt.Fprintf(env.stdout, "fdbase-conformance %s\n", Version)
+		fmt.Fprintf(env.stdout, "fdbase-conformance %s\n", config.Version)
 		return exitPass
 	case "host":
 		return runHostCommand(ctx, subArgs, globalJSON, env)

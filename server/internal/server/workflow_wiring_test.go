@@ -25,7 +25,10 @@ import (
 
 func setupIsolatedWorkflowPG(t *testing.T) (*pgxpool.Pool, string, string, string, string) {
 	t.Helper()
-	baseDSN := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	baseDSN := strings.TrimSpace(os.Getenv("FDBASE_DATABASE_URL"))
+	if baseDSN == "" {
+		baseDSN = strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	}
 	if baseDSN == "" {
 		t.Skip("DATABASE_URL not set; skipping PG17 workflow real kernel wiring integration test")
 	}

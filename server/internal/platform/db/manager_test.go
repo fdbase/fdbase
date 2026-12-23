@@ -9,16 +9,14 @@ import (
 func TestConfigFromEnvPrecedence(t *testing.T) {
 	t.Setenv("FDBASE_DATABASE_URL", "")
 	t.Setenv("DATABASE_URL", "postgres://fallback@127.0.0.1:5432/db")
-	t.Setenv("STELLQORE_DATABASE_URL", "postgres://legacy@127.0.0.1:5432/db")
 	t.Setenv("FDBASE_DATABASE_DIRECT_URL", "")
-	t.Setenv("DATABASE_DIRECT_URL", "")
-	t.Setenv("STELLQORE_DATABASE_DIRECT_URL", "postgres://legacy-direct@127.0.0.1:5432/db")
+	t.Setenv("DATABASE_DIRECT_URL", "postgres://fallback-direct@127.0.0.1:5432/db")
 
 	cfg := ConfigFromEnv()
 	if cfg.PooledURL != "postgres://fallback@127.0.0.1:5432/db" {
 		t.Fatalf("unexpected PooledURL: %q", cfg.PooledURL)
 	}
-	if cfg.DirectURL != "postgres://legacy-direct@127.0.0.1:5432/db" {
+	if cfg.DirectURL != "postgres://fallback-direct@127.0.0.1:5432/db" {
 		t.Fatalf("unexpected DirectURL: %q", cfg.DirectURL)
 	}
 

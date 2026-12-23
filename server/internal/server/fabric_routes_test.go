@@ -29,7 +29,6 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	platformmem "github.com/realchendahuang/fdbase/server/internal/platform/memory"
 	"github.com/realchendahuang/fdbase/server/internal/server"
-	"github.com/realchendahuang/fdbase/server/internal/spaces"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 )
 
@@ -67,10 +66,6 @@ func (r stubFabricRunner) Run(_ context.Context, _ conversations.RunRequest, emi
 
 func TestFabricCatalogPasteDraftProbeDiscoverAndStaticIcons(t *testing.T) {
 	dir := t.TempDir()
-	store, err := storage.NewLocalStore(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	// Build a minimal SPA dist directory with index.html and a single provider icon.
 	distDir := filepath.Join(dir, "dist")
@@ -107,8 +102,6 @@ func TestFabricCatalogPasteDraftProbeDiscoverAndStaticIcons(t *testing.T) {
 
 	r, _ := server.NewRouter(server.Dependencies{
 		Config:         config.Config{Port: "18080", DataDir: dir, WebDistDir: distDir},
-		Store:          store,
-		VFS:            spaces.NewVFS(dir),
 		RunnerRegistry: reg,
 		LocalModelProbe: func(context.Context) []conversations.RemoteLocalModel {
 			return []conversations.RemoteLocalModel{
@@ -292,7 +285,10 @@ func TestFabricCatalogPasteDraftProbeDiscoverAndStaticIcons(t *testing.T) {
 }
 
 func TestFabricFullStackPG17_GatewayOptimisticLockAliasDeleteRuntimesAndReverseWS(t *testing.T) {
-	baseDSN := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	baseDSN := strings.TrimSpace(os.Getenv("FDBASE_DATABASE_URL"))
+	if baseDSN == "" {
+		baseDSN = strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	}
 	if baseDSN == "" {
 		t.Skip("DATABASE_URL not set; skipping PG17 fabric full-stack test")
 	}
@@ -448,7 +444,6 @@ func TestFabricFullStackPG17_GatewayOptimisticLockAliasDeleteRuntimesAndReverseW
 		Config:         config.Config{Port: "18080", DataDir: dir},
 		DBPool:         pool,
 		Store:          storage.NewPostgresStore(pool),
-		VFS:            spaces.NewVFS(dir),
 		Auth:           authSvc,
 		Gateway:        gwStore,
 		RunTokens:      runTokens,
@@ -788,7 +783,7 @@ func TestFabricFullStackPG17_GatewayOptimisticLockAliasDeleteRuntimesAndReverseW
 		Params: json.RawMessage(`{
 			"slug":"alice-macbook",
 			"name":"Alice MacBook",
-			"kind":"electron_local",
+			"kind":"desktop_local",
 			"installed_agents":[{"id":"opencode","display_name":"OpenCode","available":true,"auth_ready":true,"version":"1.2.3","protocol":"acp-stdio"}],
 			"local_models":[{"engine":"mlx","status":"online","models":["qwen2.5-coder-32b"]}]
 		}`),

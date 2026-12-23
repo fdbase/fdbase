@@ -289,9 +289,6 @@ func (s *Service) resolveLogKey(ctx context.Context, appID string) (string, erro
 // If the health probe fails, the active release stays untouched on previous_active_version
 // with zero downtime and error/rollback logs are emitted to LogHub.
 func (s *Service) DeployL3BlueGreen(ctx context.Context, in L3DeployInput) (*L3DeployResult, error) {
-	if s == nil || s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 
 	appID := strings.TrimSpace(in.AppID)
 	if appID == "" {
@@ -476,9 +473,6 @@ func (s *Service) DeployL3BlueGreen(ctx context.Context, in L3DeployInput) (*L3D
 // RollbackL3Slot atomically switches traffic back to targetVersion (or the previous active version when empty)
 // and updates the active blue/green slot metadata and LogHub.
 func (s *Service) RollbackL3Slot(ctx context.Context, appID, targetVersion string) (*L3DeployResult, error) {
-	if s == nil || s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	s.deployMu.Lock()
 	defer s.deployMu.Unlock()
 
@@ -672,9 +666,6 @@ type L3HealthProbeResult struct {
 
 // ProbeL3Health performs a read-only readiness probe against an L3 app's staging or upstream URL without deploying.
 func (s *Service) ProbeL3Health(ctx context.Context, orgID, appID, stagingURL, healthPath string) (*L3HealthProbeResult, error) {
-	if s == nil || s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	app, err := s.GetApp(ctx, orgID, appID)
 	if err != nil {
 		return nil, err

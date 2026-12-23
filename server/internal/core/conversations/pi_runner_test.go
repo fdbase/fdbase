@@ -278,11 +278,10 @@ func TestHelperPiRPCProcess(t *testing.T) {
 	}
 }
 
-func newTestPiRunner(t *testing.T, mode string, adm *memory.Admission, memMB int, tokenDir string, issuer TokenIssuerFunc) *PiRPCRunner {
+func newTestPiRunner(t *testing.T, mode string, _ *memory.Admission, memMB int, tokenDir string, issuer TokenIssuerFunc) *PiRPCRunner {
 	t.Helper()
 	runner, err := NewPiRPCRunner(PiRunnerConfig{
 		Driver:          drivers.NewProcessRuntime(0, 0),
-		Admission:       adm,
 		Binary:          os.Args[0],
 		ExtraArgs:       []string{"-test.run=^TestHelperPiRPCProcess$", "--"},
 		ExtraEnv:        map[string]string{"FDBASE_TEST_PI_HELPER": "1", "FDBASE_TEST_PI_MODE": mode},

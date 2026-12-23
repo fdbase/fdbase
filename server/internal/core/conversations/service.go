@@ -292,7 +292,7 @@ func (s *Service) SendUserMessage(ctx context.Context, actor Actor, convID, cont
 
 	billingMode := strings.TrimSpace(actor.BillingMode)
 	if billingMode == "" {
-		if executionLocality == LocalityElectronLocal {
+		if executionLocality == LocalityDesktopLocal {
 			billingMode = BillingModeBYOS
 		} else {
 			billingMode = BillingModeBYOK
@@ -310,8 +310,8 @@ func (s *Service) SendUserMessage(ctx context.Context, actor Actor, convID, cont
 		return SendUserMessageResult{}, err
 	}
 
-	// Enforce space local_only policy up front for electron_local runs before persisting messages or runs.
-	if executionLocality == LocalityElectronLocal {
+	// Enforce space local_only policy up front for desktop_local runs before persisting messages or runs.
+	if executionLocality == LocalityDesktopLocal {
 		spacePolicy := normalizeSpaceModelPolicy(actor.SpaceModelPolicy)
 		if spacePolicy == "" {
 			spacePolicy = SpaceModelPolicyFromContext(ctx)
@@ -321,8 +321,8 @@ func (s *Service) SendUserMessage(ctx context.Context, actor Actor, convID, cont
 				spacePolicy = reg.resolveSpacePolicy(ctx, conv.SpaceID)
 			}
 		}
-		if spacePolicy == SpaceModelPolicyLocalOnly && !s.isElectronLocalAllowedInLocalOnly(engine, billingMode, strings.TrimSpace(actor.ComputeNodeSlug)) {
-			return SendUserMessageResult{}, fmt.Errorf("%w: electron_local engine %q with billing_mode %q is blocked in local_only space", ErrLocalOnlyViolation, engine, billingMode)
+		if spacePolicy == SpaceModelPolicyLocalOnly && !s.isDesktopLocalAllowedInLocalOnly(engine, billingMode, strings.TrimSpace(actor.ComputeNodeSlug)) {
+			return SendUserMessageResult{}, fmt.Errorf("%w: desktop_local engine %q with billing_mode %q is blocked in local_only space", ErrLocalOnlyViolation, engine, billingMode)
 		}
 	}
 
@@ -363,7 +363,7 @@ func (s *Service) SendUserMessage(ctx context.Context, actor Actor, convID, cont
 
 	// Electron-local direct execution path: persist the agent_runs lease record and return
 	// immediately, bypassing server-side s.runner.Run and 384 MiB memory.Admission.
-	if executionLocality == LocalityElectronLocal {
+	if executionLocality == LocalityDesktopLocal {
 		if userMsg.Deduplicated {
 			return SendUserMessageResult{
 				Conversation: conv,
@@ -394,7 +394,7 @@ func (s *Service) SendUserMessage(ctx context.Context, actor Actor, convID, cont
 			SessionDir:        workDir,
 			ParentRunID:       actor.ParentRunID,
 			ContextManifest:   actor.ContextManifest,
-			ExecutionLocality: LocalityElectronLocal,
+			ExecutionLocality: LocalityDesktopLocal,
 			BillingMode:       billingMode,
 			RunnerMeta:        FormatJSON(metaMap),
 		})
@@ -515,7 +515,7 @@ func (s *Service) SendUserMessage(ctx context.Context, actor Actor, convID, cont
 }
 
 // CompleteExternalRun reconciles a checkpoint or terminal sync reported by an externally
-// executing runner (such as electron_local utilityProcess). It verifies runner_meta.lease_epoch
+// executing runner (such as desktop_local utilityProcess). It verifies runner_meta.lease_epoch
 // (returning ErrLeaseStale on mismatch so orphaned local processes terminate immediately) and,
 // during phase="final", idempotently appends the assistant message keyed by external_message_id,
 // updates agent_runs terminal state, and broadcasts message.created & run.completed SSE events.
@@ -687,7 +687,7 @@ func (s *Service) CompleteExternalRun(ctx context.Context, in CompleteExternalRu
 	}, nil
 }
 
-func (s *Service) isElectronLocalAllowedInLocalOnly(engine, billingMode, nodeSlug string) bool {
+func (s *Service) isDesktopLocalAllowedInLocalOnly(engine, billingMode, nodeSlug string) bool {
 	if billingMode == BillingModeLocalFree {
 		return true
 	}

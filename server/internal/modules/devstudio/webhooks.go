@@ -3,9 +3,7 @@ package devstudio
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -138,30 +136,23 @@ func generateWebhookSecret() (string, error) {
 
 // ComputeWebhookHMAC computes `v1=<hex>` HMAC-SHA256 over `<timestamp>.<body>`.
 func ComputeWebhookHMAC(secret, timestamp string, body []byte) string {
-	mac := hmac.New(sha256.New, []byte(secret))
-	_, _ = mac.Write([]byte(timestamp))
-	_, _ = mac.Write([]byte("."))
-	_, _ = mac.Write(body)
-	return "v1=" + hex.EncodeToString(mac.Sum(nil))
+	return crypto.SignWebhookHMAC(secret, timestamp, body, "v1=")
 }
 
 func (s *Service) encryptWebhookSecret(endpointID, secret string) (string, error) {
 	if strings.TrimSpace(secret) == "" {
 		return "", nil
 	}
-	if s.vault != nil {
-		return s.vault.EncryptSecret([]byte(secret), crypto.RowAAD("webhook_endpoints", endpointID, "signing_secret_enc"))
+	if s.vault == nil {
+		return "", ErrVaultRequired
 	}
-	return "plain:" + secret, nil
+	return s.vault.EncryptSecret([]byte(secret), crypto.RowAAD("webhook_endpoints", endpointID, "signing_secret_enc"))
 }
 
 func (s *Service) decryptWebhookSecret(endpointID, stored string) (string, error) {
 	stored = strings.TrimSpace(stored)
 	if stored == "" {
 		return "", nil
-	}
-	if strings.HasPrefix(stored, "plain:") {
-		return strings.TrimPrefix(stored, "plain:"), nil
 	}
 	if s.vault == nil {
 		return "", ErrVaultRequired
@@ -199,9 +190,6 @@ func truncatePreview(s string, maxBytes int) string {
 
 // CreateWebhookEndpoint creates an outbound event subscription webhook endpoint with a Vault-encrypted signing secret.
 func (s *Service) CreateWebhookEndpoint(ctx context.Context, in CreateWebhookEndpointInput) (*CreatedWebhookEndpoint, error) {
-	if s == nil || s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	orgID := strings.TrimSpace(in.OrgID)
 	if _, err := uuid.Parse(orgID); err != nil {
 		return nil, fmt.Errorf("%w: valid org_id is required", ErrInvalidInput)
@@ -260,9 +248,6 @@ func (s *Service) CreateWebhookEndpoint(ctx context.Context, in CreateWebhookEnd
 
 // ListWebhookEndpoints lists all configured outbound webhook endpoints for orgID.
 func (s *Service) ListWebhookEndpoints(ctx context.Context, orgID string) ([]WebhookEndpoint, error) {
-	if s == nil || s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	orgID = strings.TrimSpace(orgID)
 	if _, err := uuid.Parse(orgID); err != nil {
 		return nil, fmt.Errorf("%w: valid org_id is required", ErrInvalidInput)
@@ -293,9 +278,6 @@ func (s *Service) ListWebhookEndpoints(ctx context.Context, orgID string) ([]Web
 
 // UpdateWebhookEndpoint patches mutable fields on an outbound webhook endpoint.
 func (s *Service) UpdateWebhookEndpoint(ctx context.Context, orgID, endpointID string, in UpdateWebhookEndpointInput) (*WebhookEndpoint, error) {
-	if s == nil || s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	orgID = strings.TrimSpace(orgID)
 	endpointID = strings.TrimSpace(endpointID)
 	if _, err := uuid.Parse(orgID); err != nil {
@@ -354,9 +336,6 @@ func (s *Service) UpdateWebhookEndpoint(ctx context.Context, orgID, endpointID s
 
 // DeleteWebhookEndpoint removes an outbound webhook endpoint owned by orgID.
 func (s *Service) DeleteWebhookEndpoint(ctx context.Context, orgID, endpointID string) error {
-	if s == nil || s.pool == nil {
-		return ErrDatabaseRequired
-	}
 	tag, err := s.pool.Exec(ctx, `DELETE FROM webhook_endpoints WHERE id = $1::uuid AND org_id = $2::uuid`,
 		strings.TrimSpace(endpointID), strings.TrimSpace(orgID))
 	if err != nil {
@@ -370,9 +349,6 @@ func (s *Service) DeleteWebhookEndpoint(ctx context.Context, orgID, endpointID s
 
 // RotateWebhookEndpointSecret issues a new signing secret for endpointID and returns it once.
 func (s *Service) RotateWebhookEndpointSecret(ctx context.Context, orgID, endpointID string) (*CreatedWebhookEndpoint, error) {
-	if s == nil || s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	orgID = strings.TrimSpace(orgID)
 	endpointID = strings.TrimSpace(endpointID)
 	if _, err := uuid.Parse(orgID); err != nil {
@@ -430,9 +406,6 @@ func (s *Service) DeliverToEndpoint(
 	payload []byte,
 	replayedFromID string,
 ) (*WebhookDelivery, error) {
-	if s == nil || s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	orgID = strings.TrimSpace(orgID)
 	endpointID = strings.TrimSpace(endpointID)
 	if _, err := uuid.Parse(orgID); err != nil {
@@ -537,9 +510,6 @@ func (s *Service) DeliverToEndpoint(
 
 // RecordWebhookDelivery persists a webhook delivery snapshot in `webhook_deliveries`.
 func (s *Service) RecordWebhookDelivery(ctx context.Context, in RecordWebhookDeliveryInput) (*WebhookDelivery, error) {
-	if s == nil || s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	orgID := strings.TrimSpace(in.OrgID)
 	if _, err := uuid.Parse(orgID); err != nil {
 		return nil, fmt.Errorf("%w: valid org_id is required", ErrInvalidInput)
@@ -595,9 +565,6 @@ func (s *Service) RecordWebhookDelivery(ctx context.Context, in RecordWebhookDel
 
 // ListWebhookDeliveries returns recent webhook deliveries matching filter.
 func (s *Service) ListWebhookDeliveries(ctx context.Context, filter ListWebhookDeliveriesFilter) ([]WebhookDelivery, error) {
-	if s == nil || s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	orgID := strings.TrimSpace(filter.OrgID)
 	if _, err := uuid.Parse(orgID); err != nil {
 		return nil, fmt.Errorf("%w: valid org_id is required", ErrInvalidInput)
@@ -652,9 +619,6 @@ func (s *Service) ListWebhookDeliveries(ctx context.Context, filter ListWebhookD
 
 // ReplayWebhookDelivery re-sends a prior outbound webhook delivery with a fresh signature and timestamp.
 func (s *Service) ReplayWebhookDelivery(ctx context.Context, orgID, deliveryID string) (*WebhookDelivery, error) {
-	if s == nil || s.pool == nil {
-		return nil, ErrDatabaseRequired
-	}
 	orgID = strings.TrimSpace(orgID)
 	deliveryID = strings.TrimSpace(deliveryID)
 	if _, err := uuid.Parse(orgID); err != nil {

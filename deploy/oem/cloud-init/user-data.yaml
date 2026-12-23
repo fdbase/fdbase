@@ -66,7 +66,7 @@ write_files:
           <type>_fdbase._tcp</type>
           <port>8080</port>
           <txt-record>ecosystem=FDBase</txt-record>
-          <txt-record>version=1.0.0</txt-record>
+          <txt-record>version=0.3.0</txt-record>
           <txt-record>setup=/setup</txt-record>
         </service>
       </service-group>
@@ -200,12 +200,14 @@ runcmd:
     FDBASE_GATEWAY_URL=http://127.0.0.1:8080
     FDBASE_DATABASE_URL=postgres://fdbase:${PG_PASS}@127.0.0.1:5432/fdbase?sslmode=disable
     FDBASE_DATABASE_DIRECT_URL=postgres://fdbase:${PG_PASS}@127.0.0.1:5432/fdbase?sslmode=disable
-    DATABASE_URL=postgres://fdbase:${PG_PASS}@127.0.0.1:5432/fdbase?sslmode=disable
     FDBASE_AGENT_UID=10002
     FDBASE_AGENT_GID=10002
     # FDBASE_GATEWAY_ALLOW_PRIVATE_LAN=false
     # FDBASE_ACP_ALLOWED_BINS=
     # FDBASE_CATALOG_REFRESH_URL=
+    # FDBASE_REFINERY_URL=
+    # FDBASE_REFINERY_ENGINE=auto
+    # FDBASE_REFINERY_API_KEY=
     ENVEOF
       chown fdbased:fdbased /etc/fdbase/fdbase.env
       chmod 0600 /etc/fdbase/fdbase.env

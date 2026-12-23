@@ -278,7 +278,7 @@ describe("desktop local execution & external run sync API contract", () => {
           run: {
             id: "run-local-1",
             status: "running",
-            execution_locality: "electron_local",
+            execution_locality: "desktop_local",
             billing_mode: "byos_subscription",
             runner_meta: { lease_epoch: 1 },
           },
@@ -291,7 +291,7 @@ describe("desktop local execution & external run sync API contract", () => {
       content: "Refactor parser",
       mode: "execute",
       engine: "codex",
-      execution_locality: "electron_local",
+      execution_locality: "desktop_local",
       billing_mode: "byos_subscription",
       work_dir: "/Users/dev/FDBase",
       compute_node_slug: "desk-mbp-1a2b3c",
@@ -300,7 +300,7 @@ describe("desktop local execution & external run sync API contract", () => {
     assert.equal(calls.length, 1);
     assert.equal(calls[0].url, "/api/v1/conversations/conv-42/messages");
     assert.equal(calls[0].method, "POST");
-    assert.equal(calls[0].body?.execution_locality, "electron_local");
+    assert.equal(calls[0].body?.execution_locality, "desktop_local");
     assert.equal(calls[0].body?.billing_mode, "byos_subscription");
     assert.equal(calls[0].body?.engine, "codex");
     assert.equal(calls[0].body?.work_dir, "/Users/dev/FDBase");

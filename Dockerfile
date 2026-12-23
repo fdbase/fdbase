@@ -1,5 +1,22 @@
 # syntax=docker/dockerfile:1
 
+# ==============================================================================
+# FDBase Multi-Stage Dockerfile (Dual Runtime Targets: runtime-slim & runtime-full)
+# ==============================================================================
+# Build targets:
+#   - Default (runtime-full): Node 22 + @earendil-works/pi-coding-agent + git/ripgrep/jq
+#       docker build -t fdbase:full .
+#   - Slim (runtime-slim): Lightweight debian:bookworm-slim (~60MB, no Node/pi)
+#       docker build --target runtime-slim -t fdbase:slim .
+#
+# Security & Dual-UID Hardening (AGENTS.md §1):
+#   - Control plane runs as non-root `fdbased` (UID/GID 10001).
+#   - Agent subprocesses drop privileges to `fdbase-agent` (UID/GID 10002).
+#   - Directory hierarchy is initialized via `fdbased --init-dirs` (single source of truth).
+#   - Official 7-channel Tier C sidecar (`fdbase-channel-plugin`) is bundled at
+#     `/usr/local/bin/fdbase-channel-plugin`.
+# ==============================================================================
+
 # 1. Build React 19 Web OS assets
 FROM node:22-bookworm-slim AS web-builder
 WORKDIR /app/web
@@ -9,24 +26,99 @@ RUN pnpm install --frozen-lockfile || pnpm install
 COPY web/ ./
 RUN pnpm build
 
-# 2. Build Go static binaries: fdbased (control plane) + fdbase (~7MB pure-HTTP CLI)
+# 2. Build static Go binaries: fdbased, fdbase, fdbase-conformance, fdbase-channel-plugin
 FROM --platform=$BUILDPLATFORM golang:1.26-bookworm AS go-builder
 ARG TARGETOS
 ARG TARGETARCH
-WORKDIR /app/server
-COPY server/go.mod server/go.sum* ./
-RUN go mod download
-COPY server/ ./
-RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-$(go env GOARCH)} go build -ldflags="-s -w" -o /out/fdbased ./cmd/fdbased \
-    && CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-$(go env GOARCH)} go build -ldflags="-s -w" -o /out/fdbase ./cmd/fdbase
+ARG VERSION
+WORKDIR /app
+COPY VERSION /app/VERSION
+COPY server/go.mod server/go.sum* /app/server/
+RUN cd /app/server && go mod download
+COPY server/ /app/server/
+COPY plugins/ /app/plugins/
+RUN set -eu; \
+    VER="${VERSION:-$(tr -d '[:space:]' < /app/VERSION)}"; \
+    LDFLAGS="-s -w -X github.com/realchendahuang/fdbase/server/internal/config.Version=${VER}"; \
+    TARGET_OS="${TARGETOS:-linux}"; \
+    TARGET_ARCH="${TARGETARCH:-$(go env GOARCH)}"; \
+    mkdir -p /out; \
+    cd /app/server; \
+    CGO_ENABLED=0 GOOS="${TARGET_OS}" GOARCH="${TARGET_ARCH}" go build -ldflags="${LDFLAGS}" -o /out/fdbased ./cmd/fdbased; \
+    CGO_ENABLED=0 GOOS="${TARGET_OS}" GOARCH="${TARGET_ARCH}" go build -ldflags="${LDFLAGS}" -o /out/fdbase ./cmd/fdbase; \
+    CGO_ENABLED=0 GOOS="${TARGET_OS}" GOARCH="${TARGET_ARCH}" go build -ldflags="${LDFLAGS}" -o /out/fdbase-conformance ./cmd/fdbase-conformance; \
+    cd /app/plugins; \
+    CGO_ENABLED=0 GOOS="${TARGET_OS}" GOARCH="${TARGET_ARCH}" go build -ldflags="${LDFLAGS}" -o /out/fdbase-channel-plugin ./cmd/fdbase-channel-plugin
 
-# 3. Runtime image: Dual-UID isolation (fdbased + fdbase-agent), system git/ripgrep/jq, Node 22 / pi Harness
-FROM node:22-bookworm-slim AS runtime
+# 3a. Lightweight runtime image (debian:bookworm-slim, no Node 22 / pi harness)
+FROM debian:bookworm-slim AS runtime-slim
+ARG FDBASED_UID=10001
+ARG FDBASED_GID=10001
+ARG FDBASE_AGENT_UID=10002
+ARG FDBASE_AGENT_GID=10002
+
+LABEL org.opencontainers.image.title="FDBase (Slim)" \
+      org.opencontainers.image.source="https://github.com/realchendahuang/fdbase" \
+      org.opencontainers.image.licenses="Apache-2.0"
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl \
+        tini \
+        gosu \
+    && rm -rf /var/lib/apt/lists/*
+
+# Create dedicated dual-UID system accounts:
+# - fdbased (10001): control plane owner; sole reader of /data/.master.key (0600) & FDBASE_DATABASE_URL
+# - fdbase-agent (10002): unprivileged agent subprocess user; cannot read control plane secrets
+RUN groupadd --gid ${FDBASED_GID} fdbased \
+    && useradd --uid ${FDBASED_UID} --gid ${FDBASED_GID} --home-dir /data --shell /usr/sbin/nologin --no-create-home fdbased \
+    && groupadd --gid ${FDBASE_AGENT_GID} fdbase-agent \
+    && useradd --uid ${FDBASE_AGENT_UID} --gid ${FDBASE_AGENT_GID} --home-dir /data/runtime --shell /bin/bash --no-create-home fdbase-agent
+
+WORKDIR /app
+COPY --from=go-builder /out/fdbased /usr/local/bin/fdbased
+COPY --from=go-builder /out/fdbase /usr/local/bin/fdbase
+COPY --from=go-builder /out/fdbase-channel-plugin /usr/local/bin/fdbase-channel-plugin
+COPY --from=web-builder /app/web/dist /app/web/dist
+RUN chmod 0755 /usr/local/bin/fdbased /usr/local/bin/fdbase /usr/local/bin/fdbase-channel-plugin
+
+# Initialize StandardDataDirs via fdbased --init-dirs and apply least-privilege Dual-UID ownership
+RUN /usr/local/bin/fdbased --init-dirs --data-dir /data \
+    && chown -R fdbased:fdbased /data \
+    && chown fdbased:fdbase-agent /data/spaces /data/sessions /data/runtime /data/runtime/sessions /data/runtime/tokens /data/shared-cache /data/skills \
+    && chmod 0750 /data/backups /data/cache /data/git /data/runtime/tokens \
+    && chmod 0775 /data/spaces /data/sessions /data/runtime/sessions
+
+ENV FDBASE_PORT=8080 \
+    FDBASE_DATA_DIR=/data \
+    FDBASE_WEB_DIST_DIR=/app/web/dist \
+    FDBASE_GATEWAY_URL=http://127.0.0.1:8080 \
+    FDBASE_GATEWAY_ALLOW_PRIVATE_LAN=false \
+    FDBASE_AGENT_UID=${FDBASE_AGENT_UID} \
+    FDBASE_AGENT_GID=${FDBASE_AGENT_GID}
+
+VOLUME ["/data"]
+EXPOSE 8080
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD /usr/local/bin/fdbase health || exit 1
+
+USER fdbased
+ENTRYPOINT ["/usr/bin/tini", "--"]
+CMD ["/usr/local/bin/fdbased"]
+
+# 3b. Default full runtime image: Dual-UID isolation + git/ripgrep/jq + Node 22 / pi Harness
+FROM node:22-bookworm-slim AS runtime-full
 ARG PI_VERSION=1.10.0
 ARG FDBASED_UID=10001
 ARG FDBASED_GID=10001
 ARG FDBASE_AGENT_UID=10002
 ARG FDBASE_AGENT_GID=10002
+
+LABEL org.opencontainers.image.title="FDBase" \
+      org.opencontainers.image.source="https://github.com/realchendahuang/fdbase" \
+      org.opencontainers.image.licenses="Apache-2.0"
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates \
@@ -41,7 +133,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && npm cache clean --force
 
 # Create dedicated dual-UID system accounts:
-# - fdbased (10001): control plane owner; sole reader of /data/.master.key (0600) & DATABASE_URL
+# - fdbased (10001): control plane owner; sole reader of /data/.master.key (0600) & FDBASE_DATABASE_URL
 # - fdbase-agent (10002): unprivileged agent subprocess user; cannot read control plane secrets
 RUN groupadd --gid ${FDBASED_GID} fdbased \
     && useradd --uid ${FDBASED_UID} --gid ${FDBASED_GID} --home-dir /data --shell /usr/sbin/nologin --no-create-home fdbased \
@@ -51,32 +143,16 @@ RUN groupadd --gid ${FDBASED_GID} fdbased \
 WORKDIR /app
 COPY --from=go-builder /out/fdbased /usr/local/bin/fdbased
 COPY --from=go-builder /out/fdbase /usr/local/bin/fdbase
+COPY --from=go-builder /out/fdbase-channel-plugin /usr/local/bin/fdbase-channel-plugin
 COPY --from=web-builder /app/web/dist /app/web/dist
-RUN chmod 0755 /usr/local/bin/fdbased /usr/local/bin/fdbase
+RUN chmod 0755 /usr/local/bin/fdbased /usr/local/bin/fdbase /usr/local/bin/fdbase-channel-plugin
 
-# Prepare ARCHITECTURE.md §7 /data directory hierarchy with least-privilege permissions
-RUN mkdir -p \
-        /data/brand \
-        /data/spaces \
-        /data/git \
-        /data/cache/assets \
-        /data/refinery/.cache \
-        /data/meetings \
-        /data/sessions \
-        /data/agents \
-        /data/runtime/sessions \
-        /data/runtime/git \
-        /data/runtime/pids \
-        /data/runtime/tokens \
-        /data/shared-cache \
-        /data/skills \
-        /data/apps \
-        /data/backups \
+# Initialize StandardDataDirs via fdbased --init-dirs and apply least-privilege Dual-UID ownership
+RUN /usr/local/bin/fdbased --init-dirs --data-dir /data \
     && chown -R fdbased:fdbased /data \
     && chown fdbased:fdbase-agent /data/spaces /data/sessions /data/runtime /data/runtime/sessions /data/runtime/tokens /data/shared-cache /data/skills \
     && chmod 0750 /data/backups /data/cache /data/git /data/runtime/tokens \
-    && chmod 0775 /data/spaces /data/sessions /data/runtime/sessions \
-    && chmod 0755 /data /data/brand /data/refinery /data/meetings /data/runtime /data/shared-cache /data/skills /data/apps
+    && chmod 0775 /data/spaces /data/sessions /data/runtime/sessions
 
 ENV FDBASE_PORT=8080 \
     FDBASE_DATA_DIR=/data \

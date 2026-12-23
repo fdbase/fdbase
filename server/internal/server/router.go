@@ -17,7 +17,6 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/core/tables"
 	"github.com/realchendahuang/fdbase/server/internal/ext/bridge"
 	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
-	"github.com/realchendahuang/fdbase/server/internal/harness"
 	"github.com/realchendahuang/fdbase/server/internal/modules/agentrooms"
 	"github.com/realchendahuang/fdbase/server/internal/modules/cloudassets"
 	"github.com/realchendahuang/fdbase/server/internal/modules/collab"
@@ -29,9 +28,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/internal/platform/ha"
 	platformjobs "github.com/realchendahuang/fdbase/server/internal/platform/jobs"
-	platformnetmesh "github.com/realchendahuang/fdbase/server/internal/platform/netmesh"
 	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
-	"github.com/realchendahuang/fdbase/server/internal/spaces"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
@@ -43,6 +40,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"sync"
 	"path/filepath"
 	"strings"
@@ -50,9 +48,39 @@ import (
 )
 
 const (
-	Version      = "0.2.0-dev"
 	defaultOrgID = "00000000-0000-0000-0000-000000000001"
 )
+
+// HarnessProbeStatus describes local pi runtime availability for /api/v1/system/info.
+type HarnessProbeStatus struct {
+	Engine     string `json:"engine"`
+	BinaryPath string `json:"binary_path,omitempty"`
+	Available  bool   `json:"available"`
+	Version    string `json:"version,omitempty"`
+	Error      string `json:"error,omitempty"`
+}
+
+// ProbePiRuntime checks whether the configured pi CLI binary is available on PATH.
+func ProbePiRuntime(ctx context.Context, piBin string) HarnessProbeStatus {
+	bin := strings.TrimSpace(piBin)
+	if bin == "" {
+		bin = "pi"
+	}
+	st := HarnessProbeStatus{Engine: "pi"}
+	path, err := exec.LookPath(bin)
+	if err != nil {
+		st.Error = err.Error()
+		return st
+	}
+	st.BinaryPath = path
+	st.Available = true
+	pCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if out, vErr := exec.CommandContext(pCtx, path, "--version").Output(); vErr == nil {
+		st.Version = strings.TrimSpace(string(out))
+	}
+	return st
+}
 
 type requestMetaKey struct{}
 
@@ -71,9 +99,7 @@ type Dependencies struct {
 	Config              config.Config
 	DBPool              *pgxpool.Pool
 	Store               storage.Store
-	VFS                 *spaces.VFS
-	Harness             *harness.Manager
-	HarnessInfo         func(ctx context.Context) harness.ProbeStatus
+	HarnessInfo         func(ctx context.Context) HarnessProbeStatus
 	Ops                 drivers.OpsProbe
 	Auth                *auth.Service
 	AuthEvents          *auth.EventHub
@@ -107,7 +133,6 @@ type Dependencies struct {
 	SupportBundle       *coreops.SupportBundleService
 	GDPR                *coreops.GDPRService
 	Backups             *coreops.BackupManager
-	NetMesh             *platformnetmesh.MeshController
 	HA                  *ha.ControlBus
 	Jobs                *platformjobs.WorkerPool
 	EventBus            drivers.EventBus
@@ -120,22 +145,22 @@ type HealthOutput struct {
 	Body struct {
 		Status    string `json:"status" example:"ok"`
 		Service   string `json:"service" example:"fdbase"`
-		Version   string `json:"version" example:"0.2.0-dev"`
+		Version   string `json:"version" example:"0.3.0-dev"`
 		Timestamp string `json:"timestamp"`
 	}
 }
 
 type SystemInfoOutput struct {
 	Body struct {
-		Name           string              `json:"name"`
-		Version        string              `json:"version"`
-		ControlBase    string              `json:"control_base"`
-		StorageBackend string              `json:"storage_backend"`
-		DataDir        string              `json:"data_dir"`
-		DatabaseSet    bool                `json:"database_configured"`
-		AuthEnabled    bool                `json:"auth_enabled"`
-		Harness        harness.ProbeStatus `json:"harness"`
-		Modules        []string            `json:"modules"`
+		Name           string             `json:"name"`
+		Version        string             `json:"version"`
+		ControlBase    string             `json:"control_base"`
+		StorageBackend string             `json:"storage_backend"`
+		DataDir        string             `json:"data_dir"`
+		DatabaseSet    bool               `json:"database_configured"`
+		AuthEnabled    bool               `json:"auth_enabled"`
+		Harness        HarnessProbeStatus `json:"harness"`
+		Modules        []string           `json:"modules"`
 	}
 }
 
@@ -214,8 +239,8 @@ func NewRouter(deps Dependencies) (chi.Router, huma.API) {
 
 	probe := deps.HarnessInfo
 	if probe == nil {
-		probe = func(ctx context.Context) harness.ProbeStatus {
-			return harness.Probe(ctx, deps.Config.PiBin)
+		probe = func(ctx context.Context) HarnessProbeStatus {
+			return ProbePiRuntime(ctx, deps.Config.PiBin)
 		}
 	}
 
@@ -226,13 +251,6 @@ func NewRouter(deps Dependencies) (chi.Router, huma.API) {
 			return drivers.CheckResult{Name: "process", Status: drivers.StatusOK, CheckedAt: time.Now().UTC()}
 		})
 		ops = defaultOps
-	}
-
-	proposals := newStagedProposalCache()
-	uploadIndexes := newUploadIndexTracker()
-	if deps.NetMesh == nil {
-		// Strictly lazy zero-overhead controller (0 goroutines, 0 dials while disabled).
-		deps.NetMesh = platformnetmesh.NewMeshController()
 	}
 
 	// L1 observability probes & Prometheus /metrics (no 60s timeout or cookie auth gate)
@@ -313,8 +331,8 @@ func NewRouter(deps Dependencies) (chi.Router, huma.API) {
 			apiRouter.Use(apiAuthGate(deps.Auth, deps.Config.PublicURL))
 		}
 
-		humaCfg := huma.DefaultConfig("FDBase Control Plane API", Version)
-		humaCfg.Info.Description = "The Open-Source AI Box for FDB, FDO & FDE (Part of FDBase, built by StellQore)."
+		humaCfg := huma.DefaultConfig("FDBase Control Plane API", config.Version)
+		humaCfg.Info.Description = "The Open-Source AI Box for FDB, FDO & FDE."
 		api = humachi.New(apiRouter, humaCfg)
 
 		registerSystemRoutes(api, deps, probe)
@@ -322,8 +340,8 @@ func NewRouter(deps Dependencies) (chi.Router, huma.API) {
 		registerGatewayRoutes(api, deps)
 		registerFabricRoutes(api, deps)
 		registerConversationRoutes(api, deps)
-		registerKBRoutes(api, deps, uploadIndexes)
-		registerTableRoutes(api, deps, proposals)
+		registerKBRoutes(api, deps)
+		registerTableRoutes(api, deps)
 		registerApprovalAndSampleRoutes(api, deps)
 		registerWorkflowRoutes(api, deps)
 		registerProjectRoutes(api, deps)
@@ -338,7 +356,6 @@ func NewRouter(deps Dependencies) (chi.Router, huma.API) {
 		registerChannelRoutes(api, deps)
 		registerOpsAndGDPRRoutes(api, deps)
 		registerSpaceRoutes(api, deps)
-		registerSessionRoutes(api, deps)
 		registerSearchAndResolveRoutes(api, deps)
 	})
 
@@ -353,13 +370,12 @@ func NewRouter(deps Dependencies) (chi.Router, huma.API) {
 	mountStreamingRoute(http.MethodGet, "/api/v1/auth/events", handleAuthEvents(deps))
 	mountStreamingRoute(http.MethodGet, "/api/v1/conversations/{id}/events", handleConversationEvents(deps))
 	mountStreamingRoute(http.MethodGet, "/api/v1/conversations/{id}/stream", handleConversationEvents(deps))
-	mountStreamingRoute(http.MethodGet, "/api/v1/sessions/{id}/events", handleSessionEvents(deps))
-	mountStreamingRoute(http.MethodPut, "/api/v1/spaces/{slug}/uploads/{upload_id}/parts/{part}", handleUploadPart(deps, uploadIndexes))
+	mountStreamingRoute(http.MethodPut, "/api/v1/spaces/{slug}/uploads/{upload_id}/parts/{part}", handleUploadPart(deps))
 	mountStreamingRoute(http.MethodGet, "/api/v1/spaces/{slug}/download", handleSpaceDownload(deps))
 	mountStreamingRoute(http.MethodGet, "/api/v1/tables/{id}/export.xlsx", handleTableExportXLSX(deps))
 	mountStreamingRoute(http.MethodGet, "/api/v1/tables/{id}/export/csv", handleTableExportCSV(deps))
 	mountStreamingRoute(http.MethodPost, "/api/v1/tables/{id}/import/preview", handleTableImportPreview(deps))
-	mountStreamingRoute(http.MethodPost, "/api/v1/tables/{id}/import/commit", handleTableImportCommit(deps, proposals))
+	mountStreamingRoute(http.MethodPost, "/api/v1/tables/{id}/import/commit", handleTableImportCommit(deps))
 	mountStreamingRoute(http.MethodGet, "/api/v1/ops/support-bundle", handleSupportBundleDownload(deps))
 	mountStreamingRoute(http.MethodPost, "/api/v1/spaces/{slug}/sqpkg/export", handleSQPKGExport(deps))
 	mountStreamingRoute(http.MethodPost, "/api/v1/spaces/{slug}/sqpkg/import", handleSQPKGImport(deps))
@@ -372,7 +388,7 @@ func NewRouter(deps Dependencies) (chi.Router, huma.API) {
 
 	// Unified Intelligence Fabric: standard MCP Streamable HTTP server (POST/GET/DELETE /api/v1/mcp).
 	// Authenticated via Bearer fdb_... PAT or session cookie, bypasses 60s timeout for SSE keepalive.
-	mountStreamingRoute(http.MethodPost, "/api/v1/mcp", handleMCPPost(deps, proposals))
+	mountStreamingRoute(http.MethodPost, "/api/v1/mcp", handleMCPPost(deps))
 	mountStreamingRoute(http.MethodGet, "/api/v1/mcp", handleMCPGet())
 	mountStreamingRoute(http.MethodDelete, "/api/v1/mcp", handleMCPDelete())
 
@@ -536,6 +552,7 @@ func isPublicAPIRequest(r *http.Request) bool {
 		return method == http.MethodPost
 	case "/api/v1/auth/login", "/api/v1/auth/logout",
 		"/api/v1/auth/desktop/exchange",
+		"/api/v1/auth/web-ticket/exchange",
 		"/api/v1/auth/pair-codes/preview",
 		"/api/v1/auth/pair-codes/redeem":
 		return method == http.MethodPost
@@ -896,7 +913,7 @@ func requireMemberOrWriteAccess(ctx context.Context, deps Dependencies) (auth.Pr
 	}
 }
 
-func registerSystemRoutes(api huma.API, deps Dependencies, probe func(context.Context) harness.ProbeStatus) {
+func registerSystemRoutes(api huma.API, deps Dependencies, probe func(context.Context) HarnessProbeStatus) {
 	huma.Register(api, huma.Operation{
 		OperationID: "get-health",
 		Method:      http.MethodGet,
@@ -907,7 +924,7 @@ func registerSystemRoutes(api huma.API, deps Dependencies, probe func(context.Co
 		out := &HealthOutput{}
 		out.Body.Status = "ok"
 		out.Body.Service = "fdbase"
-		out.Body.Version = Version
+		out.Body.Version = config.Version
 		out.Body.Timestamp = time.Now().UTC().Format(time.RFC3339)
 		return out, nil
 	})
@@ -920,7 +937,7 @@ func registerSystemRoutes(api huma.API, deps Dependencies, probe func(context.Co
 		Tags:        []string{"System"},
 	}, func(ctx context.Context, _ *struct{}) (*CapabilitiesOutput, error) {
 		out := &CapabilitiesOutput{}
-		out.Body.ServerVersion = Version
+		out.Body.ServerVersion = config.Version
 		out.Body.APIVersion = "v1"
 		out.Body.MinDesktopVersion = "0.2.0"
 		out.Body.WSProtocolVersion = 1
@@ -944,7 +961,9 @@ func registerSystemRoutes(api huma.API, deps Dependencies, probe func(context.Co
 			"desktop_oidc_exchange",
 			"pair_codes",
 			"auth_events",
-			"electron_local_sync",
+			"desktop_local_sync",
+			"desktop_bearer_token",
+			"web_session_ticket",
 		}
 		return out, nil
 	})
@@ -961,10 +980,12 @@ func registerSystemRoutes(api huma.API, deps Dependencies, probe func(context.Co
 		}
 		out := &SystemInfoOutput{}
 		out.Body.Name = "FDBase"
-		out.Body.Version = Version
+		out.Body.Version = config.Version
 		out.Body.ControlBase = "go-chi-huma"
 		if deps.Store != nil {
 			out.Body.StorageBackend = deps.Store.BackendName()
+		} else {
+			out.Body.StorageBackend = "postgresql"
 		}
 		out.Body.DataDir = deps.Config.DataDir
 		out.Body.DatabaseSet = deps.Config.DatabaseURL != ""
@@ -1190,9 +1211,9 @@ func mapErrStatus(err error) int {
 	case errors.Is(err, agentrooms.ErrImportTooLarge):
 		return http.StatusRequestEntityTooLarge
 	case errors.Is(err, storage.ErrInvalid),
-		errors.Is(err, spaces.ErrPathEscape),
-		errors.Is(err, spaces.ErrIsDir),
-		errors.Is(err, spaces.ErrTooLarge),
+		errors.Is(err, kb.ErrPathEscape),
+		errors.Is(err, kb.ErrIsDir),
+		errors.Is(err, kb.ErrTooLarge),
 		errors.Is(err, auth.ErrInvalidInput),
 		errors.Is(err, auth.ErrPasswordNotConfigured),
 		errors.Is(err, auth.ErrOIDCInvalidState),
@@ -1239,8 +1260,7 @@ func mapErrStatus(err error) int {
 		errors.Is(err, channels.ErrRiskAckRequired),
 		errors.Is(err, coreops.ErrInvalidInput),
 		errors.Is(err, platformjobs.ErrInvalidInput),
-		errors.Is(err, platformjobs.ErrInvalidChannel),
-		errors.Is(err, platformnetmesh.ErrInvalidConfig):
+		errors.Is(err, platformjobs.ErrInvalidChannel):
 		return http.StatusBadRequest
 	case errors.Is(err, gitkb.ErrInvalidWebhookSignature):
 		return http.StatusUnauthorized
@@ -1265,8 +1285,7 @@ func mapErrStatus(err error) int {
 		errors.Is(err, coreops.ErrDatabaseRequired),
 		errors.Is(err, platformjobs.ErrNilPool),
 		errors.Is(err, platformjobs.ErrNilTx),
-		errors.Is(err, platformjobs.ErrPoolClosed),
-		errors.Is(err, platformnetmesh.ErrTailscaleUnavailable):
+		errors.Is(err, platformjobs.ErrPoolClosed):
 		return http.StatusServiceUnavailable
 	default:
 		return http.StatusInternalServerError

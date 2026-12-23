@@ -11,14 +11,11 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
 	"github.com/realchendahuang/fdbase/server/internal/core/conversations"
 	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
-	"github.com/realchendahuang/fdbase/server/internal/harness"
 	"github.com/realchendahuang/fdbase/server/internal/modules/agentrooms"
 	"github.com/realchendahuang/fdbase/server/internal/modules/devstudio"
 	"github.com/realchendahuang/fdbase/server/internal/platform/ha"
-	"github.com/realchendahuang/fdbase/server/internal/storage"
 	"log/slog"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -114,7 +111,7 @@ type SendConversationMessageInput struct {
 		Engine            string   `json:"engine,omitempty"`
 		ComputeNodeID     string   `json:"compute_node_id,omitempty"`
 		ComputeNodeSlug   string   `json:"compute_node_slug,omitempty"`
-		ExecutionLocality string   `json:"execution_locality,omitempty" enum:",server_process,server_container,electron_local,remote_node"`
+		ExecutionLocality string   `json:"execution_locality,omitempty" enum:",server_process,server_container,desktop_local,remote_node"`
 		BillingMode       string   `json:"billing_mode,omitempty" enum:",byok_api,byos_subscription,local_free"`
 		WorkDir           string   `json:"work_dir,omitempty"`
 		AgentProfileID    string   `json:"agent_profile_id,omitempty"`
@@ -156,41 +153,6 @@ type SyncConversationRunOutput struct {
 
 type KillSwitchOutput struct {
 	Body conversations.KillSwitchResult
-}
-
-type ListSessionsInput struct {
-	SpaceSlug string `query:"space_slug"`
-}
-
-type ListSessionsOutput struct {
-	Body struct {
-		Items []storage.SessionRecord `json:"items"`
-	}
-}
-
-type CreateSessionInput struct {
-	Body struct {
-		SpaceSlug    string `json:"space_slug" default:"org-all"`
-		Title        string `json:"title,omitempty"`
-		Mode         string `json:"mode" default:"execute" enum:"execute,plan,deep_plan"`
-		ModelPattern string `json:"model_pattern,omitempty"`
-	}
-}
-
-type SessionIDInput struct {
-	ID string `path:"id"`
-}
-
-type SessionOutput struct {
-	Body storage.SessionRecord
-}
-
-type SendMessageInput struct {
-	ID   string `path:"id"`
-	Body struct {
-		Message           string `json:"message" minLength:"1"`
-		StreamingBehavior string `json:"streaming_behavior,omitempty" enum:",steer,followUp"`
-	}
 }
 
 func checkConversationProjectAccess(ctx context.Context, deps Dependencies, projectID, spaceID string) error {
@@ -665,7 +627,7 @@ func registerConversationRoutes(api huma.API, deps Dependencies) {
 		OperationID: "sync-conversation-run",
 		Method:      http.MethodPost,
 		Path:        "/api/v1/conversations/{id}/runs/{run_id}/sync",
-		Summary:     "Sync checkpoint or terminal state for an externally executed run (electron_local)",
+		Summary:     "Sync checkpoint or terminal state for an externally executed run (desktop_local)",
 		Tags:        []string{"Conversations"},
 	}, func(ctx context.Context, in *SyncConversationRunInput) (*SyncConversationRunOutput, error) {
 		if deps.Conversations == nil {
@@ -689,8 +651,8 @@ func registerConversationRoutes(api huma.API, deps Dependencies) {
 		if existingRun.ConversationID != conv.ID {
 			return nil, huma.Error404NotFound("run not found")
 		}
-		if existingRun.ExecutionLocality != conversations.LocalityElectronLocal {
-			return nil, huma.Error403Forbidden("external run sync is only permitted for electron_local runs")
+		if existingRun.ExecutionLocality != conversations.LocalityDesktopLocal {
+			return nil, huma.Error403Forbidden("external run sync is only permitted for desktop_local runs")
 		}
 		if deps.Auth != nil {
 			p, ok := auth.PrincipalFromContext(ctx)
@@ -996,256 +958,6 @@ func handleConversationEvents(deps Dependencies) http.HandlerFunc {
 			}
 		}
 		deps.Conversations.ServeSSE(w, r, convID, userID)
-	}
-}
-
-func registerSessionRoutes(api huma.API, deps Dependencies) {
-	checkSessionSpace := func(ctx context.Context, rec storage.SessionRecord, requiredPerm string) error {
-		if deps.Auth == nil {
-			return nil
-		}
-		spaceID, err := resolveSpaceID(ctx, deps, rec.SpaceID, rec.SpaceSlug)
-		if err != nil {
-			return mapErr(err)
-		}
-		if spaceID == "" {
-			return huma.Error403Forbidden("session space cannot be resolved")
-		}
-		return checkSpacePermission(ctx, deps, spaceID, requiredPerm)
-	}
-
-	huma.Register(api, huma.Operation{
-		OperationID: "list-sessions",
-		Method:      http.MethodGet,
-		Path:        "/api/v1/sessions",
-		Summary:     "List pi agent sessions",
-		Tags:        []string{"Sessions"},
-	}, func(ctx context.Context, in *ListSessionsInput) (*ListSessionsOutput, error) {
-		if slug := strings.TrimSpace(in.SpaceSlug); slug != "" && deps.Auth != nil {
-			sp, err := deps.Store.GetSpaceBySlug(ctx, slug)
-			if err != nil {
-				return nil, mapErr(err)
-			}
-			if err := checkSpacePermission(ctx, deps, sp.ID, auth.PermRead); err != nil {
-				return nil, err
-			}
-		}
-		items, err := deps.Store.ListSessions(ctx, in.SpaceSlug)
-		if err != nil {
-			return nil, mapErr(err)
-		}
-		if deps.Auth != nil && len(items) > 0 {
-			allowedSpaces, err := listAccessibleSpaces(ctx, deps, auth.PermRead)
-			if err != nil {
-				return nil, err
-			}
-			allowedIDs := make(map[string]struct{}, len(allowedSpaces))
-			allowedSlugs := make(map[string]struct{}, len(allowedSpaces))
-			for _, sp := range allowedSpaces {
-				allowedIDs[sp.ID] = struct{}{}
-				allowedSlugs[sp.Slug] = struct{}{}
-			}
-			filtered := make([]storage.SessionRecord, 0, len(items))
-			for _, item := range items {
-				if _, ok := allowedIDs[item.SpaceID]; ok {
-					filtered = append(filtered, item)
-					continue
-				}
-				if _, ok := allowedSlugs[item.SpaceSlug]; ok {
-					filtered = append(filtered, item)
-				}
-			}
-			items = filtered
-		}
-		if items == nil {
-			items = []storage.SessionRecord{}
-		}
-		out := &ListSessionsOutput{}
-		out.Body.Items = items
-		return out, nil
-	})
-
-	huma.Register(api, huma.Operation{
-		OperationID:   "create-session",
-		Method:        http.MethodPost,
-		Path:          "/api/v1/sessions",
-		Summary:       "Create a new pi agent session bound to a space",
-		Tags:          []string{"Sessions"},
-		DefaultStatus: http.StatusCreated,
-	}, func(ctx context.Context, in *CreateSessionInput) (*SessionOutput, error) {
-		sp, err := deps.Store.GetSpaceBySlug(ctx, in.Body.SpaceSlug)
-		if err != nil {
-			return nil, mapErr(err)
-		}
-		if err := checkSpacePermission(ctx, deps, sp.ID, auth.PermWrite); err != nil {
-			return nil, err
-		}
-		if deps.VFS != nil {
-			if _, err := deps.VFS.EnsureSpaceRoot(sp.Slug, sp.Name, sp.Description); err != nil {
-				return nil, mapErr(err)
-			}
-		}
-		rec, err := deps.Harness.CreateSession(ctx, sp, in.Body.Title, in.Body.Mode, in.Body.ModelPattern)
-		if err != nil {
-			return nil, mapErr(err)
-		}
-		return &SessionOutput{Body: rec}, nil
-	})
-
-	huma.Register(api, huma.Operation{
-		OperationID: "get-session",
-		Method:      http.MethodGet,
-		Path:        "/api/v1/sessions/{id}",
-		Summary:     "Get session state and message snapshot",
-		Tags:        []string{"Sessions"},
-	}, func(ctx context.Context, in *SessionIDInput) (*SessionOutput, error) {
-		rec, err := deps.Harness.GetSession(ctx, in.ID)
-		if err != nil {
-			return nil, mapErr(err)
-		}
-		if err := checkSessionSpace(ctx, rec, auth.PermRead); err != nil {
-			return nil, err
-		}
-		return &SessionOutput{Body: rec}, nil
-	})
-
-	huma.Register(api, huma.Operation{
-		OperationID:   "send-session-message",
-		Method:        http.MethodPost,
-		Path:          "/api/v1/sessions/{id}/messages",
-		Summary:       "Send a prompt to the session pi RPC worker",
-		Tags:          []string{"Sessions"},
-		DefaultStatus: http.StatusAccepted,
-	}, func(ctx context.Context, in *SendMessageInput) (*SessionOutput, error) {
-		existing, err := deps.Harness.GetSession(ctx, in.ID)
-		if err != nil {
-			return nil, mapErr(err)
-		}
-		if err := checkSessionSpace(ctx, existing, auth.PermWrite); err != nil {
-			return nil, err
-		}
-		rec, err := deps.Harness.SendPrompt(ctx, in.ID, in.Body.Message, in.Body.StreamingBehavior)
-		if err != nil {
-			return nil, mapErr(err)
-		}
-		return &SessionOutput{Body: rec}, nil
-	})
-
-	huma.Register(api, huma.Operation{
-		OperationID: "abort-session",
-		Method:      http.MethodPost,
-		Path:        "/api/v1/sessions/{id}/abort",
-		Summary:     "Abort active agent execution",
-		Tags:        []string{"Sessions"},
-	}, func(ctx context.Context, in *SessionIDInput) (*AbortOutput, error) {
-		existing, err := deps.Harness.GetSession(ctx, in.ID)
-		if err != nil {
-			return nil, mapErr(err)
-		}
-		if err := checkSessionSpace(ctx, existing, auth.PermWrite); err != nil {
-			return nil, err
-		}
-		if err := deps.Harness.Abort(ctx, in.ID); err != nil {
-			return nil, mapErr(err)
-		}
-		out := &AbortOutput{}
-		out.Body.Aborted = true
-		return out, nil
-	})
-}
-
-func handleSessionEvents(deps Dependencies) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if deps.Harness == nil {
-			http.Error(w, "harness unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		sessionID := chi.URLParam(r, "id")
-		if deps.Auth != nil {
-			rec, err := deps.Harness.GetSession(r.Context(), sessionID)
-			if err != nil {
-				writeRawErr(w, err)
-				return
-			}
-			spaceID, err := resolveSpaceID(r.Context(), deps, rec.SpaceID, rec.SpaceSlug)
-			if err != nil {
-				writeRawErr(w, err)
-				return
-			}
-			if spaceID == "" {
-				http.Error(w, "insufficient space permission", http.StatusForbidden)
-				return
-			}
-			if err := checkSpacePermission(r.Context(), deps, spaceID, auth.PermRead); err != nil {
-				writeHumaOrPlainErr(w, err)
-				return
-			}
-		}
-		var afterSeq int64
-		if rawLast := r.Header.Get("Last-Event-ID"); rawLast != "" {
-			afterSeq, _ = strconv.ParseInt(rawLast, 10, 64)
-		} else if q := r.URL.Query().Get("after_seq"); q != "" {
-			afterSeq, _ = strconv.ParseInt(q, 10, 64)
-		}
-
-		missed, ch, cancel, err := deps.Harness.Subscribe(r.Context(), sessionID, afterSeq)
-		if err != nil {
-			if errors.Is(err, storage.ErrNotFound) {
-				http.Error(w, "session not found", http.StatusNotFound)
-				return
-			}
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		defer cancel()
-
-		flusher, ok := w.(http.Flusher)
-		if !ok {
-			http.Error(w, "streaming unsupported", http.StatusInternalServerError)
-			return
-		}
-
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.Header().Set("Cache-Control", "no-cache")
-		w.Header().Set("Connection", "keep-alive")
-		w.Header().Set("X-Accel-Buffering", "no")
-
-		writeEvent := func(ev harness.StreamEvent) error {
-			payload, _ := json.Marshal(ev)
-			if _, err := fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", ev.Seq, ev.Type, payload); err != nil {
-				return err
-			}
-			flusher.Flush()
-			return nil
-		}
-
-		for _, ev := range missed {
-			if err := writeEvent(ev); err != nil {
-				return
-			}
-		}
-
-		heartbeat := time.NewTicker(15 * time.Second)
-		defer heartbeat.Stop()
-
-		for {
-			select {
-			case <-r.Context().Done():
-				return
-			case <-heartbeat.C:
-				if _, err := fmt.Fprint(w, ": ping\n\n"); err != nil {
-					return
-				}
-				flusher.Flush()
-			case ev, open := <-ch:
-				if !open {
-					return
-				}
-				if err := writeEvent(ev); err != nil {
-					return
-				}
-			}
-		}
 	}
 }
 
@@ -1566,9 +1278,6 @@ func registerAgentRoomRoutes(api huma.API, deps Dependencies) {
 			}
 		}
 		pool := pgPoolFromDeps(deps)
-		if pool == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "database pool unavailable")
-		}
 		seqs := make([]int64, 0, len(in.Body.Seqs)+1)
 		if in.Body.Seq > 0 {
 			seqs = append(seqs, in.Body.Seq)

@@ -8,8 +8,9 @@ import (
 )
 
 func TestListFilesExcludesInternalDirs(t *testing.T) {
+	pool, _, _ := openTestPG(t)
 	dir := t.TempDir()
-	svc, err := NewVFSService(VFSConfig{DataDir: dir})
+	svc, err := NewVFSService(VFSConfig{DataDir: dir, Pool: pool})
 	if err != nil {
 		t.Fatalf("NewVFSService: %v", err)
 	}

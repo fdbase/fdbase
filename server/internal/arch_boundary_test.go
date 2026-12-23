@@ -110,11 +110,6 @@ func checkImportViolation(srcPkg, importPath string) string {
 				}
 			}
 		}
-		// Keep lazy netmesh free of heavyweight tailscale.com Go SDK imports.
-		if (srcPkg == "internal/platform/netmesh" || strings.HasPrefix(srcPkg, "internal/platform/netmesh/")) &&
-			(importPath == "tailscale.com" || strings.HasPrefix(importPath, "tailscale.com/")) {
-			return "internal/platform/netmesh must stay stdlib-only and must not import tailscale.com/*"
-		}
 	}
 
 	// Rule 3: internal/core/* must NEVER import internal/modules/* or internal/server/*.
@@ -153,11 +148,12 @@ func checkImportViolation(srcPkg, importPath string) string {
 		}
 	}
 
-	// Rule 7: cmd/fdbase-conformance must NEVER import internal/* or pgx (stdlib + pkg/extsdk only).
+	// Rule 7: cmd/fdbase-conformance must NEVER import runtime internal/* packages or pgx
+	// (stdlib, pkg/extsdk, and pure-stdlib internal/config for Version injection only).
 	if srcPkg == "cmd/fdbase-conformance" || strings.HasPrefix(srcPkg, "cmd/fdbase-conformance/") {
 		if strings.HasPrefix(importPath, "github.com/jackc/pgx") ||
-			(isInternalModuleImport && (relImport == "internal" || strings.HasPrefix(relImport, "internal/"))) {
-			return "cmd/fdbase-conformance must depend only on Go stdlib and pkg/extsdk (zero internal/* or DB dependencies)"
+			(isInternalModuleImport && relImport != "internal/config" && (relImport == "internal" || strings.HasPrefix(relImport, "internal/"))) {
+			return "cmd/fdbase-conformance must depend only on Go stdlib, pkg/extsdk, and internal/config (zero runtime internal/* or DB dependencies)"
 		}
 	}
 
@@ -190,11 +186,6 @@ func TestArchitectureBoundaryRulesCatchViolations(t *testing.T) {
 		{"platform jobs imports modules", "internal/platform/jobs", modulePrefix + "internal/modules/workflows"},
 		{"platform jobs imports server", "internal/platform/jobs", modulePrefix + "internal/server"},
 		{"platform jobs imports ext", "internal/platform/jobs", modulePrefix + "internal/ext/registry"},
-		{"platform netmesh imports core", "internal/platform/netmesh", modulePrefix + "internal/core/auth"},
-		{"platform netmesh imports modules", "internal/platform/netmesh", modulePrefix + "internal/modules/devstudio"},
-		{"platform netmesh imports ext", "internal/platform/netmesh", modulePrefix + "internal/ext/registry"},
-		{"platform netmesh imports server", "internal/platform/netmesh", modulePrefix + "internal/server"},
-		{"platform netmesh imports tailscale sdk", "internal/platform/netmesh", "tailscale.com/tsnet"},
 		{"platform imports ext", "internal/platform/drivers", modulePrefix + "internal/ext/registry"},
 		{"ext imports modules", "internal/ext/registry", modulePrefix + "internal/modules/workflows"},
 		{"extsdk imports internal", "pkg/extsdk", modulePrefix + "internal/ext/manifest"},
@@ -219,15 +210,14 @@ func TestArchitectureBoundaryRulesCatchViolations(t *testing.T) {
 		{"module imports own subpkg", "internal/modules/gitkb", modulePrefix + "internal/modules/gitkb/sync"},
 		{"module imports ext", "internal/modules/gitkb", modulePrefix + "internal/ext/registry"},
 		{"module imports extsdk", "internal/modules/gitkb", modulePrefix + "pkg/extsdk"},
-		{"ext imports core", "internal/ext/policy", modulePrefix + "internal/core/auth"},
+		{"ext imports core", "internal/ext/bridge", modulePrefix + "internal/core/auth"},
 		{"ext imports platform", "internal/ext/bridge", modulePrefix + "internal/platform/crypto"},
-		{"core imports platform", "internal/core/spaces", modulePrefix + "internal/platform/drivers"},
+		{"core imports platform", "internal/core/kb", modulePrefix + "internal/platform/drivers"},
 		{"server imports platform jobs", "internal/server", modulePrefix + "internal/platform/jobs"},
-		{"server imports platform netmesh", "internal/server", modulePrefix + "internal/platform/netmesh"},
-		{"platform netmesh imports stdlib", "internal/platform/netmesh", "net/url"},
 		{"extsdk imports stdlib", "pkg/extsdk", "encoding/json"},
 		{"cli imports stdlib", "cmd/fdbase", "net/http"},
 		{"conformance imports extsdk", "cmd/fdbase-conformance", modulePrefix + "pkg/extsdk"},
+		{"conformance imports config version", "cmd/fdbase-conformance", modulePrefix + "internal/config"},
 	}
 
 	for _, tc := range allowedCases {

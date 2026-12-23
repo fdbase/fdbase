@@ -55,7 +55,7 @@ func TestComputeNodesFabric_EnrollVerifyAndCapabilities(t *testing.T) {
 		Scope:       NodeScopePersonal,
 		Slug:        personalSlug,
 		Name:        "Alice MacBook Pro",
-		Kind:        NodeKindElectronLocal,
+		Kind:        NodeKindDesktopLocal,
 		Transport:   NodeTransportReverseWS,
 	})
 	if err != nil {
@@ -116,7 +116,7 @@ func TestComputeNodesFabric_EnrollVerifyAndCapabilities(t *testing.T) {
 		OrgID: orgID,
 		Slug:  personalSlug,
 		Name:  "Alice MacBook Pro",
-		Kind:  NodeKindElectronLocal,
+		Kind:  NodeKindDesktopLocal,
 		InstalledAgents: []InstalledAgentInfo{
 			{ID: "opencode", DisplayName: "OpenCode", Available: true, Version: "1.3.0", Protocol: "acp-stdio", AuthReady: true},
 		},

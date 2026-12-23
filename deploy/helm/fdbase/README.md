@@ -69,7 +69,10 @@ helm upgrade --install fdbase ./deploy/helm/fdbase \
 | :--- | :--- | :--- |
 | `replicaCount` | Number of `fdbased` pods | `1` |
 | `image.repository` | Container image repository | `ghcr.io/realchendahuang/fdbase` |
-| `image.tag` | Image tag (defaults to `Chart.appVersion`) | `""` |
+| `image.tag` | Image tag (defaults to `Chart.appVersion`; append `-slim` for lightweight image without Node/`pi`) | `""` |
+| `config.refineryUrl` | Optional external stateless refinery URL (e.g. Kreuzberg `http://kreuzberg:8000`) | `""` |
+| `config.refineryEngine` | Refinery engine (`auto` \| `kreuzberg` \| `docling`) | `"auto"` |
+| `refinery.existingSecret` | Existing Secret holding `FDBASE_REFINERY_API_KEY` | `""` |
 | `database.existingSecret` | Existing Secret holding Pooled & Direct DSNs | `""` |
 | `database.pooledUrl` | Inline Pooled DSN (dev/testing only) | `""` |
 | `database.directUrl` | Inline Direct DSN (dev/testing only) | `""` |

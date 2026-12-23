@@ -281,8 +281,6 @@ func TestContainerEnvWhitelistRedlines(t *testing.T) {
 		"FDBASE_MASTER_KEY",
 		"FDBASE_MASTER_KEY_PREV",
 		"FDBASE_CLUSTER_SECRET",
-		"STELLQORE_MASTER_KEY",
-		"STELLQORE_CLUSTER_SECRET",
 	}
 
 	for _, key := range forbiddenKeys {

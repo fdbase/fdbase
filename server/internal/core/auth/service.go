@@ -672,6 +672,29 @@ func (s *Service) AuthenticateSession(ctx context.Context, rawToken string) (Pri
 
 // CreateAPIToken issues a new fdb_-prefixed API token whose SHA-256 hash is stored in api_tokens.
 func (s *Service) CreateAPIToken(ctx context.Context, user User, name string, scopes []string, expiresAt *time.Time) (CreatedAPIToken, error) {
+	return s.createOpaqueAPIToken(ctx, user, name, APITokenPrefix, scopes, expiresAt)
+}
+
+// CreateDesktopToken issues a scoped fdb_dt_-prefixed Desktop Bearer Token backed by api_tokens.
+// It decouples native desktop background services (sync, compute node, sidecar) from WebView cookies.
+func (s *Service) CreateDesktopToken(ctx context.Context, user User, deviceName string, scopes []string, expiresAt *time.Time) (CreatedAPIToken, error) {
+	name := strings.TrimSpace(deviceName)
+	if name == "" {
+		name = "FDBase Desktop"
+	} else if !strings.HasPrefix(strings.ToLower(name), "desktop:") {
+		name = "Desktop: " + name
+	}
+	if len(scopes) == 0 {
+		scopes = DefaultDesktopTokenScopes()
+	}
+	if expiresAt == nil {
+		exp := s.now().Add(DefaultDesktopTokenTTL)
+		expiresAt = &exp
+	}
+	return s.createOpaqueAPIToken(ctx, user, name, DesktopTokenPrefix, scopes, expiresAt)
+}
+
+func (s *Service) createOpaqueAPIToken(ctx context.Context, user User, name, tokenPrefix string, scopes []string, expiresAt *time.Time) (CreatedAPIToken, error) {
 	if strings.TrimSpace(user.ID) == "" || strings.TrimSpace(user.OrgID) == "" {
 		return CreatedAPIToken{}, fmt.Errorf("%w: user id and org id are required", ErrInvalidInput)
 	}
@@ -686,7 +709,7 @@ func (s *Service) CreateAPIToken(ctx context.Context, user User, name string, sc
 		scopes = []string{}
 	}
 
-	rawToken, tokenHash, err := generateOpaqueToken(APITokenPrefix)
+	rawToken, tokenHash, err := generateOpaqueToken(tokenPrefix)
 	if err != nil {
 		return CreatedAPIToken{}, fmt.Errorf("auth: generate api token: %w", err)
 	}
@@ -716,8 +739,8 @@ func (s *Service) CreateAPIToken(ctx context.Context, user User, name string, sc
 	}, nil
 }
 
-// AuthenticateAPIToken validates an fdb_-prefixed bearer token against api_tokens, enforcing
-// non-revoked, non-expired, and active user status.
+// AuthenticateAPIToken validates an fdb_-prefixed (including scoped fdb_dt_ desktop) bearer token
+// against api_tokens, enforcing non-revoked, non-expired, and active user status.
 func (s *Service) AuthenticateAPIToken(ctx context.Context, rawToken string) (Principal, error) {
 	rawToken = strings.TrimSpace(rawToken)
 	if !strings.HasPrefix(rawToken, APITokenPrefix) || len(rawToken) <= len(APITokenPrefix) {
@@ -728,17 +751,18 @@ func (s *Service) AuthenticateAPIToken(ctx context.Context, rawToken string) (Pr
 	now := s.now()
 
 	var (
-		tokenID    string
-		scopes     []string
-		lastUsedAt *time.Time
-		expiresAt  *time.Time
-		revokedAt  *time.Time
-		user       User
-		org        Organization
+		tokenID     string
+		tokenPrefix string
+		scopes      []string
+		lastUsedAt  *time.Time
+		expiresAt   *time.Time
+		revokedAt   *time.Time
+		user        User
+		org         Organization
 	)
 	err := s.pool.QueryRow(ctx, `
 		SELECT
-			t.id::text, t.scopes, t.last_used_at, t.expires_at, t.revoked_at,
+			t.id::text, t.token_prefix, t.scopes, t.last_used_at, t.expires_at, t.revoked_at,
 			`+userSelectColsAliased+`,
 			o.id::text, o.slug, o.name, o.mode, o.base_currency, o.default_locale, o.default_timezone,
 			o.settings, o.created_at, o.updated_at
@@ -748,7 +772,7 @@ func (s *Service) AuthenticateAPIToken(ctx context.Context, rawToken string) (Pr
 		WHERE t.token_hash = $1
 		LIMIT 1
 	`, tokenHash).Scan(
-		&tokenID, &scopes, &lastUsedAt, &expiresAt, &revokedAt,
+		&tokenID, &tokenPrefix, &scopes, &lastUsedAt, &expiresAt, &revokedAt,
 		&user.ID, &user.OrgID, &user.DepartmentID, &user.Username, &user.Email, &user.DisplayName,
 		&user.Role, &user.Locale, &user.Timezone, &user.Status, &user.AuthVersion,
 		&user.MustChangePassword, &user.HasPassword, &user.Preferences,
@@ -778,11 +802,12 @@ func (s *Service) AuthenticateAPIToken(ctx context.Context, rawToken string) (Pr
 	}
 
 	return Principal{
-		User:       user,
-		Org:        org,
-		AuthMethod: AuthMethodBearer,
-		TokenID:    tokenID,
-		Scopes:     scopes,
+		User:        user,
+		Org:         org,
+		AuthMethod:  AuthMethodBearer,
+		TokenID:     tokenID,
+		TokenPrefix: tokenPrefix,
+		Scopes:      scopes,
 	}, nil
 }
 

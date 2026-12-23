@@ -271,9 +271,6 @@ func BuiltinHolidaySeeds2026_2027() []builtinHolidaySeed {
 // SeedBuiltinHolidays idempotently populates the global (org_id IS NULL) 2026-2027 holiday
 // calendar entries across CN/US/GB/DE/JP/SG/HK using PG17 UNIQUE NULLS NOT DISTINCT.
 func SeedBuiltinHolidays(ctx context.Context, pool *pgxpool.Pool) error {
-	if pool == nil {
-		return fmt.Errorf("%w: database pool is nil", ErrInvalidInput)
-	}
 	seeds := BuiltinHolidaySeeds2026_2027()
 
 	tx, err := pool.Begin(ctx)
@@ -317,9 +314,6 @@ func SeedBuiltinHolidays(ctx context.Context, pool *pgxpool.Pool) error {
 // when orgID is a valid UUID, entries act as organization-level overrides taking
 // precedence over the global calendar without colliding on primary key.
 func (s *Service) ImportHolidays(ctx context.Context, orgID, countryCode string, entries []HolidayEntry) (int, error) {
-	if s == nil || s.pool == nil {
-		return 0, fmt.Errorf("%w: database pool is not configured", ErrInvalidInput)
-	}
 	cc := normalizeCountryCode(countryCode)
 	if cc == "" {
 		return 0, fmt.Errorf("%w: country_code is required", ErrInvalidInput)
@@ -565,9 +559,6 @@ func (s *Service) IsWorkday(ctx context.Context, orgID, countryCode string, date
 
 // CheckHoliday resolves the detailed workday/holiday status for a given date, country, and optional orgID.
 func (s *Service) CheckHoliday(ctx context.Context, orgID, countryCode string, date time.Time) (HolidayCheckResult, error) {
-	if s == nil || s.pool == nil {
-		return HolidayCheckResult{}, fmt.Errorf("%w: database pool is not configured", ErrInvalidInput)
-	}
 	cc := normalizeCountryCode(countryCode)
 	orgID = strings.TrimSpace(orgID)
 	if orgID != "" {
@@ -674,7 +665,7 @@ func (s *Service) NextScheduledRun(ctx context.Context, orgID string, sched Work
 			dayKey := cur.Format("2006-01-02")
 			isWD, ok := workdayCache[dayKey]
 			if !ok {
-				if s == nil || s.pool == nil {
+				if s == nil {
 					wd := cur.Weekday()
 					isWD = wd != time.Saturday && wd != time.Sunday
 				} else {

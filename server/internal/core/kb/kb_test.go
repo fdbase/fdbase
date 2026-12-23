@@ -29,7 +29,10 @@ import (
 
 func openTestPG(t *testing.T) (*pgxpool.Pool, string, string) {
 	t.Helper()
-	dsn := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	dsn := strings.TrimSpace(os.Getenv("FDBASE_DATABASE_URL"))
+	if dsn == "" {
+		dsn = strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	}
 	if dsn == "" {
 		t.Skip("DATABASE_URL not set; skipping PostgreSQL 17 integration test")
 	}
@@ -118,8 +121,13 @@ func TestDiskWatermarkRealAndThresholds(t *testing.T) {
 	}
 	defer sub.Unsubscribe()
 
+	pool, orgID, userID := openTestPG(t)
+	_, warnSlug := createTempSpace(t, pool, orgID, userID, "warn-space", nil)
+	_, blockSlug := createTempSpace(t, pool, orgID, userID, "block-space", nil)
+
 	warnSvc, err := NewVFSService(VFSConfig{
 		DataDir:  t.TempDir(),
+		Pool:     pool,
 		EventBus: bus,
 		DiskStatFn: func(p string) (DiskWatermark, error) {
 			return DiskWatermark{Path: p, TotalBytes: 1000, UsedBytes: 880, AvailBytes: 120, UsedPercent: 88.0}, nil
@@ -130,7 +138,7 @@ func TestDiskWatermarkRealAndThresholds(t *testing.T) {
 	}
 	defer warnSvc.Close()
 
-	sf, err := warnSvc.WriteFile(context.Background(), "warn-space", "hello.txt", []byte("ok"), "text/plain", "")
+	sf, err := warnSvc.WriteFile(context.Background(), warnSlug, "hello.txt", []byte("ok"), "text/plain", "")
 	if err != nil {
 		t.Fatalf("WriteFile at 88%% should succeed with warning, got err: %v", err)
 	}
@@ -144,6 +152,7 @@ func TestDiskWatermarkRealAndThresholds(t *testing.T) {
 	// Test 95% block threshold (rejects WriteFile and InitUpload with ErrDiskFull).
 	blockSvc, err := NewVFSService(VFSConfig{
 		DataDir: t.TempDir(),
+		Pool:    pool,
 		DiskStatFn: func(p string) (DiskWatermark, error) {
 			return DiskWatermark{Path: p, TotalBytes: 1000, UsedBytes: 960, AvailBytes: 40, UsedPercent: 96.0}, nil
 		},
@@ -153,10 +162,10 @@ func TestDiskWatermarkRealAndThresholds(t *testing.T) {
 	}
 	defer blockSvc.Close()
 
-	if _, err := blockSvc.WriteFile(context.Background(), "block-space", "a.txt", []byte("x"), "", ""); !errors.Is(err, ErrDiskFull) {
+	if _, err := blockSvc.WriteFile(context.Background(), blockSlug, "a.txt", []byte("x"), "", ""); !errors.Is(err, ErrDiskFull) {
 		t.Fatalf("expected ErrDiskFull on WriteFile at 96%%, got %v", err)
 	}
-	if _, err := blockSvc.InitUpload(context.Background(), "block-space", "big.bin", 1024, ""); !errors.Is(err, ErrDiskFull) {
+	if _, err := blockSvc.InitUpload(context.Background(), blockSlug, "big.bin", 1024, ""); !errors.Is(err, ErrDiskFull) {
 		t.Fatalf("expected ErrDiskFull on InitUpload at 96%%, got %v", err)
 	}
 }
@@ -533,11 +542,14 @@ func buildTestWorkbookBytes(t *testing.T, dataRows int) []byte {
 }
 
 func TestVFSExcelizeStreamingPreview(t *testing.T) {
+	pool, orgID, userID := openTestPG(t)
 	ctx := context.Background()
+	_, excelSlug := createTempSpace(t, pool, orgID, userID, "excel-space", nil)
 	adm := memory.NewAdmission(memory.Config{HostMemoryMB: 4096})
 
 	svc, err := NewVFSService(VFSConfig{
 		DataDir:   t.TempDir(),
+		Pool:      pool,
 		Admission: adm,
 		DiskStatFn: func(p string) (DiskWatermark, error) {
 			return DiskWatermark{Path: p, TotalBytes: 100 << 30, AvailBytes: 80 << 30, UsedBytes: 20 << 30, UsedPercent: 20.0}, nil
@@ -549,12 +561,12 @@ func TestVFSExcelizeStreamingPreview(t *testing.T) {
 	defer svc.Close()
 
 	xlsxBytes := buildTestWorkbookBytes(t, 250)
-	if _, err := svc.WriteFile(ctx, "excel-space", "sheets/factory-quotes.xlsx", xlsxBytes, "", ""); err != nil {
+	if _, err := svc.WriteFile(ctx, excelSlug, "sheets/factory-quotes.xlsx", xlsxBytes, "", ""); err != nil {
 		t.Fatalf("WriteFile xlsx: %v", err)
 	}
 
 	// Page 1: offset=10, limit=25 on "Quotes" (total rows = 1 header + 250 data = 251).
-	p1, err := svc.PreviewSheet(ctx, "excel-space", "sheets/factory-quotes.xlsx", "Quotes", 10, 25)
+	p1, err := svc.PreviewSheet(ctx, excelSlug, "sheets/factory-quotes.xlsx", "Quotes", 10, 25)
 	if err != nil {
 		t.Fatalf("PreviewSheet page 1: %v", err)
 	}
@@ -573,7 +585,7 @@ func TestVFSExcelizeStreamingPreview(t *testing.T) {
 	}
 
 	// Final page: offset=240, limit=25 -> 11 remaining rows (indices 240..250).
-	lastPage, err := svc.PreviewSheet(ctx, "excel-space", "sheets/factory-quotes.xlsx", "Quotes", 240, 25)
+	lastPage, err := svc.PreviewSheet(ctx, excelSlug, "sheets/factory-quotes.xlsx", "Quotes", 240, 25)
 	if err != nil {
 		t.Fatalf("PreviewSheet last page: %v", err)
 	}
@@ -582,7 +594,7 @@ func TestVFSExcelizeStreamingPreview(t *testing.T) {
 	}
 
 	// Nonexistent sheet must return ErrSheetNotFound.
-	if _, err := svc.PreviewSheet(ctx, "excel-space", "sheets/factory-quotes.xlsx", "DoesNotExist", 0, 10); !errors.Is(err, ErrSheetNotFound) {
+	if _, err := svc.PreviewSheet(ctx, excelSlug, "sheets/factory-quotes.xlsx", "DoesNotExist", 0, 10); !errors.Is(err, ErrSheetNotFound) {
 		t.Fatalf("expected ErrSheetNotFound, got %v", err)
 	}
 
