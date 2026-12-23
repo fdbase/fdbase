@@ -1,10 +1,34 @@
 # FDBase Official Extension Plugins & Starter Packs
 
-This directory contains the official out-of-process **Channel Plugins (Tier C Sidecar)** and pure-declarative **Industry SQPKG Starter Packs (Tier A Declarative)** built on **FDBase Extension Architecture v1.0** and **FDBase Channel Plugin Protocol v1.0**.
+> **Architectural Constitution**: See [docs/PLUGIN_ARCHITECTURE.md](../docs/PLUGIN_ARCHITECTURE.md) for the authoritative FDBase Open Microkernel & Plugin Architecture Constitution.
 
-Every manifest in this directory (**9/9**: 7 official out-of-process Channel Plugins + 2 declarative Industry SQPKG Packs) is certified **Works with FDBase (Gold)** by `fdbase-conformance manifest`.
+This directory contains the official out-of-process **Channel Plugins (Tier C Sidecar)** and pure-declarative **Industry Starter Packs (Tier A Declarative)** built on **FDBase Extension Architecture (`fdbase.ext/v1`)** and **FDBase Channel Plugin Protocol v1.0**.
 
-## 1. Official Channel Plugins (7/7 Tier C Sidecar)
+Every manifest in this directory (**9/9**: 7 official out-of-process Channel Plugins + 2 declarative Industry Packs) is certified **Works with FDBase (Gold)** by `fdbase-conformance manifest`.
+
+---
+
+## 1. Zero-Privilege Parity & 4 Progressive Runtime Tiers
+
+Under [docs/PLUGIN_ARCHITECTURE.md](../docs/PLUGIN_ARCHITECTURE.md), FDBase enforces **zero-privilege parity between first-party and third-party plugins**: official capabilities and external extensions share the same open contract (`fdbase.ext`), `fdb://` addressing, permission intersection engine, CloudEvents bus, and UI Shell slot model—with no privileged bypass around the immutable security microkernel (Auth/RBAC, Space ACL, `.master.key` Vault, Dual-UID isolation, HITL Approvals, Audit Ledger).
+
+> **v0.3.0 Honest Baseline**: The 7 out-of-process channel plugins and 2 declarative starter packs in this directory already run cleanly on `fdbase.ext/v1` with zero `internal/*` or DB coupling. Legacy built-in modules in `server/internal/modules/` and domain services split out of `server/internal/core/` are migrating onto the same unified `extRegistry` and Cordis-style `Scope` lifecycle in Wave 1–2.
+
+| Runtime Tier | Transport | Primary Use Cases | Boundary & Isolation Rules |
+| :--- | :--- | :--- | :--- |
+| **Tier A `declarative`** | `none` | Industry Starter Packs / Bundles (`packs/*`), Skills, Table schemas, Tone Blocks IR views | Zero binaries/scripts; immutable `fld_*` keys; passes `SKILL.md` static scanner & `fdbase-conformance manifest`. |
+| **Tier B `in_process`** | `builtin` | Low-latency first-party capabilities compiled into single-binary `fdbased` | Permissive OSS licenses only (`Apache-2.0/MIT/BSD/ISC/MPL-2.0`); zero cross-plugin imports or cross-table SQL; toggleable via `Scope` & Profile/Patch. |
+| **Tier C `sidecar`** | `reverse_ws` / `unix_socket` / `http_webhook` / `streamable_http` | Multi-language runtimes, heavy optional sidecars (e.g. Refinery), IM channel adapters (`channel-*`), unofficial/high-risk bridges | Out-of-process boundary; token auth + heartbeat/eviction; microkernel auto-unwinds registered hooks on disconnect. |
+| **Tier D `container`** | `container` / `reverse_ws` / `streamable_http` | Untrusted third-party code, copyleft/proprietary extensions, tenant L2/L3 full apps | Container UID/cgroup/`cap_drop: [ALL]`, egress domain allowlist, dedicated PG `app_<slug>` schema + PG Role or `separate_db`. |
+
+---
+
+## 2. Official Channel Plugins (7/7 Tier C Sidecar — Reference Benchmark)
+
+The 7 channel plugins below serve as the **reference benchmark** for FDBase's out-of-process plugin ecosystem:
+- **Independent Go module** (`plugins/go.mod`) depending only on `github.com/coder/websocket` and `server/pkg/extsdk` (zero `internal/*`, zero database driver, `CGO_ENABLED=0` static binary).
+- **NAT-friendly Reverse WebSocket JSON-RPC 2.0** (`GET /api/v1/ext/channels/{slug}/ws`) with dual-header auth (`X-FDBase-Plugin-Token` / `Authorization: Bearer`), exponential backoff (stopping on terminal `4401`/`4403`), 25s keepalive, 90s stale eviction, and Mode B HMAC Webhook (`X-FDBase-Signature: sha256=<hex>` + `X-FDBase-Timestamp`).
+- **Strict Card & Callback Contract**: `AbstractCardIR` 3-tier graceful degradation with hard `<= 32B` callback tokens.
 
 | Plugin | Driver | Card Tier & Dialect | Callback Token Limit | Compliance |
 | :--- | :--- | :--- | :---: | :--- |
@@ -16,12 +40,11 @@ Every manifest in this directory (**9/9**: 7 official out-of-process Channel Plu
 | [`channel-whatsapp-cloud`](channel-whatsapp-cloud/fdbase-extension.json) | `whatsapp_cloud` | Tier 2 Inline (`whatsapp_interactive_buttons`: Interactive Reply Buttons) | `<= 32B` | Official Meta Graph Cloud API Only (Zero Unofficial Libraries) |
 | [`channel-teams`](channel-teams/fdbase-extension.json) | `teams` | Tier 1 Native (`teams_adaptive_card_1_5`: Bot Framework + Adaptive Card 1.5) | `<= 32B` | Official Bot Framework API (`Apache-2.0`) |
 
-## 2. Out-of-Process Reverse WebSocket Runtime (`cmd/fdbase-channel-plugin`)
+### Out-of-Process Reverse WebSocket Runtime (`cmd/fdbase-channel-plugin`)
 
-Implements **JSON-RPC 2.0 over Reverse WebSocket** (`github.com/coder/websocket`, `CGO_ENABLED=0`) against `GET /api/v1/ext/channels/{slug}/ws`:
+Current v1.0 JSON-RPC 2.0 methods over `GET /api/v1/ext/channels/{slug}/ws`:
 - Plugin → Control Plane: `channel.register`, `channel.inbound`, `channel.ping`
 - Control Plane → Plugin: `channel.outbound`, `channel.health`
-- Mode B HMAC Webhook: `X-FDBase-Signature: sha256=<hex>` + `X-FDBase-Timestamp`
 
 ```bash
 cd plugins
@@ -33,9 +56,22 @@ go run ./cmd/fdbase-channel-plugin \
   --webhook-listen 127.0.0.1:8095
 ```
 
-## 3. Official Declarative Industry SQPKG Packs (Tier A Declarative)
+---
+
+## 3. Official Declarative Industry Starter Packs (Tier A Declarative)
 
 - [`packs/trade-quote-starter`](packs/trade-quote-starter/fdbase-extension.json) — 外贸全链路报价与单证套件 (Trade Quote & Export Docs Starter)
 - [`packs/sales-crm-starter`](packs/sales-crm-starter/fdbase-extension.json) — SMB 销售线索与商机漏斗套件 (SMB Sales Leads & Pipeline CRM Starter)
 
-Both packs are 100% pure-declarative (zero binaries/scripts), use immutable `fld_*` field keys across all multi-dimensional table schemas and `tone.blocks/v1` Tone Blocks IR definitions, and pass static `SKILL.md` security scanning.
+Both packs are 100% pure-declarative (zero binaries/scripts), use immutable `fld_*` field keys across all multi-dimensional table schemas and `tone.blocks/v1` Tone Blocks IR definitions, and pass static `SKILL.md` security scanning. Under the new constitution, declarative Packs serve as the canonical **Bundle** format (replacing legacy hardcoded sample kits in `server/internal/core/samples/`).
+
+---
+
+## 4. Roadmap: Universal Plugin Protocol Evolution (`fdbase.ext/v1` → `v2`)
+
+Building on the `channel-*` Reverse WebSocket benchmark, the open plugin protocol is evolving along four tracks (detailed in [docs/PLUGIN_ARCHITECTURE.md](../docs/PLUGIN_ARCHITECTURE.md) §5 & §7):
+
+1. **Universal Out-of-Process Plugin Bus (Wave 3)**: Generalize the Reverse WS JSON-RPC 2.0 transport beyond `channel.*` to support `plugin.register`, `plugin.health`, `tool.invoke`, `resource.resolve`, `search.query`, and `event.deliver` (while staying backward-compatible with `channel.*`), enabling `source`, `operator`, `tool`, and `search` plugins to run cleanly as Tier C/D processes.
+2. **Spatiotemporal Composability (Wave 1)**: Extend manifests with `provides` / `requires` / `optionalRequires` dependency graphs and host-managed `Scope` LIFO teardown so plugins mount/unmount cleanly with zero leaked routes, listeners, or tools.
+3. **Decoupling Chunked RAG from the Open Protocol (Wave 1–2)**: Remove `SourceChunk` / `document_chunks` coupling from the `source` slot; knowledge plugins expose native resources/tools and emit CloudEvents, while optional downstream plugins (`ext-refinery-*`, `ext-rag-pgvector`) subscribe asynchronously.
+4. **Declarative UI Slots (Wave 2)**: Allow first-party and third-party plugins to contribute navigation entries, Space panels/badges/preview tabs, `fdb://` drawers, tool renderers, and command palette actions via `GET /api/v1/extensions/ui-manifest`.

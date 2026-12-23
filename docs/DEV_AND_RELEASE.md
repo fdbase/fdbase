@@ -1,14 +1,15 @@
 # FDBase 开发调试、部署形态与发版运维指南
 
 > 本文档是 **FDBase（FDBase 官方旗舰参考实现）** 在 **本机开发调试、基础设施形态契约、质量门禁与多形态发版** 方面的单一操作真源（SOP）。
-> 完整系统更新、版本探查、双轨零信任签名与全形态安全回滚架构决策见 [docs/UPDATE_AND_RELEASE_ARCHITECTURE.md](UPDATE_AND_RELEASE_ARCHITECTURE.md)。
+> 开放基座与插件化最高架构宪法见 [docs/PLUGIN_ARCHITECTURE.md](PLUGIN_ARCHITECTURE.md)；完整系统更新、版本探查、双轨零信任签名与全形态安全回滚架构决策见 [docs/UPDATE_AND_RELEASE_ARCHITECTURE.md](UPDATE_AND_RELEASE_ARCHITECTURE.md)。
 > 配套的强制性工程与基础设施红线已固化在项目根目录 [AGENTS.md](../AGENTS.md) 中，并与 [.github/workflows/ci.yml](../.github/workflows/ci.yml)、[.github/workflows/release.yml](../.github/workflows/release.yml)、[.github/workflows/yank-release.yml](../.github/workflows/yank-release.yml)、[.github/workflows/manifest-heartbeat.yml](../.github/workflows/manifest-heartbeat.yml)、[scripts/sync-deploy-manifests.sh](../scripts/sync-deploy-manifests.sh) 及 [Makefile](../Makefile) 形成「**文档说明白 → 规则防跑偏 → CI/Makefile 机器卡死**」的三层治理闭环。
 
 ---
 
 ## 一、整体交付形态与架构边界
 
-FDBase 坚持 **Docker 解耦、单库分层、零桌面端内嵌数据库** 的微核架构：核心控制面为静态编译的 Go 二进制（`fdbased` + `fdbase`）与静态前端资源（React 19），状态全部收敛在 PostgreSQL 17（`pgvector`）与宿主机 `/data` 目录树中。
+FDBase 坚持 **Docker 解耦、极薄不可变安全微核 + 无特权可组合插件体系、零桌面端内嵌数据库** 的架构原则（详见 [docs/PLUGIN_ARCHITECTURE.md](PLUGIN_ARCHITECTURE.md)）：核心控制面为静态编译的 Go 二进制（`fdbased` + `fdbase`）与静态前端资源（React 19），状态收敛在 PostgreSQL 17 与宿主机 `/data` 目录树中。
+> 注：**当前 `v0.3.0` 现网构建**仍以 PG17 + `pgvector` 为运行依赖并在 `fdbased` 内静态装配 `core` + 8 个内置模块；按架构宪法 Wave 1–2 路线，`pgvector`、Refinery 与各业务形态正演进为标准 PG17 基线之上的无特权第一方插件与可选下游订阅插件。
 
 ### 1. 四种服务端生产交付形态 + 轻桌面端
 
@@ -20,14 +21,15 @@ FDBase 坚持 **Docker 解耦、单库分层、零桌面端内嵌数据库** 的
 | **4. OEM 软硬一体机预装（Cloud-init）** | x86_64 / ARM64 硬件盒子与边缘设备出厂镜像（`.img` / `.iso`） | [deploy/oem/README.md](../deploy/oem/README.md)、[user-data.yaml](../deploy/oem/cloud-init/user-data.yaml)、[first-boot.sh](../deploy/oem/first-boot.sh) | 基于标准 Debian 12 / Ubuntu 24.04 LTS（不自造 Linux 内核），首次开机通过 `fdbased --init-dirs` 建目录、每机唯一生成 `.master.key` 并注入白标 `brand.json` |
 | **5. FDBase Desktop 轻桌面端（Electron）** | macOS / Windows / Linux 桌面安全壳 + 可选本地算力节点 | [desktop/](../desktop/)、[electron-builder.yml](../desktop/electron-builder.yml) | 连接远端或本机 FDBase 服务；**严禁在桌面端内嵌 PostgreSQL / `pgvector` 或 Docker** |
 
-### 2. 核心编译产物（4 个独立 Go 二进制 + 1 套 Web 静态包）
+### 2. 核心编译产物（5 个独立 Go 二进制 + 1 套 Web 静态包）
 
 | 产物 | 源码入口 | 作用 |
 | :--- | :--- | :--- |
-| `fdbased` | `server/cmd/fdbased` | 微核控制面守护进程（支持 `--init-dirs [--data-dir <dir>]` 初始化标准数据目录；装配 `platform` + `ext` + `core` + 8 大模块，托管 Web OS 与 OpenAPI 3.1.0） |
+| `fdbased` | `server/cmd/fdbased` | 控制面守护进程（支持 `--init-dirs [--data-dir <dir>]` 初始化标准数据目录；`v0.3.0` 现网装配 `platform` + `ext` + `core` + 8 个内置模块并托管 Web OS 与 OpenAPI 3.1.0；按宪法正演进为极薄安全微核 + 统一 `extRegistry` 可组合第一方插件） |
 | `fdbase` | `server/cmd/fdbase` | 纯 HTTP 零 DB 静态 CLI（`CGO_ENABLED=0`，12 KB 自动落盘 + 退出码 `10` HITL） |
-| `fdbase-conformance` | `server/cmd/fdbase-conformance` | FDBase 开放标准认证器（零 `internal/*` 与 DB 依赖，支持 `host` 12 项与 `manifest` Gold 校验） |
+| `fdbase-conformance` | `server/cmd/fdbase-conformance` | FDBase 开放标准认证器（零 `internal/*` 与 DB 依赖；`v0.3.0` 支持 `host` 12 项与 `manifest` Gold 校验，按宪法规划拆分为 Core Microkernel 与 Flagship Distribution 分层 Profile） |
 | `fdbase-channel-plugin` | `plugins/cmd/fdbase-channel-plugin` | Tier C 多通道 JSON-RPC 2.0 Sidecar 运行时（承载 7 大官方合规通道插件，默认随镜像与 Release Tarball 打包） |
+| `fdbase-updater` | `server/cmd/fdbase-updater` | Linux `systemd` / OEM 一体机按需 socket 激活特权升级守护进程（`CGO_ENABLED=0`、`SO_PEERCRED` 鉴权、Ed25519 + SHA-256 验签、原子切换与 60s `/readyz` 自动回滚） |
 | `web/dist` | `web/` | React 19 + Tone UI 前端生产构建产物（主包 gzip 硬限 ≤ 200 KB） |
 
 ---
@@ -40,11 +42,12 @@ FDBase 坚持 **Docker 解耦、单库分层、零桌面端内嵌数据库** 的
 - **版本单一真源**：根目录 [VERSION](../VERSION) 文件定义当前语义化版本（如 `0.3.0`）。所有 Go 二进制统一由 [Makefile](../Makefile) / [Dockerfile](../Dockerfile) / [release.yml](../.github/workflows/release.yml) 通过 `-ldflags "-X github.com/realchendahuang/fdbase/server/internal/config.Version=$(VERSION)"` 注入，部署清单由 [scripts/sync-deploy-manifests.sh](../scripts/sync-deploy-manifests.sh) 统一同步与校验。
 - **Go**：`1.26+`（以 [server/go.mod](../server/go.mod) 为准），服务端、CLI、认证器与官方通道插件发布二进制统一 `CGO_ENABLED=0` 静态编译（`linux/amd64` + `linux/arm64`）。
 - **Node.js / pnpm**：`Node.js 22 LTS` + `pnpm 12+`（见 [Dockerfile](../Dockerfile) 与 [ci.yml](../.github/workflows/ci.yml)）。
-- **Database**：`PostgreSQL 17` + `pgvector`（`pgvector/pgvector:pg17`）为必需运行依赖，仅使用规范双 DSN 环境变量（不再注入冗余 `DATABASE_URL`）：
+- **Database**：**当前 `v0.3.0` 现网运行依赖**为 `PostgreSQL 17` + `pgvector`（`pgvector/pgvector:pg17`），仅使用规范双 DSN 环境变量（不再注入冗余 `DATABASE_URL`）：
   - `FDBASE_DATABASE_URL`：业务查询连接（可指向 PgBouncer 池化端口 `:6432`）
   - `FDBASE_DATABASE_DIRECT_URL`：直连 PG17 主库端口（用于迁移与 HA `LISTEN/NOTIFY` 控制信令；单机留空则自动回退到 `FDBASE_DATABASE_URL`）
+  - *宪法演进注记*：按 [docs/PLUGIN_ARCHITECTURE.md](PLUGIN_ARCHITECTURE.md)（Wave 1），`pgvector` 将从微核启动硬阻断（`preflight.go`）降级为可选向量索引插件（`ext-rag-pgvector`）的声明式依赖，使纯微核在标准 PostgreSQL 17（`pgcrypto`）上即可完整启动。
 - **Agent Harness**：`@earendil-works/pi-coding-agent@1.10+`（`pi` CLI，内置于默认 `runtime-full` 镜像；不需要本机 `pi` 时可选用轻量 `runtime-slim` 镜像）。
-- **Document Refinery（可选）**：默认采用 MIT 开源 **Kreuzberg**（`ghcr.io/kreuzberg-dev/kreuzberg:latest`，端口 `8000`，`/extract` + `/health`），也兼容 **Docling Serve**（`ghcr.io/docling-project/docling-serve:latest`，端口 `5001`）；通过 `FDBASE_REFINERY_URL`、`FDBASE_REFINERY_ENGINE`、`FDBASE_REFINERY_API_KEY` 透传配置。
+- **Document Refinery（可选解析插件边车）**：定位为 `operator`/索引槽位插件的外部运行时（与微核解耦，不装亦可 100% 正常运行原生文件/表格/代码/会议检索）；默认采用 MIT 开源 **Kreuzberg**（`ghcr.io/kreuzberg-dev/kreuzberg:latest`，端口 `8000`，`/extract` + `/health`），也兼容 **Docling Serve**（`ghcr.io/docling-project/docling-serve:latest`，端口 `5001`）；通过 `FDBASE_REFINERY_URL`、`FDBASE_REFINERY_ENGINE`、`FDBASE_REFINERY_API_KEY` 透传配置。
 
 ### 2. 标准端口规划
 
@@ -53,7 +56,7 @@ FDBase 坚持 **Docker 解耦、单库分层、零桌面端内嵌数据库** 的
 | `fdbased` 控制面（API + 生产前端托管） | `8080` | 生产对外（经反代或直连）；开发期与 Vite 代理对接 |
 | Vite 前端开发服（仅本机开发） | `5173` | 将 `/api`、`/openapi.json`、`/docs` 代理至 `127.0.0.1:8080` |
 | 本地开发 PostgreSQL 17（Docker） | `5435` | 仅绑定 `127.0.0.1:5435 -> 5432`，避开宿主机常见 `5432` 冲突 |
-| Refinery 文档解析边车（可选，Kreuzberg） | `8000` | 容器内网服务，不默认暴露公网（Docling Serve 为 `5001`） |
+| Refinery 文档解析插件边车（可选，Kreuzberg） | `8000` | 容器内网服务，不默认暴露公网（Docling Serve 为 `5001`；与微核解耦） |
 | Prometheus（可选，抓取 `/metrics`） | `9090` | 仅绑定 `127.0.0.1:9090` |
 
 ### 3. 安全与权限隔离（双 UID + 密钥卫生）
@@ -80,7 +83,7 @@ cd fdbase
 make env-up
 ```
 - 首次执行会自动从 [.env.example](../.env.example) 复制生成 `.env`。
-- 拉起 `fdbase-postgres`（`127.0.0.1:5435`）并执行 `CREATE EXTENSION IF NOT EXISTS vector;`。
+- 拉起 `fdbase-postgres`（`127.0.0.1:5435`）并在当前 `v0.3.0` 基线下执行 `CREATE EXTENSION IF NOT EXISTS vector;`（Wave 1 落地后 `vector` 将仅在启用可选向量索引插件时按需加载）。
 
 #### Step 2：本机原生启动 Go 控制面（`:8080`）
 ```bash
@@ -149,7 +152,7 @@ make conformance
 ```
 
 ### CI 自动阻断的硬红线（参考 [ci.yml](../.github/workflows/ci.yml)）
-- **Go 控制面**：`go test -p 1 -race -count=1 ./...`（含 `TestArchitectureBoundary` AST 依赖守卫）+ 真实拉起 `fdbased` 跑 `fdbase-conformance host --min-extensions 8`。
+- **Go 控制面**：`go test -p 1 -race -count=1 ./...`（含 `TestArchitectureBoundaryScan` 8 条 AST 依赖守卫）+ 真实拉起 `fdbased` 跑 `fdbase-conformance host --min-extensions 8`（`v0.3.0` 旗舰基线门禁；Wave 1+ 将同步引入 SQL 表归属静态 Lint 与 Core/Flagship 分层 Conformance Profile，详见 [docs/PLUGIN_ARCHITECTURE.md](PLUGIN_ARCHITECTURE.md) §7）。
 - **Web 前端**：`pnpm check` + `pnpm test` + `pnpm build` + 主 JS bundle gzip **≤ 200 KB** + **零 `@radix-ui`** + **零 `transition-all`**。
 - **Desktop 桌面端**：`typecheck` + `test` + **零内嵌 PostgreSQL / `pgvector` 依赖**。
 - **Deploy 交付物**：`scripts/sync-deploy-manifests.sh --check`（版本单一真源 + 4 态联动 + 零死配置/零幽灵边车校验）+ 全部 Compose 文件与 Profiles 配置语法校验 + 全部 `deploy/**/*.sh` / `scripts/**/*.sh` 的 `bash -n` 与 `--dry-run` + 全部 YAML 语法校验 + Helm `lint` 及单机/HA 模板渲染。

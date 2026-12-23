@@ -1,16 +1,19 @@
 # FDBase 项目工程与基础设施规则
 
-> 本文件是 `fdbase` 仓库内面向所有团队成员与 AI 编程助手的**强制性基础设施、开发调试与发版红线**。
-> 完整操作手册见 [docs/DEV_AND_RELEASE.md](docs/DEV_AND_RELEASE.md)，接口契约见 [docs/openapi.json](docs/openapi.json)。
+> 本文件是 `fdbase` 仓库内面向所有团队成员与 AI 编程助手的**强制性基础设施、架构边界、开发调试与发版红线**。
+> 最高架构宪法见 [docs/PLUGIN_ARCHITECTURE.md](docs/PLUGIN_ARCHITECTURE.md)，完整操作手册见 [docs/DEV_AND_RELEASE.md](docs/DEV_AND_RELEASE.md)，接口契约见 [docs/openapi.json](docs/openapi.json)。
 
 ---
 
 ## 1. 基础设施不可变红线（Hard Invariants）
 
-1. **彻底解耦 Docker**：核心服务必须是静态 Go 二进制（`CGO_ENABLED=0`）+ 前端静态产物 + PostgreSQL 17（`pgvector`）。禁止引入只在 Docker 内才能运行的硬编码假设，4 种生产交付形态（Docker Compose & 应用商店、Linux `systemd` + Pigsty、Kubernetes Helm、OEM Cloud-init）必须同源可运行。
+1. **彻底解耦 Docker（含 PG17 演进基线）**：核心服务必须是静态 Go 二进制（`CGO_ENABLED=0`）+ 前端静态产物 + PostgreSQL 17。**当前 `v0.3.0` 现网仍要求 PG17 + `pgvector`**；按 [docs/PLUGIN_ARCHITECTURE.md](docs/PLUGIN_ARCHITECTURE.md) 宪法目标，微核正将 `pgvector` 降级为可选索引插件依赖、回归标准 PG17 基线。禁止引入只在 Docker 内才能运行的硬编码假设，4 种生产交付形态（Docker Compose & 应用商店、Linux `systemd` + Pigsty、Kubernetes Helm、OEM Cloud-init）必须同源可运行。
 2. **桌面端严禁内嵌数据库**：`desktop/` 是防 RCE 轻量 Electron 安全壳 + 可选本地算力节点，**严禁**向 `desktop/package.json` 引入 `pg-embed`、`embedded-postgres`、`postgresql`、`pgvector` 或内嵌 Docker 运行时（CI 硬门禁拦截）。
 3. **双 UID 权限隔离不可破坏**：生产控制面必须以非 root `fdbased`（UID/GID `10001`）运行并独占 `<DATA_DIR>/.master.key`（`0600`）与数据库凭据；Agent 子进程必须降权至 `fdbase-agent`（UID/GID `10002`）。容器配置必须保留 `no-new-privileges:true` 与 `cap_drop: [ALL]`。
-4. **双 DSN 与单库分层契约**：数据库层始终兼容 `FDBASE_DATABASE_URL`（Pooled / PgBouncer）与 `FDBASE_DATABASE_DIRECT_URL`（Direct / PG17 迁移与 HA `LISTEN/NOTIFY`）；禁止破坏微核（`server/internal/core/`）与 8 大模块（`server/internal/modules/`）的 7 条 Go AST 单向依赖红线（`server/internal/arch_boundary_test.go`）。
+4. **双 DSN、单库分层与插件边界红线**：数据库层始终兼容 `FDBASE_DATABASE_URL`（Pooled / PgBouncer）与 `FDBASE_DATABASE_DIRECT_URL`（Direct / PG17 迁移与 HA `LISTEN/NOTIFY`）；禁止破坏 `server/internal/arch_boundary_test.go` 当前固化的 **8 条 Go AST 单向依赖红线**（Wave 1+ 将同步补齐 `ext` 反向依赖与 SQL 表归属门禁）。同时强制执行以下 **新宪法止血红线**（见 [docs/PLUGIN_ARCHITECTURE.md](docs/PLUGIN_ARCHITECTURE.md)）：
+   - **严禁继续向 `server/internal/core/` 塞入新的业务形态**（行业模板、垂直业务应用、具体 IM 通道驱动等必须按无特权插件开发）；
+   - **严禁在非索引插件中新增对 `document_chunks` 的直接 SQL 读写**（知识资产一律采用原生存储 + 原生 Agent Tool + 领域事件发布）；
+   - **严禁在开放协议 `server/pkg/extsdk/` 中绑定切片向量存储或业务级硬编码结构**。
 5. **敏感凭据零入库 / 零烘焙**：严禁将 `.env`、`.master.key`、数据库真实密码、LLM API Key 提交到 Git，或写入 Dockerfile / OEM 黄金镜像。
 
 ---
@@ -22,7 +25,7 @@
    - Go 控制面在宿主机原生运行：`make dev-server`（自动加载根目录 `.env` 并将相对路径锚定到 `fdbase/` 根目录，**严禁**不加载 `.env` 直接裸跑导致静默降级 `local_store`）。
    - 前端在宿主机原生运行：`make dev-web`（访问 `http://localhost:5173`，Vite 自动代理 `/api`、`/openapi.json`、`/docs` 到 `127.0.0.1:8080`）。
 2. **端口与目录纪律**：
-   - 保持标准端口约定：控制面 `8080`、Vite 开发服 `5173`、开发期 PG `5435`、Refinery `8091`、Prometheus `9090`。
+   - 保持标准端口约定：控制面 `8080`、Vite 开发服 `5173`、开发期 PG `5435`、可选 Refinery 文档解析插件边车（Kreuzberg `8000` / Docling Serve `5001`）、Prometheus `9090`。
    - 新增运行时或持久化目录必须在 `server/internal/config/config.go` 的 `StandardDataDirs` 统一注册，并在 `Dockerfile` 与 `deploy/` 中同步权限，不得在仓库源码目录下生成未忽略的运行态文件。
 3. **全容器回归边界**：日常开发不反复构建 Docker 镜像；仅在涉及 Dockerfile、双 UID 权限、Zero-FOUC 服务端静态托管、Refinery / Observability / HA 边车联调或发版验收时执行 `make docker-up` 验证。
 
