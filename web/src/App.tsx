@@ -670,6 +670,18 @@ export function App() {
     hasExplicitLocaleRef.current = hasExplicitLocale;
   }, [hasExplicitLocale]);
 
+  const localeRef = useRef(locale);
+  useEffect(() => {
+    localeRef.current = locale;
+  }, [locale]);
+
+  const prevPendingApprovalsRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (gate !== "ready") {
+      prevPendingApprovalsRef.current = null;
+    }
+  }, [gate]);
+
   const handleAuthRevoked = useCallback(() => {
     if (authDisabled) return;
     toneToast.dismiss();
@@ -688,7 +700,39 @@ export function App() {
   const refreshPendingApprovals = useCallback(() => {
     api
       .listApprovals({ status: "pending" })
-      .then((list) => setPendingApprovalsCount(list.length))
+      .then((list) => {
+        const nextCount = list.length;
+        const prevCount = prevPendingApprovalsRef.current;
+        prevPendingApprovalsRef.current = nextCount;
+        setPendingApprovalsCount(nextCount);
+
+        if (prevCount !== null && nextCount > prevCount) {
+          const notifyNative = (
+            window as unknown as {
+              fdbaseDesktop?: {
+                notifyNative?: (p: {
+                  title: string;
+                  body: string;
+                  routePath?: string;
+                  tag?: string;
+                }) => Promise<boolean>;
+              };
+            }
+          ).fdbaseDesktop?.notifyNative;
+          if (typeof notifyNative === "function") {
+            const delta = nextCount - prevCount;
+            const isZh = localeRef.current.toLowerCase().startsWith("zh");
+            void notifyNative({
+              title: isZh ? "FDBase · 待我拍板" : "FDBase · Approval Required",
+              body: isZh
+                ? `新增 ${delta} 条待审批事项（当前共 ${nextCount} 条），点击处理`
+                : `${delta} new pending ${delta === 1 ? "approval" : "approvals"} (${nextCount} total). Click to review.`,
+              routePath: "/approvals",
+              tag: "approvals-pending",
+            }).catch(() => {});
+          }
+        }
+      })
       .catch(() => {});
   }, []);
 
@@ -824,15 +868,34 @@ export function App() {
       broadcastAuthRevoked();
       handleAuthRevoked();
     };
+    const onApprovalEvent = () => {
+      if (closed) return;
+      refreshPendingApprovals();
+    };
     es.addEventListener("auth_revoked", onRevoked);
     es.addEventListener("session_revoked", onRevoked);
+    es.addEventListener("approval_created", onApprovalEvent);
+    es.addEventListener("approval_pending", onApprovalEvent);
     return () => {
       closed = true;
       es.removeEventListener("auth_revoked", onRevoked);
       es.removeEventListener("session_revoked", onRevoked);
+      es.removeEventListener("approval_created", onApprovalEvent);
+      es.removeEventListener("approval_pending", onApprovalEvent);
       es.close();
     };
-  }, [auth, authDisabled, gate, handleAuthRevoked, mustChangePassword]);
+  }, [auth, authDisabled, gate, handleAuthRevoked, mustChangePassword, refreshPendingApprovals]);
+
+  // Background approval check in Desktop so native OS notifications fire while window is unfocused
+  useEffect(() => {
+    if (!inDesktop || gate !== "ready" || mustChangePassword) return;
+    const timer = window.setInterval(() => {
+      refreshPendingApprovals();
+    }, 30_000);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [gate, inDesktop, mustChangePassword, refreshPendingApprovals]);
 
   // Silent personal ComputeNode auto-enrollment after login in Desktop
   useEffect(() => {

@@ -1,4 +1,4 @@
-import { Mic, Pause, Play, Square, X } from "lucide-react";
+import { Mic, Pause, Play, RefreshCw, Square, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api } from "@/api";
@@ -16,6 +16,7 @@ import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { toneToast } from "@/components/ui/toaster";
 import { useDataT } from "@/lib/api-data";
+import { isFDBaseDesktop } from "@/lib/desktop-bridge";
 import { useI18n } from "@/lib/i18n";
 import { toneCn } from "@/lib/tone-cn";
 import type { ToneLocale } from "@/lib/tone-format";
@@ -27,7 +28,7 @@ import type {
   MeetingTemplateKey,
 } from "@/types";
 
-import { formatMsToTimecode, MEETING_PRESET_TEMPLATES } from "./meeting-utils";
+import { formatByteSize, formatMsToTimecode, MEETING_PRESET_TEMPLATES } from "./meeting-utils";
 
 interface MeetingLiveRecorderDialogProps {
   open: boolean;
@@ -39,9 +40,90 @@ interface MeetingLiveRecorderDialogProps {
 }
 
 type RecorderPhase = "idle" | "recording" | "paused" | "submitting";
+type AudioCaptureMode = "mic" | "system_and_mic";
+
+interface DesktopSpooledAudioEntry {
+  readonly id: string;
+  readonly serverId?: string;
+  readonly title: string;
+  readonly spaceSlug?: string;
+  readonly mimeType: string;
+  readonly filename: string;
+  readonly sizeBytes: number;
+  readonly durationMs?: number;
+  readonly captureMode: AudioCaptureMode;
+  readonly createdAt: string;
+}
+
+interface DesktopSaveSpooledAudioInput {
+  readonly id?: string;
+  readonly title: string;
+  readonly spaceSlug?: string;
+  readonly mimeType: string;
+  readonly audioBase64: string;
+  readonly durationMs?: number;
+  readonly captureMode?: AudioCaptureMode;
+}
+
+interface DesktopRetrySpooledAudioResult {
+  readonly ok: boolean;
+  readonly id: string;
+  readonly meeting?: unknown;
+  readonly error?: string;
+}
+
+interface DesktopAudioSpoolBridge {
+  readonly spoolMeetingAudio?: (
+    input: DesktopSaveSpooledAudioInput,
+  ) => Promise<DesktopSpooledAudioEntry>;
+  readonly listSpooledAudio?: () => Promise<readonly DesktopSpooledAudioEntry[]>;
+  readonly retrySpooledAudio?: (id: string) => Promise<DesktopRetrySpooledAudioResult>;
+  readonly deleteSpooledAudio?: (id: string) => Promise<boolean>;
+}
 
 const LEVEL_BAR_COUNT = 24;
 const IDLE_LEVELS = Array.from({ length: LEVEL_BAR_COUNT }, () => 0.14);
+
+function getDesktopAudioBridge(): DesktopAudioSpoolBridge | null {
+  if (typeof window === "undefined") return null;
+  const raw = (window as unknown as { fdbaseDesktop?: DesktopAudioSpoolBridge }).fdbaseDesktop;
+  return raw && typeof raw === "object" ? raw : null;
+}
+
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(reader.error ?? new Error("Failed to read audio blob"));
+    reader.onload = () => {
+      const result = typeof reader.result === "string" ? reader.result : "";
+      const commaIdx = result.indexOf(",");
+      resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+    };
+    reader.readAsDataURL(blob);
+  });
+}
+
+function normalizeReturnedMeeting(raw: unknown): MeetingItem | null {
+  if (!raw || typeof raw !== "object") return null;
+  const container = raw as { meeting?: unknown } & Partial<MeetingItem>;
+  const candidate =
+    container.meeting && typeof container.meeting === "object"
+      ? (container.meeting as Partial<MeetingItem>)
+      : container;
+  if (typeof candidate.id !== "string" || !candidate.id) return null;
+  return {
+    ...(candidate as MeetingItem),
+    user_notes_md: candidate.user_notes_md ?? "",
+    enhanced_md: candidate.enhanced_md ?? "",
+    action_items: candidate.action_items ?? [],
+    segments: candidate.segments ?? [],
+    speakers: candidate.speakers ?? [],
+    chapters: candidate.chapters ?? [],
+    keywords: candidate.keywords ?? [],
+    attachments: candidate.attachments ?? [],
+    retention_policy: candidate.retention_policy || "keep",
+  };
+}
 
 function canUseLiveMicrophone(): { allowed: boolean; isHttpBlocked: boolean } {
   if (typeof window === "undefined") return { allowed: false, isHttpBlocked: false };
@@ -69,11 +151,17 @@ export function MeetingLiveRecorderDialog({
 }: MeetingLiveRecorderDialogProps) {
   const { t } = useI18n();
   const td = useDataT();
+  const isZh = toneLocale === "zh";
   const { allowed: micAllowed, isHttpBlocked } = useMemo(() => canUseLiveMicrophone(), []);
+  const isDesktop = useMemo(
+    () => isFDBaseDesktop() || typeof getDesktopAudioBridge()?.spoolMeetingAudio === "function",
+    [],
+  );
 
   const [phase, setPhase] = useState<RecorderPhase>("idle");
   const [elapsedMs, setElapsedMs] = useState(0);
   const [levels, setLevels] = useState<number[]>(IDLE_LEVELS);
+  const [captureMode, setCaptureMode] = useState<AudioCaptureMode>("mic");
   const [title, setTitle] = useState(() =>
     td("meetings.ext.recorderDefaultTitle", { time: defaultMeetingStamp() }),
   );
@@ -83,15 +171,37 @@ export function MeetingLiveRecorderDialog({
   const [retention, setRetention] = useState<MeetingRetentionPolicy>("keep");
   const [consentAck, setConsentAck] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [spooledRecordings, setSpooledRecordings] = useState<readonly DesktopSpooledAudioEntry[]>(
+    [],
+  );
+  const [lastFailedSpoolId, setLastFailedSpoolId] = useState<string | null>(null);
+  const [retryingSpoolId, setRetryingSpoolId] = useState<string | null>(null);
 
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const sourceStreamsRef = useRef<MediaStream[]>([]);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const rafRef = useRef<number | null>(null);
   const timerRef = useRef<number | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const discardRef = useRef(false);
   const mimeTypeRef = useRef<string>("audio/webm");
+  const elapsedMsRef = useRef<number>(0);
+  const activeCaptureModeRef = useRef<AudioCaptureMode>("mic");
+
+  const isBusy = phase === "recording" || phase === "paused" || phase === "submitting";
+
+  const captureModeOptions = useMemo<ReadonlyArray<ToneSegmentedOption<AudioCaptureMode>>>(
+    () => [
+      { value: "mic", label: isZh ? "仅麦克风" : "Mic Only", disabled: isBusy },
+      {
+        value: "system_and_mic",
+        label: isZh ? "系统声音 + 麦克风（双轨内录）" : "System Audio + Mic (Dual-Track)",
+        disabled: isBusy,
+      },
+    ],
+    [isBusy, isZh],
+  );
 
   const retentionOptions = useMemo<ReadonlyArray<ToneSegmentedOption<MeetingRetentionPolicy>>>(
     () => [
@@ -121,6 +231,40 @@ export function MeetingLiveRecorderDialog({
     [td],
   );
 
+  const refreshSpooledRecordings = useCallback(async () => {
+    const bridge = getDesktopAudioBridge();
+    if (typeof bridge?.listSpooledAudio !== "function") {
+      setSpooledRecordings([]);
+      return;
+    }
+    try {
+      const list = await bridge.listSpooledAudio();
+      setSpooledRecordings(Array.isArray(list) ? list : []);
+    } catch {
+      // Ignore spool listing errors to keep dialog responsive
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    const bridge = getDesktopAudioBridge();
+    if (typeof bridge?.listSpooledAudio !== "function") return;
+    let cancelled = false;
+    void bridge
+      .listSpooledAudio()
+      .then((list) => {
+        if (!cancelled) {
+          setSpooledRecordings(Array.isArray(list) ? list : []);
+        }
+      })
+      .catch(() => {
+        // Ignore spool listing errors to keep dialog responsive
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
+
   const cleanupMedia = useCallback(() => {
     if (rafRef.current !== null) {
       window.cancelAnimationFrame(rafRef.current);
@@ -137,6 +281,12 @@ export function MeetingLiveRecorderDialog({
     if (streamRef.current) {
       for (const track of streamRef.current.getTracks()) track.stop();
       streamRef.current = null;
+    }
+    if (sourceStreamsRef.current.length > 0) {
+      for (const s of sourceStreamsRef.current) {
+        for (const track of s.getTracks()) track.stop();
+      }
+      sourceStreamsRef.current = [];
     }
     setLevels(IDLE_LEVELS);
   }, []);
@@ -168,19 +318,14 @@ export function MeetingLiveRecorderDialog({
     };
   }, [cleanupMedia]);
 
-  function startLevelMeter(stream: MediaStream) {
+  function startAnalyserLoop(ctx: AudioContext, sources: readonly AudioNode[]) {
     try {
-      const AudioCtx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (!AudioCtx) return;
-      const ctx = new AudioCtx();
-      audioCtxRef.current = ctx;
-      const source = ctx.createMediaStreamSource(stream);
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 64;
       analyser.smoothingTimeConstant = 0.72;
-      source.connect(analyser);
+      for (const src of sources) {
+        src.connect(analyser);
+      }
       const data = new Uint8Array(analyser.frequencyBinCount);
 
       const sample = () => {
@@ -196,6 +341,21 @@ export function MeetingLiveRecorderDialog({
       };
       rafRef.current = window.requestAnimationFrame(sample);
     } catch {
+      // Analyser is visual-only; recording still proceeds
+    }
+  }
+
+  function startLevelMeter(stream: MediaStream) {
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      audioCtxRef.current = ctx;
+      const source = ctx.createMediaStreamSource(stream);
+      startAnalyserLoop(ctx, [source]);
+    } catch {
       // AudioContext optional; recording still proceeds
     }
   }
@@ -207,9 +367,85 @@ export function MeetingLiveRecorderDialog({
       return;
     }
     setError(null);
+    setLastFailedSpoolId(null);
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      streamRef.current = stream;
+      const micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      sourceStreamsRef.current = [micStream];
+
+      let recordStream: MediaStream = micStream;
+      let effectiveMode: AudioCaptureMode = "mic";
+      let meterStarted = false;
+
+      if (isDesktop && captureMode === "system_and_mic") {
+        const getDisplayMedia = navigator.mediaDevices?.getDisplayMedia?.bind(
+          navigator.mediaDevices,
+        );
+        if (typeof getDisplayMedia === "function") {
+          try {
+            const displayStream = await getDisplayMedia({ audio: true, video: true });
+            // Discard video tracks immediately; retain only ScreenCaptureKit system audio.
+            for (const videoTrack of displayStream.getVideoTracks()) {
+              videoTrack.stop();
+              displayStream.removeTrack(videoTrack);
+            }
+            const systemAudioTracks = displayStream.getAudioTracks();
+            if (systemAudioTracks.length > 0) {
+              sourceStreamsRef.current.push(displayStream);
+              const AudioCtx =
+                window.AudioContext ||
+                (window as unknown as { webkitAudioContext?: typeof AudioContext })
+                  .webkitAudioContext;
+              if (AudioCtx) {
+                const ctx = new AudioCtx();
+                if (ctx.state === "suspended") {
+                  await ctx.resume().catch(() => {});
+                }
+                audioCtxRef.current = ctx;
+                const destination = ctx.createMediaStreamDestination();
+                const micSource = ctx.createMediaStreamSource(micStream);
+                const sysStream = new MediaStream(systemAudioTracks);
+                sourceStreamsRef.current.push(sysStream);
+                const sysSource = ctx.createMediaStreamSource(sysStream);
+                micSource.connect(destination);
+                sysSource.connect(destination);
+                recordStream = destination.stream;
+                effectiveMode = "system_and_mic";
+                startAnalyserLoop(ctx, [micSource, sysSource]);
+                meterStarted = true;
+              } else {
+                for (const track of displayStream.getTracks()) track.stop();
+                toneToast.warning(
+                  isZh
+                    ? "当前环境不支持双轨混音，已自动回退为仅麦克风录音"
+                    : "Dual-track mixing unavailable; switched to mic only",
+                );
+              }
+            } else {
+              for (const track of displayStream.getTracks()) track.stop();
+              toneToast.warning(
+                isZh
+                  ? "未获取到系统音频轨道，已自动回退为仅麦克风录音"
+                  : "System audio track unavailable; switched to mic only",
+              );
+            }
+          } catch {
+            toneToast.warning(
+              isZh
+                ? "未能获取系统音频权限，已自动回退为仅麦克风录音"
+                : "System audio permission denied; switched to mic only",
+            );
+          }
+        } else {
+          toneToast.warning(
+            isZh
+              ? "当前环境不支持系统音频采集，已自动回退为仅麦克风录音"
+              : "System audio capture unavailable; switched to mic only",
+          );
+        }
+      }
+
+      activeCaptureModeRef.current = effectiveMode;
+      streamRef.current = recordStream;
       chunksRef.current = [];
       discardRef.current = false;
 
@@ -220,7 +456,7 @@ export function MeetingLiveRecorderDialog({
           : "audio/mp4";
       mimeTypeRef.current = mimeType;
 
-      const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+      const recorder = new MediaRecorder(recordStream, mimeType ? { mimeType } : undefined);
       recorderRef.current = recorder;
 
       recorder.ondataavailable = (ev) => {
@@ -228,6 +464,7 @@ export function MeetingLiveRecorderDialog({
       };
 
       recorder.onstop = () => {
+        const finalDurationMs = elapsedMsRef.current;
         cleanupMedia();
         const shouldDiscard = discardRef.current;
         discardRef.current = false;
@@ -238,19 +475,27 @@ export function MeetingLiveRecorderDialog({
         if (shouldDiscard || blob.size === 0) {
           setPhase("idle");
           setElapsedMs(0);
+          elapsedMsRef.current = 0;
           return;
         }
-        void submitRecordedBlob(blob);
+        void submitRecordedBlob(blob, finalDurationMs);
       };
 
       recorder.start(1000);
       setElapsedMs(0);
+      elapsedMsRef.current = 0;
       setPhase("recording");
-      startLevelMeter(stream);
+      if (!meterStarted) {
+        startLevelMeter(recordStream);
+      }
 
       timerRef.current = window.setInterval(() => {
         if (recorderRef.current?.state === "recording") {
-          setElapsedMs((prev) => prev + 250);
+          setElapsedMs((prev) => {
+            const next = prev + 250;
+            elapsedMsRef.current = next;
+            return next;
+          });
         }
       }, 250);
     } catch (err) {
@@ -297,12 +542,15 @@ export function MeetingLiveRecorderDialog({
       cleanupMedia();
       setPhase("idle");
       setElapsedMs(0);
+      elapsedMsRef.current = 0;
     }
   }
 
-  async function submitRecordedBlob(blob: Blob) {
+  async function submitRecordedBlob(blob: Blob, durationMs: number) {
     setPhase("submitting");
     setError(null);
+    setLastFailedSpoolId(null);
+
     const ext = mimeTypeRef.current.includes("mp4") ? "m4a" : "webm";
     const finalTitle =
       title.trim() || td("meetings.ext.recorderDefaultTitle", { time: defaultMeetingStamp() });
@@ -310,6 +558,34 @@ export function MeetingLiveRecorderDialog({
       .split(/[,，\n]+/)
       .map((s) => s.trim())
       .filter(Boolean);
+
+    const bridge = getDesktopAudioBridge();
+    let spooledId: string | null = null;
+
+    // Crash-safe local audio persistence before network upload on Desktop
+    if (typeof bridge?.spoolMeetingAudio === "function") {
+      try {
+        const audioBase64 = await blobToBase64(blob);
+        const saved = await bridge.spoolMeetingAudio({
+          title: finalTitle,
+          spaceSlug,
+          mimeType: blob.type || mimeTypeRef.current || "audio/webm",
+          audioBase64,
+          durationMs,
+          captureMode: activeCaptureModeRef.current,
+        });
+        spooledId = saved.id;
+      } catch (spoolErr) {
+        toneToast.warning(
+          isZh
+            ? "本地安全暂存失败，将继续尝试直接上传"
+            : "Local offline spool failed; attempting direct upload",
+          {
+            description: spoolErr instanceof Error ? spoolErr.message : undefined,
+          },
+        );
+      }
+    }
 
     try {
       const created = await api.transcribeMeetingAudio(spaceSlug, {
@@ -327,6 +603,10 @@ export function MeetingLiveRecorderDialog({
         async: true,
       });
 
+      if (spooledId && typeof bridge?.deleteSpooledAudio === "function") {
+        await bridge.deleteSpooledAudio(spooledId).catch(() => {});
+      }
+
       if (created.status === "audio_only") {
         toneToast.success(td("meetings.ext.recorderCreatedAudioOnly"));
       } else {
@@ -334,19 +614,75 @@ export function MeetingLiveRecorderDialog({
       }
       setPhase("idle");
       setElapsedMs(0);
+      elapsedMsRef.current = 0;
       setTitle(td("meetings.ext.recorderDefaultTitle", { time: defaultMeetingStamp() }));
       setHotwordsText("");
       setConsentAck(false);
       setError(null);
+      setLastFailedSpoolId(null);
+      void refreshSpooledRecordings();
       onCreated(created);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : t("meetings.loadFailed"));
+      if (spooledId) {
+        setLastFailedSpoolId(spooledId);
+      }
       setPhase("idle");
+      await refreshSpooledRecordings();
     }
   }
 
-  const isBusy = phase === "recording" || phase === "paused" || phase === "submitting";
+  async function handleRetrySpooled(entryId: string) {
+    const bridge = getDesktopAudioBridge();
+    if (typeof bridge?.retrySpooledAudio !== "function" || retryingSpoolId) return;
+    setRetryingSpoolId(entryId);
+    setError(null);
+    try {
+      const result = await bridge.retrySpooledAudio(entryId);
+      if (!result.ok) {
+        setError(result.error || (isZh ? "重试上传失败，请检查网络连接" : "Retry upload failed"));
+        return;
+      }
+      if (lastFailedSpoolId === entryId) {
+        setLastFailedSpoolId(null);
+      }
+      const created = normalizeReturnedMeeting(result.meeting);
+      if (created) {
+        toneToast.success(t("meetings.transcribeDialog.successToast", { title: created.title }));
+        onCreated(created);
+      } else {
+        toneToast.success(isZh ? "暂存录音已重新上传并提交转写" : "Spooled recording uploaded");
+      }
+      await refreshSpooledRecordings();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("meetings.loadFailed"));
+    } finally {
+      setRetryingSpoolId(null);
+    }
+  }
+
+  async function handleDeleteSpooled(entryId: string) {
+    const bridge = getDesktopAudioBridge();
+    if (typeof bridge?.deleteSpooledAudio !== "function" || retryingSpoolId) return;
+    try {
+      await bridge.deleteSpooledAudio(entryId);
+      if (lastFailedSpoolId === entryId) {
+        setLastFailedSpoolId(null);
+      }
+      await refreshSpooledRecordings();
+    } catch {
+      // Ignore delete error
+    }
+  }
+
+  const failedSpooledEntry = useMemo(
+    () =>
+      lastFailedSpoolId
+        ? (spooledRecordings.find((item) => item.id === lastFailedSpoolId) ?? null)
+        : null,
+    [lastFailedSpoolId, spooledRecordings],
+  );
 
   return (
     <ToneDialog
@@ -457,6 +793,50 @@ export function MeetingLiveRecorderDialog({
         )}
 
         {error && <ToneAlert tone="destructive">{error}</ToneAlert>}
+
+        {failedSpooledEntry && (
+          <ToneCallout
+            tone="warning"
+            title={isZh ? "录音已安全保存在本地" : "Recording saved locally"}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span>
+                {isZh
+                  ? "网络异常导致上传失败，音频已写入本地离线队列，网络恢复后可随时重试。"
+                  : "Upload failed due to a network error. The audio is safely spooled locally and ready to retry."}
+              </span>
+              <ToneButton
+                variant="secondary"
+                size="xs"
+                loading={retryingSpoolId === failedSpooledEntry.id}
+                disabled={Boolean(retryingSpoolId && retryingSpoolId !== failedSpooledEntry.id)}
+                onClick={() => void handleRetrySpooled(failedSpooledEntry.id)}
+              >
+                <RefreshCw
+                  aria-hidden="true"
+                  className="h-3.5 w-3.5"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+                {isZh ? "重试上传" : "Retry Upload"}
+              </ToneButton>
+            </div>
+          </ToneCallout>
+        )}
+
+        {isDesktop && (
+          <ToneField label={isZh ? "采集模式" : "Capture Mode"}>
+            <ToneSegmentedControl
+              aria-label={isZh ? "采集模式" : "Capture Mode"}
+              size="sm"
+              fullWidth
+              locale={toneLocale}
+              options={captureModeOptions}
+              value={captureMode}
+              onChange={setCaptureMode}
+            />
+          </ToneField>
+        )}
 
         {/* Live Waveform Level & Timer Panel */}
         <div className="space-y-3 rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] p-4">
@@ -573,6 +953,78 @@ export function MeetingLiveRecorderDialog({
             </ToneField>
           </div>
         </ToneCollapsible>
+
+        {spooledRecordings.length > 0 && (
+          <div className="space-y-2 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] p-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink)]">
+                {isZh
+                  ? `待上传的本地暂存录音（${spooledRecordings.length}）`
+                  : `Pending Local Recordings (${spooledRecordings.length})`}
+              </span>
+            </div>
+            <ul className="space-y-2">
+              {spooledRecordings.map((item) => (
+                <li
+                  key={item.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--tone-radius-sm)] border border-[var(--tone-border)] bg-[var(--tone-bg-elevated)] px-2.5 py-2"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)]">
+                      {item.title}
+                    </div>
+                    <div className="tone-tabular flex flex-wrap items-center gap-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                      <span>{formatByteSize(item.sizeBytes)}</span>
+                      {typeof item.durationMs === "number" && item.durationMs > 0 && (
+                        <span>{formatMsToTimecode(item.durationMs)}</span>
+                      )}
+                      <span>
+                        {item.captureMode === "system_and_mic"
+                          ? isZh
+                            ? "双轨内录"
+                            : "Dual-Track"
+                          : isZh
+                            ? "仅麦克风"
+                            : "Mic Only"}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <ToneButton
+                      variant="secondary"
+                      size="xs"
+                      loading={retryingSpoolId === item.id}
+                      disabled={Boolean(retryingSpoolId && retryingSpoolId !== item.id) || isBusy}
+                      onClick={() => void handleRetrySpooled(item.id)}
+                    >
+                      <RefreshCw
+                        aria-hidden="true"
+                        className="h-3.5 w-3.5"
+                        strokeWidth={TONE_ICON_STROKE}
+                        absoluteStrokeWidth
+                      />
+                      {isZh ? "重试上传" : "Retry Upload"}
+                    </ToneButton>
+                    <ToneButton
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={isZh ? `删除本地暂存：${item.title}` : `Delete ${item.title}`}
+                      disabled={Boolean(retryingSpoolId) || isBusy}
+                      onClick={() => void handleDeleteSpooled(item.id)}
+                    >
+                      <Trash2
+                        aria-hidden="true"
+                        className="h-3.5 w-3.5"
+                        strokeWidth={TONE_ICON_STROKE}
+                        absoluteStrokeWidth
+                      />
+                    </ToneButton>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
 
         <ToneCheckbox
           checked={consentAck}
