@@ -1,5 +1,4 @@
-import { Check, ChevronDown, Cpu, FileDiff, PanelRightOpen, Wrench, XCircle } from "lucide-react";
-import { motion } from "motion/react";
+import { ChevronDown, Cpu, FileDiff, PanelRightOpen } from "lucide-react";
 import { Suspense, lazy, memo, useMemo, useState } from "react";
 
 import type { ToneDiffHunk } from "@/components/tone/diff-viewer";
@@ -15,11 +14,8 @@ import { ToneButton } from "@/components/ui/button";
 import { ToneCard } from "@/components/ui/card";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneCollapse } from "@/components/ui/presence";
-import { ToneSpinner } from "@/components/ui/spinner";
-import { ToneThinkingShimmer } from "@/components/ui/thinking-shimmer";
+import { ToneToolTrace, type ToneToolTraceStep } from "@/components/ui/tool-trace";
 import { toneCn } from "@/lib/tone-cn";
-import { resolveToneTransition, TONE_SPRING_SNAPPY } from "@/lib/tone-motion";
-import { useToneMotionMode } from "@/lib/tone-runtime";
 import type { RunContextManifest, ToolCallView } from "@/types";
 
 const LazyToneDiffViewer = lazy(() =>
@@ -422,16 +418,78 @@ export interface ToolCallTimelineProps {
   onInspectDiff?: (payload: ToolDiffInspectPayload) => void;
 }
 
+export function mapToolCallsToTraceSteps(
+  toolCalls: ReadonlyArray<ToolCallView>,
+): ToneToolTraceStep[] {
+  return toolCalls.map((tc, idx) => {
+    const kind = inferToolCallKind(tc.tool_name);
+    const hint =
+      kind === "terminal"
+        ? extractToolArgsField(tc.args, ["command", "cmd", "script"])
+        : kind === "sql"
+          ? extractToolArgsField(tc.args, ["sql", "query", "table_id"])
+          : kind === "search"
+            ? extractToolArgsField(tc.args, ["query", "q", "keyword", "uri"])
+            : extractToolArgsField(tc.args, ["path", "rel_path", "file_path", "target", "uri"]);
+    const diffInfo = extractFileDiffInfo(tc);
+    const traceDiff: ToneToolTraceStep["diff"] = diffInfo
+      ? diffInfo.diffText
+        ? parseSimpleDiffHunks(diffInfo.diffText)
+            .flatMap((h) => h.lines)
+            .slice(0, 24)
+            .map((l) => ({
+              kind: l.kind === "add" ? "add" : l.kind === "del" ? "del" : "ctx",
+              line: l.content,
+            }))
+        : [
+            ...(diffInfo.oldCode
+              ? diffInfo.oldCode
+                  .split("\n")
+                  .slice(0, 8)
+                  .map((line) => ({ kind: "del" as const, line }))
+              : []),
+            ...(diffInfo.newCode
+              ? diffInfo.newCode
+                  .split("\n")
+                  .slice(0, 8)
+                  .map((line) => ({ kind: "add" as const, line }))
+              : []),
+          ]
+      : undefined;
+
+    return {
+      id: tc.tool_call_id || `tool-step-${idx + 1}`,
+      tool: tc.tool_name,
+      label: hint ? `${tc.tool_name} · ${hint.slice(0, 64)}` : tc.tool_name,
+      status: tc.status === "running" ? "running" : tc.status === "error" ? "error" : "done",
+      durationMs: tc.duration_ms,
+      input: tc.args,
+      output: tc.error ?? tc.result ?? tc.logs,
+      diff: traceDiff && traceDiff.length > 0 ? traceDiff : undefined,
+    };
+  });
+}
+
 export const ToolCallTimeline = memo(function ToolCallTimeline({
   toolCalls,
   locale,
   onInspectDiff,
 }: ToolCallTimelineProps) {
   const isZh = locale === "zh";
-  const motionMode = useToneMotionMode();
   const hasRunning = toolCalls.some((tc) => tc.status === "running");
   const hasError = toolCalls.some((tc) => tc.status === "error");
-  const [expanded, setExpanded] = useState<boolean>(hasRunning || hasError);
+  const [showCards, setShowCards] = useState(false);
+
+  const traceSteps = useMemo(() => mapToolCallsToTraceSteps(toolCalls), [toolCalls]);
+  const diffCalls = useMemo(
+    () =>
+      toolCalls
+        .map((tc) => ({ tc, diff: extractFileDiffInfo(tc) }))
+        .filter((entry): entry is { tc: ToolCallView; diff: ToolDiffInspectPayload } =>
+          Boolean(entry.diff && entry.tc.status !== "running"),
+        ),
+    [toolCalls],
+  );
 
   if (toolCalls.length === 0) return null;
 
@@ -447,113 +505,93 @@ export const ToolCallTimeline = memo(function ToolCallTimeline({
     );
   }
 
-  const runningCall = toolCalls.find((tc) => tc.status === "running");
-  const completedCount = toolCalls.filter((tc) => tc.status !== "running").length;
   const kindSummary = summarizeToolKinds(toolCalls, isZh);
   const totalDuration = formatTotalDuration(toolCalls);
-
-  const summaryTitle = hasRunning
-    ? isZh
-      ? `正在执行第 ${Math.min(completedCount + 1, toolCalls.length)}/${toolCalls.length} 步 · ${runningCall?.tool_name ?? "tool"}`
-      : `Step ${Math.min(completedCount + 1, toolCalls.length)}/${toolCalls.length} · ${runningCall?.tool_name ?? "tool"}`
-    : isZh
-      ? `已执行 ${toolCalls.length} 个步骤`
-      : `Executed ${toolCalls.length} steps`;
+  const traceTitle = [
+    isZh ? `执行轨迹 · ${toolCalls.length} 步` : `Tool trace · ${toolCalls.length} steps`,
+    kindSummary || null,
+    totalDuration || null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
   return (
-    <ToneCard radius="lg" className="min-w-0 max-w-full overflow-hidden">
-      <ToneButton
-        variant="ghost"
-        size="sm"
-        aria-expanded={expanded}
-        onClick={() => setExpanded((v) => !v)}
-        className="tone-touch-target h-auto w-full justify-between gap-3 rounded-none bg-[var(--tone-bg-subtle)] px-3.5 py-2 text-left font-normal hover:bg-[var(--tone-bg-hover)]"
-      >
-        <div className="flex min-w-0 items-center gap-2">
-          {hasRunning ? (
-            <ToneSpinner size="xs" role="presentation" aria-hidden="true" className="shrink-0" />
-          ) : hasError ? (
-            <XCircle
-              className="h-3.5 w-3.5 shrink-0 text-[var(--tone-danger)]"
-              strokeWidth={TONE_ICON_STROKE}
-              absoluteStrokeWidth
-              aria-hidden="true"
-            />
-          ) : (
-            <Check
-              className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-secondary)]"
-              strokeWidth={TONE_ICON_STROKE}
-              absoluteStrokeWidth
-              aria-hidden="true"
-            />
-          )}
-          <Wrench
-            className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
-            strokeWidth={TONE_ICON_STROKE}
-            absoluteStrokeWidth
-            aria-hidden="true"
-          />
-          {hasRunning ? (
-            <ToneThinkingShimmer
-              text={summaryTitle}
-              className="truncate text-[length:var(--tone-text-xs)]"
-            />
-          ) : (
-            <span className="tone-tabular truncate text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink)]">
-              {summaryTitle}
-            </span>
-          )}
-          {kindSummary && !hasRunning && (
-            <span className="hidden truncate text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)] sm:inline">
-              · {kindSummary}
-            </span>
-          )}
-        </div>
-        <div className="flex shrink-0 items-center gap-2">
-          {hasError && <ToneBadge tone="destructive">{isZh ? "含异常" : "Has error"}</ToneBadge>}
-          {totalDuration && (
-            <span className="tone-tabular font-sans text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-              {totalDuration}
-            </span>
-          )}
-          <motion.span
-            animate={{ rotate: expanded ? 180 : 0 }}
-            transition={resolveToneTransition(TONE_SPRING_SNAPPY, motionMode)}
-            className="text-[var(--tone-ink-faint)]"
-          >
-            <ChevronDown size={13} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-          </motion.span>
-        </div>
-      </ToneButton>
+    <div className="min-w-0 max-w-full space-y-2">
+      <div className="rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)]/70 px-2.5 py-2">
+        <ToneToolTrace
+          steps={traceSteps}
+          title={traceTitle}
+          defaultOpen={hasRunning || hasError}
+          locale={locale}
+        />
 
-      <ToneCollapse open={expanded} unmountOnExit>
-        <div className="border-t border-[var(--tone-border-subtle)] px-3.5 py-3">
-          <div className="relative space-y-2.5 border-l border-[var(--tone-border)] pl-3.5">
-            {toolCalls.map((tc, idx) => (
-              <div key={tc.tool_call_id || `${idx}`} className="relative">
-                <span
-                  aria-hidden="true"
-                  className={toneCn(
-                    "absolute -left-[19px] top-3 h-2 w-2 rounded-full border",
-                    tc.status === "running"
-                      ? "border-[var(--tone-accent)] bg-[var(--tone-accent)]"
-                      : tc.status === "error"
-                        ? "border-[var(--tone-danger)] bg-[var(--tone-danger)]"
-                        : "border-[var(--tone-border-strong)] bg-[var(--tone-bg-surface)]",
-                  )}
-                />
-                <SingleToolCallView
-                  tc={tc}
-                  locale={locale}
-                  defaultExpanded={tc.status === "running" || tc.status === "error"}
-                  onInspectDiff={onInspectDiff}
-                />
-              </div>
-            ))}
+        <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--tone-border-subtle)] pt-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {diffCalls.map(({ tc, diff }) =>
+              onInspectDiff ? (
+                <ToneButton
+                  key={tc.tool_call_id}
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => onInspectDiff(diff)}
+                  className="h-6 gap-1 px-1.5 font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)] hover:text-[var(--tone-ink)]"
+                >
+                  <FileDiff
+                    className="h-3 w-3 shrink-0 text-[var(--tone-ink-muted)]"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                    aria-hidden="true"
+                  />
+                  <span className="max-w-[160px] truncate">{diff.filename}</span>
+                </ToneButton>
+              ) : null,
+            )}
           </div>
+          <ToneButton
+            type="button"
+            variant="ghost"
+            size="xs"
+            aria-expanded={showCards}
+            onClick={() => setShowCards((v) => !v)}
+            className="h-6 px-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
+          >
+            <span>
+              {showCards
+                ? isZh
+                  ? "收起详卡"
+                  : "Hide cards"
+                : isZh
+                  ? "查看工具详卡"
+                  : "Tool cards"}
+            </span>
+            <ChevronDown
+              className={toneCn(
+                "h-3 w-3 transition-transform duration-[var(--tone-dur-micro)]",
+                showCards && "rotate-180",
+              )}
+              strokeWidth={TONE_ICON_STROKE}
+              absoluteStrokeWidth
+              aria-hidden="true"
+            />
+          </ToneButton>
+        </div>
+      </div>
+
+      <ToneCollapse open={showCards} unmountOnExit>
+        <div className="space-y-2">
+          {toolCalls.map((tc, idx) => (
+            <SingleToolCallView
+              key={tc.tool_call_id || `${idx}`}
+              tc={tc}
+              locale={locale}
+              defaultExpanded={tc.status === "error"}
+              onInspectDiff={onInspectDiff}
+            />
+          ))}
         </div>
       </ToneCollapse>
-    </ToneCard>
+    </div>
   );
 });
 

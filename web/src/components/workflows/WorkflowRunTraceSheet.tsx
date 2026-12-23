@@ -13,6 +13,14 @@ import {
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { api } from "@/api";
+import {
+  ToneAgentGraph,
+  type ToneAgentGraphEdge,
+  type ToneAgentGraphNode,
+} from "@/components/tone/agent-graph";
+import { ToneAgentPlanCard, type ToneAgentPlanStep } from "@/components/tone/agent-plan-card";
+import { ToneAgentTree, type ToneAgentTreeNode } from "@/components/tone/agent-tree";
+import { ToneStreamMarkdown } from "@/components/tone/stream-markdown";
 import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge, type ToneBadgeTone } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
@@ -22,16 +30,16 @@ import { ToneEmptyState } from "@/components/ui/empty-state";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneListCell } from "@/components/ui/list-cell";
 import { ToneProgress } from "@/components/ui/progress";
-import { ToneProse } from "@/components/ui/prose";
 import { ToneScrollArea } from "@/components/ui/scroll-area";
 import { ToneSegmentedControl } from "@/components/ui/segmented-control";
 import { ToneSheet } from "@/components/ui/sheet";
 import { ToneSkeleton } from "@/components/ui/skeleton";
+import { ToneThinkingShimmer } from "@/components/ui/thinking-shimmer";
 import { toneToast } from "@/components/ui/toaster";
+import { ToneToolTrace, type ToneToolTraceStep } from "@/components/ui/tool-trace";
 import { apiOps } from "@/lib/api-ops";
 import { apiWorkflowsStudio, type WorkflowRunDetailV2 } from "@/lib/api-workflows-studio";
 import { useI18n } from "@/lib/i18n";
-import { SafeMarkdown } from "@/lib/markdown";
 import { buildFdbUri, type FdbNavigateHandler } from "@/lib/navigation";
 import { toneCn } from "@/lib/tone-cn";
 import type { WorkflowItem } from "@/types";
@@ -95,6 +103,7 @@ export function WorkflowRunTraceSheet({
   );
   const [loadedDetailId, setLoadedDetailId] = useState("");
   const [filter, setFilter] = useState<"all" | "real" | "dry" | "failed">("all");
+  const [traceViewMode, setTraceViewMode] = useState<"trace" | "tree" | "graph">("trace");
   const [retrying, setRetrying] = useState(false);
 
   const workflowId = workflow?.id || "";
@@ -197,11 +206,138 @@ export function WorkflowRunTraceSheet({
     }
   };
 
-  const activeNodes = selectedDetail?.nodes || selectedDetail?.node_runs || [];
+  const activeNodes = useMemo(
+    () => selectedDetail?.nodes || selectedDetail?.node_runs || [],
+    [selectedDetail],
+  );
   const totalRunMs = Math.max(
     1,
     durationMs(selectedDetail?.started_at, selectedDetail?.finished_at),
   );
+
+  const runPlanSteps = useMemo<ReadonlyArray<ToneAgentPlanStep>>(() => {
+    return activeNodes.map((node, idx) => {
+      const meta = STEP_TYPE_META[node.step_type];
+      const label =
+        node.step_name || (meta ? (isZh ? meta.labelZh : meta.labelEn) : node.step_type);
+      const st: ToneAgentPlanStep["status"] =
+        node.status === "succeeded"
+          ? "done"
+          : node.status === "running" || node.status === "waiting_approval"
+            ? "in_progress"
+            : node.status === "skipped"
+              ? "skipped"
+              : "pending";
+      return {
+        id: node.id || `plan-${idx}`,
+        title: `#${node.step_index + 1} ${label}`,
+        detail: node.error || formatDuration(durationMs(node.started_at, node.finished_at)),
+        status: st,
+      };
+    });
+  }, [activeNodes, isZh]);
+
+  const toolTraceSteps = useMemo<ReadonlyArray<ToneToolTraceStep>>(() => {
+    return activeNodes.map((node, idx) => {
+      const meta = STEP_TYPE_META[node.step_type];
+      const label =
+        node.step_name || (meta ? (isZh ? meta.labelZh : meta.labelEn) : node.step_type);
+      const st: ToneToolTraceStep["status"] =
+        node.status === "succeeded"
+          ? "done"
+          : node.status === "failed"
+            ? "error"
+            : node.status === "running"
+              ? "running"
+              : node.status === "skipped"
+                ? "cancelled"
+                : "pending";
+      return {
+        id: node.id || `trace-${idx}`,
+        tool: node.step_type,
+        label: `#${node.step_index + 1} ${label}`,
+        status: st,
+        durationMs: durationMs(node.started_at, node.finished_at),
+        input: node.input_json ?? node.input,
+        output: node.error
+          ? { error: node.error, output: node.output_json ?? node.output }
+          : (node.output_json ?? node.output),
+      };
+    });
+  }, [activeNodes, isZh]);
+
+  const runStartedAt = selectedDetail?.started_at;
+  const agentTreeNodes = useMemo<ReadonlyArray<ToneAgentTreeNode>>(() => {
+    const runStartMs = runStartedAt ? new Date(runStartedAt).getTime() : 0;
+    return activeNodes.map((node, idx) => {
+      const meta = STEP_TYPE_META[node.step_type];
+      const label =
+        node.step_name || (meta ? (isZh ? meta.labelZh : meta.labelEn) : node.step_type);
+      const nodeStartMs = node.started_at ? new Date(node.started_at).getTime() : runStartMs;
+      const offsetMs = Number.isFinite(nodeStartMs - runStartMs)
+        ? Math.max(0, nodeStartMs - runStartMs)
+        : 0;
+      const st: ToneAgentTreeNode["status"] =
+        node.status === "succeeded"
+          ? "done"
+          : node.status === "failed"
+            ? "error"
+            : node.status === "running" || node.status === "waiting_approval"
+              ? "running"
+              : "queued";
+      return {
+        id: node.id || `tree-${idx}`,
+        name: `#${node.step_index + 1} ${label}`,
+        role: node.step_type,
+        status: st,
+        startMs: offsetMs,
+        durationMs: Math.max(1, durationMs(node.started_at, node.finished_at)),
+        input: node.input_json ?? node.input,
+        output: node.output_json ?? node.output,
+        error: node.error || undefined,
+      };
+    });
+  }, [activeNodes, isZh, runStartedAt]);
+
+  const runGraphData = useMemo<{
+    nodes: ToneAgentGraphNode[];
+    edges: ToneAgentGraphEdge[];
+  }>(() => {
+    const nodes: ToneAgentGraphNode[] = activeNodes.map((node, idx) => {
+      const meta = STEP_TYPE_META[node.step_type];
+      const label =
+        node.step_name || (meta ? (isZh ? meta.labelZh : meta.labelEn) : node.step_type);
+      const st: ToneAgentGraphNode["status"] =
+        node.status === "succeeded"
+          ? "done"
+          : node.status === "failed"
+            ? "error"
+            : node.status === "running" || node.status === "waiting_approval"
+              ? "running"
+              : "queued";
+      return {
+        id: node.id || `gnode-${idx}`,
+        name: `#${node.step_index + 1} ${label}`,
+        role: node.step_type,
+        status: st,
+        layer: idx,
+        durationMs: durationMs(node.started_at, node.finished_at),
+        input: node.input_json ?? node.input,
+        output: node.output_json ?? node.output,
+        error: node.error || undefined,
+      };
+    });
+    const edges: ToneAgentGraphEdge[] = [];
+    for (let i = 1; i < nodes.length; i += 1) {
+      edges.push({
+        id: `ge-${nodes[i - 1].id}-${nodes[i].id}`,
+        from: nodes[i - 1].id,
+        to: nodes[i].id,
+        critical: nodes[i].status === "error",
+      });
+    }
+    return { nodes, edges };
+  }, [activeNodes, isZh]);
 
   return (
     <ToneSheet
@@ -429,6 +565,15 @@ export function WorkflowRunTraceSheet({
                         </p>
                       )}
 
+                      {(selectedDetail.status === "running" ||
+                        selectedDetail.status === "queued") && (
+                        <div className="mt-2">
+                          <ToneThinkingShimmer
+                            text={isZh ? "工作流节点执行中…" : "Executing workflow steps…"}
+                          />
+                        </div>
+                      )}
+
                       {selectedDetail.error && (
                         <div className="mt-2">
                           <ToneAlert
@@ -470,6 +615,58 @@ export function WorkflowRunTraceSheet({
                         </div>
                       )}
 
+                    {/* Step Plan & Visualization Mode Switcher */}
+                    {activeNodes.length > 0 && (
+                      <div className="space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-secondary)]">
+                            {isZh ? "步骤执行追踪" : "Step Execution Trace"}
+                          </span>
+                          <ToneSegmentedControl<"trace" | "tree" | "graph">
+                            size="sm"
+                            locale={toneLocale}
+                            aria-label={isZh ? "执行追踪视图" : "Execution trace view"}
+                            value={traceViewMode}
+                            onChange={setTraceViewMode}
+                            options={[
+                              { value: "trace", label: isZh ? "轨迹明细" : "Trace" },
+                              { value: "tree", label: isZh ? "耗时树" : "Tree" },
+                              { value: "graph", label: isZh ? "拓扑图" : "Graph" },
+                            ]}
+                          />
+                        </div>
+
+                        <ToneAgentPlanCard
+                          title={isZh ? "流程执行计划" : "Workflow Execution Plan"}
+                          steps={runPlanSteps}
+                          locale={toneLocale}
+                        />
+
+                        {traceViewMode === "tree" ? (
+                          <ToneAgentTree
+                            nodes={agentTreeNodes}
+                            totalDurationMs={totalRunMs}
+                            locale={toneLocale}
+                          />
+                        ) : traceViewMode === "graph" ? (
+                          <ToneAgentGraph
+                            title={workflow?.name || (isZh ? "执行拓扑" : "Execution Graph")}
+                            nodes={runGraphData.nodes}
+                            edges={runGraphData.edges}
+                            locale={toneLocale}
+                            height={300}
+                          />
+                        ) : (
+                          <ToneToolTrace
+                            title={isZh ? "步骤调用轨迹" : "Step Tool Trace"}
+                            steps={toolTraceSteps}
+                            defaultOpen
+                            locale={toneLocale}
+                          />
+                        )}
+                      </div>
+                    )}
+
                     {/* Step Waterfall & I/O Diff */}
                     <div className="space-y-2.5">
                       {activeNodes.length === 0 ? (
@@ -478,7 +675,7 @@ export function WorkflowRunTraceSheet({
                             ? "本次执行尚未产生步骤节点轨迹。"
                             : "No step traces recorded for this run."}
                         </p>
-                      ) : (
+                      ) : traceViewMode === "trace" ? (
                         activeNodes.map((node, idx) => {
                           const meta = STEP_TYPE_META[node.step_type];
                           const nodeMs = durationMs(node.started_at, node.finished_at);
@@ -587,9 +784,12 @@ export function WorkflowRunTraceSheet({
                                       </ToneButton>
                                     )}
                                   </div>
-                                  <ToneProse size="sm" measure={false}>
-                                    <SafeMarkdown content={assistantText} />
-                                  </ToneProse>
+                                  <ToneStreamMarkdown
+                                    content={assistantText}
+                                    mode="static"
+                                    onNavigateUri={onNavigateUri}
+                                    locale={toneLocale}
+                                  />
                                 </div>
                               )}
 
@@ -626,7 +826,7 @@ export function WorkflowRunTraceSheet({
                             </ToneCard>
                           );
                         })
-                      )}
+                      ) : null}
                     </div>
                   </>
                 )}

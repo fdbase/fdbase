@@ -14,7 +14,6 @@ import {
   FolderPlus,
   Globe,
   Laptop,
-  Link2,
   Minimize2,
   PanelLeft,
   Pencil,
@@ -44,16 +43,28 @@ import {
 import { tinykeys } from "tinykeys";
 
 import { ApiError, api, isAbortError } from "@/api";
-import { downloadConversationMarkdown } from "@/components/hub/HubExport";
+import {
+  buildExportFilename,
+  downloadConversationMarkdown,
+  formatConversationToMarkdown,
+} from "@/components/hub/HubExport";
 import type { HubInspectorTarget } from "@/components/hub/HubInspectorPane";
 import {
   RunManifestChip,
   ToolCallTimeline,
   type ToolDiffInspectPayload,
 } from "@/components/hub/ToolCallTimeline";
+import { useAiStream } from "@/components/tone/ai-stream";
 import { ToneChatThread, type ToneChatThreadMessage } from "@/components/tone/chat-thread";
+import { ToneCitationChip } from "@/components/tone/citation-chip";
+import type { ToneContextItem } from "@/components/tone/context-tray";
 import { ToneReasoningPanel } from "@/components/tone/reasoning-panel";
 import { ToneSourcesBar, type ToneCitationSource } from "@/components/tone/sources-bar";
+import {
+  ToneStreamMarkdown,
+  type ToneStreamMarkdownArtifactPayload,
+} from "@/components/tone/stream-markdown";
+import { ToneTokenMeter, type ToneTokenBreakdown } from "@/components/tone/token-meter";
 import { ToneAccordion, type ToneAccordionItem } from "@/components/ui/accordion";
 import { ToneAlert } from "@/components/ui/alert";
 import { ToneApprovalCard, type ToneApprovalRiskLevel } from "@/components/ui/approval-card";
@@ -137,6 +148,12 @@ const LazyToneSplitPane = lazy(() =>
 );
 const LazyHubInspectorPane = lazy(() =>
   import("@/components/hub/HubInspectorPane").then((m) => ({ default: m.HubInspectorPane })),
+);
+const LazyAgentRoomWorkbench = lazy(() =>
+  import("@/components/hub/AgentRoomWorkbench").then((m) => ({ default: m.AgentRoomWorkbench })),
+);
+const LazyToneContextTray = lazy(() =>
+  import("@/components/tone/context-tray").then((m) => ({ default: m.ToneContextTray })),
 );
 const LazyCollabDrawer = lazy(() =>
   import("@/components/CollabDrawer").then((m) => ({ default: m.CollabDrawer })),
@@ -319,6 +336,7 @@ function isUpstreamErrorMessage(msg: MessageView): boolean {
 
 function renderUserTextWithFdbLinks(
   content: string,
+  locale: "zh" | "en",
   onNavigateUri?: FdbNavigateHandler,
 ): ReactNode {
   if (!content || !content.includes("fdb://")) {
@@ -335,25 +353,24 @@ function renderUserTextWithFdbLinks(
     }
     const rawUri = match[0].replace(/[.,;:!?)]+$/, "");
     const trailing = match[0].slice(rawUri.length);
-    if (parseFdbUri(rawUri) && onNavigateUri) {
+    const parsed = parseFdbUri(rawUri);
+    if (parsed && onNavigateUri) {
+      const source: ToneCitationSource = {
+        id: rawUri,
+        index: idx + 1,
+        title: formatFdbUriLabel(rawUri),
+        domain: `${parsed.spaceSlug}/${parsed.kind}`,
+        url: rawUri,
+        excerpt: rawUri,
+      };
       nodes.push(
-        <ToneButton
+        <ToneCitationChip
           key={`u-${idx}`}
-          type="button"
-          variant="secondary"
-          size="xs"
-          onClick={() => onNavigateUri(rawUri)}
-          title={rawUri}
-          className="mx-0.5 inline-flex h-auto max-w-full gap-1 rounded-[var(--tone-radius-sm)] px-1.5 py-0.5 align-baseline font-mono text-[length:var(--tone-text-xs)] font-normal"
-        >
-          <Link2
-            className="h-3 w-3 shrink-0 text-[var(--tone-accent)]"
-            strokeWidth={TONE_ICON_STROKE}
-            absoluteStrokeWidth
-            aria-hidden="true"
-          />
-          <span className="truncate">{formatFdbUriLabel(rawUri)}</span>
-        </ToneButton>,
+          source={source}
+          showDomain
+          onSelect={() => onNavigateUri(rawUri)}
+          locale={locale}
+        />,
       );
     } else {
       nodes.push(<Fragment key={`raw-${idx}`}>{rawUri}</Fragment>);
@@ -882,23 +899,52 @@ const AssistantMessageBody = memo(function AssistantMessageBody({
     [onNavigateUri, onOpenSource],
   );
 
+  const handleStreamArtifactOpen = useCallback(
+    (payload: ToneStreamMarkdownArtifactPayload) => {
+      onOpenArtifact?.({
+        kind: payload.kind,
+        title: payload.title || (payload.language ? `${payload.language} snippet` : "Artifact"),
+        lang: payload.language,
+        code: payload.content,
+      });
+    },
+    [onOpenArtifact],
+  );
+
   if (!content && !approval) {
     return isStreaming ? <ToneThinkingShimmer text={waitingText} /> : null;
   }
+
+  const hasMathSyntax = !isStreaming && /\$\$[\s\S]+?\$\$/.test(content);
 
   return (
     <div className="min-w-0 max-w-full">
       {content && (
         <div className="min-w-0 max-w-full [&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto">
-          <SafeMarkdown
-            content={content}
-            onNavigateUri={onNavigateUri}
-            locale={locale}
-            streaming={isStreaming}
-            sources={sources}
-            onCitationClick={handleCitationClick}
-            onOpenArtifact={onOpenArtifact}
-          />
+          {hasMathSyntax ? (
+            <SafeMarkdown
+              content={content}
+              onNavigateUri={onNavigateUri}
+              locale={locale}
+              streaming={false}
+              sources={sources}
+              onCitationClick={handleCitationClick}
+              onOpenArtifact={onOpenArtifact}
+            />
+          ) : (
+            <ToneStreamMarkdown
+              content={content}
+              mode={isStreaming ? "streaming" : "static"}
+              isAnimating={isStreaming}
+              caret="circle"
+              size="sm"
+              citations={sources}
+              onSelectCitation={handleCitationClick}
+              onNavigateUri={onNavigateUri}
+              onOpenArtifact={onOpenArtifact ? handleStreamArtifactOpen : undefined}
+              locale={locale}
+            />
+          )}
         </div>
       )}
       {approval && (
@@ -960,11 +1006,13 @@ const AssistantMessageMeta = memo(function AssistantMessageMeta({
           status={isStreaming && !hasContent ? "thinking" : "done"}
           durationSec={thinkingDurationSec}
           content={
-            <SafeMarkdown
+            <ToneStreamMarkdown
               content={thinking}
-              compact
+              mode={isStreaming && !hasContent ? "streaming" : "static"}
+              isAnimating={isStreaming && !hasContent}
+              size="sm"
+              controls={false}
               locale={locale}
-              streaming={isStreaming && !hasContent}
               className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]"
             />
           }
@@ -1151,8 +1199,17 @@ export function HubView({
   const [threadSearchOpen, setThreadSearchOpen] = useState(false);
   const [threadSearchQuery, setThreadSearchQuery] = useState("");
   const [inspectorTarget, setInspectorTarget] = useState<HubInspectorTarget | null>(null);
+  const [contextTrayOpen, setContextTrayOpen] = useState(false);
+  const [disabledContextIds, setDisabledContextIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const [collabTarget, setCollabTarget] = useState<{ uri: string; title?: string } | null>(null);
   const thinkingStartedAtRef = useRef<Map<string, number>>(new Map());
+  const aiStream = useAiStream();
+  const aiStreamRef = useRef(aiStream);
+  useEffect(() => {
+    aiStreamRef.current = aiStream;
+  }, [aiStream]);
 
   // Desktop local harness direct execution & cloud sync (inactive in browser mode)
   const inDesktop = isFDBaseDesktop();
@@ -1914,6 +1971,17 @@ export function HubView({
             const isHighFreqDelta =
               envType === "text_delta" || envType === "delta" || envType === "thinking_delta";
             if (isHighFreqDelta) {
+              const deltaText = String(envData.delta ?? envData.text ?? "");
+              if (deltaText) {
+                if (!aiStreamRef.current.isStreaming) {
+                  aiStreamRef.current.start();
+                }
+                if (envType === "thinking_delta") {
+                  aiStreamRef.current.pushReasoning(deltaText);
+                } else {
+                  aiStreamRef.current.push(deltaText);
+                }
+              }
               const batch = pendingDeltaBatchRef.current;
               if (batch.chatId !== chatId) {
                 flushPendingDeltas();
@@ -2002,6 +2070,30 @@ export function HubView({
 
             if (resolvedStatusForList) {
               syncListStatus(resolvedStatusForList);
+            }
+
+            if (
+              envType === "agent_settled" ||
+              envType === "run.completed" ||
+              envType === "run_completed"
+            ) {
+              aiStreamRef.current.complete();
+            } else if (
+              envType === "run.aborted" ||
+              envType === "run_aborted" ||
+              envType === "kill_switch"
+            ) {
+              aiStreamRef.current.abort();
+            } else if (
+              envType === "run.failed" ||
+              envType === "run_failed" ||
+              envType === "error"
+            ) {
+              aiStreamRef.current.fail(
+                String(envData.message ?? envData.error ?? "Execution error"),
+              );
+            } else if (envType === "run.started" || envType === "run_started") {
+              aiStreamRef.current.start();
             }
 
             if (
@@ -2209,6 +2301,10 @@ export function HubView({
         case "text_delta": {
           const chunk = ev.text ?? ev.delta ?? ev.content ?? "";
           if (!chunk) return;
+          if (!aiStreamRef.current.isStreaming) {
+            aiStreamRef.current.start();
+          }
+          aiStreamRef.current.push(chunk);
           run.contentMd += chunk;
           upsertLocalAssistant("streaming", "running");
           if (
@@ -2223,6 +2319,10 @@ export function HubView({
         case "thinking_delta": {
           const chunk = ev.text ?? ev.delta ?? ev.content ?? "";
           if (!chunk) return;
+          if (!aiStreamRef.current.isStreaming) {
+            aiStreamRef.current.start();
+          }
+          aiStreamRef.current.pushReasoning(chunk);
           run.thinking += chunk;
           upsertLocalAssistant("streaming", "running");
           break;
@@ -2276,6 +2376,7 @@ export function HubView({
         case "done": {
           run.settled = true;
           activeLocalRunRef.current = null;
+          aiStreamRef.current.complete();
           setPendingLocalPermission((prev) => (prev?.runId === run.runId ? null : prev));
           if (typeof ev.content === "string" && ev.content && !run.contentMd) {
             run.contentMd = ev.content;
@@ -2293,6 +2394,7 @@ export function HubView({
           activeLocalRunRef.current = null;
           setPendingLocalPermission((prev) => (prev?.runId === run.runId ? null : prev));
           const errMsg = ev.error || ev.text || ev.content || "Local execution failed";
+          aiStreamRef.current.fail(errMsg);
           upsertLocalAssistant("error", "error", errMsg);
           if (!mainOwnsLocalSync) {
             void flushLocalRunSync(run, "final", "failed", errMsg);
@@ -2938,15 +3040,19 @@ export function HubView({
       const skillPrefixes = overrideText
         ? []
         : selectedMentions
-            .filter((m) => m.kind === "skill")
+            .filter((m) => m.kind === "skill" && !disabledContextIds.has(`mention:${m.id}`))
             .map((m) => (m.label.startsWith("/") ? m.label : `/${m.label}`))
             .filter((cmd) => !baseText.includes(cmd));
       const attachedUris = overrideText
         ? []
         : Array.from(
             new Set([
-              ...selectedMentions.filter((m) => m.kind !== "skill").map((m) => m.uri),
-              ...composerAttachments.map((a) => a.uri),
+              ...selectedMentions
+                .filter((m) => m.kind !== "skill" && !disabledContextIds.has(`mention:${m.id}`))
+                .map((m) => m.uri),
+              ...composerAttachments
+                .filter((a) => !disabledContextIds.has(`att:${a.id}`))
+                .map((a) => a.uri),
             ]),
           ).filter((uri) => uri && !baseText.includes(uri));
       const text = [...skillPrefixes, baseText, ...attachedUris].filter(Boolean).join("\n").trim();
@@ -3417,6 +3523,7 @@ export function HubView({
       composerAttachments,
       desktopHarnesses,
       desktopNodeSlug,
+      disabledContextIds,
       execTarget,
       flushLocalRunSync,
       inDesktop,
@@ -3516,6 +3623,7 @@ export function HubView({
   const isRunning = activeChat?.status === "running";
 
   const handleStartNewChat = useCallback(() => {
+    aiStreamRef.current.reset();
     setActiveChat(null);
     setActiveProjectId(null);
     setMobileInboxOpen(false);
@@ -3523,6 +3631,8 @@ export function HubView({
     setThreadSearchOpen(false);
     setThreadSearchQuery("");
     setInspectorTarget(null);
+    setContextTrayOpen(false);
+    setDisabledContextIds(new Set());
     onActiveConversationChange?.(null);
     closeStreamRef.current?.();
     setStreamState("open");
@@ -3579,6 +3689,17 @@ export function HubView({
     downloadConversationMarkdown(activeChat, toneLocale);
     toneToast.success(t("hub.export.successToast"));
   }, [activeChat, t, toneLocale]);
+
+  const handlePreviewExport = useCallback(() => {
+    if (!activeChat || activeChat.messages.length === 0) return;
+    const markdown = formatConversationToMarkdown(activeChat, toneLocale);
+    setInspectorTarget({
+      kind: "export",
+      title: activeChat.title || (toneLocale === "zh" ? "对话导出" : "Conversation Export"),
+      filename: buildExportFilename(activeChat),
+      markdown,
+    });
+  }, [activeChat, toneLocale]);
 
   const handleApprovalModeChange = useCallback(
     (nextMode: AgentApprovalMode) => {
@@ -3703,36 +3824,233 @@ export function HubView({
     profileOpen,
   ]);
 
-  const contextPercent = useMemo(() => {
-    if (!activeChat?.messages.length) return 0;
-    const manifest = activeChat.latestManifest;
-    if (
-      manifest &&
-      typeof manifest.estimated_tokens === "number" &&
-      typeof manifest.budget_tokens === "number" &&
-      manifest.budget_tokens > 0
-    ) {
-      return Math.min(100, Math.round((manifest.estimated_tokens / manifest.budget_tokens) * 100));
-    }
+  const tokenTelemetry = useMemo<{
+    usedTokens: number;
+    maxTokens: number;
+    percent: number;
+    breakdown: ToneTokenBreakdown;
+  }>(() => {
+    const manifest = activeChat?.latestManifest;
     const activeOpt = modelOptions.find((m) => m.value === activeModelValue);
-    let budgetTokens = 128_000;
-    if (activeOpt?.contextWindow) {
+    let maxTokens =
+      manifest && typeof manifest.budget_tokens === "number" && manifest.budget_tokens > 0
+        ? manifest.budget_tokens
+        : 128_000;
+    if (
+      !(manifest && typeof manifest.budget_tokens === "number" && manifest.budget_tokens > 0) &&
+      activeOpt?.contextWindow
+    ) {
       const match = activeOpt.contextWindow.match(/^(\d+(?:\.\d+)?)([KM])?/i);
       if (match) {
         const val = Number.parseFloat(match[1]);
         const unit = (match[2] ?? "").toUpperCase();
         if (Number.isFinite(val) && val > 0) {
-          budgetTokens = unit === "M" ? val * 1_000_000 : unit === "K" ? val * 1_000 : val;
+          maxTokens = unit === "M" ? val * 1_000_000 : unit === "K" ? val * 1_000 : val;
         }
       }
     }
-    const totalChars = activeChat.messages.reduce(
-      (sum, m) => sum + m.content.length + (m.thinking?.length ?? 0),
-      0,
+
+    const messages = activeChat?.messages ?? [];
+    const userChars = messages
+      .filter((m) => m.role === "user")
+      .reduce((sum, m) => sum + m.content.length, 0);
+    const assistantChars = messages
+      .filter((m) => m.role === "assistant")
+      .reduce((sum, m) => sum + m.content.length + (m.thinking?.length ?? 0), 0);
+    const activeFileMentions = selectedMentions.filter(
+      (m) => m.kind !== "skill" && !disabledContextIds.has(`mention:${m.id}`),
     );
-    const estimatedTokens = totalChars / 2.5;
-    return Math.min(100, Math.round((estimatedTokens / budgetTokens) * 100));
-  }, [activeChat, activeModelValue, modelOptions]);
+    const activeAttachments = composerAttachments.filter(
+      (a) => !disabledContextIds.has(`att:${a.id}`),
+    );
+
+    const systemTokens =
+      messages.length > 0 || activeProjectId
+        ? 450 + (activeProjectId || manifest?.project_pack_injected ? 900 : 0)
+        : 0;
+    const filesTokens = activeFileMentions.length * 640 + activeAttachments.length * 820;
+    const historyTokens = Math.round(userChars / 2.5);
+    const outputTokens = Math.round(assistantChars / 2.5);
+    const computedUsed = systemTokens + filesTokens + historyTokens + outputTokens;
+    const usedTokens =
+      manifest && typeof manifest.estimated_tokens === "number" && manifest.estimated_tokens > 0
+        ? Math.max(manifest.estimated_tokens, computedUsed)
+        : computedUsed;
+    const percent = usedTokens > 0 ? Math.min(100, Math.round((usedTokens / maxTokens) * 100)) : 0;
+
+    return {
+      usedTokens,
+      maxTokens,
+      percent,
+      breakdown: {
+        system: systemTokens,
+        history: historyTokens,
+        files: filesTokens,
+        output: outputTokens,
+      },
+    };
+  }, [
+    activeChat,
+    activeModelValue,
+    activeProjectId,
+    composerAttachments,
+    disabledContextIds,
+    modelOptions,
+    selectedMentions,
+  ]);
+
+  const contextPercent = tokenTelemetry.percent;
+
+  const contextTrayItems = useMemo<ReadonlyArray<ToneContextItem>>(() => {
+    const isZh = toneLocale === "zh";
+    const items: ToneContextItem[] = [];
+    const manifest = activeChat?.latestManifest;
+
+    items.push({
+      id: "sys:space",
+      category: "system",
+      label: selectedSpace?.name ?? selectedSpaceSlug,
+      detail: activeEmployeeLabel,
+      tokens: 450,
+      enabled: true,
+      pinned: true,
+      priority: "high",
+    });
+
+    if (activeProjectId || manifest?.project_pack_injected) {
+      items.push({
+        id: "sys:project-pack",
+        category: "system",
+        label: activeProjectName || (isZh ? "项目上下文包" : "Project Context Pack"),
+        detail: isZh ? "自动注入" : "Auto-injected",
+        tokens: 900,
+        enabled: true,
+        pinned: true,
+        priority: "high",
+      });
+    }
+
+    for (const mention of selectedMentions) {
+      const id = `mention:${mention.id}`;
+      items.push({
+        id,
+        category: mention.kind === "skill" ? "tool" : "file",
+        label: mention.label,
+        detail: mention.uri || (mention.kind === "skill" ? "Skill" : undefined),
+        tokens: mention.kind === "skill" ? 280 : 640,
+        enabled: !disabledContextIds.has(id),
+        priority: "normal",
+      });
+    }
+
+    for (const att of composerAttachments) {
+      const id = `att:${att.id}`;
+      items.push({
+        id,
+        category: "file",
+        label: att.name,
+        detail: att.size,
+        tokens: 820,
+        enabled: !disabledContextIds.has(id),
+        priority: "normal",
+      });
+    }
+
+    for (const skillSlug of manifest?.skills_activated ?? []) {
+      items.push({
+        id: `manifest-skill:${skillSlug}`,
+        category: "tool",
+        label: `/${skillSlug}`,
+        detail: isZh ? "本轮已激活技能" : "Activated skill",
+        tokens: 320,
+        enabled: true,
+        pinned: true,
+        priority: "normal",
+      });
+    }
+
+    for (const mcpSlug of manifest?.mcp_servers_used ?? []) {
+      items.push({
+        id: `manifest-mcp:${mcpSlug}`,
+        category: "tool",
+        label: `MCP:${mcpSlug}`,
+        detail: isZh ? "工具上下文" : "MCP tool schema",
+        tokens: 420,
+        enabled: true,
+        pinned: true,
+        priority: "normal",
+      });
+    }
+
+    if (activeChat && activeChat.messages.length > 0) {
+      items.push({
+        id: "history:thread",
+        category: "history",
+        label: isZh
+          ? `对话历史 (${activeChat.messages.length} 条)`
+          : `Thread history (${activeChat.messages.length} msgs)`,
+        detail: manifest?.compacted
+          ? isZh
+            ? "已压缩摘要"
+            : "Compacted summary"
+          : isZh
+            ? "按需压缩以释放窗口"
+            : "Compact to reclaim window",
+        tokens: Math.max(120, tokenTelemetry.breakdown.history + tokenTelemetry.breakdown.output),
+        enabled: true,
+        priority: activeChat.messages.length >= 8 ? "low" : "normal",
+      });
+    }
+
+    return items;
+  }, [
+    activeChat,
+    activeEmployeeLabel,
+    activeProjectId,
+    activeProjectName,
+    composerAttachments,
+    disabledContextIds,
+    selectedMentions,
+    selectedSpace?.name,
+    selectedSpaceSlug,
+    tokenTelemetry.breakdown.history,
+    tokenTelemetry.breakdown.output,
+    toneLocale,
+  ]);
+
+  const handleToggleContextItem = useCallback((id: string, enabled: boolean) => {
+    setDisabledContextIds((prev) => {
+      const next = new Set(prev);
+      if (enabled) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+
+  const handleRemoveContextItem = useCallback((id: string) => {
+    if (id.startsWith("mention:")) {
+      const rawId = id.slice("mention:".length);
+      setSelectedMentions((prev) => prev.filter((m) => m.id !== rawId));
+    } else if (id.startsWith("att:")) {
+      const rawId = id.slice("att:".length);
+      setComposerAttachments((prev) => prev.filter((a) => a.id !== rawId));
+    }
+    setDisabledContextIds((prev) => {
+      if (!prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
+  }, []);
+
+  const handlePruneContext = useCallback(() => {
+    setSelectedMentions((prev) => prev.filter((m) => !disabledContextIds.has(`mention:${m.id}`)));
+    setComposerAttachments((prev) => prev.filter((a) => !disabledContextIds.has(`att:${a.id}`)));
+    setDisabledContextIds(new Set());
+    if (activeChat && activeChat.backend === "conversations" && activeChat.messages.length >= 4) {
+      void handleCompactContext();
+    }
+  }, [activeChat, disabledContextIds, handleCompactContext]);
 
   const threadSearchTrimmed = threadSearchQuery.trim().toLowerCase();
 
@@ -3762,7 +4080,7 @@ export function HubView({
           onEdit: !isRunning && !submitting ? () => handleEditUserMessage(msg.content) : undefined,
           content: (
             <div className="tn-prose-cjk min-w-0 max-w-full whitespace-pre-wrap break-words">
-              {renderUserTextWithFdbLinks(msg.content, handleSmartNavigateUri)}
+              {renderUserTextWithFdbLinks(msg.content, toneLocale, handleSmartNavigateUri)}
             </div>
           ),
         };
@@ -4063,6 +4381,19 @@ export function HubView({
                 );
               })}
             </div>
+          )}
+
+          {selectedAgentSlugs.length > 0 && (
+            <Suspense fallback={<ToneSkeleton variant="text" lines={4} />}>
+              <LazyAgentRoomWorkbench
+                roomMode={roomMode}
+                agentProfiles={agentProfiles}
+                selectedAgentSlugs={selectedAgentSlugs}
+                messages={activeChat?.messages ?? []}
+                isRunning={Boolean(isRunning)}
+                locale={toneLocale}
+              />
+            </Suspense>
           )}
         </div>
       ),
@@ -4797,7 +5128,7 @@ export function HubView({
                     absoluteStrokeWidth
                   />
                 </ToneToolbarButton>
-                <ToneToolbarButton aria-label={t("hub.export.btn")} onClick={handleExportMarkdown}>
+                <ToneToolbarButton aria-label={t("hub.export.btn")} onClick={handlePreviewExport}>
                   <Download
                     aria-hidden="true"
                     className="h-3.5 w-3.5"
@@ -5645,6 +5976,24 @@ export function HubView({
                   }
                   statusSlot={
                     <>
+                      {(tokenTelemetry.usedTokens > 0 ||
+                        selectedMentions.length > 0 ||
+                        composerAttachments.length > 0) && (
+                        <ToneTokenMeter
+                          usedTokens={tokenTelemetry.usedTokens}
+                          maxTokens={tokenTelemetry.maxTokens}
+                          breakdown={tokenTelemetry.breakdown}
+                          tokensPerSec={
+                            aiStream.isStreaming && aiStream.tokensPerSec > 0
+                              ? aiStream.tokensPerSec
+                              : undefined
+                          }
+                          model={activeModelValue}
+                          align="end"
+                          onOpenTray={() => setContextTrayOpen(true)}
+                          locale={toneLocale}
+                        />
+                      )}
                       {inDesktop &&
                         localSyncStatus &&
                         (!localSyncStatus.conversationId ||
@@ -5705,7 +6054,9 @@ export function HubView({
               ? inspectorTarget.payload.title
               : inspectorTarget.kind === "diff"
                 ? inspectorTarget.payload.filename
-                : inspectorTarget.source.title
+                : inspectorTarget.kind === "export"
+                  ? inspectorTarget.title
+                  : inspectorTarget.source.title
             : toneLocale === "zh"
               ? "速览"
               : "Inspector"
@@ -6201,6 +6552,35 @@ export function HubView({
           />
         )}
       </ToneDialog>
+
+      {/* Context Window Tray Sheet (ToneContextTray) */}
+      <ToneSheet
+        open={contextTrayOpen}
+        onClose={() => setContextTrayOpen(false)}
+        side="right"
+        title={toneLocale === "zh" ? "上下文管理" : "Context Window"}
+        locale={toneLocale}
+        className="w-full max-w-full sm:max-w-md"
+      >
+        {contextTrayOpen && (
+          <Suspense fallback={<ToneSkeleton variant="text" lines={6} />}>
+            <LazyToneContextTray
+              items={contextTrayItems}
+              maxTokens={tokenTelemetry.maxTokens}
+              onToggleItem={handleToggleContextItem}
+              onRemoveItem={handleRemoveContextItem}
+              onCompact={
+                activeChat && activeChat.backend === "conversations"
+                  ? () => void handleCompactContext()
+                  : undefined
+              }
+              onPrune={handlePruneContext}
+              compacting={compacting}
+              locale={toneLocale}
+            />
+          </Suspense>
+        )}
+      </ToneSheet>
 
       {/* Lazy Backlinks & Comments Drawer triggered from Inspector */}
       {collabTarget && (

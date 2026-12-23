@@ -2,14 +2,15 @@ import { AlertTriangle, CheckCircle2, Cpu } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { isAbortError } from "@/api";
+import { ToneTokenMeter } from "@/components/tone/token-meter";
 import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCard } from "@/components/ui/card";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneLabel } from "@/components/ui/label";
-import { ToneSpinner } from "@/components/ui/spinner";
 import { ToneTextarea } from "@/components/ui/textarea";
+import { ToneThinkingShimmer } from "@/components/ui/thinking-shimmer";
 import {
   apiData,
   type TableFormulaFunctionInfo,
@@ -191,10 +192,7 @@ export function TableFormulaComposer({
           {trimmed && (
             <div className="flex items-center gap-1.5">
               {isValidating ? (
-                <span className="inline-flex items-center gap-1 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                  <ToneSpinner size="sm" />
-                  {t("tables.formula.validating")}
-                </span>
+                <ToneThinkingShimmer text={t("tables.formula.validating")} />
               ) : previewData?.valid ? (
                 <ToneBadge tone="success">
                   <CheckCircle2
@@ -215,12 +213,12 @@ export function TableFormulaComposer({
                 </ToneBadge>
               ) : null}
               {previewData?.ast_nodes !== undefined && previewData.max_ast_nodes !== undefined && (
-                <span className="tone-tabular font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                  {t("tables.formula.astBudget", {
-                    used: previewData.ast_nodes,
-                    max: previewData.max_ast_nodes,
-                  })}
-                </span>
+                <ToneTokenMeter
+                  usedTokens={previewData.ast_nodes}
+                  maxTokens={previewData.max_ast_nodes}
+                  model="AST"
+                  locale={toneLocale}
+                />
               )}
             </div>
           )}

@@ -60,7 +60,8 @@ export function ToneMobileHeader({
   className = "",
 }: ToneMobileHeaderProps) {
   const contextLocale = useToneLocale();
-  const isZh = (locale ?? contextLocale) === "zh";
+  const activeLocale = locale ?? contextLocale;
+  const isZh = activeLocale === "zh" || activeLocale === "zh-tw";
   const resolvedBackLabel = backLabel ?? (isZh ? "返回" : "Back");
   const { insideGlass } = useToneGlassContext();
   const vtHeaderClass = persistViewTransition ? "tone-vt-persist-header" : "";
@@ -74,7 +75,12 @@ export function ToneMobileHeader({
         aria-label={resolvedBackLabel}
         className="tone-focus tone-tap-highlight-none tone-pressable inline-flex h-11 min-w-[44px] cursor-pointer items-center justify-start gap-0.5 rounded-[var(--tone-radius-md)] px-1 text-[var(--tone-ink)] hover:bg-[var(--tone-bg-hover)]"
       >
-        <ChevronLeft size={18} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+        <ChevronLeft
+          size={18}
+          strokeWidth={TONE_ICON_STROKE}
+          absoluteStrokeWidth
+          className="tone-rtl-flip"
+        />
       </button>
     ) : null);
 
@@ -107,7 +113,7 @@ export function ToneMobileHeader({
           onClick={onTitleClick}
           className={[
             "tone-focus tone-tap-highlight-none tone-pressable inline-flex min-h-[44px] max-w-full cursor-pointer flex-col justify-center rounded-[var(--tone-radius-md)] px-1.5 py-0.5 hover:bg-[var(--tone-bg-hover)]",
-            centered ? "mx-auto items-center text-center" : "items-start text-left",
+            centered ? "mx-auto items-center text-center" : "items-start text-start",
           ].join(" ")}
         >
           {body}
@@ -135,6 +141,7 @@ export function ToneMobileHeader({
 
   return (
     <header
+      data-slot="tone-mobile-header"
       data-tone-surface={insideGlass ? "solid" : undefined}
       data-tone-glass-surface={!insideGlass ? "true" : undefined}
       data-tone-glass-edge="bar"

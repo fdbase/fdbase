@@ -2,6 +2,7 @@ import { CircleDot, ExternalLink, Mic, Search, X } from "lucide-react";
 import { useMemo, useState } from "react";
 
 import { api } from "@/api";
+import { ToneCitationChip } from "@/components/tone/citation-chip";
 import { ToneSourcesBar, type ToneCitationSource } from "@/components/tone/sources-bar";
 import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge } from "@/components/ui/badge";
@@ -13,6 +14,7 @@ import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { ToneInputGroup, ToneInputGroupAddon } from "@/components/ui/input-group";
 import { ToneTabs, type ToneTabItem } from "@/components/ui/tabs";
+import { ToneThinkingShimmer } from "@/components/ui/thinking-shimmer";
 import { useI18n } from "@/lib/i18n";
 import { useDataT } from "@/lib/api-data";
 import { type FdbNavigateHandler, buildFdbUri } from "@/lib/navigation";
@@ -182,6 +184,12 @@ export function SpacesSearchBar({
         </div>
       </div>
 
+      {searching && (
+        <div role="status" aria-live="polite" className="px-0.5">
+          <ToneThinkingShimmer text={t("vault.searching")} />
+        </div>
+      )}
+
       {error && (
         <ToneAlert
           tone="destructive"
@@ -262,6 +270,13 @@ export function SpacesSearchBar({
                     >
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
+                          {citationSources[idx] && (
+                            <ToneCitationChip
+                              source={citationSources[idx]}
+                              locale={toneLocale}
+                              onSelect={() => handleOpenHit(hit)}
+                            />
+                          )}
                           <ToneBadge
                             tone={sourceKindTone(sourceKind)}
                             icon={

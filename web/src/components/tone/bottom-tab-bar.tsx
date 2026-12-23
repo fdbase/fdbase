@@ -3,7 +3,7 @@
 /* @tone-ui-primitive */
 
 import { toneCn } from "@/lib/tone-cn";
-import type { ToneLocale } from "@/lib/tone-format";
+import { resolveToneLocaleDirection, type ToneLocale } from "@/lib/tone-format";
 import { resolveToneTransition, TONE_SPRING_SNAPPY } from "@/lib/tone-motion";
 import {
   ToneGlassSurfaceProvider,
@@ -61,7 +61,9 @@ export function ToneBottomTabBar({
 }: ToneBottomTabBarProps) {
   const barId = React.useId();
   const contextLocale = useToneLocale();
-  const isZh = (locale ?? contextLocale) === "zh";
+  const activeLocale = locale ?? contextLocale;
+  const isZh = activeLocale === "zh" || activeLocale === "zh-tw";
+  const isRtl = resolveToneLocaleDirection(activeLocale) === "rtl";
   const resolvedAriaLabel = ariaLabel ?? (isZh ? "主导航" : "Main navigation");
   const motionMode = useToneMotionMode();
   const pillSpringTx = resolveToneTransition(TONE_SPRING_SNAPPY, motionMode);
@@ -86,10 +88,12 @@ export function ToneBottomTabBar({
     const currentIdx = items.findIndex((item) => item.id === activeId);
     const currentPos = Math.max(0, enabledIndices.indexOf(currentIdx));
     let targetIdx: number | null = null;
+    const forwardKey = isRtl ? "ArrowLeft" : "ArrowRight";
+    const backwardKey = isRtl ? "ArrowRight" : "ArrowLeft";
 
-    if (e.key === "ArrowRight") {
+    if (e.key === forwardKey) {
       targetIdx = enabledIndices[(currentPos + 1) % enabledIndices.length];
-    } else if (e.key === "ArrowLeft") {
+    } else if (e.key === backwardKey) {
       targetIdx = enabledIndices[(currentPos - 1 + enabledIndices.length) % enabledIndices.length];
     } else if (e.key === "Home") {
       targetIdx = enabledIndices[0];
@@ -117,6 +121,7 @@ export function ToneBottomTabBar({
   return (
     <LayoutGroup id={barId}>
       <div
+        data-slot="tone-bottom-tab-bar"
         className={toneCn(
           positionClass,
           vtTabBarClass,
@@ -159,7 +164,7 @@ export function ToneBottomTabBar({
                     tabIndex={item.disabled ? -1 : isFocusable ? 0 : -1}
                     disabled={item.disabled}
                     onClick={() => selectTab(item.id)}
-                    className="tone-focus tone-tap-highlight-none relative flex min-h-[44px] cursor-pointer flex-col items-center justify-center gap-0.5 rounded-[var(--tone-radius-pill)] px-1 py-1 transition-colors disabled:cursor-not-allowed disabled:opacity-40"
+                    className="tone-focus tone-tap-highlight-none relative flex min-h-[44px] cursor-pointer flex-col items-center justify-center gap-0.5 rounded-[var(--tone-radius-pill)] px-1 py-1 transition-colors duration-[var(--tone-dur-micro)] ease-[var(--tone-ease-out)] disabled:cursor-not-allowed disabled:opacity-40"
                     style={{
                       color: active ? "var(--tone-ink)" : "var(--tone-ink-secondary)",
                     }}
@@ -175,7 +180,7 @@ export function ToneBottomTabBar({
                       {item.icon}
                       {item.badge === true && (
                         <span
-                          className="absolute -top-0.5 -right-1 h-1.5 w-1.5 rounded-full"
+                          className="absolute -end-1 -top-0.5 h-1.5 w-1.5 rounded-full"
                           style={{ backgroundColor: "var(--tone-accent)" }}
                           aria-hidden="true"
                         />
@@ -187,7 +192,7 @@ export function ToneBottomTabBar({
                             color: "var(--tone-ink-on-accent)",
                             fontSize: "var(--tone-text-xs)",
                           }}
-                          className="tone-tabular absolute -top-1.5 -right-2.5 flex h-[18px] min-w-[18px] items-center justify-center rounded-[var(--tone-radius-pill)] px-1 leading-none font-semibold"
+                          className="tone-tabular absolute -end-2.5 -top-1.5 flex h-[18px] min-w-[18px] items-center justify-center rounded-[var(--tone-radius-pill)] px-1 leading-none font-semibold"
                         >
                           {item.badge > 99 ? "99+" : item.badge}
                         </span>

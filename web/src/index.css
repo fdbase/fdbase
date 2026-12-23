@@ -16,7 +16,7 @@
   --tn-cjk-sans-fallback:
     "MiSans VF", "MiSans", "PingFang SC", "HarmonyOS Sans SC", "Hiragino Sans GB",
     "Microsoft YaHei UI", "Noto Sans SC", "Microsoft YaHei", sans-serif;
-  --tone-code-comment: #6e7781;
+  --tone-code-comment: #5c646d;
   --tone-code-keyword: #9a3412;
   --tone-code-string: #166534;
   --tone-code-number: #1d5796;
@@ -25,7 +25,7 @@
   --tone-code-meta: #71717a;
   --tone-code-add: #1a7e64;
   --tone-code-del: #ce2d32;
-  --fdb-file-ppt: #c2591a;
+  --fdb-file-ppt: #b44e12;
   --fdb-file-video: #0e7490;
 }
 

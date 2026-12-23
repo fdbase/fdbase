@@ -14,6 +14,7 @@ import {
 import * as React from "react";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { toneCn } from "@/lib/tone-cn";
+import { resolveToneLocaleDirection } from "@/lib/tone-format";
 import { isImeComposing, useToneLocale, useToneMotionMode } from "@/lib/tone-runtime";
 
 export type ToneAudioPlayerSize = "sm" | "md";
@@ -136,6 +137,7 @@ export const ToneAudioPlayer = React.forwardRef<HTMLDivElement, ToneAudioPlayerP
   ) {
     const locale = useToneLocale(localeProp);
     const isZh = locale === "zh" || locale === "zh-tw";
+    const isRtl = resolveToneLocaleDirection(locale) === "rtl";
     const motionMode = useToneMotionMode();
     const audioRef = React.useRef<HTMLAudioElement | null>(null);
     const trackRef = React.useRef<HTMLDivElement | null>(null);
@@ -312,9 +314,12 @@ export const ToneAudioPlayer = React.forwardRef<HTMLDivElement, ToneAudioPlayerP
       (clientX: number) => {
         const rect = trackRef.current?.getBoundingClientRect();
         if (!rect || rect.width <= 0) return;
-        seekToFraction((clientX - rect.left) / rect.width);
+        const fraction = isRtl
+          ? (rect.right - clientX) / rect.width
+          : (clientX - rect.left) / rect.width;
+        seekToFraction(fraction);
       },
-      [seekToFraction],
+      [isRtl, seekToFraction],
     );
 
     const cycleRate = () => {
@@ -529,10 +534,12 @@ export const ToneAudioPlayer = React.forwardRef<HTMLDivElement, ToneAudioPlayerP
             onKeyDown={(e) => {
               if (isImeComposing(e)) return;
               const step = e.shiftKey ? skipSeconds : 5;
-              if (e.key === "ArrowRight") {
+              const forwardKey = isRtl ? "ArrowLeft" : "ArrowRight";
+              const backwardKey = isRtl ? "ArrowRight" : "ArrowLeft";
+              if (e.key === forwardKey) {
                 e.preventDefault();
                 seekToFraction((currentTime + step) / effectiveDuration);
-              } else if (e.key === "ArrowLeft") {
+              } else if (e.key === backwardKey) {
                 e.preventDefault();
                 seekToFraction((currentTime - step) / effectiveDuration);
               } else if (e.key === "Home") {

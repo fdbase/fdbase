@@ -5,7 +5,7 @@
 import { ToneGlass } from "@/components/ui/glass";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { toneCn } from "@/lib/tone-cn";
-import type { ToneLocale } from "@/lib/tone-format";
+import { resolveToneLocaleDirection, type ToneLocale } from "@/lib/tone-format";
 import { triggerToneHaptic, useToneLocale } from "@/lib/tone-runtime";
 import {
   ChevronLeft,
@@ -121,11 +121,14 @@ export function ToneSplitPane({
   secondClassName = "",
   thirdClassName = "",
 }: ToneSplitPaneProps) {
-  const isZh = useToneLocale(localeProp) === "zh";
+  const activeLocale = useToneLocale(localeProp);
+  const isZh = activeLocale === "zh" || activeLocale === "zh-tw";
+  const isRtl = resolveToneLocaleDirection(activeLocale) === "rtl";
   const hasThird = third !== undefined && third !== null;
   const resolvedDefaultRatio = defaultRatio ?? (hasThird ? 0.24 : 0.42);
 
   const containerRef = React.useRef<HTMLDivElement | null>(null);
+  const mobileTabRefs = React.useRef<Array<HTMLButtonElement | null>>([]);
   const groupRef = useGroupRef();
   // Always initialize from deterministic props to prevent SSR/client hydration mismatch;
   // hydrate persisted ratios from localStorage after mount in useEffect.
@@ -413,9 +416,34 @@ export function ToneSplitPane({
           ? resolvedThirdLabel
           : resolvedFirstLabel;
 
+    const handleMobileTabKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+      const currentPos = Math.max(
+        0,
+        mobilePanes.findIndex((p) => p.id === activeMobilePane),
+      );
+      const forwardKey = isRtl ? "ArrowLeft" : "ArrowRight";
+      const backwardKey = isRtl ? "ArrowRight" : "ArrowLeft";
+      let nextPos: number | null = null;
+      if (e.key === forwardKey) {
+        nextPos = (currentPos + 1) % mobilePanes.length;
+      } else if (e.key === backwardKey) {
+        nextPos = (currentPos - 1 + mobilePanes.length) % mobilePanes.length;
+      } else if (e.key === "Home") {
+        nextPos = 0;
+      } else if (e.key === "End") {
+        nextPos = mobilePanes.length - 1;
+      }
+      if (nextPos !== null) {
+        e.preventDefault();
+        selectMobilePane(mobilePanes[nextPos].id);
+        mobileTabRefs.current[nextPos]?.focus();
+      }
+    };
+
     return (
       <div
         ref={containerRef}
+        data-slot="tone-split-pane"
         data-tone-split-mobile="drilldown"
         data-tone-mobile-pane={activeMobilePane}
         className={toneCn(
@@ -430,12 +458,17 @@ export function ToneSplitPane({
                 <button
                   type="button"
                   onClick={() => selectMobilePane("first")}
-                  className="tone-focus tone-tap-highlight-none inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center gap-1 rounded-[var(--tone-radius-md)] px-2 text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)] transition-colors hover:bg-[var(--tone-bg-hover)]"
+                  className="tone-focus tone-tap-highlight-none inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center gap-1 rounded-[var(--tone-radius-md)] px-2 text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)] transition-colors duration-[var(--tone-dur-micro)] ease-[var(--tone-ease-out)] hover:bg-[var(--tone-bg-hover)]"
                 >
-                  <ChevronLeft size={16} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+                  <ChevronLeft
+                    size={16}
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                    className="tone-rtl-flip"
+                  />
                   <span className="truncate">{resolvedBackLabel}</span>
                 </button>
-                <span className="min-w-0 flex-1 truncate text-end text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)] pe-2">
+                <span className="min-w-0 flex-1 truncate pe-2 text-end text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
                   {activeTitle}
                 </span>
               </div>
@@ -444,19 +477,24 @@ export function ToneSplitPane({
             <div
               role="tablist"
               aria-label={isZh ? "切换视图面板" : "Switch pane"}
+              onKeyDown={handleMobileTabKeyDown}
               className="flex min-h-[44px] shrink-0 items-center gap-1 border-b border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] p-1"
             >
-              {mobilePanes.map((pane) => {
+              {mobilePanes.map((pane, idx) => {
                 const isActive = pane.id === activeMobilePane;
                 return (
                   <button
                     key={pane.id}
+                    ref={(el) => {
+                      mobileTabRefs.current[idx] = el;
+                    }}
                     type="button"
                     role="tab"
                     aria-selected={isActive}
+                    tabIndex={isActive ? 0 : -1}
                     onClick={() => selectMobilePane(pane.id)}
                     className={toneCn(
-                      "tone-focus tone-tap-highlight-none flex min-h-[36px] min-w-0 flex-1 cursor-pointer items-center justify-center rounded-[var(--tone-radius-md)] px-2.5 text-[length:var(--tone-text-sm)] transition-colors",
+                      "tone-focus tone-tap-highlight-none flex min-h-[44px] min-w-0 flex-1 cursor-pointer items-center justify-center rounded-[var(--tone-radius-md)] px-2.5 text-[length:var(--tone-text-sm)] transition-colors duration-[var(--tone-dur-micro)] ease-[var(--tone-ease-out)]",
                       isActive
                         ? "bg-[var(--tone-bg-surface)] font-semibold text-[var(--tone-ink)] shadow-[var(--tone-shadow-xs)]"
                         : "font-medium text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]",
@@ -484,6 +522,7 @@ export function ToneSplitPane({
   return (
     <div
       ref={containerRef}
+      data-slot="tone-split-pane"
       className={toneCn(
         "relative flex min-h-0 min-w-0 overflow-hidden rounded-[var(--tone-radius-xl)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)]",
         className,

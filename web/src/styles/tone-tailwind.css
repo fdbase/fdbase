@@ -113,8 +113,6 @@
   --shadow-sm: var(--tone-shadow-sm);
   --shadow-md: var(--tone-shadow-md);
   --shadow-lg: var(--tone-shadow-lg);
-  --ease-out: var(--tone-ease-out);
-  --ease-in-out: var(--tone-ease-in-out);
 }
 
 /* Runtime --tone-* Semantic Utilities Bridge (requires tokens.css loaded) */
@@ -277,10 +275,5 @@
   --blur-tone-glass-bar: var(--tone-glass-bar-blur);
   --blur-tone-glass-pill: var(--tone-glass-pill-blur);
   --blur-tone-glass-floating: var(--tone-glass-floating-blur);
-  --ease-tone-out: var(--tone-ease-out);
-  --ease-tone-exit: var(--tone-ease-exit);
-  --ease-tone-exit-spatial: var(--tone-ease-exit-spatial);
-  --ease-tone-in-out: var(--tone-ease-in-out);
-  --ease-tone-drawer: var(--tone-ease-drawer);
   --ease-tone-dialog-spring: var(--tone-ease-dialog-spring);
 }

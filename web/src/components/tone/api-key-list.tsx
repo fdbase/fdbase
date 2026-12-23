@@ -53,7 +53,8 @@ export function ToneApiKeyList({
   locale: localeProp,
   className = "",
 }: ToneApiKeyListProps) {
-  const isZh = useToneLocale(localeProp) === "zh";
+  const activeLocale = useToneLocale(localeProp);
+  const isZh = activeLocale === "zh" || activeLocale === "zh-tw";
   const motionMode = useToneMotionMode();
   const reduced = motionMode !== "normal";
   const resolvedScopes = scopes ?? [
@@ -90,7 +91,7 @@ export function ToneApiKeyList({
   };
 
   return (
-    <div className={toneCn("space-y-3", className)}>
+    <div data-slot="tone-api-key-list" className={toneCn("space-y-3", className)}>
       {onCreate && (
         <form onSubmit={handleSubmit} className="flex flex-wrap items-center gap-2">
           <div className="min-w-[180px] flex-1">
@@ -177,11 +178,11 @@ export function ToneApiKeyList({
                 key={item.id}
                 className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
               >
-                <div className="min-w-0 flex-1 space-y-1">
+                <div className="min-w-[min(100%,14rem)] flex-1 space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <span
                       style={{ fontSize: "var(--tone-text-caption)" }}
-                      className="truncate font-medium text-[var(--tone-ink)]"
+                      className="min-w-0 font-medium break-words text-[var(--tone-ink)]"
                     >
                       {item.name}
                     </span>
@@ -197,7 +198,7 @@ export function ToneApiKeyList({
                     style={{ fontFamily: "var(--tone-font-mono)", fontSize: "var(--tone-text-sm)" }}
                     className="flex flex-wrap items-center gap-2 text-[var(--tone-ink-muted)]"
                   >
-                    <span className="truncate">
+                    <span className="min-w-0 break-all">
                       {revealed ? item.secret : `${item.prefix}••••••••••••`}
                     </span>
                     {item.createdAt && (
@@ -221,7 +222,7 @@ export function ToneApiKeyList({
                   </div>
                 </div>
 
-                <div className="flex shrink-0 items-center gap-1.5">
+                <div className="flex max-w-full shrink-0 flex-wrap items-center gap-1.5">
                   {hasSecret && item.secret && (
                     <>
                       <ToneButton

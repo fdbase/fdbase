@@ -1,17 +1,19 @@
-import { CheckCircle2, FlaskConical, Play, SkipForward, XCircle } from "lucide-react";
+import { FlaskConical, Play } from "lucide-react";
 import { useMemo, useState } from "react";
 
 import { api } from "@/api";
+import { ToneAgentPlanCard, type ToneAgentPlanStep } from "@/components/tone/agent-plan-card";
 import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
-import { ToneCodeBlock } from "@/components/ui/code-block";
 import { ToneDialog } from "@/components/ui/dialog";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneLabel } from "@/components/ui/label";
 import { ToneSeparator } from "@/components/ui/separator";
 import { ToneTextarea } from "@/components/ui/textarea";
+import { ToneThinkingShimmer } from "@/components/ui/thinking-shimmer";
 import { toneToast } from "@/components/ui/toaster";
+import { ToneToolTrace, type ToneToolTraceStep } from "@/components/ui/tool-trace";
 import { useI18n } from "@/lib/i18n";
 import { apiWorkflowsStudio, type WorkflowRunDetailV2 } from "@/lib/api-workflows-studio";
 
@@ -125,7 +127,55 @@ export function WorkflowDryRunModal({
     }
   };
 
-  const nodes = result?.nodes || result?.node_runs || [];
+  const nodes = useMemo(() => result?.nodes || result?.node_runs || [], [result]);
+
+  const dryRunPlanSteps = useMemo<ReadonlyArray<ToneAgentPlanStep>>(
+    () =>
+      nodes.map((node, idx) => {
+        const meta = STEP_TYPE_META[node.step_type];
+        const label = meta ? (isZh ? meta.labelZh : meta.labelEn) : node.step_type;
+        return {
+          id: node.id || `dry-plan-${idx}`,
+          title: `#${node.step_index + 1} ${label}`,
+          detail: node.error || node.status,
+          status:
+            node.status === "succeeded"
+              ? "done"
+              : node.status === "skipped"
+                ? "skipped"
+                : node.status === "running"
+                  ? "in_progress"
+                  : "pending",
+        };
+      }),
+    [isZh, nodes],
+  );
+
+  const dryRunTraceSteps = useMemo<ReadonlyArray<ToneToolTraceStep>>(
+    () =>
+      nodes.map((node, idx) => {
+        const meta = STEP_TYPE_META[node.step_type];
+        const label = meta ? (isZh ? meta.labelZh : meta.labelEn) : node.step_type;
+        return {
+          id: node.id || `dry-trace-${idx}`,
+          tool: node.step_type,
+          label: `#${node.step_index + 1} ${label}`,
+          status:
+            node.status === "failed"
+              ? "error"
+              : node.status === "skipped"
+                ? "cancelled"
+                : node.status === "running"
+                  ? "running"
+                  : "done",
+          input: node.input_json ?? node.input ?? {},
+          output: node.error
+            ? { error: node.error, output: node.output_json ?? node.output ?? {} }
+            : (node.output_json ?? node.output ?? {}),
+        };
+      }),
+    [isZh, nodes],
+  );
 
   return (
     <ToneDialog
@@ -205,6 +255,22 @@ export function WorkflowDryRunModal({
           )}
         </div>
 
+        {runningMode !== null && (
+          <div role="status" aria-live="polite" className="py-1">
+            <ToneThinkingShimmer
+              text={
+                runningMode === "dry"
+                  ? isZh
+                    ? "正在执行 Dry-Run 模拟推演…"
+                    : "Simulating workflow dry-run…"
+                  : isZh
+                    ? "正在触发工作流执行…"
+                    : "Executing workflow…"
+              }
+            />
+          </div>
+        )}
+
         {result && (
           <div className="space-y-3">
             <ToneSeparator decorative />
@@ -250,75 +316,22 @@ export function WorkflowDryRunModal({
               </ToneAlert>
             )}
 
-            <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
-              {nodes.map((node, idx) => {
-                const meta = STEP_TYPE_META[node.step_type];
-                const isSkipped = node.status === "skipped";
-                const isFailed = node.status === "failed";
-                return (
-                  <div
-                    key={node.id || `${idx}`}
-                    className="min-w-0 max-w-full overflow-hidden rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3.5"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        {isFailed ? (
-                          <XCircle className="h-4 w-4 text-[var(--tone-danger)]" />
-                        ) : isSkipped ? (
-                          <SkipForward className="h-4 w-4 text-[var(--tone-ink-muted)]" />
-                        ) : (
-                          <CheckCircle2 className="h-4 w-4 text-[var(--tone-success-ink)]" />
-                        )}
-                        <span className="text-xs font-semibold text-[var(--tone-ink)]">
-                          #{node.step_index + 1}{" "}
-                          {meta ? (isZh ? meta.labelZh : meta.labelEn) : node.step_type}
-                        </span>
-                      </div>
-                      <ToneBadge
-                        tone={isFailed ? "destructive" : isSkipped ? "neutral" : "success"}
-                        className="text-xs"
-                      >
-                        {node.status}
-                      </ToneBadge>
-                    </div>
-                    {node.error && (
-                      <ToneAlert
-                        tone="destructive"
-                        title={isZh ? "步骤执行失败" : "Step Failed"}
-                        className="mt-2"
-                      >
-                        {node.error}
-                      </ToneAlert>
-                    )}
-                    <div className="mt-2 grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2">
-                      <div className="min-w-0 max-w-full overflow-x-auto">
-                        <ToneCodeBlock
-                          title={isZh ? "解析后输入" : "Resolved Input"}
-                          language="json"
-                          code={JSON.stringify(node.input_json ?? node.input ?? {}, null, 2)}
-                          showLineNumbers={false}
-                          showWrapToggle={false}
-                          maxHeight={128}
-                          locale={toneLocale}
-                          className="min-w-0 max-w-full"
-                        />
-                      </div>
-                      <div className="min-w-0 max-w-full overflow-x-auto">
-                        <ToneCodeBlock
-                          title={isZh ? "模拟输出 / 副作用预览" : "Simulated Output / Preview"}
-                          language="json"
-                          code={JSON.stringify(node.output_json ?? node.output ?? {}, null, 2)}
-                          showLineNumbers={false}
-                          showWrapToggle={false}
-                          maxHeight={128}
-                          locale={toneLocale}
-                          className="min-w-0 max-w-full"
-                        />
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
+            <div className="max-h-80 space-y-3 overflow-y-auto pr-1">
+              {dryRunPlanSteps.length > 0 && (
+                <ToneAgentPlanCard
+                  title={isZh ? "模拟执行计划" : "Simulated Execution Plan"}
+                  steps={dryRunPlanSteps}
+                  locale={toneLocale}
+                />
+              )}
+              {dryRunTraceSteps.length > 0 && (
+                <ToneToolTrace
+                  title={isZh ? "步骤输入 / 输出轨迹" : "Step I/O Trace"}
+                  steps={dryRunTraceSteps}
+                  defaultOpen
+                  locale={toneLocale}
+                />
+              )}
             </div>
           </div>
         )}

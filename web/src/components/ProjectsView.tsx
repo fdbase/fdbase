@@ -30,12 +30,16 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } fro
 
 import { api, isAbortError } from "@/api";
 import { toneCn } from "@/lib/tone-cn";
+import { ToneContextTray, type ToneContextItem } from "@/components/tone/context-tray";
 import { ToneDiffViewer } from "@/components/tone/diff-viewer";
 import { TonePageHeader } from "@/components/tone/page-header";
 import { ToneSourcesBar, type ToneCitationSource } from "@/components/tone/sources-bar";
 import { ToneSplitPane } from "@/components/tone/split-pane";
+import { ToneStreamMarkdown } from "@/components/tone/stream-markdown";
+import { ToneTokenMeter } from "@/components/tone/token-meter";
 import { ToneAccordion, type ToneAccordionItem } from "@/components/ui/accordion";
 import { ToneAlert } from "@/components/ui/alert";
+import { ToneApprovalCard } from "@/components/ui/approval-card";
 import { ToneBadge, type ToneBadgeTone } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCallout } from "@/components/ui/callout";
@@ -72,6 +76,7 @@ import {
 } from "@/components/ui/table";
 import { ToneTabs, type ToneTabItem } from "@/components/ui/tabs";
 import { ToneTextarea } from "@/components/ui/textarea";
+import { ToneThinkingShimmer } from "@/components/ui/thinking-shimmer";
 import { ToneTransitionPanel } from "@/components/ui/transition-panel";
 import { toneToast } from "@/components/ui/toaster";
 import { apiData, type OrgUserSummary, useDataT } from "@/lib/api-data";
@@ -2457,68 +2462,72 @@ export function ProjectsView({
                             </div>
                           </div>
 
-                          {mem.status === "proposed" ? (
-                            <div className="flex shrink-0 items-center gap-1.5">
-                              <ToneButton
-                                variant="ghost"
-                                size="xs"
-                                disabled={isBusy}
-                                onClick={() => void handleRejectMemory(mem.id)}
-                              >
-                                <X
-                                  className="h-3.5 w-3.5"
-                                  strokeWidth={TONE_ICON_STROKE}
-                                  absoluteStrokeWidth
-                                />
-                                {t("projects.memoryReject")}
-                              </ToneButton>
-                              <ToneButton
-                                variant="secondary"
-                                size="xs"
-                                loading={isBusy}
-                                onClick={() => void handleApproveMemory(mem.id)}
-                              >
-                                <Check
-                                  className="h-3.5 w-3.5"
-                                  strokeWidth={TONE_ICON_STROKE}
-                                  absoluteStrokeWidth
-                                />
-                                {t("projects.memoryApprove")}
-                              </ToneButton>
-                            </div>
-                          ) : (
-                            mem.status === "active" && (
-                              <div className="flex shrink-0 items-center gap-1.5">
-                                <ToneButton
-                                  variant="ghost"
-                                  size="xs"
-                                  disabled={isBusy}
-                                  onClick={() => openProposeMemoryDialog(mem)}
-                                >
-                                  <GitBranch
-                                    className="h-3.5 w-3.5"
-                                    strokeWidth={TONE_ICON_STROKE}
-                                    absoluteStrokeWidth
-                                  />
-                                  {td("projects.ext.memoryRevise")}
-                                </ToneButton>
-                                <ToneButton
-                                  variant="ghost"
-                                  size="xs"
-                                  loading={isBusy}
-                                  onClick={() => void handleArchiveMemory(mem.id)}
-                                >
-                                  <Archive
-                                    className="h-3.5 w-3.5"
-                                    strokeWidth={TONE_ICON_STROKE}
-                                    absoluteStrokeWidth
-                                  />
-                                  {td("projects.ext.memoryArchive")}
-                                </ToneButton>
-                              </div>
-                            )
-                          )}
+                          {mem.status === "proposed"
+                            ? null
+                            : mem.status === "active" && (
+                                <div className="flex shrink-0 items-center gap-1.5">
+                                  <ToneButton
+                                    variant="ghost"
+                                    size="xs"
+                                    disabled={isBusy}
+                                    onClick={() => openProposeMemoryDialog(mem)}
+                                  >
+                                    <GitBranch
+                                      className="h-3.5 w-3.5"
+                                      strokeWidth={TONE_ICON_STROKE}
+                                      absoluteStrokeWidth
+                                    />
+                                    {td("projects.ext.memoryRevise")}
+                                  </ToneButton>
+                                  <ToneButton
+                                    variant="ghost"
+                                    size="xs"
+                                    loading={isBusy}
+                                    onClick={() => void handleArchiveMemory(mem.id)}
+                                  >
+                                    <Archive
+                                      className="h-3.5 w-3.5"
+                                      strokeWidth={TONE_ICON_STROKE}
+                                      absoluteStrokeWidth
+                                    />
+                                    {td("projects.ext.memoryArchive")}
+                                  </ToneButton>
+                                </div>
+                              )}
                         </div>
+
+                        {mem.status === "proposed" && (
+                          <ToneApprovalCard
+                            title={mem.title}
+                            riskLevel={mem.stale ? "high" : mem.supersedes_id ? "medium" : "low"}
+                            scope={[
+                              kindKey ? t(kindKey) : mem.kind,
+                              t(
+                                mem.authority === "human"
+                                  ? "projects.authority.human"
+                                  : mem.authority === "agent"
+                                    ? "projects.authority.agent"
+                                    : "projects.authority.inferred",
+                              ),
+                              `v${mem.version}`,
+                            ]}
+                            parameters={
+                              mem.supersedes_id
+                                ? [
+                                    {
+                                      key: td("projects.ext.memoryDiffTitle"),
+                                      value: mem.supersedes_id.slice(0, 8),
+                                    },
+                                  ]
+                                : []
+                            }
+                            status="pending"
+                            loading={isBusy}
+                            onApprove={() => void handleApproveMemory(mem.id)}
+                            onReject={() => void handleRejectMemory(mem.id)}
+                            locale={toneLocale}
+                          />
+                        )}
 
                         {mem.stale && (
                           <ToneAlert
@@ -2540,10 +2549,12 @@ export function ProjectsView({
                           </ToneAlert>
                         )}
 
-                        <SafeMarkdown
+                        <ToneStreamMarkdown
                           content={mem.content_md}
+                          mode="static"
+                          size="sm"
                           onNavigateUri={onNavigateUri}
-                          compact
+                          locale={toneLocale}
                         />
 
                         {/* Progressive disclosure for memory superseding diff */}
@@ -3112,8 +3123,57 @@ export function ProjectsView({
             </ToneAlert>
           )}
 
+          {packing && (
+            <div role="status" aria-live="polite" className="py-1">
+              <ToneThinkingShimmer text={t("projects.pack.running")} />
+            </div>
+          )}
+
           {packResult && (
             <div className="min-w-0 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <ToneTokenMeter
+                  usedTokens={packResult.manifest.used_tokens}
+                  maxTokens={packResult.manifest.budget_tokens}
+                  model={selectedProject?.name || "Context Pack"}
+                  locale={toneLocale}
+                />
+                <span className="tone-tabular font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                  {t("projects.memoryVersion", {
+                    version: packResult.manifest.memory_version ?? 0,
+                  })}
+                  {packResult.manifest.pack_hash
+                    ? ` · ${packResult.manifest.pack_hash.slice(0, 12)}`
+                    : ""}
+                </span>
+              </div>
+
+              <ToneContextTray
+                items={orderedPackSections.map<ToneContextItem>((section) => {
+                  const labelKey = getSectionLabelKey(section.name);
+                  const category: ToneContextItem["category"] =
+                    section.name === "sources"
+                      ? "file"
+                      : section.name === "sessions"
+                        ? "history"
+                        : section.name === "tasks"
+                          ? "tool"
+                          : "system";
+                  return {
+                    id: section.name,
+                    category,
+                    label: labelKey ? t(labelKey) : section.title || section.name,
+                    detail: `${section.items.length} items`,
+                    tokens: section.used_tokens ?? 0,
+                    enabled: section.items.length > 0,
+                    pinned: section.name === "brief" || section.name === "decisions",
+                  };
+                })}
+                maxTokens={packResult.manifest.budget_tokens}
+                title={t("projects.pack.title")}
+                locale={toneLocale}
+              />
+
               <div className="flex min-w-0 items-center gap-3.5">
                 <ToneProgressRing
                   value={budgetPercent}

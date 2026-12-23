@@ -1,9 +1,12 @@
 "use client";
+
 /* @tone-ui-primitive */
 
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneCollapse } from "@/components/ui/presence";
 import { ToneSpinner } from "@/components/ui/spinner";
+import { toneCn } from "@/lib/tone-cn";
+import { isToneZhLocale, type ToneLocale } from "@/lib/tone-format";
 import { resolveToneTransition, TONE_SPRING_SNAPPY } from "@/lib/tone-motion";
 import { useToneLocale, useToneMotionMode } from "@/lib/tone-runtime";
 import { Check, ChevronDown } from "lucide-react";
@@ -19,8 +22,43 @@ export interface ToneReasoningPanelProps {
   defaultOpen?: boolean;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
-  locale?: "zh" | "en";
+  locale?: ToneLocale;
   className?: string;
+}
+
+function ToneReasoningElapsedLabel({
+  status,
+  durationSec,
+  isZh,
+}: {
+  status: ToneReasoningPanelProps["status"];
+  durationSec: number;
+  isZh: boolean;
+}) {
+  const [elapsed, setElapsed] = React.useState<number>(durationSec);
+
+  React.useEffect(() => {
+    setElapsed(durationSec);
+  }, [durationSec, status]);
+
+  React.useEffect(() => {
+    if (status !== "thinking") return;
+    const start = Date.now() - durationSec * 1000;
+    const timer = window.setInterval(() => {
+      setElapsed(Math.max(0.1, (Date.now() - start) / 1000));
+    }, 100);
+    return () => window.clearInterval(timer);
+  }, [status, durationSec]);
+
+  if (status === "thinking") {
+    return (
+      <>{isZh ? `深度推理中 · ${elapsed.toFixed(1)}s` : `Reasoning · ${elapsed.toFixed(1)}s`}</>
+    );
+  }
+  if (elapsed > 0) {
+    return <>{isZh ? `已思考 ${elapsed.toFixed(1)} 秒` : `Thought for ${elapsed.toFixed(1)}s`}</>;
+  }
+  return <>{isZh ? "思考过程" : "Thought process"}</>;
 }
 
 export function ToneReasoningPanel({
@@ -35,12 +73,11 @@ export function ToneReasoningPanel({
   locale: localeProp,
   className = "",
 }: ToneReasoningPanelProps) {
-  const isZh = useToneLocale(localeProp) === "zh";
+  const isZh = isToneZhLocale(useToneLocale(localeProp));
   const motionMode = useToneMotionMode();
   const [internalOpen, setInternalOpen] = React.useState<boolean>(
     defaultOpen ?? status === "thinking",
   );
-  const [elapsed, setElapsed] = React.useState<number>(durationSec);
   const prevStatusRef = React.useRef(status);
 
   const isOpen = controlledOpen !== undefined ? controlledOpen : internalOpen;
@@ -48,21 +85,6 @@ export function ToneReasoningPanel({
     if (controlledOpen === undefined) setInternalOpen(next);
     onOpenChange?.(next);
   };
-
-  React.useEffect(() => {
-    if (durationSec > 0) {
-      setElapsed(durationSec);
-    }
-  }, [durationSec]);
-
-  React.useEffect(() => {
-    if (status !== "thinking") return;
-    const start = Date.now() - durationSec * 1000;
-    const timer = window.setInterval(() => {
-      setElapsed(Math.max(0.1, (Date.now() - start) / 1000));
-    }, 100);
-    return () => window.clearInterval(timer);
-  }, [status, durationSec]);
 
   React.useEffect(() => {
     const prev = prevStatusRef.current;
@@ -77,29 +99,27 @@ export function ToneReasoningPanel({
   }, [status, controlledOpen]);
 
   const headerLabel =
-    title ??
-    (status === "thinking"
-      ? isZh
-        ? `深度推理中 · ${elapsed.toFixed(1)}s`
-        : `Reasoning · ${elapsed.toFixed(1)}s`
-      : elapsed > 0
-        ? isZh
-          ? `已思考 ${elapsed.toFixed(1)} 秒`
-          : `Thought for ${elapsed.toFixed(1)}s`
-        : isZh
-          ? "思考过程"
-          : "Thought process");
+    title !== undefined ? (
+      title
+    ) : (
+      <ToneReasoningElapsedLabel status={status} durationSec={durationSec} isZh={isZh} />
+    );
 
   return (
     <div
-      className={`rounded-[var(--tone-radius-xl)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] ${className}`}
+      data-slot="tone-reasoning-panel"
+      data-status={status}
+      className={toneCn(
+        "rounded-[var(--tone-radius-xl)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)]",
+        className,
+      )}
     >
       <button
         type="button"
         data-slot="reasoning-trigger"
         aria-expanded={isOpen}
         onClick={() => setOpen(!isOpen)}
-        className="tone-focus tone-touch-target flex w-full cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 text-left"
+        className="tone-focus tone-touch-target flex w-full cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 text-start"
       >
         <div className="flex min-w-0 items-center gap-2">
           {status === "thinking" ? (
@@ -114,9 +134,10 @@ export function ToneReasoningPanel({
           )}
           <span
             style={{ fontSize: "var(--tone-text-caption)" }}
-            className={`tone-tabular truncate font-medium ${
-              status === "thinking" ? "tone-shimmer-text" : "text-[var(--tone-ink-secondary)]"
-            }`}
+            className={toneCn(
+              "tone-tabular truncate font-medium",
+              status === "thinking" ? "tone-shimmer-text" : "text-[var(--tone-ink-secondary)]",
+            )}
           >
             {headerLabel}
           </span>
@@ -124,7 +145,7 @@ export function ToneReasoningPanel({
         <motion.span
           animate={{ rotate: isOpen ? 180 : 0 }}
           transition={resolveToneTransition(TONE_SPRING_SNAPPY, motionMode)}
-          className="shrink-0 text-[var(--tone-ink-faint)]"
+          className="shrink-0 text-[var(--tone-ink-muted)]"
         >
           <ChevronDown size={14} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
         </motion.span>
@@ -133,7 +154,7 @@ export function ToneReasoningPanel({
       <ToneCollapse open={isOpen} unmountOnExit>
         <div className="border-t border-[var(--tone-border-subtle)]">
           <div className="tone-scrollbar max-h-[360px] overflow-y-auto px-4 py-3">
-            <div className="space-y-2 border-l-2 border-[var(--tone-border)] pl-3.5">
+            <div className="space-y-2 border-s-2 border-[var(--tone-border)] ps-3.5">
               {steps && steps.length > 0 && (
                 <ol className="space-y-1.5">
                   {steps.map((step, idx) => (
@@ -142,7 +163,7 @@ export function ToneReasoningPanel({
                       style={{ fontSize: "var(--tone-text-caption)" }}
                       className="leading-relaxed text-[var(--tone-ink-muted)]"
                     >
-                      <span className="tone-tabular mr-1.5 text-[var(--tone-ink-faint)]">
+                      <span className="tone-tabular me-1.5 text-[var(--tone-ink-muted)]">
                         {String(idx + 1).padStart(2, "0")}.
                       </span>
                       <span>{step}</span>

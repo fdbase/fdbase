@@ -7,7 +7,7 @@ import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneSegmentedControl } from "@/components/ui/segmented-control";
 import { toneCn } from "@/lib/tone-cn";
-import { type ToneLocale, triggerToneSound } from "@/lib/tone-format";
+import { isToneZhLocale, type ToneLocale, triggerToneSound } from "@/lib/tone-format";
 import { triggerToneHaptic, useToneLocale } from "@/lib/tone-runtime";
 import { diffWordsWithSpace, structuredPatch } from "diff";
 import { Check, RotateCcw, UnfoldVertical, X } from "lucide-react";
@@ -310,7 +310,7 @@ function renderDiffLineContent(
               : "color-mix(in srgb, var(--tone-danger) 24%, transparent)",
           color: kind === "add" ? "var(--tone-success-ink)" : "var(--tone-danger-ink)",
         }}
-        className="rounded-[2px] px-0.5 text-inherit"
+        className="rounded-[var(--tone-radius-sm)] px-0.5 text-inherit"
       >
         {seg.text}
       </mark>
@@ -350,7 +350,7 @@ export function ToneDiffViewer({
   locale: localeProp,
   className = "",
 }: ToneDiffViewerProps) {
-  const isZh = useToneLocale(localeProp) === "zh";
+  const isZh = isToneZhLocale(useToneLocale(localeProp));
   const [internalMode, setInternalMode] = React.useState<"unified" | "split">(defaultViewMode);
   const [internalDecisions, setInternalDecisions] = React.useState<
     Record<string, "pending" | "accepted" | "rejected">
@@ -433,7 +433,7 @@ export function ToneDiffViewer({
   const pendingCount = activeHunks.filter((h) => getDecision(h) === "pending").length;
 
   return (
-    <div data-slot="card" className={toneCn("tone-card overflow-hidden", className)}>
+    <div data-slot="tone-diff-viewer" className={toneCn("tone-card overflow-hidden", className)}>
       {/* Optional Multi-File Tab Strip */}
       {hasMultiFiles && files && files.length > 1 && (
         <div className="tone-scrollbar overflow-x-auto border-b border-[var(--tone-border)] bg-[var(--tone-bg-recessed)] px-2.5 py-1.5">

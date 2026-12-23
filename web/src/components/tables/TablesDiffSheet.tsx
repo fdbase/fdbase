@@ -2,10 +2,12 @@ import { ArrowRight, Check, Cpu, History, LocateFixed, Pencil, RotateCcw } from 
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { isAbortError } from "@/api";
+import { ToneDiffViewer } from "@/components/tone/diff-viewer";
+import { ToneInlineReview } from "@/components/tone/inline-review";
 import { ToneAlert } from "@/components/ui/alert";
+import { ToneApprovalCard } from "@/components/ui/approval-card";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
-import { ToneCard } from "@/components/ui/card";
 import { ToneCheckbox } from "@/components/ui/checkbox";
 import { ToneCollapsible } from "@/components/ui/collapsible";
 import { ToneConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -493,6 +495,30 @@ export function TablesDiffSheet({
 
   const isFallbackExtract = stagedBatch?.extract_mode === "heuristic_fallback";
 
+  const structuredBatchDiff = useMemo(() => {
+    if (!stagedBatch || allDiffRows.length === 0) return null;
+    const beforeObj: Record<string, Record<string, unknown>> = {};
+    const afterObj: Record<string, Record<string, unknown>> = {};
+    for (const row of allDiffRows) {
+      const bRow: Record<string, unknown> = {};
+      const aRow: Record<string, unknown> = {};
+      const overrides = cellOverrides.get(row.key);
+      for (const cell of row.cells) {
+        if (cell.before !== undefined) bRow[cell.field_key] = cell.before;
+        aRow[cell.field_key] =
+          overrides && Object.prototype.hasOwnProperty.call(overrides, cell.field_key)
+            ? overrides[cell.field_key]
+            : cell.after;
+      }
+      beforeObj[row.rowLabel] = bRow;
+      afterObj[row.rowLabel] = aRow;
+    }
+    return {
+      oldCode: JSON.stringify(beforeObj, null, 2),
+      newCode: JSON.stringify(afterObj, null, 2),
+    };
+  }, [allDiffRows, cellOverrides, stagedBatch]);
+
   return (
     <>
       <ToneSheet
@@ -667,58 +693,78 @@ export function TablesDiffSheet({
                   </ToneAlert>
                 )}
 
-                {/* Business-friendly proposal summary bar (no raw UUID / no git +12 -4) */}
-                <ToneCard
-                  variant="subtle"
-                  radius="md"
-                  className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-[length:var(--tone-text-xs)]"
-                >
-                  <div className="flex flex-wrap items-center gap-2">
-                    {rowActionCounts.inserts > 0 && (
-                      <ToneBadge tone="success" className="tone-tabular">
-                        {t("tables.diff.summaryInsert", { count: rowActionCounts.inserts })}
-                      </ToneBadge>
-                    )}
-                    {rowActionCounts.updates > 0 && (
-                      <ToneBadge tone="info" className="tone-tabular">
-                        {t("tables.diff.summaryUpdate", { count: rowActionCounts.updates })}
-                      </ToneBadge>
-                    )}
-                    {stagedBatch.extract_mode && (
-                      <ToneBadge tone={isFallbackExtract ? "warning" : "ai"}>
-                        {isFallbackExtract
-                          ? t("tables.extract.modeFallback")
-                          : t("tables.extract.modeLlm")}
-                      </ToneBadge>
-                    )}
-                  </div>
-
-                  <ToneBadge
-                    tone={
-                      diffStats.critical > 0
-                        ? "destructive"
-                        : diffStats.warning > 0
-                          ? "warning"
-                          : "success"
+                {/* Official ToneApprovalCard summarizing the staged AI proposal */}
+                <ToneApprovalCard
+                  title={summaryText || t("tables.diffSheetTitle")}
+                  riskLevel={
+                    diffStats.critical > 0 ? "high" : diffStats.warning > 0 ? "medium" : "low"
+                  }
+                  scope={[
+                    ...(rowActionCounts.inserts > 0
+                      ? [t("tables.diff.summaryInsert", { count: rowActionCounts.inserts })]
+                      : []),
+                    ...(rowActionCounts.updates > 0
+                      ? [t("tables.diff.summaryUpdate", { count: rowActionCounts.updates })]
+                      : []),
+                    ...(stagedBatch.extract_mode
+                      ? [
+                          isFallbackExtract
+                            ? t("tables.extract.modeFallback")
+                            : t("tables.extract.modeLlm"),
+                        ]
+                      : []),
+                  ]}
+                  parameters={[
+                    {
+                      key: t("tables.diff.selectedRows", {
+                        selected: selectedCount,
+                        total: allDiffRows.length,
+                      }),
+                      value:
+                        diffStats.exceptions > 0
+                          ? t("tables.diffTrafficLight", {
+                              critical: diffStats.critical,
+                              warning: diffStats.warning,
+                            })
+                          : t("tables.exceptionSummary", {
+                              total: diffStats.total,
+                              exceptions: diffStats.exceptions,
+                            }),
+                    },
+                  ]}
+                  status="pending"
+                  loading={committingBatch}
+                  onApprove={() => {
+                    if (selectedCount > 0) {
+                      void onCommitSelected(
+                        acceptedKeys,
+                        cellOverrides.size > 0 ? cellOverrides : undefined,
+                      );
                     }
-                    className="tone-tabular"
-                  >
-                    {diffStats.exceptions > 0
-                      ? t("tables.diffTrafficLight", {
-                          critical: diffStats.critical,
-                          warning: diffStats.warning,
-                        })
-                      : t("tables.exceptionSummary", {
-                          total: diffStats.total,
-                          exceptions: diffStats.exceptions,
-                        })}
-                  </ToneBadge>
-                </ToneCard>
+                  }}
+                  onReject={() => setDiscardConfirmOpen(true)}
+                  locale={toneLocale}
+                />
 
-                {summaryText && (
-                  <p className="tn-prose-cjk text-[length:var(--tone-text-sm)] text-[var(--tone-ink-secondary)]">
-                    {summaryText}
-                  </p>
+                {structuredBatchDiff && (
+                  <ToneCollapsible
+                    trigger={
+                      <span className="text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-secondary)]">
+                        {toneLocale === "zh"
+                          ? "查看结构化 JSON 变更对比"
+                          : "View structured JSON diff"}
+                      </span>
+                    }
+                  >
+                    <ToneDiffViewer
+                      filename={`proposal-${stagedBatch.batch_id.slice(0, 8)}.json`}
+                      oldCode={structuredBatchDiff.oldCode}
+                      newCode={structuredBatchDiff.newCode}
+                      collapseThreshold={0}
+                      locale={toneLocale}
+                      className="mt-1.5"
+                    />
+                  </ToneCollapsible>
                 )}
 
                 {/* Select-all header */}
@@ -932,23 +978,30 @@ export function TablesDiffSheet({
                                       onEnterSubmit={() => setEditingCellId(null)}
                                     />
                                   </div>
+                                ) : !isInsert &&
+                                  cell.before !== undefined &&
+                                  cell.before !== null &&
+                                  cell.before !== "" ? (
+                                  <ToneInlineReview
+                                    original={formatCompactValue(field, cell.before, locale)}
+                                    proposed={formatCompactValue(field, effectiveAfter, locale)}
+                                    confidence={cell.confidence}
+                                    source={
+                                      hasSrc && cell.source
+                                        ? {
+                                            label: `${friendlyDoc}${cell.source.page ? ` · p.${cell.source.page}` : ""}`,
+                                          }
+                                        : undefined
+                                    }
+                                    status={isAccepted ? "accepted" : "reverted"}
+                                    onAccept={() => toggleRowAccepted(row.key, true)}
+                                    onRevert={() => toggleRowAccepted(row.key, false)}
+                                    rationale={cell.reason}
+                                    compact
+                                    locale={toneLocale}
+                                  />
                                 ) : (
                                   <div className="flex flex-wrap items-center gap-2 text-[length:var(--tone-text-sm)]">
-                                    {!isInsert &&
-                                      cell.before !== undefined &&
-                                      cell.before !== null &&
-                                      cell.before !== "" && (
-                                        <>
-                                          <span className="tone-tabular text-[var(--tone-ink-faint)] line-through">
-                                            {formatCompactValue(field, cell.before, locale)}
-                                          </span>
-                                          <ArrowRight
-                                            className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-faint)]"
-                                            strokeWidth={TONE_ICON_STROKE}
-                                            absoluteStrokeWidth
-                                          />
-                                        </>
-                                      )}
                                     <div className="min-w-0 font-medium text-[var(--tone-ink)]">
                                       {field ? (
                                         <TableCellDisplay
@@ -969,18 +1022,22 @@ export function TablesDiffSheet({
                                   </div>
                                 )}
 
-                                {cell.reason && (
-                                  <p
-                                    className={toneCn(
-                                      "text-[length:var(--tone-text-caption)]",
-                                      isCrit
-                                        ? "text-[var(--tone-danger-ink)]"
-                                        : "text-[var(--tone-warning-ink)]",
-                                    )}
-                                  >
-                                    {cell.reason}
-                                  </p>
-                                )}
+                                {cell.reason &&
+                                  (isInsert ||
+                                    cell.before === undefined ||
+                                    cell.before === null ||
+                                    cell.before === "") && (
+                                    <p
+                                      className={toneCn(
+                                        "text-[length:var(--tone-text-caption)]",
+                                        isCrit
+                                          ? "text-[var(--tone-danger-ink)]"
+                                          : "text-[var(--tone-warning-ink)]",
+                                      )}
+                                    >
+                                      {cell.reason}
+                                    </p>
+                                  )}
                               </div>
                             );
                           })}

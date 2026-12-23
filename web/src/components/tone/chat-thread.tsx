@@ -9,7 +9,7 @@ import { ToneBadge } from "@/components/ui/badge";
 import { ToneCopyButton } from "@/components/ui/copy-button";
 import { ToneSpinner } from "@/components/ui/spinner";
 import { toneCn } from "@/lib/tone-cn";
-import { type ToneLocale, triggerToneSound } from "@/lib/tone-format";
+import { isToneZhLocale, type ToneLocale, triggerToneSound } from "@/lib/tone-format";
 import {
   resolveToneTransition,
   TONE_DURATIONS,
@@ -95,7 +95,7 @@ export function ToneChatThread({
   className = "",
   scrollClassName = "",
 }: ToneChatThreadProps) {
-  const isZh = useToneLocale(localeProp) === "zh";
+  const isZh = isToneZhLocale(useToneLocale(localeProp));
   const motionMode = useToneMotionMode();
   const reduced = motionMode !== "normal";
 
@@ -258,6 +258,7 @@ export function ToneChatThread({
 
   return (
     <div
+      data-slot="tone-chat-thread"
       data-tone-chat-thread="true"
       className={toneCn(
         "relative flex min-h-0 flex-col overflow-hidden rounded-[var(--tone-radius-xl)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)]",

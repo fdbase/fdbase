@@ -11,7 +11,12 @@ import { ToneCollapse } from "@/components/ui/presence";
 import { ToneSpinner } from "@/components/ui/spinner";
 import { ToneThinkingShimmer } from "@/components/ui/thinking-shimmer";
 import { toneCn } from "@/lib/tone-cn";
-import { triggerToneSound } from "@/lib/tone-format";
+import {
+  isToneZhLocale,
+  sanitizeToneSafeHref,
+  type ToneLocale,
+  triggerToneSound,
+} from "@/lib/tone-format";
 import { resolveToneTransition, TONE_SPRING_SNAPPY } from "@/lib/tone-motion";
 import { triggerToneHaptic, useToneLocale, useToneMotionMode } from "@/lib/tone-runtime";
 import {
@@ -32,39 +37,6 @@ import {
 } from "lucide-react";
 import { motion } from "motion/react";
 import * as React from "react";
-
-function sanitizeAiSafeHref(raw?: string): string | undefined {
-  if (!raw) return undefined;
-  let cleaned = "";
-  for (let i = 0; i < raw.length; i++) {
-    const code = raw.charCodeAt(i);
-    if (code >= 0x20 && code !== 0x7f) cleaned += raw[i];
-  }
-  cleaned = cleaned.trim();
-  if (!cleaned) return undefined;
-  if (
-    cleaned.startsWith("#") ||
-    cleaned.startsWith("?") ||
-    cleaned.startsWith("./") ||
-    cleaned.startsWith("../") ||
-    (cleaned.startsWith("/") && !cleaned.startsWith("//"))
-  ) {
-    return cleaned;
-  }
-  try {
-    const parsed = new URL(cleaned);
-    if (
-      parsed.protocol === "http:" ||
-      parsed.protocol === "https:" ||
-      parsed.protocol === "mailto:"
-    ) {
-      return cleaned;
-    }
-  } catch {
-    return undefined;
-  }
-  return undefined;
-}
 
 function safeAiJsonStringify(value: unknown, maxChars = 64_000): string {
   const seen = new WeakSet();
@@ -153,7 +125,7 @@ export interface ToneToolCallCardProps {
   defaultExpanded?: boolean;
   expanded?: boolean;
   onExpandedChange?: (expanded: boolean) => void;
-  locale?: "zh" | "en";
+  locale?: ToneLocale;
   className?: string;
 }
 
@@ -236,7 +208,7 @@ export function ToneToolCallCard({
   locale: localeProp,
   className = "",
 }: ToneToolCallCardProps) {
-  const isZh = useToneLocale(localeProp) === "zh";
+  const isZh = isToneZhLocale(useToneLocale(localeProp));
   const motionMode = useToneMotionMode();
 
   const [internalExpanded, setInternalExpanded] = React.useState(defaultExpanded);
@@ -255,7 +227,7 @@ export function ToneToolCallCard({
 
   const hasStructuredIO = input !== undefined || output !== undefined;
   const formattedDuration = formatToolDuration(durationMs);
-  const safeScreenshotUrl = sanitizeAiSafeHref(url);
+  const safeScreenshotUrl = sanitizeToneSafeHref(url);
   const traceSummary = React.useMemo(
     () =>
       resolveToolTraceSummary({
@@ -365,6 +337,7 @@ export function ToneToolCallCard({
 
   return (
     <div
+      data-slot="tone-tool-call-card"
       data-tone-tool-call={kind}
       data-status={status}
       className={toneCn(
@@ -641,7 +614,7 @@ export function ToneToolCallCard({
                 {searchResults && searchResults.length > 0 && (
                   <div className="divide-y divide-[var(--tone-border-subtle)] overflow-hidden rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)]">
                     {searchResults.map((res, idx) => {
-                      const safeResUrl = sanitizeAiSafeHref(res.url);
+                      const safeResUrl = sanitizeToneSafeHref(res.url);
                       return (
                         <div
                           key={idx}

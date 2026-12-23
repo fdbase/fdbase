@@ -263,7 +263,7 @@ export function TonePromptComposer({
 
   return (
     <div
-      data-slot="card"
+      data-slot="tone-prompt-composer"
       data-drag-over={isDragOver ? "true" : undefined}
       onDragOver={
         onFilesAdded

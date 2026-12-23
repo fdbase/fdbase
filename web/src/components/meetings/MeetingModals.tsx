@@ -3,6 +3,7 @@ import { useMemo, useState } from "react";
 
 import { api } from "@/api";
 import { ToneSettingsSection } from "@/components/tone/settings-section";
+import { ToneStreamMarkdown } from "@/components/tone/stream-markdown";
 import { ToneAccordion, type ToneAccordionItem } from "@/components/ui/accordion";
 import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge } from "@/components/ui/badge";
@@ -28,7 +29,6 @@ import { toneToast } from "@/components/ui/toaster";
 import { apiData, type MeetingRecipeRunResult, useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import type { TranslationKey } from "@/lib/locales/zh-CN";
-import { SafeMarkdown } from "@/lib/markdown";
 import type { FdbNavigateHandler } from "@/lib/navigation";
 import type { ToneLocale } from "@/lib/tone-format";
 import { isImeComposing } from "@/lib/tone-runtime";
@@ -677,11 +677,12 @@ export function MeetingModals({
               {recipeResult && (
                 <div className="space-y-3 border-t border-[var(--tone-border)] pt-3">
                   {recipeResult.summary_md && (
-                    <div className="min-w-0 max-w-full [&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto">
-                      <SafeMarkdown
+                    <div className="min-w-0 max-w-full">
+                      <ToneStreamMarkdown
                         content={recipeResult.summary_md}
+                        mode="static"
                         onNavigateUri={onNavigateUri}
-                        compact
+                        locale={toneLocale}
                       />
                     </div>
                   )}

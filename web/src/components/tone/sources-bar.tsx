@@ -2,26 +2,22 @@
 
 /* @tone-ui-primitive */
 
+import {
+  ToneCitationChip,
+  type ToneCitationChipProps,
+  type ToneCitationSource,
+} from "@/components/tone/citation-chip";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneCollapse } from "@/components/ui/presence";
 import { toneCn } from "@/lib/tone-cn";
-import type { ToneLocale } from "@/lib/tone-format";
+import { isToneZhLocale, type ToneLocale } from "@/lib/tone-format";
 import { resolveToneTransition, TONE_SPRING_SNAPPY } from "@/lib/tone-motion";
 import { useToneLocale, useToneMotionMode } from "@/lib/tone-runtime";
 import { ArrowUpRight, BookOpen, ChevronDown } from "lucide-react";
 import { motion } from "motion/react";
 import * as React from "react";
 
-export interface ToneCitationSource {
-  id: string;
-  index: number;
-  title: string;
-  domain: string;
-  url?: string;
-  excerpt: string;
-  confidence?: number;
-  publishedAt?: string;
-}
+export { ToneCitationChip, type ToneCitationChipProps, type ToneCitationSource };
 
 export interface ToneSourcesBarProps {
   sources: ReadonlyArray<ToneCitationSource>;
@@ -44,7 +40,7 @@ export function ToneSourcesBar({
   locale: localeProp,
   className = "",
 }: ToneSourcesBarProps) {
-  const isZh = useToneLocale(localeProp) === "zh";
+  const isZh = isToneZhLocale(useToneLocale(localeProp));
   const motionMode = useToneMotionMode();
   const [internalExpanded, setInternalExpanded] = React.useState(defaultExpanded);
   const expanded = controlledExpanded ?? internalExpanded;
@@ -58,6 +54,7 @@ export function ToneSourcesBar({
 
   return (
     <div
+      data-slot="tone-sources-bar"
       className={toneCn(
         "rounded-[var(--tone-radius-xl)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)]",
         className,

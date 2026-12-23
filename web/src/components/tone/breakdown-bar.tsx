@@ -82,7 +82,7 @@ export function ToneBreakdownBar({
   className = "",
 }: ToneBreakdownBarProps) {
   const activeLocale = useToneLocale(localeProp);
-  const isZh = activeLocale === "zh";
+  const isZh = activeLocale === "zh" || activeLocale === "zh-tw";
   const motionMode = useToneMotionMode();
   const reduced = motionMode !== "normal";
 
@@ -116,6 +116,7 @@ export function ToneBreakdownBar({
   if (!normalized.length || denominator <= 0) {
     return (
       <div
+        data-slot="tone-breakdown-bar"
         role="img"
         aria-label={ariaLabel ?? (isZh ? "占比条形图" : "Breakdown bar")}
         className={toneCn(
@@ -186,7 +187,11 @@ export function ToneBreakdownBar({
   const showHeader = Boolean(title || showTotal || activeSegment);
 
   return (
-    <div className={toneCn("w-full space-y-3", className)} onMouseLeave={() => setHoveredId(null)}>
+    <div
+      data-slot="tone-breakdown-bar"
+      className={toneCn("w-full space-y-3", className)}
+      onMouseLeave={() => setHoveredId(null)}
+    >
       {showHeader && (
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <div

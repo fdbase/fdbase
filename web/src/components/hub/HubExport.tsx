@@ -71,23 +71,35 @@ export function formatConversationToMarkdown(
   return lines.join("\n").trimEnd() + "\n";
 }
 
-export function downloadConversationMarkdown(
-  chat: ExportableConversation,
-  locale: "zh" | "en" = "zh",
-): void {
-  const md = formatConversationToMarkdown(chat, locale);
+export function buildExportFilename(chat: Pick<ExportableConversation, "id" | "title">): string {
   const safeBase =
     (chat.title || chat.id)
       .trim()
       .replace(/[\\/:*?"<>|]+/g, "-")
       .slice(0, 60) || "conversation";
-  const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+  return `${safeBase}.md`;
+}
+
+export function downloadTextFile(
+  content: string,
+  filename: string,
+  mimeType = "text/plain;charset=utf-8",
+): void {
+  const blob = new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = `${safeBase}.md`;
+  a.download = filename;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function downloadConversationMarkdown(
+  chat: ExportableConversation,
+  locale: "zh" | "en" = "zh",
+): void {
+  const md = formatConversationToMarkdown(chat, locale);
+  downloadTextFile(md, buildExportFilename(chat), "text/markdown;charset=utf-8");
 }

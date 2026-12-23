@@ -1,5 +1,9 @@
-import { AlertTriangle, ArrowRight, BarChart3, Bot, CheckCircle2, Info } from "lucide-react";
+import { AlertTriangle, ArrowRight, BarChart3, Bot, Info } from "lucide-react";
+import { useMemo } from "react";
 
+import { ToneCitationChip } from "@/components/tone/citation-chip";
+import { ToneSourcesBar, type ToneCitationSource } from "@/components/tone/sources-bar";
+import { ToneStreamMarkdown } from "@/components/tone/stream-markdown";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCard } from "@/components/ui/card";
@@ -21,11 +25,30 @@ export function DashboardBriefCard({
   const headline = isZh ? brief.headline_zh : brief.headline_en;
   const highlights = isZh ? brief.highlights_zh : brief.highlights_en;
   const prompt = isZh ? brief.ask_ai_prompt_zh : brief.ask_ai_prompt_en;
+  const toneLocale = isZh ? "zh" : "en";
+
+  const alertSources = useMemo<ReadonlyArray<ToneCitationSource>>(
+    () =>
+      brief.alerts.map((alert, idx) => ({
+        id: alert.id,
+        index: idx + 1,
+        title: isZh ? alert.title_zh : alert.title_en,
+        domain: alert.severity,
+        url: alert.action_to || undefined,
+        excerpt: isZh ? alert.detail_zh : alert.detail_en,
+      })),
+    [brief.alerts, isZh],
+  );
+
+  const briefMarkdown = useMemo(() => {
+    const lines = [headline, ...highlights.map((h) => `- ${h}`)].filter(Boolean);
+    return lines.join("\n\n");
+  }, [headline, highlights]);
 
   return (
     <ToneCard className="min-w-0 max-w-full space-y-3.5 overflow-hidden p-3.5 sm:p-5">
       <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-start sm:justify-between">
-        <div className="min-w-0 flex-1 space-y-1.5">
+        <div className="min-w-0 flex-1 space-y-2">
           <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1.5 text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink-secondary)]">
               <BarChart3
@@ -40,23 +63,24 @@ export function DashboardBriefCard({
               {isZh ? `近 ${brief.days} 天` : `Last ${brief.days}d`}
             </ToneBadge>
           </div>
-          <p className="break-words text-[length:var(--tone-text-sm)] font-medium leading-relaxed text-[var(--tone-ink)]">
-            {headline}
-          </p>
-          {highlights.length > 0 && (
-            <ul className="space-y-1 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
-              {highlights.map((line, idx) => (
-                <li key={idx} className="flex min-w-0 items-start gap-1.5">
-                  <CheckCircle2
-                    aria-hidden="true"
-                    className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
-                    strokeWidth={TONE_ICON_STROKE}
-                    absoluteStrokeWidth
-                  />
-                  <span className="min-w-0 break-words">{line}</span>
-                </li>
-              ))}
-            </ul>
+          <ToneStreamMarkdown
+            content={briefMarkdown}
+            mode="static"
+            size="sm"
+            citations={alertSources}
+            onSelectCitation={(cit) => {
+              if (cit.url && onNavigateAction) onNavigateAction(cit.url);
+            }}
+            locale={toneLocale}
+          />
+          {alertSources.length > 0 && (
+            <ToneSourcesBar
+              sources={alertSources}
+              locale={toneLocale}
+              onSelectSource={(src) => {
+                if (src.url && onNavigateAction) onNavigateAction(src.url);
+              }}
+            />
           )}
         </div>
 
@@ -80,9 +104,10 @@ export function DashboardBriefCard({
 
       {brief.alerts.length > 0 && (
         <div className="grid min-w-0 grid-cols-1 gap-2 border-t border-[var(--tone-border-subtle)] pt-3 md:grid-cols-2">
-          {brief.alerts.map((alert) => {
+          {brief.alerts.map((alert, idx) => {
             const isCrit = alert.severity === "critical";
             const isWarn = alert.severity === "warning";
+            const src = alertSources[idx];
             return (
               <div
                 key={alert.id}
@@ -111,8 +136,17 @@ export function DashboardBriefCard({
                     />
                   )}
                   <div className="min-w-0 flex-1">
-                    <div className="break-words text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink)]">
-                      {isZh ? alert.title_zh : alert.title_en}
+                    <div className="flex flex-wrap items-center gap-1.5 break-words text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink)]">
+                      <span>{isZh ? alert.title_zh : alert.title_en}</span>
+                      {src && (
+                        <ToneCitationChip
+                          source={src}
+                          locale={toneLocale}
+                          onSelect={(selected) => {
+                            if (selected.url && onNavigateAction) onNavigateAction(selected.url);
+                          }}
+                        />
+                      )}
                     </div>
                     <div className="mt-0.5 break-words text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
                       {isZh ? alert.detail_zh : alert.detail_en}

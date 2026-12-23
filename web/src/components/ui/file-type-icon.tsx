@@ -813,7 +813,7 @@ export const FileTypeIcon = React.memo(function FileTypeIcon({
                 textAnchor="middle"
                 fill="var(--tone-bg-surface)"
                 fontSize="14"
-                fontWeight="700"
+                fontWeight="600"
                 fontFamily="var(--tone-font-sans)"
               >
                 BASE
@@ -887,7 +887,7 @@ export const FileTypeIcon = React.memo(function FileTypeIcon({
                     textAnchor="middle"
                     fill="var(--tone-bg-surface)"
                     fontSize="13.6"
-                    fontWeight="700"
+                    fontWeight="600"
                     fontFamily="var(--tone-font-sans)"
                   >
                     {resolved.badgeLabel}

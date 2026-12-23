@@ -90,7 +90,7 @@ export function ToneShortcutSheet({
   locale: localeProp,
 }: ToneShortcutSheetProps) {
   const locale = useToneLocale(localeProp);
-  const isZh = locale === "zh";
+  const isZh = locale === "zh" || locale === "zh-tw";
   const { shortcuts, sheetOpen, setSheetOpen, isMac } = useToneShortcutRegistry();
   const [query, setQuery] = React.useState("");
 
@@ -143,7 +143,7 @@ export function ToneShortcutSheet({
       maxWidth="md"
       title={isZh ? "键盘快捷键" : "Keyboard Shortcuts"}
     >
-      <div className="space-y-4">
+      <div data-slot="tone-shortcut-sheet" className="space-y-4">
         <ToneInput
           value={query}
           onChange={(e) => setQuery(e.target.value)}

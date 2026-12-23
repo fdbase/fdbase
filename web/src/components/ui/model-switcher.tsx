@@ -220,6 +220,7 @@ export function ToneModelSwitcher({
 
   const triggerButton = (
     <ToneButton
+      data-slot="tone-model-switcher"
       variant={triggerVariant}
       size={size === "sm" ? "sm" : "md"}
       disabled={disabled}

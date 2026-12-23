@@ -45,6 +45,7 @@ export function ToneApprovalCard({
   onNoteChange,
   notePlaceholder,
   submitting = false,
+  loading = false,
   decisionSummary,
   locale: localeProp,
   className = "",
@@ -68,6 +69,8 @@ export function ToneApprovalCard({
   onNoteChange?: (value: string) => void;
   notePlaceholder?: string;
   submitting?: boolean;
+  /** Alias for `submitting` to match button loading prop ergonomics. */
+  loading?: boolean;
   decisionSummary?: string;
   locale?: ToneLocale;
   className?: string;
@@ -76,6 +79,7 @@ export function ToneApprovalCard({
   const isZh = locale === "zh" || locale === "zh-tw";
   const motionMode = useToneMotionMode();
   const reduced = motionMode !== "normal";
+  const isSubmitting = submitting || loading;
   const [alwaysSession, setAlwaysSession] = React.useState(false);
   const [rejecting, setRejecting] = React.useState(false);
   const [rejectReason, setRejectReason] = React.useState("");
@@ -160,6 +164,7 @@ export function ToneApprovalCard({
 
   return (
     <ToneCard
+      data-slot="tone-approval-card"
       className={toneCn(
         "p-[var(--tone-card-p)] transition-colors duration-[var(--tone-dur-control)]",
         resolvedBorderClass,
@@ -387,7 +392,7 @@ export function ToneApprovalCard({
               size="sm"
               type="text"
               value={noteValue ?? ""}
-              disabled={submitting}
+              disabled={isSubmitting}
               onChange={(e) => onNoteChange(e.target.value)}
               placeholder={
                 notePlaceholder ??
@@ -400,7 +405,7 @@ export function ToneApprovalCard({
             <ToneButton
               variant="secondary"
               size="sm"
-              disabled={submitting}
+              disabled={isSubmitting}
               onClick={() => {
                 if (requireRejectReason) {
                   setRejecting(true);
@@ -414,8 +419,8 @@ export function ToneApprovalCard({
             <ToneButton
               variant={riskLevel === "critical" ? "destructive" : "primary"}
               size="sm"
-              loading={submitting}
-              disabled={submitting}
+              loading={isSubmitting}
+              disabled={isSubmitting}
               onClick={() => {
                 if (alwaysSession && onApproveAlways) onApproveAlways();
                 else onApprove?.();

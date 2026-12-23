@@ -13,6 +13,9 @@ import {
 } from "lucide-react";
 import { useMemo, useState } from "react";
 
+import { ToneCitationChip } from "@/components/tone/citation-chip";
+import { ToneSourcesBar, type ToneCitationSource } from "@/components/tone/sources-bar";
+import { ToneStreamMarkdown } from "@/components/tone/stream-markdown";
 import { ToneAnimatedItem, ToneAnimatedList } from "@/components/ui/animated-list";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
@@ -32,7 +35,6 @@ import { ToneThinkingShimmer } from "@/components/ui/thinking-shimmer";
 import { ToneToggle } from "@/components/ui/toggle";
 import { useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
-import { SafeMarkdown } from "@/lib/markdown";
 import type { FdbNavigateHandler } from "@/lib/navigation";
 import { toneCn } from "@/lib/tone-cn";
 import type { ToneLocale } from "@/lib/tone-format";
@@ -175,7 +177,7 @@ export function MeetingAnalysisTabs({
   );
 
   const actionItems = meeting.action_items ?? [];
-  const chapters = meeting.chapters ?? [];
+  const chapters = useMemo(() => meeting.chapters ?? [], [meeting.chapters]);
   const keywords = meeting.keywords ?? [];
   const attachments = meeting.attachments ?? [];
 
@@ -187,6 +189,45 @@ export function MeetingAnalysisTabs({
         : extracted.cleanMd;
     return { cleanMd, anchors: extracted.anchors };
   }, [actionItems.length, meeting.enhanced_md]);
+
+  const anchorCitationSources = useMemo<ReadonlyArray<ToneCitationSource>>(() => {
+    const out: ToneCitationSource[] = [];
+    parsedEnhanced.anchors.slice(0, 8).forEach((ts, idx) => {
+      out.push({
+        id: `anchor-${ts}-${idx}`,
+        index: idx + 1,
+        title: ts,
+        domain: td("meetings.ext.tab.summary"),
+        excerpt: `${meeting.title} · ${ts}`,
+      });
+    });
+    if (out.length === 0 && chapters.length > 0) {
+      chapters.slice(0, 6).forEach((ch, idx) => {
+        const ts = formatMsToTimecode(ch.start_ms);
+        out.push({
+          id: `chapter-${ch.id}`,
+          index: idx + 1,
+          title: `${ts} · ${ch.title}`,
+          domain: td("meetings.ext.chaptersTitle"),
+          excerpt: ch.summary || ch.title,
+        });
+      });
+    }
+    return out;
+  }, [chapters, meeting.title, parsedEnhanced.anchors, td]);
+
+  function handleSelectAnchorCitation(src: ToneCitationSource) {
+    if (src.id.startsWith("chapter-")) {
+      const chId = src.id.slice("chapter-".length);
+      const ch = chapters.find((item) => item.id === chId);
+      if (ch) {
+        onSeekToMs(ch.start_ms, { play: true });
+        return;
+      }
+    }
+    const ms = parseTimestampToMs(src.title);
+    if (ms !== null) onSeekToMs(ms, { play: true });
+  }
 
   const tabItems = useMemo<ReadonlyArray<ToneTabItem<MeetingAnalysisTabKey>>>(
     () => [
@@ -418,25 +459,13 @@ export function MeetingAnalysisTabs({
               </div>
               {parsedEnhanced.anchors.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1">
-                  {parsedEnhanced.anchors.slice(0, 6).map((ts) => (
-                    <ToneButton
-                      key={ts}
-                      variant="ghost"
-                      size="xs"
-                      onClick={() => {
-                        const ms = parseTimestampToMs(ts);
-                        if (ms !== null) onSeekToMs(ms, { play: true });
-                      }}
-                      className="tone-tabular h-6 px-1.5 text-[length:var(--tone-text-xs)]"
-                    >
-                      <Clock
-                        aria-hidden="true"
-                        className="h-3 w-3"
-                        strokeWidth={TONE_ICON_STROKE}
-                        absoluteStrokeWidth
-                      />
-                      {ts}
-                    </ToneButton>
+                  {anchorCitationSources.slice(0, 6).map((src) => (
+                    <ToneCitationChip
+                      key={src.id}
+                      source={src}
+                      locale={toneLocale}
+                      onSelect={handleSelectAnchorCitation}
+                    />
                   ))}
                 </div>
               )}
@@ -447,8 +476,26 @@ export function MeetingAnalysisTabs({
                 {td("meetings.ext.aiEnhancedEmptyAligned")}
               </p>
             ) : (
-              <div className="min-w-0 max-w-full text-[var(--tone-ink-secondary)] [&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto">
-                <SafeMarkdown content={parsedEnhanced.cleanMd} onNavigateUri={onNavigateUri} />
+              <div className="min-w-0 max-w-full space-y-3 text-[var(--tone-ink-secondary)]">
+                <ToneStreamMarkdown
+                  content={parsedEnhanced.cleanMd}
+                  mode="static"
+                  isAnimating={enhancing}
+                  citations={anchorCitationSources}
+                  onSelectCitation={(cit) => {
+                    const matched = anchorCitationSources.find((s) => s.id === cit.id);
+                    if (matched) handleSelectAnchorCitation(matched);
+                  }}
+                  onNavigateUri={onNavigateUri}
+                  locale={toneLocale}
+                />
+                {anchorCitationSources.length > 0 && (
+                  <ToneSourcesBar
+                    sources={anchorCitationSources}
+                    locale={toneLocale}
+                    onSelectSource={handleSelectAnchorCitation}
+                  />
+                )}
               </div>
             )}
           </section>

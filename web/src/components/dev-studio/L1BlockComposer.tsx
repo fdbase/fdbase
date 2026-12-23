@@ -1,6 +1,8 @@
 import { ArrowDown, ArrowUp, LayoutGrid, Plus, RotateCcw, Trash2 } from "lucide-react";
 import { type KeyboardEvent, useMemo, useState } from "react";
 
+import { ToneArtifactCanvas } from "@/components/tone/artifact-canvas";
+import { ToneTokenMeter } from "@/components/tone/token-meter";
 import { ToneAlert } from "@/components/ui/alert";
 import {
   ToneApprovalCard,
@@ -813,10 +815,18 @@ export function L1BlockComposer({
           )}
         </div>
 
-        {/* Right Live Preview */}
+        {/* Right Live Preview via Official ToneArtifactCanvas */}
         <div className="min-w-0 space-y-3 lg:col-span-7">
-          <div className="text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink-secondary)]">
-            {t("devStudio.blocks.previewLabel")}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink-secondary)]">
+              {t("devStudio.blocks.previewLabel")}
+            </span>
+            <ToneTokenMeter
+              usedTokens={Math.max(1, Math.ceil(jsonText.length / 4))}
+              maxTokens={8192}
+              model="Tone IR"
+              locale={toneLocale}
+            />
           </div>
 
           {jsonError ? (
@@ -831,130 +841,139 @@ export function L1BlockComposer({
               {t("devStudio.blocks.emptyBlocks")}
             </ToneCallout>
           ) : (
-            <div className="min-w-0 max-w-full space-y-4 rounded-[var(--tone-radius-lg)] bg-[var(--tone-bg-subtle)] p-3 sm:p-4">
-              {doc.title && (
-                <div className="border-b border-[var(--tone-border)] pb-2.5 text-[length:var(--tone-text-base)] font-semibold tracking-[var(--tone-tracking-heading)] text-[var(--tone-ink)]">
-                  {doc.title}
-                </div>
-              )}
-
-              {doc.blocks.map((block, blockIdx) => {
-                if (block.type === "MetricStrip" && Array.isArray(block.items)) {
-                  return (
-                    <div
-                      key={`metric-${blockIdx}`}
-                      className="grid min-w-0 grid-cols-2 gap-2.5 sm:gap-3"
-                    >
-                      {block.items.map((metric, mIdx) => (
-                        <ToneKpiCard
-                          key={`${metric.label}-${mIdx}`}
-                          label={metric.label}
-                          value={metric.value}
-                          delta={metric.delta}
-                          deltaTone={resolveKpiDeltaTone(metric.tone)}
-                          sparkline={Array.isArray(metric.spark) ? metric.spark : undefined}
-                          animateNumber={false}
-                          locale={toneLocale}
-                          className="min-w-0 p-3 sm:p-4 [&_.tone-tabular>div>span:first-child]:text-[length:var(--tone-text-lg)] sm:[&_.tone-tabular>div>span:first-child]:text-[length:var(--tone-text-xl)]"
-                        />
-                      ))}
-                    </div>
-                  );
-                }
-
-                if (
-                  block.type === "DataGridBlock" &&
-                  Array.isArray(block.columns) &&
-                  Array.isArray(block.rows)
-                ) {
-                  return (
-                    <div
-                      key={`grid-${blockIdx}`}
-                      className="min-w-0 max-w-full overflow-hidden rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-surface)]"
-                    >
-                      {block.title && (
-                        <div className="border-b border-[var(--tone-border)] px-3.5 py-2.5 text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
-                          {block.title}
+            <ToneArtifactCanvas
+              title={doc.title || t("devStudio.blocks.previewLabel")}
+              typeLabel={`Tone IR v${doc.schemaVersion || "1.0"}`}
+              viewMode={mode === "json" ? "code" : "preview"}
+              onViewModeChange={(nextMode) => {
+                if (nextMode === "code") setMode("json");
+                else if (nextMode === "preview") setMode("visual");
+              }}
+              code={jsonText}
+              language="json"
+              filename="l1-app.tone.json"
+              locale={toneLocale}
+              preview={
+                <div className="min-w-0 max-w-full space-y-4">
+                  {doc.blocks.map((block, blockIdx) => {
+                    if (block.type === "MetricStrip" && Array.isArray(block.items)) {
+                      return (
+                        <div
+                          key={`metric-${blockIdx}`}
+                          className="grid min-w-0 grid-cols-2 gap-2.5 sm:gap-3"
+                        >
+                          {block.items.map((metric, mIdx) => (
+                            <ToneKpiCard
+                              key={`${metric.label}-${mIdx}`}
+                              label={metric.label}
+                              value={metric.value}
+                              delta={metric.delta}
+                              deltaTone={resolveKpiDeltaTone(metric.tone)}
+                              sparkline={Array.isArray(metric.spark) ? metric.spark : undefined}
+                              animateNumber={false}
+                              locale={toneLocale}
+                              className="min-w-0 p-3 sm:p-4 [&_.tone-tabular>div>span:first-child]:text-[length:var(--tone-text-lg)] sm:[&_.tone-tabular>div>span:first-child]:text-[length:var(--tone-text-xl)]"
+                            />
+                          ))}
                         </div>
-                      )}
-                      <div className="min-w-0 max-w-full overflow-x-auto">
-                        <ToneTable bordered={false} density="compact">
-                          <ToneTableHeader>
-                            <ToneTableRow>
-                              {block.columns.map((col, cIdx) => (
-                                <ToneTableHead key={`${col}-${cIdx}`}>{col}</ToneTableHead>
-                              ))}
-                            </ToneTableRow>
-                          </ToneTableHeader>
-                          <ToneTableBody>
-                            {block.rows.map((row, rIdx) => (
-                              <ToneTableRow key={rIdx}>
-                                {block.columns.map((_, cIdx) => {
-                                  const cell = row[cIdx];
-                                  const str =
-                                    cell === null || cell === undefined ? "" : String(cell);
-                                  return (
-                                    <ToneTableCell
-                                      key={cIdx}
-                                      className="tone-tabular whitespace-nowrap"
-                                    >
-                                      {str === "ready" ||
-                                      str === "approved" ||
-                                      str === "就绪" ||
-                                      str === "已批准" ? (
-                                        <ToneBadge tone="neutral">{str}</ToneBadge>
-                                      ) : str === "warning" ||
-                                        str === "pending" ||
-                                        str === "预警" ||
-                                        str === "待处理" ? (
-                                        <ToneBadge tone="warning">{str}</ToneBadge>
-                                      ) : (
-                                        str
-                                      )}
-                                    </ToneTableCell>
-                                  );
-                                })}
-                              </ToneTableRow>
-                            ))}
-                          </ToneTableBody>
-                        </ToneTable>
-                      </div>
-                    </div>
-                  );
-                }
+                      );
+                    }
 
-                if (block.type === "ApprovalActionCard") {
-                  const status = previewApprovals[blockIdx] ?? "pending";
-                  return (
-                    <ToneApprovalCard
-                      key={`approval-${blockIdx}`}
-                      title={block.title || "Approval Required"}
-                      riskLevel={block.riskLevel || "medium"}
-                      scope={block.scope ?? []}
-                      parameters={block.parameters ?? []}
-                      status={status}
-                      locale={toneLocale}
-                      onApprove={() => {
-                        setPreviewApprovals((prev) => ({
-                          ...prev,
-                          [blockIdx]: "approved",
-                        }));
-                        toneToast.success(t("devStudio.blocks.previewApproved"));
-                      }}
-                      onReject={() => {
-                        setPreviewApprovals((prev) => ({
-                          ...prev,
-                          [blockIdx]: "rejected",
-                        }));
-                        toneToast.info(t("devStudio.blocks.previewRejected"));
-                      }}
-                    />
-                  );
-                }
+                    if (
+                      block.type === "DataGridBlock" &&
+                      Array.isArray(block.columns) &&
+                      Array.isArray(block.rows)
+                    ) {
+                      return (
+                        <div
+                          key={`grid-${blockIdx}`}
+                          className="min-w-0 max-w-full overflow-hidden rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-surface)]"
+                        >
+                          {block.title && (
+                            <div className="border-b border-[var(--tone-border)] px-3.5 py-2.5 text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
+                              {block.title}
+                            </div>
+                          )}
+                          <div className="min-w-0 max-w-full overflow-x-auto">
+                            <ToneTable bordered={false} density="compact">
+                              <ToneTableHeader>
+                                <ToneTableRow>
+                                  {block.columns.map((col, cIdx) => (
+                                    <ToneTableHead key={`${col}-${cIdx}`}>{col}</ToneTableHead>
+                                  ))}
+                                </ToneTableRow>
+                              </ToneTableHeader>
+                              <ToneTableBody>
+                                {block.rows.map((row, rIdx) => (
+                                  <ToneTableRow key={rIdx}>
+                                    {block.columns.map((_, cIdx) => {
+                                      const cell = row[cIdx];
+                                      const str =
+                                        cell === null || cell === undefined ? "" : String(cell);
+                                      return (
+                                        <ToneTableCell
+                                          key={cIdx}
+                                          className="tone-tabular whitespace-nowrap"
+                                        >
+                                          {str === "ready" ||
+                                          str === "approved" ||
+                                          str === "就绪" ||
+                                          str === "已批准" ? (
+                                            <ToneBadge tone="neutral">{str}</ToneBadge>
+                                          ) : str === "warning" ||
+                                            str === "pending" ||
+                                            str === "预警" ||
+                                            str === "待处理" ? (
+                                            <ToneBadge tone="warning">{str}</ToneBadge>
+                                          ) : (
+                                            str
+                                          )}
+                                        </ToneTableCell>
+                                      );
+                                    })}
+                                  </ToneTableRow>
+                                ))}
+                              </ToneTableBody>
+                            </ToneTable>
+                          </div>
+                        </div>
+                      );
+                    }
 
-                return null;
-              })}
-            </div>
+                    if (block.type === "ApprovalActionCard") {
+                      const status = previewApprovals[blockIdx] ?? "pending";
+                      return (
+                        <ToneApprovalCard
+                          key={`approval-${blockIdx}`}
+                          title={block.title || "Approval Required"}
+                          riskLevel={block.riskLevel || "medium"}
+                          scope={block.scope ?? []}
+                          parameters={block.parameters ?? []}
+                          status={status}
+                          locale={toneLocale}
+                          onApprove={() => {
+                            setPreviewApprovals((prev) => ({
+                              ...prev,
+                              [blockIdx]: "approved",
+                            }));
+                            toneToast.success(t("devStudio.blocks.previewApproved"));
+                          }}
+                          onReject={() => {
+                            setPreviewApprovals((prev) => ({
+                              ...prev,
+                              [blockIdx]: "rejected",
+                            }));
+                            toneToast.info(t("devStudio.blocks.previewRejected"));
+                          }}
+                        />
+                      );
+                    }
+
+                    return null;
+                  })}
+                </div>
+              }
+            />
           )}
         </div>
       </div>

@@ -17,6 +17,7 @@ import { ToneInput } from "@/components/ui/input";
 import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/segmented-control";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneTagInput } from "@/components/ui/tag-input";
+import { ToneThinkingShimmer } from "@/components/ui/thinking-shimmer";
 import { toneToast } from "@/components/ui/toaster";
 import { useDataT } from "@/lib/api-data";
 import {
@@ -844,6 +845,12 @@ export function MeetingLiveRecorderDialog({
               />
             ))}
           </div>
+
+          {phase === "submitting" && (
+            <div role="status" aria-live="polite" className="pt-1">
+              <ToneThinkingShimmer text={t("meetings.asrTranscribingHint")} />
+            </div>
+          )}
         </ToneCard>
 
         <ToneField

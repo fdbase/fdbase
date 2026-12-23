@@ -1,6 +1,8 @@
 import { Globe, Play, Plug, RefreshCw, Search, Terminal } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
+import { ToneTokenMeter } from "@/components/tone/token-meter";
+import { ToneToolCallCard } from "@/components/tone/tool-call-card";
 import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
@@ -10,10 +12,12 @@ import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { ToneLabel } from "@/components/ui/label";
 import { ToneListCell } from "@/components/ui/list-cell";
+import { TonePromptComposer } from "@/components/ui/prompt-composer";
 import { ToneSegmentedControl } from "@/components/ui/segmented-control";
 import { ToneSelect } from "@/components/ui/select";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { ToneTextarea } from "@/components/ui/textarea";
+import { ToneThinkingShimmer } from "@/components/ui/thinking-shimmer";
 import { toneToast } from "@/components/ui/toaster";
 import { ToneTransitionPanel } from "@/components/ui/transition-panel";
 import {
@@ -560,32 +564,69 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
                       idPrefix="mcp-pg"
                     />
                   ) : (
-                    <ToneTextarea
-                      rows={6}
+                    <TonePromptComposer
                       value={mcpRawArgs}
-                      onChange={(e) => setMcpRawArgs(e.target.value)}
-                      className="min-w-0 max-w-full font-mono sm:text-xs"
+                      onChange={setMcpRawArgs}
+                      onSubmit={() => void handleRunMCPTool()}
+                      streaming={mcpRunning}
+                      placeholder='{"query": "..."}'
+                      showContext={false}
+                      stickyKeyboard={false}
+                      locale={toneLocale}
                     />
+                  )}
+
+                  {mcpRunning && (
+                    <div role="status" aria-live="polite" className="pt-1">
+                      <ToneThinkingShimmer
+                        text={isZh ? "正在调用 MCP 工具…" : "Invoking MCP tool…"}
+                      />
+                    </div>
                   )}
 
                   {mcpResponse && (
                     <div className="min-w-0 max-w-full space-y-2 border-t border-[var(--tone-border-subtle)] pt-3">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <ToneBadge tone={mcpResponse.isError ? "destructive" : "success"}>
-                          {mcpResponse.isError ? "ERROR" : "200 OK"}
-                        </ToneBadge>
-                        <span className="tone-tabular font-mono text-xs text-[var(--tone-ink-muted)]">
-                          {mcpResponse.latency_ms} ms
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-secondary)]">
+                          {isZh ? "工具执行结果" : "Tool Execution Result"}
                         </span>
+                        <ToneTokenMeter
+                          usedTokens={Math.max(
+                            1,
+                            Math.ceil(
+                              (JSON.stringify(parsedMcpArgs).length +
+                                JSON.stringify(mcpResponse.body ?? "").length) /
+                                4,
+                            ),
+                          )}
+                          maxTokens={32000}
+                          model={activeTool?.name || "MCP"}
+                          locale={toneLocale}
+                        />
                       </div>
-                      <ToneCodeBlock
-                        title="response.json"
-                        language="json"
-                        code={JSON.stringify(mcpResponse.body, null, 2)}
-                        showLineNumbers={false}
-                        maxHeight={280}
+                      <ToneToolCallCard
+                        toolName={activeTool?.name || "mcp.call"}
+                        title={
+                          selectedServerId === "__builtin__"
+                            ? "FDBase Built-in MCP"
+                            : activeServer?.name
+                        }
+                        status={mcpResponse.isError ? "error" : "success"}
+                        durationMs={mcpResponse.latency_ms}
+                        input={parsedMcpArgs}
+                        output={mcpResponse.body}
+                        error={
+                          mcpResponse.isError
+                            ? typeof (mcpResponse.body as { error?: unknown })?.error === "string"
+                              ? String((mcpResponse.body as { error?: unknown }).error)
+                              : isZh
+                                ? "MCP 工具返回错误"
+                                : "MCP tool returned an error"
+                            : undefined
+                        }
+                        onRetry={() => void handleRunMCPTool()}
+                        defaultExpanded
                         locale={toneLocale}
-                        className="min-w-0 max-w-full"
                       />
                     </div>
                   )}

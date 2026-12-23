@@ -1,12 +1,13 @@
-import { AudioLines, RefreshCw, Upload } from "lucide-react";
+import { RefreshCw, Upload } from "lucide-react";
 import { useMemo } from "react";
 
+import { ToneAgentPlanCard, type ToneAgentPlanStep } from "@/components/tone/agent-plan-card";
 import { ToneAlert } from "@/components/ui/alert";
 import { ToneButton } from "@/components/ui/button";
-import { ToneCard } from "@/components/ui/card";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneProgress } from "@/components/ui/progress";
 import { ToneStepper, type ToneStepperStep } from "@/components/ui/stepper";
+import { ToneThinkingShimmer } from "@/components/ui/thinking-shimmer";
 import { useDataT } from "@/lib/api-data";
 import type { ToneLocale } from "@/lib/tone-format";
 import type { MeetingItem } from "@/types";
@@ -84,7 +85,13 @@ export function MeetingStageBanner({
       },
     ];
 
-    return { progress, currentIndex, steps };
+    const planSteps: ToneAgentPlanStep[] = steps.map((st) => ({
+      id: st.id,
+      title: st.label,
+      status: st.status === "done" ? "done" : st.status === "active" ? "in_progress" : "pending",
+    }));
+
+    return { progress, currentIndex, steps, planSteps };
   }, [meeting.progress_pct, status, td]);
 
   if (status === "ready") return null;
@@ -184,33 +191,20 @@ export function MeetingStageBanner({
   }
 
   // Active processing states: uploaded | transcribing | analyzing
+  const activeStageLabel =
+    meeting.stage_message ||
+    td(
+      status === "analyzing"
+        ? "meetings.ext.status.analyzing"
+        : status === "uploaded"
+          ? "meetings.ext.status.uploaded"
+          : "meetings.ext.status.transcribing",
+    );
+
   return (
-    <ToneCard
-      variant="subtle"
-      radius="md"
-      role="status"
-      aria-live="polite"
-      className="space-y-3 px-4 py-3"
-    >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink)]">
-          <AudioLines
-            aria-hidden="true"
-            className="h-3.5 w-3.5 text-[var(--tone-info-ink)]"
-            strokeWidth={TONE_ICON_STROKE}
-            absoluteStrokeWidth
-          />
-          <span>
-            {meeting.stage_message ||
-              td(
-                status === "analyzing"
-                  ? "meetings.ext.status.analyzing"
-                  : status === "uploaded"
-                    ? "meetings.ext.status.uploaded"
-                    : "meetings.ext.status.transcribing",
-              )}
-          </span>
-        </div>
+    <div role="status" aria-live="polite" className="space-y-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
+        <ToneThinkingShimmer text={activeStageLabel} />
         <span className="tone-tabular text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-muted)]">
           {stageState.progress}%
         </span>
@@ -220,12 +214,14 @@ export function MeetingStageBanner({
         max={100}
         size="sm"
         tone="info"
-        ariaLabel={meeting.stage_message || td("meetings.ext.status.transcribing")}
+        ariaLabel={activeStageLabel}
         locale={toneLocale}
       />
-      <div className="min-w-0 max-w-full overflow-x-auto pb-0.5">
-        <ToneStepper steps={stageState.steps} currentIndex={stageState.currentIndex} />
-      </div>
-    </ToneCard>
+      <ToneAgentPlanCard
+        title={activeStageLabel}
+        steps={stageState.planSteps}
+        locale={toneLocale}
+      />
+    </div>
   );
 }

@@ -19,11 +19,17 @@ import { ToneInput } from "@/components/ui/input";
 import { ToneInputGroup, ToneInputGroupAddon } from "@/components/ui/input-group";
 import { ToneLabel } from "@/components/ui/label";
 import { ToneCollapse } from "@/components/ui/presence";
+import {
+  TonePromptComposer,
+  type ToneMentionChip,
+  type ToneSlashCommand,
+} from "@/components/ui/prompt-composer";
 import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/segmented-control";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneSheet } from "@/components/ui/sheet";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { ToneTextarea } from "@/components/ui/textarea";
+import { ToneThinkingShimmer } from "@/components/ui/thinking-shimmer";
 import { toneToast } from "@/components/ui/toaster";
 import { ToneTransitionPanel } from "@/components/ui/transition-panel";
 import { apiData, type TableAiExtractResponse } from "@/lib/api-data";
@@ -201,6 +207,27 @@ export function TablesAiExtractSheet({
       t("tables.extract.quickPrompt3"),
     ],
     [t],
+  );
+
+  const slashCommands = useMemo<ReadonlyArray<ToneSlashCommand>>(
+    () =>
+      quickPrompts.map((prompt, idx) => ({
+        id: `extract-prompt-${idx}`,
+        command: `preset${idx + 1}`,
+        label: prompt,
+        description: t("tables.extract.instructionsLabel"),
+      })),
+    [quickPrompts, t],
+  );
+
+  const selectedFileMentions = useMemo<ReadonlyArray<ToneMentionChip>>(
+    () =>
+      selectedPaths.map((p) => ({
+        id: p,
+        label: p.split("/").pop() || p,
+        kind: "file" as const,
+      })),
+    [selectedPaths],
   );
 
   const canSubmit =
@@ -403,17 +430,31 @@ export function TablesAiExtractSheet({
           )}
         </ToneTransitionPanel>
 
-        {/* Instructions */}
+        {/* Instructions via TonePromptComposer */}
         <div className="space-y-2 border-t border-[var(--tone-border-subtle)] pt-3">
           <ToneLabel htmlFor="ai-extract-instructions" optionalLabel={t("common.optional")}>
             {t("tables.extract.instructionsLabel")}
           </ToneLabel>
-          <ToneTextarea
-            id="ai-extract-instructions"
-            rows={2}
+          <TonePromptComposer
             value={instructions}
-            onChange={(e) => setInstructions(e.target.value)}
+            onChange={setInstructions}
+            onSubmit={() => {
+              if (canSubmit) void handleRunExtract();
+            }}
+            streaming={extracting}
             placeholder={t("tables.extract.instructionsPlaceholder")}
+            mentions={sourceMode === "vault" ? selectedFileMentions : []}
+            onRemoveMention={(id) => togglePath(id)}
+            slashCommands={slashCommands}
+            onSelectSlashCommand={(cmd) =>
+              setInstructions((prev) => (prev.trim() ? `${prev.trim()}；${cmd.label}` : cmd.label))
+            }
+            showContext={false}
+            stickyKeyboard={false}
+            statusSlot={
+              extracting ? <ToneThinkingShimmer text={t("tables.extract.running")} /> : undefined
+            }
+            locale={toneLocale}
           />
           <div className="flex flex-wrap gap-1.5">
             {quickPrompts.map((prompt) => (

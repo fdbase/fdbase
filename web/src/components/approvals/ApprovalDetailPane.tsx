@@ -2,7 +2,6 @@ import {
   ArrowUpRight,
   Bot,
   Briefcase,
-  Check,
   Clock,
   MessageSquare,
   Mic,
@@ -15,12 +14,12 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
+import { ToneApprovalCard } from "@/components/ui/approval-card";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCard } from "@/components/ui/card";
 import { ToneDescriptions, type ToneDescriptionItem } from "@/components/ui/descriptions";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
-import { ToneInput } from "@/components/ui/input";
 import { ToneSeparator } from "@/components/ui/separator";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { ToneTimeline, type ToneTimelineItem } from "@/components/ui/timeline";
@@ -333,6 +332,18 @@ export function ApprovalDetailPane({
   const showDecideButtons = isPending && canDecide && item.can_decide !== false;
   const showCancelButton = isPending && (item.can_cancel ?? canDecide);
   const approvalUri = buildFdbUri({ spaceSlug: effectiveSpace, kind: "approval", target: item.id });
+  const approvalScope = useMemo(() => {
+    const scope: string[] = [kindLabel];
+    if (item.space_slug) scope.push(item.space_slug);
+    for (const lnk of contextLinks.slice(0, 2)) {
+      scope.push(lnk.label);
+    }
+    return scope;
+  }, [contextLinks, item.space_slug, kindLabel]);
+  const decidedSummaryText = useMemo(() => {
+    const parts = [statusLabel.label, item.decided_by_name, item.decision_note].filter(Boolean);
+    return parts.join(" · ");
+  }, [item.decided_by_name, item.decision_note, statusLabel.label]);
 
   return (
     <ToneCard
@@ -503,52 +514,31 @@ export function ApprovalDetailPane({
 
       <ToneSeparator decorative />
 
-      {/* Decision Action Area (role-gated) */}
+      {/* Decision Action Area (official ToneApprovalCard, role-gated) */}
       {isPending ? (
         showDecideButtons ? (
-          <div className="space-y-3">
-            <ToneInput
-              size="sm"
-              type="text"
-              value={noteValue}
-              disabled={submitting}
-              onChange={(e) => onNoteChange(e.target.value)}
-              placeholder={
+          <div className="space-y-2.5">
+            <ToneApprovalCard
+              title={isZh ? "人工审校与拍板" : "Human-in-the-loop Decision"}
+              riskLevel={riskLevel}
+              scope={approvalScope}
+              status="pending"
+              noteValue={noteValue}
+              onNoteChange={onNoteChange}
+              notePlaceholder={
                 isZh
                   ? "填写审批意见或修改建议（可选）…"
                   : "Add decision note or guidance (optional)…"
               }
-              aria-label={isZh ? "审批意见" : "Decision note"}
+              submitting={submitting || batchBusy}
+              approveLabel={isZh ? "批准放行" : "Approve"}
+              rejectLabel={isZh ? "拒绝拦截" : "Reject"}
+              onApprove={() => onDecide(item, "approved")}
+              onReject={() => onDecide(item, "rejected")}
+              locale={isZh ? "zh" : "en"}
             />
-            <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
-              <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
-                <ToneButton
-                  variant={riskLevel === "critical" ? "destructive" : "primary"}
-                  size="sm"
-                  className="min-h-[44px] w-full sm:min-h-0 sm:w-auto"
-                  loading={submitting}
-                  disabled={submitting || batchBusy}
-                  onClick={() => onDecide(item, "approved")}
-                >
-                  <Check
-                    aria-hidden="true"
-                    className="h-3.5 w-3.5"
-                    strokeWidth={TONE_ICON_STROKE}
-                    absoluteStrokeWidth
-                  />
-                  <span>{isZh ? "批准放行" : "Approve"}</span>
-                </ToneButton>
-                <ToneButton
-                  variant="secondary"
-                  size="sm"
-                  className="min-h-[44px] w-full sm:min-h-0 sm:w-auto"
-                  disabled={submitting || batchBusy}
-                  onClick={() => onDecide(item, "rejected")}
-                >
-                  <span>{isZh ? "拒绝拦截" : "Reject"}</span>
-                </ToneButton>
-              </div>
-              {showCancelButton && (
+            {showCancelButton && (
+              <div className="flex justify-end">
                 <ToneButton
                   variant="ghost"
                   size="sm"
@@ -558,8 +548,8 @@ export function ApprovalDetailPane({
                 >
                   {isZh ? "撤销申请" : "Cancel Request"}
                 </ToneButton>
-              )}
-            </div>
+              </div>
+            )}
           </div>
         ) : (
           <div className="flex flex-wrap items-center justify-between gap-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
@@ -581,22 +571,23 @@ export function ApprovalDetailPane({
             )}
           </div>
         )
+      ) : item.status === "approved" || item.status === "rejected" ? (
+        <ToneApprovalCard
+          title={isZh ? "人工审校结果" : "Decision Record"}
+          riskLevel={riskLevel}
+          scope={approvalScope}
+          status={item.status}
+          decisionSummary={decidedSummaryText}
+          locale={isZh ? "zh" : "en"}
+        />
       ) : (
         <div className="space-y-1.5 text-[length:var(--tone-text-sm)] text-[var(--tone-ink-secondary)]">
           <div className="flex items-center gap-1.5 font-medium text-[var(--tone-ink)]">
-            {item.status === "approved" ? (
-              <Check
-                className="h-4 w-4 text-[var(--tone-success)]"
-                strokeWidth={TONE_ICON_STROKE}
-                absoluteStrokeWidth
-              />
-            ) : (
-              <XCircle
-                className="h-4 w-4 text-[var(--tone-ink-muted)]"
-                strokeWidth={TONE_ICON_STROKE}
-                absoluteStrokeWidth
-              />
-            )}
+            <XCircle
+              className="h-4 w-4 text-[var(--tone-ink-muted)]"
+              strokeWidth={TONE_ICON_STROKE}
+              absoluteStrokeWidth
+            />
             <span>{statusLabel.label}</span>
             {item.decided_by_name && (
               <span className="text-[length:var(--tone-text-xs)] font-normal text-[var(--tone-ink-muted)]">

@@ -38,6 +38,7 @@ export function ToneSettingsSection({
 }: ToneSettingsSectionProps) {
   return (
     <section
+      data-slot="tone-settings-section"
       className={[
         "space-y-3",
         bordered ? "border-t border-[var(--tone-border-subtle)] pt-6" : "",
@@ -72,7 +73,7 @@ export function ToneSettingsSection({
 
       <div className="min-w-0">
         {surface ? (
-          <div className="tone-card overflow-hidden">
+          <div data-slot="card" className="tone-card overflow-hidden">
             <div
               style={
                 /\b(?:p|px|py|pt|pr|pb|pl)-/.test(contentClassName)

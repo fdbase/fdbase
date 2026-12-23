@@ -10,6 +10,8 @@ export interface TonePageHeaderProps {
   breadcrumb?: React.ReactNode;
   /** Primary page heading styled with `.tone-display-heading` */
   title: React.ReactNode;
+  /** Semantic heading level for the title (default `"h1"`; pass `"h2"` or `"h3"` in embedded previews) */
+  headingAs?: "h1" | "h2" | "h3";
   /** Optional concise status indicator or badge rendered next to the title */
   status?: React.ReactNode;
   /** Optional concise business metadata (counts, environment, timestamps) */
@@ -24,14 +26,17 @@ export interface TonePageHeaderProps {
 export function TonePageHeader({
   breadcrumb,
   title,
+  headingAs = "h1",
   status,
   meta,
   actions,
   bordered = true,
   className = "",
 }: TonePageHeaderProps) {
+  const HeadingTag = headingAs;
   return (
     <div
+      data-slot="tone-page-header"
       style={{
         gap: "var(--tone-space-2)",
         paddingBottom: bordered ? "var(--tone-space-5)" : undefined,
@@ -53,12 +58,12 @@ export function TonePageHeader({
             style={{ gap: "var(--tone-gap-inline)" }}
             className="flex min-w-0 flex-wrap items-center"
           >
-            <h1
+            <HeadingTag
               style={{ fontSize: "var(--tone-text-2xl)" }}
               className="tone-display-heading min-w-0 break-words text-[var(--tone-ink)]"
             >
               {title}
-            </h1>
+            </HeadingTag>
             {status && <span className="shrink-0">{status}</span>}
           </div>
           {meta && (

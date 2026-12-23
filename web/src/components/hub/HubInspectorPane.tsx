@@ -1,18 +1,18 @@
-import {
-  BookOpen,
-  Code2,
-  ExternalLink,
-  FileDiff,
-  FileText,
-  Link2,
-  RefreshCw,
-  X,
-} from "lucide-react";
+import { ExternalLink, FileText, Link2, RefreshCw } from "lucide-react";
 import { Suspense, lazy, memo, useEffect, useMemo, useState } from "react";
 
 import { api } from "@/api";
+import { downloadTextFile } from "@/components/hub/HubExport";
 import type { ToolDiffInspectPayload } from "@/components/hub/ToolCallTimeline";
+import { createToneDiffHunks } from "@/components/tone/ai";
+import {
+  ToneArtifactCanvas,
+  type ToneArtifactOutlineItem,
+} from "@/components/tone/artifact-canvas";
+import { ToneCitationChip } from "@/components/tone/citation-chip";
+import type { ToneDiffHunk } from "@/components/tone/diff-viewer";
 import type { ToneCitationSource } from "@/components/tone/sources-bar";
+import { ToneStreamMarkdown } from "@/components/tone/stream-markdown";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCallout } from "@/components/ui/callout";
@@ -29,14 +29,12 @@ import { type FdbNavigateHandler, parseFdbUri } from "@/lib/navigation";
 
 const LazyHighlightedCodeBlock = lazy(() => import("@/lib/markdown-code"));
 const LazyArtifactCodeBlock = lazy(() => import("@/lib/markdown-artifact"));
-const LazyToneDiffViewer = lazy(() =>
-  import("@/components/tone/diff-viewer").then((m) => ({ default: m.ToneDiffViewer })),
-);
 
 export type HubInspectorTarget =
   | { kind: "artifact"; payload: MarkdownArtifactOpenPayload }
   | { kind: "diff"; payload: ToolDiffInspectPayload }
-  | { kind: "source"; source: ToneCitationSource; spaceSlug: string };
+  | { kind: "source"; source: ToneCitationSource; spaceSlug: string }
+  | { kind: "export"; title: string; filename: string; markdown: string };
 
 export interface HubInspectorPaneProps {
   target: HubInspectorTarget;
@@ -72,6 +70,70 @@ function findSnippetLine(lines: string[], snippet: string): number {
     if (idx >= 0) return idx;
   }
   return -1;
+}
+
+function parseUnifiedDiffHunks(diffText: string): ToneDiffHunk[] {
+  const lines = diffText.replace(/\r\n?/g, "\n").split("\n");
+  const hunks: ToneDiffHunk[] = [];
+  let current: { id: string; header: string; lines: ToneDiffHunk["lines"][number][] } | null = null;
+  let oldLine = 1;
+  let newLine = 1;
+
+  const flush = () => {
+    if (current && current.lines.length > 0) hunks.push(current);
+    current = null;
+  };
+
+  for (const raw of lines) {
+    if (raw.startsWith("--- ") || raw.startsWith("+++ ") || raw.startsWith("diff --git ")) continue;
+    const m = raw.match(/^@@\s+-(\d+)(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s+@@/);
+    if (m) {
+      flush();
+      oldLine = Number.parseInt(m[1], 10) || 1;
+      newLine = Number.parseInt(m[2], 10) || 1;
+      current = { id: `hunk-${hunks.length + 1}`, header: raw, lines: [] };
+      continue;
+    }
+    if (!current && (raw.startsWith("+") || raw.startsWith("-") || raw.startsWith(" "))) {
+      current = {
+        id: `hunk-${hunks.length + 1}`,
+        header: `@@ -${oldLine} +${newLine} @@`,
+        lines: [],
+      };
+    }
+    if (!current) continue;
+    if (raw.startsWith("+")) {
+      current.lines.push({ kind: "add", newLine: newLine++, content: raw.slice(1) });
+    } else if (raw.startsWith("-")) {
+      current.lines.push({ kind: "del", oldLine: oldLine++, content: raw.slice(1) });
+    } else if (raw.startsWith(" ")) {
+      current.lines.push({
+        kind: "context",
+        oldLine: oldLine++,
+        newLine: newLine++,
+        content: raw.slice(1),
+      });
+    }
+  }
+  flush();
+  return hunks;
+}
+
+function extractMarkdownOutline(markdown: string): ToneArtifactOutlineItem[] {
+  const items: ToneArtifactOutlineItem[] = [];
+  const lines = markdown.replace(/\r\n?/g, "\n").split("\n");
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    const match = lines[idx]?.match(/^(#{1,3})\s+(.+?)\s*#*$/);
+    if (!match) continue;
+    const level = Math.min(3, match[1]!.length) as 1 | 2 | 3;
+    items.push({
+      id: `heading-${idx + 1}`,
+      label: match[2]!,
+      level,
+      meta: `L${idx + 1}`,
+    });
+  }
+  return items;
 }
 
 export const HubInspectorPane = memo(function HubInspectorPane({
@@ -134,37 +196,6 @@ export const HubInspectorPane = memo(function HubInspectorPane({
     };
   }, [fileFetchKey, isZh, sourceInfo?.relPath, sourceInfo?.resolvedSpace]);
 
-  const headerTitle =
-    target.kind === "artifact"
-      ? target.payload.title
-      : target.kind === "diff"
-        ? target.payload.filename
-        : target.source.title;
-
-  const headerIcon =
-    target.kind === "artifact" ? (
-      <Code2
-        className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
-        strokeWidth={TONE_ICON_STROKE}
-        absoluteStrokeWidth
-        aria-hidden="true"
-      />
-    ) : target.kind === "diff" ? (
-      <FileDiff
-        className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
-        strokeWidth={TONE_ICON_STROKE}
-        absoluteStrokeWidth
-        aria-hidden="true"
-      />
-    ) : (
-      <BookOpen
-        className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
-        strokeWidth={TONE_ICON_STROKE}
-        absoluteStrokeWidth
-        aria-hidden="true"
-      />
-    );
-
   const downloadUrl = sourceInfo?.relPath
     ? api.getDownloadUrl(sourceInfo.resolvedSpace, sourceInfo.relPath)
     : null;
@@ -174,21 +205,188 @@ export const HubInspectorPane = memo(function HubInspectorPane({
     return findSnippetLine(fileState.lines, target.source.excerpt);
   }, [fileFetchKey, fileState.key, fileState.lines, target]);
 
-  return (
-    <aside
-      aria-label={isZh ? "右侧速览栏" : "Inspector pane"}
-      className="flex h-full min-h-0 min-w-0 max-w-full flex-col bg-[var(--tone-bg-surface)]"
-    >
-      {!hideHeader ? (
-        <div className="flex items-center justify-between gap-2 border-b border-[var(--tone-border)] px-3.5 py-2.5">
-          <div className="flex min-w-0 items-center gap-2">
-            {headerIcon}
-            <span className="truncate text-[length:var(--tone-text-caption)] font-semibold text-[var(--tone-ink)]">
-              {headerTitle}
-            </span>
-          </div>
-          <div className="flex shrink-0 items-center gap-1">
-            {target.kind === "source" && sourceInfo?.uri && onOpenCollab && (
+  const diffHunks = useMemo<ToneDiffHunk[] | undefined>(() => {
+    if (target.kind !== "diff") return undefined;
+    if (target.payload.diffText) {
+      return parseUnifiedDiffHunks(target.payload.diffText);
+    }
+    if (target.payload.oldCode !== undefined || target.payload.newCode !== undefined) {
+      return createToneDiffHunks(target.payload.oldCode ?? "", target.payload.newCode ?? "", {
+        filename: target.payload.filename,
+      });
+    }
+    return undefined;
+  }, [target]);
+
+  const artifactDiffHunks = useMemo<ToneDiffHunk[] | undefined>(() => {
+    if (target.kind !== "artifact" || target.payload.kind !== "diff") return undefined;
+    return parseUnifiedDiffHunks(target.payload.code);
+  }, [target]);
+
+  const exportOutline = useMemo<ToneArtifactOutlineItem[] | undefined>(() => {
+    if (target.kind !== "export") return undefined;
+    const outline = extractMarkdownOutline(target.markdown);
+    return outline.length > 0 ? outline : undefined;
+  }, [target]);
+
+  if (target.kind === "artifact") {
+    const isVisualArtifact =
+      target.payload.kind === "mermaid" ||
+      target.payload.kind === "html" ||
+      target.payload.kind === "svg";
+    const isDiffArtifact = target.payload.kind === "diff";
+    const typeLabel =
+      target.payload.kind === "mermaid"
+        ? "Mermaid"
+        : target.payload.kind === "html"
+          ? "HTML"
+          : target.payload.kind === "svg"
+            ? "SVG"
+            : isDiffArtifact
+              ? "Diff"
+              : (target.payload.lang || "Code").toUpperCase();
+    const ext = target.payload.lang || target.payload.kind || "txt";
+    const filename = target.payload.title.includes(".")
+      ? target.payload.title
+      : `${target.payload.title.replace(/[^a-zA-Z0-9._-]+/g, "-") || "artifact"}.${ext}`;
+
+    return (
+      <aside
+        aria-label={isZh ? "产物画布" : "Artifact canvas"}
+        className="flex h-full min-h-0 min-w-0 max-w-full flex-col bg-[var(--tone-bg-surface)] p-2.5"
+      >
+        <ToneArtifactCanvas
+          title={target.payload.title}
+          typeLabel={typeLabel}
+          code={target.payload.code}
+          language={target.payload.lang || target.payload.kind}
+          filename={filename}
+          hunks={artifactDiffHunks}
+          defaultViewMode={isDiffArtifact ? "diff" : "preview"}
+          preview={
+            <Suspense fallback={<ToneSkeleton variant="text" lines={8} />}>
+              {isVisualArtifact ? (
+                <LazyArtifactCodeBlock
+                  kind={target.payload.kind as "mermaid" | "html" | "svg"}
+                  code={target.payload.code}
+                  locale={locale}
+                  tall
+                />
+              ) : (
+                <LazyHighlightedCodeBlock
+                  lang={target.payload.lang}
+                  code={target.payload.code}
+                  locale={locale}
+                />
+              )}
+            </Suspense>
+          }
+          onDownload={(content, dlName) => downloadTextFile(content, dlName)}
+          onClose={hideHeader ? undefined : onClose}
+          locale={locale}
+          className="flex min-h-0 flex-1 flex-col"
+        />
+      </aside>
+    );
+  }
+
+  if (target.kind === "diff") {
+    const fallbackCode = target.payload.newCode ?? target.payload.diffText ?? "";
+    return (
+      <aside
+        aria-label={isZh ? "变更对比画布" : "Diff canvas"}
+        className="flex h-full min-h-0 min-w-0 max-w-full flex-col bg-[var(--tone-bg-surface)] p-2.5"
+      >
+        <ToneArtifactCanvas
+          title={target.payload.filename}
+          typeLabel="Diff"
+          filename={target.payload.filename}
+          code={fallbackCode}
+          hunks={diffHunks}
+          defaultViewMode="diff"
+          onDownload={(content, dlName) => downloadTextFile(content, dlName)}
+          onClose={hideHeader ? undefined : onClose}
+          locale={locale}
+          className="flex min-h-0 flex-1 flex-col"
+        />
+      </aside>
+    );
+  }
+
+  if (target.kind === "export") {
+    return (
+      <aside
+        aria-label={isZh ? "导出预览画布" : "Export preview canvas"}
+        className="flex h-full min-h-0 min-w-0 max-w-full flex-col bg-[var(--tone-bg-surface)] p-2.5"
+      >
+        <ToneArtifactCanvas
+          title={target.title}
+          typeLabel="Markdown"
+          subtitle={target.filename}
+          filename={target.filename}
+          code={target.markdown}
+          language="text"
+          outline={exportOutline}
+          defaultViewMode="preview"
+          preview={
+            <div className="p-1">
+              <ToneStreamMarkdown
+                content={target.markdown}
+                mode="static"
+                size="sm"
+                onNavigateUri={onNavigateUri}
+                locale={locale}
+              />
+            </div>
+          }
+          onDownload={(content, dlName) =>
+            downloadTextFile(content, dlName, "text/markdown;charset=utf-8")
+          }
+          onClose={hideHeader ? undefined : onClose}
+          locale={locale}
+          className="flex min-h-0 flex-1 flex-col"
+        />
+      </aside>
+    );
+  }
+
+  // target.kind === "source"
+  const sourceCodeText =
+    fileState.lines && fileState.key === fileFetchKey
+      ? fileState.lines.slice(0, 300).join("\n")
+      : undefined;
+
+  const sourcePreviewBody = (
+    <div className="space-y-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <ToneCitationChip
+            source={target.source}
+            showDomain
+            onSelect={() => {
+              if (sourceInfo?.uri) onNavigateUri?.(sourceInfo.uri);
+            }}
+            locale={locale}
+          />
+          {sourceInfo?.page !== undefined && (
+            <ToneBadge tone="info" className="tone-tabular">
+              p.{sourceInfo.page}
+            </ToneBadge>
+          )}
+          {typeof target.source.confidence === "number" && (
+            <ToneBadge tone="success" className="tone-tabular">
+              {Math.round(
+                target.source.confidence <= 1
+                  ? target.source.confidence * 100
+                  : target.source.confidence,
+              )}
+              %
+            </ToneBadge>
+          )}
+        </div>
+        {sourceInfo?.uri && (onOpenCollab || onNavigateUri) && (
+          <div className="flex flex-wrap items-center gap-1">
+            {onOpenCollab && (
               <ToneButton
                 type="button"
                 variant="ghost"
@@ -203,10 +401,10 @@ export const HubInspectorPane = memo(function HubInspectorPane({
                   absoluteStrokeWidth
                   aria-hidden="true"
                 />
-                <span className="hidden xl:inline">{isZh ? "双链" : "Links"}</span>
+                <span>{isZh ? "双链" : "Links"}</span>
               </ToneButton>
             )}
-            {target.kind === "source" && sourceInfo?.uri && onNavigateUri && (
+            {onNavigateUri && (
               <ToneButton
                 type="button"
                 variant="secondary"
@@ -223,235 +421,150 @@ export const HubInspectorPane = memo(function HubInspectorPane({
                 <span>{isZh ? "打开" : "Open"}</span>
               </ToneButton>
             )}
-            <ToneButton
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              onClick={onClose}
-              aria-label={isZh ? "关闭右侧速览栏" : "Close inspector"}
-              className="tone-touch-target"
-            >
-              <X className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-            </ToneButton>
           </div>
-        </div>
-      ) : target.kind === "source" && sourceInfo?.uri && (onOpenCollab || onNavigateUri) ? (
-        <div className="flex flex-wrap items-center justify-end gap-2 border-b border-[var(--tone-border)] px-4 py-2">
-          {onOpenCollab && (
-            <ToneButton
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={() => onOpenCollab(sourceInfo.uri, target.source.title)}
-              className="tone-touch-target min-h-10 gap-1.5"
-            >
-              <Link2
-                className="h-3.5 w-3.5"
-                strokeWidth={TONE_ICON_STROKE}
-                absoluteStrokeWidth
-                aria-hidden="true"
-              />
-              <span>{isZh ? "双链与评论" : "Backlinks & comments"}</span>
-            </ToneButton>
-          )}
-          {onNavigateUri && (
-            <ToneButton
-              type="button"
-              variant="secondary"
-              size="sm"
-              onClick={() => onNavigateUri(sourceInfo.uri)}
-              className="tone-touch-target min-h-10 gap-1.5"
-            >
-              <ExternalLink
-                className="h-3.5 w-3.5"
-                strokeWidth={TONE_ICON_STROKE}
-                absoluteStrokeWidth
-                aria-hidden="true"
-              />
-              <span>{isZh ? "打开原文件" : "Open file"}</span>
-            </ToneButton>
-          )}
-        </div>
-      ) : null}
-
-      <ToneScrollArea className="min-h-0 min-w-0 flex-1" viewportClassName="min-w-0 p-3.5">
-        {target.kind === "artifact" && (
-          <Suspense fallback={<ToneSkeleton variant="text" lines={8} />}>
-            {target.payload.kind === "mermaid" ||
-            target.payload.kind === "html" ||
-            target.payload.kind === "svg" ? (
-              <LazyArtifactCodeBlock
-                kind={target.payload.kind}
-                code={target.payload.code}
-                locale={locale}
-                tall
-              />
-            ) : (
-              <LazyHighlightedCodeBlock
-                lang={target.payload.lang}
-                code={target.payload.code}
-                locale={locale}
-              />
-            )}
-          </Suspense>
         )}
+      </div>
 
-        {target.kind === "diff" && (
-          <Suspense fallback={<ToneSkeleton variant="text" lines={8} />}>
-            <LazyToneDiffViewer
-              filename={target.payload.filename}
-              oldCode={target.payload.oldCode}
-              newCode={target.payload.newCode}
-              defaultViewMode="unified"
-              locale={locale}
+      {target.source.excerpt && (
+        <ToneCallout tone="neutral" title={isZh ? "引用摘录" : "Cited excerpt"}>
+          <ToneProse size="sm" measure={false} className="text-[var(--tone-ink-secondary)]">
+            <p>{target.source.excerpt}</p>
+          </ToneProse>
+        </ToneCallout>
+      )}
+
+      {sourceInfo?.relPath && isPdfFilePath(sourceInfo.relPath) && downloadUrl ? (
+        <ToneCard variant="subtle" radius="md" className="overflow-hidden">
+          <iframe
+            src={`${downloadUrl}${sourceInfo.page ? `#page=${sourceInfo.page}` : ""}`}
+            title={target.source.title}
+            className="h-[480px] w-full border-0 bg-[var(--tone-bg-surface)]"
+          />
+        </ToneCard>
+      ) : sourceInfo?.relPath && isImageFilePath(sourceInfo.relPath) && downloadUrl ? (
+        <ToneCard variant="subtle" radius="md" className="overflow-hidden p-2">
+          <ToneButton
+            variant="ghost"
+            size="sm"
+            onClick={() => setLightboxOpen(true)}
+            aria-label={isZh ? `放大查看 ${target.source.title}` : `Zoom ${target.source.title}`}
+            className="h-auto w-full cursor-zoom-in p-0 hover:bg-transparent"
+          >
+            <img
+              src={downloadUrl}
+              alt={target.source.title}
+              className="mx-auto max-h-[460px] w-full object-contain"
             />
-          </Suspense>
-        )}
+          </ToneButton>
+          <ToneLightbox
+            open={lightboxOpen}
+            onClose={() => setLightboxOpen(false)}
+            locale={locale}
+            items={[
+              {
+                src: downloadUrl,
+                alt: target.source.title,
+                title: target.source.title,
+                downloadUrl,
+                downloadName: target.source.title,
+              },
+            ]}
+          />
+        </ToneCard>
+      ) : sourceInfo?.relPath && isTextFilePath(sourceInfo.relPath) ? (
+        loadingFile ? (
+          <ToneSkeleton variant="text" lines={8} />
+        ) : fileState.error && fileState.key === fileFetchKey ? (
+          <ToneEmptyState
+            compact
+            icon={
+              <FileText className="h-5 w-5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+            }
+            title={isZh ? "无法预览原文件" : "Could not preview file"}
+            description={fileState.error}
+            action={
+              <ToneButton variant="secondary" size="xs" onClick={() => setReloadTick((n) => n + 1)}>
+                <RefreshCw
+                  className="h-3.5 w-3.5"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+                {isZh ? "重试" : "Retry"}
+              </ToneButton>
+            }
+          />
+        ) : sourceCodeText !== undefined ? (
+          <ToneCodeBlock
+            code={sourceCodeText}
+            title={sourceInfo.relPath}
+            highlightLines={matchedLineIdx >= 0 ? [matchedLineIdx + 1] : undefined}
+            showLineNumbers
+            maxHeight={460}
+            locale={locale}
+          />
+        ) : null
+      ) : (
+        <ToneEmptyState
+          compact
+          icon={<FileText className="h-5 w-5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />}
+          title={target.source.title}
+          description={sourceInfo?.uri || target.source.domain}
+          action={
+            sourceInfo?.uri && onNavigateUri ? (
+              <ToneButton
+                variant="secondary"
+                size="xs"
+                onClick={() => onNavigateUri(sourceInfo.uri)}
+              >
+                <ExternalLink
+                  className="h-3.5 w-3.5"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+                {isZh ? "跳转查看完整资源" : "Open full resource"}
+              </ToneButton>
+            ) : undefined
+          }
+        />
+      )}
+    </div>
+  );
 
-        {target.kind === "source" && (
-          <div className="space-y-3.5">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <ToneBadge tone="neutral" className="font-mono">
-                [{target.source.index}] {target.source.domain}
-              </ToneBadge>
-              {sourceInfo?.page !== undefined && (
-                <ToneBadge tone="info" className="tone-tabular">
-                  p.{sourceInfo.page}
-                </ToneBadge>
-              )}
-              {typeof target.source.confidence === "number" && (
-                <ToneBadge tone="success" className="tone-tabular">
-                  {Math.round(
-                    target.source.confidence <= 1
-                      ? target.source.confidence * 100
-                      : target.source.confidence,
-                  )}
-                  %
-                </ToneBadge>
-              )}
-            </div>
+  if (hideHeader) {
+    return (
+      <aside
+        aria-label={isZh ? "来源速览" : "Source inspector"}
+        className="flex h-full min-h-0 min-w-0 max-w-full flex-col bg-[var(--tone-bg-surface)]"
+      >
+        <ToneScrollArea className="min-h-0 min-w-0 flex-1" viewportClassName="min-w-0 p-3.5">
+          {sourcePreviewBody}
+        </ToneScrollArea>
+      </aside>
+    );
+  }
 
-            {target.source.excerpt && (
-              <ToneCallout tone="neutral" title={isZh ? "引用摘录" : "Cited excerpt"}>
-                <ToneProse size="sm" measure={false} className="text-[var(--tone-ink-secondary)]">
-                  <p>{target.source.excerpt}</p>
-                </ToneProse>
-              </ToneCallout>
-            )}
-
-            {sourceInfo?.relPath && isPdfFilePath(sourceInfo.relPath) && downloadUrl ? (
-              <ToneCard variant="subtle" radius="md" className="overflow-hidden">
-                <iframe
-                  src={`${downloadUrl}${sourceInfo.page ? `#page=${sourceInfo.page}` : ""}`}
-                  title={target.source.title}
-                  className="h-[480px] w-full border-0 bg-[var(--tone-bg-surface)]"
-                />
-              </ToneCard>
-            ) : sourceInfo?.relPath && isImageFilePath(sourceInfo.relPath) && downloadUrl ? (
-              <ToneCard variant="subtle" radius="md" className="overflow-hidden p-2">
-                <ToneButton
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setLightboxOpen(true)}
-                  aria-label={
-                    isZh ? `放大查看 ${target.source.title}` : `Zoom ${target.source.title}`
-                  }
-                  className="h-auto w-full cursor-zoom-in p-0 hover:bg-transparent"
-                >
-                  <img
-                    src={downloadUrl}
-                    alt={target.source.title}
-                    className="mx-auto max-h-[460px] w-full object-contain"
-                  />
-                </ToneButton>
-                <ToneLightbox
-                  open={lightboxOpen}
-                  onClose={() => setLightboxOpen(false)}
-                  locale={locale}
-                  items={[
-                    {
-                      src: downloadUrl,
-                      alt: target.source.title,
-                      title: target.source.title,
-                      downloadUrl,
-                      downloadName: target.source.title,
-                    },
-                  ]}
-                />
-              </ToneCard>
-            ) : sourceInfo?.relPath && isTextFilePath(sourceInfo.relPath) ? (
-              loadingFile ? (
-                <ToneSkeleton variant="text" lines={8} />
-              ) : fileState.error && fileState.key === fileFetchKey ? (
-                <ToneEmptyState
-                  compact
-                  icon={
-                    <FileText
-                      className="h-5 w-5"
-                      strokeWidth={TONE_ICON_STROKE}
-                      absoluteStrokeWidth
-                    />
-                  }
-                  title={isZh ? "无法预览原文件" : "Could not preview file"}
-                  description={fileState.error}
-                  action={
-                    <ToneButton
-                      variant="secondary"
-                      size="xs"
-                      onClick={() => setReloadTick((n) => n + 1)}
-                    >
-                      <RefreshCw
-                        className="h-3.5 w-3.5"
-                        strokeWidth={TONE_ICON_STROKE}
-                        absoluteStrokeWidth
-                      />
-                      {isZh ? "重试" : "Retry"}
-                    </ToneButton>
-                  }
-                />
-              ) : fileState.lines && fileState.key === fileFetchKey ? (
-                <ToneCodeBlock
-                  code={fileState.lines.slice(0, 300).join("\n")}
-                  title={sourceInfo.relPath}
-                  highlightLines={matchedLineIdx >= 0 ? [matchedLineIdx + 1] : undefined}
-                  showLineNumbers
-                  maxHeight={460}
-                  locale={locale}
-                />
-              ) : null
-            ) : (
-              <ToneEmptyState
-                compact
-                icon={
-                  <FileText
-                    className="h-5 w-5"
-                    strokeWidth={TONE_ICON_STROKE}
-                    absoluteStrokeWidth
-                  />
-                }
-                title={target.source.title}
-                description={sourceInfo?.uri || target.source.domain}
-                action={
-                  sourceInfo?.uri && onNavigateUri ? (
-                    <ToneButton
-                      variant="secondary"
-                      size="xs"
-                      onClick={() => onNavigateUri(sourceInfo.uri)}
-                    >
-                      <ExternalLink
-                        className="h-3.5 w-3.5"
-                        strokeWidth={TONE_ICON_STROKE}
-                        absoluteStrokeWidth
-                      />
-                      {isZh ? "跳转查看完整资源" : "Open full resource"}
-                    </ToneButton>
-                  ) : undefined
-                }
-              />
-            )}
-          </div>
-        )}
-      </ToneScrollArea>
+  return (
+    <aside
+      aria-label={isZh ? "来源速览画布" : "Source canvas"}
+      className="flex h-full min-h-0 min-w-0 max-w-full flex-col bg-[var(--tone-bg-surface)] p-2.5"
+    >
+      <ToneArtifactCanvas
+        title={target.source.title}
+        typeLabel={isZh ? "引用来源" : "Source"}
+        subtitle={target.source.domain}
+        filename={sourceInfo?.relPath ?? `${target.source.title}.txt`}
+        code={sourceCodeText}
+        defaultViewMode="preview"
+        preview={sourcePreviewBody}
+        onDownload={
+          sourceCodeText !== undefined
+            ? (content, dlName) => downloadTextFile(content, dlName)
+            : undefined
+        }
+        onClose={onClose}
+        locale={locale}
+        className="flex min-h-0 flex-1 flex-col"
+      />
     </aside>
   );
 });

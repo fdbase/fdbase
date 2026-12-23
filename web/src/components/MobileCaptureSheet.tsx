@@ -26,6 +26,7 @@ import { ToneListCell, ToneListGroup } from "@/components/ui/list-cell";
 import { ToneCollapse } from "@/components/ui/presence";
 import { ToneProgress } from "@/components/ui/progress";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
+import { ToneThinkingShimmer } from "@/components/ui/thinking-shimmer";
 import { toneToast } from "@/components/ui/toaster";
 import { useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
@@ -495,7 +496,14 @@ export function MobileCaptureSheet({
               }
             >
               <div className="space-y-2">
-                <div className="tone-tabular">{uploadingLabel}</div>
+                {createAsMeeting ? (
+                  <ToneThinkingShimmer
+                    text={uploadingLabel}
+                    className="tone-tabular text-[length:var(--tone-text-xs)]"
+                  />
+                ) : (
+                  <div className="tone-tabular">{uploadingLabel}</div>
+                )}
                 <ToneProgress
                   value={uploadPercent}
                   max={100}

@@ -26,7 +26,7 @@ export function ToneThinkingShimmer({
     <span
       role="status"
       aria-live="polite"
-      data-slot="thinking-shimmer"
+      data-slot="tone-thinking-shimmer"
       className={toneCn("inline-flex min-w-0 items-center gap-1.5", className)}
     >
       <span className="tone-shimmer-text truncate text-[length:var(--tone-text-caption)] font-medium">

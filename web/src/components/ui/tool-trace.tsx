@@ -78,7 +78,10 @@ export function ToneToolTrace({
   };
 
   return (
-    <div className={toneCn("text-[length:var(--tone-text-caption)]", className)}>
+    <div
+      data-slot="tone-tool-trace"
+      className={toneCn("text-[length:var(--tone-text-caption)]", className)}
+    >
       <button
         type="button"
         data-slot="tool-trace-trigger"

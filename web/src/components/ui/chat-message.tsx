@@ -69,7 +69,7 @@ export function ToneChatMessage({
     return (
       <div
         role="note"
-        data-slot="chat-message"
+        data-slot="tone-chat-message"
         data-role="system"
         className={toneCn("flex justify-center", className)}
       >
@@ -84,7 +84,7 @@ export function ToneChatMessage({
     const showUserFooter = Boolean(copyText || actions || timestamp);
     return (
       <motion.article
-        data-slot="chat-message"
+        data-slot="tone-chat-message"
         data-role="user"
         initial={reduced ? { opacity: 0 } : { opacity: 0, y: 8, scale: 0.98 }}
         animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -118,7 +118,7 @@ export function ToneChatMessage({
 
   return (
     <motion.article
-      data-slot="chat-message"
+      data-slot="tone-chat-message"
       data-role="assistant"
       data-status={status}
       aria-busy={streaming || undefined}
