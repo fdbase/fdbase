@@ -43,6 +43,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"sync"
 	"path/filepath"
 	"strings"
 	"time"
@@ -291,9 +292,23 @@ func NewRouter(deps Dependencies) (chi.Router, huma.API) {
 		}
 	}
 
+	compressibleMIME := []string{
+		"text/html",
+		"text/css",
+		"text/plain",
+		"text/javascript",
+		"application/javascript",
+		"application/json",
+		"application/problem+json",
+		"application/openapi+json",
+		"application/vnd.oai.openapi+json",
+		"image/svg+xml",
+	}
+
 	var api huma.API
 	r.Group(func(apiRouter chi.Router) {
 		apiRouter.Use(middleware.Timeout(60 * time.Second))
+		apiRouter.Use(middleware.Compress(5, compressibleMIME...))
 		if deps.Auth != nil {
 			apiRouter.Use(apiAuthGate(deps.Auth, deps.Config.PublicURL))
 		}
@@ -1429,8 +1444,37 @@ func mountSPA(r chi.Router, distDir string, brandMgr *brand.Manager) {
 		}
 	}
 
+	var (
+		indexMu       sync.RWMutex
+		cachedHTML    []byte
+		cachedModTime time.Time
+	)
+	loadIndexHTML := func() ([]byte, error) {
+		st, err := os.Stat(indexPath)
+		if err != nil {
+			return nil, err
+		}
+		indexMu.RLock()
+		if len(cachedHTML) > 0 && st.ModTime().Equal(cachedModTime) {
+			out := cachedHTML
+			indexMu.RUnlock()
+			return out, nil
+		}
+		indexMu.RUnlock()
+
+		raw, err := os.ReadFile(indexPath)
+		if err != nil {
+			return nil, err
+		}
+		indexMu.Lock()
+		cachedHTML = raw
+		cachedModTime = st.ModTime()
+		indexMu.Unlock()
+		return raw, nil
+	}
+
 	serveIndex := func(w http.ResponseWriter, req *http.Request) {
-		rawHTML, readErr := os.ReadFile(indexPath)
+		rawHTML, readErr := loadIndexHTML()
 		if readErr != nil {
 			http.Error(w, "failed to load index.html", http.StatusInternalServerError)
 			return
@@ -1451,7 +1495,18 @@ func mountSPA(r chi.Router, distDir string, brandMgr *brand.Manager) {
 		_, _ = w.Write(rendered)
 	}
 
+	compressStatic := middleware.Compress(5)
 	fileServer := http.FileServer(http.Dir(absDist))
+	compressedFileServer := compressStatic(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if strings.HasPrefix(req.URL.Path, "/assets/") {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			w.Header().Set("Cache-Control", "public, max-age=3600")
+		}
+		fileServer.ServeHTTP(w, req)
+	}))
+	compressedIndex := compressStatic(http.HandlerFunc(serveIndex))
+
 	r.NotFound(func(w http.ResponseWriter, req *http.Request) {
 		if strings.HasPrefix(req.URL.Path, "/api/") ||
 			strings.HasPrefix(req.URL.Path, "/gateway/") ||
@@ -1463,15 +1518,15 @@ func mountSPA(r chi.Router, distDir string, brandMgr *brand.Manager) {
 			return
 		}
 		if req.URL.Path == "/" || req.URL.Path == "/index.html" {
-			serveIndex(w, req)
+			compressedIndex.ServeHTTP(w, req)
 			return
 		}
 		candidate := filepath.Join(absDist, filepath.Clean(req.URL.Path))
 		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
-			fileServer.ServeHTTP(w, req)
+			compressedFileServer.ServeHTTP(w, req)
 			return
 		}
-		serveIndex(w, req)
+		compressedIndex.ServeHTTP(w, req)
 	})
 }
 

@@ -729,6 +729,7 @@ export function App() {
                 : `${delta} new pending ${delta === 1 ? "approval" : "approvals"} (${nextCount} total). Click to review.`,
               routePath: "/approvals",
               tag: "approvals-pending",
+              category: "approval",
             }).catch(() => {});
           }
         }
@@ -872,16 +873,65 @@ export function App() {
       if (closed) return;
       refreshPendingApprovals();
     };
+    const onMeetingReadyEvent = (ev: MessageEvent) => {
+      if (closed) return;
+      const notifyNative = getDesktopBridge()?.notifyNative;
+      if (typeof notifyNative !== "function") return;
+      let meetingTitle = "";
+      try {
+        const parsed = JSON.parse(String(ev.data || "{}")) as { title?: string };
+        meetingTitle = typeof parsed.title === "string" ? parsed.title.trim() : "";
+      } catch {
+        // Ignore malformed SSE payload.
+      }
+      const isZh = localeRef.current.toLowerCase().startsWith("zh");
+      void notifyNative({
+        title: isZh ? "FDBase · 会议转写与纪要已完成" : "FDBase · Meeting Transcript Ready",
+        body:
+          meetingTitle || (isZh ? "点击查看最新会议纪要与行动项" : "Click to open meeting summary"),
+        routePath: "/meetings",
+        tag: `meeting-ready-${meetingTitle || "latest"}`,
+        category: "meeting",
+      }).catch(() => {});
+    };
+    const onAgentDoneEvent = (ev: MessageEvent) => {
+      if (closed) return;
+      const notifyNative = getDesktopBridge()?.notifyNative;
+      if (typeof notifyNative !== "function") return;
+      let summary = "";
+      try {
+        const parsed = JSON.parse(String(ev.data || "{}")) as { title?: string; summary?: string };
+        summary = (parsed.title || parsed.summary || "").trim();
+      } catch {
+        // Ignore malformed SSE payload.
+      }
+      const isZh = localeRef.current.toLowerCase().startsWith("zh");
+      void notifyNative({
+        title: isZh ? "FDBase · AI 员工任务已完成" : "FDBase · AI Agent Task Done",
+        body:
+          summary ||
+          (isZh ? "后台任务已执行完毕，点击查看结果" : "Background agent task completed"),
+        routePath: "/hub",
+        tag: `agent-done-${summary || "latest"}`,
+        category: "agent",
+      }).catch(() => {});
+    };
     es.addEventListener("auth_revoked", onRevoked);
     es.addEventListener("session_revoked", onRevoked);
     es.addEventListener("approval_created", onApprovalEvent);
     es.addEventListener("approval_pending", onApprovalEvent);
+    es.addEventListener("meeting_transcribed", onMeetingReadyEvent);
+    es.addEventListener("meeting_ready", onMeetingReadyEvent);
+    es.addEventListener("agent_run_completed", onAgentDoneEvent);
     return () => {
       closed = true;
       es.removeEventListener("auth_revoked", onRevoked);
       es.removeEventListener("session_revoked", onRevoked);
       es.removeEventListener("approval_created", onApprovalEvent);
       es.removeEventListener("approval_pending", onApprovalEvent);
+      es.removeEventListener("meeting_transcribed", onMeetingReadyEvent);
+      es.removeEventListener("meeting_ready", onMeetingReadyEvent);
+      es.removeEventListener("agent_run_completed", onAgentDoneEvent);
       es.close();
     };
   }, [auth, authDisabled, gate, handleAuthRevoked, mustChangePassword, refreshPendingApprovals]);

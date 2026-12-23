@@ -298,6 +298,8 @@ export interface FDBaseDesktopBridge {
     body: string;
     routePath?: string;
     tag?: string;
+    category?: string;
+    force?: boolean;
   }) => Promise<boolean>;
   onDeepLink?: (fn: (l: DesktopDeepLinkPayload) => void) => Unsub;
   onTopChromeChange?: (fn: (s: { hasTopChrome: boolean; isFullScreen: boolean }) => void) => Unsub;
