@@ -21,6 +21,7 @@ const (
 
 	// Standard runtime driver identifiers per ARCHITECTURE.md §1.1 & TECH_STACK.md §5.3.
 	DriverProcess    = "process"
+	DriverSupervisor = "supervisor"
 	DriverDocker     = "docker"
 	DriverPodman     = "podman"
 	DriverRunsc      = "runsc"
@@ -36,10 +37,17 @@ var (
 	forbiddenChildEnvKeys = map[string]struct{}{
 		"FDBASE_MASTER_KEY":          {},
 		"FDBASE_MASTER_KEY_PREV":     {},
-		"DATABASE_URL":              {},
+		"DATABASE_URL":               {},
 		"FDBASE_DATABASE_URL":        {},
 		"FDBASE_DATABASE_DIRECT_URL": {},
-		"DATABASE_DIRECT_URL":       {},
+		"DATABASE_DIRECT_URL":        {},
+		"FDBASE_S3_SECRET_KEY":       {},
+		"FDBASE_S3_SECRET_ACCESS_KEY": {},
+		"FDBASE_CLUSTER_SECRET":      {},
+		"FDBASE_SETUP_TOKEN":         {},
+		"FDBASE_BOOTSTRAP_TOKEN":     {},
+		"FDBASE_REFINERY_API_KEY":    {},
+		"FDBASE_ASR_API_KEY":         {},
 	}
 )
 
@@ -195,7 +203,9 @@ func (r *ProcessRuntime) Spawn(ctx context.Context, cfg ProcessConfig) (ProcessH
 	}
 	// Strict env allowlist: never inherit control-plane os.Environ().
 	cmd.Env = cfg.BuildEnvSlice()
-	configureSysProcAttr(cmd, cfg)
+	if err := configureSysProcAttr(cmd, cfg); err != nil {
+		return nil, err
+	}
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

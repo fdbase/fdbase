@@ -477,3 +477,159 @@ func assertArchiveEntries(t *testing.T, archivePath, forbiddenSecret string, req
 		}
 	}
 }
+
+func TestBuildPgDumpCommandScrubsCredentialsFromArgv(t *testing.T) {
+	t.Setenv("FDBASE_MASTER_KEY", "should-not-leak-to-pgdump")
+	t.Setenv("FDBASE_S3_SECRET_KEY", "should-not-leak-s3")
+
+	backupDir := t.TempDir()
+	const secretPass = "SuperSecret_PgPass:99\\!"
+	dsn := "postgres://fdbase:SuperSecret_PgPass%3A99%5C%21@pg-primary.internal:5432/fdbase_prod?sslmode=require"
+
+	cmd, cleanup, err := buildPgDumpCommand(context.Background(), "/usr/bin/pg_dump", backupDir, dsn)
+	if err != nil {
+		t.Fatalf("buildPgDumpCommand: %v", err)
+	}
+	defer cleanup()
+
+	// 1. argv MUST contain ZERO passwords or DSN credentials.
+	for _, arg := range cmd.Args {
+		if strings.Contains(arg, "SuperSecret") || strings.Contains(arg, "fdbase:") || strings.Contains(arg, "postgres://") {
+			t.Fatalf("pg_dump argv leaked credentials or raw DSN: %q (all args: %v)", arg, cmd.Args)
+		}
+	}
+
+	// 2. PGPASSFILE must exist with 0600 perms and hold escaped password; control-plane secrets must not be in cmd.Env.
+	var pgPassFile string
+	var pgDatabase string
+	for _, kv := range cmd.Env {
+		if strings.HasPrefix(kv, "FDBASE_MASTER_KEY=") || strings.HasPrefix(kv, "FDBASE_S3_SECRET_KEY=") {
+			t.Fatalf("pg_dump env leaked control-plane secret: %s", kv)
+		}
+		if strings.HasPrefix(kv, "PGPASSWORD=") {
+			t.Fatalf("expected PGPASSFILE instead of PGPASSWORD in env when password has no newlines")
+		}
+		if strings.HasPrefix(kv, "PGPASSFILE=") {
+			pgPassFile = strings.TrimPrefix(kv, "PGPASSFILE=")
+		}
+		if strings.HasPrefix(kv, "PGDATABASE=") {
+			pgDatabase = strings.TrimPrefix(kv, "PGDATABASE=")
+		}
+	}
+	if pgPassFile == "" {
+		t.Fatalf("expected PGPASSFILE in cmd.Env, got %v", cmd.Env)
+	}
+	if strings.Contains(pgDatabase, "SuperSecret") {
+		t.Fatalf("PGDATABASE leaked password: %q", pgDatabase)
+	}
+	info, err := os.Lstat(pgPassFile)
+	if err != nil {
+		t.Fatalf("lstat PGPASSFILE: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("PGPASSFILE perm = %04o, want 0600", perm)
+	}
+	rawPass, err := os.ReadFile(pgPassFile)
+	if err != nil {
+		t.Fatalf("read PGPASSFILE: %v", err)
+	}
+	if !strings.Contains(string(rawPass), `SuperSecret_PgPass\:99\\!`) {
+		t.Fatalf("PGPASSFILE content missing properly escaped password: %q", string(rawPass))
+	}
+
+	// 3. cleanup must remove the temp PGPASSFILE immediately.
+	cleanup()
+	if _, err := os.Lstat(pgPassFile); !os.IsNotExist(err) {
+		t.Fatalf("expected cleanup() to remove PGPASSFILE %s, err=%v", pgPassFile, err)
+	}
+	_ = secretPass
+}
+
+func TestBackupCreatePgDumpExecHasZeroCredentialsInArgv(t *testing.T) {
+	tmp := t.TempDir()
+	argvLog := filepath.Join(tmp, "captured-argv.txt")
+	fakePgDump := filepath.Join(tmp, "fake-pg-dump.sh")
+	script := "#!/bin/sh\n" +
+		"printf '%s\\n' \"$@\" > " + argvLog + "\n" +
+		"test -n \"$PGPASSFILE\" && test -f \"$PGPASSFILE\" || exit 42\n" +
+		"printf '%s\\n' '-- fake pg_dump ok'\n"
+	if err := os.WriteFile(fakePgDump, []byte(script), 0o700); err != nil {
+		t.Fatalf("write fake pg_dump: %v", err)
+	}
+
+	mgr, err := NewBackupManager(BackupConfig{
+		DataDir:   filepath.Join(tmp, "data"),
+		DirectDSN: "postgres://fdbase:TopSecretDBPass777@127.0.0.1:5435/fdbase?sslmode=disable",
+		PgDumpBin: fakePgDump,
+	})
+	if err != nil {
+		t.Fatalf("NewBackupManager: %v", err)
+	}
+
+	rec, err := mgr.CreateBackup(context.Background(), BackupOptions{
+		Label:           "argv-scrub-test",
+		RequireFullDump: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateBackup with fake pg_dump: %v", err)
+	}
+	if rec.Mode != BackupModePgDump {
+		t.Fatalf("expected pg_dump mode, got %q", rec.Mode)
+	}
+	captured, err := os.ReadFile(argvLog)
+	if err != nil {
+		t.Fatalf("read captured argv: %v", err)
+	}
+	if strings.Contains(string(captured), "TopSecretDBPass777") || strings.Contains(string(captured), "postgres://") {
+		t.Fatalf("fake pg_dump saw credentials in argv: %q", string(captured))
+	}
+}
+
+func TestBackupVerifyAndDryRunRejectSymlinkEscape(t *testing.T) {
+	dataDir := t.TempDir()
+	mgr, err := NewBackupManager(BackupConfig{
+		DataDir:   dataDir,
+		PgDumpBin: "nonexistent-pg-dump-bin-17",
+	})
+	if err != nil {
+		t.Fatalf("NewBackupManager: %v", err)
+	}
+	ctx := context.Background()
+	rec, err := mgr.CreateBackup(ctx, BackupOptions{Label: "symlink-test"})
+	if err != nil {
+		t.Fatalf("CreateBackup: %v", err)
+	}
+
+	// Move the real backup outside backupDir and replace it with a symlink.
+	origPath := filepath.Join(mgr.BackupDir(), rec.Filename)
+	movedPath := filepath.Join(t.TempDir(), rec.Filename)
+	rawArchive, err := os.ReadFile(origPath)
+	if err != nil {
+		t.Fatalf("read original archive: %v", err)
+	}
+	if err := os.WriteFile(movedPath, rawArchive, 0o600); err != nil {
+		t.Fatalf("write moved archive: %v", err)
+	}
+	if err := os.Remove(origPath); err != nil {
+		t.Fatalf("remove original archive: %v", err)
+	}
+	if err := os.Symlink(movedPath, origPath); err != nil {
+		t.Fatalf("symlink archive: %v", err)
+	}
+
+	ver, err := mgr.VerifyBackup(ctx, rec.ID)
+	if err != nil {
+		t.Fatalf("VerifyBackup returned unexpected fatal err: %v", err)
+	}
+	if ver.Valid {
+		t.Fatalf("VerifyBackup MUST reject symlinked archive outside os.Root, got Valid=true")
+	}
+
+	dry, err := mgr.DryRunRestore(ctx, rec.ID)
+	if err != nil {
+		t.Fatalf("DryRunRestore returned unexpected fatal err: %v", err)
+	}
+	if dry.Compatible {
+		t.Fatalf("DryRunRestore MUST reject symlinked archive outside os.Root, got Compatible=true")
+	}
+}

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -381,9 +382,7 @@ func (m *BackupManager) CreateBackup(ctx context.Context, opts BackupOptions) (B
 		toDelete := index.Backups[keepN:]
 		index.Backups = append([]BackupRecord(nil), index.Backups[:keepN]...)
 		for _, old := range toDelete {
-			if p, pErr := m.resolveSafeFile(old.Filename); pErr == nil {
-				_ = os.Remove(p)
-			}
+			_ = m.removeSafeFile(old.Filename)
 		}
 	}
 
@@ -449,10 +448,8 @@ func (m *BackupManager) DeleteBackup(ctx context.Context, backupID string) error
 		return ErrNotFound
 	}
 	target := index.Backups[foundIdx]
-	if p, pErr := m.resolveSafeFile(target.Filename); pErr == nil {
-		if rmErr := os.Remove(p); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
-			return fmt.Errorf("ops/backup: remove archive: %w", rmErr)
-		}
+	if rmErr := m.removeSafeFile(target.Filename); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+		return fmt.Errorf("ops/backup: remove archive: %w", rmErr)
 	}
 	index.Backups = append(index.Backups[:foundIdx], index.Backups[foundIdx+1:]...)
 	index.UpdatedAt = m.now().UTC()
@@ -483,13 +480,7 @@ func (m *BackupManager) VerifyBackup(ctx context.Context, backupID string) (Back
 		CheckedAt: checkedAt,
 	}
 
-	archivePath, err := m.resolveSafeFile(record.Filename)
-	if err != nil {
-		res.Error = err.Error()
-		return res, nil
-	}
-
-	f, err := os.Open(archivePath)
+	f, _, err := m.openSafeFile(record.Filename)
 	if err != nil {
 		res.Error = fmt.Sprintf("open backup archive: %v", err)
 		return res, nil
@@ -572,11 +563,7 @@ func (m *BackupManager) DryRunRestore(ctx context.Context, backupID string) (Bac
 	if err != nil {
 		return BackupDryRunReport{}, err
 	}
-	archivePath, err := m.resolveSafeFile(record.Filename)
-	if err != nil {
-		return BackupDryRunReport{}, err
-	}
-	f, err := os.Open(archivePath)
+	f, _, err := m.openSafeFile(record.Filename)
 	if err != nil {
 		return BackupDryRunReport{}, fmt.Errorf("ops/backup: open archive: %w", err)
 	}
@@ -815,15 +802,21 @@ func (m *BackupManager) runPgDumpToTemp(ctx context.Context, binPath string) (st
 		return "", fmt.Errorf("ops/backup: create temp pg_dump file: %w", err)
 	}
 	tmpPath := tmpFile.Name()
-	_ = os.Chmod(tmpPath, 0o600)
+	if err := os.Chmod(tmpPath, 0o600); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("ops/backup: chmod temp pg_dump file: %w", err)
+	}
+
+	cmd, cleanupCreds, err := buildPgDumpCommand(ctx, binPath, m.backupDir, m.directDSN)
+	if err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+		return "", err
+	}
+	defer cleanupCreds()
 
 	var stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, binPath,
-		"--format=plain",
-		"--no-owner",
-		"--no-privileges",
-		"--dbname="+m.directDSN,
-	)
 	cmd.Stdout = tmpFile
 	cmd.Stderr = &stderr
 
@@ -838,6 +831,199 @@ func (m *BackupManager) runPgDumpToTemp(ctx context.Context, binPath string) (st
 		return "", fmt.Errorf("ops/backup: close pg_dump output: %w", closeErr)
 	}
 	return tmpPath, nil
+}
+
+// buildPgDumpCommand constructs a pg_dump exec.Cmd with ZERO passwords or DSN credentials
+// in argv (/proc/<pid>/cmdline). Credentials are scrubbed from the DSN, placed in a 0600
+// ephemeral PGPASSFILE (or scrubbed PGPASSWORD env when the password contains newlines),
+// and all unrelated control-plane secrets (FDBASE_*, DATABASE_*) are excluded from cmd.Env.
+func buildPgDumpCommand(ctx context.Context, binPath, scratchDir, directDSN string) (*exec.Cmd, func(), error) {
+	safeConn, user, password, err := scrubPgDSNForEnv(directDSN)
+	if err != nil {
+		return nil, func() {}, fmt.Errorf("ops/backup: parse direct dsn for pg_dump: %w", err)
+	}
+
+	env := make([]string, 0, 12)
+	for _, k := range []string{"PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "TZ", "SSL_CERT_FILE", "SSL_CERT_DIR"} {
+		if v, ok := os.LookupEnv(k); ok {
+			env = append(env, k+"="+v)
+		}
+	}
+	if safeConn != "" {
+		env = append(env, "PGDATABASE="+safeConn)
+	}
+	if user != "" {
+		env = append(env, "PGUSER="+user)
+	}
+
+	var cleanupOnce sync.Once
+	cleanup := func() {}
+	if password != "" {
+		if !strings.ContainsAny(password, "\r\n") {
+			passFile, createErr := os.CreateTemp(scratchDir, ".pgpass-*")
+			if createErr != nil {
+				return nil, func() {}, fmt.Errorf("ops/backup: create ephemeral pgpass file: %w", createErr)
+			}
+			passPath := passFile.Name()
+			if chmodErr := passFile.Chmod(0o600); chmodErr != nil {
+				_ = passFile.Close()
+				_ = os.Remove(passPath)
+				return nil, func() {}, fmt.Errorf("ops/backup: chmod pgpass file: %w", chmodErr)
+			}
+			line := "*:*:*:*:" + escapePgPassField(password) + "\n"
+			if _, wErr := passFile.WriteString(line); wErr != nil {
+				_ = passFile.Close()
+				_ = os.Remove(passPath)
+				return nil, func() {}, fmt.Errorf("ops/backup: write pgpass file: %w", wErr)
+			}
+			if closeErr := passFile.Close(); closeErr != nil {
+				_ = os.Remove(passPath)
+				return nil, func() {}, fmt.Errorf("ops/backup: close pgpass file: %w", closeErr)
+			}
+			if chmodErr := os.Chmod(passPath, 0o600); chmodErr != nil {
+				_ = os.Remove(passPath)
+				return nil, func() {}, fmt.Errorf("ops/backup: enforce 0600 on pgpass file: %w", chmodErr)
+			}
+			env = append(env, "PGPASSFILE="+passPath)
+			cleanup = func() {
+				cleanupOnce.Do(func() {
+					_ = os.Remove(passPath)
+				})
+			}
+		} else {
+			env = append(env, "PGPASSWORD="+password)
+		}
+	}
+
+	cmd := exec.CommandContext(ctx, binPath,
+		"--format=plain",
+		"--no-owner",
+		"--no-privileges",
+	)
+	cmd.Env = env
+	return cmd, cleanup, nil
+}
+
+func escapePgPassField(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, `:`, `\:`)
+	return s
+}
+
+func scrubPgDSNForEnv(rawDSN string) (safeConn, user, password string, err error) {
+	trimmed := strings.TrimSpace(rawDSN)
+	if trimmed == "" {
+		return "", "", "", errors.New("empty direct DSN")
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(lower, "postgres://") || strings.HasPrefix(lower, "postgresql://") {
+		u, parseErr := url.Parse(trimmed)
+		if parseErr != nil {
+			return "", "", "", parseErr
+		}
+		if u.User != nil {
+			user = u.User.Username()
+			if pw, hasPW := u.User.Password(); hasPW {
+				password = pw
+			}
+			u.User = nil
+		}
+		q := u.Query()
+		for k, vals := range q {
+			if strings.EqualFold(k, "password") {
+				if password == "" && len(vals) > 0 {
+					password = vals[0]
+				}
+				q.Del(k)
+			} else if strings.EqualFold(k, "user") {
+				if user == "" && len(vals) > 0 {
+					user = vals[0]
+				}
+				q.Del(k)
+			}
+		}
+		u.RawQuery = q.Encode()
+		return u.String(), user, password, nil
+	}
+
+	// Keyword/value libpq connection string (e.g. host=127.0.0.1 user=fdbase password=secret dbname=fdbase).
+	pairs := parseLibpqKeyValues(trimmed)
+	kept := make([]string, 0, len(pairs))
+	for _, kv := range pairs {
+		switch strings.ToLower(kv.key) {
+		case "password":
+			password = kv.val
+		case "user":
+			user = kv.val
+		default:
+			if strings.ContainsAny(kv.val, " \t\n\r'\\") || kv.val == "" {
+				escaped := strings.ReplaceAll(kv.val, `\`, `\\`)
+				escaped = strings.ReplaceAll(escaped, `'`, `\'`)
+				kept = append(kept, kv.key+"='"+escaped+"'")
+			} else {
+				kept = append(kept, kv.key+"="+kv.val)
+			}
+		}
+	}
+	return strings.Join(kept, " "), user, password, nil
+}
+
+type libpqKV struct {
+	key string
+	val string
+}
+
+func parseLibpqKeyValues(s string) []libpqKV {
+	var out []libpqKV
+	i := 0
+	n := len(s)
+	for i < n {
+		for i < n && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r') {
+			i++
+		}
+		if i >= n {
+			break
+		}
+		kStart := i
+		for i < n && s[i] != '=' && s[i] != ' ' && s[i] != '\t' {
+			i++
+		}
+		key := s[kStart:i]
+		for i < n && (s[i] == ' ' || s[i] == '\t') {
+			i++
+		}
+		if i >= n || s[i] != '=' {
+			break
+		}
+		i++ // skip '='
+		for i < n && (s[i] == ' ' || s[i] == '\t') {
+			i++
+		}
+		var val strings.Builder
+		if i < n && s[i] == '\'' {
+			i++
+			for i < n && s[i] != '\'' {
+				if s[i] == '\\' && i+1 < n {
+					i++
+				}
+				val.WriteByte(s[i])
+				i++
+			}
+			if i < n && s[i] == '\'' {
+				i++
+			}
+		} else {
+			for i < n && s[i] != ' ' && s[i] != '\t' && s[i] != '\n' && s[i] != '\r' {
+				if s[i] == '\\' && i+1 < n {
+					i++
+				}
+				val.WriteByte(s[i])
+				i++
+			}
+		}
+		out = append(out, libpqKV{key: key, val: val.String()})
+	}
+	return out
 }
 
 func (m *BackupManager) writeArchiveAtomic(destPath string, manifest backupArchiveManifest, dumpTempPath string) (string, int64, error) {
@@ -1098,13 +1284,68 @@ func (m *BackupManager) saveIndexLocked(idx backupIndexFile) error {
 	return nil
 }
 
-func (m *BackupManager) resolveSafeFile(filename string) (string, error) {
+func (m *BackupManager) validateSafeFilename(filename string) (string, error) {
 	name := strings.TrimSpace(filename)
 	if name == "" || strings.Contains(name, "..") || strings.ContainsAny(name, `/\`) || strings.ContainsRune(name, 0) {
 		return "", fmt.Errorf("%w: unsafe backup filename %q", ErrInvalidInput, filename)
 	}
 	if strings.EqualFold(name, ".master.key") || strings.EqualFold(name, backupManifestFileName) {
 		return "", fmt.Errorf("%w: reserved filename %q", ErrInvalidInput, filename)
+	}
+	return name, nil
+}
+
+func (m *BackupManager) openSafeFile(filename string) (*os.File, os.FileInfo, error) {
+	name, err := m.validateSafeFilename(filename)
+	if err != nil {
+		return nil, nil, err
+	}
+	root, err := os.OpenRoot(m.backupDir)
+	if err != nil {
+		return nil, nil, fmt.Errorf("ops/backup: open os.Root: %w", err)
+	}
+	defer root.Close()
+
+	linfo, err := root.Lstat(name)
+	if err != nil {
+		return nil, nil, err
+	}
+	if linfo.Mode()&os.ModeSymlink != 0 || !linfo.Mode().IsRegular() {
+		return nil, nil, fmt.Errorf("%w: backup archive %q must be a regular non-symlink file", ErrInvalidInput, name)
+	}
+	f, err := root.Open(name)
+	if err != nil {
+		return nil, nil, err
+	}
+	finfo, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, nil, err
+	}
+	if !finfo.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, nil, fmt.Errorf("%w: backup archive %q is not a regular file", ErrInvalidInput, name)
+	}
+	return f, finfo, nil
+}
+
+func (m *BackupManager) removeSafeFile(filename string) error {
+	name, err := m.validateSafeFilename(filename)
+	if err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(m.backupDir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return root.Remove(name)
+}
+
+func (m *BackupManager) resolveSafeFile(filename string) (string, error) {
+	name, err := m.validateSafeFilename(filename)
+	if err != nil {
+		return "", err
 	}
 	full := filepath.Join(m.backupDir, name)
 	rel, err := filepath.Rel(m.backupDir, full)

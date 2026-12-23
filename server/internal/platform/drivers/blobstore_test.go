@@ -263,6 +263,7 @@ func TestS3BlobStore_AutoBucket_Multipart_Range_AndPresign(t *testing.T) {
 		SecretAccessKey:    "rustfsadmin",
 		UsePathStyle:       true,
 		MultipartPartBytes: 64,
+		AllowLoopback:      true,
 		HTTPClient:         srv.Client(),
 	})
 	if err != nil {
@@ -336,6 +337,7 @@ func TestS3BlobStore_AutoBucket_Multipart_Range_AndPresign(t *testing.T) {
 		AccessKeyID:     "rustfsadmin",
 		SecretAccessKey: "rustfsadmin",
 		UsePathStyle:    true,
+		AllowLoopback:   true,
 		HTTPClient:      srv.Client(),
 	})
 	if err != nil {

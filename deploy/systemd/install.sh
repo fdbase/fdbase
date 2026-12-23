@@ -528,14 +528,29 @@ prepare_directories_and_master_key() {
     "${DATA_DIR}/runtime/tokens" \
     "${DATA_DIR}/shared-cache" \
     "${DATA_DIR}/skills"
-  # Strictly isolate cache/updates (0750 fdbased:fdbased) from fdbase-agent (GID 10002)
-  run_cmd chmod 0750 \
+  # Strictly isolate control-plane dirs (0700 fdbased:fdbased) & group-scoped dirs (0750/0770, zero world bits)
+  run_cmd chmod 0700 \
     "${DATA_DIR}/backups" \
+    "${DATA_DIR}/blobs" \
+    "${DATA_DIR}/meetings" \
+    "${DATA_DIR}/agents" \
+    "${DATA_DIR}/refinery" \
+    "${DATA_DIR}/refinery/.cache" \
+    "${DATA_DIR}/cache/assets" \
+    "${DATA_DIR}/cache/blobs"
+  run_cmd chmod 0750 \
     "${DATA_DIR}/cache" \
     "${DATA_DIR}/cache/updates" \
     "${DATA_DIR}/git" \
-    "${DATA_DIR}/runtime/tokens"
-  run_cmd chmod 0775 "${DATA_DIR}/spaces" "${DATA_DIR}/sessions" "${DATA_DIR}/runtime/sessions"
+    "${DATA_DIR}/runtime" \
+    "${DATA_DIR}/runtime/tokens" \
+    "${DATA_DIR}/runtime/git" \
+    "${DATA_DIR}/runtime/pids" \
+    "${DATA_DIR}/shared-cache" \
+    "${DATA_DIR}/skills" \
+    "${DATA_DIR}/brand" \
+    "${DATA_DIR}/apps"
+  run_cmd chmod 0770 "${DATA_DIR}/spaces" "${DATA_DIR}/sessions" "${DATA_DIR}/runtime/sessions"
 
   local key_file="${DATA_DIR}/.master.key"
   if [[ "$DRY_RUN" == "true" ]]; then
@@ -648,8 +663,41 @@ take_pre_upgrade_pg_dump() {
 
   mkdir -p "${DATA_DIR}/backups"
   log "Taking verified PG17 pg_dump snapshot -> ${dump_file}"
-  pg_dump --format=custom --no-owner --no-privileges --file="$dump_file" "$dsn" \
-    || die "pg_dump failed! Upgrade aborted with active release untouched."
+  local pgpass_file="" safe_dsn="$dsn" pg_user="" pg_pass=""
+  if [[ "$dsn" == postgres://* || "$dsn" == postgresql://* ]]; then
+    local scheme="${dsn%%://*}"
+    local rest="${dsn#*://}"
+    if [[ "$rest" == *@* ]]; then
+      local userinfo="${rest%%@*}"
+      local hostpart="${rest#*@}"
+      safe_dsn="${scheme}://${hostpart}"
+      if [[ "$userinfo" == *:* ]]; then
+        pg_user="${userinfo%%:*}"
+        pg_pass="${userinfo#*:}"
+      else
+        pg_user="$userinfo"
+      fi
+    fi
+  fi
+  local rc=0
+  if [[ -n "$pg_pass" ]]; then
+    local old_umask
+    old_umask="$(umask)"
+    umask 0177
+    pgpass_file="$(mktemp "${DATA_DIR}/backups/.pgpass-XXXXXX")"
+    local esc_pass="${pg_pass//\\/\\\\}"
+    esc_pass="${esc_pass//:/\\:}"
+    printf '*:*:*:*:%s\n' "$esc_pass" > "$pgpass_file"
+    chmod 0600 "$pgpass_file"
+    umask "$old_umask"
+    PGPASSFILE="$pgpass_file" PGDATABASE="$safe_dsn" PGUSER="$pg_user" \
+      pg_dump --format=custom --no-owner --no-privileges --file="$dump_file" || rc=$?
+    rm -f "$pgpass_file"
+  else
+    PGDATABASE="$safe_dsn" PGUSER="$pg_user" \
+      pg_dump --format=custom --no-owner --no-privileges --file="$dump_file" || rc=$?
+  fi
+  [[ "$rc" -eq 0 ]] || die "pg_dump failed! Upgrade aborted with active release untouched."
   [[ -s "$dump_file" ]] || die "pg_dump produced an empty file (${dump_file})"
   if command -v sha256sum >/dev/null 2>&1; then
     sha256sum "$dump_file" > "${dump_file}.sha256"

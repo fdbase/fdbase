@@ -39,6 +39,7 @@ data:
   FDBASE_S3_PREFIX: {{ .Values.storage.s3.prefix | quote }}
   {{- end }}
   FDBASE_S3_USE_PATH_STYLE: {{ if hasKey .Values.storage.s3 "usePathStyle" }}{{ .Values.storage.s3.usePathStyle | quote }}{{ else }}"true"{{ end }}
+  FDBASE_S3_ALLOW_PRIVATE_LAN: {{ if hasKey .Values.storage.s3 "allowPrivateLan" }}{{ .Values.storage.s3.allowPrivateLan | quote }}{{ else }}"false"{{ end }}
   {{- end }}
   FDBASE_DEPLOY_MODE: {{ .Values.config.deployMode | default "kubernetes" | quote }}
   FDBASE_OFFLINE_MODE: {{ .Values.config.offlineMode | default false | quote }}

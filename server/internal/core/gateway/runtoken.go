@@ -427,14 +427,37 @@ func (m *RunTokenManager) gcLocked(now time.Time) {
 // WriteTokenFile atomically writes token to path with strict 0600 permissions (tmp + rename),
 // supporting hot rotation for pi's `"apiKey": "!cat /run/fdbase/token"` without partial reads.
 func WriteTokenFile(path, token string) error {
+	return writeTokenFileWithMode(path, token, 0o700, 0o600, -1)
+}
+
+// ClearTokenFile atomically replaces the token file with an empty 0600 file so Warm idle
+// agent workers hold zero valid credentials on disk.
+func ClearTokenFile(path string) error {
+	return WriteTokenFile(path, "")
+}
+
+// WriteTokenFileForAgent atomically writes token to path with group-scoped 0750 dir / 0640 file
+// permissions (and best-effort chgrp to agentGID when > 0) so fdbased (UID 10001) owns the file
+// while fdbase-agent (GID 10002) can read it and world has zero access.
+func WriteTokenFileForAgent(path, token string, agentGID int) error {
+	return writeTokenFileWithMode(path, token, 0o750, 0o640, agentGID)
+}
+
+// ClearTokenFileForAgent atomically replaces a group-scoped agent token file with an empty 0640 file.
+func ClearTokenFileForAgent(path string, agentGID int) error {
+	return WriteTokenFileForAgent(path, "", agentGID)
+}
+
+func writeTokenFileWithMode(path, token string, dirMode, fileMode os.FileMode, groupGID int) error {
 	path = strings.TrimSpace(path)
 	if path == "" {
 		return errors.New("gateway: token file path is required")
 	}
 	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := os.MkdirAll(dir, dirMode); err != nil {
 		return fmt.Errorf("gateway: create token dir: %w", err)
 	}
+	_ = os.Chmod(dir, dirMode)
 
 	tmp, err := os.CreateTemp(dir, ".fdbase-token-*")
 	if err != nil {
@@ -448,9 +471,12 @@ func WriteTokenFile(path, token string) error {
 		}
 	}()
 
-	if err := tmp.Chmod(0o600); err != nil {
+	if err := tmp.Chmod(fileMode); err != nil {
 		_ = tmp.Close()
 		return fmt.Errorf("gateway: chmod temp token file: %w", err)
+	}
+	if groupGID > 0 {
+		_ = os.Chown(tmpPath, -1, groupGID)
 	}
 	if _, err := tmp.WriteString(token); err != nil {
 		_ = tmp.Close()
@@ -463,18 +489,12 @@ func WriteTokenFile(path, token string) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("gateway: close temp token file: %w", err)
 	}
-	if err := os.Chmod(tmpPath, 0o600); err != nil {
-		return fmt.Errorf("gateway: enforce 0600 on temp token file: %w", err)
+	if err := os.Chmod(tmpPath, fileMode); err != nil {
+		return fmt.Errorf("gateway: enforce %04o on temp token file: %w", fileMode, err)
 	}
 	if err := os.Rename(tmpPath, path); err != nil {
 		return fmt.Errorf("gateway: atomic rename token file: %w", err)
 	}
 	cleanup = false
 	return nil
-}
-
-// ClearTokenFile atomically replaces the token file with an empty 0600 file so Warm idle
-// agent workers hold zero valid credentials on disk.
-func ClearTokenFile(path string) error {
-	return WriteTokenFile(path, "")
 }

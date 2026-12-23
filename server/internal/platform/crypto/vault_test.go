@@ -219,3 +219,76 @@ func TestVaultZeroDowntimeRotation(t *testing.T) {
 		t.Fatalf("expected ErrUnknownKeyID for retired key, got %v", err)
 	}
 }
+
+func TestVaultMasterKeyConcurrentCreationNoRace(t *testing.T) {
+	dir := t.TempDir()
+	const workers = 16
+	start := make(chan struct{})
+	kids := make(chan string, workers)
+	errs := make(chan error, workers)
+
+	for i := 0; i < workers; i++ {
+		go func() {
+			<-start
+			v, err := NewVault(VaultConfig{DataDir: dir, DisableEnv: true})
+			if err != nil {
+				errs <- err
+				return
+			}
+			kids <- v.PrimaryKeyID()
+		}()
+	}
+	close(start)
+
+	var firstKID string
+	for i := 0; i < workers; i++ {
+		select {
+		case err := <-errs:
+			t.Fatalf("concurrent NewVault failed during .master.key creation race: %v", err)
+		case kid := <-kids:
+			if firstKID == "" {
+				firstKID = kid
+			} else if kid != firstKID {
+				t.Fatalf("concurrent NewVault produced divergent key IDs: %s vs %s", firstKID, kid)
+			}
+		}
+	}
+
+	info, err := os.Lstat(filepath.Join(dir, MasterKeyFilename))
+	if err != nil {
+		t.Fatalf("lstat .master.key: %v", err)
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
+		t.Fatalf("expected regular 0600 .master.key, got mode=%v", info.Mode())
+	}
+}
+
+func TestVaultMasterKeyRejectsSymlinkAndLoosePerms(t *testing.T) {
+	// 1. Reject group/world readable .master.key (0644 / 0640).
+	for _, badMode := range []os.FileMode{0o644, 0o640, 0o660, 0o604} {
+		dir := t.TempDir()
+		keyPath := filepath.Join(dir, MasterKeyFilename)
+		if err := os.WriteFile(keyPath, bytes.Repeat([]byte{0x55}, MasterKeySize), badMode); err != nil {
+			t.Fatalf("write key: %v", err)
+		}
+		if err := os.Chmod(keyPath, badMode); err != nil {
+			t.Fatalf("chmod %04o: %v", badMode, err)
+		}
+		if _, err := NewVault(VaultConfig{DataDir: dir, DisableEnv: true}); !errors.Is(err, ErrInsecureMasterKey) {
+			t.Fatalf("mode %04o: expected ErrInsecureMasterKey, got %v", badMode, err)
+		}
+	}
+
+	// 2. Reject symlink .master.key even if target is a valid 0600 key file.
+	dir := t.TempDir()
+	outsideKey := filepath.Join(t.TempDir(), "real.key")
+	if err := os.WriteFile(outsideKey, bytes.Repeat([]byte{0x33}, MasterKeySize), 0o600); err != nil {
+		t.Fatalf("write outside key: %v", err)
+	}
+	if err := os.Symlink(outsideKey, filepath.Join(dir, MasterKeyFilename)); err != nil {
+		t.Fatalf("symlink .master.key: %v", err)
+	}
+	if _, err := NewVault(VaultConfig{DataDir: dir, DisableEnv: true}); !errors.Is(err, ErrInsecureMasterKey) {
+		t.Fatalf("symlink .master.key: expected ErrInsecureMasterKey, got %v", err)
+	}
+}

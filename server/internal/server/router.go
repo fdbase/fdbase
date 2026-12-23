@@ -675,6 +675,12 @@ func hasCachedDesktopReleases(cfg config.Config) bool {
 	if dir == "" {
 		return false
 	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return false
+	}
+	defer root.Close()
+
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return false
@@ -684,7 +690,7 @@ func hasCachedDesktopReleases(cfg config.Config) bool {
 		if entry.IsDir() || strings.HasPrefix(name, ".") || !validateDesktopReleaseFilename(name) {
 			continue
 		}
-		if info, statErr := os.Lstat(filepath.Join(dir, name)); statErr == nil && info.Mode().IsRegular() {
+		if info, statErr := root.Lstat(name); statErr == nil && info.Mode()&os.ModeSymlink == 0 && info.Mode().IsRegular() {
 			return true
 		}
 	}
@@ -716,24 +722,27 @@ func desktopReleaseProxyHandler(cfg config.Config) http.HandlerFunc {
 			httpx.WriteJSONStatusError(w, http.StatusNotFound, "desktop release artifact not found")
 			return
 		}
-		absDir, err := filepath.Abs(dir)
+		root, err := os.OpenRoot(dir)
 		if err != nil {
 			httpx.WriteJSONStatusError(w, http.StatusNotFound, "desktop release artifact not found")
 			return
 		}
-		target := filepath.Join(absDir, filename)
-		absTarget, err := filepath.Abs(target)
+		defer root.Close()
+
+		linfo, err := root.Lstat(filename)
+		if err != nil || linfo.Mode()&os.ModeSymlink != 0 || !linfo.Mode().IsRegular() {
+			httpx.WriteJSONStatusError(w, http.StatusNotFound, "desktop release artifact not found")
+			return
+		}
+		f, err := root.Open(filename)
 		if err != nil {
 			httpx.WriteJSONStatusError(w, http.StatusNotFound, "desktop release artifact not found")
 			return
 		}
-		rel, err := filepath.Rel(absDir, absTarget)
-		if err != nil || rel != filename {
-			httpx.WriteJSONStatusError(w, http.StatusBadRequest, "invalid desktop release filename")
-			return
-		}
-		info, err := os.Lstat(absTarget)
-		if err != nil || !info.Mode().IsRegular() {
+		defer f.Close()
+
+		finfo, err := f.Stat()
+		if err != nil || !finfo.Mode().IsRegular() {
 			httpx.WriteJSONStatusError(w, http.StatusNotFound, "desktop release artifact not found")
 			return
 		}
@@ -745,7 +754,7 @@ func desktopReleaseProxyHandler(cfg config.Config) http.HandlerFunc {
 		} else {
 			w.Header().Set("Cache-Control", "public, max-age=86400")
 		}
-		http.ServeFile(w, req, absTarget)
+		http.ServeContent(w, req, filename, finfo.ModTime(), f)
 	}
 }
 
@@ -858,7 +867,7 @@ func mountProviderIcons(r chi.Router, distDir string) {
 
 	r.Get("/provider-icons/*", func(w http.ResponseWriter, req *http.Request) {
 		rel := strings.TrimPrefix(req.URL.Path, "/provider-icons/")
-		if rel == "" || strings.Contains(rel, "/") || strings.Contains(rel, "\\") || strings.Contains(rel, "..") {
+		if rel == "" || strings.Contains(rel, "/") || strings.Contains(rel, "\\") || strings.Contains(rel, "..") || strings.ContainsRune(rel, '\x00') {
 			http.NotFound(w, req)
 			return
 		}
@@ -867,15 +876,33 @@ func mountProviderIcons(r chi.Router, distDir string) {
 			http.NotFound(w, req)
 			return
 		}
-		target := filepath.Join(iconDir, rel)
-		info, err := os.Stat(target)
-		if err != nil || info.IsDir() {
+		root, err := os.OpenRoot(iconDir)
+		if err != nil {
+			http.NotFound(w, req)
+			return
+		}
+		defer root.Close()
+
+		linfo, err := root.Lstat(rel)
+		if err != nil || linfo.Mode()&os.ModeSymlink != 0 || !linfo.Mode().IsRegular() {
+			http.NotFound(w, req)
+			return
+		}
+		f, err := root.Open(rel)
+		if err != nil {
+			http.NotFound(w, req)
+			return
+		}
+		defer f.Close()
+
+		finfo, err := f.Stat()
+		if err != nil || !finfo.Mode().IsRegular() {
 			http.NotFound(w, req)
 			return
 		}
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		http.ServeFile(w, req, target)
+		http.ServeContent(w, req, rel, finfo.ModTime(), f)
 	})
 }
 

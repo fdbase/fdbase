@@ -17,7 +17,12 @@ func runtimePlatformCapabilities() RuntimeCapabilities {
 	}
 }
 
-func configureSysProcAttr(_ *exec.Cmd, _ ProcessConfig) {}
+func configureSysProcAttr(_ *exec.Cmd, cfg ProcessConfig) error {
+	if cfg.RequireDualUID {
+		return ErrDualUIDViolation
+	}
+	return nil
+}
 
 func applyChildOOMScoreAdj(_ int, _ int) {}
 
