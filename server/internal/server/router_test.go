@@ -345,7 +345,7 @@ func (m *mockProxyBackend) ResolveModelForProtocol(_ context.Context, orgID, pro
 	}, nil
 }
 
-func (m *mockProxyBackend) SpaceModelPolicy(_ context.Context, _ string) (string, error) {
+func (m *mockProxyBackend) SpaceModelPolicy(_ context.Context, _, _ string) (string, error) {
 	return gateway.ModelPolicyAny, nil
 }
 

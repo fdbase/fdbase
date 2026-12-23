@@ -144,6 +144,12 @@ func RowAAD(table, rowID, column string) []byte {
 	return []byte(table + ":" + rowID + ":" + column)
 }
 
+// TenantRowAAD builds a versioned tenant-bound row-level AAD binding org_id, table name,
+// primary row ID, and column name so encrypted secrets cannot be replayed across organizations.
+func TenantRowAAD(orgID, table, rowID, column string) []byte {
+	return []byte("v2:" + orgID + ":" + table + ":" + rowID + ":" + column)
+}
+
 // DeriveKey derives a domain-separated key of length bytes using stdlib crypto/hkdf (SHA-256).
 func (v *Vault) DeriveKey(domain string, length int) ([]byte, error) {
 	return v.deriveFromEntry(v.primary, domain, length)

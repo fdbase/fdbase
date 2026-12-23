@@ -58,6 +58,12 @@ var (
 	prefixIPv6Unspecified = netip.MustParsePrefix("::/128")
 	prefixIPv4Broadcast   = netip.MustParsePrefix("255.255.255.255/32")
 	prefixIPv4Reserved    = netip.MustParsePrefix("240.0.0.0/4")
+	prefixNAT64WellKnown  = netip.MustParsePrefix("64:ff9b::/96")
+	prefixNAT64Local      = netip.MustParsePrefix("64:ff9b:1::/48")
+	prefixIPv6SiteLocal   = netip.MustParsePrefix("fec0::/10")
+	prefixIPv6Compat      = netip.MustParsePrefix("::/96")
+	prefixIPv4IETFProto   = netip.MustParsePrefix("192.0.0.0/24")
+	prefixIPv4Benchmark   = netip.MustParsePrefix("198.18.0.0/15")
 	prefixTailnetCGNAT    = netip.MustParsePrefix("100.64.0.0/10")
 
 	prefixRFC1918_10  = netip.MustParsePrefix("10.0.0.0/8")
@@ -92,8 +98,18 @@ type Policy struct {
 	// AllowPrivateLocal or AllowLoopback is true.
 	AllowPrivateLAN bool
 
-	// DisableProxy clears http.Transport.Proxy (preventing HTTP_PROXY SSRF bypasses on webhooks).
+	// LocalOnly restricts destinations strictly to loopback / private LAN / Tailnet addresses
+	// (rejecting all public internet IPs) so is_local=true providers cannot exfiltrate data
+	// to external cloud endpoints while passing local_only space policies.
+	LocalOnly bool
+
+	// DisableProxy clears http.Transport.Proxy (default behavior of NewSafeTransport).
+	// Retained for explicit caller intent; NewSafeTransport disables env proxies unless AllowProxy is true.
 	DisableProxy bool
+
+	// AllowProxy explicitly opts into http.ProxyFromEnvironment when DisableProxy is false.
+	// Defaults to false to prevent HTTP_PROXY environment variables from bypassing SafeDialContext.
+	AllowProxy bool
 
 	// BlockedPorts lists TCP destination ports denied on loopback and private/Tailnet targets
 	// (such as fdbased's own listening port) to prevent self-loop DoS.
@@ -114,6 +130,8 @@ type Policy struct {
 
 // PolicyForProvider builds a Policy for a gateway provider based on its is_local flag,
 // the global FDBASE_GATEWAY_ALLOW_PRIVATE_LAN setting, and optional self-loop blocked ports.
+// Always sets DisableProxy=true, and enforces LocalOnly=true when isLocal is true so
+// local providers cannot dial public internet IPs.
 func PolicyForProvider(isLocal, allowPrivateLAN bool, blockedPorts ...int) Policy {
 	var ports []int
 	for _, p := range blockedPorts {
@@ -123,8 +141,37 @@ func PolicyForProvider(isLocal, allowPrivateLAN bool, blockedPorts ...int) Polic
 	}
 	return Policy{
 		AllowPrivateLocal: isLocal,
+		LocalOnly:         isLocal,
 		AllowPrivateLAN:   allowPrivateLAN,
+		DisableProxy:      true,
 		BlockedPorts:      ports,
+	}
+}
+
+// PolicyForDraftProvider builds a Policy for unsaved draft probe/discover requests.
+// When allowPrivateLAN is false and isLocal is true, only loopback targets are permitted
+// (preventing RFC1918/Tailnet LAN scanning via draft endpoints while keeping localhost engines working).
+func PolicyForDraftProvider(isLocal, allowPrivateLAN bool, blockedPorts ...int) Policy {
+	var ports []int
+	for _, p := range blockedPorts {
+		if p > 0 && p <= 65535 {
+			ports = append(ports, p)
+		}
+	}
+	if isLocal {
+		return Policy{
+			AllowPrivateLocal: allowPrivateLAN,
+			AllowLoopback:     true,
+			AllowPrivateLAN:   allowPrivateLAN,
+			LocalOnly:         true,
+			DisableProxy:      true,
+			BlockedPorts:      ports,
+		}
+	}
+	return Policy{
+		AllowPrivateLAN: allowPrivateLAN,
+		DisableProxy:    true,
+		BlockedPorts:    ports,
 	}
 }
 
@@ -273,6 +320,11 @@ func (p Policy) ValidateIPPort(addr netip.Addr, port int) error {
 		return nil
 	}
 
+	// 4. Public internet IP: blocked when LocalOnly is enabled (is_local=true providers).
+	if p.LocalOnly {
+		return fmt.Errorf("%w: public address %s is blocked for local-only policy", ErrSSRFBlocked, addr)
+	}
+
 	return nil
 }
 
@@ -387,6 +439,18 @@ func permanentBlockReason(addr netip.Addr) string {
 		return "multicast/broadcast address is permanently blocked"
 	case prefixIPv4Reserved.Contains(addr):
 		return "reserved ipv4 range 240.0.0.0/4 is permanently blocked"
+	case prefixNAT64WellKnown.Contains(addr):
+		return "ipv6 nat64 well-known range 64:ff9b::/96 is permanently blocked"
+	case prefixNAT64Local.Contains(addr):
+		return "ipv6 nat64 local-use range 64:ff9b:1::/48 is permanently blocked"
+	case prefixIPv6SiteLocal.Contains(addr):
+		return "deprecated ipv6 site-local range fec0::/10 is permanently blocked"
+	case !addr.IsLoopback() && prefixIPv6Compat.Contains(addr):
+		return "deprecated ipv4-compatible ipv6 range ::/96 is permanently blocked"
+	case prefixIPv4IETFProto.Contains(addr):
+		return "ietf protocol assignments range 192.0.0.0/24 is permanently blocked"
+	case prefixIPv4Benchmark.Contains(addr):
+		return "benchmarking range 198.18.0.0/15 is permanently blocked"
 	default:
 		return ""
 	}

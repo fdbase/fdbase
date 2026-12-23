@@ -37,7 +37,7 @@ func (s *DashboardService) ResolveOptionalSpaceID(ctx context.Context, slug stri
 	if trimmed == "" || trimmed == "all" || s.Store == nil {
 		return "", nil
 	}
-	sp, err := s.Store.GetSpaceBySlug(ctx, trimmed)
+	sp, err := s.Store.GetSpaceBySlug(ctx, currentOrgIDCompose(ctx), trimmed)
 	if err != nil {
 		return "", err
 	}

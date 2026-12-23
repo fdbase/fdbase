@@ -292,11 +292,11 @@ func TestCordisWireHub_BindsAndDisposesExternalPlugin(t *testing.T) {
 				return raw, nil, nil
 			case extwire.MethodSearchQuery:
 				raw, _ := json.Marshal(extsdk.SearchResponse{
-					Hits: []extsdk.SearchHit{{URI: "fdb://org-all/ref/doc/1", Title: "Ref Doc", Provider: "ref", Kind: "doc", SpaceSlug: "org-all"}},
+					Hits: []extsdk.SearchHit{{URI: "fdb://org-all/ext:ext-ref/doc/1", Title: "Ref Doc", Provider: "ext:ext-ref", Kind: "doc", SpaceSlug: "org-all"}},
 				})
 				return raw, nil, nil
 			case extwire.MethodResourceResolve:
-				raw, _ := json.Marshal(extsdk.ResolvedResource{URI: "fdb://org-all/ref/doc/1", Title: "Ref Doc", Provider: "ref", Kind: "doc", SpaceSlug: "org-all"})
+				raw, _ := json.Marshal(extsdk.ResolvedResource{URI: "fdb://org-all/ext:ext-ref/doc/1", Title: "Ref Doc", Provider: "ext:ext-ref", Kind: "doc", SpaceSlug: "org-all"})
 				return raw, nil, nil
 			case extwire.MethodPluginHealth:
 				raw, _ := json.Marshal(extsdk.HealthStatus{Healthy: true, State: "ready"})
@@ -318,8 +318,17 @@ func TestCordisWireHub_BindsAndDisposesExternalPlugin(t *testing.T) {
 			Description: "Wire v2 ping tool",
 			RiskLevel:   extsdk.RiskL0,
 		}},
-		SearchProvider:    "ref-search",
-		ResourceProviders: []string{"ref"},
+		SearchProvider:    "ext:ext-ref",
+		ResourceProviders: []string{"ext:ext-ref"},
+		Manifest: &extsdk.ManifestV2{
+			SchemaVersion: extsdk.SchemaVersionV2,
+			ID:            "custom.ext-ref",
+			Slug:          "ext-ref",
+			Version:       "1.0.0",
+			Name:          map[string]string{"en": "Ext Ref"},
+			License:       "Apache-2.0",
+			Runtime:       extsdk.RuntimeSpec{Tier: extsdk.TierSidecar, Transport: extsdk.TransportUnixSocket},
+		},
 	})
 	if _, _, err := clientPeer.Call(context.Background(), extwire.MethodPluginRegister, regPayload); err != nil {
 		t.Fatalf("plugin.register: %v", err)
@@ -327,7 +336,7 @@ func TestCordisWireHub_BindsAndDisposesExternalPlugin(t *testing.T) {
 
 	// Wait briefly for OnConnect Scope binding to complete.
 	deadline := time.Now().Add(500 * time.Millisecond)
-	for !c.Search().Has("ref-search") && time.Now().Before(deadline) {
+	for !c.Search().Has("ext:ext-ref") && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
 
@@ -340,7 +349,7 @@ func TestCordisWireHub_BindsAndDisposesExternalPlugin(t *testing.T) {
 	if err != nil || len(sRes.Hits) != 1 || sRes.Hits[0].Title != "Ref Doc" {
 		t.Fatalf("expected 1 hit from remote search provider, got %+v err=%v", sRes, err)
 	}
-	rRes, err := c.Resolvers().Resolve(context.Background(), extsdk.Principal{}, extsdk.ResourceURI{Space: "org-all", Provider: "ref", Kind: "doc", ResourceID: "1"})
+	rRes, err := c.Resolvers().Resolve(context.Background(), extsdk.Principal{}, extsdk.ResourceURI{Space: "org-all", Provider: "ext:ext-ref", Kind: "doc", ResourceID: "1"})
 	if err != nil || rRes.Title != "Ref Doc" {
 		t.Fatalf("expected Ref Doc from remote resolver, got %+v err=%v", rRes, err)
 	}
@@ -348,14 +357,14 @@ func TestCordisWireHub_BindsAndDisposesExternalPlugin(t *testing.T) {
 	// Disconnect client -> Cordis Scope disposes atomically, removing tool/search/resolver.
 	_ = clientPeer.Close()
 	deadline = time.Now().Add(500 * time.Millisecond)
-	for (c.Search().Has("ref-search") || c.Resolvers().HasProvider("ref")) && time.Now().Before(deadline) {
+	for (c.Search().Has("ext:ext-ref") || c.Resolvers().HasProvider("ext:ext-ref")) && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
-	if c.Search().Has("ref-search") {
-		t.Fatalf("expected ref-search unregistered after disconnect")
+	if c.Search().Has("ext:ext-ref") {
+		t.Fatalf("expected ext:ext-ref unregistered after disconnect")
 	}
-	if c.Resolvers().HasProvider("ref") {
-		t.Fatalf("expected ref resolver unregistered after disconnect")
+	if c.Resolvers().HasProvider("ext:ext-ref") {
+		t.Fatalf("expected ext:ext-ref resolver unregistered after disconnect")
 	}
 	if _, ok := c.Tools().Lookup("ref_ping"); ok {
 		t.Fatalf("expected ref_ping tool unregistered after disconnect")

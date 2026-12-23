@@ -227,20 +227,39 @@ func (s *Service) UpdateUserRole(ctx context.Context, actor User, targetUserID, 
 		}
 	}
 
+	now := s.now()
 	var updated User
 	if err := scanUser(tx.QueryRow(ctx, `
 		UPDATE users
 		SET role = $2,
+			auth_version = auth_version + 1,
 			updated_at = $3
 		WHERE id = $1
 		RETURNING `+userSelectCols+`
-	`, targetUserID, role, s.now()), &updated); err != nil {
+	`, targetUserID, role, now), &updated); err != nil {
 		return User{}, mapPGError("update user role", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return User{}, fmt.Errorf("auth: commit update role tx: %w", err)
 	}
 	s.InvalidateUser(targetUserID)
+	if s.bus != nil {
+		payload, _ := json.Marshal(AuthRevokedPayload{
+			UserID:      targetUserID,
+			OrgID:       targetOrgID,
+			AuthVersion: updated.AuthVersion,
+			RevokedBy:   actor.ID,
+			Reason:      "role_updated",
+		})
+		_ = s.bus.Publish(ctx, drivers.Event{
+			Type:       EventTypeAuthRevoked,
+			Source:     "fdbase/core/auth",
+			OrgID:      targetOrgID,
+			SubjectURI: "fdb://org/auth/user/" + targetUserID,
+			Time:       now,
+			Data:       payload,
+		})
+	}
 	return updated, nil
 }
 
@@ -511,6 +530,36 @@ func (s *Service) UpsertSpaceGrant(ctx context.Context, actor User, in UpsertSpa
 	}
 	if !allowed {
 		return SpaceGrant{}, fmt.Errorf("%w: admin space permission required to manage grants", ErrForbidden)
+	}
+
+	// Enforce tenant isolation: subject must belong to the same organization as the space/actor.
+	switch subjectType {
+	case SubjectOrg:
+		if strings.TrimSpace(in.SubjectID) != actor.OrgID {
+			return SpaceGrant{}, fmt.Errorf("%w: subject org does not match space organization", ErrForbidden)
+		}
+	case SubjectUser:
+		var subjectOrgID string
+		if err := s.pool.QueryRow(ctx, `SELECT org_id::text FROM users WHERE id = $1::uuid`, in.SubjectID).Scan(&subjectOrgID); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return SpaceGrant{}, fmt.Errorf("%w: target user not found", ErrNotFound)
+			}
+			return SpaceGrant{}, fmt.Errorf("auth: verify grant user org: %w", err)
+		}
+		if subjectOrgID != actor.OrgID {
+			return SpaceGrant{}, fmt.Errorf("%w: target user does not belong to space organization", ErrForbidden)
+		}
+	case SubjectDepartment:
+		var subjectOrgID string
+		if err := s.pool.QueryRow(ctx, `SELECT org_id::text FROM departments WHERE id = $1::uuid`, in.SubjectID).Scan(&subjectOrgID); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return SpaceGrant{}, fmt.Errorf("%w: target department not found", ErrNotFound)
+			}
+			return SpaceGrant{}, fmt.Errorf("auth: verify grant department org: %w", err)
+		}
+		if subjectOrgID != actor.OrgID {
+			return SpaceGrant{}, fmt.Errorf("%w: target department does not belong to space organization", ErrForbidden)
+		}
 	}
 
 	var g SpaceGrant

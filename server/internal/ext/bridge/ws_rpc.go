@@ -41,6 +41,7 @@ type wsRPCSession struct {
 	closeOnce    sync.Once
 	connectedAt  time.Time
 	lastSeenNS   atomic.Int64
+	lastPongNS   atomic.Int64
 	reqSeq       atomic.Int64
 	errClosed    error
 	errQueueFull error
@@ -60,6 +61,7 @@ func newWSRPCSession(conn *websocket.Conn, queueSize int, errClosed, errQueueFul
 		pending:      make(map[string]chan wsRPCFrame),
 	}
 	s.touch()
+	s.touchPong()
 	return s
 }
 
@@ -69,6 +71,14 @@ func (s *wsRPCSession) touch() {
 
 func (s *wsRPCSession) lastSeen() time.Time {
 	return time.Unix(0, s.lastSeenNS.Load()).UTC()
+}
+
+func (s *wsRPCSession) touchPong() {
+	s.lastPongNS.Store(time.Now().UTC().UnixNano())
+}
+
+func (s *wsRPCSession) lastPong() time.Time {
+	return time.Unix(0, s.lastPongNS.Load()).UTC()
 }
 
 func (s *wsRPCSession) closeNow(onClose func()) {
@@ -283,7 +293,8 @@ func (s *wsRPCSession) serve(
 					s.closeNow(onClose)
 					return
 				}
-				s.touch()
+				// Track transport-level Pong separately from app-level heartbeat/frame activity.
+				s.touchPong()
 			}
 		}
 	}()

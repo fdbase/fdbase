@@ -246,8 +246,10 @@ func (h *Handler) resolveSpaceModelPolicy(ctx context.Context, spaceID string) s
 		return coreconv.SpaceModelPolicyAny
 	}
 	if h.Gateway != nil {
-		if policy, err := h.Gateway.SpaceModelPolicy(ctx, spaceID); err == nil && strings.TrimSpace(policy) != "" {
-			return strings.TrimSpace(policy)
+		if orgID := httpx.CurrentOrgID(ctx); orgID != "" {
+			if policy, err := h.Gateway.SpaceModelPolicy(ctx, orgID, spaceID); err == nil && strings.TrimSpace(policy) != "" {
+				return strings.TrimSpace(policy)
+			}
 		}
 	}
 	if ext, ok := h.Store.(storage.ExtendedStore); ok {
@@ -337,7 +339,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			spaceSlug = "org-all"
 		}
 		if spaceID == "" && spaceSlug != "" && h.Store != nil {
-			if sp, err := h.Store.GetSpaceBySlug(ctx, spaceSlug); err == nil {
+			if sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), spaceSlug); err == nil {
 				spaceID = sp.ID
 			}
 		}
@@ -1162,11 +1164,14 @@ func (h *Handler) handleInternalClusterRunCancel(w http.ResponseWriter, r *http.
 		http.Error(w, "ha cluster cancel unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	if secret := h.HA.ClusterSecret(); secret != "" {
-		if _, ok := ha.VerifyRequest(r, secret, time.Now().UTC(), ha.DefaultSignatureMaxSkew); !ok {
-			http.Error(w, "invalid cluster HMAC signature", http.StatusUnauthorized)
-			return
-		}
+	secret := strings.TrimSpace(h.HA.ClusterSecret())
+	if secret == "" {
+		http.Error(w, "cluster HMAC secret not configured", http.StatusServiceUnavailable)
+		return
+	}
+	if _, ok := ha.VerifyRequest(r, secret, time.Now().UTC(), ha.DefaultSignatureMaxSkew); !ok {
+		http.Error(w, "invalid cluster HMAC signature", http.StatusUnauthorized)
+		return
 	}
 	var req ha.InternalCancelRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&req); err != nil || strings.TrimSpace(req.ConversationID) == "" {

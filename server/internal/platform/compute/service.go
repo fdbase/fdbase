@@ -22,28 +22,51 @@ import (
 
 // Config configures the Layer 1 compute node Service.
 type Config struct {
-	Pool     *pgxpool.Pool
-	EventBus drivers.EventBus
+	Pool            *pgxpool.Pool
+	EventBus        drivers.EventBus
+	MaxNodesPerUser int
+	MaxNodesPerOrg  int
 }
 
 // Service manages compute node enrollment, token verification, capability updates,
 // heartbeat leases, listing, ownership revocation, and stale lease reaping.
 type Service struct {
-	pool *pgxpool.Pool
-	bus  drivers.EventBus
+	pool            *pgxpool.Pool
+	bus             drivers.EventBus
+	maxNodesPerUser int
+	maxNodesPerOrg  int
 }
 
 // NewService constructs a compute node Service.
 func NewService(cfg Config) *Service {
+	maxPerUser := cfg.MaxNodesPerUser
+	if maxPerUser <= 0 {
+		maxPerUser = DefaultMaxNodesPerUser
+	}
+	maxPerOrg := cfg.MaxNodesPerOrg
+	if maxPerOrg <= 0 {
+		maxPerOrg = DefaultMaxNodesPerOrg
+	}
 	return &Service{
-		pool: cfg.Pool,
-		bus:  cfg.EventBus,
+		pool:            cfg.Pool,
+		bus:             cfg.EventBus,
+		maxNodesPerUser: maxPerUser,
+		maxNodesPerOrg:  maxPerOrg,
 	}
 }
 
 func isAdminOrOwnerRole(role string) bool {
 	switch strings.ToLower(strings.TrimSpace(role)) {
 	case "admin", "owner":
+		return true
+	default:
+		return false
+	}
+}
+
+func isAllowedEnrollRole(role string) bool {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "owner", "admin", "fde", "member":
 		return true
 	default:
 		return false
@@ -96,6 +119,10 @@ func (s *Service) EnrollComputeNode(ctx context.Context, in EnrollComputeNodeInp
 		}
 	}
 
+	if !isAllowedEnrollRole(in.ActorRole) {
+		return nil, fmt.Errorf("%w: role %q is not permitted to enroll compute nodes", ErrPermissionDenied, strings.TrimSpace(in.ActorRole))
+	}
+
 	isAdmin := isAdminOrOwnerRole(in.ActorRole)
 	switch scope {
 	case NodeScopeOrg:
@@ -125,24 +152,6 @@ func (s *Service) EnrollComputeNode(ctx context.Context, in EnrollComputeNodeInp
 		} else if !isAdmin && ownerUserID != actorUserID {
 			return nil, fmt.Errorf("%w: members can only enroll personal nodes for themselves", ErrPermissionDenied)
 		}
-	}
-
-	// Prevent non-admin members from hijacking an existing org node or another user's personal node.
-	var existingOrgID, existingOwnerID string
-	checkErr := s.pool.QueryRow(ctx, `
-		SELECT org_id::text, COALESCE(owner_user_id::text, '')
-		FROM compute_nodes
-		WHERE slug = $1
-	`, slug).Scan(&existingOrgID, &existingOwnerID)
-	if checkErr == nil {
-		if existingOrgID != orgID {
-			return nil, fmt.Errorf("%w: compute node slug %q already belongs to another organization", ErrConflict, slug)
-		}
-		if !isAdmin && (existingOwnerID == "" || existingOwnerID != actorUserID) {
-			return nil, fmt.Errorf("%w: compute node %q is owned by another user or organization", ErrPermissionDenied, slug)
-		}
-	} else if !errors.Is(checkErr, pgx.ErrNoRows) {
-		return nil, mapPGError(checkErr, "compute_node")
 	}
 
 	kind := strings.TrimSpace(in.Kind)
@@ -203,7 +212,62 @@ func (s *Service) EnrollComputeNode(ctx context.Context, in EnrollComputeNodeInp
 	now := time.Now().UTC()
 	leaseExpires := now.Add(DefaultComputeLeaseTTL)
 
-	row := s.pool.QueryRow(ctx, `
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("compute: begin enroll tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// Serialize enrollments per org so per-user and per-org quotas cannot be raced.
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('compute_nodes_enroll:' || $1))`, orgID); err != nil {
+		return nil, mapPGError(err, "compute_node")
+	}
+
+	// Lock any existing row with this slug to prevent cross-org/cross-user hijacking.
+	var existingOrgID, existingOwnerID string
+	existed := false
+	checkErr := tx.QueryRow(ctx, `
+		SELECT org_id::text, COALESCE(owner_user_id::text, '')
+		FROM compute_nodes
+		WHERE slug = $1
+		FOR UPDATE
+	`, slug).Scan(&existingOrgID, &existingOwnerID)
+	if checkErr == nil {
+		existed = true
+		if existingOrgID != orgID {
+			return nil, fmt.Errorf("%w: compute node slug %q already belongs to another organization", ErrConflict, slug)
+		}
+		if !isAdmin && (existingOwnerID == "" || existingOwnerID != actorUserID) {
+			return nil, fmt.Errorf("%w: compute node %q is owned by another user or organization", ErrPermissionDenied, slug)
+		}
+	} else if !errors.Is(checkErr, pgx.ErrNoRows) {
+		return nil, mapPGError(checkErr, "compute_node")
+	}
+
+	// Enforce per-org and per-user quotas only when creating a new compute node row.
+	if !existed {
+		var orgCount int
+		if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM compute_nodes WHERE org_id = $1::uuid`, orgID).Scan(&orgCount); err != nil {
+			return nil, mapPGError(err, "compute_node")
+		}
+		if orgCount >= s.maxNodesPerOrg {
+			return nil, fmt.Errorf("%w: organization compute node limit (%d) reached", ErrQuotaExceeded, s.maxNodesPerOrg)
+		}
+		if ownerUserID != "" {
+			var userCount int
+			if err := tx.QueryRow(ctx, `
+				SELECT COUNT(*) FROM compute_nodes
+				WHERE org_id = $1::uuid AND owner_user_id = $2::uuid
+			`, orgID, ownerUserID).Scan(&userCount); err != nil {
+				return nil, mapPGError(err, "compute_node")
+			}
+			if userCount >= s.maxNodesPerUser {
+				return nil, fmt.Errorf("%w: personal compute node limit (%d) reached for user", ErrQuotaExceeded, s.maxNodesPerUser)
+			}
+		}
+	}
+
+	row := tx.QueryRow(ctx, `
 		INSERT INTO compute_nodes (
 			org_id, owner_user_id, slug, name, kind, runtime_driver, transport,
 			node_token_hash, labels, capabilities, installed_agents, local_models,
@@ -224,19 +288,34 @@ func (s *Service) EnrollComputeNode(ctx context.Context, in EnrollComputeNodeInp
 			capabilities = EXCLUDED.capabilities,
 			max_slots = EXCLUDED.max_slots,
 			updated_at = now()
+		WHERE compute_nodes.org_id = EXCLUDED.org_id
+		  AND ($14::bool OR compute_nodes.owner_user_id = EXCLUDED.owner_user_id)
 		RETURNING `+computeNodeSelectCols+`
 	`, orgID, ownerUserID, slug, name, kind, driver, transport,
-		tokenHash, string(labelsJSON), string(capsJSON), maxSlots, leaseExpires, now)
+		tokenHash, string(labelsJSON), string(capsJSON), maxSlots, leaseExpires, now, isAdmin)
 
 	node, err := scanComputeNode(row)
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			// Concurrent cross-org or cross-owner enrollment won the slug race before our INSERT.
+			var winnerOrgID string
+			if qErr := tx.QueryRow(ctx, `SELECT org_id::text FROM compute_nodes WHERE slug = $1`, slug).Scan(&winnerOrgID); qErr == nil && winnerOrgID != orgID {
+				return nil, fmt.Errorf("%w: compute node slug %q already belongs to another organization", ErrConflict, slug)
+			}
+			return nil, fmt.Errorf("%w: compute node %q is owned by another user or organization", ErrPermissionDenied, slug)
+		}
 		return nil, mapPGError(err, "compute_node")
 	}
 
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("compute: commit enroll tx: %w", err)
+	}
+
 	return &EnrollComputeNodeResult{
-		Node:      node,
-		NodeToken: rawToken,
-		WSPath:    fmt.Sprintf("/api/v1/compute-nodes/%s/ws", node.Slug),
+		Node:         node,
+		NodeToken:    rawToken,
+		WSPath:       fmt.Sprintf("/api/v1/compute-nodes/%s/ws", node.Slug),
+		TokenRotated: existed,
 	}, nil
 }
 
@@ -395,10 +474,7 @@ func (s *Service) UpdateNodeCapabilities(ctx context.Context, slug string, in Up
 		return nil, fmt.Errorf("%w: marshal capabilities: %v", ErrInvalidInput, err)
 	}
 
-	ttl := in.LeaseTTL
-	if ttl <= 0 {
-		ttl = DefaultComputeLeaseTTL
-	}
+	ttl := ClampLeaseTTL(in.LeaseTTL)
 	now := time.Now().UTC()
 	leaseExpires := now.Add(ttl)
 
@@ -434,6 +510,7 @@ func (s *Service) UpdateNodeCapabilities(ctx context.Context, slug string, in Up
 		    last_heartbeat_at = $13,
 		    updated_at = now()
 		WHERE slug = $1
+		  AND node_token_hash IS NOT NULL
 		RETURNING `+computeNodeSelectCols+`
 	`, slug, strings.TrimSpace(in.Name), strings.TrimSpace(in.Kind), transport,
 		capsProvided, string(capsJSON), string(agentsJSON), string(modelsJSON),
@@ -523,11 +600,18 @@ func (s *Service) DeleteNode(ctx context.Context, orgID, actorUserID, actorRole,
 		return fmt.Errorf("%w: slug is required", ErrInvalidInput)
 	}
 
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("compute: begin delete tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
 	var existingOwnerID string
-	err := s.pool.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		SELECT COALESCE(owner_user_id::text, '')
 		FROM compute_nodes
 		WHERE org_id = $1::uuid AND slug = $2
+		FOR UPDATE
 	`, orgID, slug).Scan(&existingOwnerID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -543,7 +627,7 @@ func (s *Service) DeleteNode(ctx context.Context, orgID, actorUserID, actorRole,
 		}
 	}
 
-	tag, err := s.pool.Exec(ctx, `
+	tag, err := tx.Exec(ctx, `
 		DELETE FROM compute_nodes
 		WHERE org_id = $1::uuid AND slug = $2
 	`, orgID, slug)
@@ -552,6 +636,9 @@ func (s *Service) DeleteNode(ctx context.Context, orgID, actorUserID, actorRole,
 	}
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("compute: commit delete tx: %w", err)
 	}
 	return nil
 }
@@ -565,7 +652,7 @@ func (s *Service) HeartbeatNode(ctx context.Context, in HeartbeatNodeInput) (*Co
 	if _, err := uuid.Parse(orgID); err != nil {
 		return nil, fmt.Errorf("%w: valid org_id is required", ErrInvalidInput)
 	}
-	slug := strings.TrimSpace(in.Slug)
+	slug := strings.ToLower(strings.TrimSpace(in.Slug))
 	if err := validateResourceSlug(slug); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
 	}
@@ -662,10 +749,7 @@ func (s *Service) HeartbeatNode(ctx context.Context, in HeartbeatNodeInput) (*Co
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	ttl := in.LeaseTTL
-	if ttl <= 0 {
-		ttl = DefaultComputeLeaseTTL
-	}
+	ttl := ClampLeaseTTL(in.LeaseTTL)
 	leaseExpires := now.Add(ttl)
 
 	row := s.pool.QueryRow(ctx, `
@@ -695,6 +779,7 @@ func (s *Service) HeartbeatNode(ctx context.Context, in HeartbeatNodeInput) (*Co
 			lease_expires_at = EXCLUDED.lease_expires_at,
 			last_heartbeat_at = EXCLUDED.last_heartbeat_at,
 			updated_at = now()
+		WHERE compute_nodes.org_id = EXCLUDED.org_id
 		RETURNING `+computeNodeSelectCols+`
 	`, orgID, ownerUserID, slug, name, in.Kind, driver, transport,
 		string(labelsJSON), string(capsJSON), string(agentsJSON), string(modelsJSON),
@@ -703,6 +788,141 @@ func (s *Service) HeartbeatNode(ctx context.Context, in HeartbeatNodeInput) (*Co
 
 	node, err := scanComputeNode(row)
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("%w: compute node slug %q already belongs to another organization", ErrConflict, slug)
+		}
+		return nil, mapPGError(err, "compute_node")
+	}
+	return node, nil
+}
+
+// HeartbeatNodeByToken atomically authenticates a raw `fdbnode_...` token and updates the
+// existing compute node's heartbeat lease in a single SQL UPDATE statement.
+// Unlike HeartbeatNode (which performs admin upsert), HeartbeatNodeByToken NEVER inserts
+// or resurrects deleted or revoked compute_nodes rows and requires personal node owners to be active.
+func (s *Service) HeartbeatNodeByToken(ctx context.Context, rawToken string, in HeartbeatNodeInput) (*ComputeNode, error) {
+	if s == nil || s.pool == nil {
+		return nil, ErrDatabaseRequired
+	}
+	rawToken = strings.TrimSpace(rawToken)
+	if !strings.HasPrefix(rawToken, NodeTokenPrefix) || len(rawToken) <= len(NodeTokenPrefix)+16 {
+		return nil, ErrInvalidNodeToken
+	}
+
+	slug := strings.ToLower(strings.TrimSpace(in.Slug))
+	if err := validateResourceSlug(slug); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+	}
+
+	kind := strings.TrimSpace(in.Kind)
+	if kind != "" && !IsValidNodeKind(kind) {
+		return nil, fmt.Errorf("%w: unsupported compute node kind %q", ErrInvalidInput, kind)
+	}
+
+	driver := strings.TrimSpace(in.RuntimeDriver)
+	if driver != "" && !IsValidRuntimeDriver(driver) {
+		return nil, fmt.Errorf("%w: unsupported runtime_driver %q", ErrInvalidInput, driver)
+	}
+
+	status := strings.TrimSpace(in.Status)
+	if status == "" {
+		status = NodeStatusOnline
+	}
+	if !IsValidNodeStatus(status) {
+		return nil, fmt.Errorf("%w: unsupported node status %q", ErrInvalidInput, status)
+	}
+
+	transportProvided := strings.TrimSpace(in.Transport) != ""
+	transport := strings.TrimSpace(in.Transport)
+	if transportProvided && !IsValidNodeTransport(transport) {
+		return nil, fmt.Errorf("%w: unsupported node transport %q", ErrInvalidInput, transport)
+	}
+
+	labelsProvided := in.Labels != nil
+	labels := in.Labels
+	if labels == nil {
+		labels = map[string]any{}
+	}
+	labelsJSON, err := json.Marshal(labels)
+	if err != nil {
+		return nil, fmt.Errorf("%w: marshal labels: %v", ErrInvalidInput, err)
+	}
+
+	capsProvided := in.Capabilities != nil
+	caps := in.Capabilities
+	if caps == nil {
+		caps = map[string]any{}
+	}
+	capsJSON, err := json.Marshal(caps)
+	if err != nil {
+		return nil, fmt.Errorf("%w: marshal capabilities: %v", ErrInvalidInput, err)
+	}
+
+	agentsProvided := in.InstalledAgents != nil
+	agentsSlice := in.InstalledAgents
+	if agentsSlice == nil {
+		agentsSlice = []InstalledAgentInfo{}
+	}
+	agentsJSON, err := json.Marshal(agentsSlice)
+	if err != nil {
+		return nil, fmt.Errorf("%w: marshal installed_agents: %v", ErrInvalidInput, err)
+	}
+
+	modelsProvided := in.LocalModels != nil
+	modelsSlice := in.LocalModels
+	if modelsSlice == nil {
+		modelsSlice = []LocalModelServerInfo{}
+	}
+	modelsJSON, err := json.Marshal(modelsSlice)
+	if err != nil {
+		return nil, fmt.Errorf("%w: marshal local_models: %v", ErrInvalidInput, err)
+	}
+
+	now := in.Now.UTC()
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	ttl := ClampLeaseTTL(in.LeaseTTL)
+	leaseExpires := now.Add(ttl)
+
+	sum := sha256.Sum256([]byte(rawToken))
+	tokenHash := sum[:]
+
+	row := s.pool.QueryRow(ctx, `
+		UPDATE compute_nodes cn
+		SET name = CASE WHEN $3 <> '' THEN $3 ELSE cn.name END,
+		    kind = CASE WHEN $4 <> '' THEN $4 ELSE cn.kind END,
+		    runtime_driver = CASE WHEN $5 <> '' THEN $5 ELSE cn.runtime_driver END,
+		    transport = CASE WHEN $6 THEN $7 ELSE cn.transport END,
+		    labels = CASE WHEN $8 THEN $9::jsonb ELSE cn.labels END,
+		    capabilities = CASE WHEN $10 THEN $11::jsonb ELSE cn.capabilities END,
+		    installed_agents = CASE WHEN $12 THEN $13::jsonb ELSE cn.installed_agents END,
+		    local_models = CASE WHEN $14 THEN $15::jsonb ELSE cn.local_models END,
+		    max_slots = CASE WHEN $16 > 0 THEN $16 ELSE cn.max_slots END,
+		    active_slots = LEAST(GREATEST($17, 0), CASE WHEN $16 > 0 THEN $16 ELSE cn.max_slots END),
+		    endpoint_url = CASE WHEN $18 <> '' THEN $18 ELSE cn.endpoint_url END,
+		    status = $19,
+		    lease_expires_at = $20,
+		    last_heartbeat_at = $21,
+		    updated_at = now()
+		WHERE cn.slug = $1
+		  AND cn.node_token_hash = $2
+		  AND (
+		      cn.owner_user_id IS NULL
+		      OR EXISTS (SELECT 1 FROM users u WHERE u.id = cn.owner_user_id AND u.status = 'active')
+		  )
+		RETURNING `+computeNodeSelectCols+`
+	`, slug, tokenHash, strings.TrimSpace(in.Name), kind, driver,
+		transportProvided, transport, labelsProvided, string(labelsJSON),
+		capsProvided, string(capsJSON), agentsProvided, string(agentsJSON),
+		modelsProvided, string(modelsJSON), in.MaxSlots, in.ActiveSlots,
+		strings.TrimSpace(in.EndpointURL), status, leaseExpires, now)
+
+	node, err := scanComputeNode(row)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrInvalidNodeToken
+		}
 		return nil, mapPGError(err, "compute_node")
 	}
 	return node, nil
@@ -713,9 +933,7 @@ func (s *Service) ListNodes(ctx context.Context, filter ListNodesFilter) ([]Comp
 	if s == nil || s.pool == nil {
 		return nil, ErrDatabaseRequired
 	}
-	limit := clampLimit(filter.Limit, 50, 200)
-
-	args := make([]any, 0, 4)
+	args := make([]any, 0, 5)
 	conds := []string{"1=1"}
 	if orgID := strings.TrimSpace(filter.OrgID); orgID != "" {
 		args = append(args, orgID)
@@ -737,15 +955,21 @@ func (s *Service) ListNodes(ctx context.Context, filter ListNodesFilter) ([]Comp
 		args = append(args, status)
 		conds = append(conds, fmt.Sprintf("status = $%d", len(args)))
 	}
-	args = append(args, limit)
+
+	limitClause := ""
+	if !filter.NoLimit {
+		limit := clampLimit(filter.Limit, 50, 200)
+		args = append(args, limit)
+		limitClause = fmt.Sprintf("LIMIT $%d", len(args))
+	}
 
 	q := fmt.Sprintf(`
 		SELECT %s
 		FROM compute_nodes
 		WHERE %s
 		ORDER BY status ASC, last_heartbeat_at DESC
-		LIMIT $%d
-	`, computeNodeSelectCols, strings.Join(conds, " AND "), len(args))
+		%s
+	`, computeNodeSelectCols, strings.Join(conds, " AND "), limitClause)
 
 	rows, err := s.pool.Query(ctx, q, args...)
 	if err != nil {

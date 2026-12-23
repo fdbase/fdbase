@@ -58,7 +58,8 @@ func init() {
 
 // Handler exposes Dev Studio Apps, Releases, Skills, MCP Servers, ERP Connectors, Webhooks, Compute Nodes, SQPKG & L2 Sandbox Hosting HTTP endpoints.
 type Handler struct {
-	PublicURL string
+	PublicURL      string
+	TrustedProxies []string
 	Auth      *auth.Service
 	Store     storage.Store
 	DevStudio *moddevstudio.Service
@@ -72,8 +73,8 @@ var _ httpx.RouteRegistrar = (*Handler)(nil)
 func (h *Handler) RegisterRaw(r chi.Router, mountStreaming httpx.StreamingMounter) {
 	appAssetTokens := newAppAssetTokenSigner()
 	if h.Auth != nil {
-		r.With(auth.OptionalAuth(h.Auth, h.PublicURL)).Get("/apps/{slug}", h.handleAppSandboxAsset(appAssetTokens))
-		r.With(auth.OptionalAuth(h.Auth, h.PublicURL)).Get("/apps/{slug}/*", h.handleAppSandboxAsset(appAssetTokens))
+		r.With(auth.OptionalAuth(h.Auth, h.PublicURL, h.TrustedProxies...)).Get("/apps/{slug}", h.handleAppSandboxAsset(appAssetTokens))
+		r.With(auth.OptionalAuth(h.Auth, h.PublicURL, h.TrustedProxies...)).Get("/apps/{slug}/*", h.handleAppSandboxAsset(appAssetTokens))
 	} else {
 		r.Get("/apps/{slug}", h.handleAppSandboxAsset(appAssetTokens))
 		r.Get("/apps/{slug}/*", h.handleAppSandboxAsset(appAssetTokens))
@@ -1396,7 +1397,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		if h.DevStudio == nil {
 			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
 		}
-		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
+		sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), in.Slug)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -1477,59 +1478,37 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
 		}
 
-		orgID := httpx.CurrentOrgID(ctx)
-		ownerUserID := ""
-		kind := strings.TrimSpace(in.Body.Kind)
-		name := strings.TrimSpace(in.Body.Name)
-		runtimeDriver := strings.TrimSpace(in.Body.RuntimeDriver)
-		maxSlots := in.Body.MaxSlots
 		meta := httpx.MetaFromContext(ctx)
-		if strings.HasPrefix(meta.BearerToken, moddevstudio.NodeTokenPrefix) {
-			verified, err := h.DevStudio.VerifyNodeToken(ctx, in.Body.Slug, meta.BearerToken)
-			if err != nil {
-				return nil, httpx.MapErr(err)
-			}
-			orgID = verified.OrgID
-			ownerUserID = verified.OwnerUserID
-			if kind == "" {
-				kind = verified.Kind
-			}
-			if name == "" {
-				name = verified.Name
-			}
-			if runtimeDriver == "" {
-				runtimeDriver = verified.RuntimeDriver
-			}
-			if maxSlots <= 0 {
-				maxSlots = verified.MaxSlots
-			}
-		} else {
-			p, err := httpx.RequireAdminOrOwner(ctx, h.Auth)
-			if err != nil {
-				return nil, err
-			}
-			orgID = p.Org.ID
-		}
-
 		lease := time.Duration(in.Body.LeaseTTLSec) * time.Second
-		node, err := h.DevStudio.HeartbeatNode(ctx, moddevstudio.HeartbeatNodeInput{
-			OrgID:           orgID,
-			OwnerUserID:     ownerUserID,
+		hbIn := moddevstudio.HeartbeatNodeInput{
 			Slug:            in.Body.Slug,
-			Name:            name,
-			Kind:            kind,
-			RuntimeDriver:   runtimeDriver,
+			Name:            strings.TrimSpace(in.Body.Name),
+			Kind:            strings.TrimSpace(in.Body.Kind),
+			RuntimeDriver:   strings.TrimSpace(in.Body.RuntimeDriver),
 			Transport:       in.Body.Transport,
 			Labels:          in.Body.Labels,
 			Capabilities:    in.Body.Capabilities,
 			InstalledAgents: in.Body.InstalledAgents,
 			LocalModels:     in.Body.LocalModels,
-			MaxSlots:        maxSlots,
+			MaxSlots:        in.Body.MaxSlots,
 			ActiveSlots:     in.Body.ActiveSlots,
 			EndpointURL:     in.Body.EndpointURL,
 			Status:          in.Body.Status,
 			LeaseTTL:        lease,
-		})
+		}
+		if strings.HasPrefix(meta.BearerToken, moddevstudio.NodeTokenPrefix) {
+			node, err := h.DevStudio.HeartbeatNodeByToken(ctx, meta.BearerToken, hbIn)
+			if err != nil {
+				return nil, httpx.MapErr(err)
+			}
+			return &ComputeNodeOutput{Body: *node}, nil
+		}
+		p, err := httpx.RequireAdminOrOwner(ctx, h.Auth)
+		if err != nil {
+			return nil, err
+		}
+		hbIn.OrgID = p.Org.ID
+		node, err := h.DevStudio.HeartbeatNode(ctx, hbIn)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}

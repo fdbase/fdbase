@@ -36,6 +36,8 @@ const (
 
 	NodeTokenPrefix        = compute.NodeTokenPrefix
 	DefaultComputeLeaseTTL = compute.DefaultComputeLeaseTTL
+	MinComputeLeaseTTL     = compute.MinComputeLeaseTTL
+	MaxComputeLeaseTTL     = compute.MaxComputeLeaseTTL
 )
 
 // Type aliases delegating compute node fabric models to internal/platform/compute.
@@ -135,6 +137,13 @@ func (s *Service) DeleteNode(ctx context.Context, orgID, actorUserID, actorRole,
 // HeartbeatNode registers a compute node or renews its active heartbeat lease.
 func (s *Service) HeartbeatNode(ctx context.Context, in HeartbeatNodeInput) (*ComputeNode, error) {
 	node, err := s.compute.HeartbeatNode(ctx, in)
+	return node, mapFabricError(err)
+}
+
+// HeartbeatNodeByToken atomically authenticates a raw `fdbnode_...` token and updates
+// the existing compute node's heartbeat lease without ever resurrecting deleted/revoked rows.
+func (s *Service) HeartbeatNodeByToken(ctx context.Context, rawToken string, in HeartbeatNodeInput) (*ComputeNode, error) {
+	node, err := s.compute.HeartbeatNodeByToken(ctx, rawToken, in)
 	return node, mapFabricError(err)
 }
 

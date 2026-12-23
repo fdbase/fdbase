@@ -25,7 +25,7 @@ const (
 	mcpPluginSlug       = "fdbase-mcp-builtin"
 	mcpMaxTableLimit    = 100
 	mcpDefaultListLimit = 25
-	mcpDefaultOrgID     = "00000000-0000-0000-0000-000000000001"
+	mcpDefaultOrgID     = "00000000-0000-0000-0000-000000000010"
 )
 
 // MCPBuiltinDeps supplies core microkernel services to the 8 built-in `fdbase_*` MCP tools.
@@ -238,7 +238,7 @@ func (d MCPBuiltinDeps) handleSearch(ctx context.Context, req extsdk.ToolInvocat
 		if d.Store == nil {
 			return mcpToolErr(errors.New("space store unavailable")), nil
 		}
-		sp, err := d.Store.GetSpaceBySlug(ctx, slug)
+		sp, err := d.Store.GetSpaceBySlug(ctx, currentOrgIDMCP(ctx), slug)
 		if err != nil {
 			return mcpToolErr(err), nil
 		}
@@ -284,7 +284,7 @@ func (d MCPBuiltinDeps) handleListTables(ctx context.Context, req extsdk.ToolInv
 		if d.Store == nil {
 			return mcpToolErr(errors.New("space store unavailable")), nil
 		}
-		sp, err := d.Store.GetSpaceBySlug(ctx, slug)
+		sp, err := d.Store.GetSpaceBySlug(ctx, currentOrgIDMCP(ctx), slug)
 		if err != nil {
 			return mcpToolErr(err), nil
 		}
@@ -473,7 +473,7 @@ func (d MCPBuiltinDeps) handleReadResource(ctx context.Context, req extsdk.ToolI
 	if d.Store == nil {
 		return mcpToolErr(errors.New("space store unavailable")), nil
 	}
-	sp, err := d.Store.GetSpaceBySlug(ctx, parsed.Space)
+	sp, err := d.Store.GetSpaceBySlug(ctx, currentOrgIDMCP(ctx), parsed.Space)
 	if err != nil {
 		return mcpToolErr(err), nil
 	}
@@ -526,7 +526,7 @@ func (d MCPBuiltinDeps) handleListRuntimes(ctx context.Context, req extsdk.ToolI
 		if d.Store == nil {
 			return mcpToolErr(errors.New("space store unavailable")), nil
 		}
-		sp, err := d.Store.GetSpaceBySlug(ctx, slug)
+		sp, err := d.Store.GetSpaceBySlug(ctx, currentOrgIDMCP(ctx), slug)
 		if err != nil {
 			return mcpToolErr(err), nil
 		}
@@ -553,8 +553,10 @@ func (d MCPBuiltinDeps) resolveSpaceModelPolicy(ctx context.Context, spaceID str
 		return conversations.SpaceModelPolicyAny
 	}
 	if d.Gateway != nil {
-		if policy, err := d.Gateway.SpaceModelPolicy(ctx, spaceID); err == nil && strings.TrimSpace(policy) != "" {
-			return strings.TrimSpace(policy)
+		if p, ok := auth.PrincipalFromContext(ctx); ok && strings.TrimSpace(p.Org.ID) != "" {
+			if policy, err := d.Gateway.SpaceModelPolicy(ctx, p.Org.ID, spaceID); err == nil && strings.TrimSpace(policy) != "" {
+				return strings.TrimSpace(policy)
+			}
 		}
 	}
 	if ext, ok := d.Store.(storage.ExtendedStore); ok {

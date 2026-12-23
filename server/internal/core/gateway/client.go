@@ -102,6 +102,7 @@ type ChatResponse struct {
 type EmbedRequest struct {
 	OrgID      string
 	SpaceID    string
+	UserID     string
 	ModelAlias string
 	Texts      []string
 	Dimensions int
@@ -115,10 +116,11 @@ type EmbedResponse struct {
 	Usage      ChatUsage
 }
 
-// ClientConfig configures SSRF network boundaries for the direct control-plane Gateway Client.
+// ClientConfig configures SSRF network boundaries and governance policies for the direct control-plane Gateway Client.
 type ClientConfig struct {
-	AllowPrivateLAN bool
-	BlockedPorts    []int
+	AllowPrivateLAN  bool
+	BlockedPorts     []int
+	DefaultPIIPolicy string
 }
 
 // ClientOption customizes a Gateway Client.
@@ -148,6 +150,13 @@ func WithClientBlockedPorts(ports ...int) ClientOption {
 	}
 }
 
+// WithClientDefaultPIIPolicy sets the fallback L0 PII Guard policy for Client requests.
+func WithClientDefaultPIIPolicy(policy string) ClientOption {
+	return func(cl *Client) {
+		cl.cfg.DefaultPIIPolicy = normalizePIIPolicy(policy)
+	}
+}
+
 // WithClientHTTP overrides the upstream http.Client used by Client.
 func WithClientHTTP(c *http.Client) ClientOption {
 	return func(cl *Client) {
@@ -170,10 +179,11 @@ func WithClientLogger(l *slog.Logger) ClientOption {
 // embeddings using decrypted organization credentials resolved from the Model Gateway backend.
 // Decrypted keys never leave control-plane memory and all outbound traffic is SSRF-guarded via netsec.
 type Client struct {
-	backend  ProxyBackend
-	cfg      ClientConfig
-	httpPool safeHTTPClientPool
-	logger   *slog.Logger
+	backend     ProxyBackend
+	cfg         ClientConfig
+	httpPool    safeHTTPClientPool
+	rateLimiter *RateLimiter
+	logger      *slog.Logger
 }
 
 // NewClient constructs a control-plane Gateway Client backed by netsec.NewSafeTransport.
@@ -183,7 +193,8 @@ func NewClient(backend ProxyBackend, opts ...ClientOption) *Client {
 		httpPool: safeHTTPClientPool{
 			maxIdleConns: 64,
 		},
-		logger: slog.Default(),
+		rateLimiter: NewRateLimiter(),
+		logger:      slog.Default(),
 	}
 	cl.rebuildSafeClients()
 	for _, opt := range opts {
@@ -209,7 +220,7 @@ func (c *Client) ResolveUsableModel(ctx context.Context, orgID, spaceID, protoco
 
 	localOnly := false
 	if c.backend != nil && strings.TrimSpace(spaceID) != "" {
-		policy, err := c.backend.SpaceModelPolicy(ctx, spaceID)
+		policy, err := c.backend.SpaceModelPolicy(ctx, orgID, spaceID)
 		if err != nil {
 			return nil, fmt.Errorf("gateway: check space policy: %w", err)
 		}
@@ -268,19 +279,91 @@ func (c *Client) StreamChatCompletion(ctx context.Context, req ChatRequest, onDe
 		return ChatResponse{}, err
 	}
 
-	stream := req.Stream || onDelta != nil
+	// 1. Enforce in-memory RPM / TPM rate limit.
+	reqBodyLen := estimateChatRequestBytes(req.Messages)
+	if err := c.checkRateLimit(req.OrgID, resolved, reqBodyLen); err != nil {
+		return ChatResponse{}, err
+	}
+
+	// 2. Enforce Space/User monthly (micro-units) and Alias daily budgets.
+	if err := c.checkBudget(ctx, req.OrgID, req.SpaceID, req.UserID, resolved); err != nil {
+		return ChatResponse{}, err
+	}
+
+	// 3. Enforce L0 PII Guard (block / redact / route_local).
+	effectiveReq := req
+	var restoreMap map[string]string
+	piiPolicy := c.resolvePIIPolicy(ctx, req.SpaceID)
+	if piiPolicy != PIIPolicyOff && len(req.Messages) > 0 {
+		redactedMsgs, rm, routeLocal, piiErr := applyPIIGuardToChatMessages(req.Messages, piiPolicy)
+		if piiErr != nil {
+			return ChatResponse{}, piiErr
+		}
+		if len(rm) > 0 {
+			effectiveReq.Messages = redactedMsgs
+			restoreMap = rm
+		}
+		if routeLocal && !resolved.Provider.IsLocal {
+			localCand, lErr := c.resolveLocalReroute(ctx, req.OrgID)
+			if lErr != nil {
+				return ChatResponse{}, lErr
+			}
+			resolved = localCand
+		}
+	}
+
+	// Wrap onDelta with overlap tail-buffer PII restorer when redact mode is active.
+	wrappedOnDelta := onDelta
+	var textRestorer, thinkRestorer *streamingPIIRestorer
+	if len(restoreMap) > 0 && onDelta != nil {
+		textRestorer = newStreamingPIIRestorer(restoreMap)
+		thinkRestorer = newStreamingPIIRestorer(restoreMap)
+		wrappedOnDelta = func(d ChatDelta) {
+			out := ChatDelta{}
+			if d.TextDelta != "" {
+				out.TextDelta = textRestorer.WriteString(d.TextDelta)
+			}
+			if d.ThinkingDelta != "" {
+				out.ThinkingDelta = thinkRestorer.WriteString(d.ThinkingDelta)
+			}
+			if out.TextDelta != "" || out.ThinkingDelta != "" {
+				onDelta(out)
+			}
+		}
+	}
+
+	stream := effectiveReq.Stream || wrappedOnDelta != nil
 	start := time.Now()
 	var (
-		resp    ChatResponse
-		metrics UsageMetrics
+		resp              ChatResponse
+		metrics           UsageMetrics
+		upstreamResponded bool
 	)
 	if strings.EqualFold(strings.TrimSpace(resolved.Provider.Protocol), ProtocolAnthropic) {
-		resp, metrics, err = c.doAnthropicChat(ctx, resolved, req, stream, onDelta)
+		resp, metrics, upstreamResponded, err = c.doAnthropicChat(ctx, resolved, effectiveReq, stream, wrappedOnDelta)
 	} else {
-		resp, metrics, err = c.doOpenAIChat(ctx, resolved, req, stream, onDelta)
+		resp, metrics, upstreamResponded, err = c.doOpenAIChat(ctx, resolved, effectiveReq, stream, wrappedOnDelta)
+	}
+	if len(restoreMap) > 0 && onDelta != nil {
+		flushed := ChatDelta{
+			TextDelta:     textRestorer.FlushString(),
+			ThinkingDelta: thinkRestorer.FlushString(),
+		}
+		if flushed.TextDelta != "" || flushed.ThinkingDelta != "" {
+			onDelta(flushed)
+		}
 	}
 	if err != nil {
+		// Record aborted usage if upstream had already responded (never bill on pre-response connect/HTTP errors).
+		if upstreamResponded {
+			c.recordUsageBestEffort(ctx, effectiveReq, resolved, reqBodyLen, metrics, true, time.Since(start))
+		}
 		return ChatResponse{}, err
+	}
+
+	if len(restoreMap) > 0 {
+		resp.Content = RestoreRedactedText(resp.Content, restoreMap)
+		resp.ReasoningContent = RestoreRedactedText(resp.ReasoningContent, restoreMap)
 	}
 
 	totalPrompt := metrics.PromptTokens
@@ -297,7 +380,7 @@ func (c *Client) StreamChatCompletion(ctx context.Context, req ChatRequest, onDe
 		ProviderSlug:       resolved.Provider.Slug,
 	}
 
-	c.recordUsageBestEffort(ctx, req, resolved, metrics, time.Since(start))
+	c.recordUsageBestEffort(ctx, effectiveReq, resolved, reqBodyLen, metrics, false, time.Since(start))
 	return resp, nil
 }
 
@@ -326,6 +409,36 @@ func (c *Client) Embed(ctx context.Context, req EmbedRequest) (EmbedResponse, er
 		return EmbedResponse{}, fmt.Errorf("%w: anthropic provider does not support OpenAI /embeddings", ErrNoUsableModel)
 	}
 
+	// 1. Enforce rate limit, budget, and L0 PII Guard for Embed calls.
+	embedBytes := 0
+	for _, t := range req.Texts {
+		embedBytes += len(t)
+	}
+	if err := c.checkRateLimit(req.OrgID, resolved, embedBytes); err != nil {
+		return EmbedResponse{}, err
+	}
+	if err := c.checkBudget(ctx, req.OrgID, req.SpaceID, req.UserID, resolved); err != nil {
+		return EmbedResponse{}, err
+	}
+	effectiveTexts := req.Texts
+	piiPolicy := c.resolvePIIPolicy(ctx, req.SpaceID)
+	if piiPolicy != PIIPolicyOff {
+		redactedTexts, routeLocal, piiErr := applyPIIGuardToStrings(req.Texts, piiPolicy)
+		if piiErr != nil {
+			return EmbedResponse{}, piiErr
+		}
+		if redactedTexts != nil {
+			effectiveTexts = redactedTexts
+		}
+		if routeLocal && !resolved.Provider.IsLocal {
+			localCand, lErr := c.resolveLocalReroute(ctx, req.OrgID)
+			if lErr != nil {
+				return EmbedResponse{}, lErr
+			}
+			resolved = localCand
+		}
+	}
+
 	modelName := strings.TrimSpace(resolved.UpstreamModel)
 	if modelName == "" || strings.EqualFold(modelName, "embedding") {
 		modelName = pickEmbeddingModelFromProvider(resolved.Provider)
@@ -336,7 +449,7 @@ func (c *Client) Embed(ctx context.Context, req EmbedRequest) (EmbedResponse, er
 
 	payload := map[string]any{
 		"model": modelName,
-		"input": req.Texts,
+		"input": effectiveTexts,
 	}
 	dim := req.Dimensions
 	if dim <= 0 && resolved.EmbeddingDim > 0 {
@@ -426,11 +539,12 @@ func (c *Client) Embed(ctx context.Context, req EmbedRequest) (EmbedResponse, er
 	c.recordUsageBestEffort(ctx, ChatRequest{
 		OrgID:   req.OrgID,
 		SpaceID: req.SpaceID,
+		UserID:  req.UserID,
 		Source:  "kb_embedder",
-	}, resolved, UsageMetrics{
+	}, resolved, embedBytes, UsageMetrics{
 		PromptTokens: promptTokens,
 		Exact:        promptTokens > 0,
-	}, time.Since(start))
+	}, false, time.Since(start))
 
 	return EmbedResponse{
 		Embeddings: vectors,
@@ -446,7 +560,7 @@ func (c *Client) doOpenAIChat(
 	req ChatRequest,
 	stream bool,
 	onDelta func(ChatDelta),
-) (ChatResponse, UsageMetrics, error) {
+) (ChatResponse, UsageMetrics, bool, error) {
 	messages := make([]any, 0, len(req.Messages))
 	for _, m := range req.Messages {
 		entry := map[string]any{
@@ -511,7 +625,7 @@ func (c *Client) doOpenAIChat(
 
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
-		return ChatResponse{}, UsageMetrics{}, fmt.Errorf("gateway: marshal openai request: %w", err)
+		return ChatResponse{}, UsageMetrics{}, false, fmt.Errorf("gateway: marshal openai request: %w", err)
 	}
 
 	httpResp, err := c.httpPool.doUpstreamJSON(ctx, upstreamJSONCall{
@@ -525,15 +639,17 @@ func (c *Client) doOpenAIChat(
 		ExtraHeaders: resolved.ExtraHeaders,
 	})
 	if err != nil {
-		return ChatResponse{}, UsageMetrics{}, err
+		return ChatResponse{}, UsageMetrics{}, false, err
 	}
 	defer httpResp.Body.Close()
 
 	ct := strings.ToLower(httpResp.Header.Get("Content-Type"))
 	if !stream || (strings.Contains(ct, "application/json") && !strings.Contains(ct, "text/event-stream")) {
-		return parseOpenAINonStreamResponse(httpResp.Body, onDelta)
+		resp, m, pErr := parseOpenAINonStreamResponse(httpResp.Body, onDelta)
+		return resp, m, true, pErr
 	}
-	return parseOpenAIStreamResponse(ctx, httpResp.Body, onDelta)
+	resp, m, pErr := parseOpenAIStreamResponse(ctx, httpResp.Body, onDelta)
+	return resp, m, true, pErr
 }
 
 func parseOpenAINonStreamResponse(r io.Reader, onDelta func(ChatDelta)) (ChatResponse, UsageMetrics, error) {
@@ -674,9 +790,9 @@ func parseOpenAIStreamResponse(ctx context.Context, r io.Reader, onDelta func(Ch
 	})
 	if err != nil {
 		if ctx.Err() != nil {
-			return ChatResponse{}, UsageMetrics{}, ctx.Err()
+			return ChatResponse{}, metrics, ctx.Err()
 		}
-		return ChatResponse{}, UsageMetrics{}, fmt.Errorf("gateway: read openai stream: %w", err)
+		return ChatResponse{}, metrics, fmt.Errorf("gateway: read openai stream: %w", err)
 	}
 
 	var toolCalls []ChatToolCall
@@ -726,7 +842,7 @@ func (c *Client) doAnthropicChat(
 	req ChatRequest,
 	stream bool,
 	onDelta func(ChatDelta),
-) (ChatResponse, UsageMetrics, error) {
+) (ChatResponse, UsageMetrics, bool, error) {
 	var systemParts []string
 	anthroMsgs := make([]map[string]any, 0, len(req.Messages))
 
@@ -829,7 +945,7 @@ func (c *Client) doAnthropicChat(
 
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
-		return ChatResponse{}, UsageMetrics{}, fmt.Errorf("gateway: marshal anthropic request: %w", err)
+		return ChatResponse{}, UsageMetrics{}, false, fmt.Errorf("gateway: marshal anthropic request: %w", err)
 	}
 
 	httpResp, err := c.httpPool.doUpstreamJSON(ctx, upstreamJSONCall{
@@ -843,15 +959,17 @@ func (c *Client) doAnthropicChat(
 		ExtraHeaders: resolved.ExtraHeaders,
 	})
 	if err != nil {
-		return ChatResponse{}, UsageMetrics{}, err
+		return ChatResponse{}, UsageMetrics{}, false, err
 	}
 	defer httpResp.Body.Close()
 
 	ct := strings.ToLower(httpResp.Header.Get("Content-Type"))
 	if !stream || (strings.Contains(ct, "application/json") && !strings.Contains(ct, "text/event-stream")) {
-		return parseAnthropicNonStreamResponse(httpResp.Body, onDelta)
+		resp, m, pErr := parseAnthropicNonStreamResponse(httpResp.Body, onDelta)
+		return resp, m, true, pErr
 	}
-	return parseAnthropicStreamResponse(ctx, httpResp.Body, onDelta)
+	resp, m, pErr := parseAnthropicStreamResponse(ctx, httpResp.Body, onDelta)
+	return resp, m, true, pErr
 }
 
 func parseAnthropicNonStreamResponse(r io.Reader, onDelta func(ChatDelta)) (ChatResponse, UsageMetrics, error) {
@@ -1029,9 +1147,9 @@ func parseAnthropicStreamResponse(ctx context.Context, r io.Reader, onDelta func
 	})
 	if err != nil {
 		if ctx.Err() != nil {
-			return ChatResponse{}, UsageMetrics{}, ctx.Err()
+			return ChatResponse{}, metrics, ctx.Err()
 		}
-		return ChatResponse{}, UsageMetrics{}, fmt.Errorf("gateway: read anthropic stream: %w", err)
+		return ChatResponse{}, metrics, fmt.Errorf("gateway: read anthropic stream: %w", err)
 	}
 	metrics.Exact = sawStart && sawDelta
 
@@ -1070,7 +1188,141 @@ func parseAnthropicStreamResponse(ctx context.Context, r io.Reader, onDelta func
 	}, metrics, nil
 }
 
-func (c *Client) recordUsageBestEffort(ctx context.Context, req ChatRequest, resolved *ResolvedModel, metrics UsageMetrics, latency time.Duration) {
+func (c *Client) checkRateLimit(orgID string, resolved *ResolvedModel, bodyLen int) error {
+	if c == nil || c.rateLimiter == nil || resolved == nil {
+		return nil
+	}
+	if resolved.RateLimitRPM <= 0 && resolved.RateLimitTPM <= 0 {
+		return nil
+	}
+	scopeKey := strings.TrimSpace(orgID) + ":" + resolved.Alias
+	if resolved.Alias == "" {
+		scopeKey = strings.TrimSpace(orgID) + ":" + resolved.UpstreamModel
+	}
+	estTokens := max(1, (bodyLen+3)/4)
+	if allowed, retryAfter := c.rateLimiter.Allow(scopeKey, resolved.RateLimitRPM, resolved.RateLimitTPM, estTokens); !allowed {
+		return NewGatewayError(ErrCodeRateLimited, fmt.Sprintf("rate limit exceeded for %s (retry after %s)", resolved.Alias, retryAfter.Round(time.Second)))
+	}
+	return nil
+}
+
+func (c *Client) checkBudget(ctx context.Context, orgID, spaceID, userID string, resolved *ResolvedModel) error {
+	if c == nil || c.backend == nil || resolved == nil {
+		return nil
+	}
+	checker, ok := c.backend.(BudgetChecker)
+	if !ok {
+		return nil
+	}
+	modelForBudget := resolved.UpstreamModel
+	if modelForBudget == "" {
+		modelForBudget = resolved.Alias
+	}
+	return checker.CheckBudgetLimit(ctx, orgID, spaceID, userID, modelForBudget, resolved.DailyBudgetMicros)
+}
+
+func (c *Client) resolvePIIPolicy(ctx context.Context, spaceID string) string {
+	if spaceID != "" && c.backend != nil {
+		if sp, ok := c.backend.(SpacePIIPolicyProvider); ok {
+			if policy, err := sp.SpacePIIPolicy(ctx, spaceID); err == nil && policy != PIIPolicyOff {
+				return policy
+			}
+		}
+	}
+	return normalizePIIPolicy(c.cfg.DefaultPIIPolicy)
+}
+
+func (c *Client) resolveLocalReroute(ctx context.Context, orgID string) (*ResolvedModel, error) {
+	lister, ok := c.backend.(LocalProviderLister)
+	if !ok {
+		return nil, ErrLocalOnlyViolation
+	}
+	localProvs, err := lister.ListLocalProviders(ctx, orgID)
+	if err != nil || len(localProvs) == 0 {
+		return nil, ErrLocalOnlyViolation
+	}
+	sec := localProvs[0]
+	return &ResolvedModel{
+		Alias:           "local_pii_reroute",
+		UpstreamModel:   pickDefaultProbeModel(sec.Provider),
+		Provider:        sec.Provider,
+		APIKey:          sec.APIKey,
+		ExtraHeaders:    sec.ExtraHeaders,
+		PricingCurrency: sec.Provider.PricingCurrency,
+	}, nil
+}
+
+func estimateChatRequestBytes(msgs []ChatMessage) int {
+	total := 0
+	for _, m := range msgs {
+		total += len(m.Content) + len(m.ReasoningContent)
+		for _, tc := range m.ToolCalls {
+			total += len(tc.Function.Name) + len(tc.Function.Arguments)
+		}
+	}
+	return total
+}
+
+func applyPIIGuardToChatMessages(msgs []ChatMessage, mode string) ([]ChatMessage, map[string]string, bool, error) {
+	items := make([]any, len(msgs))
+	for i, m := range msgs {
+		items[i] = map[string]any{
+			"role":              m.Role,
+			"content":           m.Content,
+			"reasoning_content": m.ReasoningContent,
+		}
+	}
+	payload := map[string]any{"messages": items}
+	redacted, _, restoreMap, routeLocal, err := applyPIIGuardMap(payload, mode)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	if !redacted {
+		return msgs, restoreMap, routeLocal, nil
+	}
+	out := make([]ChatMessage, len(msgs))
+	copy(out, msgs)
+	if updated, ok := payload["messages"].([]any); ok {
+		for i := 0; i < len(out) && i < len(updated); i++ {
+			if m, ok := updated[i].(map[string]any); ok {
+				if s, ok := m["content"].(string); ok {
+					out[i].Content = s
+				}
+				if s, ok := m["reasoning_content"].(string); ok {
+					out[i].ReasoningContent = s
+				}
+			}
+		}
+	}
+	return out, restoreMap, routeLocal, nil
+}
+
+func applyPIIGuardToStrings(texts []string, mode string) ([]string, bool, error) {
+	items := make([]any, len(texts))
+	for i, t := range texts {
+		items[i] = t
+	}
+	payload := map[string]any{"input": items}
+	redacted, _, _, routeLocal, err := applyPIIGuardMap(payload, mode)
+	if err != nil {
+		return nil, false, err
+	}
+	if !redacted {
+		return nil, routeLocal, nil
+	}
+	out := make([]string, len(texts))
+	copy(out, texts)
+	if updated, ok := payload["input"].([]any); ok {
+		for i := 0; i < len(out) && i < len(updated); i++ {
+			if s, ok := updated[i].(string); ok {
+				out[i] = s
+			}
+		}
+	}
+	return out, routeLocal, nil
+}
+
+func (c *Client) recordUsageBestEffort(ctx context.Context, req ChatRequest, resolved *ResolvedModel, reqBodyLen int, metrics UsageMetrics, aborted bool, latency time.Duration) {
 	if c.backend == nil || strings.TrimSpace(req.OrgID) == "" || resolved == nil || strings.TrimSpace(resolved.Provider.ID) == "" {
 		return
 	}
@@ -1086,7 +1338,9 @@ func (c *Client) recordUsageBestEffort(ctx context.Context, req ChatRequest, res
 		RunID:                     req.RunID,
 		Source:                    source,
 		Resolved:                  resolved,
+		RequestBodyLen:            reqBodyLen,
 		Metrics:                   metrics,
+		Aborted:                   aborted,
 		Latency:                   latency,
 		PromptIncludesCacheCompat: false,
 	})

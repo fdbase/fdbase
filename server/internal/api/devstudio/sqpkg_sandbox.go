@@ -32,7 +32,7 @@ func (h *Handler) handleSQPKGExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	slug := strings.TrimSpace(chi.URLParam(r, "slug"))
-	sp, err := h.Store.GetSpaceBySlug(r.Context(), slug)
+	sp, err := h.Store.GetSpaceBySlug(r.Context(), httpx.CurrentOrgID(r.Context()), slug)
 	if err != nil {
 		httpx.WriteRawErr(w, err)
 		return
@@ -167,7 +167,7 @@ func (h *Handler) handleSQPKGImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	slug := strings.TrimSpace(chi.URLParam(r, "slug"))
-	sp, err := h.Store.GetSpaceBySlug(r.Context(), slug)
+	sp, err := h.Store.GetSpaceBySlug(r.Context(), httpx.CurrentOrgID(r.Context()), slug)
 	if err != nil {
 		httpx.WriteRawErr(w, err)
 		return
@@ -219,7 +219,7 @@ func (h *Handler) handleSQPKGImport(w http.ResponseWriter, r *http.Request) {
 		if h.KBVFS == nil {
 			warnings = append(warnings, fmt.Sprintf("vfs unavailable: skipped %d skeleton directories", len(pkg.SpaceSkeleton)))
 		} else {
-			_, _ = h.KBVFS.EnsureSpaceRoot(sp.Slug, sp.Name, sp.Description)
+			_, _ = h.KBVFS.EnsureSpaceRootForMount(sp.MountPath, sp.OrgID, sp.ID, sp.Slug, sp.Name, sp.Description)
 			for _, dir := range pkg.SpaceSkeleton {
 				if _, dErr := h.KBVFS.CreateFolder(r.Context(), sp.Slug, dir); dErr != nil {
 					warnings = append(warnings, fmt.Sprintf("skeleton dir %q: %v", dir, dErr))

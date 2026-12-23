@@ -69,6 +69,8 @@ func DiscoverDraft(ctx context.Context, in DiscoverDraftInput, policyCfg Network
 		return DiscoverModelsResult{}, NewGatewayError(ErrCodeSSRFBlocked, "draft discovery cannot reference a stored provider_id").
 			WithDetail("Supply a plaintext api_key in draft mode, or call the saved provider discover endpoint.")
 	}
+	draftPolicy := policyCfg
+	draftPolicy.DraftMode = true
 	return DiscoverModels(ctx, DiscoverRequest{
 		PresetSlug:   in.PresetSlug,
 		Protocol:     in.Protocol,
@@ -77,7 +79,7 @@ func DiscoverDraft(ctx context.Context, in DiscoverDraftInput, policyCfg Network
 		AuthMode:     in.AuthMode,
 		IsLocal:      in.IsLocal,
 		ExtraHeaders: in.ExtraHeaders,
-	}, policyCfg, nil)
+	}, draftPolicy, nil)
 }
 
 // DiscoverModels queries an upstream provider's models endpoint through netsec.NewSafeHTTPClient

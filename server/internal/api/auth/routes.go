@@ -43,6 +43,7 @@ type EnrollPairNodeResult struct {
 type Handler struct {
 	SetupToken        string
 	PublicURL         string
+	TrustedProxies    []string
 	Auth              *coreauth.Service
 	AuthEvents        *coreauth.EventHub
 	OIDC              *coreauth.OIDCService
@@ -53,6 +54,7 @@ type Handler struct {
 	Audit             *coreops.AuditService
 	OnRevokeUser      func(ctx context.Context, orgID, userID, reason string, closeCode int)
 	OnRevokeUserNodes func(ctx context.Context, orgID, userID, reason string, closeCode int)
+	OnRoleUpdated     func(ctx context.Context, orgID, userID, newRole string)
 	EnrollPairNode    func(ctx context.Context, in EnrollPairNodeInput) (*EnrollPairNodeResult, error)
 }
 
@@ -416,6 +418,11 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		if h.Auth == nil {
 			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "auth service requires PostgreSQL backend")
 		}
+		meta := httpx.MetaFromContext(ctx)
+		if allowed, retryAfter := h.Auth.RateLimiter().AllowIP(meta.ClientIP); !allowed {
+			return nil, httpx.NewCodedError(http.StatusTooManyRequests, "RATE_LIMITED",
+				fmt.Sprintf("too many setup attempts; retry after %ds", max(1, int(retryAfter.Seconds()))))
+		}
 		if expectedToken := strings.TrimSpace(h.SetupToken); expectedToken != "" {
 			provided := strings.TrimSpace(in.SetupTokenHeader)
 			if provided == "" {
@@ -425,7 +432,6 @@ func (h *Handler) RegisterHuma(api huma.API) {
 				return nil, httpx.NewCodedError(http.StatusForbidden, "FORBIDDEN", "valid setup token required")
 			}
 		}
-		meta := httpx.MetaFromContext(ctx)
 		res, err := h.Auth.Bootstrap(ctx, coreauth.BootstrapInput{
 			OrgName:         in.Body.OrgName,
 			Mode:            in.Body.Mode,
@@ -444,7 +450,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		}
 
 		if h.KBVFS != nil && res.PersonalSpaceSlug != "" {
-			_, _ = h.KBVFS.EnsureSpaceRoot(res.PersonalSpaceSlug, res.User.DisplayName+" Space", "Personal workspace")
+			_, _ = h.KBVFS.EnsureSpaceRootForMount("spaces/"+res.Org.ID+"/"+res.PersonalSpaceID, res.Org.ID, res.PersonalSpaceID, res.PersonalSpaceSlug, res.User.DisplayName+" Space", "Personal workspace")
 		}
 
 		// Reconcile the empty seeded "personal" placeholder space after bootstrap creates the
@@ -1008,7 +1014,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		if h.Auth == nil {
 			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "auth service unavailable")
 		}
-		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
+		sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), in.Slug)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -1043,7 +1049,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		if !ok {
 			return nil, httpx.NewCodedError(http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "authentication required")
 		}
-		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
+		sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), in.Slug)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -1073,7 +1079,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		if !ok {
 			return nil, httpx.NewCodedError(http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "authentication required")
 		}
-		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
+		sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), in.Slug)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -1284,31 +1290,10 @@ func (h *Handler) registerOIDCRoutes(api huma.API) {
 	})
 }
 
-func oidcCallbackURL(r *http.Request, publicURL, slug string) string {
+func oidcCallbackURL(r *http.Request, publicURL string, trustedProxies []string, slug string) string {
 	escapedSlug := url.PathEscape(strings.TrimSpace(slug))
-	if r != nil {
-		host := strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
-		if host == "" {
-			host = strings.TrimSpace(r.Host)
-		}
-		if host != "" {
-			scheme := "http"
-			if proto := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")); proto != "" {
-				if idx := strings.IndexByte(proto, ','); idx >= 0 {
-					proto = strings.TrimSpace(proto[:idx])
-				}
-				scheme = strings.ToLower(proto)
-			} else if r.TLS != nil {
-				scheme = "https"
-			}
-			return fmt.Sprintf("%s://%s/api/v1/auth/oidc/%s/callback", scheme, host, escapedSlug)
-		}
-	}
-	base := strings.TrimRight(strings.TrimSpace(publicURL), "/")
-	if base == "" {
-		base = "http://localhost:8080"
-	}
-	return fmt.Sprintf("%s/api/v1/auth/oidc/%s/callback", base, escapedSlug)
+	origin := strings.TrimRight(httpx.ResolveCanonicalOrigin(r, publicURL, trustedProxies...), "/")
+	return fmt.Sprintf("%s/api/v1/auth/oidc/%s/callback", origin, escapedSlug)
 }
 
 func (h *Handler) handleOIDCLogin(w http.ResponseWriter, r *http.Request) {
@@ -1317,7 +1302,7 @@ func (h *Handler) handleOIDCLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	slug := strings.TrimSpace(chi.URLParam(r, "slug"))
-	redirectURI := oidcCallbackURL(r, h.PublicURL, slug)
+	redirectURI := oidcCallbackURL(r, h.PublicURL, h.TrustedProxies, slug)
 	clientMode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("client")))
 	codeChallenge := strings.TrimSpace(r.URL.Query().Get("code_challenge"))
 	loopbackPort, err := parseOIDCLoopbackPort(r.URL.Query().Get("loopback_port"))
@@ -1358,7 +1343,7 @@ func (h *Handler) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	slug := strings.TrimSpace(chi.URLParam(r, "slug"))
 	code := strings.TrimSpace(r.URL.Query().Get("code"))
 	state := strings.TrimSpace(r.URL.Query().Get("state"))
-	redirectURI := oidcCallbackURL(r, h.PublicURL, slug)
+	redirectURI := oidcCallbackURL(r, h.PublicURL, h.TrustedProxies, slug)
 
 	meta := httpx.MetaFromContext(r.Context())
 	res, err := h.OIDC.HandleCallbackWithMeta(r.Context(), slug, code, state, redirectURI, meta.ClientIP, meta.UserAgent)
@@ -1388,7 +1373,7 @@ func (h *Handler) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	coreauth.SetSessionCookie(w, r, res.SessionToken, res.ExpiresAt)
+	coreauth.SetSessionCookie(w, r, res.SessionToken, res.ExpiresAt, h.TrustedProxies...)
 
 	accept := strings.ToLower(r.Header.Get("Accept"))
 	if strings.Contains(accept, "application/json") && !strings.Contains(accept, "text/html") {

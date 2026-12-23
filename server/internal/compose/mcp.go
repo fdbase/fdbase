@@ -32,7 +32,7 @@ const (
 	MCPProtocolVersion = "2025-03-26"
 	MCPSessionHeader   = "Mcp-Session-Id"
 	maxMCPRequestBytes = 4 << 20 // 4 MiB
-	defaultOrgID       = "00000000-0000-0000-0000-000000000001"
+	defaultOrgID       = "00000000-0000-0000-0000-000000000010"
 )
 
 // MCPToolDef describes an MCP tool for `/api/v1/mcp/catalog` metadata.
@@ -514,7 +514,7 @@ func (s *MCPService) readResource(ctx context.Context, uri string) (*mcp.ReadRes
 	if s.Store == nil {
 		return nil, errors.New("space store unavailable")
 	}
-	sp, err := s.Store.GetSpaceBySlug(ctx, parsed.Space)
+	sp, err := s.Store.GetSpaceBySlug(ctx, currentOrgIDCompose(ctx), parsed.Space)
 	if err != nil {
 		return nil, err
 	}

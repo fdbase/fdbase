@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -71,6 +72,7 @@ func ProbePiRuntime(ctx context.Context, piBin string) HarnessProbeStatus {
 type HACallbacks struct {
 	OnAuthRevoked func(sig ha.ControlSignal)
 	OnNodeRevoked func(sig ha.ControlSignal)
+	OnRunRevoked  func(sig ha.ControlSignal)
 	OnRunCancel   func(sig ha.ControlSignal)
 	OnKillSwitch  func(sig ha.ControlSignal)
 }
@@ -249,7 +251,7 @@ func NewRouter(cfg ShellConfig, registrars ...httpx.RouteRegistrar) (chi.Router,
 		apiRouter.Use(middleware.Compress(5, compressibleMIME...))
 		apiRouter.Use(httpx.CaptureServerErrorBody())
 		if cfg.Auth != nil {
-			apiRouter.Use(apiAuthGate(cfg.Auth, cfg.Config.PublicURL))
+			apiRouter.Use(apiAuthGate(cfg.Auth, cfg.Config.PublicURL, cfg.Config.SetupToken, cfg.Config.TrustedProxies))
 		}
 
 		humaCfg := huma.DefaultConfig("FDBase Control Plane API", config.Version)
@@ -268,7 +270,7 @@ func NewRouter(cfg ShellConfig, registrars ...httpx.RouteRegistrar) (chi.Router,
 	// Timeout-free, uncompressed streaming & raw routes (SSE, WS, uploads, downloads, MCP, OIDC, sandbox apps).
 	mountStreaming := func(method, pattern string, handler http.HandlerFunc) {
 		if cfg.Auth != nil {
-			r.With(auth.RequireAuth(cfg.Auth, cfg.Config.PublicURL)).MethodFunc(method, pattern, handler)
+			r.With(auth.RequireAuth(cfg.Auth, cfg.Config.PublicURL, cfg.Config.TrustedProxies...)).MethodFunc(method, pattern, handler)
 		} else {
 			r.MethodFunc(method, pattern, handler)
 		}
@@ -281,7 +283,11 @@ func NewRouter(cfg ShellConfig, registrars ...httpx.RouteRegistrar) (chi.Router,
 
 	// Dynamic Cordis plugin HTTP routes mounted via Scope.MountRoute (unmounting immediately returns 404).
 	if cfg.Container != nil {
-		r.Handle("/api/v1/ext/routes/*", cfg.Container.Router())
+		var extHandler http.Handler = cfg.Container.Router()
+		if cfg.Auth != nil {
+			extHandler = auth.RequireAuth(cfg.Auth, cfg.Config.PublicURL, cfg.Config.TrustedProxies...)(extHandler)
+		}
+		r.Handle("/api/v1/ext/routes/*", extHandler)
 	}
 
 	mountProviderIcons(r, cfg.Config.WebDistDir)
@@ -302,11 +308,31 @@ func chiRoutePattern(r *http.Request) string {
 	return ""
 }
 
-func apiAuthGate(authSvc *auth.Service, publicURL string) func(http.Handler) http.Handler {
-	requireAuth := auth.RequireAuth(authSvc, publicURL)
+func apiAuthGate(authSvc *auth.Service, publicURL, setupToken string, trustedProxies []string) func(http.Handler) http.Handler {
+	requireAuth := auth.RequireAuth(authSvc, publicURL, trustedProxies...)
+	expectedSetupToken := strings.TrimSpace(setupToken)
 	return func(next http.Handler) http.Handler {
 		protected := requireAuth(next)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// Cookie-authenticated logout must still enforce same-origin CSRF while allowing
+			// idempotent logout when no session cookie is present.
+			if r.URL.Path == "/api/v1/auth/logout" && r.Method == http.MethodPost {
+				if _, hasBearer := auth.ExtractBearerToken(r); !hasBearer {
+					if c, err := r.Cookie(auth.SessionCookieName); err == nil && strings.TrimSpace(c.Value) != "" {
+						if csrfErr := auth.VerifySameOriginCSRF(r, publicURL, trustedProxies...); csrfErr != nil {
+							w.Header().Set("Content-Type", "application/json")
+							w.WriteHeader(http.StatusForbidden)
+							_ = json.NewEncoder(w).Encode(map[string]any{
+								"error":   "csrf_forbidden",
+								"message": "cross-origin state-changing request rejected",
+							})
+							return
+						}
+					}
+				}
+				next.ServeHTTP(w, r)
+				return
+			}
 			if isPublicAPIRequest(r) {
 				next.ServeHTTP(w, r)
 				return
@@ -317,6 +343,18 @@ func apiAuthGate(authSvc *auth.Service, publicURL string) func(http.Handler) htt
 			}
 			if isUninitializedAllowedRequest(r) {
 				if st, err := authSvc.SetupStatus(r.Context()); err == nil && !st.Initialized {
+					meta := httpx.MetaFromContext(r.Context())
+					if allowed, _ := authSvc.RateLimiter().AllowIP(meta.ClientIP); !allowed {
+						httpx.WriteJSONStatusError(w, http.StatusTooManyRequests, "too many pre-setup requests; please retry later")
+						return
+					}
+					if expectedSetupToken != "" {
+						provided := strings.TrimSpace(r.Header.Get("X-FDBase-Setup-Token"))
+						if subtle.ConstantTimeCompare([]byte(provided), []byte(expectedSetupToken)) != 1 {
+							httpx.WriteJSONStatusError(w, http.StatusForbidden, "valid setup token required")
+							return
+						}
+					}
 					next.ServeHTTP(w, r)
 					return
 				}
@@ -368,7 +406,7 @@ func isPublicAPIRequest(r *http.Request) bool {
 		return method == http.MethodGet
 	case "/api/v1/setup/bootstrap":
 		return method == http.MethodPost
-	case "/api/v1/auth/login", "/api/v1/auth/logout",
+	case "/api/v1/auth/login",
 		"/api/v1/auth/desktop/exchange",
 		"/api/v1/auth/web-ticket/exchange",
 		"/api/v1/auth/pair-codes/preview",
@@ -718,10 +756,15 @@ func bindHAControlHandlers(cfg ShellConfig) {
 	nodeID := cfg.HA.NodeID()
 
 	cfg.HA.Subscribe(ha.EventAuthRevoked, func(_ context.Context, sig ha.ControlSignal) {
-		if sig.UserID == "" || cfg.HACallbacks.OnAuthRevoked == nil {
+		if sig.UserID == "" {
 			return
 		}
-		cfg.HACallbacks.OnAuthRevoked(sig)
+		if cfg.Auth != nil {
+			cfg.Auth.InvalidateUser(sig.UserID)
+		}
+		if cfg.HACallbacks.OnAuthRevoked != nil {
+			cfg.HACallbacks.OnAuthRevoked(sig)
+		}
 	})
 
 	cfg.HA.Subscribe(ha.EventNodeRevoked, func(_ context.Context, sig ha.ControlSignal) {
@@ -729,6 +772,13 @@ func bindHAControlHandlers(cfg ShellConfig) {
 			return
 		}
 		cfg.HACallbacks.OnNodeRevoked(sig)
+	})
+
+	cfg.HA.Subscribe(ha.EventRunRevoked, func(_ context.Context, sig ha.ControlSignal) {
+		if sig.RunID == "" || cfg.HACallbacks.OnRunRevoked == nil {
+			return
+		}
+		cfg.HACallbacks.OnRunRevoked(sig)
 	})
 
 	cfg.HA.Subscribe(ha.EventRunCancel, func(_ context.Context, sig ha.ControlSignal) {

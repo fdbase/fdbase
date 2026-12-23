@@ -20,9 +20,13 @@ var (
 )
 
 const (
-	defaultOutboundQueueSize = 256
-	defaultWriteTimeout      = 5 * time.Second
-	defaultRPCTimeout        = 15 * time.Second
+	defaultOutboundQueueSize     = 256
+	defaultWriteTimeout          = 5 * time.Second
+	defaultRPCTimeout            = 15 * time.Second
+	defaultReadTimeout           = 10 * time.Second
+	defaultMaxConcurrentRequests = 64
+	defaultWSPingInterval        = 25 * time.Second
+	defaultWSStaleTimeout        = 90 * time.Second
 )
 
 // Transport abstracts the physical framed bidirectional link (unix_socket or reverse_ws).
@@ -33,6 +37,11 @@ type Transport interface {
 	Close() error
 }
 
+// Pinger is optionally implemented by transports supporting transport-level ping/pong (e.g. Reverse WS).
+type Pinger interface {
+	Ping(ctx context.Context) error
+}
+
 // HandlerFunc processes an incoming RPC request or notification on a Peer.
 // Returning an *RPCError preserves its JSON-RPC error code; any other non-nil error
 // is encoded as CodeInternalError.
@@ -40,12 +49,21 @@ type HandlerFunc func(ctx context.Context, method string, params json.RawMessage
 
 // PeerOptions configures a wire v2 Peer.
 type PeerOptions struct {
-	PluginSlug        string
-	OutboundQueueSize int
-	WriteTimeout      time.Duration
-	DefaultRPCTimeout time.Duration
-	Handler           HandlerFunc
-	OnClose           func(*Peer)
+	PluginSlug            string
+	PinnedSlug            string
+	OutboundQueueSize     int
+	WriteTimeout          time.Duration
+	ReadTimeout           time.Duration
+	DefaultRPCTimeout     time.Duration
+	PingInterval          time.Duration
+	StaleTimeout          time.Duration
+	MaxConcurrentRequests int
+	Handler               HandlerFunc
+	OnClose               func(*Peer)
+}
+
+type inFlightEntry struct {
+	cancel context.CancelFunc
 }
 
 type rpcOutcome struct {
@@ -61,20 +79,27 @@ type Peer struct {
 	transport      Transport
 	writeTimeout   time.Duration
 	defaultTimeout time.Duration
+	pingInterval   time.Duration
+	staleTimeout   time.Duration
 	handler        HandlerFunc
 	onClose        func(*Peer)
 
 	slugMu     sync.RWMutex
 	pluginSlug string
+	pinnedSlug string
 
 	nextID atomic.Uint64
+
+	lastAppNS  atomic.Int64
+	lastPongNS atomic.Int64
 
 	pendingMu sync.Mutex
 	pending   map[uint64]chan rpcOutcome
 
 	inFlightMu sync.Mutex
-	inFlight   map[uint64]context.CancelFunc
+	inFlight   map[uint64]*inFlightEntry
 
+	reqSem    chan struct{}
 	sendCh    chan []byte
 	closed    chan struct{}
 	closeOnce sync.Once
@@ -103,28 +128,125 @@ func newPeer(transport Transport, opts PeerOptions) *Peer {
 	if rpcTimeout <= 0 {
 		rpcTimeout = defaultRPCTimeout
 	}
+	maxConc := opts.MaxConcurrentRequests
+	if maxConc <= 0 {
+		maxConc = defaultMaxConcurrentRequests
+	}
+
+	pinned := opts.PinnedSlug
+	if pinned == "" && opts.PluginSlug != "" {
+		pinned = opts.PluginSlug
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Peer{
+	nowNS := time.Now().UTC().UnixNano()
+	p := &Peer{
 		transport:      transport,
 		writeTimeout:   wTimeout,
 		defaultTimeout: rpcTimeout,
+		pingInterval:   opts.PingInterval,
+		staleTimeout:   opts.StaleTimeout,
 		handler:        opts.Handler,
 		onClose:        opts.OnClose,
 		pluginSlug:     opts.PluginSlug,
+		pinnedSlug:     pinned,
 		pending:        make(map[uint64]chan rpcOutcome),
-		inFlight:       make(map[uint64]context.CancelFunc),
+		inFlight:       make(map[uint64]*inFlightEntry),
+		reqSem:         make(chan struct{}, maxConc),
 		sendCh:         make(chan []byte, qSize),
 		closed:         make(chan struct{}),
 		ctx:            ctx,
 		cancel:         cancel,
 	}
+	p.lastAppNS.Store(nowNS)
+	p.lastPongNS.Store(nowNS)
+	return p
 }
 
 func (p *Peer) start() {
 	p.wg.Add(2)
 	go p.writerLoop()
 	go p.readerLoop()
+	if pinger, ok := p.transport.(Pinger); ok && p.pingInterval > 0 {
+		p.wg.Add(1)
+		go p.pingLoop(pinger)
+	}
+}
+
+func (p *Peer) touchApp() {
+	p.lastAppNS.Store(time.Now().UTC().UnixNano())
+}
+
+func (p *Peer) lastApp() time.Time {
+	return time.Unix(0, p.lastAppNS.Load()).UTC()
+}
+
+func (p *Peer) touchPong() {
+	p.lastPongNS.Store(time.Now().UTC().UnixNano())
+}
+
+// LastPong returns the timestamp of the last successful transport-level Pong.
+func (p *Peer) LastPong() time.Time {
+	return time.Unix(0, p.lastPongNS.Load()).UTC()
+}
+
+// LastAppActivity returns the timestamp of the last received application-level frame.
+func (p *Peer) LastAppActivity() time.Time {
+	return p.lastApp()
+}
+
+// PinnedSlug returns the immutable authenticated/registered plugin slug pinned to this Peer.
+func (p *Peer) PinnedSlug() string {
+	p.slugMu.RLock()
+	defer p.slugMu.RUnlock()
+	return p.pinnedSlug
+}
+
+// PinPluginSlug binds slug to this Peer if unpinned, or verifies it matches the existing pinned slug.
+func (p *Peer) PinPluginSlug(slug string) bool {
+	p.slugMu.Lock()
+	defer p.slugMu.Unlock()
+	if p.pinnedSlug != "" && p.pinnedSlug != slug {
+		return false
+	}
+	p.pinnedSlug = slug
+	p.pluginSlug = slug
+	return true
+}
+
+func (p *Peer) pingLoop(pinger Pinger) {
+	defer p.wg.Done()
+	ticker := time.NewTicker(p.pingInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-p.closed:
+			return
+		case <-p.ctx.Done():
+			return
+		case <-ticker.C:
+			if p.staleTimeout > 0 && time.Since(p.lastApp()) > p.staleTimeout {
+				p.closeAsync()
+				return
+			}
+			pingTimeout := p.writeTimeout
+			if p.staleTimeout > 0 && p.staleTimeout < pingTimeout {
+				pingTimeout = p.staleTimeout
+			}
+			if pingTimeout <= 0 {
+				pingTimeout = defaultWriteTimeout
+			}
+			pCtx, cancel := context.WithTimeout(p.ctx, pingTimeout)
+			err := pinger.Ping(pCtx)
+			cancel()
+			if err != nil {
+				p.closeAsync()
+				return
+			}
+			// Track transport Pong separately from application-level activity/heartbeat.
+			p.touchPong()
+		}
+	}
 }
 
 // TransportKind returns the underlying physical transport (unix_socket or reverse_ws).
@@ -254,6 +376,21 @@ func (p *Peer) enqueue(ctx context.Context, payload []byte) error {
 	}
 }
 
+// tryEnqueue attempts a non-blocking send onto sendCh (used inside readerLoop to avoid deadlock).
+func (p *Peer) tryEnqueue(payload []byte) bool {
+	select {
+	case <-p.closed:
+		return false
+	default:
+	}
+	select {
+	case p.sendCh <- payload:
+		return true
+	default:
+		return false
+	}
+}
+
 func (p *Peer) deletePending(id uint64) {
 	p.pendingMu.Lock()
 	delete(p.pending, id)
@@ -271,8 +408,10 @@ func (p *Peer) Close() error {
 
 		// Cancel all active incoming handlers.
 		p.inFlightMu.Lock()
-		for id, cancelFn := range p.inFlight {
-			cancelFn()
+		for id, entry := range p.inFlight {
+			if entry != nil && entry.cancel != nil {
+				entry.cancel()
+			}
 			delete(p.inFlight, id)
 		}
 		p.inFlightMu.Unlock()
@@ -331,14 +470,16 @@ func (p *Peer) readerLoop() {
 			p.closeAsync()
 			return
 		}
+		p.touchApp()
+
 		var frame Frame
 		if err := json.Unmarshal(raw, &frame); err != nil {
-			// Best-effort JSON-RPC parse error reply if peer is still open.
+			// Best-effort non-blocking JSON-RPC parse error reply (never deadlock readerLoop).
 			errFrame, _ := json.Marshal(Frame{
 				JSONRPC: JSONRPCVersion,
 				Error:   &RPCError{Code: CodeParseError, Message: "invalid json frame"},
 			})
-			_ = p.enqueue(p.ctx, errFrame)
+			_ = p.tryEnqueue(errFrame)
 			continue
 		}
 
@@ -353,18 +494,33 @@ func (p *Peer) readerLoop() {
 			var cp CancelParams
 			if err := json.Unmarshal(frame.Params, &cp); err == nil && cp.ID != 0 {
 				p.inFlightMu.Lock()
-				cancelFn := p.inFlight[cp.ID]
+				entry := p.inFlight[cp.ID]
 				p.inFlightMu.Unlock()
-				if cancelFn != nil {
-					cancelFn()
+				if entry != nil && entry.cancel != nil {
+					entry.cancel()
 				}
 			}
 			continue
 		}
 
-		// Incoming RPC request or notification.
-		p.wg.Add(1)
-		go p.handleRequest(frame)
+		// Incoming RPC request or notification bounded by reqSem (non-blocking so rpc.cancel & responses keep flowing).
+		select {
+		case p.reqSem <- struct{}{}:
+			p.wg.Add(1)
+			go func(f Frame) {
+				defer func() { <-p.reqSem }()
+				p.handleRequest(f)
+			}(frame)
+		default:
+			if frame.ID != 0 {
+				errFrame, _ := json.Marshal(Frame{
+					JSONRPC: JSONRPCVersion,
+					ID:      frame.ID,
+					Error:   &RPCError{Code: CodeInternalError, Message: "too many concurrent requests"},
+				})
+				_ = p.tryEnqueue(errFrame)
+			}
+		}
 	}
 }
 
@@ -394,12 +550,28 @@ func (p *Peer) handleRequest(frame Frame) {
 
 	reqCtx, reqCancel := context.WithCancel(p.ctx)
 	if frame.ID != 0 {
+		entry := &inFlightEntry{cancel: reqCancel}
 		p.inFlightMu.Lock()
-		p.inFlight[frame.ID] = reqCancel
+		if _, dup := p.inFlight[frame.ID]; dup {
+			p.inFlightMu.Unlock()
+			reqCancel()
+			resp := Frame{
+				JSONRPC: JSONRPCVersion,
+				ID:      frame.ID,
+				Error:   &RPCError{Code: CodeInvalidRequest, Message: fmt.Sprintf("duplicate in-flight request id %d", frame.ID)},
+			}
+			if raw, err := json.Marshal(resp); err == nil {
+				_ = p.enqueue(p.ctx, raw)
+			}
+			return
+		}
+		p.inFlight[frame.ID] = entry
 		p.inFlightMu.Unlock()
 		defer func() {
 			p.inFlightMu.Lock()
-			delete(p.inFlight, frame.ID)
+			if cur, ok := p.inFlight[frame.ID]; ok && cur == entry {
+				delete(p.inFlight, frame.ID)
+			}
 			p.inFlightMu.Unlock()
 			reqCancel()
 		}()
@@ -419,19 +591,28 @@ func (p *Peer) handleRequest(frame Frame) {
 	case p.handler == nil:
 		rpcErr = &RPCError{Code: CodeMethodNotFound, Message: fmt.Sprintf("no handler registered for %q", frame.Method)}
 	default:
-		var err error
-		res, attach, err = p.handler(reqCtx, frame.Method, frame.Params, frame.Attachments)
-		if err != nil {
-			var typed *RPCError
-			switch {
-			case errors.As(err, &typed):
-				rpcErr = typed
-			case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-				rpcErr = &RPCError{Code: CodeCanceled, Message: err.Error()}
-			default:
-				rpcErr = &RPCError{Code: CodeInternalError, Message: err.Error()}
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					res = nil
+					attach = nil
+					rpcErr = &RPCError{Code: CodeInternalError, Message: fmt.Sprintf("handler panic: %v", r)}
+				}
+			}()
+			var err error
+			res, attach, err = p.handler(reqCtx, frame.Method, frame.Params, frame.Attachments)
+			if err != nil {
+				var typed *RPCError
+				switch {
+				case errors.As(err, &typed):
+					rpcErr = typed
+				case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+					rpcErr = &RPCError{Code: CodeCanceled, Message: err.Error()}
+				default:
+					rpcErr = &RPCError{Code: CodeInternalError, Message: err.Error()}
+				}
 			}
-		}
+		}()
 	}
 
 	// Notifications (ID == 0) expect no reply.

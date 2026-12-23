@@ -1078,7 +1078,7 @@ func (s *Store) ListAliases(ctx context.Context, orgID string) ([]ModelAlias, er
 		       ma.cached_input_price_per_1m_cents::double precision,
 		       ma.created_at, ma.updated_at
 		FROM model_aliases ma
-		JOIN model_providers mp ON mp.id = ma.provider_id
+		JOIN model_providers mp ON mp.id = ma.provider_id AND mp.org_id = ma.org_id
 		WHERE ma.org_id = $1
 		ORDER BY ma.alias ASC
 	`, orgID)
@@ -1126,6 +1126,20 @@ func (s *Store) UpsertAlias(ctx context.Context, in UpsertAliasInput) (ModelAlia
 		fbProviderID = strings.TrimSpace(*in.FallbackProviderID)
 	}
 
+	// Enforce tenant ownership on primary, legacy fallback, and every fallback_chain provider_id.
+	if ok, err := s.providerBelongsToOrg(ctx, in.OrgID, in.ProviderID); err != nil {
+		return ModelAlias{}, mapPGError(err)
+	} else if !ok {
+		return ModelAlias{}, NewGatewayError(ErrCodeProviderNotFound, "provider not found in organization")
+	}
+	if fbStr, ok := fbProviderID.(string); ok && fbStr != "" {
+		if belongs, err := s.providerBelongsToOrg(ctx, in.OrgID, fbStr); err != nil {
+			return ModelAlias{}, mapPGError(err)
+		} else if !belongs {
+			return ModelAlias{}, NewGatewayError(ErrCodeInvalidFallbackChain, "fallback_provider_id not found in organization")
+		}
+	}
+
 	chain := in.FallbackChain
 	if chain == nil {
 		chain = []FallbackTarget{}
@@ -1140,6 +1154,11 @@ func (s *Store) UpsertAlias(ctx context.Context, in UpsertAliasInput) (ModelAlia
 		if strings.TrimSpace(hop.ProviderID) != "" {
 			if _, err := uuid.Parse(strings.TrimSpace(hop.ProviderID)); err != nil {
 				return ModelAlias{}, NewGatewayError(ErrCodeInvalidFallbackChain, fmt.Sprintf("fallback_chain[%d].provider_id must be a valid UUID", i))
+			}
+			if belongs, err := s.providerBelongsToOrg(ctx, in.OrgID, strings.TrimSpace(hop.ProviderID)); err != nil {
+				return ModelAlias{}, mapPGError(err)
+			} else if !belongs {
+				return ModelAlias{}, NewGatewayError(ErrCodeInvalidFallbackChain, fmt.Sprintf("fallback_chain[%d].provider_id not found in organization", i))
 			}
 		}
 	}
@@ -1231,7 +1250,7 @@ func (s *Store) UpsertAlias(ctx context.Context, in UpsertAliasInput) (ModelAlia
 		       u.cached_input_price_per_1m_cents::double precision,
 		       u.created_at, u.updated_at
 		FROM upserted u
-		JOIN model_providers mp ON mp.id = u.provider_id
+		JOIN model_providers mp ON mp.id = u.provider_id AND mp.org_id = u.org_id
 	`, in.OrgID, alias, in.ProviderID, upstreamModel,
 		fbProviderID, in.FallbackModel,
 		chainJSON, strategy,
@@ -1246,6 +1265,17 @@ func (s *Store) UpsertAlias(ctx context.Context, in UpsertAliasInput) (ModelAlia
 		return ModelAlias{}, mapPGError(err)
 	}
 	return a, nil
+}
+
+func (s *Store) providerBelongsToOrg(ctx context.Context, orgID, providerID string) (bool, error) {
+	var exists bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS(SELECT 1 FROM model_providers WHERE id = $1 AND org_id = $2)
+	`, strings.TrimSpace(providerID), strings.TrimSpace(orgID)).Scan(&exists)
+	if err != nil {
+		return false, err
+	}
+	return exists, nil
 }
 
 // DeleteAlias removes a logical alias by name within an organization.
@@ -1359,7 +1389,7 @@ func (s *Store) resolveCandidatesByAlias(ctx context.Context, orgID, alias strin
 		       ma.cached_input_price_per_1m_cents::double precision,
 		       mp.enabled
 		FROM model_aliases ma
-		JOIN model_providers mp ON mp.id = ma.provider_id
+		JOIN model_providers mp ON mp.id = ma.provider_id AND mp.org_id = ma.org_id
 		WHERE ma.org_id = $1 AND ma.alias = $2
 	`, orgID, alias).Scan(
 		&providerID, &upstreamModel, &fbProviderID, &fbModel,
@@ -1507,7 +1537,7 @@ func (s *Store) resolveByUpstreamModel(ctx context.Context, orgID, upstreamModel
 	err := s.pool.QueryRow(ctx, `
 		SELECT ma.alias
 		FROM model_aliases ma
-		JOIN model_providers mp ON mp.id = ma.provider_id
+		JOIN model_providers mp ON mp.id = ma.provider_id AND mp.org_id = ma.org_id
 		WHERE ma.org_id = $1 AND ma.upstream_model = $2 AND mp.enabled = true
 		ORDER BY ma.created_at ASC
 		LIMIT 1
@@ -1571,22 +1601,28 @@ func (s *Store) lookupModelPricing(ctx context.Context, orgID, providerID, model
 	return inP, outP, cachedP
 }
 
-// SpaceModelPolicy returns the persisted model_policy ("any" or "local_only") for a space.
-// If spaceID is empty or not found, returns ModelPolicyAny.
-func (s *Store) SpaceModelPolicy(ctx context.Context, spaceID string) (string, error) {
-	if _, err := uuid.Parse(strings.TrimSpace(spaceID)); err != nil {
-		return ModelPolicyAny, nil
+// SpaceModelPolicy returns the persisted model_policy ("any" or "local_only") for a space
+// strictly scoped to orgID. Fails closed on invalid UUIDs, missing/cross-org space, or DB errors.
+func (s *Store) SpaceModelPolicy(ctx context.Context, orgID, spaceID string) (string, error) {
+	orgID = strings.TrimSpace(orgID)
+	spaceID = strings.TrimSpace(spaceID)
+	if _, err := uuid.Parse(orgID); err != nil {
+		return "", fmt.Errorf("%w: invalid org_id", ErrInvalid)
+	}
+	if _, err := uuid.Parse(spaceID); err != nil {
+		return "", fmt.Errorf("%w: invalid space_id", ErrInvalid)
 	}
 	var policy string
-	err := s.pool.QueryRow(ctx, `SELECT model_policy FROM spaces WHERE id = $1`, spaceID).Scan(&policy)
+	err := s.pool.QueryRow(ctx, `SELECT model_policy FROM spaces WHERE id = $1 AND org_id = $2`, spaceID, orgID).Scan(&policy)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return ModelPolicyAny, nil
+			return "", ErrNotFound
 		}
-		return ModelPolicyAny, err
+		return "", err
 	}
-	if policy == "" {
-		return ModelPolicyAny, nil
+	policy = strings.TrimSpace(policy)
+	if policy != ModelPolicyAny && policy != ModelPolicyLocalOnly {
+		return "", fmt.Errorf("%w: invalid space model_policy %q", ErrInvalid, policy)
 	}
 	return policy, nil
 }
@@ -1640,41 +1676,82 @@ func parseSpacePIIPolicyJSON(raw []byte) string {
 	return PIIPolicyOff
 }
 
-// CheckBudgetLimit enforces persisted space/user monthly_budget_cents and alias daily_budget_micros.
+// CheckBudgetLimit enforces persisted space/user monthly_budget_cents (in exact integer micro-units:
+// SUM(cost_micros) >= budget_cents * 10000) and alias daily_budget_micros.
+// Always scopes queries by org_id and fails closed on any database error or missing target entity.
 // Returns *GatewayError with ErrCodeQuotaExceeded (HTTP 402) when a configured budget ceiling is reached.
 func (s *Store) CheckBudgetLimit(ctx context.Context, orgID, spaceID, userID, model string, dailyBudgetMicros int64) error {
-	if _, err := uuid.Parse(strings.TrimSpace(orgID)); err != nil {
-		return nil
+	orgID = strings.TrimSpace(orgID)
+	if _, err := uuid.Parse(orgID); err != nil {
+		return fmt.Errorf("%w: invalid org_id", ErrInvalid)
 	}
-	// 1. Space monthly budget
-	if _, err := uuid.Parse(strings.TrimSpace(spaceID)); err == nil {
+	// 1. Space monthly budget (exact integer micro-units: 1 cent = 10,000 micros)
+	if spID := strings.TrimSpace(spaceID); spID != "" {
+		if _, err := uuid.Parse(spID); err != nil {
+			return fmt.Errorf("%w: invalid space_id", ErrInvalid)
+		}
 		var budgetCents *int64
-		if err := s.pool.QueryRow(ctx, `SELECT monthly_budget_cents FROM spaces WHERE id = $1`, spaceID).Scan(&budgetCents); err == nil && budgetCents != nil && *budgetCents > 0 {
-			var spentCents int64
+		if err := s.pool.QueryRow(ctx, `SELECT monthly_budget_cents FROM spaces WHERE id = $1 AND org_id = $2`, spID, orgID).Scan(&budgetCents); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("%w: space not found in organization", ErrNotFound)
+			}
+			return fmt.Errorf("gateway: query space monthly budget: %w", err)
+		}
+		if budgetCents != nil && *budgetCents > 0 {
+			budgetMicros := *budgetCents * 10_000
+			var spentMicros int64
 			if err := s.pool.QueryRow(ctx, `
-				SELECT COALESCE(SUM(estimated_cost_cents), 0)::bigint
+				SELECT COALESCE(SUM(cost_micros), 0)::bigint
 				FROM llm_usage_logs
 				WHERE org_id = $1 AND space_id = $2
 				  AND created_at >= date_trunc('month', now())
-			`, orgID, spaceID).Scan(&spentCents); err == nil && spentCents >= *budgetCents {
+			`, orgID, spID).Scan(&spentMicros); err != nil {
+				return fmt.Errorf("gateway: query space monthly spend: %w", err)
+			}
+			if spentMicros >= budgetMicros {
 				return NewGatewayError(ErrCodeQuotaExceeded, "space monthly LLM budget exceeded").
-					WithParams(map[string]any{"scope": "space", "spent_cents": spentCents, "budget_cents": *budgetCents})
+					WithParams(map[string]any{
+						"scope":         "space",
+						"spent_micros":  spentMicros,
+						"budget_micros": budgetMicros,
+						"spent_cents":   spentMicros / 10_000,
+						"budget_cents":  *budgetCents,
+					})
 			}
 		}
 	}
-	// 2. User monthly budget
-	if _, err := uuid.Parse(strings.TrimSpace(userID)); err == nil {
+	// 2. User monthly budget (exact integer micro-units: 1 cent = 10,000 micros)
+	if uID := strings.TrimSpace(userID); uID != "" {
+		if _, err := uuid.Parse(uID); err != nil {
+			return fmt.Errorf("%w: invalid user_id", ErrInvalid)
+		}
 		var budgetCents *int64
-		if err := s.pool.QueryRow(ctx, `SELECT monthly_budget_cents FROM users WHERE id = $1`, userID).Scan(&budgetCents); err == nil && budgetCents != nil && *budgetCents > 0 {
-			var spentCents int64
+		if err := s.pool.QueryRow(ctx, `SELECT monthly_budget_cents FROM users WHERE id = $1 AND org_id = $2`, uID, orgID).Scan(&budgetCents); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("%w: user not found in organization", ErrNotFound)
+			}
+			return fmt.Errorf("gateway: query user monthly budget: %w", err)
+		}
+		if budgetCents != nil && *budgetCents > 0 {
+			budgetMicros := *budgetCents * 10_000
+			var spentMicros int64
 			if err := s.pool.QueryRow(ctx, `
-				SELECT COALESCE(SUM(estimated_cost_cents), 0)::bigint
+				SELECT COALESCE(SUM(cost_micros), 0)::bigint
 				FROM llm_usage_logs
 				WHERE org_id = $1 AND user_id = $2
 				  AND created_at >= date_trunc('month', now())
-			`, orgID, userID).Scan(&spentCents); err == nil && spentCents >= *budgetCents {
+			`, orgID, uID).Scan(&spentMicros); err != nil {
+				return fmt.Errorf("gateway: query user monthly spend: %w", err)
+			}
+			if spentMicros >= budgetMicros {
 				return NewGatewayError(ErrCodeQuotaExceeded, "user monthly LLM budget exceeded").
-					WithParams(map[string]any{"scope": "user", "spent_cents": spentCents, "budget_cents": *budgetCents})
+					WithParams(map[string]any{
+						"scope":         "user",
+						"spent_micros":  spentMicros,
+						"budget_micros": budgetMicros,
+						"spent_cents":   spentMicros / 10_000,
+						"budget_cents":  *budgetCents,
+					})
 			}
 		}
 	}
@@ -1686,7 +1763,10 @@ func (s *Store) CheckBudgetLimit(ctx context.Context, orgID, spaceID, userID, mo
 			FROM llm_usage_logs
 			WHERE org_id = $1 AND model = $2
 			  AND created_at >= date_trunc('day', now())
-		`, orgID, model).Scan(&spentMicros); err == nil && spentMicros >= dailyBudgetMicros {
+		`, orgID, model).Scan(&spentMicros); err != nil {
+			return fmt.Errorf("gateway: query alias daily spend: %w", err)
+		}
+		if spentMicros >= dailyBudgetMicros {
 			return NewGatewayError(ErrCodeQuotaExceeded, "model daily budget exceeded").
 				WithParams(map[string]any{"scope": "alias", "spent_micros": spentMicros, "budget_micros": dailyBudgetMicros})
 		}

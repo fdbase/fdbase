@@ -630,7 +630,7 @@ func (m *richMockBackend) ListLocalProviders(_ context.Context, _ string) ([]Pro
 	return append([]ProviderSecret(nil), m.locals...), nil
 }
 
-func (m *richMockBackend) SpaceModelPolicy(_ context.Context, spaceID string) (string, error) {
+func (m *richMockBackend) SpaceModelPolicy(_ context.Context, _, spaceID string) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if p, ok := m.spacePolicy[spaceID]; ok {

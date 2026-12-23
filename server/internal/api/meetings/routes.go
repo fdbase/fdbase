@@ -225,7 +225,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			out.Body.Items = []modmeetings.Meeting{}
 			return out, nil
 		}
-		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
+		sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), in.Slug)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -261,7 +261,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		if h.Meetings == nil {
 			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "meetings module unavailable")
 		}
-		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
+		sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), in.Slug)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -460,7 +460,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			out.Body.Items = []modmeetings.MeetingRule{}
 			return out, nil
 		}
-		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
+		sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), in.Slug)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -490,7 +490,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		if h.Meetings == nil {
 			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "meetings module unavailable")
 		}
-		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
+		sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), in.Slug)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -605,7 +605,7 @@ func (h *Handler) handleTranscribeMeeting(w http.ResponseWriter, r *http.Request
 		return
 	}
 	slug := strings.TrimSpace(chi.URLParam(r, "slug"))
-	sp, err := h.Store.GetSpaceBySlug(r.Context(), slug)
+	sp, err := h.Store.GetSpaceBySlug(r.Context(), httpx.CurrentOrgID(r.Context()), slug)
 	if err != nil {
 		httpx.WriteRawErr(w, err)
 		return

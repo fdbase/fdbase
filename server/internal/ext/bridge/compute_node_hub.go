@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
@@ -26,11 +27,13 @@ const (
 	MethodRunPermissionRequest     = "run.permission_request"
 	MethodLocalLLMProxy            = "local_llm.proxy"
 
-	DefaultComputeNodeStaleTimeout = 15 * time.Second
-	DefaultComputeNodePingInterval = 5 * time.Second
-	DefaultComputeNodeWriteTimeout = 5 * time.Second
-	defaultComputeNodeReadLimit    = 4 << 20 // 4 MiB max WS frame
-	defaultComputeNodeQueueSize    = 128
+	DefaultComputeNodeStaleTimeout            = 15 * time.Second
+	DefaultComputeNodePingInterval            = 5 * time.Second
+	DefaultComputeNodeWriteTimeout            = 5 * time.Second
+	DefaultComputeNodeMaxRunContentBytes      = 4 << 20 // 4 MiB max accumulated run content
+	DefaultComputeNodeMaxConcurrentPerms      = 16      // max concurrent permission_request handlers per conn
+	defaultComputeNodeReadLimit               = 4 << 20 // 4 MiB max WS frame
+	defaultComputeNodeQueueSize               = 128
 
 	// Terminal WebSocket close codes signaling Desktop to stop reconnecting and wipe credentials.
 	StatusCodeAuthRevoked  websocket.StatusCode = 4401
@@ -132,6 +135,22 @@ func WithComputeNodeHITLTimeout(d time.Duration) ComputeNodeHubOption {
 	}
 }
 
+func WithComputeNodeMaxRunContentBytes(n int) ComputeNodeHubOption {
+	return func(h *ComputeNodeWSHub) {
+		if n > 0 {
+			h.maxRunContentBytes = n
+		}
+	}
+}
+
+func WithComputeNodeMaxConcurrentPermissions(n int) ComputeNodeHubOption {
+	return func(h *ComputeNodeWSHub) {
+		if n > 0 {
+			h.maxConcurrentPerms = n
+		}
+	}
+}
+
 func WithOnNodeCapabilities(fn func(ctx context.Context, node drivers.OnlineComputeNode)) ComputeNodeHubOption {
 	return func(h *ComputeNodeWSHub) { h.onCapabilities = fn }
 }
@@ -155,9 +174,10 @@ func WithOnExternalRunEvent(fn func(ev ExternalRunEvent)) ComputeNodeHubOption {
 }
 
 type nodeRunSession struct {
-	runID   string
-	emit    func(drivers.RunEvent)
-	approve drivers.HITLApprovalFunc
+	runID           string
+	emit            func(drivers.RunEvent)
+	approve         drivers.HITLApprovalFunc
+	maxContentBytes int
 
 	mu      sync.Mutex
 	content strings.Builder
@@ -176,6 +196,8 @@ func (rs *nodeRunSession) finish(res drivers.RunResult, err error) {
 	rs.done = true
 	if res.ContentMD == "" {
 		res.ContentMD = rs.content.String()
+	} else if rs.maxContentBytes > 0 && len(res.ContentMD) > rs.maxContentBytes {
+		res.ContentMD = truncateUTF8Bytes(res.ContentMD, rs.maxContentBytes)
 	}
 	rs.result = res
 	rs.err = err
@@ -193,6 +215,12 @@ type computeNodeConn struct {
 
 	runsMu sync.Mutex
 	runs   map[string]*nodeRunSession
+
+	// Bounded per-connection concurrency controls to prevent goroutine-flood DoS.
+	capMu      sync.Mutex
+	capRunning bool
+	capPending *drivers.OnlineComputeNode
+	permSem    chan struct{}
 }
 
 func (nc *computeNodeConn) snapshot() drivers.OnlineComputeNode {
@@ -244,10 +272,12 @@ func (nc *computeNodeConn) callRPC(ctx context.Context, method string, params an
 // ComputeNodeWSHub manages persistent Reverse WebSocket tunnels from distributed
 // compute nodes (`/api/v1/compute-nodes/{slug}/ws`), implementing drivers.NodeDispatchBridge.
 type ComputeNodeWSHub struct {
-	staleTimeout time.Duration
-	pingInterval time.Duration
-	writeTimeout time.Duration
-	hitlTimeout  time.Duration
+	staleTimeout       time.Duration
+	pingInterval       time.Duration
+	writeTimeout       time.Duration
+	hitlTimeout        time.Duration
+	maxRunContentBytes int
+	maxConcurrentPerms int
 
 	onCapabilities     func(ctx context.Context, node drivers.OnlineComputeNode)
 	onOffline          func(slug, reason string)
@@ -262,11 +292,13 @@ var _ drivers.NodeDispatchBridge = (*ComputeNodeWSHub)(nil)
 
 func NewComputeNodeWSHub(opts ...ComputeNodeHubOption) *ComputeNodeWSHub {
 	h := &ComputeNodeWSHub{
-		staleTimeout: DefaultComputeNodeStaleTimeout,
-		pingInterval: DefaultComputeNodePingInterval,
-		writeTimeout: DefaultComputeNodeWriteTimeout,
-		hitlTimeout:  drivers.DefaultACPHITLTimeout,
-		conns:        make(map[string]*computeNodeConn),
+		staleTimeout:       DefaultComputeNodeStaleTimeout,
+		pingInterval:       DefaultComputeNodePingInterval,
+		writeTimeout:       DefaultComputeNodeWriteTimeout,
+		hitlTimeout:        drivers.DefaultACPHITLTimeout,
+		maxRunContentBytes: DefaultComputeNodeMaxRunContentBytes,
+		maxConcurrentPerms: DefaultComputeNodeMaxConcurrentPerms,
+		conns:              make(map[string]*computeNodeConn),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -301,7 +333,7 @@ func (h *ComputeNodeWSHub) AcceptNode(w http.ResponseWriter, r *http.Request, sl
 }
 
 func (h *ComputeNodeWSHub) AcceptNodeWithOwner(w http.ResponseWriter, r *http.Request, slug string, authVerifier ComputeNodeAuthWithOwnerVerifier) error {
-	slug = strings.TrimSpace(slug)
+	slug = strings.ToLower(strings.TrimSpace(slug))
 	if slug == "" {
 		http.Error(w, "compute node slug is required", http.StatusBadRequest)
 		return ErrEmptySlug
@@ -332,9 +364,13 @@ func (h *ComputeNodeWSHub) AcceptNodeWithOwner(w http.ResponseWriter, r *http.Re
 	conn.SetReadLimit(defaultComputeNodeReadLimit)
 
 	sess := newWSRPCSession(conn, defaultComputeNodeQueueSize, ErrComputeNodeNotConnected, ErrComputeNodeQueueFull)
+	permCap := h.maxConcurrentPerms
+	if permCap <= 0 {
+		permCap = DefaultComputeNodeMaxConcurrentPerms
+	}
 	nc := &computeNodeConn{
 		slug:        slug,
-		ownerUserID: strings.TrimSpace(ownerUserID),
+		ownerUserID: strings.ToLower(strings.TrimSpace(ownerUserID)),
 		sess:        sess,
 		info: drivers.OnlineComputeNode{
 			Slug:        slug,
@@ -342,7 +378,8 @@ func (h *ComputeNodeWSHub) AcceptNodeWithOwner(w http.ResponseWriter, r *http.Re
 			ConnectedAt: sess.connectedAt,
 			LastSeenAt:  sess.connectedAt,
 		},
-		runs: make(map[string]*nodeRunSession),
+		runs:    make(map[string]*nodeRunSession),
+		permSem: make(chan struct{}, permCap),
 	}
 
 	h.mu.Lock()
@@ -357,6 +394,21 @@ func (h *ComputeNodeWSHub) AcceptNodeWithOwner(w http.ResponseWriter, r *http.Re
 
 	if prev != nil {
 		prev.close(websocket.StatusGoingAway, "replaced by new compute node connection")
+	}
+
+	// Post-insert auth re-verification closes the Accept-vs-Delete/Revoke TOCTOU window:
+	// if the node was deleted or rotated between pre-upgrade check and map insertion,
+	// immediately evict and close with 4401.
+	if authVerifier != nil {
+		if _, err := authVerifier(r.Context(), slug, r); err != nil {
+			h.mu.Lock()
+			if cur, ok := h.conns[slug]; ok && cur == nc {
+				delete(h.conns, slug)
+			}
+			h.mu.Unlock()
+			nc.close(StatusCodeAuthRevoked, "node_revoked")
+			return fmt.Errorf("%w: %v", ErrComputeNodeAuthFailed, err)
+		}
 	}
 
 	reason, readErr := sess.serve(r.Context(), h.pingInterval, h.staleTimeout, h.writeTimeout,
@@ -426,10 +478,7 @@ func (h *ComputeNodeWSHub) handleInboundFrame(ctx context.Context, nc *computeNo
 			_ = nc.sess.enqueue(ctx, wsRPCFrame{JSONRPC: JSONRPCVersion, ID: frame.ID, Result: resRaw})
 		}
 		if h.onCapabilities != nil {
-			go func() {
-				defer func() { _ = recover() }()
-				h.onCapabilities(ctx, snap)
-			}()
+			h.enqueueCapabilitiesCallback(ctx, nc, snap)
 		}
 
 	case MethodRunEvent:
@@ -437,7 +486,19 @@ func (h *ComputeNodeWSHub) handleInboundFrame(ctx context.Context, nc *computeNo
 
 	case MethodRunPermissionRequest:
 		if hasID {
-			go h.handleRunPermissionRequest(ctx, nc, frame.ID, frame.Params)
+			select {
+			case nc.permSem <- struct{}{}:
+				go func() {
+					defer func() { <-nc.permSem }()
+					h.handleRunPermissionRequest(ctx, nc, frame.ID, frame.Params)
+				}()
+			default:
+				resRaw, _ := json.Marshal(map[string]any{
+					"approved": false,
+					"note":     "too many concurrent permission requests",
+				})
+				_ = nc.sess.enqueue(ctx, wsRPCFrame{JSONRPC: JSONRPCVersion, ID: frame.ID, Result: resRaw})
+			}
 		}
 
 	default:
@@ -504,7 +565,15 @@ func (h *ComputeNodeWSHub) handleRunEvent(nc *computeNodeConn, params json.RawMe
 				return
 			}
 			rs.mu.Lock()
-			rs.content.WriteString(builtEvent.Delta)
+			if rs.maxContentBytes <= 0 {
+				rs.content.WriteString(builtEvent.Delta)
+			} else if remaining := rs.maxContentBytes - rs.content.Len(); remaining > 0 {
+				delta := builtEvent.Delta
+				if len(delta) > remaining {
+					delta = truncateUTF8Bytes(delta, remaining)
+				}
+				rs.content.WriteString(delta)
+			}
 			rs.mu.Unlock()
 		}
 		if rs.emit != nil {
@@ -647,7 +716,11 @@ func (h *ComputeNodeWSHub) DispatchRun(
 		runID = uuid.NewString()
 	}
 
-	rs := &nodeRunSession{runID: runID, emit: emit, approve: approve, doneCh: make(chan struct{})}
+	maxBytes := h.maxRunContentBytes
+	if maxBytes <= 0 {
+		maxBytes = DefaultComputeNodeMaxRunContentBytes
+	}
+	rs := &nodeRunSession{runID: runID, emit: emit, approve: approve, maxContentBytes: maxBytes, doneCh: make(chan struct{})}
 	nc.runsMu.Lock()
 	nc.runs[runID] = rs
 	nc.runsMu.Unlock()
@@ -778,7 +851,7 @@ func (h *ComputeNodeWSHub) DisconnectNode(slug string, closeCode int, reason str
 	if h == nil {
 		return false
 	}
-	slug = strings.TrimSpace(slug)
+	slug = strings.ToLower(strings.TrimSpace(slug))
 	if slug == "" {
 		return false
 	}
@@ -807,7 +880,7 @@ func (h *ComputeNodeWSHub) DisconnectUser(userID string, closeCode int, reason s
 	if h == nil {
 		return 0
 	}
-	userID = strings.TrimSpace(userID)
+	userID = strings.ToLower(strings.TrimSpace(userID))
 	if userID == "" {
 		return 0
 	}
@@ -852,7 +925,7 @@ func (h *ComputeNodeWSHub) Close() error {
 }
 
 func (h *ComputeNodeWSHub) getLiveConn(slug string) (*computeNodeConn, error) {
-	slug = strings.TrimSpace(slug)
+	slug = strings.ToLower(strings.TrimSpace(slug))
 	if slug == "" {
 		return nil, ErrEmptySlug
 	}
@@ -891,6 +964,50 @@ func firstNonEmptyBridge(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+func (h *ComputeNodeWSHub) enqueueCapabilitiesCallback(ctx context.Context, nc *computeNodeConn, snap drivers.OnlineComputeNode) {
+	nc.capMu.Lock()
+	if nc.capRunning {
+		cp := snap
+		nc.capPending = &cp
+		nc.capMu.Unlock()
+		return
+	}
+	nc.capRunning = true
+	nc.capMu.Unlock()
+
+	go func(cur drivers.OnlineComputeNode) {
+		for {
+			func() {
+				defer func() { _ = recover() }()
+				h.onCapabilities(ctx, cur)
+			}()
+			nc.capMu.Lock()
+			if nc.capPending == nil {
+				nc.capRunning = false
+				nc.capMu.Unlock()
+				return
+			}
+			cur = *nc.capPending
+			nc.capPending = nil
+			nc.capMu.Unlock()
+		}
+	}(snap)
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
 }
 
 func nonNilStrings(in []string) []string {

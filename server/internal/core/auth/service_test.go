@@ -433,7 +433,7 @@ func TestAuthService_PG17_EndToEnd(t *testing.T) {
 
 	// 6. API Tokens + Middleware (Cookie + CSRF + Bearer + RequireRole).
 	tokenExp := clockFn().Add(time.Hour)
-	createdTok, err := svc.CreateAPIToken(ctx, memberUser, "cli-sync", []string{"spaces:read"}, &tokenExp)
+	createdTok, err := svc.CreateAPIToken(ctx, memberUser, "cli-sync", []string{"cli"}, &tokenExp)
 	if err != nil {
 		t.Fatalf("CreateAPIToken: %v", err)
 	}

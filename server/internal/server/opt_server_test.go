@@ -410,7 +410,7 @@ func TestOptServerFullStackSecurityReliabilityAndPerf_PG17(t *testing.T) {
 	}
 
 	// Verify resources actually materialized in PG17 & VFS!
-	sp, err := pgStore.GetSpaceBySlug(ctx, "org-all")
+	sp, err := pgStore.GetSpaceBySlug(ctx, "00000000-0000-0000-0000-000000000010", "org-all")
 	if err != nil {
 		t.Fatalf("GetSpaceBySlug: %v", err)
 	}

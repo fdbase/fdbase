@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -31,6 +32,8 @@ func init() {
 			return http.StatusUnauthorized
 		case errors.Is(err, compute.ErrPermissionDenied):
 			return http.StatusForbidden
+		case errors.Is(err, compute.ErrQuotaExceeded):
+			return http.StatusTooManyRequests
 		case errors.Is(err, compute.ErrNotFound):
 			return http.StatusNotFound
 		case errors.Is(err, compute.ErrConflict):
@@ -152,8 +155,10 @@ func (h *Handler) resolveSpaceModelPolicy(ctx context.Context, spaceID string) s
 		return conversations.SpaceModelPolicyAny
 	}
 	if h.Gateway != nil {
-		if policy, err := h.Gateway.SpaceModelPolicy(ctx, spaceID); err == nil && strings.TrimSpace(policy) != "" {
-			return strings.TrimSpace(policy)
+		if orgID := httpx.CurrentOrgID(ctx); orgID != "" {
+			if policy, err := h.Gateway.SpaceModelPolicy(ctx, orgID, spaceID); err == nil && strings.TrimSpace(policy) != "" {
+				return strings.TrimSpace(policy)
+			}
 		}
 	}
 	if ext, ok := h.Store.(storage.ExtendedStore); ok {
@@ -219,24 +224,39 @@ func (h *Handler) RegisterHuma(api huma.API) {
 				safe = append(safe, rt)
 			}
 			runtimes = safe
-		} else if h.Auth != nil && h.Compute != nil {
-			// Enforce per-org / personal node visibility for remote compute nodes.
-			isAdmin := p.User.Role == auth.RoleOwner || p.User.Role == auth.RoleAdmin
-			filter := compute.ListNodesFilter{
-				OrgID: p.Org.ID,
-			}
-			if !isAdmin {
-				filter.OwnerUserID = p.User.ID
-				filter.IncludeOrgWide = true
-			}
-			if visibleNodes, err := h.Compute.ListNodes(ctx, filter); err == nil {
+		} else if h.Auth != nil {
+			if h.Compute == nil {
+				// Fail closed: without compute node ACL storage, never expose remote nodes.
+				safe := make([]conversations.RuntimeInfo, 0, len(runtimes))
+				for _, rt := range runtimes {
+					if rt.Locality == conversations.LocalityRemoteNode || rt.NodeSlug != "" {
+						continue
+					}
+					safe = append(safe, rt)
+				}
+				runtimes = safe
+			} else {
+				// Enforce per-org / personal node visibility for remote compute nodes without 50-node truncation.
+				isAdmin := p.User.Role == auth.RoleOwner || p.User.Role == auth.RoleAdmin
+				filter := compute.ListNodesFilter{
+					OrgID:   p.Org.ID,
+					NoLimit: true,
+				}
+				if !isAdmin {
+					filter.OwnerUserID = p.User.ID
+					filter.IncludeOrgWide = true
+				}
+				visibleNodes, err := h.Compute.ListNodes(ctx, filter)
+				if err != nil {
+					return nil, httpx.MapErr(err)
+				}
 				allowedSlugs := make(map[string]struct{}, len(visibleNodes))
 				for _, n := range visibleNodes {
 					allowedSlugs[strings.ToLower(strings.TrimSpace(n.Slug))] = struct{}{}
 				}
 				filtered := make([]conversations.RuntimeInfo, 0, len(runtimes))
 				for _, rt := range runtimes {
-					if rt.Locality == conversations.LocalityRemoteNode && rt.NodeSlug != "" {
+					if rt.Locality == conversations.LocalityRemoteNode || rt.NodeSlug != "" {
 						if _, ok := allowedSlugs[strings.ToLower(strings.TrimSpace(rt.NodeSlug))]; !ok {
 							continue
 						}
@@ -309,59 +329,38 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "compute node service unavailable")
 		}
 
-		orgID := httpx.CurrentOrgID(ctx)
-		ownerUserID := ""
-		kind := strings.TrimSpace(in.Body.Kind)
-		name := strings.TrimSpace(in.Body.Name)
-		runtimeDriver := strings.TrimSpace(in.Body.RuntimeDriver)
-		maxSlots := in.Body.MaxSlots
 		meta := httpx.MetaFromContext(ctx)
-		if strings.HasPrefix(meta.BearerToken, compute.NodeTokenPrefix) {
-			verified, err := h.Compute.VerifyNodeToken(ctx, in.Body.Slug, meta.BearerToken)
-			if err != nil {
-				return nil, httpx.MapErr(err)
-			}
-			orgID = verified.OrgID
-			ownerUserID = verified.OwnerUserID
-			if kind == "" {
-				kind = verified.Kind
-			}
-			if name == "" {
-				name = verified.Name
-			}
-			if runtimeDriver == "" {
-				runtimeDriver = verified.RuntimeDriver
-			}
-			if maxSlots <= 0 {
-				maxSlots = verified.MaxSlots
-			}
-		} else {
-			p, err := httpx.RequireAdminOrOwner(ctx, h.Auth)
-			if err != nil {
-				return nil, err
-			}
-			orgID = p.Org.ID
-		}
-
 		lease := time.Duration(in.Body.LeaseTTLSec) * time.Second
-		node, err := h.Compute.HeartbeatNode(ctx, compute.HeartbeatNodeInput{
-			OrgID:           orgID,
-			OwnerUserID:     ownerUserID,
+		hbIn := compute.HeartbeatNodeInput{
 			Slug:            in.Body.Slug,
-			Name:            name,
-			Kind:            kind,
-			RuntimeDriver:   runtimeDriver,
+			Name:            strings.TrimSpace(in.Body.Name),
+			Kind:            strings.TrimSpace(in.Body.Kind),
+			RuntimeDriver:   strings.TrimSpace(in.Body.RuntimeDriver),
 			Transport:       in.Body.Transport,
 			Labels:          in.Body.Labels,
 			Capabilities:    in.Body.Capabilities,
 			InstalledAgents: in.Body.InstalledAgents,
 			LocalModels:     in.Body.LocalModels,
-			MaxSlots:        maxSlots,
+			MaxSlots:        in.Body.MaxSlots,
 			ActiveSlots:     in.Body.ActiveSlots,
 			EndpointURL:     in.Body.EndpointURL,
 			Status:          in.Body.Status,
 			LeaseTTL:        lease,
-		})
+		}
+		if strings.HasPrefix(meta.BearerToken, compute.NodeTokenPrefix) {
+			node, err := h.Compute.HeartbeatNodeByToken(ctx, meta.BearerToken, hbIn)
+			if err != nil {
+				return nil, httpx.MapErr(err)
+			}
+			return &ComputeNodeOutput{Body: *node}, nil
+		}
+
+		p, err := httpx.RequireAdminOrOwner(ctx, h.Auth)
+		if err != nil {
+			return nil, err
+		}
+		hbIn.OrgID = p.Org.ID
+		node, err := h.Compute.HeartbeatNode(ctx, hbIn)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -410,6 +409,19 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		})
 		if err != nil {
 			return nil, httpx.MapErr(err)
+		}
+		if res.TokenRotated && res.Node != nil {
+			if h.ComputeNodeHub != nil {
+				h.ComputeNodeHub.DisconnectNode(res.Node.Slug, int(bridge.StatusCodeAuthRevoked), "node_token_rotated")
+			}
+			if h.HA != nil {
+				_ = h.HA.Publish(ctx, ha.ControlSignal{
+					Type:     ha.EventNodeRevoked,
+					OrgID:    orgID,
+					NodeSlug: res.Node.Slug,
+					Reason:   "node_token_rotated",
+				})
+			}
 		}
 		return &EnrollComputeNodeOutput{Body: *res}, nil
 	})
@@ -469,7 +481,7 @@ func (h *Handler) handleComputeNodeWS(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "compute node service unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	slug := strings.TrimSpace(chi.URLParam(r, "slug"))
+	slug := strings.ToLower(strings.TrimSpace(chi.URLParam(r, "slug")))
 	authVerifier := func(ctx context.Context, targetSlug string, req *http.Request) (string, error) {
 		rawToken := httpx.ExtractBearerToken(req)
 		if rawToken == "" {
@@ -489,11 +501,14 @@ func (h *Handler) verifyInternalClusterPeer(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "cluster compute-node bridge unavailable", http.StatusServiceUnavailable)
 		return false
 	}
-	if secret := h.HA.ClusterSecret(); secret != "" {
-		if _, ok := ha.VerifyRequest(r, secret, time.Now().UTC(), ha.DefaultSignatureMaxSkew); !ok {
-			http.Error(w, "invalid cluster HMAC signature", http.StatusUnauthorized)
-			return false
-		}
+	secret := strings.TrimSpace(h.HA.ClusterSecret())
+	if secret == "" {
+		http.Error(w, "cluster HMAC secret not configured", http.StatusServiceUnavailable)
+		return false
+	}
+	if _, ok := ha.VerifyRequest(r, secret, time.Now().UTC(), ha.DefaultSignatureMaxSkew); !ok {
+		http.Error(w, "invalid cluster HMAC signature", http.StatusUnauthorized)
+		return false
 	}
 	return true
 }
@@ -503,7 +518,7 @@ func (h *Handler) handleInternalNodeDispatch(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	var req conversations.RemoteDispatchRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.NodeSlug) == "" {
+	if err := json.NewDecoder(io.LimitReader(r.Body, ha.MaxSignedBodyBytes)).Decode(&req); err != nil || strings.TrimSpace(req.NodeSlug) == "" {
 		http.Error(w, "invalid dispatch request", http.StatusBadRequest)
 		return
 	}
@@ -553,7 +568,7 @@ func (h *Handler) handleInternalNodeCancel(w http.ResponseWriter, r *http.Reques
 		RunID    string `json:"run_id"`
 		Reason   string `json:"reason"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.NodeSlug) == "" {
+	if err := json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&req); err != nil || strings.TrimSpace(req.NodeSlug) == "" {
 		http.Error(w, "invalid node cancel request", http.StatusBadRequest)
 		return
 	}

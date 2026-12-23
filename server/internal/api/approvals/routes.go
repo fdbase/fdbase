@@ -257,7 +257,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			return out, nil
 		}
 		if slug := strings.TrimSpace(in.SpaceSlug); slug != "" && h.Auth != nil && h.Store != nil {
-			sp, err := h.Store.GetSpaceBySlug(ctx, slug)
+			sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), slug)
 			if err != nil {
 				return nil, httpx.MapErr(err)
 			}
@@ -330,7 +330,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			return out, nil
 		}
 		if slug := strings.TrimSpace(in.SpaceSlug); slug != "" && h.Auth != nil && h.Store != nil {
-			sp, err := h.Store.GetSpaceBySlug(ctx, slug)
+			sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), slug)
 			if err != nil {
 				return nil, httpx.MapErr(err)
 			}
@@ -779,7 +779,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		if h.KBVFS == nil || h.Tables == nil || h.Approvals == nil {
 			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "sample installer requires PostgreSQL backend (kb, tables, approvals)")
 		}
-		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
+		sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), in.Slug)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}

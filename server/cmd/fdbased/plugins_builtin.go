@@ -54,18 +54,18 @@ import (
 // Typed Cordis capability tokens decoupling built-in first-party plugins from centralized bootstrap fields.
 // Modules disabled in Profile/Patch never activate and never provide these tokens (HTTP routes return 404).
 var (
-	CapRouteRegistrar     = extruntime.NewToken[httpx.RouteRegistrar]("fdb.http.route_registrar", "v2")
-	CapChunkIndex         = extruntime.NewToken[platformdb.ChunkIndexStore]("fdb.svc.chunk_index", "v2")
-	CapRefineryService    = extruntime.NewToken[*kb.RefineryService]("fdb.svc.refinery", "v2")
-	CapAgentRoomsService  = extruntime.NewToken[*agentrooms.Service]("fdb.svc.agentrooms", "v2")
-	CapWorkflowsService   = extruntime.NewToken[*workflows.Service]("fdb.svc.workflows", "v2")
-	CapProjectsService    = extruntime.NewToken[*projects.Service]("fdb.svc.projects", "v2")
-	CapGitKBService       = extruntime.NewToken[*gitkb.Service]("fdb.svc.gitkb", "v2")
-	CapMeetingsService    = extruntime.NewToken[*meetings.Service]("fdb.svc.meetings", "v2")
-	CapMeetingsASRClient  = extruntime.NewToken[meetings.ASRClient]("fdb.svc.meetings_asr", "v2")
-	CapCollabService      = extruntime.NewToken[*collab.Service]("fdb.svc.collab", "v2")
-	CapCloudAssetsService = extruntime.NewToken[*cloudassets.Service]("fdb.svc.cloudassets", "v2")
-	CapDevStudioService   = extruntime.NewToken[*devstudio.Service]("fdb.svc.devstudio", "v2")
+	CapRouteRegistrar     = extruntime.NewToken[httpx.RouteRegistrar]("mod.http.route_registrar", "v2")
+	CapChunkIndex         = extruntime.NewToken[platformdb.ChunkIndexStore]("mod.svc.chunk_index", "v2")
+	CapRefineryService    = extruntime.NewToken[*kb.RefineryService]("mod.svc.refinery", "v2")
+	CapAgentRoomsService  = extruntime.NewToken[*agentrooms.Service]("mod.svc.agentrooms", "v2")
+	CapWorkflowsService   = extruntime.NewToken[*workflows.Service]("mod.svc.workflows", "v2")
+	CapProjectsService    = extruntime.NewToken[*projects.Service]("mod.svc.projects", "v2")
+	CapGitKBService       = extruntime.NewToken[*gitkb.Service]("mod.svc.gitkb", "v2")
+	CapMeetingsService    = extruntime.NewToken[*meetings.Service]("mod.svc.meetings", "v2")
+	CapMeetingsASRClient  = extruntime.NewToken[meetings.ASRClient]("mod.svc.meetings_asr", "v2")
+	CapCollabService      = extruntime.NewToken[*collab.Service]("mod.svc.collab", "v2")
+	CapCloudAssetsService = extruntime.NewToken[*cloudassets.Service]("mod.svc.cloudassets", "v2")
+	CapDevStudioService   = extruntime.NewToken[*devstudio.Service]("mod.svc.devstudio", "v2")
 )
 
 type builtinPlugin struct {
@@ -883,8 +883,9 @@ func registerAndBootBuiltinModules(ctx context.Context, st *builtinBootstrapStat
 					})
 				}
 				devHandler := &apidevstudio.Handler{
-					PublicURL: st.cfg.PublicURL,
-					Auth:      st.authSvc,
+					PublicURL:      st.cfg.PublicURL,
+					TrustedProxies: st.cfg.TrustedProxies,
+					Auth:           st.authSvc,
 					Store:     st.store,
 					DevStudio: svc,
 					Tables:    st.tablesStore,

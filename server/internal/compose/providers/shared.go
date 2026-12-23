@@ -14,7 +14,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
 
-const DefaultOrgID = "00000000-0000-0000-0000-000000000001"
+const DefaultOrgID = "00000000-0000-0000-0000-000000000010"
 
 // Internal projection keys carried inside SearchHit.Metadata / ResolvedResource.Metadata
 // and stripped by compose.SearchService before serializing public JSON payloads.
@@ -93,7 +93,7 @@ func LookupSpaceForResolve(ctx context.Context, store storage.Store, spaceSlug s
 	if store == nil || strings.TrimSpace(spaceSlug) == "" {
 		return storage.Space{}, false
 	}
-	sp, err := store.GetSpaceBySlug(ctx, spaceSlug)
+	sp, err := store.GetSpaceBySlug(ctx, CurrentOrgID(ctx), spaceSlug)
 	if err != nil {
 		return storage.Space{}, false
 	}

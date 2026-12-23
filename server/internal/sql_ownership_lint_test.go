@@ -143,9 +143,10 @@ var knownDomainTables = map[string]string{
 	"audit_logs":        "internal/core/approvals",
 
 	// Core: gateway
-	"model_providers": "internal/core/gateway",
-	"model_aliases":   "internal/core/gateway",
-	"llm_usage_logs":  "internal/core/gateway",
+	"model_providers":       "internal/core/gateway",
+	"model_aliases":         "internal/core/gateway",
+	"llm_usage_logs":        "internal/core/gateway",
+	"run_token_revocations": "internal/core/gateway",
 
 	// Module: channels
 	"im_channels": "internal/modules/channels",

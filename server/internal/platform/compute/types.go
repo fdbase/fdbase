@@ -45,6 +45,15 @@ const (
 
 	// DefaultComputeLeaseTTL is the default heartbeat lease duration for compute nodes.
 	DefaultComputeLeaseTTL = 30 * time.Second
+	// MinComputeLeaseTTL is the minimum allowed heartbeat lease duration.
+	MinComputeLeaseTTL = 10 * time.Second
+	// MaxComputeLeaseTTL is the maximum allowed heartbeat lease duration so nodes cannot bypass ReapExpiredNodes.
+	MaxComputeLeaseTTL = 300 * time.Second
+
+	// DefaultMaxNodesPerUser bounds personal compute nodes enrolled by a single user per org.
+	DefaultMaxNodesPerUser = 16
+	// DefaultMaxNodesPerOrg bounds total compute nodes enrolled by a single organization.
+	DefaultMaxNodesPerOrg = 128
 
 	// EventComputeNodeReaped is published when an expired compute node lease is reaped.
 	EventComputeNodeReaped = "compute.node.reaped"
@@ -56,6 +65,7 @@ var (
 	ErrInvalidInput     = errors.New("compute: invalid input")
 	ErrConflict         = errors.New("compute: conflict")
 	ErrPermissionDenied = errors.New("compute: permission denied")
+	ErrQuotaExceeded    = errors.New("compute: compute node quota exceeded")
 	ErrInvalidNodeToken = errors.New("compute: invalid or revoked compute node token")
 	ErrDatabaseRequired = errors.New("compute: postgresql pool is required")
 )
@@ -130,9 +140,10 @@ type EnrollComputeNodeInput struct {
 // EnrollComputeNodeResult returns the enrolled ComputeNode alongside the one-time plaintext
 // `fdbnode_...` token (only its SHA-256 digest is persisted in `compute_nodes.node_token_hash`).
 type EnrollComputeNodeResult struct {
-	Node      *ComputeNode `json:"node"`
-	NodeToken string       `json:"node_token"`
-	WSPath    string       `json:"ws_path"`
+	Node         *ComputeNode `json:"node"`
+	NodeToken    string       `json:"node_token"`
+	WSPath       string       `json:"ws_path"`
+	TokenRotated bool         `json:"-"`
 }
 
 // UpdateNodeCapabilitiesInput updates a compute node's live discovered agents/models & lease.
@@ -184,6 +195,22 @@ type ListNodesFilter struct {
 	Kind           string
 	Status         string
 	Limit          int
+	NoLimit        bool
+}
+
+// ClampLeaseTTL bounds a requested compute node lease duration to [MinComputeLeaseTTL, MaxComputeLeaseTTL].
+// Non-positive values fall back to DefaultComputeLeaseTTL.
+func ClampLeaseTTL(ttl time.Duration) time.Duration {
+	if ttl <= 0 {
+		return DefaultComputeLeaseTTL
+	}
+	if ttl < MinComputeLeaseTTL {
+		return MinComputeLeaseTTL
+	}
+	if ttl > MaxComputeLeaseTTL {
+		return MaxComputeLeaseTTL
+	}
+	return ttl
 }
 
 // IsValidNodeKind checks whether kind is a supported compute_nodes.kind value.

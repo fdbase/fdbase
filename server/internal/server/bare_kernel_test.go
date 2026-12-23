@@ -1188,17 +1188,20 @@ func TestBareKernel(t *testing.T) {
 			t.Fatalf("Vault RowAAD decrypt mismatch for model_providers: got %q err=%v", decKey, err)
 		}
 
-		// Inspect raw PostgreSQL row in oidc_providers: client_secret_enc must also be Vault-encrypted.
-		var oidcRowID, oidcEnc string
-		if err := env.pool.QueryRow(ctx, `SELECT id::text, client_secret_enc FROM oidc_providers WHERE slug = 'corp-sso'`).Scan(&oidcRowID, &oidcEnc); err != nil {
+		// Inspect raw PostgreSQL row in oidc_providers: client_secret_enc must be Vault-encrypted with org-bound TenantRowAAD.
+		var oidcRowID, oidcOrgID, oidcEnc string
+		if err := env.pool.QueryRow(ctx, `SELECT id::text, org_id::text, client_secret_enc FROM oidc_providers WHERE slug = 'corp-sso'`).Scan(&oidcRowID, &oidcOrgID, &oidcEnc); err != nil {
 			t.Fatalf("query oidc_providers.client_secret_enc: %v", err)
 		}
 		if !strings.HasPrefix(oidcEnc, platformcrypto.CiphertextPrefix) || strings.Contains(oidcEnc, oidcSecret) {
-			t.Fatalf("SECURITY LEAK: oidc_providers.client_secret_enc is not Vault-encrypted: %q", oidcEnc)
+			t.Fatalf("SECURITY LEAK: oidc_providers.client_secret_enc is not properly Vault-encrypted: %q", oidcEnc)
 		}
-		decOIDC, err := env.vault.DecryptSecret(oidcEnc, platformcrypto.RowAAD("oidc_providers", oidcRowID, "client_secret_enc"))
+		decOIDC, err := env.vault.DecryptSecret(oidcEnc, platformcrypto.TenantRowAAD(oidcOrgID, "oidc_providers", oidcRowID, "client_secret_enc"))
 		if err != nil || string(decOIDC) != oidcSecret {
-			t.Fatalf("Vault RowAAD decrypt mismatch for oidc_providers: got %q err=%v", decOIDC, err)
+			t.Fatalf("Vault TenantRowAAD decrypt mismatch for oidc_providers: got %q err=%v", decOIDC, err)
+		}
+		if _, err := env.vault.DecryptSecret(oidcEnc, platformcrypto.RowAAD("oidc_providers", oidcRowID, "client_secret_enc")); err == nil {
+			t.Fatalf("expected legacy org-less RowAAD to fail decrypting v2 oidc_providers.client_secret_enc")
 		}
 	})
 
