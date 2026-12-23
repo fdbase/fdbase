@@ -26,14 +26,14 @@
 
 ## 2. 本机日常开发调试规范
 
-1. **默认开发模式（基础设施容器化 + 业务原生跑）**：
-   - 仅用 Docker 启动 PostgreSQL 17：`make env-up`（固定映射 `127.0.0.1:5435`，避免与本机 `5432` 冲突）。
-   - Go 控制面在宿主机原生运行：`make dev-server`（自动加载根目录 `.env` 并将相对路径锚定到 `fdbase/` 根目录，**严禁**不加载 `.env` 直接裸跑导致静默降级 `local_store`）。
-   - 前端在宿主机原生运行：`make dev-web`（访问 `http://localhost:5173`，Vite 自动代理 `/api`、`/openapi.json`、`/docs` 到 `127.0.0.1:8080`）。
+1. **默认开发模式（DB 容器化 + 业务原生跑）**：
+   - 启动 PG17：`make env-up`（固定映射 `127.0.0.1:5435`，避开本机 `5432`）。
+   - 启动 Go 控制面：`make dev-server`（自动加载根 `.env` 并锚定数据目录，**严禁**不加载 `.env` 裸跑导致静默降级 `local_store`）。
+   - 启动前端：`make dev-web`（`http://localhost:5173`，Vite 自动代理 `/api`、`/openapi.json`、`/docs` 到 `127.0.0.1:8080`）。
 2. **端口与目录纪律**：
-   - 保持标准端口约定：控制面 `8080`、Vite 开发服 `5173`、开发期 PG `5435`、可选 Refinery 文档解析插件边车（Kreuzberg `8000` / Docling Serve `5001`）、Prometheus `9090`。
-   - 新增运行时或持久化目录必须在 `server/internal/config/config.go` 的 `StandardDataDirs` 统一注册，并在 `Dockerfile` 与 `deploy/` 中同步权限，不得在仓库源码目录下生成未忽略的运行态文件。
-3. **全容器回归边界**：日常开发不反复构建 Docker 镜像；仅在涉及 Dockerfile、双 UID 权限、Zero-FOUC 服务端静态托管、Refinery / Observability / HA 边车联调或发版验收时执行 `make docker-up` 验证。
+   - 标准端口：控制面 `8080`、Vite `5173`、开发期 PG `5435`、可选 Refinery 边车（Kreuzberg `8000` / Docling `5001`）、Prometheus `9090`。
+   - 新增持久化子目录须在 `server/internal/config/config.go` 的 `StandardDataDirs` 注册，并在 `Dockerfile` 与 `deploy/` 同步权限，严禁在源码树生成未忽略的运行态文件。
+3. **全容器回归边界**：日常开发不反复构建镜像；仅在验证 Dockerfile、双 UID、Zero-FOUC 静态托管、边车/HA 联调或发版验收时执行 `make docker-up`。
 
 ---
 
