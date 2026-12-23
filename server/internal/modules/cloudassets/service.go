@@ -120,6 +120,29 @@ func (s *Service) ResolveAdapter(ctx context.Context, storeID string) (ProviderA
 	return s.resolveAdapterForStore(ctx, store)
 }
 
+// FetchAsset downloads the full content of an externally synced cloud asset from its backing
+// AssetStore (using the store's Vault-encrypted credentials and SSRF-safe adapter transport).
+// It implements kb.CloudAssetFetcher without introducing any reverse dependency from core/kb.
+func (s *Service) FetchAsset(ctx context.Context, storageID, externalID string) ([]byte, error) {
+	if s == nil {
+		return nil, ErrNotFound
+	}
+	sid := strings.TrimSpace(storageID)
+	extID := strings.TrimSpace(externalID)
+	if sid == "" || extID == "" {
+		return nil, fmt.Errorf("%w: storage_id and external_id are required", ErrInvalidInput)
+	}
+	store, err := s.GetStore(ctx, sid)
+	if err != nil {
+		return nil, err
+	}
+	adapter, err := s.resolveAdapterForStore(ctx, store)
+	if err != nil {
+		return nil, err
+	}
+	return adapter.RangeRead(ctx, store.RootRef, extID, 0, 0)
+}
+
 // TestConnection decrypts store credentials (when no explicit override adapter is registered)
 // and probes connectivity against the remote storage provider.
 // Security invariant: plaintext credentials, secrets, and tokens are NEVER returned.

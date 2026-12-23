@@ -135,6 +135,10 @@ type SpaceFile struct {
 	CreatedAt           time.Time      `json:"created_at"`
 	DeletedAt           *time.Time     `json:"deleted_at,omitempty"`
 	DiskWarning         bool           `json:"disk_warning,omitempty"`
+	StorageID           string         `json:"storage_id,omitempty"`
+	ExternalID          string         `json:"external_id,omitempty"`
+	ExternalRev         string         `json:"external_rev,omitempty"`
+	CacheState          string         `json:"cache_state,omitempty"`
 }
 
 // SpaceFolder represents a first-class directory entity in space_folders.

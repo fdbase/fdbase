@@ -192,6 +192,33 @@ func activateCoreCapabilities(st *builtinBootstrapState) {
 			}
 		})
 	}
+	if st.kbVFS != nil {
+		vfsSvc := st.kbVFS
+		coreScope.RegisterScheduler(extruntime.ScheduledJobSpec{
+			Name:        "vfs.cleanup_uploads",
+			Interval:    1 * time.Hour,
+			TickTimeout: 2 * time.Minute,
+		}, func(tCtx context.Context) {
+			rep, err := vfsSvc.CleanupExpiredUploads(tCtx, kb.DefaultUploadSessionTTL)
+			if err != nil {
+				slog.Warn("vfs expired uploads cleanup failed", "error", err)
+			} else if rep.RemovedSessions > 0 {
+				slog.Info("reclaimed expired upload sessions", "sessions", rep.RemovedSessions, "bytes", rep.ReclaimedBytes)
+			}
+		})
+		coreScope.RegisterScheduler(extruntime.ScheduledJobSpec{
+			Name:        "vfs.cleanup_trash",
+			Interval:    6 * time.Hour,
+			TickTimeout: 5 * time.Minute,
+		}, func(tCtx context.Context) {
+			rep, err := vfsSvc.CleanupExpiredTrash(tCtx, kb.DefaultTrashRetention)
+			if err != nil {
+				slog.Warn("vfs expired trash cleanup failed", "error", err)
+			} else if rep.PurgedFiles > 0 || rep.PurgedFolders > 0 {
+				slog.Info("purged expired recycle bin entries", "files", rep.PurgedFiles, "folders", rep.PurgedFolders, "bytes", rep.ReclaimedBytes)
+			}
+		})
+	}
 }
 
 func registerDashboardCollectorInScope(
@@ -683,6 +710,14 @@ func registerAndBootBuiltinModules(ctx context.Context, st *builtinBootstrapStat
 				}
 				svc := mod.Service()
 				st.cloudAssetsSvc = svc
+				if st.kbVFS != nil {
+					vfsSvc := st.kbVFS
+					vfsSvc.SetCloudAssetFetcher(svc)
+					s.Defer(func(context.Context) error {
+						vfsSvc.SetCloudAssetFetcher(nil)
+						return nil
+					})
+				}
 				extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(&apicloudassets.Handler{
 					Auth:        st.authSvc,
 					Store:       st.store,

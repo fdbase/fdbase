@@ -9,12 +9,14 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"path"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,6 +27,7 @@ import (
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 
 	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
@@ -198,22 +201,25 @@ func newSSRFSafeHTTPClient(timeout time.Duration, opts endpointSSRFOptions) *htt
 const (
 	emptyPayloadSHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 	s3ServiceName      = "s3"
+	// DefaultS3MultipartPartBytes is the S3/RustFS minimum non-final part size (5 MiB).
+	DefaultS3MultipartPartBytes int64 = 5 * 1024 * 1024
 )
 
 // S3Config configures the S3-compatible ProviderAdapter backed by aws-sdk-go-v2/service/s3.
 type S3Config struct {
-	Endpoint        string           `json:"endpoint"`
-	Region          string           `json:"region,omitempty"`
-	Bucket          string           `json:"bucket,omitempty"`
-	Prefix          string           `json:"prefix,omitempty"`
-	AccessKeyID     string           `json:"access_key_id"`
-	SecretAccessKey string           `json:"secret_access_key"`
-	SessionToken    string           `json:"session_token,omitempty"`
-	UsePathStyle    *bool            `json:"use_path_style,omitempty"`
-	AllowLoopback   bool             `json:"allow_loopback,omitempty"`
-	AllowPrivateLAN bool             `json:"allow_private_lan,omitempty"`
-	HTTPClient      *http.Client     `json:"-"`
-	Now             func() time.Time `json:"-"`
+	Endpoint               string           `json:"endpoint"`
+	Region                 string           `json:"region,omitempty"`
+	Bucket                 string           `json:"bucket,omitempty"`
+	Prefix                 string           `json:"prefix,omitempty"`
+	AccessKeyID            string           `json:"access_key_id"`
+	SecretAccessKey        string           `json:"secret_access_key"`
+	SessionToken           string           `json:"session_token,omitempty"`
+	UsePathStyle           *bool            `json:"use_path_style,omitempty"`
+	AllowLoopback          bool             `json:"allow_loopback,omitempty"`
+	AllowPrivateLAN        bool             `json:"allow_private_lan,omitempty"`
+	MultipartPartSizeBytes int64            `json:"multipart_part_size_bytes,omitempty"`
+	HTTPClient             *http.Client     `json:"-"`
+	Now                    func() time.Time `json:"-"`
 }
 
 var (
@@ -222,24 +228,33 @@ var (
 )
 
 type s3UploadSession struct {
-	id         string
-	rootRef    string
-	relPath    string
-	externalID string
-	mimeType   string
-	buf        []byte
+	mu            sync.Mutex
+	id            string
+	rootRef       string
+	bucket        string
+	relPath       string
+	externalID    string
+	mimeType      string
+	uploadID      string // S3 Multipart UploadId (empty until first full part flushes)
+	partNumber    int32
+	parts         []s3types.CompletedPart
+	pending       []byte    // Bounded strictly to < partSizeBytes; flushed as S3 parts immediately
+	receivedBytes int64     // Total contiguous bytes received so far
+	shaHasher     hash.Hash // Incremental full-object SHA-256 without retaining full payload
+	updatedAt     time.Time
 }
 
 // S3Adapter implements ProviderAdapter and ConnectionTester using aws-sdk-go-v2/service/s3
 // with static credentials and an SSRF-safe netsec HTTPClient.
 // Compatible with AWS S3, RustFS, MinIO, SeaweedFS, Cloudflare R2, Tencent COS, and Aliyun OSS.
 type S3Adapter struct {
-	cfg          S3Config
-	baseURL      *url.URL
-	usePathStyle bool
-	httpClient   *http.Client
-	s3Client     *s3.Client
-	nowFn        func() time.Time
+	cfg           S3Config
+	baseURL       *url.URL
+	usePathStyle  bool
+	partSizeBytes int64
+	httpClient    *http.Client
+	s3Client      *s3.Client
+	nowFn         func() time.Time
 
 	mu       sync.Mutex
 	seq      int64
@@ -295,14 +310,20 @@ func NewS3Adapter(cfg S3Config) (*S3Adapter, error) {
 		ResponseChecksumValidation: aws.ResponseChecksumValidationWhenRequired,
 	})
 
+	partSize := cfg.MultipartPartSizeBytes
+	if partSize <= 0 {
+		partSize = DefaultS3MultipartPartBytes
+	}
+
 	return &S3Adapter{
-		cfg:          cfg,
-		baseURL:      parsedURL,
-		usePathStyle: usePathStyle,
-		httpClient:   client,
-		s3Client:     s3Client,
-		nowFn:        nowFn,
-		sessions:     make(map[string]*s3UploadSession),
+		cfg:           cfg,
+		baseURL:       parsedURL,
+		usePathStyle:  usePathStyle,
+		partSizeBytes: partSize,
+		httpClient:    client,
+		s3Client:      s3Client,
+		nowFn:         nowFn,
+		sessions:      make(map[string]*s3UploadSession),
 	}, nil
 }
 
@@ -531,7 +552,11 @@ func (a *S3Adapter) RangeRead(ctx context.Context, rootRef, externalID string, o
 	return data, nil
 }
 
-// ResumableWrite buffers chunks per upload session and commits via SigV4 PutObject with ETag verification when Final=true.
+// ResumableWrite streams multi-chunk uploads with bounded O(partSize) memory.
+//   - Small objects (< MultipartPartSizeBytes when Final=true and not yet promoted) commit via single PutObject with MD5 ETag verification.
+//   - Large objects (>= MultipartPartSizeBytes) automatically promote to S3 Multipart Upload
+//     (CreateMultipartUpload -> UploadPart -> CompleteMultipartUpload), flushing each full part
+//     immediately and aborting remote multipart state via AbortMultipartUpload on any failure.
 func (a *S3Adapter) ResumableWrite(ctx context.Context, rootRef string, req ResumableWriteRequest) (ResumableWriteResult, error) {
 	if strings.TrimSpace(req.RelPath) == "" {
 		return ResumableWriteResult{}, fmt.Errorf("%w: rel_path is required", ErrInvalidInput)
@@ -557,12 +582,10 @@ func (a *S3Adapter) ResumableWrite(ctx context.Context, rootRef string, req Resu
 		}
 	}
 
-	var finalData []byte
-	var sessID, mimeType string
 	now := a.nowFn().UTC()
 
 	a.mu.Lock()
-	sessID = strings.TrimSpace(req.UploadSessionID)
+	sessID := strings.TrimSpace(req.UploadSessionID)
 	var sess *s3UploadSession
 	if sessID != "" {
 		sess = a.sessions[sessID]
@@ -572,55 +595,174 @@ func (a *S3Adapter) ResumableWrite(ctx context.Context, rootRef string, req Resu
 		if sessID == "" {
 			sessID = fmt.Sprintf("up-s3-%d", a.seq)
 		}
-		mimeType = strings.TrimSpace(req.MimeType)
+		mimeType := strings.TrimSpace(req.MimeType)
 		if mimeType == "" {
 			mimeType = "application/octet-stream"
 		}
 		sess = &s3UploadSession{
 			id:         sessID,
 			rootRef:    rootRef,
+			bucket:     bucket,
 			relPath:    cleanRel,
 			externalID: key,
 			mimeType:   mimeType,
+			shaHasher:  sha256.New(),
+			updatedAt:  now,
 		}
 		a.sessions[sessID] = sess
-	} else {
-		mimeType = sess.mimeType
-		if sess.externalID != "" {
-			key = sess.externalID
+	}
+	a.mu.Unlock()
+
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+
+	if sess.externalID != "" {
+		key = sess.externalID
+	}
+	if sess.bucket != "" {
+		bucket = sess.bucket
+	}
+
+	if req.ChunkOffset != sess.receivedBytes {
+		return ResumableWriteResult{}, fmt.Errorf(
+			"%w: non-contiguous chunk_offset=%d (expected %d)",
+			ErrInvalidInput, req.ChunkOffset, sess.receivedBytes,
+		)
+	}
+
+	if len(req.Data) > 0 {
+		_, _ = sess.shaHasher.Write(req.Data)
+		sess.pending = append(sess.pending, req.Data...)
+		sess.receivedBytes += int64(len(req.Data))
+	}
+	sess.updatedAt = now
+
+	// Helper to abort and remove session on irrecoverable multipart failure.
+	abortSession := func() {
+		if sess.uploadID != "" {
+			abortCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			_, _ = a.s3Client.AbortMultipartUpload(abortCtx, &s3.AbortMultipartUploadInput{
+				Bucket:   aws.String(bucket),
+				Key:      aws.String(key),
+				UploadId: aws.String(sess.uploadID),
+			})
+		}
+		a.deleteSession(sess.id)
+		sess.pending = nil
+		sess.parts = nil
+	}
+
+	// Flush full parts while pending reaches partSizeBytes.
+	// Note: when Final=true and uploadID=="" and len(pending) < partSizeBytes, we skip multipart
+	// and use single-request PutObject below. When len(pending) >= partSizeBytes (even on Final=true
+	// with multiple parts), streaming via multipart keeps memory bounded and avoids huge PutObject.
+	shouldPromoteToMultipart := sess.uploadID != "" ||
+		int64(len(sess.pending)) > a.partSizeBytes ||
+		(!req.Final && int64(len(sess.pending)) >= a.partSizeBytes)
+
+	if shouldPromoteToMultipart {
+		if sess.uploadID == "" {
+			createOut, createErr := a.s3Client.CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{
+				Bucket:      aws.String(bucket),
+				Key:         aws.String(key),
+				ContentType: aws.String(sess.mimeType),
+			})
+			if createErr != nil {
+				a.deleteSession(sess.id)
+				return ResumableWriteResult{}, mapS3Error("s3 create multipart upload", bucket, createErr)
+			}
+			uploadID := strings.TrimSpace(aws.ToString(createOut.UploadId))
+			if uploadID == "" {
+				a.deleteSession(sess.id)
+				return ResumableWriteResult{}, fmt.Errorf("cloudassets: s3 create multipart upload returned empty upload_id")
+			}
+			sess.uploadID = uploadID
+		}
+
+		for int64(len(sess.pending)) >= a.partSizeBytes {
+			partBytes := sess.pending[:a.partSizeBytes]
+			if err := a.uploadPartLocked(ctx, sess, bucket, key, partBytes); err != nil {
+				abortSession()
+				return ResumableWriteResult{}, err
+			}
+			// Re-slice and shrink backing array when drained so memory stays O(partSizeBytes).
+			rem := len(sess.pending) - int(a.partSizeBytes)
+			if rem == 0 {
+				sess.pending = nil
+			} else {
+				next := make([]byte, rem)
+				copy(next, sess.pending[a.partSizeBytes:])
+				sess.pending = next
+			}
 		}
 	}
 
-	end := int(req.ChunkOffset) + len(req.Data)
-	if end > len(sess.buf) {
-		grown := make([]byte, end)
-		copy(grown, sess.buf)
-		sess.buf = grown
-	}
-	copy(sess.buf[req.ChunkOffset:], req.Data)
-
 	if !req.Final {
-		sizeSoFar := int64(len(sess.buf))
-		a.mu.Unlock()
 		return ResumableWriteResult{
-			UploadSessionID: sessID,
+			UploadSessionID: sess.id,
 			ExternalID:      key,
-			SizeBytes:       sizeSoFar,
+			SizeBytes:       sess.receivedBytes,
 			Completed:       false,
 			UpdatedAt:       now,
 		}, nil
 	}
 
-	finalData = append([]byte(nil), sess.buf...)
-	delete(a.sessions, sessID)
-	a.mu.Unlock()
+	// Final=true: either finalize multipart upload or execute single-part PutObject.
+	if sess.uploadID != "" {
+		if len(sess.pending) > 0 {
+			if err := a.uploadPartLocked(ctx, sess, bucket, key, sess.pending); err != nil {
+				abortSession()
+				return ResumableWriteResult{}, err
+			}
+			sess.pending = nil
+		}
+
+		sort.Slice(sess.parts, func(i, j int) bool {
+			return aws.ToInt32(sess.parts[i].PartNumber) < aws.ToInt32(sess.parts[j].PartNumber)
+		})
+		compOut, compErr := a.s3Client.CompleteMultipartUpload(ctx, &s3.CompleteMultipartUploadInput{
+			Bucket:   aws.String(bucket),
+			Key:      aws.String(key),
+			UploadId: aws.String(sess.uploadID),
+			MultipartUpload: &s3types.CompletedMultipartUpload{
+				Parts: sess.parts,
+			},
+		})
+		if compErr != nil {
+			abortSession()
+			return ResumableWriteResult{}, mapS3Error("s3 complete multipart upload", bucket, compErr)
+		}
+
+		etag := cleanETag(aws.ToString(compOut.ETag))
+		shaHex := hex.EncodeToString(sess.shaHasher.Sum(nil))
+		totalSize := sess.receivedBytes
+		a.deleteSession(sess.id)
+
+		return ResumableWriteResult{
+			UploadSessionID: sess.id,
+			ExternalID:      key,
+			ExternalRev:     etag,
+			SizeBytes:       totalSize,
+			SHA256:          shaHex,
+			Completed:       true,
+			UpdatedAt:       a.nowFn().UTC(),
+		}, nil
+	}
+
+	// Single-part PutObject fast path for small objects (< partSizeBytes).
+	finalData := sess.pending
+	sess.pending = nil
+	shaHex := hex.EncodeToString(sess.shaHasher.Sum(nil))
+	totalSize := sess.receivedBytes
+	a.deleteSession(sess.id)
 
 	out, err := a.s3Client.PutObject(ctx, &s3.PutObjectInput{
 		Bucket:        aws.String(bucket),
 		Key:           aws.String(key),
 		Body:          bytes.NewReader(finalData),
 		ContentLength: aws.Int64(int64(len(finalData))),
-		ContentType:   aws.String(mimeType),
+		ContentType:   aws.String(sess.mimeType),
 	})
 	if err != nil {
 		return ResumableWriteResult{}, mapS3Error("s3 put", bucket, err)
@@ -639,16 +781,86 @@ func (a *S3Adapter) ResumableWrite(ctx context.Context, rootRef string, req Resu
 		etag = expectedMD5Hex
 	}
 
-	shaSum := sha256.Sum256(finalData)
 	return ResumableWriteResult{
-		UploadSessionID: sessID,
+		UploadSessionID: sess.id,
 		ExternalID:      key,
 		ExternalRev:     etag,
-		SizeBytes:       int64(len(finalData)),
-		SHA256:          hex.EncodeToString(shaSum[:]),
+		SizeBytes:       totalSize,
+		SHA256:          shaHex,
 		Completed:       true,
 		UpdatedAt:       a.nowFn().UTC(),
 	}, nil
+}
+
+// AbortUpload cancels an active upload session, calling S3 AbortMultipartUpload if promoted.
+func (a *S3Adapter) AbortUpload(ctx context.Context, uploadSessionID string) error {
+	sessID := strings.TrimSpace(uploadSessionID)
+	if sessID == "" {
+		return nil
+	}
+	a.mu.Lock()
+	sess := a.sessions[sessID]
+	delete(a.sessions, sessID)
+	a.mu.Unlock()
+	if sess == nil {
+		return nil
+	}
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	sess.pending = nil
+	sess.parts = nil
+	if sess.uploadID == "" {
+		return nil
+	}
+	_, err := a.s3Client.AbortMultipartUpload(ctx, &s3.AbortMultipartUploadInput{
+		Bucket:   aws.String(sess.bucket),
+		Key:      aws.String(sess.externalID),
+		UploadId: aws.String(sess.uploadID),
+	})
+	if err != nil {
+		return mapS3Error("s3 abort multipart upload", sess.bucket, err)
+	}
+	return nil
+}
+
+func (a *S3Adapter) uploadPartLocked(ctx context.Context, sess *s3UploadSession, bucket, key string, data []byte) error {
+	nextPart := sess.partNumber + 1
+	out, err := a.s3Client.UploadPart(ctx, &s3.UploadPartInput{
+		Bucket:        aws.String(bucket),
+		Key:           aws.String(key),
+		UploadId:      aws.String(sess.uploadID),
+		PartNumber:    aws.Int32(nextPart),
+		Body:          bytes.NewReader(data),
+		ContentLength: aws.Int64(int64(len(data))),
+	})
+	if err != nil {
+		return mapS3Error("s3 upload part", bucket, err)
+	}
+
+	expectedMD5 := md5.Sum(data)
+	expectedMD5Hex := hex.EncodeToString(expectedMD5[:])
+	etag := cleanETag(aws.ToString(out.ETag))
+	if etag != "" && len(etag) == 32 && isLowerHex(strings.ToLower(etag)) {
+		if !strings.EqualFold(etag, expectedMD5Hex) {
+			return fmt.Errorf("cloudassets: s3 upload part %d ETag mismatch: got %q, want %q", nextPart, etag, expectedMD5Hex)
+		}
+	}
+	if etag == "" {
+		etag = expectedMD5Hex
+	}
+
+	sess.partNumber = nextPart
+	sess.parts = append(sess.parts, s3types.CompletedPart{
+		PartNumber: aws.Int32(nextPart),
+		ETag:       aws.String(`"` + etag + `"`),
+	})
+	return nil
+}
+
+func (a *S3Adapter) deleteSession(sessID string) {
+	a.mu.Lock()
+	delete(a.sessions, sessID)
+	a.mu.Unlock()
 }
 
 // ExportNative is not supported on raw object storage S3 backends.

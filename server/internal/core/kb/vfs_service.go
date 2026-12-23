@@ -1,6 +1,7 @@
 package kb
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -56,6 +57,12 @@ type VFSConfig struct {
 	// ChunkIndex optionally injects the first-party RAG chunk store (ext-rag-pgvector).
 	// When nil and no RAG plugin is active, VFS operates with zero RAG SQL.
 	ChunkIndex db.ChunkIndexStore
+	// AssetCacheMaxBytes caps the on-disk LRU cache under <DataDir>/cache/assets (default 512 MiB).
+	AssetCacheMaxBytes int64
+	// CloudFetcher optionally resolves externally mounted cloud asset bytes (e.g. mod-cloud-assets).
+	CloudFetcher CloudAssetFetcher
+	// Now optionally overrides wall-clock time (primarily for deterministic TTL/LRU testing).
+	Now func() time.Time
 }
 
 type spaceHandle struct {
@@ -105,6 +112,11 @@ type VFSService struct {
 	chunkMu       sync.RWMutex
 	chunkIndex    db.ChunkIndexStore
 	chunkIndexSet bool
+
+	cloudFetcherMu sync.RWMutex
+	cloudFetcher   CloudAssetFetcher
+	assetCache     *AssetCache
+	nowFn          func() time.Time
 }
 
 // NewVFSService constructs a production Space VFS service rooted at cfg.DataDir.
@@ -140,6 +152,14 @@ func NewVFSService(cfg VFSConfig) (*VFSService, error) {
 	if statFn == nil {
 		statFn = CheckDiskWatermark
 	}
+	nowFn := cfg.Now
+	if nowFn == nil {
+		nowFn = func() time.Time { return time.Now().UTC() }
+	}
+	assetCache, err := NewAssetCache(filepath.Join(absDataDir, assetCacheSubdir), cfg.AssetCacheMaxBytes, nowFn)
+	if err != nil {
+		return nil, err
+	}
 
 	return &VFSService{
 		dataDir:       absDataDir,
@@ -155,6 +175,9 @@ func NewVFSService(cfg VFSConfig) (*VFSService, error) {
 		uploads:       make(map[string]*UploadSession),
 		chunkIndex:    cfg.ChunkIndex,
 		chunkIndexSet: cfg.ChunkIndex != nil,
+		cloudFetcher:  cfg.CloudFetcher,
+		assetCache:    assetCache,
+		nowFn:         nowFn,
 	}, nil
 }
 
@@ -197,7 +220,43 @@ func (s *VFSService) Pool() *pgxpool.Pool {
 	return s.pool
 }
 
-// Close releases all cached os.Root handles.
+// SetCloudAssetFetcher attaches (or detaches when nil) an external cloud asset fetcher
+// (such as mod-cloud-assets) for transparent read-through hydration and LRU caching.
+func (s *VFSService) SetCloudAssetFetcher(fetcher CloudAssetFetcher) {
+	if s == nil {
+		return
+	}
+	s.cloudFetcherMu.Lock()
+	s.cloudFetcher = fetcher
+	s.cloudFetcherMu.Unlock()
+}
+
+func (s *VFSService) resolveCloudAssetFetcher() CloudAssetFetcher {
+	if s == nil {
+		return nil
+	}
+	s.cloudFetcherMu.RLock()
+	f := s.cloudFetcher
+	s.cloudFetcherMu.RUnlock()
+	return f
+}
+
+// AssetCache returns the local on-disk LRU cache rooted at <DataDir>/cache/assets.
+func (s *VFSService) AssetCache() *AssetCache {
+	if s == nil {
+		return nil
+	}
+	return s.assetCache
+}
+
+func (s *VFSService) now() time.Time {
+	if s != nil && s.nowFn != nil {
+		return s.nowFn().UTC()
+	}
+	return time.Now().UTC()
+}
+
+// Close releases all cached os.Root handles and the local asset cache handle.
 func (s *VFSService) Close() error {
 	s.handlesMu.Lock()
 	defer s.handlesMu.Unlock()
@@ -207,6 +266,11 @@ func (s *VFSService) Close() error {
 			firstErr = err
 		}
 		delete(s.handles, slug)
+	}
+	if s.assetCache != nil {
+		if err := s.assetCache.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
 	}
 	return firstErr
 }
@@ -768,6 +832,13 @@ func (s *VFSService) ReadFile(ctx context.Context, spaceSlug, relPath string) ([
 	data, err := handle.storage.Read(ctx, cleanPath)
 	if err != nil {
 		if os.IsNotExist(err) {
+			if meta != nil && meta.StorageID != "" && meta.ExternalID != "" {
+				cloudBytes, cErr := s.fetchCloudAssetBytes(ctx, meta)
+				if cErr != nil {
+					return nil, nil, cErr
+				}
+				return cloudBytes, meta, nil
+			}
 			return nil, nil, fmt.Errorf("%w: %s", ErrFileNotFound, cleanPath)
 		}
 		return nil, nil, err
@@ -869,21 +940,49 @@ func (s *VFSService) ServeDownload(w http.ResponseWriter, r *http.Request, space
 	if err != nil {
 		return err
 	}
+	var (
+		contentReader io.ReadSeeker
+		modTime       time.Time
+		closeFn       func()
+	)
+
 	f, err := handle.root.Open(cleanPath)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return fmt.Errorf("%w: %s", ErrFileNotFound, cleanPath)
+		if os.IsNotExist(err) && meta != nil && meta.StorageID != "" && meta.ExternalID != "" {
+			cf, cfInfo, memData, cErr := s.openCloudAsset(ctx, meta)
+			if cErr != nil {
+				return cErr
+			}
+			if cf != nil {
+				contentReader = cf
+				modTime = cfInfo.ModTime()
+				closeFn = func() { _ = cf.Close() }
+			} else {
+				contentReader = bytes.NewReader(memData)
+				modTime = meta.UpdatedAt
+			}
+		} else {
+			if os.IsNotExist(err) {
+				return fmt.Errorf("%w: %s", ErrFileNotFound, cleanPath)
+			}
+			return err
 		}
-		return err
+	} else {
+		info, statErr := f.Stat()
+		if statErr != nil {
+			_ = f.Close()
+			return statErr
+		}
+		if info.IsDir() {
+			_ = f.Close()
+			return fmt.Errorf("%w: %s is a directory", ErrFileNotFound, cleanPath)
+		}
+		contentReader = f
+		modTime = info.ModTime()
+		closeFn = func() { _ = f.Close() }
 	}
-	defer f.Close()
-
-	info, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	if info.IsDir() {
-		return fmt.Errorf("%w: %s is a directory", ErrFileNotFound, cleanPath)
+	if closeFn != nil {
+		defer closeFn()
 	}
 
 	baseName := path.Base(cleanPath)
@@ -904,7 +1003,7 @@ func (s *VFSService) ServeDownload(w http.ResponseWriter, r *http.Request, space
 		w.Header().Set("Content-Disposition", formatAttachmentDisposition(baseName))
 	}
 
-	http.ServeContent(w, r, baseName, info.ModTime(), f)
+	http.ServeContent(w, r, baseName, modTime, contentReader)
 	return nil
 }
 
@@ -1409,7 +1508,7 @@ func (s *VFSService) PreviewSheet(ctx context.Context, spaceSlug, relPath, sheet
 	if err != nil {
 		return nil, err
 	}
-	_, deletedOnly, err := s.lookupFileMeta(ctx, space, cleanPath)
+	meta, deletedOnly, err := s.lookupFileMeta(ctx, space, cleanPath)
 	if err != nil {
 		return nil, err
 	}
@@ -1421,16 +1520,32 @@ func (s *VFSService) PreviewSheet(ctx context.Context, spaceSlug, relPath, sheet
 	if err != nil {
 		return nil, err
 	}
+	var workbookReader io.Reader
 	f, err := handle.root.Open(cleanPath)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, fmt.Errorf("%w: %s", ErrFileNotFound, cleanPath)
+		if os.IsNotExist(err) && meta != nil && meta.StorageID != "" && meta.ExternalID != "" {
+			cf, _, memData, cErr := s.openCloudAsset(ctx, meta)
+			if cErr != nil {
+				return nil, cErr
+			}
+			if cf != nil {
+				defer cf.Close()
+				workbookReader = cf
+			} else {
+				workbookReader = bytes.NewReader(memData)
+			}
+		} else {
+			if os.IsNotExist(err) {
+				return nil, fmt.Errorf("%w: %s", ErrFileNotFound, cleanPath)
+			}
+			return nil, err
 		}
-		return nil, err
+	} else {
+		defer f.Close()
+		workbookReader = f
 	}
-	defer f.Close()
 
-	wb, err := excelize.OpenReader(f, excelize.Options{
+	wb, err := excelize.OpenReader(workbookReader, excelize.Options{
 		UnzipSizeLimit:    ExcelUnzipSizeLimit,
 		UnzipXMLSizeLimit: ExcelUnzipXMLSizeLimit,
 		RawCellValue:      true,
@@ -1619,14 +1734,28 @@ func (s *VFSService) lookupFileMeta(ctx context.Context, space spaceRecord, relP
 	if space.ID == "" {
 		return nil, false, nil
 	}
-	sf, err := scanSpaceFileRow(s.pool.QueryRow(ctx, `
-		SELECT id::text, space_id::text, rel_path, size_bytes, mime_type, COALESCE(sha256, ''),
-		       refinery_tier, refinery_status, COALESCE(refinery_cache_sha256, ''),
-		       refined_at, COALESCE(updated_by::text, ''), updated_at, created_at, deleted_at
-		FROM space_files
-		WHERE space_id = $1::uuid AND rel_path = $2 AND deleted_at IS NULL
-		LIMIT 1
-	`, space.ID, relPath), space.Slug)
+	var sf *SpaceFile
+	if s.hasCloudAssetColumns(ctx) {
+		sf, err = scanSpaceFileWithCloudRow(s.pool.QueryRow(ctx, `
+			SELECT id::text, space_id::text, rel_path, size_bytes, mime_type, COALESCE(sha256, ''),
+			       refinery_tier, refinery_status, COALESCE(refinery_cache_sha256, ''),
+			       refined_at, COALESCE(updated_by::text, ''), updated_at, created_at, deleted_at,
+			       COALESCE(storage_id::text, ''), COALESCE(external_id, ''), COALESCE(external_rev, ''),
+			       COALESCE(cache_state, '')
+			FROM space_files
+			WHERE space_id = $1::uuid AND rel_path = $2 AND deleted_at IS NULL
+			LIMIT 1
+		`, space.ID, relPath), space.Slug)
+	} else {
+		sf, err = scanSpaceFileRow(s.pool.QueryRow(ctx, `
+			SELECT id::text, space_id::text, rel_path, size_bytes, mime_type, COALESCE(sha256, ''),
+			       refinery_tier, refinery_status, COALESCE(refinery_cache_sha256, ''),
+			       refined_at, COALESCE(updated_by::text, ''), updated_at, created_at, deleted_at
+			FROM space_files
+			WHERE space_id = $1::uuid AND rel_path = $2 AND deleted_at IS NULL
+			LIMIT 1
+		`, space.ID, relPath), space.Slug)
+	}
 	if err == nil {
 		return sf, false, nil
 	}
@@ -1644,6 +1773,71 @@ func (s *VFSService) lookupFileMeta(ctx context.Context, space spaceRecord, relP
 		return nil, false, fmt.Errorf("kb: check deleted status: %w", err)
 	}
 	return nil, hasDeleted, nil
+}
+
+func (s *VFSService) fetchCloudAssetBytes(ctx context.Context, meta *SpaceFile) ([]byte, error) {
+	if meta == nil || meta.StorageID == "" || meta.ExternalID == "" {
+		return nil, ErrFileNotFound
+	}
+	key := s.assetCache.CacheKey(meta.StorageID, meta.ExternalID, meta.ExternalRev)
+	if data, ok, err := s.assetCache.Get(key); err == nil && ok {
+		return data, nil
+	}
+	fetcher := s.resolveCloudAssetFetcher()
+	if fetcher == nil {
+		return nil, fmt.Errorf("%w: cloud asset fetcher unavailable for %s", ErrFileNotFound, meta.RelPath)
+	}
+	data, err := fetcher.FetchAsset(ctx, meta.StorageID, meta.ExternalID)
+	if err != nil {
+		return nil, fmt.Errorf("kb: fetch cloud asset %s: %w", meta.RelPath, err)
+	}
+	if stored, _, putErr := s.assetCache.Put(key, data); putErr == nil && stored {
+		s.markCloudAssetCached(ctx, meta)
+	}
+	return data, nil
+}
+
+func (s *VFSService) openCloudAsset(ctx context.Context, meta *SpaceFile) (*os.File, os.FileInfo, []byte, error) {
+	if meta == nil || meta.StorageID == "" || meta.ExternalID == "" {
+		return nil, nil, nil, ErrFileNotFound
+	}
+	key := s.assetCache.CacheKey(meta.StorageID, meta.ExternalID, meta.ExternalRev)
+	if f, info, ok, err := s.assetCache.Open(key); err == nil && ok {
+		return f, info, nil, nil
+	}
+	fetcher := s.resolveCloudAssetFetcher()
+	if fetcher == nil {
+		return nil, nil, nil, fmt.Errorf("%w: cloud asset fetcher unavailable for %s", ErrFileNotFound, meta.RelPath)
+	}
+	data, err := fetcher.FetchAsset(ctx, meta.StorageID, meta.ExternalID)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("kb: fetch cloud asset %s: %w", meta.RelPath, err)
+	}
+	if stored, _, putErr := s.assetCache.Put(key, data); putErr == nil && stored {
+		s.markCloudAssetCached(ctx, meta)
+		if f, info, ok, openErr := s.assetCache.Open(key); openErr == nil && ok {
+			return f, info, nil, nil
+		}
+	}
+	return nil, nil, data, nil
+}
+
+func (s *VFSService) markCloudAssetCached(ctx context.Context, meta *SpaceFile) {
+	if s == nil || s.pool == nil || meta == nil || meta.ID == "" {
+		return
+	}
+	if meta.CacheState == "full" || meta.CacheState == "pinned" {
+		return
+	}
+	if !s.hasCloudAssetColumns(ctx) {
+		return
+	}
+	_, _ = s.pool.Exec(ctx, `
+		UPDATE space_files
+		SET cache_state = 'full', last_verified_at = now()
+		WHERE id = $1::uuid AND deleted_at IS NULL AND cache_state <> 'pinned'
+	`, meta.ID)
+	meta.CacheState = "full"
 }
 
 func (s *VFSService) publishFileEvent(ctx context.Context, evtType string, space spaceRecord, sf *SpaceFile, actorID string) {
@@ -1769,6 +1963,46 @@ func (s *VFSService) persistUploadMeta(sess *UploadSession) error {
 // BuildFileSourceURI constructs the canonical polymorphic fdb:// URI for a Space VFS file.
 func BuildFileSourceURI(spaceSlug, fileID string) string {
 	return fmt.Sprintf("fdb://%s/%s/%s/%s", spaceSlug, SourceProviderVFS, SourceKindFile, fileID)
+}
+
+func scanSpaceFileWithCloudRow(row pgx.Row, spaceSlug string) (*SpaceFile, error) {
+	var sf SpaceFile
+	var refinedAt, deletedAt sql.NullTime
+	err := row.Scan(
+		&sf.ID,
+		&sf.SpaceID,
+		&sf.RelPath,
+		&sf.SizeBytes,
+		&sf.MimeType,
+		&sf.SHA256,
+		&sf.RefineryTier,
+		&sf.RefineryStatus,
+		&sf.RefineryCacheSHA256,
+		&refinedAt,
+		&sf.UpdatedBy,
+		&sf.UpdatedAt,
+		&sf.CreatedAt,
+		&deletedAt,
+		&sf.StorageID,
+		&sf.ExternalID,
+		&sf.ExternalRev,
+		&sf.CacheState,
+	)
+	if err != nil {
+		return nil, err
+	}
+	sf.SpaceSlug = spaceSlug
+	if refinedAt.Valid {
+		t := refinedAt.Time.UTC()
+		sf.RefinedAt = &t
+	}
+	if deletedAt.Valid {
+		t := deletedAt.Time.UTC()
+		sf.DeletedAt = &t
+	}
+	sf.UpdatedAt = sf.UpdatedAt.UTC()
+	sf.CreatedAt = sf.CreatedAt.UTC()
+	return &sf, nil
 }
 
 func scanSpaceFileRow(row pgx.Row, spaceSlug string) (*SpaceFile, error) {
