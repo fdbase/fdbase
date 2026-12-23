@@ -17,8 +17,8 @@
 #     `/usr/local/bin/fdbase-channel-plugin`.
 # ==============================================================================
 
-# 1. Build React 19 Web OS assets
-FROM node:22-bookworm-slim AS web-builder
+# 1. Build React 19 Web OS assets (platform-independent static bundle; run on native BUILDPLATFORM to avoid slow QEMU emulation)
+FROM --platform=$BUILDPLATFORM node:22-bookworm-slim AS web-builder
 WORKDIR /app/web
 RUN corepack enable && corepack prepare pnpm@12.21.0 --activate
 COPY web/package.json web/pnpm-lock.yaml* web/pnpm-workspace.yaml* ./

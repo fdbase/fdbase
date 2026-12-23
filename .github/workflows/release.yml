@@ -271,6 +271,14 @@ jobs:
         if: ${{ needs.prepare.outputs.publish == 'true' }}
         uses: sigstore/cosign-installer@v3
 
+      - name: Log in to GitHub Container Registry (for Cosign)
+        if: ${{ needs.prepare.outputs.publish == 'true' }}
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Lint & package Helm chart
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
@@ -667,6 +675,13 @@ jobs:
           node-version: 22
 
       - uses: sigstore/cosign-installer@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Download published manifest artifact
         uses: actions/download-artifact@v4
