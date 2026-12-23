@@ -146,6 +146,14 @@ var sseScannerBufPool = sync.Pool{
 // scanSSEEvents scans a Server-Sent Events stream line by line with a 4 MiB max frame buffer,
 // invoking onEvent for each non-empty data payload (stopping on "[DONE]", EOF, or ctx cancel).
 func scanSSEEvents(ctx context.Context, r io.Reader, onEvent func(eventType, data string) (stop bool, err error)) error {
+	return scanSSEEventBytes(ctx, r, func(eventType, data []byte) (bool, error) {
+		return onEvent(string(eventType), string(data))
+	})
+}
+
+// scanSSEEventBytes is the zero-copy byte-slice counterpart of scanSSEEvents.
+// Callers must not retain eventType or data beyond the callback return.
+func scanSSEEventBytes(ctx context.Context, r io.Reader, onEvent func(eventType, data []byte) (stop bool, err error)) error {
 	scanner := bufio.NewScanner(r)
 	bufPtr := sseScannerBufPool.Get().(*[]byte)
 	buf := (*bufPtr)[:0]
@@ -157,33 +165,35 @@ func scanSSEEvents(ctx context.Context, r io.Reader, onEvent func(eventType, dat
 		}
 	}()
 
-	currentEvent := ""
+	var eventStack [64]byte
+	currentEvent := eventStack[:0]
 	for scanner.Scan() {
 		if ctx != nil {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 		}
-		line := strings.TrimRight(scanner.Text(), "\r")
-		if line == "" {
-			currentEvent = ""
+		line := bytes.TrimRight(scanner.Bytes(), "\r")
+		if len(line) == 0 {
+			currentEvent = currentEvent[:0]
 			continue
 		}
-		if strings.HasPrefix(line, ":") {
+		if line[0] == ':' {
 			continue
 		}
-		if strings.HasPrefix(line, "event:") {
-			currentEvent = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+		if bytes.HasPrefix(line, sseEventPrefixBytes) {
+			ev := bytes.TrimSpace(line[len(sseEventPrefixBytes):])
+			currentEvent = append(currentEvent[:0], ev...)
 			continue
 		}
-		if !strings.HasPrefix(line, "data:") {
+		if !bytes.HasPrefix(line, sseDataPrefixBytes) {
 			continue
 		}
-		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if data == "" {
+		data := bytes.TrimSpace(line[len(sseDataPrefixBytes):])
+		if len(data) == 0 {
 			continue
 		}
-		if data == "[DONE]" {
+		if bytes.Equal(data, sseDoneBytes) {
 			break
 		}
 		stop, err := onEvent(currentEvent, data)
@@ -408,6 +418,23 @@ func (u *usageTracker) Write(p []byte) {
 		return
 	}
 
+	if u.lineBuf.Len() == 0 {
+		for len(p) > 0 {
+			idx := bytes.IndexByte(p, '\n')
+			if idx < 0 {
+				u.lineBuf.Write(p)
+				return
+			}
+			line := p[:idx]
+			if len(line) > 0 && line[len(line)-1] == '\r' {
+				line = line[:len(line)-1]
+			}
+			u.processSSELineBytes(line)
+			p = p[idx+1:]
+		}
+		return
+	}
+
 	u.lineBuf.Write(p)
 	for {
 		data := u.lineBuf.Bytes()
@@ -436,10 +463,58 @@ func (u *usageTracker) Finish() {
 }
 
 var (
-	sseEventPrefixBytes = []byte("event:")
-	sseDataPrefixBytes  = []byte("data:")
-	sseDoneBytes        = []byte("[DONE]")
+	sseEventPrefixBytes   = []byte("event:")
+	sseDataPrefixBytes    = []byte("data:")
+	sseDoneBytes          = []byte("[DONE]")
+	jsonKeyUsage          = []byte(`"usage"`)
+	jsonKeyUsageMetadata  = []byte(`"usageMetadata"`)
+	jsonKeyDeltaContent   = []byte(`"content":`)
+	jsonKeyDeltaReasoning = []byte(`"reasoning`)
+	jsonKeyDeltaToolCalls = []byte(`"tool_calls"`)
 )
+
+// scanSimpleJSONStringLen finds the single JSON string value immediately following keyToken inside raw
+// and returns its exact unescaped byte length without allocating. Returns (0, false) if the
+// value contains unicode escapes or multiple occurrences exist.
+func scanSimpleJSONStringLen(raw, keyToken []byte) (int, bool) {
+	idx := bytes.Index(raw, keyToken)
+	if idx < 0 {
+		return 0, true
+	}
+	i := idx + len(keyToken)
+	for i < len(raw) && (raw[i] == ' ' || raw[i] == '\t') {
+		i++
+	}
+	if i >= len(raw) {
+		return 0, false
+	}
+	if raw[i] != '"' {
+		return 0, true
+	}
+	i++
+	n := 0
+	for i < len(raw) {
+		c := raw[i]
+		if c == '"' {
+			if bytes.Index(raw[i+1:], keyToken) >= 0 {
+				return 0, false
+			}
+			return n, true
+		}
+		if c == '\\' {
+			i++
+			if i >= len(raw) || raw[i] == 'u' {
+				return 0, false
+			}
+			n++
+			i++
+			continue
+		}
+		n++
+		i++
+	}
+	return 0, false
+}
 
 func (u *usageTracker) processSSELineBytes(line []byte) {
 	if len(line) == 0 {
@@ -459,6 +534,17 @@ func (u *usageTracker) processSSELineBytes(line []byte) {
 	raw := bytes.TrimSpace(line[len(sseDataPrefixBytes):])
 	if len(raw) == 0 || bytes.Equal(raw, sseDoneBytes) {
 		return
+	}
+	// Ultra-fast 2-scan zero-allocation path for standard OpenAI streaming text delta chunks.
+	if u.isSSE && u.protocol == ProtocolOpenAI &&
+		!bytes.Contains(raw, jsonKeyUsage) &&
+		!bytes.Contains(raw, jsonKeyDeltaReasoning) &&
+		!bytes.Contains(raw, jsonKeyDeltaToolCalls) &&
+		!bytes.Contains(raw, jsonKeyUsageMetadata) {
+		if n, ok := scanSimpleJSONStringLen(raw, jsonKeyDeltaContent); ok {
+			u.metrics.OutputBytes += n
+			return
+		}
 	}
 	u.parseJSONPayload(raw)
 }
