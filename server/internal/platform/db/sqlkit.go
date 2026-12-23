@@ -3,7 +3,7 @@ package db
 import (
 	"errors"
 	"fmt"
-	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -21,18 +21,22 @@ var (
 	ErrInvalidEmbeddingDim   = errors.New("sqlkit: invalid embedding dimension")
 	ErrInvalidHNSWParam      = errors.New("sqlkit: invalid HNSW parameter")
 	ErrInvalidSearchSpec     = errors.New("sqlkit: invalid search specification")
-
-	// PostgreSQL NAMEDATALEN is 63 bytes; restrict strictly to ASCII identifier syntax.
-	identPattern = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]{0,62}$`)
-	// Embedding model names may contain provider prefixes, versions, dots, hyphens, underscores, colons.
-	// Single quotes, backslashes, whitespace, semicolons, and comments are strictly forbidden.
-	modelPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$`)
 )
 
 // ValidateIdentifier enforces a strict PostgreSQL identifier whitelist (max 63 ASCII chars).
 func ValidateIdentifier(ident string) error {
-	if !identPattern.MatchString(ident) {
+	if len(ident) == 0 || len(ident) > 63 {
 		return fmt.Errorf("%w: %q", ErrInvalidIdentifier, ident)
+	}
+	c0 := ident[0]
+	if !((c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z') || c0 == '_') {
+		return fmt.Errorf("%w: %q", ErrInvalidIdentifier, ident)
+	}
+	for i := 1; i < len(ident); i++ {
+		c := ident[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') {
+			return fmt.Errorf("%w: %q", ErrInvalidIdentifier, ident)
+		}
 	}
 	return nil
 }
@@ -48,11 +52,22 @@ func QuoteIdentifier(ident string) (string, error) {
 // ValidateEmbeddingModel checks that model is safe to inline as a SQL string literal
 // in partial HNSW index predicates and force_custom_plan queries.
 func ValidateEmbeddingModel(model string) error {
-	if !modelPattern.MatchString(model) {
+	if len(model) == 0 || len(model) > 128 {
 		return fmt.Errorf("%w: %q", ErrInvalidEmbeddingModel, model)
 	}
-	if strings.Contains(model, "--") || strings.Contains(model, "/*") || strings.Contains(model, "*/") {
-		return fmt.Errorf("%w: comment sequence not allowed in %q", ErrInvalidEmbeddingModel, model)
+	c0 := model[0]
+	if !((c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z') || (c0 >= '0' && c0 <= '9')) {
+		return fmt.Errorf("%w: %q", ErrInvalidEmbeddingModel, model)
+	}
+	for i := 1; i < len(model); i++ {
+		c := model[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '.' || c == '_' || c == ':' || c == '/' || c == '-') {
+			return fmt.Errorf("%w: %q", ErrInvalidEmbeddingModel, model)
+		}
+		if c == '-' && model[i-1] == '-' {
+			return fmt.Errorf("%w: comment sequence not allowed in %q", ErrInvalidEmbeddingModel, model)
+		}
 	}
 	return nil
 }
@@ -283,7 +298,8 @@ func SplitSearchQuery(raw string) SearchQueryParts {
 // Total returned tokens are capped at MaxChunkTokens.
 func BuildCJK2Grams(text string) []string {
 	var out []string
-	var run []rune
+	var runStack [64]rune
+	run := runStack[:0]
 
 	flush := func() {
 		if len(run) == 0 {
@@ -302,7 +318,7 @@ func BuildCJK2Grams(text string) []string {
 	}
 
 	for _, r := range text {
-		if isCJKRune(r) {
+		if r >= 0x80 && isCJKRune(r) {
 			run = append(run, r)
 		} else {
 			flush()
@@ -316,27 +332,36 @@ func BuildCJK2Grams(text string) []string {
 // snake_case, and kebab-case identifiers into lowercase subwords.
 func SplitIdentifierTokens(ident string) []string {
 	var parts []string
-	// First split by common non-alphanumeric separators.
-	segments := strings.FieldsFunc(ident, func(r rune) bool {
-		return r == '_' || r == '-' || r == '.' || r == '/' || r == ':'
-	})
-	for _, seg := range segments {
-		if seg == "" {
+	for i := 0; i < len(ident); {
+		for i < len(ident) && isIdentSep(ident[i]) {
+			i++
+		}
+		if i >= len(ident) {
+			break
+		}
+		j := i
+		asciiOnly := true
+		for j < len(ident) && !isIdentSep(ident[j]) {
+			if ident[j] >= 0x80 {
+				asciiOnly = false
+			}
+			j++
+		}
+		seg := ident[i:j]
+		i = j
+		if asciiOnly {
+			parts = appendSplitASCIIIdent(parts, seg)
 			continue
 		}
 		runes := []rune(seg)
 		start := 0
-		for i := 1; i < len(runes); i++ {
-			prev := runes[i-1]
-			curr := runes[i]
+		for k := 1; k < len(runes); k++ {
+			prev := runes[k-1]
+			curr := runes[k]
 			var next rune
-			if i+1 < len(runes) {
-				next = runes[i+1]
+			if k+1 < len(runes) {
+				next = runes[k+1]
 			}
-			// Boundary cases:
-			// 1. lower/digit -> Upper: getUser -> get | User, v2Api -> v2 | Api
-			// 2. Acronym -> Title: HTMLParser -> HTML | Parser
-			// 3. letter -> digit or digit -> letter: foo123bar -> foo | 123 | bar
 			split := false
 			if (unicode.IsLower(prev) || unicode.IsDigit(prev)) && unicode.IsUpper(curr) {
 				split = true
@@ -348,8 +373,8 @@ func SplitIdentifierTokens(ident string) []string {
 				split = true
 			}
 			if split {
-				parts = append(parts, strings.ToLower(string(runes[start:i])))
-				start = i
+				parts = append(parts, strings.ToLower(string(runes[start:k])))
+				start = k
 			}
 		}
 		parts = append(parts, strings.ToLower(string(runes[start:])))
@@ -357,49 +382,91 @@ func SplitIdentifierTokens(ident string) []string {
 	return parts
 }
 
+func isIdentSep(c byte) bool {
+	return c == '_' || c == '-' || c == '.' || c == '/' || c == ':'
+}
+
+func appendSplitASCIIIdent(parts []string, seg string) []string {
+	start := 0
+	for i := 1; i < len(seg); i++ {
+		prev := seg[i-1]
+		curr := seg[i]
+		var next byte
+		if i+1 < len(seg) {
+			next = seg[i+1]
+		}
+		prevLower := prev >= 'a' && prev <= 'z'
+		prevUpper := prev >= 'A' && prev <= 'Z'
+		prevDigit := prev >= '0' && prev <= '9'
+		currLower := curr >= 'a' && curr <= 'z'
+		currUpper := curr >= 'A' && curr <= 'Z'
+		currDigit := curr >= '0' && curr <= '9'
+		split := false
+		if (prevLower || prevDigit) && currUpper {
+			split = true
+		} else if prevUpper && currUpper && next >= 'a' && next <= 'z' {
+			split = true
+		} else if (prevLower || prevUpper) && currDigit {
+			split = true
+		} else if prevDigit && (currLower || currUpper) {
+			split = true
+		}
+		if split {
+			parts = append(parts, lowerASCIIString(seg[start:i]))
+			start = i
+		}
+	}
+	return append(parts, lowerASCIIString(seg[start:]))
+}
+
+func lowerASCIIString(s string) string {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 'A' && s[i] <= 'Z' {
+			return strings.ToLower(s)
+		}
+	}
+	return s
+}
+
 func extractLatinAndIdentTokens(raw string) (latinTokens []string, identSubwords []string) {
 	// Collect contiguous ASCII/Latin identifier-like tokens (letters, digits, _, -).
-	var buf []rune
-	flush := func() {
-		if len(buf) == 0 {
+	start := -1
+	flush := func(end int) {
+		if start < 0 {
 			return
 		}
-		rawTok := string(buf)
-		buf = buf[:0]
+		rawTok := raw[start:end]
+		start = -1
 
-		// Trim leading/trailing separators like '-' or '_'.
 		trimmed := strings.Trim(rawTok, "_-")
 		if trimmed == "" {
 			return
 		}
 		subwords := SplitIdentifierTokens(trimmed)
 		if len(subwords) > 1 {
-			// Emit split subwords into both simple (exact code matching) and english branches.
 			for _, sub := range subwords {
 				if sub != "" {
 					identSubwords = append(identSubwords, sub)
 					latinTokens = append(latinTokens, sub)
 				}
 			}
-			// Also retain lowercase whole token in simple for exact identifier match.
-			identSubwords = append(identSubwords, strings.ToLower(trimmed))
+			identSubwords = append(identSubwords, lowerASCIIString(trimmed))
 		} else if len(subwords) == 1 {
 			latinTokens = append(latinTokens, subwords[0])
 		}
 	}
 
-	for _, r := range raw {
-		if isCJKRune(r) {
-			flush()
-			continue
-		}
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
-			buf = append(buf, r)
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' {
+			if start < 0 {
+				start = i
+			}
 		} else {
-			flush()
+			flush(i)
 		}
 	}
-	flush()
+	flush(len(raw))
 	return latinTokens, identSubwords
 }
 
@@ -437,7 +504,9 @@ func (b *Builder) WriteIdent(ident string) error {
 // WriteArg appends a positional parameter placeholder ($N) and stores val.
 func (b *Builder) WriteArg(val any) *Builder {
 	b.args = append(b.args, val)
-	fmt.Fprintf(&b.sb, "$%d", len(b.args))
+	b.sb.WriteByte('$')
+	var numBuf [20]byte
+	b.sb.Write(strconv.AppendInt(numBuf[:0], int64(len(b.args)), 10))
 	return b
 }
 

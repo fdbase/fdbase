@@ -291,10 +291,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Summary:     "Boss dual-ledger report aggregating multi-currency Cost/Security and Impact ROI metrics",
 		Tags:        []string{"Ops"},
 	}, func(ctx context.Context, in *DualLedgerInput) (*DualLedgerOutput, error) {
-		days := in.Days
-		if days <= 0 {
-			days = 7
-		}
+		days := httpx.DefaultDays(in.Days, 7)
 		if h.DualLedger == nil {
 			return &DualLedgerOutput{Body: coreops.DualLedgerReport{
 				OrgID:        httpx.CurrentOrgID(ctx),
@@ -380,7 +377,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Ops"},
 	}, func(ctx context.Context, in *DSARSubjectInput) (*DSARExportOutput, error) {
 		if h.GDPR == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "gdpr service requires PostgreSQL backend")
+			return nil, httpx.ErrDatabaseRequired("gdpr service")
 		}
 		targetUserID := strings.TrimSpace(in.Body.UserID)
 		callerID := httpx.CurrentUserID(ctx)
@@ -424,7 +421,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"Ops"},
 	}, func(ctx context.Context, in *DSARSubjectInput) (*DSAREraseOutput, error) {
 		if h.GDPR == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "gdpr service requires PostgreSQL backend")
+			return nil, httpx.ErrDatabaseRequired("gdpr service")
 		}
 		if h.Auth != nil {
 			if _, err := httpx.RequireSessionCookie(ctx, h.Auth); err != nil {
@@ -575,7 +572,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			return nil, err
 		}
 		if h.Backups == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "backup manager requires PostgreSQL backend")
+			return nil, httpx.ErrDatabaseRequired("backup manager")
 		}
 		rec, err := h.Backups.CreateBackup(ctx, coreops.BackupOptions{
 			Label:            in.Body.Label,
@@ -622,7 +619,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			return nil, err
 		}
 		if h.Backups == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "backup manager requires PostgreSQL backend")
+			return nil, httpx.ErrDatabaseRequired("backup manager")
 		}
 		if err := h.Backups.DeleteBackup(ctx, in.ID); err != nil {
 			return nil, httpx.MapErr(err)
@@ -652,7 +649,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			return nil, err
 		}
 		if h.Backups == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "backup manager requires PostgreSQL backend")
+			return nil, httpx.ErrDatabaseRequired("backup manager")
 		}
 		res, err := h.Backups.VerifyBackup(ctx, in.ID)
 		if err != nil {
@@ -672,7 +669,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			return nil, err
 		}
 		if h.Backups == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "backup manager requires PostgreSQL backend")
+			return nil, httpx.ErrDatabaseRequired("backup manager")
 		}
 		rep, err := h.Backups.DryRunRestore(ctx, in.ID)
 		if err != nil {

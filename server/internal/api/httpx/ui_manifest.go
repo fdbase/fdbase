@@ -70,14 +70,21 @@ func ValidateUIEntryURL(raw string, allowedOrigins ...string) (string, bool) {
 	if trimmed == "" || trimmed != raw {
 		return "", false
 	}
+	hasPercent := false
 	for i := 0; i < len(trimmed); i++ {
-		if trimmed[i] <= 0x20 || trimmed[i] == 0x7f || trimmed[i] == '\\' {
+		c := trimmed[i]
+		if c <= 0x20 || c == 0x7f || c == '\\' {
 			return "", false
 		}
+		if c == '%' {
+			hasPercent = true
+		}
 	}
-	lower := strings.ToLower(trimmed)
-	if strings.Contains(lower, "%2e") || strings.Contains(lower, "%5c") || strings.Contains(lower, "%00") {
-		return "", false
+	if hasPercent {
+		lower := strings.ToLower(trimmed)
+		if strings.Contains(lower, "%2e") || strings.Contains(lower, "%5c") || strings.Contains(lower, "%00") {
+			return "", false
+		}
 	}
 	if strings.HasPrefix(trimmed, "/") {
 		if strings.HasPrefix(trimmed, "//") {
@@ -90,7 +97,16 @@ func ValidateUIEntryURL(raw string, allowedOrigins ...string) (string, bool) {
 		if !strings.HasPrefix(parsed.Path, "/apps/") && !strings.HasPrefix(parsed.Path, "/api/v1/ext/") {
 			return "", false
 		}
-		for _, seg := range strings.Split(parsed.Path, "/") {
+		for i := 0; i < len(parsed.Path); {
+			slash := strings.IndexByte(parsed.Path[i:], '/')
+			var seg string
+			if slash < 0 {
+				seg = parsed.Path[i:]
+				i = len(parsed.Path)
+			} else {
+				seg = parsed.Path[i : i+slash]
+				i += slash + 1
+			}
 			if seg == ".." || seg == "." {
 				return "", false
 			}
@@ -102,13 +118,12 @@ func ValidateUIEntryURL(raw string, allowedOrigins ...string) (string, bool) {
 	if err != nil || !strings.EqualFold(parsed.Scheme, "https") || parsed.User != nil || parsed.Host == "" {
 		return "", false
 	}
-	candidateOrigin := "https://" + strings.ToLower(parsed.Host)
 	for _, ao := range allowedOrigins {
 		au, aErr := url.Parse(strings.TrimSpace(ao))
 		if aErr != nil || !strings.EqualFold(au.Scheme, "https") || au.User != nil || au.Host == "" {
 			continue
 		}
-		if "https://"+strings.ToLower(au.Host) == candidateOrigin {
+		if strings.EqualFold(au.Host, parsed.Host) {
 			return trimmed, true
 		}
 	}

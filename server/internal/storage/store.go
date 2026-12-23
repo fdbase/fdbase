@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,8 +19,6 @@ var (
 	ErrConflict = errors.New("already exists")
 	ErrInvalid  = errors.New("invalid input")
 )
-
-var slugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,48}$`)
 
 // Space represents a workspace partition inside FDBase.
 type Space struct {
@@ -79,8 +77,18 @@ func DefaultSpaces() []Space {
 
 // ValidateSlug checks whether a space slug is safe for URLs and filesystem mount paths.
 func ValidateSlug(slug string) error {
-	if !slugPattern.MatchString(slug) {
+	if len(slug) < 2 || len(slug) > 49 {
 		return fmt.Errorf("%w: slug must match ^[a-z0-9][a-z0-9-]{1,48}$", ErrInvalid)
+	}
+	c0 := slug[0]
+	if !((c0 >= 'a' && c0 <= 'z') || (c0 >= '0' && c0 <= '9')) {
+		return fmt.Errorf("%w: slug must match ^[a-z0-9][a-z0-9-]{1,48}$", ErrInvalid)
+	}
+	for i := 1; i < len(slug); i++ {
+		c := slug[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
+			return fmt.Errorf("%w: slug must match ^[a-z0-9][a-z0-9-]{1,48}$", ErrInvalid)
+		}
 	}
 	return nil
 }
@@ -89,10 +97,10 @@ func ValidateSlug(slug string) error {
 type PostgresStore struct {
 	pool *pgxpool.Pool
 
-	extMu            sync.RWMutex
+	extMu            sync.Mutex
 	nextHookID       uint64
-	spaceInUseGuards []spaceInUseGuardEntry
-	spaceDeleteHooks []spaceDeleteHookEntry
+	spaceInUseGuards atomic.Pointer[[]spaceInUseGuardEntry]
+	spaceDeleteHooks atomic.Pointer[[]spaceDeleteHookEntry]
 
 	// Unexported test seams (nil in production -> executes against pool).
 	spaceExistsFn    func(ctx context.Context, spaceID, orgID string) (bool, error)

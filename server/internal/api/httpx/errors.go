@@ -13,6 +13,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -55,9 +56,9 @@ type registeredErrorMapper struct {
 }
 
 var (
-	errMappersMu sync.RWMutex
-	errMapperSeq uint64
-	errMappers   []registeredErrorMapper
+	errMappersMu   sync.Mutex
+	errMapperSeq   uint64
+	errMappersPtr  atomic.Pointer[[]registeredErrorMapper]
 )
 
 // RegisterErrorMapper registers a module-specific error-to-HTTP-status mapper.
@@ -83,50 +84,64 @@ func RegisterCodedErrorMapper(fn CodedErrorMapper) func() {
 	errMappersMu.Lock()
 	errMapperSeq++
 	id := errMapperSeq
-	next := make([]registeredErrorMapper, len(errMappers)+1)
-	copy(next, errMappers)
-	next[len(errMappers)] = registeredErrorMapper{id: id, fn: fn}
-	errMappers = next
+	var cur []registeredErrorMapper
+	if p := errMappersPtr.Load(); p != nil {
+		cur = *p
+	}
+	next := make([]registeredErrorMapper, len(cur)+1)
+	copy(next, cur)
+	next[len(cur)] = registeredErrorMapper{id: id, fn: fn}
+	errMappersPtr.Store(&next)
 	errMappersMu.Unlock()
 
 	var once sync.Once
 	return func() {
 		once.Do(func() {
 			errMappersMu.Lock()
-			filtered := make([]registeredErrorMapper, 0, len(errMappers))
-			for _, m := range errMappers {
-				if m.id != id {
-					filtered = append(filtered, m)
+			if p := errMappersPtr.Load(); p != nil {
+				cur := *p
+				filtered := make([]registeredErrorMapper, 0, len(cur))
+				for _, m := range cur {
+					if m.id != id {
+						filtered = append(filtered, m)
+					}
 				}
+				errMappersPtr.Store(&filtered)
 			}
-			errMappers = filtered
 			errMappersMu.Unlock()
 		})
 	}
 }
 
 func snapshotErrorMappers() []registeredErrorMapper {
-	errMappersMu.RLock()
-	mappers := errMappers
-	errMappersMu.RUnlock()
-	return mappers
+	p := errMappersPtr.Load()
+	if p == nil {
+		return nil
+	}
+	return *p
 }
 
-// MapErrStatus maps core, platform, and registered module sentinel errors to HTTP status codes.
-func MapErrStatus(err error) int {
+// mapErrStatusAndCode maps err in a single pass to both its HTTP status code and stable error code.
+func mapErrStatusAndCode(err error) (int, string) {
 	if err == nil {
-		return http.StatusOK
+		return http.StatusOK, ""
 	}
 	var ge *gateway.GatewayError
 	if errors.As(err, &ge) && ge != nil {
-		return ge.HTTPStatus()
+		status := ge.HTTPStatus()
+		if code := strings.TrimSpace(ge.Code); code != "" {
+			return status, code
+		}
+		return status, mapStatusToErrCode(status)
 	}
 	switch {
 	case errors.Is(err, auth.ErrAlreadyInitialized):
-		return http.StatusGone
-	case errors.Is(err, auth.ErrInvalidCredentials),
-		errors.Is(err, auth.ErrUserDisabled),
-		errors.Is(err, auth.ErrUnauthorized),
+		return http.StatusGone, "ALREADY_INITIALIZED"
+	case errors.Is(err, auth.ErrInvalidCredentials):
+		return http.StatusUnauthorized, "AUTH_INVALID_CREDENTIALS"
+	case errors.Is(err, auth.ErrUserDisabled):
+		return http.StatusUnauthorized, "AUTH_USER_DISABLED"
+	case errors.Is(err, auth.ErrUnauthorized),
 		errors.Is(err, auth.ErrInvalidChallenge),
 		errors.Is(err, auth.ErrOIDCInvalidToken),
 		errors.Is(err, gateway.ErrRunTokenInvalid),
@@ -134,23 +149,27 @@ func MapErrStatus(err error) int {
 		errors.Is(err, gateway.ErrRunTokenRevoked),
 		errors.Is(err, bridge.ErrInvalidSignature),
 		errors.Is(err, bridge.ErrTimestampOutOfWindow):
-		return http.StatusUnauthorized
+		return http.StatusUnauthorized, "AUTH_UNAUTHORIZED"
+	case errors.Is(err, auth.ErrPasswordChangeRequired):
+		return http.StatusForbidden, "AUTH_PASSWORD_CHANGE_REQUIRED"
+	case errors.Is(err, auth.ErrCSRFMismatch):
+		return http.StatusForbidden, "AUTH_CSRF_MISMATCH"
+	case errors.Is(err, auth.ErrOIDCProviderDisabled),
+		errors.Is(err, auth.ErrOIDCProvisionDisabled):
+		return http.StatusForbidden, "AUTH_OIDC_DISABLED"
+	case errors.Is(err, approvals.ErrSelfApprovalForbidden):
+		return http.StatusForbidden, "APPROVAL_SELF_APPROVAL_FORBIDDEN"
 	case errors.Is(err, auth.ErrForbidden),
-		errors.Is(err, auth.ErrCSRFMismatch),
-		errors.Is(err, auth.ErrPasswordChangeRequired),
-		errors.Is(err, auth.ErrOIDCProviderDisabled),
-		errors.Is(err, auth.ErrOIDCProvisionDisabled),
-		errors.Is(err, approvals.ErrSelfApprovalForbidden),
 		errors.Is(err, gateway.ErrLocalOnlyViolation),
 		errors.Is(err, gateway.ErrSSRFBlocked):
-		return http.StatusForbidden
+		return http.StatusForbidden, "FORBIDDEN"
 	case errors.Is(err, gateway.ErrQuotaExceeded):
-		return http.StatusPaymentRequired
+		return http.StatusPaymentRequired, "QUOTA_EXCEEDED"
 	case errors.Is(err, gateway.ErrPIIBlocked):
-		return http.StatusUnprocessableEntity
+		return http.StatusUnprocessableEntity, "PII_BLOCKED"
 	case errors.Is(err, gateway.ErrRateLimited),
 		errors.Is(err, auth.ErrRateLimited):
-		return http.StatusTooManyRequests
+		return http.StatusTooManyRequests, "RATE_LIMITED"
 	case errors.Is(err, storage.ErrNotFound),
 		errors.Is(err, os.ErrNotExist),
 		errors.Is(err, auth.ErrNotFound),
@@ -159,47 +178,86 @@ func MapErrStatus(err error) int {
 		errors.Is(err, approvals.ErrNotFound),
 		errors.Is(err, coreops.ErrNotFound),
 		errors.Is(err, platformjobs.ErrJobNotFound):
-		return http.StatusNotFound
+		return http.StatusNotFound, "NOT_FOUND"
+	case errors.Is(err, approvals.ErrAlreadyDecided):
+		return http.StatusConflict, "APPROVAL_ALREADY_DECIDED"
+	case errors.Is(err, approvals.ErrExpired):
+		return http.StatusConflict, "APPROVAL_EXPIRED"
 	case errors.Is(err, storage.ErrConflict),
 		errors.Is(err, auth.ErrConflict),
 		errors.Is(err, gateway.ErrConflict),
 		errors.Is(err, gateway.ErrSettingsConflict),
-		errors.Is(err, approvals.ErrAlreadyDecided),
-		errors.Is(err, approvals.ErrExpired),
 		errors.Is(err, bridge.ErrDuplicateDelivery),
 		errors.Is(err, platformjobs.ErrNotDiscarded),
 		errors.Is(err, platformjobs.ErrDuplicateJob):
-		return http.StatusConflict
+		return http.StatusConflict, "CONFLICT"
+	case errors.Is(err, auth.ErrPasswordNotConfigured):
+		return http.StatusBadRequest, "AUTH_PASSWORD_NOT_CONFIGURED"
 	case errors.Is(err, storage.ErrInvalid),
 		errors.Is(err, auth.ErrInvalidInput),
-		errors.Is(err, auth.ErrPasswordNotConfigured),
 		errors.Is(err, auth.ErrOIDCInvalidState),
 		errors.Is(err, gateway.ErrInvalid),
 		errors.Is(err, approvals.ErrInvalidInput),
 		errors.Is(err, coreops.ErrInvalidInput),
 		errors.Is(err, platformjobs.ErrInvalidInput),
 		errors.Is(err, platformjobs.ErrInvalidChannel):
-		return http.StatusBadRequest
-	case errors.Is(err, auth.ErrOIDCVaultRequired),
-		errors.Is(err, coreops.ErrDatabaseRequired),
+		return http.StatusBadRequest, "INVALID_INPUT"
+	case errors.Is(err, coreops.ErrDatabaseRequired),
 		errors.Is(err, platformjobs.ErrNilPool),
 		errors.Is(err, platformjobs.ErrNilTx),
 		errors.Is(err, platformjobs.ErrPoolClosed):
-		return http.StatusServiceUnavailable
+		return http.StatusServiceUnavailable, "DATABASE_REQUIRED"
+	case errors.Is(err, auth.ErrOIDCVaultRequired):
+		return http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE"
 	}
 
+	resolvedStatus := 0
+	resolvedCode := ""
 	for _, m := range snapshotErrorMappers() {
-		if status, _ := m.fn(err); status > 0 {
-			return status
+		st, cd := m.fn(err)
+		if resolvedStatus == 0 && st > 0 {
+			resolvedStatus = st
+		}
+		if resolvedCode == "" {
+			if trimmed := strings.TrimSpace(cd); trimmed != "" {
+				resolvedCode = trimmed
+			} else if st > 0 {
+				resolvedCode = mapStatusToErrCode(st)
+			}
+		}
+		if resolvedStatus > 0 && resolvedCode != "" {
+			return resolvedStatus, resolvedCode
 		}
 	}
-	var hse HTTPStatusError
-	if errors.As(err, &hse) && hse != nil {
-		if status := hse.HTTPStatus(); status > 0 {
-			return status
+	if resolvedStatus == 0 {
+		var hse HTTPStatusError
+		if errors.As(err, &hse) && hse != nil {
+			if st := hse.HTTPStatus(); st > 0 {
+				resolvedStatus = st
+			}
 		}
 	}
-	return http.StatusInternalServerError
+	if resolvedStatus == 0 {
+		resolvedStatus = http.StatusInternalServerError
+	}
+	if resolvedCode == "" {
+		var ce CodedError
+		if errors.As(err, &ce) && ce != nil {
+			if trimmed := strings.TrimSpace(ce.ErrorCode()); trimmed != "" {
+				resolvedCode = trimmed
+			}
+		}
+	}
+	if resolvedCode == "" {
+		resolvedCode = mapStatusToErrCode(resolvedStatus)
+	}
+	return resolvedStatus, resolvedCode
+}
+
+// MapErrStatus maps core, platform, and registered module sentinel errors to HTTP status codes.
+func MapErrStatus(err error) int {
+	status, _ := mapErrStatusAndCode(err)
+	return status
 }
 
 // gatewayStatusError implements huma.StatusError + huma.ContentTypeFilter so Huma serializes
@@ -274,109 +332,20 @@ func NewCodedError(status int, code string, detail string) error {
 	}
 }
 
+// ErrDatabaseRequired returns a standardized 503 DATABASE_REQUIRED ProblemError.
+func ErrDatabaseRequired(service string) error {
+	return NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", service+" requires PostgreSQL backend")
+}
+
+// ErrServiceUnavailable returns a standardized 503 SERVICE_UNAVAILABLE ProblemError.
+func ErrServiceUnavailable(service string) error {
+	return NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", service+" unavailable")
+}
+
 // MapErrCode maps core, platform, gateway, and registered module errors to stable machine-readable error codes.
 func MapErrCode(err error) string {
-	if err == nil {
-		return ""
-	}
-	var ge *gateway.GatewayError
-	if errors.As(err, &ge) && ge != nil && strings.TrimSpace(ge.Code) != "" {
-		return strings.TrimSpace(ge.Code)
-	}
-	switch {
-	case errors.Is(err, auth.ErrAlreadyInitialized):
-		return "ALREADY_INITIALIZED"
-	case errors.Is(err, auth.ErrInvalidCredentials):
-		return "AUTH_INVALID_CREDENTIALS"
-	case errors.Is(err, auth.ErrUserDisabled):
-		return "AUTH_USER_DISABLED"
-	case errors.Is(err, auth.ErrUnauthorized),
-		errors.Is(err, auth.ErrInvalidChallenge),
-		errors.Is(err, auth.ErrOIDCInvalidToken),
-		errors.Is(err, gateway.ErrRunTokenInvalid),
-		errors.Is(err, gateway.ErrRunTokenExpired),
-		errors.Is(err, gateway.ErrRunTokenRevoked),
-		errors.Is(err, bridge.ErrInvalidSignature),
-		errors.Is(err, bridge.ErrTimestampOutOfWindow):
-		return "AUTH_UNAUTHORIZED"
-	case errors.Is(err, auth.ErrPasswordChangeRequired):
-		return "AUTH_PASSWORD_CHANGE_REQUIRED"
-	case errors.Is(err, auth.ErrCSRFMismatch):
-		return "AUTH_CSRF_MISMATCH"
-	case errors.Is(err, auth.ErrOIDCProviderDisabled),
-		errors.Is(err, auth.ErrOIDCProvisionDisabled):
-		return "AUTH_OIDC_DISABLED"
-	case errors.Is(err, approvals.ErrSelfApprovalForbidden):
-		return "APPROVAL_SELF_APPROVAL_FORBIDDEN"
-	case errors.Is(err, auth.ErrForbidden),
-		errors.Is(err, gateway.ErrLocalOnlyViolation),
-		errors.Is(err, gateway.ErrSSRFBlocked):
-		return "FORBIDDEN"
-	case errors.Is(err, gateway.ErrQuotaExceeded):
-		return "QUOTA_EXCEEDED"
-	case errors.Is(err, gateway.ErrPIIBlocked):
-		return "PII_BLOCKED"
-	case errors.Is(err, gateway.ErrRateLimited),
-		errors.Is(err, auth.ErrRateLimited):
-		return "RATE_LIMITED"
-	case errors.Is(err, storage.ErrNotFound),
-		errors.Is(err, os.ErrNotExist),
-		errors.Is(err, auth.ErrNotFound),
-		errors.Is(err, gateway.ErrNotFound),
-		errors.Is(err, gateway.ErrModelNotFound),
-		errors.Is(err, approvals.ErrNotFound),
-		errors.Is(err, coreops.ErrNotFound),
-		errors.Is(err, platformjobs.ErrJobNotFound):
-		return "NOT_FOUND"
-	case errors.Is(err, approvals.ErrAlreadyDecided):
-		return "APPROVAL_ALREADY_DECIDED"
-	case errors.Is(err, approvals.ErrExpired):
-		return "APPROVAL_EXPIRED"
-	case errors.Is(err, storage.ErrConflict),
-		errors.Is(err, auth.ErrConflict),
-		errors.Is(err, gateway.ErrConflict),
-		errors.Is(err, gateway.ErrSettingsConflict),
-		errors.Is(err, bridge.ErrDuplicateDelivery),
-		errors.Is(err, platformjobs.ErrNotDiscarded),
-		errors.Is(err, platformjobs.ErrDuplicateJob):
-		return "CONFLICT"
-	case errors.Is(err, auth.ErrPasswordNotConfigured):
-		return "AUTH_PASSWORD_NOT_CONFIGURED"
-	case errors.Is(err, storage.ErrInvalid),
-		errors.Is(err, auth.ErrInvalidInput),
-		errors.Is(err, auth.ErrOIDCInvalidState),
-		errors.Is(err, gateway.ErrInvalid),
-		errors.Is(err, approvals.ErrInvalidInput),
-		errors.Is(err, coreops.ErrInvalidInput),
-		errors.Is(err, platformjobs.ErrInvalidInput),
-		errors.Is(err, platformjobs.ErrInvalidChannel):
-		return "INVALID_INPUT"
-	case errors.Is(err, coreops.ErrDatabaseRequired),
-		errors.Is(err, platformjobs.ErrNilPool),
-		errors.Is(err, platformjobs.ErrNilTx),
-		errors.Is(err, platformjobs.ErrPoolClosed):
-		return "DATABASE_REQUIRED"
-	case errors.Is(err, auth.ErrOIDCVaultRequired):
-		return "SERVICE_UNAVAILABLE"
-	}
-
-	for _, m := range snapshotErrorMappers() {
-		status, code := m.fn(err)
-		trimmed := strings.TrimSpace(code)
-		if trimmed != "" {
-			return trimmed
-		}
-		if status > 0 {
-			return mapStatusToErrCode(status)
-		}
-	}
-	var ce CodedError
-	if errors.As(err, &ce) && ce != nil {
-		if trimmed := strings.TrimSpace(ce.ErrorCode()); trimmed != "" {
-			return trimmed
-		}
-	}
-	return mapStatusToErrCode(MapErrStatus(err))
+	_, code := mapErrStatusAndCode(err)
+	return code
 }
 
 func mapStatusToErrCode(status int) string {
@@ -414,14 +383,14 @@ func MapErr(err error) error {
 	if errors.As(err, &ge) && ge != nil {
 		return GatewayErrorToHuma(ge)
 	}
-	status := MapErrStatus(err)
+	status, code := mapErrStatusAndCode(err)
 	return &ProblemError{
 		ErrorModel: huma.ErrorModel{
 			Title:  http.StatusText(status),
 			Status: status,
 			Detail: err.Error(),
 		},
-		Code: MapErrCode(err),
+		Code: code,
 	}
 }
 
@@ -436,8 +405,7 @@ func MapGatewayErr(err error) error {
 }
 
 func WriteRawErr(w http.ResponseWriter, err error) {
-	status := MapErrStatus(err)
-	code := MapErrCode(err)
+	status, code := mapErrStatusAndCode(err)
 	msg := ""
 	if err != nil {
 		msg = err.Error()

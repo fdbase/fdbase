@@ -94,10 +94,11 @@ func (s *memSub) Unsubscribe() {
 
 // MemoryEventBus is the zero-dependency standalone in-process CloudEvents bus.
 type MemoryEventBus struct {
-	mu     sync.RWMutex
-	closed bool
-	nextID atomic.Uint64
-	subs   map[uint64]subscriber
+	mu       sync.Mutex
+	closed   atomic.Bool
+	nextID   atomic.Uint64
+	subs     map[uint64]subscriber
+	subsSnap atomic.Pointer[[]subscriber]
 }
 
 // NewMemoryEventBus creates an in-process standalone EventBus.
@@ -109,27 +110,34 @@ func NewMemoryEventBus() *MemoryEventBus {
 
 func (b *MemoryEventBus) Name() string { return "memory" }
 
+func (b *MemoryEventBus) rebuildSnapshotLocked() {
+	if len(b.subs) == 0 {
+		b.subsSnap.Store(nil)
+		return
+	}
+	snap := make([]subscriber, 0, len(b.subs))
+	for _, sub := range b.subs {
+		snap = append(snap, sub)
+	}
+	b.subsSnap.Store(&snap)
+}
+
 func (b *MemoryEventBus) Publish(ctx context.Context, evt Event) error {
 	norm, err := evt.Normalize()
 	if err != nil {
 		return err
 	}
-
-	b.mu.RLock()
-	if b.closed {
-		b.mu.RUnlock()
+	if b.closed.Load() {
 		return ErrBusClosed
 	}
-	matched := make([]EventHandler, 0, len(b.subs))
-	for _, sub := range b.subs {
-		if matchEventPattern(sub.pattern, norm.Type) {
-			matched = append(matched, sub.handler)
-		}
+	snapPtr := b.subsSnap.Load()
+	if snapPtr == nil {
+		return nil
 	}
-	b.mu.RUnlock()
-
-	for _, h := range matched {
-		safeInvokeHandler(ctx, h, norm)
+	for _, sub := range *snapPtr {
+		if matchEventPattern(sub.pattern, norm.Type) {
+			safeInvokeHandler(ctx, sub.handler, norm)
+		}
 	}
 	return nil
 }
@@ -140,15 +148,17 @@ func (b *MemoryEventBus) Subscribe(pattern string, handler EventHandler) (Subscr
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.closed {
+	if b.closed.Load() {
 		return nil, ErrBusClosed
 	}
 	id := b.nextID.Add(1)
 	b.subs[id] = subscriber{id: id, pattern: pattern, handler: handler}
+	b.rebuildSnapshotLocked()
 	return &memSub{
 		unsubscribe: func() {
 			b.mu.Lock()
 			delete(b.subs, id)
+			b.rebuildSnapshotLocked()
 			b.mu.Unlock()
 		},
 	}, nil
@@ -157,8 +167,9 @@ func (b *MemoryEventBus) Subscribe(pattern string, handler EventHandler) (Subscr
 func (b *MemoryEventBus) Close() error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.closed = true
+	b.closed.Store(true)
 	clear(b.subs)
+	b.subsSnap.Store(nil)
 	return nil
 }
 

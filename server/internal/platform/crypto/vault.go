@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
 const (
@@ -52,6 +53,46 @@ type keyEntry struct {
 	raw []byte
 }
 
+const (
+	maxDerivedCacheEntries = 256
+	maxPooledVaultBufBytes = 64 << 10
+)
+
+type derivedCacheKey struct {
+	kid    string
+	domain string
+}
+
+type derivedCacheEntry struct {
+	key  [MasterKeySize]byte
+	aead cipher.AEAD
+}
+
+var vaultBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 0, 512)
+		return &b
+	},
+}
+
+func getVaultBuf(minCap int) *[]byte {
+	bp := vaultBufPool.Get().(*[]byte)
+	if cap(*bp) < minCap {
+		*bp = make([]byte, 0, minCap)
+	} else {
+		*bp = (*bp)[:0]
+	}
+	return bp
+}
+
+func putVaultBuf(bp *[]byte) {
+	if bp == nil || cap(*bp) > maxPooledVaultBufBytes {
+		return
+	}
+	*bp = (*bp)[:0]
+	vaultBufPool.Put(bp)
+}
+
 // VaultConfig configures the master key manager and zero-downtime key rotation.
 type VaultConfig struct {
 	// MasterKey is optional raw/hex/base64-encoded 32-byte primary key.
@@ -75,6 +116,9 @@ type Vault struct {
 	primary keyEntry
 	prev    *keyEntry
 	byID    map[string]keyEntry
+
+	cacheMu sync.RWMutex
+	cache   map[derivedCacheKey]*derivedCacheEntry
 }
 
 // NewVault initializes a Vault from config, environment variables, or <DataDir>/.master.key.
@@ -114,6 +158,7 @@ func NewVault(cfg VaultConfig) (*Vault, error) {
 		byID: map[string]keyEntry{
 			primary.id: primary,
 		},
+		cache: make(map[derivedCacheKey]*derivedCacheEntry, 8),
 	}
 
 	if prevStr != "" {
@@ -143,13 +188,33 @@ func (v *Vault) HasPreviousKey() bool {
 
 // RowAAD builds a canonical row-level AAD binding table name, primary row ID, and column name.
 func RowAAD(table, rowID, column string) []byte {
-	return []byte(table + ":" + rowID + ":" + column)
+	buf := make([]byte, len(table)+1+len(rowID)+1+len(column))
+	n := copy(buf, table)
+	buf[n] = ':'
+	n++
+	n += copy(buf[n:], rowID)
+	buf[n] = ':'
+	n++
+	copy(buf[n:], column)
+	return buf
 }
 
 // TenantRowAAD builds a versioned tenant-bound row-level AAD binding org_id, table name,
 // primary row ID, and column name so encrypted secrets cannot be replayed across organizations.
 func TenantRowAAD(orgID, table, rowID, column string) []byte {
-	return []byte("v2:" + orgID + ":" + table + ":" + rowID + ":" + column)
+	buf := make([]byte, 3+len(orgID)+1+len(table)+1+len(rowID)+1+len(column))
+	n := copy(buf, "v2:")
+	n += copy(buf[n:], orgID)
+	buf[n] = ':'
+	n++
+	n += copy(buf[n:], table)
+	buf[n] = ':'
+	n++
+	n += copy(buf[n:], rowID)
+	buf[n] = ':'
+	n++
+	copy(buf[n:], column)
+	return buf
 }
 
 // DeriveKey derives a domain-separated key of length bytes using stdlib crypto/hkdf (SHA-256).
@@ -166,6 +231,48 @@ func (v *Vault) DeriveKeyByKID(kid, domain string, length int) ([]byte, error) {
 	return v.deriveFromEntry(entry, domain, length)
 }
 
+func (v *Vault) getOrDerive32(entry keyEntry, domain string) (*derivedCacheEntry, error) {
+	if strings.TrimSpace(domain) == "" {
+		return nil, ErrEmptyDomain
+	}
+	ck := derivedCacheKey{kid: entry.id, domain: domain}
+	v.cacheMu.RLock()
+	ce := v.cache[ck]
+	v.cacheMu.RUnlock()
+	if ce != nil {
+		return ce, nil
+	}
+
+	rawKey, err := hkdf.Key(sha256.New, entry.raw, hkdfSalt, domain, MasterKeySize)
+	if err != nil {
+		return nil, err
+	}
+	block, err := aes.NewCipher(rawKey)
+	if err != nil {
+		return nil, err
+	}
+	aead, err := cipher.NewGCMWithRandomNonce(block)
+	if err != nil {
+		return nil, err
+	}
+	created := &derivedCacheEntry{aead: aead}
+	copy(created.key[:], rawKey)
+
+	v.cacheMu.Lock()
+	if v.cache == nil {
+		v.cache = make(map[derivedCacheKey]*derivedCacheEntry, 8)
+	}
+	if existing := v.cache[ck]; existing != nil {
+		v.cacheMu.Unlock()
+		return existing, nil
+	}
+	if len(v.cache) < maxDerivedCacheEntries {
+		v.cache[ck] = created
+	}
+	v.cacheMu.Unlock()
+	return created, nil
+}
+
 func (v *Vault) deriveFromEntry(entry keyEntry, domain string, length int) ([]byte, error) {
 	if strings.TrimSpace(domain) == "" {
 		return nil, ErrEmptyDomain
@@ -173,16 +280,25 @@ func (v *Vault) deriveFromEntry(entry keyEntry, domain string, length int) ([]by
 	if length <= 0 {
 		return nil, errors.New("crypto: derived key length must be positive")
 	}
+	if length == MasterKeySize {
+		ce, err := v.getOrDerive32(entry, domain)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]byte, MasterKeySize)
+		copy(out, ce.key[:])
+		return out, nil
+	}
 	return hkdf.Key(sha256.New, entry.raw, hkdfSalt, domain, length)
 }
 
 // HMACSign computes an HMAC-SHA256 tag over data using the primary key derived for domain.
 func (v *Vault) HMACSign(domain string, data []byte) ([]byte, error) {
-	key, err := v.DeriveKey(domain, 32)
+	ce, err := v.getOrDerive32(v.primary, domain)
 	if err != nil {
 		return nil, err
 	}
-	mac := hmac.New(sha256.New, key)
+	mac := hmac.New(sha256.New, ce.key[:])
 	mac.Write(data)
 	return mac.Sum(nil), nil
 }
@@ -192,22 +308,24 @@ func (v *Vault) HMACVerify(domain string, data, tag []byte) bool {
 	if len(tag) != sha256.Size {
 		return false
 	}
-	entries := []keyEntry{v.primary}
-	if v.prev != nil {
-		entries = append(entries, *v.prev)
+	if v.hmacVerifyEntry(v.primary, domain, data, tag) {
+		return true
 	}
-	for _, entry := range entries {
-		key, err := v.deriveFromEntry(entry, domain, 32)
-		if err != nil {
-			continue
-		}
-		mac := hmac.New(sha256.New, key)
-		mac.Write(data)
-		if subtle.ConstantTimeCompare(mac.Sum(nil), tag) == 1 {
-			return true
-		}
+	if v.prev != nil && v.hmacVerifyEntry(*v.prev, domain, data, tag) {
+		return true
 	}
 	return false
+}
+
+func (v *Vault) hmacVerifyEntry(entry keyEntry, domain string, data, tag []byte) bool {
+	ce, err := v.getOrDerive32(entry, domain)
+	if err != nil {
+		return false
+	}
+	mac := hmac.New(sha256.New, ce.key[:])
+	mac.Write(data)
+	var sum [sha256.Size]byte
+	return subtle.ConstantTimeCompare(mac.Sum(sum[:0]), tag) == 1
 }
 
 // Encrypt encrypts plaintext under the HKDF-derived key for domain using AES-256-GCM
@@ -217,22 +335,30 @@ func (v *Vault) Encrypt(domain string, plaintext, aad []byte) (string, error) {
 	if len(aad) == 0 {
 		return "", ErrEmptyAAD
 	}
-	key, err := v.DeriveKey(domain, 32)
-	if err != nil {
-		return "", err
-	}
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return "", err
-	}
-	aead, err := cipher.NewGCMWithRandomNonce(block)
+	ce, err := v.getOrDerive32(v.primary, domain)
 	if err != nil {
 		return "", err
 	}
 	// NewGCMWithRandomNonce generates and prepends the 12-byte nonce when nonce == nil.
-	sealed := aead.Seal(nil, nil, plaintext, aad)
-	encoded := base64.RawURLEncoding.EncodeToString(sealed)
-	return CiphertextPrefix + v.primary.id + ":" + encoded, nil
+	sealedCap := len(plaintext) + ce.aead.Overhead()
+	sealedBP := getVaultBuf(sealedCap)
+	sealed := ce.aead.Seal((*sealedBP)[:0], nil, plaintext, aad)
+	*sealedBP = sealed
+
+	encLen := base64.RawURLEncoding.EncodedLen(len(sealed))
+	totalLen := len(CiphertextPrefix) + len(v.primary.id) + 1 + encLen
+	outBP := getVaultBuf(totalLen)
+	out := (*outBP)[:totalLen]
+	n := copy(out, CiphertextPrefix)
+	n += copy(out[n:], v.primary.id)
+	out[n] = ':'
+	n++
+	base64.RawURLEncoding.Encode(out[n:], sealed)
+	result := string(out)
+
+	putVaultBuf(outBP)
+	putVaultBuf(sealedBP)
+	return result, nil
 }
 
 // EncryptSecret is a convenience wrapper encrypting under DomainSecrets ("secrets:v1").
@@ -246,26 +372,32 @@ func (v *Vault) Decrypt(domain, ciphertext string, aad []byte) ([]byte, error) {
 	if len(aad) == 0 {
 		return nil, ErrEmptyAAD
 	}
-	kid, payload, err := parseEnvelope(ciphertext)
+	kid, b64, err := splitEnvelope(ciphertext)
 	if err != nil {
 		return nil, err
 	}
-	key, err := v.DeriveKeyByKID(kid, domain, 32)
-	if err != nil {
-		return nil, err
-	}
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, err
-	}
-	aead, err := cipher.NewGCMWithRandomNonce(block)
-	if err != nil {
-		return nil, err
-	}
-	if len(payload) < aead.Overhead() {
+	maxDecoded := base64.RawURLEncoding.DecodedLen(len(b64))
+	bufBP := getVaultBuf(maxDecoded)
+	defer putVaultBuf(bufBP)
+	raw := (*bufBP)[:maxDecoded]
+	n, decErr := base64.RawURLEncoding.Decode(raw, []byte(b64))
+	if decErr != nil || n == 0 {
 		return nil, ErrInvalidCiphertext
 	}
-	plaintext, err := aead.Open(nil, nil, payload, aad)
+	payload := raw[:n]
+
+	entry, ok := v.byID[kid]
+	if !ok {
+		return nil, fmt.Errorf("%w: %q", ErrUnknownKeyID, kid)
+	}
+	ce, err := v.getOrDerive32(entry, domain)
+	if err != nil {
+		return nil, err
+	}
+	if len(payload) < ce.aead.Overhead() {
+		return nil, ErrInvalidCiphertext
+	}
+	plaintext, err := ce.aead.Open(nil, nil, payload, aad)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrDecryptFailed, err)
 	}
@@ -284,7 +416,7 @@ func (v *Vault) Reencrypt(domain, ciphertext string, aad []byte) (string, bool, 
 	if len(aad) == 0 {
 		return "", false, ErrEmptyAAD
 	}
-	kid, _, err := parseEnvelope(ciphertext)
+	kid, _, err := splitEnvelope(ciphertext)
 	if err != nil {
 		return "", false, err
 	}
@@ -329,22 +461,16 @@ func ParseMasterKey(input []byte) ([]byte, error) {
 	return nil, ErrInvalidMasterKey
 }
 
-func parseEnvelope(ciphertext string) (kid string, payload []byte, err error) {
+func splitEnvelope(ciphertext string) (kid, b64 string, err error) {
 	if !strings.HasPrefix(ciphertext, CiphertextPrefix) {
-		return "", nil, ErrInvalidCiphertext
+		return "", "", ErrInvalidCiphertext
 	}
-	rest := strings.TrimPrefix(ciphertext, CiphertextPrefix)
+	rest := ciphertext[len(CiphertextPrefix):]
 	idx := strings.IndexByte(rest, ':')
 	if idx <= 0 || idx >= len(rest)-1 {
-		return "", nil, ErrInvalidCiphertext
+		return "", "", ErrInvalidCiphertext
 	}
-	kid = rest[:idx]
-	b64 := rest[idx+1:]
-	raw, err := base64.RawURLEncoding.DecodeString(b64)
-	if err != nil || len(raw) == 0 {
-		return "", nil, ErrInvalidCiphertext
-	}
-	return kid, raw, nil
+	return rest[:idx], rest[idx+1:], nil
 }
 
 func makeKeyEntry(raw []byte) keyEntry {

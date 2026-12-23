@@ -164,11 +164,8 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Summary:     "Get workspace space metadata including model_policy and allow_cross_ref",
 		Tags:        []string{"Spaces"},
 	}, func(ctx context.Context, in *SpaceSlugPathInput) (*SpaceDetailOutput, error) {
-		sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), in.Slug)
+		sp, err := httpx.CheckSpaceSlugPermission(ctx, h.Auth, h.Store, in.Slug, auth.PermRead)
 		if err != nil {
-			return nil, httpx.MapErr(err)
-		}
-		if err := httpx.CheckSpacePermission(ctx, h.Auth, sp.ID, auth.PermRead); err != nil {
 			return nil, err
 		}
 		view := SpaceDetailView{
@@ -197,16 +194,13 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Summary:     "Update workspace space name, description, model_policy, or allow_cross_ref",
 		Tags:        []string{"Spaces"},
 	}, func(ctx context.Context, in *UpdateSpaceInput) (*SpaceDetailOutput, error) {
-		sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), in.Slug)
+		sp, err := httpx.CheckSpaceSlugPermission(ctx, h.Auth, h.Store, in.Slug, auth.PermAdmin)
 		if err != nil {
-			return nil, httpx.MapErr(err)
-		}
-		if err := httpx.CheckSpacePermission(ctx, h.Auth, sp.ID, auth.PermAdmin); err != nil {
 			return nil, err
 		}
 		ext, ok := h.Store.(storage.ExtendedStore)
 		if !ok {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "space update requires PostgreSQL backend")
+			return nil, httpx.ErrDatabaseRequired("space update")
 		}
 		prevPolicy := ""
 		if prevDetail, pErr := ext.GetSpaceDetail(ctx, sp.ID); pErr == nil {
@@ -280,7 +274,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		}
 		ext, ok := h.Store.(storage.ExtendedStore)
 		if !ok {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "space deletion requires PostgreSQL backend")
+			return nil, httpx.ErrDatabaseRequired("space deletion")
 		}
 		if err := ext.DeleteSpace(ctx, sp.ID, orgID); err != nil {
 			if errors.Is(err, storage.ErrNotFound) {
