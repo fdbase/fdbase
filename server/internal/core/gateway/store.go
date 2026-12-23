@@ -2297,16 +2297,23 @@ func (s *Store) scanProviderRow(row rowScanner, keepPlaintext bool) (Provider, s
 		aad := platformcrypto.RowAAD("model_providers", p.ID, "api_key_enc")
 		dec, err := s.vault.DecryptSecret(*apiKeyEnc, aad)
 		if err != nil {
-			return Provider{}, "", nil, fmt.Errorf("gateway: decrypt provider %s key: %w", p.ID, err)
-		}
-		plainStr := string(dec)
-		p.APIKeyMasked = MaskAPIKey(plainStr)
-		p.KeyCount = len(SplitAPIKeys(plainStr))
-		if keepPlaintext {
-			plain = plainStr
-		}
-		for i := range dec {
-			dec[i] = 0
+			if keepPlaintext {
+				return Provider{}, "", nil, fmt.Errorf("gateway: decrypt provider %s key: %w", p.ID, err)
+			}
+			// Graceful degradation for UI metadata listing: keep the provider visible so
+			// administrators can re-enter its API key or remove it after a master key change.
+			p.HealthStatus = "unhealthy"
+			p.LastProbeError = "credential_decrypt_failed"
+		} else {
+			plainStr := string(dec)
+			p.APIKeyMasked = MaskAPIKey(plainStr)
+			p.KeyCount = len(SplitAPIKeys(plainStr))
+			if keepPlaintext {
+				plain = plainStr
+			}
+			for i := range dec {
+				dec[i] = 0
+			}
 		}
 	}
 
@@ -2315,25 +2322,32 @@ func (s *Store) scanProviderRow(row rowScanner, keepPlaintext bool) (Provider, s
 		aad := platformcrypto.RowAAD("model_providers", p.ID, "extra_headers_enc")
 		dec, err := s.vault.DecryptSecret(*extraHeadersEnc, aad)
 		if err != nil {
-			return Provider{}, "", nil, fmt.Errorf("gateway: decrypt provider %s extra_headers: %w", p.ID, err)
-		}
-		var parsed map[string]string
-		if err := json.Unmarshal(dec, &parsed); err == nil && len(parsed) > 0 {
-			keys := make([]string, 0, len(parsed))
-			masked := make(map[string]string, len(parsed))
-			for k, v := range parsed {
-				keys = append(keys, k)
-				masked[k] = MaskAPIKey(v)
-			}
-			sort.Strings(keys)
-			p.ExtraHeaderKeys = keys
-			p.ExtraHeadersMasked = masked
 			if keepPlaintext {
-				decryptedHeaders = parsed
+				return Provider{}, "", nil, fmt.Errorf("gateway: decrypt provider %s extra_headers: %w", p.ID, err)
 			}
-		}
-		for i := range dec {
-			dec[i] = 0
+			p.HealthStatus = "unhealthy"
+			if p.LastProbeError == "" {
+				p.LastProbeError = "credential_decrypt_failed"
+			}
+		} else {
+			var parsed map[string]string
+			if err := json.Unmarshal(dec, &parsed); err == nil && len(parsed) > 0 {
+				keys := make([]string, 0, len(parsed))
+				masked := make(map[string]string, len(parsed))
+				for k, v := range parsed {
+					keys = append(keys, k)
+					masked[k] = MaskAPIKey(v)
+				}
+				sort.Strings(keys)
+				p.ExtraHeaderKeys = keys
+				p.ExtraHeadersMasked = masked
+				if keepPlaintext {
+					decryptedHeaders = parsed
+				}
+			}
+			for i := range dec {
+				dec[i] = 0
+			}
 		}
 	}
 

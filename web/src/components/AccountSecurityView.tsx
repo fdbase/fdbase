@@ -554,149 +554,177 @@ export function AccountSecurityView({
       >
         <div className="divide-y divide-[var(--tone-border-subtle)]">
           {profileError && (
-            <div className="p-5 pb-4">
-              <ToneAlert tone="destructive" dismissible onDismiss={() => setProfileError(null)}>
+            <div className="p-4">
+              <ToneAlert
+                tone="destructive"
+                title={t("settings.saveFailed")}
+                dismissible
+                locale={toneLocale}
+                onDismiss={() => setProfileError(null)}
+                action={
+                  <ToneButton
+                    variant="secondary"
+                    size="xs"
+                    loading={savingProfile}
+                    onClick={() => void handleSaveProfile()}
+                  >
+                    {t("common.retry")}
+                  </ToneButton>
+                }
+              >
                 {profileError}
               </ToneAlert>
             </div>
           )}
 
           {auth && (
-            <div className="flex flex-col gap-4 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
-              <div className="flex min-w-0 items-center gap-3.5">
+            <ToneListCell
+              showChevron={false}
+              title={
+                <label htmlFor="account-display-name" className="cursor-pointer font-medium">
+                  {t("account.displayName")}
+                </label>
+              }
+              description={
+                <span className="font-mono text-[length:var(--tone-text-xs)]">
+                  @{auth.user.username}
+                  {auth.user.email ? ` · ${auth.user.email}` : ""}
+                </span>
+              }
+              leadingIcon={
                 <ToneAvatar
                   name={displayName || auth.user.username}
                   seed={auth.user.username}
-                  size="lg"
-                />
-                <div className="min-w-0">
-                  <label
-                    htmlFor="account-display-name"
-                    className="block text-[length:var(--tone-text-caption)] font-medium text-[var(--tone-ink)]"
-                  >
-                    {t("account.displayName")}
-                  </label>
-                  <div className="mt-0.5 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                    @{auth.user.username}
-                    {auth.user.email ? ` · ${auth.user.email}` : ""}
-                  </div>
-                </div>
-              </div>
-
-              <div className="w-full sm:w-[280px]">
-                <ToneInput
-                  id="account-display-name"
                   size="sm"
-                  value={displayName}
-                  onChange={(e) => {
-                    setDisplayNameDraft(e.target.value);
-                    if (profileError) setProfileError(null);
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !isImeComposing(e) && profileDirty && !savingProfile) {
-                      e.preventDefault();
-                      void handleSaveProfile();
-                    }
-                  }}
-                  placeholder={auth.user.username}
                 />
-              </div>
-            </div>
+              }
+              trailing={
+                <div className="w-[220px] sm:w-[260px]">
+                  <ToneInput
+                    id="account-display-name"
+                    size="sm"
+                    value={displayName}
+                    onChange={(e) => {
+                      setDisplayNameDraft(e.target.value);
+                      if (profileError) setProfileError(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (
+                        e.key === "Enter" &&
+                        !isImeComposing(e) &&
+                        profileDirty &&
+                        !savingProfile
+                      ) {
+                        e.preventDefault();
+                        void handleSaveProfile();
+                      }
+                    }}
+                    placeholder={auth.user.username}
+                  />
+                </div>
+              }
+            />
           )}
 
-          <div className="flex flex-col gap-2 px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between">
-            <span className="text-[length:var(--tone-text-caption)] font-medium text-[var(--tone-ink)]">
-              {tOps("ops.settings.appearance.theme")}
-            </span>
-            <ToneSegmentedControl
-              size="sm"
-              options={themeOptions}
-              value={colorMode}
-              onChange={setColorMode}
-              aria-label={tOps("ops.settings.appearance.theme")}
-            />
-          </div>
+          <ToneListCell
+            showChevron={false}
+            title={tOps("ops.settings.appearance.theme")}
+            trailing={
+              <ToneSegmentedControl
+                size="sm"
+                options={themeOptions}
+                value={colorMode}
+                onChange={setColorMode}
+                aria-label={tOps("ops.settings.appearance.theme")}
+              />
+            }
+          />
 
-          <div className="flex flex-col gap-2 px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between">
-            <span className="text-[length:var(--tone-text-caption)] font-medium text-[var(--tone-ink)]">
-              {tOps("ops.settings.appearance.language")}
-            </span>
-            <ToneSegmentedControl
-              size="sm"
-              options={LOCALE_OPTIONS}
-              value={locale}
-              onChange={(next) => void handleLocaleChange(next)}
-              aria-label={tOps("ops.settings.appearance.language")}
-            />
-          </div>
+          <ToneListCell
+            showChevron={false}
+            title={tOps("ops.settings.appearance.language")}
+            trailing={
+              <ToneSegmentedControl
+                size="sm"
+                options={LOCALE_OPTIONS}
+                value={locale}
+                onChange={(next) => void handleLocaleChange(next)}
+                aria-label={tOps("ops.settings.appearance.language")}
+              />
+            }
+          />
 
           {auth && !authDisabled && (
-            <div className="flex flex-col gap-2 px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between">
-              <label
-                htmlFor="account-timezone"
-                className="text-[length:var(--tone-text-caption)] font-medium text-[var(--tone-ink)]"
-              >
-                {isZh ? "个人时区" : "Personal Timezone"}
-              </label>
-              <div className="w-full sm:w-[280px]">
-                <ToneSelect
-                  id="account-timezone"
-                  size="sm"
-                  value={userTimezone}
-                  onValueChange={(next) => {
-                    setTimezoneDraft(next);
-                    if (profileError) setProfileError(null);
-                  }}
-                  options={timezoneOptions}
-                  aria-label={isZh ? "个人时区" : "Personal Timezone"}
-                />
-              </div>
-            </div>
+            <ToneListCell
+              showChevron={false}
+              title={
+                <label htmlFor="account-timezone" className="cursor-pointer font-medium">
+                  {isZh ? "个人时区" : "Personal Timezone"}
+                </label>
+              }
+              trailing={
+                <div className="w-[220px] sm:w-[260px]">
+                  <ToneSelect
+                    id="account-timezone"
+                    size="sm"
+                    value={userTimezone}
+                    onValueChange={(next) => {
+                      setTimezoneDraft(next);
+                      if (profileError) setProfileError(null);
+                    }}
+                    options={timezoneOptions}
+                    aria-label={isZh ? "个人时区" : "Personal Timezone"}
+                  />
+                </div>
+              }
+            />
           )}
         </div>
       </ToneSettingsSection>
 
       {/* 2. Password & Login Security */}
       {!authDisabled && auth && (
-        <ToneSettingsSection
-          title={t("account.securityTitle")}
-          bordered
-          contentClassName="px-5 py-3.5"
-        >
+        <ToneSettingsSection title={t("account.securityTitle")} bordered contentClassName="p-0">
           {isSsoOnly ? (
-            <div className="flex items-center gap-2 text-[length:var(--tone-text-caption)] text-[var(--tone-ink-secondary)]">
-              <Shield
-                className="h-4 w-4 shrink-0 text-[var(--tone-ink-muted)]"
-                strokeWidth={TONE_ICON_STROKE}
-                absoluteStrokeWidth
-              />
-              <span>{t("auth.ssoManagedPassword")}</span>
-            </div>
-          ) : (
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <span className="text-[length:var(--tone-text-caption)] font-medium text-[var(--tone-ink)]">
-                {isZh ? "本地账号密码" : "Local password"}
-              </span>
-              <ToneButton
-                variant="secondary"
-                size="sm"
-                onClick={() => {
-                  setPwError(null);
-                  setCurrentPassword("");
-                  setNewPassword("");
-                  setConfirmPassword("");
-                  setRevokeTokensAndNodes(false);
-                  setPwDialogOpen(true);
-                }}
-              >
-                <KeyRound
-                  className="h-3.5 w-3.5"
+            <ToneListCell
+              showChevron={false}
+              leadingIcon={
+                <Shield
+                  className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
                   strokeWidth={TONE_ICON_STROKE}
                   absoluteStrokeWidth
                 />
-                {t("auth.changePasswordBtn")}
-              </ToneButton>
-            </div>
+              }
+              title={t("auth.ssoManagedPassword")}
+            />
+          ) : (
+            <ToneListCell
+              showChevron={false}
+              leadingIcon={
+                <KeyRound
+                  className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+              }
+              title={isZh ? "本地账号密码" : "Local password"}
+              trailing={
+                <ToneButton
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    setPwError(null);
+                    setCurrentPassword("");
+                    setNewPassword("");
+                    setConfirmPassword("");
+                    setRevokeTokensAndNodes(false);
+                    setPwDialogOpen(true);
+                  }}
+                >
+                  {t("auth.changePasswordBtn")}
+                </ToneButton>
+              }
+            />
           )}
         </ToneSettingsSection>
       )}
@@ -742,7 +770,13 @@ export function AccountSecurityView({
         >
           {securityError && (
             <div className="p-4 pb-0">
-              <ToneAlert tone="destructive" dismissible onDismiss={() => setSecurityError(null)}>
+              <ToneAlert
+                tone="destructive"
+                title={isZh ? "操作未能完成" : "Action failed"}
+                dismissible
+                locale={toneLocale}
+                onDismiss={() => setSecurityError(null)}
+              >
                 {securityError}
               </ToneAlert>
             </div>
@@ -938,10 +972,12 @@ export function AccountSecurityView({
             {tokensError && (
               <ToneAlert
                 tone="destructive"
+                title={t("settings.loadFailed")}
                 dismissible
+                locale={toneLocale}
                 onDismiss={() => setTokensError(null)}
                 action={
-                  <ToneButton variant="ghost" size="xs" onClick={loadAccountData}>
+                  <ToneButton variant="secondary" size="xs" onClick={loadAccountData}>
                     {t("common.retry")}
                   </ToneButton>
                 }

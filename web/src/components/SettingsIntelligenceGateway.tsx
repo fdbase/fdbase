@@ -1432,25 +1432,41 @@ function ProviderDetailEditor({
       )}
 
       {activeProvider?.health_status === "unhealthy" && activeProvider.last_probe_error && (
-        <ToneCallout tone="warning" title={null} locale={toneLocale}>
-          {tOps("ops.settings.providers.lastProbeError", {
-            error: activeProvider.last_probe_error,
-          })}
-        </ToneCallout>
+        <ToneAlert
+          tone="warning"
+          title={
+            activeProvider.last_probe_error === "credential_decrypt_failed"
+              ? locale === "zh-CN"
+                ? "API 密钥需要重新保存"
+                : "API key needs to be re-entered"
+              : locale === "zh-CN"
+                ? "上次连通探测异常"
+                : "Last connectivity probe failed"
+          }
+          locale={toneLocale}
+        >
+          {activeProvider.last_probe_error === "credential_decrypt_failed"
+            ? locale === "zh-CN"
+              ? "实例主密钥已更换，旧密文无法解密。请在下方重新填写 API Key 并保存，或移除该供应商。"
+              : "The instance master key changed and the stored key can no longer be decrypted. Enter a new API key below and save, or remove this provider."
+            : tOps("ops.settings.providers.lastProbeError", {
+                error: activeProvider.last_probe_error,
+              })}
+        </ToneAlert>
       )}
 
       {saveError && (
         <ToneAlert
           tone="destructive"
+          title={locale === "zh-CN" ? "操作未能完成" : "Action failed"}
           dismissible
+          locale={toneLocale}
           onDismiss={() => {
             setSaveError(null);
             setLastFailedAction(null);
           }}
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span>{saveError}</span>
-            {conflictDetected ? (
+          action={
+            conflictDetected ? (
               <ToneButton variant="secondary" size="xs" onClick={() => void onProvidersChanged()}>
                 {t("fabric.gw.conflictReload")}
               </ToneButton>
@@ -1464,8 +1480,10 @@ function ProviderDetailEditor({
               >
                 {toneLocale === "zh" ? "重试" : "Retry"}
               </ToneButton>
-            ) : null}
-          </div>
+            ) : undefined
+          }
+        >
+          {saveError}
         </ToneAlert>
       )}
 

@@ -19,17 +19,17 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } fro
 
 import { api, isAbortError } from "@/api";
 import { TonePageHeader } from "@/components/tone/page-header";
-import { ToneAlert } from "@/components/ui/alert";
+import { ToneAlert, type ToneAlertTone } from "@/components/ui/alert";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
+import { ToneSidebarNav, type ToneSidebarNavGroup } from "@/components/ui/sidebar-nav";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { useOpsT } from "@/lib/api-ops";
 import { apiSettingsOps, type OpsHealthOverview } from "@/lib/api-settings-ops";
 import { useI18n } from "@/lib/i18n";
 import type { FdbNavigateHandler } from "@/lib/navigation";
-import { toneCn } from "@/lib/tone-cn";
 import type {
   AuthMeResponse,
   AuthOrg,
@@ -123,15 +123,40 @@ function resolveInitialTab(targetId?: string, tabQuery?: string): SettingsTab {
   return "gateway";
 }
 
-interface NavGroup {
-  id: string;
-  label: string;
-  items: Array<{
-    value: SettingsTab;
-    label: string;
-    icon: typeof Cpu;
-    badge?: string;
-  }>;
+interface FormattedSettingsError {
+  tone: ToneAlertTone;
+  title: string;
+  description: string;
+  showGatewayShortcut?: boolean;
+}
+
+/**
+ * Translate raw backend/crypto errors into calm, actionable Tone UI P1-10 notices
+ * (never expose raw Go error chains or internal UUIDs as bare banners).
+ */
+function formatSettingsError(raw: string, isZh: boolean): FormattedSettingsError {
+  const lower = raw.toLowerCase();
+  if (
+    lower.includes("unknown key id") ||
+    lower.includes("decrypt provider") ||
+    lower.includes("credential_decrypt_failed")
+  ) {
+    return {
+      tone: "warning",
+      title: isZh ? "部分模型供应商密钥需要重新保存" : "Provider credentials need re-entry",
+      description: isZh
+        ? "实例主密钥已更换，旧密文无法读取。请前往模型网关重新填写受影响供应商的 API Key 或将其移除。"
+        : "The instance master key changed and stored ciphertexts can no longer be decrypted. Re-enter or remove the affected provider in Model Gateway.",
+      showGatewayShortcut: true,
+    };
+  }
+  return {
+    tone: "destructive",
+    title: isZh ? "无法加载模型网关配置" : "Failed to load gateway configuration",
+    description: isZh
+      ? "控制面暂时未返回供应商列表，请重试或稍后再试。"
+      : "The control plane did not return gateway settings. Retry in a moment.",
+  };
 }
 
 function PanelFallback() {
@@ -156,7 +181,7 @@ export function SettingsView({
   initialTargetId,
   initialTabQuery,
 }: SettingsViewProps) {
-  const { locale, t } = useI18n();
+  const { locale, toneLocale, t } = useI18n();
   const isZh = locale === "zh-CN";
   const tOps = useOpsT();
 
@@ -229,6 +254,7 @@ export function SettingsView({
     ) => {
       if (providersRes.status === "fulfilled") {
         setProviders(providersRes.value);
+        setError(null);
         onProvidersChangedRef.current?.(providersRes.value.length);
       } else if (!isAbortError(providersRes.reason)) {
         setError(
@@ -285,61 +311,86 @@ export function SettingsView({
     loadHealthOverview();
   }, [loadHealthOverview, opsRefreshTick]);
 
-  // 3 calm, balanced groups (P0-01 Occam's Razor: eliminates orphan single-item admin groups)
-  const navGroups = useMemo<NavGroup[]>(() => {
-    const groups: NavGroup[] = [
+  // Official ToneSidebarNav groups (3 calm, balanced sections)
+  const sidebarGroups = useMemo<ReadonlyArray<ToneSidebarNavGroup>>(() => {
+    const iconProps = {
+      size: 16,
+      strokeWidth: TONE_ICON_STROKE,
+      absoluteStrokeWidth: true,
+    } as const;
+
+    const groups: ToneSidebarNavGroup[] = [
       {
-        id: "intelligence",
         label: isZh ? "智能与连接" : "AI & Connections",
         items: [
           {
-            value: "gateway",
+            id: "gateway",
             label: t("settings.tab.gateway"),
-            icon: Cpu,
-            badge: providers.length > 0 ? String(providers.length) : undefined,
+            icon: <Cpu {...iconProps} />,
+            badge: providers.length > 0 ? providers.length : undefined,
           },
-          { value: "aliases", label: t("settings.tab.routing"), icon: GitBranch },
-          { value: "engines", label: t("settings.tab.engines"), icon: Server },
-          { value: "channels", label: t("settings.tab.channels"), icon: MessageSquare },
-          { value: "usage", label: isZh ? "用量与成本" : "Usage & Cost", icon: BarChart3 },
+          { id: "aliases", label: t("settings.tab.routing"), icon: <GitBranch {...iconProps} /> },
+          { id: "engines", label: t("settings.tab.engines"), icon: <Server {...iconProps} /> },
+          {
+            id: "channels",
+            label: t("settings.tab.channels"),
+            icon: <MessageSquare {...iconProps} />,
+          },
+          {
+            id: "usage",
+            label: isZh ? "用量与成本" : "Usage & Cost",
+            icon: <BarChart3 {...iconProps} />,
+          },
         ],
       },
     ];
 
     if (canEditOrgPrefs) {
-      const orgItems: NavGroup["items"] = [
-        { value: "workspace", label: tOps("ops.settings.tab.workspace"), icon: Building2 },
+      const orgItems: ToneSidebarNavGroup["items"][number][] = [
+        {
+          id: "workspace",
+          label: tOps("ops.settings.tab.workspace"),
+          icon: <Building2 {...iconProps} />,
+        },
       ];
       if (showTeamTab) {
-        orgItems.push({ value: "team", label: tOps("ops.settings.tab.team"), icon: Users });
+        orgItems.push({
+          id: "team",
+          label: tOps("ops.settings.tab.team"),
+          icon: <Users {...iconProps} />,
+        });
       }
       orgItems.push(
         {
-          value: "audit",
+          id: "audit",
           label: isZh ? "审计日志" : "Audit Logs",
-          icon: FileSearch,
+          icon: <FileSearch {...iconProps} />,
         },
         {
-          value: "ops",
+          id: "ops",
           label: t("settings.tab.ops"),
-          icon: Activity,
+          icon: <Activity {...iconProps} />,
           badge:
             healthOverview && healthOverview.subsystems.jobs_discarded > 0
-              ? String(healthOverview.subsystems.jobs_discarded)
+              ? healthOverview.subsystems.jobs_discarded
               : undefined,
         },
       );
       groups.push({
-        id: "organization",
         label: isZh ? "组织与运维" : "Workspace & Ops",
         items: orgItems,
       });
     }
 
     groups.push({
-      id: "personal",
       label: isZh ? "个人" : "Personal",
-      items: [{ value: "account", label: tOps("ops.settings.tab.account"), icon: UserCircle2 }],
+      items: [
+        {
+          id: "account",
+          label: tOps("ops.settings.tab.account"),
+          icon: <UserCircle2 {...iconProps} />,
+        },
+      ],
     });
 
     return groups;
@@ -347,13 +398,13 @@ export function SettingsView({
 
   const mobileSelectOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
     () =>
-      navGroups.flatMap((group) =>
+      sidebarGroups.flatMap((group) =>
         group.items.map((item) => ({
-          value: item.value,
-          label: `${group.label} · ${item.label}`,
+          value: item.id,
+          label: group.label ? `${group.label} · ${item.label}` : item.label,
         })),
       ),
-    [navGroups],
+    [sidebarGroups],
   );
 
   function handleRefreshCurrent() {
@@ -386,8 +437,15 @@ export function SettingsView({
   }
 
   const enabledProvidersCount = providers.filter((p) => p.enabled).length;
+  const unreadableProvidersCount = providers.filter(
+    (p) => p.last_probe_error === "credential_decrypt_failed",
+  ).length;
   const diskPct = healthOverview ? Math.round(healthOverview.storage.used_percent) : null;
   const showInfraPosture = canEditOrgPrefs && activeTab !== "account";
+  const formattedError = useMemo(
+    () => (error ? formatSettingsError(error, isZh) : null),
+    [error, isZh],
+  );
 
   return (
     <div className="space-y-6">
@@ -434,63 +492,19 @@ export function SettingsView({
         />
       </div>
 
-      {error && (
-        <ToneAlert tone="destructive" dismissible onDismiss={() => setError(null)}>
-          {error}
-        </ToneAlert>
-      )}
-
-      {/* Calm Two-Column Settings Shell: borderless quiet rail + spacious reading column */}
+      {/* Calm Two-Column Settings Shell: Official ToneSidebarNav + spacious reading spine */}
       <div className="grid gap-8 lg:grid-cols-[204px_minmax(0,1fr)] lg:items-start">
-        <nav
-          aria-label={t("nav.settings")}
-          className="hidden space-y-5 lg:sticky lg:top-4 lg:block lg:border-r lg:border-[var(--tone-border-subtle)] lg:pr-5"
-        >
-          {navGroups.map((group) => (
-            <div key={group.id} className="space-y-0.5">
-              <div className="px-2.5 pb-1 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-muted)]">
-                {group.label}
-              </div>
-              {group.items.map((item) => {
-                const Icon = item.icon;
-                const active = item.value === activeTab;
-                return (
-                  <button
-                    key={item.value}
-                    type="button"
-                    aria-current={active ? "page" : undefined}
-                    onClick={() => setActiveTab(item.value)}
-                    className={toneCn(
-                      "tone-focus flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--tone-radius-md)] px-2.5 py-2 text-left text-[length:var(--tone-text-caption)] transition-colors duration-[var(--tone-dur-micro)]",
-                      active
-                        ? "bg-[var(--tone-bg-selected)] font-medium text-[var(--tone-ink)]"
-                        : "font-normal text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]",
-                    )}
-                  >
-                    <span className="flex min-w-0 items-center gap-2.5">
-                      <Icon
-                        className={toneCn(
-                          "h-4 w-4 shrink-0",
-                          active ? "text-[var(--tone-ink)]" : "text-[var(--tone-ink-muted)]",
-                        )}
-                        strokeWidth={TONE_ICON_STROKE}
-                        absoluteStrokeWidth
-                      />
-                      <span className="truncate">{item.label}</span>
-                    </span>
-                    {item.badge && (
-                      <span className="tone-tabular font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                        {item.badge}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          ))}
+        <div className="hidden lg:sticky lg:top-4 lg:block lg:border-r lg:border-[var(--tone-border-subtle)] lg:pr-5">
+          <ToneSidebarNav
+            groups={sidebarGroups}
+            activeId={activeTab}
+            onSelect={(id) => setActiveTab(id as SettingsTab)}
+            ariaLabel={t("nav.settings")}
+            locale={toneLocale}
+          />
 
           {canEditOrgPrefs && healthOverview?.security && !healthOverview.security.auth_enabled && (
-            <div className="border-t border-[var(--tone-border-subtle)] px-2.5 pt-3 text-[length:var(--tone-text-xs)] text-[var(--tone-warning-ink)]">
+            <div className="mt-4 border-t border-[var(--tone-border-subtle)] px-2.5 pt-3 text-[length:var(--tone-text-xs)] text-[var(--tone-warning-ink)]">
               <span className="inline-flex items-center gap-1.5">
                 <Shield
                   className="h-3.5 w-3.5 shrink-0"
@@ -501,11 +515,11 @@ export function SettingsView({
               </span>
             </div>
           )}
-        </nav>
+        </div>
 
         {/* Active Panel Column */}
         <div className="min-w-0 max-w-[840px] space-y-6">
-          {/* Quiet borderless inline posture bar — strictly scoped to admin/infra tabs (P0-02 / P0-04) */}
+          {/* Quiet borderless inline posture bar — strictly scoped to admin/infra tabs */}
           {showInfraPosture && (
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-[var(--tone-border-subtle)] pb-3">
               <ToneButton
@@ -520,7 +534,7 @@ export function SettingsView({
                   absoluteStrokeWidth
                 />
                 <span>{isZh ? "模型网关" : "Gateway"}</span>
-                {enabledProvidersCount > 0 ? (
+                {enabledProvidersCount > 0 && unreadableProvidersCount === 0 ? (
                   <span className="tone-tabular font-mono text-[var(--tone-ink-muted)]">
                     {enabledProvidersCount}/{providers.length}
                   </span>
@@ -600,6 +614,40 @@ export function SettingsView({
                 )}
               </ToneButton>
             </div>
+          )}
+
+          {/* Structured P1-10 actionable alert scoped to the relevant panel */}
+          {formattedError && activeTab !== "account" && (
+            <ToneAlert
+              tone={formattedError.tone}
+              title={formattedError.title}
+              dismissible
+              onDismiss={() => setError(null)}
+              locale={toneLocale}
+              action={
+                <>
+                  {formattedError.showGatewayShortcut && activeTab !== "gateway" && (
+                    <ToneButton
+                      variant="secondary"
+                      size="xs"
+                      onClick={() => setActiveTab("gateway")}
+                    >
+                      {isZh ? "前往模型网关" : "Open Gateway"}
+                    </ToneButton>
+                  )}
+                  <ToneButton
+                    variant="secondary"
+                    size="xs"
+                    loading={loading}
+                    onClick={() => void loadGatewayData()}
+                  >
+                    {t("common.retry")}
+                  </ToneButton>
+                </>
+              }
+            >
+              {formattedError.description}
+            </ToneAlert>
           )}
 
           {activeTab === "gateway" && (
