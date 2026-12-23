@@ -1,4 +1,4 @@
-import { AlertTriangle, KeyRound, Lock, LogIn, QrCode, Server, User } from "lucide-react";
+import { AlertTriangle, KeyRound, Lock, LogIn, QrCode, User } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { ApiError, api } from "@/api";
@@ -14,7 +14,6 @@ import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/
 import { ToneSeparator } from "@/components/ui/separator";
 import { toneToast } from "@/components/ui/toaster";
 import { apiGovOps, type PairCodePreviewResponse } from "@/lib/api-gov-ops";
-import type { AppLocale } from "@/lib/brand";
 import { getDesktopBridge, isFDBaseDesktop, needsMacTrafficLightInset } from "@/lib/desktop-bridge";
 import { useI18n } from "@/lib/i18n";
 import { toneCn } from "@/lib/tone-cn";
@@ -30,28 +29,14 @@ interface LoginViewProps {
   onSuccess: (auth: AuthMeResponse) => void;
 }
 
-const LOCALE_OPTIONS: ReadonlyArray<ToneSegmentedOption<AppLocale>> = [
-  { value: "zh-CN", label: "中文" },
-  { value: "en", label: "EN" },
-];
-
 type LoginMethod = "password" | "pair_code";
-
-function extractHostLabel(url?: string): string {
-  if (!url) return "";
-  try {
-    return new URL(url).host;
-  } catch {
-    return url;
-  }
-}
 
 export function LoginView({
   revokedNotice = false,
   onDismissRevokedNotice,
   onSuccess,
 }: LoginViewProps) {
-  const { locale, toneLocale, setLocale, brandName, t } = useI18n();
+  const { locale, toneLocale, brandName, t } = useI18n();
   const isZh = locale === "zh-CN";
   const inDesktop = isFDBaseDesktop();
   const [desktopPlatform, setDesktopPlatform] = useState<string | undefined>(undefined);
@@ -59,7 +44,6 @@ export function LoginView({
     hasTopChrome?: boolean;
     isFullScreen?: boolean;
   }>({});
-  const [desktopServerLabel, setDesktopServerLabel] = useState<string>("");
   const macDesktop = needsMacTrafficLightInset(
     desktopPlatform,
     desktopTopChrome.hasTopChrome,
@@ -96,30 +80,21 @@ export function LoginView({
     const bridge = getDesktopBridge();
     if (!bridge) return;
     let active = true;
-    void Promise.allSettled([
-      typeof bridge.getAppInfo === "function" ? bridge.getAppInfo() : Promise.resolve(null),
-      typeof bridge.getActiveServer === "function"
-        ? bridge.getActiveServer()
-        : Promise.resolve(null),
-    ]).then(([infoRes, srvRes]) => {
-      if (!active) return;
-      const info = infoRes.status === "fulfilled" ? infoRes.value : null;
-      const srv = srvRes.status === "fulfilled" ? srvRes.value : null;
-      if (info?.platform) setDesktopPlatform(info.platform);
-      if (
-        info &&
-        (typeof info.hasTopChrome === "boolean" || typeof info.isFullScreen === "boolean")
-      ) {
-        setDesktopTopChrome({ hasTopChrome: info.hasTopChrome, isFullScreen: info.isFullScreen });
-      }
-      const label =
-        info?.serverAlias ||
-        srv?.alias ||
-        extractHostLabel(info?.serverOrigin || srv?.url) ||
-        srv?.name ||
-        "";
-      setDesktopServerLabel(label);
-    });
+    if (typeof bridge.getAppInfo === "function") {
+      bridge
+        .getAppInfo()
+        .then((info) => {
+          if (!active || !info) return;
+          if (info.platform) setDesktopPlatform(info.platform);
+          if (typeof info.hasTopChrome === "boolean" || typeof info.isFullScreen === "boolean") {
+            setDesktopTopChrome({
+              hasTopChrome: info.hasTopChrome,
+              isFullScreen: info.isFullScreen,
+            });
+          }
+        })
+        .catch(() => {});
+    }
     const unsubChrome =
       typeof bridge.onTopChromeChange === "function"
         ? bridge.onTopChromeChange((state) => {
@@ -154,13 +129,6 @@ export function LoginView({
       active = false;
     };
   }, []);
-
-  function handleSwitchServer() {
-    const bridge = getDesktopBridge();
-    if (!bridge) return;
-    const fn = bridge.showServerSwitcher ?? bridge.openServerLauncher;
-    if (typeof fn === "function") void fn();
-  }
 
   async function completeAuthReload() {
     if (completingOidcRef.current) return;
@@ -314,6 +282,7 @@ export function LoginView({
             "flex items-center justify-between gap-2 px-4 py-3.5 sm:px-6 lg:justify-end lg:px-10",
             inDesktop && "desktop-drag-region",
             macDesktop ? "pl-[84px] lg:pt-8" : "lg:pt-6",
+            instanceStatus !== "offline" && "lg:hidden",
           )}
         >
           <div className="flex items-center gap-2 lg:hidden">
@@ -325,45 +294,11 @@ export function LoginView({
             </span>
           </div>
 
-          <div className="desktop-no-drag flex items-center gap-2">
-            {instanceStatus && (
-              <ToneBadge tone={instanceStatus === "online" ? "success" : "destructive"}>
-                {instanceStatus === "online"
-                  ? isZh
-                    ? "实例在线"
-                    : "Server Online"
-                  : isZh
-                    ? "服务不可达"
-                    : "Unreachable"}
-              </ToneBadge>
-            )}
-            {inDesktop && (
-              <ToneButton
-                variant="ghost"
-                size="sm"
-                onClick={handleSwitchServer}
-                className="max-w-[200px] gap-1.5 font-normal text-[var(--tone-ink-secondary)] hover:text-[var(--tone-ink)]"
-              >
-                <Server
-                  className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
-                  strokeWidth={TONE_ICON_STROKE}
-                  absoluteStrokeWidth
-                />
-                <span className="truncate">
-                  {desktopServerLabel
-                    ? `${desktopServerLabel} · ${t("desktop.switchServer")}`
-                    : t("desktop.switchServer")}
-                </span>
-              </ToneButton>
-            )}
-            <ToneSegmentedControl
-              aria-label={t("common.language")}
-              size="sm"
-              options={LOCALE_OPTIONS}
-              value={locale}
-              onChange={(next) => setLocale(next, true)}
-            />
-          </div>
+          {instanceStatus === "offline" && (
+            <div className="desktop-no-drag flex items-center gap-2">
+              <ToneBadge tone="destructive">{isZh ? "服务不可达" : "Unreachable"}</ToneBadge>
+            </div>
+          )}
         </header>
 
         <main className="flex flex-1 items-center justify-center px-4 pb-8 sm:px-6 lg:px-12 lg:pb-16">
