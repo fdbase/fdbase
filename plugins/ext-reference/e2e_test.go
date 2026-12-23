@@ -2,9 +2,12 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -148,6 +151,72 @@ func runReferencePluginContractSuite(t *testing.T, transport string) {
 			SocketPath:        sock,
 			HeartbeatInterval: 100 * time.Millisecond,
 		}
+	} else if transport == string(extsdk.TransportStreamableHTTP) {
+		outCh := make(chan []byte, 64)
+		sessClosed := make(chan struct{})
+		var closeOnce sync.Once
+		closeSess := func() { closeOnce.Do(func() { close(sessClosed) }) }
+		t.Cleanup(closeSess)
+
+		host.writeFn = func(f wireFrame) error {
+			raw, _ := json.Marshal(f)
+			select {
+			case outCh <- raw:
+				return nil
+			case <-sessClosed:
+				return io.EOF
+			}
+		}
+		host.closeFn = func() error { closeSess(); return nil }
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get(headerPluginToken) != "ref-secret" {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			switch r.Method {
+			case http.MethodGet:
+				flusher, _ := w.(http.Flusher)
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.Header().Set(headerWireSession, "mock-sse-sess")
+				w.WriteHeader(http.StatusOK)
+				flusher.Flush()
+				for {
+					select {
+					case <-r.Context().Done():
+						return
+					case <-sessClosed:
+						return
+					case raw := <-outCh:
+						_, _ = fmt.Fprintf(w, "event: frame\ndata: %s\n\n", string(raw))
+						flusher.Flush()
+					}
+				}
+			case http.MethodPost:
+				if r.Header.Get(headerWireSession) != "mock-sse-sess" {
+					http.Error(w, "bad session", http.StatusNotFound)
+					return
+				}
+				body, _ := io.ReadAll(r.Body)
+				var f wireFrame
+				if json.Unmarshal(body, &f) == nil {
+					host.handleIncoming(f)
+				}
+				w.WriteHeader(http.StatusAccepted)
+			case http.MethodDelete:
+				closeSess()
+				w.WriteHeader(http.StatusNoContent)
+			}
+		}))
+		t.Cleanup(srv.Close)
+
+		cfg = Config{
+			Slug:              "ext-reference",
+			Transport:         string(extsdk.TransportStreamableHTTP),
+			Endpoint:          srv.URL,
+			Token:             "ref-secret",
+			HeartbeatInterval: 100 * time.Millisecond,
+		}
 	} else {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Header.Get(headerPluginToken) != "ref-secret" {
@@ -196,7 +265,7 @@ func runReferencePluginContractSuite(t *testing.T, transport string) {
 	// 1. plugin.register
 	select {
 	case rp := <-host.regCh:
-		if rp.PluginSlug != "ext-reference" || len(rp.Tools) != 2 || rp.SearchProvider != "ext-reference" {
+		if rp.PluginSlug != "ext-reference" || len(rp.Tools) != 2 || rp.SearchProvider != "ext:ext-reference" {
 			t.Fatalf("unexpected register params: %+v", rp)
 		}
 		if rp.Manifest == nil || rp.Manifest.SchemaVersion != extsdk.SchemaVersionV2 {
@@ -284,11 +353,52 @@ func runReferencePluginContractSuite(t *testing.T, transport string) {
 	}
 }
 
-func TestReferencePlugin_UDS_And_ReverseWS(t *testing.T) {
+func TestReferencePlugin_UDS_ReverseWS_And_StreamableHTTP(t *testing.T) {
 	t.Run("unix_socket", func(t *testing.T) {
 		runReferencePluginContractSuite(t, string(extsdk.TransportUnixSocket))
 	})
 	t.Run("reverse_ws", func(t *testing.T) {
 		runReferencePluginContractSuite(t, string(extsdk.TransportReverseWS))
+	})
+	t.Run("streamable_http", func(t *testing.T) {
+		runReferencePluginContractSuite(t, string(extsdk.TransportStreamableHTTP))
+	})
+	t.Run("uds_link_ctx_cancel_and_incremental_large_frame", func(t *testing.T) {
+		c1, c2 := net.Pipe()
+		defer c1.Close()
+		defer c2.Close()
+		l1 := newUDSLink(c1)
+		l2 := newUDSLink(c2)
+
+		// Context cancellation never hangs.
+		for i := 0; i < 15; i++ {
+			cctx, ccancel := context.WithCancel(context.Background())
+			errCh := make(chan error, 1)
+			go func() {
+				_, err := l2.ReadFrame(cctx)
+				errCh <- err
+			}()
+			ccancel()
+			select {
+			case err := <-errCh:
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("expected context.Canceled, got %v", err)
+				}
+			case <-time.After(1 * time.Second):
+				t.Fatal("udsLink.ReadFrame hung on canceled ctx")
+			}
+		}
+
+		// Large frame (>128 KiB) uses incremental bytes.Buffer path cleanly.
+		big := bytes.Repeat([]byte("A"), 200*1024)
+		wDone := make(chan error, 1)
+		go func() { wDone <- l1.WriteFrame(context.Background(), big) }()
+		got, err := l2.ReadFrame(context.Background())
+		if err != nil || len(got) != len(big) {
+			t.Fatalf("large ReadFrame = (%d, %v)", len(got), err)
+		}
+		if err := <-wDone; err != nil {
+			t.Fatalf("large WriteFrame: %v", err)
+		}
 	})
 }

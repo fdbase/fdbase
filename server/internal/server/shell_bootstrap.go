@@ -74,12 +74,14 @@ func shellBootstrapHandler(cfg ShellConfig) http.HandlerFunc {
 
 		extPrincipal := httpx.ExtsdkPrincipalFromAuth(p, authed, cfg.Auth != nil)
 		uiManifest := httpx.BuildUIManifest(reqCtx, httpx.UIManifestOptions{
-			Profile:         profile,
-			Container:       cfg.Container,
-			ExtRegistry:     cfg.ExtRegistry,
-			HasPGVector:     cfg.HasPGVector,
-			RefineryEnabled: cfg.RefineryEnabled,
-			Principal:       extPrincipal,
+			Profile:             profile,
+			Container:           cfg.Container,
+			ExtRegistry:         cfg.ExtRegistry,
+			HasPGVector:         cfg.HasPGVector,
+			RefineryEnabled:     cfg.RefineryEnabled,
+			Principal:           extPrincipal,
+			AllowedEntryOrigins: httpx.ResolveAllowedEntryOrigins(cfg.AllowedEntryOrigins),
+			StrictSlots:         cfg.StrictSlots,
 		})
 
 		resp := ShellBootstrapResponse{

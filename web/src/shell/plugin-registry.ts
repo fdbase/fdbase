@@ -23,19 +23,32 @@ import type {
   SystemUpdateStatus,
 } from "../types.ts";
 
-export type ShellSlotKind =
-  | "nav.workspace"
-  | "nav.operations"
-  | "view.route"
-  | "space.rightPanel"
-  | "space.previewTab"
-  | "space.fileBadge"
-  | "space.fileAction"
-  | "resource.drawer"
-  | "hub.toolRenderer"
-  | "hub.contextProvider"
-  | "command.provider"
-  | "settings.opsSection";
+export const STANDARD_UI_SLOTS = Object.freeze([
+  "nav.workspace",
+  "nav.operations",
+  "view.route",
+  "space.rightPanel",
+  "space.previewTab",
+  "space.fileBadge",
+  "space.fileAction",
+  "resource.drawer",
+  "hub.toolRenderer",
+  "hub.contextProvider",
+  "command.provider",
+  "settings.opsSection",
+] as const);
+
+export type ShellSlotKind = (typeof STANDARD_UI_SLOTS)[number];
+
+type ExtendedUIManifestSlotContribution = UIManifestSlotContribution & {
+  path?: string;
+  uri_pattern?: string;
+};
+
+type ExtendedUIManifestResponse = Omit<UIManifestResponse, "slots"> & {
+  allowed_entry_origins?: string[];
+  slots?: ExtendedUIManifestSlotContribution[];
+};
 
 export type ShellIconComponent = ComponentType<{
   className?: string;
@@ -105,6 +118,8 @@ export interface ShellSlotEntry<TPayload = unknown> {
   mobileLabelKey?: TranslationKey;
   icon?: string;
   iconComponent?: ShellIconComponent;
+  path?: string;
+  uriPattern?: string;
   navKey?: string;
   /** Canonical hash route slug first, followed by accepted aliases. */
   routeSlugs?: ReadonlyArray<string>;
@@ -172,6 +187,8 @@ export interface ShellCapabilitiesSnapshot {
   profile: string;
   /** Explicit capability booleans from ui-manifest / bootstrap / capabilities endpoint. */
   capabilities: Readonly<Record<string, boolean>>;
+  /** Allowlisted HTTPS origins for L2/L3 plugin iframes propagated from server ui-manifest. */
+  allowedEntryOrigins: ReadonlyArray<string>;
   /** Enabled extension slugs reported by ui-manifest. */
   enabledExtensions: ReadonlySet<string>;
   /** Explicitly disabled extension slugs reported by ui-manifest (`enabled: false`). */
@@ -188,20 +205,7 @@ export interface ShellCapabilitiesSnapshot {
   isExtensionEnabled: (slug: string, aliases?: ReadonlyArray<string>) => boolean;
 }
 
-const KNOWN_SLOT_KINDS = new Set<ShellSlotKind>([
-  "nav.workspace",
-  "nav.operations",
-  "view.route",
-  "space.rightPanel",
-  "space.previewTab",
-  "space.fileBadge",
-  "space.fileAction",
-  "resource.drawer",
-  "hub.toolRenderer",
-  "hub.contextProvider",
-  "command.provider",
-  "settings.opsSection",
-]);
+const KNOWN_SLOT_KINDS = new Set<ShellSlotKind>(STANDARD_UI_SLOTS);
 
 /**
  * Optional first-party Cordis modules whose backend HTTP routes are ONLY mounted
@@ -313,6 +317,7 @@ export class ShellPluginRegistry {
   private profile = "";
   private baseCapabilitiesMap: Record<string, boolean> = {};
   private capabilitiesMap: Record<string, boolean> = {};
+  private allowedEntryOrigins: ReadonlyArray<string> = Object.freeze([]);
   private enabledExtensions = new Set<string>();
   private disabledExtensions = new Set<string>();
   private manifestHasExtensionsList = false;
@@ -708,7 +713,7 @@ export class ShellPluginRegistry {
     this.emit();
   }
 
-  applyUIManifest(manifest: UIManifestResponse | null): void {
+  applyUIManifest(manifest: ExtendedUIManifestResponse | null): void {
     this.batch(() => {
       // Cleanly dispose previously mounted manifest slots first
       if (this.manifestScope) {
@@ -720,6 +725,7 @@ export class ShellPluginRegistry {
         this.manifestLoaded = false;
         this.profile = "";
         this.capabilitiesMap = { ...this.baseCapabilitiesMap };
+        this.allowedEntryOrigins = Object.freeze([]);
         this.enabledExtensions = new Set();
         this.disabledExtensions = new Set();
         this.manifestHasExtensionsList = false;
@@ -735,6 +741,13 @@ export class ShellPluginRegistry {
         ...this.baseCapabilitiesMap,
         ...normalizeCapabilities(manifest.capabilities),
       };
+      this.allowedEntryOrigins = Array.isArray(manifest.allowed_entry_origins)
+        ? Object.freeze(
+            manifest.allowed_entry_origins
+              .filter((o): o is string => typeof o === "string" && o.trim().length > 0)
+              .map((o) => o.trim()),
+          )
+        : Object.freeze([]);
 
       const nextEnabled = new Set<string>();
       const nextDisabled = new Set<string>();
@@ -767,8 +780,8 @@ export class ShellPluginRegistry {
       const navKeys = new Set<string>();
       let hasNavDeclaration = false;
 
-      const rawSlots: UIManifestSlotContribution[] = Array.isArray(manifest.slots)
-        ? manifest.slots
+      const rawSlots: ExtendedUIManifestSlotContribution[] = Array.isArray(manifest.slots)
+        ? (manifest.slots as ExtendedUIManifestSlotContribution[])
         : [];
       for (let i = 0; i < rawSlots.length; i++) {
         const s = rawSlots[i];
@@ -776,7 +789,7 @@ export class ShellPluginRegistry {
         const derivedNavKey =
           typeof s.nav_key === "string" && s.nav_key.trim()
             ? s.nav_key.trim()
-            : s.slot === "nav.workspace" || s.slot === "nav.operations"
+            : s.slot === "nav.workspace" || s.slot === "nav.operations" || s.slot === "view.route"
               ? s.id?.trim()
               : undefined;
         if (s.slot === "nav.workspace" || s.slot === "nav.operations") {
@@ -792,6 +805,8 @@ export class ShellPluginRegistry {
           title: s.title,
           titleZh: s.title_zh,
           icon: s.icon,
+          path: typeof s.path === "string" ? s.path : undefined,
+          uriPattern: typeof s.uri_pattern === "string" ? s.uri_pattern : undefined,
           navKey: derivedNavKey,
           extensionSlug: s.extension,
           capability: s.capability,
@@ -910,6 +925,7 @@ export class ShellPluginRegistry {
       manifestLoaded: this.manifestLoaded,
       profile: this.profile,
       capabilities: caps,
+      allowedEntryOrigins: this.allowedEntryOrigins,
       enabledExtensions: exts,
       disabledExtensions: disabledExts,
       refineryEnabled,
@@ -932,6 +948,7 @@ export class ShellPluginRegistry {
       this.profile = "";
       this.baseCapabilitiesMap = {};
       this.capabilitiesMap = {};
+      this.allowedEntryOrigins = Object.freeze([]);
       this.enabledExtensions = new Set();
       this.disabledExtensions = new Set();
       this.manifestHasExtensionsList = false;

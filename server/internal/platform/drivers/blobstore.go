@@ -148,6 +148,18 @@ func CASBlobKey(orgID, sha256Hex string) string {
 	return string(buf)
 }
 
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 // parseHTTPByteRange parses a single RFC 9110 HTTP Range header ("bytes=start-end",
 // "bytes=start-", or suffix "bytes=-N") against an object of total size bytes.
 // Returns (start, end, true, nil) with inclusive [start, end] on success, (0, 0, false, nil)
@@ -179,10 +191,13 @@ func parseHTTPByteRange(header string, size int64) (start, end int64, hasRange b
 	right := strings.TrimSpace(spec[dash+1:])
 	if left == "" {
 		// Suffix byte range: bytes=-N
-		if right == "" {
+		if !isAllDigits(right) {
 			return 0, 0, true, ErrRangeNotSatisfiable
 		}
 		suffixLen, parseErr := strconv.ParseInt(right, 10, 64)
+		if errors.Is(parseErr, strconv.ErrRange) {
+			return 0, size - 1, true, nil
+		}
 		if parseErr != nil || suffixLen <= 0 {
 			return 0, 0, true, ErrRangeNotSatisfiable
 		}
@@ -191,6 +206,9 @@ func parseHTTPByteRange(header string, size int64) (start, end int64, hasRange b
 		}
 		return size - suffixLen, size - 1, true, nil
 	}
+	if !isAllDigits(left) {
+		return 0, 0, true, ErrRangeNotSatisfiable
+	}
 	parsedStart, parseErr := strconv.ParseInt(left, 10, 64)
 	if parseErr != nil || parsedStart < 0 || parsedStart >= size {
 		return 0, 0, true, ErrRangeNotSatisfiable
@@ -198,7 +216,13 @@ func parseHTTPByteRange(header string, size int64) (start, end int64, hasRange b
 	if right == "" {
 		return parsedStart, size - 1, true, nil
 	}
+	if !isAllDigits(right) {
+		return 0, 0, true, ErrRangeNotSatisfiable
+	}
 	parsedEnd, parseErr := strconv.ParseInt(right, 10, 64)
+	if errors.Is(parseErr, strconv.ErrRange) {
+		return parsedStart, size - 1, true, nil
+	}
 	if parseErr != nil || parsedEnd < parsedStart {
 		return 0, 0, true, ErrRangeNotSatisfiable
 	}
@@ -214,6 +238,7 @@ func parseHTTPByteRange(header string, size int64) (start, end int64, hasRange b
 
 // LocalCASBlobStore stores content-addressed blobs inside an os.Root-confined local directory.
 type LocalCASBlobStore struct {
+	mu   sync.RWMutex
 	root *os.Root
 	dir  string
 }
@@ -245,14 +270,24 @@ func (s *LocalCASBlobStore) EnsureReady(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if s == nil || s.root == nil {
+	if s == nil {
+		return ErrStorageClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.root == nil {
 		return ErrStorageClosed
 	}
 	return nil
 }
 
 func (s *LocalCASBlobStore) Close() error {
-	if s == nil || s.root == nil {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.root == nil {
 		return nil
 	}
 	err := s.root.Close()
@@ -314,7 +349,12 @@ func (s *LocalCASBlobStore) Put(ctx context.Context, key string, r io.Reader, _ 
 	if err := ctx.Err(); err != nil {
 		return BlobInfo{}, err
 	}
-	if s == nil || s.root == nil {
+	if s == nil {
+		return BlobInfo{}, ErrStorageClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.root == nil {
 		return BlobInfo{}, ErrStorageClosed
 	}
 	if r == nil {
@@ -424,7 +464,12 @@ func (s *LocalCASBlobStore) Get(ctx context.Context, key string) (io.ReadCloser,
 	if err := ctx.Err(); err != nil {
 		return nil, BlobInfo{}, err
 	}
-	if s == nil || s.root == nil {
+	if s == nil {
+		return nil, BlobInfo{}, ErrStorageClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.root == nil {
 		return nil, BlobInfo{}, ErrStorageClosed
 	}
 	clean, err := sanitizeRelPath(key, false)
@@ -513,7 +558,12 @@ func (s *LocalCASBlobStore) Stat(ctx context.Context, key string) (BlobInfo, err
 	if err := ctx.Err(); err != nil {
 		return BlobInfo{}, err
 	}
-	if s == nil || s.root == nil {
+	if s == nil {
+		return BlobInfo{}, ErrStorageClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.root == nil {
 		return BlobInfo{}, ErrStorageClosed
 	}
 	clean, err := sanitizeRelPath(key, false)
@@ -541,7 +591,12 @@ func (s *LocalCASBlobStore) Delete(ctx context.Context, key string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if s == nil || s.root == nil {
+	if s == nil {
+		return ErrStorageClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.root == nil {
 		return ErrStorageClosed
 	}
 	clean, err := sanitizeRelPath(key, false)
@@ -591,6 +646,7 @@ type S3BlobStoreConfig struct {
 // Works out of the box with RustFS (Apache-2.0), AWS S3, Cloudflare R2, Aliyun OSS, and Tencent COS.
 type S3BlobStore struct {
 	bucket        string
+	region        string
 	prefix        string
 	partSizeBytes int64
 	client        *s3.Client
@@ -628,6 +684,8 @@ func NewS3BlobStore(cfg S3BlobStoreConfig) (*S3BlobStore, error) {
 	partSize := cfg.MultipartPartBytes
 	if partSize <= 0 {
 		partSize = DefaultBlobMultipartPartBytes
+	} else if partSize > MaxS3PartSizeBytes {
+		partSize = MaxS3PartSizeBytes
 	}
 
 	httpClient := cfg.HTTPClient
@@ -666,6 +724,7 @@ func NewS3BlobStore(cfg S3BlobStoreConfig) (*S3BlobStore, error) {
 
 	return &S3BlobStore{
 		bucket:        bucket,
+		region:        region,
 		prefix:        prefix,
 		partSizeBytes: partSize,
 		client:        client,
@@ -677,14 +736,14 @@ func computeMultipartPartSize(basePartSize, totalSize int64) (int64, error) {
 	if basePartSize <= 0 {
 		basePartSize = DefaultBlobMultipartPartBytes
 	}
+	if basePartSize > MaxS3PartSizeBytes {
+		basePartSize = MaxS3PartSizeBytes
+	}
 	if totalSize <= 0 {
 		return basePartSize, nil
 	}
 	if totalSize > MaxS3MultipartParts*MaxS3PartSizeBytes {
 		return 0, fmt.Errorf("blobstore: object size %d exceeds S3 multipart maximum (%d bytes)", totalSize, MaxS3MultipartParts*MaxS3PartSizeBytes)
-	}
-	if basePartSize > MaxS3PartSizeBytes {
-		basePartSize = MaxS3PartSizeBytes
 	}
 	if totalSize <= basePartSize*MaxS3MultipartParts {
 		return basePartSize, nil
@@ -736,9 +795,15 @@ func (s *S3BlobStore) EnsureReady(ctx context.Context) error {
 	if !ok || status != http.StatusNotFound {
 		return fmt.Errorf("blobstore: head bucket %q: %w", s.bucket, err)
 	}
-	_, createErr := s.client.CreateBucket(ctx, &s3.CreateBucketInput{
+	createInput := &s3.CreateBucketInput{
 		Bucket: aws.String(s.bucket),
-	})
+	}
+	if s.region != "" && s.region != "us-east-1" {
+		createInput.CreateBucketConfiguration = &s3types.CreateBucketConfiguration{
+			LocationConstraint: s3types.BucketLocationConstraint(s.region),
+		}
+	}
+	_, createErr := s.client.CreateBucket(ctx, createInput)
 	if createErr != nil {
 		// Tolerate BucketAlreadyOwnedByYou / 409 Conflict race during HA multi-replica boot.
 		if st, hasSt := blobS3HTTPStatus(createErr); hasSt && st == http.StatusConflict {
@@ -947,6 +1012,10 @@ func (s *S3BlobStore) Put(ctx context.Context, key string, r io.Reader, size int
 			offset = 1
 		}
 		n, readErr := io.ReadFull(cr, partBuf[offset:])
+		if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
+			abort()
+			return BlobInfo{}, fmt.Errorf("blobstore: read stream part: %w", readErr)
+		}
 		filled := offset + n
 		if filled > 0 {
 			if err := uploadChunk(partBuf[:filled]); err != nil {
@@ -956,10 +1025,6 @@ func (s *S3BlobStore) Put(ctx context.Context, key string, r io.Reader, size int
 		}
 		if errors.Is(readErr, io.EOF) || errors.Is(readErr, io.ErrUnexpectedEOF) {
 			break
-		}
-		if readErr != nil {
-			abort()
-			return BlobInfo{}, fmt.Errorf("blobstore: read stream part: %w", readErr)
 		}
 	}
 
@@ -1106,6 +1171,9 @@ func (s *S3BlobStore) Delete(ctx context.Context, key string) error {
 }
 
 func (s *S3BlobStore) PresignGet(ctx context.Context, key string, ttl time.Duration) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if s.presignClient == nil {
 		return "", ErrPresignUnavailable
 	}
@@ -1127,6 +1195,9 @@ func (s *S3BlobStore) PresignGet(ctx context.Context, key string, ttl time.Durat
 }
 
 func (s *S3BlobStore) PresignPut(ctx context.Context, key string, contentType string, ttl time.Duration) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if s.presignClient == nil {
 		return "", ErrPresignUnavailable
 	}

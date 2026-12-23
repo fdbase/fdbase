@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/coder/websocket"
 
@@ -87,14 +88,13 @@ func WSHandler(hub *Hub, auth WSAuthFunc, opts PeerOptions) http.Handler {
 				http.Error(w, err.Error(), status)
 				return
 			}
-			if slug != "" {
+			if slug = strings.TrimSpace(slug); slug != "" {
 				peerOpts.PinnedSlug = slug
 			}
 		}
 
-		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-			InsecureSkipVerify: true,
-		})
+		// Non-browser plugin clients omit Origin (allowed by RFC 6455); browsers with mismatched Origin are rejected to prevent CSWSH.
+		conn, err := websocket.Accept(w, r, nil)
 		if err != nil {
 			return
 		}

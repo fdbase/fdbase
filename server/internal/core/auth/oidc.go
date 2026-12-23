@@ -31,10 +31,11 @@ import (
 )
 
 const (
-	defaultOIDCStateTTL     = 10 * time.Minute
-	defaultOIDCDiscoveryTTL = 15 * time.Minute
-	defaultOIDCJWKSTTL      = 15 * time.Minute
-	defaultOIDCClockSkew    = 60 * time.Second
+	defaultOIDCStateTTL            = 10 * time.Minute
+	defaultOIDCDiscoveryTTL        = 15 * time.Minute
+	defaultOIDCJWKSTTL             = 15 * time.Minute
+	defaultOIDCJWKSRefreshCooldown = 10 * time.Second
+	defaultOIDCClockSkew           = 60 * time.Second
 	defaultOIDCHTTPTimeout  = 15 * time.Second
 	maxOIDCResponseBytes    = 1 << 20 // 1 MiB
 	maxPendingOIDCStates    = 4096
@@ -234,48 +235,59 @@ type jwksDocument struct {
 }
 
 type cachedJWKS struct {
-	keys      []jwkKey
-	expiresAt time.Time
+	keys                []jwkKey
+	expiresAt           time.Time
+	lastForcedRefreshAt time.Time
+}
+
+type jwksFlight struct {
+	done chan struct{}
+	keys []jwkKey
+	err  error
 }
 
 // OIDCService implements pure-Go enterprise OpenID Connect SSO with PKCE S256,
 // Discovery & JWKS caching, RS256/ES256 signature verification, Vault AAD secret storage,
 // and PostgreSQL 17 JIT user provisioning.
 type OIDCService struct {
-	pool         *pgxpool.Pool
-	authSvc      *Service
-	vault        *fdcrypto.Vault
-	httpClient   *http.Client
-	netsecPolicy *netsec.Policy
-	now          func() time.Time
-	stateTTL     time.Duration
-	discoveryTTL time.Duration
-	jwksTTL      time.Duration
-	clockSkew    time.Duration
+	pool                *pgxpool.Pool
+	authSvc             *Service
+	vault               *fdcrypto.Vault
+	httpClient          *http.Client
+	netsecPolicy        *netsec.Policy
+	now                 func() time.Time
+	stateTTL            time.Duration
+	discoveryTTL        time.Duration
+	jwksTTL             time.Duration
+	jwksRefreshCooldown time.Duration
+	clockSkew           time.Duration
 
 	mu             sync.Mutex
 	states         map[string]oidcAuthState
 	discoveryCache map[string]cachedDiscovery
 	jwksCache      map[string]cachedJWKS
+	jwksInflight   map[string]*jwksFlight
 }
 
 // NewOIDCService constructs an OIDCService backed by pool, authSvc, and vault.
 func NewOIDCService(pool *pgxpool.Pool, authSvc *Service, vault *fdcrypto.Vault, opts ...OIDCOption) *OIDCService {
 	defaultPolicy := netsec.Policy{DisableProxy: true}
 	svc := &OIDCService{
-		pool:           pool,
-		authSvc:        authSvc,
-		vault:          vault,
-		httpClient:     netsec.NewSafeHTTPClient(defaultPolicy, defaultOIDCHTTPTimeout),
-		netsecPolicy:   &defaultPolicy,
-		now:            func() time.Time { return time.Now().UTC() },
-		stateTTL:       defaultOIDCStateTTL,
-		discoveryTTL:   defaultOIDCDiscoveryTTL,
-		jwksTTL:        defaultOIDCJWKSTTL,
-		clockSkew:      defaultOIDCClockSkew,
-		states:         make(map[string]oidcAuthState),
-		discoveryCache: make(map[string]cachedDiscovery),
-		jwksCache:      make(map[string]cachedJWKS),
+		pool:                pool,
+		authSvc:             authSvc,
+		vault:               vault,
+		httpClient:          netsec.NewSafeHTTPClient(defaultPolicy, defaultOIDCHTTPTimeout),
+		netsecPolicy:        &defaultPolicy,
+		now:                 func() time.Time { return time.Now().UTC() },
+		stateTTL:            defaultOIDCStateTTL,
+		discoveryTTL:        defaultOIDCDiscoveryTTL,
+		jwksTTL:             defaultOIDCJWKSTTL,
+		jwksRefreshCooldown: defaultOIDCJWKSRefreshCooldown,
+		clockSkew:           defaultOIDCClockSkew,
+		states:              make(map[string]oidcAuthState),
+		discoveryCache:      make(map[string]cachedDiscovery),
+		jwksCache:           make(map[string]cachedJWKS),
+		jwksInflight:        make(map[string]*jwksFlight),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -573,7 +585,15 @@ func (s *OIDCService) TestDiscovery(ctx context.Context, issuerURL string) OIDCD
 		}
 	}
 
-	keys, jwksErr := s.fetchJWKS(probeCtx, doc.JWKSURI, true)
+	var (
+		keys    []jwkKey
+		jwksErr error
+	)
+	if err := s.validateOutboundURL(doc.JWKSURI, "jwks_uri"); err != nil {
+		jwksErr = err
+	} else {
+		keys, jwksErr = s.fetchJWKSRemote(probeCtx, doc.JWKSURI)
+	}
 	res.LatencyMS = time.Since(started).Milliseconds()
 	if jwksErr != nil {
 		res.Error = jwksErr.Error()
@@ -695,8 +715,12 @@ func (s *OIDCService) StartLoginWithOptions(ctx context.Context, slug, redirectU
 	if opts.LoopbackPort != 0 && (opts.LoopbackPort < 1024 || opts.LoopbackPort > 65535) {
 		return OIDCStartResult{}, fmt.Errorf("%w: loopback_port must be between 1024 and 65535", ErrInvalidInput)
 	}
-	if clientMode == "desktop" && strings.TrimSpace(opts.CodeChallenge) == "" {
-		return OIDCStartResult{}, fmt.Errorf("%w: code_challenge is required for desktop OIDC login", ErrInvalidInput)
+	if clientMode == "desktop" {
+		if !isValidPKCES256Challenge(opts.CodeChallenge) {
+			return OIDCStartResult{}, fmt.Errorf("%w: valid 43-char base64url PKCE S256 code_challenge is required for desktop OIDC login", ErrInvalidInput)
+		}
+	} else if opts.CodeChallenge != "" && !isValidPKCES256Challenge(opts.CodeChallenge) {
+		return OIDCStartResult{}, fmt.Errorf("%w: invalid PKCE S256 code_challenge", ErrInvalidInput)
 	}
 
 	doc, err := s.Discover(ctx, row.IssuerURL)
@@ -1046,10 +1070,10 @@ func (s *OIDCService) exchangeCode(ctx context.Context, tokenEndpoint, clientID,
 }
 
 type jwtHeader struct {
-	Alg  string   `json:"alg"`
-	Kid  string   `json:"kid"`
-	Typ  string   `json:"typ"`
-	Crit []string `json:"crit,omitempty"`
+	Alg  string          `json:"alg"`
+	Kid  string          `json:"kid"`
+	Typ  string          `json:"typ"`
+	Crit json.RawMessage `json:"crit,omitempty"`
 }
 
 type oidcIDTokenClaims struct {
@@ -1083,8 +1107,8 @@ func (s *OIDCService) verifyIDToken(ctx context.Context, doc OIDCDiscoveryDoc, c
 	if err := json.Unmarshal(headerBytes, &hdr); err != nil {
 		return oidcIDTokenClaims{}, fmt.Errorf("%w: parse header: %v", ErrOIDCInvalidToken, err)
 	}
-	if len(hdr.Crit) > 0 {
-		return oidcIDTokenClaims{}, fmt.Errorf("%w: unsupported JWS critical header extensions %v", ErrOIDCInvalidToken, hdr.Crit)
+	if len(strings.TrimSpace(string(hdr.Crit))) > 0 {
+		return oidcIDTokenClaims{}, fmt.Errorf("%w: unsupported or empty JWS critical header extension %s", ErrOIDCInvalidToken, string(hdr.Crit))
 	}
 	if hdr.Alg != "RS256" && hdr.Alg != "ES256" {
 		return oidcIDTokenClaims{}, fmt.Errorf("%w: unsupported JWS alg %q (only RS256 and ES256 are accepted)", ErrOIDCInvalidToken, hdr.Alg)
@@ -1133,11 +1157,15 @@ func (s *OIDCService) verifyIDToken(ctx context.Context, doc OIDCDiscoveryDoc, c
 	if !audMatched {
 		return oidcIDTokenClaims{}, fmt.Errorf("%w: audience mismatch", ErrOIDCInvalidToken)
 	}
-	if strings.TrimSpace(claims.AuthorizedParty) != "" && claims.AuthorizedParty != clientID {
+	azp := strings.TrimSpace(claims.AuthorizedParty)
+	if len(auds) > 1 && azp == "" {
+		return oidcIDTokenClaims{}, fmt.Errorf("%w: missing azp claim for multi-audience token", ErrOIDCInvalidToken)
+	}
+	if azp != "" && azp != clientID {
 		return oidcIDTokenClaims{}, fmt.Errorf("%w: azp mismatch", ErrOIDCInvalidToken)
 	}
 
-	// Validate exp, nbf, iat with bounded clock skew.
+	// Validate exp, nbf, iat with bounded clock skew (OIDC Core §3.1.3.7 requires exp and iat).
 	now := s.now()
 	if claims.ExpiresAt == nil {
 		return oidcIDTokenClaims{}, fmt.Errorf("%w: missing exp claim", ErrOIDCInvalidToken)
@@ -1152,11 +1180,12 @@ func (s *OIDCService) verifyIDToken(ctx context.Context, doc OIDCDiscoveryDoc, c
 			return oidcIDTokenClaims{}, fmt.Errorf("%w: token not yet valid", ErrOIDCInvalidToken)
 		}
 	}
-	if claims.IssuedAt != nil {
-		iatTime := time.Unix(*claims.IssuedAt, 0).UTC()
-		if iatTime.After(now.Add(s.clockSkew + 5*time.Minute)) {
-			return oidcIDTokenClaims{}, fmt.Errorf("%w: token iat is too far in the future", ErrOIDCInvalidToken)
-		}
+	if claims.IssuedAt == nil {
+		return oidcIDTokenClaims{}, fmt.Errorf("%w: missing iat claim", ErrOIDCInvalidToken)
+	}
+	iatTime := time.Unix(*claims.IssuedAt, 0).UTC()
+	if iatTime.After(now.Add(s.clockSkew + 5*time.Minute)) {
+		return oidcIDTokenClaims{}, fmt.Errorf("%w: token iat is too far in the future", ErrOIDCInvalidToken)
 	}
 
 	// Validate nonce (constant-time equality).
@@ -1192,16 +1221,61 @@ func (s *OIDCService) fetchJWKS(ctx context.Context, jwksURI string, forceRefres
 		return nil, err
 	}
 	now := s.now()
-	if !forceRefresh {
-		s.mu.Lock()
-		if cached, ok := s.jwksCache[jwksURI]; ok && now.Before(cached.expiresAt) {
-			keys := cached.keys
-			s.mu.Unlock()
-			return keys, nil
-		}
+	s.mu.Lock()
+	cached, hasCached := s.jwksCache[jwksURI]
+	if !forceRefresh && hasCached && now.Before(cached.expiresAt) {
+		keys := cached.keys
 		s.mu.Unlock()
+		return keys, nil
 	}
+	// Throttle repeated forceRefresh calls against an already-populated cache to prevent
+	// forged/unknown-kid tokens from causing outbound JWKS DoS amplification.
+	if forceRefresh && hasCached && now.Before(cached.expiresAt) &&
+		!cached.lastForcedRefreshAt.IsZero() && now.Sub(cached.lastForcedRefreshAt) < s.jwksRefreshCooldown {
+		keys := cached.keys
+		s.mu.Unlock()
+		return keys, nil
+	}
+	if flight, ok := s.jwksInflight[jwksURI]; ok {
+		s.mu.Unlock()
+		select {
+		case <-flight.done:
+			return flight.keys, flight.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if s.jwksInflight == nil {
+		s.jwksInflight = make(map[string]*jwksFlight)
+	}
+	flight := &jwksFlight{done: make(chan struct{})}
+	s.jwksInflight[jwksURI] = flight
+	s.mu.Unlock()
 
+	keys, fetchErr := s.fetchJWKSRemote(ctx, jwksURI)
+
+	s.mu.Lock()
+	if fetchErr == nil {
+		finishNow := s.now()
+		entry := cachedJWKS{
+			keys:      keys,
+			expiresAt: finishNow.Add(s.jwksTTL),
+		}
+		if forceRefresh && hasCached {
+			entry.lastForcedRefreshAt = finishNow
+		}
+		s.jwksCache[jwksURI] = entry
+	}
+	flight.keys = keys
+	flight.err = fetchErr
+	delete(s.jwksInflight, jwksURI)
+	close(flight.done)
+	s.mu.Unlock()
+
+	return keys, fetchErr
+}
+
+func (s *OIDCService) fetchJWKSRemote(ctx context.Context, jwksURI string) ([]jwkKey, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, jwksURI, nil)
 	if err != nil {
 		return nil, fmt.Errorf("auth/oidc: build jwks request: %w", err)
@@ -1226,13 +1300,6 @@ func (s *OIDCService) fetchJWKS(ctx context.Context, jwksURI string, forceRefres
 	if err := json.Unmarshal(body, &doc); err != nil {
 		return nil, fmt.Errorf("%w: decode jwks: %v", ErrOIDCInvalidToken, err)
 	}
-
-	s.mu.Lock()
-	s.jwksCache[jwksURI] = cachedJWKS{
-		keys:      doc.Keys,
-		expiresAt: s.now().Add(s.jwksTTL),
-	}
-	s.mu.Unlock()
 	return doc.Keys, nil
 }
 
@@ -1484,7 +1551,10 @@ func (s *OIDCService) resolveUserAndMaybeIssueSession(ctx context.Context, provi
 			if displayName == "" {
 				displayName = username
 			}
-			email := nullableEmail(claims.Email)
+			var email any
+			if claims.EmailVerified {
+				email = nullableEmail(claims.Email)
+			}
 			locale := strings.TrimSpace(claims.Locale)
 			if locale == "" {
 				locale = org.DefaultLocale
@@ -1679,6 +1749,12 @@ func normalizeOIDCURL(raw, field string) (string, error) {
 	u, err := url.Parse(s)
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return "", fmt.Errorf("%w: %s must be a valid http or https URL", ErrInvalidInput, field)
+	}
+	if u.User != nil {
+		return "", fmt.Errorf("%w: %s must not contain userinfo", ErrInvalidInput, field)
+	}
+	if u.Fragment != "" || strings.Contains(s, "#") {
+		return "", fmt.Errorf("%w: %s must not contain fragment", ErrInvalidInput, field)
 	}
 	return strings.TrimRight(u.String(), "/"), nil
 }

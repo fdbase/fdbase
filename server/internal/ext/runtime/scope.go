@@ -301,12 +301,14 @@ func (s *Scope) OnEventE(pattern string, fn extsdk.EventHandlerFunc) (extsdk.Dis
 	if fn == nil || strings.TrimSpace(pattern) == "" {
 		return func() {}, errors.New("runtime: event handler and pattern are required")
 	}
-	if s.pluginSlug != "" && s.manifest != nil && s.manifest.Events != nil && len(s.manifest.Events.Subscribes) > 0 {
+	if s.pluginSlug != "" && s.manifest != nil {
 		allowed := false
-		for _, decl := range s.manifest.Events.Subscribes {
-			if decl == pattern {
-				allowed = true
-				break
+		if s.manifest.Events != nil {
+			for _, decl := range s.manifest.Events.Subscribes {
+				if decl == pattern {
+					allowed = true
+					break
+				}
 			}
 		}
 		if !allowed {
@@ -335,8 +337,31 @@ func (s *Scope) PublishEvent(ctx context.Context, evt *extsdk.DomainEvent) error
 	if s.container == nil {
 		return errors.New("runtime: scope has no container")
 	}
-	if s.pluginSlug != "" && evt != nil && IsReservedEventPattern(evt.Type) {
-		return fmt.Errorf("%w: plugin %q cannot publish reserved event %q", ErrEventForbidden, s.pluginSlug, evt.Type)
+	if s.pluginSlug != "" && evt != nil {
+		if IsReservedEventPattern(evt.Type) {
+			return fmt.Errorf("%w: plugin %q cannot publish reserved event %q", ErrEventForbidden, s.pluginSlug, evt.Type)
+		}
+		if s.manifest != nil {
+			allowed := false
+			if s.manifest.Events != nil {
+				for _, decl := range s.manifest.Events.Emits {
+					if decl == evt.Type {
+						allowed = true
+						break
+					}
+					if strings.HasSuffix(decl, ".*") {
+						prefix := strings.TrimSuffix(decl, "*")
+						if strings.HasPrefix(evt.Type, prefix) && len(evt.Type) > len(prefix) {
+							allowed = true
+							break
+						}
+					}
+				}
+			}
+			if !allowed {
+				return fmt.Errorf("%w: plugin %q did not declare event emission %q in manifest", ErrEventForbidden, s.pluginSlug, evt.Type)
+			}
+		}
 	}
 	return s.container.events.Publish(ctx, evt)
 }
@@ -676,7 +701,7 @@ func (s *Scope) detachChild(child *Scope) {
 
 type capProviderEntry struct {
 	id         uint64
-	tokenKey   string
+	tokenKey   capTokenKey
 	pluginSlug string
 	ownerScope *Scope
 	val        any
@@ -687,7 +712,7 @@ type capProviderEntry struct {
 
 type capWatcherEntry struct {
 	id         uint64
-	tokenKey   string
+	tokenKey   capTokenKey
 	ownerScope *Scope
 	onProvide  func(child *Scope, val any) error
 	alive      bool
@@ -726,7 +751,7 @@ func bindProviderWatcher(c *Container, prov *capProviderEntry, w *capWatcherEntr
 		return
 	}
 
-	child := w.ownerScope.Fork("inject:"+prov.tokenKey, w.ownerScope.level)
+	child := w.ownerScope.Fork("inject:"+prov.tokenKey.String(), w.ownerScope.level)
 
 	c.capMu.Lock()
 	if !prov.alive || !w.alive || w.boundScopes == nil || prov.boundScopes == nil || prov.ownerScope.Disposed() || w.ownerScope.Disposed() {
@@ -781,19 +806,16 @@ type capTokenKey struct {
 	version string
 }
 
+func (k capTokenKey) String() string {
+	return k.id + "@" + k.version
+}
+
 func tokenMapKey[T any](tok Token[T]) capTokenKey {
 	v := tok.Version
 	if v == "" {
 		v = "v2"
 	}
 	return capTokenKey{id: tok.ID, version: v}
-}
-
-func parseCapTokenKey(key string) capTokenKey {
-	if id, ver, ok := strings.Cut(key, "@"); ok {
-		return capTokenKey{id: id, version: ver}
-	}
-	return capTokenKey{id: key, version: "v2"}
 }
 
 func (c *Container) rebuildCapSnapLocked() {
@@ -804,7 +826,7 @@ func (c *Container) rebuildCapSnapLocked() {
 		}
 		cp := make([]*capProviderEntry, len(list))
 		copy(cp, list)
-		snap[parseCapTokenKey(k)] = cp
+		snap[k] = cp
 	}
 	c.capSnap.Store(&snap)
 }
@@ -822,7 +844,7 @@ func ProvideE[T any](s *Scope, tok Token[T], impl T) (extsdk.Disposer, error) {
 	}
 
 	c := s.container
-	key := tok.Key()
+	key := tokenMapKey(tok)
 
 	c.capMu.Lock()
 	c.nextCapID++
@@ -899,7 +921,7 @@ func Inject[T any](s *Scope, tok Token[T], fn func(child *Scope, svc T) error) e
 		return func() {}
 	}
 	c := s.container
-	key := tok.Key()
+	key := tokenMapKey(tok)
 
 	wrapped := func(child *Scope, val any) error {
 		typed, ok := val.(T)

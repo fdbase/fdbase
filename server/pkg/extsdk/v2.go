@@ -26,24 +26,77 @@ const (
 	EventRefineryArtifactReady = "refinery.artifact.ready"
 )
 
-// Standard UI slot names consumed by the thin UI Shell (GET /api/v1/extensions/ui-manifest).
+// Standard UI slot names (exact 12 canonical slots) consumed by the thin UI Shell
+// (GET /api/v1/extensions/ui-manifest) and web/src/shell/plugin-registry.ts.
 const (
 	UISlotNavWorkspace       = "nav.workspace"
 	UISlotNavOperations      = "nav.operations"
-	UISlotSpaceSourceTree    = "space.sourceTree"
+	UISlotViewRoute          = "view.route"
 	UISlotSpaceRightPanel    = "space.rightPanel"
+	UISlotSpacePreviewTab    = "space.previewTab"
 	UISlotSpaceFileBadge     = "space.fileBadge"
 	UISlotSpaceFileAction    = "space.fileAction"
-	UISlotSpacePreviewTab    = "space.previewTab"
 	UISlotResourceDrawer     = "resource.drawer"
-	UISlotResourceViewer     = "resource.viewer"
 	UISlotHubToolRenderer    = "hub.toolRenderer"
-	UISlotHubInspectorTab    = "hub.inspectorTab"
 	UISlotHubContextProvider = "hub.contextProvider"
-	UISlotHubChatMode        = "hub.chatMode"
 	UISlotCommandProvider    = "command.provider"
 	UISlotSettingsOpsSection = "settings.opsSection"
 )
+
+var standard12UISlots = [...]string{
+	UISlotNavWorkspace,
+	UISlotNavOperations,
+	UISlotViewRoute,
+	UISlotSpaceRightPanel,
+	UISlotSpacePreviewTab,
+	UISlotSpaceFileBadge,
+	UISlotSpaceFileAction,
+	UISlotResourceDrawer,
+	UISlotHubToolRenderer,
+	UISlotHubContextProvider,
+	UISlotCommandProvider,
+	UISlotSettingsOpsSection,
+}
+
+// StandardUISlots returns a fresh copy of the exact 12 canonical UI Shell slot identifiers.
+func StandardUISlots() []string {
+	out := make([]string, len(standard12UISlots))
+	copy(out, standard12UISlots[:])
+	return out
+}
+
+// IsStandardUISlot reports whether slot is one of the exact 12 canonical UI Shell slots.
+func IsStandardUISlot(slot string) bool {
+	switch slot {
+	case UISlotNavWorkspace,
+		UISlotNavOperations,
+		UISlotViewRoute,
+		UISlotSpaceRightPanel,
+		UISlotSpacePreviewTab,
+		UISlotSpaceFileBadge,
+		UISlotSpaceFileAction,
+		UISlotResourceDrawer,
+		UISlotHubToolRenderer,
+		UISlotHubContextProvider,
+		UISlotCommandProvider,
+		UISlotSettingsOpsSection:
+		return true
+	default:
+		return false
+	}
+}
+
+// ResolveUISlot maps a slot identifier to one of the 12 canonical UI Shell slots.
+// When strict is false, deprecated legacy alias "sidebar.nav" is canonicalized to "nav.workspace".
+func ResolveUISlot(slot string, strict bool) (string, bool) {
+	if IsStandardUISlot(slot) {
+		return slot, true
+	}
+	if !strict && slot == "sidebar.nav" {
+		return UISlotNavWorkspace, true
+	}
+	return "", false
+}
 
 // ScopeLevel distinguishes Cordis runtime scope lifetimes.
 type ScopeLevel string
@@ -338,9 +391,16 @@ func (m *ManifestV2) Validate() error {
 			}
 		}
 	}
+	var seenRequires map[string]struct{}
+	if len(m.Requires) > 8 {
+		seenRequires = make(map[string]struct{}, len(m.Requires))
+	}
 	for i, req := range m.Requires {
 		if !isValidCapToken(req) {
 			return fmt.Errorf("requires[%d] %q is invalid capability token", i, req)
+		}
+		if req == m.Slug {
+			return fmt.Errorf("requires[%d] %q creates immediate self-dependency on own slug", i, req)
 		}
 		if seenProvides != nil {
 			if _, self := seenProvides[req]; self {
@@ -353,23 +413,78 @@ func (m *ManifestV2) Validate() error {
 				}
 			}
 		}
+		if seenRequires != nil {
+			if _, dup := seenRequires[req]; dup {
+				return fmt.Errorf("requires[%d] duplicates capability %q", i, req)
+			}
+			seenRequires[req] = struct{}{}
+		} else {
+			for j := 0; j < i; j++ {
+				if m.Requires[j] == req {
+					return fmt.Errorf("requires[%d] duplicates capability %q", i, req)
+				}
+			}
+		}
 	}
 	for i, opt := range m.OptionalRequires {
 		if !isValidCapToken(opt) {
 			return fmt.Errorf("optionalRequires[%d] %q is invalid capability token", i, opt)
 		}
+		if opt == m.Slug {
+			return fmt.Errorf("optionalRequires[%d] %q creates immediate self-dependency on own slug", i, opt)
+		}
+		for j := 0; j < i; j++ {
+			if m.OptionalRequires[j] == opt {
+				return fmt.Errorf("optionalRequires[%d] duplicates capability %q", i, opt)
+			}
+		}
+	}
+	var seenScopes map[string]struct{}
+	if len(m.DeclaredScopes) > 8 {
+		seenScopes = make(map[string]struct{}, len(m.DeclaredScopes))
 	}
 	for i, scope := range m.DeclaredScopes {
 		if !isValidScopeName(scope) {
 			return fmt.Errorf("declaredScopes[%d] %q is invalid scope", i, scope)
 		}
+		if seenScopes != nil {
+			if _, dup := seenScopes[scope]; dup {
+				return fmt.Errorf("declaredScopes[%d] duplicates scope %q", i, scope)
+			}
+			seenScopes[scope] = struct{}{}
+		} else {
+			for j := 0; j < i; j++ {
+				if m.DeclaredScopes[j] == scope {
+					return fmt.Errorf("declaredScopes[%d] duplicates scope %q", i, scope)
+				}
+			}
+		}
+	}
+	var seenPGCaps map[string]struct{}
+	if len(m.PGCapabilities) > 8 {
+		seenPGCaps = make(map[string]struct{}, len(m.PGCapabilities))
 	}
 	for i, pgCap := range m.PGCapabilities {
 		if !isValidPGCapability(pgCap) {
 			return fmt.Errorf("pgCapabilities[%d] %q must match 'pg.<kind>:<name>' (e.g. 'pg.extension:vector')", i, pgCap)
 		}
+		if seenPGCaps != nil {
+			if _, dup := seenPGCaps[pgCap]; dup {
+				return fmt.Errorf("pgCapabilities[%d] duplicates capability %q", i, pgCap)
+			}
+			seenPGCaps[pgCap] = struct{}{}
+		} else {
+			for j := 0; j < i; j++ {
+				if m.PGCapabilities[j] == pgCap {
+					return fmt.Errorf("pgCapabilities[%d] duplicates capability %q", i, pgCap)
+				}
+			}
+		}
 	}
 	for i := range m.UISlots {
+		if !IsStandardUISlot(m.UISlots[i].Slot) {
+			return fmt.Errorf("uiSlots[%d]: non-standard ui slot %q (must be one of the 12 canonical UI Shell slots)", i, m.UISlots[i].Slot)
+		}
 		if err := m.UISlots[i].Validate(); err != nil {
 			return fmt.Errorf("uiSlots[%d]: %w", i, err)
 		}
@@ -666,6 +781,9 @@ func (u UISlotContribution) Validate() error {
 	}
 	if isBlank(u.Slot) {
 		return errors.New("ui slot target is required")
+	}
+	if _, ok := ResolveUISlot(u.Slot, false); !ok {
+		return fmt.Errorf("ui slot target %q is not one of the 12 canonical UI Shell slots", u.Slot)
 	}
 	if strings.Contains(u.Entry, "..") {
 		return fmt.Errorf("ui slot entry %q must not contain path traversal", u.Entry)

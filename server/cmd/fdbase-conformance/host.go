@@ -33,6 +33,9 @@ var requiredCoreOpenAPIPaths = []string{
 	"/api/v1/approvals",
 	"/api/v1/extensions",
 	"/api/v1/extensions/ui-manifest",
+	"/api/v1/shell/bootstrap",
+	"/api/v1/ext/wire/ws",
+	"/api/v1/ext/wire/stream",
 }
 
 // Flagship OpenAPI 3.1 paths required for an FDBase Compatible flagship host distribution.
@@ -45,6 +48,10 @@ var requiredOpenAPIPaths = []string{
 	"/api/v1/conversations",
 	"/api/v1/approvals",
 	"/api/v1/extensions/ui-manifest",
+	"/api/v1/shell/bootstrap",
+	"/api/v1/ext/wire/ws",
+	"/api/v1/ext/wire/stream",
+	"/api/v1/resources/resolve",
 }
 
 func normalizeHostProfile(raw string) (string, error) {
@@ -115,9 +122,13 @@ func runHostSuite(ctx context.Context, cfg hostConfig) *Report {
 	rep.addCheck(r.checkSetupStatus(ctx))
 	rep.addCheck(r.checkAuthBoundary(ctx, rep))
 
-	// 5. Open extension registry + dynamic UI manifest contracts
+	// 5. Open extension registry, dynamic UI manifest, shell bootstrap, wire v2, MCP & resource resolver contracts
 	rep.addCheck(r.checkExtensionsRegistry(ctx, rep))
 	rep.addCheck(r.checkUIManifest(ctx, rep))
+	rep.addCheck(r.checkShellBootstrap(ctx, rep))
+	rep.addCheck(r.checkWireTransportEndpoints(ctx, rep))
+	rep.addCheck(r.checkMCPEndpoint(ctx, rep))
+	rep.addCheck(r.checkResourceResolveEndpoint(ctx, rep))
 
 	// 6. Local FDBase protocol invariants (fdb:// URI, AbstractCardIR <=32B, CloudEvents v1.0, Reverse WS JSON-RPC 2.0)
 	rep.addCheck(runURIContractCheck())
@@ -397,52 +408,15 @@ func (r *hostRunner) checkOpenAPI(ctx context.Context) CheckResult {
 		res.Detail = fmt.Sprintf("expected HTTP 200, got %d", status)
 		return res
 	}
-	var spec struct {
-		OpenAPI string `json:"openapi"`
-		Info    struct {
-			Title   string `json:"title"`
-			Version string `json:"version"`
-		} `json:"info"`
-		Paths map[string]json.RawMessage `json:"paths"`
-	}
-	if err := json.Unmarshal(body, &spec); err != nil {
+	stats, vErr := validateOpenAPISpecBytes(body, r.cfg.Profile)
+	if vErr != nil {
 		res.Status = StatusFail
-		res.Detail = fmt.Sprintf("invalid JSON: %v", err)
-		return res
-	}
-	if !strings.HasPrefix(spec.OpenAPI, "3.1.") {
-		res.Status = StatusFail
-		res.Detail = fmt.Sprintf("expected OpenAPI 3.1.x, got %q", spec.OpenAPI)
-		return res
-	}
-	if strings.TrimSpace(spec.Info.Title) == "" || strings.TrimSpace(spec.Info.Version) == "" {
-		res.Status = StatusFail
-		res.Detail = "OpenAPI info.title and info.version are required"
-		return res
-	}
-	if len(spec.Paths) == 0 {
-		res.Status = StatusFail
-		res.Detail = "OpenAPI paths object is empty"
-		return res
-	}
-	expectedPaths := requiredOpenAPIPaths
-	if r.cfg.Profile == HostProfileCore {
-		expectedPaths = requiredCoreOpenAPIPaths
-	}
-	var missing []string
-	for _, p := range expectedPaths {
-		if _, ok := spec.Paths[p]; !ok {
-			missing = append(missing, p)
-		}
-	}
-	if len(missing) > 0 {
-		res.Status = StatusFail
-		res.Detail = fmt.Sprintf("OpenAPI 3.1 missing %s profile paths: %s", r.cfg.Profile, strings.Join(missing, ", "))
+		res.Detail = vErr.Error()
 		return res
 	}
 	res.Status = StatusPass
-	res.Detail = fmt.Sprintf("OpenAPI %s (%q v%s, %d paths, %d/%d %s paths present)",
-		spec.OpenAPI, spec.Info.Title, spec.Info.Version, len(spec.Paths), len(expectedPaths), len(expectedPaths), r.cfg.Profile)
+	res.Detail = fmt.Sprintf("OpenAPI %s (%q v%s, %d paths, %d ops, %d refs, %d securitySchemes verified, %d/%d %s paths present)",
+		stats.OpenAPIVersion, stats.Title, stats.Version, stats.PathCount, stats.OperationCount, stats.RefCount, stats.SecurityCount, stats.RequiredCount, stats.RequiredCount, r.cfg.Profile)
 	return res
 }
 
@@ -560,6 +534,11 @@ func (r *hostRunner) checkZeroFOUC(ctx context.Context) CheckResult {
 	if err != nil {
 		res.Status = StatusFail
 		res.Detail = fmt.Sprintf("request failed: %v", err)
+		return res
+	}
+	if status == http.StatusNotFound && r.cfg.Profile == HostProfileCore {
+		res.Status = StatusPass
+		res.Detail = "headless core profile without SPA WebDistDir (GET / returned 404)"
 		return res
 	}
 	if status != http.StatusOK {
@@ -849,12 +828,18 @@ func (r *hostRunner) checkUIManifest(ctx context.Context, rep *Report) CheckResu
 		return res
 	}
 
+	type uiManifestSlot struct {
+		ID       string         `json:"id"`
+		Slot     string         `json:"slot"`
+		EntryURL string         `json:"entry_url"`
+		Meta     map[string]any `json:"meta"`
+	}
 	var payload struct {
-		Profile      string          `json:"profile"`
-		ETag         string          `json:"etag"`
-		Capabilities map[string]bool `json:"capabilities"`
-		Extensions   []any           `json:"extensions"`
-		Slots        []any           `json:"slots"`
+		Profile      string           `json:"profile"`
+		ETag         string           `json:"etag"`
+		Capabilities map[string]bool  `json:"capabilities"`
+		Extensions   []any            `json:"extensions"`
+		Slots        []uiManifestSlot `json:"slots"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
 		res.DurationMS = time.Since(start).Milliseconds()
@@ -873,29 +858,69 @@ func (r *hostRunner) checkUIManifest(ctx context.Context, rep *Report) CheckResu
 		return res
 	}
 
-	// Verify If-None-Match conditional 304 caching.
-	condReq, err := http.NewRequestWithContext(ctx, http.MethodGet, r.cfg.BaseURL+"/api/v1/extensions/ui-manifest", nil)
-	if err == nil {
-		condReq.Header.Set("If-None-Match", etag)
-		if tok := strings.TrimSpace(r.cfg.Token); tok != "" {
-			condReq.Header.Set("Authorization", "Bearer "+tok)
+	// Validate every returned slot against 12-slot SSOT, entry_url safety, and L1 Tone IR contract.
+	for i, s := range payload.Slots {
+		if !extsdk.IsStandardUISlot(s.Slot) {
+			res.DurationMS = time.Since(start).Milliseconds()
+			res.Status = StatusFail
+			res.Detail = fmt.Sprintf("ui-manifest slots[%d] (%s) uses non-standard slot %q", i, s.ID, s.Slot)
+			return res
 		}
-		if ck := strings.TrimSpace(r.cfg.Cookie); ck != "" {
-			if !strings.Contains(ck, "=") {
-				ck = "fdbase_session=" + ck
+		if strings.TrimSpace(s.EntryURL) != "" {
+			validEntry := false
+			if strings.HasPrefix(s.EntryURL, "/") {
+				_, validEntry = extsdk.ValidateUIEntryURL(s.EntryURL)
+			} else if origin, ok := extsdk.NormalizeHTTPSOrigin(s.EntryURL); ok {
+				_, validEntry = extsdk.ValidateUIEntryURL(s.EntryURL, origin)
 			}
-			condReq.Header.Set("Cookie", ck)
-		}
-		condResp, condErr := r.client.Do(condReq)
-		if condErr == nil {
-			_ = condResp.Body.Close()
-			if condResp.StatusCode != http.StatusNotModified {
+			if !validEntry {
 				res.DurationMS = time.Since(start).Milliseconds()
 				res.Status = StatusFail
-				res.Detail = fmt.Sprintf("expected HTTP 304 Not Modified for matching If-None-Match=%s, got %d", etag, condResp.StatusCode)
+				res.Detail = fmt.Sprintf("ui-manifest slots[%d] (%s) returned unsafe entry_url %q", i, s.ID, s.EntryURL)
 				return res
 			}
 		}
+		if hasInlineToneIR(s.Meta) {
+			if _, irErr := extsdk.ValidateToneIRProps(s.Meta); irErr != nil {
+				res.DurationMS = time.Since(start).Milliseconds()
+				res.Status = StatusFail
+				res.Detail = fmt.Sprintf("ui-manifest slots[%d] (%s) returned invalid Tone IR: %v", i, s.ID, irErr)
+				return res
+			}
+		}
+	}
+
+	// Verify If-None-Match conditional 304 caching (fail closed on transport/request errors).
+	condReq, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, r.cfg.BaseURL+"/api/v1/extensions/ui-manifest", nil)
+	if reqErr != nil {
+		res.DurationMS = time.Since(start).Milliseconds()
+		res.Status = StatusFail
+		res.Detail = fmt.Sprintf("build conditional If-None-Match request: %v", reqErr)
+		return res
+	}
+	condReq.Header.Set("If-None-Match", etag)
+	if tok := strings.TrimSpace(r.cfg.Token); tok != "" {
+		condReq.Header.Set("Authorization", "Bearer "+tok)
+	}
+	if ck := strings.TrimSpace(r.cfg.Cookie); ck != "" {
+		if !strings.Contains(ck, "=") {
+			ck = "fdbase_session=" + ck
+		}
+		condReq.Header.Set("Cookie", ck)
+	}
+	condResp, condErr := r.client.Do(condReq)
+	if condErr != nil {
+		res.DurationMS = time.Since(start).Milliseconds()
+		res.Status = StatusFail
+		res.Detail = fmt.Sprintf("conditional If-None-Match request failed: %v", condErr)
+		return res
+	}
+	_ = condResp.Body.Close()
+	if condResp.StatusCode != http.StatusNotModified {
+		res.DurationMS = time.Since(start).Milliseconds()
+		res.Status = StatusFail
+		res.Detail = fmt.Sprintf("expected HTTP 304 Not Modified for matching If-None-Match=%s, got %d", etag, condResp.StatusCode)
+		return res
 	}
 
 	res.DurationMS = time.Since(start).Milliseconds()
@@ -903,6 +928,221 @@ func (r *hostRunner) checkUIManifest(ctx context.Context, rep *Report) CheckResu
 	rep.Metadata["ui_manifest_etag"] = etag
 	res.Status = StatusPass
 	res.Detail = fmt.Sprintf("HTTP 200 + 304 ETag=%s profile=%q slots=%d extensions=%d", etag, payload.Profile, len(payload.Slots), len(payload.Extensions))
+	return res
+}
+
+func (r *hostRunner) checkShellBootstrap(ctx context.Context, rep *Report) CheckResult {
+	start := time.Now()
+	res := CheckResult{
+		ID:       "shell.bootstrap",
+		Category: "extensions",
+		Name:     "1-RTT Shell Bootstrap Contract (/api/v1/shell/bootstrap)",
+		Required: true,
+	}
+	status, hdr, body, err := r.doGET(ctx, "/api/v1/shell/bootstrap", true)
+	if err != nil {
+		res.DurationMS = time.Since(start).Milliseconds()
+		res.Status = StatusFail
+		res.Detail = fmt.Sprintf("request failed: %v", err)
+		return res
+	}
+	if status != http.StatusOK {
+		res.DurationMS = time.Since(start).Milliseconds()
+		res.Status = StatusFail
+		res.Detail = fmt.Sprintf("expected HTTP 200 for /api/v1/shell/bootstrap, got %d", status)
+		return res
+	}
+	var boot struct {
+		Profile    string          `json:"profile"`
+		UIManifest json.RawMessage `json:"ui_manifest"`
+	}
+	if err := json.Unmarshal(body, &boot); err != nil || len(boot.UIManifest) == 0 {
+		res.DurationMS = time.Since(start).Milliseconds()
+		res.Status = StatusFail
+		res.Detail = "invalid /api/v1/shell/bootstrap JSON or missing ui_manifest"
+		return res
+	}
+	etag := strings.TrimSpace(hdr.Get("ETag"))
+	if etag == "" {
+		res.DurationMS = time.Since(start).Milliseconds()
+		res.Status = StatusFail
+		res.Detail = "missing ETag header on /api/v1/shell/bootstrap"
+		return res
+	}
+	condReq, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, r.cfg.BaseURL+"/api/v1/shell/bootstrap", nil)
+	if reqErr != nil {
+		res.DurationMS = time.Since(start).Milliseconds()
+		res.Status = StatusFail
+		res.Detail = fmt.Sprintf("build conditional bootstrap request: %v", reqErr)
+		return res
+	}
+	condReq.Header.Set("If-None-Match", etag)
+	if tok := strings.TrimSpace(r.cfg.Token); tok != "" {
+		condReq.Header.Set("Authorization", "Bearer "+tok)
+	}
+	if ck := strings.TrimSpace(r.cfg.Cookie); ck != "" {
+		if !strings.Contains(ck, "=") {
+			ck = "fdbase_session=" + ck
+		}
+		condReq.Header.Set("Cookie", ck)
+	}
+	condResp, condErr := r.client.Do(condReq)
+	if condErr != nil {
+		res.DurationMS = time.Since(start).Milliseconds()
+		res.Status = StatusFail
+		res.Detail = fmt.Sprintf("conditional bootstrap request failed: %v", condErr)
+		return res
+	}
+	_ = condResp.Body.Close()
+	if condResp.StatusCode != http.StatusNotModified {
+		res.DurationMS = time.Since(start).Milliseconds()
+		res.Status = StatusFail
+		res.Detail = fmt.Sprintf("expected HTTP 304 for /api/v1/shell/bootstrap If-None-Match=%s, got %d", etag, condResp.StatusCode)
+		return res
+	}
+	res.DurationMS = time.Since(start).Milliseconds()
+	res.Status = StatusPass
+	res.Detail = fmt.Sprintf("HTTP 200 + 304 ETag=%s profile=%q", etag, boot.Profile)
+	return res
+}
+
+func (r *hostRunner) checkWireTransportEndpoints(ctx context.Context, rep *Report) CheckResult {
+	start := time.Now()
+	res := CheckResult{
+		ID:       "extensions.wire_endpoints",
+		Category: "extensions",
+		Name:     "Wire v2 Transport Endpoints (/api/v1/ext/wire/ws & /stream)",
+		Required: true,
+	}
+	authEnabled, _ := rep.Metadata["auth_enabled"].(bool)
+	// Probe /api/v1/ext/wire/ws (GET) and /api/v1/ext/wire/stream (POST without session header so SSE never hangs when auth is disabled).
+	probes := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/v1/ext/wire/ws"},
+		{http.MethodPost, "/api/v1/ext/wire/stream"},
+	}
+	for _, p := range probes {
+		req, reqErr := http.NewRequestWithContext(ctx, p.method, r.cfg.BaseURL+p.path, nil)
+		if reqErr != nil {
+			res.DurationMS = time.Since(start).Milliseconds()
+			res.Status = StatusFail
+			res.Detail = fmt.Sprintf("%s %s build request: %v", p.method, p.path, reqErr)
+			return res
+		}
+		resp, err := r.client.Do(req)
+		if err != nil {
+			res.DurationMS = time.Since(start).Milliseconds()
+			res.Status = StatusFail
+			res.Detail = fmt.Sprintf("%s %s request failed: %v", p.method, p.path, err)
+			return res
+		}
+		_ = resp.Body.Close()
+		status := resp.StatusCode
+		if status == http.StatusNotFound {
+			res.DurationMS = time.Since(start).Milliseconds()
+			res.Status = StatusFail
+			res.Detail = fmt.Sprintf("%s returned HTTP 404 (wire v2 endpoint not mounted)", p.path)
+			return res
+		}
+		if authEnabled && status != http.StatusUnauthorized && status != http.StatusForbidden {
+			res.DurationMS = time.Since(start).Milliseconds()
+			res.Status = StatusFail
+			res.Detail = fmt.Sprintf("unauthenticated %s expected 401/403 with auth enabled, got %d", p.path, status)
+			return res
+		}
+	}
+	res.DurationMS = time.Since(start).Milliseconds()
+	res.Status = StatusPass
+	res.Detail = "/api/v1/ext/wire/ws and /api/v1/ext/wire/stream mounted and auth-guarded"
+	return res
+}
+
+func (r *hostRunner) checkMCPEndpoint(ctx context.Context, rep *Report) CheckResult {
+	start := time.Now()
+	res := CheckResult{
+		ID:       "mcp.endpoint",
+		Category: "protocol",
+		Name:     "Built-in MCP Streamable HTTP Endpoint (/api/v1/mcp)",
+		Required: true,
+	}
+	authEnabled, _ := rep.Metadata["auth_enabled"].(bool)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.cfg.BaseURL+"/api/v1/mcp",
+		strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","clientInfo":{"name":"fdbase-conformance"}}}`))
+	if err != nil {
+		res.DurationMS = time.Since(start).Milliseconds()
+		res.Status = StatusFail
+		res.Detail = fmt.Sprintf("build request: %v", err)
+		return res
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, doErr := r.client.Do(req)
+	res.DurationMS = time.Since(start).Milliseconds()
+	if doErr != nil {
+		res.Status = StatusFail
+		res.Detail = fmt.Sprintf("POST /api/v1/mcp failed: %v", doErr)
+		return res
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		if r.cfg.Profile == HostProfileCore {
+			res.Status = StatusPass
+			res.Detail = "POST /api/v1/mcp not mounted (optional in bare core microkernel)"
+			return res
+		}
+		res.Status = StatusFail
+		res.Detail = "POST /api/v1/mcp returned HTTP 404 (not mounted)"
+		return res
+	}
+	if authEnabled && resp.StatusCode != http.StatusUnauthorized && resp.StatusCode != http.StatusForbidden {
+		res.Status = StatusFail
+		res.Detail = fmt.Sprintf("unauthenticated POST /api/v1/mcp expected 401/403 with auth enabled, got %d", resp.StatusCode)
+		return res
+	}
+	res.Status = StatusPass
+	res.Detail = fmt.Sprintf("POST /api/v1/mcp mounted (unauthenticated status=%d)", resp.StatusCode)
+	return res
+}
+
+func (r *hostRunner) checkResourceResolveEndpoint(ctx context.Context, rep *Report) CheckResult {
+	start := time.Now()
+	res := CheckResult{
+		ID:       "fabric.resources_resolve",
+		Category: "protocol",
+		Name:     "Global fdb:// Resource Resolver (/api/v1/resources/resolve)",
+		Required: true,
+	}
+	authEnabled, _ := rep.Metadata["auth_enabled"].(bool)
+	status, _, _, err := r.doGET(ctx, "/api/v1/resources/resolve?uri=fdb://demo/vfs/file/readme.md", false)
+	res.DurationMS = time.Since(start).Milliseconds()
+	if err != nil {
+		res.Status = StatusFail
+		res.Detail = fmt.Sprintf("request failed: %v", err)
+		return res
+	}
+	if status == http.StatusNotFound && r.cfg.Profile == HostProfileCore {
+		res.Status = StatusPass
+		res.Detail = "/api/v1/resources/resolve not mounted (optional in bare core microkernel)"
+		return res
+	}
+	if authEnabled {
+		if status != http.StatusUnauthorized && status != http.StatusForbidden {
+			res.Status = StatusFail
+			res.Detail = fmt.Sprintf("unauthenticated /api/v1/resources/resolve expected 401/403 with auth enabled, got %d", status)
+			return res
+		}
+		res.Status = StatusPass
+		res.Detail = fmt.Sprintf("/api/v1/resources/resolve mounted and auth-guarded (status=%d)", status)
+		return res
+	}
+	if status == http.StatusMethodNotAllowed || status >= 500 {
+		res.Status = StatusFail
+		res.Detail = fmt.Sprintf("/api/v1/resources/resolve returned unexpected status %d", status)
+		return res
+	}
+	res.Status = StatusPass
+	res.Detail = fmt.Sprintf("/api/v1/resources/resolve mounted (status=%d)", status)
 	return res
 }
 

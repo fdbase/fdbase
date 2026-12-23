@@ -23,12 +23,15 @@ func (f *failingWriter) Write(p []byte) (int, error) {
 }
 
 func TestStreamingPIIRestorer_ChunksAndFlush(t *testing.T) {
-	// Empty or single-char map returns nil restorer
+	// Empty map (or empty-key-only map) returns nil restorer; 1-byte placeholder keys restore cleanly.
 	if r := newStreamingPIIRestorer(nil); r != nil {
 		t.Fatalf("expected nil for nil map")
 	}
-	if r := newStreamingPIIRestorer(map[string]string{"x": "y"}); r != nil {
-		t.Fatalf("expected nil for maxKeyLen <= 1")
+	if r := newStreamingPIIRestorer(map[string]string{"": "y"}); r != nil {
+		t.Fatalf("expected nil for empty-key-only map")
+	}
+	if r := newStreamingPIIRestorer(map[string]string{"x": "y"}); r == nil || r.WriteString("axb") != "ayb" {
+		t.Fatalf("expected 1-byte placeholder key to restore cleanly")
 	}
 
 	var nilRestorer *streamingPIIRestorer

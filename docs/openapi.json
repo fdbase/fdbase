@@ -19388,27 +19388,6 @@
         ],
         "type": "object"
       },
-      "ScanReport": {
-        "additionalProperties": false,
-        "properties": {
-          "findings": {
-            "items": {
-              "$ref": "#/components/schemas/SecurityFinding"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
-          "safe": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "safe"
-        ],
-        "type": "object"
-      },
       "ScanSkillBodyInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -19754,39 +19733,6 @@
           "id",
           "severity",
           "urgency"
-        ],
-        "type": "object"
-      },
-      "SecurityFinding": {
-        "additionalProperties": false,
-        "properties": {
-          "category": {
-            "type": "string"
-          },
-          "description": {
-            "type": "string"
-          },
-          "line": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "match": {
-            "type": "string"
-          },
-          "rule_id": {
-            "type": "string"
-          },
-          "severity": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "rule_id",
-          "severity",
-          "category",
-          "line",
-          "match",
-          "description"
         ],
         "type": "object"
       },
@@ -20298,7 +20244,7 @@
             "type": "string"
           },
           "scan_report": {
-            "$ref": "#/components/schemas/ScanReport"
+            "$ref": "#/components/schemas/SkillScanReport"
           },
           "slug": {
             "type": "string"
@@ -20368,6 +20314,27 @@
         },
         "type": "object"
       },
+      "SkillScanReport": {
+        "additionalProperties": false,
+        "properties": {
+          "findings": {
+            "items": {
+              "$ref": "#/components/schemas/SkillSecurityFinding"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "safe": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "safe"
+        ],
+        "type": "object"
+      },
       "SkillScanSummary": {
         "additionalProperties": false,
         "properties": {
@@ -20385,7 +20352,7 @@
           },
           "findings": {
             "items": {
-              "$ref": "#/components/schemas/SecurityFinding"
+              "$ref": "#/components/schemas/SkillSecurityFinding"
             },
             "type": [
               "array",
@@ -20402,6 +20369,39 @@
         "required": [
           "safe",
           "frontmatter"
+        ],
+        "type": "object"
+      },
+      "SkillSecurityFinding": {
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "line": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "match": {
+            "type": "string"
+          },
+          "rule_id": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "rule_id",
+          "severity",
+          "category",
+          "line",
+          "match",
+          "description"
         ],
         "type": "object"
       },
@@ -25339,6 +25339,20 @@
           "content"
         ],
         "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "bearerAuth": {
+        "bearerFormat": "FDBase API Token (fdb_...)",
+        "description": "Personal Access Token (PAT) or Run Token supplied via Authorization: Bearer \u003ctoken\u003e",
+        "scheme": "bearer",
+        "type": "http"
+      },
+      "cookieAuth": {
+        "description": "HttpOnly SameSite session cookie issued by /api/v1/auth/login or OIDC callback",
+        "in": "cookie",
+        "name": "fdbase_session",
+        "type": "apiKey"
       }
     }
   },
@@ -30500,6 +30514,26 @@
         "summary": "Run a live read-only connectivity check against an external ERP connector",
         "tags": [
           "DevStudio"
+        ]
+      }
+    },
+    "/api/v1/ext/wire/stream": {
+      "post": {
+        "operationId": "connect-ext-wire-v2-stream",
+        "responses": {
+          "200": {
+            "description": "JSON-RPC 2.0 response or Streamable HTTP session accepted"
+          },
+          "401": {
+            "description": "Missing or invalid plugin token"
+          },
+          "403": {
+            "description": "Token lacks ext:manage scope or slug binding"
+          }
+        },
+        "summary": "Unified ext/wire v2 Streamable HTTP (POST JSON-RPC + SSE GET + DELETE session) transport for out-of-process plugins",
+        "tags": [
+          "Extensions"
         ]
       }
     },

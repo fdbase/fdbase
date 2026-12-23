@@ -22,8 +22,23 @@ func TestUIManifestContract_All12StandardSlotsAndFailClosedRejection(t *testing.
 	c := extruntime.NewContainer()
 	defer func() { _ = c.Shutdown(ctx) }()
 
-	// Register all 12 standard slots PLUS unknown/injected slots that MUST be dropped fail-closed.
-	slots := make([]extsdk.UISlotContribution, 0, 15)
+	// Non-standard / injected slots MUST be rejected fail-closed at registration time via extsdk.UISlotContribution.Validate().
+	if err := c.Register(&fakeUnsafeUIPlugin{
+		slug: "ext-evil-slots",
+		slots: []extsdk.UISlotContribution{
+			{ID: "evil-unknown", Slot: "shell.adminOverride", Title: map[string]string{"en": "Evil"}},
+			{ID: "evil-custom", Slot: "custom.injected", Title: map[string]string{"en": "Injected"}},
+			{ID: "evil-drift", Slot: "space.sourceTree", Title: map[string]string{"en": "Drift"}},
+		},
+	}); err != nil {
+		t.Fatalf("register evil plugin: %v", err)
+	}
+	if err := c.ActivatePlugin(ctx, "ext-evil-slots"); err == nil {
+		t.Fatal("expected ActivatePlugin to fail-closed for non-standard UI slots")
+	}
+
+	// Register all 12 standard slots PLUS deprecated legacy alias "sidebar.nav".
+	slots := make([]extsdk.UISlotContribution, 0, 13)
 	for i, s := range standard {
 		slots = append(slots, extsdk.UISlotContribution{
 			ID:    "std-" + s,
@@ -33,8 +48,6 @@ func TestUIManifestContract_All12StandardSlotsAndFailClosedRejection(t *testing.
 		})
 	}
 	slots = append(slots,
-		extsdk.UISlotContribution{ID: "evil-unknown", Slot: "shell.adminOverride", Title: map[string]string{"en": "Evil"}},
-		extsdk.UISlotContribution{ID: "evil-custom", Slot: "custom.injected", Title: map[string]string{"en": "Injected"}},
 		extsdk.UISlotContribution{ID: "legacy-alias", Slot: "sidebar.nav", Title: map[string]string{"en": "Legacy Nav"}},
 	)
 
@@ -286,6 +299,76 @@ func TestUIManifestContract_ETagDeterminismAndL2EntryURLSecurity(t *testing.T) {
 	}
 	if _, ok := ValidateUIEntryURL("https://plugins.corp.example/app", "http://plugins.corp.example", "not-a-url"); ok {
 		t.Fatal("HTTP or malformed allowedOrigin must not allow HTTPS entry")
+	}
+	if _, ok := ValidateUIEntryURL("https://plugins.corp.example:443/app", "https://plugins.corp.example"); !ok {
+		t.Fatal("expected :443 default port normalization to match")
+	}
+	if _, ok := ValidateUIEntryURL("https://plugins.corp.example/app/../secret", "https://plugins.corp.example"); ok {
+		t.Fatal("expected https:// path traversal to be rejected")
+	}
+	if _, ok := ValidateUIEntryURL("/apps/demo\u0085/index.html"); ok {
+		t.Fatal("expected C1 control rune to be rejected")
+	}
+	if !IsAllowedToneIRWidget("PropertyDrawer") || !IsAllowedToneIRWidget("DiffReviewBlock") {
+		t.Fatal("expected canonical PropertyDrawer and DiffReviewBlock to be allowed")
+	}
+	if IsAllowedToneIRWidget("DetailCard") || IsAllowedToneIRWidget("CalloutBanner") || IsAllowedToneIRWidget("MarkdownBlock") {
+		t.Fatal("expected non-canonical DetailCard/CalloutBanner/MarkdownBlock to be rejected")
+	}
+}
+
+func TestUIManifestContract_PreservesPathAndURIPatternAndETagSensitivity(t *testing.T) {
+	ctx := context.Background()
+	c1 := extruntime.NewContainer()
+	defer func() { _ = c1.Shutdown(ctx) }()
+	_ = c1.Register(&fakeUnsafeUIPlugin{
+		slug: "ext-meta",
+		slots: []extsdk.UISlotContribution{
+			{
+				ID:         "panel-1",
+				Slot:       extsdk.UISlotSpaceRightPanel,
+				Title:      map[string]string{"en": "Panel"},
+				Path:       "/custom/panel",
+				URIPattern: "fdb://*/vfs/file/*",
+				Entry:      "/apps/meta/panel.html",
+			},
+		},
+	})
+	_ = c1.ActivatePlugin(ctx, "ext-meta")
+
+	m1 := BuildUIManifest(ctx, UIManifestOptions{
+		Profile:   "enterprise",
+		Container: c1,
+		Principal: extsdk.Principal{Role: extsdk.RoleOwner, Scopes: []string{"*"}},
+	})
+	if len(m1.Slots) != 1 || m1.Slots[0].Path != "/custom/panel" || m1.Slots[0].URIPattern != "fdb://*/vfs/file/*" {
+		t.Fatalf("expected Path and URIPattern preserved on UIManifestSlotContribution, got %+v", m1.Slots)
+	}
+
+	c2 := extruntime.NewContainer()
+	defer func() { _ = c2.Shutdown(ctx) }()
+	_ = c2.Register(&fakeUnsafeUIPlugin{
+		slug: "ext-meta",
+		slots: []extsdk.UISlotContribution{
+			{
+				ID:         "panel-1",
+				Slot:       extsdk.UISlotSpaceRightPanel,
+				Title:      map[string]string{"en": "Panel"},
+				Path:       "/custom/panel-v2",
+				URIPattern: "fdb://*/vfs/file/*",
+				Entry:      "/apps/meta/panel.html",
+			},
+		},
+	})
+	_ = c2.ActivatePlugin(ctx, "ext-meta")
+
+	m2 := BuildUIManifest(ctx, UIManifestOptions{
+		Profile:   "enterprise",
+		Container: c2,
+		Principal: extsdk.Principal{Role: extsdk.RoleOwner, Scopes: []string{"*"}},
+	})
+	if m1.ETag == m2.ETag {
+		t.Fatalf("expected ETag to change when slot Path changes, both got %q", m1.ETag)
 	}
 }
 

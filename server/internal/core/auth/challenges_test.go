@@ -83,8 +83,8 @@ func TestVerifyPKCES256(t *testing.T) {
 	if !VerifyPKCES256(verifier, challenge) {
 		t.Fatalf("expected valid PKCE S256 verifier to match challenge")
 	}
-	if !VerifyPKCES256("  "+verifier+" \n", " "+challenge+" ") {
-		t.Fatalf("expected trimmed PKCE S256 verifier/challenge to match")
+	if VerifyPKCES256("  "+verifier+" \n", " "+challenge+" ") {
+		t.Fatalf("expected whitespace-padded PKCE S256 verifier/challenge to be rejected")
 	}
 	if VerifyPKCES256("wrong-verifier", challenge) {
 		t.Fatalf("expected mismatched verifier to return false")
@@ -133,7 +133,7 @@ func TestChallenges_SchemaAndLifecycle(t *testing.T) {
 			OrgID:         boot.Org.ID,
 			UserID:        boot.User.ID,
 			Origin:        "https://box.example.com",
-			CodeChallenge: pkceChallengeS256("my-secret-verifier"),
+			CodeChallenge: pkceChallengeS256("my-secret-verifier-rfc7636-min-43-characters-01"),
 			UserCode:      "ABCD-1234",
 			Payload:       map[string]string{"scope": "cli"},
 			// TTL omitted -> falls back to DefaultPairCodeTTL (120s).
@@ -174,7 +174,7 @@ func TestChallenges_SchemaAndLifecycle(t *testing.T) {
 			if ch.ConsumedAt != nil {
 				t.Fatalf("peeked challenge must not be marked consumed")
 			}
-			if !VerifyPKCES256("my-secret-verifier", ch.CodeChallenge) {
+			if !VerifyPKCES256("my-secret-verifier-rfc7636-min-43-characters-01", ch.CodeChallenge) {
 				t.Fatalf("stored PKCE challenge did not verify")
 			}
 			var payload map[string]string

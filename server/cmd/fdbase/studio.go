@@ -8,13 +8,15 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"mime/multipart"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/realchendahuang/fdbase/server/internal/config"
 )
 
 func cmdApp(ctx context.Context, env cliEnv, opts cliOptions, args []string) int {
@@ -271,32 +273,91 @@ func cmdSQPKG(ctx context.Context, env cliEnv, opts cliOptions, args []string) i
 			return ExitForbidden
 		}
 		u := fmt.Sprintf("%s/api/v1/spaces/%s/sqpkg/export", opts.gatewayURL, url.PathEscape(slug))
-		status, data, reqErr := performRawRequest(ctx, env, http.MethodPost, u, tok, "", "application/zip, application/json", nil)
+		req, reqBuildErr := http.NewRequestWithContext(ctx, http.MethodPost, u, nil)
+		if reqBuildErr != nil {
+			writeErrJSON(env.stderr, reqBuildErr.Error())
+			return ExitServerError
+		}
+		req.Header.Set("Accept", "application/zip, application/json")
+		req.Header.Set("X-FDBase-Client", "fdbase-cli/"+config.Version)
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+		client := effectiveTransferClient(env, opts.timeout)
+		resp, reqErr := client.Do(req)
 		if reqErr != nil {
 			writeErrJSON(env.stderr, reqErr.Error())
 			return ExitServerError
 		}
-		exitCode := mapHTTPStatusToExitCode(status)
+		defer resp.Body.Close()
+
+		exitCode := mapHTTPStatusToExitCode(resp.StatusCode)
 		if exitCode != ExitOK {
-			return emitHTTPResult(env, opts, "json", status, data, nil)
+			errData, readErr := readBoundedBody(resp.Body, env.maxResponseBytes)
+			if readErr != nil {
+				writeErrJSON(env.stderr, readErr.Error())
+				return ExitServerError
+			}
+			return emitHTTPResult(env, opts, "json", resp.StatusCode, errData, nil)
 		}
-		if dir := filepath.Dir(dest); dir != "" && dir != "." {
+		dir := filepath.Dir(dest)
+		if dir != "" && dir != "." {
 			if err := os.MkdirAll(dir, 0o755); err != nil {
 				writeErrJSON(env.stderr, fmt.Sprintf("create output directory: %v", err))
 				return ExitServerError
 			}
+		} else {
+			dir = "."
 		}
-		if err := os.WriteFile(dest, data, 0o644); err != nil {
-			writeErrJSON(env.stderr, fmt.Sprintf("write sqpkg archive: %v", err))
+		tmpFile, tmpErr := os.CreateTemp(dir, ".sqpkg-*.tmp")
+		if tmpErr != nil {
+			writeErrJSON(env.stderr, fmt.Sprintf("write sqpkg archive: %v", tmpErr))
 			return ExitServerError
 		}
-		sum := sha256.Sum256(data)
+		tmpPath := tmpFile.Name()
+		cleanupTmp := true
+		defer func() {
+			if cleanupTmp {
+				_ = os.Remove(tmpPath)
+			}
+		}()
+
+		maxDownload := defaultMaxDownloadBytes
+		if env.maxResponseBytes > 0 {
+			maxDownload = env.maxResponseBytes
+		}
+		hasher := sha256.New()
+		written, copyErr := io.Copy(io.MultiWriter(tmpFile, hasher), io.LimitReader(resp.Body, maxDownload+1))
+		if copyErr != nil {
+			_ = tmpFile.Close()
+			writeErrJSON(env.stderr, fmt.Sprintf("write sqpkg archive: %v", copyErr))
+			return ExitServerError
+		}
+		if written > maxDownload {
+			_ = tmpFile.Close()
+			writeErrJSON(env.stderr, fmt.Sprintf("sqpkg export exceeds maximum allowed size (%d bytes)", maxDownload))
+			return ExitServerError
+		}
+		if closeErr := tmpFile.Close(); closeErr != nil {
+			writeErrJSON(env.stderr, fmt.Sprintf("write sqpkg archive: %v", closeErr))
+			return ExitServerError
+		}
+		if chmodErr := os.Chmod(tmpPath, 0o644); chmodErr != nil {
+			writeErrJSON(env.stderr, fmt.Sprintf("write sqpkg archive: %v", chmodErr))
+			return ExitServerError
+		}
+		if renErr := os.Rename(tmpPath, dest); renErr != nil {
+			writeErrJSON(env.stderr, fmt.Sprintf("write sqpkg archive: %v", renErr))
+			return ExitServerError
+		}
+		cleanupTmp = false
+
 		summaryObj := map[string]any{
 			"exported":    true,
 			"space":       slug,
 			"output_path": dest,
-			"bytes":       len(data),
-			"sha256":      hex.EncodeToString(sum[:]),
+			"bytes":       written,
+			"sha256":      hex.EncodeToString(hasher.Sum(nil)),
 		}
 		summaryBytes, _ := json.Marshal(summaryObj)
 		return emitHTTPResult(env, opts, "json", http.StatusOK, summaryBytes, renderSQPKGExportTable)
@@ -321,9 +382,8 @@ func cmdSQPKG(ctx context.Context, env cliEnv, opts cliOptions, args []string) i
 			writeErrJSON(env.stderr, "usage: fdbase sqpkg import --space <slug> --file <file.sqpkg.zip>")
 			return ExitBadArgs
 		}
-		zipData, readErr := os.ReadFile(src)
-		if readErr != nil {
-			writeErrJSON(env.stderr, fmt.Sprintf("read sqpkg file %q: %v", src, readErr))
+		if info, statErr := os.Stat(src); statErr != nil || info.IsDir() {
+			writeErrJSON(env.stderr, fmt.Sprintf("read sqpkg file %q: %v", src, statErr))
 			return ExitBadArgs
 		}
 		tok, _, tokErr := resolveTokenForOrigin(opts.token, opts.gatewayURL, env.getenv)
@@ -332,24 +392,8 @@ func cmdSQPKG(ctx context.Context, env cliEnv, opts cliOptions, args []string) i
 			return ExitForbidden
 		}
 
-		var bodyBuf bytes.Buffer
-		mw := multipart.NewWriter(&bodyBuf)
-		part, partErr := mw.CreateFormFile("file", filepath.Base(src))
-		if partErr != nil {
-			writeErrJSON(env.stderr, fmt.Sprintf("build multipart upload: %v", partErr))
-			return ExitServerError
-		}
-		if _, writeErr := part.Write(zipData); writeErr != nil {
-			writeErrJSON(env.stderr, fmt.Sprintf("write multipart payload: %v", writeErr))
-			return ExitServerError
-		}
-		if closeErr := mw.Close(); closeErr != nil {
-			writeErrJSON(env.stderr, fmt.Sprintf("finalize multipart upload: %v", closeErr))
-			return ExitServerError
-		}
-
 		u := fmt.Sprintf("%s/api/v1/spaces/%s/sqpkg/import", opts.gatewayURL, url.PathEscape(slug))
-		status, respBody, reqErr := performRawRequest(ctx, env, http.MethodPost, u, tok, mw.FormDataContentType(), "application/json", bodyBuf.Bytes())
+		status, respBody, reqErr := performStreamingMultipartUpload(ctx, env, opts.timeout, u, tok, "file", src)
 		if reqErr != nil {
 			writeErrJSON(env.stderr, reqErr.Error())
 			return ExitServerError

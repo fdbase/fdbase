@@ -14,6 +14,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/realchendahuang/fdbase/server/internal/config"
 )
 
 func cmdUpdate(ctx context.Context, env cliEnv, opts cliOptions, args []string) int {
@@ -85,37 +88,92 @@ func cmdUpdate(ctx context.Context, env cliEnv, opts cliOptions, args []string) 
 	}
 }
 
+func performStreamingMultipartUpload(
+	ctx context.Context,
+	env cliEnv,
+	timeout time.Duration,
+	targetURL, token, fieldName, filePath string,
+) (int, []byte, error) {
+	f, err := os.Open(filePath)
+	if err != nil {
+		return 0, nil, err
+	}
+	info, statErr := f.Stat()
+	if statErr != nil {
+		_ = f.Close()
+		return 0, nil, statErr
+	}
+	if info.IsDir() {
+		_ = f.Close()
+		return 0, nil, fmt.Errorf("%q is a directory", filePath)
+	}
+
+	pr, pw := io.Pipe()
+	mw := multipart.NewWriter(pw)
+	contentType := mw.FormDataContentType()
+
+	pipeDone := make(chan struct{})
+	go func() {
+		defer close(pipeDone)
+		defer f.Close()
+		part, pErr := mw.CreateFormFile(fieldName, filepath.Base(filePath))
+		if pErr != nil {
+			_ = pw.CloseWithError(pErr)
+			return
+		}
+		if _, cErr := io.Copy(part, f); cErr != nil {
+			_ = pw.CloseWithError(cErr)
+			return
+		}
+		if cErr := mw.Close(); cErr != nil {
+			_ = pw.CloseWithError(cErr)
+			return
+		}
+		_ = pw.Close()
+	}()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, pr)
+	if err != nil {
+		_ = pr.Close()
+		<-pipeDone
+		return 0, nil, err
+	}
+	req.Header.Set("Content-Type", contentType)
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("X-FDBase-Client", "fdbase-cli/"+config.Version)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+
+	client := effectiveTransferClient(env, timeout)
+	resp, doErr := client.Do(req)
+	_ = pr.Close()
+	<-pipeDone
+	if doErr != nil {
+		return 0, nil, doErr
+	}
+	defer resp.Body.Close()
+
+	respBody, readErr := readBoundedBody(resp.Body, env.maxResponseBytes)
+	if readErr != nil {
+		return resp.StatusCode, nil, readErr
+	}
+	return resp.StatusCode, respBody, nil
+}
+
 func cmdUpdateImportFile(ctx context.Context, env cliEnv, opts cliOptions, bundlePath string) int {
 	tok, _, err := resolveTokenForOrigin(opts.token, opts.gatewayURL, env.getenv)
 	if err != nil {
 		writeErrJSON(env.stderr, err.Error())
 		return ExitForbidden
 	}
-	f, err := os.Open(bundlePath)
-	if err != nil {
-		writeErrJSON(env.stderr, fmt.Sprintf("open bundle %q: %v", bundlePath, err))
+	if _, statErr := os.Stat(bundlePath); statErr != nil {
+		writeErrJSON(env.stderr, fmt.Sprintf("open bundle %q: %v", bundlePath, statErr))
 		return ExitBadArgs
-	}
-	defer f.Close()
-
-	var bodyBuf bytes.Buffer
-	mw := multipart.NewWriter(&bodyBuf)
-	part, err := mw.CreateFormFile("bundle", filepath.Base(bundlePath))
-	if err != nil {
-		writeErrJSON(env.stderr, err.Error())
-		return ExitServerError
-	}
-	if _, err := io.Copy(part, f); err != nil {
-		writeErrJSON(env.stderr, fmt.Sprintf("read bundle %q: %v", bundlePath, err))
-		return ExitServerError
-	}
-	if err := mw.Close(); err != nil {
-		writeErrJSON(env.stderr, err.Error())
-		return ExitServerError
 	}
 
 	targetURL := opts.gatewayURL + "/api/v1/system/update/import"
-	status, respBody, err := performRawRequest(ctx, env, http.MethodPost, targetURL, tok, mw.FormDataContentType(), "application/json", bodyBuf.Bytes())
+	status, respBody, err := performStreamingMultipartUpload(ctx, env, opts.timeout, targetURL, tok, "bundle", bundlePath)
 	if err != nil {
 		writeErrJSON(env.stderr, err.Error())
 		return ExitServerError

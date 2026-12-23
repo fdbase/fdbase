@@ -190,6 +190,106 @@ func TestShellBootstrap_UIManifest_WireV2_AndWSPathFixes(t *testing.T) {
 	}
 }
 
+func TestSeal36_WireStreamRoute_AllowedEntryOrigins_AndOpenAPISecuritySchemes(t *testing.T) {
+	c := extruntime.NewContainer()
+	defer func() { _ = c.Shutdown(context.Background()) }()
+
+	slotScope := c.RootScope().Fork("plugin:remote-ui", extsdk.ScopeLevelHost)
+	slotScope.RegisterUISlot(extsdk.UISlotContribution{
+		ID:         "trusted-https-view",
+		PluginSlug: "remote-ui",
+		Slot:       extsdk.UISlotViewRoute,
+		Title:      map[string]string{"en": "Trusted Remote"},
+		Entry:      "https://plugins.corp.example:443/app/index.html",
+		Props:      map[string]any{"nav_key": "trusted_remote", "render_tier": "l2_iframe"},
+	})
+	slotScope.RegisterUISlot(extsdk.UISlotContribution{
+		ID:         "legacy-sidebar",
+		PluginSlug: "remote-ui",
+		Slot:       "sidebar.nav",
+		Title:      map[string]string{"en": "Legacy"},
+	})
+
+	wireHub := extwire.NewHub(extwire.HubOptions{})
+	defer func() { _ = wireHub.Close() }()
+
+	extHandler := &apiext.Handler{
+		Container:           c,
+		WireHub:             wireHub,
+		Profile:             config.ProfileWorkspace,
+		AllowedEntryOrigins: []string{"https://plugins.corp.example"},
+		StrictSlots:         true,
+	}
+
+	router, api := server.NewRouter(server.ShellConfig{
+		Config:              config.Config{Profile: config.ProfileWorkspace},
+		Container:           c,
+		AllowedEntryOrigins: []string{"https://plugins.corp.example"},
+		StrictSlots:         true,
+	}, extHandler)
+
+	// 1. OpenAPI spec contains bearerAuth & cookieAuth securitySchemes + /api/v1/ext/wire/stream.
+	oa := api.OpenAPI()
+	if oa.Components == nil || oa.Components.SecuritySchemes["bearerAuth"] == nil || oa.Components.SecuritySchemes["cookieAuth"] == nil {
+		t.Fatalf("expected bearerAuth and cookieAuth securitySchemes in OpenAPI spec, got %+v", oa.Components)
+	}
+	if oa.Paths["/api/v1/ext/wire/stream"] == nil {
+		t.Fatal("expected /api/v1/ext/wire/stream in OpenAPI paths")
+	}
+
+	// 2. Both /api/v1/extensions/ui-manifest and /api/v1/shell/bootstrap honor AllowedEntryOrigins & StrictSlots.
+	for _, ep := range []string{"/api/v1/extensions/ui-manifest", "/api/v1/shell/bootstrap"} {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, ep, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s expected 200, got %d: %s", ep, rec.Code, rec.Body.String())
+		}
+		var man httpx.UIManifestPayload
+		if ep == "/api/v1/shell/bootstrap" {
+			var boot server.ShellBootstrapResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &boot); err != nil {
+				t.Fatalf("decode %s: %v", ep, err)
+			}
+			man = boot.UIManifest
+		} else {
+			if err := json.Unmarshal(rec.Body.Bytes(), &man); err != nil {
+				t.Fatalf("decode %s: %v", ep, err)
+			}
+		}
+		if len(man.AllowedEntryOrigins) != 1 || man.AllowedEntryOrigins[0] != "https://plugins.corp.example" {
+			t.Fatalf("%s expected allowed_entry_origins=[https://plugins.corp.example], got %v", ep, man.AllowedEntryOrigins)
+		}
+		if len(man.Slots) != 1 || man.Slots[0].ID != "trusted-https-view" {
+			t.Fatalf("%s expected strict slots with trusted-https-view only (dropping legacy-sidebar), got %+v", ep, man.Slots)
+		}
+	}
+
+	// 3. /api/v1/ext/wire/stream is live and accepts full-duplex ext/wire v2 plugin.register over Streamable HTTP.
+	ts := httptest.NewServer(router)
+	defer ts.Close()
+	dialCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	peer, err := extwire.DialHTTPStream(dialCtx, ts.URL+"/api/v1/ext/wire/stream", "", extwire.PeerOptions{})
+	if err != nil {
+		t.Fatalf("DialHTTPStream /api/v1/ext/wire/stream failed: %v", err)
+	}
+	defer func() { _ = peer.Close() }()
+
+	regParams, _ := json.Marshal(extwire.RegisterParams{
+		PluginSlug: "ext-stream-smoke",
+		Version:    "1.0.0",
+		Transport:  string(extsdk.TransportStreamableHTTP),
+	})
+	rawRes, _, err := peer.Call(dialCtx, extwire.MethodPluginRegister, regParams)
+	if err != nil {
+		t.Fatalf("wire v2 stream plugin.register failed: %v", err)
+	}
+	var regRes extwire.RegisterResult
+	if err := json.Unmarshal(rawRes, &regRes); err != nil || !regRes.Accepted || regRes.PluginSlug != "ext-stream-smoke" {
+		t.Fatalf("unexpected stream plugin.register response: %s (err=%v)", string(rawRes), err)
+	}
+}
+
 func TestRouter_ServerErrorLogger_CapturesHuma500(t *testing.T) {
 	handler, api := server.NewRouter(server.ShellConfig{
 		Config: config.Config{Profile: config.ProfileMinimal},

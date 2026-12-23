@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -36,24 +37,51 @@ func (u UsageMetrics) EstimatedOutputTokens() int {
 	return max(1, (u.OutputBytes+3)/4)
 }
 
+func sortedRestoreKeys(restoreMap map[string]string) []string {
+	keys := make([]string, 0, len(restoreMap))
+	for k := range restoreMap {
+		if k != "" {
+			keys = append(keys, k)
+		}
+	}
+	// Longest key first, then lexicographical tie-break for deterministic matching.
+	sort.Slice(keys, func(i, j int) bool {
+		if len(keys[i]) != len(keys[j]) {
+			return len(keys[i]) > len(keys[j])
+		}
+		return keys[i] < keys[j]
+	})
+	return keys
+}
+
 // RestoreRedactedText replaces redaction placeholders (from L0 PII redact mode) back with
-// original values within the same request context.
+// original values within the same request context using deterministic longest-first single-pass matching.
 func RestoreRedactedText(s string, restoreMap map[string]string) string {
 	if len(restoreMap) == 0 || s == "" {
 		return s
 	}
-	out := s
-	for placeholder, orig := range restoreMap {
-		if strings.Contains(out, placeholder) {
-			out = strings.ReplaceAll(out, placeholder, orig)
-		}
+	keys := sortedRestoreKeys(restoreMap)
+	if len(keys) == 0 {
+		return s
 	}
-	return out
+	if len(keys) == 1 {
+		k := keys[0]
+		if !strings.Contains(s, k) {
+			return s
+		}
+		return strings.ReplaceAll(s, k, restoreMap[k])
+	}
+	pairs := make([]string, 0, len(keys)*2)
+	for _, k := range keys {
+		pairs = append(pairs, k, restoreMap[k])
+	}
+	return strings.NewReplacer(pairs...).Replace(s)
 }
 
 // streamingPIIRestorer incrementally restores L0 PII redaction placeholders across arbitrary
 // stream chunk boundaries using a minimal overlap tail buffer (only holding bytes when the
-// chunk tail is a proper prefix of a known placeholder, preserving zero-buffer streaming latency).
+// raw chunk tail is a proper prefix of a known placeholder, preserving zero-buffer streaming latency
+// and never re-scanning or double-replacing already-restored secrets).
 type streamingPIIRestorer struct {
 	restoreMap        map[string]string
 	keys              []string
@@ -70,42 +98,32 @@ func newStreamingPIIRestorer(restoreMap map[string]string) *streamingPIIRestorer
 	if len(restoreMap) == 0 {
 		return nil
 	}
-	maxLen := 0
-	keys := make([]string, 0, len(restoreMap))
-	pairs := make([]string, 0, len(restoreMap)*2)
+	keys := sortedRestoreKeys(restoreMap)
+	if len(keys) == 0 {
+		return nil
+	}
+	maxLen := len(keys[0])
+	pairs := make([]string, 0, len(keys)*2)
 	var firstBytes [256]bool
 	var single byte
 	distinctFirst := 0
-	commonPrefix := ""
-	firstKey := true
-	for k, v := range restoreMap {
-		if len(k) > maxLen {
-			maxLen = len(k)
+	commonPrefix := keys[0]
+	for idx, k := range keys {
+		pairs = append(pairs, k, restoreMap[k])
+		b := k[0]
+		if !firstBytes[b] {
+			firstBytes[b] = true
+			single = b
+			distinctFirst++
 		}
-		if len(k) > 0 {
-			keys = append(keys, k)
-			pairs = append(pairs, k, v)
-			b := k[0]
-			if !firstBytes[b] {
-				firstBytes[b] = true
-				single = b
-				distinctFirst++
+		if idx > 0 {
+			n := min(len(commonPrefix), len(k))
+			i := 0
+			for i < n && commonPrefix[i] == k[i] {
+				i++
 			}
-			if firstKey {
-				commonPrefix = k
-				firstKey = false
-			} else {
-				n := min(len(commonPrefix), len(k))
-				i := 0
-				for i < n && commonPrefix[i] == k[i] {
-					i++
-				}
-				commonPrefix = commonPrefix[:i]
-			}
+			commonPrefix = commonPrefix[:i]
 		}
-	}
-	if maxLen <= 1 {
-		return nil
 	}
 	if distinctFirst != 1 {
 		single = 0
@@ -150,29 +168,66 @@ func (r *streamingPIIRestorer) WriteString(chunk string) string {
 		src = r.pending + chunk
 		r.pending = ""
 	}
-	combined := r.replacer.Replace(src)
-	if r.maxKeyLen <= 1 {
-		return combined
+	if r.maxKeyLen == 1 {
+		return r.replacer.Replace(src)
 	}
 
-	// Inspect at most the last (maxKeyLen - 1) bytes for any partial placeholder prefix.
-	start := len(combined) - (r.maxKeyLen - 1)
-	if start < 0 {
-		start = 0
-	}
-	for i := start; i < len(combined); i++ {
-		if !r.firstBytes[combined[i]] {
+	// Single-pass scan over raw input src (never re-scanning restored replacement text):
+	// keys are sorted longest-first so complete matches win deterministically, while any
+	// trailing proper prefix of a key is held in r.pending for the next chunk.
+	var sb strings.Builder
+	litStart := 0
+	i := 0
+	n := len(src)
+	for i < n {
+		if !r.firstBytes[src[i]] {
+			i++
 			continue
 		}
-		tail := combined[i:]
-		for _, k := range r.keys {
-			if len(tail) < len(k) && strings.HasPrefix(k, tail) {
-				r.pending = tail
-				return combined[:i]
+		rem := src[i:]
+		// If rem is a proper prefix of any key, hold it in pending rather than committing a shorter match or literal.
+		held := false
+		if len(rem) < r.maxKeyLen {
+			for _, k := range r.keys {
+				if len(rem) < len(k) && strings.HasPrefix(k, rem) {
+					if i > litStart {
+						sb.WriteString(src[litStart:i])
+					}
+					r.pending = rem
+					held = true
+					break
+				}
 			}
 		}
+		if held {
+			return sb.String()
+		}
+		// Check for longest complete key match at position i.
+		matchedKey := ""
+		for _, k := range r.keys {
+			if len(rem) >= len(k) && strings.HasPrefix(rem, k) {
+				matchedKey = k
+				break
+			}
+		}
+		if matchedKey != "" {
+			if i > litStart {
+				sb.WriteString(src[litStart:i])
+			}
+			sb.WriteString(r.restoreMap[matchedKey])
+			i += len(matchedKey)
+			litStart = i
+			continue
+		}
+		i++
 	}
-	return combined
+	if litStart == 0 {
+		return src
+	}
+	if litStart < n {
+		sb.WriteString(src[litStart:])
+	}
+	return sb.String()
 }
 
 func (r *streamingPIIRestorer) Write(chunk []byte) []byte {
@@ -825,34 +880,134 @@ func appendOpenAIUsageFields(b []byte, u *openAIStreamUsage) []byte {
 }
 
 var (
-	anthroBlockDeltaPrefix = []byte(`{"type":"content_block_delta",`)
-	anthroTextDeltaMarker  = []byte(`"type":"text_delta"`)
-	anthroTextKeyMarker    = []byte(`"text":"`)
-	anthroEvBlockDelta     = []byte("content_block_delta")
+	anthroEvBlockDelta = []byte("content_block_delta")
 )
 
-// extractSimpleJSONBytesAfter extracts a unique unescaped RFC 8259 JSON string literal slice
-// starting right after marker. Returns (nil, false) if the literal contains backslash escapes,
-// unescaped control chars (< 0x20), or multiple occurrences so callers fall back to json.Unmarshal.
-func extractSimpleJSONBytesAfter(raw, marker []byte) ([]byte, bool) {
-	idx := bytes.Index(raw, marker)
-	if idx < 0 {
+// extractAnthropicTextDeltaFast strictly walks top-level JSON fields of an Anthropic
+// content_block_delta text_delta frame with zero allocations. Any unknown keys, nesting
+// spoofing, backslash escapes, or control chars return (nil, false) to fall back to json.Unmarshal.
+func extractAnthropicTextDeltaFast(raw []byte) ([]byte, bool) {
+	i := skipJSONWS(raw, 0)
+	if i >= len(raw) || raw[i] != '{' {
 		return nil, false
 	}
-	start := idx + len(marker)
-	for i := start; i < len(raw); i++ {
-		c := raw[i]
-		if c == '\\' || c < 0x20 {
+	i++
+	var (
+		hasType  bool
+		hasDelta bool
+		txtBytes []byte
+		firstTop = true
+	)
+	for {
+		i = skipJSONWS(raw, i)
+		if i >= len(raw) {
 			return nil, false
 		}
-		if c == '"' {
-			if bytes.Index(raw[i+1:], marker) >= 0 {
+		if raw[i] == '}' {
+			i = skipJSONWS(raw, i+1)
+			return txtBytes, hasType && hasDelta && i == len(raw)
+		}
+		if !firstTop {
+			if raw[i] != ',' {
 				return nil, false
 			}
-			return raw[start:i], true
+			i = skipJSONWS(raw, i+1)
+		}
+		firstTop = false
+		key, next, ok := scanJSONSimpleKey(raw, i)
+		if !ok {
+			return nil, false
+		}
+		i = skipJSONWS(raw, next)
+		if i >= len(raw) || raw[i] != ':' {
+			return nil, false
+		}
+		i = skipJSONWS(raw, i+1)
+		switch string(key) {
+		case "type":
+			val, nextIdx, ok := scanJSONSimpleKey(raw, i)
+			if !ok || string(val) != "content_block_delta" {
+				return nil, false
+			}
+			hasType = true
+			i = nextIdx
+		case "index":
+			if i < len(raw) && raw[i] == '-' {
+				i++
+			}
+			start := i
+			for i < len(raw) && raw[i] >= '0' && raw[i] <= '9' {
+				i++
+			}
+			if i == start {
+				return nil, false
+			}
+		case "delta":
+			if hasDelta || i >= len(raw) || raw[i] != '{' {
+				return nil, false
+			}
+			i++
+			var (
+				dIsText   bool
+				dHasText  bool
+				firstDKey = true
+			)
+			for {
+				i = skipJSONWS(raw, i)
+				if i >= len(raw) {
+					return nil, false
+				}
+				if raw[i] == '}' {
+					i++
+					break
+				}
+				if !firstDKey {
+					if raw[i] != ',' {
+						return nil, false
+					}
+					i = skipJSONWS(raw, i+1)
+				}
+				firstDKey = false
+				dKey, dNext, ok := scanJSONSimpleKey(raw, i)
+				if !ok {
+					return nil, false
+				}
+				i = skipJSONWS(raw, dNext)
+				if i >= len(raw) || raw[i] != ':' {
+					return nil, false
+				}
+				i = skipJSONWS(raw, i+1)
+				switch string(dKey) {
+				case "type":
+					dVal, vNext, ok := scanJSONSimpleKey(raw, i)
+					if !ok || string(dVal) != "text_delta" {
+						return nil, false
+					}
+					dIsText = true
+					i = vNext
+				case "text":
+					if dHasText {
+						return nil, false
+					}
+					dVal, vNext, ok := scanJSONSimpleKey(raw, i)
+					if !ok {
+						return nil, false
+					}
+					txtBytes = dVal
+					dHasText = true
+					i = vNext
+				default:
+					return nil, false
+				}
+			}
+			if !dIsText || !dHasText {
+				return nil, false
+			}
+			hasDelta = true
+		default:
+			return nil, false
 		}
 	}
-	return nil, false
 }
 
 // StreamAnthropicToOpenAIChat translates an Anthropic SSE stream frame-by-frame into an
@@ -873,9 +1028,11 @@ func StreamAnthropicToOpenAIChat(
 		sawDelta       bool
 		finishReason   string
 		toolIndexByBlk = make(map[int]int)
+		toolRestorers  = make(map[int]*streamingPIIRestorer)
 		nextToolIdx    int
 		textRestorer   = newStreamingPIIRestorer(restoreMap)
 		thinkRestorer  = newStreamingPIIRestorer(restoreMap)
+		jsonRestoreMap = jsonEscapedRestoreMap(restoreMap)
 		cw             = newOpenAISSEChunkWriter(w, flusher, msgID, model, now.Unix(), onFirstChunk)
 	)
 	metrics.PromptExcludesCache = true
@@ -921,13 +1078,9 @@ func StreamAnthropicToOpenAIChat(
 
 	err := scanSSEEventBytes(nil, r, func(currentEvent, data []byte) (bool, error) {
 		// Ultra-fast zero-reflection, zero-allocation path strictly for valid top-level
-		// content_block_delta text_delta frames; malformed, non-content_block_delta, or escaped
-		// frames always fall back to json.Unmarshal for exact parity.
-		if (len(currentEvent) == 0 || bytes.Equal(currentEvent, anthroEvBlockDelta)) &&
-			bytes.HasPrefix(data, anthroBlockDeltaPrefix) &&
-			bytes.Contains(data, anthroTextDeltaMarker) &&
-			json.Valid(data) {
-			if txtBytes, ok := extractSimpleJSONBytesAfter(data, anthroTextKeyMarker); ok {
+		// content_block_delta text_delta frames; unknown/nested keys or escapes fall back to json.Unmarshal.
+		if len(currentEvent) == 0 || bytes.Equal(currentEvent, anthroEvBlockDelta) {
+			if txtBytes, ok := extractAnthropicTextDeltaFast(data); ok {
 				if len(txtBytes) == 0 {
 					return false, nil
 				}
@@ -969,10 +1122,26 @@ func StreamAnthropicToOpenAIChat(
 				initArgs := ""
 				trimmedInput := strings.TrimSpace(string(ev.ContentBlock.Input))
 				if trimmedInput != "" && trimmedInput != "{}" {
-					initArgs = trimmedInput
+					if len(restoreMap) > 0 {
+						initArgs = string(restoreRedactedJSON([]byte(trimmedInput), restoreMap))
+					} else {
+						initArgs = trimmedInput
+					}
 				}
 				if err := cw.writeToolCallDelta(tIdx, ev.ContentBlock.ID, ev.ContentBlock.Name, initArgs); err != nil {
 					return false, err
+				}
+			}
+
+		case "content_block_stop":
+			if tIdx, ok := toolIndexByBlk[ev.Index]; ok {
+				if tr := toolRestorers[tIdx]; tr != nil {
+					if tail := tr.FlushString(); tail != "" {
+						metrics.OutputBytes += len(tail)
+						if err := cw.writeToolCallDelta(tIdx, "", "", tail); err != nil {
+							return false, err
+						}
+					}
 				}
 			}
 
@@ -1005,8 +1174,19 @@ func StreamAnthropicToOpenAIChat(
 				if pj == "" {
 					return false, nil
 				}
-				metrics.OutputBytes += len(pj)
 				tIdx := toolIndexByBlk[ev.Index]
+				if len(jsonRestoreMap) > 0 {
+					tr := toolRestorers[tIdx]
+					if tr == nil {
+						tr = newStreamingPIIRestorer(jsonRestoreMap)
+						toolRestorers[tIdx] = tr
+					}
+					pj = tr.WriteString(pj)
+					if pj == "" {
+						return false, nil
+					}
+				}
+				metrics.OutputBytes += len(pj)
 				if err := cw.writeToolCallDelta(tIdx, "", "", pj); err != nil {
 					return false, err
 				}
@@ -1045,6 +1225,19 @@ func StreamAnthropicToOpenAIChat(
 		if tail := textRestorer.FlushString(); tail != "" {
 			metrics.OutputBytes += len(tail)
 			_ = cw.writeTextDelta(tail)
+		}
+	}
+	if len(toolRestorers) > 0 {
+		tIdxs := make([]int, 0, len(toolRestorers))
+		for tIdx := range toolRestorers {
+			tIdxs = append(tIdxs, tIdx)
+		}
+		sort.Ints(tIdxs)
+		for _, tIdx := range tIdxs {
+			if tail := toolRestorers[tIdx].FlushString(); tail != "" {
+				metrics.OutputBytes += len(tail)
+				_ = cw.writeToolCallDelta(tIdx, "", "", tail)
+			}
 		}
 	}
 
@@ -1317,17 +1510,23 @@ func StreamOpenAIChatToAnthropic(
 	onFirstChunk func(),
 ) (UsageMetrics, error) {
 	var (
-		metrics      UsageMetrics
-		msgID        = "msg_" + strconv.FormatInt(time.Now().UnixNano(), 10)
-		respModel    = model
-		started      bool
-		textOpen     bool
-		textIdx      = 0
-		nextIdx      = 0
-		finishReason = "end_turn"
-		toolIdxMap   = make(map[int]int)
-		textRestorer = newStreamingPIIRestorer(restoreMap)
-		writeBuf     = make([]byte, 0, 384)
+		metrics        UsageMetrics
+		msgID          = "msg_" + strconv.FormatInt(time.Now().UnixNano(), 10)
+		respModel      = model
+		started        bool
+		thinkOpen      bool
+		thinkIdx       = 0
+		textOpen       bool
+		textIdx        = 0
+		nextIdx        = 0
+		finishReason   = "end_turn"
+		toolIdxMap     = make(map[int]int)
+		toolOrder      []int
+		toolRestorers  = make(map[int]*streamingPIIRestorer)
+		textRestorer   = newStreamingPIIRestorer(restoreMap)
+		thinkRestorer  = newStreamingPIIRestorer(restoreMap)
+		jsonRestoreMap = jsonEscapedRestoreMap(restoreMap)
+		writeBuf       = make([]byte, 0, 384)
 	)
 
 	writeRaw := func(buf []byte) error {
@@ -1356,6 +1555,16 @@ func StreamOpenAIChatToAnthropic(
 		buf = append(buf, "\ndata: "...)
 		buf = append(buf, b...)
 		buf = append(buf, "\n\n"...)
+		writeBuf = buf
+		return writeRaw(buf)
+	}
+
+	writeThinkingDelta := func(idx int, think string) error {
+		buf := append(writeBuf[:0], "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":"...)
+		buf = strconv.AppendInt(buf, int64(idx), 10)
+		buf = append(buf, `,"delta":{"type":"thinking_delta","thinking":`...)
+		buf = appendJSONString(buf, think)
+		buf = append(buf, "}}\n\n"...)
 		writeBuf = buf
 		return writeRaw(buf)
 	}
@@ -1400,6 +1609,33 @@ func StreamOpenAIChatToAnthropic(
 		})
 	}
 
+	flushThinkTail := func() error {
+		if thinkRestorer == nil {
+			return nil
+		}
+		tail := thinkRestorer.FlushString()
+		if tail == "" {
+			return nil
+		}
+		if err := ensureMessageStart(); err != nil {
+			return err
+		}
+		if !thinkOpen {
+			thinkIdx = nextIdx
+			nextIdx++
+			thinkOpen = true
+			if err := writeEvent("content_block_start", map[string]any{
+				"type":          "content_block_start",
+				"index":         thinkIdx,
+				"content_block": map[string]any{"type": "thinking", "thinking": ""},
+			}); err != nil {
+				return err
+			}
+		}
+		metrics.OutputBytes += len(tail)
+		return writeThinkingDelta(thinkIdx, tail)
+	}
+
 	flushTextTail := func() error {
 		if textRestorer == nil {
 			return nil
@@ -1436,6 +1672,7 @@ func StreamOpenAIChatToAnthropic(
 				Delta        struct {
 					Content          string `json:"content"`
 					ReasoningContent string `json:"reasoning_content"`
+					Reasoning        string `json:"reasoning"`
 					ToolCalls        []struct {
 						Index    int    `json:"index"`
 						ID       string `json:"id"`
@@ -1463,7 +1700,51 @@ func StreamOpenAIChatToAnthropic(
 			if ch.FinishReason != "" {
 				finishReason = mapOpenAIFinishReasonToAnthropic(ch.FinishReason)
 			}
+			thinkDelta := ch.Delta.ReasoningContent
+			if thinkDelta == "" {
+				thinkDelta = ch.Delta.Reasoning
+			}
+			if thinkDelta != "" {
+				if thinkRestorer != nil {
+					thinkDelta = thinkRestorer.WriteString(thinkDelta)
+				}
+				if thinkDelta != "" {
+					if err := ensureMessageStart(); err != nil {
+						return false, err
+					}
+					if textOpen {
+						if err := flushTextTail(); err != nil {
+							return false, err
+						}
+						_ = writeEvent("content_block_stop", map[string]any{"type": "content_block_stop", "index": textIdx})
+						textOpen = false
+					}
+					if !thinkOpen {
+						thinkIdx = nextIdx
+						nextIdx++
+						thinkOpen = true
+						if err := writeEvent("content_block_start", map[string]any{
+							"type":          "content_block_start",
+							"index":         thinkIdx,
+							"content_block": map[string]any{"type": "thinking", "thinking": ""},
+						}); err != nil {
+							return false, err
+						}
+					}
+					metrics.OutputBytes += len(thinkDelta)
+					if err := writeThinkingDelta(thinkIdx, thinkDelta); err != nil {
+						return false, err
+					}
+				}
+			}
 			if ch.Delta.Content != "" {
+				if err := flushThinkTail(); err != nil {
+					return false, err
+				}
+				if thinkOpen {
+					_ = writeEvent("content_block_stop", map[string]any{"type": "content_block_stop", "index": thinkIdx})
+					thinkOpen = false
+				}
 				txt := ch.Delta.Content
 				if textRestorer != nil {
 					txt = textRestorer.WriteString(txt)
@@ -1491,6 +1772,13 @@ func StreamOpenAIChatToAnthropic(
 				}
 			}
 			for _, tc := range ch.Delta.ToolCalls {
+				if err := flushThinkTail(); err != nil {
+					return false, err
+				}
+				if thinkOpen {
+					_ = writeEvent("content_block_stop", map[string]any{"type": "content_block_stop", "index": thinkIdx})
+					thinkOpen = false
+				}
 				if err := flushTextTail(); err != nil {
 					return false, err
 				}
@@ -1506,6 +1794,7 @@ func StreamOpenAIChatToAnthropic(
 					blkIdx = nextIdx
 					nextIdx++
 					toolIdxMap[tc.Index] = blkIdx
+					toolOrder = append(toolOrder, blkIdx)
 					id := tc.ID
 					if id == "" {
 						id = "toolu_" + strconv.Itoa(blkIdx)
@@ -1524,9 +1813,20 @@ func StreamOpenAIChatToAnthropic(
 					}
 				}
 				if tc.Function.Arguments != "" {
-					metrics.OutputBytes += len(tc.Function.Arguments)
-					if err := writeInputJSONDelta(blkIdx, tc.Function.Arguments); err != nil {
-						return false, err
+					args := tc.Function.Arguments
+					if len(jsonRestoreMap) > 0 {
+						tr := toolRestorers[blkIdx]
+						if tr == nil {
+							tr = newStreamingPIIRestorer(jsonRestoreMap)
+							toolRestorers[blkIdx] = tr
+						}
+						args = tr.WriteString(args)
+					}
+					if args != "" {
+						metrics.OutputBytes += len(args)
+						if err := writeInputJSONDelta(blkIdx, args); err != nil {
+							return false, err
+						}
 					}
 				}
 			}
@@ -1537,12 +1837,23 @@ func StreamOpenAIChatToAnthropic(
 		return metrics, err
 	}
 
+	_ = flushThinkTail()
 	_ = flushTextTail()
 	_ = ensureMessageStart()
+	if thinkOpen {
+		_ = writeEvent("content_block_stop", map[string]any{"type": "content_block_stop", "index": thinkIdx})
+	}
 	if textOpen {
 		_ = writeEvent("content_block_stop", map[string]any{"type": "content_block_stop", "index": textIdx})
 	}
-	for _, blkIdx := range toolIdxMap {
+	sort.Ints(toolOrder)
+	for _, blkIdx := range toolOrder {
+		if tr := toolRestorers[blkIdx]; tr != nil {
+			if tail := tr.FlushString(); tail != "" {
+				metrics.OutputBytes += len(tail)
+				_ = writeInputJSONDelta(blkIdx, tail)
+			}
+		}
 		_ = writeEvent("content_block_stop", map[string]any{"type": "content_block_stop", "index": blkIdx})
 	}
 	_ = writeEvent("message_delta", map[string]any{
@@ -1594,8 +1905,38 @@ func translateOpenAIChatToResponsesMap(src map[string]any, upstreamModel string)
 				if txt != "" {
 					instructions = append(instructions, txt)
 				}
-			case "user", "assistant":
+			case "user":
 				input = append(input, map[string]any{"role": role, "content": txt})
+			case "assistant":
+				if txt != "" {
+					input = append(input, map[string]any{"role": "assistant", "content": txt})
+				}
+				if rawTCs, ok := m["tool_calls"].([]any); ok && len(rawTCs) > 0 {
+					for tcIdx, tcRaw := range rawTCs {
+						tc, ok := tcRaw.(map[string]any)
+						if !ok {
+							continue
+						}
+						callID, _ := tc["id"].(string)
+						if strings.TrimSpace(callID) == "" {
+							callID = "call_" + strconv.Itoa(tcIdx+1)
+						}
+						fn, _ := tc["function"].(map[string]any)
+						name, _ := fn["name"].(string)
+						args, _ := fn["arguments"].(string)
+						if strings.TrimSpace(args) == "" {
+							args = "{}"
+						}
+						input = append(input, map[string]any{
+							"type":      "function_call",
+							"call_id":   callID,
+							"name":      name,
+							"arguments": args,
+						})
+					}
+				} else if txt == "" {
+					input = append(input, map[string]any{"role": "assistant", "content": ""})
+				}
 			case "tool":
 				input = append(input, map[string]any{
 					"type":    "function_call_output",
@@ -1622,18 +1963,79 @@ func translateOpenAIChatToResponsesMap(src map[string]any, upstreamModel string)
 	if temp, ok := src["temperature"]; ok && temp != nil {
 		out["temperature"] = temp
 	}
+	if rawTools, ok := src["tools"].([]any); ok && len(rawTools) > 0 {
+		respTools := make([]map[string]any, 0, len(rawTools))
+		for _, item := range rawTools {
+			tMap, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			if tType, _ := tMap["type"].(string); tType == "function" {
+				if fn, ok := tMap["function"].(map[string]any); ok {
+					flat := map[string]any{"type": "function"}
+					if name, _ := fn["name"].(string); name != "" {
+						flat["name"] = name
+					}
+					if desc, _ := fn["description"].(string); desc != "" {
+						flat["description"] = desc
+					}
+					if params, exists := fn["parameters"]; exists && params != nil {
+						flat["parameters"] = params
+					}
+					if strict, exists := fn["strict"]; exists && strict != nil {
+						flat["strict"] = strict
+					}
+					respTools = append(respTools, flat)
+					continue
+				}
+			}
+			respTools = append(respTools, tMap)
+		}
+		if len(respTools) > 0 {
+			out["tools"] = respTools
+		}
+	}
+	if tc, ok := src["tool_choice"]; ok && tc != nil {
+		switch v := tc.(type) {
+		case string:
+			out["tool_choice"] = v
+		case map[string]any:
+			if tType, _ := v["type"].(string); tType == "function" {
+				if fn, ok := v["function"].(map[string]any); ok {
+					if name, _ := fn["name"].(string); name != "" {
+						out["tool_choice"] = map[string]any{"type": "function", "name": name}
+						break
+					}
+				}
+			}
+			out["tool_choice"] = v
+		}
+	}
 	return out, stream
 }
 
 // TranslateResponsesResponseToOpenAIChat converts a non-streaming OpenAI Responses JSON payload
-// into an OpenAI Chat Completions JSON response.
+// into an OpenAI Chat Completions JSON response, preserving function_call, reasoning summaries,
+// fallback IDs, token details, and finish_reason parity.
 func TranslateResponsesResponseToOpenAIChat(body []byte, model string) ([]byte, UsageMetrics, error) {
 	var parsed struct {
-		ID         string `json:"id"`
-		Model      string `json:"model"`
+		ID                string `json:"id"`
+		Model             string `json:"model"`
+		Status            string `json:"status"`
+		IncompleteDetails *struct {
+			Reason string `json:"reason"`
+		} `json:"incomplete_details"`
 		OutputText string `json:"output_text"`
 		Output     []struct {
-			Type    string `json:"type"`
+			ID        string `json:"id"`
+			Type      string `json:"type"`
+			CallID    string `json:"call_id"`
+			Name      string `json:"name"`
+			Arguments string `json:"arguments"`
+			Summary   []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"summary"`
 			Content []struct {
 				Type string `json:"type"`
 				Text string `json:"text"`
@@ -1654,21 +2056,54 @@ func TranslateResponsesResponseToOpenAIChat(body []byte, model string) ([]byte, 
 		return nil, UsageMetrics{}, fmt.Errorf("gateway: decode responses payload: %w", err)
 	}
 
-	text := parsed.OutputText
-	if text == "" {
-		var sb strings.Builder
-		for _, o := range parsed.Output {
+	var textBuf, thinkBuf strings.Builder
+	var toolCalls []ChatToolCall
+	for _, o := range parsed.Output {
+		switch o.Type {
+		case "function_call":
+			callID := strings.TrimSpace(o.CallID)
+			if callID == "" {
+				callID = strings.TrimSpace(o.ID)
+			}
+			if callID == "" {
+				callID = "call_resp_" + strconv.Itoa(len(toolCalls)+1)
+			}
+			args := o.Arguments
+			if strings.TrimSpace(args) == "" {
+				args = "{}"
+			}
+			toolCalls = append(toolCalls, ChatToolCall{
+				ID:   callID,
+				Type: "function",
+				Function: ChatToolFunctionCall{
+					Name:      o.Name,
+					Arguments: args,
+				},
+			})
+		case "reasoning":
+			for _, s := range o.Summary {
+				if s.Text != "" {
+					thinkBuf.WriteString(s.Text)
+				}
+			}
+		default:
 			for _, c := range o.Content {
 				if c.Text != "" {
-					sb.WriteString(c.Text)
+					textBuf.WriteString(c.Text)
 				}
 			}
 		}
-		text = sb.String()
+	}
+	text := parsed.OutputText
+	if text == "" {
+		text = textBuf.String()
 	}
 
 	var metrics UsageMetrics
-	metrics.OutputBytes = len(text)
+	metrics.OutputBytes = len(text) + thinkBuf.Len()
+	for _, tc := range toolCalls {
+		metrics.OutputBytes += len(tc.Function.Arguments)
+	}
 	if parsed.Usage != nil {
 		metrics.PromptTokens = parsed.Usage.InputTokens
 		metrics.CompletionTokens = parsed.Usage.OutputTokens
@@ -1681,26 +2116,53 @@ func TranslateResponsesResponseToOpenAIChat(body []byte, model string) ([]byte, 
 		metrics.Exact = true
 	}
 
+	finishReason := "stop"
+	if strings.EqualFold(parsed.Status, "incomplete") {
+		finishReason = "length"
+		if parsed.IncompleteDetails != nil && strings.EqualFold(parsed.IncompleteDetails.Reason, "content_filter") {
+			finishReason = "content_filter"
+		}
+	} else if len(toolCalls) > 0 {
+		finishReason = "tool_calls"
+	}
+
+	respID := strings.TrimSpace(parsed.ID)
+	if respID == "" {
+		respID = "chatcmpl-resp-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	}
 	respModel := parsed.Model
 	if respModel == "" {
 		respModel = model
 	}
+	msg := map[string]any{"role": "assistant", "content": text}
+	if thinkBuf.Len() > 0 {
+		msg["reasoning_content"] = thinkBuf.String()
+	}
+	if len(toolCalls) > 0 {
+		msg["tool_calls"] = toolCalls
+	}
 	out := map[string]any{
-		"id":      parsed.ID,
+		"id":      respID,
 		"object":  "chat.completion",
 		"created": time.Now().Unix(),
 		"model":   respModel,
 		"choices": []map[string]any{
 			{
 				"index":         0,
-				"message":       map[string]any{"role": "assistant", "content": text},
-				"finish_reason": "stop",
+				"message":       msg,
+				"finish_reason": finishReason,
 			},
 		},
 		"usage": map[string]any{
 			"prompt_tokens":     metrics.PromptTokens,
 			"completion_tokens": metrics.CompletionTokens,
 			"total_tokens":      metrics.PromptTokens + metrics.CompletionTokens,
+			"prompt_tokens_details": map[string]any{
+				"cached_tokens": metrics.CachedTokens,
+			},
+			"completion_tokens_details": map[string]any{
+				"reasoning_tokens": metrics.ReasoningTokens,
+			},
 		},
 	}
 	encoded, err := json.Marshal(out)
@@ -1724,6 +2186,7 @@ func translateOpenAIChatToGeminiMap(src map[string]any, _ string) (map[string]an
 
 	var sysParts []string
 	contents := make([]map[string]any, 0)
+	callIDToName := make(map[string]string)
 	if rawMsgs, ok := src["messages"].([]any); ok {
 		for _, item := range rawMsgs {
 			m, ok := item.(map[string]any)
@@ -1738,14 +2201,81 @@ func translateOpenAIChatToGeminiMap(src map[string]any, _ string) (map[string]an
 					sysParts = append(sysParts, txt)
 				}
 			case "assistant":
+				parts := make([]map[string]any, 0, 2)
+				if txt != "" {
+					parts = append(parts, map[string]any{"text": txt})
+				}
+				if rawTCs, ok := m["tool_calls"].([]any); ok {
+					for _, tcRaw := range rawTCs {
+						tc, ok := tcRaw.(map[string]any)
+						if !ok {
+							continue
+						}
+						callID, _ := tc["id"].(string)
+						fn, _ := tc["function"].(map[string]any)
+						name, _ := fn["name"].(string)
+						if callID != "" && name != "" {
+							callIDToName[callID] = name
+						}
+						argsObj := map[string]any{}
+						if rawArgs, ok := fn["arguments"].(string); ok && strings.TrimSpace(rawArgs) != "" {
+							var parsedArgs map[string]any
+							if err := json.Unmarshal([]byte(rawArgs), &parsedArgs); err == nil && parsedArgs != nil {
+								argsObj = parsedArgs
+							}
+						}
+						parts = append(parts, map[string]any{
+							"functionCall": map[string]any{
+								"name": name,
+								"args": argsObj,
+							},
+						})
+					}
+				}
+				if len(parts) == 0 {
+					parts = append(parts, map[string]any{"text": ""})
+				}
 				contents = append(contents, map[string]any{
 					"role":  "model",
-					"parts": []map[string]string{{"text": txt}},
+					"parts": parts,
+				})
+			case "tool":
+				fnName, _ := m["name"].(string)
+				if strings.TrimSpace(fnName) == "" {
+					if callID, ok := m["tool_call_id"].(string); ok {
+						if mapped := callIDToName[callID]; mapped != "" {
+							fnName = mapped
+						} else {
+							fnName = callID
+						}
+					}
+				}
+				if strings.TrimSpace(fnName) == "" {
+					fnName = "tool"
+				}
+				var respObj map[string]any
+				if strings.TrimSpace(txt) != "" {
+					if err := json.Unmarshal([]byte(txt), &respObj); err != nil || respObj == nil {
+						respObj = map[string]any{"result": txt}
+					}
+				} else {
+					respObj = map[string]any{}
+				}
+				contents = append(contents, map[string]any{
+					"role": "user",
+					"parts": []map[string]any{
+						{
+							"functionResponse": map[string]any{
+								"name":     fnName,
+								"response": respObj,
+							},
+						},
+					},
 				})
 			default:
 				contents = append(contents, map[string]any{
 					"role":  "user",
-					"parts": []map[string]string{{"text": txt}},
+					"parts": []map[string]any{{"text": txt}},
 				})
 			}
 		}
@@ -1773,6 +2303,58 @@ func translateOpenAIChatToGeminiMap(src map[string]any, _ string) (map[string]an
 	}
 	if len(genCfg) > 0 {
 		out["generationConfig"] = genCfg
+	}
+	if rawTools, ok := src["tools"].([]any); ok && len(rawTools) > 0 {
+		decls := make([]map[string]any, 0, len(rawTools))
+		for _, item := range rawTools {
+			tMap, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			fn, ok := tMap["function"].(map[string]any)
+			if !ok {
+				continue
+			}
+			name, _ := fn["name"].(string)
+			if strings.TrimSpace(name) == "" {
+				continue
+			}
+			decl := map[string]any{"name": name}
+			if desc, _ := fn["description"].(string); desc != "" {
+				decl["description"] = desc
+			}
+			if params, exists := fn["parameters"]; exists && params != nil {
+				decl["parameters"] = params
+			}
+			decls = append(decls, decl)
+		}
+		if len(decls) > 0 {
+			out["tools"] = []map[string]any{{"functionDeclarations": decls}}
+		}
+	}
+	if tc, ok := src["tool_choice"]; ok && tc != nil {
+		switch v := tc.(type) {
+		case string:
+			switch strings.ToLower(strings.TrimSpace(v)) {
+			case "auto":
+				out["toolConfig"] = map[string]any{"functionCallingConfig": map[string]any{"mode": "AUTO"}}
+			case "none":
+				out["toolConfig"] = map[string]any{"functionCallingConfig": map[string]any{"mode": "NONE"}}
+			case "required":
+				out["toolConfig"] = map[string]any{"functionCallingConfig": map[string]any{"mode": "ANY"}}
+			}
+		case map[string]any:
+			if fn, ok := v["function"].(map[string]any); ok {
+				if name, _ := fn["name"].(string); strings.TrimSpace(name) != "" {
+					out["toolConfig"] = map[string]any{
+						"functionCallingConfig": map[string]any{
+							"mode":                 "ANY",
+							"allowedFunctionNames": []string{name},
+						},
+					}
+				}
+			}
+		}
 	}
 
 	return out, stream
@@ -1910,14 +2492,20 @@ func StreamResponsesToOpenAIChat(
 ) (UsageMetrics, error) {
 	now := time.Now()
 	var (
-		metrics       UsageMetrics
-		msgID         = "chatcmpl-resp-" + strconv.FormatInt(now.UnixNano(), 10)
-		sawRole       bool
-		finishSent    bool
-		finishReason  = "stop"
-		textRestorer  = newStreamingPIIRestorer(restoreMap)
-		thinkRestorer = newStreamingPIIRestorer(restoreMap)
-		cw            = newOpenAISSEChunkWriter(w, flusher, msgID, model, now.Unix(), onFirstChunk)
+		metrics        UsageMetrics
+		msgID          = "chatcmpl-resp-" + strconv.FormatInt(now.UnixNano(), 10)
+		sawRole        bool
+		finishSent     bool
+		finishReason   = "stop"
+		nextToolIdx    int
+		toolIdxByItem  = make(map[string]int)
+		toolIdxByOut   = make(map[int]int)
+		toolSawDelta   = make(map[int]bool)
+		toolRestorers  = make(map[int]*streamingPIIRestorer)
+		textRestorer   = newStreamingPIIRestorer(restoreMap)
+		thinkRestorer  = newStreamingPIIRestorer(restoreMap)
+		jsonRestoreMap = jsonEscapedRestoreMap(restoreMap)
+		cw             = newOpenAISSEChunkWriter(w, flusher, msgID, model, now.Unix(), onFirstChunk)
 	)
 
 	emitRoleIfNeeded := func() error {
@@ -1954,6 +2542,27 @@ func StreamResponsesToOpenAIChat(
 				}
 			}
 		}
+		if len(toolRestorers) > 0 {
+			tIdxs := make([]int, 0, len(toolRestorers))
+			for tIdx := range toolRestorers {
+				tIdxs = append(tIdxs, tIdx)
+			}
+			sort.Ints(tIdxs)
+			for _, tIdx := range tIdxs {
+				if tail := toolRestorers[tIdx].FlushString(); tail != "" {
+					metrics.OutputBytes += len(tail)
+					if err := emitRoleIfNeeded(); err != nil {
+						return err
+					}
+					if err := cw.writeToolCallDelta(tIdx, "", "", tail); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		if nextToolIdx > 0 && finishReason == "stop" {
+			finishReason = "tool_calls"
+		}
 		if err := emitRoleIfNeeded(); err != nil {
 			return err
 		}
@@ -1983,9 +2592,19 @@ func StreamResponsesToOpenAIChat(
 	}
 
 	type responsesSSEEvent struct {
-		Type     string `json:"type"`
-		Delta    string `json:"delta"`
-		Error    *struct {
+		Type        string `json:"type"`
+		Delta       string `json:"delta"`
+		OutputIndex int    `json:"output_index"`
+		ItemID      string `json:"item_id"`
+		Arguments   string `json:"arguments"`
+		Item        *struct {
+			ID        string `json:"id"`
+			Type      string `json:"type"`
+			CallID    string `json:"call_id"`
+			Name      string `json:"name"`
+			Arguments string `json:"arguments"`
+		} `json:"item"`
+		Error *struct {
 			Message string `json:"message"`
 		} `json:"error"`
 		Response *struct {
@@ -2008,6 +2627,18 @@ func StreamResponsesToOpenAIChat(
 		} `json:"response"`
 	}
 
+	resolveRespToolIdx := func(itemID string, outIdx int) (int, bool) {
+		if itemID != "" {
+			if idx, ok := toolIdxByItem[itemID]; ok {
+				return idx, true
+			}
+		}
+		if idx, ok := toolIdxByOut[outIdx]; ok {
+			return idx, true
+		}
+		return 0, false
+	}
+
 	err := scanSSEEventBytes(nil, r, func(currentEvent, rawData []byte) (bool, error) {
 		var ev responsesSSEEvent
 		if err := json.Unmarshal(rawData, &ev); err != nil {
@@ -2025,6 +2656,103 @@ func StreamResponsesToOpenAIChat(
 			}
 			if err := emitRoleIfNeeded(); err != nil {
 				return false, err
+			}
+
+		case "response.output_item.added":
+			if ev.Item != nil && ev.Item.Type == "function_call" {
+				tIdx := nextToolIdx
+				nextToolIdx++
+				if ev.Item.ID != "" {
+					toolIdxByItem[ev.Item.ID] = tIdx
+				}
+				toolIdxByOut[ev.OutputIndex] = tIdx
+				callID := strings.TrimSpace(ev.Item.CallID)
+				if callID == "" {
+					callID = strings.TrimSpace(ev.Item.ID)
+				}
+				if callID == "" {
+					callID = "call_resp_" + strconv.Itoa(tIdx+1)
+				}
+				initArgs := ev.Item.Arguments
+				if initArgs != "" && len(jsonRestoreMap) > 0 {
+					tr := newStreamingPIIRestorer(jsonRestoreMap)
+					toolRestorers[tIdx] = tr
+					initArgs = tr.WriteString(initArgs)
+				}
+				if initArgs != "" {
+					toolSawDelta[tIdx] = true
+					metrics.OutputBytes += len(initArgs)
+				}
+				if err := emitRoleIfNeeded(); err != nil {
+					return false, err
+				}
+				if err := cw.writeToolCallDelta(tIdx, callID, ev.Item.Name, initArgs); err != nil {
+					return false, err
+				}
+			}
+
+		case "response.function_call_arguments.delta":
+			delta := ev.Delta
+			if delta == "" {
+				return false, nil
+			}
+			tIdx, exists := resolveRespToolIdx(ev.ItemID, ev.OutputIndex)
+			if !exists {
+				tIdx = nextToolIdx
+				nextToolIdx++
+				if ev.ItemID != "" {
+					toolIdxByItem[ev.ItemID] = tIdx
+				}
+				toolIdxByOut[ev.OutputIndex] = tIdx
+			}
+			toolSawDelta[tIdx] = true
+			if len(jsonRestoreMap) > 0 {
+				tr := toolRestorers[tIdx]
+				if tr == nil {
+					tr = newStreamingPIIRestorer(jsonRestoreMap)
+					toolRestorers[tIdx] = tr
+				}
+				delta = tr.WriteString(delta)
+				if delta == "" {
+					return false, nil
+				}
+			}
+			metrics.OutputBytes += len(delta)
+			if err := emitRoleIfNeeded(); err != nil {
+				return false, err
+			}
+			if err := cw.writeToolCallDelta(tIdx, "", "", delta); err != nil {
+				return false, err
+			}
+
+		case "response.function_call_arguments.done":
+			tIdx, exists := resolveRespToolIdx(ev.ItemID, ev.OutputIndex)
+			if !exists {
+				return false, nil
+			}
+			if tr := toolRestorers[tIdx]; tr != nil {
+				if tail := tr.FlushString(); tail != "" {
+					metrics.OutputBytes += len(tail)
+					if err := emitRoleIfNeeded(); err != nil {
+						return false, err
+					}
+					if err := cw.writeToolCallDelta(tIdx, "", "", tail); err != nil {
+						return false, err
+					}
+				}
+			}
+			if !toolSawDelta[tIdx] && ev.Arguments != "" {
+				args := ev.Arguments
+				if len(restoreMap) > 0 {
+					args = string(restoreRedactedJSON([]byte(args), restoreMap))
+				}
+				metrics.OutputBytes += len(args)
+				if err := emitRoleIfNeeded(); err != nil {
+					return false, err
+				}
+				if err := cw.writeToolCallDelta(tIdx, "", "", args); err != nil {
+					return false, err
+				}
 			}
 
 		case "response.output_text.delta":
@@ -2198,6 +2926,8 @@ func StreamGeminiToOpenAIChat(
 					args := strings.TrimSpace(string(p.FunctionCall.Args))
 					if args == "" || args == "null" {
 						args = "{}"
+					} else if len(restoreMap) > 0 {
+						args = string(restoreRedactedJSON([]byte(args), restoreMap))
 					}
 					metrics.OutputBytes += len(args)
 					tIdx := nextToolIdx

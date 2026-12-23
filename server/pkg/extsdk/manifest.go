@@ -625,8 +625,15 @@ func validateRuntimeSpec(license string, rt *RuntimeSpec) error {
 		if err != nil || u.Scheme == "" {
 			return fmt.Errorf("invalid runtime endpoint %q", rt.Endpoint)
 		}
-		switch u.Scheme {
-		case "http", "https", "ws", "wss", "unix":
+		switch strings.ToLower(u.Scheme) {
+		case "http", "https", "ws", "wss":
+			if strings.TrimSpace(u.Hostname()) == "" {
+				return fmt.Errorf("runtime endpoint %q requires a non-empty host", rt.Endpoint)
+			}
+		case "unix":
+			if strings.TrimSpace(u.Path) == "" || strings.Contains(u.Path, "..") {
+				return fmt.Errorf("unix runtime endpoint %q requires a non-empty socket path", rt.Endpoint)
+			}
 		default:
 			return fmt.Errorf("unsupported runtime endpoint scheme %q", u.Scheme)
 		}

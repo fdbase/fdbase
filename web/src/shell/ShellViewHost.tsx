@@ -16,9 +16,13 @@ import {
   useShellCapabilities,
   useVisibleShellSlots,
 } from "@/shell/plugin-registry";
+import { hasToneIRPayload, validateToneIRProps } from "@/shell/tone-ir";
 
 const LazyToneStatusView = lazy(() =>
   import("@/components/ui/status-view").then((m) => ({ default: m.ToneStatusView })),
+);
+const LazyL1ToneBlockView = lazy(() =>
+  import("@/shell/L1ToneBlockView").then((m) => ({ default: m.L1ToneBlockView })),
 );
 
 export function ShellViewSkeleton() {
@@ -70,17 +74,30 @@ export function ShellViewHost({ context }: ShellViewHostProps) {
     [context.activeNav, opsNavSlots, workspaceNavSlots],
   );
 
-  // Remote L2/L3 iframe view contributed by a third-party extension via ui-manifest
+  // Remote L1 Tone IR or L2/L3 iframe view contributed by a third-party extension via ui-manifest
   const remoteEntryUrl = exactActiveRoute?.entryUrl ?? activeNavEntry?.entryUrl;
   const remoteTier = exactActiveRoute?.renderTier ?? activeNavEntry?.renderTier;
+  const remoteMeta = exactActiveRoute?.meta ?? activeNavEntry?.meta;
+  const isRemoteL1BlockView =
+    !exactActiveRoute?.renderView &&
+    (remoteTier === "l1_block" || (!remoteEntryUrl && hasToneIRPayload(remoteMeta)));
   const isRemoteIframeView =
     !exactActiveRoute?.renderView &&
+    !isRemoteL1BlockView &&
     Boolean(remoteEntryUrl) &&
     (remoteTier === "l2_iframe" || remoteTier === "l3_iframe");
 
+  const validatedL1Doc = useMemo(
+    () => (isRemoteL1BlockView ? validateToneIRProps(remoteMeta) : null),
+    [isRemoteL1BlockView, remoteMeta],
+  );
+
   const safeRemoteEntryUrl = useMemo(
-    () => (isRemoteIframeView ? validateIframeEntryUrl(remoteEntryUrl) : null),
-    [isRemoteIframeView, remoteEntryUrl],
+    () =>
+      isRemoteIframeView
+        ? validateIframeEntryUrl(remoteEntryUrl, shellCapabilities.allowedEntryOrigins)
+        : null,
+    [isRemoteIframeView, remoteEntryUrl, shellCapabilities.allowedEntryOrigins],
   );
   const expectedIframeOrigin = useMemo(
     () =>
@@ -121,6 +138,35 @@ export function ShellViewHost({ context }: ShellViewHostProps) {
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
   }, [expectedIframeOrigin, safeRemoteEntryUrl]);
+
+  if (isRemoteL1BlockView) {
+    if (!validatedL1Doc?.ok || !validatedL1Doc.doc) {
+      return (
+        <div className="mx-auto my-8 max-w-lg">
+          <Suspense fallback={<ShellViewSkeleton />}>
+            <LazyToneStatusView
+              status="403"
+              locale={toneLocale}
+              title={t("errorBoundary.title")}
+              description={t("errorBoundary.desc")}
+            />
+          </Suspense>
+        </div>
+      );
+    }
+    const title =
+      (locale.toLowerCase().startsWith("zh")
+        ? (exactActiveRoute?.titleZh ?? activeNavEntry?.titleZh)
+        : (exactActiveRoute?.title ?? activeNavEntry?.title)) ??
+      exactActiveRoute?.title ??
+      activeNavEntry?.title ??
+      context.activeNav;
+    return (
+      <Suspense fallback={<ShellViewSkeleton />}>
+        <LazyL1ToneBlockView doc={validatedL1Doc.doc} title={title} locale={locale} />
+      </Suspense>
+    );
+  }
 
   if (isRemoteIframeView) {
     if (!safeRemoteEntryUrl) {

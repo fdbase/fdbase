@@ -32,9 +32,9 @@ func runCLI(ctx context.Context, args []string, stderr io.Writer) int {
 		heartbeat time.Duration
 	)
 
-	fs.StringVar(&transport, "transport", envDefault("FDBASE_WIRE_TRANSPORT", "unix_socket"), "Wire v2 transport: unix_socket | reverse_ws")
+	fs.StringVar(&transport, "transport", envDefault("FDBASE_WIRE_TRANSPORT", "unix_socket"), "Wire v2 transport: unix_socket | reverse_ws | streamable_http")
 	fs.StringVar(&socket, "socket", envDefault("FDBASE_WIRE_UDS_SOCKET", ""), "Unix Domain Socket path (when transport=unix_socket)")
-	fs.StringVar(&endpoint, "endpoint", envDefault("FDBASE_WIRE_WS_ENDPOINT", "ws://127.0.0.1:8080/api/v1/ext/wire/ws"), "Reverse WS URL (when transport=reverse_ws)")
+	fs.StringVar(&endpoint, "endpoint", envDefault("FDBASE_WIRE_WS_ENDPOINT", "ws://127.0.0.1:8080/api/v1/ext/wire/ws"), "Reverse WS or Streamable HTTP URL (when transport=reverse_ws|streamable_http)")
 	fs.StringVar(&token, "token", envDefault("FDBASE_PLUGIN_TOKEN", ""), "Bearer token sent in X-FDBase-Plugin-Token header")
 	fs.StringVar(&slug, "slug", envDefault("FDBASE_PLUGIN_SLUG", "ext-reference"), "Plugin slug")
 	fs.DurationVar(&heartbeat, "heartbeat", 15*time.Second, "plugin.health heartbeat interval")

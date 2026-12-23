@@ -876,11 +876,15 @@ func (h *ReverseWSHub) DisconnectPlugin(slug string, closeCode int, reason strin
 	if ok {
 		delete(h.conns, slug)
 	}
+	onDisconnect := h.onDisconnect
 	h.mu.Unlock()
 	if !ok || pc == nil {
 		return false
 	}
 	go pc.sess.close(code, reason, nil)
+	if onDisconnect != nil {
+		onDisconnect(slug, reason)
+	}
 	return true
 }
 

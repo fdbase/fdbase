@@ -9,6 +9,75 @@ function hasControlOrSpaceChar(value: string): boolean {
   return false;
 }
 const ENCODED_TRAVERSAL_RE = /%(?:2e|5c|00)/i;
+const FDB_URI_ENCODED_FORBIDDEN_RE = /%(?:2e|2f|5c|00|0a|0d)/i;
+const FDB_URI_DISALLOWED_CHAR_RE = /[\\<>"';`?]/;
+const FDB_SPACE_SEG_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const FDB_BUILTIN_PROVIDER_RE = /^[a-z][a-z0-9_-]{0,31}$/;
+const FDB_EXT_PROVIDER_RE = /^ext:(?:[a-z][a-z0-9-]{0,46}[a-z0-9]|[a-z])$/;
+const FDB_KIND_SEG_RE = /^[a-z][a-z0-9_-]{0,31}$/;
+const MAX_FDB_URI_LENGTH = 2048;
+
+function hasDotPathSegment(rawPath: string): boolean {
+  for (const seg of rawPath.split("/")) {
+    if (seg === "." || seg === "..") return true;
+  }
+  return false;
+}
+
+function extractRawUrlPath(raw: string): string {
+  const schemeIdx = raw.indexOf("://");
+  if (schemeIdx < 0) return "";
+  let rest = raw.slice(schemeIdx + 3);
+  const qIdx = rest.search(/[?#]/);
+  if (qIdx >= 0) rest = rest.slice(0, qIdx);
+  const slashIdx = rest.indexOf("/");
+  return slashIdx < 0 ? "" : rest.slice(slashIdx);
+}
+
+/**
+ * Strict `fdb://` URI validator with 100% parity against Go `extsdk.ParseURI`:
+ * rejects path traversal (`.` / `..`, colon-delimited `a:b:..`), percent-encoded
+ * `%2e`/`%2f`/`%5c`/`%00`/`%0a`/`%0d`, backslashes, control/space/C1 chars,
+ * disallowed injection chars, empty segments, and malformed anchors.
+ */
+export function isSafeFdbNavigateUri(raw?: string | null): boolean {
+  if (typeof raw !== "string") return false;
+  if (raw.length === 0 || raw.length > MAX_FDB_URI_LENGTH) return false;
+  if (hasControlOrSpaceChar(raw)) return false;
+  if (FDB_URI_DISALLOWED_CHAR_RE.test(raw)) return false;
+  if (FDB_URI_ENCODED_FORBIDDEN_RE.test(raw)) return false;
+  if (!raw.startsWith("fdb://")) return false;
+
+  let rest = raw.slice("fdb://".length);
+  const hashIdx = rest.indexOf("#");
+  if (hashIdx >= 0) {
+    const anchor = rest.slice(hashIdx + 1);
+    rest = rest.slice(0, hashIdx);
+    if (!anchor || anchor.includes("#")) return false;
+  }
+
+  const parts = rest.split("/");
+  if (parts.length < 4) return false;
+  const [space, provider, kind] = parts;
+  const resourceIdParts = parts.slice(3);
+
+  if (!FDB_SPACE_SEG_RE.test(space)) return false;
+  if (provider.includes("--")) return false;
+  if (!FDB_BUILTIN_PROVIDER_RE.test(provider) && !FDB_EXT_PROVIDER_RE.test(provider)) return false;
+  if (!FDB_KIND_SEG_RE.test(kind)) return false;
+
+  const resourceId = resourceIdParts.join("/");
+  if (!resourceId || resourceId.startsWith("/") || resourceId.endsWith("/")) return false;
+  for (const seg of resourceIdParts) {
+    if (!seg || seg === "." || seg === "..") return false;
+    if (seg.includes(":")) {
+      for (const sub of seg.split(":")) {
+        if (sub === "." || sub === "..") return false;
+      }
+    }
+  }
+  return true;
+}
 
 /**
  * Validates L2/L3 plugin iframe entry URLs against a strict allowlist:
@@ -35,9 +104,7 @@ export function validateIframeEntryUrl(
       const pathname = parsed.pathname;
       if (!pathname.startsWith("/apps/") && !pathname.startsWith("/api/v1/ext/")) return null;
       const rawPath = trimmed.split(/[?#]/, 1)[0] ?? "";
-      for (const seg of rawPath.split("/")) {
-        if (seg === "." || seg === "..") return null;
-      }
+      if (hasDotPathSegment(rawPath)) return null;
       return trimmed;
     } catch {
       return null;
@@ -47,6 +114,9 @@ export function validateIframeEntryUrl(
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== "https:" || parsed.username || parsed.password || !parsed.hostname) {
+      return null;
+    }
+    if (hasDotPathSegment(parsed.pathname) || hasDotPathSegment(extractRawUrlPath(trimmed))) {
       return null;
     }
     for (const rawAllowed of allowedOrigins) {
@@ -185,7 +255,7 @@ export function dispatchIframeRpcMessage(
         ? (msg.params as Record<string, unknown>)
         : null;
     const rawUri = typeof params?.uri === "string" ? params.uri.trim() : "";
-    if (!rawUri || !rawUri.toLowerCase().startsWith("fdb://") || hasControlOrSpaceChar(rawUri)) {
+    if (!isSafeFdbNavigateUri(rawUri)) {
       reply(false, undefined, "INVALID_URI");
       return rpcReject("invalid_uri");
     }

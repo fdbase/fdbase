@@ -780,6 +780,7 @@ func startMockOIDCIdP(t *testing.T, expectedSecret string) *mockOIDCIdP {
 			"iat":                time.Now().Unix(),
 			"nonce":              grant.nonce,
 			"email":              grant.email,
+			"email_verified":     true,
 			"preferred_username": grant.username,
 			"name":               grant.name,
 		})

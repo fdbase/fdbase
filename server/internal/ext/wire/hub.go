@@ -46,6 +46,7 @@ type Hub struct {
 	onHealth     func(slug string, peer *Peer, status extsdk.HealthStatus)
 	onDisconnect func(slug string, peer *Peer)
 
+	regMu      sync.Mutex
 	mu         sync.RWMutex
 	peers      map[string]*Peer // pluginSlug -> active Peer
 	allPeers   map[*Peer]struct{}
@@ -81,7 +82,7 @@ func (h *Hub) AttachTransport(tr Transport, opts PeerOptions) *Peer {
 	peerOpts.Handler = func(ctx context.Context, method string, params json.RawMessage, attachments []AttachmentRef) (json.RawMessage, []AttachmentRef, error) {
 		norm := NormalizeMethod(method)
 		if norm == MethodPluginRegister {
-			return h.handleRegister(peerRef, params)
+			return h.handleRegister(ctx, peerRef, params)
 		}
 		if norm == MethodPluginHealth {
 			return h.handleHealthReport(peerRef, params)
@@ -114,9 +115,10 @@ func (h *Hub) AttachTransport(tr Transport, opts PeerOptions) *Peer {
 		}
 		h.peers[opts.PluginSlug] = peerRef
 	}
-	h.mu.Unlock()
-
+	// Start reader/writer goroutines (and wg.Add) before releasing h.mu so a concurrent
+	// Hub.Close() grabbing peerRef from h.allPeers can never race wg.Wait() against wg.Add().
 	peerRef.start()
+	h.mu.Unlock()
 
 	if opts.PluginSlug != "" && h.onConnect != nil {
 		h.onConnect(opts.PluginSlug, peerRef, nil)
@@ -124,7 +126,10 @@ func (h *Hub) AttachTransport(tr Transport, opts PeerOptions) *Peer {
 	return peerRef
 }
 
-func (h *Hub) handleRegister(peer *Peer, rawParams json.RawMessage) (json.RawMessage, []AttachmentRef, error) {
+func (h *Hub) handleRegister(ctx context.Context, peer *Peer, rawParams json.RawMessage) (json.RawMessage, []AttachmentRef, error) {
+	if peer == nil || peer.IsClosed() || (ctx != nil && ctx.Err() != nil) {
+		return nil, nil, &RPCError{Code: CodeCanceled, Message: "peer closed during registration"}
+	}
 	var params RegisterParams
 	if len(rawParams) > 0 {
 		if err := json.Unmarshal(rawParams, &params); err != nil {
@@ -133,10 +138,7 @@ func (h *Hub) handleRegister(peer *Peer, rawParams json.RawMessage) (json.RawMes
 	}
 
 	reqSlug := params.ResolvedSlug()
-	pinned := ""
-	if peer != nil {
-		pinned = strings.TrimSpace(peer.PinnedSlug())
-	}
+	pinned := strings.TrimSpace(peer.PinnedSlug())
 
 	var slug string
 	if pinned != "" {
@@ -149,7 +151,7 @@ func (h *Hub) handleRegister(peer *Peer, rawParams json.RawMessage) (json.RawMes
 		slug = pinned
 	} else {
 		slug = reqSlug
-		if slug == "" && peer != nil {
+		if slug == "" {
 			slug = strings.TrimSpace(peer.PluginSlug())
 		}
 	}
@@ -160,47 +162,105 @@ func (h *Hub) handleRegister(peer *Peer, rawParams json.RawMessage) (json.RawMes
 
 	h.mu.RLock()
 	binding := h.binding
+	closed := h.closed
 	h.mu.RUnlock()
+	if closed {
+		return nil, nil, &RPCError{Code: CodeInternalError, Message: "wire hub closed"}
+	}
 
 	if err := validateRegisterParams(slug, &params, binding != nil); err != nil {
 		return nil, nil, &RPCError{Code: CodeInvalidParams, Message: err.Error()}
 	}
-	if peer != nil && !peer.PinPluginSlug(slug) {
+
+	// Discover tools (if needed) BEFORE acquiring regMu or disturbing any healthy existing peer.
+	var tools []extsdk.ToolSpec
+	if binding != nil {
+		tools = collectPeerTools(ctx, peer, &params, binding.toolListTimeout)
+		for i, spec := range tools {
+			if err := spec.Validate(); err != nil {
+				return nil, nil, &RPCError{Code: CodeInvalidParams, Message: fmt.Sprintf("tools[%d]: %v", i, err)}
+			}
+		}
+	}
+
+	if peer.IsClosed() || (ctx != nil && ctx.Err() != nil) {
+		return nil, nil, &RPCError{Code: CodeCanceled, Message: "peer closed during registration"}
+	}
+
+	h.regMu.Lock()
+	defer h.regMu.Unlock()
+
+	if peer.IsClosed() || (ctx != nil && ctx.Err() != nil) {
+		return nil, nil, &RPCError{Code: CodeCanceled, Message: "peer closed during registration"}
+	}
+
+	h.mu.RLock()
+	if h.closed {
+		h.mu.RUnlock()
+		return nil, nil, &RPCError{Code: CodeInternalError, Message: "wire hub closed"}
+	}
+	binding = h.binding
+	prev := h.peers[slug]
+	if prev == peer {
+		prev = nil
+	}
+	prevMeta := h.peerMeta[prev]
+	h.mu.RUnlock()
+
+	// Pre-flight conflict check against tools owned by OTHER plugins before unmounting healthy prev.
+	if binding != nil && binding.container != nil {
+		for _, spec := range tools {
+			if existing, ok := binding.container.Tools().Lookup(spec.Name); ok && existing.PluginSlug != slug {
+				return nil, nil, &RPCError{
+					Code:    CodeInvalidParams,
+					Message: fmt.Sprintf("wire: register tool %q: tool already owned by plugin %q", spec.Name, existing.PluginSlug),
+				}
+			}
+		}
+	}
+
+	if !peer.PinPluginSlug(slug) {
 		return nil, nil, &RPCError{Code: CodeInvalidParams, Message: fmt.Sprintf("plugin_slug %q does not match pinned slug", slug)}
 	}
 
-	h.mu.Lock()
-	if h.closed {
-		h.mu.Unlock()
-		return nil, nil, &RPCError{Code: CodeInternalError, Message: "wire hub closed"}
+	paramsCopy := params
+
+	// Mount replacement scope BEFORE killing prev so a failed mount never tears down a healthy prev peer.
+	if binding != nil {
+		var prevWasMounted bool
+		if prev != nil {
+			prevWasMounted = binding.unmountPeer(prev)
+		}
+		if err := binding.mountPeerWithTools(ctx, slug, peer, &paramsCopy, tools); err != nil {
+			binding.unmountPeer(peer)
+			if prev != nil && prevWasMounted && !prev.IsClosed() && prevMeta != nil {
+				_ = binding.mountPeer(context.Background(), slug, prev, prevMeta)
+			}
+			return nil, nil, &RPCError{Code: CodeInvalidParams, Message: err.Error()}
+		}
 	}
-	var prev *Peer
-	if old, exists := h.peers[slug]; exists && old != peer {
-		prev = old
+
+	h.mu.Lock()
+	hubClosed := h.closed
+	if hubClosed || peer.IsClosed() || (ctx != nil && ctx.Err() != nil) {
+		h.mu.Unlock()
+		if binding != nil {
+			binding.unmountPeer(peer)
+			if !hubClosed && prev != nil && !prev.IsClosed() && prevMeta != nil {
+				_ = binding.mountPeer(context.Background(), slug, prev, prevMeta)
+			}
+		}
+		if hubClosed {
+			return nil, nil, &RPCError{Code: CodeInternalError, Message: "wire hub closed"}
+		}
+		return nil, nil, &RPCError{Code: CodeCanceled, Message: "peer closed during registration"}
 	}
 	h.peers[slug] = peer
-	paramsCopy := params
 	h.peerMeta[peer] = &paramsCopy
-	binding = h.binding
 	h.mu.Unlock()
 
 	if prev != nil {
-		if binding != nil {
-			binding.unmountPeer(prev)
-		}
 		go func(old *Peer) { _ = old.Close() }(prev)
-	}
-
-	if binding != nil {
-		if err := binding.mountPeer(slug, peer, &paramsCopy); err != nil {
-			h.mu.Lock()
-			if h.peers[slug] == peer {
-				delete(h.peers, slug)
-			}
-			delete(h.peerMeta, peer)
-			h.mu.Unlock()
-			return nil, nil, &RPCError{Code: CodeInvalidParams, Message: err.Error()}
-		}
 	}
 
 	if h.onConnect != nil {
@@ -216,6 +276,9 @@ func (h *Hub) handleRegister(peer *Peer, rawParams json.RawMessage) (json.RawMes
 }
 
 func (h *Hub) handleHealthReport(peer *Peer, rawParams json.RawMessage) (json.RawMessage, []AttachmentRef, error) {
+	if peer == nil {
+		return nil, nil, &RPCError{Code: CodeInvalidRequest, Message: "plugin must register before reporting health"}
+	}
 	var params HealthReportParams
 	trimmed := bytes.TrimSpace(rawParams)
 	if len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
@@ -224,21 +287,15 @@ func (h *Hub) handleHealthReport(peer *Peer, rawParams json.RawMessage) (json.Ra
 		}
 	}
 
-	peerSlug := ""
-	if peer != nil {
-		peerSlug = strings.TrimSpace(peer.PluginSlug())
-		if peerSlug == "" {
-			peerSlug = strings.TrimSpace(peer.PinnedSlug())
-		}
+	peerSlug := strings.TrimSpace(peer.PluginSlug())
+	if peerSlug == "" {
+		return nil, nil, &RPCError{Code: CodeInvalidRequest, Message: "plugin must register before reporting health"}
 	}
 	reqSlug := strings.TrimSpace(params.PluginSlug)
-	if peerSlug != "" && reqSlug != "" && reqSlug != peerSlug {
+	if reqSlug != "" && reqSlug != peerSlug {
 		return nil, nil, &RPCError{Code: CodeInvalidParams, Message: fmt.Sprintf("health plugin_slug %q does not match registered slug %q", reqSlug, peerSlug)}
 	}
 	slug := peerSlug
-	if slug == "" {
-		slug = reqSlug
-	}
 
 	now := time.Now().UTC()
 	healthy := true
@@ -268,13 +325,17 @@ func (h *Hub) handleHealthReport(peer *Peer, rawParams json.RawMessage) (json.Ra
 		Details:   details,
 	}
 
-	if slug != "" {
-		h.mu.Lock()
-		if !h.closed {
-			h.lastHealth[slug] = status
-		}
+	h.mu.Lock()
+	if h.closed {
 		h.mu.Unlock()
+		return nil, nil, &RPCError{Code: CodeInternalError, Message: "wire hub closed"}
 	}
+	if h.peers[slug] != peer {
+		h.mu.Unlock()
+		return nil, nil, &RPCError{Code: CodeInvalidRequest, Message: "unregistered peer cannot report health"}
+	}
+	h.lastHealth[slug] = status
+	h.mu.Unlock()
 
 	if h.onHealth != nil {
 		h.onHealth(slug, peer, status)
@@ -393,18 +454,7 @@ func (h *Hub) CheckHealth(ctx context.Context, slug string) extsdk.HealthStatus 
 			CheckedAt: now,
 		}
 	}
-	var st extsdk.HealthStatus
-	if len(raw) > 0 {
-		_ = json.Unmarshal(raw, &st)
-	}
-	if st.State == "" {
-		st.Healthy = true
-		st.State = "ready"
-	}
-	if st.CheckedAt.IsZero() {
-		st.CheckedAt = now
-	}
-	return st
+	return decodeHealthStatus(raw, now)
 }
 
 // Close closes every connected Peer managed by this Hub and disposes all bound Cordis Scopes.

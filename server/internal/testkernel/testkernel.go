@@ -85,6 +85,8 @@ type options struct {
 	pgCapabilities  []string
 	skipBootstrap   bool
 	extraRegistrars []httpx.RouteRegistrar
+	jobBackend      extruntime.JobBackend
+	blobStore       drivers.BlobStore
 }
 
 // WithDatabaseURL overrides PG17 base DSN discovery with an explicit connection string.
@@ -116,6 +118,16 @@ func WithExtraRegistrars(regs ...httpx.RouteRegistrar) Option {
 	return func(o *options) { o.extraRegistrars = append(o.extraRegistrars, regs...) }
 }
 
+// WithJobBackend wires a custom extruntime.JobBackend into the TestKernel Cordis Container.
+func WithJobBackend(b extruntime.JobBackend) Option {
+	return func(o *options) { o.jobBackend = b }
+}
+
+// WithBlobStore overrides the default LocalCASBlobStore wired into TestKernel.
+func WithBlobStore(bs drivers.BlobStore) Option {
+	return func(o *options) { o.blobStore = bs }
+}
+
 // SpaceOption customizes CreateSpace.
 type SpaceOption func(map[string]any)
 
@@ -140,6 +152,7 @@ type TestKernel struct {
 	Pool             *pgxpool.Pool
 	Vault            *platformcrypto.Vault
 	Store            *storage.PostgresStore
+	BlobStore        drivers.BlobStore
 	EventBus         drivers.EventBus
 	Auth             *auth.Service
 	OIDC             *auth.OIDCService
@@ -163,8 +176,10 @@ type TestKernel struct {
 	Org              auth.Organization
 	Owner            TestActor
 
-	bridgeMu           sync.Mutex
-	unregSpaceDelHook  func()
+	ownerTB           testing.TB
+	closeServerOnce   sync.Once
+	bridgeMu          sync.Mutex
+	unregSpaceDelHook func()
 }
 
 // NewTestKernel boots an isolated Layer 1 + Layer 2 FDBase kernel against a fresh temporary PG17
@@ -219,6 +234,20 @@ func NewTestKernel(t testing.TB, opts ...Option) *TestKernel {
 
 	bus := drivers.NewMemoryEventBus()
 	t.Cleanup(func() { _ = bus.Close() })
+
+	blobStore := cfg.blobStore
+	if blobStore == nil {
+		localCAS, bErr := drivers.NewLocalCASBlobStore(filepath.Join(dataDir, "blobs"))
+		if bErr != nil {
+			t.Fatalf("NewLocalCASBlobStore: %v", bErr)
+		}
+		if rErr := localCAS.EnsureReady(ctx); rErr != nil {
+			_ = localCAS.Close()
+			t.Fatalf("LocalCASBlobStore.EnsureReady: %v", rErr)
+		}
+		blobStore = localCAS
+		t.Cleanup(func() { _ = localCAS.Close() })
+	}
 
 	opsProbe := drivers.NewStandardOpsProbe(drivers.DefaultProbeTimeout)
 	opsProbe.RegisterLiveness("process", func(_ context.Context) drivers.CheckResult {
@@ -299,16 +328,60 @@ func NewTestKernel(t testing.TB, opts ...Option) *TestKernel {
 		audit:     auditSvc,
 		approvals: approvalsSvc,
 		secrets:   make(map[string]string),
+		roots:     make(map[string]*os.Root),
 	}
+	t.Cleanup(facade.closeRoots)
 
 	containerOpts := []extruntime.ContainerOption{
 		extruntime.WithKernelFacade(facade),
+	}
+	if cfg.jobBackend != nil {
+		containerOpts = append(containerOpts, extruntime.WithJobBackend(cfg.jobBackend))
 	}
 	if len(cfg.pgCapabilities) > 0 {
 		containerOpts = append(containerOpts, extruntime.WithPGCapabilities(cfg.pgCapabilities...))
 	}
 	container := extruntime.NewContainer(containerOpts...)
 	t.Cleanup(func() { _ = container.Shutdown(context.Background()) })
+
+	// Bridge Layer 1 approvals decisions (drivers.EventBus) -> Cordis ApprovalHookRegistry so
+	// L3 plugins automatically receive OnApprovalDecided when approvals are decided.
+	approvalSub, subErr := bus.Subscribe(approvals.EventApprovalDecided, func(evtCtx context.Context, evt drivers.Event) {
+		if container.ApprovalHooks().Count() == 0 {
+			return
+		}
+		var data approvals.ApprovalEventData
+		if err := json.Unmarshal(evt.Data, &data); err != nil || data.ApprovalID == "" {
+			return
+		}
+		hookEvt := extsdk.ApprovalEvent{
+			ApprovalID: data.ApprovalID,
+			Kind:       data.Kind,
+			SpaceID:    data.SpaceID,
+			SubjectURI: evt.SubjectURI,
+			Status:     data.Status,
+			ActorID:    data.DecidedBy,
+		}
+		if data.DecidedAt != nil {
+			hookEvt.DecidedAt = *data.DecidedAt
+		} else {
+			hookEvt.DecidedAt = time.Now().UTC()
+		}
+		if apv, err := approvalsSvc.Get(evtCtx, data.ApprovalID); err == nil {
+			hookEvt.Payload = apv.Payload
+			if len(apv.ContextSummary) > 0 {
+				var summary map[string]string
+				if json.Unmarshal(apv.ContextSummary, &summary) == nil && summary["subject_uri"] != "" {
+					hookEvt.SubjectURI = summary["subject_uri"]
+				}
+			}
+		}
+		_ = container.ApprovalHooks().Dispatch(evtCtx, hookEvt)
+	})
+	if subErr != nil {
+		t.Fatalf("subscribe ApprovalHooks bridge: %v", subErr)
+	}
+	t.Cleanup(approvalSub.Unsubscribe)
 
 	extRegistry := registry.New()
 	wireHub := extwire.NewHub(extwire.HubOptions{})
@@ -404,7 +477,6 @@ func NewTestKernel(t testing.TB, opts ...Option) *TestKernel {
 	}, coreRegistrars...)
 
 	ts := httptest.NewServer(router)
-	t.Cleanup(ts.Close)
 
 	tk := &TestKernel{
 		Server:         ts,
@@ -416,6 +488,7 @@ func NewTestKernel(t testing.TB, opts ...Option) *TestKernel {
 		Pool:           pool,
 		Vault:          vault,
 		Store:          pgStore,
+		BlobStore:      blobStore,
 		EventBus:       bus,
 		Auth:           authSvc,
 		OIDC:           oidcSvc,
@@ -436,12 +509,23 @@ func NewTestKernel(t testing.TB, opts ...Option) *TestKernel {
 		Container:      container,
 		ExtRegistry:    extRegistry,
 		KernelFacade:   facade,
+		ownerTB:        t,
 	}
+	facade.defaultOrgID = func() string { return tk.Org.ID }
+	t.Cleanup(tk.closeServer)
 
 	if !cfg.skipBootstrap {
 		tk.bootstrapDefaultOwner(t)
 	}
 	return tk
+}
+
+func (k *TestKernel) closeServer() {
+	k.closeServerOnce.Do(func() {
+		if k.Server != nil {
+			k.Server.Close()
+		}
+	})
 }
 
 func (k *TestKernel) bootstrapDefaultOwner(t testing.TB) {
@@ -516,7 +600,15 @@ func (k *TestKernel) MountPlugin(t testing.TB, p extruntime.Plugin) {
 	}
 	slug := p.Manifest().Slug
 	if err := k.Container.Register(p); err != nil {
-		t.Fatalf("MountPlugin(%q) Register failed: %v", slug, err)
+		if errors.Is(err, extruntime.ErrDuplicatePlugin) && !k.Container.IsActive(slug) {
+			if uErr := k.Container.Unregister(slug); uErr != nil {
+				t.Fatalf("MountPlugin(%q) Unregister inactive duplicate failed: %v", slug, uErr)
+			}
+			err = k.Container.Register(p)
+		}
+		if err != nil {
+			t.Fatalf("MountPlugin(%q) Register failed: %v", slug, err)
+		}
 	}
 	if err := k.Container.ActivatePlugin(context.Background(), slug); err != nil {
 		t.Fatalf("MountPlugin(%q) ActivatePlugin failed: %v", slug, err)
@@ -524,10 +616,15 @@ func (k *TestKernel) MountPlugin(t testing.TB, p extruntime.Plugin) {
 	k.syncSpaceDeleteHookBridge()
 
 	t.Cleanup(func() {
+		// Ensure HTTP server shuts down BEFORE tearing down plugins on kernel-owner test exit.
+		if t == k.ownerTB {
+			k.closeServer()
+		}
 		if k.Container.IsActive(slug) {
 			if err := k.Container.DeactivatePlugin(context.Background(), slug); err != nil {
 				t.Errorf("t.Cleanup DeactivatePlugin(%q) failed: %v", slug, err)
 			}
+			_ = k.Container.Unregister(slug)
 			k.syncSpaceDeleteHookBridge()
 			k.AssertLIFOCleanup(t, slug)
 		}
@@ -543,12 +640,14 @@ func (k *TestKernel) MountSDKPlugin(t testing.TB, p extsdk.Plugin) {
 	k.MountPlugin(t, extruntime.FromSDKPlugin(p))
 }
 
-// UnmountPlugin explicitly deactivates slug, reconciles bridged hooks, and asserts LIFO cleanup.
+// UnmountPlugin explicitly deactivates slug, unregisters it for clean re-mounting,
+// reconciles bridged hooks, and asserts LIFO cleanup.
 func (k *TestKernel) UnmountPlugin(t testing.TB, slug string) {
 	t.Helper()
 	if err := k.Container.DeactivatePlugin(context.Background(), slug); err != nil {
 		t.Fatalf("UnmountPlugin(%q) failed: %v", slug, err)
 	}
+	_ = k.Container.Unregister(slug)
 	k.syncSpaceDeleteHookBridge()
 	k.AssertLIFOCleanup(t, slug)
 }
@@ -818,12 +917,48 @@ func (k *TestKernel) AssertLIFOCleanup(t testing.TB, slug string) {
 			t.Fatalf("AssertLIFOCleanup(%q): zombie scheduler still running: %q", slug, job.Name)
 		}
 	}
+	for _, prov := range k.Container.Resolvers().Providers() {
+		if prov == "ext:"+slug || prov == slug {
+			t.Fatalf("AssertLIFOCleanup(%q): zombie resolver provider still registered: %q", slug, prov)
+		}
+	}
+	uiManifest := k.Container.UIManifest(context.Background(), extsdk.Principal{Role: extsdk.RoleOwner})
+	for slotName, items := range uiManifest.Slots {
+		for _, item := range items {
+			if item.PluginSlug == slug {
+				t.Fatalf("AssertLIFOCleanup(%q): zombie UISlot still registered in %q: %q", slug, slotName, item.ID)
+			}
+		}
+	}
+	jobPrefix := "ext." + slug + "."
+	for _, q := range k.Container.Jobs().ListQueues() {
+		if strings.HasPrefix(q, jobPrefix) {
+			t.Fatalf("AssertLIFOCleanup(%q): zombie job queue still registered: %q", slug, q)
+		}
+	}
+	for _, metricName := range k.Container.Metrics().Names() {
+		if metricName == slug || strings.HasPrefix(metricName, slug+".") || strings.HasPrefix(metricName, slug+":") {
+			t.Fatalf("AssertLIFOCleanup(%q): zombie DashboardMetric still registered: %q", slug, metricName)
+		}
+	}
 	for _, name := range k.Container.SpaceDeleteHooks().Names() {
-		if name == slug {
+		if name == slug || strings.HasPrefix(name, slug+":") {
 			t.Fatalf("AssertLIFOCleanup(%q): zombie SpaceDeleteHook still registered in Container: %q", slug, name)
 		}
 	}
 	if len(k.Container.ActivePlugins()) == 0 {
+		if provs := k.Container.Resolvers().Providers(); len(provs) != 0 {
+			t.Fatalf("AssertLIFOCleanup(%q): expected 0 Resolver providers when 0 plugins active, got %v", slug, provs)
+		}
+		if queues := k.Container.Jobs().ListQueues(); len(queues) != 0 {
+			t.Fatalf("AssertLIFOCleanup(%q): expected 0 Job queues when 0 plugins active, got %v", slug, queues)
+		}
+		if mNames := k.Container.Metrics().Names(); len(mNames) != 0 {
+			t.Fatalf("AssertLIFOCleanup(%q): expected 0 DashboardMetrics when 0 plugins active, got %v", slug, mNames)
+		}
+		if k.Container.SpaceDeleteHooks().Count() != 0 {
+			t.Fatalf("AssertLIFOCleanup(%q): expected 0 Container SpaceDeleteHooks when 0 plugins active, got %d", slug, k.Container.SpaceDeleteHooks().Count())
+		}
 		if hooks := k.Store.RegisteredSpaceDeleteHooks(); len(hooks) != 0 {
 			t.Fatalf("AssertLIFOCleanup(%q): expected 0 PostgresStore SpaceDeleteHooks when 0 plugins active, got %v", slug, hooks)
 		}
@@ -839,15 +974,40 @@ func (k *TestKernel) AssertLIFOCleanup(t testing.TB, slug string) {
 // --- Real Layer 1 KernelFacade for Plugins inside TestKernel ---
 
 type tkKernelFacade struct {
-	dataDir   string
-	store     *storage.PostgresStore
-	auth      *auth.Service
-	vault     *platformcrypto.Vault
-	audit     *coreops.AuditService
-	approvals *approvals.Service
+	dataDir      string
+	store        *storage.PostgresStore
+	auth         *auth.Service
+	vault        *platformcrypto.Vault
+	audit        *coreops.AuditService
+	approvals    *approvals.Service
+	defaultOrgID func() string
 
 	secMu   sync.RWMutex
 	secrets map[string]string
+
+	rootsMu sync.Mutex
+	roots   map[string]*os.Root
+}
+
+func (f *tkKernelFacade) resolveOrgID(ctx context.Context) string {
+	if p, ok := auth.PrincipalFromContext(ctx); ok && strings.TrimSpace(p.User.OrgID) != "" {
+		return p.User.OrgID
+	}
+	if f.defaultOrgID != nil {
+		return strings.TrimSpace(f.defaultOrgID())
+	}
+	return ""
+}
+
+func (f *tkKernelFacade) closeRoots() {
+	f.rootsMu.Lock()
+	defer f.rootsMu.Unlock()
+	for k, r := range f.roots {
+		if r != nil {
+			_ = r.Close()
+		}
+		delete(f.roots, k)
+	}
 }
 
 type tkScopedDB struct {
@@ -870,13 +1030,12 @@ func (f *tkKernelFacade) Authorize(ctx context.Context, spaceIDOrSlug string, re
 
 	requiredPerm := "read"
 	for _, sc := range requiredScopes {
-		if strings.HasSuffix(sc, ":write") || strings.HasSuffix(sc, ":delete") {
-			requiredPerm = "write"
-			break
-		}
 		if strings.HasSuffix(sc, ":admin") {
 			requiredPerm = "admin"
 			break
+		}
+		if strings.HasSuffix(sc, ":write") || strings.HasSuffix(sc, ":delete") {
+			requiredPerm = "write"
 		}
 	}
 
@@ -941,24 +1100,49 @@ func (f *tkKernelFacade) DeleteSecret(_ context.Context, key string) error {
 }
 
 func (f *tkKernelFacade) Record(ctx context.Context, entry extsdk.AuditEntry) error {
+	actorType := "system"
+	actorID := strings.TrimSpace(entry.ActorID)
+	if actorID != "" {
+		actorType = "user"
+	} else if strings.TrimSpace(entry.PluginSlug) != "" {
+		actorType = "plugin"
+		actorID = strings.TrimSpace(entry.PluginSlug)
+	}
+	detail := make(map[string]any, len(entry.Metadata)+2)
+	for k, v := range entry.Metadata {
+		detail[k] = v
+	}
+	if strings.TrimSpace(entry.Outcome) != "" {
+		detail["outcome"] = strings.TrimSpace(entry.Outcome)
+	}
+	if !entry.OccurredAt.IsZero() {
+		detail["occurred_at"] = entry.OccurredAt.UTC().Format(time.RFC3339Nano)
+	}
 	return f.audit.RecordStrict(ctx, coreops.AuditWriteInput{
+		OrgID:      f.resolveOrgID(ctx),
 		SpaceID:    entry.SpaceID,
-		ActorType:  "user",
-		ActorID:    entry.ActorID,
+		ActorType:  actorType,
+		ActorID:    actorID,
 		Action:     entry.Action,
 		TargetType: entry.PluginSlug,
 		TargetID:   entry.SubjectURI,
-		Detail:     entry.Metadata,
+		Detail:     detail,
 	})
 }
 
 func (f *tkKernelFacade) CreateApproval(ctx context.Context, req extsdk.ApprovalRequest) (*extsdk.ApprovalDecision, error) {
-	summaryJSON, _ := json.Marshal(map[string]string{"summary": req.Summary})
+	summaryMap := map[string]string{"summary": req.Summary}
+	if strings.TrimSpace(req.SubjectURI) != "" {
+		summaryMap["subject_uri"] = strings.TrimSpace(req.SubjectURI)
+	}
+	summaryJSON, _ := json.Marshal(summaryMap)
 	apv, err := f.approvals.Create(ctx, approvals.CreateInput{
+		OrgID:          f.resolveOrgID(ctx),
 		SpaceID:        req.SpaceID,
 		Kind:           req.Kind,
 		ContextSummary: summaryJSON,
 		Payload:        req.Payload,
+		RequestedBy:    req.ActorID,
 		ActorID:        req.ActorID,
 	})
 	if err != nil {
@@ -975,23 +1159,38 @@ func (f *tkKernelFacade) GetApproval(ctx context.Context, approvalID string) (*e
 	if err != nil {
 		return nil, err
 	}
-	return &extsdk.ApprovalDecision{
+	dec := &extsdk.ApprovalDecision{
 		ApprovalID: apv.ID,
 		Status:     apv.Status,
 		DecidedBy:  apv.DecidedBy,
-	}, nil
+	}
+	if apv.DecidedAt != nil {
+		dec.DecidedAt = *apv.DecidedAt
+	}
+	return dec, nil
 }
 
 type tkSafeFS struct {
 	root *os.Root
 }
 
-func (s tkSafeFS) Open(name string) (fs.File, error)  { return s.root.Open(name) }
+func (s tkSafeFS) Open(name string) (fs.File, error)     { return s.root.Open(name) }
 func (s tkSafeFS) Stat(name string) (fs.FileInfo, error) { return s.root.Stat(name) }
 
 func (f *tkKernelFacade) SpaceRoot(_ context.Context, spaceID string) (extsdk.SafeFS, error) {
-	if strings.Contains(spaceID, "/") || strings.Contains(spaceID, "\\") || strings.Contains(spaceID, "..") || strings.TrimSpace(spaceID) == "" {
+	trimmed := strings.TrimSpace(spaceID)
+	if trimmed == "" || trimmed != spaceID || trimmed == "." ||
+		strings.Contains(spaceID, "\x00") ||
+		strings.Contains(spaceID, "/") ||
+		strings.Contains(spaceID, "\\") ||
+		strings.Contains(spaceID, "..") {
 		return nil, errors.New("invalid spaceID")
+	}
+
+	f.rootsMu.Lock()
+	defer f.rootsMu.Unlock()
+	if existing, ok := f.roots[spaceID]; ok && existing != nil {
+		return tkSafeFS{root: existing}, nil
 	}
 	dir := filepath.Join(f.dataDir, "spaces", spaceID)
 	if err := os.MkdirAll(dir, 0o750); err != nil {
@@ -1001,6 +1200,7 @@ func (f *tkKernelFacade) SpaceRoot(_ context.Context, spaceID string) (extsdk.Sa
 	if err != nil {
 		return nil, err
 	}
+	f.roots[spaceID] = root
 	return tkSafeFS{root: root}, nil
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -168,9 +169,17 @@ func invokeEventHandlerSafe(ctx context.Context, sub eventSubscription, evt *ext
 }
 
 func (b *EventBus) rebuildLocked() {
-	exact := make(map[string][]eventSubscription, len(b.byID))
-	var wildcards []wildcardSubscription
+	subs := make([]eventSubscription, 0, len(b.byID))
 	for _, s := range b.byID {
+		subs = append(subs, s)
+	}
+	sort.Slice(subs, func(i, j int) bool {
+		return subs[i].id < subs[j].id
+	})
+
+	exact := make(map[string][]eventSubscription, len(subs))
+	var wildcards []wildcardSubscription
+	for _, s := range subs {
 		if s.pattern == "*" {
 			wildcards = append(wildcards, wildcardSubscription{sub: s, isStar: true})
 		} else if strings.HasSuffix(s.pattern, ".*") {

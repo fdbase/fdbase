@@ -43,10 +43,11 @@ const (
 )
 
 var (
-	ErrComputeNodeNotConnected = errors.New("bridge: compute node is not connected")
-	ErrComputeNodeAuthFailed   = errors.New("bridge: compute node authentication failed")
-	ErrComputeNodeQueueFull    = errors.New("bridge: compute node outbound frame queue is full")
-	ErrComputeNodeStale        = errors.New("bridge: compute node heartbeat stale")
+	ErrComputeNodeNotConnected   = errors.New("bridge: compute node is not connected")
+	ErrComputeNodeAuthFailed     = errors.New("bridge: compute node authentication failed")
+	ErrComputeNodeQueueFull      = errors.New("bridge: compute node outbound frame queue is full")
+	ErrComputeNodeStale          = errors.New("bridge: compute node heartbeat stale")
+	ErrComputeNodeDuplicateRunID = errors.New("bridge: compute node duplicate active run_id")
 )
 
 type ComputeNodeAuthVerifier func(ctx context.Context, slug string, r *http.Request) error
@@ -177,6 +178,8 @@ func WithOnExternalRunEvent(fn func(ev ExternalRunEvent)) ComputeNodeHubOption {
 
 type nodeRunSession struct {
 	runID           string
+	conversationID  string
+	spaceID         string
 	emit            func(drivers.RunEvent)
 	approve         drivers.HITLApprovalFunc
 	maxContentBytes int
@@ -233,6 +236,13 @@ func (nc *computeNodeConn) snapshot() drivers.OnlineComputeNode {
 	}
 	if len(nc.info.LocalModels) > 0 {
 		cp.LocalModels = append([]drivers.RemoteLocalModel(nil), nc.info.LocalModels...)
+	}
+	if len(nc.info.LocalCapabilities) > 0 {
+		lm := make(map[string]bool, len(nc.info.LocalCapabilities))
+		for k, v := range nc.info.LocalCapabilities {
+			lm[k] = v
+		}
+		cp.LocalCapabilities = lm
 	}
 	if len(nc.info.Capabilities) > 0 {
 		m := make(map[string]any, len(nc.info.Capabilities))
@@ -366,6 +376,8 @@ func (h *ComputeNodeWSHub) AcceptNodeWithOwner(w http.ResponseWriter, r *http.Re
 	conn.SetReadLimit(defaultComputeNodeReadLimit)
 
 	sess := newWSRPCSession(conn, defaultComputeNodeQueueSize, ErrComputeNodeNotConnected, ErrComputeNodeQueueFull)
+	// Compute nodes maintain idle liveness via WebSocket Ping/Pong rather than periodic JSON-RPC frames.
+	sess.pongRefreshesSeen = true
 	permCap := h.maxConcurrentPerms
 	if permCap <= 0 {
 		permCap = DefaultComputeNodeMaxConcurrentPerms
@@ -403,19 +415,25 @@ func (h *ComputeNodeWSHub) AcceptNodeWithOwner(w http.ResponseWriter, r *http.Re
 	// immediately evict and close with 4401.
 	if authVerifier != nil {
 		if _, err := authVerifier(r.Context(), slug, r); err != nil {
+			removed := false
 			h.mu.Lock()
 			if cur, ok := h.conns[slug]; ok && cur == nc {
 				delete(h.conns, slug)
+				removed = true
 			}
+			onOffline := h.onOffline
 			h.mu.Unlock()
 			nc.close(StatusCodeAuthRevoked, "node_revoked")
+			if removed && onOffline != nil {
+				onOffline(slug, "node_revoked")
+			}
 			return fmt.Errorf("%w: %v", ErrComputeNodeAuthFailed, err)
 		}
 	}
 
 	reason, readErr := sess.serve(r.Context(), h.pingInterval, h.staleTimeout, h.writeTimeout,
 		func(ctx context.Context, frame wsRPCFrame) {
-			if frame.JSONRPC != "" && frame.JSONRPC != JSONRPCVersion {
+			if frame.JSONRPC != JSONRPCVersion {
 				if hasRPCID(frame.ID) {
 					_ = sess.enqueue(ctx, wsRPCFrame{
 						JSONRPC: JSONRPCVersion,
@@ -473,15 +491,26 @@ func (h *ComputeNodeWSHub) handleInboundFrame(ctx context.Context, nc *computeNo
 		if v := strings.TrimSpace(payload.Kind); v != "" {
 			nc.info.Kind = v
 		}
+		if v := strings.TrimSpace(payload.ProtocolVersion); v != "" {
+			nc.info.ProtocolVersion = v
+		}
 		if payload.MaxSlots > 0 {
 			nc.info.MaxSlots = payload.MaxSlots
 		}
 		nc.info.ActiveSlots = payload.ActiveSlots
+		if payload.LocalCapabilities != nil {
+			lm := make(map[string]bool, len(payload.LocalCapabilities))
+			for k, v := range payload.LocalCapabilities {
+				lm[k] = v
+			}
+			nc.info.LocalCapabilities = lm
+		}
 		if payload.Capabilities != nil {
 			nc.info.Capabilities = payload.Capabilities
 		}
 		nc.info.InstalledAgents = append([]drivers.RemoteInstalledAgent(nil), payload.InstalledAgents...)
 		nc.info.LocalModels = append([]drivers.RemoteLocalModel(nil), payload.LocalModels...)
+		nc.info.AllowedRootsCount = payload.AllowedRootsCount
 		nc.metaMu.Unlock()
 
 		snap := nc.snapshot()
@@ -701,8 +730,11 @@ func (h *ComputeNodeWSHub) handleRunPermissionRequest(ctx context.Context, nc *c
 	nc.runsMu.Unlock()
 
 	var approve drivers.HITLApprovalFunc
+	var fallbackConvID, fallbackSpaceID string
 	if rs != nil {
 		approve = rs.approve
+		fallbackConvID = rs.conversationID
+		fallbackSpaceID = rs.spaceID
 	}
 
 	reply := func(dec drivers.HITLPermissionDecision, err error) {
@@ -733,8 +765,8 @@ func (h *ComputeNodeWSHub) handleRunPermissionRequest(ctx context.Context, nc *c
 
 	hitlReq := drivers.HITLPermissionRequest{
 		RunID:          req.RunID,
-		ConversationID: req.ConversationID,
-		SpaceID:        req.SpaceID,
+		ConversationID: firstTrimmedNonEmpty(req.ConversationID, fallbackConvID),
+		SpaceID:        firstTrimmedNonEmpty(req.SpaceID, fallbackSpaceID),
 		ToolName:       req.ToolName,
 		Summary:        req.Summary,
 		Payload:        req.Payload,
@@ -776,13 +808,27 @@ func (h *ComputeNodeWSHub) DispatchRun(
 	if maxBytes <= 0 {
 		maxBytes = DefaultComputeNodeMaxRunContentBytes
 	}
-	rs := &nodeRunSession{runID: runID, emit: emit, approve: approve, maxContentBytes: maxBytes, doneCh: make(chan struct{})}
+	rs := &nodeRunSession{
+		runID:           runID,
+		conversationID:  strings.TrimSpace(req.ConversationID),
+		spaceID:         strings.TrimSpace(req.SpaceID),
+		emit:            emit,
+		approve:         approve,
+		maxContentBytes: maxBytes,
+		doneCh:          make(chan struct{}),
+	}
 	nc.runsMu.Lock()
+	if _, exists := nc.runs[runID]; exists {
+		nc.runsMu.Unlock()
+		return drivers.RunResult{}, fmt.Errorf("%w: %s", ErrComputeNodeDuplicateRunID, runID)
+	}
 	nc.runs[runID] = rs
 	nc.runsMu.Unlock()
 	defer func() {
 		nc.runsMu.Lock()
-		delete(nc.runs, runID)
+		if cur, ok := nc.runs[runID]; ok && cur == rs {
+			delete(nc.runs, runID)
+		}
 		nc.runsMu.Unlock()
 	}()
 
@@ -791,6 +837,12 @@ func (h *ComputeNodeWSHub) DispatchRun(
 		"engine": req.Engine,
 		"args":   nonNilStrings(req.Args),
 		"cwd":    req.WorkDir,
+	}
+	if v := strings.TrimSpace(req.ConversationID); v != "" {
+		params["conversation_id"] = v
+	}
+	if v := strings.TrimSpace(req.SpaceID); v != "" {
+		params["space_id"] = v
 	}
 	if req.Prompt != "" {
 		params["prompt"] = req.Prompt
@@ -924,11 +976,15 @@ func (h *ComputeNodeWSHub) DisconnectNode(slug string, closeCode int, reason str
 	if ok {
 		delete(h.conns, slug)
 	}
+	onOffline := h.onOffline
 	h.mu.Unlock()
 	if !ok || nc == nil {
 		return false
 	}
 	nc.close(code, reason)
+	if onOffline != nil {
+		onOffline(slug, reason)
+	}
 	return true
 }
 
@@ -956,10 +1012,14 @@ func (h *ComputeNodeWSHub) DisconnectUser(userID string, closeCode int, reason s
 			delete(h.conns, slug)
 		}
 	}
+	onOffline := h.onOffline
 	h.mu.Unlock()
 
 	for _, nc := range targets {
 		nc.close(code, reason)
+		if onOffline != nil {
+			onOffline(nc.slug, reason)
+		}
 	}
 	return len(targets)
 }

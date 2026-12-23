@@ -29,6 +29,7 @@ const (
 	EventAuthRevoked     = "auth_revoked"
 	EventNodeRevoked     = "node_revoked"
 	EventRunRevoked      = "run_revoked"
+	EventUserRevoked     = "user_revoked"
 	EventRunCancel       = "run_cancel"
 	EventApprovalDecided = "approval_decided"
 	EventBrandReloaded   = "brand_reloaded"

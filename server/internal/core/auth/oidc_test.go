@@ -576,6 +576,7 @@ func TestOIDC_PG17_EndToEnd_RS256_ES256_SecurityGuards(t *testing.T) {
 			"sub":   "brand-new-blocked-sub",
 			"aud":   clientID,
 			"exp":   now.Add(10 * time.Minute).Unix(),
+			"iat":   now.Unix(),
 			"nonce": nonce,
 			"email": "blocked@enterprise.test",
 		})

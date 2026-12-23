@@ -591,8 +591,6 @@ func TestWireV2_HTTPStreamEdgeCasesAndBugFixes(t *testing.T) {
 		{"forbid", http.MethodPost, "forbid", "s1", `{}`, http.StatusForbidden},
 		{"method_not_allowed", http.MethodPut, "tok-a", "s1", `{}`, http.StatusMethodNotAllowed},
 		{"post_missing_session", http.MethodPost, "tok-a", "", `{}`, http.StatusBadRequest},
-		{"post_empty_body", http.MethodPost, "tok-a", "s1", "   ", http.StatusBadRequest},
-		{"post_oversized", http.MethodPost, "tok-a", "s1", strings.Repeat("x", 600), http.StatusRequestEntityTooLarge},
 		{"post_unknown_session", http.MethodPost, "tok-a", "unknown", `{}`, http.StatusNotFound},
 		{"delete_missing_session", http.MethodDelete, "tok-a", "", "", http.StatusBadRequest},
 		{"delete_unknown_session", http.MethodDelete, "tok-a", "unknown", "", http.StatusNotFound},
@@ -623,6 +621,31 @@ func TestWireV2_HTTPStreamEdgeCasesAndBugFixes(t *testing.T) {
 	}
 	defer func() { _ = clientA.Close() }()
 	sessID := clientA.transport.(*httpStreamClientTransport).sessionID
+
+	// Empty and oversized POST against an ACTIVE authorized session -> 400 and 413!
+	emptyReq, _ := http.NewRequest(http.MethodPost, ts.URL, strings.NewReader("   "))
+	emptyReq.Header.Set(HeaderPluginToken, "tok-a")
+	emptyReq.Header.Set(HeaderWireSession, sessID)
+	emptyResp, err := http.DefaultClient.Do(emptyReq)
+	if err != nil {
+		t.Fatalf("empty post: %v", err)
+	}
+	emptyResp.Body.Close()
+	if emptyResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for empty POST on active session, got %d", emptyResp.StatusCode)
+	}
+
+	overReq, _ := http.NewRequest(http.MethodPost, ts.URL, strings.NewReader(strings.Repeat("x", 600)))
+	overReq.Header.Set(HeaderPluginToken, "tok-a")
+	overReq.Header.Set(HeaderWireSession, sessID)
+	overResp, err := http.DefaultClient.Do(overReq)
+	if err != nil {
+		t.Fatalf("oversized post: %v", err)
+	}
+	overResp.Body.Close()
+	if overResp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 for oversized POST on active session, got %d", overResp.StatusCode)
+	}
 
 	postHijack, _ := http.NewRequest(http.MethodPost, ts.URL, strings.NewReader(`{"jsonrpc":"2.0"}`))
 	postHijack.Header.Set(HeaderPluginToken, "tok-b")
