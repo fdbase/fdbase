@@ -83,6 +83,9 @@ export function TonePromptComposer({
   contextPercent,
   contextLabel,
   showContext = true,
+  toolbarLeading,
+  toolbarTrailing,
+  statusSlot,
   stickyKeyboard = true,
   locale: localeProp,
   className = "",
@@ -119,6 +122,12 @@ export function TonePromptComposer({
   contextPercent?: number;
   contextLabel?: string;
   showContext?: boolean;
+  /** Optional compact controls placed after the attachment button and before the model switcher. */
+  toolbarLeading?: React.ReactNode;
+  /** Optional compact controls placed after the model switcher inside the composer toolbar. */
+  toolbarTrailing?: React.ReactNode;
+  /** Optional subtle status indicator placed next to the submit button. */
+  statusSlot?: React.ReactNode;
   stickyKeyboard?: boolean;
   locale?: ToneLocale;
   className?: string;
@@ -621,8 +630,8 @@ export function TonePromptComposer({
         className="tone-input-focus tone-scrollbar tone-field-autosize max-h-[200px] min-h-[44px] w-full resize-none overflow-y-auto bg-transparent text-[16px] leading-relaxed text-[var(--tone-ink)] outline-none placeholder:text-[var(--tone-ink-faint)] sm:text-[length:var(--tone-text-base)]"
       />
 
-      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 pt-1">
-        <div className="flex items-center gap-2">
+      <div className="mt-2 flex items-end justify-between gap-1.5 pt-1">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
           {canAttach && (
             <ToneButton
               variant="ghost"
@@ -641,10 +650,12 @@ export function TonePromptComposer({
               <Paperclip size={14} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
             </ToneButton>
           )}
+          {toolbarLeading}
           {models && model && onModelChange && (
             <ToneModelSwitcher
               size="sm"
               side="top"
+              triggerVariant="ghost"
               models={models}
               value={model}
               onValueChange={onModelChange}
@@ -654,6 +665,7 @@ export function TonePromptComposer({
               ariaLabel={isZh ? "选择模型" : "Select model"}
             />
           )}
+          {toolbarTrailing}
           {showContext && clampedCtx !== null && (
             <span
               title={
@@ -686,51 +698,54 @@ export function TonePromptComposer({
           )}
         </div>
 
-        <ToneButton
-          variant="primary"
-          size="icon-sm"
-          className="tone-touch-target"
-          onClick={streaming ? onStop : onSubmit}
-          disabled={!canSend}
-          aria-label={streaming ? (isZh ? "停止" : "Stop") : isZh ? "发送" : "Send"}
-        >
-          <AnimatePresence mode="popLayout" initial={false}>
-            {streaming ? (
-              <motion.span
-                key="stop"
-                initial={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.78 }}
-                animate={{ opacity: 1, scale: 1 }}
-                exit={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.78 }}
-                transition={resolveToneTransition(
-                  { duration: TONE_DURATIONS.micro, ease: TONE_EASE_OUT },
-                  motionMode,
-                )}
-                className="inline-flex items-center justify-center"
-              >
-                <Square
-                  size={12}
-                  strokeWidth={TONE_ICON_STROKE}
-                  absoluteStrokeWidth
-                  fill="currentColor"
-                />
-              </motion.span>
-            ) : (
-              <motion.span
-                key="send"
-                initial={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.78 }}
-                animate={{ opacity: 1, scale: 1 }}
-                exit={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.78 }}
-                transition={resolveToneTransition(
-                  { duration: TONE_DURATIONS.micro, ease: TONE_EASE_OUT },
-                  motionMode,
-                )}
-                className="inline-flex items-center justify-center"
-              >
-                <ToneIconSend size={14} />
-              </motion.span>
-            )}
-          </AnimatePresence>
-        </ToneButton>
+        <div className="ms-auto flex shrink-0 items-center gap-1.5">
+          {statusSlot}
+          <ToneButton
+            variant="primary"
+            size="icon-sm"
+            className="tone-touch-target"
+            onClick={streaming ? onStop : onSubmit}
+            disabled={!canSend}
+            aria-label={streaming ? (isZh ? "停止" : "Stop") : isZh ? "发送" : "Send"}
+          >
+            <AnimatePresence mode="popLayout" initial={false}>
+              {streaming ? (
+                <motion.span
+                  key="stop"
+                  initial={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.78 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  exit={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.78 }}
+                  transition={resolveToneTransition(
+                    { duration: TONE_DURATIONS.micro, ease: TONE_EASE_OUT },
+                    motionMode,
+                  )}
+                  className="inline-flex items-center justify-center"
+                >
+                  <Square
+                    size={12}
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                    fill="currentColor"
+                  />
+                </motion.span>
+              ) : (
+                <motion.span
+                  key="send"
+                  initial={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.78 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  exit={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.78 }}
+                  transition={resolveToneTransition(
+                    { duration: TONE_DURATIONS.micro, ease: TONE_EASE_OUT },
+                    motionMode,
+                  )}
+                  className="inline-flex items-center justify-center"
+                >
+                  <ToneIconSend size={14} />
+                </motion.span>
+              )}
+            </AnimatePresence>
+          </ToneButton>
+        </div>
       </div>
     </div>
   );

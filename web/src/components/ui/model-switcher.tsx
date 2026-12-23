@@ -60,6 +60,7 @@ export interface ToneModelSwitcherProps {
   emptyMessage?: string;
   size?: "sm" | "md";
   side?: "top" | "bottom";
+  triggerVariant?: "secondary" | "ghost";
   ariaLabel?: string;
   locale?: ToneLocale;
   className?: string;
@@ -87,6 +88,7 @@ export function ToneModelSwitcher({
   emptyMessage,
   size = "md",
   side = "bottom",
+  triggerVariant = "secondary",
   ariaLabel,
   locale: localeProp,
   className = "",
@@ -218,14 +220,18 @@ export function ToneModelSwitcher({
 
   const triggerButton = (
     <ToneButton
-      variant="secondary"
+      variant={triggerVariant}
       size={size === "sm" ? "sm" : "md"}
       disabled={disabled}
       onClick={useSheet ? () => setOpen(true) : undefined}
       aria-haspopup="listbox"
       aria-expanded={open}
       aria-label={ariaLabel ?? (isZh ? "选择模型" : "Select model")}
-      className={toneCn("max-w-full justify-between gap-1.5", className)}
+      className={toneCn(
+        "max-w-full justify-between gap-1.5",
+        triggerVariant === "ghost" && "px-2 text-[var(--tone-ink)]",
+        className,
+      )}
     >
       <AnimatePresence mode="wait" initial={false}>
         <motion.span

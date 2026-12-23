@@ -105,14 +105,20 @@
   }
 
   :where(
-    .tone-app a:focus-visible,
-    .tone-app button:focus-visible,
-    .tone-app input:focus-visible,
-    .tone-app select:focus-visible,
-    .tone-app textarea:focus-visible
-  ) {
+      .tone-app a:focus-visible,
+      .tone-app button:focus-visible,
+      .tone-app input:focus-visible,
+      .tone-app select:focus-visible,
+      .tone-app textarea:focus-visible
+    ):not(.tone-input-focus):not([role="dialog"]):not([role="alertdialog"]) {
     outline: none;
     box-shadow: var(--tone-shadow-focus);
+  }
+
+  .tone-app .tone-input-focus:not(.tone-field-surface):focus,
+  .tone-app .tone-input-focus:not(.tone-field-surface):focus-visible {
+    outline: none;
+    box-shadow: none;
   }
 }
 

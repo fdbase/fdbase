@@ -4,6 +4,7 @@ import {
   Bot,
   Briefcase,
   Check,
+  ChevronDown,
   ChevronLeft,
   Cloud,
   Cpu,
@@ -60,6 +61,7 @@ import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneConfirmDialog } from "@/components/ui/confirm-dialog";
 import { ToneDialog } from "@/components/ui/dialog";
+import { ToneDropdownMenu } from "@/components/ui/dropdown-menu";
 import { ToneEmptyState } from "@/components/ui/empty-state";
 import { ToneField } from "@/components/ui/field";
 import { ToneFileDropzone, type ToneUploadFile } from "@/components/ui/file-dropzone";
@@ -1466,7 +1468,7 @@ export function HubView({
   const currentSpaceKey = `${selectedSpaceId ?? ""}:${selectedSpaceSlug}`;
   const loadingList = loadedSpaceKey !== currentSpaceKey;
 
-  const modeOptions = useMemo<ReadonlyArray<ToneSegmentedOption<TaskMode>>>(
+  const modeOptions = useMemo<ReadonlyArray<{ value: TaskMode; label: string }>>(
     () => [
       { value: "execute", label: t("hub.mode.execute") },
       { value: "plan", label: t("hub.mode.plan") },
@@ -1474,6 +1476,9 @@ export function HubView({
     ],
     [t],
   );
+
+  const activeTaskModeLabel =
+    modeOptions.find((opt) => opt.value === taskMode)?.label ?? t("hub.mode.execute");
 
   const approvalModeOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
     () => [
@@ -1483,6 +1488,10 @@ export function HubView({
     ],
     [t],
   );
+
+  const activeApprovalModeLabel =
+    approvalModeOptions.find((opt) => opt.value === approvalMode)?.label ??
+    t("hub.policy.confirm_write");
 
   const employeeOptions = useMemo<ReadonlyArray<ToneSelectOption>>(() => {
     const opts: ToneSelectOption[] = [
@@ -1495,6 +1504,10 @@ export function HubView({
     ];
     return opts;
   }, [agentProfiles, t]);
+
+  const activeEmployeeLabel =
+    employeeOptions.find((opt) => opt.value === (selectedAgentProfileId || "__default__"))?.label ??
+    t("hub.employee.default");
 
   const profEngineOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
     () => [
@@ -5018,395 +5031,7 @@ export function HubView({
                 </div>
               )}
 
-              {/* Compact Mode & @File Popover Control Strip */}
-              <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5 sm:gap-2">
-                <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
-                  <div className="max-w-full overflow-x-auto">
-                    <ToneSegmentedControl
-                      aria-label={t("hub.modeAria")}
-                      size="sm"
-                      options={modeOptions}
-                      value={taskMode}
-                      onChange={setTaskMode}
-                    />
-                  </div>
-
-                  {!isMultiAiRoomMode && agentProfiles.length > 0 && (
-                    <div className="min-w-0 max-w-full flex-1 basis-[132px] sm:w-40 sm:flex-none">
-                      <ToneSelect
-                        size="sm"
-                        value={selectedAgentProfileId || "__default__"}
-                        onValueChange={handleEmployeeChange}
-                        options={employeeOptions}
-                        aria-label={t("hub.employee.selectAria")}
-                      />
-                    </div>
-                  )}
-
-                  {!isMultiAiRoomMode && (
-                    <div className="inline-flex min-w-0 max-w-full flex-1 basis-[116px] items-center gap-1 sm:flex-none">
-                      <ShieldCheck
-                        aria-hidden="true"
-                        className="hidden h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)] sm:inline"
-                        strokeWidth={TONE_ICON_STROKE}
-                        absoluteStrokeWidth
-                      />
-                      <div className="min-w-0 flex-1 sm:w-32 sm:flex-none">
-                        <ToneSelect
-                          size="sm"
-                          value={approvalMode}
-                          onValueChange={(v) => handleApprovalModeChange(v as AgentApprovalMode)}
-                          options={approvalModeOptions}
-                          aria-label={t("hub.policy.aria")}
-                        />
-                      </div>
-                    </div>
-                  )}
-
-                  <TonePopover
-                    open={contextPickerOpen}
-                    onOpenChange={handleContextPickerOpenChange}
-                    side="top"
-                    align="start"
-                    showClose
-                    title={t("hub.contextPickerTitle", {
-                      space: selectedSpace?.name ?? selectedSpaceSlug,
-                    })}
-                    locale={toneLocale}
-                    className="w-80 max-w-[calc(100vw-2rem)] p-3"
-                    trigger={
-                      <ToneButton
-                        variant={contextPickerOpen ? "secondary" : "ghost"}
-                        size="xs"
-                        className="tone-touch-target shrink-0 whitespace-nowrap"
-                        aria-label={t("hub.insertContext")}
-                      >
-                        <AtSign
-                          aria-hidden="true"
-                          className="h-3.5 w-3.5 shrink-0"
-                          strokeWidth={TONE_ICON_STROKE}
-                          absoluteStrokeWidth
-                        />
-                        <span>{t("hub.contextFileBtn")}</span>
-                      </ToneButton>
-                    }
-                  >
-                    <div className="space-y-2">
-                      <ToneInput
-                        size="sm"
-                        clearable
-                        value={contextSearch}
-                        onChange={(e) => setContextSearch(e.target.value)}
-                        onClear={() => setContextSearch("")}
-                        placeholder={t("hub.contextPickerSearch")}
-                        aria-label={t("hub.contextPickerSearch")}
-                        leadingIcon={
-                          <Search
-                            aria-hidden="true"
-                            className="h-3.5 w-3.5"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                          />
-                        }
-                      />
-                      <ToneScrollArea maxHeight="13rem">
-                        {loadingFiles || searchingContext ? (
-                          <div className="space-y-2 py-1">
-                            <ToneSkeleton className="h-7 w-full" />
-                            <ToneSkeleton className="h-7 w-full" />
-                            <ToneSkeleton className="h-7 w-4/5" />
-                          </div>
-                        ) : contextSearch.trim() ? (
-                          (() => {
-                            const qLower = contextSearch.trim().toLowerCase();
-                            const localMatches = spaceFiles
-                              .filter((f) => f.rel_path.toLowerCase().includes(qLower))
-                              .map((f) => ({
-                                uri: buildFdbUri({
-                                  spaceSlug: selectedSpaceSlug,
-                                  kind: "file",
-                                  target: f.rel_path,
-                                }),
-                                label: f.rel_path,
-                                kind: "file",
-                              }));
-                            const merged = [...localMatches];
-                            const seenUris = new Set(localMatches.map((m) => m.uri));
-                            for (const hit of contextSearchHits) {
-                              if (!seenUris.has(hit.uri)) {
-                                seenUris.add(hit.uri);
-                                merged.push(hit);
-                              }
-                            }
-                            if (merged.length === 0) {
-                              return (
-                                <div className="py-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                                  {t("hub.contextPickerEmpty")}
-                                </div>
-                              );
-                            }
-                            return (
-                              <div className="space-y-0.5">
-                                {merged.slice(0, 25).map((item) => (
-                                  <ToneButton
-                                    key={item.uri}
-                                    variant="ghost"
-                                    size="sm"
-                                    onClick={() => insertResourceMention(item.uri, item.label)}
-                                    className="w-full justify-start gap-2 px-2 text-left font-mono text-[length:var(--tone-text-xs)] font-normal"
-                                  >
-                                    <FileText
-                                      aria-hidden="true"
-                                      className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
-                                      strokeWidth={TONE_ICON_STROKE}
-                                      absoluteStrokeWidth
-                                    />
-                                    <span className="truncate">{item.label}</span>
-                                  </ToneButton>
-                                ))}
-                              </div>
-                            );
-                          })()
-                        ) : spaceFiles.length === 0 ? (
-                          <div className="py-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                            {t("hub.contextPickerEmpty")}
-                          </div>
-                        ) : (
-                          <div className="space-y-0.5">
-                            {spaceFiles.slice(0, 25).map((f) => (
-                              <ToneButton
-                                key={f.rel_path}
-                                variant="ghost"
-                                size="sm"
-                                onClick={() => insertFileReferenceByPath(f.rel_path)}
-                                className="w-full justify-start gap-2 px-2 text-left font-mono text-[length:var(--tone-text-xs)] font-normal"
-                              >
-                                <FileText
-                                  aria-hidden="true"
-                                  className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
-                                  strokeWidth={TONE_ICON_STROKE}
-                                  absoluteStrokeWidth
-                                />
-                                <span className="truncate">{f.rel_path}</span>
-                              </ToneButton>
-                            ))}
-                          </div>
-                        )}
-                      </ToneScrollArea>
-                    </div>
-                  </TonePopover>
-
-                  {inDesktop &&
-                    localSyncStatus &&
-                    (!localSyncStatus.conversationId ||
-                      localSyncStatus.conversationId === activeChat?.id) && (
-                      <ToneBadge
-                        tone={
-                          localSyncStatus.status === "failed"
-                            ? "destructive"
-                            : localSyncStatus.status === "pending_retry"
-                              ? "warning"
-                              : "neutral"
-                        }
-                      >
-                        {localSyncStatus.status === "pending_retry"
-                          ? t("hub.sync.pendingRetry")
-                          : localSyncStatus.status === "failed"
-                            ? t("hub.sync.failed")
-                            : t("hub.sync.syncing")}
-                      </ToneBadge>
-                    )}
-
-                  {inDesktop && desktopHarnesses.length > 0 && !isMultiAiRoomMode && (
-                    <TonePopover
-                      open={execPickerOpen}
-                      onOpenChange={setExecPickerOpen}
-                      side="top"
-                      align="start"
-                      showClose
-                      title={t("hub.exec.targetAria")}
-                      locale={toneLocale}
-                      className="w-72 max-w-[calc(100vw-2rem)] p-2.5"
-                      trigger={
-                        <ToneButton
-                          variant={execTarget === "cloud" ? "ghost" : "secondary"}
-                          size="xs"
-                          className="tone-touch-target max-w-[220px] shrink-0 whitespace-nowrap"
-                          aria-label={t("hub.exec.targetAria")}
-                        >
-                          {execTarget === "cloud" ? (
-                            <>
-                              <Cloud
-                                aria-hidden="true"
-                                className="h-3.5 w-3.5 shrink-0"
-                                strokeWidth={TONE_ICON_STROKE}
-                                absoluteStrokeWidth
-                              />
-                              <span>{t("hub.exec.cloud")}</span>
-                            </>
-                          ) : (
-                            <>
-                              <Laptop
-                                aria-hidden="true"
-                                className="h-3.5 w-3.5 shrink-0"
-                                strokeWidth={TONE_ICON_STROKE}
-                                absoluteStrokeWidth
-                              />
-                              <span className="truncate">
-                                {t("hub.exec.localPrefix")} · {execTarget.slice("local:".length)}
-                                {selectedWorkDir
-                                  ? ` · ${formatDesktopPathTail(selectedWorkDir)}`
-                                  : ""}
-                              </span>
-                            </>
-                          )}
-                        </ToneButton>
-                      }
-                    >
-                      <div className="space-y-2">
-                        <div className="space-y-0.5">
-                          <ToneButton
-                            variant={execTarget === "cloud" ? "secondary" : "ghost"}
-                            size="sm"
-                            onClick={() => {
-                              setExecTarget("cloud");
-                              setExecPickerOpen(false);
-                            }}
-                            className="w-full justify-between px-2 font-normal"
-                          >
-                            <span className="inline-flex items-center gap-2">
-                              <Cloud
-                                aria-hidden="true"
-                                className="h-3.5 w-3.5 text-[var(--tone-ink-muted)]"
-                                strokeWidth={TONE_ICON_STROKE}
-                                absoluteStrokeWidth
-                              />
-                              <span>{t("hub.exec.cloud")}</span>
-                            </span>
-                            {execTarget === "cloud" && (
-                              <Check
-                                aria-hidden="true"
-                                className="h-3.5 w-3.5 text-[var(--tone-accent)]"
-                                strokeWidth={TONE_ICON_STROKE}
-                                absoluteStrokeWidth
-                              />
-                            )}
-                          </ToneButton>
-                          {desktopHarnesses.map((agent) => {
-                            const val = `local:${agent.id}`;
-                            const active = execTarget === val;
-                            return (
-                              <ToneButton
-                                key={agent.id}
-                                variant={active ? "secondary" : "ghost"}
-                                size="sm"
-                                onClick={() => setExecTarget(val)}
-                                className="w-full justify-between px-2 font-normal"
-                              >
-                                <span className="inline-flex min-w-0 items-center gap-2">
-                                  <Laptop
-                                    aria-hidden="true"
-                                    className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
-                                    strokeWidth={TONE_ICON_STROKE}
-                                    absoluteStrokeWidth
-                                  />
-                                  <span className="truncate">
-                                    {t("hub.exec.localPrefix")} · {agent.id}
-                                  </span>
-                                </span>
-                                {active && (
-                                  <Check
-                                    aria-hidden="true"
-                                    className="h-3.5 w-3.5 shrink-0 text-[var(--tone-accent)]"
-                                    strokeWidth={TONE_ICON_STROKE}
-                                    absoluteStrokeWidth
-                                  />
-                                )}
-                              </ToneButton>
-                            );
-                          })}
-                        </div>
-
-                        {execTarget.startsWith("local:") && (
-                          <div className="space-y-1 border-t border-[var(--tone-border-subtle)] pt-2">
-                            <div className="flex items-center justify-between px-1">
-                              <span className="text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-muted)]">
-                                {t("hub.exec.workDir")}
-                              </span>
-                              <ToneButton
-                                variant="ghost"
-                                size="xs"
-                                onClick={() => void handleAddDesktopWorkDir()}
-                              >
-                                <FolderPlus
-                                  aria-hidden="true"
-                                  className="h-3.5 w-3.5"
-                                  strokeWidth={TONE_ICON_STROKE}
-                                  absoluteStrokeWidth
-                                />
-                                {t("hub.exec.pickFolder")}
-                              </ToneButton>
-                            </div>
-                            <ToneScrollArea maxHeight="8rem" viewportClassName="space-y-0.5">
-                              {desktopAllowedRoots.map((root) => (
-                                <ToneButton
-                                  key={root}
-                                  variant={selectedWorkDir === root ? "secondary" : "ghost"}
-                                  size="xs"
-                                  onClick={() => {
-                                    setSelectedWorkDir(root);
-                                    setExecPickerOpen(false);
-                                  }}
-                                  title={root}
-                                  className="w-full justify-between gap-2 px-2 font-mono font-normal"
-                                >
-                                  <span className="inline-flex min-w-0 items-center gap-1.5">
-                                    <Folder
-                                      aria-hidden="true"
-                                      className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
-                                      strokeWidth={TONE_ICON_STROKE}
-                                      absoluteStrokeWidth
-                                    />
-                                    <span className="truncate">{formatDesktopPathTail(root)}</span>
-                                  </span>
-                                  {selectedWorkDir === root && (
-                                    <Check
-                                      aria-hidden="true"
-                                      className="h-3 w-3 shrink-0 text-[var(--tone-accent)]"
-                                      strokeWidth={TONE_ICON_STROKE}
-                                      absoluteStrokeWidth
-                                    />
-                                  )}
-                                </ToneButton>
-                              ))}
-                            </ToneScrollArea>
-                          </div>
-                        )}
-                      </div>
-                    </TonePopover>
-                  )}
-                </div>
-
-                <div className="flex items-center gap-2">
-                  {isMultiAiRoomMode && (
-                    <span className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                      {t("hub.room.modelDrivenHint")}
-                    </span>
-                  )}
-                  {uploadingAttachment && (
-                    <span className="inline-flex items-center gap-1 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                      <ToneSpinner size="xs" role="presentation" aria-hidden="true" />
-                      <span>{t("hub.uploadingAttachment")}</span>
-                    </span>
-                  )}
-                  {(isMultiAiRoomTurn || isRunning) && (
-                    <span className="hidden text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)] xl:inline">
-                      {isMultiAiRoomTurn ? t("hub.room.sendTurn") : t("hub.steer")}
-                    </span>
-                  )}
-                </div>
-              </div>
-
+              {/* Integrated TonePromptComposer (unified single-card AI composer) */}
               <div ref={composerWrapperRef} className="relative z-30 min-w-0 max-w-full">
                 <TonePromptComposer
                   value={prompt}
@@ -5477,6 +5102,502 @@ export function HubView({
                   }
                   modelParams={isMultiAiRoomMode ? undefined : modelParams}
                   onModelParamsChange={isMultiAiRoomMode ? undefined : setModelParams}
+                  toolbarLeading={
+                    <TonePopover
+                      open={contextPickerOpen}
+                      onOpenChange={handleContextPickerOpenChange}
+                      side="top"
+                      align="start"
+                      showClose
+                      title={t("hub.contextPickerTitle", {
+                        space: selectedSpace?.name ?? selectedSpaceSlug,
+                      })}
+                      locale={toneLocale}
+                      className="w-80 max-w-[calc(100vw-2rem)] p-3"
+                      trigger={
+                        <ToneButton
+                          variant={contextPickerOpen ? "secondary" : "ghost"}
+                          size="icon-sm"
+                          className="tone-touch-target shrink-0"
+                          aria-label={t("hub.insertContext")}
+                          title={t("hub.insertContext")}
+                        >
+                          <AtSign
+                            aria-hidden="true"
+                            size={14}
+                            strokeWidth={TONE_ICON_STROKE}
+                            absoluteStrokeWidth
+                          />
+                        </ToneButton>
+                      }
+                    >
+                      <div className="space-y-2">
+                        <ToneInput
+                          size="sm"
+                          clearable
+                          value={contextSearch}
+                          onChange={(e) => setContextSearch(e.target.value)}
+                          onClear={() => setContextSearch("")}
+                          placeholder={t("hub.contextPickerSearch")}
+                          aria-label={t("hub.contextPickerSearch")}
+                          leadingIcon={
+                            <Search
+                              aria-hidden="true"
+                              className="h-3.5 w-3.5"
+                              strokeWidth={TONE_ICON_STROKE}
+                              absoluteStrokeWidth
+                            />
+                          }
+                        />
+                        <ToneScrollArea maxHeight="13rem">
+                          {loadingFiles || searchingContext ? (
+                            <div className="space-y-2 py-1">
+                              <ToneSkeleton className="h-7 w-full" />
+                              <ToneSkeleton className="h-7 w-full" />
+                              <ToneSkeleton className="h-7 w-4/5" />
+                            </div>
+                          ) : contextSearch.trim() ? (
+                            (() => {
+                              const qLower = contextSearch.trim().toLowerCase();
+                              const localMatches = spaceFiles
+                                .filter((f) => f.rel_path.toLowerCase().includes(qLower))
+                                .map((f) => ({
+                                  uri: buildFdbUri({
+                                    spaceSlug: selectedSpaceSlug,
+                                    kind: "file",
+                                    target: f.rel_path,
+                                  }),
+                                  label: f.rel_path,
+                                  kind: "file",
+                                }));
+                              const merged = [...localMatches];
+                              const seenUris = new Set(localMatches.map((m) => m.uri));
+                              for (const hit of contextSearchHits) {
+                                if (!seenUris.has(hit.uri)) {
+                                  seenUris.add(hit.uri);
+                                  merged.push(hit);
+                                }
+                              }
+                              if (merged.length === 0) {
+                                return (
+                                  <div className="py-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                                    {t("hub.contextPickerEmpty")}
+                                  </div>
+                                );
+                              }
+                              return (
+                                <div className="space-y-0.5">
+                                  {merged.slice(0, 25).map((item) => (
+                                    <ToneButton
+                                      key={item.uri}
+                                      variant="ghost"
+                                      size="sm"
+                                      onClick={() => insertResourceMention(item.uri, item.label)}
+                                      className="w-full justify-start gap-2 px-2 text-left font-mono text-[length:var(--tone-text-xs)] font-normal"
+                                    >
+                                      <FileText
+                                        aria-hidden="true"
+                                        className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
+                                        strokeWidth={TONE_ICON_STROKE}
+                                        absoluteStrokeWidth
+                                      />
+                                      <span className="truncate">{item.label}</span>
+                                    </ToneButton>
+                                  ))}
+                                </div>
+                              );
+                            })()
+                          ) : spaceFiles.length === 0 ? (
+                            <div className="py-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                              {t("hub.contextPickerEmpty")}
+                            </div>
+                          ) : (
+                            <div className="space-y-0.5">
+                              {spaceFiles.slice(0, 25).map((f) => (
+                                <ToneButton
+                                  key={f.rel_path}
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() => insertFileReferenceByPath(f.rel_path)}
+                                  className="w-full justify-start gap-2 px-2 text-left font-mono text-[length:var(--tone-text-xs)] font-normal"
+                                >
+                                  <FileText
+                                    aria-hidden="true"
+                                    className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
+                                    strokeWidth={TONE_ICON_STROKE}
+                                    absoluteStrokeWidth
+                                  />
+                                  <span className="truncate">{f.rel_path}</span>
+                                </ToneButton>
+                              ))}
+                            </div>
+                          )}
+                        </ToneScrollArea>
+                      </div>
+                    </TonePopover>
+                  }
+                  toolbarTrailing={
+                    <>
+                      <span
+                        aria-hidden="true"
+                        className="mx-0.5 hidden h-3.5 w-px bg-[var(--tone-border)] sm:inline-block"
+                      />
+
+                      <ToneDropdownMenu
+                        side="top"
+                        align="start"
+                        mobileSheet
+                        mobileTitle={t("hub.modeAria")}
+                        locale={toneLocale}
+                        items={[
+                          {
+                            type: "radio-group",
+                            id: "hub-task-mode",
+                            label: t("hub.modeAria"),
+                            value: taskMode,
+                            onValueChange: (val) => setTaskMode(val as TaskMode),
+                            options: modeOptions.map((opt) => ({
+                              value: opt.value,
+                              label: opt.label,
+                            })),
+                          },
+                        ]}
+                        trigger={
+                          <ToneButton
+                            variant="ghost"
+                            size="sm"
+                            aria-label={t("hub.modeAria")}
+                            className="tone-touch-target gap-1 px-2 text-[var(--tone-ink-secondary)] hover:text-[var(--tone-ink)]"
+                          >
+                            <span>{activeTaskModeLabel}</span>
+                            <ChevronDown
+                              aria-hidden="true"
+                              size={12}
+                              strokeWidth={TONE_ICON_STROKE}
+                              absoluteStrokeWidth
+                              className="text-[var(--tone-ink-faint)]"
+                            />
+                          </ToneButton>
+                        }
+                      />
+
+                      {!isMultiAiRoomMode && (
+                        <ToneDropdownMenu
+                          side="top"
+                          align="start"
+                          mobileSheet
+                          mobileTitle={t("hub.policy.aria")}
+                          locale={toneLocale}
+                          items={[
+                            {
+                              type: "radio-group",
+                              id: "hub-approval-mode",
+                              label: t("hub.policy.aria"),
+                              value: approvalMode,
+                              onValueChange: (val) =>
+                                handleApprovalModeChange(val as AgentApprovalMode),
+                              options: approvalModeOptions.map((opt) => ({
+                                value: opt.value,
+                                label: opt.label,
+                              })),
+                            },
+                          ]}
+                          trigger={
+                            <ToneButton
+                              variant="ghost"
+                              size="sm"
+                              aria-label={t("hub.policy.aria")}
+                              className="tone-touch-target gap-1 px-2 text-[var(--tone-ink-secondary)] hover:text-[var(--tone-ink)]"
+                            >
+                              <ShieldCheck
+                                aria-hidden="true"
+                                size={13}
+                                strokeWidth={TONE_ICON_STROKE}
+                                absoluteStrokeWidth
+                                className="text-[var(--tone-ink-muted)]"
+                              />
+                              <span className="truncate">{activeApprovalModeLabel}</span>
+                              <ChevronDown
+                                aria-hidden="true"
+                                size={12}
+                                strokeWidth={TONE_ICON_STROKE}
+                                absoluteStrokeWidth
+                                className="text-[var(--tone-ink-faint)]"
+                              />
+                            </ToneButton>
+                          }
+                        />
+                      )}
+
+                      {!isMultiAiRoomMode && agentProfiles.length > 0 && (
+                        <ToneDropdownMenu
+                          side="top"
+                          align="start"
+                          mobileSheet
+                          mobileTitle={t("hub.employee.selectAria")}
+                          locale={toneLocale}
+                          items={[
+                            {
+                              type: "radio-group",
+                              id: "hub-employee-profile",
+                              label: t("hub.employee.selectAria"),
+                              value: selectedAgentProfileId || "__default__",
+                              onValueChange: handleEmployeeChange,
+                              options: employeeOptions.map((opt) => ({
+                                value: opt.value,
+                                label: opt.label,
+                              })),
+                            },
+                          ]}
+                          trigger={
+                            <ToneButton
+                              variant="ghost"
+                              size="sm"
+                              aria-label={t("hub.employee.selectAria")}
+                              className="tone-touch-target max-w-[160px] gap-1 px-2 text-[var(--tone-ink-secondary)] hover:text-[var(--tone-ink)]"
+                            >
+                              <Bot
+                                aria-hidden="true"
+                                size={13}
+                                strokeWidth={TONE_ICON_STROKE}
+                                absoluteStrokeWidth
+                                className="shrink-0 text-[var(--tone-ink-muted)]"
+                              />
+                              <span className="truncate">{activeEmployeeLabel}</span>
+                              <ChevronDown
+                                aria-hidden="true"
+                                size={12}
+                                strokeWidth={TONE_ICON_STROKE}
+                                absoluteStrokeWidth
+                                className="shrink-0 text-[var(--tone-ink-faint)]"
+                              />
+                            </ToneButton>
+                          }
+                        />
+                      )}
+
+                      {inDesktop && desktopHarnesses.length > 0 && !isMultiAiRoomMode && (
+                        <TonePopover
+                          open={execPickerOpen}
+                          onOpenChange={setExecPickerOpen}
+                          side="top"
+                          align="start"
+                          showClose
+                          title={t("hub.exec.targetAria")}
+                          locale={toneLocale}
+                          className="w-72 max-w-[calc(100vw-2rem)] p-2.5"
+                          trigger={
+                            <ToneButton
+                              variant="ghost"
+                              size="sm"
+                              className="tone-touch-target max-w-[200px] shrink-0 gap-1 px-2 whitespace-nowrap text-[var(--tone-ink-secondary)] hover:text-[var(--tone-ink)]"
+                              aria-label={t("hub.exec.targetAria")}
+                            >
+                              {execTarget === "cloud" ? (
+                                <>
+                                  <Cloud
+                                    aria-hidden="true"
+                                    size={13}
+                                    strokeWidth={TONE_ICON_STROKE}
+                                    absoluteStrokeWidth
+                                    className="shrink-0 text-[var(--tone-ink-muted)]"
+                                  />
+                                  <span>{t("hub.exec.cloud")}</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Laptop
+                                    aria-hidden="true"
+                                    size={13}
+                                    strokeWidth={TONE_ICON_STROKE}
+                                    absoluteStrokeWidth
+                                    className="shrink-0 text-[var(--tone-ink-muted)]"
+                                  />
+                                  <span className="truncate">
+                                    {t("hub.exec.localPrefix")} ·{" "}
+                                    {execTarget.slice("local:".length)}
+                                    {selectedWorkDir
+                                      ? ` · ${formatDesktopPathTail(selectedWorkDir)}`
+                                      : ""}
+                                  </span>
+                                </>
+                              )}
+                              <ChevronDown
+                                aria-hidden="true"
+                                size={12}
+                                strokeWidth={TONE_ICON_STROKE}
+                                absoluteStrokeWidth
+                                className="shrink-0 text-[var(--tone-ink-faint)]"
+                              />
+                            </ToneButton>
+                          }
+                        >
+                          <div className="space-y-2">
+                            <div className="space-y-0.5">
+                              <ToneButton
+                                variant={execTarget === "cloud" ? "secondary" : "ghost"}
+                                size="sm"
+                                onClick={() => {
+                                  setExecTarget("cloud");
+                                  setExecPickerOpen(false);
+                                }}
+                                className="w-full justify-between px-2 font-normal"
+                              >
+                                <span className="inline-flex items-center gap-2">
+                                  <Cloud
+                                    aria-hidden="true"
+                                    className="h-3.5 w-3.5 text-[var(--tone-ink-muted)]"
+                                    strokeWidth={TONE_ICON_STROKE}
+                                    absoluteStrokeWidth
+                                  />
+                                  <span>{t("hub.exec.cloud")}</span>
+                                </span>
+                                {execTarget === "cloud" && (
+                                  <Check
+                                    aria-hidden="true"
+                                    className="h-3.5 w-3.5 text-[var(--tone-accent)]"
+                                    strokeWidth={TONE_ICON_STROKE}
+                                    absoluteStrokeWidth
+                                  />
+                                )}
+                              </ToneButton>
+                              {desktopHarnesses.map((agent) => {
+                                const val = `local:${agent.id}`;
+                                const active = execTarget === val;
+                                return (
+                                  <ToneButton
+                                    key={agent.id}
+                                    variant={active ? "secondary" : "ghost"}
+                                    size="sm"
+                                    onClick={() => setExecTarget(val)}
+                                    className="w-full justify-between px-2 font-normal"
+                                  >
+                                    <span className="inline-flex min-w-0 items-center gap-2">
+                                      <Laptop
+                                        aria-hidden="true"
+                                        className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
+                                        strokeWidth={TONE_ICON_STROKE}
+                                        absoluteStrokeWidth
+                                      />
+                                      <span className="truncate">
+                                        {t("hub.exec.localPrefix")} · {agent.id}
+                                      </span>
+                                    </span>
+                                    {active && (
+                                      <Check
+                                        aria-hidden="true"
+                                        className="h-3.5 w-3.5 shrink-0 text-[var(--tone-accent)]"
+                                        strokeWidth={TONE_ICON_STROKE}
+                                        absoluteStrokeWidth
+                                      />
+                                    )}
+                                  </ToneButton>
+                                );
+                              })}
+                            </div>
+
+                            {execTarget.startsWith("local:") && (
+                              <div className="space-y-1 border-t border-[var(--tone-border-subtle)] pt-2">
+                                <div className="flex items-center justify-between px-1">
+                                  <span className="text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-muted)]">
+                                    {t("hub.exec.workDir")}
+                                  </span>
+                                  <ToneButton
+                                    variant="ghost"
+                                    size="xs"
+                                    onClick={() => void handleAddDesktopWorkDir()}
+                                  >
+                                    <FolderPlus
+                                      aria-hidden="true"
+                                      className="h-3.5 w-3.5"
+                                      strokeWidth={TONE_ICON_STROKE}
+                                      absoluteStrokeWidth
+                                    />
+                                    {t("hub.exec.pickFolder")}
+                                  </ToneButton>
+                                </div>
+                                <ToneScrollArea maxHeight="8rem" viewportClassName="space-y-0.5">
+                                  {desktopAllowedRoots.map((root) => (
+                                    <ToneButton
+                                      key={root}
+                                      variant={selectedWorkDir === root ? "secondary" : "ghost"}
+                                      size="xs"
+                                      onClick={() => {
+                                        setSelectedWorkDir(root);
+                                        setExecPickerOpen(false);
+                                      }}
+                                      title={root}
+                                      className="w-full justify-between gap-2 px-2 font-mono font-normal"
+                                    >
+                                      <span className="inline-flex min-w-0 items-center gap-1.5">
+                                        <Folder
+                                          aria-hidden="true"
+                                          className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
+                                          strokeWidth={TONE_ICON_STROKE}
+                                          absoluteStrokeWidth
+                                        />
+                                        <span className="truncate">
+                                          {formatDesktopPathTail(root)}
+                                        </span>
+                                      </span>
+                                      {selectedWorkDir === root && (
+                                        <Check
+                                          aria-hidden="true"
+                                          className="h-3 w-3 shrink-0 text-[var(--tone-accent)]"
+                                          strokeWidth={TONE_ICON_STROKE}
+                                          absoluteStrokeWidth
+                                        />
+                                      )}
+                                    </ToneButton>
+                                  ))}
+                                </ToneScrollArea>
+                              </div>
+                            )}
+                          </div>
+                        </TonePopover>
+                      )}
+                    </>
+                  }
+                  statusSlot={
+                    <>
+                      {inDesktop &&
+                        localSyncStatus &&
+                        (!localSyncStatus.conversationId ||
+                          localSyncStatus.conversationId === activeChat?.id) && (
+                          <ToneBadge
+                            tone={
+                              localSyncStatus.status === "failed"
+                                ? "destructive"
+                                : localSyncStatus.status === "pending_retry"
+                                  ? "warning"
+                                  : "neutral"
+                            }
+                          >
+                            {localSyncStatus.status === "pending_retry"
+                              ? t("hub.sync.pendingRetry")
+                              : localSyncStatus.status === "failed"
+                                ? t("hub.sync.failed")
+                                : t("hub.sync.syncing")}
+                          </ToneBadge>
+                        )}
+                      {isMultiAiRoomMode && (
+                        <span className="hidden text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)] sm:inline">
+                          {t("hub.room.modelDrivenHint")}
+                        </span>
+                      )}
+                      {uploadingAttachment && (
+                        <span className="inline-flex items-center gap-1 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                          <ToneSpinner size="xs" role="presentation" aria-hidden="true" />
+                          <span>{t("hub.uploadingAttachment")}</span>
+                        </span>
+                      )}
+                      {(isMultiAiRoomTurn || isRunning) && (
+                        <span className="hidden text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)] xl:inline">
+                          {isMultiAiRoomTurn ? t("hub.room.sendTurn") : t("hub.steer")}
+                        </span>
+                      )}
+                    </>
+                  }
                   contextPercent={contextPercent}
                   contextLabel={t("hub.contextPrefix")}
                   showContext={Boolean(activeChat && activeChat.messages.length > 0)}
