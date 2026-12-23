@@ -331,9 +331,11 @@ func TestP1_ExternalDoclingRefinery_BBoxPersistAndSearch_PG17(t *testing.T) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		if _, _, err := r.FormFile("file"); err != nil {
-			http.Error(w, "missing file", http.StatusBadRequest)
-			return
+		if _, _, err := r.FormFile("files"); err != nil {
+			if _, _, errLegacy := r.FormFile("file"); errLegacy != nil {
+				http.Error(w, "missing file", http.StatusBadRequest)
+				return
+			}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{

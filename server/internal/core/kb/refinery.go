@@ -1054,6 +1054,7 @@ func (r *RefineryService) extractDocumentIR(ctx context.Context, req ParseReques
 
 	r.mu.RLock()
 	extClient := r.externalClient
+	parsers := append([]ExternalParser(nil), r.parsers...)
 	r.mu.RUnlock()
 
 	// 1. Tier 1 sidecar (Docling / MarkItDown) when configured & requested tier is not explicitly tier0_builtin.
@@ -1086,6 +1087,36 @@ func (r *RefineryService) extractDocumentIR(ctx context.Context, req ParseReques
 				"rel_path", req.RelPath,
 				"error", extErr,
 			)
+		}
+	}
+
+	// 1b. Registered pluggable ExternalParsers (e.g., custom VLM/PDF/OCR parsers).
+	if reqTier != RefineryTier0Builtin && len(parsers) > 0 {
+		for _, p := range parsers {
+			if p == nil || !p.Supports(ext, mimeBase) {
+				continue
+			}
+			res, pErr := p.Parse(ctx, req)
+			if pErr == nil && strings.TrimSpace(res.Markdown) != "" {
+				eng := strings.TrimSpace(p.Name())
+				if eng == "" {
+					eng = "custom"
+				}
+				md := strings.TrimSpace(res.Markdown)
+				outIR := BuildCanonicalIRFromMarkdown(md, IRDocMeta{
+					RelPath:     req.RelPath,
+					MimeType:    req.MimeType,
+					SHA256:      req.SHA256,
+					Tier:        RefineryTier1Sidecar,
+					Engine:      eng,
+					ProfileHash: profileHash,
+				})
+				return outIR, md, "external:" + eng, RefineryTier1Sidecar, eng, nil, false, "", nil
+			}
+			if pErr != nil {
+				fallback = true
+				fallbackReason = pErr.Error()
+			}
 		}
 	}
 

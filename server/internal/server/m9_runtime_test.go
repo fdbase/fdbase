@@ -522,19 +522,29 @@ func TestM9_OpsJobsAndHITLResume_PG17(t *testing.T) {
 		t.Fatalf("expected 1 approval.hitl_resumed audit row, got count=%d err=%v", auditCount, err)
 	}
 
-	hitlResp, hitlRaw := doJSONRequest(t, http.MethodGet, env.srv.URL+"/api/v1/ops/jobs?queue=hitl_resume", env.ownerCookie, nil)
-	if hitlResp.StatusCode != http.StatusOK {
-		t.Fatalf("GET /api/v1/ops/jobs?queue=hitl_resume expected 200, got %d: %s", hitlResp.StatusCode, string(hitlRaw))
-	}
+	// Wait briefly for the worker to commit the post-handler state transition to completed.
 	var hitlSnap struct {
 		Queues map[string]platformjobs.QueueStats `json:"queues"`
 		Jobs   []platformjobs.Job                 `json:"jobs"`
 	}
-	if err := json.Unmarshal(hitlRaw, &hitlSnap); err != nil {
-		t.Fatalf("decode hitl jobs: %v", err)
-	}
-	if hitlSnap.Queues[platformjobs.QueueHITLResume].Completed < 1 || len(hitlSnap.Jobs) == 0 {
-		t.Fatalf("expected completed hitl_resume job, got %+v", hitlSnap)
+	hitlDeadline := time.Now().Add(3 * time.Second)
+	for {
+		hitlResp, hitlRaw := doJSONRequest(t, http.MethodGet, env.srv.URL+"/api/v1/ops/jobs?queue=hitl_resume", env.ownerCookie, nil)
+		if hitlResp.StatusCode != http.StatusOK {
+			t.Fatalf("GET /api/v1/ops/jobs?queue=hitl_resume expected 200, got %d: %s", hitlResp.StatusCode, string(hitlRaw))
+		}
+		hitlSnap.Queues = nil
+		hitlSnap.Jobs = nil
+		if err := json.Unmarshal(hitlRaw, &hitlSnap); err != nil {
+			t.Fatalf("decode hitl jobs: %v", err)
+		}
+		if hitlSnap.Queues[platformjobs.QueueHITLResume].Completed >= 1 && len(hitlSnap.Jobs) > 0 {
+			break
+		}
+		if time.Now().After(hitlDeadline) {
+			t.Fatalf("expected completed hitl_resume job, got %+v", hitlSnap)
+		}
+		time.Sleep(25 * time.Millisecond)
 	}
 
 	// 3. Dead-letter discarded job -> POST /api/v1/ops/jobs/{id}/retry recovery.

@@ -375,6 +375,16 @@ func ChunkCanonicalIR(ir *CanonicalIR, fileID, relPath string, maxRunes int) []D
 			continue
 		}
 
+		// When a heading is immediately followed by an anchor comment (e.g. `<!-- anchor: page=2 ... -->`)
+		// before its first body block under the same heading path, adopt the body block's anchor instead
+		// of flushing an orphan heading-only chunk with a stale or empty anchor.
+		if buf.Len() > 0 && bufBlockType == BlockTypeHeading && blk.HeadingPath == bufHeading && !anchorsEqual(blkAnchor, bufAnchor) {
+			bufAnchor = blkAnchor
+			if len(blk.Extra) > 0 {
+				bufExtra = cloneExtraMeta(blk.Extra)
+			}
+		}
+
 		// Flush if heading or anchor changed.
 		if buf.Len() > 0 && (blk.HeadingPath != bufHeading || !anchorsEqual(blkAnchor, bufAnchor)) {
 			flushBuf()

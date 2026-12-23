@@ -180,8 +180,8 @@ func TestMigrateIdempotentAndFiveTables(t *testing.T) {
 	`).Scan(&migCount); err != nil {
 		t.Fatalf("query module_schema_migrations: %v", err)
 	}
-	if migCount != 1 {
-		t.Fatalf("expected 1 recorded migration for module_slug=workflows, got %d", migCount)
+	if migCount != 2 {
+		t.Fatalf("expected 2 recorded migrations for module_slug=workflows, got %d", migCount)
 	}
 
 	expectedTables := []string{
