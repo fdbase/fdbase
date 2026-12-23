@@ -16,12 +16,19 @@ var (
 	// Strict whitelist for CSS colors to eliminate any CSS-injection vector via brand.json palette fields.
 	safeHexColorRe = regexp.MustCompile(`^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$`)
 	safeFnColorRe  = regexp.MustCompile(`^(?:oklch|rgb|rgba|hsl|hsla)\([0-9a-zA-Z.,%\s/+-]{1,64}\)$`)
+	safeNonceRe    = regexp.MustCompile(`^[A-Za-z0-9+/=_-]{8,128}$`)
 )
 
 // InjectHTML replaces <!--FDBASE_BRAND--> in indexHTML with dynamic <title>, brand palette CSS
 // variables, and an XSS-safe <script>window.__FDBASE_BRAND__=...</script> payload.
 // If <!--FDBASE_BRAND--> is not present, it falls back to injecting immediately before </head>.
 func InjectHTML(cfg Config, indexHTML []byte, locale string) []byte {
+	return InjectHTMLWithNonce(cfg, indexHTML, locale, "")
+}
+
+// InjectHTMLWithNonce behaves like InjectHTML and attaches a strict CSP nonce attribute to the
+// injected inline <style> and <script> tags when cspNonce is non-empty and valid.
+func InjectHTMLWithNonce(cfg Config, indexHTML []byte, locale string, cspNonce string) []byte {
 	if len(indexHTML) == 0 {
 		return indexHTML
 	}
@@ -37,7 +44,7 @@ func InjectHTML(cfg Config, indexHTML []byte, locale string) []byte {
 		ActiveTagline:   activeTagline,
 	}
 
-	snippet := buildInjectionSnippet(injected)
+	snippet := buildInjectionSnippet(injected, sanitizeCSPNonce(cspNonce))
 
 	marker := []byte(BrandPlaceholder)
 	if bytes.Contains(indexHTML, marker) {
@@ -63,7 +70,15 @@ func InjectHTML(cfg Config, indexHTML []byte, locale string) []byte {
 	return indexHTML
 }
 
-func buildInjectionSnippet(b InjectedBrand) []byte {
+func sanitizeCSPNonce(raw string) string {
+	n := strings.TrimSpace(raw)
+	if safeNonceRe.MatchString(n) {
+		return n
+	}
+	return ""
+}
+
+func buildInjectionSnippet(b InjectedBrand, cspNonce string) []byte {
 	def := DefaultConfig().Palette
 
 	canvasLight := sanitizeCSSColor(b.Palette.CanvasLight, def.CanvasLight)
@@ -79,13 +94,19 @@ func buildInjectionSnippet(b InjectedBrand) []byte {
 
 	safeJSON := marshalScriptSafeJSON(b)
 	escapedTitle := html.EscapeString(b.ActiveBrandName)
+	nonceAttr := ""
+	if cspNonce != "" {
+		nonceAttr = ` nonce="` + cspNonce + `"`
+	}
 
 	var sb strings.Builder
 	sb.Grow(len(safeJSON) + 512)
 	sb.WriteString("<title>")
 	sb.WriteString(escapedTitle)
 	sb.WriteString("</title>\n")
-	sb.WriteString(`<style id="fdbase-brand-vars">`)
+	sb.WriteString(`<style id="fdbase-brand-vars"`)
+	sb.WriteString(nonceAttr)
+	sb.WriteString(`>`)
 	fmt.Fprintf(&sb,
 		`:root{--fdbase-canvas:%s;--fdbase-surface:%s;--fdbase-border:%s;--fdbase-accent:%s;--fdbase-accent-soft:color-mix(in oklch,%s 12%%,transparent);--fdbase-ink-muted:%s;}`+
 			`.dark,[data-theme="dark"]{--fdbase-canvas:%s;--fdbase-surface:%s;--fdbase-border:%s;--fdbase-accent:%s;--fdbase-accent-soft:color-mix(in oklch,%s 16%%,transparent);--fdbase-ink-muted:%s;}`,
@@ -93,7 +114,9 @@ func buildInjectionSnippet(b InjectedBrand) []byte {
 		canvasDark, surfaceDark, borderDark, accentDark, accentDark, inkMutedDark,
 	)
 	sb.WriteString("</style>\n")
-	sb.WriteString("<script>window.__FDBASE_BRAND__=")
+	sb.WriteString("<script")
+	sb.WriteString(nonceAttr)
+	sb.WriteString(">window.__FDBASE_BRAND__=")
 	sb.WriteString(safeJSON)
 	sb.WriteString(";</script>")
 

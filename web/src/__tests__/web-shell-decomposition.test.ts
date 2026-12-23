@@ -81,7 +81,7 @@ describe("ui-manifest-driven ShellPluginRegistry & dynamic navigation", () => {
             uriProviders: ["ext:crm"],
             extensionSlug: "ext-crm",
             renderTier: "l2_iframe",
-            entryUrl: "/ext/crm/index.html",
+            entryUrl: "/apps/crm/index.html",
           });
         },
       });
@@ -133,18 +133,22 @@ describe("ui-manifest-driven ShellPluginRegistry & dynamic navigation", () => {
       const minOpsNavs = registry.getVisibleSlots("nav.operations").map((s) => s.navKey);
       const minCaps = registry.getCapabilitiesSnapshot();
 
-      assert.deepEqual(minWorkspaceNavs, ["hub", "spaces"]);
-      assert.deepEqual(minOpsNavs, ["settings"]);
-      assert.equal(minCaps.isNavEnabled("hub"), true);
+      assert.deepEqual(minWorkspaceNavs, ["spaces"]);
+      assert.deepEqual(minOpsNavs, ["approvals", "dashboard", "settings"]);
+      assert.equal(minCaps.isNavEnabled("hub"), false);
       assert.equal(minCaps.isNavEnabled("spaces"), true);
+      assert.equal(minCaps.isNavEnabled("approvals"), true);
+      assert.equal(minCaps.isNavEnabled("dashboard"), true);
       assert.equal(minCaps.isNavEnabled("settings"), true);
       assert.equal(minCaps.isNavEnabled("meetings"), false);
       assert.equal(minCaps.isNavEnabled("projects"), false);
       assert.equal(minCaps.isNavEnabled("workflows"), false);
+      assert.equal(registry.getRouteEntry("hub"), undefined);
       assert.equal(registry.getRouteEntry("meetings"), undefined);
       assert.equal(registry.getRouteEntry("dev_studio"), undefined);
-      assert.ok(registry.getRouteEntry("hub"));
       assert.ok(registry.getRouteEntry("spaces"));
+      assert.ok(registry.getRouteEntry("approvals"));
+      assert.ok(registry.getRouteEntry("dashboard"));
       assert.ok(registry.getRouteEntry("settings"));
 
       // Case 2: enterprise profile with mod-meetings explicitly disabled

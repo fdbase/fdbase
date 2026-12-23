@@ -180,6 +180,8 @@ export interface ShellCapabilitiesSnapshot {
   refineryEnabled: boolean;
   /** Whether vector chunks RAG (chunks preview tab / semantic chunks) is active. */
   ragChunksEnabled: boolean;
+  /** Default/fallback navigation key resolved dynamically from active L1/L3 capabilities. */
+  defaultNav: NavKey;
   /** Whether a given nav key is enabled (all built-ins enabled unless manifest explicitly narrows). */
   isNavEnabled: (navKey: string) => boolean;
   /** Whether a given extension slug is active under the current manifest. */
@@ -440,7 +442,7 @@ export class ShellPluginRegistry {
   isEntryEnabled(entry: ShellSlotEntry): boolean {
     if (entry.alwaysEnabled) return true;
     const navKey = entry.navKey?.trim();
-    if (navKey === "hub" || navKey === "settings") return true;
+    if (navKey === "approvals" || navKey === "dashboard" || navKey === "settings") return true;
 
     const cap = entry.requiredCapability ?? entry.capability;
     if (cap) {
@@ -843,7 +845,7 @@ export class ShellPluginRegistry {
     };
 
     const isNavEnabled = (navKey: string): boolean => {
-      if (navKey === "hub" || navKey === "settings") return true;
+      if (navKey === "approvals" || navKey === "dashboard" || navKey === "settings") return true;
       // Check registered view.route or nav.* slots if present
       const routeSlot = (this.slots.get("view.route") ?? []).find((e) => e.navKey === navKey);
       if (routeSlot) {
@@ -865,6 +867,14 @@ export class ShellPluginRegistry {
       return true;
     };
 
+    const defaultNav: NavKey = isNavEnabled("hub")
+      ? "hub"
+      : isNavEnabled("approvals")
+        ? "approvals"
+        : isNavEnabled("dashboard")
+          ? "dashboard"
+          : "settings";
+
     return Object.freeze({
       manifestLoaded: this.manifestLoaded,
       profile: this.profile,
@@ -873,6 +883,7 @@ export class ShellPluginRegistry {
       disabledExtensions: disabledExts,
       refineryEnabled,
       ragChunksEnabled,
+      defaultNav,
       isNavEnabled,
       isExtensionEnabled,
     });

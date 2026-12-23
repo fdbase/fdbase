@@ -179,6 +179,32 @@
     ) {
       --tone-glass-bar-bg: rgba(10, 10, 11, 0.82);
     }
+
+    /* Brand palette runtime overrides injected by server/internal/core/brand/inject.go */
+    :root {
+      --tone-bg: var(--fdbase-canvas, #ffffff);
+      --tone-canvas-base: var(--fdbase-canvas, #ffffff);
+      --tone-bg-surface: var(--fdbase-surface, #ffffff);
+      --tone-bg-card: var(--fdbase-surface, #ffffff);
+      --tone-accent: var(--fdbase-accent, #006fca);
+      --tone-accent-solid: var(--fdbase-accent, #006fca);
+      --tone-control-accent: var(--fdbase-accent, #006fca);
+      --tone-accent-soft: var(--fdbase-accent-soft, #f2f6fb);
+    }
+
+    .dark,
+    [data-theme="dark"],
+    [data-tn-mode="dark"],
+    [data-tone-mode="dark"] {
+      --tone-bg: var(--fdbase-canvas, #0a0a0b);
+      --tone-canvas-base: var(--fdbase-canvas, #0a0a0b);
+      --tone-bg-surface: var(--fdbase-surface, #171719);
+      --tone-bg-card: var(--fdbase-surface, #171719);
+      --tone-accent: var(--fdbase-accent, #0068c0);
+      --tone-accent-solid: var(--fdbase-accent, #0068c0);
+      --tone-control-accent: var(--fdbase-accent, #0068c0);
+      --tone-accent-soft: var(--fdbase-accent-soft, rgba(0, 112, 204, 0.16));
+    }
   }
 
   @media screen and (prefers-contrast: no-preference), screen and (prefers-contrast: less) {
@@ -219,6 +245,19 @@
       --tone-danger-ink: #fe8b83;
       --tone-info-ink: #75b5ff;
       --tone-ai-ink: #9fa9ff;
+    }
+
+    :root {
+      --tone-border: var(--fdbase-border, #e8e8eb);
+      --tone-ink-muted: var(--fdbase-ink-muted, #505056);
+    }
+
+    .dark,
+    [data-theme="dark"],
+    [data-tn-mode="dark"],
+    [data-tone-mode="dark"] {
+      --tone-border: var(--fdbase-border, #262629);
+      --tone-ink-muted: var(--fdbase-ink-muted, #b4b4ba);
     }
   }
 }

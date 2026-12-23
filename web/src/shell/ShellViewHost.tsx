@@ -1,12 +1,19 @@
 import { Plus, RefreshCw } from "lucide-react";
-import { Suspense, lazy } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef } from "react";
 
 import { TONE_ICON_STROKE } from "@/components/ui/icon-constants";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { useI18n } from "@/lib/i18n";
 import {
+  IFRAME_SANDBOX_ATTR,
+  dispatchIframeRpcMessage,
+  resolveIframeExpectedOrigin,
+  validateIframeEntryUrl,
+} from "@/shell/iframe-security";
+import {
   type ShellSlotEntry,
   type ShellViewRenderContext,
+  useShellCapabilities,
   useVisibleShellSlots,
 } from "@/shell/plugin-registry";
 
@@ -38,26 +45,80 @@ export interface ShellViewHostProps {
  */
 export function ShellViewHost({ context }: ShellViewHostProps) {
   const { locale, toneLocale, t } = useI18n();
+  const shellCapabilities = useShellCapabilities();
   const visibleRoutes = useVisibleShellSlots("view.route");
   const visibleNavSlots = [
     ...useVisibleShellSlots("nav.workspace"),
     ...useVisibleShellSlots("nav.operations"),
   ];
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
 
   const activeRoute: ShellSlotEntry | undefined =
     visibleRoutes.find((entry) => entry.navKey === context.activeNav) ??
-    visibleRoutes.find((entry) => entry.navKey === "hub");
+    visibleRoutes.find((entry) => entry.navKey === shellCapabilities.defaultNav) ??
+    visibleRoutes[0];
 
   const activeNavEntry = visibleNavSlots.find((entry) => entry.navKey === context.activeNav);
 
   // Remote L2/L3 iframe view contributed by a third-party extension via ui-manifest
   const remoteEntryUrl = activeRoute?.entryUrl ?? activeNavEntry?.entryUrl;
   const remoteTier = activeRoute?.renderTier ?? activeNavEntry?.renderTier;
-  if (
+  const isRemoteIframeView =
     !activeRoute?.renderView &&
-    remoteEntryUrl &&
-    (remoteTier === "l2_iframe" || remoteTier === "l3_iframe")
-  ) {
+    Boolean(remoteEntryUrl) &&
+    (remoteTier === "l2_iframe" || remoteTier === "l3_iframe");
+
+  const safeRemoteEntryUrl = useMemo(
+    () => (isRemoteIframeView ? validateIframeEntryUrl(remoteEntryUrl) : null),
+    [isRemoteIframeView, remoteEntryUrl],
+  );
+  const expectedIframeOrigin = useMemo(
+    () =>
+      safeRemoteEntryUrl
+        ? resolveIframeExpectedOrigin(
+            safeRemoteEntryUrl,
+            typeof window !== "undefined" ? window.location.origin : undefined,
+          )
+        : null,
+    [safeRemoteEntryUrl],
+  );
+
+  useEffect(() => {
+    if (!safeRemoteEntryUrl || typeof window === "undefined") return;
+    const onMessage = (event: MessageEvent) => {
+      dispatchIframeRpcMessage(event, {
+        iframeWindow: iframeRef.current?.contentWindow ?? null,
+        expectedOrigin: expectedIframeOrigin,
+        locale,
+        spaceSlug: context.selectedSpaceSlug,
+        onNavigateUri: context.onNavigateUri,
+      });
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [
+    context.onNavigateUri,
+    context.selectedSpaceSlug,
+    expectedIframeOrigin,
+    locale,
+    safeRemoteEntryUrl,
+  ]);
+
+  if (isRemoteIframeView) {
+    if (!safeRemoteEntryUrl) {
+      return (
+        <div className="mx-auto my-8 max-w-lg">
+          <Suspense fallback={<ShellViewSkeleton />}>
+            <LazyToneStatusView
+              status="403"
+              locale={toneLocale}
+              title={t("errorBoundary.title")}
+              description={t("errorBoundary.desc")}
+            />
+          </Suspense>
+        </div>
+      );
+    }
     const title =
       (locale.toLowerCase().startsWith("zh") ? activeNavEntry?.titleZh : activeNavEntry?.title) ??
       activeNavEntry?.title ??
@@ -65,9 +126,11 @@ export function ShellViewHost({ context }: ShellViewHostProps) {
     return (
       <div className="flex min-h-[640px] flex-1 flex-col overflow-hidden rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)]">
         <iframe
-          src={remoteEntryUrl}
+          ref={iframeRef}
+          src={safeRemoteEntryUrl}
           title={title}
-          sandbox="allow-scripts allow-forms allow-same-origin"
+          sandbox={IFRAME_SANDBOX_ATTR}
+          referrerPolicy="no-referrer"
           className="min-h-[640px] w-full flex-1 border-0"
         />
       </div>
