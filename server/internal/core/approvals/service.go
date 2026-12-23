@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net"
 	"net/netip"
 	"sort"
 	"strings"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
+	platformjobs "github.com/realchendahuang/fdbase/server/internal/platform/jobs"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
 
@@ -298,6 +300,8 @@ func (s *Service) Decide(ctx context.Context, id, actor, decision, note string) 
 		actorType = "user"
 	}
 
+	now := s.now()
+
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return ApprovalRequest{}, fmt.Errorf("approvals: begin decide tx: %w", err)
@@ -310,18 +314,18 @@ func (s *Service) Decide(ctx context.Context, id, actor, decision, note string) 
 		SET status = $2,
 		    decided_by = NULLIF($3, '')::uuid,
 		    decision_note = $4,
-		    decided_at = now(),
-		    updated_at = now()
+		    decided_at = $5,
+		    updated_at = $5
 		WHERE id = $1::uuid
 		  AND status = 'pending'
-		  AND (expires_at IS NULL OR expires_at > now())
+		  AND (expires_at IS NULL OR expires_at > $5)
 		RETURNING
 			id::text, org_id::text, space_id::text,
 			COALESCE(conversation_id::text, ''), COALESCE(run_id::text, ''),
 			kind, status, context_summary, payload, im_message_ref,
 			COALESCE(requested_by::text, ''), COALESCE(decided_by::text, ''),
 			decision_note, decided_at, expires_at, created_at, updated_at
-	`, id, decision, decidedByUUID, note).Scan(
+	`, id, decision, decidedByUUID, note, now).Scan(
 		&req.ID, &req.OrgID, &req.SpaceID,
 		&req.ConversationID, &req.RunID,
 		&req.Kind, &req.Status, &req.ContextSummary, &req.Payload, &req.IMMessageRef,
@@ -330,9 +334,14 @@ func (s *Service) Decide(ctx context.Context, id, actor, decision, note string) 
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return s.classifyDecisionMiss(ctx, tx, id)
+			return s.classifyDecisionMiss(ctx, tx, id, now)
 		}
 		return ApprovalRequest{}, fmt.Errorf("approvals: atomic decide update: %w", err)
+	}
+
+	// Reject self-approval of high/critical-risk requests; rollback keeps the row pending for an independent reviewer.
+	if decision == DecisionApproved && req.RequestedBy != "" && strings.EqualFold(req.RequestedBy, actor) && IsHighRisk(ClassifyRisk(req)) {
+		return ApprovalRequest{}, ErrSelfApprovalForbidden
 	}
 
 	req.SpaceSlug = lookupSpaceSlug(ctx, tx, req.SpaceID)
@@ -360,16 +369,20 @@ func (s *Service) Decide(ctx context.Context, id, actor, decision, note string) 
 	}
 
 	if err := insertAuditLog(ctx, tx, AuditEntry{
-		OrgID:      req.OrgID,
-		SpaceID:    req.SpaceID,
-		ActorType:  actorType,
-		ActorID:    actor,
-		Action:     EventApprovalDecided,
-		TargetType: "approval_request",
-		TargetID:   req.ID,
+		OrgID:         req.OrgID,
+		SpaceID:       req.SpaceID,
+		ActorType:     actorType,
+		ActorID:       actor,
+		Action:        EventApprovalDecided,
+		TargetType:    "approval_request",
+		TargetID:      req.ID,
 		ImpactMetrics: impact,
-		Detail:     detail,
+		Detail:        detail,
 	}); err != nil {
+		return ApprovalRequest{}, err
+	}
+
+	if err := enqueueHITLResumeTx(ctx, tx, req, decision); err != nil {
 		return ApprovalRequest{}, err
 	}
 
@@ -400,6 +413,8 @@ func (s *Service) Cancel(ctx context.Context, id, actor string) (ApprovalRequest
 		actorType = "user"
 	}
 
+	now := s.now()
+
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return ApprovalRequest{}, fmt.Errorf("approvals: begin cancel tx: %w", err)
@@ -411,17 +426,18 @@ func (s *Service) Cancel(ctx context.Context, id, actor string) (ApprovalRequest
 		UPDATE approval_requests
 		SET status = 'cancelled',
 		    decided_by = NULLIF($2, '')::uuid,
-		    decided_at = now(),
-		    updated_at = now()
+		    decided_at = $3,
+		    updated_at = $3
 		WHERE id = $1::uuid
 		  AND status = 'pending'
+		  AND (expires_at IS NULL OR expires_at > $3)
 		RETURNING
 			id::text, org_id::text, space_id::text,
 			COALESCE(conversation_id::text, ''), COALESCE(run_id::text, ''),
 			kind, status, context_summary, payload, im_message_ref,
 			COALESCE(requested_by::text, ''), COALESCE(decided_by::text, ''),
 			decision_note, decided_at, expires_at, created_at, updated_at
-	`, id, decidedByUUID).Scan(
+	`, id, decidedByUUID, now).Scan(
 		&req.ID, &req.OrgID, &req.SpaceID,
 		&req.ConversationID, &req.RunID,
 		&req.Kind, &req.Status, &req.ContextSummary, &req.Payload, &req.IMMessageRef,
@@ -430,15 +446,7 @@ func (s *Service) Cancel(ctx context.Context, id, actor string) (ApprovalRequest
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			var existingStatus string
-			checkErr := tx.QueryRow(ctx, `SELECT status FROM approval_requests WHERE id = $1::uuid`, id).Scan(&existingStatus)
-			if errors.Is(checkErr, pgx.ErrNoRows) {
-				return ApprovalRequest{}, ErrNotFound
-			}
-			if checkErr != nil {
-				return ApprovalRequest{}, fmt.Errorf("approvals: check status after cancel miss: %w", checkErr)
-			}
-			return ApprovalRequest{}, fmt.Errorf("%w: current status is %s", ErrAlreadyDecided, existingStatus)
+			return s.classifyDecisionMiss(ctx, tx, id, now)
 		}
 		return ApprovalRequest{}, fmt.Errorf("approvals: cancel update: %w", err)
 	}
@@ -461,6 +469,10 @@ func (s *Service) Cancel(ctx context.Context, id, actor string) (ApprovalRequest
 		return ApprovalRequest{}, err
 	}
 
+	if err := enqueueHITLResumeTx(ctx, tx, req, StatusCancelled); err != nil {
+		return ApprovalRequest{}, err
+	}
+
 	if err := tx.Commit(ctx); err != nil {
 		return ApprovalRequest{}, fmt.Errorf("approvals: commit cancel tx: %w", err)
 	}
@@ -471,8 +483,9 @@ func (s *Service) Cancel(ctx context.Context, id, actor string) (ApprovalRequest
 }
 
 // ExpirePending marks all overdue pending approval requests as expired in a single transaction,
-// records audit entries, and emits approval.decided notifications for any waiting callers.
+// records audit entries, enqueues hitl_resume jobs, and emits approval.decided notifications.
 func (s *Service) ExpirePending(ctx context.Context) (int64, error) {
+	now := s.now()
 
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -483,17 +496,17 @@ func (s *Service) ExpirePending(ctx context.Context) (int64, error) {
 	rows, err := tx.Query(ctx, `
 		UPDATE approval_requests
 		SET status = 'expired',
-		    updated_at = now()
+		    updated_at = $1
 		WHERE status = 'pending'
 		  AND expires_at IS NOT NULL
-		  AND expires_at <= now()
+		  AND expires_at <= $1
 		RETURNING
 			id::text, org_id::text, space_id::text,
 			COALESCE(conversation_id::text, ''), COALESCE(run_id::text, ''),
 			kind, status, context_summary, payload, im_message_ref,
 			COALESCE(requested_by::text, ''), COALESCE(decided_by::text, ''),
 			decision_note, decided_at, expires_at, created_at, updated_at
-	`)
+	`, now)
 	if err != nil {
 		return 0, fmt.Errorf("approvals: expire pending query: %w", err)
 	}
@@ -534,6 +547,9 @@ func (s *Service) ExpirePending(ctx context.Context) (int64, error) {
 				"space_slug": expired[i].SpaceSlug,
 			},
 		}); err != nil {
+			return 0, err
+		}
+		if err := enqueueHITLResumeTx(ctx, tx, expired[i], StatusExpired); err != nil {
 			return 0, err
 		}
 	}
@@ -619,6 +635,28 @@ func (s *Service) ListWithMeta(ctx context.Context, filter ListFilter) ([]Approv
 	}
 	if spaceSlug := strings.TrimSpace(filter.SpaceSlug); spaceSlug != "" {
 		addBaseCond("s.slug = $%d", spaceSlug)
+	}
+	if filter.RestrictSpaceAccess || len(filter.AllowedSpaceIDs) > 0 {
+		allowed := make([]string, 0, len(filter.AllowedSpaceIDs))
+		seenSpace := make(map[string]struct{}, len(filter.AllowedSpaceIDs))
+		for _, rawID := range filter.AllowedSpaceIDs {
+			spID := strings.TrimSpace(rawID)
+			if spID == "" {
+				continue
+			}
+			if _, err := uuid.Parse(spID); err != nil {
+				return nil, 0, ApprovalCounts{}, fmt.Errorf("%w: invalid allowed_space_id %q", ErrInvalidInput, spID)
+			}
+			if _, dup := seenSpace[spID]; dup {
+				continue
+			}
+			seenSpace[spID] = struct{}{}
+			allowed = append(allowed, spID)
+		}
+		if len(allowed) == 0 {
+			return []ApprovalRequest{}, 0, ApprovalCounts{}, nil
+		}
+		addBaseCond("a.space_id = ANY($%d::uuid[])", allowed)
 	}
 	if kind := strings.TrimSpace(filter.Kind); kind != "" {
 		if !IsValidKind(kind) {
@@ -1060,7 +1098,7 @@ func (s *Service) ImpactSummary(ctx context.Context, orgID string, days int) (Im
 	return summary, nil
 }
 
-func (s *Service) classifyDecisionMiss(ctx context.Context, tx pgx.Tx, id string) (ApprovalRequest, error) {
+func (s *Service) classifyDecisionMiss(ctx context.Context, tx pgx.Tx, id string, now time.Time) (ApprovalRequest, error) {
 	var existingStatus string
 	var existingExpiresAt *time.Time
 	err := tx.QueryRow(ctx, `
@@ -1075,17 +1113,98 @@ func (s *Service) classifyDecisionMiss(ctx context.Context, tx pgx.Tx, id string
 		return ApprovalRequest{}, fmt.Errorf("approvals: inspect approval after decision miss: %w", err)
 	}
 
-	if existingStatus == StatusPending && existingExpiresAt != nil && !existingExpiresAt.After(time.Now().UTC()) {
-		_, _ = tx.Exec(ctx, `
+	if existingStatus == StatusPending && existingExpiresAt != nil && !existingExpiresAt.After(now) {
+		var expiredReq ApprovalRequest
+		upErr := tx.QueryRow(ctx, `
 			UPDATE approval_requests
-			SET status = 'expired', updated_at = now()
+			SET status = 'expired', updated_at = $2
 			WHERE id = $1::uuid AND status = 'pending'
-		`, id)
-		_ = tx.Commit(ctx)
-		return ApprovalRequest{}, ErrExpired
+			RETURNING
+				id::text, org_id::text, space_id::text,
+				COALESCE(conversation_id::text, ''), COALESCE(run_id::text, ''),
+				kind, status, context_summary, payload, im_message_ref,
+				COALESCE(requested_by::text, ''), COALESCE(decided_by::text, ''),
+				decision_note, decided_at, expires_at, created_at, updated_at
+		`, id, now).Scan(
+			&expiredReq.ID, &expiredReq.OrgID, &expiredReq.SpaceID,
+			&expiredReq.ConversationID, &expiredReq.RunID,
+			&expiredReq.Kind, &expiredReq.Status, &expiredReq.ContextSummary, &expiredReq.Payload, &expiredReq.IMMessageRef,
+			&expiredReq.RequestedBy, &expiredReq.DecidedBy,
+			&expiredReq.DecisionNote, &expiredReq.DecidedAt, &expiredReq.ExpiresAt, &expiredReq.CreatedAt, &expiredReq.UpdatedAt,
+		)
+		if upErr == nil {
+			expiredReq.SpaceSlug = lookupSpaceSlug(ctx, tx, expiredReq.SpaceID)
+			if auditErr := insertAuditLog(ctx, tx, AuditEntry{
+				OrgID:      expiredReq.OrgID,
+				SpaceID:    expiredReq.SpaceID,
+				ActorType:  "system",
+				ActorID:    "expiry_guard",
+				Action:     "approval.expired",
+				TargetType: "approval_request",
+				TargetID:   expiredReq.ID,
+				Detail: map[string]any{
+					"kind":       expiredReq.Kind,
+					"space_slug": expiredReq.SpaceSlug,
+				},
+			}); auditErr != nil {
+				return ApprovalRequest{}, auditErr
+			}
+			if enqErr := enqueueHITLResumeTx(ctx, tx, expiredReq, StatusExpired); enqErr != nil {
+				return ApprovalRequest{}, enqErr
+			}
+			if commitErr := tx.Commit(ctx); commitErr != nil {
+				return ApprovalRequest{}, fmt.Errorf("approvals: commit lazy expire tx: %w", commitErr)
+			}
+			s.publishApprovalEvent(ctx, EventApprovalDecided, expiredReq)
+			return ApprovalRequest{}, ErrExpired
+		}
+		if !errors.Is(upErr, pgx.ErrNoRows) {
+			return ApprovalRequest{}, fmt.Errorf("approvals: lazy expire update: %w", upErr)
+		}
+		// Another concurrent caller transitioned it first; re-read status.
+		_ = tx.QueryRow(ctx, `SELECT status FROM approval_requests WHERE id = $1::uuid`, id).Scan(&existingStatus)
+		if existingStatus == StatusExpired {
+			return ApprovalRequest{}, ErrExpired
+		}
+		return ApprovalRequest{}, fmt.Errorf("%w: current status is %s", ErrAlreadyDecided, existingStatus)
 	}
 
+	if existingStatus == StatusExpired {
+		return ApprovalRequest{}, ErrExpired
+	}
 	return ApprovalRequest{}, fmt.Errorf("%w: current status is %s", ErrAlreadyDecided, existingStatus)
+}
+
+func enqueueHITLResumeTx(ctx context.Context, tx pgx.Tx, req ApprovalRequest, decision string) error {
+	dec := strings.TrimSpace(decision)
+	if dec == "" {
+		dec = req.Status
+	}
+	hitlPayload, err := json.Marshal(map[string]any{
+		"approval_id":   req.ID,
+		"org_id":        req.OrgID,
+		"space_id":      req.SpaceID,
+		"space_slug":    req.SpaceSlug,
+		"kind":          req.Kind,
+		"status":        req.Status,
+		"decision":      dec,
+		"decided_by":    req.DecidedBy,
+		"decision_note": req.DecisionNote,
+		"run_id":        req.RunID,
+	})
+	if err != nil {
+		return fmt.Errorf("approvals: marshal hitl_resume payload: %w", err)
+	}
+	_, enqErr := platformjobs.EnqueueTx(ctx, tx, platformjobs.JobInput{
+		Queue:     platformjobs.QueueHITLResume,
+		Kind:      "approval.resume",
+		Payload:   hitlPayload,
+		DedupeKey: fmt.Sprintf("hitl_resume:%s", req.ID),
+	})
+	if enqErr != nil && !errors.Is(enqErr, platformjobs.ErrDuplicateJob) {
+		return fmt.Errorf("approvals: enqueue hitl_resume tx: %w", enqErr)
+	}
+	return nil
 }
 
 func (s *Service) resolveOrgAndSpace(ctx context.Context, q queryExecer, orgID, spaceID, spaceSlug string) (string, string, string, error) {
@@ -1237,9 +1356,20 @@ func insertAuditLog(ctx context.Context, q queryExecer, entry AuditEntry) error 
 
 	var ipParam *string
 	if rawIP := strings.TrimSpace(entry.IPAddr); rawIP != "" {
-		if addr, err := netip.ParseAddr(rawIP); err == nil {
-			s := addr.String()
+		if comma := strings.IndexByte(rawIP, ','); comma >= 0 {
+			rawIP = strings.TrimSpace(rawIP[:comma])
+		}
+		if ap, err := netip.ParseAddrPort(rawIP); err == nil {
+			s := ap.Addr().Unmap().String()
 			ipParam = &s
+		} else if addr, err := netip.ParseAddr(rawIP); err == nil {
+			s := addr.Unmap().String()
+			ipParam = &s
+		} else if host, _, err := net.SplitHostPort(rawIP); err == nil {
+			if addr, parseErr := netip.ParseAddr(strings.TrimSpace(host)); parseErr == nil {
+				s := addr.Unmap().String()
+				ipParam = &s
+			}
 		}
 	}
 

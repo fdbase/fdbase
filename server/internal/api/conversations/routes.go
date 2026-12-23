@@ -18,6 +18,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
 	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
+	coreops "github.com/realchendahuang/fdbase/server/internal/core/ops"
 	modagentrooms "github.com/realchendahuang/fdbase/server/internal/modules/agentrooms"
 	coreconv "github.com/realchendahuang/fdbase/server/internal/modules/conversations"
 	"github.com/realchendahuang/fdbase/server/internal/platform/compute"
@@ -51,6 +52,7 @@ type Handler struct {
 	Auth               *auth.Service
 	Store              storage.Store
 	Gateway            *gateway.Store
+	Audit              *coreops.AuditService
 	Conversations      *coreconv.Service
 	AgentRooms         *modagentrooms.Service
 	Compute            *compute.Service
@@ -863,6 +865,22 @@ func (h *Handler) RegisterHuma(api huma.API) {
 				slog.Warn("failed to broadcast kill_switch control signal", "org_id", p.Org.ID, "error", pubErr)
 			}
 		}
+		h.Audit.Record(ctx, coreops.AuditWriteInput{
+			OrgID:      p.Org.ID,
+			ActorType:  "user",
+			ActorID:    p.User.ID,
+			Action:     "kill_switch.triggered",
+			TargetType: "organization",
+			TargetID:   p.Org.ID,
+			ImpactMetrics: map[string]any{
+				"risk_blocked": 1,
+			},
+			Detail: map[string]any{
+				"aborted_count": res.AbortedCount,
+				"elapsed_ms":    res.ElapsedMs,
+			},
+			IPAddr: httpx.MetaFromContext(ctx).ClientIP,
+		})
 		return &KillSwitchOutput{Body: res}, nil
 	})
 }

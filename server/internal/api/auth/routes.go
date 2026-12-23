@@ -1062,6 +1062,22 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
+		h.Audit.Record(ctx, coreops.AuditWriteInput{
+			OrgID:      p.Org.ID,
+			SpaceID:    sp.ID,
+			ActorType:  "user",
+			ActorID:    p.User.ID,
+			Action:     "space.grant_upserted",
+			TargetType: "space_grant",
+			TargetID:   grant.ID,
+			Detail: map[string]any{
+				"space_slug":   sp.Slug,
+				"subject_type": grant.SubjectType,
+				"subject_id":   grant.SubjectID,
+				"permission":   grant.Permission,
+			},
+			IPAddr: httpx.MetaFromContext(ctx).ClientIP,
+		})
 		return &SpaceGrantOutput{Body: grant}, nil
 	})
 
@@ -1090,8 +1106,24 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		if err := h.Auth.DeleteSpaceGrant(ctx, p.User, sp.ID, subjectType, strings.TrimSpace(in.SubjectID)); err != nil {
 			return nil, httpx.MapErr(err)
 		}
+		subjectID := strings.TrimSpace(in.SubjectID)
+		h.Audit.Record(ctx, coreops.AuditWriteInput{
+			OrgID:      p.Org.ID,
+			SpaceID:    sp.ID,
+			ActorType:  "user",
+			ActorID:    p.User.ID,
+			Action:     "space.grant_deleted",
+			TargetType: "space_grant",
+			TargetID:   subjectType + ":" + subjectID,
+			Detail: map[string]any{
+				"space_slug":   sp.Slug,
+				"subject_type": subjectType,
+				"subject_id":   subjectID,
+			},
+			IPAddr: httpx.MetaFromContext(ctx).ClientIP,
+		})
 		out := &httpx.DeletedOutput{}
-		out.Body.Deleted = strings.TrimSpace(in.SubjectID)
+		out.Body.Deleted = subjectID
 		return out, nil
 	})
 

@@ -265,48 +265,32 @@ func (h *Handler) RegisterHuma(api huma.API) {
 				return nil, err
 			}
 		}
+		restrictSpaces, allowedSpaceIDs, err := h.resolveSpaceAccessFilter(ctx)
+		if err != nil {
+			return nil, err
+		}
 		items, total, counts, err := h.Approvals.ListWithMeta(ctx, approvals.ListFilter{
-			OrgID:     httpx.CurrentOrgID(ctx),
-			SpaceSlug: strings.TrimSpace(in.SpaceSlug),
-			Status:    strings.TrimSpace(in.Status),
-			Kind:      strings.TrimSpace(in.Kind),
-			Risk:      strings.TrimSpace(in.Risk),
-			Query:     strings.TrimSpace(in.Q),
-			Sort:      strings.TrimSpace(in.Sort),
-			Limit:     in.Limit,
-			Offset:    in.Offset,
+			OrgID:               httpx.CurrentOrgID(ctx),
+			SpaceSlug:           strings.TrimSpace(in.SpaceSlug),
+			AllowedSpaceIDs:     allowedSpaceIDs,
+			RestrictSpaceAccess: restrictSpaces,
+			Status:              strings.TrimSpace(in.Status),
+			Kind:                strings.TrimSpace(in.Kind),
+			Risk:                strings.TrimSpace(in.Risk),
+			Query:               strings.TrimSpace(in.Q),
+			Sort:                strings.TrimSpace(in.Sort),
+			Limit:               in.Limit,
+			Offset:              in.Offset,
 		})
 		if err != nil {
 			return nil, httpx.MapErr(err)
-		}
-		if h.Auth != nil && len(items) > 0 {
-			if p, ok := auth.PrincipalFromContext(ctx); ok && p.User.Role != auth.RoleOwner && p.User.Role != auth.RoleAdmin {
-				allowedSpaces, err := httpx.ListAccessibleSpaces(ctx, h.Auth, h.Store, auth.PermRead)
-				if err != nil {
-					return nil, err
-				}
-				allowedIDs := make(map[string]struct{}, len(allowedSpaces))
-				for _, sp := range allowedSpaces {
-					allowedIDs[sp.ID] = struct{}{}
-				}
-				filtered := make([]approvals.ApprovalRequest, 0, len(items))
-				for _, item := range items {
-					if item.SpaceID == "" {
-						continue
-					}
-					if _, ok := allowedIDs[item.SpaceID]; ok {
-						filtered = append(filtered, item)
-					}
-				}
-				items = filtered
-				total = int64(len(filtered))
-			}
 		}
 		if items == nil {
 			items = []approvals.ApprovalRequest{}
 		}
 		for i := range items {
-			items[i].CanDecide = canDecide && items[i].Status == approvals.StatusPending
+			selfHighRisk := callerID != "" && strings.EqualFold(items[i].RequestedBy, callerID) && approvals.IsHighRisk(items[i].RiskLevel)
+			items[i].CanDecide = canDecide && items[i].Status == approvals.StatusPending && !selfHighRisk
 			items[i].CanCancel = items[i].Status == approvals.StatusPending &&
 				(canDecide || (callerID != "" && items[i].RequestedBy == callerID))
 		}
@@ -338,10 +322,16 @@ func (h *Handler) RegisterHuma(api huma.API) {
 				return nil, err
 			}
 		}
+		restrictSpaces, allowedSpaceIDs, err := h.resolveSpaceAccessFilter(ctx)
+		if err != nil {
+			return nil, err
+		}
 		_, _, counts, err := h.Approvals.ListWithMeta(ctx, approvals.ListFilter{
-			OrgID:     httpx.CurrentOrgID(ctx),
-			SpaceSlug: strings.TrimSpace(in.SpaceSlug),
-			Limit:     1,
+			OrgID:               httpx.CurrentOrgID(ctx),
+			SpaceSlug:           strings.TrimSpace(in.SpaceSlug),
+			AllowedSpaceIDs:     allowedSpaceIDs,
+			RestrictSpaceAccess: restrictSpaces,
+			Limit:               1,
 		})
 		if err != nil {
 			return nil, httpx.MapErr(err)
@@ -388,7 +378,16 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		out.Body.CanDecide = canDecide
 		orgID := httpx.CurrentOrgID(ctx)
 		if h.Approvals != nil {
-			if _, _, counts, err := h.Approvals.ListWithMeta(ctx, approvals.ListFilter{OrgID: orgID, Limit: 1}); err == nil {
+			restrictSpaces, allowedSpaceIDs, err := h.resolveSpaceAccessFilter(ctx)
+			if err != nil {
+				return nil, err
+			}
+			if _, _, counts, err := h.Approvals.ListWithMeta(ctx, approvals.ListFilter{
+				OrgID:               orgID,
+				AllowedSpaceIDs:     allowedSpaceIDs,
+				RestrictSpaceAccess: restrictSpaces,
+				Limit:               1,
+			}); err == nil {
 				out.Body.Counts = counts
 			}
 		}
@@ -699,7 +698,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			Actor:         httpx.CurrentUserID(ctx),
 			Decision:      in.Body.Decision,
 			Note:          note,
-			AllowHighRisk: in.Body.AllowHighRisk,
+			AllowHighRisk: false, // Never allow client-controlled bypass of high-risk individual review.
 		})
 		if err != nil {
 			return nil, httpx.MapErr(err)
@@ -832,16 +831,39 @@ func (h *Handler) RegisterHuma(api huma.API) {
 	})
 }
 
+func (h *Handler) resolveSpaceAccessFilter(ctx context.Context) (bool, []string, error) {
+	if h.Auth == nil || h.Store == nil {
+		return false, nil, nil
+	}
+	p, ok := auth.PrincipalFromContext(ctx)
+	if !ok || p.User.Role == auth.RoleOwner || p.User.Role == auth.RoleAdmin {
+		return false, nil, nil
+	}
+	accessible, err := httpx.ListAccessibleSpaces(ctx, h.Auth, h.Store, auth.PermRead)
+	if err != nil {
+		return true, nil, err
+	}
+	ids := make([]string, 0, len(accessible))
+	for _, sp := range accessible {
+		if sp.ID != "" {
+			ids = append(ids, sp.ID)
+		}
+	}
+	return true, ids, nil
+}
+
 func (h *Handler) dispatchDecisionSideEffects(
 	ctx context.Context,
 	updated approvals.ApprovalRequest,
-	decision string,
+	_ string,
 	note string,
 ) {
 	baseCtx := context.Background()
 	if ctx != nil {
 		baseCtx = context.WithoutCancel(ctx)
 	}
+	// Note: QueueHITLResume persistence is already enqueued atomically inside the
+	// approvals.Service.Decide / Cancel PostgreSQL transaction via jobs.EnqueueTx.
 	if h.HA != nil {
 		evData, _ := json.Marshal(approvals.ApprovalEventData{
 			ApprovalID: updated.ID,
@@ -862,35 +884,6 @@ func (h *Handler) dispatchDecisionSideEffects(
 			slog.Warn("failed to broadcast approval_decided control signal", "approval_id", updated.ID, "error", pubErr)
 		}
 		cancelPub()
-	}
-	if h.Jobs != nil {
-		dec := strings.TrimSpace(decision)
-		if dec == "" {
-			dec = updated.Status
-		}
-		hitlPayload, _ := json.Marshal(map[string]any{
-			"approval_id":   updated.ID,
-			"org_id":        updated.OrgID,
-			"space_id":      updated.SpaceID,
-			"space_slug":    updated.SpaceSlug,
-			"kind":          updated.Kind,
-			"status":        updated.Status,
-			"decision":      dec,
-			"decided_by":    updated.DecidedBy,
-			"decision_note": updated.DecisionNote,
-			"run_id":        updated.RunID,
-		})
-		enqCtx, cancelEnq := context.WithTimeout(baseCtx, 2*time.Second)
-		_, enqErr := h.Jobs.Enqueue(enqCtx, platformjobs.JobInput{
-			Queue:     platformjobs.QueueHITLResume,
-			Kind:      "approval.resume",
-			Payload:   hitlPayload,
-			DedupeKey: fmt.Sprintf("hitl_resume:%s", updated.ID),
-		})
-		cancelEnq()
-		if enqErr != nil && !errors.Is(enqErr, platformjobs.ErrDuplicateJob) {
-			slog.Warn("failed to enqueue hitl_resume persistent job", "approval_id", updated.ID, "error", enqErr)
-		}
 	}
 }
 

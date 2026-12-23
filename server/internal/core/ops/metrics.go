@@ -379,6 +379,11 @@ func (c *MetricsCollector) Render(ctx context.Context) string {
 	b.WriteString("# TYPE fdbase_approvals_pending gauge\n")
 	fmt.Fprintf(&b, "fdbase_approvals_pending %d\n", approvalsPending)
 
+	// 7b. Audit write failures counter.
+	b.WriteString("# HELP fdbase_audit_write_failures_total Total failed audit_logs write attempts since process start.\n")
+	b.WriteString("# TYPE fdbase_audit_write_failures_total counter\n")
+	fmt.Fprintf(&b, "fdbase_audit_write_failures_total %d\n", AuditWriteFailureCount())
+
 	// 8. Disk usage ratio gauge.
 	diskRatio := 0.0
 	if c.dataDir != "" {

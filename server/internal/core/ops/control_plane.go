@@ -2,23 +2,41 @@ package ops
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/csv"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/internal/platform/memory"
 )
+
+// AuditChainGenesisHash is the deterministic prev_hash for the first chained audit entry of an org.
+const AuditChainGenesisHash = "0000000000000000000000000000000000000000000000000000000000000000"
+
+var auditWriteFailures atomic.Int64
+
+// AuditWriteFailureCount returns the cumulative count of failed audit_logs writes since process start.
+func AuditWriteFailureCount() int64 {
+	return auditWriteFailures.Load()
+}
 
 // AuditWriteInput describes a control-plane security/configuration audit event to persist in audit_logs.
 type AuditWriteInput struct {
@@ -50,6 +68,22 @@ type AuditLogEntry struct {
 	ImpactMetrics map[string]any `json:"impact_metrics,omitempty"`
 	Detail        map[string]any `json:"detail,omitempty"`
 	IPAddr        string         `json:"ip_addr,omitempty"`
+	ChainSeq      int64          `json:"chain_seq,omitempty"`
+	PrevHash      string         `json:"prev_hash,omitempty"`
+	EntryHash     string         `json:"entry_hash,omitempty"`
+}
+
+// AuditChainVerification reports the integrity verification outcome for an org's audit_logs hash chain.
+type AuditChainVerification struct {
+	OrgID           string `json:"org_id"`
+	Valid           bool   `json:"valid"`
+	CheckedEntries  int64  `json:"checked_entries"`
+	LegacyUnchained int64  `json:"legacy_unchained"`
+	LastChainSeq    int64  `json:"last_chain_seq"`
+	LastEntryHash   string `json:"last_entry_hash,omitempty"`
+	BrokenEntryID   int64  `json:"broken_entry_id,omitempty"`
+	BrokenChainSeq  int64  `json:"broken_chain_seq,omitempty"`
+	BrokenReason    string `json:"broken_reason,omitempty"`
 }
 
 // AuditListFilter specifies query parameters for paginated org-scoped audit_logs search.
@@ -134,16 +168,53 @@ func sanitizeAuditValue(v any) any {
 	}
 }
 
-// RecordAudit writes a best-effort sanitized event to the partitioned audit_logs table.
-// Never persists raw credentials or blocks caller workflows when pool is nil.
-func RecordAudit(ctx context.Context, pool *pgxpool.Pool, in AuditWriteInput) {
+// NormalizeAuditIP extracts a clean PostgreSQL INET-compatible IP address string from raw
+// client IP inputs (stripping host:port, [ipv6]:port, IPv4-mapped IPv6 prefixes, and XFF lists).
+// Returns nil when raw is empty or malformed so an invalid client IP never drops an audit log row.
+func NormalizeAuditIP(raw string) *string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil
+	}
+	if comma := strings.IndexByte(s, ','); comma >= 0 {
+		s = strings.TrimSpace(s[:comma])
+	}
+	if ap, err := netip.ParseAddrPort(s); err == nil {
+		clean := ap.Addr().Unmap().String()
+		return &clean
+	}
+	if addr, err := netip.ParseAddr(s); err == nil {
+		clean := addr.Unmap().String()
+		return &clean
+	}
+	if host, _, err := net.SplitHostPort(s); err == nil {
+		if addr, parseErr := netip.ParseAddr(strings.TrimSpace(host)); parseErr == nil {
+			clean := addr.Unmap().String()
+			return &clean
+		}
+	}
+	return nil
+}
+
+// RecordAudit writes a sanitized event to the partitioned audit_logs table, normalizing IPAddr
+// via netip, logging & counting failures, and returning any write or validation error.
+func RecordAudit(ctx context.Context, pool *pgxpool.Pool, in AuditWriteInput) error {
+	if pool == nil {
+		auditWriteFailures.Add(1)
+		slog.Error("ops: audit_logs write failed: nil database pool", "action", strings.TrimSpace(in.Action))
+		return ErrDatabaseRequired
+	}
 	orgID := strings.TrimSpace(in.OrgID)
 	if _, err := uuid.Parse(orgID); err != nil {
-		return
+		auditWriteFailures.Add(1)
+		slog.Error("ops: audit_logs write rejected: invalid org_id", "org_id", orgID, "action", strings.TrimSpace(in.Action))
+		return fmt.Errorf("%w: invalid org_id", ErrInvalidInput)
 	}
 	action := strings.TrimSpace(in.Action)
 	if action == "" {
-		return
+		auditWriteFailures.Add(1)
+		slog.Error("ops: audit_logs write rejected: empty action", "org_id", orgID)
+		return fmt.Errorf("%w: action is required", ErrInvalidInput)
 	}
 	actorType := strings.TrimSpace(in.ActorType)
 	if actorType == "" {
@@ -180,15 +251,12 @@ func RecordAudit(ctx context.Context, pool *pgxpool.Pool, in AuditWriteInput) {
 			detailJSON = b
 		}
 	}
-	var ipArg any
-	if ip := strings.TrimSpace(in.IPAddr); ip != "" {
-		ipArg = ip
-	}
+	ipArg := NormalizeAuditIP(in.IPAddr)
 
 	writeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 
-	_, _ = pool.Exec(writeCtx, `
+	if _, err := pool.Exec(writeCtx, `
 		INSERT INTO audit_logs (
 			created_at, org_id, space_id, actor_type, actor_id,
 			action, target_type, target_id, impact_metrics, detail, ip_addr
@@ -196,7 +264,208 @@ func RecordAudit(ctx context.Context, pool *pgxpool.Pool, in AuditWriteInput) {
 			now(), $1::uuid, $2::uuid, $3, $4,
 			$5, $6, $7, $8::jsonb, $9::jsonb, $10::inet
 		)
-	`, orgID, spaceArg, actorType, actorID, action, targetTypeArg, targetIDArg, nullableJSONArg(impactJSON), nullableJSONArg(detailJSON), ipArg)
+	`, orgID, spaceArg, actorType, actorID, action, targetTypeArg, targetIDArg, nullableJSONArg(impactJSON), nullableJSONArg(detailJSON), ipArg); err != nil {
+		auditWriteFailures.Add(1)
+		slog.Error("ops: failed to insert audit_logs entry",
+			"org_id", orgID,
+			"action", action,
+			"actor_type", actorType,
+			"actor_id", actorID,
+			"error", RedactSensitiveText(err.Error()),
+		)
+		return fmt.Errorf("ops: insert audit_logs: %w", err)
+	}
+	return nil
+}
+
+func sha256Hex(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+func computeAuditEntryHash(
+	chainSeq int64,
+	prevHash string,
+	id int64,
+	createdAtUTC string,
+	orgID string,
+	spaceID string,
+	actorType string,
+	actorID string,
+	action string,
+	targetType string,
+	targetID string,
+	impactMetricsText string,
+	detailText string,
+	ipAddrHost string,
+) string {
+	payload := fmt.Sprintf(
+		"v1|%d|%s|%d|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s",
+		chainSeq,
+		prevHash,
+		id,
+		createdAtUTC,
+		orgID,
+		spaceID,
+		sha256Hex(actorType),
+		sha256Hex(actorID),
+		sha256Hex(action),
+		sha256Hex(targetType),
+		sha256Hex(targetID),
+		sha256Hex(impactMetricsText),
+		sha256Hex(detailText),
+		ipAddrHost,
+	)
+	return sha256Hex(payload)
+}
+
+// VerifyAuditChain walks every chained audit_logs entry for orgID in chain_seq order,
+// verifying sequence continuity, prev_hash linkage, per-row SHA-256 integrity, and
+// alignment with audit_log_chain_heads (detecting tail deletion or in-place tampering).
+func VerifyAuditChain(ctx context.Context, pool *pgxpool.Pool, orgID string) (AuditChainVerification, error) {
+	orgID = strings.TrimSpace(orgID)
+	res := AuditChainVerification{
+		OrgID: orgID,
+		Valid: true,
+	}
+	if pool == nil {
+		res.Valid = false
+		return res, ErrDatabaseRequired
+	}
+	if _, err := uuid.Parse(orgID); err != nil {
+		res.Valid = false
+		return res, fmt.Errorf("%w: invalid org_id", ErrInvalidInput)
+	}
+
+	if err := pool.QueryRow(ctx, `
+		SELECT COUNT(*)::bigint
+		FROM audit_logs
+		WHERE org_id = $1::uuid AND chain_seq = 0
+	`, orgID).Scan(&res.LegacyUnchained); err != nil {
+		res.Valid = false
+		return res, fmt.Errorf("ops: count legacy unchained audit rows: %w", err)
+	}
+
+	rows, err := pool.Query(ctx, `
+		SELECT
+			id,
+			to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+			org_id::text,
+			COALESCE(space_id::text, ''),
+			actor_type,
+			actor_id,
+			action,
+			COALESCE(target_type, ''),
+			COALESCE(target_id, ''),
+			COALESCE(impact_metrics::text, ''),
+			COALESCE(detail::text, ''),
+			COALESCE(host(ip_addr), ''),
+			chain_seq,
+			prev_hash,
+			entry_hash
+		FROM audit_logs
+		WHERE org_id = $1::uuid AND chain_seq > 0
+		ORDER BY chain_seq ASC, id ASC
+	`, orgID)
+	if err != nil {
+		res.Valid = false
+		return res, fmt.Errorf("ops: query audit chain: %w", err)
+	}
+	defer rows.Close()
+
+	expectedSeq := int64(1)
+	expectedPrev := AuditChainGenesisHash
+
+	for rows.Next() {
+		var (
+			id           int64
+			createdAtUTC string
+			rowOrgID     string
+			spaceID      string
+			actorType    string
+			actorID      string
+			action       string
+			targetType   string
+			targetID     string
+			impactText   string
+			detailText   string
+			ipHost       string
+			chainSeq     int64
+			prevHash     string
+			entryHash    string
+		)
+		if err := rows.Scan(
+			&id, &createdAtUTC, &rowOrgID, &spaceID,
+			&actorType, &actorID, &action,
+			&targetType, &targetID, &impactText, &detailText, &ipHost,
+			&chainSeq, &prevHash, &entryHash,
+		); err != nil {
+			res.Valid = false
+			return res, fmt.Errorf("ops: scan audit chain row: %w", err)
+		}
+
+		res.CheckedEntries++
+		if chainSeq != expectedSeq {
+			res.Valid = false
+			res.BrokenEntryID = id
+			res.BrokenChainSeq = chainSeq
+			res.BrokenReason = fmt.Sprintf("sequence gap or duplicate: got chain_seq=%d, want %d", chainSeq, expectedSeq)
+			return res, nil
+		}
+		if prevHash != expectedPrev {
+			res.Valid = false
+			res.BrokenEntryID = id
+			res.BrokenChainSeq = chainSeq
+			res.BrokenReason = fmt.Sprintf("prev_hash mismatch at chain_seq=%d", chainSeq)
+			return res, nil
+		}
+		wantHash := computeAuditEntryHash(
+			chainSeq, prevHash, id, createdAtUTC, rowOrgID, spaceID,
+			actorType, actorID, action, targetType, targetID, impactText, detailText, ipHost,
+		)
+		if entryHash != wantHash {
+			res.Valid = false
+			res.BrokenEntryID = id
+			res.BrokenChainSeq = chainSeq
+			res.BrokenReason = fmt.Sprintf("entry_hash mismatch (row payload tampered) at id=%d chain_seq=%d", id, chainSeq)
+			return res, nil
+		}
+
+		res.LastChainSeq = chainSeq
+		res.LastEntryHash = entryHash
+		expectedSeq = chainSeq + 1
+		expectedPrev = entryHash
+	}
+	if err := rows.Err(); err != nil {
+		res.Valid = false
+		return res, fmt.Errorf("ops: iterate audit chain: %w", err)
+	}
+
+	var headSeq int64
+	var headHash string
+	headErr := pool.QueryRow(ctx, `
+		SELECT last_seq, last_entry_hash
+		FROM audit_log_chain_heads
+		WHERE org_id = $1::uuid
+	`, orgID).Scan(&headSeq, &headHash)
+	if headErr != nil && !errors.Is(headErr, pgx.ErrNoRows) {
+		res.Valid = false
+		return res, fmt.Errorf("ops: query audit chain head: %w", headErr)
+	}
+	if headErr == nil && (headSeq != res.LastChainSeq || headHash != res.LastEntryHash) {
+		res.Valid = false
+		res.BrokenChainSeq = headSeq
+		res.BrokenReason = fmt.Sprintf("chain head mismatch (tail truncated): head_seq=%d actual_seq=%d", headSeq, res.LastChainSeq)
+		return res, nil
+	}
+	if errors.Is(headErr, pgx.ErrNoRows) && res.CheckedEntries > 0 {
+		res.Valid = false
+		res.BrokenChainSeq = res.LastChainSeq
+		res.BrokenReason = "missing audit_log_chain_heads record for non-empty chain"
+		return res, nil
+	}
+
+	return res, nil
 }
 
 func nullableJSONArg(b []byte) any {
@@ -341,7 +610,8 @@ func ListAuditLogs(ctx context.Context, pool *pgxpool.Pool, filter AuditListFilt
 			a.actor_type, a.actor_id,
 			COALESCE(u.display_name, ''), COALESCE(u.username, ''),
 			a.action, COALESCE(a.target_type, ''), COALESCE(a.target_id, ''),
-			a.impact_metrics, a.detail, COALESCE(host(a.ip_addr), '')
+			a.impact_metrics, a.detail, COALESCE(host(a.ip_addr), ''),
+			a.chain_seq, a.prev_hash, a.entry_hash
 		FROM audit_logs a
 		LEFT JOIN users u ON a.actor_type = 'user' AND a.actor_id = u.id::text
 		WHERE %s
@@ -365,6 +635,7 @@ func ListAuditLogs(ctx context.Context, pool *pgxpool.Pool, filter AuditListFilt
 			&item.ActorName, &item.ActorUsername,
 			&item.Action, &item.TargetType, &item.TargetID,
 			&impactBytes, &detailBytes, &item.IPAddr,
+			&item.ChainSeq, &item.PrevHash, &item.EntryHash,
 		); err != nil {
 			return res, fmt.Errorf("ops: scan audit log: %w", err)
 		}

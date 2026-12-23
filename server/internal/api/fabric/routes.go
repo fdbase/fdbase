@@ -17,6 +17,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
 	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
+	coreops "github.com/realchendahuang/fdbase/server/internal/core/ops"
 	"github.com/realchendahuang/fdbase/server/internal/ext/bridge"
 	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
 	"github.com/realchendahuang/fdbase/server/internal/platform/compute"
@@ -54,6 +55,7 @@ type Handler struct {
 	Auth            *auth.Service
 	Store           storage.Store
 	Gateway         *gateway.Store
+	Audit           *coreops.AuditService
 	Compute         *compute.Service
 	RunnerRegistry  *conversations.RunnerRegistry
 	ComputeNodeHub  *bridge.ComputeNodeWSHub
@@ -423,6 +425,30 @@ func (h *Handler) RegisterHuma(api huma.API) {
 				})
 			}
 		}
+		if res.Node != nil {
+			action := "compute_node.enrolled"
+			if res.TokenRotated {
+				action = "compute_node.token_rotated"
+			}
+			h.Audit.Record(ctx, coreops.AuditWriteInput{
+				OrgID:      orgID,
+				ActorType:  "user",
+				ActorID:    actorUserID,
+				Action:     action,
+				TargetType: "compute_node",
+				TargetID:   res.Node.ID,
+				Detail: map[string]any{
+					"slug":          res.Node.Slug,
+					"name":          res.Node.Name,
+					"scope":         strings.TrimSpace(in.Body.Scope),
+					"kind":          res.Node.Kind,
+					"transport":     res.Node.Transport,
+					"owner_user_id": res.Node.OwnerUserID,
+					"token_rotated": res.TokenRotated,
+				},
+				IPAddr: httpx.MetaFromContext(ctx).ClientIP,
+			})
+		}
 		return &EnrollComputeNodeOutput{Body: *res}, nil
 	})
 
@@ -463,6 +489,19 @@ func (h *Handler) RegisterHuma(api huma.API) {
 				Reason:   "node_revoked",
 			})
 		}
+		h.Audit.Record(ctx, coreops.AuditWriteInput{
+			OrgID:      orgID,
+			ActorType:  "user",
+			ActorID:    actorUserID,
+			Action:     "compute_node.revoked",
+			TargetType: "compute_node",
+			TargetID:   slug,
+			Detail: map[string]any{
+				"slug":   slug,
+				"reason": "node_revoked",
+			},
+			IPAddr: httpx.MetaFromContext(ctx).ClientIP,
+		})
 		out := &httpx.DeletedOutput{}
 		out.Body.Deleted = slug
 		return out, nil
