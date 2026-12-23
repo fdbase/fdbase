@@ -1026,6 +1026,42 @@
         ],
         "type": "object"
       },
+      "AnchorMeta": {
+        "additionalProperties": false,
+        "properties": {
+          "bbox": {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "file_id": {
+            "type": "string"
+          },
+          "page": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "rel_path": {
+            "type": "string"
+          },
+          "sheet": {
+            "type": "string"
+          },
+          "slide": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "t": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "AppContribution": {
         "additionalProperties": false,
         "properties": {
@@ -2476,6 +2512,22 @@
         ],
         "type": "object"
       },
+      "BatchEntryFailure": {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "error"
+        ],
+        "type": "object"
+      },
       "BatchProposal": {
         "additionalProperties": false,
         "properties": {
@@ -2669,6 +2721,89 @@
         },
         "required": [
           "data"
+        ],
+        "type": "object"
+      },
+      "BatchSpaceEntriesInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/BatchSpaceEntriesInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "action": {
+            "enum": [
+              "trash",
+              "move",
+              "reindex",
+              "pin",
+              "unpin"
+            ],
+            "type": "string"
+          },
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "target_dir": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "paths"
+        ],
+        "type": "object"
+      },
+      "BatchSpaceEntriesOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/BatchSpaceEntriesOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "failed": {
+            "items": {
+              "$ref": "#/components/schemas/BatchEntryFailure"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "succeeded": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "action",
+          "succeeded",
+          "failed"
         ],
         "type": "object"
       },
@@ -3041,6 +3176,42 @@
           "tool_name",
           "content",
           "latency_ms"
+        ],
+        "type": "object"
+      },
+      "CanonicalIR": {
+        "additionalProperties": false,
+        "properties": {
+          "blocks": {
+            "items": {
+              "$ref": "#/components/schemas/IRBlock"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "doc_meta": {
+            "$ref": "#/components/schemas/IRDocMeta"
+          },
+          "pages": {
+            "items": {
+              "$ref": "#/components/schemas/IRPage"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "doc_meta",
+          "pages",
+          "blocks"
         ],
         "type": "object"
       },
@@ -7110,6 +7281,16 @@
           },
           "deleted": {
             "type": "string"
+          },
+          "deleted_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "trash_batch_id": {
+            "type": "string"
           }
         },
         "required": [
@@ -10215,6 +10396,133 @@
           "date",
           "is_off_day",
           "name"
+        ],
+        "type": "object"
+      },
+      "IRBlock": {
+        "additionalProperties": false,
+        "properties": {
+          "anchor": {
+            "$ref": "#/components/schemas/AnchorMeta"
+          },
+          "extra": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "heading_path": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "markdown": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "markdown"
+        ],
+        "type": "object"
+      },
+      "IRDocMeta": {
+        "additionalProperties": false,
+        "properties": {
+          "duration_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "engine": {
+            "type": "string"
+          },
+          "mime_type": {
+            "type": "string"
+          },
+          "needs_ocr": {
+            "type": "boolean"
+          },
+          "ocr_applied": {
+            "type": "boolean"
+          },
+          "page_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "profile_hash": {
+            "type": "string"
+          },
+          "quality_flags": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "rel_path": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "tier": {
+            "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "rel_path",
+          "mime_type",
+          "sha256",
+          "tier",
+          "engine",
+          "profile_hash",
+          "page_count",
+          "ocr_applied",
+          "needs_ocr",
+          "duration_ms"
+        ],
+        "type": "object"
+      },
+      "IRPage": {
+        "additionalProperties": false,
+        "properties": {
+          "char_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "height": {
+            "format": "double",
+            "type": "number"
+          },
+          "needs_ocr": {
+            "type": "boolean"
+          },
+          "page_no": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "width": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "page_no",
+          "char_count"
         ],
         "type": "object"
       },
@@ -14437,6 +14745,71 @@
         ],
         "type": "object"
       },
+      "MoveEntryResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/MoveEntryResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "from_path": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "moved": {
+            "type": "boolean"
+          },
+          "to_path": {
+            "type": "string"
+          },
+          "updated_count": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "moved",
+          "from_path",
+          "to_path",
+          "kind",
+          "updated_count"
+        ],
+        "type": "object"
+      },
+      "MoveSpaceEntryInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/MoveSpaceEntryInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "from_path": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "to_path": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "from_path",
+          "to_path"
+        ],
+        "type": "object"
+      },
       "MoveSpaceFileInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -15281,6 +15654,65 @@
             ]
           }
         },
+        "type": "object"
+      },
+      "PinSpaceEntryInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/PinSpaceEntryInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "",
+              "file",
+              "folder"
+            ],
+            "type": "string"
+          },
+          "path": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "pinned": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "path",
+          "pinned"
+        ],
+        "type": "object"
+      },
+      "PinSpaceEntryOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/PinSpaceEntryOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "pinned": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "path",
+          "pinned"
+        ],
         "type": "object"
       },
       "PreviewTableFormulaInputBody": {
@@ -16952,6 +17384,193 @@
         ],
         "type": "object"
       },
+      "RefinedChunkView": {
+        "additionalProperties": false,
+        "properties": {
+          "anchor_meta": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "block_type": {
+            "type": "string"
+          },
+          "chunk_index": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "content": {
+            "type": "string"
+          },
+          "heading_path": {
+            "type": "string"
+          },
+          "parent_chunk_index": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "chunk_index",
+          "parent_chunk_index",
+          "block_type",
+          "heading_path",
+          "content",
+          "anchor_meta"
+        ],
+        "type": "object"
+      },
+      "RefinedFileView": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/RefinedFileView.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "chunks": {
+            "items": {
+              "$ref": "#/components/schemas/RefinedChunkView"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "chunks_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "ir": {
+            "$ref": "#/components/schemas/CanonicalIR"
+          },
+          "markdown": {
+            "type": "string"
+          },
+          "needs_ocr": {
+            "type": "boolean"
+          },
+          "ocr_applied": {
+            "type": "boolean"
+          },
+          "page_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "refinery_engine": {
+            "type": "string"
+          },
+          "refinery_error": {
+            "type": "string"
+          },
+          "refinery_status": {
+            "type": "string"
+          },
+          "refinery_tier": {
+            "type": "string"
+          },
+          "refinery_warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "rel_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "rel_path",
+          "refinery_status",
+          "refinery_tier",
+          "refinery_engine",
+          "refinery_error",
+          "refinery_warnings",
+          "chunks_count",
+          "page_count",
+          "ocr_applied",
+          "needs_ocr",
+          "markdown"
+        ],
+        "type": "object"
+      },
+      "RefinerySpaceStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/RefinerySpaceStatus.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/RefineryStatusCounts"
+          },
+          "sidecar_configured": {
+            "type": "boolean"
+          },
+          "sidecar_healthy": {
+            "type": "boolean"
+          },
+          "space_slug": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "space_slug",
+          "sidecar_configured",
+          "sidecar_healthy",
+          "counts"
+        ],
+        "type": "object"
+      },
+      "RefineryStatusCounts": {
+        "additionalProperties": false,
+        "properties": {
+          "failed": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "indexed": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "parsing": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "partial": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "pending": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "queued": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "pending",
+          "queued",
+          "parsing",
+          "indexed",
+          "partial",
+          "failed"
+        ],
+        "type": "object"
+      },
       "RegisteredAction": {
         "additionalProperties": false,
         "properties": {
@@ -17000,8 +17619,17 @@
             "readOnly": true,
             "type": "string"
           },
+          "force": {
+            "type": "boolean"
+          },
+          "ocr": {
+            "type": "boolean"
+          },
           "path": {
             "minLength": 1,
+            "type": "string"
+          },
+          "tier": {
             "type": "string"
           }
         },
@@ -17022,12 +17650,26 @@
             "readOnly": true,
             "type": "string"
           },
+          "accepted": {
+            "type": "boolean"
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "refinery_status": {
+            "type": "string"
+          },
+          "rel_path": {
+            "type": "string"
+          },
           "result": {
             "$ref": "#/components/schemas/RefineResult"
           }
         },
         "required": [
-          "result"
+          "accepted",
+          "rel_path",
+          "refinery_status"
         ],
         "type": "object"
       },
@@ -17207,6 +17849,74 @@
         ],
         "type": "object"
       },
+      "RepoTreeNode": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "size": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "path",
+          "kind",
+          "size",
+          "mode"
+        ],
+        "type": "object"
+      },
+      "RepoTreeResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/RepoTreeResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/RepoTreeNode"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "path": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "repository_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "repository_id",
+          "ref",
+          "path",
+          "entries"
+        ],
+        "type": "object"
+      },
       "ResolveAssetConflictBodyInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -17374,6 +18084,9 @@
             "type": "string"
           },
           "path": {
+            "type": "string"
+          },
+          "trash_batch_id": {
             "type": "string"
           },
           "version_id": {
@@ -19561,6 +20274,10 @@
             "readOnly": true,
             "type": "string"
           },
+          "chunks_count": {
+            "format": "int64",
+            "type": "integer"
+          },
           "created_at": {
             "format": "date-time",
             "type": "string"
@@ -19575,8 +20292,17 @@
           "id": {
             "type": "string"
           },
+          "last_job_id": {
+            "type": "string"
+          },
           "mime_type": {
             "type": "string"
+          },
+          "parent_path": {
+            "type": "string"
+          },
+          "pinned": {
+            "type": "boolean"
           },
           "refined_at": {
             "format": "date-time",
@@ -19585,11 +20311,33 @@
           "refinery_cache_sha256": {
             "type": "string"
           },
+          "refinery_engine": {
+            "type": "string"
+          },
+          "refinery_error": {
+            "type": "string"
+          },
+          "refinery_meta": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "refinery_profile_hash": {
+            "type": "string"
+          },
           "refinery_status": {
             "type": "string"
           },
           "refinery_tier": {
             "type": "string"
+          },
+          "refinery_warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "rel_path": {
             "type": "string"
@@ -19605,6 +20353,9 @@
             "type": "string"
           },
           "space_slug": {
+            "type": "string"
+          },
+          "trash_batch_id": {
             "type": "string"
           },
           "updated_at": {
@@ -19726,6 +20477,62 @@
             "type": "integer"
           }
         },
+        "type": "object"
+      },
+      "SpaceQuota": {
+        "additionalProperties": false,
+        "properties": {
+          "limit_bytes": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "trash_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "used_bytes": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "used_bytes",
+          "limit_bytes",
+          "trash_count"
+        ],
+        "type": "object"
+      },
+      "SpaceTreeBatchInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/SpaceTreeBatchInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "include_counts": {
+            "type": "boolean"
+          },
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "paths"
+        ],
         "type": "object"
       },
       "SpaceUsageSummary": {
@@ -20697,6 +21504,187 @@
           "start_sec",
           "timestamp",
           "text"
+        ],
+        "type": "object"
+      },
+      "TreeBatchResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/TreeBatchResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "children_by_path": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/components/schemas/TreeEntry"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "type": "object"
+          },
+          "pinned": {
+            "items": {
+              "$ref": "#/components/schemas/TreeEntry"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "quota": {
+            "$ref": "#/components/schemas/SpaceQuota"
+          },
+          "space_slug": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "space_slug",
+          "children_by_path",
+          "pinned",
+          "quota"
+        ],
+        "type": "object"
+      },
+      "TreeEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "cache_state": {
+            "type": "string"
+          },
+          "child_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "chunks_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "has_error": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "is_dir": {
+            "type": "boolean"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "mime_type": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "parent_path": {
+            "type": "string"
+          },
+          "pinned": {
+            "type": "boolean"
+          },
+          "refinery_engine": {
+            "type": "string"
+          },
+          "refinery_error": {
+            "type": "string"
+          },
+          "refinery_status": {
+            "type": "string"
+          },
+          "refinery_tier": {
+            "type": "string"
+          },
+          "rel_path": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "source": {
+            "type": "string"
+          },
+          "storage_id": {
+            "type": "string"
+          },
+          "sync_state": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "rel_path",
+          "parent_path",
+          "kind",
+          "is_dir",
+          "size_bytes",
+          "mime_type",
+          "pinned",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "TreeListing": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/TreeListing.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/TreeEntry"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "path": {
+            "type": "string"
+          },
+          "pinned": {
+            "items": {
+              "$ref": "#/components/schemas/TreeEntry"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "quota": {
+            "$ref": "#/components/schemas/SpaceQuota"
+          },
+          "space_slug": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "space_slug",
+          "path",
+          "entries",
+          "pinned",
+          "quota"
         ],
         "type": "object"
       },
@@ -29598,6 +30586,63 @@
         ]
       }
     },
+    "/api/v1/git-repos/{id}/tree": {
+      "get": {
+        "operationId": "list-git-repo-tree",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "ref",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepoTreeResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List immediate directory and file entries in a synced Git bare mirror repository (legacy alias)",
+        "tags": [
+          "GitKB"
+        ]
+      }
+    },
     "/api/v1/git/repositories/{id}": {
       "delete": {
         "operationId": "delete-git-repository",
@@ -29871,6 +30916,63 @@
           }
         },
         "summary": "List sync history runs for a Git bare mirror repository (canonical alias)",
+        "tags": [
+          "GitKB"
+        ]
+      }
+    },
+    "/api/v1/git/repositories/{id}/tree": {
+      "get": {
+        "operationId": "list-git-repository-tree",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "ref",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepoTreeResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List immediate directory and file entries in a synced Git bare mirror repository via non-recursive ls-tree",
         "tags": [
           "GitKB"
         ]
@@ -34231,6 +35333,159 @@
         ]
       }
     },
+    "/api/v1/spaces/{slug}/entries/batch": {
+      "post": {
+        "operationId": "batch-space-entries",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchSpaceEntriesInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchSpaceEntriesOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Run batch operations (trash, move, reindex, pin, unpin) across multiple space entries",
+        "tags": [
+          "Spaces"
+        ]
+      }
+    },
+    "/api/v1/spaces/{slug}/entries/move": {
+      "post": {
+        "operationId": "move-space-entry",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoveSpaceEntryInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MoveEntryResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Atomically move or rename a file or folder (with cycle detection, subtree rewrite, and backlink event)",
+        "tags": [
+          "Spaces"
+        ]
+      }
+    },
+    "/api/v1/spaces/{slug}/entries/pin": {
+      "patch": {
+        "operationId": "pin-space-entry",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PinSpaceEntryInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PinSpaceEntryOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Pin or unpin a file or folder in the space quick-access sidebar",
+        "tags": [
+          "Spaces"
+        ]
+      }
+    },
     "/api/v1/spaces/{slug}/file": {
       "delete": {
         "operationId": "delete-space-file",
@@ -34478,6 +35733,70 @@
         ]
       }
     },
+    "/api/v1/spaces/{slug}/files/refined": {
+      "get": {
+        "operationId": "get-space-file-refined",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "path",
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "format",
+            "schema": {
+              "default": "markdown",
+              "enum": [
+                "markdown",
+                "ir",
+                "chunks"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefinedFileView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Read refined Markdown, Canonical IR v1, or indexed chunks for a space file",
+        "tags": [
+          "Spaces"
+        ]
+      }
+    },
     "/api/v1/spaces/{slug}/files/reindex": {
       "post": {
         "operationId": "reindex-space-file",
@@ -34502,7 +35821,7 @@
           "required": true
         },
         "responses": {
-          "200": {
+          "202": {
             "content": {
               "application/json": {
                 "schema": {
@@ -34510,7 +35829,7 @@
                 }
               }
             },
-            "description": "OK"
+            "description": "Accepted"
           },
           "default": {
             "content": {
@@ -34523,7 +35842,7 @@
             "description": "Error"
           }
         },
-        "summary": "Manually trigger KB refinery re-indexing for a space file",
+        "summary": "Trigger KB refinery re-indexing for a space file (supports tier, force, and ocr options)",
         "tags": [
           "Spaces"
         ]
@@ -35657,6 +36976,47 @@
         ]
       }
     },
+    "/api/v1/spaces/{slug}/refinery/status": {
+      "get": {
+        "operationId": "get-space-refinery-status",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefinerySpaceStatus"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get Refinery sidecar health and per-status file indexing counts for a space",
+        "tags": [
+          "Spaces"
+        ]
+      }
+    },
     "/api/v1/spaces/{slug}/samples/{kit}/install": {
       "post": {
         "operationId": "install-sample-kit",
@@ -35844,6 +37204,115 @@
         "summary": "Create a multi-dimensional table with default grid view",
         "tags": [
           "Tables"
+        ]
+      }
+    },
+    "/api/v1/spaces/{slug}/tree": {
+      "get": {
+        "operationId": "get-space-tree",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "include_counts",
+            "schema": {
+              "default": "true",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TreeListing"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List unified directory tree children merging space_folders, space_files (including uncached cloud files), and os.Root",
+        "tags": [
+          "Spaces"
+        ]
+      }
+    },
+    "/api/v1/spaces/{slug}/tree/batch": {
+      "post": {
+        "operationId": "batch-space-tree",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SpaceTreeBatchInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TreeBatchResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Batch-load children for multiple expanded directories in a single request",
+        "tags": [
+          "Spaces"
         ]
       }
     },

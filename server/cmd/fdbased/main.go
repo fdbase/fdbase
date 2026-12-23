@@ -514,6 +514,8 @@ func main() {
 			Channel:    platformjobs.NotifyChannel,
 			Queues: map[string]platformjobs.QueueConfig{
 				platformjobs.QueueRefinery:      {MaxWorkers: 1},
+				"refinery_fast":                 {MaxWorkers: 2},
+				"refinery_heavy":                {MaxWorkers: 1},
 				platformjobs.QueueTableRecalc:   {MaxWorkers: 2},
 				platformjobs.QueueHITLResume:    {MaxWorkers: 4},
 				platformjobs.QueueWorkflowAsync: {MaxWorkers: 2},
@@ -1509,7 +1511,7 @@ func registerJobHandlers(
 		return nil
 	})
 
-	jobPool.RegisterQueue(platformjobs.QueueRefinery, func(jCtx context.Context, job *platformjobs.Job) error {
+	refineryJobHandler := func(jCtx context.Context, job *platformjobs.Job) error {
 		if kbRefinery == nil {
 			return fmt.Errorf("refinery: kb refinery service unavailable")
 		}
@@ -1517,6 +1519,9 @@ func registerJobHandlers(
 			SpaceSlug      string             `json:"space_slug"`
 			RelPath        string             `json:"rel_path"`
 			SpaceID        string             `json:"space_id"`
+			Tier           string             `json:"tier"`
+			Force          bool               `json:"force"`
+			OCR            bool               `json:"ocr"`
 			SourceProvider string             `json:"source_provider"`
 			SourceKind     string             `json:"source_kind"`
 			SourceURI      string             `json:"source_uri"`
@@ -1528,7 +1533,12 @@ func registerJobHandlers(
 			return fmt.Errorf("refinery: invalid payload: %w", err)
 		}
 		if strings.TrimSpace(payload.SpaceSlug) != "" && strings.TrimSpace(payload.RelPath) != "" {
-			_, err := kbRefinery.RefineFile(jCtx, strings.TrimSpace(payload.SpaceSlug), strings.TrimSpace(payload.RelPath))
+			_, err := kbRefinery.RefineFileWithOptions(jCtx, strings.TrimSpace(payload.SpaceSlug), strings.TrimSpace(payload.RelPath), kb.RefineOptions{
+				Tier:  strings.TrimSpace(payload.Tier),
+				Force: payload.Force,
+				OCR:   payload.OCR,
+				JobID: job.ID,
+			})
 			return err
 		}
 		if strings.TrimSpace(payload.SpaceID) != "" && strings.TrimSpace(payload.SourceURI) != "" {
@@ -1543,7 +1553,10 @@ func registerJobHandlers(
 			})
 		}
 		return fmt.Errorf("refinery: payload requires (space_slug, rel_path) or (space_id, source_uri)")
-	})
+	}
+	jobPool.RegisterQueue(platformjobs.QueueRefinery, refineryJobHandler)
+	jobPool.RegisterQueue("refinery_fast", refineryJobHandler)
+	jobPool.RegisterQueue("refinery_heavy", refineryJobHandler)
 
 	jobPool.RegisterQueue(platformjobs.QueueWorkflowAsync, func(jCtx context.Context, job *platformjobs.Job) error {
 		if wfSvc == nil {

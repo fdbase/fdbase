@@ -4,8 +4,6 @@ import {
   ChevronRight,
   Download,
   ExternalLink,
-  FileSpreadsheet,
-  FileText,
   LocateFixed,
   RefreshCw,
   ZoomIn,
@@ -19,6 +17,7 @@ import { ToneButton } from "@/components/ui/button";
 import { ToneCallout } from "@/components/ui/callout";
 import { ToneDescriptions } from "@/components/ui/descriptions";
 import { ToneEmptyState } from "@/components/ui/empty-state";
+import { FileTypeIcon } from "@/components/ui/file-type-icon";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneProgressRing } from "@/components/ui/progress-ring";
 import { ToneSheet } from "@/components/ui/sheet";
@@ -32,6 +31,7 @@ import {
   ToneToolbarSeparator,
 } from "@/components/ui/toolbar";
 import { useDataT } from "@/lib/api-data";
+import { apiKb } from "@/lib/api-kb";
 import { useI18n } from "@/lib/i18n";
 import type { FdbNavigateHandler } from "@/lib/navigation";
 import {
@@ -163,6 +163,7 @@ export function SourceBboxViewer({
   });
   const matchedLineRef = useRef<HTMLDivElement | null>(null);
   const [imageErrorKey, setImageErrorKey] = useState<string | null>(null);
+  const [pdfPageImgFailedKey, setPdfPageImgFailedKey] = useState<string | null>(null);
   const [pdfFallbackKey, setPdfFallbackKey] = useState<string | null>(null);
   const [textErrorKey, setTextErrorKey] = useState<string | null>(null);
   const [previewRetryTick, setPreviewRetryTick] = useState(0);
@@ -177,11 +178,14 @@ export function SourceBboxViewer({
     setZoomState({ key: targetKey, zoom: Math.max(50, Math.min(250, Math.round(next))) });
   const allTextLines = previewState.key === targetKey ? previewState.lines : null;
   const imageFailed = imageErrorKey === targetKey;
+  const pdfPageKey = `${targetKey}:p${activePage}`;
+  const pdfPageImageFailed = pdfPageImgFailedKey === pdfPageKey;
   const showPdfFallback = pdfFallbackKey === targetKey;
   const textFailed = textErrorKey === targetKey;
 
   function handleRetryPreview() {
     setImageErrorKey(null);
+    setPdfPageImgFailedKey(null);
     setPdfFallbackKey(null);
     setTextErrorKey(null);
     setPreviewRetryTick((tick) => tick + 1);
@@ -218,6 +222,13 @@ export function SourceBboxViewer({
   const pdfEmbedUrl = useMemo(
     () => (downloadUrl && isPdf ? `${downloadUrl}#page=${activePage}` : null),
     [activePage, downloadUrl, isPdf],
+  );
+  const pdfPageImageUrl = useMemo(
+    () =>
+      target && relPath && isPdf && bbox
+        ? apiKb.getPageImageUrl(target.spaceSlug, relPath, activePage)
+        : null,
+    [activePage, bbox, isPdf, relPath, target],
   );
 
   // Full-file text preview fetch for text/markdown/csv sources (located via snippet/anchor/row)
@@ -369,19 +380,11 @@ export function SourceBboxViewer({
               layout="horizontal"
               title={
                 <span className="flex min-w-0 items-center gap-2 text-[length:var(--tone-text-sm)]">
-                  {target.source.sheet ? (
-                    <FileSpreadsheet
-                      className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
-                      strokeWidth={TONE_ICON_STROKE}
-                      absoluteStrokeWidth
-                    />
-                  ) : (
-                    <FileText
-                      className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
-                      strokeWidth={TONE_ICON_STROKE}
-                      absoluteStrokeWidth
-                    />
-                  )}
+                  <FileTypeIcon
+                    fileName={relPath || docTitle || "file"}
+                    kind={target.source.sheet && !relPath ? "spreadsheet" : undefined}
+                    size="sm"
+                  />
                   <span className="truncate">
                     {docTitle || target.source.file_id || target.source.source_uri || "—"}
                   </span>
@@ -536,16 +539,53 @@ export function SourceBboxViewer({
                 </ToneToolbarLink>
               </ToneToolbar>
 
-              {showPdfFallback ? (
+              {pdfPageImageUrl && !pdfPageImageFailed && bbox && boxStyle ? (
+                <div className="tone-scrollbar max-h-[460px] w-full overflow-auto rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)]">
+                  <div className="relative mx-auto w-full">
+                    <img
+                      key={`${pdfPageImageUrl}:${previewRetryTick}`}
+                      src={pdfPageImageUrl}
+                      alt={docTitle || "PDF page preview"}
+                      onError={() => setPdfPageImgFailedKey(pdfPageKey)}
+                      className="block h-auto w-full object-contain"
+                    />
+                    {isAnchorPage && (
+                      <div
+                        data-testid="source-bbox-overlay"
+                        style={boxStyle}
+                        className={toneCn(
+                          "pointer-events-none absolute rounded-[var(--tone-radius-sm)] transition-opacity duration-[var(--tone-dur-control)] ease-[var(--tone-ease-out)]",
+                          isCritical
+                            ? "bg-[var(--tone-danger-solid)]/20 shadow-[inset_0_0_0_2px_var(--tone-danger)]"
+                            : "bg-[var(--tone-warning-solid)]/25 shadow-[inset_0_0_0_2px_var(--tone-warning)]",
+                        )}
+                      >
+                        <div
+                          className={toneCn(
+                            "tone-tabular absolute left-0 inline-flex max-w-[240px] items-center gap-1 truncate rounded-[var(--tone-radius-sm)] px-1.5 py-0.5 font-sans text-[length:var(--tone-text-xs)] font-semibold",
+                            bbox.topPct < 8 ? "top-1 left-1" : "-top-6",
+                            isCritical
+                              ? "bg-[var(--tone-danger-solid)] text-[var(--tone-ink-on-danger)]"
+                              : "bg-[var(--tone-warning-solid)] text-[var(--tone-ink-on-warning)]",
+                          )}
+                        >
+                          {isCritical && (
+                            <AlertTriangle
+                              size={12}
+                              strokeWidth={TONE_ICON_STROKE}
+                              absoluteStrokeWidth
+                            />
+                          )}
+                          <span className="truncate">{target.cellDisplayValue}</span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ) : showPdfFallback ? (
                 <ToneEmptyState
                   compact
-                  icon={
-                    <FileText
-                      className="h-5 w-5"
-                      strokeWidth={TONE_ICON_STROKE}
-                      absoluteStrokeWidth
-                    />
-                  }
+                  icon={<FileTypeIcon fileName={relPath || docTitle || "doc.pdf"} size="lg" />}
                   title={docTitle || "PDF"}
                   description={td("tables.ext.sourcePdfFallback")}
                   action={
@@ -690,9 +730,7 @@ export function SourceBboxViewer({
           ) : isImage && downloadUrl && imageFailed ? (
             <ToneEmptyState
               compact
-              icon={
-                <FileText className="h-5 w-5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-              }
+              icon={<FileTypeIcon fileName={relPath || docTitle || "image.png"} size="lg" />}
               title={t("tables.sourceViewer.imageErrorTitle")}
               description={t("tables.sourceViewer.imageErrorDesc")}
               action={
@@ -764,9 +802,7 @@ export function SourceBboxViewer({
           ) : isText && textFailed ? (
             <ToneEmptyState
               compact
-              icon={
-                <FileText className="h-5 w-5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-              }
+              icon={<FileTypeIcon fileName={relPath || docTitle || "file.txt"} size="lg" />}
               title={t("tables.sourceViewer.textErrorTitle")}
               description={t("tables.sourceViewer.textErrorDesc")}
               action={
@@ -783,9 +819,7 @@ export function SourceBboxViewer({
           ) : (
             <ToneEmptyState
               compact
-              icon={
-                <FileText className="h-5 w-5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-              }
+              icon={<FileTypeIcon fileName={relPath || docTitle || "file"} size="lg" />}
               title={docTitle || relPath || target.source.source_uri || "—"}
               description={!snippet ? t("tables.sourceViewer.noSnippet") : undefined}
             />

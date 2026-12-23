@@ -361,6 +361,23 @@ type TreeEntry struct {
 	Path string `json:"path"`
 }
 
+// RepoTreeNode represents one immediate directory or regular-file child returned by non-recursive ls-tree.
+type RepoTreeNode struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+	Kind string `json:"kind"` // "tree" | "blob"
+	Size int64  `json:"size"`
+	Mode string `json:"mode"`
+}
+
+// RepoTreeResult is the payload for GET /api/v1/git/repositories/{id}/tree.
+type RepoTreeResult struct {
+	RepositoryID string         `json:"repository_id"`
+	Ref          string         `json:"ref"`
+	Path         string         `json:"path"`
+	Entries      []RepoTreeNode `json:"entries"`
+}
+
 // DiffChange describes one path change returned by DiffChangedFiles.
 type DiffChange struct {
 	Status  string `json:"status"` // A, M, D, T, R, C

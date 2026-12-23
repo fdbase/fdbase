@@ -27,7 +27,6 @@ import { ToneFloatingBar } from "@/components/ui/floating-bar";
 import { ToneSlideToConfirm } from "@/components/ui/glass";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
-import { ToneKbd } from "@/components/ui/kbd";
 import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/segmented-control";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneSheet } from "@/components/ui/sheet";
@@ -544,43 +543,21 @@ export function ApprovalsView({
       <TonePageHeader
         title={t("approvals.title")}
         status={
-          <div className="flex flex-wrap items-center gap-1.5">
-            {counts.pending > 0 && (
-              <ToneBadge tone="warning" className="tone-tabular">
-                {counts.pending}
-              </ToneBadge>
-            )}
-            {urgentCount > 0 && (
-              <ToneBadge tone="destructive" className="tone-tabular">
-                {isZh ? `${urgentCount} 项临期` : `${urgentCount} due soon`}
-              </ToneBadge>
-            )}
-          </div>
+          urgentCount > 0 ? (
+            <ToneBadge tone="destructive" className="tone-tabular">
+              {isZh ? `${urgentCount} 项临期` : `${urgentCount} due soon`}
+            </ToneBadge>
+          ) : undefined
         }
         meta={
-          isZh
-            ? `待拍板 ${counts.pending} · 近 7 天已处理 ${impact.approvals_decided} 项${stagedBatches.length > 0 ? ` · 待确认 AI 暂存批次 ${stagedBatches.length}` : ""}`
-            : `${counts.pending} pending · ${impact.approvals_decided} decided (7d)${stagedBatches.length > 0 ? ` · ${stagedBatches.length} staged batches` : ""}`
+          impact.approvals_decided > 0
+            ? isZh
+              ? `近 7 天已处理 ${impact.approvals_decided} 项`
+              : `${impact.approvals_decided} decided (7d)`
+            : undefined
         }
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            {items.length > 0 && (
-              <div className="hidden items-center gap-1.5 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)] xl:flex">
-                <ToneKbd>J</ToneKbd>
-                <ToneKbd>K</ToneKbd>
-                <span>{isZh ? "切换" : "Move"}</span>
-                {canDecide && counts.pending > 0 && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <ToneKbd>A</ToneKbd>
-                    <span>{isZh ? "批准" : "Approve"}</span>
-                    <span aria-hidden="true">·</span>
-                    <ToneKbd>R</ToneKbd>
-                    <span>{isZh ? "拒绝" : "Reject"}</span>
-                  </>
-                )}
-              </div>
-            )}
             {eligibleItems.length > 1 && (
               <ToneButton
                 variant="secondary"

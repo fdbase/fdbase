@@ -352,15 +352,10 @@ export function WorkflowsView({
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-5 px-4 py-5 sm:px-6">
       <TonePageHeader
         title={isZh ? "自动流程" : "Workflows"}
-        meta={
-          isZh
-            ? "可视化编排事件、Webhook 与多国节假日定时调度，支持零副作用 Dry-Run 试跑、审批挂起与失败节点续跑。"
-            : "Visual automation studio with domain events, HMAC webhooks, holiday-aware schedules, zero-side-effect Dry-Run, and failed-step retry."
-        }
         actions={
           <div className="flex flex-wrap items-center gap-2">
             {spaces.length > 1 && (
-              <div className="w-40">
+              <div className="w-40 lg:hidden">
                 <ToneSelect
                   value={selectedSpaceSlug}
                   onValueChange={onSelectSpace}
@@ -372,44 +367,52 @@ export function WorkflowsView({
               <CalendarCheck2 className="mr-1.5 h-4 w-4" strokeWidth={TONE_ICON_STROKE} />
               {isZh ? "节假日日历" : "Holidays"}
             </ToneButton>
-            <ToneButton variant="secondary" size="sm" onClick={() => setTemplateOpen(true)}>
-              <Layers className="mr-1.5 h-4 w-4" strokeWidth={TONE_ICON_STROKE} />
-              {isZh ? "模板库" : "Templates"}
-            </ToneButton>
-            <ToneButton
-              variant="primary"
-              size="sm"
-              onClick={() => {
-                setDraft(createEmptyDraft());
-                setEditorOpen(true);
-              }}
-            >
-              <Plus className="mr-1.5 h-4 w-4" strokeWidth={TONE_ICON_STROKE} />
-              {isZh ? "新建流程" : "New Workflow"}
-            </ToneButton>
+            {(loading || workflows.length > 0) && (
+              <>
+                <ToneButton variant="secondary" size="sm" onClick={() => setTemplateOpen(true)}>
+                  <Layers className="mr-1.5 h-4 w-4" strokeWidth={TONE_ICON_STROKE} />
+                  {isZh ? "模板库" : "Templates"}
+                </ToneButton>
+                <ToneButton
+                  variant="primary"
+                  size="sm"
+                  onClick={() => {
+                    setDraft(createEmptyDraft());
+                    setEditorOpen(true);
+                  }}
+                >
+                  <Plus className="mr-1.5 h-4 w-4" strokeWidth={TONE_ICON_STROKE} />
+                  {isZh ? "新建流程" : "New Workflow"}
+                </ToneButton>
+              </>
+            )}
           </div>
         }
       />
 
-      {/* KPI Strip */}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        {[
-          { label: isZh ? "全部流程" : "Total", value: stats.total },
-          { label: isZh ? "运行中" : "Active", value: stats.active },
-          {
-            label: isZh ? "自动触发 (定时/事件/Hook)" : "Automated Triggers",
-            value: stats.automated,
-          },
-          { label: isZh ? "待审批 / 异常" : "Needs Attention", value: stats.alerts },
-        ].map((k) => (
-          <ToneCard key={k.label}>
-            <ToneCardContent className="p-3.5">
-              <p className="text-sm text-muted-foreground">{k.label}</p>
-              <p className="mt-1 text-2xl font-semibold text-foreground tone-tabular">{k.value}</p>
-            </ToneCardContent>
-          </ToneCard>
-        ))}
-      </div>
+      {/* KPI Strip (only when workflows exist) */}
+      {workflows.length > 0 && (
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          {[
+            { label: isZh ? "全部流程" : "Total", value: stats.total },
+            { label: isZh ? "运行中" : "Active", value: stats.active },
+            {
+              label: isZh ? "自动触发 (定时/事件/Hook)" : "Automated Triggers",
+              value: stats.automated,
+            },
+            { label: isZh ? "待审批 / 异常" : "Needs Attention", value: stats.alerts },
+          ].map((k) => (
+            <ToneCard key={k.label}>
+              <ToneCardContent className="p-3.5">
+                <p className="text-sm text-muted-foreground">{k.label}</p>
+                <p className="mt-1 text-2xl font-semibold text-foreground tone-tabular">
+                  {k.value}
+                </p>
+              </ToneCardContent>
+            </ToneCard>
+          ))}
+        </div>
+      )}
 
       {/* Filter & Search Bar */}
       <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
@@ -443,7 +446,13 @@ export function WorkflowsView({
               className="pl-8 text-xs"
             />
           </div>
-          <ToneButton size="sm" variant="secondary" onClick={loadWorkflows} disabled={loading}>
+          <ToneButton
+            size="icon-sm"
+            variant="ghost"
+            onClick={loadWorkflows}
+            disabled={loading}
+            aria-label={isZh ? "刷新" : "Refresh"}
+          >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
           </ToneButton>
         </div>
@@ -473,22 +482,35 @@ export function WorkflowsView({
               : "Start from curated templates (meeting action dispatch, AI record triage, doc digest) or build from scratch."
           }
           action={
-            <div className="flex flex-wrap justify-center gap-2">
-              <ToneButton variant="primary" onClick={() => setTemplateOpen(true)}>
-                <Layers className="mr-1.5 h-4 w-4" />
-                {isZh ? "浏览模板库" : "Browse Templates"}
-              </ToneButton>
+            workflows.length === 0 ? (
+              <div className="flex flex-wrap justify-center gap-2">
+                <ToneButton variant="primary" onClick={() => setTemplateOpen(true)}>
+                  <Layers className="mr-1.5 h-4 w-4" />
+                  {isZh ? "浏览模板库" : "Browse Templates"}
+                </ToneButton>
+                <ToneButton
+                  variant="secondary"
+                  onClick={() => {
+                    setDraft(createEmptyDraft());
+                    setEditorOpen(true);
+                  }}
+                >
+                  <Plus className="mr-1.5 h-4 w-4" />
+                  {isZh ? "新建空白流程" : "Create Blank"}
+                </ToneButton>
+              </div>
+            ) : (
               <ToneButton
                 variant="secondary"
+                size="sm"
                 onClick={() => {
-                  setDraft(createEmptyDraft());
-                  setEditorOpen(true);
+                  setSearchQuery("");
+                  setTriggerFilter("all");
                 }}
               >
-                <Plus className="mr-1.5 h-4 w-4" />
-                {isZh ? "新建空白流程" : "Create Blank"}
+                {isZh ? "重置筛选" : "Reset Filters"}
               </ToneButton>
-            </div>
+            )
           }
         />
       ) : (
@@ -505,9 +527,9 @@ export function WorkflowsView({
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <h3 className="text-sm font-semibold text-foreground">{wf.name}</h3>
-                        <ToneBadge tone={wf.enabled ? "success" : "neutral"}>
-                          {wf.enabled ? (isZh ? "已启用" : "Active") : isZh ? "已暂停" : "Paused"}
-                        </ToneBadge>
+                        {!wf.enabled && (
+                          <ToneBadge tone="neutral">{isZh ? "已暂停" : "Paused"}</ToneBadge>
+                        )}
 
                         {/* Trigger Badge — inline-flex whitespace-nowrap prevents orphan clock icon wrap on 390px */}
                         {wf.trigger_type === "schedule" && (
@@ -525,7 +547,7 @@ export function WorkflowsView({
                         {wf.trigger_type === "webhook" && (
                           <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-border bg-muted/40 px-2 py-0.5 font-mono text-xs text-foreground">
                             <Webhook className="h-3 w-3 shrink-0 text-primary" />
-                            <span>HMAC Webhook</span>
+                            <span>Webhook</span>
                           </span>
                         )}
                         {wf.trigger_type === "manual" && (
@@ -607,9 +629,7 @@ export function WorkflowsView({
                           )}
                         </>
                       ) : (
-                        <span className="text-xs">
-                          {isZh ? "尚未执行过，点击右侧「试跑」立即验证" : "Never executed yet"}
-                        </span>
+                        <span className="text-xs">{isZh ? "尚未执行" : "Never run"}</span>
                       )}
                     </div>
 

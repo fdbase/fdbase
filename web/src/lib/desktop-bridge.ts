@@ -266,9 +266,32 @@ export interface FDBaseDesktopBridge {
   ) => Promise<DesktopCompanionSyncResult>;
   readonly unsyncCompanion: (targets?: readonly string[]) => Promise<DesktopCompanionSyncResult>;
   readonly openExternal: (url: string) => Promise<boolean>;
+  readonly cacheAndOpenFile?: (input: {
+    url: string;
+    filename: string;
+    sha256?: string;
+    revealOnly?: boolean;
+  }) => Promise<{
+    ok: boolean;
+    localPath?: string;
+    fromCache?: boolean;
+    sizeBytes?: number;
+    error?: string;
+  }>;
+  readonly getFileCacheStats?: () => Promise<{
+    fileCount: number;
+    totalBytes: number;
+    maxBytes: number;
+    cacheDir: string;
+  }>;
+  readonly clearFileCache?: () => Promise<{
+    ok: boolean;
+    clearedFiles: number;
+    freedBytes: number;
+  }>;
   readonly onDeepLink?: (listener: (link: DesktopDeepLinkPayload) => void) => () => void;
   readonly onTopChromeChange?: (
-    listener: (state: { readonly hasTopChrome: boolean; readonly isFullScreen: boolean }) => void,
+    listener: (state: { hasTopChrome: boolean; isFullScreen: boolean }) => void,
   ) => () => void;
 }
 
@@ -300,18 +323,12 @@ export function isMacDesktop(platformHint?: string): boolean {
   return /Mac|Darwin/i.test(navigator.platform || navigator.userAgent || "");
 }
 
-/**
- * Returns true only when macOS window traffic lights overlay the webview's top-left corner
- * (i.e. inside Electron on macOS, NOT in fullscreen, and WITHOUT the native top chrome bar).
- */
 export function needsMacTrafficLightInset(
   platformHint?: string,
   hasTopChrome?: boolean | null,
   isFullScreen?: boolean | null,
 ): boolean {
-  if (!isMacDesktop(platformHint)) return false;
-  if (hasTopChrome === true || isFullScreen === true) return false;
-  return true;
+  return isMacDesktop(platformHint) && hasTopChrome !== true && isFullScreen !== true;
 }
 
 export function generateDesktopNodeSlug(hostname?: string, deviceId?: string): string {

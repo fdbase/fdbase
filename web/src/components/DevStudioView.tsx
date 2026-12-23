@@ -1,5 +1,4 @@
 import {
-  ArrowUpRight,
   Box,
   History,
   LayoutGrid,
@@ -45,7 +44,7 @@ import { useOpsT } from "@/lib/api-ops";
 import { apiWorkflowsStudio, type AppReleaseItem } from "@/lib/api-workflows-studio";
 import { useI18n } from "@/lib/i18n";
 import type { TranslationKey } from "@/lib/locales/zh-CN";
-import { buildFdbUri, type FdbNavigateHandler } from "@/lib/navigation";
+import type { FdbNavigateHandler } from "@/lib/navigation";
 import type {
   ComputeNodeItem,
   DevAppItem,
@@ -164,7 +163,6 @@ export function DevStudioView({
   selectedSpaceSlug,
   onSelectSpace,
   onWorkspaceChanged,
-  onNavigateUri,
   initialTargetId,
 }: DevStudioViewProps) {
   const { toneLocale, t } = useI18n();
@@ -507,40 +505,16 @@ export function DevStudioView({
         title={t("nav.devStudio")}
         bordered={false}
         actions={
-          <>
-            {onNavigateUri && selectedSpaceSlug && (
-              <ToneButton
-                variant="ghost"
-                size="sm"
-                onClick={() =>
-                  onNavigateUri(buildFdbUri({ spaceSlug: selectedSpaceSlug, kind: "space" }))
-                }
-              >
-                <span className="font-mono text-[length:var(--tone-text-xs)]">
-                  {selectedSpaceSlug}
-                </span>
-                <ArrowUpRight
-                  className="h-3.5 w-3.5"
-                  strokeWidth={TONE_ICON_STROKE}
-                  absoluteStrokeWidth
-                />
-              </ToneButton>
-            )}
-            <ToneButton
-              variant="ghost"
-              size="icon-sm"
-              loading={loading}
-              onClick={triggerReload}
-              aria-label={t("common.refresh")}
-              className="tone-touch-target"
-            >
-              <RefreshCw
-                className="h-3.5 w-3.5"
-                strokeWidth={TONE_ICON_STROKE}
-                absoluteStrokeWidth
-              />
-            </ToneButton>
-          </>
+          <ToneButton
+            variant="ghost"
+            size="icon-sm"
+            loading={loading}
+            onClick={triggerReload}
+            aria-label={t("common.refresh")}
+            className="tone-touch-target"
+          >
+            <RefreshCw className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+          </ToneButton>
         }
       />
 

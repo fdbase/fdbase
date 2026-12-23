@@ -923,20 +923,7 @@ const AssistantMessageBody = memo(function AssistantMessageBody({
         />
       )}
       {!isStreaming && contextManifest && (
-        <div className="mt-2 flex flex-wrap items-center gap-2">
-          <RunManifestChip manifest={contextManifest} locale={locale} />
-          {contextManifest.project_pack_injected && (
-            <ToneBadge tone="info" className="gap-1">
-              <Briefcase
-                aria-hidden="true"
-                className="h-3 w-3 shrink-0"
-                strokeWidth={TONE_ICON_STROKE}
-                absoluteStrokeWidth
-              />
-              <span>{locale === "zh" ? "已注入项目上下文包" : "Project Pack injected"}</span>
-            </ToneBadge>
-          )}
-        </div>
+        <RunManifestChip manifest={contextManifest} locale={locale} />
       )}
     </div>
   );
@@ -4032,13 +4019,20 @@ export function HubView({
     },
   ];
 
-  const renderInboxContent = (showHeaderBar: boolean) => (
+  const renderInboxContent = (showHeaderBar: boolean, hideTitle = false) => (
     <>
       {showHeaderBar && (
-        <div className="flex items-center justify-between gap-2 border-b border-[var(--tone-border-subtle)] px-3 py-2.5">
-          <span className="truncate text-[length:var(--tone-text-caption)] font-medium text-[var(--tone-ink)]">
-            {t("hub.recentTasks")}
-          </span>
+        <div
+          className={toneCn(
+            "flex items-center gap-2 border-b border-[var(--tone-border-subtle)] px-3 py-2.5",
+            hideTitle ? "justify-end" : "justify-between",
+          )}
+        >
+          {!hideTitle && (
+            <span className="truncate text-[length:var(--tone-text-caption)] font-medium text-[var(--tone-ink)]">
+              {t("hub.recentTasks")}
+            </span>
+          )}
           <div className="flex shrink-0 items-center gap-1">
             <ToneButton
               variant="ghost"
@@ -4559,11 +4553,6 @@ export function HubView({
                         absoluteStrokeWidth
                       />
                       <span>{activeProjectName || t("hub.projectContextBadge")}</span>
-                    </ToneBadge>
-                  )}
-                  {activeChat?.latestManifest?.project_pack_injected && (
-                    <ToneBadge tone="info" className="hidden sm:inline-flex">
-                      {td("projects.ext.hubPackInjected")}
                     </ToneBadge>
                   )}
                   {!activeChat && (
@@ -5310,13 +5299,11 @@ export function HubView({
                       <span>{t("hub.uploadingAttachment")}</span>
                     </span>
                   )}
-                  <span className="hidden text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)] xl:inline">
-                    {isMultiAiRoomTurn
-                      ? t("hub.room.sendTurn")
-                      : isRunning
-                        ? t("hub.steer")
-                        : t("hub.sendHint")}
-                  </span>
+                  {(isMultiAiRoomTurn || isRunning) && (
+                    <span className="hidden text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)] xl:inline">
+                      {isMultiAiRoomTurn ? t("hub.room.sendTurn") : t("hub.steer")}
+                    </span>
+                  )}
                 </div>
               </div>
 
@@ -5420,7 +5407,7 @@ export function HubView({
         className="max-w-xs"
       >
         <div className="-mx-5 -my-4 flex h-full min-h-[60vh] flex-col">
-          {renderInboxContent(true)}
+          {renderInboxContent(true, true)}
         </div>
       </ToneSheet>
 

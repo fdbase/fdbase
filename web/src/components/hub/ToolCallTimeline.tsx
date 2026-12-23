@@ -575,7 +575,8 @@ export const RunManifestChip = memo(function RunManifestChip({
     skillsActivated.length > 0 ||
     mcpUsed.length > 0 ||
     typeof manifest.tools_count === "number" ||
-    Boolean(manifest.compacted);
+    Boolean(manifest.compacted) ||
+    Boolean(manifest.project_pack_injected);
 
   if (!hasDetails) return null;
 
@@ -647,6 +648,9 @@ export const RunManifestChip = memo(function RunManifestChip({
               MCP:{slug}
             </ToneBadge>
           ))}
+          {manifest.project_pack_injected && (
+            <ToneBadge tone="info">{isZh ? "项目上下文包" : "Project Pack"}</ToneBadge>
+          )}
         </div>
       </ToneCollapse>
     </div>

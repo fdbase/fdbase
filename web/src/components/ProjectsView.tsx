@@ -73,7 +73,6 @@ import {
 import { isImeComposing } from "@/lib/tone-runtime";
 import type {
   ContextAuthority,
-  ContextFreshness,
   ContextPackResponse,
   FileContent,
   ProjectItem,
@@ -282,12 +281,6 @@ function memoryStatusTone(status: string): ToneBadgeTone {
   if (status === "active") return "success";
   if (status === "proposed") return "warning";
   if (status === "rejected") return "destructive";
-  return "neutral";
-}
-
-function freshnessTone(freshness?: ContextFreshness): ToneBadgeTone {
-  if (freshness === "fresh") return "success";
-  if (freshness === "stale") return "destructive";
   return "neutral";
 }
 
@@ -2618,16 +2611,8 @@ export function ProjectsView({
                           )}
                         </ToneBadge>
                       )}
-                      {item.freshness && (
-                        <ToneBadge tone={freshnessTone(item.freshness)}>
-                          {t(
-                            item.freshness === "fresh"
-                              ? "projects.freshness.fresh"
-                              : item.freshness === "stale"
-                                ? "projects.freshness.stale"
-                                : "projects.freshness.unknown",
-                          )}
-                        </ToneBadge>
+                      {item.freshness === "stale" && (
+                        <ToneBadge tone="destructive">{t("projects.freshness.stale")}</ToneBadge>
                       )}
                       {typeof item.tokens === "number" && (
                         <span className="ml-auto font-sans tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
@@ -2737,14 +2722,16 @@ export function ProjectsView({
                 )}
               </ToneInputGroup>
             </div>
-            <ToneButton
-              variant={projects.length > 0 && !selectedProject ? "primary" : "secondary"}
-              size="sm"
-              onClick={openCreateDialog}
-            >
-              <Plus className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-              {t("projects.newProject")}
-            </ToneButton>
+            {(projects.length > 0 || loadingList) && (
+              <ToneButton
+                variant={projects.length > 0 && !selectedProject ? "primary" : "secondary"}
+                size="sm"
+                onClick={openCreateDialog}
+              >
+                <Plus className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+                {t("projects.newProject")}
+              </ToneButton>
+            )}
             <ToneButton
               variant="ghost"
               size="icon-sm"

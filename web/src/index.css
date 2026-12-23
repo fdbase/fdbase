@@ -25,6 +25,8 @@
   --tone-code-meta: #71717a;
   --tone-code-add: #1a7e64;
   --tone-code-del: #ce2d32;
+  --fdb-file-ppt: #c2591a;
+  --fdb-file-video: #0e7490;
 }
 
 .dark,
@@ -40,6 +42,8 @@
   --tone-code-meta: #a1a1aa;
   --tone-code-add: #75c3a8;
   --tone-code-del: #fe8b83;
+  --fdb-file-ppt: #f0945a;
+  --fdb-file-video: #5ec8db;
 }
 
 @layer tone.base {

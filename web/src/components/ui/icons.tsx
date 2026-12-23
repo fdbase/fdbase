@@ -2,6 +2,7 @@
 
 /* @tone-ui-primitive */
 
+import { FileTypeIcon } from "@/components/ui/file-type-icon";
 import { toneCn } from "@/lib/tone-cn";
 import {
   TONE_EASE_OUT,
@@ -1321,7 +1322,7 @@ export function ToneAnimatedIcon({
 }
 
 /* ==========================================================================
- * 0.3 Lightweight Architectural File-Type Icon Mapper (Zero-Bloat Semantic SVGs)
+ * 0.3 Lightweight Architectural File-Type Icon Mapper (Proxied to FileTypeIcon)
  * ========================================================================== */
 
 export interface ToneFileIconProps extends React.SVGAttributes<SVGSVGElement> {
@@ -1331,165 +1332,9 @@ export interface ToneFileIconProps extends React.SVGAttributes<SVGSVGElement> {
   autoAssign?: boolean;
 }
 
-type ToneFileKind =
-  | "react"
-  | "typescript"
-  | "javascript"
-  | "style"
-  | "json"
-  | "markup"
-  | "markdown"
-  | "config"
-  | "shell"
-  | "code"
-  | "data"
-  | "image"
-  | "archive"
-  | "pdf"
-  | "lock"
-  | "generic";
-
-function resolveToneFileKind(fileName: string): { kind: ToneFileKind; ext: string } {
-  const base = (fileName.split("/").pop() ?? fileName).trim().toLowerCase();
-  if (
-    base.endsWith(".lock") ||
-    base === "package-lock.json" ||
-    base === "pnpm-lock.yaml" ||
-    base === "yarn.lock"
-  ) {
-    return { kind: "lock", ext: "lock" };
-  }
-  if (
-    base === "dockerfile" ||
-    base === "makefile" ||
-    base.startsWith(".env") ||
-    base.startsWith(".git")
-  ) {
-    return { kind: "config", ext: base.replace(/^\./, "") || "config" };
-  }
-  const dotIdx = base.lastIndexOf(".");
-  const ext = dotIdx > 0 ? base.slice(dotIdx + 1) : "";
-  switch (ext) {
-    case "tsx":
-    case "jsx":
-      return { kind: "react", ext };
-    case "ts":
-    case "mts":
-    case "cts":
-      return { kind: "typescript", ext };
-    case "js":
-    case "mjs":
-    case "cjs":
-      return { kind: "javascript", ext };
-    case "css":
-    case "scss":
-    case "sass":
-    case "less":
-    case "wxss":
-      return { kind: "style", ext };
-    case "json":
-    case "jsonc":
-    case "json5":
-      return { kind: "json", ext };
-    case "html":
-    case "htm":
-    case "xml":
-    case "vue":
-    case "svelte":
-    case "astro":
-      return { kind: "markup", ext };
-    case "md":
-    case "mdx":
-    case "txt":
-    case "rst":
-      return { kind: "markdown", ext };
-    case "yml":
-    case "yaml":
-    case "toml":
-    case "ini":
-    case "conf":
-    case "cfg":
-      return { kind: "config", ext };
-    case "sh":
-    case "bash":
-    case "zsh":
-    case "fish":
-    case "ps1":
-    case "bat":
-    case "cmd":
-      return { kind: "shell", ext };
-    case "py":
-    case "go":
-    case "rs":
-    case "swift":
-    case "kt":
-    case "kts":
-    case "dart":
-    case "java":
-    case "c":
-    case "cpp":
-    case "h":
-    case "hpp":
-    case "rb":
-    case "php":
-    case "ets":
-      return { kind: "code", ext };
-    case "sql":
-    case "csv":
-    case "tsv":
-    case "db":
-    case "sqlite":
-    case "xlsx":
-    case "graphql":
-    case "gql":
-    case "prisma":
-      return { kind: "data", ext };
-    case "svg":
-    case "png":
-    case "jpg":
-    case "jpeg":
-    case "webp":
-    case "avif":
-    case "gif":
-    case "ico":
-      return { kind: "image", ext };
-    case "zip":
-    case "tar":
-    case "gz":
-    case "tgz":
-    case "7z":
-    case "rar":
-    case "dmg":
-      return { kind: "archive", ext };
-    case "pdf":
-      return { kind: "pdf", ext };
-    default:
-      return { kind: "generic", ext: ext || "file" };
-  }
-}
-
-const TONE_FILE_KIND_TONE_CLASS: Record<ToneFileKind, string> = {
-  react: "text-[var(--tone-info-ink)]",
-  typescript: "text-[var(--tone-info-ink)]",
-  javascript: "text-[var(--tone-warning-ink)]",
-  style: "text-[var(--tone-ai-ink)]",
-  json: "text-[var(--tone-warning-ink)]",
-  markup: "text-[var(--tone-accent-ink)]",
-  markdown: "text-[var(--tone-ink-secondary)]",
-  config: "text-[var(--tone-ink-muted)]",
-  shell: "text-[var(--tone-ink)]",
-  code: "text-[var(--tone-ink-secondary)]",
-  data: "text-[var(--tone-info-ink)]",
-  image: "text-[var(--tone-success-ink)]",
-  archive: "text-[var(--tone-ink-secondary)]",
-  pdf: "text-[var(--tone-danger-ink)]",
-  lock: "text-[var(--tone-ink-muted)]",
-  generic: "text-[var(--tone-ink-muted)]",
-};
-
 /**
- * Lightweight architectural file-type icon aligned with Tone UI's 1.5px stroke & semantic token palette.
- * Maps filenames/extensions to crisp inline SVGs without bundling third-party multi-hundred-icon sheets.
+ * Lightweight architectural file-type icon aligned with Tone UI's paper-fold aesthetic.
+ * Delegates to `<FileTypeIcon>` while preserving legacy `ToneFileIconProps`.
  */
 export function ToneFileIcon({
   fileName,
@@ -1498,129 +1343,14 @@ export function ToneFileIcon({
   "aria-hidden": ariaHidden = true,
   ...svgProps
 }: ToneFileIconProps) {
-  const { kind, ext } = resolveToneFileKind(fileName);
-  const toneClass = TONE_FILE_KIND_TONE_CLASS[kind];
-
   return (
-    <svg
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={TONE_ICON_STROKE}
-      strokeLinecap="round"
-      strokeLinejoin="round"
+    <FileTypeIcon
+      fileName={fileName}
+      size={16}
       aria-hidden={ariaHidden}
       data-slot="tone-file-icon"
-      data-file-kind={kind}
-      data-file-ext={ext}
-      className={toneCn("h-4 w-4 shrink-0", toneClass, className)}
+      className={toneCn("h-4 w-4 shrink-0", className)}
       {...svgProps}
-    >
-      {kind === "shell" ? (
-        <>
-          <rect x="2" y="2.75" width="12" height="10.5" rx="2" />
-          <path d="M5 6.25 7.25 8.25 5 10.25" />
-          <path d="M8.75 10.25H11" />
-        </>
-      ) : kind === "image" ? (
-        <>
-          <rect x="2" y="2.5" width="12" height="11" rx="2" />
-          <circle cx="5.75" cy="6" r="1" fill="currentColor" stroke="none" />
-          <path d="M2.75 11.5 6.25 8.25 8.75 10.5 10.75 8.75 13.25 11.25" />
-        </>
-      ) : kind === "archive" ? (
-        <>
-          <rect x="2.5" y="2.5" width="11" height="11" rx="2" />
-          <path d="M8 2.5v11" strokeDasharray="1.5 1.75" />
-          <path d="M6.5 6.5h3" />
-        </>
-      ) : kind === "data" ? (
-        <>
-          <ellipse cx="8" cy="4.25" rx="4.75" ry="1.75" />
-          <path d="M3.25 4.25v7.5c0 .97 2.13 1.75 4.75 1.75s4.75-.78 4.75-1.75v-7.5" />
-          <path d="M3.25 8c0 .97 2.13 1.75 4.75 1.75S12.75 8.97 12.75 8" />
-        </>
-      ) : (
-        <>
-          <path d="M4 2h5.25L12.5 5.25V13a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1Z" />
-          <path d="M9.25 2v3.25H12.5" />
-          {kind === "react" && (
-            <>
-              <circle cx="7.75" cy="9.5" r="0.9" fill="currentColor" stroke="none" />
-              <ellipse cx="7.75" cy="9.5" rx="3" ry="1.35" transform="rotate(-30 7.75 9.5)" />
-              <ellipse cx="7.75" cy="9.5" rx="3" ry="1.35" transform="rotate(30 7.75 9.5)" />
-            </>
-          )}
-          {kind === "typescript" && (
-            <>
-              <path d="M5.25 8.5h3" />
-              <path d="M6.75 8.5v3.25" />
-              <path d="M10.5 8.75c-.6-.3-1.5-.15-1.5.5 0 .6 1.55.65 1.55 1.35 0 .65-.9.9-1.6.55" />
-            </>
-          )}
-          {kind === "javascript" && (
-            <>
-              <path d="M6.75 8.25v2.6a.9.9 0 0 1-1.5.65" />
-              <path d="M10.5 8.75c-.6-.3-1.5-.15-1.5.5 0 .6 1.55.65 1.55 1.35 0 .65-.9.9-1.6.55" />
-            </>
-          )}
-          {kind === "style" && (
-            <>
-              <path d="M6.25 8v3.75" />
-              <path d="M9.25 8v3.75" />
-              <path d="M5 9.25h5.5" />
-              <path d="M5 10.75h5.5" />
-            </>
-          )}
-          {kind === "json" && (
-            <>
-              <path d="M6.25 8c-.65 0-.85.35-.85.9v.35c0 .4-.25.65-.65.65.4 0 .65.25.65.65v.35c0 .55.2.9.85.9" />
-              <path d="M9.25 8c.65 0 .85.35.85.9v.35c0 .4.25.65.65.65-.4 0-.65.25-.65.65v.35c0 .55-.2.9-.85.9" />
-            </>
-          )}
-          {kind === "markup" && (
-            <>
-              <path d="M6.25 8.5 4.75 10l1.5 1.5" />
-              <path d="M9.25 8.5 10.75 10l-1.5 1.5" />
-              <path d="M8.1 8.25 7.4 11.75" />
-            </>
-          )}
-          {kind === "markdown" && (
-            <>
-              <path d="M5.25 8.5h5" />
-              <path d="M5.25 10.75h3.5" />
-            </>
-          )}
-          {kind === "config" && (
-            <>
-              <path d="M5.25 9h5" />
-              <circle cx="7" cy="9" r="0.9" fill="currentColor" stroke="none" />
-              <path d="M5.25 11.25h5" />
-              <circle cx="9" cy="11.25" r="0.9" fill="currentColor" stroke="none" />
-            </>
-          )}
-          {kind === "code" && (
-            <>
-              <path d="M6.5 8.5 5 10l1.5 1.5" />
-              <path d="M9 8.5 10.5 10 9 11.5" />
-            </>
-          )}
-          {kind === "pdf" && (
-            <>
-              <path d="M5.5 8.5h4.5" />
-              <path d="M5.5 11h2.75" />
-              <circle cx="9.75" cy="11" r="0.75" fill="currentColor" stroke="none" />
-            </>
-          )}
-          {kind === "lock" && (
-            <>
-              <rect x="5.75" y="9.5" width="4" height="2.75" rx="0.6" />
-              <path d="M6.75 9.5v-1a1 1 0 0 1 2 0v1" />
-            </>
-          )}
-          {kind === "generic" && <path d="M5.5 10h4.5" />}
-        </>
-      )}
-    </svg>
+    />
   );
 }

@@ -1060,23 +1060,25 @@ export function MeetingsView({
               </ToneToolbarButton>
             </ToneToolbar>
 
-            {/* Sole Primary Focus CTA */}
-            <ToneButton
-              variant={!loading && meetings.length === 0 ? "secondary" : "primary"}
-              size="sm"
-              onClick={() => {
-                setRecorderMounted(true);
-                setRecorderOpen(true);
-              }}
-            >
-              <Mic
-                aria-hidden="true"
-                className="h-3.5 w-3.5"
-                strokeWidth={TONE_ICON_STROKE}
-                absoluteStrokeWidth
-              />
-              {td("meetings.ext.recordBtn")}
-            </ToneButton>
+            {/* Sole Primary Focus CTA (hidden when empty state already presents primary Record CTA) */}
+            {(loading || meetings.length > 0) && (
+              <ToneButton
+                variant="primary"
+                size="sm"
+                onClick={() => {
+                  setRecorderMounted(true);
+                  setRecorderOpen(true);
+                }}
+              >
+                <Mic
+                  aria-hidden="true"
+                  className="h-3.5 w-3.5"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+                {td("meetings.ext.recordBtn")}
+              </ToneButton>
+            )}
 
             <ToneTooltip content={t("common.refresh")}>
               <ToneButton
@@ -1345,31 +1347,35 @@ export function MeetingsView({
                       </h2>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                      {selectedMeeting.consent_ack_at && (
-                        <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[var(--tone-success-ink)]">
-                          <ShieldCheck
-                            aria-hidden="true"
-                            className="h-3.5 w-3.5 shrink-0"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                          />
-                          {t("meetings.consentVerified")}
-                        </span>
-                      )}
-                      {selectedMeeting.consent_ack_at && <span aria-hidden="true">·</span>}
-                      <span className="whitespace-nowrap">
-                        {t(`meetings.retention.${selectedMeeting.retention_policy}`)}
-                      </span>
-                      {selectedMeeting.raw_purged_at && (
-                        <ToneBadge tone="warning">{t("meetings.rawPurged")}</ToneBadge>
-                      )}
-                      {audioUrl && (
-                        <span className="hidden whitespace-nowrap xl:inline">
-                          · {td("meetings.ext.shortcutsHint")}
-                        </span>
-                      )}
-                    </div>
+                    {(selectedMeeting.consent_ack_at ||
+                      selectedMeeting.retention_policy !== "keep" ||
+                      selectedMeeting.raw_purged_at) && (
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                        {selectedMeeting.consent_ack_at && (
+                          <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[var(--tone-success-ink)]">
+                            <ShieldCheck
+                              aria-hidden="true"
+                              className="h-3.5 w-3.5 shrink-0"
+                              strokeWidth={TONE_ICON_STROKE}
+                              absoluteStrokeWidth
+                            />
+                            {t("meetings.consentVerified")}
+                          </span>
+                        )}
+                        {selectedMeeting.consent_ack_at &&
+                          selectedMeeting.retention_policy !== "keep" && (
+                            <span aria-hidden="true">·</span>
+                          )}
+                        {selectedMeeting.retention_policy !== "keep" && (
+                          <span className="whitespace-nowrap">
+                            {t(`meetings.retention.${selectedMeeting.retention_policy}`)}
+                          </span>
+                        )}
+                        {selectedMeeting.raw_purged_at && (
+                          <ToneBadge tone="warning">{t("meetings.rawPurged")}</ToneBadge>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   {/* Top-Right Collaboration, Ask AI & Export Bar */}

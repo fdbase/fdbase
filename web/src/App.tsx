@@ -233,6 +233,7 @@ function useDesktopShell() {
 
   return {
     inDesktop,
+    hasTopChrome: Boolean(hasTopChrome),
     macDesktop: needsMacTrafficLightInset(desktopAppInfo?.platform, hasTopChrome, isFullScreen),
     desktopAppInfo,
     desktopServer,
@@ -305,6 +306,7 @@ export function App() {
   const [newChatCounter, setNewChatCounter] = useState(0);
   const {
     inDesktop,
+    hasTopChrome,
     macDesktop,
     desktopAppInfo,
     desktopServer,
@@ -1783,7 +1785,7 @@ export function App() {
           </div>
 
           <div className="flex items-center gap-2">
-            {inDesktop && (
+            {inDesktop && !hasTopChrome && (
               <ToneDropdownMenu
                 side="bottom"
                 align="end"

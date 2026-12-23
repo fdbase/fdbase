@@ -444,12 +444,15 @@ export function SettingsView({
                 {isZh ? "模型网关" : "Model Gateway"}
               </span>
             </span>
-            <ToneBadge
-              tone={enabledProvidersCount > 0 ? "success" : "warning"}
-              className="tone-tabular shrink-0"
-            >
-              {enabledProvidersCount}/{providers.length}
-            </ToneBadge>
+            {enabledProvidersCount > 0 ? (
+              <span className="tone-tabular shrink-0 font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                {enabledProvidersCount}/{providers.length}
+              </span>
+            ) : (
+              <ToneBadge tone="warning" className="tone-tabular shrink-0">
+                {enabledProvidersCount}/{providers.length}
+              </ToneBadge>
+            )}
           </button>
 
           <button
@@ -467,18 +470,15 @@ export function SettingsView({
                 {isZh ? "语音转写 ASR" : "Voice ASR"}
               </span>
             </span>
-            <ToneBadge
-              tone={healthOverview?.subsystems.asr_configured ? "success" : "neutral"}
-              className="shrink-0"
-            >
+            <span className="shrink-0 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
               {healthOverview?.subsystems.asr_configured
                 ? isZh
-                  ? "已就绪"
-                  : "Ready"
+                  ? "已配置"
+                  : "Configured"
                 : isZh
                   ? "未配置"
                   : "Unset"}
-            </ToneBadge>
+            </span>
           </button>
 
           <button
@@ -496,14 +496,11 @@ export function SettingsView({
                 {isZh ? "消息通道" : "Channels"}
               </span>
             </span>
-            <ToneBadge
-              tone={(healthOverview?.subsystems.channels_enabled ?? 0) > 0 ? "success" : "neutral"}
-              className="tone-tabular shrink-0"
-            >
+            <span className="tone-tabular shrink-0 font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
               {healthOverview
                 ? `${healthOverview.subsystems.channels_connected}/${healthOverview.subsystems.channels_total}`
                 : "—"}
-            </ToneBadge>
+            </span>
           </button>
 
           <button
@@ -521,18 +518,19 @@ export function SettingsView({
                 {isZh ? "系统与存储" : "System & Disk"}
               </span>
             </span>
-            <ToneBadge
-              tone={
-                healthOverview?.overall_status === "critical"
-                  ? "destructive"
-                  : healthOverview?.overall_status === "degraded"
-                    ? "warning"
-                    : "success"
-              }
-              className="tone-tabular shrink-0"
-            >
-              {diskPct !== null ? `${diskPct}%` : isZh ? "正常" : "OK"}
-            </ToneBadge>
+            {healthOverview?.overall_status === "critical" ||
+            healthOverview?.overall_status === "degraded" ? (
+              <ToneBadge
+                tone={healthOverview.overall_status === "critical" ? "destructive" : "warning"}
+                className="tone-tabular shrink-0"
+              >
+                {diskPct !== null ? `${diskPct}%` : isZh ? "异常" : "Alert"}
+              </ToneBadge>
+            ) : (
+              <span className="tone-tabular shrink-0 font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                {diskPct !== null ? `${diskPct}%` : "—"}
+              </span>
+            )}
           </button>
         </div>
       )}
@@ -602,21 +600,15 @@ export function SettingsView({
               })}
             </div>
           ))}
-          {canEditOrgPrefs && healthOverview?.security && (
-            <div className="border-t border-[var(--tone-border-subtle)] px-2.5 pt-2.5 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+          {canEditOrgPrefs && healthOverview?.security && !healthOverview.security.auth_enabled && (
+            <div className="border-t border-[var(--tone-border-subtle)] px-2.5 pt-2.5 text-[length:var(--tone-text-xs)] text-[var(--tone-warning-ink)]">
               <span className="inline-flex items-center gap-1.5">
                 <Shield
-                  className="h-3.5 w-3.5 shrink-0 text-[var(--tone-success)]"
+                  className="h-3.5 w-3.5 shrink-0"
                   strokeWidth={TONE_ICON_STROKE}
                   absoluteStrokeWidth
                 />
-                {healthOverview.security.auth_enabled
-                  ? isZh
-                    ? "控制面鉴权已启用"
-                    : "RBAC Auth Active"
-                  : isZh
-                    ? "开发免鉴权模式"
-                    : "Dev Mode"}
+                {isZh ? "开发免鉴权模式" : "Dev Mode (Auth Off)"}
               </span>
             </div>
           )}

@@ -910,16 +910,21 @@ func (s *VFSService) SoftDeleteFile(ctx context.Context, spaceSlug, relPath stri
 	}
 	defer tx.Rollback(ctx)
 
+	batchID := uuid.NewString()
 	sf, err := scanSpaceFileRow(tx.QueryRow(ctx, `
 		UPDATE space_files
 		SET deleted_at = now(),
+		    trash_batch_id = $4::uuid,
 		    updated_by = COALESCE($3::uuid, updated_by),
 		    updated_at = now()
 		WHERE space_id = $1::uuid AND rel_path = $2 AND deleted_at IS NULL
 		RETURNING id::text, space_id::text, rel_path, size_bytes, mime_type, COALESCE(sha256, ''),
 		          refinery_tier, refinery_status, COALESCE(refinery_cache_sha256, ''),
 		          refined_at, COALESCE(updated_by::text, ''), updated_at, created_at, deleted_at
-	`, space.ID, cleanPath, nullableUUID(actorID)), space.Slug)
+	`, space.ID, cleanPath, nullableUUID(actorID), batchID), space.Slug)
+	if err == nil && sf != nil {
+		sf.TrashBatchID = batchID
+	}
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, fmt.Errorf("%w: %s", ErrFileNotFound, cleanPath)
@@ -1023,6 +1028,7 @@ func (s *VFSService) RestoreFile(ctx context.Context, spaceSlug, fileIDOrPath st
 	sf, err := scanSpaceFileRow(tx.QueryRow(ctx, `
 		UPDATE space_files
 		SET deleted_at = NULL,
+		    trash_batch_id = NULL,
 		    updated_by = COALESCE($3::uuid, updated_by),
 		    updated_at = now()
 		WHERE space_id = $1::uuid AND id = $2::uuid AND deleted_at IS NOT NULL
@@ -1139,7 +1145,8 @@ func (s *VFSService) ListTrashedFiles(ctx context.Context, spaceSlug string) ([]
 	rows, err := s.pool.Query(ctx, `
 		SELECT id::text, space_id::text, rel_path, size_bytes, mime_type, COALESCE(sha256, ''),
 		       refinery_tier, refinery_status, COALESCE(refinery_cache_sha256, ''),
-		       refined_at, COALESCE(updated_by::text, ''), updated_at, created_at, deleted_at
+		       refined_at, COALESCE(updated_by::text, ''), updated_at, created_at, deleted_at,
+		       COALESCE(trash_batch_id::text, '')
 		FROM space_files
 		WHERE space_id = $1::uuid AND deleted_at IS NOT NULL
 		ORDER BY deleted_at DESC
@@ -1152,11 +1159,28 @@ func (s *VFSService) ListTrashedFiles(ctx context.Context, spaceSlug string) ([]
 
 	out := make([]SpaceFile, 0)
 	for rows.Next() {
-		sf, scanErr := scanSpaceFileRow(rows, space.Slug)
-		if scanErr != nil {
+		var sf SpaceFile
+		var refinedAt, deletedAt sql.NullTime
+		if scanErr := rows.Scan(
+			&sf.ID, &sf.SpaceID, &sf.RelPath, &sf.SizeBytes, &sf.MimeType, &sf.SHA256,
+			&sf.RefineryTier, &sf.RefineryStatus, &sf.RefineryCacheSHA256,
+			&refinedAt, &sf.UpdatedBy, &sf.UpdatedAt, &sf.CreatedAt, &deletedAt,
+			&sf.TrashBatchID,
+		); scanErr != nil {
 			return nil, fmt.Errorf("kb: scan trashed file: %w", scanErr)
 		}
-		out = append(out, *sf)
+		sf.SpaceSlug = space.Slug
+		if refinedAt.Valid {
+			t := refinedAt.Time.UTC()
+			sf.RefinedAt = &t
+		}
+		if deletedAt.Valid {
+			t := deletedAt.Time.UTC()
+			sf.DeletedAt = &t
+		}
+		sf.UpdatedAt = sf.UpdatedAt.UTC()
+		sf.CreatedAt = sf.CreatedAt.UTC()
+		out = append(out, sf)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -1256,6 +1280,13 @@ func (s *VFSService) MoveFile(ctx context.Context, spaceSlug, fromPath, toPath, 
 	}
 
 	s.publishFileEvent(ctx, "vfs.file.moved", space, sf, actorID)
+	s.publishEntryMovedEvent(ctx, space, &MoveEntryResult{
+		Moved:        true,
+		FromPath:     srcClean,
+		ToPath:       dstClean,
+		Kind:         "file",
+		UpdatedCount: 1,
+	}, sf.ID, actorID)
 	return sf, nil
 }
 
@@ -1522,6 +1553,10 @@ func (s *VFSService) recordFileUpsert(ctx context.Context, space spaceRecord, re
 	defer tx.Rollback(ctx)
 
 	actorArg := nullableUUID(actorID)
+
+	if err := ensureAncestorFoldersTx(ctx, tx, space.ID, relPath); err != nil {
+		return nil, err
+	}
 
 	sf, err := scanSpaceFileRow(tx.QueryRow(ctx, `
 		INSERT INTO space_files (
@@ -1894,6 +1929,12 @@ func detectMimeType(name string) string {
 		return "application/xml; charset=utf-8"
 	case ".xlsx":
 		return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+	case ".docx":
+		return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+	case ".pptx":
+		return "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+	case ".eml":
+		return "message/rfc822"
 	case ".pdf":
 		return "application/pdf"
 	}

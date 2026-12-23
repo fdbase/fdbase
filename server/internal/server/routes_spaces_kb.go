@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"log/slog"
 	"net/http"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -244,7 +245,10 @@ type WriteSpaceFileOutput struct {
 
 type DeleteSpaceFileOutput struct {
 	Body struct {
-		Deleted string `json:"deleted"`
+		Deleted      string `json:"deleted"`
+		TrashBatchID string `json:"trash_batch_id,omitempty"`
+		Kind         string `json:"kind,omitempty"`
+		DeletedCount int    `json:"deleted_count,omitempty"`
 	}
 }
 
@@ -323,8 +327,8 @@ func registerKBRoutes(api huma.API, deps Dependencies, uploadIndexes *uploadInde
 					"file_id":    file.ID,
 				})
 				enqCtx, cancelEnq := context.WithTimeout(ctx, 2*time.Second)
-				_, enqErr := deps.Jobs.Enqueue(enqCtx, platformjobs.JobInput{
-					Queue:     platformjobs.QueueRefinery,
+				job, enqErr := deps.Jobs.Enqueue(enqCtx, platformjobs.JobInput{
+					Queue:     "refinery_heavy",
 					Kind:      "kb.refine_file",
 					Payload:   payload,
 					DedupeKey: fmt.Sprintf("refine:%s:%s:%s", sp.Slug, file.RelPath, file.SHA256),
@@ -332,24 +336,35 @@ func registerKBRoutes(api huma.API, deps Dependencies, uploadIndexes *uploadInde
 				cancelEnq()
 				if enqErr == nil || errors.Is(enqErr, platformjobs.ErrDuplicateJob) {
 					refineryStatus = "queued"
+					jobID := ""
+					if job != nil {
+						jobID = job.ID
+					}
+					_ = deps.KBRefinery.MarkFileQueued(ctx, sp.Slug, file.RelPath, jobID)
 				} else {
 					slog.Warn("failed to enqueue async refinery job; running sync fallback", "space", sp.Slug, "path", file.RelPath, "error", enqErr)
-					if refRes, refErr := deps.KBRefinery.RefineFile(ctx, sp.Slug, file.RelPath); refErr != nil {
+					if refRes, refErr := deps.KBRefinery.RefineFileDetailed(ctx, sp.Slug, file.RelPath); refErr != nil {
 						refineryStatus = "warning"
 						refineryWarning = refErr.Error()
 						slog.Warn("sync refinery failed after upload", "space", sp.Slug, "path", file.RelPath, "error", refErr)
 					} else if refRes != nil {
-						refineryStatus = "indexed"
+						refineryStatus = refRes.RefineryStatus
+						if refineryStatus == "" {
+							refineryStatus = "indexed"
+						}
 						chunksIndexed = refRes.ChunksIndexed
 					}
 				}
 			} else {
-				if refRes, refErr := deps.KBRefinery.RefineFile(ctx, sp.Slug, file.RelPath); refErr != nil {
+				if refRes, refErr := deps.KBRefinery.RefineFileDetailed(ctx, sp.Slug, file.RelPath); refErr != nil {
 					refineryStatus = "warning"
 					refineryWarning = refErr.Error()
 					slog.Warn("kb refinery failed after upload", "space", sp.Slug, "path", file.RelPath, "error", refErr)
 				} else if refRes != nil {
-					refineryStatus = "indexed"
+					refineryStatus = refRes.RefineryStatus
+					if refineryStatus == "" {
+						refineryStatus = "indexed"
+					}
 					chunksIndexed = refRes.ChunksIndexed
 				}
 			}
@@ -862,6 +877,28 @@ func registerSpaceRoutes(api huma.API, deps Dependencies) {
 		if err := checkSpacePermission(ctx, deps, sp.ID, auth.PermRead); err != nil {
 			return nil, err
 		}
+		if deps.KBVFS != nil {
+			listing, err := deps.KBVFS.ListTreeChildren(ctx, sp.Slug, in.Path, false)
+			if err != nil {
+				return nil, mapErr(err)
+			}
+			items := make([]spaces.FileEntry, 0, len(listing.Entries))
+			for _, e := range listing.Entries {
+				items = append(items, spaces.FileEntry{
+					Name:      e.Name,
+					RelPath:   e.RelPath,
+					IsDir:     e.IsDir,
+					SizeBytes: e.SizeBytes,
+					MimeType:  e.MimeType,
+					UpdatedAt: e.UpdatedAt,
+				})
+			}
+			out := &ListSpaceFilesOutput{}
+			out.Body.Space = sp.Slug
+			out.Body.Path = listing.Path
+			out.Body.Items = items
+			return out, nil
+		}
 		if _, err := deps.VFS.EnsureSpaceRoot(sp.Slug, sp.Name, sp.Description); err != nil {
 			return nil, mapErr(err)
 		}
@@ -884,6 +921,282 @@ func registerSpaceRoutes(api huma.API, deps Dependencies) {
 	})
 
 	huma.Register(api, huma.Operation{
+		OperationID: "get-space-tree",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/spaces/{slug}/tree",
+		Summary:     "List unified directory tree children merging space_folders, space_files (including uncached cloud files), and os.Root",
+		Tags:        []string{"Spaces"},
+	}, func(ctx context.Context, in *SpaceTreeInput) (*SpaceTreeOutput, error) {
+		sp, err := deps.Store.GetSpaceBySlug(ctx, in.Slug)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		if err := checkSpacePermission(ctx, deps, sp.ID, auth.PermRead); err != nil {
+			return nil, err
+		}
+		includeCounts := true
+		if strings.EqualFold(strings.TrimSpace(in.IncludeCounts), "false") || strings.TrimSpace(in.IncludeCounts) == "0" {
+			includeCounts = false
+		}
+		if deps.KBVFS != nil {
+			listing, err := deps.KBVFS.ListTreeChildren(ctx, sp.Slug, in.Path, includeCounts)
+			if err != nil {
+				return nil, mapErr(err)
+			}
+			return &SpaceTreeOutput{Body: *listing}, nil
+		}
+		if _, err := deps.VFS.EnsureSpaceRoot(sp.Slug, sp.Name, sp.Description); err != nil {
+			return nil, mapErr(err)
+		}
+		rawEntries, err := deps.VFS.ListEntries(sp.Slug, in.Path)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		normPath := strings.Trim(strings.TrimSpace(in.Path), "/")
+		entries := make([]kb.TreeEntry, 0, len(rawEntries))
+		for _, e := range rawEntries {
+			if isInternalVFSPath(e.Name) || isInternalVFSPath(e.RelPath) {
+				continue
+			}
+			kind := "file"
+			if e.IsDir {
+				kind = "folder"
+			}
+			entries = append(entries, kb.TreeEntry{
+				Name:       e.Name,
+				RelPath:    e.RelPath,
+				ParentPath: normPath,
+				Kind:       kind,
+				IsDir:      e.IsDir,
+				SizeBytes:  e.SizeBytes,
+				MimeType:   e.MimeType,
+				Source:     "local",
+				UpdatedAt:  e.UpdatedAt,
+			})
+		}
+		return &SpaceTreeOutput{Body: kb.TreeListing{
+			SpaceSlug: sp.Slug,
+			Path:      normPath,
+			Entries:   entries,
+			Pinned:    []kb.TreeEntry{},
+			Quota:     kb.SpaceQuota{},
+		}}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "batch-space-tree",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/spaces/{slug}/tree/batch",
+		Summary:     "Batch-load children for multiple expanded directories in a single request",
+		Tags:        []string{"Spaces"},
+	}, func(ctx context.Context, in *SpaceTreeBatchInput) (*SpaceTreeBatchOutput, error) {
+		sp, err := deps.Store.GetSpaceBySlug(ctx, in.Slug)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		if err := checkSpacePermission(ctx, deps, sp.ID, auth.PermRead); err != nil {
+			return nil, err
+		}
+		includeCounts := true
+		if in.Body.IncludeCounts != nil {
+			includeCounts = *in.Body.IncludeCounts
+		}
+		if deps.KBVFS != nil {
+			res, err := deps.KBVFS.ListTreeBatch(ctx, sp.Slug, in.Body.Paths, includeCounts)
+			if err != nil {
+				return nil, mapErr(err)
+			}
+			return &SpaceTreeBatchOutput{Body: *res}, nil
+		}
+		paths := in.Body.Paths
+		if len(paths) == 0 {
+			paths = []string{""}
+		}
+		byPath := make(map[string][]kb.TreeEntry, len(paths))
+		for _, p := range paths {
+			norm := strings.Trim(strings.TrimSpace(p), "/")
+			rawEntries, listErr := deps.VFS.ListEntries(sp.Slug, norm)
+			if listErr != nil {
+				byPath[norm] = []kb.TreeEntry{}
+				continue
+			}
+			entries := make([]kb.TreeEntry, 0, len(rawEntries))
+			for _, e := range rawEntries {
+				if isInternalVFSPath(e.Name) || isInternalVFSPath(e.RelPath) {
+					continue
+				}
+				kind := "file"
+				if e.IsDir {
+					kind = "folder"
+				}
+				entries = append(entries, kb.TreeEntry{
+					Name:       e.Name,
+					RelPath:    e.RelPath,
+					ParentPath: norm,
+					Kind:       kind,
+					IsDir:      e.IsDir,
+					SizeBytes:  e.SizeBytes,
+					MimeType:   e.MimeType,
+					Source:     "local",
+					UpdatedAt:  e.UpdatedAt,
+				})
+			}
+			byPath[norm] = entries
+		}
+		return &SpaceTreeBatchOutput{Body: kb.TreeBatchResult{
+			SpaceSlug:      sp.Slug,
+			ChildrenByPath: byPath,
+			Pinned:         []kb.TreeEntry{},
+			Quota:          kb.SpaceQuota{},
+		}}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "move-space-entry",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/spaces/{slug}/entries/move",
+		Summary:     "Atomically move or rename a file or folder (with cycle detection, subtree rewrite, and backlink event)",
+		Tags:        []string{"Spaces"},
+	}, func(ctx context.Context, in *MoveSpaceEntryInput) (*MoveSpaceEntryOutput, error) {
+		if deps.KBVFS == nil {
+			return nil, huma.NewError(http.StatusServiceUnavailable, "kb vfs service unavailable")
+		}
+		sp, err := deps.Store.GetSpaceBySlug(ctx, in.Slug)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		if err := checkSpacePermission(ctx, deps, sp.ID, auth.PermWrite); err != nil {
+			return nil, err
+		}
+		res, err := deps.KBVFS.MoveEntry(ctx, sp.Slug, strings.TrimSpace(in.Body.FromPath), strings.TrimSpace(in.Body.ToPath), currentUserID(ctx))
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		return &MoveSpaceEntryOutput{Body: *res}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "batch-space-entries",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/spaces/{slug}/entries/batch",
+		Summary:     "Run batch operations (trash, move, reindex, pin, unpin) across multiple space entries",
+		Tags:        []string{"Spaces"},
+	}, func(ctx context.Context, in *BatchSpaceEntriesInput) (*BatchSpaceEntriesOutput, error) {
+		if deps.KBVFS == nil {
+			return nil, huma.NewError(http.StatusServiceUnavailable, "kb vfs service unavailable")
+		}
+		sp, err := deps.Store.GetSpaceBySlug(ctx, in.Slug)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		if err := checkSpacePermission(ctx, deps, sp.ID, auth.PermWrite); err != nil {
+			return nil, err
+		}
+		action := strings.ToLower(strings.TrimSpace(in.Body.Action))
+		switch action {
+		case "trash", "move", "reindex", "pin", "unpin":
+		default:
+			return nil, huma.Error400BadRequest("action must be one of: trash, move, reindex, pin, unpin")
+		}
+		if len(in.Body.Paths) == 0 {
+			return nil, huma.Error400BadRequest("paths must not be empty")
+		}
+
+		actorID := currentUserID(ctx)
+		targetDir := strings.Trim(strings.TrimSpace(in.Body.TargetDir), "/")
+		succeeded := make([]string, 0, len(in.Body.Paths))
+		failed := make([]BatchEntryFailure, 0)
+
+		for _, rawPath := range in.Body.Paths {
+			p := strings.TrimSpace(rawPath)
+			if p == "" {
+				continue
+			}
+			var opErr error
+			switch action {
+			case "trash":
+				_, opErr = deps.KBVFS.SoftDeleteEntry(ctx, sp.Slug, p, actorID)
+			case "move":
+				base := path.Base(strings.Trim(strings.ReplaceAll(p, "\\", "/"), "/"))
+				dst := base
+				if targetDir != "" {
+					dst = targetDir + "/" + base
+				}
+				_, opErr = deps.KBVFS.MoveEntry(ctx, sp.Slug, p, dst, actorID)
+			case "pin":
+				_, _, opErr = deps.KBVFS.SetEntryPinned(ctx, sp.Slug, p, "", true)
+			case "unpin":
+				_, _, opErr = deps.KBVFS.SetEntryPinned(ctx, sp.Slug, p, "", false)
+			case "reindex":
+				if deps.KBRefinery == nil {
+					opErr = errors.New("kb refinery service unavailable")
+				} else if deps.Jobs != nil {
+					payload, _ := json.Marshal(map[string]any{
+						"space_slug": sp.Slug,
+						"space_id":   sp.ID,
+						"rel_path":   p,
+						"force":      true,
+					})
+					job, enqErr := deps.Jobs.Enqueue(ctx, platformjobs.JobInput{
+						Queue:   "refinery_fast",
+						Kind:    "kb.refine_file",
+						Payload: payload,
+					})
+					if enqErr != nil && !errors.Is(enqErr, platformjobs.ErrDuplicateJob) {
+						opErr = enqErr
+					} else {
+						jobID := ""
+						if job != nil {
+							jobID = job.ID
+						}
+						_ = deps.KBRefinery.MarkFileQueued(ctx, sp.Slug, p, jobID)
+					}
+				} else {
+					_, opErr = deps.KBRefinery.RefineFileWithOptions(ctx, sp.Slug, p, kb.RefineOptions{Force: true})
+				}
+			}
+			if opErr != nil {
+				failed = append(failed, BatchEntryFailure{Path: p, Error: opErr.Error()})
+			} else {
+				succeeded = append(succeeded, p)
+			}
+		}
+
+		out := &BatchSpaceEntriesOutput{}
+		out.Body.Action = action
+		out.Body.Succeeded = succeeded
+		out.Body.Failed = failed
+		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "pin-space-entry",
+		Method:      http.MethodPatch,
+		Path:        "/api/v1/spaces/{slug}/entries/pin",
+		Summary:     "Pin or unpin a file or folder in the space quick-access sidebar",
+		Tags:        []string{"Spaces"},
+	}, func(ctx context.Context, in *PinSpaceEntryInput) (*PinSpaceEntryOutput, error) {
+		if deps.KBVFS == nil {
+			return nil, huma.NewError(http.StatusServiceUnavailable, "kb vfs service unavailable")
+		}
+		sp, err := deps.Store.GetSpaceBySlug(ctx, in.Slug)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		if err := checkSpacePermission(ctx, deps, sp.ID, auth.PermWrite); err != nil {
+			return nil, err
+		}
+		normPath, pinned, err := deps.KBVFS.SetEntryPinned(ctx, sp.Slug, strings.TrimSpace(in.Body.Path), strings.TrimSpace(in.Body.Kind), in.Body.Pinned)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		out := &PinSpaceEntryOutput{}
+		out.Body.Path = normPath
+		out.Body.Pinned = pinned
+		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
 		OperationID:   "create-space-folder",
 		Method:        http.MethodPost,
 		Path:          "/api/v1/spaces/{slug}/folders",
@@ -897,6 +1210,15 @@ func registerSpaceRoutes(api huma.API, deps Dependencies) {
 		}
 		if err := checkSpacePermission(ctx, deps, sp.ID, auth.PermWrite); err != nil {
 			return nil, err
+		}
+		if deps.KBVFS != nil {
+			folder, err := deps.KBVFS.CreateFolder(ctx, sp.Slug, in.Body.Path)
+			if err != nil {
+				return nil, mapErr(err)
+			}
+			out := &CreateFolderOutput{}
+			out.Body.Path = folder.RelPath
+			return out, nil
 		}
 		norm, err := deps.VFS.CreateFolder(sp.Slug, in.Body.Path)
 		if err != nil {
@@ -992,11 +1314,16 @@ func registerSpaceRoutes(api huma.API, deps Dependencies) {
 			return nil, err
 		}
 		if deps.KBVFS != nil {
-			if _, err := deps.KBVFS.SoftDeleteFile(ctx, sp.Slug, in.Path, currentUserID(ctx)); err == nil {
-				out := &DeleteSpaceFileOutput{}
-				out.Body.Deleted = in.Path
-				return out, nil
+			res, err := deps.KBVFS.SoftDeleteEntry(ctx, sp.Slug, in.Path, currentUserID(ctx))
+			if err != nil {
+				return nil, mapErr(err)
 			}
+			out := &DeleteSpaceFileOutput{}
+			out.Body.Deleted = res.RelPath
+			out.Body.TrashBatchID = res.TrashBatchID
+			out.Body.Kind = res.Kind
+			out.Body.DeletedCount = res.DeletedCount
+			return out, nil
 		}
 		if err := deps.VFS.DeleteEntry(sp.Slug, in.Path); err != nil {
 			return nil, mapErr(err)
@@ -1076,7 +1403,29 @@ func registerSpaceRoutes(api huma.API, deps Dependencies) {
 			return nil, err
 		}
 		var sf *kb.SpaceFile
-		if vid := strings.TrimSpace(in.Body.VersionID); vid != "" {
+		if batchID := strings.TrimSpace(in.Body.TrashBatchID); batchID != "" {
+			batchRes, bErr := deps.KBVFS.RestoreTrashBatch(ctx, sp.Slug, batchID, currentUserID(ctx))
+			if bErr != nil {
+				return nil, mapErr(bErr)
+			}
+			if deps.KBRefinery != nil {
+				for _, rf := range batchRes.Files {
+					if _, refErr := deps.KBRefinery.RefineFile(ctx, sp.Slug, rf.RelPath); refErr != nil {
+						slog.Warn("failed to re-index batch-restored file", "space", sp.Slug, "path", rf.RelPath, "error", refErr)
+					}
+				}
+			}
+			if len(batchRes.Files) > 0 {
+				sf = &batchRes.Files[0]
+			} else {
+				sf = &kb.SpaceFile{
+					SpaceID:      sp.ID,
+					SpaceSlug:    sp.Slug,
+					TrashBatchID: batchRes.TrashBatchID,
+				}
+			}
+			return &SpaceFileOutput{Body: *sf}, nil
+		} else if vid := strings.TrimSpace(in.Body.VersionID); vid != "" {
 			sf, err = deps.KBVFS.RestoreFileVersion(ctx, sp.Slug, vid, strings.TrimSpace(in.Body.Path), currentUserID(ctx))
 		} else {
 			target := strings.TrimSpace(in.Body.FileID)
@@ -1084,7 +1433,7 @@ func registerSpaceRoutes(api huma.API, deps Dependencies) {
 				target = strings.TrimSpace(in.Body.Path)
 			}
 			if target == "" {
-				return nil, huma.Error400BadRequest("version_id, file_id, or path is required")
+				return nil, huma.Error400BadRequest("trash_batch_id, version_id, file_id, or path is required")
 			}
 			sf, err = deps.KBVFS.RestoreFile(ctx, sp.Slug, target, currentUserID(ctx))
 		}
@@ -1135,11 +1484,60 @@ func registerSpaceRoutes(api huma.API, deps Dependencies) {
 	})
 
 	huma.Register(api, huma.Operation{
-		OperationID: "reindex-space-file",
-		Method:      http.MethodPost,
-		Path:        "/api/v1/spaces/{slug}/files/reindex",
-		Summary:     "Manually trigger KB refinery re-indexing for a space file",
+		OperationID: "get-space-file-refined",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/spaces/{slug}/files/refined",
+		Summary:     "Read refined Markdown, Canonical IR v1, or indexed chunks for a space file",
 		Tags:        []string{"Spaces"},
+	}, func(ctx context.Context, in *GetRefinedFileInput) (*GetRefinedFileOutput, error) {
+		if deps.KBRefinery == nil {
+			return nil, huma.NewError(http.StatusServiceUnavailable, "kb refinery service unavailable")
+		}
+		sp, err := deps.Store.GetSpaceBySlug(ctx, in.Slug)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		if err := checkSpacePermission(ctx, deps, sp.ID, auth.PermRead); err != nil {
+			return nil, err
+		}
+		view, err := deps.KBRefinery.GetRefinedFile(ctx, sp.Slug, strings.TrimSpace(in.Path), strings.TrimSpace(in.Format))
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		return &GetRefinedFileOutput{Body: *view}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "get-space-refinery-status",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/spaces/{slug}/refinery/status",
+		Summary:     "Get Refinery sidecar health and per-status file indexing counts for a space",
+		Tags:        []string{"Spaces"},
+	}, func(ctx context.Context, in *SpaceSlugPathInput) (*SpaceRefineryStatusOutput, error) {
+		if deps.KBRefinery == nil {
+			return nil, huma.NewError(http.StatusServiceUnavailable, "kb refinery service unavailable")
+		}
+		sp, err := deps.Store.GetSpaceBySlug(ctx, in.Slug)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		if err := checkSpacePermission(ctx, deps, sp.ID, auth.PermRead); err != nil {
+			return nil, err
+		}
+		st, err := deps.KBRefinery.GetRefineryStatus(ctx, sp.Slug)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		return &SpaceRefineryStatusOutput{Body: *st}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "reindex-space-file",
+		Method:        http.MethodPost,
+		Path:          "/api/v1/spaces/{slug}/files/reindex",
+		Summary:       "Trigger KB refinery re-indexing for a space file (supports tier, force, and ocr options)",
+		Tags:          []string{"Spaces"},
+		DefaultStatus: http.StatusAccepted,
 	}, func(ctx context.Context, in *ReindexSpaceFileInput) (*ReindexSpaceFileOutput, error) {
 		if deps.KBRefinery == nil {
 			return nil, huma.NewError(http.StatusServiceUnavailable, "kb refinery service unavailable")
@@ -1155,16 +1553,154 @@ func registerSpaceRoutes(api huma.API, deps Dependencies) {
 		if relPath == "" {
 			return nil, huma.Error400BadRequest("path is required")
 		}
-		res, err := deps.KBRefinery.RefineFile(ctx, sp.Slug, relPath)
+
+		// When async PG job pool is available, enqueue onto refinery_fast / refinery_heavy and return 202 Accepted.
+		if deps.Jobs != nil {
+			tierNorm := strings.ToLower(strings.TrimSpace(in.Body.Tier))
+			queue := "refinery_fast"
+			ext := strings.ToLower(filepath.Ext(relPath))
+			if tierNorm == kb.RefineryTier1Sidecar || tierNorm == kb.RefineryTier2VLM || tierNorm == "tier1" || tierNorm == "tier2" || in.Body.OCR || ext == ".pdf" || ext == ".pptx" {
+				queue = "refinery_heavy"
+			}
+			payload, _ := json.Marshal(map[string]any{
+				"space_slug": sp.Slug,
+				"space_id":   sp.ID,
+				"rel_path":   relPath,
+				"tier":       strings.TrimSpace(in.Body.Tier),
+				"force":      in.Body.Force,
+				"ocr":        in.Body.OCR,
+			})
+			enqCtx, cancelEnq := context.WithTimeout(ctx, 2*time.Second)
+			job, enqErr := deps.Jobs.Enqueue(enqCtx, platformjobs.JobInput{
+				Queue:   queue,
+				Kind:    "kb.refine_file",
+				Payload: payload,
+			})
+			cancelEnq()
+			if enqErr == nil || errors.Is(enqErr, platformjobs.ErrDuplicateJob) {
+				jobID := ""
+				if job != nil {
+					jobID = job.ID
+				}
+				_ = deps.KBRefinery.MarkFileQueued(ctx, sp.Slug, relPath, jobID)
+				out := &ReindexSpaceFileOutput{Status: http.StatusAccepted}
+				out.Body.Accepted = true
+				out.Body.RelPath = relPath
+				out.Body.RefineryStatus = kb.RefineryStatusQueued
+				out.Body.JobID = jobID
+				return out, nil
+			}
+		}
+
+		detailed, err := deps.KBRefinery.RefineFileWithOptions(ctx, sp.Slug, relPath, kb.RefineOptions{
+			Tier:  strings.TrimSpace(in.Body.Tier),
+			Force: in.Body.Force,
+			OCR:   in.Body.OCR,
+		})
 		if err != nil {
 			return nil, mapErr(err)
 		}
-		out := &ReindexSpaceFileOutput{}
-		if res != nil {
-			out.Body.Result = *res
+		out := &ReindexSpaceFileOutput{Status: http.StatusOK}
+		out.Body.Accepted = true
+		out.Body.RelPath = relPath
+		if detailed != nil {
+			out.Body.RefineryStatus = detailed.RefineryStatus
+			if out.Body.RefineryStatus == "" {
+				out.Body.RefineryStatus = kb.RefineryStatusIndexed
+			}
+			if detailed.RefineResult != nil {
+				out.Body.RelPath = detailed.RefineResult.RelPath
+				out.Body.Result = detailed.RefineResult
+			}
 		}
 		return out, nil
 	})
+}
+
+type SpaceTreeInput struct {
+	Slug          string `path:"slug"`
+	Path          string `query:"path"`
+	IncludeCounts string `query:"include_counts" default:"true"`
+}
+
+type SpaceTreeOutput struct {
+	Body kb.TreeListing
+}
+
+type SpaceTreeBatchInput struct {
+	Slug string `path:"slug"`
+	Body struct {
+		Paths         []string `json:"paths"`
+		IncludeCounts *bool    `json:"include_counts,omitempty"`
+	}
+}
+
+type SpaceTreeBatchOutput struct {
+	Body kb.TreeBatchResult
+}
+
+type MoveSpaceEntryInput struct {
+	Slug string `path:"slug"`
+	Body struct {
+		FromPath string `json:"from_path" minLength:"1"`
+		ToPath   string `json:"to_path" minLength:"1"`
+	}
+}
+
+type MoveSpaceEntryOutput struct {
+	Body kb.MoveEntryResult
+}
+
+type BatchSpaceEntriesInput struct {
+	Slug string `path:"slug"`
+	Body struct {
+		Action    string   `json:"action" enum:"trash,move,reindex,pin,unpin"`
+		Paths     []string `json:"paths" minItems:"1"`
+		TargetDir string   `json:"target_dir,omitempty"`
+	}
+}
+
+type BatchEntryFailure struct {
+	Path  string `json:"path"`
+	Error string `json:"error"`
+}
+
+type BatchSpaceEntriesOutput struct {
+	Body struct {
+		Action    string              `json:"action"`
+		Succeeded []string            `json:"succeeded"`
+		Failed    []BatchEntryFailure `json:"failed"`
+	}
+}
+
+type PinSpaceEntryInput struct {
+	Slug string `path:"slug"`
+	Body struct {
+		Path   string `json:"path" minLength:"1"`
+		Kind   string `json:"kind,omitempty" enum:",file,folder"`
+		Pinned bool   `json:"pinned"`
+	}
+}
+
+type PinSpaceEntryOutput struct {
+	Body struct {
+		Path   string `json:"path"`
+		Pinned bool   `json:"pinned"`
+	}
+}
+
+type GetRefinedFileInput struct {
+	Slug   string `path:"slug"`
+	Path   string `query:"path" minLength:"1"`
+	Format string `query:"format" default:"markdown" enum:"markdown,ir,chunks"`
+}
+
+type GetRefinedFileOutput struct {
+	Body kb.RefinedFileView
+}
+
+type SpaceRefineryStatusOutput struct {
+	Body kb.RefinerySpaceStatus
 }
 
 type ListSpaceFileVersionsOutput struct {
@@ -1182,9 +1718,10 @@ type ListSpaceTrashOutput struct {
 type RestoreSpaceFileInput struct {
 	Slug string `path:"slug"`
 	Body struct {
-		FileID    string `json:"file_id,omitempty"`
-		Path      string `json:"path,omitempty"`
-		VersionID string `json:"version_id,omitempty"`
+		FileID       string `json:"file_id,omitempty"`
+		Path         string `json:"path,omitempty"`
+		VersionID    string `json:"version_id,omitempty"`
+		TrashBatchID string `json:"trash_batch_id,omitempty"`
 	}
 }
 
@@ -1205,13 +1742,21 @@ type SpaceFileOutput struct {
 type ReindexSpaceFileInput struct {
 	Slug string `path:"slug"`
 	Body struct {
-		Path string `json:"path" minLength:"1"`
+		Path  string `json:"path" minLength:"1"`
+		Tier  string `json:"tier,omitempty"`
+		Force bool   `json:"force,omitempty"`
+		OCR   bool   `json:"ocr,omitempty"`
 	}
 }
 
 type ReindexSpaceFileOutput struct {
-	Body struct {
-		Result kb.RefineResult `json:"result"`
+	Status int
+	Body   struct {
+		Accepted       bool             `json:"accepted"`
+		RelPath        string           `json:"rel_path"`
+		RefineryStatus string           `json:"refinery_status"`
+		JobID          string           `json:"job_id,omitempty"`
+		Result         *kb.RefineResult `json:"result,omitempty"`
 	}
 }
 
@@ -1731,6 +2276,40 @@ func registerGitKBRoutes(api huma.API, deps Dependencies) {
 		Summary:     "Read a file blob from a synced Git bare mirror repository (canonical alias)",
 		Tags:        []string{"GitKB"},
 	}, readGitBlobHandler)
+
+	listGitTreeHandler := func(ctx context.Context, in *ListGitTreeInput) (*ListGitTreeOutput, error) {
+		if deps.GitKB == nil {
+			return nil, huma.NewError(http.StatusServiceUnavailable, "git-kb module unavailable")
+		}
+		repo, err := deps.GitKB.GetRepository(ctx, in.ID)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		if err := checkSpacePermission(ctx, deps, repo.SpaceID, auth.PermRead); err != nil {
+			return nil, err
+		}
+		res, err := deps.GitKB.ListRepoTree(ctx, in.ID, strings.TrimSpace(in.Ref), strings.TrimSpace(in.Path))
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		return &ListGitTreeOutput{Body: *res}, nil
+	}
+
+	huma.Register(api, huma.Operation{
+		OperationID: "list-git-repository-tree",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/git/repositories/{id}/tree",
+		Summary:     "List immediate directory and file entries in a synced Git bare mirror repository via non-recursive ls-tree",
+		Tags:        []string{"GitKB"},
+	}, listGitTreeHandler)
+
+	huma.Register(api, huma.Operation{
+		OperationID: "list-git-repo-tree",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/git-repos/{id}/tree",
+		Summary:     "List immediate directory and file entries in a synced Git bare mirror repository (legacy alias)",
+		Tags:        []string{"GitKB"},
+	}, listGitTreeHandler)
 }
 
 type ListGitSyncRunsInput struct {
@@ -1754,6 +2333,16 @@ type ReadGitBlobInput struct {
 
 type ReadGitBlobOutput struct {
 	Body gitkb.FileBlob
+}
+
+type ListGitTreeInput struct {
+	ID   string `path:"id"`
+	Ref  string `query:"ref"`
+	Path string `query:"path"`
+}
+
+type ListGitTreeOutput struct {
+	Body gitkb.RepoTreeResult
 }
 
 // --- M6: mod-cloud-assets (Multi-Backend Cloud Drives & Conflict Center) ---

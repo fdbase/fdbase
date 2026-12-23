@@ -1,4 +1,4 @@
-import { CircleDot, Code2, ExternalLink, FileText, Mic, Search, Table2, X } from "lucide-react";
+import { CircleDot, ExternalLink, Mic, Search, X } from "lucide-react";
 import { useMemo, useState } from "react";
 
 import { api } from "@/api";
@@ -7,6 +7,7 @@ import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneEmptyState } from "@/components/ui/empty-state";
+import { FileTypeIcon } from "@/components/ui/file-type-icon";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { ToneInputGroup, ToneInputGroupAddon } from "@/components/ui/input-group";
@@ -260,10 +261,9 @@ export function SpacesSearchBar({
                             tone={sourceKindTone(sourceKind)}
                             icon={
                               sourceKind === "code" ? (
-                                <Code2
-                                  className="h-3 w-3"
-                                  strokeWidth={TONE_ICON_STROKE}
-                                  absoluteStrokeWidth
+                                <FileTypeIcon
+                                  fileName={targetPath || hit.title || "code.ts"}
+                                  size={14}
                                 />
                               ) : sourceKind === "issue" ? (
                                 <CircleDot
@@ -278,16 +278,11 @@ export function SpacesSearchBar({
                                   absoluteStrokeWidth
                                 />
                               ) : sourceKind === "table" ? (
-                                <Table2
-                                  className="h-3 w-3"
-                                  strokeWidth={TONE_ICON_STROKE}
-                                  absoluteStrokeWidth
-                                />
+                                <FileTypeIcon kind="fdb-table" size={14} />
                               ) : (
-                                <FileText
-                                  className="h-3 w-3"
-                                  strokeWidth={TONE_ICON_STROKE}
-                                  absoluteStrokeWidth
+                                <FileTypeIcon
+                                  fileName={targetPath || hit.title || "file"}
+                                  size={14}
                                 />
                               )
                             }

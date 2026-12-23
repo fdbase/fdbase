@@ -68,19 +68,28 @@ func (a SourceAnchor) HasBBox() bool {
 
 // ExternalRefineResponse holds structured Markdown and provenance anchors returned by Docling / MarkItDown.
 type ExternalRefineResponse struct {
-	Markdown string         `json:"markdown"`
-	Anchors  []SourceAnchor `json:"anchors,omitempty"`
-	Engine   string         `json:"engine,omitempty"`
-	Metadata map[string]any `json:"metadata,omitempty"`
+	Markdown   string         `json:"markdown"`
+	Anchors    []SourceAnchor `json:"anchors,omitempty"`
+	Engine     string         `json:"engine,omitempty"`
+	PageCount  int            `json:"page_count,omitempty"`
+	OCRApplied bool           `json:"ocr_applied,omitempty"`
+	Metadata   map[string]any `json:"metadata,omitempty"`
 }
 
 // DetailedRefineResult extends RefineResult with external engine provenance and fallback diagnostics.
 type DetailedRefineResult struct {
 	*RefineResult
 	Engine         string         `json:"engine,omitempty"`
+	RefineryStatus string         `json:"refinery_status,omitempty"`
+	ProfileHash    string         `json:"profile_hash,omitempty"`
+	PageCount      int            `json:"page_count,omitempty"`
+	OCRApplied     bool           `json:"ocr_applied,omitempty"`
+	NeedsOCR       bool           `json:"needs_ocr,omitempty"`
+	Warnings       []string       `json:"warnings,omitempty"`
 	Fallback       bool           `json:"fallback"`
 	FallbackReason string         `json:"fallback_reason,omitempty"`
 	Anchors        []SourceAnchor `json:"anchors,omitempty"`
+	IR             *CanonicalIR   `json:"ir,omitempty"`
 }
 
 // ExternalRefineryHTTPError describes a non-2xx response from the external refinery service.
@@ -318,6 +327,37 @@ func (c *ExternalRefineryClient) Engine() string {
 	return c.engine
 }
 
+// HealthCheck probes the sidecar's /health endpoint with a short bounded timeout.
+func (c *ExternalRefineryClient) HealthCheck(ctx context.Context) bool {
+	if c == nil || c.endpoint == "" || c.httpClient == nil {
+		return false
+	}
+	u, err := url.Parse(c.endpoint)
+	if err != nil {
+		return false
+	}
+	u.Path = "/health"
+	u.RawQuery = ""
+
+	hCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(hCtx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return false
+	}
+	if c.apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+c.apiKey)
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	return resp.StatusCode >= 200 && resp.StatusCode < 300
+}
+
 // Name satisfies ExternalParser.
 func (c *ExternalRefineryClient) Name() string {
 	if c == nil || c.engine == "" {
@@ -409,7 +449,8 @@ func (c *ExternalRefineryClient) Refine(ctx context.Context, req ParseRequest) (
 	mw := multipart.NewWriter(&body)
 
 	partHeader := make(textproto.MIMEHeader)
-	partHeader.Set("Content-Disposition", fmt.Sprintf(`form-data; name="file"; filename=%q`, filename))
+	// Docling Serve v1 /v1/convert/file requires plural field name "files".
+	partHeader.Set("Content-Disposition", fmt.Sprintf(`form-data; name="files"; filename=%q`, filename))
 	partHeader.Set("Content-Type", mimeType)
 	partWriter, err := mw.CreatePart(partHeader)
 	if err != nil {
@@ -430,7 +471,12 @@ func (c *ExternalRefineryClient) Refine(ctx context.Context, req ParseRequest) (
 	if req.SHA256 != "" {
 		_ = mw.WriteField("sha256", req.SHA256)
 	}
+	// Request both Markdown and structured JSON so Docling Serve returns prov/bbox coordinates.
 	_ = mw.WriteField("to_formats", "md")
+	_ = mw.WriteField("to_formats", "json")
+	if req.ForceOCR {
+		_ = mw.WriteField("do_ocr", "true")
+	}
 	if err := mw.Close(); err != nil {
 		return nil, fmt.Errorf("kb: close multipart writer: %w", err)
 	}
@@ -507,9 +553,10 @@ type rawDoclingDocument struct {
 }
 
 type rawDoclingJSONContent struct {
-	Pages  map[string]rawDoclingPage `json:"pages"`
-	Texts  []rawDoclingItem          `json:"texts"`
-	Tables []rawDoclingItem          `json:"tables"`
+	Pages    map[string]rawDoclingPage `json:"pages"`
+	Texts    []rawDoclingItem          `json:"texts"`
+	Tables   []rawDoclingItem          `json:"tables"`
+	Pictures []rawDoclingItem          `json:"pictures"`
 }
 
 type rawDoclingPage struct {
@@ -597,34 +644,46 @@ func parseExternalRefinePayload(contentType string, rawBody []byte, defaultEngin
 		})
 	}
 
+	pageCount := 0
 	// Extract provenance anchors from native Docling Serve json_content when top-level anchors are absent.
-	if len(anchors) == 0 && payload.Document != nil && payload.Document.JSONContent != nil {
+	if payload.Document != nil && payload.Document.JSONContent != nil {
 		jc := payload.Document.JSONContent
-		idx := 0
-		appendDoclingItems := func(items []rawDoclingItem) {
-			for _, it := range items {
-				for _, pv := range it.Prov {
-					var pw, ph float64
-					if pg, ok := jc.Pages[strconv.Itoa(pv.PageNo)]; ok {
-						pw = pg.Size.Width
-						ph = pg.Size.Height
+		if len(jc.Pages) > 0 {
+			pageCount = len(jc.Pages)
+		}
+		if len(anchors) == 0 {
+			idx := 0
+			appendDoclingItems := func(items []rawDoclingItem) {
+				for _, it := range items {
+					for _, pv := range it.Prov {
+						var pw, ph float64
+						if pg, ok := jc.Pages[strconv.Itoa(pv.PageNo)]; ok {
+							pw = pg.Size.Width
+							ph = pg.Size.Height
+						}
+						bbox := parseAndNormalizeBBox(pv.BBox, pw, ph)
+						if pv.PageNo <= 0 && bbox == ([4]float64{}) {
+							continue
+						}
+						anchors = append(anchors, SourceAnchor{
+							Page:       pv.PageNo,
+							BBox:       bbox,
+							Snippet:    strings.TrimSpace(it.Text),
+							ChunkIndex: idx,
+						})
+						idx++
 					}
-					bbox := parseAndNormalizeBBox(pv.BBox, pw, ph)
-					if pv.PageNo <= 0 && bbox == ([4]float64{}) {
-						continue
-					}
-					anchors = append(anchors, SourceAnchor{
-						Page:       pv.PageNo,
-						BBox:       bbox,
-						Snippet:    strings.TrimSpace(it.Text),
-						ChunkIndex: idx,
-					})
-					idx++
 				}
 			}
+			appendDoclingItems(jc.Texts)
+			appendDoclingItems(jc.Tables)
+			appendDoclingItems(jc.Pictures)
 		}
-		appendDoclingItems(jc.Texts)
-		appendDoclingItems(jc.Tables)
+	}
+	for _, a := range anchors {
+		if a.Page > pageCount {
+			pageCount = a.Page
+		}
 	}
 
 	if strings.TrimSpace(markdown) == "" {
@@ -644,11 +703,23 @@ func parseExternalRefinePayload(contentType string, rawBody []byte, defaultEngin
 		return nil, errors.New("external refinery returned empty markdown")
 	}
 
+	ocrApplied := false
+	if payload.Metadata != nil {
+		if v, ok := payload.Metadata["ocr_applied"].(bool); ok {
+			ocrApplied = v
+		}
+		if pc, ok := payload.Metadata["page_count"].(float64); ok && int(pc) > pageCount {
+			pageCount = int(pc)
+		}
+	}
+
 	return &ExternalRefineResponse{
-		Markdown: strings.TrimSpace(markdown),
-		Anchors:  anchors,
-		Engine:   engine,
-		Metadata: payload.Metadata,
+		Markdown:   strings.TrimSpace(markdown),
+		Anchors:    anchors,
+		Engine:     engine,
+		PageCount:  pageCount,
+		OCRApplied: ocrApplied,
+		Metadata:   payload.Metadata,
 	}, nil
 }
 

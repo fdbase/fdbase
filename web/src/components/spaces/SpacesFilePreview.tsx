@@ -1,9 +1,10 @@
 import {
+  AlertTriangle,
+  ChevronDown,
   Download,
   ExternalLink,
-  FileSpreadsheet,
-  FileText,
   FolderInput,
+  GitBranch,
   History,
   Link2,
   MessageSquarePlus,
@@ -11,15 +12,17 @@ import {
   RefreshCw,
   Save,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { api } from "@/api";
+import { api, isAbortError } from "@/api";
 import { ToneAudioPlayer } from "@/components/ui/audio-player";
-import { ToneBadge } from "@/components/ui/badge";
+import { ToneBadge, type ToneBadgeTone } from "@/components/ui/badge";
+import { ToneBreadcrumb, type ToneBreadcrumbItem } from "@/components/ui/breadcrumb";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCopyButton } from "@/components/ui/copy-button";
 import { ToneDropdownMenu, type ToneDropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { ToneEmptyState } from "@/components/ui/empty-state";
+import { type FileIconStatus, FileTypeIcon } from "@/components/ui/file-type-icon";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { TonePagination } from "@/components/ui/pagination";
 import { ToneSegmentedControl } from "@/components/ui/segmented-control";
@@ -35,25 +38,78 @@ import {
 } from "@/components/ui/table";
 import { ToneTextarea } from "@/components/ui/textarea";
 import { toneToast } from "@/components/ui/toaster";
+import { type GitFileBlob, useDataT } from "@/lib/api-data";
+import { type KBRefinedResponse, type KBReindexRequest, apiKb } from "@/lib/api-kb";
 import { useI18n } from "@/lib/i18n";
-import { useDataT } from "@/lib/api-data";
 import { SafeMarkdown } from "@/lib/markdown";
 import type { FdbNavigateHandler } from "@/lib/navigation";
 import { toneCn } from "@/lib/tone-cn";
 import { isImeComposing } from "@/lib/tone-runtime";
-import type { FileContent, FileEntry, SheetPreviewResponse } from "@/types";
+import type { FileContent, FileEntry, GitRepository, SheetPreviewResponse } from "@/types";
 import { buildFileFdbUri, formatBytes, isMarkdownFile } from "./space-utils";
 
 export type ActiveFilePreview =
-  | { kind: "text"; file: FileContent }
-  | { kind: "sheet"; entry: FileEntry; data: SheetPreviewResponse; offset: number }
-  | { kind: "image"; entry: FileEntry }
-  | { kind: "pdf"; entry: FileEntry }
-  | { kind: "audio"; entry: FileEntry }
-  | { kind: "video"; entry: FileEntry }
-  | { kind: "binary"; entry: FileEntry };
+  | { kind: "text"; file: FileContent; sha256?: string; refineryStatus?: string }
+  | {
+      kind: "sheet";
+      entry: FileEntry;
+      data: SheetPreviewResponse;
+      offset: number;
+      sha256?: string;
+      refineryStatus?: string;
+    }
+  | { kind: "image"; entry: FileEntry; sha256?: string; refineryStatus?: string }
+  | { kind: "pdf"; entry: FileEntry; sha256?: string; refineryStatus?: string }
+  | { kind: "audio"; entry: FileEntry; sha256?: string; refineryStatus?: string }
+  | { kind: "video"; entry: FileEntry; sha256?: string; refineryStatus?: string }
+  | { kind: "binary"; entry: FileEntry; sha256?: string; refineryStatus?: string }
+  | { kind: "git-blob"; repo: GitRepository; blob: GitFileBlob };
+
+type PreviewViewTab = "original" | "parsed" | "chunks";
+
+interface DesktopNativeOpenBridge {
+  cacheAndOpenFile?: (opts: { url: string; filename: string; sha256?: string }) => Promise<unknown>;
+}
 
 const SHEET_PAGE_LIMIT = 50;
+
+function mapRefineryBadgeTone(status?: string): ToneBadgeTone {
+  switch (status) {
+    case "indexed":
+    case "ready":
+      return "success";
+    case "parsing":
+    case "queued":
+    case "pending":
+      return "info";
+    case "partial":
+      return "warning";
+    case "failed":
+      return "destructive";
+    default:
+      return "neutral";
+  }
+}
+
+function mapRefineryStatusToIconStatus(status?: string): FileIconStatus | null {
+  switch (status) {
+    case "pending":
+      return "pending";
+    case "queued":
+      return "queued";
+    case "parsing":
+      return "parsing";
+    case "indexed":
+    case "ready":
+      return "indexed";
+    case "partial":
+      return "partial";
+    case "failed":
+      return "failed";
+    default:
+      return null;
+  }
+}
 
 interface SpacesFilePreviewProps {
   spaceSlug: string;
@@ -68,8 +124,10 @@ interface SpacesFilePreviewProps {
   onOpenCollab: (uri: string, title: string) => void;
   onOpenRenameMove: (relPath: string) => void;
   onOpenVersions: (relPath: string) => void;
-  onReindexFile: (relPath: string) => void;
+  onReindexFile: (relPath: string, tier?: KBReindexRequest["tier"]) => void;
   onAskAiAboutFile: (relPath: string) => void;
+  onRevealPath?: (dirPath: string) => void;
+  onOpenGitRepo?: (repoId: string) => void;
   onNavigateUri?: FdbNavigateHandler;
 }
 
@@ -88,17 +146,55 @@ export function SpacesFilePreview({
   onOpenVersions,
   onReindexFile,
   onAskAiAboutFile,
+  onRevealPath,
+  onOpenGitRepo,
   onNavigateUri,
 }: SpacesFilePreviewProps) {
   const { toneLocale, t } = useI18n();
   const td = useDataT();
+  const isZh = toneLocale === "zh";
 
+  const isGitBlob = preview?.kind === "git-blob";
   const relPath =
-    preview?.kind === "text" ? preview.file.rel_path : preview ? preview.entry.rel_path : "";
-  const fileName = preview?.kind === "text" ? preview.file.name : preview ? preview.entry.name : "";
+    preview?.kind === "text"
+      ? preview.file.rel_path
+      : preview?.kind === "git-blob"
+        ? preview.blob.path
+        : preview
+          ? preview.entry.rel_path
+          : "";
+  const fileName =
+    preview?.kind === "text"
+      ? preview.file.name
+      : preview?.kind === "git-blob"
+        ? (preview.blob.path.split("/").pop() ?? preview.blob.path)
+        : preview
+          ? preview.entry.name
+          : "";
+  const mimeType =
+    preview?.kind === "text"
+      ? preview.file.mime_type
+      : preview?.kind === "git-blob"
+        ? ""
+        : preview
+          ? preview.entry.mime_type
+          : "";
+  const fileSha256 = preview && preview.kind !== "git-blob" ? preview.sha256 : undefined;
+  const entryRefineryStatus =
+    preview && preview.kind !== "git-blob" ? preview.refineryStatus : undefined;
+
   const isMd = Boolean(
     preview?.kind === "text" && isMarkdownFile(preview.file.rel_path, preview.file.mime_type),
   );
+
+  // 3-mode view toggle: Original / Parsed Markdown / Chunks
+  const [viewTabState, setViewTabState] = useState<{ path: string; tab: PreviewViewTab }>({
+    path: relPath,
+    tab: "original",
+  });
+  const viewTab: PreviewViewTab =
+    !isGitBlob && viewTabState.path === relPath ? viewTabState.tab : "original";
+  const setViewTab = (tab: PreviewViewTab) => setViewTabState({ path: relPath, tab });
 
   const [mdModeState, setMdModeState] = useState<{ path: string; mode: "preview" | "edit" }>({
     path: relPath,
@@ -111,8 +207,62 @@ export function SpacesFilePreview({
   const [mediaErrorPath, setMediaErrorPath] = useState<string | null>(null);
   const [pdfFallbackPath, setPdfFallbackPath] = useState<string | null>(null);
 
+  // Refined content & chunks state
+  const [refinedState, setRefinedState] = useState<{
+    key: string;
+    data: KBRefinedResponse | null;
+    error: string | null;
+  }>({ key: "", data: null, error: null });
+  const [refinedTick, setRefinedTick] = useState(0);
+  const [reindexing, setReindexing] = useState(false);
+  const [nativeOpening, setNativeOpening] = useState(false);
+
+  const refinedFormat: "markdown" | "chunks" = viewTab === "chunks" ? "chunks" : "markdown";
+  const currentRefinedKey = `${spaceSlug}:${relPath}:${refinedFormat}:${refinedTick}`;
+
+  // Fetch refined info when file is selected (to show status/engine diagnostic bar & parsed/chunks tabs)
+  useEffect(() => {
+    if (!relPath || isGitBlob) return;
+    let active = true;
+    const controller = new AbortController();
+    const key = currentRefinedKey;
+
+    apiKb
+      .getRefinedFile(spaceSlug, relPath, refinedFormat, { signal: controller.signal })
+      .then((res) => {
+        if (!active) return;
+        setRefinedState({ key, data: res, error: null });
+      })
+      .catch((err: unknown) => {
+        if (!active || isAbortError(err)) return;
+        setRefinedState((prev) => ({
+          key,
+          data: prev.key.startsWith(`${spaceSlug}:${relPath}:`) ? prev.data : null,
+          error:
+            err instanceof Error
+              ? err.message
+              : isZh
+                ? "加载解析结果失败"
+                : "Failed to load parsed view",
+        }));
+      });
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [currentRefinedKey, isGitBlob, isZh, refinedFormat, relPath, spaceSlug]);
+
+  const refinedLoading = Boolean(relPath && !isGitBlob && refinedState.key !== currentRefinedKey);
+  const refinedData = refinedState.key.startsWith(`${spaceSlug}:${relPath}:`)
+    ? refinedState.data
+    : null;
+  const refinedError = refinedState.key === currentRefinedKey ? refinedState.error : null;
+  const effectiveRefineryStatus = refinedData?.refinery_status || entryRefineryStatus;
+
   const isDirty = preview?.kind === "text" && draftContent !== preview.file.content;
-  const isTextEditing = preview?.kind === "text" && (!isMd || mdMode === "edit");
+  const isTextEditing =
+    viewTab === "original" && preview?.kind === "text" && (!isMd || mdMode === "edit");
 
   useEffect(() => {
     if (!isTextEditing) return;
@@ -130,13 +280,88 @@ export function SpacesFilePreview({
   }, [isDirty, isTextEditing, onSaveTextFile, saving]);
 
   const downloadUrl = useMemo(
-    () => (relPath ? api.getDownloadUrl(spaceSlug, relPath) : ""),
-    [relPath, spaceSlug],
+    () => (relPath && !isGitBlob ? api.getDownloadUrl(spaceSlug, relPath) : ""),
+    [isGitBlob, relPath, spaceSlug],
   );
 
-  const fdbUri = useMemo(
-    () => (relPath ? buildFileFdbUri(spaceSlug, relPath) : ""),
-    [relPath, spaceSlug],
+  const fdbUri = useMemo(() => {
+    if (preview?.kind === "git-blob") return preview.blob.source_uri || "";
+    return relPath ? buildFileFdbUri(spaceSlug, relPath) : "";
+  }, [preview, relPath, spaceSlug]);
+
+  const desktopBridge =
+    typeof window !== "undefined"
+      ? (window as unknown as { fdbaseDesktop?: DesktopNativeOpenBridge }).fdbaseDesktop
+      : undefined;
+  const canNativeOpen =
+    !isGitBlob && Boolean(downloadUrl) && typeof desktopBridge?.cacheAndOpenFile === "function";
+
+  const handleNativeOpen = useCallback(async () => {
+    if (!canNativeOpen || !desktopBridge?.cacheAndOpenFile || nativeOpening || !downloadUrl) return;
+    setNativeOpening(true);
+    try {
+      const absoluteUrl = new URL(downloadUrl, window.location.origin).toString();
+      await desktopBridge.cacheAndOpenFile({
+        url: absoluteUrl,
+        filename: fileName,
+        sha256: fileSha256,
+      });
+    } catch (err) {
+      toneToast.error(
+        err instanceof Error
+          ? err.message
+          : isZh
+            ? "无法调用本机应用打开文件"
+            : "Failed to open file in native app",
+      );
+    } finally {
+      setNativeOpening(false);
+    }
+  }, [canNativeOpen, desktopBridge, downloadUrl, fileName, fileSha256, isZh, nativeOpening]);
+
+  const handleReindexWithTier = useCallback(
+    async (tier: KBReindexRequest["tier"], ocr?: boolean) => {
+      if (!relPath || isGitBlob || reindexing) return;
+      setReindexing(true);
+      try {
+        await apiKb.reindexFile(spaceSlug, { path: relPath, tier, force: true, ocr });
+        toneToast.success(isZh ? "已提交重新解析任务" : "Reindex job queued");
+        onReindexFile(relPath, tier);
+        setRefinedTick((n) => n + 1);
+      } catch {
+        // Fallback to parent reindex handler on older backend
+        onReindexFile(relPath, tier);
+      } finally {
+        setReindexing(false);
+      }
+    },
+    [isGitBlob, isZh, onReindexFile, reindexing, relPath, spaceSlug],
+  );
+
+  const reindexMenuItems = useMemo<ReadonlyArray<ToneDropdownMenuItem>>(
+    () => [
+      {
+        id: "tier-auto",
+        label: isZh ? "自动选择档位 (Auto)" : "Auto Tier",
+        onSelect: () => void handleReindexWithTier("auto"),
+      },
+      {
+        id: "tier-builtin",
+        label: isZh ? "内置快速解析 (Tier 0)" : "Builtin Fast (Tier 0)",
+        onSelect: () => void handleReindexWithTier("tier0_builtin"),
+      },
+      {
+        id: "tier-sidecar",
+        label: isZh ? "高精度 Refinery (Tier 1)" : "High-Precision Refinery (Tier 1)",
+        onSelect: () => void handleReindexWithTier("tier1_sidecar", true),
+      },
+      {
+        id: "tier-vlm",
+        label: isZh ? "多模态 VLM 增强 (Tier 2)" : "Multimodal VLM (Tier 2)",
+        onSelect: () => void handleReindexWithTier("tier2_vlm", true),
+      },
+    ],
+    [handleReindexWithTier, isZh],
   );
 
   const sheetOptions = useMemo<ReadonlyArray<ToneSelectOption>>(() => {
@@ -144,8 +369,21 @@ export function SpacesFilePreview({
     return preview.data.sheets.map((name) => ({ value: name, label: name }));
   }, [preview]);
 
-  const actionMenuItems = useMemo<ReadonlyArray<ToneDropdownMenuItem>>(() => {
+  const breadcrumbItems = useMemo<ReadonlyArray<ToneBreadcrumbItem>>(() => {
     if (!relPath) return [];
+    const segs = relPath.split("/").filter(Boolean);
+    return segs.map((seg, idx) => {
+      const isLast = idx === segs.length - 1;
+      const dirPath = segs.slice(0, idx + 1).join("/");
+      return {
+        label: seg,
+        onClick: !isLast && !isGitBlob && onRevealPath ? () => onRevealPath(dirPath) : undefined,
+      };
+    });
+  }, [isGitBlob, onRevealPath, relPath]);
+
+  const actionMenuItems = useMemo<ReadonlyArray<ToneDropdownMenuItem>>(() => {
+    if (!relPath || isGitBlob) return [];
     return [
       {
         id: "ask-ai",
@@ -188,7 +426,7 @@ export function SpacesFilePreview({
         icon: (
           <RefreshCw className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
         ),
-        onSelect: () => onReindexFile(relPath),
+        onSelect: () => void handleReindexWithTier("auto"),
       },
       { type: "separator" },
       {
@@ -209,11 +447,12 @@ export function SpacesFilePreview({
     downloadUrl,
     fdbUri,
     fileName,
+    handleReindexWithTier,
+    isGitBlob,
     onAskAiAboutFile,
     onOpenCollab,
     onOpenRenameMove,
     onOpenVersions,
-    onReindexFile,
     relPath,
     t,
     td,
@@ -236,39 +475,77 @@ export function SpacesFilePreview({
     );
   }
 
+  const iconStatus = mapRefineryStatusToIconStatus(effectiveRefineryStatus);
+
+  const showDiagnosticBar =
+    !isGitBlob &&
+    (viewTab !== "original" ||
+      Boolean(refinedData?.refinery_error) ||
+      Boolean(refinedData?.refinery_warnings.length) ||
+      Boolean(refinedData?.needs_ocr) ||
+      effectiveRefineryStatus === "partial" ||
+      effectiveRefineryStatus === "failed" ||
+      effectiveRefineryStatus === "parsing" ||
+      effectiveRefineryStatus === "queued");
+
   return (
-    <div className="flex h-full flex-col gap-3.5">
+    <div className="flex h-full flex-col gap-3">
       {/* Unified Preview Header */}
       <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[var(--tone-border)] pb-3">
-        <div className="flex min-w-0 items-center gap-2">
-          {preview.kind === "sheet" ? (
-            <FileSpreadsheet
-              className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
-              strokeWidth={TONE_ICON_STROKE}
-              absoluteStrokeWidth
-            />
-          ) : (
-            <FileText
-              className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
-              strokeWidth={TONE_ICON_STROKE}
-              absoluteStrokeWidth
-            />
-          )}
-          <span
-            className="truncate font-mono text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)]"
-            title={relPath}
-          >
-            {relPath}
-          </span>
-          {preview.kind === "sheet" && (
-            <ToneBadge tone="neutral" className="tone-tabular shrink-0">
-              {t("vault.sheetRowsTotal", { total: preview.data.total_rows })}
-            </ToneBadge>
-          )}
+        <div className="flex min-w-0 items-center gap-2.5">
+          <FileTypeIcon
+            fileName={fileName}
+            mimeType={mimeType}
+            size="lg"
+            status={iconStatus}
+            showIndexedBadge
+          />
+          <div className="min-w-0 space-y-0.5">
+            <div className="flex items-center gap-2">
+              <span
+                className="truncate text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]"
+                title={relPath}
+              >
+                {fileName}
+              </span>
+              {preview.kind === "sheet" && (
+                <ToneBadge tone="neutral" className="tone-tabular shrink-0">
+                  {t("vault.sheetRowsTotal", { total: preview.data.total_rows })}
+                </ToneBadge>
+              )}
+              {preview.kind === "git-blob" && (
+                <ToneBadge tone="info" className="shrink-0">
+                  <GitBranch
+                    className="mr-1 h-3 w-3"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                  {preview.repo.name}@{preview.blob.ref || preview.repo.default_ref || "main"}
+                </ToneBadge>
+              )}
+            </div>
+            {breadcrumbItems.length > 0 && (
+              <ToneBreadcrumb items={breadcrumbItems} locale={toneLocale} />
+            )}
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {preview.kind === "text" && isMd && (
+          {!isGitBlob && (
+            <ToneSegmentedControl
+              size="sm"
+              aria-label={isZh ? "预览视图模式" : "Preview mode"}
+              value={viewTab}
+              onChange={setViewTab}
+              options={[
+                { value: "original", label: isZh ? "原文" : "Original" },
+                { value: "parsed", label: isZh ? "解析 Markdown" : "Parsed" },
+                { value: "chunks", label: isZh ? "分块溯源" : "Chunks" },
+              ]}
+            />
+          )}
+
+          {viewTab === "original" && preview.kind === "text" && isMd && (
             <ToneSegmentedControl
               size="sm"
               aria-label={fileName}
@@ -281,7 +558,7 @@ export function SpacesFilePreview({
             />
           )}
 
-          {preview.kind === "sheet" && sheetOptions.length > 1 && (
+          {viewTab === "original" && preview.kind === "sheet" && sheetOptions.length > 1 && (
             <div className="w-36">
               <ToneSelect
                 size="sm"
@@ -293,7 +570,7 @@ export function SpacesFilePreview({
             </div>
           )}
 
-          {preview.kind === "text" && (!isMd || mdMode === "edit") && (
+          {viewTab === "original" && preview.kind === "text" && (!isMd || mdMode === "edit") && (
             <ToneButton
               variant={isDirty ? "primary" : "secondary"}
               size="sm"
@@ -303,6 +580,60 @@ export function SpacesFilePreview({
             >
               <Save className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
               {t("vault.saveChanges")}
+            </ToneButton>
+          )}
+
+          {canNativeOpen && (
+            <ToneButton
+              variant="secondary"
+              size="sm"
+              loading={nativeOpening}
+              onClick={() => void handleNativeOpen()}
+            >
+              <ExternalLink
+                className="h-3.5 w-3.5"
+                strokeWidth={TONE_ICON_STROKE}
+                absoluteStrokeWidth
+              />
+              {isZh ? "本机应用打开" : "Open in Native App"}
+            </ToneButton>
+          )}
+
+          {!isGitBlob && (
+            <ToneDropdownMenu
+              items={reindexMenuItems}
+              locale={toneLocale}
+              align="end"
+              trigger={
+                <ToneButton variant="secondary" size="sm" loading={reindexing}>
+                  <RefreshCw
+                    className="h-3.5 w-3.5"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                  {isZh ? "重新解析" : "Reindex"}
+                  <ChevronDown
+                    className="h-3 w-3 opacity-70"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                </ToneButton>
+              }
+            />
+          )}
+
+          {preview.kind === "git-blob" && onOpenGitRepo && (
+            <ToneButton
+              variant="secondary"
+              size="sm"
+              onClick={() => onOpenGitRepo(preview.repo.id)}
+            >
+              <GitBranch
+                className="h-3.5 w-3.5"
+                strokeWidth={TONE_ICON_STROKE}
+                absoluteStrokeWidth
+              />
+              {isZh ? "管理仓库" : "Manage Repo"}
             </ToneButton>
           )}
 
@@ -317,35 +648,234 @@ export function SpacesFilePreview({
             />
           )}
 
-          <ToneButton variant="secondary" size="sm" onClick={() => onOpenCollab(fdbUri, fileName)}>
-            <Link2 className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-            {t("vault.collabBtn")}
-          </ToneButton>
+          {!isGitBlob && (
+            <ToneButton
+              variant="secondary"
+              size="sm"
+              onClick={() => onOpenCollab(fdbUri, fileName)}
+            >
+              <Link2 className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+              {t("vault.collabBtn")}
+            </ToneButton>
+          )}
 
-          <ToneDropdownMenu
-            items={actionMenuItems}
-            locale={toneLocale}
-            align="end"
-            trigger={
-              <ToneButton
-                variant="ghost"
-                size="icon-sm"
-                aria-label={td("vault.ext.moreActions")}
-                className="tone-touch-target"
-              >
-                <MoreHorizontal
+          {!isGitBlob && (
+            <ToneDropdownMenu
+              items={actionMenuItems}
+              locale={toneLocale}
+              align="end"
+              trigger={
+                <ToneButton
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={td("vault.ext.moreActions")}
+                  className="tone-touch-target"
+                >
+                  <MoreHorizontal
+                    className="h-3.5 w-3.5"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                </ToneButton>
+              }
+            />
+          )}
+        </div>
+      </div>
+
+      {/* Parse Status / Engine / Warnings Diagnostic Bar */}
+      {showDiagnosticBar && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)]/70 px-3 py-2 text-[length:var(--tone-text-xs)]">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            {effectiveRefineryStatus && (
+              <ToneBadge tone={mapRefineryBadgeTone(effectiveRefineryStatus)}>
+                {effectiveRefineryStatus}
+              </ToneBadge>
+            )}
+            {refinedData?.refinery_engine && (
+              <span className="font-mono text-[var(--tone-ink-secondary)]">
+                {refinedData.refinery_tier
+                  ? `${refinedData.refinery_tier} · ${refinedData.refinery_engine}`
+                  : refinedData.refinery_engine}
+              </span>
+            )}
+            {typeof refinedData?.page_count === "number" && refinedData.page_count > 0 && (
+              <span className="tone-tabular text-[var(--tone-ink-muted)]">
+                {isZh ? `${refinedData.page_count} 页` : `${refinedData.page_count} pages`}
+              </span>
+            )}
+            {typeof refinedData?.chunks_count === "number" && refinedData.chunks_count > 0 && (
+              <span className="tone-tabular text-[var(--tone-ink-muted)]">
+                {isZh ? `${refinedData.chunks_count} 分块` : `${refinedData.chunks_count} chunks`}
+              </span>
+            )}
+            {refinedData?.ocr_applied && <ToneBadge tone="ai">OCR</ToneBadge>}
+            {refinedData?.needs_ocr && (
+              <span className="inline-flex items-center gap-1 font-medium text-[var(--tone-warning-ink)]">
+                <AlertTriangle
                   className="h-3.5 w-3.5"
                   strokeWidth={TONE_ICON_STROKE}
                   absoluteStrokeWidth
                 />
-              </ToneButton>
-            }
-          />
+                {isZh
+                  ? "疑似扫描件，建议高精度 Refinery 重解析"
+                  : "Scan detected — run High-Precision Refinery"}
+              </span>
+            )}
+            {refinedData?.refinery_error && (
+              <span className="truncate text-[var(--tone-danger-ink)]">
+                {refinedData.refinery_error}
+              </span>
+            )}
+            {!refinedData?.refinery_error &&
+              refinedData?.refinery_warnings &&
+              refinedData.refinery_warnings.length > 0 && (
+                <span className="truncate text-[var(--tone-warning-ink)]">
+                  {refinedData.refinery_warnings.join(" · ")}
+                </span>
+              )}
+          </div>
+          {refinedData?.needs_ocr && (
+            <ToneButton
+              variant="secondary"
+              size="xs"
+              loading={reindexing}
+              onClick={() => void handleReindexWithTier("tier1_sidecar", true)}
+            >
+              {isZh ? "高精度 OCR 重解析" : "Reindex with OCR"}
+            </ToneButton>
+          )}
         </div>
-      </div>
+      )}
 
-      {/* Preview Body by Kind */}
-      {preview.kind === "text" ? (
+      {/* Parsed Markdown View */}
+      {!isGitBlob && viewTab === "parsed" ? (
+        refinedLoading && !refinedData ? (
+          <div className="space-y-2.5 py-4">
+            <ToneSkeleton className="h-5 w-1/3" />
+            <ToneSkeleton variant="text" lines={6} />
+          </div>
+        ) : refinedData?.markdown ? (
+          <div className="tone-scrollbar max-h-[540px] flex-1 overflow-auto rounded-[var(--tone-radius-md)] border border-[var(--tone-border-subtle)] bg-[var(--tone-bg-surface)] p-4">
+            <SafeMarkdown content={refinedData.markdown} onNavigateUri={onNavigateUri} />
+          </div>
+        ) : (
+          <div className="flex min-h-[280px] flex-1 flex-col items-center justify-center rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)]/50 p-6 text-center">
+            <FileTypeIcon
+              fileName={fileName}
+              mimeType={mimeType}
+              size="lg"
+              status={iconStatus}
+              className="mb-3"
+            />
+            <p className="text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)]">
+              {refinedError ||
+                (isZh ? "尚未生成解析后的 Markdown 内容" : "No parsed Markdown available yet")}
+            </p>
+            <ToneButton
+              variant="secondary"
+              size="sm"
+              loading={reindexing}
+              className="mt-3"
+              onClick={() => void handleReindexWithTier("auto")}
+            >
+              <RefreshCw
+                className="h-3.5 w-3.5"
+                strokeWidth={TONE_ICON_STROKE}
+                absoluteStrokeWidth
+              />
+              {isZh ? "立即解析" : "Parse Now"}
+            </ToneButton>
+          </div>
+        )
+      ) : !isGitBlob && viewTab === "chunks" ? (
+        /* Chunks Provenance View */
+        refinedLoading && !refinedData?.chunks ? (
+          <div className="space-y-2.5 py-4">
+            <ToneSkeleton className="h-5 w-1/3" />
+            <ToneSkeleton variant="text" lines={6} />
+          </div>
+        ) : refinedData?.chunks && refinedData.chunks.length > 0 ? (
+          <div className="tone-scrollbar max-h-[540px] flex-1 space-y-2.5 overflow-auto pr-1">
+            {refinedData.chunks.map((chunk, idx) => {
+              const heading = chunk.heading_path?.filter(Boolean).join(" › ");
+              return (
+                <div
+                  key={chunk.id ?? `chunk-${chunk.chunk_index ?? idx}`}
+                  className="rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] p-3"
+                >
+                  <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-[length:var(--tone-text-xs)]">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <ToneBadge tone="neutral" className="tone-tabular">
+                        #{chunk.chunk_index !== undefined ? chunk.chunk_index + 1 : idx + 1}
+                      </ToneBadge>
+                      {chunk.block_type && <ToneBadge tone="info">{chunk.block_type}</ToneBadge>}
+                      {typeof chunk.page === "number" && (
+                        <ToneBadge tone="neutral" className="tone-tabular">
+                          p.{chunk.page}
+                        </ToneBadge>
+                      )}
+                      {typeof chunk.line_start === "number" && (
+                        <span className="tone-tabular font-mono text-[var(--tone-ink-muted)]">
+                          L{chunk.line_start}
+                          {typeof chunk.line_end === "number" && chunk.line_end > chunk.line_start
+                            ? `-L${chunk.line_end}`
+                            : ""}
+                        </span>
+                      )}
+                    </div>
+                    {heading && (
+                      <span className="truncate text-[var(--tone-ink-muted)]" title={heading}>
+                        {heading}
+                      </span>
+                    )}
+                  </div>
+                  <pre className="tn-prose-cjk whitespace-pre-wrap break-words font-sans text-[length:var(--tone-text-xs)] leading-relaxed text-[var(--tone-ink-secondary)]">
+                    {chunk.content}
+                  </pre>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="flex min-h-[280px] flex-1 flex-col items-center justify-center rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)]/50 p-6 text-center">
+            <ToneEmptyState
+              compact
+              illustration="empty"
+              title={
+                refinedError || (isZh ? "暂无分块索引数据" : "No indexed chunks available yet")
+              }
+            />
+          </div>
+        )
+      ) : preview.kind === "git-blob" ? (
+        /* Git Blob Read-Only Code Preview */
+        <div className="flex flex-1 flex-col overflow-hidden rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)]/50">
+          {preview.blob.is_binary ? (
+            <div className="flex min-h-[260px] flex-1 flex-col items-center justify-center p-6 text-center">
+              <FileTypeIcon fileName={fileName} size="lg" className="mb-3" />
+              <p className="text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)]">
+                {isZh
+                  ? "二进制 Git 文件暂不支持文本预览"
+                  : "Binary Git object cannot be previewed as text"}
+              </p>
+              {preview.blob.size_bytes > 0 && (
+                <span className="tone-tabular mt-1 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                  {formatBytes(preview.blob.size_bytes)}
+                </span>
+              )}
+            </div>
+          ) : isMarkdownFile(preview.blob.path) ? (
+            <div className="tone-scrollbar max-h-[560px] flex-1 overflow-auto bg-[var(--tone-bg-surface)] p-4">
+              <SafeMarkdown content={preview.blob.content} onNavigateUri={onNavigateUri} />
+            </div>
+          ) : (
+            <pre className="tone-scrollbar max-h-[560px] flex-1 overflow-auto p-4 font-mono text-[length:var(--tone-text-xs)] leading-relaxed text-[var(--tone-ink)]">
+              <code>{preview.blob.content}</code>
+            </pre>
+          )}
+        </div>
+      ) : preview.kind === "text" ? (
         isMd && mdMode === "preview" ? (
           <div className="tone-scrollbar max-h-[540px] flex-1 overflow-auto pr-1">
             <SafeMarkdown content={draftContent} onNavigateUri={onNavigateUri} />
@@ -384,11 +914,7 @@ export function SpacesFilePreview({
       ) : preview.kind === "pdf" ? (
         pdfFallbackPath === relPath ? (
           <div className="flex min-h-[340px] flex-1 flex-col items-center justify-center rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)]/60 p-6 text-center">
-            <FileText
-              className="mb-2.5 h-6 w-6 text-[var(--tone-ink-muted)]"
-              strokeWidth={TONE_ICON_STROKE}
-              absoluteStrokeWidth
-            />
+            <FileTypeIcon fileName={fileName} mimeType={mimeType} size="lg" className="mb-3" />
             <h4 className="text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
               {td("vault.ext.pdfFallbackTitle")}
             </h4>
@@ -532,10 +1058,12 @@ export function SpacesFilePreview({
         </div>
       ) : (
         <div className="flex min-h-[280px] flex-1 flex-col items-center justify-center rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)]/60 p-6 text-center">
-          <FileText
-            className="mb-3 h-6 w-6 text-[var(--tone-ink-muted)]"
-            strokeWidth={TONE_ICON_STROKE}
-            absoluteStrokeWidth
+          <FileTypeIcon
+            fileName={fileName}
+            mimeType={mimeType}
+            size="lg"
+            status={iconStatus}
+            className="mb-3"
           />
           <h4 className="text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
             {t("vault.binaryPreviewTitle")}
@@ -543,11 +1071,31 @@ export function SpacesFilePreview({
           <p className="tn-prose-cjk mt-1 max-w-sm text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
             {t("vault.binaryPreviewDesc")}
           </p>
-          <div className="mt-3 flex items-center gap-2">
+          <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
             {preview.entry.size_bytes > 0 && (
               <span className="tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
                 {formatBytes(preview.entry.size_bytes)}
               </span>
+            )}
+            {refinedData?.markdown && (
+              <ToneButton variant="secondary" size="sm" onClick={() => setViewTab("parsed")}>
+                {isZh ? "查看解析 Markdown" : "View Parsed Markdown"}
+              </ToneButton>
+            )}
+            {canNativeOpen && (
+              <ToneButton
+                variant="secondary"
+                size="sm"
+                loading={nativeOpening}
+                onClick={() => void handleNativeOpen()}
+              >
+                <ExternalLink
+                  className="h-3.5 w-3.5"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+                {isZh ? "本机应用打开" : "Open in Native App"}
+              </ToneButton>
             )}
             <ToneButton
               variant="secondary"

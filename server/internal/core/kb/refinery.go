@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/csv"
 	"encoding/hex"
 	"encoding/json"
@@ -18,8 +19,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/xuri/excelize/v2"
 
@@ -41,6 +44,7 @@ type ParseRequest struct {
 	MimeType  string
 	SHA256    string
 	Data      []byte
+	ForceOCR  bool
 }
 
 // ParseResult holds the Markdown produced by an ExternalParser.
@@ -78,13 +82,68 @@ type RefineryConfig struct {
 	ChunkMaxRunes   int
 }
 
+// RefineOptions controls tier selection, cache bypassing, OCR, and job tracking.
+type RefineOptions struct {
+	Tier  string // "" | "auto" | "tier0_builtin" | "tier1_sidecar" | "tier2_vlm"
+	Force bool   // bypass profile-keyed IR cache
+	OCR   bool   // request OCR when sidecar supports it
+	JobID string // optional background job identifier persisted to space_files.last_job_id
+}
+
 // DocumentChunk represents one chunk prepared for polymorphic storage in document_chunks.
 type DocumentChunk struct {
-	ChunkIndex  int            `json:"chunk_index"`
-	HeadingPath string         `json:"heading_path"`
-	Content     string         `json:"content"`
-	AnchorMeta  AnchorMeta     `json:"anchor_meta"`
-	ExtraMeta   map[string]any `json:"extra_meta,omitempty"`
+	ChunkIndex       int            `json:"chunk_index"`
+	ParentChunkIndex int            `json:"parent_chunk_index"`
+	BlockType        string         `json:"block_type,omitempty"`
+	HeadingPath      string         `json:"heading_path"`
+	Content          string         `json:"content"`
+	AnchorMeta       AnchorMeta     `json:"anchor_meta"`
+	ExtraMeta        map[string]any `json:"extra_meta,omitempty"`
+}
+
+// RefinedChunkView represents a persisted chunk returned by GET /files/refined?format=chunks.
+type RefinedChunkView struct {
+	ChunkIndex       int            `json:"chunk_index"`
+	ParentChunkIndex int            `json:"parent_chunk_index"`
+	BlockType        string         `json:"block_type"`
+	HeadingPath      string         `json:"heading_path"`
+	Content          string         `json:"content"`
+	AnchorMeta       map[string]any `json:"anchor_meta"`
+}
+
+// RefinedFileView is the response payload for GET /api/v1/spaces/{slug}/files/refined.
+type RefinedFileView struct {
+	RelPath          string             `json:"rel_path"`
+	RefineryStatus   string             `json:"refinery_status"`
+	RefineryTier     string             `json:"refinery_tier"`
+	RefineryEngine   string             `json:"refinery_engine"`
+	RefineryError    string             `json:"refinery_error"`
+	RefineryWarnings []string           `json:"refinery_warnings"`
+	ChunksCount      int                `json:"chunks_count"`
+	PageCount        int                `json:"page_count"`
+	OCRApplied       bool               `json:"ocr_applied"`
+	NeedsOCR         bool               `json:"needs_ocr"`
+	Markdown         string             `json:"markdown"`
+	IR               *CanonicalIR       `json:"ir,omitempty"`
+	Chunks           []RefinedChunkView `json:"chunks,omitempty"`
+}
+
+// RefineryStatusCounts aggregates per-status file counts in a space.
+type RefineryStatusCounts struct {
+	Pending int `json:"pending"`
+	Queued  int `json:"queued"`
+	Parsing int `json:"parsing"`
+	Indexed int `json:"indexed"`
+	Partial int `json:"partial"`
+	Failed  int `json:"failed"`
+}
+
+// RefinerySpaceStatus is the response payload for GET /api/v1/spaces/{slug}/refinery/status.
+type RefinerySpaceStatus struct {
+	SpaceSlug         string               `json:"space_slug"`
+	SidecarConfigured bool                 `json:"sidecar_configured"`
+	SidecarHealthy    bool                 `json:"sidecar_healthy"`
+	Counts            RefineryStatusCounts `json:"counts"`
 }
 
 // PolymorphicIndexInput allows indexing chunks from any source_provider/source_kind
@@ -102,9 +161,9 @@ type PolymorphicIndexInput struct {
 	EmbeddingDim   int
 }
 
-// RefineryService handles SHA-256 deduplicated refinement (.cache/<sha256>.md),
-// built-in/external extraction, heading/paragraph chunking with position anchors,
-// and indexing into PG17 polymorphic document_chunks.
+// RefineryService handles SHA-256 + profile-hash deduplicated refinement
+// (.cache/<sha256>.<profile_hash>.ir.json), 3-tier extraction, structure-aware chunking
+// with provenance anchors, automatic async HNSW index provisioning, and indexing into PG17.
 type RefineryService struct {
 	dataDir       string
 	pool          *pgxpool.Pool
@@ -118,6 +177,8 @@ type RefineryService struct {
 	parsers        []ExternalParser
 	externalClient *ExternalRefineryClient
 	embedder       Embedder
+
+	ensuredHNSW sync.Map // "<model>:<dim>" -> struct{}
 }
 
 // NewRefineryService constructs a RefineryService rooted at <DataDir>/refinery.
@@ -149,11 +210,11 @@ func NewRefineryService(cfg RefineryConfig) (*RefineryService, error) {
 	copy(parsers, cfg.ExternalParsers)
 
 	return &RefineryService{
-		dataDir:       absDataDir,
-		pool:          cfg.Pool,
-		vfs:           cfg.VFS,
-		admission:     cfg.Admission,
-		eventBus:      cfg.EventBus,
+		dataDir:        absDataDir,
+		pool:           cfg.Pool,
+		vfs:            cfg.VFS,
+		admission:      cfg.Admission,
+		eventBus:       cfg.EventBus,
 		refineryStore:  st,
 		chunkMaxRunes:  maxRunes,
 		parsers:        parsers,
@@ -201,20 +262,48 @@ func (r *RefineryService) WithExternalClient(client *ExternalRefineryClient) *Re
 	return r
 }
 
-// RefineFile refines a Space VFS file, deduplicating via <dataDir>/refinery/.cache/<sha256>.md,
-// writing the readable mirror <dataDir>/refinery/<spaceSlug>/<relPath>.md, chunking with
-// heading_path & anchor_meta, and indexing into PG17 document_chunks.
+// MarkFileQueued marks a file as queued for asynchronous refinement and records its job_id.
+func (r *RefineryService) MarkFileQueued(ctx context.Context, spaceSlug, relPath, jobID string) error {
+	if r == nil || r.pool == nil || r.vfs == nil {
+		return nil
+	}
+	cleanPath, err := sanitizeRelPath(relPath, false)
+	if err != nil {
+		return err
+	}
+	space, err := r.vfs.lookupSpace(ctx, spaceSlug)
+	if err != nil {
+		return err
+	}
+	_, err = r.pool.Exec(ctx, `
+		UPDATE space_files
+		SET refinery_status = 'queued',
+		    refinery_error = '',
+		    last_job_id = CASE WHEN $3 <> '' THEN $3 ELSE last_job_id END,
+		    updated_at = now()
+		WHERE space_id = $1::uuid AND rel_path = $2 AND deleted_at IS NULL
+	`, space.ID, cleanPath, strings.TrimSpace(jobID))
+	return err
+}
+
+// RefineFile refines a Space VFS file using default automatic tier routing.
 func (r *RefineryService) RefineFile(ctx context.Context, spaceSlug, relPath string) (*RefineResult, error) {
-	detailed, err := r.RefineFileDetailed(ctx, spaceSlug, relPath)
+	detailed, err := r.RefineFileWithOptions(ctx, spaceSlug, relPath, RefineOptions{})
 	if err != nil {
 		return nil, err
 	}
 	return detailed.RefineResult, nil
 }
 
-// RefineFileDetailed refines a Space VFS file and returns both the standard RefineResult and
-// external refinery diagnostics (engine, provenance anchors, and graceful fallback status).
+// RefineFileDetailed refines a Space VFS file and returns detailed engine/provenance/IR diagnostics.
 func (r *RefineryService) RefineFileDetailed(ctx context.Context, spaceSlug, relPath string) (*DetailedRefineResult, error) {
+	return r.RefineFileWithOptions(ctx, spaceSlug, relPath, RefineOptions{})
+}
+
+// RefineFileWithOptions executes the 3-tier file parsing pipeline with profile-isolated
+// Canonical IR v1 caching (<dataDir>/refinery/.cache/<sha256>.<profile_hash>.ir.json),
+// structure-aware chunking, automatic async HNSW index provisioning, and PG17 status updates.
+func (r *RefineryService) RefineFileWithOptions(ctx context.Context, spaceSlug, relPath string, opts RefineOptions) (*DetailedRefineResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -227,59 +316,111 @@ func (r *RefineryService) RefineFileDetailed(ctx context.Context, spaceSlug, rel
 		return nil, err
 	}
 
+	// Mark file as parsing in PG before running heavy extractors.
+	if r.pool != nil && sf.ID != "" {
+		_, _ = r.pool.Exec(ctx, `
+			UPDATE space_files
+			SET refinery_status = 'parsing',
+			    refinery_error = '',
+			    last_job_id = CASE WHEN $2 <> '' THEN $2 ELSE last_job_id END,
+			    updated_at = now()
+			WHERE id = $1::uuid
+		`, sf.ID, strings.TrimSpace(opts.JobID))
+	}
+
 	digest := sf.SHA256
 	if digest == "" {
 		sum := sha256.Sum256(raw)
 		digest = hex.EncodeToString(sum[:])
 	}
 
+	reqTier := normalizeRequestedTier(opts.Tier)
+	r.mu.RLock()
+	extClient := r.externalClient
+	r.mu.RUnlock()
+
+	profileEngine := "builtin"
+	if extClient != nil && reqTier != RefineryTier0Builtin {
+		profileEngine = extClient.Engine()
+	}
+	profileHash := ComputeProfileHash(reqTier, profileEngine, opts.OCR)
+
+	irCacheRel := path.Join(".cache", digest+"."+profileHash+".ir.json")
 	cacheRel := path.Join(".cache", digest+".md")
 	cacheMetaRel := path.Join(".cache", digest+".meta.json")
 	mirrorRel := path.Join(spaceSlug, sf.RelPath+".md")
 
-	var markdown string
-	var cacheHit bool
-	var parserName string
-	var engineName string
-	var anchors []SourceAnchor
-	var fallback bool
-	var fallbackReason string
-	tier := "full"
+	var (
+		ir             *CanonicalIR
+		markdown       string
+		cacheHit       bool
+		parserName     string
+		engineName     string
+		anchors        []SourceAnchor
+		fallback       bool
+		fallbackReason string
+		tier           = RefineryTier0Builtin
+		refStatus      = RefineryStatusIndexed
+		warnings       []string
+	)
 
-	if cached, readErr := r.refineryStore.Read(ctx, cacheRel); readErr == nil {
-		markdown = string(cached)
-		cacheHit = true
-		parserName = "cache"
-		if metaBytes, metaErr := r.refineryStore.Read(ctx, cacheMetaRel); metaErr == nil && len(metaBytes) > 0 {
-			var cm cachedRefineryMeta
-			if json.Unmarshal(metaBytes, &cm) == nil {
-				engineName = cm.Engine
-				anchors = cm.Anchors
-				if cm.Tier != "" {
-					tier = cm.Tier
+	// 1. Check profile-isolated Canonical IR v1 cache (unless opts.Force is set).
+	if !opts.Force {
+		if irBytes, readErr := r.refineryStore.Read(ctx, irCacheRel); readErr == nil && len(irBytes) > 0 {
+			var cachedIR CanonicalIR
+			if json.Unmarshal(irBytes, &cachedIR) == nil && cachedIR.Version == CanonicalIRVersion {
+				ir = &cachedIR
+				markdown = cachedIR.RenderMarkdown()
+				cacheHit = true
+				parserName = "cache"
+				engineName = cachedIR.DocMeta.Engine
+				if cachedIR.DocMeta.Tier != "" {
+					tier = cachedIR.DocMeta.Tier
+				}
+				warnings = append([]string(nil), cachedIR.DocMeta.Warnings...)
+				if cachedIR.DocMeta.NeedsOCR {
+					refStatus = RefineryStatusPartial
+				}
+				if metaBytes, metaErr := r.refineryStore.Read(ctx, cacheMetaRel); metaErr == nil && len(metaBytes) > 0 {
+					var cm cachedRefineryMeta
+					if json.Unmarshal(metaBytes, &cm) == nil {
+						anchors = cm.Anchors
+					}
 				}
 			}
 		}
-	} else {
+	}
+
+	// 2. Cache miss -> run 3-tier extraction pipeline under memory admission guard.
+	if !cacheHit {
 		if r.admission != nil {
 			lease, acqErr := r.admission.Acquire(ctx, memory.KindRefinery, 0)
 			if acqErr != nil {
+				r.recordRefineryFailure(ctx, sf.ID, acqErr)
 				return nil, acqErr
 			}
 			defer lease.Release()
 		}
 
-		extracted, pName, pTier, eng, extAnchors, isFallback, fbReason, parseErr := r.extractDocument(ctx, ParseRequest{
+		start := time.Now()
+		extIR, md, pName, pTier, eng, extAnchors, isFallback, fbReason, parseErr := r.extractDocumentIR(ctx, ParseRequest{
 			SpaceSlug: spaceSlug,
 			RelPath:   sf.RelPath,
 			MimeType:  sf.MimeType,
 			SHA256:    digest,
 			Data:      raw,
-		})
+			ForceOCR:  opts.OCR,
+		}, reqTier, profileHash)
 		if parseErr != nil {
+			r.recordRefineryFailure(ctx, sf.ID, parseErr)
 			return nil, parseErr
 		}
-		markdown = extracted
+		if extIR != nil {
+			extIR.DocMeta.DurationMS = time.Since(start).Milliseconds()
+			extIR.DocMeta.ProfileHash = profileHash
+			ir = extIR
+		}
+		markdown = md
 		parserName = pName
 		tier = pTier
 		engineName = eng
@@ -287,10 +428,26 @@ func (r *RefineryService) RefineFileDetailed(ctx context.Context, spaceSlug, rel
 		fallback = isFallback
 		fallbackReason = fbReason
 
-		// Only cache non-fallback refinements by sha256 so transient external 5xx/timeouts
-		// do not permanently poison the deduplication cache.
+		if ir != nil {
+			warnings = append([]string(nil), ir.DocMeta.Warnings...)
+		}
+		if fallback && fallbackReason != "" {
+			warnings = appendUniqueString(warnings, fallbackReason)
+		}
+		if (ir != nil && ir.DocMeta.NeedsOCR) || tier == RefineryTierMetaOnly {
+			refStatus = RefineryStatusPartial
+		}
+
+		// Only cache non-fallback refinements by (sha256, profile_hash) so transient sidecar
+		// outages never poison the deduplication cache.
 		if !fallback {
+			if ir != nil {
+				if irJSON, jErr := json.Marshal(ir); jErr == nil {
+					_ = r.refineryStore.WriteAtomic(ctx, irCacheRel, irJSON, 0o644)
+				}
+			}
 			if err := r.refineryStore.WriteAtomic(ctx, cacheRel, []byte(markdown), 0o644); err != nil {
+				r.recordRefineryFailure(ctx, sf.ID, err)
 				return nil, fmt.Errorf("kb: write refinery cache %s: %w", cacheRel, err)
 			}
 			if engineName != "" || len(anchors) > 0 {
@@ -306,15 +463,35 @@ func (r *RefineryService) RefineFileDetailed(ctx context.Context, spaceSlug, rel
 	}
 
 	if err := r.refineryStore.WriteAtomic(ctx, mirrorRel, []byte(markdown), 0o644); err != nil {
+		r.recordRefineryFailure(ctx, sf.ID, err)
 		return nil, fmt.Errorf("kb: write refinery mirror %s: %w", mirrorRel, err)
 	}
 
-	chunks := ChunkMarkdown(markdown, sf.ID, sf.RelPath, r.chunkMaxRunes)
+	// 3. Structure-aware chunking from Canonical IR v1 (protects code fences & repeats table headers).
+	var chunks []DocumentChunk
+	if ir != nil && len(ir.Blocks) > 0 {
+		chunks = ChunkCanonicalIR(ir, sf.ID, sf.RelPath, r.chunkMaxRunes)
+	} else {
+		chunks = ChunkMarkdown(markdown, sf.ID, sf.RelPath, r.chunkMaxRunes)
+	}
 	if engineName != "" || len(anchors) > 0 || fallback {
 		applySourceAnchors(chunks, anchors, engineName, fallback, fallbackReason)
 	}
 	sourceURI := BuildFileSourceURI(spaceSlug, sf.ID)
 
+	var pageCount int
+	var ocrApplied, needsOCR bool
+	var qualityFlags []string
+	var durationMS int64
+	if ir != nil {
+		pageCount = ir.DocMeta.PageCount
+		ocrApplied = ir.DocMeta.OCRApplied
+		needsOCR = ir.DocMeta.NeedsOCR
+		qualityFlags = ir.DocMeta.QualityFlags
+		durationMS = ir.DocMeta.DurationMS
+	}
+
+	// 4. Optional embedding + atomic PG17 document_chunks upsert + space_files observability update.
 	if r.pool != nil && sf.SpaceID != "" {
 		var embeddings [][]float32
 		var embModel string
@@ -335,10 +512,13 @@ func (r *RefineryService) RefineFileDetailed(ctx context.Context, spaceSlug, rel
 			}
 			vecs, embErr := embedder.Embed(ctx, texts)
 			if embErr != nil {
+				r.recordRefineryFailure(ctx, sf.ID, embErr)
 				return nil, fmt.Errorf("kb: embed chunks: %w", embErr)
 			}
 			if len(vecs) != len(chunks) {
-				return nil, fmt.Errorf("kb: embedder returned %d vectors for %d chunks", len(vecs), len(chunks))
+				e := fmt.Errorf("kb: embedder returned %d vectors for %d chunks", len(vecs), len(chunks))
+				r.recordRefineryFailure(ctx, sf.ID, e)
+				return nil, e
 			}
 			embeddings = vecs
 			embModel = embedder.Model()
@@ -357,19 +537,37 @@ func (r *RefineryService) RefineFileDetailed(ctx context.Context, spaceSlug, rel
 			EmbeddingModel: embModel,
 			EmbeddingDim:   embDim,
 		}); err != nil {
+			r.recordRefineryFailure(ctx, sf.ID, err)
 			return nil, err
 		}
 
 		if sf.ID != "" {
+			if warnings == nil {
+				warnings = []string{}
+			}
+			warningsJSON, _ := json.Marshal(warnings)
+			metaJSON, _ := json.Marshal(map[string]any{
+				"page_count":    pageCount,
+				"ocr_applied":   ocrApplied,
+				"needs_ocr":     needsOCR,
+				"quality_flags": qualityFlags,
+				"duration_ms":   durationMS,
+			})
 			if _, err := r.pool.Exec(ctx, `
 				UPDATE space_files
 				SET refinery_tier = $2,
-				    refinery_status = 'ready',
-				    refinery_cache_sha256 = $3,
+				    refinery_status = $3,
+				    refinery_engine = $4,
+				    refinery_profile_hash = $5,
+				    refinery_error = '',
+				    refinery_warnings = $6::jsonb,
+				    refinery_meta = $7::jsonb,
+				    chunks_count = $8,
+				    refinery_cache_sha256 = $9,
 				    refined_at = now(),
 				    updated_at = now()
 				WHERE id = $1::uuid
-			`, sf.ID, tier, digest); err != nil {
+			`, sf.ID, tier, refStatus, engineName, profileHash, string(warningsJSON), string(metaJSON), len(chunks), digest); err != nil {
 				return nil, fmt.Errorf("kb: update space_files refinery status: %w", err)
 			}
 		}
@@ -393,9 +591,16 @@ func (r *RefineryService) RefineFileDetailed(ctx context.Context, spaceSlug, rel
 	detailed := &DetailedRefineResult{
 		RefineResult:   res,
 		Engine:         engineName,
+		RefineryStatus: refStatus,
+		ProfileHash:    profileHash,
+		PageCount:      pageCount,
+		OCRApplied:     ocrApplied,
+		NeedsOCR:       needsOCR,
+		Warnings:       warnings,
 		Fallback:       fallback,
 		FallbackReason: fallbackReason,
 		Anchors:        anchors,
+		IR:             ir,
 	}
 
 	if r.eventBus != nil {
@@ -411,9 +616,257 @@ func (r *RefineryService) RefineFileDetailed(ctx context.Context, spaceSlug, rel
 	return detailed, nil
 }
 
+func (r *RefineryService) recordRefineryFailure(ctx context.Context, fileID string, err error) {
+	if r == nil || r.pool == nil || fileID == "" || err == nil {
+		return
+	}
+	msg := strings.TrimSpace(err.Error())
+	if len(msg) > 2000 {
+		msg = msg[:2000]
+	}
+	_, _ = r.pool.Exec(ctx, `
+		UPDATE space_files
+		SET refinery_status = 'failed',
+		    refinery_error = $2,
+		    updated_at = now()
+		WHERE id = $1::uuid
+	`, fileID, msg)
+}
+
+// GetRefinedFile loads refined Markdown, optional Canonical IR v1, and optional chunks for a file.
+// format may be "markdown" (default), "ir", or "chunks".
+func (r *RefineryService) GetRefinedFile(ctx context.Context, spaceSlug, relPath, format string) (*RefinedFileView, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if r.vfs == nil {
+		return nil, fmt.Errorf("%w: VFSService is required", ErrInvalidInput)
+	}
+	cleanPath, err := sanitizeRelPath(relPath, false)
+	if err != nil {
+		return nil, err
+	}
+	space, err := r.vfs.lookupSpace(ctx, spaceSlug)
+	if err != nil {
+		return nil, err
+	}
+
+	view := &RefinedFileView{
+		RelPath:          cleanPath,
+		RefineryStatus:   RefineryStatusPending,
+		RefineryTier:     RefineryTierMetaOnly,
+		RefineryWarnings: []string{},
+	}
+
+	var fileID, shaDigest, profileHash string
+	if r.pool != nil && space.ID != "" {
+		var warningsRaw, metaRaw []byte
+		err := r.pool.QueryRow(ctx, `
+			SELECT id::text, COALESCE(sha256, ''), refinery_status, refinery_tier,
+			       COALESCE(refinery_engine, ''), COALESCE(refinery_profile_hash, ''),
+			       COALESCE(refinery_error, ''), COALESCE(refinery_warnings, '[]'::jsonb),
+			       COALESCE(refinery_meta, '{}'::jsonb), chunks_count
+			FROM space_files
+			WHERE space_id = $1::uuid AND rel_path = $2 AND deleted_at IS NULL
+			LIMIT 1
+		`, space.ID, cleanPath).Scan(
+			&fileID, &shaDigest, &view.RefineryStatus, &view.RefineryTier,
+			&view.RefineryEngine, &profileHash, &view.RefineryError,
+			&warningsRaw, &metaRaw, &view.ChunksCount,
+		)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				// Check if file exists on disk as fallback.
+				if _, _, rErr := r.vfs.ReadFile(ctx, spaceSlug, cleanPath); rErr != nil {
+					return nil, rErr
+				}
+			} else {
+				return nil, fmt.Errorf("kb: query refined file metadata: %w", err)
+			}
+		} else {
+			if len(warningsRaw) > 0 {
+				var w []string
+				if json.Unmarshal(warningsRaw, &w) == nil && w != nil {
+					view.RefineryWarnings = w
+				}
+			}
+			if len(metaRaw) > 0 {
+				var m map[string]any
+				if json.Unmarshal(metaRaw, &m) == nil {
+					if pc, ok := m["page_count"].(float64); ok {
+						view.PageCount = int(pc)
+					}
+					if v, ok := m["ocr_applied"].(bool); ok {
+						view.OCRApplied = v
+					}
+					if v, ok := m["needs_ocr"].(bool); ok {
+						view.NeedsOCR = v
+					}
+				}
+			}
+		}
+	}
+
+	// Read refined Markdown mirror.
+	mirrorRel := path.Join(spaceSlug, cleanPath+".md")
+	if mdBytes, readErr := r.refineryStore.Read(ctx, mirrorRel); readErr == nil {
+		view.Markdown = string(mdBytes)
+	}
+
+	// Load Canonical IR v1 cache when available.
+	var loadedIR *CanonicalIR
+	if shaDigest != "" && profileHash != "" {
+		irCacheRel := path.Join(".cache", shaDigest+"."+profileHash+".ir.json")
+		if irBytes, readErr := r.refineryStore.Read(ctx, irCacheRel); readErr == nil && len(irBytes) > 0 {
+			var parsed CanonicalIR
+			if json.Unmarshal(irBytes, &parsed) == nil {
+				loadedIR = &parsed
+				if view.Markdown == "" {
+					view.Markdown = parsed.RenderMarkdown()
+				}
+				if view.PageCount == 0 {
+					view.PageCount = parsed.DocMeta.PageCount
+				}
+				view.OCRApplied = view.OCRApplied || parsed.DocMeta.OCRApplied
+				view.NeedsOCR = view.NeedsOCR || parsed.DocMeta.NeedsOCR
+			}
+		}
+	}
+
+	normFmt := strings.ToLower(strings.TrimSpace(format))
+	if normFmt == "ir" {
+		if loadedIR == nil && view.Markdown != "" {
+			loadedIR = BuildCanonicalIRFromMarkdown(view.Markdown, IRDocMeta{
+				RelPath:     cleanPath,
+				SHA256:      shaDigest,
+				Tier:        view.RefineryTier,
+				Engine:      view.RefineryEngine,
+				ProfileHash: profileHash,
+				PageCount:   view.PageCount,
+				OCRApplied:  view.OCRApplied,
+				NeedsOCR:    view.NeedsOCR,
+				Warnings:    view.RefineryWarnings,
+			})
+		}
+		view.IR = loadedIR
+	}
+
+	if normFmt == "chunks" {
+		view.Chunks = []RefinedChunkView{}
+		if r.pool != nil && space.ID != "" && fileID != "" {
+			sourceURI := BuildFileSourceURI(space.Slug, fileID)
+			rows, qErr := r.pool.Query(ctx, `
+				SELECT chunk_index, parent_chunk_index, block_type, heading_path, content, anchor_meta
+				FROM document_chunks
+				WHERE space_id = $1::uuid AND source_provider = $2 AND source_uri = $3
+				ORDER BY chunk_index ASC
+			`, space.ID, SourceProviderVFS, sourceURI)
+			if qErr == nil {
+				defer rows.Close()
+				for rows.Next() {
+					var ch RefinedChunkView
+					var anchorRaw []byte
+					if rows.Scan(&ch.ChunkIndex, &ch.ParentChunkIndex, &ch.BlockType, &ch.HeadingPath, &ch.Content, &anchorRaw) == nil {
+						am := map[string]any{}
+						if len(anchorRaw) > 0 {
+							_ = json.Unmarshal(anchorRaw, &am)
+						}
+						ch.AnchorMeta = am
+						view.Chunks = append(view.Chunks, ch)
+					}
+				}
+			}
+			if view.ChunksCount == 0 && len(view.Chunks) > 0 {
+				view.ChunksCount = len(view.Chunks)
+			}
+		} else if view.Markdown != "" {
+			docChunks := ChunkMarkdown(view.Markdown, fileID, cleanPath, r.chunkMaxRunes)
+			for _, ch := range docChunks {
+				var am map[string]any
+				if b, mErr := marshalChunkAnchorMeta(ch.AnchorMeta, ch.ExtraMeta); mErr == nil {
+					_ = json.Unmarshal(b, &am)
+				}
+				view.Chunks = append(view.Chunks, RefinedChunkView{
+					ChunkIndex:       ch.ChunkIndex,
+					ParentChunkIndex: ch.ParentChunkIndex,
+					BlockType:        ch.BlockType,
+					HeadingPath:      ch.HeadingPath,
+					Content:          ch.Content,
+					AnchorMeta:       am,
+				})
+			}
+			view.ChunksCount = len(view.Chunks)
+		}
+	}
+
+	return view, nil
+}
+
+// GetRefineryStatus returns sidecar configuration/health and per-status file counts for a space.
+func (r *RefineryService) GetRefineryStatus(ctx context.Context, spaceSlug string) (*RefinerySpaceStatus, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if r.vfs == nil {
+		return nil, fmt.Errorf("%w: VFSService is required", ErrInvalidInput)
+	}
+	space, err := r.vfs.lookupSpace(ctx, spaceSlug)
+	if err != nil {
+		return nil, err
+	}
+
+	r.mu.RLock()
+	extClient := r.externalClient
+	r.mu.RUnlock()
+
+	st := &RefinerySpaceStatus{
+		SpaceSlug:         space.Slug,
+		SidecarConfigured: extClient != nil,
+		SidecarHealthy:    extClient != nil && extClient.HealthCheck(ctx),
+	}
+
+	if r.pool != nil && space.ID != "" {
+		rows, err := r.pool.Query(ctx, `
+			SELECT refinery_status, COUNT(*)::int
+			FROM space_files
+			WHERE space_id = $1::uuid AND deleted_at IS NULL
+			GROUP BY refinery_status
+		`, space.ID)
+		if err != nil {
+			return nil, fmt.Errorf("kb: query refinery status counts: %w", err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var status string
+			var cnt int
+			if err := rows.Scan(&status, &cnt); err != nil {
+				return nil, err
+			}
+			switch status {
+			case RefineryStatusPending:
+				st.Counts.Pending += cnt
+			case RefineryStatusQueued:
+				st.Counts.Queued += cnt
+			case RefineryStatusParsing:
+				st.Counts.Parsing += cnt
+			case RefineryStatusIndexed, "ready", "done":
+				st.Counts.Indexed += cnt
+			case RefineryStatusPartial:
+				st.Counts.Partial += cnt
+			case RefineryStatusFailed:
+				st.Counts.Failed += cnt
+			default:
+				st.Counts.Pending += cnt
+			}
+		}
+	}
+
+	return st, nil
+}
+
 // IndexPolymorphicChunks atomically replaces all chunks for (space_id, source_provider, source_uri)
-// in document_chunks and computes dual-track tsvector (CJK 2-gram + code subwords in 'simple'
-// combined with Latin/English stemming in 'english') via db.SplitSearchQuery.
+// in document_chunks, records parent_chunk_index & block_type, computes dual-track tsvector,
+// and triggers automatic asynchronous EnsureHNSWIndex for any new (embedding_model, embedding_dim) pair.
 func (r *RefineryService) IndexPolymorphicChunks(ctx context.Context, in PolymorphicIndexInput) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -480,22 +933,33 @@ func (r *RefineryService) IndexPolymorphicChunks(ctx context.Context, in Polymor
 			embModelArg = in.EmbeddingModel
 		}
 
+		parentIdx := ch.ParentChunkIndex
+		if parentIdx == 0 && ch.ChunkIndex == 0 {
+			parentIdx = -1
+		}
+		blockType := strings.TrimSpace(ch.BlockType)
+		if blockType == "" {
+			blockType = BlockTypeParagraph
+		}
+
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO document_chunks (
 				space_id, source_provider, source_kind, source_uri, source_rev,
-				chunk_index, heading_path, content, anchor_meta,
+				chunk_index, parent_chunk_index, block_type, heading_path, content, anchor_meta,
 				embedding, embedding_dim, embedding_model, search_tokens
 			)
 			VALUES (
 				$1::uuid, $2, $3, $4, $5,
-				$6, $7, $8, $9::jsonb,
-				$10::vector, $11, $12,
-				to_tsvector('simple', $13) || to_tsvector('english', $14)
+				$6, $7, $8, $9, $10, $11::jsonb,
+				$12::vector, $13, $14,
+				to_tsvector('simple', $15) || to_tsvector('english', $16)
 			)
 			ON CONFLICT (space_id, source_provider, source_uri, chunk_index)
 			DO UPDATE SET
 				source_kind = EXCLUDED.source_kind,
 				source_rev = EXCLUDED.source_rev,
+				parent_chunk_index = EXCLUDED.parent_chunk_index,
+				block_type = EXCLUDED.block_type,
 				heading_path = EXCLUDED.heading_path,
 				content = EXCLUDED.content,
 				anchor_meta = EXCLUDED.anchor_meta,
@@ -506,7 +970,7 @@ func (r *RefineryService) IndexPolymorphicChunks(ctx context.Context, in Polymor
 				created_at = now()
 		`,
 			in.SpaceID, provider, kind, in.SourceURI, in.SourceRev,
-			ch.ChunkIndex, ch.HeadingPath, ch.Content, string(anchorJSON),
+			ch.ChunkIndex, parentIdx, blockType, ch.HeadingPath, ch.Content, string(anchorJSON),
 			embArg, embDimArg, embModelArg,
 			parts.SimpleTerms, parts.EnglishTerms,
 		); err != nil {
@@ -517,10 +981,65 @@ func (r *RefineryService) IndexPolymorphicChunks(ctx context.Context, in Polymor
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("kb: commit chunk index tx: %w", err)
 	}
+
+	// Automatically trigger asynchronous HNSW partial index creation for any newly seen (model, dim) pair.
+	if len(in.Embeddings) > 0 && in.EmbeddingModel != "" && in.EmbeddingDim > 0 {
+		r.triggerAsyncHNSWIndex(in.EmbeddingModel, in.EmbeddingDim)
+	}
 	return nil
 }
 
-func (r *RefineryService) extractDocument(ctx context.Context, req ParseRequest) (
+// HNSWIndexNameForModel returns a deterministic, SQL-safe partial HNSW index identifier
+// for a (embeddingModel, embeddingDim) pair.
+func HNSWIndexNameForModel(embeddingModel string, embeddingDim int) string {
+	sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(embeddingModel))))
+	return fmt.Sprintf("idx_doc_chunks_hnsw_%s_%d", hex.EncodeToString(sum[:6]), embeddingDim)
+}
+
+func (r *RefineryService) triggerAsyncHNSWIndex(embeddingModel string, embeddingDim int) {
+	if r == nil || r.pool == nil {
+		return
+	}
+	key := fmt.Sprintf("%s:%d", embeddingModel, embeddingDim)
+	if _, alreadyTriggered := r.ensuredHNSW.LoadOrStore(key, struct{}{}); alreadyTriggered {
+		return
+	}
+	indexName := HNSWIndexNameForModel(embeddingModel, embeddingDim)
+	pool := r.pool
+	admission := r.admission
+	go func() {
+		bgCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		searchSvc := NewSearchService(pool)
+		if err := searchSvc.EnsureHNSWIndex(bgCtx, indexName, embeddingModel, embeddingDim, admission); err != nil {
+			r.ensuredHNSW.Delete(key)
+			slog.Warn("kb: async EnsureHNSWIndex failed; will retry on next index",
+				"index_name", indexName,
+				"embedding_model", embeddingModel,
+				"embedding_dim", embeddingDim,
+				"error", err,
+			)
+		}
+	}()
+}
+
+func normalizeRequestedTier(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "auto":
+		return "auto"
+	case "tier0", "tier0_builtin", "builtin", "fast":
+		return RefineryTier0Builtin
+	case "tier1", "tier1_sidecar", "sidecar", "docling", "full":
+		return RefineryTier1Sidecar
+	case "tier2", "tier2_vlm", "vlm":
+		return RefineryTier2VLM
+	default:
+		return "auto"
+	}
+}
+
+func (r *RefineryService) extractDocumentIR(ctx context.Context, req ParseRequest, reqTier, profileHash string) (
+	ir *CanonicalIR,
 	markdown string,
 	parserName string,
 	tier string,
@@ -537,14 +1056,26 @@ func (r *RefineryService) extractDocument(ctx context.Context, req ParseRequest)
 	extClient := r.externalClient
 	r.mu.RUnlock()
 
-	if extClient != nil && extClient.Supports(ext, mimeBase) {
+	// 1. Tier 1 sidecar (Docling / MarkItDown) when configured & requested tier is not explicitly tier0_builtin.
+	if reqTier != RefineryTier0Builtin && extClient != nil && extClient.Supports(ext, mimeBase) {
 		extResp, extErr := extClient.Refine(ctx, req)
 		if extErr == nil && extResp != nil && strings.TrimSpace(extResp.Markdown) != "" {
 			eng := strings.TrimSpace(extResp.Engine)
 			if eng == "" {
 				eng = extClient.Engine()
 			}
-			return strings.TrimSpace(extResp.Markdown), "external:" + eng, "full", eng, extResp.Anchors, false, "", nil
+			md := strings.TrimSpace(extResp.Markdown)
+			outIR := BuildCanonicalIRFromMarkdown(md, IRDocMeta{
+				RelPath:     req.RelPath,
+				MimeType:    req.MimeType,
+				SHA256:      req.SHA256,
+				Tier:        RefineryTier1Sidecar,
+				Engine:      eng,
+				ProfileHash: profileHash,
+				PageCount:   extResp.PageCount,
+				OCRApplied:  extResp.OCRApplied || req.ForceOCR,
+			})
+			return outIR, md, "external:" + eng, RefineryTier1Sidecar, eng, extResp.Anchors, false, "", nil
 		}
 		if extErr != nil {
 			fallback = true
@@ -558,15 +1089,23 @@ func (r *RefineryService) extractDocument(ctx context.Context, req ParseRequest)
 		}
 	}
 
-	md, pName, pTier, parseErr := r.extractMarkdown(ctx, req)
+	// 2. Tier 0 built-in pure-Go parsers (producing Canonical IR v1).
+	builtIR, md, pName, pTier, parseErr := r.extractBuiltinIR(ctx, req, profileHash)
 	if parseErr != nil {
 		if fallback {
-			// Never fail an upload when external refinement degraded and built-in parsing also fails.
-			metaSummary := fmt.Sprintf("# %s\n\n- Path: `%s`\n- MIME: `%s`\n- Size: %d bytes\n- SHA256: `%s`\n",
-				path.Base(req.RelPath), req.RelPath, req.MimeType, len(req.Data), req.SHA256)
-			return metaSummary, "fallback:builtin:meta_only", "meta_only", "builtin:meta_only", nil, true, fallbackReason, nil
+			metaSummary := buildMetaOnlyMarkdown(req)
+			metaIR := BuildCanonicalIRFromMarkdown(metaSummary, IRDocMeta{
+				RelPath:     req.RelPath,
+				MimeType:    req.MimeType,
+				SHA256:      req.SHA256,
+				Tier:        RefineryTierMetaOnly,
+				Engine:      "builtin:meta_only",
+				ProfileHash: profileHash,
+				Warnings:    []string{fallbackReason},
+			})
+			return metaIR, metaSummary, "fallback:builtin:meta_only", RefineryTierMetaOnly, "builtin:meta_only", nil, true, fallbackReason, nil
 		}
-		return "", "", "", "", nil, false, "", parseErr
+		return nil, "", "", "", "", nil, false, "", parseErr
 	}
 
 	eng := pName
@@ -575,11 +1114,21 @@ func (r *RefineryService) extractDocument(ctx context.Context, req ParseRequest)
 	} else if extClient == nil && pName == "builtin:meta_only" {
 		fallback = true
 		fallbackReason = "external refinery not configured"
+	} else if reqTier == RefineryTier2VLM {
+		if builtIR != nil {
+			builtIR.DocMeta.Warnings = appendUniqueString(builtIR.DocMeta.Warnings, "Tier 2 VLM parser not configured; fell back to Tier 0 built-in extraction")
+		}
 	}
-	return md, pName, pTier, eng, nil, fallback, fallbackReason, nil
+	return builtIR, md, pName, pTier, eng, nil, fallback, fallbackReason, nil
 }
 
-func (r *RefineryService) extractMarkdown(ctx context.Context, req ParseRequest) (markdown string, parserName string, tier string, err error) {
+func (r *RefineryService) extractBuiltinIR(ctx context.Context, req ParseRequest, profileHash string) (
+	ir *CanonicalIR,
+	markdown string,
+	parserName string,
+	tier string,
+	err error,
+) {
 	ext := strings.ToLower(path.Ext(req.RelPath))
 	mimeBase := strings.ToLower(strings.TrimSpace(strings.Split(req.MimeType, ";")[0]))
 
@@ -587,12 +1136,95 @@ func (r *RefineryService) extractMarkdown(ctx context.Context, req ParseRequest)
 	if isExcelExtension(req.RelPath) {
 		md, err := extractXLSXMarkdown(ctx, req.Data)
 		if err != nil {
-			return "", "", "", err
+			return nil, "", "", "", err
 		}
-		return md, "builtin:xlsx", "full", nil
+		outIR := BuildCanonicalIRFromMarkdown(md, IRDocMeta{
+			RelPath:     req.RelPath,
+			MimeType:    req.MimeType,
+			SHA256:      req.SHA256,
+			Tier:        RefineryTier0Builtin,
+			Engine:      "builtin:xlsx",
+			ProfileHash: profileHash,
+		})
+		return outIR, md, "builtin:xlsx", RefineryTier0Builtin, nil
 	}
 
-	// 2. Built-in CSV/TSV extractor.
+	// 2. Built-in DOCX extractor (pure Go archive/zip + encoding/xml + zip-bomb guard).
+	if ext == ".docx" || mimeBase == "application/vnd.openxmlformats-officedocument.wordprocessingml.document" {
+		outIR, err := extractDOCXIR(ctx, req, profileHash)
+		if err != nil {
+			return nil, "", "", "", err
+		}
+		md := outIR.RenderMarkdown()
+		if md == "" {
+			md = buildMetaOnlyMarkdown(req)
+		}
+		return outIR, md, "builtin:docx", RefineryTier0Builtin, nil
+	}
+
+	// 3. Built-in PPTX extractor (pure Go slides + speaker notes + zip-bomb guard).
+	if ext == ".pptx" || mimeBase == "application/vnd.openxmlformats-officedocument.presentationml.presentation" {
+		outIR, err := extractPPTXIR(ctx, req, profileHash)
+		if err != nil {
+			return nil, "", "", "", err
+		}
+		md := outIR.RenderMarkdown()
+		if md == "" {
+			md = buildMetaOnlyMarkdown(req)
+		}
+		return outIR, md, "builtin:pptx", RefineryTier0Builtin, nil
+	}
+
+	// 4. Built-in EML extractor (RFC 5322 email headers + multipart body).
+	if ext == ".eml" || mimeBase == "message/rfc822" {
+		outIR := extractEMLIR(req, profileHash)
+		return outIR, outIR.RenderMarkdown(), "builtin:eml", RefineryTier0Builtin, nil
+	}
+
+	// 5. Built-in HTML extractor (strips scripts/styles, converts headings/lists/pre to Markdown).
+	if ext == ".html" || ext == ".htm" || mimeBase == "text/html" {
+		outIR := extractHTMLIR(req, profileHash)
+		return outIR, outIR.RenderMarkdown(), "builtin:html", RefineryTier0Builtin, nil
+	}
+
+	// 6. Built-in digital PDF extractor + scanned-page detector (< 30 chars/page -> needs_ocr=true).
+	if ext == ".pdf" || mimeBase == "application/pdf" {
+		outIR, hasText, pdfErr := extractPDFIR(ctx, req, profileHash)
+		if pdfErr != nil || !hasText {
+			metaSummary := buildMetaOnlyMarkdown(req)
+			metaIR := outIR
+			if metaIR == nil {
+				metaIR = BuildCanonicalIRFromMarkdown(metaSummary, IRDocMeta{
+					RelPath:      req.RelPath,
+					MimeType:     req.MimeType,
+					SHA256:       req.SHA256,
+					Tier:         RefineryTierMetaOnly,
+					Engine:       "builtin:meta_only",
+					ProfileHash:  profileHash,
+					PageCount:    1,
+					NeedsOCR:     true,
+					QualityFlags: []string{"scanned_or_low_text_density"},
+					Warnings:     []string{"PDF contains no extractable digital text; configure external Refinery/OCR sidecar for full extraction"},
+				})
+			} else {
+				metaIR.DocMeta.Tier = RefineryTierMetaOnly
+				metaIR.DocMeta.Engine = "builtin:meta_only"
+				metaIR.DocMeta.NeedsOCR = true
+				if len(metaIR.Blocks) == 0 {
+					metaIR.Blocks = []IRBlock{{
+						ID:       "b0001",
+						Type:     BlockTypeParagraph,
+						Markdown: metaSummary,
+						Anchor:   AnchorMeta{RelPath: req.RelPath, Page: 1},
+					}}
+				}
+			}
+			return metaIR, metaSummary, "builtin:meta_only", RefineryTierMetaOnly, nil
+		}
+		return outIR, outIR.RenderMarkdown(), "builtin:pdf", RefineryTier0Builtin, nil
+	}
+
+	// 7. Built-in CSV/TSV extractor.
 	if ext == ".csv" || ext == ".tsv" || mimeBase == "text/csv" || mimeBase == "text/tab-separated-values" {
 		comma := ','
 		if ext == ".tsv" || mimeBase == "text/tab-separated-values" {
@@ -600,23 +1232,48 @@ func (r *RefineryService) extractMarkdown(ctx context.Context, req ParseRequest)
 		}
 		md, err := extractDelimitedMarkdown(req.RelPath, req.Data, comma)
 		if err != nil {
-			return "", "", "", err
+			return nil, "", "", "", err
 		}
-		return md, "builtin:csv", "full", nil
+		outIR := BuildCanonicalIRFromMarkdown(md, IRDocMeta{
+			RelPath:     req.RelPath,
+			MimeType:    req.MimeType,
+			SHA256:      req.SHA256,
+			Tier:        RefineryTier0Builtin,
+			Engine:      "builtin:csv",
+			ProfileHash: profileHash,
+		})
+		return outIR, md, "builtin:csv", RefineryTier0Builtin, nil
 	}
 
-	// 3. Built-in JSON extractor.
+	// 8. Built-in JSON extractor.
 	if ext == ".json" || mimeBase == "application/json" {
 		md := extractJSONMarkdown(req.RelPath, req.Data)
-		return md, "builtin:json", "full", nil
+		outIR := BuildCanonicalIRFromMarkdown(md, IRDocMeta{
+			RelPath:     req.RelPath,
+			MimeType:    req.MimeType,
+			SHA256:      req.SHA256,
+			Tier:        RefineryTier0Builtin,
+			Engine:      "builtin:json",
+			ProfileHash: profileHash,
+		})
+		return outIR, md, "builtin:json", RefineryTier0Builtin, nil
 	}
 
-	// 4. Built-in plain text / Markdown / source code pass-through.
+	// 9. Built-in plain text / Markdown / source code pass-through.
 	if isPlainTextFormat(ext, mimeBase) {
-		return strings.TrimSpace(string(req.Data)), "builtin:text", "full", nil
+		md := strings.TrimSpace(string(req.Data))
+		outIR := BuildCanonicalIRFromMarkdown(md, IRDocMeta{
+			RelPath:     req.RelPath,
+			MimeType:    req.MimeType,
+			SHA256:      req.SHA256,
+			Tier:        RefineryTier0Builtin,
+			Engine:      "builtin:text",
+			ProfileHash: profileHash,
+		})
+		return outIR, md, "builtin:text", RefineryTier0Builtin, nil
 	}
 
-	// 5. External pluggable parsers (e.g., VLM / Docling / OCR).
+	// 10. External pluggable parsers (e.g., custom VLM / Docling / OCR).
 	r.mu.RLock()
 	parsers := append([]ExternalParser(nil), r.parsers...)
 	r.mu.RUnlock()
@@ -624,20 +1281,63 @@ func (r *RefineryService) extractMarkdown(ctx context.Context, req ParseRequest)
 		if p != nil && p.Supports(ext, mimeBase) {
 			res, err := p.Parse(ctx, req)
 			if err != nil {
-				return "", "", "", fmt.Errorf("kb: external parser %s failed: %w", p.Name(), err)
+				return nil, "", "", "", fmt.Errorf("kb: external parser %s failed: %w", p.Name(), err)
 			}
-			return strings.TrimSpace(res.Markdown), "external:" + p.Name(), "full", nil
+			md := strings.TrimSpace(res.Markdown)
+			outIR := BuildCanonicalIRFromMarkdown(md, IRDocMeta{
+				RelPath:     req.RelPath,
+				MimeType:    req.MimeType,
+				SHA256:      req.SHA256,
+				Tier:        RefineryTier1Sidecar,
+				Engine:      p.Name(),
+				ProfileHash: profileHash,
+			})
+			return outIR, md, "external:" + p.Name(), RefineryTier1Sidecar, nil
 		}
 	}
 
-	// 6. UTF-8 fallback or zero-cost meta_only fallback for binary files.
+	// 11. UTF-8 fallback or zero-cost meta_only fallback for binary files.
 	if utf8.Valid(req.Data) && !bytes.ContainsRune(req.Data, '\x00') && len(req.Data) > 0 {
-		return strings.TrimSpace(string(req.Data)), "builtin:utf8", "full", nil
+		md := strings.TrimSpace(string(req.Data))
+		outIR := BuildCanonicalIRFromMarkdown(md, IRDocMeta{
+			RelPath:     req.RelPath,
+			MimeType:    req.MimeType,
+			SHA256:      req.SHA256,
+			Tier:        RefineryTier0Builtin,
+			Engine:      "builtin:utf8",
+			ProfileHash: profileHash,
+		})
+		return outIR, md, "builtin:utf8", RefineryTier0Builtin, nil
 	}
 
-	metaSummary := fmt.Sprintf("# %s\n\n- Path: `%s`\n- MIME: `%s`\n- Size: %d bytes\n- SHA256: `%s`\n",
+	metaSummary := buildMetaOnlyMarkdown(req)
+	metaIR := BuildCanonicalIRFromMarkdown(metaSummary, IRDocMeta{
+		RelPath:     req.RelPath,
+		MimeType:    req.MimeType,
+		SHA256:      req.SHA256,
+		Tier:        RefineryTierMetaOnly,
+		Engine:      "builtin:meta_only",
+		ProfileHash: profileHash,
+	})
+	return metaIR, metaSummary, "builtin:meta_only", RefineryTierMetaOnly, nil
+}
+
+func buildMetaOnlyMarkdown(req ParseRequest) string {
+	return fmt.Sprintf("# %s\n\n- Path: `%s`\n- MIME: `%s`\n- Size: %d bytes\n- SHA256: `%s`\n",
 		path.Base(req.RelPath), req.RelPath, req.MimeType, len(req.Data), req.SHA256)
-	return metaSummary, "builtin:meta_only", "meta_only", nil
+}
+
+func appendUniqueString(list []string, item string) []string {
+	item = strings.TrimSpace(item)
+	if item == "" {
+		return list
+	}
+	for _, existing := range list {
+		if existing == item {
+			return list
+		}
+	}
+	return append(list, item)
 }
 
 func extractXLSXMarkdown(ctx context.Context, data []byte) (string, error) {
@@ -726,7 +1426,6 @@ func extractDelimitedMarkdown(relPath string, data []byte, comma rune) (string, 
 			break
 		}
 		if err != nil {
-			// Fall back to raw text if CSV is malformed.
 			return strings.TrimSpace(string(data)), nil
 		}
 		if rowCount >= maxExcelRefineryRows {
@@ -780,14 +1479,14 @@ func writeMarkdownTableRow(sb *strings.Builder, cells []string, width int) {
 }
 
 func isPlainTextFormat(ext, mimeBase string) bool {
-	if strings.HasPrefix(mimeBase, "text/") && mimeBase != "text/csv" && mimeBase != "text/tab-separated-values" {
+	if strings.HasPrefix(mimeBase, "text/") && mimeBase != "text/csv" && mimeBase != "text/tab-separated-values" && mimeBase != "text/html" {
 		return true
 	}
 	switch ext {
 	case ".md", ".markdown", ".txt", ".log", ".yaml", ".yml", ".toml", ".ini", ".cfg",
 		".sql", ".go", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".rs",
 		".java", ".kt", ".c", ".h", ".cpp", ".hpp", ".sh", ".bash", ".zsh", ".css", ".scss",
-		".xml", ".html", ".htm", ".svg":
+		".xml", ".svg":
 		return true
 	default:
 		return false
@@ -804,102 +1503,15 @@ var (
 	anchorBBoxRe    = regexp.MustCompile(`bbox=\[([0-9.,\s-]+)\]`)
 )
 
-// ChunkMarkdown splits Markdown along heading and paragraph boundaries while tracking
-// heading_path and position anchors (<!-- anchor: page=... / sheet="..." / bbox=[...] -->).
+// ChunkMarkdown performs structure-aware Markdown chunking via Canonical IR v1:
+// tracks heading_path, provenance anchors, protects fenced code blocks from mid-fence splits,
+// repeats Markdown table header + separator rows on split tables, and populates parent_chunk_index + block_type.
 func ChunkMarkdown(markdown, fileID, relPath string, maxRunes int) []DocumentChunk {
 	if maxRunes <= 0 {
 		maxRunes = defaultChunkMaxRunes
 	}
-	trimmed := strings.TrimSpace(strings.ReplaceAll(markdown, "\r\n", "\n"))
-	if trimmed == "" {
-		return []DocumentChunk{}
-	}
-
-	type section struct {
-		headingPath string
-		anchor      AnchorMeta
-		lines       []string
-	}
-
-	var sections []section
-	headingStack := make([]string, 0, 6)
-	curAnchor := AnchorMeta{FileID: fileID, RelPath: relPath}
-	curSection := section{anchor: curAnchor}
-
-	flushSection := func() {
-		body := strings.TrimSpace(strings.Join(curSection.lines, "\n"))
-		if body != "" {
-			sections = append(sections, section{
-				headingPath: curSection.headingPath,
-				anchor:      curSection.anchor,
-				lines:       []string{body},
-			})
-		}
-		curSection = section{
-			headingPath: strings.Join(headingStack, " > "),
-			anchor:      curAnchor,
-		}
-	}
-
-	for _, line := range strings.Split(trimmed, "\n") {
-		trimLine := strings.TrimSpace(line)
-
-		if level, title, isHeading := parseMarkdownHeading(trimLine); isHeading {
-			flushSection()
-			if level <= len(headingStack) {
-				headingStack = headingStack[:level-1]
-			}
-			headingStack = append(headingStack, title)
-			curSection.headingPath = strings.Join(headingStack, " > ")
-			curSection.anchor = curAnchor
-			curSection.lines = append(curSection.lines, line)
-			continue
-		}
-
-		if m := anchorCommentRe.FindStringSubmatch(trimLine); len(m) == 2 {
-			updated := parseAnchorComment(m[1], curAnchor)
-			if len(curSection.lines) > 0 && !anchorsEqual(updated, curAnchor) {
-				// If section already has body beyond just the heading, flush before changing anchor.
-				hasNonHeading := false
-				for _, l := range curSection.lines {
-					if _, _, h := parseMarkdownHeading(strings.TrimSpace(l)); !h && strings.TrimSpace(l) != "" {
-						hasNonHeading = true
-						break
-					}
-				}
-				if hasNonHeading {
-					flushSection()
-				}
-			}
-			curAnchor = updated
-			curSection.anchor = curAnchor
-			continue
-		}
-
-		curSection.lines = append(curSection.lines, line)
-	}
-	flushSection()
-
-	chunks := make([]DocumentChunk, 0, len(sections))
-	idx := 0
-	for _, sec := range sections {
-		body := sec.lines[0]
-		parts := splitBodyByParagraph(body, maxRunes)
-		for _, p := range parts {
-			text := strings.TrimSpace(p)
-			if text == "" {
-				continue
-			}
-			chunks = append(chunks, DocumentChunk{
-				ChunkIndex:  idx,
-				HeadingPath: sec.headingPath,
-				Content:     text,
-				AnchorMeta:  sec.anchor,
-			})
-			idx++
-		}
-	}
-	return chunks
+	ir := BuildCanonicalIRFromMarkdown(markdown, IRDocMeta{RelPath: relPath})
+	return ChunkCanonicalIR(ir, fileID, relPath, maxRunes)
 }
 
 func parseMarkdownHeading(line string) (level int, title string, ok bool) {
@@ -952,49 +1564,6 @@ func parseAnchorComment(body string, base AnchorMeta) AnchorMeta {
 			out.BBox = bbox
 		}
 	}
-	return out
-}
-
-func splitBodyByParagraph(body string, maxRunes int) []string {
-	if utf8.RuneCountInString(body) <= maxRunes {
-		return []string{body}
-	}
-
-	paragraphs := strings.Split(body, "\n\n")
-	var out []string
-	var buf strings.Builder
-	bufRunes := 0
-
-	flush := func() {
-		if buf.Len() > 0 {
-			out = append(out, strings.TrimSpace(buf.String()))
-			buf.Reset()
-			bufRunes = 0
-		}
-	}
-
-	for _, para := range paragraphs {
-		p := strings.TrimSpace(para)
-		if p == "" {
-			continue
-		}
-		pRunes := utf8.RuneCountInString(p)
-		if pRunes > maxRunes {
-			flush()
-			out = append(out, splitOversizedBlock(p, maxRunes)...)
-			continue
-		}
-		if bufRunes > 0 && bufRunes+2+pRunes > maxRunes {
-			flush()
-		}
-		if buf.Len() > 0 {
-			buf.WriteString("\n\n")
-			bufRunes += 2
-		}
-		buf.WriteString(p)
-		bufRunes += pRunes
-	}
-	flush()
 	return out
 }
 
@@ -1074,3 +1643,6 @@ func formatVectorLiteral(vec []float32) (string, error) {
 	sb.WriteByte(']')
 	return sb.String(), nil
 }
+
+// suppress unused sql import warning if any build tag changes
+var _ = sql.ErrNoRows

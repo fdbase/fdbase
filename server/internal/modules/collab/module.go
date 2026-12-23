@@ -3,6 +3,7 @@ package collab
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -23,6 +24,7 @@ type Module struct {
 
 	mu      sync.RWMutex
 	started bool
+	moveSub drivers.Subscription
 }
 
 // NewModule constructs the official mod-collab Extension instance for ext/registry.Registry.
@@ -94,6 +96,9 @@ func (m *Module) Manifest() *extsdk.Manifest {
 			},
 		},
 		Events: &extsdk.EventHooks{
+			Subscribes: []string{
+				"vfs.entry.moved",
+			},
 			Emits: []string{
 				EventBacklinkCreated,
 				EventCommentCreated,
@@ -123,23 +128,42 @@ func (m *Module) Init(ctx context.Context, _ map[string]any) error {
 	return nil
 }
 
-// Start marks the module as started.
+// Start marks the module as started and subscribes to vfs.entry.moved so path-based
+// backlinks and comments stay consistent across file/folder renames and moves.
 func (m *Module) Start(_ context.Context) error {
 	if m == nil {
 		return fmt.Errorf("%w: collab module is nil", ErrInvalidInput)
 	}
 	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.bus != nil && m.moveSub == nil {
+		sub, err := m.bus.Subscribe("vfs.entry.moved", func(eCtx context.Context, evt drivers.Event) {
+			if m.service == nil {
+				return
+			}
+			if hErr := m.service.HandleVFSEntryMoved(eCtx, evt); hErr != nil {
+				slog.Warn("collab: rewrite moved VFS URIs failed", "error", hErr)
+			}
+		})
+		if err != nil {
+			return fmt.Errorf("collab: subscribe vfs.entry.moved: %w", err)
+		}
+		m.moveSub = sub
+	}
 	m.started = true
-	m.mu.Unlock()
 	return nil
 }
 
-// Stop marks the module as stopped.
+// Stop marks the module as stopped and unsubscribes from the event bus.
 func (m *Module) Stop(_ context.Context) error {
 	if m == nil {
 		return nil
 	}
 	m.mu.Lock()
+	if m.moveSub != nil {
+		m.moveSub.Unsubscribe()
+		m.moveSub = nil
+	}
 	m.started = false
 	m.mu.Unlock()
 	return nil

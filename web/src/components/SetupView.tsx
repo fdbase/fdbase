@@ -34,7 +34,7 @@ import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneStepper, type ToneStepperStep } from "@/components/ui/stepper";
 import { toneToast } from "@/components/ui/toaster";
 import type { AppLocale } from "@/lib/brand";
-import { formatDesktopPathTail } from "@/lib/desktop-bridge";
+import { formatDesktopPathTail, getDesktopBridge } from "@/lib/desktop-bridge";
 import {
   type CatalogGroupBucket,
   FALLBACK_GATEWAY_PRESETS,
@@ -131,6 +131,33 @@ export function SetupView({
     handleSwitchServer,
     handlePickDesktopFolder,
   } = useSetupDesktopContext(step);
+  const [hasTopChrome, setHasTopChrome] = useState(false);
+
+  useEffect(() => {
+    const bridge = getDesktopBridge();
+    if (!bridge) return;
+    let active = true;
+    if (typeof bridge.getAppInfo === "function") {
+      bridge
+        .getAppInfo()
+        .then((info) => {
+          if (active && typeof info?.hasTopChrome === "boolean") {
+            setHasTopChrome(info.hasTopChrome);
+          }
+        })
+        .catch(() => {});
+    }
+    const unsub =
+      typeof bridge.onTopChromeChange === "function"
+        ? bridge.onTopChromeChange((state) => {
+            if (active) setHasTopChrome(Boolean(state.hasTopChrome));
+          })
+        : undefined;
+    return () => {
+      active = false;
+      unsub?.();
+    };
+  }, []);
 
   // Step 1: Workspace mode & configurable currency/timezone
   const [mode, setMode] = useState<OrgMode>(initialMode ?? "opc");
@@ -843,7 +870,7 @@ export function SetupView({
               </div>
             </div>
             <div className="desktop-no-drag flex items-center gap-1.5">
-              {inDesktop && (
+              {inDesktop && !hasTopChrome && (
                 <ToneButton variant="ghost" size="xs" onClick={handleSwitchServer}>
                   <Server
                     className="h-3.5 w-3.5"
@@ -881,7 +908,7 @@ export function SetupView({
           )}
         >
           <div className="desktop-no-drag flex items-center gap-2">
-            {inDesktop && (
+            {inDesktop && !hasTopChrome && (
               <ToneButton
                 variant="ghost"
                 size="sm"

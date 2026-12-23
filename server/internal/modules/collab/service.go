@@ -281,6 +281,185 @@ func (s *Service) DeleteBacklink(ctx context.Context, spaceID, linkID string) er
 	return nil
 }
 
+// vfsEntryMovedPayload mirrors the vfs.entry.moved CloudEvent data published by core/kb.
+type vfsEntryMovedPayload struct {
+	SpaceID   string `json:"space_id"`
+	SpaceSlug string `json:"space_slug"`
+	FromPath  string `json:"from_path"`
+	ToPath    string `json:"to_path"`
+	Kind      string `json:"kind"` // "file" | "folder"
+}
+
+// RewriteMovedFDBURI rewrites a path-based fdb:// URI (preserving any #anchor fragment)
+// when a VFS file or folder is moved/renamed. UUID-based URIs are left untouched.
+func RewriteMovedFDBURI(uri, spaceSlug, fromPath, toPath, kind string) (string, bool) {
+	if uri == "" || spaceSlug == "" || fromPath == "" || toPath == "" || fromPath == toPath {
+		return uri, false
+	}
+	base, frag, hasFrag := strings.Cut(uri, "#")
+	prefixes := []string{
+		"fdb://" + spaceSlug + "/vfs/file/",
+		"fdb://" + spaceSlug + "/vfs/folder/",
+		"fdb://" + spaceSlug + "/files/",
+	}
+	for _, prefix := range prefixes {
+		if !strings.HasPrefix(base, prefix) {
+			continue
+		}
+		rel := strings.TrimPrefix(base, prefix)
+		var newRel string
+		if rel == fromPath {
+			newRel = toPath
+		} else if kind == "folder" && strings.HasPrefix(rel, fromPath+"/") {
+			newRel = toPath + rel[len(fromPath):]
+		} else {
+			return uri, false
+		}
+		rebuilt := prefix + newRel
+		if hasFrag {
+			rebuilt += "#" + frag
+		}
+		return rebuilt, true
+	}
+	return uri, false
+}
+
+// HandleVFSEntryMoved processes a `vfs.entry.moved` CloudEvent and rewrites path-based
+// URIs in space_file_links and comments.target_uri atomically.
+func (s *Service) HandleVFSEntryMoved(ctx context.Context, evt drivers.Event) error {
+	if s == nil || s.pool == nil || len(evt.Data) == 0 {
+		return nil
+	}
+	var payload vfsEntryMovedPayload
+	if err := json.Unmarshal(evt.Data, &payload); err != nil {
+		return fmt.Errorf("collab: decode vfs.entry.moved payload: %w", err)
+	}
+	spaceID := strings.TrimSpace(payload.SpaceID)
+	if spaceID == "" {
+		spaceID = strings.TrimSpace(evt.SpaceID)
+	}
+	return s.RewriteMovedPaths(ctx, spaceID, strings.TrimSpace(payload.SpaceSlug), strings.TrimSpace(payload.FromPath), strings.TrimSpace(payload.ToPath), strings.TrimSpace(payload.Kind))
+}
+
+// RewriteMovedPaths rewrites path-based fdb:// backlinks and comment target_uris for a moved file or folder.
+func (s *Service) RewriteMovedPaths(ctx context.Context, spaceID, spaceSlug, fromPath, toPath, kind string) error {
+	if s == nil || s.pool == nil {
+		return nil
+	}
+	if spaceID == "" || spaceSlug == "" || fromPath == "" || toPath == "" || fromPath == toPath {
+		return nil
+	}
+	if _, err := uuid.Parse(spaceID); err != nil {
+		return nil
+	}
+	if kind == "" {
+		kind = "file"
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("collab: begin rewrite moved paths tx: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	uriPrefix := "fdb://" + spaceSlug + "/%"
+
+	// 1. Rewrite space_file_links (from_uri & to_uri).
+	linkRows, err := tx.Query(ctx, `
+		SELECT id::text, from_uri, to_uri, relation
+		FROM space_file_links
+		WHERE space_id = $1::uuid
+		  AND (from_uri LIKE $2 OR to_uri LIKE $2)
+		FOR UPDATE
+	`, spaceID, uriPrefix)
+	if err != nil {
+		return fmt.Errorf("collab: query backlinks for rewrite: %w", err)
+	}
+	type linkUpdate struct {
+		id       string
+		newFrom  string
+		newTo    string
+		relation string
+	}
+	var linkUpdates []linkUpdate
+	for linkRows.Next() {
+		var id, fromURI, toURI, rel string
+		if err := linkRows.Scan(&id, &fromURI, &toURI, &rel); err != nil {
+			linkRows.Close()
+			return err
+		}
+		nf, fChanged := RewriteMovedFDBURI(fromURI, spaceSlug, fromPath, toPath, kind)
+		nt, tChanged := RewriteMovedFDBURI(toURI, spaceSlug, fromPath, toPath, kind)
+		if fChanged || tChanged {
+			linkUpdates = append(linkUpdates, linkUpdate{id: id, newFrom: nf, newTo: nt, relation: rel})
+		}
+	}
+	linkRows.Close()
+
+	for _, lu := range linkUpdates {
+		var dupExists bool
+		_ = tx.QueryRow(ctx, `
+			SELECT EXISTS(
+				SELECT 1 FROM space_file_links
+				WHERE space_id = $1::uuid AND from_uri = $2 AND to_uri = $3 AND relation = $4 AND id <> $5::uuid
+			)
+		`, spaceID, lu.newFrom, lu.newTo, lu.relation, lu.id).Scan(&dupExists)
+		if dupExists {
+			_, _ = tx.Exec(ctx, `DELETE FROM space_file_links WHERE id = $1::uuid`, lu.id)
+		} else {
+			if _, err := tx.Exec(ctx, `
+				UPDATE space_file_links
+				SET from_uri = $2, to_uri = $3
+				WHERE id = $1::uuid
+			`, lu.id, lu.newFrom, lu.newTo); err != nil {
+				return fmt.Errorf("collab: update moved backlink %s: %w", lu.id, err)
+			}
+		}
+	}
+
+	// 2. Rewrite comments.target_uri.
+	commentRows, err := tx.Query(ctx, `
+		SELECT id::text, target_uri
+		FROM comments
+		WHERE space_id = $1::uuid AND target_uri LIKE $2
+		FOR UPDATE
+	`, spaceID, uriPrefix)
+	if err != nil {
+		return fmt.Errorf("collab: query comments for rewrite: %w", err)
+	}
+	type commentUpdate struct {
+		id     string
+		newURI string
+	}
+	var commentUpdates []commentUpdate
+	for commentRows.Next() {
+		var id, targetURI string
+		if err := commentRows.Scan(&id, &targetURI); err != nil {
+			commentRows.Close()
+			return err
+		}
+		if nu, changed := RewriteMovedFDBURI(targetURI, spaceSlug, fromPath, toPath, kind); changed {
+			commentUpdates = append(commentUpdates, commentUpdate{id: id, newURI: nu})
+		}
+	}
+	commentRows.Close()
+
+	for _, cu := range commentUpdates {
+		if _, err := tx.Exec(ctx, `
+			UPDATE comments
+			SET target_uri = $2, updated_at = now()
+			WHERE id = $1::uuid
+		`, cu.id, cu.newURI); err != nil {
+			return fmt.Errorf("collab: update moved comment %s: %w", cu.id, err)
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("collab: commit rewrite moved paths tx: %w", err)
+	}
+	return nil
+}
+
 // CreateComment validates target_uri as a strict fdb:// URI, persists the anchored comment,
 // and emits the `ext.collab.comment.created` CloudEvent.
 func (s *Service) CreateComment(ctx context.Context, in CreateCommentInput) (Comment, error) {

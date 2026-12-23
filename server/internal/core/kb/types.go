@@ -48,6 +48,29 @@ const (
 
 	// SourceKindFile is the polymorphic source_kind value for Space VFS files.
 	SourceKindFile = "file"
+
+	// Canonical refinery tiers.
+	RefineryTierMetaOnly     = "meta_only"
+	RefineryTier0Builtin     = "tier0_builtin"
+	RefineryTier1Sidecar     = "tier1_sidecar"
+	RefineryTier2VLM         = "tier2_vlm"
+
+	// Canonical refinery status state machine.
+	RefineryStatusPending = "pending"
+	RefineryStatusQueued  = "queued"
+	RefineryStatusParsing = "parsing"
+	RefineryStatusIndexed = "indexed"
+	RefineryStatusPartial = "partial"
+	RefineryStatusFailed  = "failed"
+
+	// EventVFSFileMoved is published when a file or folder is moved/renamed.
+	EventVFSEntryMoved = "vfs.entry.moved"
+
+	// Zip-bomb guardrails for OOXML (.docx/.pptx/.xlsx) parsing.
+	MaxZipTotalUncompressedBytes int64   = 256 << 20 // 256 MiB
+	MaxZipEntryUncompressedBytes int64   = 16 << 20  // 16 MiB
+	MaxZipCompressionRatio       float64 = 100.0
+	MaxZipEntries                int     = 2048
 )
 
 var (
@@ -67,6 +90,7 @@ var (
 	ErrUnsupportedFormat  = errors.New("kb: unsupported file format")
 	ErrInvalidInput       = errors.New("kb: invalid input")
 	ErrDatabaseRequired   = errors.New("kb: postgresql pool is required")
+	ErrZipBomb            = errors.New("kb: archive rejected by zip-bomb safety guard")
 )
 
 // DiskWatermark reports host filesystem utilization for disk self-protection (85% warn / 95% block).
@@ -84,23 +108,132 @@ type DiskWatermark struct {
 
 // SpaceFile represents a persisted metadata record in space_files.
 type SpaceFile struct {
-	ID                  string     `json:"id"`
-	SpaceID             string     `json:"space_id"`
-	SpaceSlug           string     `json:"space_slug"`
-	RelPath             string     `json:"rel_path"`
-	SizeBytes           int64      `json:"size_bytes"`
-	MimeType            string     `json:"mime_type"`
-	SHA256              string     `json:"sha256"`
-	VersionNo           int        `json:"version_no,omitempty"`
-	RefineryTier        string     `json:"refinery_tier"`
-	RefineryStatus      string     `json:"refinery_status"`
-	RefineryCacheSHA256 string     `json:"refinery_cache_sha256,omitempty"`
-	RefinedAt           *time.Time `json:"refined_at,omitempty"`
-	UpdatedBy           string     `json:"updated_by,omitempty"`
-	UpdatedAt           time.Time  `json:"updated_at"`
-	CreatedAt           time.Time  `json:"created_at"`
-	DeletedAt           *time.Time `json:"deleted_at,omitempty"`
-	DiskWarning         bool       `json:"disk_warning,omitempty"`
+	ID                  string         `json:"id"`
+	SpaceID             string         `json:"space_id"`
+	SpaceSlug           string         `json:"space_slug"`
+	RelPath             string         `json:"rel_path"`
+	ParentPath          string         `json:"parent_path,omitempty"`
+	SizeBytes           int64          `json:"size_bytes"`
+	MimeType            string         `json:"mime_type"`
+	SHA256              string         `json:"sha256"`
+	VersionNo           int            `json:"version_no,omitempty"`
+	Pinned              bool           `json:"pinned,omitempty"`
+	TrashBatchID        string         `json:"trash_batch_id,omitempty"`
+	RefineryTier        string         `json:"refinery_tier"`
+	RefineryStatus      string         `json:"refinery_status"`
+	RefineryEngine      string         `json:"refinery_engine,omitempty"`
+	RefineryProfileHash string         `json:"refinery_profile_hash,omitempty"`
+	RefineryError       string         `json:"refinery_error,omitempty"`
+	RefineryWarnings    []string       `json:"refinery_warnings,omitempty"`
+	RefineryMeta        map[string]any `json:"refinery_meta,omitempty"`
+	ChunksCount         int            `json:"chunks_count,omitempty"`
+	LastJobID           string         `json:"last_job_id,omitempty"`
+	RefineryCacheSHA256 string         `json:"refinery_cache_sha256,omitempty"`
+	RefinedAt           *time.Time     `json:"refined_at,omitempty"`
+	UpdatedBy           string         `json:"updated_by,omitempty"`
+	UpdatedAt           time.Time      `json:"updated_at"`
+	CreatedAt           time.Time      `json:"created_at"`
+	DeletedAt           *time.Time     `json:"deleted_at,omitempty"`
+	DiskWarning         bool           `json:"disk_warning,omitempty"`
+}
+
+// SpaceFolder represents a first-class directory entity in space_folders.
+type SpaceFolder struct {
+	ID           string     `json:"id"`
+	SpaceID      string     `json:"space_id"`
+	SpaceSlug    string     `json:"space_slug"`
+	RelPath      string     `json:"rel_path"`
+	ParentPath   string     `json:"parent_path"`
+	Pinned       bool       `json:"pinned"`
+	TrashBatchID string     `json:"trash_batch_id,omitempty"`
+	CreatedAt    time.Time  `json:"created_at"`
+	UpdatedAt    time.Time  `json:"updated_at"`
+	DeletedAt    *time.Time `json:"deleted_at,omitempty"`
+}
+
+// TreeEntry describes a unified folder or file node returned by ListTreeChildren.
+type TreeEntry struct {
+	ID             string    `json:"id,omitempty"`
+	Name           string    `json:"name"`
+	RelPath        string    `json:"rel_path"`
+	ParentPath     string    `json:"parent_path"`
+	Kind           string    `json:"kind"` // "folder" | "file"
+	IsDir          bool      `json:"is_dir"`
+	SizeBytes      int64     `json:"size_bytes"`
+	MimeType       string    `json:"mime_type"`
+	Pinned         bool      `json:"pinned"`
+	ChildCount     int       `json:"child_count,omitempty"`
+	HasError       bool      `json:"has_error,omitempty"`
+	RefineryTier   string    `json:"refinery_tier,omitempty"`
+	RefineryStatus string    `json:"refinery_status,omitempty"`
+	RefineryEngine string    `json:"refinery_engine,omitempty"`
+	RefineryError  string    `json:"refinery_error,omitempty"`
+	ChunksCount    int       `json:"chunks_count,omitempty"`
+	StorageID      string    `json:"storage_id,omitempty"`
+	SyncState      string    `json:"sync_state,omitempty"`
+	CacheState     string    `json:"cache_state,omitempty"`
+	Source         string    `json:"source,omitempty"` // "local" | "cloud"
+	UpdatedAt      time.Time `json:"updated_at"`
+}
+
+// SpaceQuota reports space storage consumption, configured limit, and recycle bin item count.
+type SpaceQuota struct {
+	UsedBytes  int64  `json:"used_bytes"`
+	LimitBytes *int64 `json:"limit_bytes"`
+	TrashCount int    `json:"trash_count"`
+}
+
+// TreeListing is the response payload for GET /api/v1/spaces/{slug}/tree.
+type TreeListing struct {
+	SpaceSlug string      `json:"space_slug"`
+	Path      string      `json:"path"`
+	Entries   []TreeEntry `json:"entries"`
+	Pinned    []TreeEntry `json:"pinned"`
+	Quota     SpaceQuota  `json:"quota"`
+}
+
+// TreeBatchResult is the response payload for POST /api/v1/spaces/{slug}/tree/batch.
+type TreeBatchResult struct {
+	SpaceSlug      string                 `json:"space_slug"`
+	ChildrenByPath map[string][]TreeEntry `json:"children_by_path"`
+	Pinned         []TreeEntry            `json:"pinned"`
+	Quota          SpaceQuota             `json:"quota"`
+}
+
+// MoveEntryResult summarizes an atomic file or folder move/rename.
+type MoveEntryResult struct {
+	Moved        bool   `json:"moved"`
+	FromPath     string `json:"from_path"`
+	ToPath       string `json:"to_path"`
+	Kind         string `json:"kind"` // "file" | "folder"
+	UpdatedCount int    `json:"updated_count"`
+}
+
+// TrashEntryResult summarizes a soft-delete operation for a file or folder.
+type TrashEntryResult struct {
+	TrashBatchID string `json:"trash_batch_id"`
+	RelPath      string `json:"rel_path"`
+	Kind         string `json:"kind"` // "file" | "folder"
+	DeletedCount int    `json:"deleted_count"`
+}
+
+// RestoreBatchResult summarizes restoring a trashed folder/batch by trash_batch_id.
+type RestoreBatchResult struct {
+	TrashBatchID  string      `json:"trash_batch_id"`
+	RestoredCount int         `json:"restored_count"`
+	Files         []SpaceFile `json:"files"`
+}
+
+// EntryMovedEventPayload is the JSON payload published on EventVFSEntryMoved ("vfs.entry.moved").
+type EntryMovedEventPayload struct {
+	SpaceID      string `json:"space_id"`
+	SpaceSlug    string `json:"space_slug"`
+	FromPath     string `json:"from_path"`
+	ToPath       string `json:"to_path"`
+	Kind         string `json:"kind"` // "file" | "folder"
+	FileID       string `json:"file_id,omitempty"`
+	UpdatedCount int    `json:"updated_count"`
+	ActorID      string `json:"actor_id,omitempty"`
 }
 
 // FileEntry describes a directory child returned by ListFiles.

@@ -1,21 +1,10 @@
 import {
-  Briefcase,
-  Download,
-  ExternalLink,
-  FileAudio,
-  FileImage,
+  ArrowLeft,
   FilePlus2,
-  FileSpreadsheet,
-  FileText,
-  FileVideo,
-  Folder,
-  FolderInput,
   FolderPlus,
-  Link2,
   MessageSquarePlus,
   RefreshCw,
   RotateCcw,
-  Trash2,
   Upload,
 } from "lucide-react";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -24,15 +13,11 @@ import { api, isAbortError } from "@/api";
 import { TonePageHeader } from "@/components/tone/page-header";
 import { ToneSplitPane } from "@/components/tone/split-pane";
 import { ToneAlert } from "@/components/ui/alert";
-import { ToneBreadcrumb, type ToneBreadcrumbItem } from "@/components/ui/breadcrumb";
 import { ToneButton } from "@/components/ui/button";
 import { ToneConfirmDialog } from "@/components/ui/confirm-dialog";
-import { ToneContextMenu } from "@/components/ui/context-menu";
 import { ToneDialog } from "@/components/ui/dialog";
-import type { ToneDropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { ToneEmptyState } from "@/components/ui/empty-state";
 import { ToneFileDropzone, type ToneUploadFile } from "@/components/ui/file-dropzone";
-import { ToneProgressiveBlur } from "@/components/ui/glass";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { ToneLabel } from "@/components/ui/label";
@@ -41,16 +26,22 @@ import { ToneSelect } from "@/components/ui/select";
 import { ToneSheet } from "@/components/ui/sheet";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { ToneSwitch } from "@/components/ui/switch";
-import { ToneTabs, type ToneTabItem } from "@/components/ui/tabs";
 import { ToneTimeline, type ToneTimelineItem } from "@/components/ui/timeline";
 import { toneToast } from "@/components/ui/toaster";
 import { ToneTooltip } from "@/components/ui/tooltip";
 import { apiData, type FileVersionItem, type TrashedFileItem, useDataT } from "@/lib/api-data";
+import {
+  type GitTreeEntry,
+  type KBQuota,
+  type KBReindexRequest,
+  type KBTreeEntry,
+  apiKb,
+} from "@/lib/api-kb";
 import { useI18n } from "@/lib/i18n";
 import type { FdbNavigateHandler } from "@/lib/navigation";
 import { shouldIgnoreEnterForIME } from "@/lib/tables-ux";
-import { toneCn } from "@/lib/tone-cn";
-import type { FileEntry, ProjectItem, SpaceSummary } from "@/types";
+import type { AssetStoreItem, FileEntry, GitRepository, ProjectItem, SpaceSummary } from "@/types";
+import { type TreeSortBy, getAncestorPaths, isDescendantOrSamePath } from "./spaces/kb-tree-utils";
 import {
   buildFileFdbUri,
   classifyFileKind,
@@ -59,6 +50,7 @@ import {
 } from "./spaces/space-utils";
 import { type ActiveFilePreview, SpacesFilePreview } from "./spaces/SpacesFilePreview";
 import { SpacesSearchBar } from "./spaces/SpacesSearchBar";
+import { SpacesTree } from "./spaces/SpacesTree";
 
 const CollabDrawer = lazy(() =>
   import("./CollabDrawer").then((m) => ({ default: m.CollabDrawer })),
@@ -81,7 +73,13 @@ interface SpacesViewProps {
   onNavigateUri?: FdbNavigateHandler;
 }
 
-type VaultSubTab = "files" | "git" | "cloud";
+type RightPanelMode = "preview" | "git" | "cloud";
+
+interface PersistedTreePrefs {
+  expanded: string[];
+  sortBy: TreeSortBy;
+  compactFolders: boolean;
+}
 
 interface UploadProgressState {
   fileName: string;
@@ -92,10 +90,58 @@ interface UploadProgressState {
 
 interface QueuedUploadItem extends ToneUploadFile {
   rawFile?: File;
+  targetDir?: string;
 }
 
 const DEFAULT_PART_SIZE = 5 * 1024 * 1024;
 const SHEET_PAGE_LIMIT = 50;
+const EMPTY_QUOTA: KBQuota = { used_bytes: 0, limit_bytes: 0, trash_count: 0 };
+
+function storageKeyForSpace(slug: string): string {
+  return `fdbase-kb-tree:${slug}`;
+}
+
+function loadTreePrefs(slug: string): PersistedTreePrefs {
+  if (typeof window === "undefined") {
+    return { expanded: [], sortBy: "name", compactFolders: false };
+  }
+  try {
+    const raw = window.localStorage.getItem(storageKeyForSpace(slug));
+    if (!raw) return { expanded: [], sortBy: "name", compactFolders: false };
+    const parsed = JSON.parse(raw) as Partial<PersistedTreePrefs>;
+    const sortBy: TreeSortBy =
+      parsed.sortBy === "updated" || parsed.sortBy === "size" ? parsed.sortBy : "name";
+    return {
+      expanded: Array.isArray(parsed.expanded)
+        ? parsed.expanded.filter((p): p is string => typeof p === "string" && p.length > 0)
+        : [],
+      sortBy,
+      compactFolders: Boolean(parsed.compactFolders),
+    };
+  } catch {
+    return { expanded: [], sortBy: "name", compactFolders: false };
+  }
+}
+
+function saveTreePrefs(slug: string, prefs: PersistedTreePrefs): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(storageKeyForSpace(slug), JSON.stringify(prefs));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function entryToFileEntry(entry: KBTreeEntry): FileEntry {
+  return {
+    name: entry.name,
+    rel_path: entry.rel_path,
+    is_dir: entry.is_dir || entry.kind === "folder",
+    size_bytes: entry.size_bytes,
+    mime_type: entry.mime_type,
+    updated_at: entry.updated_at,
+  };
+}
 
 export function SpacesView({
   space,
@@ -108,51 +154,97 @@ export function SpacesView({
   onNavigateUri,
 }: SpacesViewProps) {
   const { toneLocale, t } = useI18n();
+  const isZh = toneLocale === "zh";
   const tRef = useRef(t);
   useEffect(() => {
     tRef.current = t;
   }, [t]);
+
   const versionsReqSeqRef = useRef(0);
   const versionsAbortRef = useRef<AbortController | null>(null);
   const previewAbortRef = useRef<AbortController | null>(null);
   const td = useDataT();
 
-  const normalizedInitialTab: VaultSubTab | null =
-    initialTab === "git" || initialTab === "cloud" || initialTab === "files" ? initialTab : null;
-  const [subTab, setSubTab] = useState<VaultSubTab>(normalizedInitialTab ?? "files");
-  const [prevInitialTab, setPrevInitialTab] = useState<VaultSubTab | null>(normalizedInitialTab);
-  if (normalizedInitialTab !== prevInitialTab) {
-    setPrevInitialTab(normalizedInitialTab);
-    if (normalizedInitialTab) {
-      setSubTab(normalizedInitialTab);
+  const normalizedInitialPanel: RightPanelMode | null =
+    initialTab === "git"
+      ? "git"
+      : initialTab === "cloud"
+        ? "cloud"
+        : initialTab === "files"
+          ? "preview"
+          : null;
+  const [rightPanel, setRightPanel] = useState<RightPanelMode>(normalizedInitialPanel ?? "preview");
+  const [prevInitialPanel, setPrevInitialPanel] = useState<RightPanelMode | null>(
+    normalizedInitialPanel,
+  );
+  if (normalizedInitialPanel !== prevInitialPanel) {
+    setPrevInitialPanel(normalizedInitialPanel);
+    if (normalizedInitialPanel) {
+      setRightPanel(normalizedInitialPanel);
     }
   }
 
   useEffect(() => {
-    if (!normalizedInitialTab) return;
+    if (!normalizedInitialPanel) return;
     onInitialTabHandled?.();
-  }, [normalizedInitialTab, onInitialTabHandled]);
-  const [gitCount, setGitCount] = useState<number>(0);
-  const [cloudCount, setCloudCount] = useState<number>(0);
+  }, [normalizedInitialPanel, onInitialTabHandled]);
 
-  const [cwd, setCwd] = useState("");
+  // Persistent per-space tree preferences
+  const [prefsSlug, setPrefsSlug] = useState(space.slug);
+  const initialPrefs = useMemo(() => loadTreePrefs(space.slug), [space.slug]);
+  const [expandedPaths, setExpandedPaths] = useState<Set<string>>(
+    () => new Set(initialPrefs.expanded),
+  );
+  const [sortBy, setSortBy] = useState<TreeSortBy>(initialPrefs.sortBy);
+  const [compactFolders, setCompactFolders] = useState<boolean>(initialPrefs.compactFolders);
+
+  if (prefsSlug !== space.slug) {
+    setPrefsSlug(space.slug);
+    const nextPrefs = loadTreePrefs(space.slug);
+    setExpandedPaths(new Set(nextPrefs.expanded));
+    setSortBy(nextPrefs.sortBy);
+    setCompactFolders(nextPrefs.compactFolders);
+  }
+
+  useEffect(() => {
+    saveTreePrefs(space.slug, {
+      expanded: Array.from(expandedPaths),
+      sortBy,
+      compactFolders,
+    });
+  }, [compactFolders, expandedPaths, sortBy, space.slug]);
+
+  // Tree normalized store
+  const [childrenByParent, setChildrenByParent] = useState<Record<string, KBTreeEntry[]>>({});
+  const [loadingDirs, setLoadingDirs] = useState<Set<string>>(() => new Set());
+  const [pinnedEntries, setPinnedEntries] = useState<KBTreeEntry[]>([]);
+  const [quota, setQuota] = useState<KBQuota>(EMPTY_QUOTA);
+  const [loadedSpaceSlug, setLoadedSpaceSlug] = useState<string | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
-  const [entries, setEntries] = useState<FileEntry[]>([]);
-  const [loadedKey, setLoadedKey] = useState<string | null>(null);
-  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Multi-source: Git & Cloud state
+  const [gitRepos, setGitRepos] = useState<GitRepository[]>([]);
+  const [gitTreeByKey, setGitTreeByKey] = useState<Record<string, GitTreeEntry[]>>({});
+  const [loadingGitKeys, setLoadingGitKeys] = useState<Set<string>>(() => new Set());
+  const [cloudStores, setCloudStores] = useState<AssetStoreItem[]>([]);
+  const [sourcesTick, setSourcesTick] = useState(0);
+
+  // Preview state
   const [preview, setPreview] = useState<ActiveFilePreview | null>(null);
   const [loadingPreview, setLoadingPreview] = useState(false);
   const [draftContent, setDraftContent] = useState("");
   const [saving, setSaving] = useState(false);
 
-  // Drag-and-drop & ToneFileDropzone upload state
+  // Upload state
   const [uploadDialogOpen, setUploadDialogOpen] = useState(false);
+  const [uploadTargetDir, setUploadTargetDir] = useState("");
   const [uploadQueue, setUploadQueue] = useState<QueuedUploadItem[]>([]);
-  const [lastFailedUpload, setLastFailedUpload] = useState<File[] | null>(null);
+  const [lastFailedUpload, setLastFailedUpload] = useState<{
+    files: File[];
+    targetDir: string;
+  } | null>(null);
   const [uploadProgress, setUploadProgress] = useState<UploadProgressState | null>(null);
-  const [isDragOver, setIsDragOver] = useState(false);
   const [isDesktopLg, setIsDesktopLg] = useState(() =>
     typeof window !== "undefined" ? window.matchMedia("(min-width: 1024px)").matches : true,
   );
@@ -167,17 +259,18 @@ export function SpacesView({
 
   // Create folder / doc modal
   const [creatingMode, setCreatingMode] = useState<"folder" | "file" | null>(null);
+  const [createTargetDir, setCreateTargetDir] = useState("");
   const [newName, setNewName] = useState("");
   const [createError, setCreateError] = useState<string | null>(null);
   const [creatingItem, setCreatingItem] = useState(false);
 
   // Delete confirm
-  const [pendingDelete, setPendingDelete] = useState<FileEntry | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<KBTreeEntry | null>(null);
   const [deleting, setDeleting] = useState(false);
 
-  // Rename / Move modal
-  const [moveFromPath, setMoveFromPath] = useState<string | null>(null);
-  const [moveToPath, setMoveToPath] = useState("");
+  // Rename / Move modal (supports single rename/move OR batch move to target dir)
+  const [moveSourcePaths, setMoveSourcePaths] = useState<string[] | null>(null);
+  const [moveTargetInput, setMoveTargetInput] = useState("");
   const [moving, setMoving] = useState(false);
 
   // Versions drawer
@@ -194,13 +287,13 @@ export function SpacesView({
   const [trashError, setTrashError] = useState<string | null>(null);
   const [restoringTrashId, setRestoringTrashId] = useState<string | null>(null);
 
-  // Universal fdb:// Collab Drawer & current user
+  // Collab Drawer & dirty nav guard
   const [collabTarget, setCollabTarget] = useState<{ uri: string; title: string } | null>(null);
   const [autoEditPath, setAutoEditPath] = useState<string | null>(null);
   const [pendingNavAction, setPendingNavAction] = useState<(() => void) | null>(null);
 
   // Mount file to project dialog state
-  const [mountFileTarget, setMountFileTarget] = useState<FileEntry | null>(null);
+  const [mountFileTarget, setMountFileTarget] = useState<KBTreeEntry | null>(null);
   const [spaceProjects, setSpaceProjects] = useState<ProjectItem[]>([]);
   const [loadingSpaceProjects, setLoadingSpaceProjects] = useState(false);
   const [mountProjectId, setMountProjectId] = useState("");
@@ -210,8 +303,206 @@ export function SpacesView({
   const [mountingToProject, setMountingToProject] = useState(false);
   const [mountError, setMountError] = useState<string | null>(null);
 
+  const expandedRef = useRef(expandedPaths);
+  useEffect(() => {
+    expandedRef.current = expandedPaths;
+  }, [expandedPaths]);
+
+  useEffect(() => {
+    return () => {
+      versionsAbortRef.current?.abort();
+      previewAbortRef.current?.abort();
+    };
+  }, []);
+
+  const refreshTree = useCallback(() => {
+    setError(null);
+    setRefreshTick((tick) => tick + 1);
+  }, []);
+
+  // Load root + all currently expanded folders (1 batch request when backend supports /tree/batch)
+  useEffect(() => {
+    let active = true;
+    const controller = new AbortController();
+    const pathsToLoad = ["", ...Array.from(expandedRef.current)];
+
+    const loadAll = async () => {
+      try {
+        if (pathsToLoad.length > 1) {
+          try {
+            const batch = await apiKb.getTreeBatch(space.slug, pathsToLoad, {
+              signal: controller.signal,
+            });
+            if (!active) return;
+            setChildrenByParent((prev) => ({
+              ...(loadedSpaceSlug === space.slug ? prev : {}),
+              ...batch.children_by_path,
+            }));
+            setPinnedEntries(batch.pinned);
+            setQuota(batch.quota);
+            setError(null);
+            setLoadedSpaceSlug(space.slug);
+            return;
+          } catch (batchErr) {
+            if (!active || isAbortError(batchErr)) return;
+            // Fallback to individual getTreeWithFallback calls
+          }
+        }
+
+        const rootRes = await apiKb.getTreeWithFallback(space.slug, "", {
+          signal: controller.signal,
+        });
+        if (!active) return;
+
+        const nextMap: Record<string, KBTreeEntry[]> = { "": rootRes.entries };
+        const extraDirs = pathsToLoad.filter((p) => p !== "");
+        if (extraDirs.length > 0) {
+          const results = await Promise.allSettled(
+            extraDirs.map((dir) =>
+              apiKb.getTreeWithFallback(space.slug, dir, { signal: controller.signal }),
+            ),
+          );
+          if (!active) return;
+          results.forEach((res, idx) => {
+            if (res.status === "fulfilled") {
+              nextMap[extraDirs[idx]] = res.value.entries;
+            }
+          });
+        }
+        setChildrenByParent(nextMap);
+        setPinnedEntries(rootRes.pinned);
+        setQuota(rootRes.quota);
+        setError(null);
+        setLoadedSpaceSlug(space.slug);
+      } catch (err) {
+        if (!active || isAbortError(err)) return;
+        setError(err instanceof Error ? err.message : tRef.current("vault.loadDirFailed"));
+        setLoadedSpaceSlug(space.slug);
+      }
+    };
+
+    void loadAll();
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [loadedSpaceSlug, refreshTick, space.slug]);
+
+  // Load Git repos & Cloud stores for the unified multi-source left tree
+  useEffect(() => {
+    let active = true;
+    void api
+      .listGitRepositories(space.slug)
+      .then((list) => {
+        if (active) setGitRepos(list ?? []);
+      })
+      .catch(() => {
+        if (active) setGitRepos([]);
+      });
+    void api
+      .listAssetStores(space.slug)
+      .then((list) => {
+        if (active) setCloudStores(list ?? []);
+      })
+      .catch(() => {
+        if (active) setCloudStores([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [space.slug, sourcesTick, refreshTick]);
+
+  const loadDirectoryChildren = useCallback(
+    async (dirPath: string) => {
+      setLoadingDirs((prev) => {
+        const next = new Set(prev);
+        next.add(dirPath);
+        return next;
+      });
+      try {
+        const res = await apiKb.getTreeWithFallback(space.slug, dirPath);
+        setChildrenByParent((prev) => ({ ...prev, [dirPath]: res.entries }));
+        if (res.pinned.length > 0) setPinnedEntries(res.pinned);
+        if (res.quota.limit_bytes > 0 || res.quota.used_bytes > 0 || res.quota.trash_count > 0) {
+          setQuota(res.quota);
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : tRef.current("vault.loadDirFailed"));
+      } finally {
+        setLoadingDirs((prev) => {
+          const next = new Set(prev);
+          next.delete(dirPath);
+          return next;
+        });
+      }
+    },
+    [space.slug],
+  );
+
+  const handleExpandDir = useCallback(
+    (relPath: string) => {
+      setExpandedPaths((prev) => {
+        if (prev.has(relPath)) return prev;
+        const next = new Set(prev);
+        next.add(relPath);
+        return next;
+      });
+      if (!childrenByParent[relPath]) {
+        void loadDirectoryChildren(relPath);
+      }
+    },
+    [childrenByParent, loadDirectoryChildren],
+  );
+
+  const handleToggleDir = useCallback(
+    (relPath: string) => {
+      setExpandedPaths((prev) => {
+        const next = new Set(prev);
+        if (next.has(relPath)) {
+          next.delete(relPath);
+        } else {
+          next.add(relPath);
+          if (!childrenByParent[relPath]) {
+            void loadDirectoryChildren(relPath);
+          }
+        }
+        return next;
+      });
+    },
+    [childrenByParent, loadDirectoryChildren],
+  );
+
+  const revealPath = useCallback(
+    async (relPath: string) => {
+      const clean = relPath.replace(/^\/+|\/+$/g, "");
+      if (!clean) return;
+      const ancestors = getAncestorPaths(clean);
+      const dirsToExpand = [...ancestors];
+      // If revealing a directory directly, include itself too
+      if (
+        childrenByParent[clean] !== undefined ||
+        Object.values(childrenByParent).some((list) =>
+          list.some((item) => item.rel_path === clean && (item.is_dir || item.kind === "folder")),
+        )
+      ) {
+        dirsToExpand.push(clean);
+      }
+      if (dirsToExpand.length === 0) return;
+      setExpandedPaths((prev) => {
+        const next = new Set(prev);
+        for (const d of dirsToExpand) next.add(d);
+        return next;
+      });
+      const missing = dirsToExpand.filter((d) => !childrenByParent[d]);
+      if (missing.length > 0) {
+        await Promise.allSettled(missing.map((d) => loadDirectoryChildren(d)));
+      }
+    },
+    [childrenByParent, loadDirectoryChildren],
+  );
+
   const openMountToProjectDialog = useCallback(
-    (entry: FileEntry) => {
+    (entry: KBTreeEntry) => {
       setMountFileTarget(entry);
       setMountRelation("source");
       setMountPinned(false);
@@ -262,68 +553,14 @@ export function SpacesView({
     }
   }
 
-  useEffect(() => {
-    return () => {
-      versionsAbortRef.current?.abort();
-      previewAbortRef.current?.abort();
-    };
-  }, []);
-
-  const directoryKey = `${space.slug}\0${cwd}`;
-  const isDirectoryLoading = loadedKey !== directoryKey || refreshing;
-  const visibleEntries = loadedKey === directoryKey ? entries : [];
-
-  const subTabItems = useMemo<ReadonlyArray<ToneTabItem<VaultSubTab>>>(
-    () => [
-      { value: "files", label: t("vault.tab.files") },
-      {
-        value: "git",
-        label: t("vault.tab.git"),
-        badge: gitCount > 0 ? gitCount : undefined,
-      },
-      {
-        value: "cloud",
-        label: t("vault.tab.cloud"),
-        badge: cloudCount > 0 ? cloudCount : undefined,
-      },
-    ],
-    [cloudCount, gitCount, t],
-  );
-
-  const refreshCurrentDir = useCallback(() => {
-    setError(null);
-    setRefreshing(true);
-    setRefreshTick((tick) => tick + 1);
-  }, []);
-
-  useEffect(() => {
-    let active = true;
-    const controller = new AbortController();
-    const key = `${space.slug}\0${cwd}`;
-    api
-      .listSpaceFiles(space.slug, cwd, { signal: controller.signal })
-      .then((res) => {
-        if (!active) return;
-        setEntries(res.items ?? []);
-        setError(null);
-      })
-      .catch((err: unknown) => {
-        if (!active || isAbortError(err)) return;
-        setError(err instanceof Error ? err.message : tRef.current("vault.loadDirFailed"));
-      })
-      .finally(() => {
-        if (!active) return;
-        setLoadedKey(key);
-        setRefreshing(false);
-      });
-    return () => {
-      active = false;
-      controller.abort();
-    };
-  }, [space.slug, cwd, refreshTick]);
-
   const loadSheetPage = useCallback(
-    async (entry: FileEntry, sheet?: string, offset = 0) => {
+    async (
+      entry: FileEntry,
+      sheet?: string,
+      offset = 0,
+      sha256?: string,
+      refineryStatus?: string,
+    ) => {
       previewAbortRef.current?.abort();
       const controller = new AbortController();
       previewAbortRef.current = controller;
@@ -337,11 +574,11 @@ export function SpacesView({
           signal: controller.signal,
         });
         if (controller.signal.aborted) return;
-        setPreview({ kind: "sheet", entry, data, offset });
+        setPreview({ kind: "sheet", entry, data, offset, sha256, refineryStatus });
       } catch (err) {
         if (isAbortError(err) || controller.signal.aborted) return;
         setError(err instanceof Error ? err.message : tRef.current("vault.sheetLoadFailed"));
-        setPreview({ kind: "binary", entry });
+        setPreview({ kind: "binary", entry, sha256, refineryStatus });
       } finally {
         if (previewAbortRef.current === controller) {
           setLoadingPreview(false);
@@ -365,17 +602,17 @@ export function SpacesView({
   );
 
   const openEntryDirect = useCallback(
-    async (entry: FileEntry) => {
-      if (entry.is_dir) {
-        setCwd(entry.rel_path);
-        setPreview(null);
+    async (entry: KBTreeEntry) => {
+      setRightPanel("preview");
+      if (entry.is_dir || entry.kind === "folder") {
+        handleToggleDir(entry.rel_path);
         return;
       }
       setError(null);
-
+      const fileEntry = entryToFileEntry(entry);
       const kind = classifyFileKind(entry.rel_path, entry.mime_type);
       if (kind === "sheet") {
-        await loadSheetPage(entry, undefined, 0);
+        await loadSheetPage(fileEntry, undefined, 0, entry.sha256, entry.refinery_status);
         return;
       }
       if (
@@ -385,7 +622,12 @@ export function SpacesView({
         kind === "video" ||
         kind === "binary"
       ) {
-        setPreview({ kind, entry });
+        setPreview({
+          kind,
+          entry: fileEntry,
+          sha256: entry.sha256,
+          refineryStatus: entry.refinery_status,
+        });
         return;
       }
 
@@ -396,11 +638,21 @@ export function SpacesView({
       try {
         const fc = await api.readFile(space.slug, entry.rel_path, { signal: controller.signal });
         if (controller.signal.aborted) return;
-        setPreview({ kind: "text", file: fc });
+        setPreview({
+          kind: "text",
+          file: fc,
+          sha256: entry.sha256,
+          refineryStatus: entry.refinery_status,
+        });
         setDraftContent(fc.content);
       } catch (err) {
         if (isAbortError(err) || controller.signal.aborted) return;
-        setPreview({ kind: "binary", entry });
+        setPreview({
+          kind: "binary",
+          entry: fileEntry,
+          sha256: entry.sha256,
+          refineryStatus: entry.refinery_status,
+        });
         setError(err instanceof Error ? err.message : tRef.current("vault.readFileFailed"));
       } finally {
         if (previewAbortRef.current === controller) {
@@ -408,20 +660,30 @@ export function SpacesView({
         }
       }
     },
-    [loadSheetPage, space.slug],
+    [handleToggleDir, loadSheetPage, space.slug],
   );
 
   const openEntry = useCallback(
-    (entry: FileEntry) => {
+    (entry: KBTreeEntry) => {
       const currentRel =
-        preview?.kind === "text" ? preview.file.rel_path : preview ? preview.entry.rel_path : null;
-      if (!entry.is_dir && currentRel === entry.rel_path) return;
+        preview?.kind === "text"
+          ? preview.file.rel_path
+          : preview && preview.kind !== "git-blob"
+            ? preview.entry.rel_path
+            : null;
+      if (
+        !(entry.is_dir || entry.kind === "folder") &&
+        rightPanel === "preview" &&
+        currentRel === entry.rel_path
+      ) {
+        return;
+      }
       guardDirtyNavigation(() => {
         setAutoEditPath(null);
         void openEntryDirect(entry);
       });
     },
-    [guardDirtyNavigation, openEntryDirect, preview],
+    [guardDirtyNavigation, openEntryDirect, preview, rightPanel],
   );
 
   const openByRelPath = useCallback(
@@ -430,13 +692,17 @@ export function SpacesView({
       if (!normalized) return;
       const runOpen = async () => {
         const slashIdx = normalized.lastIndexOf("/");
-        const parentDir = slashIdx > 0 ? normalized.slice(0, slashIdx) : "";
         const fileName = slashIdx >= 0 ? normalized.slice(slashIdx + 1) : normalized;
-        setCwd(parentDir);
+        setRightPanel("preview");
         setAutoEditPath(opts?.enterEdit ? normalized : null);
-        const syntheticEntry: FileEntry = {
+        void revealPath(normalized);
+        // Find cached metadata if available
+        const parentDir = slashIdx > 0 ? normalized.slice(0, slashIdx) : "";
+        const cached = childrenByParent[parentDir]?.find((item) => item.rel_path === normalized);
+        const synthetic: KBTreeEntry = cached ?? {
           name: fileName,
           rel_path: normalized,
+          kind: "file",
           is_dir: false,
           size_bytes: 0,
           mime_type: isSpreadsheetFile(normalized)
@@ -444,7 +710,7 @@ export function SpacesView({
             : "",
           updated_at: "",
         };
-        await openEntryDirect(syntheticEntry);
+        await openEntryDirect(synthetic);
       };
       if (opts?.skipDirtyCheck) {
         await runOpen();
@@ -454,12 +720,13 @@ export function SpacesView({
         });
       }
     },
-    [guardDirtyNavigation, openEntryDirect],
+    [childrenByParent, guardDirtyNavigation, openEntryDirect, revealPath],
   );
 
+  // Initial deep-linked file opening
   useEffect(() => {
     if (!initialFilePath) return;
-    if (normalizedInitialTab === "git") {
+    if (normalizedInitialPanel === "git") {
       onInitialFileHandled?.();
       return;
     }
@@ -468,7 +735,6 @@ export function SpacesView({
     let active = true;
     const controller = new AbortController();
     const slashIdx = normalized.lastIndexOf("/");
-    const parentDir = slashIdx > 0 ? normalized.slice(0, slashIdx) : "";
     const fileName = slashIdx >= 0 ? normalized.slice(slashIdx + 1) : normalized;
     const syntheticEntry: FileEntry = {
       name: fileName,
@@ -482,6 +748,8 @@ export function SpacesView({
     };
 
     const loadInitial = async () => {
+      setRightPanel("preview");
+      void revealPath(normalized);
       const kind = classifyFileKind(normalized, syntheticEntry.mime_type);
       if (kind === "sheet") {
         try {
@@ -491,11 +759,9 @@ export function SpacesView({
             signal: controller.signal,
           });
           if (!active) return;
-          setCwd(parentDir);
           setPreview({ kind: "sheet", entry: syntheticEntry, data, offset: 0 });
         } catch (err) {
           if (!active || isAbortError(err)) return;
-          setCwd(parentDir);
           setPreview({ kind: "binary", entry: syntheticEntry });
           setError(err instanceof Error ? err.message : tRef.current("vault.sheetLoadFailed"));
         }
@@ -508,18 +774,15 @@ export function SpacesView({
       ) {
         await Promise.resolve();
         if (!active) return;
-        setCwd(parentDir);
         setPreview({ kind, entry: syntheticEntry });
       } else {
         try {
           const fc = await api.readFile(space.slug, normalized, { signal: controller.signal });
           if (!active) return;
-          setCwd(parentDir);
           setPreview({ kind: "text", file: fc });
           setDraftContent(fc.content);
         } catch (err) {
           if (!active || isAbortError(err)) return;
-          setCwd(parentDir);
           setPreview({ kind: "binary", entry: syntheticEntry });
           setError(err instanceof Error ? err.message : tRef.current("vault.readFileFailed"));
         }
@@ -532,11 +795,87 @@ export function SpacesView({
       active = false;
       controller.abort();
     };
-  }, [initialFilePath, normalizedInitialTab, onInitialFileHandled, space.slug]);
+  }, [initialFilePath, normalizedInitialPanel, onInitialFileHandled, revealPath, space.slug]);
 
-  async function handleFileSelect(files: FileList | File[] | null, retryIds?: Map<File, string>) {
+  // Git tree lazy loading & blob preview
+  const handleToggleGitFolder = useCallback(
+    async (repo: GitRepository, dirPath: string) => {
+      const key = `${repo.id}:${dirPath}`;
+      if (gitTreeByKey[key] || loadingGitKeys.has(key)) return;
+      setLoadingGitKeys((prev) => {
+        const next = new Set(prev);
+        next.add(key);
+        return next;
+      });
+      try {
+        const res = await apiKb.getGitTree(repo.id, {
+          ref: repo.default_ref || undefined,
+          path: dirPath || undefined,
+        });
+        setGitTreeByKey((prev) => ({ ...prev, [key]: res.entries }));
+      } catch (err) {
+        toneToast.error(
+          err instanceof Error
+            ? err.message
+            : isZh
+              ? "读取 Git 目录树失败"
+              : "Failed to load Git tree",
+        );
+      } finally {
+        setLoadingGitKeys((prev) => {
+          const next = new Set(prev);
+          next.delete(key);
+          return next;
+        });
+      }
+    },
+    [gitTreeByKey, isZh, loadingGitKeys],
+  );
+
+  const handleOpenGitBlob = useCallback(
+    (repo: GitRepository, filePath: string) => {
+      guardDirtyNavigation(() => {
+        setRightPanel("preview");
+        previewAbortRef.current?.abort();
+        const controller = new AbortController();
+        previewAbortRef.current = controller;
+        setLoadingPreview(true);
+        setError(null);
+        apiData
+          .readGitBlob(repo.id, filePath, repo.default_ref || undefined)
+          .then((blob) => {
+            if (controller.signal.aborted) return;
+            setPreview({ kind: "git-blob", repo, blob });
+          })
+          .catch((err: unknown) => {
+            if (controller.signal.aborted) return;
+            setError(
+              err instanceof Error
+                ? err.message
+                : isZh
+                  ? "读取 Git 文件失败"
+                  : "Failed to read Git file",
+            );
+          })
+          .finally(() => {
+            if (previewAbortRef.current === controller) {
+              setLoadingPreview(false);
+            }
+          });
+      });
+    },
+    [guardDirtyNavigation, isZh],
+  );
+
+  // Chunked 5MB upload (supports targetDir for drag-to-folder upload!)
+  async function handleFileSelect(
+    files: FileList | File[] | null,
+    retryIds?: Map<File, string>,
+    targetDirOverride?: string,
+  ) {
     if (!files || files.length === 0) return;
     const list = Array.from(files);
+    const destDir = (targetDirOverride ?? uploadTargetDir).replace(/^\/+|\/+$/g, "");
     setLastFailedUpload(null);
     setError(null);
 
@@ -549,11 +888,12 @@ export function SpacesView({
       if (!existingId) {
         newEntries.push({
           id,
-          name: file.name,
+          name: destDir ? `${destDir}/${file.name}` : file.name,
           size: formatBytes(file.size),
           progress: 0,
           status: "queued",
           rawFile: file,
+          targetDir: destDir,
         });
       }
     }
@@ -567,7 +907,7 @@ export function SpacesView({
     try {
       for (const file of list) {
         const itemId = fileIdMap.get(file)!;
-        const relPath = cwd ? `${cwd}/${file.name}` : file.name;
+        const relPath = destDir ? `${destDir}/${file.name}` : file.name;
         setUploadQueue((prev) =>
           prev.map((q) =>
             q.id === itemId ? { ...q, status: "uploading", progress: 0, error: undefined } : q,
@@ -625,10 +965,11 @@ export function SpacesView({
         }
       }
       if (anySucceeded) {
-        refreshCurrentDir();
+        if (destDir) handleExpandDir(destDir);
+        refreshTree();
       }
       if (failedFiles.length > 0) {
-        setLastFailedUpload(failedFiles);
+        setLastFailedUpload({ files: failedFiles, targetDir: destDir });
       }
     } finally {
       setUploadProgress(null);
@@ -639,7 +980,7 @@ export function SpacesView({
     const target = uploadQueue.find((item) => item.id === id);
     if (!target?.rawFile || uploadProgress) return;
     const retryMap = new Map<File, string>([[target.rawFile, id]]);
-    void handleFileSelect([target.rawFile], retryMap);
+    void handleFileSelect([target.rawFile], retryMap, target.targetDir);
   }
 
   function handleCopyFileUri(relPath: string) {
@@ -671,23 +1012,17 @@ export function SpacesView({
           toneToast.success(td("vault.ext.copiedUri"));
         })
         .catch(() => {
-          if (fallbackCopy()) {
-            toneToast.success(td("vault.ext.copiedUri"));
-          } else {
-            toneToast.error(t("vault.copyFailed"));
-          }
+          if (fallbackCopy()) toneToast.success(td("vault.ext.copiedUri"));
+          else toneToast.error(t("vault.copyFailed"));
         });
       return;
     }
 
-    if (fallbackCopy()) {
-      toneToast.success(td("vault.ext.copiedUri"));
-    } else {
-      toneToast.error(t("vault.copyFailed"));
-    }
+    if (fallbackCopy()) toneToast.success(td("vault.ext.copiedUri"));
+    else toneToast.error(t("vault.copyFailed"));
   }
 
-  function handleDownloadFile(entry: FileEntry) {
+  function handleDownloadFile(entry: KBTreeEntry) {
     const a = document.createElement("a");
     a.href = api.getDownloadUrl(space.slug, entry.rel_path);
     a.download = entry.name;
@@ -703,7 +1038,8 @@ export function SpacesView({
       );
       return;
     }
-    const fullPath = cwd ? `${cwd}/${trimmed}` : trimmed;
+    const baseDir = createTargetDir.replace(/^\/+|\/+$/g, "");
+    const fullPath = baseDir ? `${baseDir}/${trimmed}` : trimmed;
     setCreatingItem(true);
     setCreateError(null);
     setError(null);
@@ -723,7 +1059,8 @@ export function SpacesView({
       setNewName("");
       setCreateError(null);
       setCreatingMode(null);
-      refreshCurrentDir();
+      if (baseDir) handleExpandDir(baseDir);
+      refreshTree();
       if (createdDocPath) {
         await openByRelPath(createdDocPath, { enterEdit: true, skipDirtyCheck: true });
       }
@@ -744,10 +1081,14 @@ export function SpacesView({
       const savedEntry = await api.writeFile(space.slug, currentFile.rel_path, contentToSave);
       try {
         const refreshed = await api.readFile(space.slug, currentFile.rel_path);
-        setPreview({ kind: "text", file: refreshed });
+        setPreview({
+          kind: "text",
+          file: refreshed,
+          sha256: preview.sha256,
+          refineryStatus: preview.refineryStatus,
+        });
         setDraftContent(refreshed.content);
       } catch {
-        // Save already persisted; update local preview so dirty state clears without false failure
         setPreview({
           kind: "text",
           file: {
@@ -755,9 +1096,11 @@ export function SpacesView({
             content: contentToSave,
             size_bytes: savedEntry?.size_bytes ?? contentToSave.length,
           },
+          sha256: preview.sha256,
+          refineryStatus: preview.refineryStatus,
         });
       }
-      refreshCurrentDir();
+      refreshTree();
       toneToast.success(t("vault.savedToast"));
     } catch (err) {
       setError(err instanceof Error ? err.message : t("vault.saveFailed"));
@@ -774,12 +1117,16 @@ export function SpacesView({
     try {
       await api.deleteEntry(space.slug, target.rel_path);
       const activeRelPath =
-        preview?.kind === "text" ? preview.file.rel_path : preview ? preview.entry.rel_path : null;
+        preview?.kind === "text"
+          ? preview.file.rel_path
+          : preview && preview.kind !== "git-blob"
+            ? preview.entry.rel_path
+            : null;
       if (activeRelPath === target.rel_path) {
         setPreview(null);
       }
       setPendingDelete(null);
-      refreshCurrentDir();
+      refreshTree();
       toneToast.success(t("vault.deletedToast", { name: target.name }));
     } catch (err) {
       setError(err instanceof Error ? err.message : t("vault.deleteFailed"));
@@ -788,25 +1135,217 @@ export function SpacesView({
     }
   }
 
-  async function handleMoveFile() {
-    if (!moveFromPath || moving) return;
-    const target = moveToPath.trim().replace(/^\/+/, "");
-    if (!target || target === moveFromPath) return;
+  const handleRenameEntry = useCallback(
+    async (fromPath: string, nextName: string): Promise<boolean> => {
+      const slash = fromPath.lastIndexOf("/");
+      const parentDir = slash > 0 ? fromPath.slice(0, slash) : "";
+      const toPath = parentDir ? `${parentDir}/${nextName}` : nextName;
+      if (toPath === fromPath) return true;
+      setError(null);
+      try {
+        try {
+          await apiKb.moveEntry(space.slug, { from_path: fromPath, to_path: toPath });
+        } catch {
+          await apiData.moveFile(space.slug, { from_path: fromPath, to_path: toPath });
+        }
+        toneToast.success(td("vault.ext.movedToast", { path: toPath }));
+        refreshTree();
+        const activeRel =
+          preview?.kind === "text"
+            ? preview.file.rel_path
+            : preview && preview.kind !== "git-blob"
+              ? preview.entry.rel_path
+              : null;
+        if (activeRel === fromPath) {
+          void openByRelPath(toPath, { skipDirtyCheck: true });
+        }
+        return true;
+      } catch (err) {
+        setError(err instanceof Error ? err.message : tRef.current("vault.saveFailed"));
+        return false;
+      }
+    },
+    [openByRelPath, preview, refreshTree, space.slug, td],
+  );
+
+  const handleMoveEntries = useCallback(
+    async (paths: string[], targetDir: string) => {
+      const cleanDir = targetDir.replace(/^\/+|\/+$/g, "");
+      const validPaths = paths.filter((p) => !isDescendantOrSamePath(p, cleanDir));
+      if (validPaths.length === 0) return;
+      setError(null);
+      try {
+        if (validPaths.length === 1) {
+          const src = validPaths[0];
+          const baseName = src.split("/").pop() ?? src;
+          const destPath = cleanDir ? `${cleanDir}/${baseName}` : baseName;
+          if (destPath === src) return;
+          try {
+            await apiKb.moveEntry(space.slug, { from_path: src, to_path: destPath });
+          } catch {
+            await apiData.moveFile(space.slug, { from_path: src, to_path: destPath });
+          }
+          toneToast.success(td("vault.ext.movedToast", { path: destPath }));
+        } else {
+          try {
+            const res = await apiKb.batchEntries(space.slug, {
+              action: "move",
+              paths: validPaths,
+              target_dir: cleanDir,
+            });
+            toneToast.success(
+              isZh ? `已移动 ${res.succeeded.length} 项` : `Moved ${res.succeeded.length} items`,
+            );
+          } catch {
+            // Sequential fallback on older backend
+            for (const src of validPaths) {
+              const baseName = src.split("/").pop() ?? src;
+              const destPath = cleanDir ? `${cleanDir}/${baseName}` : baseName;
+              if (destPath !== src) {
+                await apiData.moveFile(space.slug, { from_path: src, to_path: destPath });
+              }
+            }
+            toneToast.success(
+              isZh ? `已移动 ${validPaths.length} 项` : `Moved ${validPaths.length} items`,
+            );
+          }
+        }
+        if (cleanDir) handleExpandDir(cleanDir);
+        refreshTree();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : tRef.current("vault.saveFailed"));
+      }
+    },
+    [handleExpandDir, isZh, refreshTree, space.slug, td],
+  );
+
+  async function handleMoveDialogSubmit() {
+    if (!moveSourcePaths || moveSourcePaths.length === 0 || moving) return;
+    const rawTarget = moveTargetInput.trim().replace(/^\/+/, "");
     setMoving(true);
     setError(null);
     try {
-      await apiData.moveFile(space.slug, { from_path: moveFromPath, to_path: target });
-      setMoveFromPath(null);
-      setMoveToPath("");
-      toneToast.success(td("vault.ext.movedToast", { path: target }));
-      refreshCurrentDir();
-      await openByRelPath(target);
+      if (moveSourcePaths.length === 1) {
+        const fromPath = moveSourcePaths[0];
+        if (!rawTarget || rawTarget === fromPath) return;
+        try {
+          await apiKb.moveEntry(space.slug, { from_path: fromPath, to_path: rawTarget });
+        } catch {
+          await apiData.moveFile(space.slug, { from_path: fromPath, to_path: rawTarget });
+        }
+        setMoveSourcePaths(null);
+        setMoveTargetInput("");
+        toneToast.success(td("vault.ext.movedToast", { path: rawTarget }));
+        refreshTree();
+        const activeRel =
+          preview?.kind === "text"
+            ? preview.file.rel_path
+            : preview && preview.kind !== "git-blob"
+              ? preview.entry.rel_path
+              : null;
+        if (activeRel === fromPath) {
+          await openByRelPath(rawTarget, { skipDirtyCheck: true });
+        }
+      } else {
+        await handleMoveEntries(moveSourcePaths, rawTarget);
+        setMoveSourcePaths(null);
+        setMoveTargetInput("");
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : t("vault.saveFailed"));
     } finally {
       setMoving(false);
     }
   }
+
+  const handleTogglePin = useCallback(
+    async (entry: KBTreeEntry) => {
+      const nextPinned = !entry.pinned;
+      try {
+        await apiKb.pinEntry(space.slug, {
+          path: entry.rel_path,
+          kind: entry.is_dir || entry.kind === "folder" ? "folder" : "file",
+          pinned: nextPinned,
+        });
+        toneToast.success(
+          nextPinned
+            ? isZh
+              ? `已置顶 ${entry.name}`
+              : `Pinned ${entry.name}`
+            : isZh
+              ? `已取消置顶 ${entry.name}`
+              : `Unpinned ${entry.name}`,
+        );
+        refreshTree();
+      } catch (err) {
+        toneToast.error(
+          err instanceof Error ? err.message : isZh ? "更新置顶状态失败" : "Failed to update pin",
+        );
+      }
+    },
+    [isZh, refreshTree, space.slug],
+  );
+
+  const handleBatchReindex = useCallback(
+    async (paths: string[]) => {
+      if (paths.length === 0) return;
+      try {
+        try {
+          const res = await apiKb.batchEntries(space.slug, { action: "reindex", paths });
+          toneToast.success(
+            isZh
+              ? `已提交 ${res.succeeded.length} 项重新解析`
+              : `Queued reindex for ${res.succeeded.length} items`,
+          );
+        } catch {
+          for (const p of paths) {
+            await apiData.reindexFile(space.slug, p);
+          }
+          toneToast.success(td("vault.ext.reindexedToast"));
+        }
+        refreshTree();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : tRef.current("vault.searchFailed"));
+      }
+    },
+    [isZh, refreshTree, space.slug, td],
+  );
+
+  const handleBatchTrash = useCallback(
+    async (paths: string[]) => {
+      if (paths.length === 0) return;
+      try {
+        try {
+          const res = await apiKb.batchEntries(space.slug, { action: "trash", paths });
+          toneToast.success(
+            isZh
+              ? `已移入回收站 ${res.succeeded.length} 项`
+              : `Moved ${res.succeeded.length} items to Trash`,
+          );
+        } catch {
+          for (const p of paths) {
+            await api.deleteEntry(space.slug, p);
+          }
+          toneToast.success(
+            isZh ? `已移入回收站 ${paths.length} 项` : `Moved ${paths.length} items to Trash`,
+          );
+        }
+        const activeRel =
+          preview?.kind === "text"
+            ? preview.file.rel_path
+            : preview && preview.kind !== "git-blob"
+              ? preview.entry.rel_path
+              : null;
+        if (activeRel && paths.includes(activeRel)) {
+          setPreview(null);
+        }
+        refreshTree();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : tRef.current("vault.deleteFailed"));
+      }
+    },
+    [isZh, preview, refreshTree, space.slug],
+  );
 
   async function openVersionsDrawer(relPath: string) {
     versionsAbortRef.current?.abort();
@@ -843,7 +1382,7 @@ export function SpacesView({
       toneToast.success(td("vault.ext.restoredToast"));
       setVersionsPath(null);
       await openByRelPath(versionsPath);
-      refreshCurrentDir();
+      refreshTree();
     } catch (err) {
       setError(err instanceof Error ? err.message : t("vault.saveFailed"));
     } finally {
@@ -874,14 +1413,17 @@ export function SpacesView({
       await apiData.restoreFile(space.slug, { file_id: item.id, path: item.rel_path });
       setTrashedFiles((prev) => prev.filter((f) => f.id !== item.id));
       toneToast.success(td("vault.ext.trashRestoredToast", { path: item.rel_path }));
-      refreshCurrentDir();
-      // Sync remaining trash list from server and refresh/load preview when safe
+      refreshTree();
       void apiData
         .listTrashedFiles(space.slug)
         .then((list) => setTrashedFiles(list))
         .catch(() => {});
       const activeRelPath =
-        preview?.kind === "text" ? preview.file.rel_path : preview ? preview.entry.rel_path : null;
+        preview?.kind === "text"
+          ? preview.file.rel_path
+          : preview && preview.kind !== "git-blob"
+            ? preview.entry.rel_path
+            : null;
       if (!hasDirtyTextDraft && (!activeRelPath || activeRelPath === item.rel_path)) {
         await openByRelPath(item.rel_path, { skipDirtyCheck: true });
       }
@@ -892,10 +1434,16 @@ export function SpacesView({
     }
   }
 
-  async function handleReindexFile(relPath: string) {
+  async function handleReindexFile(relPath: string, tier?: KBReindexRequest["tier"]) {
     try {
+      if (tier) {
+        // Already submitted by SpacesFilePreview; just refresh tree status
+        refreshTree();
+        return;
+      }
       await apiData.reindexFile(space.slug, relPath);
       toneToast.success(td("vault.ext.reindexedToast"));
+      refreshTree();
     } catch (err) {
       setError(err instanceof Error ? err.message : t("vault.searchFailed"));
     }
@@ -913,346 +1461,161 @@ export function SpacesView({
     onStartAgentInSpace(space.slug);
   }
 
-  const breadcrumbItems = useMemo<ReadonlyArray<ToneBreadcrumbItem>>(() => {
-    const segs = cwd ? cwd.split("/") : [];
-    const items: ToneBreadcrumbItem[] = [
-      {
-        label: t("vault.root"),
-        onClick: segs.length > 0 ? () => guardDirtyNavigation(() => setCwd("")) : undefined,
-      },
-    ];
-    for (let idx = 0; idx < segs.length; idx += 1) {
-      const seg = segs[idx];
-      const target = segs.slice(0, idx + 1).join("/");
-      const isLast = idx === segs.length - 1;
-      items.push({
-        label: seg,
-        onClick: isLast ? undefined : () => guardDirtyNavigation(() => setCwd(target)),
-      });
-    }
-    return items;
-  }, [cwd, guardDirtyNavigation, t]);
+  const activeFilePath =
+    preview?.kind === "text"
+      ? preview.file.rel_path
+      : preview && preview.kind !== "git-blob"
+        ? preview.entry.rel_path
+        : null;
+  const activeGitKey =
+    preview?.kind === "git-blob" ? `${preview.repo.id}:${preview.blob.path}` : null;
+  const isInitialLoading = loadedSpaceSlug !== space.slug;
 
-  const activeRelPath =
-    preview?.kind === "text" ? preview.file.rel_path : preview ? preview.entry.rel_path : null;
-  const showListBottomBlur = visibleEntries.length > 8;
-
-  const fileTreePane = (
-    <div
-      onDragOver={(e) => {
-        e.preventDefault();
-        if (!isDragOver) setIsDragOver(true);
-      }}
-      onDragLeave={(e) => {
-        if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
-        setIsDragOver(false);
-      }}
-      onDrop={(e) => {
-        e.preventDefault();
-        setIsDragOver(false);
-        if (e.dataTransfer.files?.length) {
-          void handleFileSelect(e.dataTransfer.files);
+  const treePane = (
+    <SpacesTree
+      spaceSlug={space.slug}
+      childrenByParent={childrenByParent}
+      loadingDirs={loadingDirs}
+      expandedPaths={expandedPaths}
+      pinnedEntries={pinnedEntries}
+      quota={quota}
+      sortBy={sortBy}
+      compactFolders={compactFolders}
+      activeFilePath={activeFilePath}
+      activeGitKey={activeGitKey}
+      activePanel={rightPanel}
+      gitRepos={gitRepos}
+      gitTreeByKey={gitTreeByKey}
+      loadingGitKeys={loadingGitKeys}
+      cloudStores={cloudStores}
+      isInitialLoading={isInitialLoading}
+      onToggleDir={handleToggleDir}
+      onExpandDir={handleExpandDir}
+      onOpenFile={openEntry}
+      onOpenPinned={(entry) => {
+        if (entry.is_dir || entry.kind === "folder") {
+          setRightPanel("preview");
+          void revealPath(entry.rel_path);
+        } else {
+          openEntry(entry);
         }
       }}
-      className={toneCn(
-        "relative flex h-full min-h-[320px] flex-col transition-colors duration-[var(--tone-dur-instant)] ease-[var(--tone-ease-out)]",
-        isDragOver &&
-          "bg-[var(--tone-bg-selected)]/35 ring-1 ring-inset ring-[var(--tone-primary)]",
-      )}
-    >
-      {isDragOver && (
-        <div className="pointer-events-none absolute inset-0 z-[var(--tone-z-sticky)] flex items-center justify-center bg-[var(--tone-bg-surface)]/85">
-          <div className="flex items-center gap-2 text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
-            <Upload className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-            <span>{td("vault.ext.dropHint")}</span>
-          </div>
-        </div>
-      )}
-
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--tone-border)] px-4 py-2.5">
-        <ToneBreadcrumb items={breadcrumbItems} locale={toneLocale} />
-        {loadedKey === directoryKey && (
-          <span className="font-sans tone-tabular shrink-0 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-            {visibleEntries.length}
-          </span>
-        )}
-      </div>
-
-      <div className="relative flex min-h-0 flex-1 flex-col">
-        <div
-          className={toneCn(
-            "tone-scrollbar min-h-0 flex-1 divide-y divide-[var(--tone-border-subtle)] overflow-y-auto",
-            !isDesktopLg && "max-h-[420px]",
-            showListBottomBlur && "pb-8",
-          )}
-        >
-          {isDirectoryLoading && visibleEntries.length === 0 ? (
-            <div className="space-y-3 p-4">
-              {[0, 1, 2, 3].map((idx) => (
-                <div key={idx} className="flex items-center justify-between gap-3">
-                  <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                    <ToneSkeleton className="h-4 w-4 shrink-0" />
-                    <ToneSkeleton className={idx % 2 === 0 ? "h-4 w-3/5" : "h-4 w-2/5"} />
-                  </div>
-                  <ToneSkeleton className="h-3.5 w-12 shrink-0" />
-                </div>
-              ))}
-            </div>
-          ) : visibleEntries.length === 0 ? (
-            <div className="p-5">
-              <ToneEmptyState
-                compact
-                illustration="empty"
-                title={t("vault.emptyDir")}
-                description={td("vault.ext.dropHint")}
-                action={
-                  <div className="flex flex-wrap items-center justify-center gap-2">
-                    <ToneButton
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => setUploadDialogOpen(true)}
-                    >
-                      {t("vault.uploadFile")}
-                    </ToneButton>
-                    <ToneButton
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => {
-                        setCreatingMode("file");
-                        setNewName("");
-                        setCreateError(null);
-                      }}
-                    >
-                      {t("vault.newDoc")}
-                    </ToneButton>
-                  </div>
-                }
-              />
-            </div>
-          ) : (
-            visibleEntries.map((entry) => {
-              const isSelected = activeRelPath === entry.rel_path;
-              const kind = entry.is_dir ? null : classifyFileKind(entry.name, entry.mime_type);
-              const rowMenuItems: ToneDropdownMenuItem[] = [
-                {
-                  id: "open",
-                  label: entry.is_dir ? t("vault.openFolder") : td("vault.ext.previewMode"),
-                  icon: (
-                    <ExternalLink
-                      className="h-3.5 w-3.5"
-                      strokeWidth={TONE_ICON_STROKE}
-                      absoluteStrokeWidth
-                    />
-                  ),
-                  onSelect: () => void openEntry(entry),
-                },
-                ...(!entry.is_dir
-                  ? [
-                      {
-                        id: "download",
-                        label: t("vault.download"),
-                        icon: (
-                          <Download
-                            className="h-3.5 w-3.5"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                          />
-                        ),
-                        onSelect: () => handleDownloadFile(entry),
-                      },
-                      {
-                        id: "mount-project",
-                        label: td("projects.ext.mountToProject"),
-                        icon: (
-                          <Briefcase
-                            className="h-3.5 w-3.5"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                          />
-                        ),
-                        onSelect: () => openMountToProjectDialog(entry),
-                      },
-                      {
-                        id: "copy-uri",
-                        label: td("vault.ext.copyUri"),
-                        icon: (
-                          <Link2
-                            className="h-3.5 w-3.5"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                          />
-                        ),
-                        onSelect: () => handleCopyFileUri(entry.rel_path),
-                      },
-                      {
-                        id: "rename",
-                        label: td("vault.ext.renameMove"),
-                        icon: (
-                          <FolderInput
-                            className="h-3.5 w-3.5"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                          />
-                        ),
-                        onSelect: () => {
-                          setMoveFromPath(entry.rel_path);
-                          setMoveToPath(entry.rel_path);
-                        },
-                      },
-                    ]
-                  : []),
-                { type: "separator" },
-                {
-                  id: "delete",
-                  label: t("common.delete"),
-                  destructive: true,
-                  icon: (
-                    <Trash2
-                      className="h-3.5 w-3.5"
-                      strokeWidth={TONE_ICON_STROKE}
-                      absoluteStrokeWidth
-                    />
-                  ),
-                  onSelect: () => setPendingDelete(entry),
-                },
-              ];
-
-              return (
-                <ToneContextMenu
-                  key={entry.rel_path}
-                  items={rowMenuItems}
-                  mobileTitle={entry.name}
-                  locale={toneLocale}
-                >
-                  <div
-                    className={toneCn(
-                      "group flex items-center justify-between gap-2 px-3.5 py-1.5 transition-colors duration-[var(--tone-dur-instant)] ease-[var(--tone-ease-out)]",
-                      isSelected
-                        ? "bg-[var(--tone-bg-selected)]"
-                        : "hover:bg-[var(--tone-bg-hover)]",
-                    )}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => void openEntry(entry)}
-                      aria-current={isSelected ? "true" : undefined}
-                      className="tone-focus flex min-h-9 min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-[var(--tone-radius-sm)] py-1 text-left"
-                    >
-                      {entry.is_dir ? (
-                        <Folder
-                          className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
-                          strokeWidth={TONE_ICON_STROKE}
-                          absoluteStrokeWidth
-                        />
-                      ) : kind === "sheet" ? (
-                        <FileSpreadsheet
-                          className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
-                          strokeWidth={TONE_ICON_STROKE}
-                          absoluteStrokeWidth
-                        />
-                      ) : kind === "image" ? (
-                        <FileImage
-                          className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
-                          strokeWidth={TONE_ICON_STROKE}
-                          absoluteStrokeWidth
-                        />
-                      ) : kind === "audio" ? (
-                        <FileAudio
-                          className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
-                          strokeWidth={TONE_ICON_STROKE}
-                          absoluteStrokeWidth
-                        />
-                      ) : kind === "video" ? (
-                        <FileVideo
-                          className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
-                          strokeWidth={TONE_ICON_STROKE}
-                          absoluteStrokeWidth
-                        />
-                      ) : (
-                        <FileText
-                          className="h-4 w-4 shrink-0 text-[var(--tone-ink-muted)]"
-                          strokeWidth={TONE_ICON_STROKE}
-                          absoluteStrokeWidth
-                        />
-                      )}
-                      <span
-                        className={toneCn(
-                          "truncate text-[length:var(--tone-text-sm)]",
-                          isSelected
-                            ? "font-medium text-[var(--tone-ink)]"
-                            : "font-normal text-[var(--tone-ink-secondary)]",
-                        )}
-                      >
-                        {entry.name}
-                      </span>
-                    </button>
-
-                    <div className="flex shrink-0 items-center gap-1">
-                      <span className="font-sans tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                        {entry.is_dir ? t("vault.dirLabel") : formatBytes(entry.size_bytes)}
-                      </span>
-                      {!entry.is_dir && (
-                        <ToneButton
-                          variant="ghost"
-                          size="icon-sm"
-                          onClick={() => openMountToProjectDialog(entry)}
-                          aria-label={td("projects.ext.mountToProject")}
-                          className="tone-hover-reveal tone-touch-target text-[var(--tone-ink-muted)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
-                        >
-                          <Briefcase
-                            className="h-3.5 w-3.5"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                          />
-                        </ToneButton>
-                      )}
-                      <ToneButton
-                        variant="ghost"
-                        size="icon-sm"
-                        onClick={() => setPendingDelete(entry)}
-                        aria-label={t("vault.deleteAria", { name: entry.name })}
-                        className="tone-hover-reveal tone-touch-target text-[var(--tone-ink-muted)] hover:bg-[var(--tone-danger-soft)] hover:text-[var(--tone-danger-ink)]"
-                      >
-                        <Trash2
-                          className="h-3.5 w-3.5"
-                          strokeWidth={TONE_ICON_STROKE}
-                          absoluteStrokeWidth
-                        />
-                      </ToneButton>
-                    </div>
-                  </div>
-                </ToneContextMenu>
-              );
-            })
-          )}
-        </div>
-        {showListBottomBlur && <ToneProgressiveBlur edge="bottom" intensity="subtle" height={36} />}
-      </div>
-    </div>
-  );
-
-  const previewPane = (
-    <SpacesFilePreview
-      spaceSlug={space.slug}
-      preview={preview}
-      loading={loadingPreview}
-      draftContent={draftContent}
-      saving={saving}
-      autoEditPath={autoEditPath}
-      onChangeDraft={setDraftContent}
-      onSaveTextFile={handleSaveFile}
-      onLoadSheetPage={loadSheetPage}
-      onOpenCollab={(uri, title) => setCollabTarget({ uri, title })}
-      onOpenRenameMove={(relPath) => {
-        setMoveFromPath(relPath);
-        setMoveToPath(relPath);
+      onTogglePin={(entry) => void handleTogglePin(entry)}
+      onRenameEntry={handleRenameEntry}
+      onMoveEntries={handleMoveEntries}
+      onOpenMoveDialog={(paths) => {
+        setMoveSourcePaths(paths);
+        setMoveTargetInput(paths.length === 1 ? paths[0] : "");
       }}
-      onOpenVersions={(relPath) => void openVersionsDrawer(relPath)}
-      onReindexFile={(relPath) => void handleReindexFile(relPath)}
-      onAskAiAboutFile={handleAskAiAboutFile}
-      onNavigateUri={onNavigateUri}
+      onBatchReindex={handleBatchReindex}
+      onBatchTrash={handleBatchTrash}
+      onDeleteSingle={(entry) => setPendingDelete(entry)}
+      onDownloadFile={handleDownloadFile}
+      onCopyUri={handleCopyFileUri}
+      onMountToProject={openMountToProjectDialog}
+      onCreateInDir={(mode, targetDir) => {
+        setCreateTargetDir(targetDir);
+        setCreatingMode(mode);
+        setNewName("");
+        setCreateError(null);
+      }}
+      onOpenUploadDialog={(targetDir) => {
+        setUploadTargetDir(targetDir);
+        setUploadDialogOpen(true);
+      }}
+      onUploadFilesToDir={(files, targetDir) => {
+        void handleFileSelect(files, undefined, targetDir);
+      }}
+      onChangeSortBy={setSortBy}
+      onToggleCompactFolders={() => setCompactFolders((prev) => !prev)}
+      onRefresh={refreshTree}
+      onOpenTrash={() => void openTrashDrawer()}
+      onOpenCloudPanel={() => setRightPanel("cloud")}
+      onOpenGitPanel={() => setRightPanel("git")}
+      onToggleGitFolder={(repo, dirPath) => void handleToggleGitFolder(repo, dirPath)}
+      onOpenGitBlob={handleOpenGitBlob}
     />
   );
+
+  const rightCanvasPane =
+    rightPanel === "git" ? (
+      <div className="space-y-3">
+        <div className="flex items-center justify-between border-b border-[var(--tone-border)] pb-2.5">
+          <span className="text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
+            {isZh ? "Git 知识库管理" : "Git Knowledge Repositories"}
+          </span>
+          <ToneButton variant="ghost" size="xs" onClick={() => setRightPanel("preview")}>
+            <ArrowLeft className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+            {isZh ? "返回文件预览" : "Back to Preview"}
+          </ToneButton>
+        </div>
+        <Suspense
+          fallback={
+            <div className="py-6">
+              <ToneSkeleton variant="text" lines={4} />
+            </div>
+          }
+        >
+          <SpacesGitTab
+            spaceSlug={space.slug}
+            onCountChange={() => setSourcesTick((n) => n + 1)}
+            onNavigateUri={onNavigateUri}
+          />
+        </Suspense>
+      </div>
+    ) : rightPanel === "cloud" ? (
+      <div className="space-y-3">
+        <div className="flex items-center justify-between border-b border-[var(--tone-border)] pb-2.5">
+          <span className="text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
+            {isZh ? "外部云盘与同步冲突" : "Cloud Drives & Sync Conflicts"}
+          </span>
+          <ToneButton variant="ghost" size="xs" onClick={() => setRightPanel("preview")}>
+            <ArrowLeft className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+            {isZh ? "返回文件预览" : "Back to Preview"}
+          </ToneButton>
+        </div>
+        <Suspense
+          fallback={
+            <div className="py-6">
+              <ToneSkeleton variant="text" lines={4} />
+            </div>
+          }
+        >
+          <SpacesCloudTab
+            spaceSlug={space.slug}
+            isLocalOnlySpace={space.model_policy === "local_only"}
+            onCountChange={() => setSourcesTick((n) => n + 1)}
+            onOpenConflictFile={(relPath) => {
+              setRightPanel("preview");
+              void openByRelPath(relPath);
+            }}
+          />
+        </Suspense>
+      </div>
+    ) : (
+      <SpacesFilePreview
+        spaceSlug={space.slug}
+        preview={preview}
+        loading={loadingPreview}
+        draftContent={draftContent}
+        saving={saving}
+        autoEditPath={autoEditPath}
+        onChangeDraft={setDraftContent}
+        onSaveTextFile={handleSaveFile}
+        onLoadSheetPage={(entry, sheet, offset) => loadSheetPage(entry, sheet, offset)}
+        onOpenCollab={(uri, title) => setCollabTarget({ uri, title })}
+        onOpenRenameMove={(relPath) => {
+          setMoveSourcePaths([relPath]);
+          setMoveTargetInput(relPath);
+        }}
+        onOpenVersions={(relPath) => void openVersionsDrawer(relPath)}
+        onReindexFile={(relPath, tier) => void handleReindexFile(relPath, tier)}
+        onAskAiAboutFile={handleAskAiAboutFile}
+        onRevealPath={(dirPath) => void revealPath(dirPath)}
+        onOpenGitRepo={() => setRightPanel("git")}
+        onNavigateUri={onNavigateUri}
+      />
+    );
 
   return (
     <div className="space-y-4">
@@ -1261,65 +1624,53 @@ export function SpacesView({
         bordered={false}
         actions={
           <>
-            {subTab === "files" && (
-              <>
-                <ToneButton
-                  variant={hasDirtyTextDraft ? "secondary" : "primary"}
-                  size="sm"
-                  disabled={Boolean(uploadProgress)}
-                  loading={Boolean(uploadProgress)}
-                  onClick={() => setUploadDialogOpen(true)}
-                >
-                  <Upload
-                    className="h-3.5 w-3.5"
-                    strokeWidth={TONE_ICON_STROKE}
-                    absoluteStrokeWidth
-                  />
-                  {t("vault.uploadFile")}
-                </ToneButton>
-                <ToneButton
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => {
-                    setCreatingMode("folder");
-                    setNewName("");
-                    setCreateError(null);
-                  }}
-                >
-                  <FolderPlus
-                    className="h-3.5 w-3.5"
-                    strokeWidth={TONE_ICON_STROKE}
-                    absoluteStrokeWidth
-                  />
-                  {t("vault.newFolder")}
-                </ToneButton>
-                <ToneButton
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => {
-                    setCreatingMode("file");
-                    setNewName("");
-                    setCreateError(null);
-                  }}
-                >
-                  <FilePlus2
-                    className="h-3.5 w-3.5"
-                    strokeWidth={TONE_ICON_STROKE}
-                    absoluteStrokeWidth
-                  />
-                  {t("vault.newDoc")}
-                </ToneButton>
-                <ToneButton variant="secondary" size="sm" onClick={() => void openTrashDrawer()}>
-                  <Trash2
-                    className="h-3.5 w-3.5"
-                    strokeWidth={TONE_ICON_STROKE}
-                    absoluteStrokeWidth
-                  />
-                  {td("vault.ext.trashBtn")}
-                </ToneButton>
-              </>
-            )}
-
+            <ToneButton
+              variant={hasDirtyTextDraft ? "secondary" : "primary"}
+              size="sm"
+              disabled={Boolean(uploadProgress)}
+              loading={Boolean(uploadProgress)}
+              onClick={() => {
+                setUploadTargetDir("");
+                setUploadDialogOpen(true);
+              }}
+            >
+              <Upload className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+              {t("vault.uploadFile")}
+            </ToneButton>
+            <ToneButton
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                setCreateTargetDir("");
+                setCreatingMode("folder");
+                setNewName("");
+                setCreateError(null);
+              }}
+            >
+              <FolderPlus
+                className="h-3.5 w-3.5"
+                strokeWidth={TONE_ICON_STROKE}
+                absoluteStrokeWidth
+              />
+              {t("vault.newFolder")}
+            </ToneButton>
+            <ToneButton
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                setCreateTargetDir("");
+                setCreatingMode("file");
+                setNewName("");
+                setCreateError(null);
+              }}
+            >
+              <FilePlus2
+                className="h-3.5 w-3.5"
+                strokeWidth={TONE_ICON_STROKE}
+                absoluteStrokeWidth
+              />
+              {t("vault.newDoc")}
+            </ToneButton>
             <ToneButton
               variant="secondary"
               size="sm"
@@ -1332,41 +1683,25 @@ export function SpacesView({
               />
               {t("vault.askAssistant")}
             </ToneButton>
-
-            {subTab === "files" && (
-              <ToneTooltip content={t("vault.refreshDir")}>
-                <ToneButton
-                  variant="ghost"
-                  size="icon-sm"
-                  loading={isDirectoryLoading}
-                  onClick={() => {
-                    if (!isDirectoryLoading) refreshCurrentDir();
-                  }}
-                  aria-label={t("vault.refreshDir")}
-                  className="tone-touch-target"
-                >
-                  <RefreshCw
-                    className="h-3.5 w-3.5"
-                    strokeWidth={TONE_ICON_STROKE}
-                    absoluteStrokeWidth
-                  />
-                </ToneButton>
-              </ToneTooltip>
-            )}
+            <ToneTooltip content={t("vault.refreshDir")}>
+              <ToneButton
+                variant="ghost"
+                size="icon-sm"
+                loading={isInitialLoading}
+                onClick={refreshTree}
+                aria-label={t("vault.refreshDir")}
+                className="tone-touch-target"
+              >
+                <RefreshCw
+                  className="h-3.5 w-3.5"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+              </ToneButton>
+            </ToneTooltip>
           </>
         }
       />
-
-      <div className="border-b border-[var(--tone-border)] pb-2">
-        <ToneTabs
-          aria-label={t("vault.tab.files")}
-          size="sm"
-          items={subTabItems}
-          value={subTab}
-          onChange={setSubTab}
-          locale={toneLocale}
-        />
-      </div>
 
       {/* Upload Progress Strip */}
       {uploadProgress && (
@@ -1399,17 +1734,15 @@ export function SpacesView({
         </div>
       )}
 
-      {/* Hybrid KB Search Bar (Files tab only) */}
-      {subTab === "files" && (
-        <SpacesSearchBar
-          spaceSlug={space.slug}
-          onOpenFileRelPath={(relPath) => {
-            setSubTab("files");
-            void openByRelPath(relPath);
-          }}
-          onNavigateUri={onNavigateUri}
-        />
-      )}
+      {/* Hybrid KB Search Bar */}
+      <SpacesSearchBar
+        spaceSlug={space.slug}
+        onOpenFileRelPath={(relPath) => {
+          setRightPanel("preview");
+          void openByRelPath(relPath);
+        }}
+        onNavigateUri={onNavigateUri}
+      />
 
       {error && (
         <ToneAlert
@@ -1425,12 +1758,18 @@ export function SpacesView({
                 variant="secondary"
                 size="xs"
                 loading={Boolean(uploadProgress)}
-                onClick={() => void handleFileSelect(lastFailedUpload)}
+                onClick={() =>
+                  void handleFileSelect(
+                    lastFailedUpload.files,
+                    undefined,
+                    lastFailedUpload.targetDir,
+                  )
+                }
               >
                 {t("vault.retryUpload")}
               </ToneButton>
             ) : (
-              <ToneButton variant="secondary" size="xs" onClick={refreshCurrentDir}>
+              <ToneButton variant="secondary" size="xs" onClick={refreshTree}>
                 {t("common.refresh")}
               </ToneButton>
             )
@@ -1440,46 +1779,13 @@ export function SpacesView({
         </ToneAlert>
       )}
 
-      {/* Tab Content */}
-      {subTab === "git" ? (
-        <Suspense
-          fallback={
-            <div className="py-6">
-              <ToneSkeleton variant="text" lines={4} />
-            </div>
-          }
-        >
-          <SpacesGitTab
-            spaceSlug={space.slug}
-            onCountChange={setGitCount}
-            onNavigateUri={onNavigateUri}
-          />
-        </Suspense>
-      ) : subTab === "cloud" ? (
-        <Suspense
-          fallback={
-            <div className="py-6">
-              <ToneSkeleton variant="text" lines={4} />
-            </div>
-          }
-        >
-          <SpacesCloudTab
-            spaceSlug={space.slug}
-            isLocalOnlySpace={space.model_policy === "local_only"}
-            onCountChange={setCloudCount}
-            onOpenConflictFile={(relPath) => {
-              setSubTab("files");
-              void openByRelPath(relPath);
-            }}
-          />
-        </Suspense>
-      ) : isDesktopLg ? (
-        /* Desktop Draggable Split Pane: File Tree & Inline Rich File Preview */
+      {/* Unified Multi-Source Tree & Preview / Source Management Canvas */}
+      {isDesktopLg ? (
         <ToneSplitPane
-          className="h-[calc(100dvh-13.5rem)] min-h-[420px]"
-          defaultRatio={0.38}
-          minFirstPx={240}
-          minSecondPx={340}
+          className="h-[calc(100dvh-11.5rem)] min-h-[460px]"
+          defaultRatio={0.32}
+          minFirstPx={250}
+          minSecondPx={360}
           stackBelow={768}
           storageKey="fdbase-spaces-split"
           collapsible="first"
@@ -1487,18 +1793,17 @@ export function SpacesView({
           secondLabel={td("vault.ext.previewMode")}
           locale={toneLocale}
           firstClassName="overflow-hidden"
-          secondClassName="p-4 sm:p-5"
-          first={fileTreePane}
-          second={previewPane}
+          secondClassName="tone-scrollbar overflow-y-auto p-4 sm:p-5"
+          first={treePane}
+          second={rightCanvasPane}
         />
       ) : (
-        /* Mobile / Narrow Stacked Layout (overflow=0px) */
         <div className="space-y-4">
-          <div className="overflow-hidden rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)]">
-            {fileTreePane}
+          <div className="max-h-[480px] overflow-hidden rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)]">
+            {treePane}
           </div>
           <div className="min-h-[340px] rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] p-4">
-            {previewPane}
+            {rightCanvasPane}
           </div>
         </div>
       )}
@@ -1510,7 +1815,9 @@ export function SpacesView({
           if (!uploadProgress) setUploadDialogOpen(false);
         }}
         closeDisabled={Boolean(uploadProgress)}
-        title={t("vault.uploadFile")}
+        title={
+          uploadTargetDir ? `${t("vault.uploadFile")} · ${uploadTargetDir}/` : t("vault.uploadFile")
+        }
         maxWidth="md"
         locale={toneLocale}
         footer={
@@ -1527,7 +1834,7 @@ export function SpacesView({
         <ToneFileDropzone
           files={uploadQueue}
           disabled={Boolean(uploadProgress)}
-          onFilesSelected={(files) => void handleFileSelect(files)}
+          onFilesSelected={(files) => void handleFileSelect(files, undefined, uploadTargetDir)}
           onRemoveFile={(id) => setUploadQueue((prev) => prev.filter((item) => item.id !== id))}
           onRetryFile={handleRetryUploadItem}
           locale={toneLocale}
@@ -1556,7 +1863,7 @@ export function SpacesView({
               if (marker) {
                 const relPath = decodeURIComponent(uri.slice(marker.length));
                 setCollabTarget(null);
-                setSubTab("files");
+                setRightPanel("preview");
                 void openByRelPath(relPath);
               } else if (onNavigateUri) {
                 setCollabTarget(null);
@@ -1668,14 +1975,20 @@ export function SpacesView({
         </div>
       </ToneDialog>
 
-      {/* Rename / Move File Dialog */}
+      {/* Rename / Move (Single or Batch) Dialog */}
       <ToneDialog
-        open={moveFromPath !== null}
+        open={moveSourcePaths !== null}
         onClose={() => {
-          if (!moving) setMoveFromPath(null);
+          if (!moving) setMoveSourcePaths(null);
         }}
         closeDisabled={moving}
-        title={td("vault.ext.renameMoveTitle")}
+        title={
+          moveSourcePaths && moveSourcePaths.length > 1
+            ? isZh
+              ? `批量移动 ${moveSourcePaths.length} 项`
+              : `Move ${moveSourcePaths.length} Items`
+            : td("vault.ext.renameMoveTitle")
+        }
         maxWidth="sm"
         locale={toneLocale}
         footer={
@@ -1684,7 +1997,7 @@ export function SpacesView({
               variant="secondary"
               size="sm"
               disabled={moving}
-              onClick={() => setMoveFromPath(null)}
+              onClick={() => setMoveSourcePaths(null)}
             >
               {t("common.cancel")}
             </ToneButton>
@@ -1692,8 +2005,11 @@ export function SpacesView({
               variant="primary"
               size="sm"
               loading={moving}
-              disabled={!moveToPath.trim() || moveToPath.trim() === moveFromPath}
-              onClick={() => void handleMoveFile()}
+              disabled={
+                moveSourcePaths?.length === 1 &&
+                (!moveTargetInput.trim() || moveTargetInput.trim() === moveSourcePaths[0])
+              }
+              onClick={() => void handleMoveDialogSubmit()}
             >
               {t("common.save")}
             </ToneButton>
@@ -1701,19 +2017,30 @@ export function SpacesView({
         }
       >
         <div className="space-y-1.5">
-          <ToneLabel htmlFor="move-file-target" required>
-            {td("vault.ext.targetPath")}
+          <ToneLabel htmlFor="move-file-target" required={moveSourcePaths?.length === 1}>
+            {moveSourcePaths && moveSourcePaths.length > 1
+              ? isZh
+                ? "目标目录路径（留空表示根目录）"
+                : "Target folder path (empty for root)"
+              : td("vault.ext.targetPath")}
           </ToneLabel>
           <ToneInput
             id="move-file-target"
-            value={moveToPath}
-            onChange={(e) => setMoveToPath(e.target.value)}
+            value={moveTargetInput}
+            onChange={(e) => setMoveTargetInput(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !shouldIgnoreEnterForIME(e, false)) {
                 e.preventDefault();
-                void handleMoveFile();
+                void handleMoveDialogSubmit();
               }
             }}
+            placeholder={
+              moveSourcePaths && moveSourcePaths.length > 1
+                ? isZh
+                  ? "例如 docs/2026"
+                  : "e.g. docs/2026"
+                : undefined
+            }
             className="font-mono"
           />
         </div>
@@ -1860,7 +2187,13 @@ export function SpacesView({
             setCreateError(null);
           }
         }}
-        title={creatingMode === "folder" ? t("vault.newFolder") : t("vault.newDoc")}
+        title={
+          createTargetDir
+            ? `${creatingMode === "folder" ? t("vault.newFolder") : t("vault.newDoc")} · ${createTargetDir}/`
+            : creatingMode === "folder"
+              ? t("vault.newFolder")
+              : t("vault.newDoc")
+        }
         maxWidth="sm"
         locale={toneLocale}
         footer={
@@ -1920,7 +2253,11 @@ export function SpacesView({
           if (!deleting) setPendingDelete(null);
         }}
         onConfirm={() => void handleConfirmDelete()}
-        title={pendingDelete?.is_dir ? t("vault.deleteFolderTitle") : t("vault.deleteFileTitle")}
+        title={
+          pendingDelete && (pendingDelete.is_dir || pendingDelete.kind === "folder")
+            ? t("vault.deleteFolderTitle")
+            : t("vault.deleteFileTitle")
+        }
         message={pendingDelete ? t("vault.deleteConfirm", { name: pendingDelete.name }) : undefined}
         confirmLabel={t("vault.confirmDelete")}
         cancelLabel={t("common.cancel")}

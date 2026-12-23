@@ -1212,6 +1212,57 @@ func (s *Service) ReadFileBlob(ctx context.Context, repoID, ref, filePath string
 	}, nil
 }
 
+// ListRepoTree lists immediate children of dirPath in a synced repository's read-only bare mirror
+// using non-recursive `git ls-tree -z -l` (hard-filtering symlinks and submodules).
+func (s *Service) ListRepoTree(ctx context.Context, repoID, ref, dirPath string) (*RepoTreeResult, error) {
+	if s.pool == nil {
+		return nil, ErrDatabaseRequired
+	}
+	repo, _, _, err := s.loadRepositoryRow(ctx, repoID)
+	if err != nil {
+		return nil, err
+	}
+	ref = strings.TrimSpace(ref)
+	if ref == "" && len(repo.TrackedRefs) > 0 {
+		ref = repo.TrackedRefs[0]
+	}
+	if ref == "" {
+		ref = "HEAD"
+	}
+	if err := validateGitRef(ref); err != nil {
+		return nil, err
+	}
+	cleanDir := strings.Trim(strings.TrimSpace(strings.ReplaceAll(dirPath, "\\", "/")), "/")
+	if cleanDir == "." {
+		cleanDir = ""
+	}
+	if cleanDir != "" {
+		sanitized, sanErr := sanitizeRepoPath(cleanDir)
+		if sanErr != nil {
+			return nil, sanErr
+		}
+		cleanDir = sanitized
+	}
+
+	mirrorDir, err := MirrorPath(s.dataDir, repo.SpaceSlug, repo.Slug)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := s.git.ListTreeDir(ctx, mirrorDir, ref, cleanDir)
+	if err != nil {
+		return nil, err
+	}
+	if entries == nil {
+		entries = []RepoTreeNode{}
+	}
+	return &RepoTreeResult{
+		RepositoryID: repo.ID,
+		Ref:          ref,
+		Path:         cleanDir,
+		Entries:      entries,
+	}, nil
+}
+
 // RepoLog returns commit log entries directly from the repository's read-only bare mirror.
 func (s *Service) RepoLog(ctx context.Context, repoID, ref string, limit int) ([]LogEntry, error) {
 	if s.pool == nil {

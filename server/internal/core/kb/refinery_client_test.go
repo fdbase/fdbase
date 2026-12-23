@@ -60,6 +60,7 @@ func TestValidateExternalRefineryURLSSRFGuard(t *testing.T) {
 func TestExternalRefineryClientDoclingNativeAndRedirectBlock(t *testing.T) {
 	t.Run("native docling serve json_content bottomleft bbox normalization", func(t *testing.T) {
 		var gotAuth, gotEngine, gotFilename string
+		var gotToFormats []string
 		var gotPayload []byte
 
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -77,7 +78,8 @@ func TestExternalRefineryClientDoclingNativeAndRedirectBlock(t *testing.T) {
 				return
 			}
 			gotEngine = r.FormValue("engine")
-			f, hdr, err := r.FormFile("file")
+			gotToFormats = append([]string(nil), r.MultipartForm.Value["to_formats"]...)
+			f, hdr, err := r.FormFile("files")
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
@@ -141,6 +143,9 @@ func TestExternalRefineryClientDoclingNativeAndRedirectBlock(t *testing.T) {
 		}
 		if gotAuth != "Bearer docling-secret-key" || gotEngine != "docling" || gotFilename != "export-2026.pdf" {
 			t.Fatalf("unexpected multipart metadata: auth=%q engine=%q filename=%q", gotAuth, gotEngine, gotFilename)
+		}
+		if strings.Join(gotToFormats, ",") != "md,json" {
+			t.Fatalf("expected to_formats=[md json], got %v", gotToFormats)
 		}
 		if string(gotPayload) != "%PDF-1.7 test-bytes" {
 			t.Fatalf("uploaded payload mismatch: %q", string(gotPayload))

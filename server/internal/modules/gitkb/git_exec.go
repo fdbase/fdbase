@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -384,6 +385,78 @@ func (g *GitExecutor) ListTreeFiles(ctx context.Context, mirrorDir, commit strin
 		})
 	}
 	return entries, nil
+}
+
+// ListTreeDir lists immediate directory and regular-file children at dirPath inside a bare mirror
+// using non-recursive `git ls-tree -z -l`. Symlinks (120000) and submodules/gitlinks (160000) are hard-filtered.
+func (g *GitExecutor) ListTreeDir(ctx context.Context, mirrorDir, ref, dirPath string) ([]RepoTreeNode, error) {
+	if err := validateGitRef(ref); err != nil {
+		return nil, err
+	}
+	if ref == "" {
+		ref = "HEAD"
+	}
+
+	cleanDir := strings.Trim(strings.TrimSpace(strings.ReplaceAll(dirPath, "\\", "/")), "/")
+	args := []string{"--git-dir", mirrorDir, "ls-tree", "-z", "-l", ref}
+	if cleanDir != "" && cleanDir != "." {
+		sanitized, err := sanitizeRepoPath(cleanDir)
+		if err != nil {
+			return nil, err
+		}
+		cleanDir = sanitized
+		args = append(args, "--", cleanDir+"/")
+	}
+
+	out, stderr, err := g.run(ctx, nil, args...)
+	if err != nil {
+		return nil, fmt.Errorf("%w: ls-tree %s %q: %s (%v)", ErrGitCommand, ref, cleanDir, sanitizeGitStderr(stderr), err)
+	}
+
+	nodes := make([]RepoTreeNode, 0)
+	for _, rec := range bytes.Split(out, []byte{0}) {
+		if len(rec) == 0 {
+			continue
+		}
+		tabIdx := bytes.IndexByte(rec, '\t')
+		if tabIdx <= 0 || tabIdx >= len(rec)-1 {
+			continue
+		}
+		meta := strings.Fields(string(rec[:tabIdx]))
+		if len(meta) < 4 {
+			continue
+		}
+		mode, objType, sizeStr := meta[0], meta[1], meta[3]
+		// Strictly allow regular trees (040000) and regular file blobs (100644/100755);
+		// hard-filter symlinks (120000) and submodules/gitlinks (160000).
+		var kind string
+		var size int64
+		switch {
+		case objType == "tree" && mode == "040000":
+			kind = "tree"
+		case objType == "blob" && (mode == "100644" || mode == "100755"):
+			kind = "blob"
+			size, _ = strconv.ParseInt(sizeStr, 10, 64)
+		default:
+			continue
+		}
+		entryPath := string(rec[tabIdx+1:])
+		nodes = append(nodes, RepoTreeNode{
+			Name: path.Base(entryPath),
+			Path: entryPath,
+			Kind: kind,
+			Size: size,
+			Mode: mode,
+		})
+	}
+
+	sort.Slice(nodes, func(i, j int) bool {
+		if nodes[i].Kind != nodes[j].Kind {
+			return nodes[i].Kind == "tree"
+		}
+		return strings.ToLower(nodes[i].Name) < strings.ToLower(nodes[j].Name)
+	})
+	return nodes, nil
 }
 
 // DiffChangedFiles computes the tree diff between beforeSHA and afterSHA in a bare mirror.

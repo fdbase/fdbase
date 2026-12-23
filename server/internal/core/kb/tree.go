@@ -1,0 +1,1606 @@
+package kb
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
+)
+
+// normalizeParentPath normalizes a directory path for tree listing:
+// "" or "." or "/" -> "", "a/b/" -> "a/b".
+func normalizeParentPath(raw string) (string, error) {
+	trimmed := strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
+	trimmed = strings.TrimSuffix(trimmed, "/")
+	if trimmed == "" || trimmed == "." {
+		return "", nil
+	}
+	clean, err := sanitizeRelPath(trimmed, true)
+	if err != nil {
+		return "", err
+	}
+	if clean == "." {
+		return "", nil
+	}
+	return clean, nil
+}
+
+func parentOfRelPath(relPath string) string {
+	idx := strings.LastIndexByte(relPath, '/')
+	if idx < 0 {
+		return ""
+	}
+	return relPath[:idx]
+}
+
+func ancestorPaths(relPath string) []string {
+	parts := strings.Split(relPath, "/")
+	if len(parts) <= 1 {
+		return nil
+	}
+	out := make([]string, 0, len(parts)-1)
+	for i := 1; i < len(parts); i++ {
+		out = append(out, strings.Join(parts[:i], "/"))
+	}
+	return out
+}
+
+func escapeLikePrefix(p string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return r.Replace(p)
+}
+
+func ensureAncestorFoldersTx(ctx context.Context, tx pgx.Tx, spaceID, relPath string) error {
+	for _, anc := range ancestorPaths(relPath) {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO space_folders (space_id, rel_path)
+			VALUES ($1::uuid, $2)
+			ON CONFLICT (space_id, rel_path) WHERE deleted_at IS NULL DO NOTHING
+		`, spaceID, anc); err != nil {
+			return fmt.Errorf("kb: ensure ancestor folder %q: %w", anc, err)
+		}
+	}
+	return nil
+}
+
+// CreateFolder creates a first-class folder entity in space_folders (plus ancestors)
+// and materializes the directory inside os.Root.
+func (s *VFSService) CreateFolder(ctx context.Context, spaceSlug, relPath string) (*SpaceFolder, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	cleanPath, err := sanitizeRelPath(relPath, false)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.checkDiskForWrite(ctx); err != nil {
+		return nil, err
+	}
+	space, err := s.lookupSpace(ctx, spaceSlug)
+	if err != nil {
+		return nil, err
+	}
+	handle, err := s.getSpaceHandle(spaceSlug)
+	if err != nil {
+		return nil, err
+	}
+
+	now := time.Now().UTC()
+	if s.pool == nil {
+		if info, statErr := handle.root.Lstat(cleanPath); statErr == nil && !info.IsDir() {
+			return nil, fmt.Errorf("%w: active file exists at %s", ErrPathConflict, cleanPath)
+		}
+		if err := handle.root.MkdirAll(cleanPath, 0o755); err != nil {
+			return nil, fmt.Errorf("kb: mkdir %s: %w", cleanPath, err)
+		}
+		return &SpaceFolder{
+			ID:         uuid.NewString(),
+			SpaceID:    space.ID,
+			SpaceSlug:  space.Slug,
+			RelPath:    cleanPath,
+			ParentPath: parentOfRelPath(cleanPath),
+			CreatedAt:  now,
+			UpdatedAt:  now,
+		}, nil
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("kb: begin create folder tx: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	var fileConflict bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS(
+			SELECT 1 FROM space_files
+			WHERE space_id = $1::uuid AND rel_path = $2 AND deleted_at IS NULL
+		)
+	`, space.ID, cleanPath).Scan(&fileConflict); err != nil {
+		return nil, fmt.Errorf("kb: check folder conflict with space_files: %w", err)
+	}
+	if fileConflict {
+		return nil, fmt.Errorf("%w: active file exists at %s", ErrPathConflict, cleanPath)
+	}
+
+	if err := ensureAncestorFoldersTx(ctx, tx, space.ID, cleanPath); err != nil {
+		return nil, err
+	}
+
+	var folder SpaceFolder
+	err = tx.QueryRow(ctx, `
+		INSERT INTO space_folders (space_id, rel_path)
+		VALUES ($1::uuid, $2)
+		ON CONFLICT (space_id, rel_path) WHERE deleted_at IS NULL
+		DO UPDATE SET updated_at = now()
+		RETURNING id::text, space_id::text, rel_path, parent_path, pinned, created_at, updated_at
+	`, space.ID, cleanPath).Scan(
+		&folder.ID, &folder.SpaceID, &folder.RelPath, &folder.ParentPath,
+		&folder.Pinned, &folder.CreatedAt, &folder.UpdatedAt,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("kb: upsert space_folders: %w", err)
+	}
+
+	if err := handle.root.MkdirAll(cleanPath, 0o755); err != nil {
+		return nil, fmt.Errorf("kb: mkdir %s: %w", cleanPath, err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("kb: commit create folder tx: %w", err)
+	}
+
+	folder.SpaceSlug = space.Slug
+	folder.CreatedAt = folder.CreatedAt.UTC()
+	folder.UpdatedAt = folder.UpdatedAt.UTC()
+	return &folder, nil
+}
+
+// ListTreeChildren merges space_folders ∪ space_files (including uncached cloud files) ∪ os.Root
+// for parentPath, plus computes per-folder child_count & has_error, pinned entries, and space quota.
+func (s *VFSService) ListTreeChildren(ctx context.Context, spaceSlug, parentPath string, includeCounts bool) (*TreeListing, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	normParent, err := normalizeParentPath(parentPath)
+	if err != nil {
+		return nil, err
+	}
+	space, err := s.lookupSpace(ctx, spaceSlug)
+	if err != nil {
+		return nil, err
+	}
+
+	entries, err := s.listSingleDirTreeEntries(ctx, space, normParent, includeCounts)
+	if err != nil {
+		return nil, err
+	}
+	pinned, err := s.listPinnedEntries(ctx, space)
+	if err != nil {
+		return nil, err
+	}
+	quota, err := s.computeSpaceQuota(ctx, space)
+	if err != nil {
+		return nil, err
+	}
+
+	return &TreeListing{
+		SpaceSlug: space.Slug,
+		Path:      normParent,
+		Entries:   entries,
+		Pinned:    pinned,
+		Quota:     quota,
+	}, nil
+}
+
+// ListTreeBatch returns children for multiple expanded directory paths in one call,
+// along with shared pinned entries and space quota (preventing tree waterfall requests).
+func (s *VFSService) ListTreeBatch(ctx context.Context, spaceSlug string, paths []string, includeCounts bool) (*TreeBatchResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	space, err := s.lookupSpace(ctx, spaceSlug)
+	if err != nil {
+		return nil, err
+	}
+
+	if len(paths) == 0 {
+		paths = []string{""}
+	}
+	childrenByPath := make(map[string][]TreeEntry, len(paths))
+	for _, raw := range paths {
+		norm, err := normalizeParentPath(raw)
+		if err != nil {
+			return nil, err
+		}
+		if _, done := childrenByPath[norm]; done {
+			continue
+		}
+		entries, err := s.listSingleDirTreeEntries(ctx, space, norm, includeCounts)
+		if err != nil {
+			return nil, err
+		}
+		childrenByPath[norm] = entries
+	}
+
+	pinned, err := s.listPinnedEntries(ctx, space)
+	if err != nil {
+		return nil, err
+	}
+	quota, err := s.computeSpaceQuota(ctx, space)
+	if err != nil {
+		return nil, err
+	}
+
+	return &TreeBatchResult{
+		SpaceSlug:      space.Slug,
+		ChildrenByPath: childrenByPath,
+		Pinned:         pinned,
+		Quota:          quota,
+	}, nil
+}
+
+func (s *VFSService) listSingleDirTreeEntries(ctx context.Context, space spaceRecord, normParent string, includeCounts bool) ([]TreeEntry, error) {
+	byRelPath := make(map[string]TreeEntry)
+
+	if s.pool != nil && space.ID != "" {
+		// 1. Explicit first-class folders in space_folders.
+		folderRows, err := s.pool.Query(ctx, `
+			SELECT id::text, rel_path, parent_path, pinned, updated_at
+			FROM space_folders
+			WHERE space_id = $1::uuid AND parent_path = $2 AND deleted_at IS NULL
+		`, space.ID, normParent)
+		if err != nil {
+			return nil, fmt.Errorf("kb: query space_folders: %w", err)
+		}
+		for folderRows.Next() {
+			var id, relPath, pPath string
+			var pinned bool
+			var updatedAt time.Time
+			if err := folderRows.Scan(&id, &relPath, &pPath, &pinned, &updatedAt); err != nil {
+				folderRows.Close()
+				return nil, fmt.Errorf("kb: scan space_folders: %w", err)
+			}
+			byRelPath[relPath] = TreeEntry{
+				ID:         id,
+				Name:       path.Base(relPath),
+				RelPath:    relPath,
+				ParentPath: pPath,
+				Kind:       "folder",
+				IsDir:      true,
+				MimeType:   "inode/directory",
+				Pinned:     pinned,
+				Source:     "local",
+				UpdatedAt:  updatedAt.UTC(),
+			}
+		}
+		if err := folderRows.Err(); err != nil {
+			folderRows.Close()
+			return nil, fmt.Errorf("kb: iterate space_folders: %w", err)
+		}
+		folderRows.Close()
+
+		// 2. Active files in space_files (including uncached cloud files where cache_state='none').
+		fileRows, err := s.pool.Query(ctx, `
+			SELECT sf.id::text, sf.rel_path, sf.parent_path, sf.size_bytes, COALESCE(sf.mime_type, ''),
+			       sf.pinned, sf.refinery_tier, sf.refinery_status,
+			       COALESCE(sf.refinery_engine, ''), COALESCE(sf.refinery_error, ''), sf.chunks_count,
+			       COALESCE(to_jsonb(sf)->>'storage_id', ''),
+			       COALESCE(to_jsonb(sf)->>'sync_state', ''),
+			       COALESCE(to_jsonb(sf)->>'cache_state', ''),
+			       sf.updated_at
+			FROM space_files sf
+			WHERE sf.space_id = $1::uuid AND sf.parent_path = $2 AND sf.deleted_at IS NULL
+		`, space.ID, normParent)
+		if err != nil {
+			return nil, fmt.Errorf("kb: query space_files tree: %w", err)
+		}
+		for fileRows.Next() {
+			var (
+				id, relPath, pPath, mimeType string
+				sizeBytes                    int64
+				pinned                       bool
+				tier, status, engine, rErr   string
+				chunksCount                  int
+				storageID, syncState, cache  string
+				updatedAt                    time.Time
+			)
+			if err := fileRows.Scan(
+				&id, &relPath, &pPath, &sizeBytes, &mimeType,
+				&pinned, &tier, &status, &engine, &rErr, &chunksCount,
+				&storageID, &syncState, &cache, &updatedAt,
+			); err != nil {
+				fileRows.Close()
+				return nil, fmt.Errorf("kb: scan space_files tree: %w", err)
+			}
+			if mimeType == "" {
+				mimeType = detectMimeType(relPath)
+			}
+			source := "local"
+			if storageID != "" {
+				source = "cloud"
+			} else if cache == "" {
+				cache = "full"
+			}
+			hasErr := status == RefineryStatusFailed || status == RefineryStatusPartial ||
+				syncState == "conflict" || syncState == "error"
+			byRelPath[relPath] = TreeEntry{
+				ID:             id,
+				Name:           path.Base(relPath),
+				RelPath:        relPath,
+				ParentPath:     pPath,
+				Kind:           "file",
+				IsDir:          false,
+				SizeBytes:      sizeBytes,
+				MimeType:       mimeType,
+				Pinned:         pinned,
+				HasError:       hasErr,
+				RefineryTier:   tier,
+				RefineryStatus: status,
+				RefineryEngine: engine,
+				RefineryError:  rErr,
+				ChunksCount:    chunksCount,
+				StorageID:      storageID,
+				SyncState:      syncState,
+				CacheState:     cache,
+				Source:         source,
+				UpdatedAt:      updatedAt.UTC(),
+			}
+		}
+		if err := fileRows.Err(); err != nil {
+			fileRows.Close()
+			return nil, fmt.Errorf("kb: iterate space_files tree: %w", err)
+		}
+		fileRows.Close()
+
+		// 3. Synthesize implicit child folders from deeper active files/folders (e.g. synced cloud files).
+		likePattern := "%"
+		if normParent != "" {
+			likePattern = escapeLikePrefix(normParent) + "/%"
+		}
+		impRows, err := s.pool.Query(ctx, `
+			SELECT child_name, MAX(updated_at) AS latest_at, BOOL_OR(is_cloud) AS has_cloud
+			FROM (
+				SELECT split_part(
+					CASE WHEN $2 = '' THEN rel_path ELSE substr(rel_path, char_length($2) + 2) END,
+					'/', 1
+				) AS child_name,
+				updated_at,
+				(COALESCE(to_jsonb(sf)->>'storage_id', '') <> '') AS is_cloud
+				FROM space_files sf
+				WHERE space_id = $1::uuid
+				  AND deleted_at IS NULL
+				  AND (
+					($2 = '' AND strpos(rel_path, '/') > 0)
+					OR ($2 <> '' AND rel_path LIKE $3 ESCAPE '\' AND strpos(substr(rel_path, char_length($2) + 2), '/') > 0)
+				  )
+				UNION ALL
+				SELECT split_part(
+					CASE WHEN $2 = '' THEN rel_path ELSE substr(rel_path, char_length($2) + 2) END,
+					'/', 1
+				) AS child_name,
+				updated_at,
+				FALSE AS is_cloud
+				FROM space_folders
+				WHERE space_id = $1::uuid
+				  AND deleted_at IS NULL
+				  AND (
+					($2 = '' AND strpos(rel_path, '/') > 0)
+					OR ($2 <> '' AND rel_path LIKE $3 ESCAPE '\' AND strpos(substr(rel_path, char_length($2) + 2), '/') > 0)
+				  )
+			) sub
+			WHERE child_name <> ''
+			GROUP BY child_name
+		`, space.ID, normParent, likePattern)
+		if err != nil {
+			return nil, fmt.Errorf("kb: query implicit folders: %w", err)
+		}
+		for impRows.Next() {
+			var childName string
+			var latestAt time.Time
+			var hasCloud bool
+			if err := impRows.Scan(&childName, &latestAt, &hasCloud); err != nil {
+				impRows.Close()
+				return nil, fmt.Errorf("kb: scan implicit folder: %w", err)
+			}
+			childRel := childName
+			if normParent != "" {
+				childRel = normParent + "/" + childName
+			}
+			if _, exists := byRelPath[childRel]; !exists {
+				src := "local"
+				if hasCloud {
+					src = "cloud"
+				}
+				byRelPath[childRel] = TreeEntry{
+					Name:       childName,
+					RelPath:    childRel,
+					ParentPath: normParent,
+					Kind:       "folder",
+					IsDir:      true,
+					MimeType:   "inode/directory",
+					Source:     src,
+					UpdatedAt:  latestAt.UTC(),
+				}
+			}
+		}
+		impRows.Close()
+	}
+
+	// 4. Lazy fallback merge with os.Root for direct-on-disk files/dirs (e.g. Agent/CLI writes).
+	diskDir := normParent
+	if diskDir == "" {
+		diskDir = "."
+	}
+	if handle, hErr := s.getSpaceHandle(space.Slug); hErr == nil {
+		if diskItems, listErr := handle.storage.List(ctx, diskDir); listErr == nil {
+			for _, item := range diskItems {
+				if isReservedEntryName(item.Name) || isReservedRelPath(item.RelPath) {
+					continue
+				}
+				if _, exists := byRelPath[item.RelPath]; exists {
+					continue
+				}
+				if item.IsDir {
+					byRelPath[item.RelPath] = TreeEntry{
+						Name:       item.Name,
+						RelPath:    item.RelPath,
+						ParentPath: normParent,
+						Kind:       "folder",
+						IsDir:      true,
+						MimeType:   "inode/directory",
+						Source:     "local",
+						UpdatedAt:  item.ModTime.UTC(),
+					}
+				} else {
+					byRelPath[item.RelPath] = TreeEntry{
+						Name:           item.Name,
+						RelPath:        item.RelPath,
+						ParentPath:     normParent,
+						Kind:           "file",
+						IsDir:          false,
+						SizeBytes:      item.Size,
+						MimeType:       detectMimeType(item.Name),
+						RefineryTier:   RefineryTierMetaOnly,
+						RefineryStatus: RefineryStatusPending,
+						CacheState:     "full",
+						Source:         "local",
+						UpdatedAt:      item.ModTime.UTC(),
+					}
+				}
+			}
+		}
+	}
+
+	// 5. Compute per-folder child_count and has_error in O(1) SQL queries when requested.
+	if includeCounts {
+		s.populateFolderCounts(ctx, space, normParent, byRelPath)
+	}
+
+	out := make([]TreeEntry, 0, len(byRelPath))
+	for _, e := range byRelPath {
+		out = append(out, e)
+	}
+	sortTreeEntries(out)
+	return out, nil
+}
+
+func (s *VFSService) populateFolderCounts(ctx context.Context, space spaceRecord, normParent string, byRelPath map[string]TreeEntry) {
+	hasFolders := false
+	for _, e := range byRelPath {
+		if e.IsDir {
+			hasFolders = true
+			break
+		}
+	}
+	if !hasFolders {
+		return
+	}
+
+	if s.pool != nil && space.ID != "" {
+		likePattern := "%"
+		if normParent != "" {
+			likePattern = escapeLikePrefix(normParent) + "/%"
+		}
+
+		// Subtree file counts & error flags per child folder.
+		rows, err := s.pool.Query(ctx, `
+			SELECT split_part(
+				CASE WHEN $2 = '' THEN rel_path ELSE substr(rel_path, char_length($2) + 2) END,
+				'/', 1
+			) AS child_name,
+			COUNT(*)::int AS file_count,
+			BOOL_OR(
+				refinery_status IN ('failed', 'partial')
+				OR COALESCE(to_jsonb(sf)->>'sync_state', '') IN ('conflict', 'error')
+			) AS has_error
+			FROM space_files sf
+			WHERE space_id = $1::uuid
+			  AND deleted_at IS NULL
+			  AND (
+				($2 = '' AND strpos(rel_path, '/') > 0)
+				OR ($2 <> '' AND rel_path LIKE $3 ESCAPE '\' AND strpos(substr(rel_path, char_length($2) + 2), '/') > 0)
+			  )
+			GROUP BY 1
+		`, space.ID, normParent, likePattern)
+		if err == nil {
+			for rows.Next() {
+				var childName string
+				var cnt int
+				var hasErr bool
+				if rows.Scan(&childName, &cnt, &hasErr) == nil {
+					rel := childName
+					if normParent != "" {
+						rel = normParent + "/" + childName
+					}
+					if entry, ok := byRelPath[rel]; ok && entry.IsDir {
+						entry.ChildCount = cnt
+						entry.HasError = hasErr
+						byRelPath[rel] = entry
+					}
+				}
+			}
+			rows.Close()
+		}
+
+		// For folders with 0 files, check if they contain active subfolders so they don't appear empty.
+		subRows, err := s.pool.Query(ctx, `
+			SELECT split_part(
+				CASE WHEN $2 = '' THEN rel_path ELSE substr(rel_path, char_length($2) + 2) END,
+				'/', 1
+			) AS child_name,
+			COUNT(*)::int AS folder_count
+			FROM space_folders
+			WHERE space_id = $1::uuid
+			  AND deleted_at IS NULL
+			  AND (
+				($2 = '' AND strpos(rel_path, '/') > 0)
+				OR ($2 <> '' AND rel_path LIKE $3 ESCAPE '\' AND strpos(substr(rel_path, char_length($2) + 2), '/') > 0)
+			  )
+			GROUP BY 1
+		`, space.ID, normParent, likePattern)
+		if err == nil {
+			for subRows.Next() {
+				var childName string
+				var cnt int
+				if subRows.Scan(&childName, &cnt) == nil {
+					rel := childName
+					if normParent != "" {
+						rel = normParent + "/" + childName
+					}
+					if entry, ok := byRelPath[rel]; ok && entry.IsDir && entry.ChildCount == 0 {
+						entry.ChildCount = cnt
+						byRelPath[rel] = entry
+					}
+				}
+			}
+			subRows.Close()
+		}
+	}
+
+	// Disk fallback count for disk-only folders (when ChildCount is still 0).
+	if handle, hErr := s.getSpaceHandle(space.Slug); hErr == nil {
+		for rel, entry := range byRelPath {
+			if !entry.IsDir || entry.ChildCount > 0 {
+				continue
+			}
+			if children, listErr := handle.storage.List(ctx, rel); listErr == nil {
+				cnt := 0
+				for _, ch := range children {
+					if !isReservedEntryName(ch.Name) {
+						cnt++
+					}
+				}
+				if cnt > 0 {
+					entry.ChildCount = cnt
+					byRelPath[rel] = entry
+				}
+			}
+		}
+	}
+}
+
+func (s *VFSService) listPinnedEntries(ctx context.Context, space spaceRecord) ([]TreeEntry, error) {
+	pinnedMap := make(map[string]TreeEntry)
+
+	if s.pool != nil && space.ID != "" {
+		fRows, err := s.pool.Query(ctx, `
+			SELECT id::text, rel_path, parent_path, updated_at
+			FROM space_folders
+			WHERE space_id = $1::uuid AND deleted_at IS NULL
+			  AND (pinned = TRUE OR rel_path = 'skills')
+		`, space.ID)
+		if err == nil {
+			for fRows.Next() {
+				var id, relPath, pPath string
+				var updatedAt time.Time
+				if fRows.Scan(&id, &relPath, &pPath, &updatedAt) == nil {
+					pinnedMap["folder:"+relPath] = TreeEntry{
+						ID:         id,
+						Name:       path.Base(relPath),
+						RelPath:    relPath,
+						ParentPath: pPath,
+						Kind:       "folder",
+						IsDir:      true,
+						MimeType:   "inode/directory",
+						Pinned:     true,
+						Source:     "local",
+						UpdatedAt:  updatedAt.UTC(),
+					}
+				}
+			}
+			fRows.Close()
+		}
+
+		fileRows, err := s.pool.Query(ctx, `
+			SELECT id::text, rel_path, parent_path, size_bytes, COALESCE(mime_type, ''),
+			       refinery_tier, refinery_status, COALESCE(refinery_engine, ''), chunks_count, updated_at
+			FROM space_files
+			WHERE space_id = $1::uuid AND deleted_at IS NULL
+			  AND (pinned = TRUE OR rel_path = 'MEMORY.md')
+		`, space.ID)
+		if err == nil {
+			for fileRows.Next() {
+				var id, relPath, pPath, mimeType, tier, status, engine string
+				var sizeBytes int64
+				var chunksCount int
+				var updatedAt time.Time
+				if fileRows.Scan(&id, &relPath, &pPath, &sizeBytes, &mimeType, &tier, &status, &engine, &chunksCount, &updatedAt) == nil {
+					if mimeType == "" {
+						mimeType = detectMimeType(relPath)
+					}
+					pinnedMap["file:"+relPath] = TreeEntry{
+						ID:             id,
+						Name:           path.Base(relPath),
+						RelPath:        relPath,
+						ParentPath:     pPath,
+						Kind:           "file",
+						IsDir:          false,
+						SizeBytes:      sizeBytes,
+						MimeType:       mimeType,
+						Pinned:         true,
+						RefineryTier:   tier,
+						RefineryStatus: status,
+						RefineryEngine: engine,
+						ChunksCount:    chunksCount,
+						Source:         "local",
+						UpdatedAt:      updatedAt.UTC(),
+					}
+				}
+			}
+			fileRows.Close()
+		}
+	}
+
+	// Disk fallback for conventional pinned entries (MEMORY.md and skills) if present on disk.
+	if handle, hErr := s.getSpaceHandle(space.Slug); hErr == nil {
+		if _, ok := pinnedMap["file:MEMORY.md"]; !ok {
+			if info, err := handle.root.Lstat("MEMORY.md"); err == nil && !info.IsDir() {
+				pinnedMap["file:MEMORY.md"] = TreeEntry{
+					Name:       "MEMORY.md",
+					RelPath:    "MEMORY.md",
+					ParentPath: "",
+					Kind:       "file",
+					IsDir:      false,
+					SizeBytes:  info.Size(),
+					MimeType:   detectMimeType("MEMORY.md"),
+					Pinned:     true,
+					Source:     "local",
+					UpdatedAt:  info.ModTime().UTC(),
+				}
+			}
+		}
+		if _, ok := pinnedMap["folder:skills"]; !ok {
+			if info, err := handle.root.Lstat("skills"); err == nil && info.IsDir() {
+				pinnedMap["folder:skills"] = TreeEntry{
+					Name:       "skills",
+					RelPath:    "skills",
+					ParentPath: "",
+					Kind:       "folder",
+					IsDir:      true,
+					MimeType:   "inode/directory",
+					Pinned:     true,
+					Source:     "local",
+					UpdatedAt:  info.ModTime().UTC(),
+				}
+			}
+		}
+	}
+
+	out := make([]TreeEntry, 0, len(pinnedMap))
+	for _, e := range pinnedMap {
+		out = append(out, e)
+	}
+	sortTreeEntries(out)
+	return out, nil
+}
+
+func (s *VFSService) computeSpaceQuota(ctx context.Context, space spaceRecord) (SpaceQuota, error) {
+	q := SpaceQuota{
+		LimitBytes: space.StorageQuotaBytes,
+	}
+	if s.pool == nil || space.ID == "" {
+		return q, nil
+	}
+	if err := s.pool.QueryRow(ctx, `
+		SELECT COALESCE(SUM(size_bytes), 0)
+		FROM space_files
+		WHERE space_id = $1::uuid AND deleted_at IS NULL
+	`, space.ID).Scan(&q.UsedBytes); err != nil {
+		return q, fmt.Errorf("kb: compute space used_bytes: %w", err)
+	}
+	if err := s.pool.QueryRow(ctx, `
+		SELECT (
+			(SELECT COUNT(*) FROM space_files WHERE space_id = $1::uuid AND deleted_at IS NOT NULL AND trash_batch_id IS NULL)
+			+
+			(SELECT COUNT(DISTINCT trash_batch_id) FROM (
+				SELECT trash_batch_id FROM space_files WHERE space_id = $1::uuid AND deleted_at IS NOT NULL AND trash_batch_id IS NOT NULL
+				UNION
+				SELECT trash_batch_id FROM space_folders WHERE space_id = $1::uuid AND deleted_at IS NOT NULL AND trash_batch_id IS NOT NULL
+			) batches)
+		)::int
+	`, space.ID).Scan(&q.TrashCount); err != nil {
+		return q, fmt.Errorf("kb: compute space trash_count: %w", err)
+	}
+	return q, nil
+}
+
+// MoveEntry atomically moves or renames either a file or a folder (and its entire subtree)
+// in a single PostgreSQL transaction with cycle detection, prefix rewrites across
+// space_folders / space_files / document_chunks, os.Root.Rename, and vfs.entry.moved event publication.
+func (s *VFSService) MoveEntry(ctx context.Context, spaceSlug, fromPath, toPath, actorID string) (*MoveEntryResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	srcClean, err := sanitizeRelPath(fromPath, false)
+	if err != nil {
+		return nil, err
+	}
+	dstClean, err := sanitizeRelPath(toPath, false)
+	if err != nil {
+		return nil, err
+	}
+	if srcClean == dstClean {
+		return nil, fmt.Errorf("%w: destination path must differ from source path", ErrInvalidInput)
+	}
+	// Cycle detection: reject moving a folder into itself or any of its descendants.
+	if strings.HasPrefix(dstClean, srcClean+"/") {
+		return nil, fmt.Errorf("%w: cannot move %q into its own descendant %q", ErrInvalidPath, srcClean, dstClean)
+	}
+
+	space, err := s.lookupSpace(ctx, spaceSlug)
+	if err != nil {
+		return nil, err
+	}
+	handle, err := s.getSpaceHandle(spaceSlug)
+	if err != nil {
+		return nil, err
+	}
+
+	// Local-only mode (no PG pool)
+	if s.pool == nil {
+		info, statErr := handle.root.Lstat(srcClean)
+		if statErr != nil {
+			if os.IsNotExist(statErr) {
+				return nil, fmt.Errorf("%w: %s", ErrFileNotFound, srcClean)
+			}
+			return nil, statErr
+		}
+		if _, dstErr := handle.root.Lstat(dstClean); dstErr == nil {
+			return nil, fmt.Errorf("%w: %s", ErrPathConflict, dstClean)
+		}
+		if parent := path.Dir(dstClean); parent != "." && parent != "" {
+			if err := handle.root.MkdirAll(parent, 0o755); err != nil {
+				return nil, fmt.Errorf("kb: create destination parent dir: %w", err)
+			}
+		}
+		if err := handle.root.Rename(srcClean, dstClean); err != nil {
+			return nil, fmt.Errorf("kb: rename entry: %w", err)
+		}
+		kind := "file"
+		if info.IsDir() {
+			kind = "folder"
+		}
+		res := &MoveEntryResult{
+			Moved:        true,
+			FromPath:     srcClean,
+			ToPath:       dstClean,
+			Kind:         kind,
+			UpdatedCount: 1,
+		}
+		s.publishEntryMovedEvent(ctx, space, res, "", actorID)
+		return res, nil
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("kb: begin move entry tx: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	// Determine whether source is a file or folder.
+	var srcFileID string
+	errFile := tx.QueryRow(ctx, `
+		SELECT id::text FROM space_files
+		WHERE space_id = $1::uuid AND rel_path = $2 AND deleted_at IS NULL
+		FOR UPDATE
+	`, space.ID, srcClean).Scan(&srcFileID)
+
+	if errFile == nil {
+		// Moving a single file.
+		var conflict bool
+		if err := tx.QueryRow(ctx, `
+			SELECT EXISTS(
+				SELECT 1 FROM space_files WHERE space_id = $1::uuid AND rel_path = $2 AND deleted_at IS NULL
+			) OR EXISTS(
+				SELECT 1 FROM space_folders WHERE space_id = $1::uuid AND rel_path = $2 AND deleted_at IS NULL
+			)
+		`, space.ID, dstClean).Scan(&conflict); err != nil {
+			return nil, fmt.Errorf("kb: check file move conflict: %w", err)
+		}
+		if conflict {
+			return nil, fmt.Errorf("%w: %s", ErrPathConflict, dstClean)
+		}
+
+		if err := ensureAncestorFoldersTx(ctx, tx, space.ID, dstClean); err != nil {
+			return nil, err
+		}
+
+		sf, err := scanSpaceFileRow(tx.QueryRow(ctx, `
+			UPDATE space_files
+			SET rel_path = $3,
+			    updated_by = COALESCE($4::uuid, updated_by),
+			    updated_at = now()
+			WHERE space_id = $1::uuid AND id = $2::uuid AND deleted_at IS NULL
+			RETURNING id::text, space_id::text, rel_path, size_bytes, mime_type, COALESCE(sha256, ''),
+			          refinery_tier, refinery_status, COALESCE(refinery_cache_sha256, ''),
+			          refined_at, COALESCE(updated_by::text, ''), updated_at, created_at, deleted_at
+		`, space.ID, srcFileID, dstClean, nullableUUID(actorID)), space.Slug)
+		if err != nil {
+			return nil, fmt.Errorf("kb: move space_files row: %w", err)
+		}
+
+		sourceURI := BuildFileSourceURI(space.Slug, sf.ID)
+		if _, err := tx.Exec(ctx, `
+			UPDATE document_chunks
+			SET anchor_meta = jsonb_set(COALESCE(anchor_meta, '{}'::jsonb), '{rel_path}', to_jsonb($3::text), true)
+			WHERE space_id = $1::uuid AND source_provider = $2
+			  AND (source_uri = $4 OR anchor_meta->>'rel_path' = $5)
+		`, space.ID, SourceProviderVFS, dstClean, sourceURI, srcClean); err != nil {
+			return nil, fmt.Errorf("kb: update document_chunks rel_path: %w", err)
+		}
+
+		if _, statErr := handle.root.Lstat(srcClean); statErr == nil {
+			if parent := path.Dir(dstClean); parent != "." && parent != "" {
+				if mkErr := handle.root.MkdirAll(parent, 0o755); mkErr != nil {
+					return nil, fmt.Errorf("kb: create destination parent dir: %w", mkErr)
+				}
+			}
+			if mvErr := handle.root.Rename(srcClean, dstClean); mvErr != nil {
+				return nil, fmt.Errorf("kb: rename physical file: %w", mvErr)
+			}
+		}
+
+		if err := tx.Commit(ctx); err != nil {
+			return nil, fmt.Errorf("kb: commit file move tx: %w", err)
+		}
+
+		res := &MoveEntryResult{
+			Moved:        true,
+			FromPath:     srcClean,
+			ToPath:       dstClean,
+			Kind:         "file",
+			UpdatedCount: 1,
+		}
+		s.publishFileEvent(ctx, "vfs.file.moved", space, sf, actorID)
+		s.publishEntryMovedEvent(ctx, space, res, sf.ID, actorID)
+		return res, nil
+	}
+	if !errors.Is(errFile, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("kb: lookup source file: %w", errFile)
+	}
+
+	// Check whether source is a folder (in space_folders, implicit prefix of space_files, or directory on disk).
+	srcPrefixLike := escapeLikePrefix(srcClean) + "/%"
+	var folderExists bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS(
+			SELECT 1 FROM space_folders
+			WHERE space_id = $1::uuid AND deleted_at IS NULL AND (rel_path = $2 OR rel_path LIKE $3 ESCAPE '\')
+		) OR EXISTS(
+			SELECT 1 FROM space_files
+			WHERE space_id = $1::uuid AND deleted_at IS NULL AND rel_path LIKE $3 ESCAPE '\'
+		)
+	`, space.ID, srcClean, srcPrefixLike).Scan(&folderExists); err != nil {
+		return nil, fmt.Errorf("kb: check source folder existence: %w", err)
+	}
+
+	diskInfo, diskStatErr := handle.root.Lstat(srcClean)
+	diskExists := diskStatErr == nil
+	if !folderExists && !diskExists {
+		return nil, fmt.Errorf("%w: %s", ErrFileNotFound, srcClean)
+	}
+	if !folderExists && diskExists && !diskInfo.IsDir() {
+		// Disk-only file not yet in PG: move on disk.
+		if _, dstErr := handle.root.Lstat(dstClean); dstErr == nil {
+			return nil, fmt.Errorf("%w: %s", ErrPathConflict, dstClean)
+		}
+		if parent := path.Dir(dstClean); parent != "." && parent != "" {
+			if mkErr := handle.root.MkdirAll(parent, 0o755); mkErr != nil {
+				return nil, fmt.Errorf("kb: create destination parent dir: %w", mkErr)
+			}
+		}
+		if mvErr := handle.root.Rename(srcClean, dstClean); mvErr != nil {
+			return nil, fmt.Errorf("kb: rename disk-only file: %w", mvErr)
+		}
+		res := &MoveEntryResult{Moved: true, FromPath: srcClean, ToPath: dstClean, Kind: "file", UpdatedCount: 1}
+		s.publishEntryMovedEvent(ctx, space, res, "", actorID)
+		return res, nil
+	}
+
+	// Lock source subtree rows in deterministic order to avoid deadlocks.
+	if _, err := tx.Exec(ctx, `
+		SELECT id FROM space_folders
+		WHERE space_id = $1::uuid AND deleted_at IS NULL AND (rel_path = $2 OR rel_path LIKE $3 ESCAPE '\')
+		ORDER BY rel_path ASC
+		FOR UPDATE
+	`, space.ID, srcClean, srcPrefixLike); err != nil {
+		return nil, fmt.Errorf("kb: lock source folders: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		SELECT id FROM space_files
+		WHERE space_id = $1::uuid AND deleted_at IS NULL AND rel_path LIKE $2 ESCAPE '\'
+		ORDER BY rel_path ASC
+		FOR UPDATE
+	`, space.ID, srcPrefixLike); err != nil {
+		return nil, fmt.Errorf("kb: lock source files: %w", err)
+	}
+
+	// Check destination conflicts (target path itself or any prefix clash).
+	dstPrefixLike := escapeLikePrefix(dstClean) + "/%"
+	var dstConflict bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS(
+			SELECT 1 FROM space_folders
+			WHERE space_id = $1::uuid AND deleted_at IS NULL AND (rel_path = $2 OR rel_path LIKE $3 ESCAPE '\')
+		) OR EXISTS(
+			SELECT 1 FROM space_files
+			WHERE space_id = $1::uuid AND deleted_at IS NULL AND (rel_path = $2 OR rel_path LIKE $3 ESCAPE '\')
+		)
+	`, space.ID, dstClean, dstPrefixLike).Scan(&dstConflict); err != nil {
+		return nil, fmt.Errorf("kb: check folder move conflict: %w", err)
+	}
+	if dstConflict {
+		return nil, fmt.Errorf("%w: destination %s already exists", ErrPathConflict, dstClean)
+	}
+
+	if err := ensureAncestorFoldersTx(ctx, tx, space.ID, dstClean); err != nil {
+		return nil, err
+	}
+
+	// Rewrite space_folders subtree.
+	folderTag, err := tx.Exec(ctx, `
+		UPDATE space_folders
+		SET rel_path = $3 || substr(rel_path, char_length($2) + 1),
+		    updated_at = now()
+		WHERE space_id = $1::uuid AND deleted_at IS NULL
+		  AND (rel_path = $2 OR rel_path LIKE $4 ESCAPE '\')
+	`, space.ID, srcClean, dstClean, srcPrefixLike)
+	if err != nil {
+		return nil, fmt.Errorf("kb: rewrite space_folders subtree: %w", err)
+	}
+	if folderTag.RowsAffected() == 0 {
+		// Implicit folder was not yet materialized in space_folders — persist it now.
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO space_folders (space_id, rel_path)
+			VALUES ($1::uuid, $2)
+			ON CONFLICT (space_id, rel_path) WHERE deleted_at IS NULL DO NOTHING
+		`, space.ID, dstClean); err != nil {
+			return nil, fmt.Errorf("kb: insert moved folder row: %w", err)
+		}
+	}
+
+	// Rewrite space_files subtree.
+	fileTag, err := tx.Exec(ctx, `
+		UPDATE space_files
+		SET rel_path = $3 || substr(rel_path, char_length($2) + 1),
+		    updated_by = COALESCE($5::uuid, updated_by),
+		    updated_at = now()
+		WHERE space_id = $1::uuid AND deleted_at IS NULL
+		  AND rel_path LIKE $4 ESCAPE '\'
+	`, space.ID, srcClean, dstClean, srcPrefixLike, nullableUUID(actorID))
+	if err != nil {
+		return nil, fmt.Errorf("kb: rewrite space_files subtree: %w", err)
+	}
+
+	// Rewrite document_chunks anchor_meta.rel_path for the subtree.
+	if _, err := tx.Exec(ctx, `
+		UPDATE document_chunks
+		SET anchor_meta = jsonb_set(
+			COALESCE(anchor_meta, '{}'::jsonb),
+			'{rel_path}',
+			to_jsonb(($3 || substr(anchor_meta->>'rel_path', char_length($2) + 1))::text),
+			true
+		)
+		WHERE space_id = $1::uuid
+		  AND source_provider = $5
+		  AND (anchor_meta->>'rel_path' = $2 OR anchor_meta->>'rel_path' LIKE $4 ESCAPE '\')
+	`, space.ID, srcClean, dstClean, srcPrefixLike, SourceProviderVFS); err != nil {
+		return nil, fmt.Errorf("kb: rewrite document_chunks subtree: %w", err)
+	}
+
+	// Move physical directory via os.Root.Rename.
+	if diskExists {
+		if parent := path.Dir(dstClean); parent != "." && parent != "" {
+			if mkErr := handle.root.MkdirAll(parent, 0o755); mkErr != nil {
+				return nil, fmt.Errorf("kb: create destination parent dir: %w", mkErr)
+			}
+		}
+		if mvErr := handle.root.Rename(srcClean, dstClean); mvErr != nil {
+			return nil, fmt.Errorf("kb: rename physical folder: %w", mvErr)
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("kb: commit folder move tx: %w", err)
+	}
+
+	updatedCount := int(folderTag.RowsAffected() + fileTag.RowsAffected())
+	if updatedCount == 0 {
+		updatedCount = 1
+	}
+	res := &MoveEntryResult{
+		Moved:        true,
+		FromPath:     srcClean,
+		ToPath:       dstClean,
+		Kind:         "folder",
+		UpdatedCount: updatedCount,
+	}
+	s.publishEntryMovedEvent(ctx, space, res, "", actorID)
+	return res, nil
+}
+
+// SetEntryPinned pins or unpins a file or folder in space_files / space_folders.
+func (s *VFSService) SetEntryPinned(ctx context.Context, spaceSlug, relPath, kind string, pinned bool) (string, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return "", false, err
+	}
+	cleanPath, err := sanitizeRelPath(relPath, false)
+	if err != nil {
+		return "", false, err
+	}
+	if s.pool == nil {
+		return cleanPath, pinned, nil
+	}
+	space, err := s.lookupSpace(ctx, spaceSlug)
+	if err != nil {
+		return "", false, err
+	}
+
+	normKind := strings.ToLower(strings.TrimSpace(kind))
+	if normKind != "" && normKind != "file" && normKind != "folder" {
+		return "", false, fmt.Errorf("%w: kind must be 'file' or 'folder'", ErrInvalidInput)
+	}
+
+	if normKind == "" {
+		// Infer kind from PG tables or disk.
+		var isFile bool
+		if err := s.pool.QueryRow(ctx, `
+			SELECT EXISTS(SELECT 1 FROM space_files WHERE space_id = $1::uuid AND rel_path = $2 AND deleted_at IS NULL)
+		`, space.ID, cleanPath).Scan(&isFile); err == nil && isFile {
+			normKind = "file"
+		} else {
+			normKind = "folder"
+		}
+	}
+
+	if normKind == "file" {
+		tag, err := s.pool.Exec(ctx, `
+			UPDATE space_files
+			SET pinned = $3, updated_at = now()
+			WHERE space_id = $1::uuid AND rel_path = $2 AND deleted_at IS NULL
+		`, space.ID, cleanPath, pinned)
+		if err != nil {
+			return "", false, fmt.Errorf("kb: pin space_files: %w", err)
+		}
+		if tag.RowsAffected() == 0 {
+			return "", false, fmt.Errorf("%w: %s", ErrFileNotFound, cleanPath)
+		}
+		return cleanPath, pinned, nil
+	}
+
+	// Folder pin: update or materialize implicit/disk folder row.
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE space_folders
+		SET pinned = $3, updated_at = now()
+		WHERE space_id = $1::uuid AND rel_path = $2 AND deleted_at IS NULL
+	`, space.ID, cleanPath, pinned)
+	if err != nil {
+		return "", false, fmt.Errorf("kb: pin space_folders: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		// Check if it exists as an implicit prefix or on disk.
+		exists := false
+		prefixLike := escapeLikePrefix(cleanPath) + "/%"
+		_ = s.pool.QueryRow(ctx, `
+			SELECT EXISTS(SELECT 1 FROM space_files WHERE space_id = $1::uuid AND rel_path LIKE $2 ESCAPE '\' AND deleted_at IS NULL)
+		`, space.ID, prefixLike).Scan(&exists)
+		if !exists {
+			if handle, hErr := s.getSpaceHandle(spaceSlug); hErr == nil {
+				if info, stErr := handle.root.Lstat(cleanPath); stErr == nil && info.IsDir() {
+					exists = true
+				}
+			}
+		}
+		if !exists {
+			return "", false, fmt.Errorf("%w: folder %s", ErrFileNotFound, cleanPath)
+		}
+		if _, err := s.pool.Exec(ctx, `
+			INSERT INTO space_folders (space_id, rel_path, pinned)
+			VALUES ($1::uuid, $2, $3)
+			ON CONFLICT (space_id, rel_path) WHERE deleted_at IS NULL
+			DO UPDATE SET pinned = EXCLUDED.pinned, updated_at = now()
+		`, space.ID, cleanPath, pinned); err != nil {
+			return "", false, fmt.Errorf("kb: upsert pin space_folders: %w", err)
+		}
+	}
+	return cleanPath, pinned, nil
+}
+
+// SoftDeleteEntry soft-deletes either a single file or an entire folder subtree with a shared
+// trash_batch_id — eliminating ghost rows in space_files/document_chunks and never hard-deleting
+// folders via os.RemoveAll.
+func (s *VFSService) SoftDeleteEntry(ctx context.Context, spaceSlug, relPath, actorID string) (*TrashEntryResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	cleanPath, err := sanitizeRelPath(relPath, false)
+	if err != nil {
+		return nil, err
+	}
+	space, err := s.lookupSpace(ctx, spaceSlug)
+	if err != nil {
+		return nil, err
+	}
+	handle, err := s.getSpaceHandle(spaceSlug)
+	if err != nil {
+		return nil, err
+	}
+
+	// Local-only fallback without PG: move into .trash/<batchID>/tree
+	if s.pool == nil {
+		info, statErr := handle.root.Lstat(cleanPath)
+		if statErr != nil {
+			if os.IsNotExist(statErr) {
+				return nil, fmt.Errorf("%w: %s", ErrFileNotFound, cleanPath)
+			}
+			return nil, statErr
+		}
+		batchID := uuid.NewString()
+		if err := handle.root.MkdirAll(trashDirName+"/"+batchID, 0o755); err != nil {
+			return nil, err
+		}
+		if err := handle.root.Rename(cleanPath, trashDirName+"/"+batchID+"/tree"); err != nil {
+			return nil, err
+		}
+		kind := "file"
+		if info.IsDir() {
+			kind = "folder"
+		}
+		return &TrashEntryResult{
+			TrashBatchID: batchID,
+			RelPath:      cleanPath,
+			Kind:         kind,
+			DeletedCount: 1,
+		}, nil
+	}
+
+	// Check if cleanPath is an active file first.
+	var isActiveFile bool
+	if err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS(
+			SELECT 1 FROM space_files
+			WHERE space_id = $1::uuid AND rel_path = $2 AND deleted_at IS NULL
+		)
+	`, space.ID, cleanPath).Scan(&isActiveFile); err != nil {
+		return nil, fmt.Errorf("kb: check file for soft delete: %w", err)
+	}
+	if isActiveFile {
+		sf, err := s.SoftDeleteFile(ctx, spaceSlug, cleanPath, actorID)
+		if err != nil {
+			return nil, err
+		}
+		return &TrashEntryResult{
+			TrashBatchID: sf.TrashBatchID,
+			RelPath:      sf.RelPath,
+			Kind:         "file",
+			DeletedCount: 1,
+		}, nil
+	}
+
+	// Otherwise treat as folder subtree (or disk-only entry).
+	prefixLike := escapeLikePrefix(cleanPath) + "/%"
+	var hasPGFolder bool
+	if err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS(
+			SELECT 1 FROM space_folders
+			WHERE space_id = $1::uuid AND deleted_at IS NULL AND (rel_path = $2 OR rel_path LIKE $3 ESCAPE '\')
+		) OR EXISTS(
+			SELECT 1 FROM space_files
+			WHERE space_id = $1::uuid AND deleted_at IS NULL AND rel_path LIKE $3 ESCAPE '\'
+		)
+	`, space.ID, cleanPath, prefixLike).Scan(&hasPGFolder); err != nil {
+		return nil, fmt.Errorf("kb: check folder for soft delete: %w", err)
+	}
+
+	diskInfo, diskErr := handle.root.Lstat(cleanPath)
+	diskExists := diskErr == nil
+	if !hasPGFolder && !diskExists {
+		return nil, fmt.Errorf("%w: %s", ErrFileNotFound, cleanPath)
+	}
+
+	batchID := uuid.NewString()
+	kind := "folder"
+	if !hasPGFolder && diskExists && !diskInfo.IsDir() {
+		kind = "file"
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("kb: begin folder soft delete tx: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	var deletedFolders int64
+	var deletedFileIDs []string
+
+	if kind == "folder" {
+		fTag, err := tx.Exec(ctx, `
+			UPDATE space_folders
+			SET deleted_at = now(),
+			    trash_batch_id = $4::uuid,
+			    updated_at = now()
+			WHERE space_id = $1::uuid AND deleted_at IS NULL
+			  AND (rel_path = $2 OR rel_path LIKE $3 ESCAPE '\')
+		`, space.ID, cleanPath, prefixLike, batchID)
+		if err != nil {
+			return nil, fmt.Errorf("kb: soft delete space_folders subtree: %w", err)
+		}
+		deletedFolders = fTag.RowsAffected()
+
+		// Ensure the root folder itself has a soft-deleted anchor row for batch restore.
+		var rootRecorded bool
+		_ = tx.QueryRow(ctx, `
+			SELECT EXISTS(
+				SELECT 1 FROM space_folders
+				WHERE space_id = $1::uuid AND rel_path = $2 AND trash_batch_id = $3::uuid
+			)
+		`, space.ID, cleanPath, batchID).Scan(&rootRecorded)
+		if !rootRecorded {
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO space_folders (space_id, rel_path, trash_batch_id, deleted_at)
+				VALUES ($1::uuid, $2, $3::uuid, now())
+			`, space.ID, cleanPath, batchID); err != nil {
+				return nil, fmt.Errorf("kb: record soft-deleted root folder: %w", err)
+			}
+			deletedFolders++
+		}
+
+		rows, err := tx.Query(ctx, `
+			UPDATE space_files
+			SET deleted_at = now(),
+			    trash_batch_id = $3::uuid,
+			    updated_by = COALESCE($4::uuid, updated_by),
+			    updated_at = now()
+			WHERE space_id = $1::uuid AND deleted_at IS NULL
+			  AND rel_path LIKE $2 ESCAPE '\'
+			RETURNING id::text
+		`, space.ID, prefixLike, batchID, nullableUUID(actorID))
+		if err != nil {
+			return nil, fmt.Errorf("kb: soft delete space_files subtree: %w", err)
+		}
+		for rows.Next() {
+			var fid string
+			if err := rows.Scan(&fid); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			deletedFileIDs = append(deletedFileIDs, fid)
+		}
+		rows.Close()
+
+		// Purge all document_chunks for every deleted file in the subtree.
+		if len(deletedFileIDs) > 0 {
+			uris := make([]string, len(deletedFileIDs))
+			for i, fid := range deletedFileIDs {
+				uris[i] = BuildFileSourceURI(space.Slug, fid)
+			}
+			if _, err := tx.Exec(ctx, `
+				DELETE FROM document_chunks
+				WHERE space_id = $1::uuid AND source_provider = $2 AND source_uri = ANY($3::text[])
+			`, space.ID, SourceProviderVFS, uris); err != nil {
+				return nil, fmt.Errorf("kb: purge subtree chunks: %w", err)
+			}
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("kb: commit folder soft delete tx: %w", err)
+	}
+
+	// Move physical directory/file into .trash/<batchID>/tree via os.Root (never os.RemoveAll).
+	if diskExists {
+		if mkErr := handle.root.MkdirAll(trashDirName+"/"+batchID, 0o755); mkErr == nil {
+			_ = handle.root.Rename(cleanPath, trashDirName+"/"+batchID+"/tree")
+		}
+	}
+
+	deletedCount := int(deletedFolders) + len(deletedFileIDs)
+	if deletedCount == 0 {
+		deletedCount = 1
+	}
+
+	if s.eventBus != nil {
+		payload, _ := json.Marshal(map[string]any{
+			"space_id":       space.ID,
+			"space_slug":     space.Slug,
+			"rel_path":       cleanPath,
+			"kind":           kind,
+			"trash_batch_id": batchID,
+			"deleted_count":  deletedCount,
+			"actor_id":       actorID,
+		})
+		_ = s.eventBus.Publish(ctx, drivers.Event{
+			Type:       "vfs.entry.deleted",
+			Source:     "/core/kb/vfs",
+			OrgID:      space.OrgID,
+			SpaceID:    space.ID,
+			SubjectURI: fmt.Sprintf("fdb://%s/%s/%s/%s", space.Slug, SourceProviderVFS, kind, cleanPath),
+			Data:       payload,
+		})
+	}
+
+	return &TrashEntryResult{
+		TrashBatchID: batchID,
+		RelPath:      cleanPath,
+		Kind:         kind,
+		DeletedCount: deletedCount,
+	}, nil
+}
+
+// RestoreTrashBatch atomically restores an entire soft-deleted folder/file batch by trash_batch_id.
+func (s *VFSService) RestoreTrashBatch(ctx context.Context, spaceSlug, trashBatchID, actorID string) (*RestoreBatchResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if s.pool == nil {
+		return nil, ErrDatabaseRequired
+	}
+	batchID := strings.TrimSpace(trashBatchID)
+	if _, err := uuid.Parse(batchID); err != nil {
+		return nil, fmt.Errorf("%w: invalid trash_batch_id %q", ErrInvalidInput, trashBatchID)
+	}
+	space, err := s.lookupSpace(ctx, spaceSlug)
+	if err != nil {
+		return nil, err
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("kb: begin restore batch tx: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	// Load folders and files belonging to this batch.
+	var folderPaths []string
+	fRows, err := tx.Query(ctx, `
+		SELECT rel_path FROM space_folders
+		WHERE space_id = $1::uuid AND trash_batch_id = $2::uuid AND deleted_at IS NOT NULL
+		ORDER BY char_length(rel_path) ASC, rel_path ASC
+		FOR UPDATE
+	`, space.ID, batchID)
+	if err != nil {
+		return nil, fmt.Errorf("kb: lookup trashed batch folders: %w", err)
+	}
+	for fRows.Next() {
+		var p string
+		if err := fRows.Scan(&p); err != nil {
+			fRows.Close()
+			return nil, err
+		}
+		folderPaths = append(folderPaths, p)
+	}
+	fRows.Close()
+
+	var filePaths []string
+	fiRows, err := tx.Query(ctx, `
+		SELECT rel_path FROM space_files
+		WHERE space_id = $1::uuid AND trash_batch_id = $2::uuid AND deleted_at IS NOT NULL
+		ORDER BY rel_path ASC
+		FOR UPDATE
+	`, space.ID, batchID)
+	if err != nil {
+		return nil, fmt.Errorf("kb: lookup trashed batch files: %w", err)
+	}
+	for fiRows.Next() {
+		var p string
+		if err := fiRows.Scan(&p); err != nil {
+			fiRows.Close()
+			return nil, err
+		}
+		filePaths = append(filePaths, p)
+	}
+	fiRows.Close()
+
+	if len(folderPaths) == 0 && len(filePaths) == 0 {
+		return nil, fmt.Errorf("%w: trash batch %s", ErrFileNotFound, batchID)
+	}
+
+	// Check for active path conflicts.
+	allPaths := append(append([]string(nil), folderPaths...), filePaths...)
+	var hasConflict bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS(
+			SELECT 1 FROM space_folders WHERE space_id = $1::uuid AND rel_path = ANY($2::text[]) AND deleted_at IS NULL
+		) OR EXISTS(
+			SELECT 1 FROM space_files WHERE space_id = $1::uuid AND rel_path = ANY($2::text[]) AND deleted_at IS NULL
+		)
+	`, space.ID, allPaths).Scan(&hasConflict); err != nil {
+		return nil, fmt.Errorf("kb: check restore batch conflicts: %w", err)
+	}
+	if hasConflict {
+		return nil, fmt.Errorf("%w: one or more paths in trash batch %s already exist", ErrPathConflict, batchID)
+	}
+
+	// Ensure ancestors of top-level restored entry exist.
+	rootRestorePath := ""
+	if len(folderPaths) > 0 {
+		rootRestorePath = folderPaths[0]
+		if err := ensureAncestorFoldersTx(ctx, tx, space.ID, rootRestorePath); err != nil {
+			return nil, err
+		}
+	} else if len(filePaths) > 0 {
+		rootRestorePath = filePaths[0]
+		if err := ensureAncestorFoldersTx(ctx, tx, space.ID, rootRestorePath); err != nil {
+			return nil, err
+		}
+	}
+
+	fTag, err := tx.Exec(ctx, `
+		UPDATE space_folders
+		SET deleted_at = NULL,
+		    trash_batch_id = NULL,
+		    updated_at = now()
+		WHERE space_id = $1::uuid AND trash_batch_id = $2::uuid AND deleted_at IS NOT NULL
+	`, space.ID, batchID)
+	if err != nil {
+		return nil, fmt.Errorf("kb: restore batch folders: %w", err)
+	}
+
+	restoredRows, err := tx.Query(ctx, `
+		UPDATE space_files
+		SET deleted_at = NULL,
+		    trash_batch_id = NULL,
+		    updated_by = COALESCE($3::uuid, updated_by),
+		    updated_at = now()
+		WHERE space_id = $1::uuid AND trash_batch_id = $2::uuid AND deleted_at IS NOT NULL
+		RETURNING id::text, space_id::text, rel_path, size_bytes, mime_type, COALESCE(sha256, ''),
+		          refinery_tier, refinery_status, COALESCE(refinery_cache_sha256, ''),
+		          refined_at, COALESCE(updated_by::text, ''), updated_at, created_at, deleted_at
+	`, space.ID, batchID, nullableUUID(actorID))
+	if err != nil {
+		return nil, fmt.Errorf("kb: restore batch files: %w", err)
+	}
+	restoredFiles := make([]SpaceFile, 0, len(filePaths))
+	for restoredRows.Next() {
+		sf, scanErr := scanSpaceFileRow(restoredRows, space.Slug)
+		if scanErr != nil {
+			restoredRows.Close()
+			return nil, fmt.Errorf("kb: scan restored batch file: %w", scanErr)
+		}
+		restoredFiles = append(restoredFiles, *sf)
+	}
+	restoredRows.Close()
+
+	// Restore physical payload from .trash/<batchID>/tree or per-file .trash/<fileID>.
+	handle, err := s.getSpaceHandle(spaceSlug)
+	if err != nil {
+		return nil, err
+	}
+	batchTreeTrash := trashDirName + "/" + batchID + "/tree"
+	if _, statErr := handle.root.Lstat(batchTreeTrash); statErr == nil && rootRestorePath != "" {
+		if parent := path.Dir(rootRestorePath); parent != "." && parent != "" {
+			if mkErr := handle.root.MkdirAll(parent, 0o755); mkErr != nil {
+				return nil, fmt.Errorf("kb: recreate parent dir on batch restore: %w", mkErr)
+			}
+		}
+		if mvErr := handle.root.Rename(batchTreeTrash, rootRestorePath); mvErr != nil {
+			return nil, fmt.Errorf("kb: restore physical folder from trash: %w", mvErr)
+		}
+		_ = handle.root.Remove(trashDirName + "/" + batchID)
+	} else {
+		for _, sf := range restoredFiles {
+			trashPath := trashDirName + "/" + sf.ID
+			if _, statErr := handle.root.Lstat(trashPath); statErr == nil {
+				if parent := path.Dir(sf.RelPath); parent != "." && parent != "" {
+					_ = handle.root.MkdirAll(parent, 0o755)
+				}
+				_ = handle.root.Rename(trashPath, sf.RelPath)
+			}
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("kb: commit restore batch tx: %w", err)
+	}
+
+	for i := range restoredFiles {
+		s.publishFileEvent(ctx, "vfs.file.restored", space, &restoredFiles[i], actorID)
+	}
+
+	return &RestoreBatchResult{
+		TrashBatchID:  batchID,
+		RestoredCount: int(fTag.RowsAffected()) + len(restoredFiles),
+		Files:         restoredFiles,
+	}, nil
+}
+
+func (s *VFSService) publishEntryMovedEvent(ctx context.Context, space spaceRecord, res *MoveEntryResult, fileID, actorID string) {
+	if s.eventBus == nil || res == nil {
+		return
+	}
+	payload, err := json.Marshal(EntryMovedEventPayload{
+		SpaceID:      space.ID,
+		SpaceSlug:    space.Slug,
+		FromPath:     res.FromPath,
+		ToPath:       res.ToPath,
+		Kind:         res.Kind,
+		FileID:       fileID,
+		UpdatedCount: res.UpdatedCount,
+		ActorID:      actorID,
+	})
+	if err != nil {
+		return
+	}
+	subjectURI := fmt.Sprintf("fdb://%s/%s/%s/%s", space.Slug, SourceProviderVFS, res.Kind, res.ToPath)
+	if fileID != "" {
+		subjectURI = BuildFileSourceURI(space.Slug, fileID)
+	}
+	_ = s.eventBus.Publish(ctx, drivers.Event{
+		Type:       EventVFSEntryMoved,
+		Source:     "/core/kb/vfs",
+		OrgID:      space.OrgID,
+		SpaceID:    space.ID,
+		SubjectURI: subjectURI,
+		Data:       payload,
+	})
+}
+
+func sortTreeEntries(entries []TreeEntry) {
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].IsDir != entries[j].IsDir {
+			return entries[i].IsDir
+		}
+		return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
+	})
+}
+
+func isReservedEntryName(name string) bool {
+	return name == trashDirName || name == versionsDirName || strings.HasPrefix(name, ".fdbase-tmp-")
+}
+
+func isReservedRelPath(relPath string) bool {
+	return relPath == trashDirName || relPath == versionsDirName ||
+		strings.HasPrefix(relPath, trashDirName+"/") ||
+		strings.HasPrefix(relPath, versionsDirName+"/")
+}

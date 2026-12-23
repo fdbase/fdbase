@@ -870,11 +870,6 @@ export function DashboardView({
     <div className="min-w-0 space-y-6">
       <TonePageHeader
         title={t("nav.dashboard")}
-        meta={
-          isZh
-            ? "点击任意指标卡可下钻查看明细 · 节省工时按文档(0.35h)/风险(0.5h)/审批(0.25h)折算"
-            : "Click any metric card to drill down · Hours saved weighted by docs (0.35h), risks (0.5h), approvals (0.25h)"
-        }
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <ToneSegmentedControl
@@ -1207,13 +1202,7 @@ export function DashboardView({
                         </span>
                       </div>
                     </div>
-                  ) : (
-                    <div className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                      {isZh
-                        ? "发起 AI 对话或流程运行后统计本地/云端分流"
-                        : "Local vs cloud split appears after first LLM call"}
-                    </div>
-                  )
+                  ) : undefined
                 }
               />
               <ToneKpiCard
@@ -1221,9 +1210,7 @@ export function DashboardView({
                 value={cost.security_events}
                 delta={secDelta?.delta}
                 deltaTone={secDelta?.tone}
-                comparison={
-                  secDelta ? comparisonLabel : isZh ? "点击查看事件流水" : "Click to inspect"
-                }
+                comparison={secDelta ? comparisonLabel : undefined}
                 sparkline={sparkSec}
                 loading={isInitialLoading}
                 locale={toneLocale}
