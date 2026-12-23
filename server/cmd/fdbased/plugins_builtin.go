@@ -883,8 +883,9 @@ func registerAndBootBuiltinModules(ctx context.Context, st *builtinBootstrapStat
 					})
 				}
 				devHandler := &apidevstudio.Handler{
-					PublicURL: st.cfg.PublicURL,
-					Auth:      st.authSvc,
+					PublicURL:      st.cfg.PublicURL,
+					TrustedProxies: st.cfg.TrustedProxies,
+					Auth:           st.authSvc,
 					Store:     st.store,
 					DevStudio: svc,
 					Tables:    st.tablesStore,

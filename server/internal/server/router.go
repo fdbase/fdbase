@@ -249,7 +249,7 @@ func NewRouter(cfg ShellConfig, registrars ...httpx.RouteRegistrar) (chi.Router,
 		apiRouter.Use(middleware.Compress(5, compressibleMIME...))
 		apiRouter.Use(httpx.CaptureServerErrorBody())
 		if cfg.Auth != nil {
-			apiRouter.Use(apiAuthGate(cfg.Auth, cfg.Config.PublicURL))
+			apiRouter.Use(apiAuthGate(cfg.Auth, cfg.Config.PublicURL, cfg.Config.TrustedProxies))
 		}
 
 		humaCfg := huma.DefaultConfig("FDBase Control Plane API", config.Version)
@@ -268,7 +268,7 @@ func NewRouter(cfg ShellConfig, registrars ...httpx.RouteRegistrar) (chi.Router,
 	// Timeout-free, uncompressed streaming & raw routes (SSE, WS, uploads, downloads, MCP, OIDC, sandbox apps).
 	mountStreaming := func(method, pattern string, handler http.HandlerFunc) {
 		if cfg.Auth != nil {
-			r.With(auth.RequireAuth(cfg.Auth, cfg.Config.PublicURL)).MethodFunc(method, pattern, handler)
+			r.With(auth.RequireAuth(cfg.Auth, cfg.Config.PublicURL, cfg.Config.TrustedProxies...)).MethodFunc(method, pattern, handler)
 		} else {
 			r.MethodFunc(method, pattern, handler)
 		}
@@ -302,11 +302,30 @@ func chiRoutePattern(r *http.Request) string {
 	return ""
 }
 
-func apiAuthGate(authSvc *auth.Service, publicURL string) func(http.Handler) http.Handler {
-	requireAuth := auth.RequireAuth(authSvc, publicURL)
+func apiAuthGate(authSvc *auth.Service, publicURL string, trustedProxies []string) func(http.Handler) http.Handler {
+	requireAuth := auth.RequireAuth(authSvc, publicURL, trustedProxies...)
 	return func(next http.Handler) http.Handler {
 		protected := requireAuth(next)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// Cookie-authenticated logout must still enforce same-origin CSRF while allowing
+			// idempotent logout when no session cookie is present.
+			if r.URL.Path == "/api/v1/auth/logout" && r.Method == http.MethodPost {
+				if _, hasBearer := auth.ExtractBearerToken(r); !hasBearer {
+					if c, err := r.Cookie(auth.SessionCookieName); err == nil && strings.TrimSpace(c.Value) != "" {
+						if csrfErr := auth.VerifySameOriginCSRF(r, publicURL, trustedProxies...); csrfErr != nil {
+							w.Header().Set("Content-Type", "application/json")
+							w.WriteHeader(http.StatusForbidden)
+							_ = json.NewEncoder(w).Encode(map[string]any{
+								"error":   "csrf_forbidden",
+								"message": "cross-origin state-changing request rejected",
+							})
+							return
+						}
+					}
+				}
+				next.ServeHTTP(w, r)
+				return
+			}
 			if isPublicAPIRequest(r) {
 				next.ServeHTTP(w, r)
 				return
@@ -368,7 +387,7 @@ func isPublicAPIRequest(r *http.Request) bool {
 		return method == http.MethodGet
 	case "/api/v1/setup/bootstrap":
 		return method == http.MethodPost
-	case "/api/v1/auth/login", "/api/v1/auth/logout",
+	case "/api/v1/auth/login",
 		"/api/v1/auth/desktop/exchange",
 		"/api/v1/auth/web-ticket/exchange",
 		"/api/v1/auth/pair-codes/preview",

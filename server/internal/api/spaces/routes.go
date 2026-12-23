@@ -438,7 +438,7 @@ func (h *Handler) registerKBRoutes(api huma.API) {
 		if h.KBVFS == nil {
 			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "kb vfs service unavailable")
 		}
-		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
+		sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), in.Slug)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -475,12 +475,19 @@ func (h *Handler) registerKBRoutes(api huma.API) {
 		if h.KBVFS == nil {
 			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "kb vfs service unavailable")
 		}
-		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
+		sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), in.Slug)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
 		if err := httpx.CheckSpacePermission(ctx, h.Auth, sp.ID, auth.PermWrite); err != nil {
 			return nil, err
+		}
+		sess, err := h.KBVFS.GetUploadSession(ctx, in.UploadID)
+		if err != nil {
+			return nil, httpx.MapErr(err)
+		}
+		if (sess.SpaceID != "" && sess.SpaceID != sp.ID) || sess.SpaceSlug != sp.Slug {
+			return nil, httpx.NewCodedError(http.StatusForbidden, "FORBIDDEN", "upload session does not belong to space")
 		}
 		file, err := h.KBVFS.CompleteUpload(ctx, in.UploadID, httpx.CurrentUserID(ctx))
 		if err != nil {
@@ -565,7 +572,7 @@ func (h *Handler) registerKBRoutes(api huma.API) {
 		if h.KBVFS == nil {
 			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "kb vfs service unavailable")
 		}
-		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
+		sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), in.Slug)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -603,7 +610,7 @@ func (h *Handler) registerKBRoutes(api huma.API) {
 			out.Body.Items = []kb.SearchHit{}
 			return out, nil
 		}
-		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
+		sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), in.Slug)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -660,7 +667,7 @@ func (h *Handler) registerKBRoutes(api huma.API) {
 		}
 		var allowedIDs []string
 		if slug := strings.TrimSpace(in.Space); slug != "" {
-			sp, err := h.Store.GetSpaceBySlug(ctx, slug)
+			sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), slug)
 			if err != nil {
 				return nil, httpx.MapErr(err)
 			}
@@ -729,7 +736,7 @@ func (h *Handler) handleUploadPart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sp, err := h.Store.GetSpaceBySlug(r.Context(), slug)
+	sp, err := h.Store.GetSpaceBySlug(r.Context(), httpx.CurrentOrgID(r.Context()), slug)
 	if err != nil {
 		httpx.WriteRawErr(w, err)
 		return
@@ -744,7 +751,7 @@ func (h *Handler) handleUploadPart(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteRawErr(w, err)
 		return
 	}
-	if sess.SpaceSlug != sp.Slug {
+	if (sess.SpaceID != "" && sess.SpaceID != sp.ID) || sess.SpaceSlug != sp.Slug {
 		http.Error(w, "upload session does not belong to space", http.StatusForbidden)
 		return
 	}
@@ -775,7 +782,7 @@ func (h *Handler) handleSpaceDownload(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "path query parameter is required", http.StatusBadRequest)
 		return
 	}
-	sp, err := h.Store.GetSpaceBySlug(r.Context(), slug)
+	sp, err := h.Store.GetSpaceBySlug(r.Context(), httpx.CurrentOrgID(r.Context()), slug)
 	if err != nil {
 		httpx.WriteRawErr(w, err)
 		return
@@ -797,23 +804,12 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 		Summary:     "List workspace spaces",
 		Tags:        []string{"Spaces"},
 	}, func(ctx context.Context, _ *struct{}) (*ListSpacesOutput, error) {
-		items, err := h.Store.ListSpaces(ctx)
+		items, err := httpx.ListAccessibleSpaces(ctx, h.Auth, h.Store, auth.PermRead)
 		if err != nil {
-			return nil, httpx.MapErr(err)
+			return nil, err
 		}
 		if items == nil {
 			items = []storage.Space{}
-		}
-		if h.Auth != nil {
-			if p, ok := auth.PrincipalFromContext(ctx); ok && p.User.Role != auth.RoleOwner && p.User.Role != auth.RoleAdmin {
-				filtered := make([]storage.Space, 0, len(items))
-				for _, sp := range items {
-					if allowed, err := h.Auth.CanAccessSpace(ctx, p.User, sp.ID, auth.PermRead); err == nil && allowed {
-						filtered = append(filtered, sp)
-					}
-				}
-				items = filtered
-			}
 		}
 		out := &ListSpacesOutput{}
 		out.Body.Items = items
@@ -853,7 +849,7 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 			}
 		}
 		if h.KBVFS != nil {
-			if _, err := h.KBVFS.EnsureSpaceRoot(sp.Slug, sp.Name, sp.Description); err != nil {
+			if _, err := h.KBVFS.EnsureSpaceRootForMount(sp.MountPath, sp.OrgID, sp.ID, sp.Slug, sp.Name, sp.Description); err != nil {
 				return nil, httpx.NewCodedError(http.StatusInternalServerError, "INTERNAL_ERROR", "failed to initialize space directory: "+err.Error())
 			}
 		}
@@ -867,7 +863,7 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 		Summary:     "Get workspace space metadata including model_policy and allow_cross_ref",
 		Tags:        []string{"Spaces"},
 	}, func(ctx context.Context, in *SpaceSlugPathInput) (*SpaceDetailOutput, error) {
-		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
+		sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), in.Slug)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -900,7 +896,7 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 		Summary:     "Update workspace space name, description, model_policy, or allow_cross_ref",
 		Tags:        []string{"Spaces"},
 	}, func(ctx context.Context, in *UpdateSpaceInput) (*SpaceDetailOutput, error) {
-		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
+		sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), in.Slug)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -941,6 +937,9 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 		Summary:     "Delete a non-default workspace space (owner or admin only)",
 		Tags:        []string{"Spaces"},
 	}, func(ctx context.Context, in *SpaceSlugPathInput) (*httpx.DeletedOutput, error) {
+		if _, err := httpx.RequireSessionCookie(ctx, h.Auth); err != nil {
+			return nil, err
+		}
 		if _, err := httpx.RequireAdminOrOwner(ctx, h.Auth); err != nil {
 			return nil, err
 		}
@@ -948,7 +947,8 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 		if slug == "org-all" {
 			return nil, httpx.NewCodedError(http.StatusBadRequest, "INVALID_INPUT", "cannot delete the default org-all space")
 		}
-		sp, err := h.Store.GetSpaceBySlug(ctx, slug)
+		orgID := httpx.CurrentOrgID(ctx)
+		sp, err := h.Store.GetSpaceBySlug(ctx, orgID, slug)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -956,11 +956,14 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 		if !ok {
 			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "space deletion requires PostgreSQL backend")
 		}
-		if err := ext.DeleteSpace(ctx, sp.ID, httpx.CurrentOrgID(ctx)); err != nil {
+		if err := ext.DeleteSpace(ctx, sp.ID, orgID); err != nil {
 			if errors.Is(err, storage.ErrNotFound) {
 				return nil, httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "space not found")
 			}
 			return nil, httpx.MapErr(err)
+		}
+		if h.Auth != nil {
+			h.Auth.InvalidateSpace(sp.ID)
 		}
 		out := &httpx.DeletedOutput{}
 		out.Body.Deleted = sp.Slug
@@ -974,7 +977,7 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 		Summary:     "List files inside a space directory",
 		Tags:        []string{"Spaces"},
 	}, func(ctx context.Context, in *ListSpaceFilesInput) (*ListSpaceFilesOutput, error) {
-		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
+		sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), in.Slug)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -1013,7 +1016,7 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 		Summary:     "List unified directory tree children merging space_folders, space_files (including uncached cloud files), and os.Root",
 		Tags:        []string{"Spaces"},
 	}, func(ctx context.Context, in *SpaceTreeInput) (*SpaceTreeOutput, error) {
-		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
+		sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), in.Slug)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -1041,7 +1044,7 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 		Summary:     "Batch-load children for multiple expanded directories in a single request",
 		Tags:        []string{"Spaces"},
 	}, func(ctx context.Context, in *SpaceTreeBatchInput) (*SpaceTreeBatchOutput, error) {
-		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
+		sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), in.Slug)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -1072,7 +1075,7 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 		if h.KBVFS == nil {
 			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "kb vfs service unavailable")
 		}
-		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
+		sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), in.Slug)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -1096,7 +1099,7 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 		if h.KBVFS == nil {
 			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "kb vfs service unavailable")
 		}
-		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
+		sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), in.Slug)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -1190,7 +1193,7 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 		if h.KBVFS == nil {
 			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "kb vfs service unavailable")
 		}
-		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
+		sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), in.Slug)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -1215,7 +1218,7 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 		Tags:          []string{"Spaces"},
 		DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, in *CreateFolderInput) (*CreateFolderOutput, error) {
-		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
+		sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), in.Slug)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -1244,7 +1247,7 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 		if h.KBVFS == nil {
 			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "kb vfs service unavailable")
 		}
-		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
+		sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), in.Slug)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -1276,7 +1279,7 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 		if h.KBVFS == nil {
 			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "kb vfs service unavailable")
 		}
-		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
+		sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), in.Slug)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -1310,7 +1313,7 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 		if h.KBVFS == nil {
 			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "kb vfs service unavailable")
 		}
-		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
+		sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), in.Slug)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -1339,7 +1342,7 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 		if h.KBVFS == nil {
 			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "kb vfs service requires PostgreSQL backend")
 		}
-		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
+		sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), in.Slug)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -1365,7 +1368,7 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 		if h.KBVFS == nil {
 			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "kb vfs service requires PostgreSQL backend")
 		}
-		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
+		sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), in.Slug)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -1391,7 +1394,7 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 		if h.KBVFS == nil {
 			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "kb vfs service requires PostgreSQL backend")
 		}
-		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
+		sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), in.Slug)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -1454,7 +1457,7 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 		if h.KBVFS == nil {
 			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "kb vfs service requires PostgreSQL backend")
 		}
-		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
+		sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), in.Slug)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -1489,7 +1492,7 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 		if h.KBRefinery == nil {
 			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "kb refinery service unavailable")
 		}
-		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
+		sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), in.Slug)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -1513,7 +1516,7 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 		if h.KBRefinery == nil {
 			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "kb refinery service unavailable")
 		}
-		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
+		sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), in.Slug)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -1538,7 +1541,7 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 		if h.KBRefinery == nil {
 			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "kb refinery service unavailable")
 		}
-		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
+		sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), in.Slug)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}

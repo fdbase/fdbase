@@ -89,7 +89,7 @@ func (s *VFSService) CreateFolder(ctx context.Context, spaceSlug, relPath string
 	if err != nil {
 		return nil, err
 	}
-	handle, err := s.getSpaceHandle(spaceSlug)
+	handle, err := s.getSpaceHandleForSpace(space)
 	if err != nil {
 		return nil, err
 	}
@@ -598,7 +598,7 @@ func (s *VFSService) fetchTreeBatch(
 	}
 
 	// Lazy fallback merge with os.Root for direct-on-disk files/dirs & conventional pinned entries.
-	if handle, hErr := s.getSpaceHandle(space.Slug); hErr == nil {
+	if handle, hErr := s.getSpaceHandleForSpace(space); hErr == nil {
 		for _, normParent := range normPaths {
 			dirMap := byParent[normParent]
 			diskDir := normParent
@@ -803,7 +803,7 @@ func (s *VFSService) listPinnedEntries(ctx context.Context, space spaceRecord) (
 	}
 
 	// Disk fallback for conventional pinned entries (MEMORY.md and skills) if present on disk.
-	if handle, hErr := s.getSpaceHandle(space.Slug); hErr == nil {
+	if handle, hErr := s.getSpaceHandleForSpace(space); hErr == nil {
 		if _, ok := pinnedMap["file:MEMORY.md"]; !ok {
 			if info, err := handle.root.Lstat("MEMORY.md"); err == nil && !info.IsDir() {
 				pinnedMap["file:MEMORY.md"] = TreeEntry{
@@ -902,7 +902,7 @@ func (s *VFSService) MoveEntry(ctx context.Context, spaceSlug, fromPath, toPath,
 	if err != nil {
 		return nil, err
 	}
-	handle, err := s.getSpaceHandle(spaceSlug)
+	handle, err := s.getSpaceHandleForSpace(space)
 	if err != nil {
 		return nil, err
 	}
@@ -1206,7 +1206,7 @@ func (s *VFSService) SetEntryPinned(ctx context.Context, spaceSlug, relPath, kin
 			SELECT EXISTS(SELECT 1 FROM space_files WHERE space_id = $1::uuid AND rel_path LIKE $2 ESCAPE '\' AND deleted_at IS NULL)
 		`, space.ID, prefixLike).Scan(&exists)
 		if !exists {
-			if handle, hErr := s.getSpaceHandle(spaceSlug); hErr == nil {
+			if handle, hErr := s.getSpaceHandleForSpace(space); hErr == nil {
 				if info, stErr := handle.root.Lstat(cleanPath); stErr == nil && info.IsDir() {
 					exists = true
 				}
@@ -1242,7 +1242,7 @@ func (s *VFSService) SoftDeleteEntry(ctx context.Context, spaceSlug, relPath, ac
 	if err != nil {
 		return nil, err
 	}
-	handle, err := s.getSpaceHandle(spaceSlug)
+	handle, err := s.getSpaceHandleForSpace(space)
 	if err != nil {
 		return nil, err
 	}
@@ -1551,7 +1551,7 @@ func (s *VFSService) RestoreTrashBatch(ctx context.Context, spaceSlug, trashBatc
 	restoredRows.Close()
 
 	// Restore physical payload from .trash/<batchID>/tree or per-file .trash/<fileID>.
-	handle, err := s.getSpaceHandle(spaceSlug)
+	handle, err := s.getSpaceHandleForSpace(space)
 	if err != nil {
 		return nil, err
 	}

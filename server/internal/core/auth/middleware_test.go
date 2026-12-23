@@ -24,13 +24,13 @@ func TestSessionCookie_AdaptiveSecure(t *testing.T) {
 		t.Fatalf("unexpected LAN HTTP cookie: %+v", c)
 	}
 
-	// 2. Reverse proxy X-Forwarded-Proto: https -> Secure must be true.
+	// 2. Reverse proxy X-Forwarded-Proto: https from a trusted proxy -> Secure must be true.
 	reqProxy := httptest.NewRequest(http.MethodPost, "http://internal:8080/api/v1/auth/login", nil)
 	reqProxy.Header.Set("X-Forwarded-Proto", "https, http")
 	recProxy := httptest.NewRecorder()
-	SetSessionCookie(recProxy, reqProxy, "tok_proxy", exp)
+	SetSessionCookie(recProxy, reqProxy, "tok_proxy", exp, "192.0.2.0/24")
 	if !recProxy.Result().Cookies()[0].Secure {
-		t.Fatalf("expected Secure=true when X-Forwarded-Proto is https")
+		t.Fatalf("expected Secure=true when X-Forwarded-Proto is https from trusted proxy")
 	}
 
 	// 3. Direct TLS -> Secure must be true.
@@ -44,7 +44,7 @@ func TestSessionCookie_AdaptiveSecure(t *testing.T) {
 
 	// 4. ClearSessionCookie sets MaxAge=-1.
 	recClear := httptest.NewRecorder()
-	ClearSessionCookie(recClear, reqProxy)
+	ClearSessionCookie(recClear, reqProxy, "192.0.2.0/24")
 	cleared := recClear.Result().Cookies()[0]
 	if cleared.MaxAge != -1 || cleared.Value != "" || !cleared.Secure || !cleared.HttpOnly {
 		t.Fatalf("unexpected cleared cookie: %+v", cleared)
@@ -143,7 +143,12 @@ func TestVerifySameOriginCSRF(t *testing.T) {
 			if tc.xfp != "" {
 				req.Header.Set("X-Forwarded-Proto", tc.xfp)
 			}
-			err := VerifySameOriginCSRF(req, tc.publicURL)
+			var err error
+			if tc.xfp != "" {
+				err = VerifySameOriginCSRF(req, tc.publicURL, "192.0.2.0/24")
+			} else {
+				err = VerifySameOriginCSRF(req, tc.publicURL)
+			}
 			if tc.wantErr && err == nil {
 				t.Fatalf("expected CSRF error, got nil")
 			}

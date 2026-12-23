@@ -248,30 +248,59 @@ func normalizeRateLimitIP(raw string) string {
 	return s
 }
 
+// IsTrustedProxyRequest reports whether the direct peer IP of r matches trustedProxies.
+func IsTrustedProxyRequest(r *http.Request, trustedProxies []string) bool {
+	if r == nil || len(trustedProxies) == 0 {
+		return false
+	}
+	peerIP := normalizeRateLimitIP(r.RemoteAddr)
+	if peerIP == "" {
+		return false
+	}
+	peerAddr, err := netip.ParseAddr(peerIP)
+	if err != nil {
+		return false
+	}
+	return ipInTrustedProxies(peerAddr, trustedProxies)
+}
+
 // TrustedClientIP resolves the effective client IP from r, honoring X-Forwarded-For ONLY when
 // the direct peer IP is matched by trustedProxies (CIDRs or exact IPs).
+// X-Forwarded-For is parsed right-to-left, skipping trusted proxy hops so clients cannot spoof
+// leftmost X-Forwarded-For entries to evade rate limiting.
 func TrustedClientIP(r *http.Request, trustedProxies []string) string {
 	if r == nil {
 		return ""
 	}
 	peerIP := normalizeRateLimitIP(r.RemoteAddr)
-	if len(trustedProxies) == 0 || peerIP == "" {
+	if !IsTrustedProxyRequest(r, trustedProxies) {
 		return peerIP
 	}
-	peerAddr, err := netip.ParseAddr(peerIP)
-	if err != nil {
-		return peerIP
+	var allParts []string
+	for _, hdr := range r.Header.Values("X-Forwarded-For") {
+		if strings.TrimSpace(hdr) == "" {
+			continue
+		}
+		allParts = append(allParts, strings.Split(hdr, ",")...)
 	}
-	if !ipInTrustedProxies(peerAddr, trustedProxies) {
-		return peerIP
-	}
-	xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For"))
-	if xff != "" {
-		parts := strings.Split(xff, ",")
-		for _, part := range parts {
-			if cand := normalizeRateLimitIP(part); cand != "" {
+	if len(allParts) > 0 {
+		lastValid := ""
+		for i := len(allParts) - 1; i >= 0; i-- {
+			cand := normalizeRateLimitIP(allParts[i])
+			if cand == "" {
+				continue
+			}
+			lastValid = cand
+			addr, err := netip.ParseAddr(cand)
+			if err != nil {
 				return cand
 			}
+			if !ipInExplicitTrustedProxies(addr, trustedProxies) {
+				return cand
+			}
+		}
+		if lastValid != "" {
+			return lastValid
 		}
 	}
 	if xri := normalizeRateLimitIP(r.Header.Get("X-Real-IP")); xri != "" {
@@ -288,6 +317,25 @@ func ipInTrustedProxies(addr netip.Addr, entries []string) bool {
 		}
 		if e == "*" {
 			return true
+		}
+		if prefix, err := netip.ParsePrefix(e); err == nil {
+			if prefix.Contains(addr) {
+				return true
+			}
+			continue
+		}
+		if ip, err := netip.ParseAddr(e); err == nil && ip == addr {
+			return true
+		}
+	}
+	return false
+}
+
+func ipInExplicitTrustedProxies(addr netip.Addr, entries []string) bool {
+	for _, raw := range entries {
+		e := strings.TrimSpace(raw)
+		if e == "" || e == "*" {
+			continue
 		}
 		if prefix, err := netip.ParsePrefix(e); err == nil {
 			if prefix.Contains(addr) {

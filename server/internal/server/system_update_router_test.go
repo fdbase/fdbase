@@ -183,7 +183,7 @@ func TestRouter_BootIDHeaderAndEnrichedSystemInfoAndCapabilities(t *testing.T) {
 	if capBody.MinDesktopVersion != "0.3.5" || capBody.HardBlockBelow != "0.2.9" {
 		t.Fatalf("expected dynamic compat 0.3.5 / 0.2.9, got %+v", capBody)
 	}
-	if capBody.DesktopUpdateFeedURL != "http://fdbase.corp.local/api/v1/desktop/releases" {
+	if capBody.DesktopUpdateFeedURL != "https://fdbase.corp.local/api/v1/desktop/releases" {
 		t.Fatalf("unexpected desktop_update_feed_url: %q", capBody.DesktopUpdateFeedURL)
 	}
 	hasFeature := false

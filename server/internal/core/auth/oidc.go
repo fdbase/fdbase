@@ -354,13 +354,14 @@ func (s *OIDCService) UpsertProvider(ctx context.Context, in UpsertOIDCProviderI
 		return OIDCProvider{}, fmt.Errorf("%w: invalid org_id", ErrInvalidInput)
 	}
 
-	// Preserve stable row ID when updating so row-level AAD remains consistent.
-	var existingID, existingSecretEnc string
+	// Preserve stable row ID when updating within the SAME organization so row-level AAD remains consistent.
+	// Never look up or overwrite another organization's provider row; cross-org slug collisions fail with ErrConflict.
+	var existingID, existingIssuerURL, existingSecretEnc string
 	err = s.pool.QueryRow(ctx, `
-		SELECT id::text, client_secret_enc
+		SELECT id::text, issuer_url, client_secret_enc
 		FROM oidc_providers
-		WHERE slug = $1
-	`, slug).Scan(&existingID, &existingSecretEnc)
+		WHERE org_id = $1::uuid AND slug = $2
+	`, orgID, slug).Scan(&existingID, &existingIssuerURL, &existingSecretEnc)
 	exists := err == nil
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return OIDCProvider{}, fmt.Errorf("auth/oidc: lookup existing provider: %w", err)
@@ -371,6 +372,9 @@ func (s *OIDCService) UpsertProvider(ctx context.Context, in UpsertOIDCProviderI
 		rowID = uuid.NewString()
 	}
 
+	issuerChanged := exists &&
+		strings.TrimRight(strings.TrimSpace(existingIssuerURL), "/") != strings.TrimRight(strings.TrimSpace(issuerURL), "/")
+
 	secretEnc := existingSecretEnc
 	switch {
 	case in.ClearClientSecret:
@@ -379,12 +383,14 @@ func (s *OIDCService) UpsertProvider(ctx context.Context, in UpsertOIDCProviderI
 		if s.vault == nil {
 			return OIDCProvider{}, ErrOIDCVaultRequired
 		}
-		aad := fdcrypto.RowAAD("oidc_providers", rowID, "client_secret_enc")
+		aad := fdcrypto.TenantRowAAD(orgID, "oidc_providers", rowID, "client_secret_enc")
 		enc, encErr := s.vault.EncryptSecret([]byte(in.ClientSecret), aad)
 		if encErr != nil {
 			return OIDCProvider{}, fmt.Errorf("auth/oidc: encrypt client_secret: %w", encErr)
 		}
 		secretEnc = enc
+	case issuerChanged:
+		secretEnc = ""
 	}
 
 	now := s.now()
@@ -392,8 +398,7 @@ func (s *OIDCService) UpsertProvider(ctx context.Context, in UpsertOIDCProviderI
 	if exists {
 		err = scanOIDCProviderRow(s.pool.QueryRow(ctx, `
 			UPDATE oidc_providers
-			SET org_id = $2,
-				display_name = $3,
+			SET display_name = $3,
 				issuer_url = $4,
 				client_id = $5,
 				client_secret_enc = $6,
@@ -402,7 +407,7 @@ func (s *OIDCService) UpsertProvider(ctx context.Context, in UpsertOIDCProviderI
 				default_role = $9,
 				enabled = $10,
 				updated_at = $11
-			WHERE id = $1
+			WHERE id = $1 AND org_id = $2::uuid
 			RETURNING id::text, org_id::text, slug, display_name, issuer_url, client_id,
 			          client_secret_enc, scopes, auto_provision, default_role, enabled, created_at, updated_at
 		`, rowID, orgID, displayName, issuerURL, clientID, secretEnc, scopes, autoProvision, defaultRole, enabled, now), &row)
@@ -767,8 +772,12 @@ func (s *OIDCService) HandleCallbackWithMeta(ctx context.Context, slug, code, st
 		if s.vault == nil {
 			return OIDCCallbackResult{}, ErrOIDCVaultRequired
 		}
-		aad := fdcrypto.RowAAD("oidc_providers", row.ID, "client_secret_enc")
+		aad := fdcrypto.TenantRowAAD(row.OrgID, "oidc_providers", row.ID, "client_secret_enc")
 		plain, decErr := s.vault.DecryptSecret(row.ClientSecretEnc, aad)
+		if decErr != nil && errors.Is(decErr, fdcrypto.ErrDecryptFailed) {
+			// Expand-and-Contract fallback for legacy v1 rows encrypted before org_id AAD binding.
+			plain, decErr = s.vault.DecryptSecret(row.ClientSecretEnc, fdcrypto.RowAAD("oidc_providers", row.ID, "client_secret_enc"))
+		}
 		if decErr != nil {
 			return OIDCCallbackResult{}, fmt.Errorf("auth/oidc: decrypt client_secret: %w", decErr)
 		}
@@ -1084,7 +1093,7 @@ func (s *OIDCService) verifyIDToken(ctx context.Context, doc OIDCDiscoveryDoc, c
 	if !audMatched {
 		return oidcIDTokenClaims{}, fmt.Errorf("%w: audience mismatch", ErrOIDCInvalidToken)
 	}
-	if len(auds) > 1 && claims.AuthorizedParty != "" && claims.AuthorizedParty != clientID {
+	if strings.TrimSpace(claims.AuthorizedParty) != "" && claims.AuthorizedParty != clientID {
 		return oidcIDTokenClaims{}, fmt.Errorf("%w: azp mismatch", ErrOIDCInvalidToken)
 	}
 
@@ -1235,7 +1244,7 @@ func parseRSAPublicKeyJWK(k jwkKey) (*rsa.PublicKey, error) {
 		return nil, errors.New("invalid RSA exponent")
 	}
 	n := new(big.Int).SetBytes(nBytes)
-	if n.BitLen() < 1024 {
+	if n.BitLen() < 2048 {
 		return nil, errors.New("RSA modulus too small")
 	}
 	eBig := new(big.Int).SetBytes(eBytes)

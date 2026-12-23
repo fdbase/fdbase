@@ -18,9 +18,9 @@ func (s *stubMemStore) BackendName() string { return "memory-stub" }
 func (s *stubMemStore) ListSpaces(_ context.Context) ([]storage.Space, error) {
 	return s.spaces, nil
 }
-func (s *stubMemStore) GetSpaceBySlug(_ context.Context, slug string) (storage.Space, error) {
+func (s *stubMemStore) GetSpaceBySlug(_ context.Context, orgID, slug string) (storage.Space, error) {
 	for _, sp := range s.spaces {
-		if sp.Slug == slug {
+		if sp.Slug == slug && (orgID == "" || sp.OrgID == "" || sp.OrgID == orgID) {
 			return sp, nil
 		}
 	}

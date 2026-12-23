@@ -310,7 +310,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			out.Body.Items = []GitRepositoryView{}
 			return out, nil
 		}
-		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
+		sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), in.Slug)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -341,7 +341,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		if h.GitKB == nil {
 			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "git-kb module unavailable")
 		}
-		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
+		sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), in.Slug)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}

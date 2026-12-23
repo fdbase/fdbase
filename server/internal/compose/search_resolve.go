@@ -244,7 +244,7 @@ func (s *SearchService) resolveAccessibleSpaces(ctx context.Context, spaceSlug s
 		if s.Store == nil {
 			return nil, nil
 		}
-		sp, err := s.Store.GetSpaceBySlug(ctx, slug)
+		sp, err := s.Store.GetSpaceBySlug(ctx, currentOrgIDCompose(ctx), slug)
 		if err != nil {
 			return nil, err
 		}
@@ -589,7 +589,7 @@ func (s *SearchService) Resolve(ctx context.Context, rawURI string) (ResolvedRes
 	if s.Store == nil {
 		return ResolvedResource{}, errors.New("storage service unavailable")
 	}
-	sp, err := s.Store.GetSpaceBySlug(ctx, parsed.Space)
+	sp, err := s.Store.GetSpaceBySlug(ctx, currentOrgIDCompose(ctx), parsed.Space)
 	if err != nil {
 		return ResolvedResource{}, err
 	}

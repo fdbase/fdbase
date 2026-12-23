@@ -224,7 +224,7 @@ func main() {
 
 	if spList, err := store.ListSpaces(ctx); err == nil {
 		for _, sp := range spList {
-			_, _ = kb.EnsureSpaceRoot(cfg.DataDir, sp.Slug, sp.Name, sp.Description)
+			_, _ = kb.EnsureSpaceRootForMount(cfg.DataDir, sp.MountPath, sp.OrgID, sp.ID, sp.Slug, sp.Name, sp.Description)
 		}
 	}
 

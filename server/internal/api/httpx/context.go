@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -14,7 +15,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 )
 
-const DefaultOrgID = "00000000-0000-0000-0000-000000000001"
+const DefaultOrgID = "00000000-0000-0000-0000-000000000010"
 
 // StreamingMounter registers timeout-free, uncompressed HTTP routes wrapped with auth when enabled.
 type StreamingMounter func(method, pattern string, handler http.HandlerFunc)
@@ -57,12 +58,12 @@ func CaptureRequestMeta(trustedProxies []string, publicURL string) func(http.Han
 				cookieVal = strings.TrimSpace(c.Value)
 			}
 			meta := RequestMeta{
-				IsSecure:      auth.IsRequestSecure(r),
+				IsSecure:      auth.IsRequestSecure(r, trustedProxies...),
 				ClientIP:      auth.TrustedClientIP(r, trustedProxies),
 				UserAgent:     r.UserAgent(),
 				SessionCookie: cookieVal,
 				BearerToken:   ExtractBearerToken(r),
-				Origin:        ResolveCanonicalOrigin(r, publicURL),
+				Origin:        ResolveCanonicalOrigin(r, publicURL, trustedProxies...),
 			}
 			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), requestMetaKey{}, meta)))
 		})
@@ -77,25 +78,31 @@ func MetaFromContext(ctx context.Context) RequestMeta {
 	return m
 }
 
-func ResolveCanonicalOrigin(r *http.Request, publicURL string) string {
+func ResolveCanonicalOrigin(r *http.Request, publicURL string, trustedProxies ...string) string {
+	if base := strings.TrimRight(strings.TrimSpace(publicURL), "/"); base != "" {
+		if u, err := url.Parse(base); err == nil && u.Host != "" && (u.Scheme == "http" || u.Scheme == "https") {
+			return base
+		}
+	}
 	if r != nil {
-		host := strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
-		if host == "" {
-			host = strings.TrimSpace(r.Host)
+		host := strings.TrimSpace(r.Host)
+		if auth.IsTrustedProxyRequest(r, trustedProxies) {
+			if xfh := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); xfh != "" {
+				first := strings.TrimSpace(strings.Split(xfh, ",")[0])
+				if first != "" && !strings.ContainsAny(first, " \t\r\n/\\@") {
+					host = first
+				}
+			}
 		}
 		if host != "" {
 			scheme := "http"
-			if auth.IsRequestSecure(r) {
+			if auth.IsRequestSecure(r, trustedProxies...) {
 				scheme = "https"
 			}
 			return scheme + "://" + host
 		}
 	}
-	base := strings.TrimRight(strings.TrimSpace(publicURL), "/")
-	if base == "" {
-		return "http://localhost:8080"
-	}
-	return base
+	return "http://localhost:8080"
 }
 
 func ExtractBearerToken(r *http.Request) string {
@@ -261,7 +268,7 @@ func ResolveSpaceID(ctx context.Context, store storage.Store, spaceID, spaceSlug
 		return spaceID, nil
 	}
 	if spaceSlug != "" && store != nil {
-		sp, err := store.GetSpaceBySlug(ctx, spaceSlug)
+		sp, err := store.GetSpaceBySlug(ctx, CurrentOrgID(ctx), spaceSlug)
 		if err != nil {
 			return "", err
 		}
@@ -307,6 +314,9 @@ func ListAccessibleSpaces(ctx context.Context, authSvc *auth.Service, store stor
 	}
 	out := make([]storage.Space, 0, len(spList))
 	for _, sp := range spList {
+		if sp.OrgID != "" && sp.OrgID != p.Org.ID {
+			continue
+		}
 		if err := CheckSpacePermission(ctx, authSvc, sp.ID, requiredPerm); err == nil {
 			out = append(out, sp)
 		}

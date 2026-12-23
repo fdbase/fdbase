@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -48,7 +49,7 @@ type CreateSpaceInput struct {
 // Store abstracts PostgreSQL persistence for Spaces.
 type Store interface {
 	ListSpaces(ctx context.Context) ([]Space, error)
-	GetSpaceBySlug(ctx context.Context, slug string) (Space, error)
+	GetSpaceBySlug(ctx context.Context, orgID, slug string) (Space, error)
 	CreateSpace(ctx context.Context, in CreateSpaceInput) (Space, error)
 	BackendName() string
 }
@@ -157,14 +158,18 @@ func (s *PostgresStore) ListSpaces(ctx context.Context) ([]Space, error) {
 	return out, rows.Err()
 }
 
-func (s *PostgresStore) GetSpaceBySlug(ctx context.Context, slug string) (Space, error) {
+func (s *PostgresStore) GetSpaceBySlug(ctx context.Context, orgID, slug string) (Space, error) {
+	orgID = strings.TrimSpace(orgID)
+	if orgID == "" {
+		return Space{}, fmt.Errorf("%w: org_id is required", ErrInvalid)
+	}
 	var sp Space
 	err := s.pool.QueryRow(ctx, `
 		SELECT id::text, org_id::text, slug, name, kind, description, mount_path, created_at
 		FROM spaces
-		WHERE slug = $1
+		WHERE org_id = $1::uuid AND slug = $2
 		LIMIT 1
-	`, slug).Scan(&sp.ID, &sp.OrgID, &sp.Slug, &sp.Name, &sp.Kind, &sp.Description, &sp.MountPath, &sp.CreatedAt)
+	`, orgID, slug).Scan(&sp.ID, &sp.OrgID, &sp.Slug, &sp.Name, &sp.Kind, &sp.Description, &sp.MountPath, &sp.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Space{}, ErrNotFound
 	}
@@ -191,14 +196,15 @@ func (s *PostgresStore) CreateSpace(ctx context.Context, in CreateSpaceInput) (S
 		ownerArg = ownerID
 	}
 
+	spaceID := uuid.NewString()
+	mountPath := "spaces/" + orgID + "/" + spaceID
 	var sp Space
-	mountPath := "spaces/" + in.Slug
 	err := s.pool.QueryRow(ctx, `
-		INSERT INTO spaces (org_id, owner_id, kind, slug, name, description, mount_path)
-		VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7)
+		INSERT INTO spaces (id, org_id, owner_id, kind, slug, name, description, mount_path)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8)
 		ON CONFLICT (org_id, slug) DO NOTHING
 		RETURNING id::text, org_id::text, slug, name, kind, description, mount_path, created_at
-	`, orgID, ownerArg, in.Kind, in.Slug, in.Name, in.Description, mountPath).Scan(
+	`, spaceID, orgID, ownerArg, in.Kind, in.Slug, in.Name, in.Description, mountPath).Scan(
 		&sp.ID, &sp.OrgID, &sp.Slug, &sp.Name, &sp.Kind, &sp.Description, &sp.MountPath, &sp.CreatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {

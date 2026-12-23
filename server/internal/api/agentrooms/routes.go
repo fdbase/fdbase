@@ -213,7 +213,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		}
 		spaceID := strings.TrimSpace(in.SpaceID)
 		if spaceID == "" && strings.TrimSpace(in.SpaceSlug) != "" {
-			sp, err := h.Store.GetSpaceBySlug(ctx, strings.TrimSpace(in.SpaceSlug))
+			sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), strings.TrimSpace(in.SpaceSlug))
 			if err != nil {
 				return nil, httpx.MapErr(err)
 			}
@@ -257,7 +257,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		}
 		spaceID := strings.TrimSpace(in.Body.SpaceID)
 		if spaceID == "" && strings.TrimSpace(in.Body.SpaceSlug) != "" {
-			sp, err := h.Store.GetSpaceBySlug(ctx, strings.TrimSpace(in.Body.SpaceSlug))
+			sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), strings.TrimSpace(in.Body.SpaceSlug))
 			if err != nil {
 				return nil, httpx.MapErr(err)
 			}
@@ -525,7 +525,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		if h.AgentRooms == nil {
 			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "agent-rooms module unavailable")
 		}
-		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
+		sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), in.Slug)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
