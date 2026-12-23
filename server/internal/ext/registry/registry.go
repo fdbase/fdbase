@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
@@ -126,6 +127,51 @@ type entry struct {
 	probe        HealthProbe
 	health       extsdk.HealthStatus
 	registeredAt time.Time
+	slots        []extsdk.SlotType
+}
+
+type snapshotEntry struct {
+	snap EntrySnapshot
+	ext  extsdk.Extension
+}
+
+type indexedPanel = indexedPatternItem[RegisteredPanel]
+type indexedAction = indexedPatternItem[RegisteredAction]
+
+type wildcardEventEntry struct {
+	slug      string
+	patterns  []string
+	ext       extsdk.Extension
+	handler   extsdk.EventHandler
+}
+
+// registrySnapshot is an immutable, lock-free read-optimized projection of Registry.
+type registrySnapshot struct {
+	bySlug          map[string]snapshotEntry
+	ordered         []EntrySnapshot
+	external        []EntrySnapshot
+	byTier          map[extsdk.RuntimeTier][]EntrySnapshot
+	bySlot          map[extsdk.SlotType][]EntrySnapshot
+	storages        []RegisteredStorage
+	byStorageProv   map[string]RegisteredStorage
+	sources         []RegisteredSource
+	bySourceProv    map[string]RegisteredSource
+	operators       []RegisteredOperator
+	byOperatorID    map[string]RegisteredOperator
+	harnesses       []RegisteredHarness
+	byHarnessEngine map[string]RegisteredHarness
+	channels        []RegisteredChannel
+	byChannelDriver map[string]RegisteredChannel
+	tools           []RegisteredTool
+	apps            []RegisteredApp
+
+	panelsByProvider  map[string][]indexedPanel
+	wildcardPanels    []indexedPanel
+	actionsByProvider map[string][]indexedAction
+	wildcardActions   []indexedAction
+
+	exactEventSubs    map[string][]EventSubscriber
+	wildcardEventSubs []wildcardEventEntry
 }
 
 // Registry is a concurrency-safe manifest, capability-slot, and lifecycle health registry
@@ -136,15 +182,18 @@ type Registry struct {
 	bySlug          map[string]*entry
 	byID            map[string]string // id -> slug
 	sourceProviders map[string]string // provider -> slug
+	snap            atomic.Pointer[registrySnapshot]
 }
 
 // New creates an empty Registry.
 func New() *Registry {
-	return &Registry{
+	r := &Registry{
 		bySlug:          make(map[string]*entry),
 		byID:            make(map[string]string),
 		sourceProviders: make(map[string]string),
 	}
+	r.rebuildSnapshotLocked()
+	return r
 }
 
 // RegisterManifest validates and registers a standalone external plugin (sidecar, container,
@@ -213,11 +262,13 @@ func (r *Registry) registerEntry(m *extsdk.Manifest, ext extsdk.Extension, probe
 			CheckedAt: now,
 		},
 		registeredAt: now,
+		slots:        m.ContributedSlots(),
 	}
 	r.byID[m.ID] = m.Slug
 	for _, src := range m.Contributes.Sources {
 		r.sourceProviders[src.Provider] = m.Slug
 	}
+	r.rebuildSnapshotLocked()
 	return nil
 }
 
@@ -237,97 +288,69 @@ func (r *Registry) Unregister(slug string) error {
 			delete(r.sourceProviders, src.Provider)
 		}
 	}
+	r.rebuildSnapshotLocked()
 	return nil
 }
 
 // Get returns a snapshot and the optional Go Extension handle (nil for manifest-registered external plugins).
 func (r *Registry) Get(slug string) (EntrySnapshot, extsdk.Extension, bool) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	e, ok := r.bySlug[slug]
+	snap := r.snap.Load()
+	se, ok := snap.bySlug[slug]
 	if !ok {
 		return EntrySnapshot{}, nil, false
 	}
-	return snapshotOf(e), e.ext, true
+	return se.snap, se.ext, true
 }
 
 // List returns snapshots of all registered entries sorted deterministically by slug.
 func (r *Registry) List() []EntrySnapshot {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	out := make([]EntrySnapshot, 0, len(r.bySlug))
-	for _, e := range r.bySlug {
-		out = append(out, snapshotOf(e))
-	}
-	sortSnapshots(out)
+	snap := r.snap.Load()
+	out := make([]EntrySnapshot, len(snap.ordered))
+	copy(out, snap.ordered)
 	return out
 }
 
 // ListExternal returns snapshots of standalone external plugins (sidecar, container, declarative),
 // excluding in-process builtin modules.
 func (r *Registry) ListExternal() []EntrySnapshot {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	out := make([]EntrySnapshot, 0, len(r.bySlug))
-	for _, e := range r.bySlug {
-		if e.manifest.Runtime.Tier == extsdk.TierInProcess {
-			continue
-		}
-		out = append(out, snapshotOf(e))
-	}
-	sortSnapshots(out)
+	snap := r.snap.Load()
+	out := make([]EntrySnapshot, len(snap.external))
+	copy(out, snap.external)
 	return out
 }
 
 // ListByTier returns snapshots of all entries matching the requested RuntimeTier.
 func (r *Registry) ListByTier(tier extsdk.RuntimeTier) []EntrySnapshot {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	var out []EntrySnapshot
-	for _, e := range r.bySlug {
-		if e.manifest.Runtime.Tier == tier {
-			out = append(out, snapshotOf(e))
-		}
+	snap := r.snap.Load()
+	src := snap.byTier[tier]
+	if len(src) == 0 {
+		return nil
 	}
-	sortSnapshots(out)
+	out := make([]EntrySnapshot, len(src))
+	copy(out, src)
 	return out
 }
 
 // BySlot returns snapshots of all registered entries contributing to the requested orthogonal slot.
 func (r *Registry) BySlot(slot extsdk.SlotType) []EntrySnapshot {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	var out []EntrySnapshot
-	for _, e := range r.bySlug {
-		for _, s := range e.manifest.ContributedSlots() {
-			if s == slot {
-				out = append(out, snapshotOf(e))
-				break
-			}
-		}
+	snap := r.snap.Load()
+	src := snap.bySlot[slot]
+	if len(src) == 0 {
+		return nil
 	}
-	sortSnapshots(out)
+	out := make([]EntrySnapshot, len(src))
+	copy(out, src)
 	return out
 }
 
 // Storages returns all contributions in the "storage" slot.
 func (r *Registry) Storages() []RegisteredStorage {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	var out []RegisteredStorage
-	for _, slug := range r.sortedSlugsLocked() {
-		e := r.bySlug[slug]
-		impl, _ := e.ext.(extsdk.StorageExtension)
-		for _, c := range e.manifest.Contributes.Storages {
-			out = append(out, RegisteredStorage{Slug: slug, Contribution: c, Extension: e.ext, Impl: impl})
-		}
+	snap := r.snap.Load()
+	if len(snap.storages) == 0 {
+		return nil
 	}
+	out := make([]RegisteredStorage, len(snap.storages))
+	copy(out, snap.storages)
 	return out
 }
 
@@ -337,34 +360,19 @@ func (r *Registry) StorageByProvider(provider string) (RegisteredStorage, bool) 
 	if provider == "" {
 		return RegisteredStorage{}, false
 	}
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	for _, slug := range r.sortedSlugsLocked() {
-		e := r.bySlug[slug]
-		impl, _ := e.ext.(extsdk.StorageExtension)
-		for _, c := range e.manifest.Contributes.Storages {
-			if c.Provider == provider {
-				return RegisteredStorage{Slug: slug, Contribution: c, Extension: e.ext, Impl: impl}, true
-			}
-		}
-	}
-	return RegisteredStorage{}, false
+	snap := r.snap.Load()
+	res, ok := snap.byStorageProv[provider]
+	return res, ok
 }
 
 // Operators returns all contributions in the "operator" slot.
 func (r *Registry) Operators() []RegisteredOperator {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	var out []RegisteredOperator
-	for _, slug := range r.sortedSlugsLocked() {
-		e := r.bySlug[slug]
-		impl, _ := e.ext.(extsdk.OperatorExtension)
-		for _, c := range e.manifest.Contributes.Operators {
-			out = append(out, RegisteredOperator{Slug: slug, Contribution: c, Extension: e.ext, Impl: impl})
-		}
+	snap := r.snap.Load()
+	if len(snap.operators) == 0 {
+		return nil
 	}
+	out := make([]RegisteredOperator, len(snap.operators))
+	copy(out, snap.operators)
 	return out
 }
 
@@ -374,35 +382,47 @@ func (r *Registry) OperatorByID(id string) (RegisteredOperator, bool) {
 	if id == "" {
 		return RegisteredOperator{}, false
 	}
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	for _, slug := range r.sortedSlugsLocked() {
-		e := r.bySlug[slug]
-		impl, _ := e.ext.(extsdk.OperatorExtension)
-		for _, c := range e.manifest.Contributes.Operators {
-			if c.ID == id {
-				return RegisteredOperator{Slug: slug, Contribution: c, Extension: e.ext, Impl: impl}, true
-			}
-		}
-	}
-	return RegisteredOperator{}, false
+	snap := r.snap.Load()
+	res, ok := snap.byOperatorID[id]
+	return res, ok
 }
 
 // Harnesses returns all contributions in the "harness" slot.
 func (r *Registry) Harnesses() []RegisteredHarness {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
+	snap := r.snap.Load()
+	if len(snap.harnesses) == 0 {
+		return nil
+	}
+	out := make([]RegisteredHarness, len(snap.harnesses))
+	copy(out, snap.harnesses)
+	return out
+}
 
-	var out []RegisteredHarness
-	for _, slug := range r.sortedSlugsLocked() {
-		e := r.bySlug[slug]
-		impl, _ := e.ext.(extsdk.HarnessExtension)
-		for _, c := range e.manifest.Contributes.Harnesses {
-			out = append(out, RegisteredHarness{Slug: slug, Contribution: c, Extension: e.ext, Impl: impl})
+func lookupCaseInsensitive[V any](m map[string]V, key string) (V, bool) {
+	if res, ok := m[key]; ok {
+		return res, true
+	}
+	if len(key) <= 64 {
+		var buf [64]byte
+		isASCII := true
+		for i := 0; i < len(key); i++ {
+			c := key[i]
+			if c >= 0x80 {
+				isASCII = false
+				break
+			}
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			buf[i] = c
+		}
+		if isASCII {
+			res, ok := m[string(buf[:len(key)])]
+			return res, ok
 		}
 	}
-	return out
+	res, ok := m[strings.ToLower(key)]
+	return res, ok
 }
 
 // HarnessByEngine finds the first registered harness contribution matching engine (case-insensitive).
@@ -411,78 +431,36 @@ func (r *Registry) HarnessByEngine(engine string) (RegisteredHarness, bool) {
 	if engine == "" {
 		return RegisteredHarness{}, false
 	}
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	for _, slug := range r.sortedSlugsLocked() {
-		e := r.bySlug[slug]
-		impl, _ := e.ext.(extsdk.HarnessExtension)
-		for _, c := range e.manifest.Contributes.Harnesses {
-			if strings.EqualFold(c.Engine, engine) {
-				return RegisteredHarness{Slug: slug, Contribution: c, Extension: e.ext, Impl: impl}, true
-			}
-		}
-	}
-	return RegisteredHarness{}, false
+	snap := r.snap.Load()
+	return lookupCaseInsensitive(snap.byHarnessEngine, engine)
 }
 
 // Sources returns all contributions in the "source" slot.
 func (r *Registry) Sources() []RegisteredSource {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	var out []RegisteredSource
-	for _, slug := range r.sortedSlugsLocked() {
-		e := r.bySlug[slug]
-		impl, _ := e.ext.(extsdk.SourceExtension)
-		for _, c := range e.manifest.Contributes.Sources {
-			out = append(out, RegisteredSource{Slug: slug, Contribution: c, Extension: e.ext, Impl: impl})
-		}
+	snap := r.snap.Load()
+	if len(snap.sources) == 0 {
+		return nil
 	}
+	out := make([]RegisteredSource, len(snap.sources))
+	copy(out, snap.sources)
 	return out
 }
 
 // SourceByProvider looks up the source contribution registered for a specific provider (e.g. "ext:git-kb").
 func (r *Registry) SourceByProvider(provider string) (RegisteredSource, bool) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	slug, ok := r.sourceProviders[provider]
-	if !ok {
-		return RegisteredSource{}, false
-	}
-	e, ok := r.bySlug[slug]
-	if !ok {
-		return RegisteredSource{}, false
-	}
-	impl, _ := e.ext.(extsdk.SourceExtension)
-	for _, c := range e.manifest.Contributes.Sources {
-		if c.Provider == provider {
-			return RegisteredSource{Slug: slug, Contribution: c, Extension: e.ext, Impl: impl}, true
-		}
-	}
-	return RegisteredSource{}, false
+	snap := r.snap.Load()
+	res, ok := snap.bySourceProv[provider]
+	return res, ok
 }
 
 // Channels returns all contributions in the "channel" slot.
 func (r *Registry) Channels() []RegisteredChannel {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	var out []RegisteredChannel
-	for _, slug := range r.sortedSlugsLocked() {
-		e := r.bySlug[slug]
-		impl, _ := e.ext.(extsdk.ChannelExtension)
-		for _, c := range e.manifest.Contributes.Channels {
-			out = append(out, RegisteredChannel{
-				Slug:         slug,
-				Transport:    e.manifest.Runtime.Transport,
-				Contribution: c,
-				Extension:    e.ext,
-				Impl:         impl,
-			})
-		}
+	snap := r.snap.Load()
+	if len(snap.channels) == 0 {
+		return nil
 	}
+	out := make([]RegisteredChannel, len(snap.channels))
+	copy(out, snap.channels)
 	return out
 }
 
@@ -492,38 +470,44 @@ func (r *Registry) ChannelByDriver(driver string) (RegisteredChannel, bool) {
 	if driver == "" {
 		return RegisteredChannel{}, false
 	}
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	for _, slug := range r.sortedSlugsLocked() {
-		e := r.bySlug[slug]
-		impl, _ := e.ext.(extsdk.ChannelExtension)
-		for _, c := range e.manifest.Contributes.Channels {
-			if strings.EqualFold(c.Driver, driver) {
-				return RegisteredChannel{
-					Slug:         slug,
-					Transport:    e.manifest.Runtime.Transport,
-					Contribution: c,
-					Extension:    e.ext,
-					Impl:         impl,
-				}, true
-			}
-		}
-	}
-	return RegisteredChannel{}, false
+	snap := r.snap.Load()
+	return lookupCaseInsensitive(snap.byChannelDriver, driver)
 }
 
 // Tools returns all contributions in the "tool" slot.
 func (r *Registry) Tools() []RegisteredTool {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
+	snap := r.snap.Load()
+	if len(snap.tools) == 0 {
+		return nil
+	}
+	out := make([]RegisteredTool, len(snap.tools))
+	copy(out, snap.tools)
+	return out
+}
 
-	var out []RegisteredTool
-	for _, slug := range r.sortedSlugsLocked() {
-		e := r.bySlug[slug]
-		impl, _ := e.ext.(extsdk.ToolExtension)
-		for _, c := range e.manifest.Contributes.Tools {
-			out = append(out, RegisteredTool{Slug: slug, Contribution: c, Extension: e.ext, Impl: impl})
+type indexedPatternItem[T any] struct {
+	order   int
+	pattern extsdk.CompiledURIPattern
+	item    T
+}
+
+func matchIndexedPatterns[T any](parsed extsdk.ResourceURI, exact, wild []indexedPatternItem[T]) []T {
+	if len(exact) == 0 && len(wild) == 0 {
+		return nil
+	}
+	var out []T
+	ei, wi := 0, 0
+	for ei < len(exact) || wi < len(wild) {
+		if wi >= len(wild) || (ei < len(exact) && exact[ei].order < wild[wi].order) {
+			if exact[ei].pattern.Match(parsed) {
+				out = append(out, exact[ei].item)
+			}
+			ei++
+		} else {
+			if wild[wi].pattern.Match(parsed) {
+				out = append(out, wild[wi].item)
+			}
+			wi++
 		}
 	}
 	return out
@@ -535,28 +519,8 @@ func (r *Registry) PanelsForURI(rawURI string) ([]RegisteredPanel, error) {
 	if err != nil {
 		return nil, err
 	}
-
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	var out []RegisteredPanel
-	for _, slug := range r.sortedSlugsLocked() {
-		e := r.bySlug[slug]
-		if e.manifest.Contributes.UI == nil {
-			continue
-		}
-		for _, panel := range e.manifest.Contributes.UI.Panels {
-			matched, err := parsed.MatchPattern(panel.URIPattern)
-			if err == nil && matched {
-				out = append(out, RegisteredPanel{
-					Slug:      slug,
-					Panel:     panel,
-					Extension: e.ext,
-				})
-			}
-		}
-	}
-	return out, nil
+	snap := r.snap.Load()
+	return matchIndexedPatterns(parsed, snap.panelsByProvider[parsed.Provider], snap.wildcardPanels), nil
 }
 
 // ActionsForURI routes a global fdb:// resource URI to all matching ui.action contributions.
@@ -565,49 +529,18 @@ func (r *Registry) ActionsForURI(rawURI string) ([]RegisteredAction, error) {
 	if err != nil {
 		return nil, err
 	}
-
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	var out []RegisteredAction
-	for _, slug := range r.sortedSlugsLocked() {
-		e := r.bySlug[slug]
-		if e.manifest.Contributes.UI == nil {
-			continue
-		}
-		for _, act := range e.manifest.Contributes.UI.Actions {
-			matched, err := parsed.MatchPattern(act.Target)
-			if err == nil && matched {
-				out = append(out, RegisteredAction{
-					Slug:      slug,
-					Action:    act,
-					Extension: e.ext,
-				})
-			}
-		}
-	}
-	return out, nil
+	snap := r.snap.Load()
+	return matchIndexedPatterns(parsed, snap.actionsByProvider[parsed.Provider], snap.wildcardActions), nil
 }
 
 // Apps returns all contributions in the "app" slot.
 func (r *Registry) Apps() []RegisteredApp {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	var out []RegisteredApp
-	for _, slug := range r.sortedSlugsLocked() {
-		e := r.bySlug[slug]
-		if e.manifest.Contributes.App == nil {
-			continue
-		}
-		impl, _ := e.ext.(extsdk.AppExtension)
-		out = append(out, RegisteredApp{
-			Slug:         slug,
-			Contribution: *e.manifest.Contributes.App,
-			Extension:    e.ext,
-			Impl:         impl,
-		})
+	snap := r.snap.Load()
+	if len(snap.apps) == 0 {
+		return nil
 	}
+	out := make([]RegisteredApp, len(snap.apps))
+	copy(out, snap.apps)
 	return out
 }
 
@@ -617,28 +550,31 @@ func (r *Registry) SubscribersForEvent(eventType string) []EventSubscriber {
 		return nil
 	}
 
-	r.mu.RLock()
-	defer r.mu.RUnlock()
+	snap := r.snap.Load()
+	if subs, ok := snap.exactEventSubs[eventType]; ok {
+		out := make([]EventSubscriber, len(subs))
+		copy(out, subs)
+		return out
+	}
 
+	if len(snap.wildcardEventSubs) == 0 {
+		return nil
+	}
 	var out []EventSubscriber
-	for _, slug := range r.sortedSlugsLocked() {
-		e := r.bySlug[slug]
-		if e.manifest.Events == nil || len(e.manifest.Events.Subscribes) == 0 {
-			continue
-		}
-		var matchedPatterns []string
-		for _, pat := range e.manifest.Events.Subscribes {
+	for i := range snap.wildcardEventSubs {
+		w := &snap.wildcardEventSubs[i]
+		var matched []string
+		for _, pat := range w.patterns {
 			if extsdk.MatchEventPattern(pat, eventType) {
-				matchedPatterns = append(matchedPatterns, pat)
+				matched = append(matched, pat)
 			}
 		}
-		if len(matchedPatterns) > 0 {
-			handler, _ := e.ext.(extsdk.EventHandler)
+		if len(matched) > 0 {
 			out = append(out, EventSubscriber{
-				Slug:      slug,
-				Patterns:  matchedPatterns,
-				Extension: e.ext,
-				Handler:   handler,
+				Slug:      w.slug,
+				Patterns:  matched,
+				Extension: w.ext,
+				Handler:   w.handler,
 			})
 		}
 	}
@@ -664,6 +600,7 @@ func (r *Registry) CheckHealth(ctx context.Context, slug string) (extsdk.HealthS
 	r.mu.Lock()
 	if current, exists := r.bySlug[slug]; exists && current == e {
 		current.health = status
+		r.rebuildSnapshotLocked()
 	}
 	r.mu.Unlock()
 	return status, nil
@@ -682,6 +619,7 @@ func (r *Registry) SetHealth(slug string, status extsdk.HealthStatus) error {
 		status.CheckedAt = time.Now().UTC()
 	}
 	e.health = status
+	r.rebuildSnapshotLocked()
 	return nil
 }
 
@@ -707,10 +645,15 @@ func (r *Registry) CheckAllHealth(ctx context.Context) map[string]extsdk.HealthS
 	}
 
 	r.mu.Lock()
+	changed := false
 	for slug, status := range results {
 		if current, ok := r.bySlug[slug]; ok && current == targets[slug].ref {
 			current.health = status
+			changed = true
 		}
+	}
+	if changed {
+		r.rebuildSnapshotLocked()
 	}
 	r.mu.Unlock()
 	return results
@@ -718,12 +661,10 @@ func (r *Registry) CheckAllHealth(ctx context.Context) map[string]extsdk.HealthS
 
 // HealthSnapshot returns the last known HealthStatus for all registered extensions.
 func (r *Registry) HealthSnapshot() map[string]extsdk.HealthStatus {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	out := make(map[string]extsdk.HealthStatus, len(r.bySlug))
-	for slug, e := range r.bySlug {
-		out[slug] = e.health
+	snap := r.snap.Load()
+	out := make(map[string]extsdk.HealthStatus, len(snap.ordered))
+	for _, s := range snap.ordered {
+		out[s.Slug] = s.Health
 	}
 	return out
 }
@@ -744,19 +685,249 @@ func probeEntryHealth(ctx context.Context, probe HealthProbe, ext extsdk.Extensi
 	return status
 }
 
-func (r *Registry) sortedSlugsLocked() []string {
-	slugs := make([]string, 0, len(r.bySlug))
+func extractPatternProvider(pattern string) (string, bool) {
+	rest := strings.TrimPrefix(pattern, extsdk.URIScheme)
+	i1 := strings.IndexByte(rest, '/')
+	if i1 < 0 {
+		return "", false
+	}
+	r1 := rest[i1+1:]
+	i2 := strings.IndexByte(r1, '/')
+	if i2 < 0 {
+		return "", false
+	}
+	prov := r1[:i2]
+	if prov == "" || strings.IndexByte(prov, '*') >= 0 {
+		return "", false
+	}
+	return prov, true
+}
+
+func (r *Registry) rebuildSnapshotLocked() {
+	n := len(r.bySlug)
+	slugs := make([]string, 0, n)
 	for slug := range r.bySlug {
 		slugs = append(slugs, slug)
 	}
 	sort.Strings(slugs)
-	return slugs
-}
 
-func sortSnapshots(out []EntrySnapshot) {
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].Slug < out[j].Slug
-	})
+	snap := &registrySnapshot{
+		bySlug:            make(map[string]snapshotEntry, n),
+		ordered:           make([]EntrySnapshot, 0, n),
+		external:          make([]EntrySnapshot, 0, n),
+		byTier:            make(map[extsdk.RuntimeTier][]EntrySnapshot),
+		bySlot:            make(map[extsdk.SlotType][]EntrySnapshot),
+		byStorageProv:     make(map[string]RegisteredStorage),
+		bySourceProv:      make(map[string]RegisteredSource),
+		byOperatorID:      make(map[string]RegisteredOperator),
+		byHarnessEngine:   make(map[string]RegisteredHarness),
+		byChannelDriver:   make(map[string]RegisteredChannel),
+		panelsByProvider:  make(map[string][]indexedPanel),
+		actionsByProvider: make(map[string][]indexedAction),
+		exactEventSubs:    make(map[string][]EventSubscriber),
+	}
+
+	type eventCandidate struct {
+		slug     string
+		patterns []string
+		ext      extsdk.Extension
+		handler  extsdk.EventHandler
+	}
+	var allEventCandidates []eventCandidate
+	exactEventKeys := make(map[string]struct{})
+	panelOrder := 0
+	actionOrder := 0
+
+	for _, slug := range slugs {
+		e := r.bySlug[slug]
+		es := snapshotOf(e)
+		snap.bySlug[slug] = snapshotEntry{snap: es, ext: e.ext}
+		snap.ordered = append(snap.ordered, es)
+		if e.manifest.Runtime.Tier != extsdk.TierInProcess {
+			snap.external = append(snap.external, es)
+		}
+		snap.byTier[e.manifest.Runtime.Tier] = append(snap.byTier[e.manifest.Runtime.Tier], es)
+		for _, slot := range e.slots {
+			snap.bySlot[slot] = append(snap.bySlot[slot], es)
+		}
+
+		if len(e.manifest.Contributes.Storages) > 0 {
+			impl, _ := e.ext.(extsdk.StorageExtension)
+			for _, c := range e.manifest.Contributes.Storages {
+				item := RegisteredStorage{Slug: slug, Contribution: c, Extension: e.ext, Impl: impl}
+				snap.storages = append(snap.storages, item)
+				if _, exists := snap.byStorageProv[c.Provider]; !exists {
+					snap.byStorageProv[c.Provider] = item
+				}
+			}
+		}
+
+		if len(e.manifest.Contributes.Sources) > 0 {
+			impl, _ := e.ext.(extsdk.SourceExtension)
+			for _, c := range e.manifest.Contributes.Sources {
+				item := RegisteredSource{Slug: slug, Contribution: c, Extension: e.ext, Impl: impl}
+				snap.sources = append(snap.sources, item)
+				snap.bySourceProv[c.Provider] = item
+			}
+		}
+
+		if len(e.manifest.Contributes.Operators) > 0 {
+			impl, _ := e.ext.(extsdk.OperatorExtension)
+			for _, c := range e.manifest.Contributes.Operators {
+				item := RegisteredOperator{Slug: slug, Contribution: c, Extension: e.ext, Impl: impl}
+				snap.operators = append(snap.operators, item)
+				if _, exists := snap.byOperatorID[c.ID]; !exists {
+					snap.byOperatorID[c.ID] = item
+				}
+			}
+		}
+
+		if len(e.manifest.Contributes.Harnesses) > 0 {
+			impl, _ := e.ext.(extsdk.HarnessExtension)
+			for _, c := range e.manifest.Contributes.Harnesses {
+				item := RegisteredHarness{Slug: slug, Contribution: c, Extension: e.ext, Impl: impl}
+				snap.harnesses = append(snap.harnesses, item)
+				key := strings.ToLower(c.Engine)
+				if _, exists := snap.byHarnessEngine[key]; !exists {
+					snap.byHarnessEngine[key] = item
+				}
+			}
+		}
+
+		if len(e.manifest.Contributes.Channels) > 0 {
+			impl, _ := e.ext.(extsdk.ChannelExtension)
+			for _, c := range e.manifest.Contributes.Channels {
+				item := RegisteredChannel{
+					Slug:         slug,
+					Transport:    e.manifest.Runtime.Transport,
+					Contribution: c,
+					Extension:    e.ext,
+					Impl:         impl,
+				}
+				snap.channels = append(snap.channels, item)
+				key := strings.ToLower(c.Driver)
+				if _, exists := snap.byChannelDriver[key]; !exists {
+					snap.byChannelDriver[key] = item
+				}
+			}
+		}
+
+		if len(e.manifest.Contributes.Tools) > 0 {
+			impl, _ := e.ext.(extsdk.ToolExtension)
+			for _, c := range e.manifest.Contributes.Tools {
+				snap.tools = append(snap.tools, RegisteredTool{Slug: slug, Contribution: c, Extension: e.ext, Impl: impl})
+			}
+		}
+
+		if e.manifest.Contributes.App != nil {
+			impl, _ := e.ext.(extsdk.AppExtension)
+			snap.apps = append(snap.apps, RegisteredApp{
+				Slug:         slug,
+				Contribution: *e.manifest.Contributes.App,
+				Extension:    e.ext,
+				Impl:         impl,
+			})
+		}
+
+		if ui := e.manifest.Contributes.UI; ui != nil {
+			for _, panel := range ui.Panels {
+				compiled, err := extsdk.CompileURIPattern(panel.URIPattern)
+				if err != nil {
+					continue
+				}
+				panelOrder++
+				ip := indexedPanel{
+					order:   panelOrder,
+					pattern: compiled,
+					item: RegisteredPanel{
+						Slug:      slug,
+						Panel:     panel,
+						Extension: e.ext,
+					},
+				}
+				if prov, exact := extractPatternProvider(panel.URIPattern); exact {
+					snap.panelsByProvider[prov] = append(snap.panelsByProvider[prov], ip)
+				} else {
+					snap.wildcardPanels = append(snap.wildcardPanels, ip)
+				}
+			}
+			for _, act := range ui.Actions {
+				compiled, err := extsdk.CompileURIPattern(act.Target)
+				if err != nil {
+					continue
+				}
+				actionOrder++
+				ia := indexedAction{
+					order:   actionOrder,
+					pattern: compiled,
+					item: RegisteredAction{
+						Slug:      slug,
+						Action:    act,
+						Extension: e.ext,
+					},
+				}
+				if prov, exact := extractPatternProvider(act.Target); exact {
+					snap.actionsByProvider[prov] = append(snap.actionsByProvider[prov], ia)
+				} else {
+					snap.wildcardActions = append(snap.wildcardActions, ia)
+				}
+			}
+		}
+
+		if e.manifest.Events != nil && len(e.manifest.Events.Subscribes) > 0 {
+			handler, _ := e.ext.(extsdk.EventHandler)
+			allEventCandidates = append(allEventCandidates, eventCandidate{
+				slug:     slug,
+				patterns: e.manifest.Events.Subscribes,
+				ext:      e.ext,
+				handler:  handler,
+			})
+			var wildPats []string
+			for _, pat := range e.manifest.Events.Subscribes {
+				if pat == "*" || strings.HasSuffix(pat, ".*") {
+					wildPats = append(wildPats, pat)
+				} else {
+					exactEventKeys[pat] = struct{}{}
+				}
+			}
+			if len(wildPats) > 0 {
+				snap.wildcardEventSubs = append(snap.wildcardEventSubs, wildcardEventEntry{
+					slug:     slug,
+					patterns: wildPats,
+					ext:      e.ext,
+					handler:  handler,
+				})
+			}
+		}
+	}
+
+	// Precompute full subscriber lists for every declared exact event type (including matching wildcards)
+	// so SubscribersForEvent runs in O(1) lock-free lookup on known exact events.
+	for evtType := range exactEventKeys {
+		var subs []EventSubscriber
+		for i := range allEventCandidates {
+			cand := &allEventCandidates[i]
+			var matched []string
+			for _, pat := range cand.patterns {
+				if extsdk.MatchEventPattern(pat, evtType) {
+					matched = append(matched, pat)
+				}
+			}
+			if len(matched) > 0 {
+				subs = append(subs, EventSubscriber{
+					Slug:      cand.slug,
+					Patterns:  matched,
+					Extension: cand.ext,
+					Handler:   cand.handler,
+				})
+			}
+		}
+		if len(subs) > 0 {
+			snap.exactEventSubs[evtType] = subs
+		}
+	}
+
+	r.snap.Store(snap)
 }
 
 func snapshotOf(e *entry) EntrySnapshot {
@@ -767,7 +938,7 @@ func snapshotOf(e *entry) EntrySnapshot {
 		Tier:         e.manifest.Runtime.Tier,
 		Transport:    e.manifest.Runtime.Transport,
 		External:     e.manifest.Runtime.Tier != extsdk.TierInProcess,
-		Slots:        e.manifest.ContributedSlots(),
+		Slots:        e.slots,
 		Manifest:     e.manifest,
 		Health:       e.health,
 		RegisteredAt: e.registeredAt,

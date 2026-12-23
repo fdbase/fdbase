@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"regexp"
 	"strings"
 )
 
@@ -284,25 +283,189 @@ type Permissions struct {
 	EgressDomains []string `json:"egressDomains,omitempty"`
 }
 
-var (
-	reExtID       = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{1,127}$`)
-	reExtSlug     = regexp.MustCompile(`^[a-z][a-z0-9-]{0,46}[a-z0-9]$|^[a-z]$`)
-	reSemVer      = regexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$`)
-	reSchemaName  = regexp.MustCompile(`^[a-z][a-z0-9_]{1,62}$`)
-	reEventName   = regexp.MustCompile(`^[a-z][a-z0-9._-]*(\.\*)?$`)
-	reScopeName   = regexp.MustCompile(`^[a-z][a-z0-9_-]*:[a-z][a-z0-9_:-]*$`)
-	reDomainLabel = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
-)
+// --- Zero-Allocation ASCII Validators (exact parity with canonical regexes) ---
 
-// permissiveInProcessLicenses enforces §4 of EXTENSION_ARCHITECTURE.md:
-// Tier B in-process Go modules may only use permissive open-source licenses.
-var permissiveInProcessLicenses = map[string]bool{
-	"Apache-2.0":   true,
-	"MIT":          true,
-	"BSD-2-Clause": true,
-	"BSD-3-Clause": true,
-	"ISC":          true,
-	"MPL-2.0":      true,
+func isBlank(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 0x80 {
+			return strings.TrimSpace(s) == ""
+		}
+		if c != ' ' && c != '\t' && c != '\n' && c != '\r' && c != '\v' && c != '\f' {
+			return false
+		}
+	}
+	return true
+}
+
+// isValidExtID matches ^[a-z0-9][a-z0-9._-]{1,127}$ with zero allocations.
+func isValidExtID(s string) bool {
+	n := len(s)
+	if n < 2 || n > 128 || !isLowerAlnum(s[0]) {
+		return false
+	}
+	for i := 1; i < n; i++ {
+		c := s[i]
+		if !isLowerAlnum(c) && c != '.' && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+// isValidExtSlug matches ^[a-z][a-z0-9-]{0,46}[a-z0-9]$|^[a-z]$ with zero allocations.
+func isValidExtSlug(s string) bool {
+	n := len(s)
+	if n == 0 || n > 48 || !isLowerAlpha(s[0]) {
+		return false
+	}
+	if n == 1 {
+		return true
+	}
+	if !isLowerAlnum(s[n-1]) {
+		return false
+	}
+	for i := 1; i < n-1; i++ {
+		c := s[i]
+		if !isLowerAlnum(c) && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func isSemVerMetaChar(c byte) bool {
+	return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '.' || c == '-'
+}
+
+// isValidSemVer matches ^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$.
+func isValidSemVer(s string) bool {
+	n := len(s)
+	i := 0
+	for part := 0; part < 3; part++ {
+		if i >= n {
+			return false
+		}
+		if s[i] == '0' {
+			i++
+		} else if s[i] >= '1' && s[i] <= '9' {
+			i++
+			for i < n && isDigit(s[i]) {
+				i++
+			}
+		} else {
+			return false
+		}
+		if part < 2 {
+			if i >= n || s[i] != '.' {
+				return false
+			}
+			i++
+		}
+	}
+	if i == n {
+		return true
+	}
+	if s[i] == '-' {
+		i++
+		start := i
+		for i < n && isSemVerMetaChar(s[i]) {
+			i++
+		}
+		if i == start {
+			return false
+		}
+	}
+	if i == n {
+		return true
+	}
+	if s[i] == '+' {
+		i++
+		start := i
+		for i < n && isSemVerMetaChar(s[i]) {
+			i++
+		}
+		if i == start {
+			return false
+		}
+	}
+	return i == n
+}
+
+// isValidSchemaName matches ^[a-z][a-z0-9_]{1,62}$ with zero allocations.
+func isValidSchemaName(s string) bool {
+	n := len(s)
+	if n < 2 || n > 63 || !isLowerAlpha(s[0]) {
+		return false
+	}
+	for i := 1; i < n; i++ {
+		c := s[i]
+		if !isLowerAlnum(c) && c != '_' {
+			return false
+		}
+	}
+	return true
+}
+
+// isValidEventName matches ^[a-z][a-z0-9._-]*(\.\*)?$ (when allowWildcard is false, rejects trailing .*).
+func isValidEventName(s string, allowWildcard bool) bool {
+	n := len(s)
+	if n == 0 || !isLowerAlpha(s[0]) {
+		return false
+	}
+	end := n
+	if n >= 2 && s[n-2] == '.' && s[n-1] == '*' {
+		if !allowWildcard {
+			return false
+		}
+		end = n - 2
+	}
+	for i := 1; i < end; i++ {
+		c := s[i]
+		if !isLowerAlnum(c) && c != '.' && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+// isValidScopeName matches ^[a-z][a-z0-9_-]*:[a-z][a-z0-9_:-]*$ with zero allocations.
+func isValidScopeName(s string) bool {
+	n := len(s)
+	if n < 3 || !isLowerAlpha(s[0]) {
+		return false
+	}
+	i := 1
+	for i < n && s[i] != ':' {
+		c := s[i]
+		if !isLowerAlnum(c) && c != '_' && c != '-' {
+			return false
+		}
+		i++
+	}
+	if i >= n-1 || s[i] != ':' {
+		return false
+	}
+	i++
+	if !isLowerAlpha(s[i]) {
+		return false
+	}
+	for i++; i < n; i++ {
+		c := s[i]
+		if !isLowerAlnum(c) && c != '_' && c != ':' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func isPermissiveInProcessLicense(lic string) bool {
+	switch lic {
+	case "Apache-2.0", "MIT", "BSD-2-Clause", "BSD-3-Clause", "ISC", "MPL-2.0":
+		return true
+	default:
+		return false
+	}
 }
 
 // ParseManifest unmarshals fdbase-extension.json bytes and validates the resulting Manifest.
@@ -375,35 +538,35 @@ func (m *Manifest) Validate() error {
 	if m.SchemaVersion != SchemaVersionV1 {
 		return fmt.Errorf("unsupported schemaVersion %q: expected %q", m.SchemaVersion, SchemaVersionV1)
 	}
-	if !reExtID.MatchString(m.ID) {
+	if !isValidExtID(m.ID) {
 		return fmt.Errorf("invalid extension id %q", m.ID)
 	}
-	if !reExtSlug.MatchString(m.Slug) || strings.Contains(m.Slug, "--") {
+	if !isValidExtSlug(m.Slug) || strings.Contains(m.Slug, "--") {
 		return fmt.Errorf("invalid extension slug %q: must be lowercase alphanumeric with single hyphens", m.Slug)
 	}
-	if !reSemVer.MatchString(m.Version) {
+	if !isValidSemVer(m.Version) {
 		return fmt.Errorf("invalid semver version %q", m.Version)
 	}
 	if err := validateI18nMap("name", m.Name); err != nil {
 		return err
 	}
-	if strings.TrimSpace(m.License) == "" {
+	if isBlank(m.License) {
 		return errors.New("license is required")
 	}
 
-	if err := m.validateRuntime(); err != nil {
+	if err := validateRuntimeSpec(m.License, &m.Runtime); err != nil {
 		return err
 	}
-	if err := m.validateStorage(); err != nil {
+	if err := validateStorageSpec(m.Storage); err != nil {
 		return err
 	}
 	if err := m.validateContributes(); err != nil {
 		return err
 	}
-	if err := m.validateEvents(); err != nil {
+	if err := validateEventHooks(m.Events); err != nil {
 		return err
 	}
-	if err := m.validatePermissions(); err != nil {
+	if err := validatePermissionsSpec(&m.Permissions); err != nil {
 		return err
 	}
 	return nil
@@ -415,10 +578,10 @@ func validateI18nMap(field string, vals map[string]string) error {
 	}
 	hasNonEmpty := false
 	for locale, text := range vals {
-		if strings.TrimSpace(locale) == "" {
+		if isBlank(locale) {
 			return fmt.Errorf("%s contains empty locale key", field)
 		}
-		if strings.TrimSpace(text) != "" {
+		if !isBlank(text) {
 			hasNonEmpty = true
 		}
 	}
@@ -428,39 +591,39 @@ func validateI18nMap(field string, vals map[string]string) error {
 	return nil
 }
 
-func (m *Manifest) validateRuntime() error {
-	switch m.Runtime.Tier {
+func validateRuntimeSpec(license string, rt *RuntimeSpec) error {
+	switch rt.Tier {
 	case TierDeclarative:
-		if m.Runtime.Transport != "" && m.Runtime.Transport != TransportNone {
-			return fmt.Errorf("declarative tier cannot use transport %q", m.Runtime.Transport)
+		if rt.Transport != "" && rt.Transport != TransportNone {
+			return fmt.Errorf("declarative tier cannot use transport %q", rt.Transport)
 		}
 	case TierInProcess:
-		if !permissiveInProcessLicenses[m.License] {
-			return fmt.Errorf("in_process tier requires permissive license (Apache-2.0/MIT/BSD/ISC/MPL-2.0), got %q", m.License)
+		if !isPermissiveInProcessLicense(license) {
+			return fmt.Errorf("in_process tier requires permissive license (Apache-2.0/MIT/BSD/ISC/MPL-2.0), got %q", license)
 		}
-		if m.Runtime.Transport != "" && m.Runtime.Transport != TransportBuiltin {
-			return fmt.Errorf("in_process tier must use builtin transport, got %q", m.Runtime.Transport)
+		if rt.Transport != "" && rt.Transport != TransportBuiltin {
+			return fmt.Errorf("in_process tier must use builtin transport, got %q", rt.Transport)
 		}
 	case TierSidecar:
-		switch m.Runtime.Transport {
+		switch rt.Transport {
 		case TransportReverseWS, TransportHTTPWebhook, TransportStreamableHTTP, TransportUnixSocket:
 		default:
-			return fmt.Errorf("sidecar tier requires transport reverse_ws|http_webhook|streamable_http|unix_socket, got %q", m.Runtime.Transport)
+			return fmt.Errorf("sidecar tier requires transport reverse_ws|http_webhook|streamable_http|unix_socket, got %q", rt.Transport)
 		}
 	case TierContainer:
-		switch m.Runtime.Transport {
+		switch rt.Transport {
 		case TransportContainer, TransportHTTPWebhook, TransportStreamableHTTP, TransportReverseWS:
 		default:
-			return fmt.Errorf("container tier requires transport container|http_webhook|streamable_http|reverse_ws, got %q", m.Runtime.Transport)
+			return fmt.Errorf("container tier requires transport container|http_webhook|streamable_http|reverse_ws, got %q", rt.Transport)
 		}
 	default:
-		return fmt.Errorf("invalid runtime tier %q", m.Runtime.Tier)
+		return fmt.Errorf("invalid runtime tier %q", rt.Tier)
 	}
 
-	if m.Runtime.Endpoint != "" {
-		u, err := url.Parse(m.Runtime.Endpoint)
+	if rt.Endpoint != "" {
+		u, err := url.Parse(rt.Endpoint)
 		if err != nil || u.Scheme == "" {
-			return fmt.Errorf("invalid runtime endpoint %q", m.Runtime.Endpoint)
+			return fmt.Errorf("invalid runtime endpoint %q", rt.Endpoint)
 		}
 		switch u.Scheme {
 		case "http", "https", "ws", "wss", "unix":
@@ -468,38 +631,38 @@ func (m *Manifest) validateRuntime() error {
 			return fmt.Errorf("unsupported runtime endpoint scheme %q", u.Scheme)
 		}
 	}
-	if m.Runtime.Healthcheck != "" && !strings.HasPrefix(m.Runtime.Healthcheck, "/") {
-		return fmt.Errorf("runtime healthcheck %q must start with '/'", m.Runtime.Healthcheck)
+	if rt.Healthcheck != "" && rt.Healthcheck[0] != '/' {
+		return fmt.Errorf("runtime healthcheck %q must start with '/'", rt.Healthcheck)
 	}
 	return nil
 }
 
-func (m *Manifest) validateStorage() error {
-	if m.Storage == nil {
+func validateStorageSpec(st *StorageSpec) error {
+	if st == nil {
 		return nil
 	}
-	switch m.Storage.PGIsolation {
+	switch st.PGIsolation {
 	case IsolationNone, IsolationModuleNamespace, IsolationAppSchema, IsolationSeparateDB:
 	default:
-		return fmt.Errorf("invalid storage pgIsolation %q", m.Storage.PGIsolation)
+		return fmt.Errorf("invalid storage pgIsolation %q", st.PGIsolation)
 	}
-	if m.Storage.SchemaName != "" {
-		if !reSchemaName.MatchString(m.Storage.SchemaName) {
-			return fmt.Errorf("invalid storage schemaName %q", m.Storage.SchemaName)
+	if st.SchemaName != "" {
+		if !isValidSchemaName(st.SchemaName) {
+			return fmt.Errorf("invalid storage schemaName %q", st.SchemaName)
 		}
-		if m.Storage.PGIsolation == IsolationAppSchema && !strings.HasPrefix(m.Storage.SchemaName, "app_") {
-			return fmt.Errorf("app_schema isolation requires schemaName prefixed with 'app_', got %q", m.Storage.SchemaName)
+		if st.PGIsolation == IsolationAppSchema && !strings.HasPrefix(st.SchemaName, "app_") {
+			return fmt.Errorf("app_schema isolation requires schemaName prefixed with 'app_', got %q", st.SchemaName)
 		}
 	}
-	if strings.Contains(m.Storage.MigrationsDir, "..") {
-		return fmt.Errorf("storage migrationsDir %q must not contain path traversal", m.Storage.MigrationsDir)
+	if strings.Contains(st.MigrationsDir, "..") {
+		return fmt.Errorf("storage migrationsDir %q must not contain path traversal", st.MigrationsDir)
 	}
 	return nil
 }
 
 func (m *Manifest) validateContributes() error {
 	for i, st := range m.Contributes.Storages {
-		if strings.TrimSpace(st.Provider) == "" {
+		if isBlank(st.Provider) {
 			return fmt.Errorf("contributes.storages[%d].provider is required", i)
 		}
 	}
@@ -511,18 +674,18 @@ func (m *Manifest) validateContributes() error {
 			return fmt.Errorf("contributes.sources[%d].kinds must not be empty", i)
 		}
 		for _, k := range src.Kinds {
-			if !reKindSegment.MatchString(k) {
+			if !isValidKindSegment(k) {
 				return fmt.Errorf("contributes.sources[%d] contains invalid kind %q", i, k)
 			}
 		}
 	}
 	for i, op := range m.Contributes.Operators {
-		if strings.TrimSpace(op.ID) == "" {
+		if isBlank(op.ID) {
 			return fmt.Errorf("contributes.operators[%d].id is required", i)
 		}
 	}
 	for i, ch := range m.Contributes.Channels {
-		if strings.TrimSpace(ch.Driver) == "" {
+		if isBlank(ch.Driver) {
 			return fmt.Errorf("contributes.channels[%d].driver is required", i)
 		}
 		if ch.MaxCallbackTokenBytes < 0 || ch.MaxCallbackTokenBytes > MaxCallbackTokenBytes {
@@ -533,12 +696,12 @@ func (m *Manifest) validateContributes() error {
 		}
 	}
 	for i, h := range m.Contributes.Harnesses {
-		if strings.TrimSpace(h.Engine) == "" {
+		if isBlank(h.Engine) {
 			return fmt.Errorf("contributes.harnesses[%d].engine is required", i)
 		}
 	}
 	for i, t := range m.Contributes.Tools {
-		if strings.TrimSpace(t.Protocol) == "" {
+		if isBlank(t.Protocol) {
 			return fmt.Errorf("contributes.tools[%d].protocol is required", i)
 		}
 		if t.DefaultRiskLevel != "" {
@@ -558,7 +721,7 @@ func (m *Manifest) validateContributes() error {
 		}
 	}
 	if m.Contributes.App != nil {
-		if strings.TrimSpace(m.Contributes.App.BasePath) == "" || !strings.HasPrefix(m.Contributes.App.BasePath, "/") {
+		if isBlank(m.Contributes.App.BasePath) || m.Contributes.App.BasePath[0] != '/' {
 			return fmt.Errorf("contributes.app.basePath %q must start with '/'", m.Contributes.App.BasePath)
 		}
 		if m.Contributes.App.LLMDailyBudgetCents < 0 {
@@ -570,7 +733,7 @@ func (m *Manifest) validateContributes() error {
 
 func validateUIContributions(ui *UIContributions) error {
 	for i, nav := range ui.Nav {
-		if strings.TrimSpace(nav.ID) == "" || strings.TrimSpace(nav.Path) == "" {
+		if isBlank(nav.ID) || isBlank(nav.Path) {
 			return fmt.Errorf("contributes.ui.nav[%d] requires id and path", i)
 		}
 		if err := validateI18nMap(fmt.Sprintf("contributes.ui.nav[%d].label", i), nav.Label); err != nil {
@@ -578,15 +741,15 @@ func validateUIContributions(ui *UIContributions) error {
 		}
 	}
 	for i, blk := range ui.Blocks {
-		if strings.TrimSpace(blk.ID) == "" || strings.TrimSpace(blk.Kind) == "" {
+		if isBlank(blk.ID) || isBlank(blk.Kind) {
 			return fmt.Errorf("contributes.ui.blocks[%d] requires id and kind", i)
 		}
 	}
 	for i, panel := range ui.Panels {
-		if strings.TrimSpace(panel.ID) == "" {
+		if isBlank(panel.ID) {
 			return fmt.Errorf("contributes.ui.panels[%d].id is required", i)
 		}
-		if strings.TrimSpace(panel.Entry) == "" || strings.Contains(panel.Entry, "..") {
+		if isBlank(panel.Entry) || strings.Contains(panel.Entry, "..") {
 			return fmt.Errorf("contributes.ui.panels[%d].entry %q is invalid", i, panel.Entry)
 		}
 		if err := ValidateURIPattern(panel.URIPattern); err != nil {
@@ -594,17 +757,17 @@ func validateUIContributions(ui *UIContributions) error {
 		}
 	}
 	for i, view := range ui.Views {
-		if strings.TrimSpace(view.ID) == "" || strings.TrimSpace(view.Kind) == "" || strings.TrimSpace(view.Entry) == "" {
+		if isBlank(view.ID) || isBlank(view.Kind) || isBlank(view.Entry) {
 			return fmt.Errorf("contributes.ui.views[%d] requires id, kind, and entry", i)
 		}
 	}
 	for i, widget := range ui.Widgets {
-		if strings.TrimSpace(widget.ID) == "" || strings.TrimSpace(widget.Entry) == "" {
+		if isBlank(widget.ID) || isBlank(widget.Entry) {
 			return fmt.Errorf("contributes.ui.widgets[%d] requires id and entry", i)
 		}
 	}
 	for i, action := range ui.Actions {
-		if strings.TrimSpace(action.ID) == "" {
+		if isBlank(action.ID) {
 			return fmt.Errorf("contributes.ui.actions[%d].id is required", i)
 		}
 		if err := ValidateURIPattern(action.Target); err != nil {
@@ -615,7 +778,7 @@ func validateUIContributions(ui *UIContributions) error {
 		}
 	}
 	for i, theme := range ui.Themes {
-		if strings.TrimSpace(theme.ID) == "" {
+		if isBlank(theme.ID) {
 			return fmt.Errorf("contributes.ui.themes[%d].id is required", i)
 		}
 		if strings.Contains(theme.BrandFile, "..") {
@@ -625,35 +788,35 @@ func validateUIContributions(ui *UIContributions) error {
 	return nil
 }
 
-func (m *Manifest) validateEvents() error {
-	if m.Events == nil {
+func validateEventHooks(ev *EventHooks) error {
+	if ev == nil {
 		return nil
 	}
-	for i, evt := range m.Events.Subscribes {
-		if evt != "*" && !reEventName.MatchString(evt) {
+	for i, evt := range ev.Subscribes {
+		if evt != "*" && !isValidEventName(evt, true) {
 			return fmt.Errorf("events.subscribes[%d] %q is invalid", i, evt)
 		}
 	}
-	for i, evt := range m.Events.Emits {
-		if !reEventName.MatchString(evt) || strings.HasSuffix(evt, ".*") {
+	for i, evt := range ev.Emits {
+		if !isValidEventName(evt, false) {
 			return fmt.Errorf("events.emits[%d] %q must be a concrete event type", i, evt)
 		}
 	}
 	return nil
 }
 
-func (m *Manifest) validatePermissions() error {
-	if m.Permissions.RequiredRole != "" {
-		if !IsValidRole(m.Permissions.RequiredRole) {
-			return fmt.Errorf("permissions.requiredRole %q is invalid", m.Permissions.RequiredRole)
+func validatePermissionsSpec(p *Permissions) error {
+	if p.RequiredRole != "" {
+		if !IsValidRole(p.RequiredRole) {
+			return fmt.Errorf("permissions.requiredRole %q is invalid", p.RequiredRole)
 		}
 	}
-	for i, scope := range m.Permissions.Scopes {
-		if !reScopeName.MatchString(scope) {
+	for i, scope := range p.Scopes {
+		if !isValidScopeName(scope) {
 			return fmt.Errorf("permissions.scopes[%d] %q is invalid", i, scope)
 		}
 	}
-	for i, domain := range m.Permissions.EgressDomains {
+	for i, domain := range p.EgressDomains {
 		if !isValidEgressDomain(domain) {
 			return fmt.Errorf("permissions.egressDomains[%d] %q is invalid", i, domain)
 		}
@@ -671,25 +834,52 @@ func IsValidRole(role string) bool {
 	}
 }
 
+func isValidDomainLabelASCII(s string) bool {
+	n := len(s)
+	if n == 0 || n > 63 {
+		return false
+	}
+	if !isLowerAlnum(asciiLower(s[0])) || !isLowerAlnum(asciiLower(s[n-1])) {
+		return false
+	}
+	for i := 1; i < n-1; i++ {
+		c := asciiLower(s[i])
+		if !isLowerAlnum(c) && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
 func isValidEgressDomain(domain string) bool {
-	d := strings.ToLower(strings.TrimSpace(domain))
-	if d == "" || d == "*" || strings.Contains(d, "://") || strings.ContainsAny(d, "/\\ \t\r\n?#@:") {
+	d := strings.TrimSpace(domain)
+	if d == "" || d == "*" {
 		return false
 	}
 	if strings.HasPrefix(d, "*.") {
 		d = d[2:]
 	}
-	if strings.Contains(d, "*") {
-		return false
-	}
-	labels := strings.Split(d, ".")
-	if len(labels) < 2 {
-		return false
-	}
-	for _, label := range labels {
-		if !reDomainLabel.MatchString(label) {
+	labelCount := 0
+	rem := d
+	for {
+		var label string
+		if idx := strings.IndexByte(rem, '.'); idx >= 0 {
+			label = rem[:idx]
+			rem = rem[idx+1:]
+		} else {
+			label = rem
+			rem = ""
+		}
+		if !isValidDomainLabelASCII(label) {
 			return false
 		}
+		labelCount++
+		if rem == "" {
+			if len(d) > 0 && d[len(d)-1] == '.' {
+				return false
+			}
+			break
+		}
 	}
-	return true
+	return labelCount >= 2
 }

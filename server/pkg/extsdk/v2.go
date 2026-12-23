@@ -8,7 +8,6 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -86,16 +85,17 @@ type Principal struct {
 
 // roleRank returns a monotonic authority rank matching FDBase RBAC hierarchy.
 func roleRank(role string) int {
-	switch strings.ToLower(strings.TrimSpace(role)) {
-	case RoleOwner:
+	r := strings.TrimSpace(role)
+	switch {
+	case strings.EqualFold(r, RoleOwner):
 		return 5
-	case RoleAdmin:
+	case strings.EqualFold(r, RoleAdmin):
 		return 4
-	case RoleFDE:
+	case strings.EqualFold(r, RoleFDE):
 		return 3
-	case RoleMember:
+	case strings.EqualFold(r, RoleMember):
 		return 2
-	case RoleViewer:
+	case strings.EqualFold(r, RoleViewer):
 		return 1
 	default:
 		return 0
@@ -105,7 +105,7 @@ func roleRank(role string) int {
 // HasMinRole reports whether the principal meets or exceeds minRole.
 // An empty minRole always returns true.
 func (p Principal) HasMinRole(minRole string) bool {
-	if strings.TrimSpace(minRole) == "" {
+	if isBlank(minRole) {
 		return true
 	}
 	return roleRank(p.Role) >= roleRank(minRole)
@@ -121,7 +121,7 @@ func (p Principal) HasScope(scope string) bool {
 			return true
 		}
 		if strings.HasSuffix(s, ":*") {
-			prefix := strings.TrimSuffix(s, "*")
+			prefix := s[:len(s)-1]
 			if strings.HasPrefix(scope, prefix) {
 				return true
 			}
@@ -199,10 +199,46 @@ type SafeFS interface {
 
 // --- ManifestV2 (schemaVersion: "fdbase.ext/v2") ---
 
-var (
-	reCapToken     = regexp.MustCompile(`^[a-z][a-z0-9._:-]{1,127}$`)
-	rePGCapability = regexp.MustCompile(`^pg\.[a-z][a-z0-9_]*:[a-z0-9_.-]+$`)
-)
+// isValidCapToken matches ^[a-z][a-z0-9._:-]{1,127}$ with zero allocations.
+func isValidCapToken(s string) bool {
+	n := len(s)
+	if n < 2 || n > 128 || !isLowerAlpha(s[0]) {
+		return false
+	}
+	for i := 1; i < n; i++ {
+		c := s[i]
+		if !isLowerAlnum(c) && c != '.' && c != '_' && c != ':' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+// isValidPGCapability matches ^pg\.[a-z][a-z0-9_]*:[a-z0-9_.-]+$ with zero allocations.
+func isValidPGCapability(s string) bool {
+	n := len(s)
+	if n < 6 || s[0] != 'p' || s[1] != 'g' || s[2] != '.' || !isLowerAlpha(s[3]) {
+		return false
+	}
+	i := 4
+	for i < n && s[i] != ':' {
+		c := s[i]
+		if !isLowerAlnum(c) && c != '_' {
+			return false
+		}
+		i++
+	}
+	if i >= n-1 || s[i] != ':' {
+		return false
+	}
+	for i++; i < n; i++ {
+		c := s[i]
+		if !isLowerAlnum(c) && c != '_' && c != '.' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
 
 // ManifestV2 models fdbase-extension.json v2 with capability-based DAG declarations,
 // plugin-declared authorization scopes, and explicit PostgreSQL capability requirements.
@@ -251,83 +287,90 @@ func (m *ManifestV2) Validate() error {
 	if m.SchemaVersion != SchemaVersionV2 {
 		return fmt.Errorf("unsupported schemaVersion %q: expected %q", m.SchemaVersion, SchemaVersionV2)
 	}
-	if !reExtID.MatchString(m.ID) {
+	if !isValidExtID(m.ID) {
 		return fmt.Errorf("invalid extension id %q", m.ID)
 	}
-	if !reExtSlug.MatchString(m.Slug) || strings.Contains(m.Slug, "--") {
+	if !isValidExtSlug(m.Slug) || strings.Contains(m.Slug, "--") {
 		return fmt.Errorf("invalid extension slug %q: must be lowercase alphanumeric with single hyphens", m.Slug)
 	}
-	if !reSemVer.MatchString(m.Version) {
+	if !isValidSemVer(m.Version) {
 		return fmt.Errorf("invalid semver version %q", m.Version)
 	}
 	if err := validateI18nMap("name", m.Name); err != nil {
 		return err
 	}
-	if strings.TrimSpace(m.License) == "" {
+	if isBlank(m.License) {
 		return errors.New("license is required")
 	}
 
-	// Reuse v1 runtime, storage, events, and permissions validation rules.
-	compat := &Manifest{
-		SchemaVersion: SchemaVersionV1,
-		ID:            m.ID,
-		Slug:          m.Slug,
-		Version:       m.Version,
-		Name:          m.Name,
-		License:       m.License,
-		Runtime:       m.Runtime,
-		Storage:       m.Storage,
-		Events:        m.Events,
-		Permissions:   m.Permissions,
-	}
-	if err := compat.validateRuntime(); err != nil {
+	if err := validateRuntimeSpec(m.License, &m.Runtime); err != nil {
 		return err
 	}
-	if err := compat.validateStorage(); err != nil {
+	if err := validateStorageSpec(m.Storage); err != nil {
 		return err
 	}
-	if err := compat.validateEvents(); err != nil {
+	if err := validateEventHooks(m.Events); err != nil {
 		return err
 	}
-	if err := compat.validatePermissions(); err != nil {
+	if err := validatePermissionsSpec(&m.Permissions); err != nil {
 		return err
 	}
 
-	seenProvides := make(map[string]struct{}, len(m.Provides))
+	// Zero-allocation fast path for typical small Provides slices (<= 8 entries).
+	var seenProvides map[string]struct{}
+	if len(m.Provides) > 8 {
+		seenProvides = make(map[string]struct{}, len(m.Provides))
+	}
 	for i, capID := range m.Provides {
-		if !reCapToken.MatchString(capID) {
+		if !isValidCapToken(capID) {
 			return fmt.Errorf("provides[%d] %q is invalid capability token", i, capID)
 		}
-		if _, dup := seenProvides[capID]; dup {
-			return fmt.Errorf("provides[%d] duplicates capability %q", i, capID)
+		if seenProvides != nil {
+			if _, dup := seenProvides[capID]; dup {
+				return fmt.Errorf("provides[%d] duplicates capability %q", i, capID)
+			}
+			seenProvides[capID] = struct{}{}
+		} else {
+			for j := 0; j < i; j++ {
+				if m.Provides[j] == capID {
+					return fmt.Errorf("provides[%d] duplicates capability %q", i, capID)
+				}
+			}
 		}
-		seenProvides[capID] = struct{}{}
 	}
 	for i, req := range m.Requires {
-		if !reCapToken.MatchString(req) {
+		if !isValidCapToken(req) {
 			return fmt.Errorf("requires[%d] %q is invalid capability token", i, req)
 		}
-		if _, self := seenProvides[req]; self {
-			return fmt.Errorf("requires[%d] %q creates immediate self-dependency", i, req)
+		if seenProvides != nil {
+			if _, self := seenProvides[req]; self {
+				return fmt.Errorf("requires[%d] %q creates immediate self-dependency", i, req)
+			}
+		} else {
+			for _, prov := range m.Provides {
+				if prov == req {
+					return fmt.Errorf("requires[%d] %q creates immediate self-dependency", i, req)
+				}
+			}
 		}
 	}
 	for i, opt := range m.OptionalRequires {
-		if !reCapToken.MatchString(opt) {
+		if !isValidCapToken(opt) {
 			return fmt.Errorf("optionalRequires[%d] %q is invalid capability token", i, opt)
 		}
 	}
 	for i, scope := range m.DeclaredScopes {
-		if !reScopeName.MatchString(scope) {
+		if !isValidScopeName(scope) {
 			return fmt.Errorf("declaredScopes[%d] %q is invalid scope", i, scope)
 		}
 	}
 	for i, pgCap := range m.PGCapabilities {
-		if !rePGCapability.MatchString(pgCap) {
+		if !isValidPGCapability(pgCap) {
 			return fmt.Errorf("pgCapabilities[%d] %q must match 'pg.<kind>:<name>' (e.g. 'pg.extension:vector')", i, pgCap)
 		}
 	}
-	for i, slot := range m.UISlots {
-		if err := slot.Validate(); err != nil {
+	for i := range m.UISlots {
+		if err := m.UISlots[i].Validate(); err != nil {
 			return fmt.Errorf("uiSlots[%d]: %w", i, err)
 		}
 	}
@@ -468,7 +511,7 @@ type ToolSpec struct {
 
 // Validate checks ToolSpec required fields.
 func (s ToolSpec) Validate() error {
-	if strings.TrimSpace(s.Name) == "" {
+	if isBlank(s.Name) {
 		return errors.New("tool spec name is required")
 	}
 	if s.RiskLevel != "" {
@@ -551,6 +594,30 @@ type ApprovalHook interface {
 	OnApprovalDecided(ctx context.Context, evt ApprovalEvent) error
 }
 
+// SpaceDeleteHook reacts before a Space is deleted so plugins can clean up
+// space-scoped state or veto deletion by returning a non-nil error.
+type SpaceDeleteHook interface {
+	SpaceDeleteHookName() string
+	OnSpaceDelete(ctx context.Context, spaceID, orgID string) error
+}
+
+// SpaceDeleteHookFunc adapts a plain function into a SpaceDeleteHook.
+type SpaceDeleteHookFunc struct {
+	Name string
+	Fn   func(ctx context.Context, spaceID, orgID string) error
+}
+
+// SpaceDeleteHookName returns the registered hook name.
+func (f SpaceDeleteHookFunc) SpaceDeleteHookName() string { return f.Name }
+
+// OnSpaceDelete invokes Fn if non-nil.
+func (f SpaceDeleteHookFunc) OnSpaceDelete(ctx context.Context, spaceID, orgID string) error {
+	if f.Fn == nil {
+		return nil
+	}
+	return f.Fn(ctx, spaceID, orgID)
+}
+
 // ChannelDriver delivers interactive cards over an external IM/notification channel.
 type ChannelDriver interface {
 	DriverName() string
@@ -594,10 +661,10 @@ type UISlotContribution struct {
 
 // Validate checks UISlotContribution invariants.
 func (u UISlotContribution) Validate() error {
-	if strings.TrimSpace(u.ID) == "" {
+	if isBlank(u.ID) {
 		return errors.New("ui slot id is required")
 	}
-	if strings.TrimSpace(u.Slot) == "" {
+	if isBlank(u.Slot) {
 		return errors.New("ui slot target is required")
 	}
 	if strings.Contains(u.Entry, "..") {
@@ -677,12 +744,12 @@ func (p PatchConfig) Validate() error {
 		}
 	}
 	for i, slug := range p.Enable {
-		if !reExtSlug.MatchString(slug) {
+		if !isValidExtSlug(slug) {
 			return fmt.Errorf("patch.enable[%d] invalid plugin slug %q", i, slug)
 		}
 	}
 	for i, slug := range p.Disable {
-		if !reExtSlug.MatchString(slug) {
+		if !isValidExtSlug(slug) {
 			return fmt.Errorf("patch.disable[%d] invalid plugin slug %q", i, slug)
 		}
 	}
@@ -691,15 +758,29 @@ func (p PatchConfig) Validate() error {
 
 // BuiltinProfiles returns the canonical minimal, workspace, and enterprise profiles.
 func BuiltinProfiles() map[ProfileName]ProfileConfig {
+	pMin, _ := DefaultProfile(ProfileMinimal)
+	pWS, _ := DefaultProfile(ProfileWorkspace)
+	pEnt, _ := DefaultProfile(ProfileEnterprise)
 	return map[ProfileName]ProfileConfig{
-		ProfileMinimal: {
+		ProfileMinimal:    pMin,
+		ProfileWorkspace:  pWS,
+		ProfileEnterprise: pEnt,
+	}
+}
+
+// DefaultProfile looks up one of the built-in profiles by name.
+func DefaultProfile(name ProfileName) (ProfileConfig, bool) {
+	switch name {
+	case ProfileMinimal:
+		return ProfileConfig{
 			Name:            ProfileMinimal,
 			Description:     "Security microkernel only (Auth/RBAC/Space/Vault/Audit/Gateway/Approvals). Standard PG17, zero pgvector.",
 			EnabledPlugins:  nil,
 			OptionalPlugins: nil,
 			RequirePGVector: false,
-		},
-		ProfileWorkspace: {
+		}, true
+	case ProfileWorkspace:
+		return ProfileConfig{
 			Name:        ProfileWorkspace,
 			Description: "Native polymorphic knowledge suite (VFS, Tables, Conversations, Projects, Collab). Standard PG17, zero pgvector.",
 			EnabledPlugins: []string{
@@ -714,8 +795,9 @@ func BuiltinProfiles() map[ProfileName]ProfileConfig {
 				"ext-meetings",
 			},
 			RequirePGVector: false,
-		},
-		ProfileEnterprise: {
+		}, true
+	case ProfileEnterprise:
+		return ProfileConfig{
 			Name:        ProfileEnterprise,
 			Description: "Full workspace plus Git, Meetings, Workflows, AgentRooms, CloudAssets, DevStudio, and optional Refinery/RAG.",
 			EnabledPlugins: []string{
@@ -736,14 +818,10 @@ func BuiltinProfiles() map[ProfileName]ProfileConfig {
 				"ext-rag-pgvector",
 			},
 			RequirePGVector: false,
-		},
+		}, true
+	default:
+		return ProfileConfig{}, false
 	}
-}
-
-// DefaultProfile looks up one of the built-in profiles by name.
-func DefaultProfile(name ProfileName) (ProfileConfig, bool) {
-	p, ok := BuiltinProfiles()[name]
-	return p, ok
 }
 
 // ResolveEffectivePlugins computes the deterministic sorted list of enabled plugin slugs

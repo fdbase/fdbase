@@ -3,13 +3,14 @@ package extsdk
 import (
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 )
 
 const (
 	// URIScheme is the global FDBase resource locator scheme.
 	URIScheme = "fdb://"
+
+	maxURILength = 2048
 )
 
 // ResourceURI represents the FDBase global resource locator:
@@ -23,18 +24,90 @@ type ResourceURI struct {
 	Anchor     string `json:"anchor,omitempty"`
 }
 
-var (
-	reSpaceSegment    = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
-	reBuiltinProvider = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
-	reExtProvider     = regexp.MustCompile(`^ext:[a-z][a-z0-9-]{0,46}[a-z0-9]$|^ext:[a-z]$`)
-	reKindSegment     = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
-)
+func isLowerAlpha(c byte) bool { return c >= 'a' && c <= 'z' }
+func isDigit(c byte) bool      { return c >= '0' && c <= '9' }
+func isLowerAlnum(c byte) bool { return isLowerAlpha(c) || isDigit(c) }
+
+func asciiLower(c byte) byte {
+	if c >= 'A' && c <= 'Z' {
+		return c + ('a' - 'A')
+	}
+	return c
+}
+
+// isValidSpaceSegment matches ^[a-z0-9][a-z0-9_-]{0,63}$ with zero allocations.
+func isValidSpaceSegment(s string) bool {
+	n := len(s)
+	if n == 0 || n > 64 || !isLowerAlnum(s[0]) {
+		return false
+	}
+	for i := 1; i < n; i++ {
+		c := s[i]
+		if !isLowerAlnum(c) && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+// isValidBuiltinProvider matches ^[a-z][a-z0-9_-]{0,31}$ with zero allocations.
+func isValidBuiltinProvider(s string) bool {
+	n := len(s)
+	if n == 0 || n > 32 || !isLowerAlpha(s[0]) {
+		return false
+	}
+	for i := 1; i < n; i++ {
+		c := s[i]
+		if !isLowerAlnum(c) && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+// isValidExtProvider matches ^ext:[a-z][a-z0-9-]{0,46}[a-z0-9]$|^ext:[a-z]$ with zero allocations.
+func isValidExtProvider(s string) bool {
+	if len(s) < 5 || s[0] != 'e' || s[1] != 'x' || s[2] != 't' || s[3] != ':' {
+		return false
+	}
+	return isValidExtSlug(s[4:])
+}
+
+// isValidKindSegment matches ^[a-z][a-z0-9_-]{0,31}$ with zero allocations.
+func isValidKindSegment(s string) bool {
+	return isValidBuiltinProvider(s)
+}
 
 func isValidProviderName(provider string) bool {
 	if strings.Contains(provider, "--") {
 		return false
 	}
-	return reBuiltinProvider.MatchString(provider) || reExtProvider.MatchString(provider)
+	return isValidBuiltinProvider(provider) || isValidExtProvider(provider)
+}
+
+// splitFourSlashParts splits s by '/' into at most 4 segments without allocating a slice.
+func splitFourSlashParts(s string) (p0, p1, p2, p3 string, ok bool) {
+	i1 := strings.IndexByte(s, '/')
+	if i1 < 0 {
+		return "", "", "", "", false
+	}
+	p0 = s[:i1]
+	r1 := s[i1+1:]
+
+	i2 := strings.IndexByte(r1, '/')
+	if i2 < 0 {
+		return "", "", "", "", false
+	}
+	p1 = r1[:i2]
+	r2 := r1[i2+1:]
+
+	i3 := strings.IndexByte(r2, '/')
+	if i3 < 0 {
+		return "", "", "", "", false
+	}
+	p2 = r2[:i3]
+	p3 = r2[i3+1:]
+	return p0, p1, p2, p3, true
 }
 
 // ParseURI parses and strictly validates a global fdb:// resource URI.
@@ -48,7 +121,7 @@ func ParseURI(raw string) (ResourceURI, error) {
 		return ResourceURI{}, fmt.Errorf("invalid resource URI %q: must start with %q", raw, URIScheme)
 	}
 
-	rest := strings.TrimPrefix(raw, URIScheme)
+	rest := raw[len(URIScheme):]
 	var anchor string
 	if idx := strings.IndexByte(rest, '#'); idx >= 0 {
 		anchor = rest[idx+1:]
@@ -56,25 +129,34 @@ func ParseURI(raw string) (ResourceURI, error) {
 		if anchor == "" {
 			return ResourceURI{}, fmt.Errorf("invalid resource URI %q: empty anchor after '#'", raw)
 		}
-		if strings.ContainsRune(anchor, '#') {
+		if strings.IndexByte(anchor, '#') >= 0 {
 			return ResourceURI{}, fmt.Errorf("invalid resource URI %q: multiple '#' anchors", raw)
 		}
 	}
 
-	// Split into exactly 4 parts: space / provider / kind / resource-id (resource-id may contain '/').
-	parts := strings.SplitN(rest, "/", 4)
-	if len(parts) != 4 {
+	space, provider, kind, resourceID, ok := splitFourSlashParts(rest)
+	if !ok {
 		return ResourceURI{}, fmt.Errorf("invalid resource URI %q: expected fdb://<space>/<provider>/<kind>/<resource-id>", raw)
 	}
 
 	u := ResourceURI{
-		Space:      parts[0],
-		Provider:   parts[1],
-		Kind:       parts[2],
-		ResourceID: parts[3],
+		Space:      space,
+		Provider:   provider,
+		Kind:       kind,
+		ResourceID: resourceID,
 		Anchor:     anchor,
 	}
-	if err := u.Validate(); err != nil {
+	// Raw safety and anchor '#' checks already passed on the full raw string; validate structural rules directly.
+	if !isValidSpaceSegment(u.Space) {
+		return ResourceURI{}, fmt.Errorf("invalid URI space segment %q", u.Space)
+	}
+	if !isValidProviderName(u.Provider) {
+		return ResourceURI{}, fmt.Errorf("invalid URI provider segment %q", u.Provider)
+	}
+	if !isValidKindSegment(u.Kind) {
+		return ResourceURI{}, fmt.Errorf("invalid URI kind segment %q", u.Kind)
+	}
+	if err := validateResourceIDStructure(u.ResourceID); err != nil {
 		return ResourceURI{}, err
 	}
 	return u, nil
@@ -82,13 +164,13 @@ func ParseURI(raw string) (ResourceURI, error) {
 
 // Validate checks every component of a ResourceURI for format compliance and injection safety.
 func (u ResourceURI) Validate() error {
-	if !reSpaceSegment.MatchString(u.Space) {
+	if !isValidSpaceSegment(u.Space) {
 		return fmt.Errorf("invalid URI space segment %q", u.Space)
 	}
 	if !isValidProviderName(u.Provider) {
 		return fmt.Errorf("invalid URI provider segment %q", u.Provider)
 	}
-	if !reKindSegment.MatchString(u.Kind) {
+	if !isValidKindSegment(u.Kind) {
 		return fmt.Errorf("invalid URI kind segment %q", u.Kind)
 	}
 	if err := validateResourceID(u.ResourceID); err != nil {
@@ -99,16 +181,37 @@ func (u ResourceURI) Validate() error {
 			return err
 		}
 	}
+	totalLen := len(URIScheme) + len(u.Space) + 1 + len(u.Provider) + 1 + len(u.Kind) + 1 + len(u.ResourceID)
+	if u.Anchor != "" {
+		totalLen += 1 + len(u.Anchor)
+	}
+	if totalLen > maxURILength {
+		return errors.New("URI exceeds maximum length of 2048 bytes")
+	}
 	return nil
 }
 
 // Format returns the canonical fdb:// URI string.
 func (u ResourceURI) Format() string {
-	base := URIScheme + u.Space + "/" + u.Provider + "/" + u.Kind + "/" + u.ResourceID
+	n := len(URIScheme) + len(u.Space) + 1 + len(u.Provider) + 1 + len(u.Kind) + 1 + len(u.ResourceID)
 	if u.Anchor != "" {
-		return base + "#" + u.Anchor
+		n += 1 + len(u.Anchor)
 	}
-	return base
+	var b strings.Builder
+	b.Grow(n)
+	b.WriteString(URIScheme)
+	b.WriteString(u.Space)
+	b.WriteByte('/')
+	b.WriteString(u.Provider)
+	b.WriteByte('/')
+	b.WriteString(u.Kind)
+	b.WriteByte('/')
+	b.WriteString(u.ResourceID)
+	if u.Anchor != "" {
+		b.WriteByte('#')
+		b.WriteString(u.Anchor)
+	}
+	return b.String()
 }
 
 // String implements fmt.Stringer by delegating to Format.
@@ -124,35 +227,109 @@ func (u ResourceURI) FormatValidated() (string, error) {
 	return u.Format(), nil
 }
 
-// ValidateURIPattern validates an fdb:// wildcard pattern used by ui.panel or ui.action routing.
-func ValidateURIPattern(pattern string) error {
+type parsedURIPattern struct {
+	space        string
+	provider     string
+	kind         string
+	resourceID   string
+	anchor       string
+	hasAnchorPat bool
+}
+
+func parseURIPattern(pattern string) (parsedURIPattern, error) {
 	if err := checkURIRawSafety(pattern); err != nil {
-		return fmt.Errorf("unsafe URI pattern: %w", err)
+		return parsedURIPattern{}, fmt.Errorf("unsafe URI pattern: %w", err)
 	}
 	if !strings.HasPrefix(pattern, URIScheme) {
-		return fmt.Errorf("invalid URI pattern %q: must start with %q", pattern, URIScheme)
+		return parsedURIPattern{}, fmt.Errorf("invalid URI pattern %q: must start with %q", pattern, URIScheme)
 	}
-	rest := strings.TrimPrefix(pattern, URIScheme)
+	rest := pattern[len(URIScheme):]
+	var anchorPat string
+	hasAnchorPat := false
 	if idx := strings.IndexByte(rest, '#'); idx >= 0 {
-		anchorPat := rest[idx+1:]
+		anchorPat = rest[idx+1:]
 		rest = rest[:idx]
-		if anchorPat == "" || strings.ContainsRune(anchorPat, '#') {
-			return fmt.Errorf("invalid URI pattern %q: invalid anchor pattern", pattern)
+		if anchorPat == "" || strings.IndexByte(anchorPat, '#') >= 0 {
+			return parsedURIPattern{}, fmt.Errorf("invalid URI pattern %q: invalid anchor pattern", pattern)
+		}
+		hasAnchorPat = true
+	}
+	p0, p1, p2, p3, ok := splitFourSlashParts(rest)
+	if !ok {
+		return parsedURIPattern{}, fmt.Errorf("invalid URI pattern %q: expected fdb://<space>/<provider>/<kind>/<resource-id>", pattern)
+	}
+	if p0 == "" {
+		return parsedURIPattern{}, fmt.Errorf("invalid URI pattern %q: segment 0 is empty", pattern)
+	}
+	if p1 == "" {
+		return parsedURIPattern{}, fmt.Errorf("invalid URI pattern %q: segment 1 is empty", pattern)
+	}
+	if p2 == "" {
+		return parsedURIPattern{}, fmt.Errorf("invalid URI pattern %q: segment 2 is empty", pattern)
+	}
+	if p3 == "" {
+		return parsedURIPattern{}, fmt.Errorf("invalid URI pattern %q: segment 3 is empty", pattern)
+	}
+	if err := checkPathSegmentsNoTraversal(p3); err != nil {
+		return parsedURIPattern{}, fmt.Errorf("invalid URI pattern %q: %w", pattern, err)
+	}
+	return parsedURIPattern{
+		space:        p0,
+		provider:     p1,
+		kind:         p2,
+		resourceID:   p3,
+		anchor:       anchorPat,
+		hasAnchorPat: hasAnchorPat,
+	}, nil
+}
+
+func (p parsedURIPattern) matchURI(u ResourceURI) bool {
+	if !matchWildcard(p.space, u.Space) {
+		return false
+	}
+	if !matchWildcard(p.provider, u.Provider) {
+		return false
+	}
+	if !matchWildcard(p.kind, u.Kind) {
+		return false
+	}
+	if !matchWildcard(p.resourceID, u.ResourceID) {
+		return false
+	}
+	if p.hasAnchorPat {
+		if u.Anchor == "" {
+			return false
+		}
+		if !matchWildcard(p.anchor, u.Anchor) {
+			return false
 		}
 	}
-	parts := strings.SplitN(rest, "/", 4)
-	if len(parts) != 4 {
-		return fmt.Errorf("invalid URI pattern %q: expected fdb://<space>/<provider>/<kind>/<resource-id>", pattern)
+	return true
+}
+
+// ValidateURIPattern validates an fdb:// wildcard pattern used by ui.panel or ui.action routing.
+func ValidateURIPattern(pattern string) error {
+	_, err := parseURIPattern(pattern)
+	return err
+}
+
+// CompiledURIPattern is a pre-validated, zero-allocation wildcard matcher for fdb:// URIs.
+type CompiledURIPattern struct {
+	pat parsedURIPattern
+}
+
+// CompileURIPattern validates and compiles an fdb:// wildcard pattern once for repeated O(len) matching.
+func CompileURIPattern(pattern string) (CompiledURIPattern, error) {
+	p, err := parseURIPattern(pattern)
+	if err != nil {
+		return CompiledURIPattern{}, err
 	}
-	for i, seg := range parts {
-		if seg == "" {
-			return fmt.Errorf("invalid URI pattern %q: segment %d is empty", pattern, i)
-		}
-	}
-	if err := checkPathSegmentsNoTraversal(parts[3]); err != nil {
-		return fmt.Errorf("invalid URI pattern %q: %w", pattern, err)
-	}
-	return nil
+	return CompiledURIPattern{pat: p}, nil
+}
+
+// Match reports whether an already-validated ResourceURI matches this compiled pattern with zero allocations.
+func (c CompiledURIPattern) Match(u ResourceURI) bool {
+	return c.pat.matchURI(u)
 }
 
 // MatchPattern checks whether rawURI matches the given fdb:// wildcard pattern.
@@ -161,64 +338,38 @@ func ValidateURIPattern(pattern string) error {
 // If pattern omits '#anchor', the URI's anchor is ignored; if pattern includes '#anchor',
 // the URI's anchor must match the anchor wildcard pattern.
 func MatchPattern(pattern, rawURI string) (bool, error) {
-	if err := ValidateURIPattern(pattern); err != nil {
+	p, err := parseURIPattern(pattern)
+	if err != nil {
 		return false, err
 	}
 	u, err := ParseURI(rawURI)
 	if err != nil {
 		return false, err
 	}
-	return u.MatchPattern(pattern)
+	return p.matchURI(u), nil
 }
 
 // MatchPattern checks whether the ResourceURI matches the given fdb:// wildcard pattern.
 func (u ResourceURI) MatchPattern(pattern string) (bool, error) {
-	if err := ValidateURIPattern(pattern); err != nil {
+	p, err := parseURIPattern(pattern)
+	if err != nil {
 		return false, err
 	}
 	if err := u.Validate(); err != nil {
 		return false, err
 	}
-	rest := strings.TrimPrefix(pattern, URIScheme)
-	var anchorPat string
-	hasAnchorPat := false
-	if idx := strings.IndexByte(rest, '#'); idx >= 0 {
-		anchorPat = rest[idx+1:]
-		rest = rest[:idx]
-		hasAnchorPat = true
-	}
-	parts := strings.SplitN(rest, "/", 4)
-	if !matchWildcard(parts[0], u.Space) {
-		return false, nil
-	}
-	if !matchWildcard(parts[1], u.Provider) {
-		return false, nil
-	}
-	if !matchWildcard(parts[2], u.Kind) {
-		return false, nil
-	}
-	if !matchWildcard(parts[3], u.ResourceID) {
-		return false, nil
-	}
-	if hasAnchorPat {
-		if u.Anchor == "" {
-			return false, nil
-		}
-		if !matchWildcard(anchorPat, u.Anchor) {
-			return false, nil
-		}
-	}
-	return true, nil
+	return p.matchURI(u), nil
 }
 
 func checkURIRawSafety(raw string) error {
-	if raw == "" {
+	n := len(raw)
+	if n == 0 {
 		return errors.New("URI is empty")
 	}
-	if len(raw) > 2048 {
+	if n > maxURILength {
 		return errors.New("URI exceeds maximum length of 2048 bytes")
 	}
-	for i := 0; i < len(raw); i++ {
+	for i := 0; i < n; i++ {
 		c := raw[i]
 		if c <= 0x20 || c == 0x7f {
 			return fmt.Errorf("URI contains disallowed whitespace or control byte 0x%02x", c)
@@ -226,36 +377,68 @@ func checkURIRawSafety(raw string) error {
 		switch c {
 		case '\\', '<', '>', '"', '\'', ';', '`', '?':
 			return fmt.Errorf("URI contains disallowed character %q", c)
-		}
-	}
-	lower := strings.ToLower(raw)
-	for _, encoded := range []string{"%2e", "%2f", "%5c", "%00", "%0a", "%0d"} {
-		if strings.Contains(lower, encoded) {
-			return fmt.Errorf("URI contains disallowed percent-encoded sequence %q", encoded)
+		case '%':
+			if i+2 < n {
+				h1 := asciiLower(raw[i+1])
+				h2 := asciiLower(raw[i+2])
+				switch {
+				case h1 == '2' && h2 == 'e':
+					return errors.New(`URI contains disallowed percent-encoded sequence "%2e"`)
+				case h1 == '2' && h2 == 'f':
+					return errors.New(`URI contains disallowed percent-encoded sequence "%2f"`)
+				case h1 == '5' && h2 == 'c':
+					return errors.New(`URI contains disallowed percent-encoded sequence "%5c"`)
+				case h1 == '0' && h2 == '0':
+					return errors.New(`URI contains disallowed percent-encoded sequence "%00"`)
+				case h1 == '0' && h2 == 'a':
+					return errors.New(`URI contains disallowed percent-encoded sequence "%0a"`)
+				case h1 == '0' && h2 == 'd':
+					return errors.New(`URI contains disallowed percent-encoded sequence "%0d"`)
+				}
+			}
 		}
 	}
 	return nil
+}
+
+func validateResourceIDStructure(id string) error {
+	if id == "" {
+		return errors.New("URI resource-id is empty")
+	}
+	if id[0] == '/' || id[len(id)-1] == '/' {
+		return fmt.Errorf("invalid URI resource-id %q: leading or trailing '/'", id)
+	}
+	return checkPathSegmentsNoTraversal(id)
 }
 
 func validateResourceID(id string) error {
 	if id == "" {
 		return errors.New("URI resource-id is empty")
 	}
-	if err := checkURIRawSafety("fdb://a/b/c/" + id); err != nil {
+	if err := checkURIRawSafety(id); err != nil {
 		return fmt.Errorf("invalid URI resource-id %q: %w", id, err)
 	}
-	if strings.HasPrefix(id, "/") || strings.HasSuffix(id, "/") {
+	if id[0] == '/' || id[len(id)-1] == '/' {
 		return fmt.Errorf("invalid URI resource-id %q: leading or trailing '/'", id)
 	}
-	if strings.ContainsRune(id, '#') {
+	if strings.IndexByte(id, '#') >= 0 {
 		return fmt.Errorf("invalid URI resource-id %q: contains '#'", id)
 	}
 	return checkPathSegmentsNoTraversal(id)
 }
 
 func checkPathSegmentsNoTraversal(path string) error {
-	segments := strings.Split(path, "/")
-	for _, seg := range segments {
+	rem := path
+	for {
+		var seg string
+		if idx := strings.IndexByte(rem, '/'); idx >= 0 {
+			seg = rem[:idx]
+			rem = rem[idx+1:]
+		} else {
+			seg = rem
+			rem = ""
+		}
+
 		if seg == "" {
 			return fmt.Errorf("contains empty path segment in %q", path)
 		}
@@ -263,21 +446,27 @@ func checkPathSegmentsNoTraversal(path string) error {
 			return fmt.Errorf("path traversal segment %q is forbidden", seg)
 		}
 		// Also guard against embedded colon-delimited traversal like repo@main:../secret.
-		if idx := strings.IndexByte(seg, ':'); idx >= 0 {
-			afterColon := seg[idx+1:]
+		if cidx := strings.IndexByte(seg, ':'); cidx >= 0 {
+			afterColon := seg[cidx+1:]
 			if afterColon == "." || afterColon == ".." {
 				return fmt.Errorf("path traversal segment %q is forbidden", seg)
 			}
 		}
+		if len(rem) == 0 {
+			// Check if path ended with '/' (handled by caller for resourceID, caught here for pattern).
+			if len(path) > 0 && path[len(path)-1] == '/' {
+				return fmt.Errorf("contains empty path segment in %q", path)
+			}
+			return nil
+		}
 	}
-	return nil
 }
 
 func validateAnchor(anchor string) error {
-	if err := checkURIRawSafety("fdb://a/b/c/d#" + anchor); err != nil {
+	if err := checkURIRawSafety(anchor); err != nil {
 		return fmt.Errorf("invalid URI anchor %q: %w", anchor, err)
 	}
-	if strings.ContainsRune(anchor, '#') {
+	if strings.IndexByte(anchor, '#') >= 0 {
 		return fmt.Errorf("invalid URI anchor %q: contains '#'", anchor)
 	}
 	return nil
@@ -285,6 +474,9 @@ func validateAnchor(anchor string) error {
 
 // matchWildcard performs linear-time '*' wildcard matching (no backtracking ReDoS).
 func matchWildcard(pattern, text string) bool {
+	if pattern == "*" {
+		return true
+	}
 	pi, ti := 0, 0
 	starIdx, matchIdx := -1, 0
 

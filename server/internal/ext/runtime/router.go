@@ -156,7 +156,16 @@ func normalizePrefix(prefix string) (string, error) {
 	if strings.ContainsAny(p, "\x00\r\n\\") || strings.Contains(p, "//") {
 		return "", fmt.Errorf("%w: %q", ErrInvalidRoutePrefix, prefix)
 	}
-	for _, seg := range strings.Split(p, "/") {
+	rem := p[1:]
+	for len(rem) > 0 {
+		var seg string
+		if idx := strings.IndexByte(rem, '/'); idx >= 0 {
+			seg = rem[:idx]
+			rem = rem[idx+1:]
+		} else {
+			seg = rem
+			rem = ""
+		}
 		if seg == "." || seg == ".." {
 			return "", fmt.Errorf("%w: path traversal not allowed in %q", ErrInvalidRoutePrefix, prefix)
 		}
