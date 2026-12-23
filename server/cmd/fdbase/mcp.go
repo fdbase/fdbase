@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -17,9 +19,15 @@ import (
 )
 
 const (
-	maxMCPStdioLineBytes = 8 << 20 // 8 MiB
-	mcpSessionHeader     = "Mcp-Session-Id"
+	maxMCPStdioLineBytes  = 8 << 20 // 8 MiB
+	mcpSessionHeader      = "Mcp-Session-Id"
+	defaultMCPBridgeTime  = 6 * time.Minute
+	maxMCPInitWaitTimeout = 30 * time.Second
 )
+
+// mcpDrainTimeoutOverride allows unit tests to exercise the post-EOF drain timeout
+// deterministically without waiting 6 minutes. Zero in production.
+var mcpDrainTimeoutOverride time.Duration
 
 // cmdMCP runs a pure-HTTP stdio-to-Streamable-HTTP bridge powered by the official
 // Model Context Protocol Go SDK (`github.com/modelcontextprotocol/go-sdk/mcp`),
@@ -30,23 +38,36 @@ func cmdMCP(ctx context.Context, env cliEnv, opts cliOptions, args []string) int
 	fs.SetOutput(env.stderr)
 	endpointOverride := fs.String("endpoint", "", "Full MCP endpoint URL (defaults to <url>/api/v1/mcp)")
 	urlFlag := fs.String("url", "", "Override FDBase gateway base URL")
+	gatewayFlag := fs.String("gateway", "", "Alias for --url")
 	serverFlag := fs.String("server", "", "Alias for --url")
 	tokenFlag := fs.String("token", "", "Override bearer API/run token")
-	if err := fs.Parse(args); err != nil {
+	timeoutFlag := fs.Duration("timeout", 0, "Override HTTP/drain timeout for MCP requests (default 6m)")
+	if _, err := parseInterspersedFlags(fs, args); err != nil {
+		return ExitBadArgs
+	}
+	if *timeoutFlag < 0 {
+		fmt.Fprintf(env.stderr, "fdbase mcp: invalid --timeout %s (must be positive)\n", timeoutFlag.String())
 		return ExitBadArgs
 	}
 
 	baseURLOverride := opts.gatewayURL
-	if strings.TrimSpace(*urlFlag) != "" {
-		baseURLOverride = *urlFlag
-	}
 	if strings.TrimSpace(*serverFlag) != "" {
 		baseURLOverride = *serverFlag
+	}
+	if strings.TrimSpace(*gatewayFlag) != "" {
+		baseURLOverride = *gatewayFlag
+	}
+	if strings.TrimSpace(*urlFlag) != "" {
+		baseURLOverride = *urlFlag
 	}
 	baseURL := resolveGatewayURL(baseURLOverride, env.getenv)
 	endpoint := strings.TrimSpace(*endpointOverride)
 	if endpoint == "" {
 		endpoint = baseURL + "/api/v1/mcp"
+	}
+	if parsed, parseErr := url.Parse(endpoint); parseErr != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		fmt.Fprintf(env.stderr, "fdbase mcp: invalid endpoint URL %q (must use http or https scheme)\n", endpoint)
+		return ExitBadArgs
 	}
 
 	tokOverride := opts.token
@@ -59,9 +80,25 @@ func cmdMCP(ctx context.Context, env cliEnv, opts cliOptions, args []string) int
 		return ExitBadArgs
 	}
 
-	client := env.httpClient
-	if client == nil {
-		client = &http.Client{Timeout: 6 * time.Minute}
+	effectiveTimeout := opts.timeout
+	if *timeoutFlag > 0 {
+		effectiveTimeout = *timeoutFlag
+	}
+	var client *http.Client
+	if env.httpClient != nil {
+		cloned := *env.httpClient
+		if effectiveTimeout > 0 {
+			cloned.Timeout = effectiveTimeout
+		} else if cloned.Timeout == 0 || cloned.Timeout == defaultRequestTimeout {
+			cloned.Timeout = defaultMCPBridgeTime
+		}
+		client = &cloned
+	} else {
+		t := defaultMCPBridgeTime
+		if effectiveTimeout > 0 {
+			t = effectiveTimeout
+		}
+		client = &http.Client{Timeout: t}
 	}
 
 	stdin := env.stdin
@@ -104,8 +141,20 @@ func runMCPStdioBridge(
 	token string,
 ) int {
 	if client == nil {
-		client = &http.Client{Timeout: 6 * time.Minute}
+		client = &http.Client{Timeout: defaultMCPBridgeTime}
 	}
+	drainTimeout := defaultMCPBridgeTime
+	if client.Timeout > 0 {
+		drainTimeout = client.Timeout
+	}
+	if mcpDrainTimeoutOverride > 0 {
+		drainTimeout = mcpDrainTimeoutOverride
+	}
+	initTimeout := maxMCPInitWaitTimeout
+	if drainTimeout < initTimeout {
+		initTimeout = drainTimeout
+	}
+
 	authedClient := *client
 	if token != "" {
 		authedClient.Transport = &mcpBearerTransport{
@@ -188,6 +237,32 @@ func runMCPStdioBridge(
 		defer pendingMu.Unlock()
 		return len(pending) > 0
 	}
+	pendingCount := func() int {
+		pendingMu.Lock()
+		defer pendingMu.Unlock()
+		return len(pending)
+	}
+
+	var (
+		closingRemote atomic.Bool
+		upstreamErrMu sync.Mutex
+		upstreamErr   error
+	)
+	recordUpstreamErr := func(err error) {
+		if err == nil {
+			return
+		}
+		upstreamErrMu.Lock()
+		if upstreamErr == nil {
+			upstreamErr = err
+		}
+		upstreamErrMu.Unlock()
+	}
+	getUpstreamErr := func() error {
+		upstreamErrMu.Lock()
+		defer upstreamErrMu.Unlock()
+		return upstreamErr
+	}
 
 	// Forward upstream responses/notifications back to stdout.
 	remoteDone := make(chan error, 1)
@@ -195,6 +270,10 @@ func runMCPStdioBridge(
 		for {
 			msg, rErr := remoteConn.Read(bridgeCtx)
 			if rErr != nil {
+				if !closingRemote.Load() && ctx.Err() == nil {
+					recordUpstreamErr(rErr)
+					cancel()
+				}
 				remoteDone <- rErr
 				return
 			}
@@ -203,21 +282,33 @@ func runMCPStdioBridge(
 				markResolved(resp.ID)
 			}
 			if wErr != nil {
+				if !closingRemote.Load() && ctx.Err() == nil {
+					recordUpstreamErr(wErr)
+					cancel()
+				}
 				remoteDone <- wErr
 				return
 			}
 		}
 	}()
 
+	exitCode := ExitOK
+
 	// Forward stdin JSON-RPC messages to upstream Streamable HTTP endpoint.
 	for {
 		msg, rErr := localConn.Read(bridgeCtx)
 		if rErr != nil {
+			if uErr := getUpstreamErr(); uErr != nil {
+				fmt.Fprintf(errOut, "fdbase mcp: upstream disconnected: %v\n", uErr)
+				exitCode = ExitServerError
+				goto closeRemote
+			}
 			if errors.Is(rErr, io.EOF) || errors.Is(rErr, context.Canceled) {
 				break
 			}
 			fmt.Fprintf(errOut, "fdbase mcp: read stdin: %v\n", rErr)
-			return ExitBadArgs
+			exitCode = ExitBadArgs
+			goto closeRemote
 		}
 		req, isReq := msg.(*jsonrpc.Request)
 		trackID := isReq && req.ID.IsValid()
@@ -249,49 +340,74 @@ func runMCPStdioBridge(
 		// emitting the initialize response first) before forwarding subsequent pipelined
 		// messages from stdin.
 		if trackID && req.Method == "initialize" {
-			initTimer := time.NewTimer(5 * time.Second)
+			initTimer := time.NewTimer(initTimeout)
 			for isPendingID(req.ID) {
 				select {
 				case <-resolvedCh:
-				case <-remoteDone:
+				case rErr := <-remoteDone:
 					initTimer.Stop()
+					if isPendingID(req.ID) || (rErr != nil && !errors.Is(rErr, io.EOF)) {
+						fmt.Fprintf(errOut, "fdbase mcp: upstream failed during initialize: %v\n", rErr)
+						return ExitServerError
+					}
 					return ExitOK
 				case <-initTimer.C:
-					goto endInitWait
+					fmt.Fprintf(errOut, "fdbase mcp: timed out waiting for initialize response after %s\n", initTimeout)
+					initTimer.Stop()
+					exitCode = ExitServerError
+					goto closeRemote
 				case <-ctx.Done():
 					initTimer.Stop()
+					if isPendingID(req.ID) {
+						exitCode = ExitServerError
+					}
 					goto closeRemote
 				}
 			}
-		endInitWait:
 			initTimer.Stop()
 		}
 	}
 
 	// Wait for all in-flight request responses to be flushed to stdout before closing remoteConn.
 	if hasPending() {
-		timer := time.NewTimer(5 * time.Second)
+		timer := time.NewTimer(drainTimeout)
 		for hasPending() {
 			select {
 			case <-drainedCh:
-			case <-remoteDone:
+			case rErr := <-remoteDone:
 				timer.Stop()
+				if hasPending() || (rErr != nil && !errors.Is(rErr, io.EOF)) {
+					fmt.Fprintf(errOut, "fdbase mcp: upstream failed while draining %d pending response(s): %v\n", pendingCount(), rErr)
+					return ExitServerError
+				}
 				return ExitOK
 			case <-timer.C:
+				fmt.Fprintf(errOut, "fdbase mcp: timed out after %s waiting for %d pending response(s)\n", drainTimeout, pendingCount())
+				exitCode = ExitServerError
 				goto closeRemote
 			case <-ctx.Done():
 				timer.Stop()
+				if hasPending() {
+					exitCode = ExitServerError
+				}
 				goto closeRemote
 			}
 		}
 		timer.Stop()
 	}
 
+	if uErr := getUpstreamErr(); uErr != nil {
+		fmt.Fprintf(errOut, "fdbase mcp: upstream error: %v\n", uErr)
+		exitCode = ExitServerError
+	}
+
 closeRemote:
+	closingRemote.Store(true)
 	_ = remoteConn.Close()
+	cancel()
 	select {
 	case <-remoteDone:
 	case <-time.After(2 * time.Second):
 	}
-	return ExitOK
+	return exitCode
 }

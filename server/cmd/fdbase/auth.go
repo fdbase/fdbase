@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -20,8 +21,17 @@ import (
 )
 
 const (
-	keychainServiceName = "io.fdbase.fdbase"
+	keychainServiceName     = "io.fdbase.fdbase"
+	maxCredentialsFileBytes = 1 << 20 // 1 MiB
 )
+
+var execKeychainCmd = func(ctx context.Context, stdin string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "security", args...)
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
+	return cmd.CombinedOutput()
+}
 
 type storedCredentialEntry struct {
 	Token     string `json:"token"`
@@ -82,7 +92,28 @@ func credentialsFilePath(getenv func(string) string) string {
 	return filepath.Join(home, ".fdbase", "credentials.json")
 }
 
-// loadCredentialsFile reads ~/.fdbase/credentials.json after enforcing 0600 permissions on Unix.
+func normalizeGatewayBaseURL(rawURL string) (string, string, bool) {
+	s := strings.TrimRight(strings.TrimSpace(rawURL), "/")
+	if s == "" {
+		return "", "", false
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Host == "" {
+		return "", "", false
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return "", "", false
+	}
+	origin := canonicalOrigin(s)
+	if origin == "" {
+		return "", "", false
+	}
+	return s, origin, true
+}
+
+// loadCredentialsFile reads ~/.fdbase/credentials.json after enforcing 0600 permissions on Unix,
+// rejecting symlinks and oversized files.
 // Accepts both structured `{default_url, entries: {<origin>: {token}}}` and flat `{<origin>: {token}}`.
 func loadCredentialsFile(getenv func(string) string) (credentialsFilePayload, error) {
 	out := credentialsFilePayload{
@@ -92,17 +123,23 @@ func loadCredentialsFile(getenv func(string) string) (credentialsFilePayload, er
 	if path == "" {
 		return out, nil
 	}
-	info, err := os.Stat(path)
+	info, err := os.Lstat(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return out, nil
 		}
 		return out, err
 	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return out, fmt.Errorf("credentials file %s must not be a symlink", path)
+	}
+	if !info.Mode().IsRegular() {
+		return out, fmt.Errorf("credentials file %s must be a regular file", path)
+	}
 	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
 		return out, fmt.Errorf("credentials file %s has unsafe mode %04o; run: chmod 600 %s", path, info.Mode().Perm(), path)
 	}
-	raw, err := os.ReadFile(path)
+	raw, err := readBoundedRegularFile(path, info, maxCredentialsFileBytes)
 	if err != nil || len(raw) == 0 {
 		return out, err
 	}
@@ -135,6 +172,27 @@ func writeCredentialsFile(getenv func(string) string, payload credentialsFilePay
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create %s: %w", dir, err)
 	}
+	if dirInfo, err := os.Lstat(dir); err != nil {
+		return fmt.Errorf("stat %s: %w", dir, err)
+	} else if dirInfo.Mode()&os.ModeSymlink != 0 || !dirInfo.IsDir() {
+		return fmt.Errorf("credentials directory %s must be a real directory (not a symlink)", dir)
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			return fmt.Errorf("chmod %s: %w", dir, err)
+		}
+	}
+	if existing, err := os.Lstat(path); err == nil {
+		if existing.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("credentials file %s must not be a symlink", path)
+		}
+		if !existing.Mode().IsRegular() {
+			return fmt.Errorf("credentials file %s must be a regular file", path)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("stat %s: %w", path, err)
+	}
+
 	if payload.Entries == nil {
 		payload.Entries = make(map[string]storedCredentialEntry)
 	}
@@ -144,17 +202,39 @@ func writeCredentialsFile(getenv func(string) string, payload credentialsFilePay
 	}
 	raw = append(raw, '\n')
 
-	tmpPath := path + ".tmp"
-	if err := os.WriteFile(tmpPath, raw, 0o600); err != nil {
+	tmpFile, err := os.CreateTemp(dir, ".credentials-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create temp credentials file in %s: %w", dir, err)
+	}
+	tmpPath := tmpFile.Name()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if runtime.GOOS != "windows" {
+		if err := tmpFile.Chmod(0o600); err != nil {
+			_ = tmpFile.Close()
+			return fmt.Errorf("chmod %s: %w", tmpPath, err)
+		}
+	}
+	if _, err := tmpFile.Write(raw); err != nil {
+		_ = tmpFile.Close()
 		return fmt.Errorf("write %s: %w", tmpPath, err)
 	}
-	if runtime.GOOS != "windows" {
-		_ = os.Chmod(tmpPath, 0o600)
+	if err := tmpFile.Sync(); err != nil {
+		_ = tmpFile.Close()
+		return fmt.Errorf("sync %s: %w", tmpPath, err)
+	}
+	if err := tmpFile.Close(); err != nil {
+		return fmt.Errorf("close %s: %w", tmpPath, err)
 	}
 	if err := os.Rename(tmpPath, path); err != nil {
-		_ = os.Remove(tmpPath)
 		return fmt.Errorf("rename %s: %w", path, err)
 	}
+	cleanupTmp = false
 	return nil
 }
 
@@ -190,7 +270,7 @@ func findKeychainToken(origin string) (string, bool) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "security", "find-generic-password", "-s", keychainServiceName, "-a", origin, "-w").Output()
+	out, err := execKeychainCmd(ctx, "", "find-generic-password", "-s", keychainServiceName, "-a", origin, "-w")
 	if err != nil {
 		return "", false
 	}
@@ -201,12 +281,47 @@ func findKeychainToken(origin string) (string, bool) {
 	return tok, true
 }
 
+func quoteSecurityInteractiveArg(s string) string {
+	var b strings.Builder
+	b.Grow(len(s) + 2)
+	b.WriteByte('"')
+	for i := 0; i < len(s); i++ {
+		if s[i] == '"' || s[i] == '\\' {
+			b.WriteByte('\\')
+		}
+		b.WriteByte(s[i])
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
+func formatKeychainAddScript(origin, token string) (string, error) {
+	if strings.TrimSpace(origin) == "" || strings.TrimSpace(token) == "" {
+		return "", errors.New("origin and token are required for keychain storage")
+	}
+	if strings.ContainsAny(origin, "\r\n\x00") || strings.ContainsAny(token, "\r\n\x00") {
+		return "", errors.New("origin and token must not contain control characters")
+	}
+	// Pass the secret over stdin via `security -i` using hex encoding (-X) so the plaintext PAT
+	// never appears in process argv (`ps`) and is immune to interactive parser quoting edge cases.
+	hexTok := hex.EncodeToString([]byte(token))
+	return fmt.Sprintf("add-generic-password -U -s %s -a %s -X %s\n",
+		keychainServiceName,
+		quoteSecurityInteractiveArg(origin),
+		hexTok,
+	), nil
+}
+
 func saveKeychainToken(origin, token string) error {
+	script, err := formatKeychainAddScript(origin, token)
+	if err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "security", "add-generic-password", "-U", "-s", keychainServiceName, "-a", origin, "-w", token)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("macos keychain write failed: %v (%s)", err, strings.TrimSpace(string(out)))
+	if out, err := execKeychainCmd(ctx, script, "-i"); err != nil {
+		msg := strings.ReplaceAll(strings.TrimSpace(string(out)), token, "[REDACTED]")
+		return fmt.Errorf("macos keychain write failed: %v (%s)", err, msg)
 	}
 	return nil
 }
@@ -217,7 +332,7 @@ func deleteKeychainToken(origin string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	_ = exec.CommandContext(ctx, "security", "delete-generic-password", "-s", keychainServiceName, "-a", origin).Run()
+	_, _ = execKeychainCmd(ctx, "", "delete-generic-password", "-s", keychainServiceName, "-a", origin)
 }
 
 // resolveTokenForOrigin resolves credentials in strict precedence order:
@@ -252,16 +367,17 @@ func resolveTokenForOrigin(override, gatewayURL string, getenv func(string) stri
 	return "", "none", nil
 }
 
-func saveOriginCredential(origin, token, tokenID string, getenv func(string) string) (string, error) {
-	origin = canonicalOrigin(origin)
-	if origin == "" {
+func saveOriginCredential(gatewayURL, token, tokenID string, getenv func(string) string) (string, error) {
+	baseURL, origin, ok := normalizeGatewayBaseURL(gatewayURL)
+	if !ok {
 		return "", errors.New("valid gateway origin is required")
 	}
 	if keychainEnabled(getenv) {
 		if err := saveKeychainToken(origin, token); err == nil {
-			// Also record default_url (without plaintext token) so subsequent CLI calls know the active URL.
+			// Also record default_url (preserving reverse-proxy path prefix, without plaintext token)
+			// so subsequent CLI calls know the active URL.
 			if creds, lErr := loadCredentialsFile(getenv); lErr == nil {
-				creds.DefaultURL = origin
+				creds.DefaultURL = baseURL
 				delete(creds.Entries, origin)
 				_ = writeCredentialsFile(getenv, creds)
 			}
@@ -272,7 +388,7 @@ func saveOriginCredential(origin, token, tokenID string, getenv func(string) str
 	if err != nil {
 		return "", err
 	}
-	creds.DefaultURL = origin
+	creds.DefaultURL = baseURL
 	creds.Entries[origin] = storedCredentialEntry{
 		Token:     token,
 		TokenID:   tokenID,
@@ -322,8 +438,8 @@ func cmdLogin(ctx context.Context, env cliEnv, opts cliOptions, args []string) i
 		return ExitBadArgs
 	}
 
-	origin := canonicalOrigin(opts.gatewayURL)
-	if origin == "" {
+	baseURL, _, ok := normalizeGatewayBaseURL(opts.gatewayURL)
+	if !ok {
 		writeErrJSON(env.stderr, "valid --url is required (e.g. https://fdbase.example.com)")
 		return ExitBadArgs
 	}
@@ -343,13 +459,14 @@ func cmdLogin(ctx context.Context, env cliEnv, opts cliOptions, args []string) i
 	}
 
 	if rawToken == "" {
-		writeErrJSON(env.stderr, fmt.Sprintf("provide a personal access token via --token-stdin (create one at %s/settings)", origin))
+		writeErrJSON(env.stderr, fmt.Sprintf("provide a personal access token via --token-stdin (create one at %s/settings)", baseURL))
 		return ExitBadArgs
 	}
 
-	status, body, reqErr := performRequest(ctx, env, http.MethodGet, origin+"/api/v1/auth/me", rawToken, nil)
+	reqEnv := withRequestTimeout(env, opts.timeout)
+	status, body, reqErr := performRequest(ctx, reqEnv, http.MethodGet, baseURL+"/api/v1/auth/me", rawToken, nil)
 	if reqErr != nil {
-		writeErrJSON(env.stderr, fmt.Sprintf("verify token against %s: %v", origin, reqErr))
+		writeErrJSON(env.stderr, fmt.Sprintf("verify token against %s: %v", baseURL, reqErr))
 		return ExitServerError
 	}
 	if status != http.StatusOK {
@@ -360,7 +477,7 @@ func cmdLogin(ctx context.Context, env cliEnv, opts cliOptions, args []string) i
 	var meResp map[string]any
 	_ = json.Unmarshal(body, &meResp)
 
-	storedIn, saveErr := saveOriginCredential(origin, rawToken, "", env.getenv)
+	storedIn, saveErr := saveOriginCredential(baseURL, rawToken, "", env.getenv)
 	if saveErr != nil {
 		writeErrJSON(env.stderr, saveErr.Error())
 		return ExitServerError
@@ -368,7 +485,7 @@ func cmdLogin(ctx context.Context, env cliEnv, opts cliOptions, args []string) i
 
 	return emitJSON(env, map[string]any{
 		"ok":          true,
-		"gateway_url": origin,
+		"gateway_url": baseURL,
 		"stored_in":   storedIn,
 		"user":        meResp["user"],
 		"org":         meResp["org"],
@@ -388,14 +505,18 @@ func cmdWhoami(ctx context.Context, env cliEnv, opts cliOptions, args []string) 
 		return ExitBadArgs
 	}
 
-	origin := canonicalOrigin(opts.gatewayURL)
+	gatewayURL := strings.TrimRight(strings.TrimSpace(opts.gatewayURL), "/")
+	if gatewayURL == "" {
+		gatewayURL = canonicalOrigin(opts.gatewayURL)
+	}
 	tok, src, tokErr := resolveTokenForOrigin(opts.token, opts.gatewayURL, env.getenv)
 	if tokErr != nil {
 		writeErrJSON(env.stderr, tokErr.Error())
 		return ExitForbidden
 	}
 
-	status, body, reqErr := performRequest(ctx, env, http.MethodGet, opts.gatewayURL+"/api/v1/auth/me", tok, nil)
+	reqEnv := withRequestTimeout(env, opts.timeout)
+	status, body, reqErr := performRequest(ctx, reqEnv, http.MethodGet, opts.gatewayURL+"/api/v1/auth/me", tok, nil)
 	if reqErr != nil {
 		writeErrJSON(env.stderr, reqErr.Error())
 		return ExitServerError
@@ -409,7 +530,7 @@ func cmdWhoami(ctx context.Context, env cliEnv, opts cliOptions, args []string) 
 	if meResp == nil {
 		meResp = map[string]any{}
 	}
-	meResp["gateway_url"] = origin
+	meResp["gateway_url"] = gatewayURL
 	meResp["token_source"] = src
 	return emitJSON(env, meResp, ExitOK)
 }
@@ -427,11 +548,16 @@ func cmdLogout(ctx context.Context, env cliEnv, opts cliOptions, args []string) 
 		return ExitBadArgs
 	}
 
+	gatewayURL := strings.TrimRight(strings.TrimSpace(opts.gatewayURL), "/")
 	origin := canonicalOrigin(opts.gatewayURL)
+	if gatewayURL == "" {
+		gatewayURL = origin
+	}
 	tok, _, _ := resolveTokenForOrigin(opts.token, opts.gatewayURL, env.getenv)
 	revokedRemote := false
 	if tok != "" {
-		status, _, reqErr := performRequest(ctx, env, http.MethodDelete, opts.gatewayURL+"/api/v1/auth/tokens/current", tok, nil)
+		reqEnv := withRequestTimeout(env, opts.timeout)
+		status, _, reqErr := performRequest(ctx, reqEnv, http.MethodDelete, opts.gatewayURL+"/api/v1/auth/tokens/current", tok, nil)
 		if reqErr == nil && (status == http.StatusOK || status == http.StatusNoContent) {
 			revokedRemote = true
 		}
@@ -444,7 +570,7 @@ func cmdLogout(ctx context.Context, env cliEnv, opts cliOptions, args []string) 
 
 	return emitJSON(env, map[string]any{
 		"ok":             true,
-		"gateway_url":    origin,
+		"gateway_url":    gatewayURL,
 		"revoked_remote": revokedRemote,
 	}, ExitOK)
 }
