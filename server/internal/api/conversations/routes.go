@@ -1164,11 +1164,14 @@ func (h *Handler) handleInternalClusterRunCancel(w http.ResponseWriter, r *http.
 		http.Error(w, "ha cluster cancel unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	if secret := h.HA.ClusterSecret(); secret != "" {
-		if _, ok := ha.VerifyRequest(r, secret, time.Now().UTC(), ha.DefaultSignatureMaxSkew); !ok {
-			http.Error(w, "invalid cluster HMAC signature", http.StatusUnauthorized)
-			return
-		}
+	secret := strings.TrimSpace(h.HA.ClusterSecret())
+	if secret == "" {
+		http.Error(w, "cluster HMAC secret not configured", http.StatusServiceUnavailable)
+		return
+	}
+	if _, ok := ha.VerifyRequest(r, secret, time.Now().UTC(), ha.DefaultSignatureMaxSkew); !ok {
+		http.Error(w, "invalid cluster HMAC signature", http.StatusUnauthorized)
+		return
 	}
 	var req ha.InternalCancelRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&req); err != nil || strings.TrimSpace(req.ConversationID) == "" {
