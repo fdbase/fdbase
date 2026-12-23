@@ -1,5 +1,5 @@
 import { Mic, Pause, Play, RefreshCw, Square, Trash2, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api } from "@/api";
 import { ToneAlert } from "@/components/ui/alert";
@@ -818,6 +818,12 @@ export function MeetingLiveRecorderDialog({
                       : "neutral"
               }
             >
+              {phase === "recording" && (
+                <span
+                  aria-hidden="true"
+                  className="tone-pulse-calm mr-1.5 inline-block h-2 w-2 rounded-full bg-current"
+                />
+              )}
               {phase === "recording"
                 ? td("meetings.ext.recorderLive")
                 : phase === "paused"
@@ -835,9 +841,16 @@ export function MeetingLiveRecorderDialog({
             {levels.map((amp, idx) => (
               <span
                 key={idx}
-                style={{ height: `${Math.round(amp * 100)}%` }}
+                style={{
+                  transform: `scaleY(${Math.max(0.12, Math.min(1, amp)).toFixed(3)})`,
+                  ...(phase === "recording"
+                    ? ({
+                        "--fdb-wave-delay": `${(idx % 6) * 70}ms`,
+                      } as CSSProperties)
+                    : undefined),
+                }}
                 className={toneCn(
-                  "flex-1 rounded-[var(--tone-radius-pill)] transition-[height,background-color] duration-[var(--tone-dur-micro)]",
+                  "h-full flex-1 origin-center rounded-[var(--tone-radius-pill)] transition-[transform,background-color] duration-[var(--tone-dur-micro)]",
                   phase === "recording"
                     ? "bg-[var(--tone-accent)]"
                     : "bg-[var(--tone-border-strong)]",

@@ -9,6 +9,7 @@ import { ToneField } from "@/components/ui/field";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { ToneLocaleSwitcher, type ToneLocaleOption } from "@/components/ui/locale-switcher";
+import { ToneStatefulButton, type ToneStatefulButtonStatus } from "@/components/ui/stateful-button";
 import { toneToast } from "@/components/ui/toaster";
 import type { AppLocale } from "@/lib/brand";
 import { isFDBaseDesktop, isMacDesktop } from "@/lib/desktop-bridge";
@@ -45,6 +46,7 @@ export function ForcePasswordChangeView({
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [submitStatus, setSubmitStatus] = useState<ToneStatefulButtonStatus>("idle");
   const [error, setError] = useState<string | null>(null);
   const [invalidField, setInvalidField] = useState<"current" | "new" | "confirm" | null>(null);
 
@@ -84,6 +86,7 @@ export function ForcePasswordChangeView({
     }
 
     setSubmitting(true);
+    setSubmitStatus("loading");
     setError(null);
     setInvalidField(null);
     try {
@@ -92,6 +95,7 @@ export function ForcePasswordChangeView({
         new_password: newPassword,
         revoke_other_sessions: true,
       });
+      setSubmitStatus("success");
       toneToast.success(t("auth.passwordChanged"));
       try {
         const refreshed = await api.getMe();
@@ -106,6 +110,7 @@ export function ForcePasswordChangeView({
         });
       }
     } catch (err) {
+      setSubmitStatus("error");
       setError(err instanceof Error ? err.message : t("settings.saveFailed"));
     } finally {
       setSubmitting(false);
@@ -125,7 +130,18 @@ export function ForcePasswordChangeView({
         )}
       >
         <div className="flex items-center gap-2.5">
-          <FdbaseMark size={22} tone="ink" />
+          <FdbaseMark
+            size={22}
+            tone="ink"
+            animated
+            state={
+              submitStatus === "loading"
+                ? "thinking"
+                : submitStatus === "success"
+                  ? "success"
+                  : "idle"
+            }
+          />
           <span className="text-[length:var(--tone-text-base)] font-semibold tracking-[var(--tone-tracking-heading)] text-[var(--tone-ink)]">
             {brandName}
           </span>
@@ -149,7 +165,7 @@ export function ForcePasswordChangeView({
       </header>
 
       <main className="flex flex-1 items-start justify-center px-4 pt-6 pb-[max(3rem,calc(1.5rem+var(--tone-safe-bottom)))] sm:px-6 sm:pt-12 lg:pt-[14vh]">
-        <div className="w-full max-w-md">
+        <div className="tone-view-enter w-full max-w-md">
           <ToneCard>
             <ToneCardContent className="space-y-5 p-6 sm:p-7">
               <div className="space-y-1">
@@ -302,15 +318,25 @@ export function ForcePasswordChangeView({
                   />
                 </ToneField>
 
-                <ToneButton
+                <ToneStatefulButton
                   type="submit"
                   variant="primary"
                   size="md"
-                  fullWidth
-                  loading={submitting}
-                >
-                  {t("auth.changePasswordBtn")}
-                </ToneButton>
+                  className="w-full"
+                  status={submitStatus}
+                  locale={toneLocale}
+                  idleIcon={
+                    <KeyRound
+                      className="h-4 w-4"
+                      strokeWidth={TONE_ICON_STROKE}
+                      absoluteStrokeWidth
+                    />
+                  }
+                  idleLabel={t("auth.changePasswordBtn")}
+                  loadingLabel={locale === "zh-CN" ? "正在更新…" : "Updating…"}
+                  successLabel={locale === "zh-CN" ? "密码已更新" : "Password updated"}
+                  errorLabel={locale === "zh-CN" ? "重试修改" : "Try again"}
+                />
               </form>
             </ToneCardContent>
           </ToneCard>

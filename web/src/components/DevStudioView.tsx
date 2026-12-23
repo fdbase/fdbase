@@ -16,6 +16,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 
@@ -39,6 +40,7 @@ import { ToneTextarea } from "@/components/ui/textarea";
 import { toneToast } from "@/components/ui/toaster";
 import { ToneTooltip } from "@/components/ui/tooltip";
 import { ToneTransitionPanel } from "@/components/ui/transition-panel";
+import { DevstudioBlocksIllustration } from "@/components/visuals/WorkspaceIllustrations";
 import { useDataT } from "@/lib/api-data";
 import { useOpsT } from "@/lib/api-ops";
 import { apiWorkflowsStudio, type AppReleaseItem } from "@/lib/api-workflows-studio";
@@ -158,6 +160,17 @@ function extractL1DocFromApp(app: DevAppItem): ToneBlocksDocument {
   };
 }
 
+const STUDIO_TAB_ORDER: ReadonlyArray<StudioTab> = [
+  "plugins",
+  "apps",
+  "skills_mcp",
+  "playground",
+  "access",
+  "webhooks",
+  "erp_compute",
+  "sqpkg",
+];
+
 export function DevStudioView({
   spaces,
   selectedSpaceSlug,
@@ -170,7 +183,17 @@ export function DevStudioView({
   const tOps = useOpsT();
   const tData = useDataT();
   const [tab, setTab] = useState<StudioTab>(initialTargetId ? "apps" : "plugins");
+  const prevTabRef = useRef<StudioTab>(initialTargetId ? "apps" : "plugins");
+  const [tabDirection, setTabDirection] = useState(1);
   const [playgroundServerId, setPlaygroundServerId] = useState<string | undefined>(undefined);
+
+  const handleTabChange = useCallback((next: StudioTab) => {
+    const prevIdx = STUDIO_TAB_ORDER.indexOf(prevTabRef.current);
+    const nextIdx = STUDIO_TAB_ORDER.indexOf(next);
+    setTabDirection(nextIdx >= prevIdx ? 1 : -1);
+    prevTabRef.current = next;
+    setTab(next);
+  }, []);
   const [dismissedTargetId, setDismissedTargetId] = useState<string | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
   const [drawerSyncTick, setDrawerSyncTick] = useState(0);
@@ -524,7 +547,7 @@ export function DevStudioView({
           size="sm"
           items={tabOptions}
           value={tab}
-          onChange={setTab}
+          onChange={handleTabChange}
           locale={toneLocale}
           rootClassName="max-w-full"
         />
@@ -546,7 +569,7 @@ export function DevStudioView({
         </ToneAlert>
       )}
 
-      <ToneTransitionPanel activeKey={tab}>
+      <ToneTransitionPanel activeKey={tab} direction={tabDirection}>
         {/* TAB: API Keys & PAT */}
         {tab === "access" && (
           <Suspense
@@ -626,7 +649,7 @@ export function DevStudioView({
               {apps.length === 0 ? (
                 <ToneEmptyState
                   compact
-                  illustration="empty"
+                  illustration={<DevstudioBlocksIllustration size="md" animated />}
                   title={t("devStudio.apps.emptyTitle")}
                   description={
                     isZh
@@ -1145,7 +1168,7 @@ export function DevStudioView({
         ) : releasesList.length === 0 ? (
           <ToneEmptyState
             compact
-            illustration="empty"
+            illustration={<DevstudioBlocksIllustration size="sm" animated />}
             title={isZh ? "尚未发布任何版本快照" : "No published releases yet"}
           />
         ) : (

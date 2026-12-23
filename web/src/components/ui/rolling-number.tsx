@@ -260,8 +260,8 @@ export const ToneRollingNumber = React.forwardRef<HTMLSpanElement, ToneRollingNu
         <span
           ref={ref}
           data-slot="rolling-number"
-          style={style}
-          className={toneCn("tone-tabular inline-flex items-baseline", className)}
+          style={{ fontVariantNumeric: "tabular-nums", ...style }}
+          className={toneCn("tone-tabular tabular-nums inline-flex items-baseline", className)}
           {...rest}
         >
           {formatted}
@@ -273,8 +273,8 @@ export const ToneRollingNumber = React.forwardRef<HTMLSpanElement, ToneRollingNu
       <span
         ref={ref}
         data-slot="rolling-number"
-        style={style}
-        className={toneCn("tone-tabular inline-flex items-baseline", className)}
+        style={{ fontVariantNumeric: "tabular-nums", ...style }}
+        className={toneCn("tone-tabular tabular-nums inline-flex items-baseline", className)}
         {...rest}
       >
         <span className="sr-only">{formatted}</span>
@@ -301,6 +301,8 @@ export const ToneRollingNumber = React.forwardRef<HTMLSpanElement, ToneRollingNu
           opacityTiming={isAnimated ? ROLL_OPACITY_TIMING : INSTANT_FLOW_TIMING}
           animated={isAnimated}
           respectMotionPreference
+          className="tone-tabular tabular-nums"
+          style={{ fontVariantNumeric: "tabular-nums" }}
           aria-hidden="true"
         />
         {flowConfig.resolvedSuffix && (

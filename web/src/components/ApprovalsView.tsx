@@ -27,14 +27,16 @@ import { ToneDialog } from "@/components/ui/dialog";
 import { ToneEmptyState } from "@/components/ui/empty-state";
 import { ToneFloatingBar } from "@/components/ui/floating-bar";
 import { ToneSlideToConfirm } from "@/components/ui/glass";
+import { ToneHoverHighlight, type ToneHoverHighlightItem } from "@/components/ui/hover-highlight";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
-import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/segmented-control";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneSkeleton } from "@/components/ui/skeleton";
+import { ToneStatefulButton, type ToneStatefulButtonStatus } from "@/components/ui/stateful-button";
 import { toneToast } from "@/components/ui/toaster";
 import { ToneTooltip } from "@/components/ui/tooltip";
 import { ToneTransitionPanel } from "@/components/ui/transition-panel";
+import { ApprovalsShieldIllustration } from "@/components/visuals/WorkspaceIllustrations";
 import {
   apiGovOps,
   type ApprovalCountsSummary,
@@ -156,11 +158,22 @@ export function ApprovalsView({
 
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [submittingId, setSubmittingId] = useState<string | null>(null);
+  const [decisionFeedback, setDecisionFeedback] = useState<{
+    id: string;
+    decision: "approved" | "rejected";
+    status: ToneStatefulButtonStatus;
+  } | null>(null);
   const [confirmAction, setConfirmAction] = useState<PendingConfirmAction | null>(null);
 
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [batchNote, setBatchNote] = useState("");
   const [batchBusy, setBatchBusy] = useState(false);
+  const [batchFeedback, setBatchFeedback] = useState<{
+    decision: "approved" | "rejected";
+    status: ToneStatefulButtonStatus;
+  } | null>(null);
+  const [detailDirection, setDetailDirection] = useState<number>(1);
+  const prevActiveIndexRef = useRef<number>(0);
 
   const cardRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
@@ -277,10 +290,12 @@ export function ApprovalsView({
     async (item: EnrichedApprovalItem, decision: "approved" | "rejected") => {
       if (submittingId || batchBusy) return;
       setSubmittingId(item.id);
+      setDecisionFeedback({ id: item.id, decision, status: "loading" });
       setError(null);
       const note = (notes[item.id] ?? "").trim();
       try {
         const updated = await api.decideApproval(item.id, { decision, note });
+        setDecisionFeedback({ id: item.id, decision, status: "success" });
         setItems((prev) =>
           prev.map((row) =>
             row.id === item.id
@@ -319,6 +334,7 @@ export function ApprovalsView({
         onApprovalsChanged?.();
         setRefreshTick((n) => n + 1);
       } catch (err) {
+        setDecisionFeedback({ id: item.id, decision, status: "error" });
         if (err instanceof ApiError && err.status === 409) {
           toneToast.warning(
             isZh
@@ -368,6 +384,7 @@ export function ApprovalsView({
       const ids = explicitIds ?? Array.from(selectedIds);
       if (ids.length === 0 || batchBusy) return;
       setBatchBusy(true);
+      setBatchFeedback({ decision, status: "loading" });
       setError(null);
       try {
         const res = await apiOps.batchDecideApprovals({
@@ -376,6 +393,7 @@ export function ApprovalsView({
           note: batchNote.trim() || undefined,
         });
         if (res.failed.length === 0) {
+          setBatchFeedback({ decision, status: "success" });
           setSelectedIds(new Set());
           setBatchNote("");
           toneToast.success(
@@ -384,6 +402,7 @@ export function ApprovalsView({
               : `Processed ${res.succeeded.length} approvals`,
           );
         } else {
+          setBatchFeedback({ decision, status: "error" });
           setSelectedIds(new Set(res.failed.map((f) => f.id)));
           const firstReason = res.failed[0]?.error;
           const msg = isZh
@@ -395,6 +414,7 @@ export function ApprovalsView({
         onApprovalsChanged?.();
         setRefreshTick((n) => n + 1);
       } catch (err) {
+        setBatchFeedback({ decision, status: "error" });
         setError(
           err instanceof Error ? err.message : isZh ? "批量处理失败" : "Batch decision failed",
         );
@@ -485,17 +505,23 @@ export function ApprovalsView({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [activeIndex, activeItem, canDecide, confirmAction, items, requestDecide]);
 
-  const statusOptions = useMemo<ReadonlyArray<ToneSegmentedOption<StatusFilter>>>(
+  const statusHighlightItems = useMemo<ReadonlyArray<ToneHoverHighlightItem>>(
     () => [
       {
-        value: "pending",
-        label: `${isZh ? "待拍板" : "Pending"}${counts.pending > 0 ? ` (${counts.pending})` : ""}`,
+        id: "pending",
+        label: isZh ? "待拍板" : "Pending",
+        badge:
+          counts.pending > 0 ? (
+            <ToneBadge tone="neutral" className="tone-tabular">
+              {counts.pending}
+            </ToneBadge>
+          ) : undefined,
       },
-      { value: "approved", label: isZh ? "已批准" : "Approved" },
-      { value: "rejected", label: isZh ? "已拒绝" : "Rejected" },
-      { value: "expired", label: isZh ? "已过期" : "Expired" },
-      { value: "cancelled", label: isZh ? "已撤销" : "Cancelled" },
-      { value: "all", label: isZh ? "全部" : "All" },
+      { id: "approved", label: isZh ? "已批准" : "Approved" },
+      { id: "rejected", label: isZh ? "已拒绝" : "Rejected" },
+      { id: "expired", label: isZh ? "已过期" : "Expired" },
+      { id: "cancelled", label: isZh ? "已撤销" : "Cancelled" },
+      { id: "all", label: isZh ? "全部" : "All" },
     ],
     [counts.pending, isZh],
   );
@@ -672,17 +698,19 @@ export function ApprovalsView({
         )}
       >
         <div className="w-full max-w-full overflow-x-auto pb-0.5">
-          <ToneSegmentedControl
-            size="sm"
-            options={statusOptions}
-            value={statusFilter}
-            onChange={(val) => {
-              setStatusFilter(val);
+          <ToneHoverHighlight
+            orientation="horizontal"
+            role="tablist"
+            showActiveIndicator
+            ariaLabel={t("approvals.title")}
+            items={statusHighlightItems}
+            activeId={statusFilter}
+            onSelect={(val) => {
+              setStatusFilter(val as StatusFilter);
               setLimit(50);
               setMobileShowDetail(false);
             }}
-            aria-label={t("approvals.title")}
-            className="w-max"
+            className="w-max rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-1"
           />
         </div>
 
@@ -777,7 +805,7 @@ export function ApprovalsView({
       ) : items.length === 0 ? (
         <div className="pt-6">
           <ToneEmptyState
-            illustration="empty"
+            illustration={<ApprovalsShieldIllustration size="md" animated />}
             title={
               statusFilter === "pending"
                 ? isZh
@@ -836,7 +864,7 @@ export function ApprovalsView({
               mobileShowDetail && activeItem && "hidden lg:block",
             )}
           >
-            <ToneAnimatedList className="space-y-2.5">
+            <ToneAnimatedList staggerMs={28} maxTotalMs={120} className="space-y-2.5">
               {items.map((item, idx) => {
                 const title = resolveTitle(item);
                 const risk = resolveApprovalRisk(item);
@@ -858,6 +886,15 @@ export function ApprovalsView({
                   critical: isZh ? "极高" : "Crit",
                 }[risk];
 
+                const approveBtnStatus: ToneStatefulButtonStatus =
+                  decisionFeedback?.id === item.id && decisionFeedback.decision === "approved"
+                    ? decisionFeedback.status
+                    : "idle";
+                const rejectBtnStatus: ToneStatefulButtonStatus =
+                  decisionFeedback?.id === item.id && decisionFeedback.decision === "rejected"
+                    ? decisionFeedback.status
+                    : "idle";
+
                 return (
                   <ToneAnimatedItem
                     key={item.id}
@@ -869,13 +906,15 @@ export function ApprovalsView({
                     <ToneCard
                       interactive
                       onClick={() => {
+                        setDetailDirection(idx >= prevActiveIndexRef.current ? 1 : -1);
+                        prevActiveIndexRef.current = idx;
                         setActiveId(item.id);
                         setMobileShowDetail(true);
                       }}
                       className={toneCn(
-                        "min-w-0 space-y-2 p-3.5",
+                        "tone-card-interactive tone-pressable relative min-w-0 space-y-2 p-3.5",
                         selected &&
-                          "border-[var(--tone-border-strong)] bg-[var(--tone-bg-selected)]/60",
+                          "border-[var(--tone-border-strong)] bg-[var(--tone-bg-selected)]/60 before:pointer-events-none before:absolute before:inset-y-2 before:start-0.5 before:w-[2.5px] before:rounded-[var(--tone-radius-pill)] before:bg-[var(--tone-accent)]",
                         item.status === "pending" &&
                           isHigh &&
                           !selected &&
@@ -977,25 +1016,46 @@ export function ApprovalsView({
                           onClick={(e) => e.stopPropagation()}
                         >
                           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-                            <ToneButton
+                            <ToneStatefulButton
                               variant="primary"
                               size="sm"
                               className="min-h-[44px] flex-1 sm:flex-initial"
-                              loading={submittingId === item.id}
+                              status={approveBtnStatus}
+                              locale={toneLocale}
                               disabled={submittingId === item.id || batchBusy}
+                              idleIcon={
+                                <Check
+                                  aria-hidden="true"
+                                  className="h-3.5 w-3.5"
+                                  strokeWidth={TONE_ICON_STROKE}
+                                  absoluteStrokeWidth
+                                />
+                              }
+                              idleLabel={isZh ? "批准" : "Approve"}
+                              loadingLabel={isZh ? "处理中…" : "Approving…"}
+                              successLabel={isZh ? "已批准" : "Approved"}
                               onClick={() => requestDecide(item, "approved")}
-                            >
-                              {isZh ? "批准" : "Approve"}
-                            </ToneButton>
-                            <ToneButton
+                            />
+                            <ToneStatefulButton
                               variant="secondary"
                               size="sm"
                               className="min-h-[44px] flex-1 sm:flex-initial"
+                              status={rejectBtnStatus}
+                              locale={toneLocale}
                               disabled={submittingId === item.id || batchBusy}
+                              idleIcon={
+                                <X
+                                  aria-hidden="true"
+                                  className="h-3.5 w-3.5"
+                                  strokeWidth={TONE_ICON_STROKE}
+                                  absoluteStrokeWidth
+                                />
+                              }
+                              idleLabel={isZh ? "拒绝" : "Reject"}
+                              loadingLabel={isZh ? "处理中…" : "Rejecting…"}
+                              successLabel={isZh ? "已拒绝" : "Rejected"}
                               onClick={() => requestDecide(item, "rejected")}
-                            >
-                              {isZh ? "拒绝" : "Reject"}
-                            </ToneButton>
+                            />
                           </div>
                           <ToneButton
                             variant="ghost"
@@ -1056,7 +1116,11 @@ export function ApprovalsView({
                     <span>{isZh ? "返回待审列表" : "Back to queue"}</span>
                   </ToneButton>
                 </div>
-                <ToneTransitionPanel activeKey={activeItem.id}>
+                <ToneTransitionPanel
+                  activeKey={activeItem.id}
+                  direction={detailDirection}
+                  spring="snappy"
+                >
                   <ApprovalDetailPane
                     item={activeItem}
                     spaces={spaces}
@@ -1105,11 +1169,24 @@ export function ApprovalsView({
             aria-label={isZh ? "批量审批备注" : "Batch note"}
           />
         </div>
-        <ToneButton
+        <ToneStatefulButton
           variant="secondary"
           size="sm"
           className="min-h-[44px] sm:min-h-0"
-          loading={batchBusy}
+          status={batchFeedback?.decision === "rejected" ? batchFeedback.status : "idle"}
+          locale={toneLocale}
+          disabled={batchBusy}
+          idleIcon={
+            <X
+              aria-hidden="true"
+              className="h-3.5 w-3.5"
+              strokeWidth={TONE_ICON_STROKE}
+              absoluteStrokeWidth
+            />
+          }
+          idleLabel={isZh ? "批量拒绝" : "Reject"}
+          loadingLabel={isZh ? "处理中…" : "Rejecting…"}
+          successLabel={isZh ? "已批量拒绝" : "Rejected"}
           onClick={() =>
             setConfirmAction({
               kind: "batch",
@@ -1117,20 +1194,25 @@ export function ApprovalsView({
               ids: Array.from(selectedIds),
             })
           }
-        >
-          <X
-            aria-hidden="true"
-            className="h-3.5 w-3.5"
-            strokeWidth={TONE_ICON_STROKE}
-            absoluteStrokeWidth
-          />
-          {isZh ? "批量拒绝" : "Reject"}
-        </ToneButton>
-        <ToneButton
+        />
+        <ToneStatefulButton
           variant="primary"
           size="sm"
           className="min-h-[44px] sm:min-h-0"
-          loading={batchBusy}
+          status={batchFeedback?.decision === "approved" ? batchFeedback.status : "idle"}
+          locale={toneLocale}
+          disabled={batchBusy}
+          idleIcon={
+            <Check
+              aria-hidden="true"
+              className="h-3.5 w-3.5"
+              strokeWidth={TONE_ICON_STROKE}
+              absoluteStrokeWidth
+            />
+          }
+          idleLabel={isZh ? "批量批准" : "Approve"}
+          loadingLabel={isZh ? "处理中…" : "Approving…"}
+          successLabel={isZh ? "已批量批准" : "Approved"}
           onClick={() =>
             setConfirmAction({
               kind: "batch",
@@ -1138,15 +1220,7 @@ export function ApprovalsView({
               ids: Array.from(selectedIds),
             })
           }
-        >
-          <Check
-            aria-hidden="true"
-            className="h-3.5 w-3.5"
-            strokeWidth={TONE_ICON_STROKE}
-            absoluteStrokeWidth
-          />
-          {isZh ? "批量批准" : "Approve"}
-        </ToneButton>
+        />
       </ToneFloatingBar>
 
       {/* High-Risk Approve Slide-to-Confirm Dialog (with Diff Summary) */}

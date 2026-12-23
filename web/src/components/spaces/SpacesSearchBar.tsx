@@ -15,6 +15,7 @@ import { ToneInput } from "@/components/ui/input";
 import { ToneInputGroup, ToneInputGroupAddon } from "@/components/ui/input-group";
 import { ToneTabs, type ToneTabItem } from "@/components/ui/tabs";
 import { ToneThinkingShimmer } from "@/components/ui/thinking-shimmer";
+import { SearchRadarIllustration } from "@/components/visuals/WorkspaceIllustrations";
 import { useI18n } from "@/lib/i18n";
 import { useDataT } from "@/lib/api-data";
 import { type FdbNavigateHandler, buildFdbUri } from "@/lib/navigation";
@@ -244,7 +245,11 @@ export function SpacesSearchBar({
             </div>
 
             {!filtered || filtered.length === 0 ? (
-              <ToneEmptyState compact illustration="search" title={t("vault.searchEmpty")} />
+              <ToneEmptyState
+                compact
+                illustration={<SearchRadarIllustration size="sm" animated />}
+                title={t("vault.searchEmpty")}
+              />
             ) : (
               <div className="divide-y divide-[var(--tone-border-subtle)] border-t border-[var(--tone-border-subtle)]">
                 {filtered.map((hit, idx) => {

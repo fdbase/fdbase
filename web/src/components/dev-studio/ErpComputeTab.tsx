@@ -1,18 +1,10 @@
-import {
-  Activity,
-  Cpu,
-  Database,
-  Download,
-  Play,
-  Plus,
-  Server,
-  Table2,
-  Trash2,
-} from "lucide-react";
+import { Activity, Cpu, Database, Download, Play, Plus, Table2, Trash2 } from "lucide-react";
 import { type KeyboardEvent, useMemo, useState } from "react";
 
 import { api } from "@/api";
+import { EcosystemLogo, hasBuiltinLogo, ProviderLogo } from "@/components/ProviderLogo";
 import { ToneAlert } from "@/components/ui/alert";
+import { ToneAnimatedItem, ToneAnimatedList } from "@/components/ui/animated-list";
 import { ToneBadge, type ToneBadgeTone } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCard, ToneCardContent, ToneCardHeader, ToneCardTitle } from "@/components/ui/card";
@@ -38,6 +30,7 @@ import {
 } from "@/components/ui/table";
 import { ToneTextarea } from "@/components/ui/textarea";
 import { toneToast } from "@/components/ui/toaster";
+import { DevstudioBlocksIllustration } from "@/components/visuals/WorkspaceIllustrations";
 import { useOpsT } from "@/lib/api-ops";
 import {
   apiWorkflowsStudio,
@@ -281,7 +274,11 @@ export function ErpComputeTab({
         </ToneCardHeader>
         <ToneCardContent className="min-w-0 space-y-4">
           {erpConnectors.length === 0 ? (
-            <ToneEmptyState compact illustration="empty" title={t("devStudio.erp.empty")} />
+            <ToneEmptyState
+              compact
+              illustration={<DevstudioBlocksIllustration size="sm" animated />}
+              title={t("devStudio.erp.empty")}
+            />
           ) : (
             <>
               <div className="grid min-w-0 gap-3 sm:grid-cols-2">
@@ -579,7 +576,11 @@ export function ErpComputeTab({
         <ToneCardContent className="min-w-0">
           {computeNodes.length === 0 ? (
             <div className="min-w-0 space-y-3">
-              <ToneEmptyState compact illustration="empty" title={t("devStudio.compute.empty")} />
+              <ToneEmptyState
+                compact
+                illustration={<DevstudioBlocksIllustration size="sm" animated />}
+                title={t("devStudio.compute.empty")}
+              />
               <div className="min-w-0 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-medium text-[var(--tone-ink)]">
@@ -600,8 +601,12 @@ export function ErpComputeTab({
               </div>
             </div>
           ) : (
-            <div className="grid min-w-0 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {computeNodes.map((node) => {
+            <ToneAnimatedList
+              animateOnMount
+              disableLayout
+              className="grid min-w-0 gap-3 sm:grid-cols-2 lg:grid-cols-3"
+            >
+              {computeNodes.map((node, idx) => {
                 const max = Math.max(1, node.max_slots || 1);
                 const activeSlots = Math.max(0, node.active_slots || 0);
                 const richNode = node as ComputeNodeItem & {
@@ -610,73 +615,107 @@ export function ErpComputeTab({
                   installed_agents?: string[];
                   local_models?: string[];
                 };
+                const driverHint =
+                  `${node.runtime_driver || ""} ${node.kind || ""} ${node.name || ""}`.toLowerCase();
+                const nodeLogoKey = driverHint.includes("ollama")
+                  ? "ollama"
+                  : driverHint.includes("edge") ||
+                      driverHint.includes("rust") ||
+                      driverHint.includes("desktop") ||
+                      driverHint.includes("local")
+                    ? "rust"
+                    : driverHint.includes("pi")
+                      ? "pi"
+                      : driverHint.includes("codex")
+                        ? "codex"
+                        : driverHint.includes("claude")
+                          ? "claude-code"
+                          : "rust";
                 return (
-                  <div
+                  <ToneAnimatedItem
                     key={node.id || node.slug}
-                    className="min-w-0 space-y-2.5 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3.5"
+                    staggerIndex={idx}
+                    className="min-w-0"
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-2">
-                        <Server
-                          className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
-                          strokeWidth={TONE_ICON_STROKE}
-                          absoluteStrokeWidth
-                        />
-                        <span className="truncate text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
-                          {node.name || node.slug}
-                        </span>
+                    <div className="tone-card-interactive h-full min-w-0 space-y-2.5 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <EcosystemLogo
+                            tool={nodeLogoKey}
+                            name={node.name || node.slug}
+                            size={18}
+                            variant="duotone"
+                          />
+                          <span className="truncate text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
+                            {node.name || node.slug}
+                          </span>
+                        </div>
+                        <ToneBadge tone={computeStatusTone(node.status)} className="shrink-0">
+                          {t(computeStatusLabelKey(node.status))}
+                        </ToneBadge>
                       </div>
-                      <ToneBadge tone={computeStatusTone(node.status)} className="shrink-0">
-                        {t(computeStatusLabelKey(node.status))}
-                      </ToneBadge>
+
+                      <div className="break-words font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                        {node.kind} · {node.runtime_driver}
+                        {richNode.transport ? ` · ${richNode.transport}` : ""}
+                      </div>
+
+                      <ToneMeter
+                        value={activeSlots}
+                        min={0}
+                        max={max}
+                        size="sm"
+                        tone={node.status === "offline" ? "destructive" : "usage"}
+                        label={t("devStudio.compute.slots", {
+                          active: activeSlots,
+                          max: node.max_slots || 0,
+                        })}
+                        showValue
+                        locale={toneLocale}
+                      />
+
+                      {richNode.local_models?.length || richNode.installed_agents?.length ? (
+                        <div className="flex flex-wrap gap-1">
+                          {(richNode.local_models || []).slice(0, 3).map((m) => (
+                            <ToneBadge
+                              key={m}
+                              tone="info"
+                              className="inline-flex items-center gap-1 font-mono text-xs"
+                            >
+                              <ProviderLogo
+                                providerKey={hasBuiltinLogo(m) ? m : "ollama"}
+                                name={m}
+                                size={12}
+                              />
+                              model:{m}
+                            </ToneBadge>
+                          ))}
+                          {(richNode.installed_agents || []).slice(0, 3).map((a) => (
+                            <ToneBadge
+                              key={a}
+                              tone="neutral"
+                              className="inline-flex items-center gap-1 font-mono text-xs"
+                            >
+                              {hasBuiltinLogo(a) && <EcosystemLogo tool={a} name={a} size={12} />}
+                              agent:{a}
+                            </ToneBadge>
+                          ))}
+                        </div>
+                      ) : null}
+
+                      {node.last_heartbeat_at && (
+                        <div className="tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                          {t("devStudio.compute.heartbeat")}:{" "}
+                          {new Date(node.last_heartbeat_at).toLocaleString(
+                            toneLocale === "zh" ? "zh-CN" : "en-US",
+                          )}
+                        </div>
+                      )}
                     </div>
-
-                    <div className="break-words font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                      {node.kind} · {node.runtime_driver}
-                      {richNode.transport ? ` · ${richNode.transport}` : ""}
-                    </div>
-
-                    <ToneMeter
-                      value={activeSlots}
-                      min={0}
-                      max={max}
-                      size="sm"
-                      tone={node.status === "offline" ? "destructive" : "usage"}
-                      label={t("devStudio.compute.slots", {
-                        active: activeSlots,
-                        max: node.max_slots || 0,
-                      })}
-                      showValue
-                      locale={toneLocale}
-                    />
-
-                    {richNode.local_models?.length || richNode.installed_agents?.length ? (
-                      <div className="flex flex-wrap gap-1">
-                        {(richNode.local_models || []).slice(0, 3).map((m) => (
-                          <ToneBadge key={m} tone="info" className="font-mono text-xs">
-                            model:{m}
-                          </ToneBadge>
-                        ))}
-                        {(richNode.installed_agents || []).slice(0, 3).map((a) => (
-                          <ToneBadge key={a} tone="neutral" className="font-mono text-xs">
-                            agent:{a}
-                          </ToneBadge>
-                        ))}
-                      </div>
-                    ) : null}
-
-                    {node.last_heartbeat_at && (
-                      <div className="tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                        {t("devStudio.compute.heartbeat")}:{" "}
-                        {new Date(node.last_heartbeat_at).toLocaleString(
-                          toneLocale === "zh" ? "zh-CN" : "en-US",
-                        )}
-                      </div>
-                    )}
-                  </div>
+                  </ToneAnimatedItem>
                 );
               })}
-            </div>
+            </ToneAnimatedList>
           )}
         </ToneCardContent>
       </ToneCard>

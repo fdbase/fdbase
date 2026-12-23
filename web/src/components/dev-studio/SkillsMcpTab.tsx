@@ -21,6 +21,7 @@ import {
 } from "react";
 
 import { api } from "@/api";
+import { EcosystemLogo } from "@/components/ProviderLogo";
 import { ToneAccordion, type ToneAccordionItem } from "@/components/ui/accordion";
 import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge } from "@/components/ui/badge";
@@ -40,6 +41,7 @@ import { ToneSwitch } from "@/components/ui/switch";
 import { ToneTextarea } from "@/components/ui/textarea";
 import { toneToast } from "@/components/ui/toaster";
 import { ToneTooltip } from "@/components/ui/tooltip";
+import { DevstudioBlocksIllustration } from "@/components/visuals/WorkspaceIllustrations";
 import { apiOps, type MCPProbeResult, useOpsT } from "@/lib/api-ops";
 import { useI18n } from "@/lib/i18n";
 import type {
@@ -725,7 +727,11 @@ export function SkillsMcpTab({
         </ToneCardHeader>
         <ToneCardContent className={filteredSkills.length === 0 ? "p-5" : "px-4 py-1"}>
           {filteredSkills.length === 0 ? (
-            <ToneEmptyState compact illustration="empty" title={t("devStudio.skills.empty")} />
+            <ToneEmptyState
+              compact
+              illustration={<DevstudioBlocksIllustration size="sm" animated />}
+              title={t("devStudio.skills.empty")}
+            />
           ) : (
             <ToneAccordion
               type="multiple"
@@ -879,11 +885,7 @@ export function SkillsMcpTab({
       <ToneCard className="min-w-0">
         <ToneCardHeader className="flex-wrap items-center gap-2">
           <ToneCardTitle className="flex min-w-0 items-center gap-2">
-            <Plug
-              className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
-              strokeWidth={TONE_ICON_STROKE}
-              absoluteStrokeWidth
-            />
+            <EcosystemLogo tool="mcp" name="MCP" size={18} variant="duotone" />
             <span className="truncate">{t("devStudio.mcp.title")}</span>
           </ToneCardTitle>
           <ToneButton variant="secondary" size="sm" className="shrink-0" onClick={openNewMcpDialog}>
@@ -893,7 +895,11 @@ export function SkillsMcpTab({
         </ToneCardHeader>
         <ToneCardContent className={mcpServers.length === 0 ? "p-5" : "px-4 py-1"}>
           {mcpServers.length === 0 ? (
-            <ToneEmptyState compact illustration="empty" title={t("devStudio.mcp.empty")} />
+            <ToneEmptyState
+              compact
+              illustration={<DevstudioBlocksIllustration size="sm" animated />}
+              title={t("devStudio.mcp.empty")}
+            />
           ) : (
             <ToneAccordion
               type="multiple"
@@ -908,14 +914,17 @@ export function SkillsMcpTab({
                 return {
                   id: srv.id || srv.slug,
                   title: (
-                    <span
-                      className={
-                        srv.enabled
-                          ? "font-mono text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]"
-                          : "font-mono text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink-muted)]"
-                      }
-                    >
-                      {srv.slug}
+                    <span className="inline-flex items-center gap-1.5">
+                      <EcosystemLogo tool="mcp" name={srv.slug} size={14} variant="duotone" />
+                      <span
+                        className={
+                          srv.enabled
+                            ? "font-mono text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]"
+                            : "font-mono text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink-muted)]"
+                        }
+                      >
+                        {srv.slug}
+                      </span>
                     </span>
                   ),
                   meta: `${srv.transport} · ${srv.exposure}`,

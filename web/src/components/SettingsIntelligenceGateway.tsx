@@ -46,6 +46,7 @@ import { ToneNumberField } from "@/components/ui/number-field";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneSeparator } from "@/components/ui/separator";
 import { ToneSlider } from "@/components/ui/slider";
+import { ToneStatefulButton } from "@/components/ui/stateful-button";
 import { ToneSwitch } from "@/components/ui/switch";
 import { toneToast } from "@/components/ui/toaster";
 import { ToneTransitionPanel } from "@/components/ui/transition-panel";
@@ -451,11 +452,13 @@ export function SettingsIntelligenceGateway({
                       }}
                       leadingIcon={
                         <ProviderLogo
+                          providerKey={provider.provider_preset || provider.slug}
                           name={displayName}
                           iconPath={meta?.icon_path}
                           iconTone={meta?.icon_tone}
                           iconFrame={meta?.icon_frame}
                           size={20}
+                          variant="duotone"
                         />
                       }
                       title={
@@ -1406,11 +1409,13 @@ function ProviderDetailEditor({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2.5">
           <ProviderLogo
+            providerKey={activeProvider?.provider_preset || draftSlug || draftName}
             name={draftName || draftSlug || "Provider"}
             iconPath={activeLogoMeta?.icon_path}
             iconTone={activeLogoMeta?.icon_tone}
             iconFrame={activeLogoMeta?.icon_frame}
             size={24}
+            variant="duotone"
           />
           <h2 className="min-w-0 truncate text-[length:var(--tone-text-base)] font-semibold text-[var(--tone-ink)]">
             {draftName || t("fabric.catalog.custom")}
@@ -1444,15 +1449,18 @@ function ProviderDetailEditor({
               {locale === "zh-CN" ? "测速 / 测通" : "Test"}
             </ToneButton>
           )}
-          <ToneButton
+          <ToneStatefulButton
             variant="primary"
             size="sm"
-            loading={saving}
+            locale={toneLocale}
+            status={saving ? "loading" : "idle"}
+            idleIcon={
+              <Save className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+            }
+            idleLabel={t("common.save")}
+            loadingLabel={t("common.save")}
             onClick={() => void handleSave()}
-          >
-            <Save className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-            {t("common.save")}
-          </ToneButton>
+          />
           {activeProvider && (
             <ToneButton
               variant="ghost"

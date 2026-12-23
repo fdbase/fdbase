@@ -15,7 +15,6 @@ import {
   Layers,
   Trash2,
   Webhook,
-  Workflow,
 } from "lucide-react";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
 
@@ -41,6 +40,10 @@ import { ToneSwitch } from "@/components/ui/switch";
 import { ToneTextarea } from "@/components/ui/textarea";
 import { toneToast } from "@/components/ui/toaster";
 import { ToneTooltip } from "@/components/ui/tooltip";
+import {
+  SearchRadarIllustration,
+  WorkflowsFlowIllustration,
+} from "@/components/visuals/WorkspaceIllustrations";
 import { apiOps } from "@/lib/api-ops";
 import { apiWorkflowsStudio, type WorkflowEventCatalogItem } from "@/lib/api-workflows-studio";
 import { useI18n } from "@/lib/i18n";
@@ -558,7 +561,13 @@ export function WorkflowsView({
             </div>
           ) : filtered.length === 0 ? (
             <ToneEmptyState
-              icon={<Workflow className="h-6 w-6" strokeWidth={TONE_ICON_STROKE} />}
+              illustration={
+                workflows.length === 0 ? (
+                  <WorkflowsFlowIllustration size="md" animated />
+                ) : (
+                  <SearchRadarIllustration size="sm" animated />
+                )
+              }
               title={
                 workflows.length === 0
                   ? isZh
@@ -609,14 +618,14 @@ export function WorkflowsView({
               }
             />
           ) : (
-            <ToneAnimatedList className="min-w-0 space-y-3">
-              {filtered.map((wf) => {
+            <ToneAnimatedList animateOnMount className="min-w-0 space-y-3">
+              {filtered.map((wf, idx) => {
                 const triggerCfg = (wf.trigger_config || {}) as Record<string, unknown>;
                 const lastRun = wf.last_run;
 
                 return (
-                  <ToneAnimatedItem key={wf.id}>
-                    <ToneCard className="min-w-0 overflow-hidden">
+                  <ToneAnimatedItem key={wf.id} staggerIndex={idx}>
+                    <ToneCard className="tone-card-interactive min-w-0 overflow-hidden">
                       <ToneCardContent className="min-w-0 space-y-3 p-3.5 sm:p-4">
                         {/* Card Header Row */}
                         <div className="flex items-start justify-between gap-2.5">

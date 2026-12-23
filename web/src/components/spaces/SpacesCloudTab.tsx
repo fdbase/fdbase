@@ -11,7 +11,9 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api } from "@/api";
+import { EcosystemLogo } from "@/components/ProviderLogo";
 import { ToneAlert } from "@/components/ui/alert";
+import { ToneAnimatedItem, ToneAnimatedList } from "@/components/ui/animated-list";
 import { ToneBadge, type ToneBadgeTone } from "@/components/ui/badge";
 import { ToneBanner } from "@/components/ui/banner";
 import { ToneButton } from "@/components/ui/button";
@@ -29,6 +31,7 @@ import { ToneSheet } from "@/components/ui/sheet";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { ToneTimeline, type ToneTimelineItem } from "@/components/ui/timeline";
 import { toneToast } from "@/components/ui/toaster";
+import { SpacesVaultIllustration } from "@/components/visuals/WorkspaceIllustrations";
 import { apiData, type AssetConflictResolution, useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import type { TranslationKey } from "@/lib/locales/zh-CN";
@@ -97,6 +100,19 @@ function cloudProviderLabelKey(provider: AssetStoreProvider): TranslationKey {
     case "webdav":
       return "vault.cloud.provider.webdav";
   }
+}
+
+function resolveCloudLogoKey(
+  store: Pick<AssetStoreItem, "provider" | "root_ref" | "name">,
+): string {
+  const hint = `${store.name} ${store.root_ref}`.toLowerCase();
+  if (store.provider === "s3" && (hint.includes("r2.") || hint.includes("cloudflare"))) {
+    return "r2";
+  }
+  if (store.provider === "feishu_drive") return "feishu";
+  if (store.provider === "gdrive") return "google";
+  if (store.provider === "onedrive" || store.provider === "sharepoint") return "azure";
+  return store.provider;
 }
 
 function cloudRoleLabelKey(role: AssetStoreRole): TranslationKey {
@@ -520,7 +536,7 @@ export function SpacesCloudTab({
         <div className="py-6">
           <ToneEmptyState
             compact
-            illustration="empty"
+            illustration={<SpacesVaultIllustration size="md" animated />}
             title={t("vault.cloud.emptyTitle")}
             description={t("vault.cloud.emptyDesc")}
             action={
@@ -540,8 +556,12 @@ export function SpacesCloudTab({
         </div>
       ) : (
         <ToneCard radius="lg" className="p-4">
-          <div className="divide-y divide-[var(--tone-border-subtle)]">
-            {stores.map((store) => {
+          <ToneAnimatedList
+            animateOnMount
+            disableLayout
+            className="divide-y divide-[var(--tone-border-subtle)]"
+          >
+            {stores.map((store, idx) => {
               const isSyncing = syncingStoreId === store.id;
               const isTesting = testingStoreId === store.id;
               const testRes = testResults[store.id];
@@ -552,16 +572,18 @@ export function SpacesCloudTab({
                   ? Math.min(100, Math.round((store.used_bytes / store.quota_bytes) * 100))
                   : null;
               return (
-                <div
+                <ToneAnimatedItem
                   key={store.id}
+                  staggerIndex={idx}
                   className="flex flex-col gap-3 py-3.5 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between"
                 >
                   <div className="min-w-0 flex-1 space-y-1.5">
                     <div className="flex flex-wrap items-center gap-2">
-                      <Cloud
-                        className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
-                        strokeWidth={TONE_ICON_STROKE}
-                        absoluteStrokeWidth
+                      <EcosystemLogo
+                        tool={resolveCloudLogoKey(store)}
+                        name={store.name || store.provider}
+                        size={18}
+                        variant="duotone"
                       />
                       <span className="truncate text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
                         {store.name}
@@ -683,10 +705,10 @@ export function SpacesCloudTab({
                       />
                     </ToneButton>
                   </div>
-                </div>
+                </ToneAnimatedItem>
               );
             })}
-          </div>
+          </ToneAnimatedList>
         </ToneCard>
       )}
 

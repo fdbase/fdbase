@@ -16,6 +16,7 @@ import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneSheet } from "@/components/ui/sheet";
 import { ToneSkeleton } from "@/components/ui/skeleton";
+import { ToneStatefulButton } from "@/components/ui/stateful-button";
 import { ToneSwitch } from "@/components/ui/switch";
 import { ToneTabs } from "@/components/ui/tabs";
 import { ToneTimeline, type ToneTimelineItem } from "@/components/ui/timeline";
@@ -558,11 +559,21 @@ export function TablesDiffSheet({
                 >
                   {t("tables.diffDiscard")}
                 </ToneButton>
-                <ToneButton
+                <ToneStatefulButton
                   variant="primary"
                   size="sm"
-                  loading={committingBatch}
+                  locale={toneLocale}
+                  status={committingBatch ? "loading" : "idle"}
                   disabled={selectedCount === 0}
+                  idleIcon={
+                    <Check
+                      className="h-3.5 w-3.5"
+                      strokeWidth={TONE_ICON_STROKE}
+                      absoluteStrokeWidth
+                    />
+                  }
+                  idleLabel={td("tables.ext.diffCommitSelected", { count: selectedCount })}
+                  loadingLabel={t("tables.diffCommitting")}
                   onClick={() =>
                     void onCommitSelected(
                       acceptedKeys,
@@ -570,11 +581,7 @@ export function TablesDiffSheet({
                     )
                   }
                   className="tone-tabular"
-                >
-                  {committingBatch
-                    ? t("tables.diffCommitting")
-                    : td("tables.ext.diffCommitSelected", { count: selectedCount })}
-                </ToneButton>
+                />
               </>
             )}
           </>

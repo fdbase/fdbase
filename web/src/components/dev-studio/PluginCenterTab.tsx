@@ -14,7 +14,9 @@ import {
 import { type ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api, isAbortError } from "@/api";
+import { hasBuiltinLogo, ProviderLogo } from "@/components/ProviderLogo";
 import { ToneAlert } from "@/components/ui/alert";
+import { ToneAnimatedItem, ToneAnimatedList } from "@/components/ui/animated-list";
 import { ToneBadge, type ToneBadgeTone } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCallout } from "@/components/ui/callout";
@@ -31,6 +33,7 @@ import { ToneSelect } from "@/components/ui/select";
 import { ToneSpinner } from "@/components/ui/spinner";
 import { ToneTextarea } from "@/components/ui/textarea";
 import { toneToast } from "@/components/ui/toaster";
+import { DevstudioBlocksIllustration } from "@/components/visuals/WorkspaceIllustrations";
 import { useDataT } from "@/lib/api-data";
 import { apiWorkflowsStudio, type ExtensionScaffoldResponse } from "@/lib/api-workflows-studio";
 import { useI18n } from "@/lib/i18n";
@@ -56,6 +59,35 @@ export interface PluginCenterTabProps {
   onOpenSkillsMcp: () => void;
   onOpenSqpkg: () => void;
   onWorkspaceChanged?: () => void;
+}
+
+function resolvePluginLogoKey(item: ExtensionCatalogItem): string | null {
+  const candidates = [item.slug, item.id ?? "", item.category];
+  for (const c of candidates) {
+    if (hasBuiltinLogo(c)) return c;
+  }
+  const lower = `${item.slug} ${item.id ?? ""}`.toLowerCase();
+  if (lower.includes("dingtalk")) return "dingtalk";
+  if (lower.includes("discord")) return "discord";
+  if (lower.includes("slack")) return "slack";
+  if (lower.includes("teams")) return "teams";
+  if (lower.includes("telegram")) return "telegram";
+  if (lower.includes("wechat") || lower.includes("clawbot")) return "wechat";
+  if (lower.includes("whatsapp")) return "whatsapp";
+  if (lower.includes("feishu") || lower.includes("lark")) return "feishu";
+  if (lower.includes("wecom")) return "wecom";
+  if (lower.includes("mcp")) return "mcp";
+  if (lower.includes("edge") || lower.includes("rust")) return "rust";
+  if (lower.includes("claude")) return "claude-code";
+  if (lower.includes("codex")) return "codex";
+  if (lower.includes("ollama")) return "ollama";
+  if (lower.includes("kreuzberg")) return "kreuzberg";
+  if (lower.includes("docling")) return "docling";
+  if (lower.includes("github")) return "github";
+  if (lower.includes("gitlab")) return "gitlab";
+  if (lower.includes("gitea")) return "gitea";
+  if (item.category === "mcp") return "mcp";
+  return null;
 }
 
 function humanizeTier(tier: string, isZh: boolean): string {
@@ -632,11 +664,20 @@ export function PluginCenterTab({
           <ToneSpinner size="sm" label={t("common.loading")} />
         </div>
       ) : filteredItems.length === 0 ? (
-        <ToneEmptyState compact illustration="empty" title={tData("ext.center.emptyFilter")} />
+        <ToneEmptyState
+          compact
+          illustration={<DevstudioBlocksIllustration size="md" animated />}
+          title={tData("ext.center.emptyFilter")}
+        />
       ) : (
-        <div className="grid min-w-0 gap-3 md:grid-cols-2">
-          {filteredItems.map((item) => {
+        <ToneAnimatedList
+          animateOnMount
+          disableLayout
+          className="grid min-w-0 gap-3 md:grid-cols-2"
+        >
+          {filteredItems.map((item, idx) => {
             const Icon = categoryIcon(item.category);
+            const logoKey = resolvePluginLogoKey(item);
             const title = localizedTitle(item, toneLocale);
             const desc = localizedDesc(item, toneLocale);
             const secretCount = item.secret_fields?.length ?? 0;
@@ -668,105 +709,120 @@ export function PluginCenterTab({
                       : t("common.disabled");
 
             return (
-              <ToneCard key={`${item.category}-${item.slug}-${item.id ?? ""}`} className="min-w-0">
-                <ToneCardContent className="flex h-full min-w-0 flex-col justify-between gap-3 p-4">
-                  <div className="space-y-2">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-2">
-                        <Icon
-                          className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
-                          strokeWidth={TONE_ICON_STROKE}
-                          absoluteStrokeWidth
-                        />
-                        <span className="truncate text-[length:var(--tone-text-caption)] font-semibold text-[var(--tone-ink)]">
-                          {title}
+              <ToneAnimatedItem
+                key={`${item.category}-${item.slug}-${item.id ?? ""}`}
+                staggerIndex={idx}
+                className="min-w-0"
+              >
+                <ToneCard className="tone-card-interactive h-full min-w-0">
+                  <ToneCardContent className="flex h-full min-w-0 flex-col justify-between gap-3 p-4">
+                    <div className="space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-2">
+                          {logoKey ? (
+                            <ProviderLogo
+                              providerKey={logoKey}
+                              name={title}
+                              size={18}
+                              variant="duotone"
+                            />
+                          ) : (
+                            <Icon
+                              className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
+                              strokeWidth={TONE_ICON_STROKE}
+                              absoluteStrokeWidth
+                            />
+                          )}
+                          <span className="truncate text-[length:var(--tone-text-caption)] font-semibold text-[var(--tone-ink)]">
+                            {title}
+                          </span>
+                        </div>
+                        <span className="inline-flex shrink-0 items-center">
+                          <ToneBadge tone={statusTone}>{statusText}</ToneBadge>
                         </span>
                       </div>
-                      <span className="inline-flex shrink-0 items-center">
-                        <ToneBadge tone={statusTone}>{statusText}</ToneBadge>
-                      </span>
+
+                      {desc && (
+                        <p className="tn-prose-cjk line-clamp-2 text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
+                          {desc}
+                        </p>
+                      )}
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <ToneBadge tone="neutral" className="font-mono">
+                          {item.slug}
+                        </ToneBadge>
+                        {item.version && (
+                          <ToneBadge tone="neutral" className="tone-tabular font-mono">
+                            v{item.version}
+                          </ToneBadge>
+                        )}
+                        {item.tier && (
+                          <ToneBadge tone="neutral">
+                            {humanizeTier(item.tier, toneLocale === "zh")}
+                          </ToneBadge>
+                        )}
+                        {(item.slots ?? []).slice(0, 3).map((slot) => (
+                          <ToneBadge key={slot} tone="neutral">
+                            {humanizeSlot(slot, toneLocale === "zh")}
+                          </ToneBadge>
+                        ))}
+                        {secretCount > 0 && (
+                          <ToneBadge tone="neutral" className="inline-flex items-center gap-1">
+                            <Lock
+                              className="h-3 w-3"
+                              strokeWidth={TONE_ICON_STROKE}
+                              absoluteStrokeWidth
+                            />
+                            {tData("ext.center.secretCount", { count: secretCount })}
+                          </ToneBadge>
+                        )}
+                      </div>
                     </div>
 
-                    {desc && (
-                      <p className="tn-prose-cjk line-clamp-2 text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
-                        {desc}
-                      </p>
-                    )}
+                    <div className="flex flex-wrap items-center justify-end gap-1.5 border-t border-[var(--tone-border-subtle)] pt-2.5">
+                      {(item.config_schema || item.manifest) && (
+                        <ToneButton variant="ghost" size="xs" onClick={() => setInspectItem(item)}>
+                          {tData("ext.center.inspectBtn")}
+                        </ToneButton>
+                      )}
 
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <ToneBadge tone="neutral" className="font-mono">
-                        {item.slug}
-                      </ToneBadge>
-                      {item.version && (
-                        <ToneBadge tone="neutral" className="tone-tabular font-mono">
-                          v{item.version}
-                        </ToneBadge>
+                      {item.category === "channel" && (
+                        <ToneButton
+                          variant="secondary"
+                          size="xs"
+                          onClick={() => openChannelConfigDialog(item)}
+                        >
+                          {tData("ext.center.configureChannelBtn")}
+                        </ToneButton>
                       )}
-                      {item.tier && (
-                        <ToneBadge tone="neutral">
-                          {humanizeTier(item.tier, toneLocale === "zh")}
-                        </ToneBadge>
+
+                      {item.category === "pack" && (
+                        <ToneButton
+                          variant="secondary"
+                          size="xs"
+                          loading={installingPackSlug === item.slug}
+                          disabled={!selectedSpaceSlug || Boolean(installingPackSlug)}
+                          onClick={() => void handleInstallPack(item)}
+                        >
+                          {installingPackSlug === item.slug
+                            ? tData("ext.center.installingPack")
+                            : tData("ext.center.installPackBtn")}
+                        </ToneButton>
                       )}
-                      {(item.slots ?? []).slice(0, 3).map((slot) => (
-                        <ToneBadge key={slot} tone="neutral">
-                          {humanizeSlot(slot, toneLocale === "zh")}
-                        </ToneBadge>
-                      ))}
-                      {secretCount > 0 && (
-                        <ToneBadge tone="neutral" className="inline-flex items-center gap-1">
-                          <Lock
-                            className="h-3 w-3"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                          />
-                          {tData("ext.center.secretCount", { count: secretCount })}
-                        </ToneBadge>
+
+                      {(item.category === "skill" || item.category === "mcp") && (
+                        <ToneButton variant="secondary" size="xs" onClick={onOpenSkillsMcp}>
+                          {tData("ext.center.manageInTabBtn")}
+                        </ToneButton>
                       )}
                     </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-end gap-1.5 border-t border-[var(--tone-border-subtle)] pt-2.5">
-                    {(item.config_schema || item.manifest) && (
-                      <ToneButton variant="ghost" size="xs" onClick={() => setInspectItem(item)}>
-                        {tData("ext.center.inspectBtn")}
-                      </ToneButton>
-                    )}
-
-                    {item.category === "channel" && (
-                      <ToneButton
-                        variant="secondary"
-                        size="xs"
-                        onClick={() => openChannelConfigDialog(item)}
-                      >
-                        {tData("ext.center.configureChannelBtn")}
-                      </ToneButton>
-                    )}
-
-                    {item.category === "pack" && (
-                      <ToneButton
-                        variant="secondary"
-                        size="xs"
-                        loading={installingPackSlug === item.slug}
-                        disabled={!selectedSpaceSlug || Boolean(installingPackSlug)}
-                        onClick={() => void handleInstallPack(item)}
-                      >
-                        {installingPackSlug === item.slug
-                          ? tData("ext.center.installingPack")
-                          : tData("ext.center.installPackBtn")}
-                      </ToneButton>
-                    )}
-
-                    {(item.category === "skill" || item.category === "mcp") && (
-                      <ToneButton variant="secondary" size="xs" onClick={onOpenSkillsMcp}>
-                        {tData("ext.center.manageInTabBtn")}
-                      </ToneButton>
-                    )}
-                  </div>
-                </ToneCardContent>
-              </ToneCard>
+                  </ToneCardContent>
+                </ToneCard>
+              </ToneAnimatedItem>
             );
           })}
-        </div>
+        </ToneAnimatedList>
       )}
 
       {/* Inspect Extension Manifest & Schema Dialog */}

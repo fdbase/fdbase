@@ -6,14 +6,13 @@ import {
   Link2,
   Plus,
   RefreshCw,
-  Server,
   ShieldCheck,
-  Terminal,
   Trash2,
 } from "lucide-react";
 import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api, isAbortError } from "@/api";
+import { EcosystemLogo, ProviderLogo } from "@/components/ProviderLogo";
 import {
   type EngineSignalState,
   EngineTurbineIcon,
@@ -645,10 +644,11 @@ export function SettingsIntelligenceRuntimes({
                   key={key}
                   showChevron={false}
                   leadingIcon={
-                    <Terminal
-                      className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
-                      strokeWidth={TONE_ICON_STROKE}
-                      absoluteStrokeWidth
+                    <EcosystemLogo
+                      tool={rt.engine}
+                      name={rt.display_name || rt.engine}
+                      size={18}
+                      variant="duotone"
                     />
                   }
                   title={
@@ -708,10 +708,11 @@ export function SettingsIntelligenceRuntimes({
                         showChevron={false}
                         wrap
                         leadingIcon={
-                          <Terminal
-                            className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
+                          <EcosystemLogo
+                            tool={rt.engine}
+                            name={rt.display_name || rt.engine}
+                            size={18}
+                            variant="duotone"
                           />
                         }
                         title={
@@ -778,10 +779,11 @@ export function SettingsIntelligenceRuntimes({
                             aria-hidden="true"
                             className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] text-[var(--tone-ink-secondary)]"
                           >
-                            <Laptop
-                              className="h-4 w-4 shrink-0"
-                              strokeWidth={TONE_ICON_STROKE}
-                              absoluteStrokeWidth
+                            <EcosystemLogo
+                              tool="rust"
+                              name={node.name || node.slug}
+                              size={18}
+                              variant="duotone"
                             />
                           </span>
                           <div className="flex min-w-0 flex-wrap items-center gap-2 text-[length:var(--tone-text-caption)] font-medium text-[var(--tone-ink)]">
@@ -849,10 +851,11 @@ export function SettingsIntelligenceRuntimes({
                       key={`${srv.engine}-${srv.base_url}`}
                       showChevron={false}
                       leadingIcon={
-                        <Server
-                          className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
-                          strokeWidth={TONE_ICON_STROKE}
-                          absoluteStrokeWidth
+                        <ProviderLogo
+                          providerKey={srv.engine}
+                          name={srv.engine}
+                          size={18}
+                          variant="duotone"
                         />
                       }
                       title={
@@ -901,10 +904,11 @@ export function SettingsIntelligenceRuntimes({
                         showChevron={false}
                         wrap
                         leadingIcon={
-                          <Terminal
-                            className="h-4 w-4 shrink-0 text-[var(--tone-ink-muted)]"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
+                          <EcosystemLogo
+                            tool={rt.engine}
+                            name={rt.display_name || rt.engine}
+                            size={16}
+                            className="opacity-65"
                           />
                         }
                         title={

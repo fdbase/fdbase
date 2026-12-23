@@ -161,7 +161,7 @@ export function SetupStepWorkspace({
       </ToneCard>
 
       <div className="flex items-center justify-end pt-1">
-        <ToneButton variant="primary" size="md" onClick={onNext}>
+        <ToneButton variant="primary" size="md" className="tone-pressable" onClick={onNext}>
           {labels.next}
           <ArrowRight className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
         </ToneButton>

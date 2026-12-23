@@ -105,6 +105,19 @@ export type SettingsTab =
   | "workspace"
   | "account";
 
+const SETTINGS_TAB_ORDER: ReadonlyArray<SettingsTab> = [
+  "gateway",
+  "aliases",
+  "engines",
+  "channels",
+  "usage",
+  "team",
+  "audit",
+  "ops",
+  "workspace",
+  "account",
+];
+
 function resolveInitialTab(targetId?: string, tabQuery?: string): SettingsTab {
   const candidate = tabQuery || targetId;
   if (candidate === "routing") return "aliases";
@@ -242,8 +255,15 @@ export function SettingsView({
     return rawActiveTab;
   })();
 
+  const prevTabRef = useRef<SettingsTab>(activeTab);
+  const [tabDirection, setTabDirection] = useState(1);
+
   const setActiveTab = useCallback(
     (next: SettingsTab) => {
+      const prevIdx = SETTINGS_TAB_ORDER.indexOf(prevTabRef.current);
+      const nextIdx = SETTINGS_TAB_ORDER.indexOf(next);
+      setTabDirection(nextIdx >= prevIdx ? 1 : -1);
+      prevTabRef.current = next;
       setTabOverride({ forKey: initialKey, tab: next });
     },
     [initialKey],
@@ -652,7 +672,7 @@ export function SettingsView({
             </ToneAlert>
           )}
 
-          <ToneTransitionPanel activeKey={activeTab}>
+          <ToneTransitionPanel activeKey={activeTab} direction={tabDirection}>
             {activeTab === "gateway" && (
               <Suspense fallback={<PanelFallback />}>
                 <LazySettingsIntelligenceGateway

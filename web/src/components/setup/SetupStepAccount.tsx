@@ -191,12 +191,12 @@ export function SetupStepAccount({
       </div>
 
       <div className="flex items-center justify-between gap-3 pt-1">
-        <ToneButton variant="secondary" size="md" onClick={onBack}>
+        <ToneButton variant="secondary" size="md" className="tone-pressable" onClick={onBack}>
           <ArrowLeft className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
           {labels.back}
         </ToneButton>
 
-        <ToneButton variant="primary" size="md" onClick={onNext}>
+        <ToneButton variant="primary" size="md" className="tone-pressable" onClick={onNext}>
           {labels.next}
           <ArrowRight className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
         </ToneButton>

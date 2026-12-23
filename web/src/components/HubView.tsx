@@ -44,6 +44,12 @@ import { tinykeys } from "tinykeys";
 
 import { ApiError, api, isAbortError } from "@/api";
 import {
+  ChannelLogo,
+  EcosystemLogo,
+  ProviderLogo,
+  hasBuiltinLogo,
+} from "@/components/ProviderLogo";
+import {
   buildExportFilename,
   downloadConversationMarkdown,
   formatConversationToMarkdown,
@@ -67,6 +73,7 @@ import {
 import { ToneTokenMeter, type ToneTokenBreakdown } from "@/components/tone/token-meter";
 import { ToneAccordion, type ToneAccordionItem } from "@/components/ui/accordion";
 import { ToneAlert } from "@/components/ui/alert";
+import { ToneAnimatedItem, ToneAnimatedList } from "@/components/ui/animated-list";
 import { ToneApprovalCard, type ToneApprovalRiskLevel } from "@/components/ui/approval-card";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
@@ -97,6 +104,10 @@ import { ToneTextarea } from "@/components/ui/textarea";
 import { ToneThinkingShimmer } from "@/components/ui/thinking-shimmer";
 import { toneToast } from "@/components/ui/toaster";
 import { ToneToolbar, ToneToolbarButton, ToneToolbarSeparator } from "@/components/ui/toolbar";
+import {
+  HubWelcomeIllustration,
+  SearchRadarIllustration,
+} from "@/components/visuals/WorkspaceIllustrations";
 import { useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import {
@@ -249,6 +260,7 @@ interface ChatListItem {
   status: string;
   lastSeq: number;
   sourceKind: ConversationSourceKind;
+  sourceDriver?: string;
   isRoom: boolean;
   pinned?: boolean;
   updatedAt?: string;
@@ -1037,6 +1049,7 @@ function conversationToListItem(conv: ConversationRecord, fallbackSpaceSlug: str
     status: conv.status || "active",
     lastSeq: conv.last_seq ?? 0,
     sourceKind: classifyConversationSource(conv),
+    sourceDriver: conv.source_driver || undefined,
     isRoom: conv.kind === "room" || conv.mode === "room",
     pinned: Boolean(conv.pinned),
     updatedAt: conv.last_message_at || conv.updated_at || conv.created_at,
@@ -1515,6 +1528,30 @@ export function HubView({
     if (modelOptions.some((m) => m.value === selectedModel)) return selectedModel;
     return modelOptions[0]?.value ?? "default";
   }, [modelOptions, selectedModel]);
+
+  const activeModelOption = useMemo(
+    () => modelOptions.find((m) => m.value === activeModelValue) ?? modelOptions[0],
+    [activeModelValue, modelOptions],
+  );
+
+  const activeProviderBrandKey = useMemo(() => {
+    const slashPrefix = activeModelValue.includes("/") ? activeModelValue.split("/")[0] : "";
+    const candidates = [
+      slashPrefix,
+      activeModelOption?.provider ?? "",
+      activeModelOption?.label ?? "",
+      sysInfo?.harness?.engine ?? "",
+    ];
+    for (const candidate of candidates) {
+      if (candidate && hasBuiltinLogo(candidate)) return candidate;
+    }
+    return slashPrefix || activeModelOption?.provider || sysInfo?.harness?.engine || "";
+  }, [
+    activeModelOption?.label,
+    activeModelOption?.provider,
+    activeModelValue,
+    sysInfo?.harness?.engine,
+  ]);
 
   function toggleAgentMention(slug: string) {
     setSelectedAgentSlugs((prev) =>
@@ -4515,7 +4552,9 @@ export function HubView({
           <div className="px-3 pt-6 pb-4">
             <ToneEmptyState
               compact
-              illustration="inbox"
+              illustration={
+                hasInboxFilter ? <SearchRadarIllustration size="sm" animated /> : "inbox"
+              }
               title={hasInboxFilter ? t("hub.inbox.emptyFiltered") : t("hub.inbox.empty")}
               action={
                 hasInboxFilter ? (
@@ -4653,7 +4692,7 @@ export function HubView({
                         size="sm"
                         aria-pressed={selected}
                         onClick={() => void selectExistingChat(item)}
-                        className="h-auto min-h-11 min-w-0 flex-1 justify-between gap-2 px-2.5 py-2 text-left font-normal hover:bg-transparent md:min-h-0"
+                        className="tone-pressable h-auto min-h-11 min-w-0 flex-1 justify-between gap-2 px-2.5 py-2 text-left font-normal hover:bg-transparent md:min-h-0"
                       >
                         <span className="flex min-w-0 flex-1 items-center gap-1.5">
                           {item.status === "running" ? (
@@ -4678,12 +4717,21 @@ export function HubView({
                               aria-hidden="true"
                             />
                           ) : item.sourceKind === "channel" ? (
-                            <Globe
-                              className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
-                              strokeWidth={TONE_ICON_STROKE}
-                              absoluteStrokeWidth
-                              aria-hidden="true"
-                            />
+                            item.sourceDriver && hasBuiltinLogo(item.sourceDriver) ? (
+                              <ChannelLogo
+                                channel={item.sourceDriver}
+                                size={14}
+                                variant="duotone"
+                                className="shrink-0"
+                              />
+                            ) : (
+                              <Globe
+                                className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
+                                strokeWidth={TONE_ICON_STROKE}
+                                absoluteStrokeWidth
+                                aria-hidden="true"
+                              />
+                            )
                           ) : item.sourceKind === "import" ? (
                             <Upload
                               className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
@@ -5293,142 +5341,202 @@ export function HubView({
                   firstClassName="flex min-h-0 flex-col overflow-hidden"
                   secondClassName="flex min-h-0 flex-col overflow-hidden border-l border-[var(--tone-border)]"
                   first={
-                    <ToneChatThread
-                      threadKey={activeChat?.id ?? "__new__"}
-                      messages={threadMessages}
-                      streaming={Boolean(isRunning)}
-                      onStop={isRunning ? () => void handleAbort() : undefined}
-                      stopLabel={
-                        activeChat?.isRoom || isMultiAiRoomTurn
-                          ? t("hub.room.stopRoom")
-                          : t("hub.stop")
-                      }
-                      locale={toneLocale}
-                      className="min-h-0 flex-1 rounded-none border-0 bg-transparent"
-                      scrollClassName="px-1 py-3 sm:px-2 lg:py-4"
-                      emptyState={
-                        threadSearchTrimmed ? (
-                          <div className="py-12 text-center text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
-                            {t("hub.threadSearch.empty")}
-                          </div>
-                        ) : undefined
-                      }
-                    />
+                    <div
+                      key={activeChat?.id ?? "__new__"}
+                      className="tone-view-enter flex min-h-0 flex-1 flex-col"
+                    >
+                      <ToneChatThread
+                        threadKey={activeChat?.id ?? "__new__"}
+                        messages={threadMessages}
+                        streaming={Boolean(isRunning)}
+                        onStop={isRunning ? () => void handleAbort() : undefined}
+                        stopLabel={
+                          activeChat?.isRoom || isMultiAiRoomTurn
+                            ? t("hub.room.stopRoom")
+                            : t("hub.stop")
+                        }
+                        locale={toneLocale}
+                        className="min-h-0 flex-1 rounded-none border-0 bg-transparent"
+                        scrollClassName="px-1 py-3 sm:px-2 lg:py-4"
+                        emptyState={
+                          threadSearchTrimmed ? (
+                            <div className="py-12 text-center text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
+                              {t("hub.threadSearch.empty")}
+                            </div>
+                          ) : undefined
+                        }
+                      />
+                    </div>
                   }
                   second={
-                    <LazyHubInspectorPane
-                      target={inspectorTarget}
-                      locale={toneLocale}
-                      onClose={() => setInspectorTarget(null)}
-                      onNavigateUri={onNavigateUri}
-                      onOpenCollab={(uri, title) => setCollabTarget({ uri, title })}
-                    />
+                    <div
+                      key={
+                        inspectorTarget.kind === "artifact"
+                          ? `art:${inspectorTarget.payload.title}`
+                          : inspectorTarget.kind === "diff"
+                            ? `diff:${inspectorTarget.payload.filename}`
+                            : inspectorTarget.kind === "export"
+                              ? `exp:${inspectorTarget.filename}`
+                              : `src:${inspectorTarget.source.id}`
+                      }
+                      className="tone-view-enter flex min-h-0 flex-1 flex-col"
+                    >
+                      <LazyHubInspectorPane
+                        target={inspectorTarget}
+                        locale={toneLocale}
+                        onClose={() => setInspectorTarget(null)}
+                        onNavigateUri={onNavigateUri}
+                        onOpenCollab={(uri, title) => setCollabTarget({ uri, title })}
+                      />
+                    </div>
                   }
                 />
               </Suspense>
             ) : (
-              <ToneChatThread
-                threadKey={activeChat?.id ?? "__new__"}
-                messages={threadMessages}
-                streaming={Boolean(isRunning)}
-                onStop={isRunning ? () => void handleAbort() : undefined}
-                stopLabel={
-                  activeChat?.isRoom || isMultiAiRoomTurn ? t("hub.room.stopRoom") : t("hub.stop")
-                }
-                locale={toneLocale}
-                className="min-h-0 flex-1 rounded-none border-0 bg-transparent"
-                scrollClassName="px-1 py-3 sm:px-2 lg:py-4"
-                emptyState={
-                  threadSearchTrimmed ? (
-                    <div className="py-12 text-center text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
-                      {t("hub.threadSearch.empty")}
-                    </div>
-                  ) : (
-                    <div className="mx-auto flex max-w-xl flex-col items-center justify-center py-3 lg:min-h-[280px] lg:py-8">
-                      <h2 className="mb-5 inline-flex items-center gap-2 text-[length:var(--tone-text-base)] font-semibold tracking-[var(--tone-tracking-heading)] text-[var(--tone-ink)]">
-                        <Bot
-                          className="h-5 w-5 text-[var(--tone-ink-secondary)]"
-                          strokeWidth={TONE_ICON_STROKE}
-                          absoluteStrokeWidth
-                          aria-hidden="true"
-                        />
-                        <span>{selectedSpace?.name ?? t("nav.hub")}</span>
-                      </h2>
-
-                      <div className="grid w-full gap-2 sm:grid-cols-2">
-                        {starterPrompts.map((starter) => (
-                          <ToneButton
-                            key={starter}
-                            variant="ghost"
-                            size="md"
-                            onClick={() => void handleSubmit(starter)}
-                            className="h-auto justify-start whitespace-normal rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] px-3.5 py-2.5 text-left text-[length:var(--tone-text-sm)] font-normal text-[var(--tone-ink-secondary)] shadow-none hover:border-[var(--tone-border-strong)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
-                          >
-                            {starter}
-                          </ToneButton>
-                        ))}
+              <div
+                key={activeChat?.id ?? "__new__"}
+                className="tone-view-enter flex min-h-0 flex-1 flex-col"
+              >
+                <ToneChatThread
+                  threadKey={activeChat?.id ?? "__new__"}
+                  messages={threadMessages}
+                  streaming={Boolean(isRunning)}
+                  onStop={isRunning ? () => void handleAbort() : undefined}
+                  stopLabel={
+                    activeChat?.isRoom || isMultiAiRoomTurn ? t("hub.room.stopRoom") : t("hub.stop")
+                  }
+                  locale={toneLocale}
+                  className="min-h-0 flex-1 rounded-none border-0 bg-transparent"
+                  scrollClassName="px-1 py-3 sm:px-2 lg:py-4"
+                  emptyState={
+                    threadSearchTrimmed ? (
+                      <div className="py-12 text-center text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
+                        {t("hub.threadSearch.empty")}
                       </div>
+                    ) : (
+                      <div className="mx-auto flex max-w-xl flex-col items-center justify-center py-3 lg:min-h-[280px] lg:py-8">
+                        <HubWelcomeIllustration
+                          size="md"
+                          animated
+                          className="tone-view-enter mb-3"
+                        />
 
-                      {enabledSkills.length > 0 && (
-                        <div className="mt-5 w-full space-y-2">
-                          <div className="flex items-center gap-1.5 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-muted)]">
-                            <Cpu
-                              className="h-3.5 w-3.5"
-                              strokeWidth={TONE_ICON_STROKE}
-                              absoluteStrokeWidth
-                              aria-hidden="true"
+                        <h2 className="mb-1.5 inline-flex items-center gap-2 text-[length:var(--tone-text-base)] font-semibold tracking-[var(--tone-tracking-heading)] text-[var(--tone-ink)]">
+                          <span>{selectedSpace?.name ?? t("nav.hub")}</span>
+                        </h2>
+
+                        {activeProviderBrandKey && (
+                          <div className="mb-5 inline-flex items-center gap-1.5 rounded-[var(--tone-radius-pill)] bg-[var(--tone-bg-subtle)] px-2.5 py-1 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                            <ProviderLogo
+                              name={activeModelOption?.provider || activeProviderBrandKey}
+                              providerKey={activeProviderBrandKey}
+                              size={14}
+                              variant="duotone"
                             />
-                            <span>{t("hub.starter.skillsHeading")}</span>
+                            <span className="max-w-[200px] truncate font-medium text-[var(--tone-ink-secondary)]">
+                              {activeModelOption?.label ?? activeModelValue}
+                            </span>
+                            {sysInfo?.harness?.engine && hasBuiltinLogo(sysInfo.harness.engine) && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <EcosystemLogo
+                                  tool={sysInfo.harness.engine}
+                                  size={13}
+                                  variant="duotone"
+                                />
+                                <span className="font-mono">{sysInfo.harness.engine}</span>
+                              </>
+                            )}
                           </div>
-                          <div className="grid w-full gap-2 sm:grid-cols-2">
-                            {enabledSkills.slice(0, 4).map((skill) => {
-                              const desc =
-                                skill.description ||
-                                skill.frontmatter?.description ||
-                                skill.name ||
-                                skill.slug;
-                              return (
-                                <ToneButton
-                                  key={skill.id}
-                                  variant="ghost"
-                                  size="md"
-                                  onClick={() => {
-                                    setPrompt(
-                                      t("hub.starter.skillPrompt", {
-                                        slug: skill.slug,
-                                        desc,
-                                      }),
-                                    );
-                                    window.requestAnimationFrame(() => {
-                                      composerWrapperRef.current
-                                        ?.querySelector("textarea")
-                                        ?.focus();
-                                    });
-                                  }}
-                                  className="h-auto flex-col items-start gap-1 whitespace-normal rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] px-3.5 py-2.5 text-left font-normal shadow-none hover:border-[var(--tone-border-strong)] hover:bg-[var(--tone-bg-hover)]"
-                                >
-                                  <span className="flex items-center gap-1.5 font-mono text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink)]">
-                                    <Cpu
-                                      className="h-3.5 w-3.5 shrink-0 text-[var(--tone-accent)]"
-                                      strokeWidth={TONE_ICON_STROKE}
-                                      absoluteStrokeWidth
-                                      aria-hidden="true"
-                                    />
-                                    <span className="truncate">/{skill.slug}</span>
-                                  </span>
-                                  <span className="line-clamp-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                                    {desc}
-                                  </span>
-                                </ToneButton>
-                              );
-                            })}
+                        )}
+
+                        <ToneAnimatedList
+                          disableLayout
+                          staggerMs={28}
+                          maxTotalMs={112}
+                          className="grid w-full gap-2 sm:grid-cols-2"
+                        >
+                          {starterPrompts.map((starter, idx) => (
+                            <ToneAnimatedItem key={starter} staggerIndex={idx}>
+                              <ToneButton
+                                variant="ghost"
+                                size="md"
+                                onClick={() => void handleSubmit(starter)}
+                                className="tone-card-interactive tone-pressable h-auto w-full justify-start whitespace-normal rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] px-3.5 py-2.5 text-left text-[length:var(--tone-text-sm)] font-normal text-[var(--tone-ink-secondary)] shadow-none hover:border-[var(--tone-border-strong)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
+                              >
+                                {starter}
+                              </ToneButton>
+                            </ToneAnimatedItem>
+                          ))}
+                        </ToneAnimatedList>
+
+                        {enabledSkills.length > 0 && (
+                          <div className="mt-5 w-full space-y-2">
+                            <div className="flex items-center gap-1.5 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-muted)]">
+                              <Cpu
+                                className="h-3.5 w-3.5"
+                                strokeWidth={TONE_ICON_STROKE}
+                                absoluteStrokeWidth
+                                aria-hidden="true"
+                              />
+                              <span>{t("hub.starter.skillsHeading")}</span>
+                            </div>
+                            <ToneAnimatedList
+                              disableLayout
+                              staggerMs={28}
+                              maxTotalMs={112}
+                              className="grid w-full gap-2 sm:grid-cols-2"
+                            >
+                              {enabledSkills.slice(0, 4).map((skill, idx) => {
+                                const desc =
+                                  skill.description ||
+                                  skill.frontmatter?.description ||
+                                  skill.name ||
+                                  skill.slug;
+                                return (
+                                  <ToneAnimatedItem key={skill.id} staggerIndex={idx}>
+                                    <ToneButton
+                                      variant="ghost"
+                                      size="md"
+                                      onClick={() => {
+                                        setPrompt(
+                                          t("hub.starter.skillPrompt", {
+                                            slug: skill.slug,
+                                            desc,
+                                          }),
+                                        );
+                                        window.requestAnimationFrame(() => {
+                                          composerWrapperRef.current
+                                            ?.querySelector("textarea")
+                                            ?.focus();
+                                        });
+                                      }}
+                                      className="tone-card-interactive tone-pressable h-auto w-full flex-col items-start gap-1 whitespace-normal rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] px-3.5 py-2.5 text-left font-normal shadow-none hover:border-[var(--tone-border-strong)] hover:bg-[var(--tone-bg-hover)]"
+                                    >
+                                      <span className="flex items-center gap-1.5 font-mono text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink)]">
+                                        <Cpu
+                                          className="h-3.5 w-3.5 shrink-0 text-[var(--tone-accent)]"
+                                          strokeWidth={TONE_ICON_STROKE}
+                                          absoluteStrokeWidth
+                                          aria-hidden="true"
+                                        />
+                                        <span className="truncate">/{skill.slug}</span>
+                                      </span>
+                                      <span className="line-clamp-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                                        {desc}
+                                      </span>
+                                    </ToneButton>
+                                  </ToneAnimatedItem>
+                                );
+                              })}
+                            </ToneAnimatedList>
                           </div>
-                        </div>
-                      )}
-                    </div>
-                  )
-                }
-              />
+                        )}
+                      </div>
+                    )
+                  }
+                />
+              </div>
             )}
           </div>
 
@@ -5822,13 +5930,22 @@ export function HubView({
                                 </>
                               ) : (
                                 <>
-                                  <Laptop
-                                    aria-hidden="true"
-                                    size={13}
-                                    strokeWidth={TONE_ICON_STROKE}
-                                    absoluteStrokeWidth
-                                    className="shrink-0 text-[var(--tone-ink-muted)]"
-                                  />
+                                  {hasBuiltinLogo(execTarget.slice("local:".length)) ? (
+                                    <EcosystemLogo
+                                      tool={execTarget.slice("local:".length)}
+                                      size={14}
+                                      variant="duotone"
+                                      className="shrink-0"
+                                    />
+                                  ) : (
+                                    <Laptop
+                                      aria-hidden="true"
+                                      size={13}
+                                      strokeWidth={TONE_ICON_STROKE}
+                                      absoluteStrokeWidth
+                                      className="shrink-0 text-[var(--tone-ink-muted)]"
+                                    />
+                                  )}
                                   <span className="truncate">
                                     {t("hub.exec.localPrefix")} ·{" "}
                                     {execTarget.slice("local:".length)}
@@ -5889,12 +6006,21 @@ export function HubView({
                                     className="w-full justify-between px-2 font-normal"
                                   >
                                     <span className="inline-flex min-w-0 items-center gap-2">
-                                      <Laptop
-                                        aria-hidden="true"
-                                        className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
-                                        strokeWidth={TONE_ICON_STROKE}
-                                        absoluteStrokeWidth
-                                      />
+                                      {hasBuiltinLogo(agent.id) ? (
+                                        <EcosystemLogo
+                                          tool={agent.id}
+                                          size={14}
+                                          variant="duotone"
+                                          className="shrink-0"
+                                        />
+                                      ) : (
+                                        <Laptop
+                                          aria-hidden="true"
+                                          className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
+                                          strokeWidth={TONE_ICON_STROKE}
+                                          absoluteStrokeWidth
+                                        />
+                                      )}
                                       <span className="truncate">
                                         {t("hub.exec.localPrefix")} · {agent.id}
                                       </span>

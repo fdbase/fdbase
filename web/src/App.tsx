@@ -43,6 +43,7 @@ import { ToneButton } from "@/components/ui/button";
 import { ToneDialog } from "@/components/ui/dialog";
 import { ToneDropdownMenu, type ToneDropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { ToneField } from "@/components/ui/field";
+import { ToneHoverHighlight, type ToneHoverHighlightItem } from "@/components/ui/hover-highlight";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { ToneKbd } from "@/components/ui/kbd";
@@ -582,6 +583,44 @@ export function App() {
       },
     ],
     [opsNavItems, pendingApprovalsCount, t, workspaceNavItems],
+  );
+
+  const workspaceHighlightItems = useMemo<ReadonlyArray<ToneHoverHighlightItem>>(
+    () =>
+      workspaceNavItems.map(({ key, label, icon: Icon }) => ({
+        id: key,
+        label,
+        icon: <Icon className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />,
+      })),
+    [workspaceNavItems],
+  );
+
+  const opsHighlightItems = useMemo<ReadonlyArray<ToneHoverHighlightItem>>(
+    () =>
+      opsNavItems.map(({ key, label, icon: Icon }) => ({
+        id: key,
+        label,
+        icon: <Icon className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />,
+        badge:
+          key === "approvals" && pendingApprovalsCount > 0 ? (
+            <ToneBadge tone="neutral" className="tone-tabular">
+              {pendingApprovalsCount}
+            </ToneBadge>
+          ) : undefined,
+      })),
+    [opsNavItems, pendingApprovalsCount],
+  );
+
+  const spaceHighlightItems = useMemo<ReadonlyArray<ToneHoverHighlightItem>>(
+    () =>
+      spaces.map((space) => ({
+        id: space.slug,
+        label: space.name,
+        icon: (
+          <FolderKanban className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+        ),
+      })),
+    [spaces],
   );
 
   const spaceNavGroups = useMemo<ReadonlyArray<ToneSidebarNavGroup>>(
@@ -1454,7 +1493,7 @@ export function App() {
         className="flex min-h-dvh flex-col items-center justify-center gap-4 bg-[var(--tone-bg)] text-[var(--tone-ink)]"
       >
         <div className="flex h-11 w-11 items-center justify-center rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] text-[var(--tone-ink)]">
-          <FdbaseMark size={22} />
+          <FdbaseMark size={22} animated state="thinking" />
         </div>
         <ToneSpinner size="sm" label={t("common.loading")} />
       </div>
@@ -1811,10 +1850,10 @@ export function App() {
                   size="md"
                   onClick={() => navigateTo("hub")}
                   aria-label={t("nav.goHome", { brand: brandName })}
-                  className="h-auto w-full justify-center px-0 py-1 font-normal"
+                  className="tone-pressable h-auto w-full justify-center px-0 py-1 font-normal"
                 >
                   <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] text-[var(--tone-ink)]">
-                    <FdbaseMark size={18} />
+                    <FdbaseMark size={18} animated />
                   </span>
                 </ToneButton>
               </ToneTooltip>
@@ -1824,10 +1863,10 @@ export function App() {
                 size="md"
                 onClick={() => navigateTo("hub")}
                 aria-label={t("nav.goHome", { brand: brandName })}
-                className="h-auto w-full justify-start gap-2.5 px-2 py-1 font-normal"
+                className="tone-pressable h-auto w-full justify-start gap-2.5 px-2 py-1 font-normal"
               >
                 <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] text-[var(--tone-ink)]">
-                  <FdbaseMark size={18} />
+                  <FdbaseMark size={18} animated />
                 </span>
                 <span className="min-w-0 truncate text-[length:var(--tone-text-caption)] font-semibold tracking-[var(--tone-tracking-heading)] text-[var(--tone-ink)]">
                   {brandName}
@@ -1838,17 +1877,53 @@ export function App() {
         )}
 
         <div className="tone-no-scrollbar flex-1 overflow-y-auto">
-          <ToneSidebarNav
-            groups={primaryNavGroups}
-            activeId={activeNav}
-            onSelect={(id) => {
-              navigateTo(id as NavKey);
-              setMobileNavOpen(false);
-            }}
-            collapsed={compact}
-            ariaLabel={t("nav.ariaLabel")}
-            locale={toneLocale}
-          />
+          {compact ? (
+            <ToneSidebarNav
+              groups={primaryNavGroups}
+              activeId={activeNav}
+              onSelect={(id) => {
+                navigateTo(id as NavKey);
+                setMobileNavOpen(false);
+              }}
+              collapsed
+              ariaLabel={t("nav.ariaLabel")}
+              locale={toneLocale}
+            />
+          ) : (
+            <nav aria-label={t("nav.ariaLabel")} className="space-y-4">
+              <div className="space-y-1">
+                <div className="px-2.5 pb-0.5 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-muted)]">
+                  {t("nav.group.workspace")}
+                </div>
+                <ToneHoverHighlight
+                  items={workspaceHighlightItems}
+                  activeId={activeNav}
+                  showActiveIndicator
+                  ariaLabel={t("nav.group.workspace")}
+                  onSelect={(id) => {
+                    navigateTo(id as NavKey);
+                    setMobileNavOpen(false);
+                  }}
+                />
+              </div>
+
+              <div className="space-y-1">
+                <div className="px-2.5 pb-0.5 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-muted)]">
+                  {t("nav.group.operations")}
+                </div>
+                <ToneHoverHighlight
+                  items={opsHighlightItems}
+                  activeId={isAccountSecurityActive ? "" : activeNav}
+                  showActiveIndicator
+                  ariaLabel={t("nav.group.operations")}
+                  onSelect={(id) => {
+                    navigateTo(id as NavKey);
+                    setMobileNavOpen(false);
+                  }}
+                />
+              </div>
+            </nav>
+          )}
 
           <ToneSeparator className="my-3.5" />
 
@@ -1859,7 +1934,7 @@ export function App() {
                   <ToneButton
                     variant="ghost"
                     size="icon-sm"
-                    className="tone-touch-target"
+                    className="tone-touch-target tone-pressable"
                     onClick={openCreateDialog}
                     aria-label={t("nav.newSpace")}
                   >
@@ -1880,7 +1955,7 @@ export function App() {
                   <ToneButton
                     variant="ghost"
                     size="icon-sm"
-                    className="tone-touch-target"
+                    className="tone-touch-target tone-pressable"
                     onClick={openCreateDialog}
                     aria-label={t("nav.newSpace")}
                   >
@@ -1894,25 +1969,43 @@ export function App() {
               </div>
             )}
 
-            {spaces.length > 0 && (
-              <ToneSidebarNav
-                groups={spaceNavGroups}
-                activeId={selectedSpaceSlug}
-                onSelect={(slug) => {
-                  const nextNav =
-                    activeNav === "settings" ||
-                    activeNav === "approvals" ||
-                    activeNav === "dashboard"
-                      ? "spaces"
-                      : activeNav;
-                  navigateTo(nextNav, { spaceSlug: slug });
-                  setMobileNavOpen(false);
-                }}
-                collapsed={compact}
-                ariaLabel={t("nav.vault")}
-                locale={toneLocale}
-              />
-            )}
+            {spaces.length > 0 &&
+              (compact ? (
+                <ToneSidebarNav
+                  groups={spaceNavGroups}
+                  activeId={selectedSpaceSlug}
+                  onSelect={(slug) => {
+                    const nextNav =
+                      activeNav === "settings" ||
+                      activeNav === "approvals" ||
+                      activeNav === "dashboard"
+                        ? "spaces"
+                        : activeNav;
+                    navigateTo(nextNav, { spaceSlug: slug });
+                    setMobileNavOpen(false);
+                  }}
+                  collapsed
+                  ariaLabel={t("nav.vault")}
+                  locale={toneLocale}
+                />
+              ) : (
+                <ToneHoverHighlight
+                  items={spaceHighlightItems}
+                  activeId={selectedSpaceSlug}
+                  showActiveIndicator
+                  ariaLabel={t("nav.vault")}
+                  onSelect={(slug) => {
+                    const nextNav =
+                      activeNav === "settings" ||
+                      activeNav === "approvals" ||
+                      activeNav === "dashboard"
+                        ? "spaces"
+                        : activeNav;
+                    navigateTo(nextNav, { spaceSlug: slug });
+                    setMobileNavOpen(false);
+                  }}
+                />
+              ))}
           </div>
         </div>
 
@@ -2175,7 +2268,7 @@ export function App() {
               size="sm"
               onClick={openPalette}
               aria-label={t("nav.searchShortcut")}
-              className="w-56 justify-between px-2.5 font-normal text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
+              className="tone-pressable w-56 justify-between px-2.5 font-normal text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
             >
               <span className="flex min-w-0 items-center gap-2">
                 <Search
@@ -2242,6 +2335,7 @@ export function App() {
             <TonePageTransition
               transitionKey={transitionKey}
               kind="sibling"
+              spring="fluid"
               className={toneCn("tone-vt-main", isFullHeightView && "flex min-h-0 flex-1 flex-col")}
             >
               <ErrorBoundary

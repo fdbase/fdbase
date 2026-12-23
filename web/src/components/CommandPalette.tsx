@@ -11,6 +11,7 @@ import {
   FolderKanban,
   Globe,
   Keyboard,
+  Layers,
   Link2,
   MessageSquare,
   Mic,
@@ -21,12 +22,15 @@ import {
   Terminal,
   Workflow,
   X,
+  Zap,
   type LucideIcon,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api, isAbortError } from "@/api";
+import { EcosystemLogo } from "@/components/ProviderLogo";
 import { ToneAlert } from "@/components/ui/alert";
+import { ToneAnimatedItem, ToneAnimatedList } from "@/components/ui/animated-list";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneEmptyState } from "@/components/ui/empty-state";
@@ -37,6 +41,7 @@ import { ToneScrollArea } from "@/components/ui/scroll-area";
 import { ToneSpinner } from "@/components/ui/spinner";
 import { type ToneTabItem, ToneTabs } from "@/components/ui/tabs";
 import { ToneToggle } from "@/components/ui/toggle";
+import { SearchRadarIllustration } from "@/components/visuals/WorkspaceIllustrations";
 import { apiGovOps } from "@/lib/api-gov-ops";
 import { useI18n } from "@/lib/i18n";
 import {
@@ -86,6 +91,7 @@ interface PaletteEntry {
   spaceTag?: string;
   shortcut?: string;
   icon: LucideIcon;
+  ecosystemTool?: string;
   uri?: string;
   onSelect: () => void;
 }
@@ -413,6 +419,7 @@ export function CommandPalette({
           badge: typeLabel,
           spaceTag: hit.space_name || hit.space_slug,
           icon: iconForHitType(hit.type),
+          ecosystemTool: hit.type.toLowerCase() === "mcp_server" ? "mcp" : undefined,
           uri: hit.uri,
           onSelect: () =>
             runAndClose(
@@ -769,14 +776,52 @@ export function CommandPalette({
 
   const filterTabs = useMemo<ReadonlyArray<ToneTabItem<FilterBucket>>>(
     () => [
-      { value: "all", label: isZh ? "全部" : "All" },
-      { value: "meetings", label: isZh ? "会议" : "Meetings" },
-      { value: "tables", label: isZh ? "业务表" : "Tables" },
-      { value: "projects", label: isZh ? "项目" : "Projects" },
-      { value: "documents", label: isZh ? "资料" : "Docs" },
-      { value: "skills", label: isZh ? "技能/MCP" : "Skills" },
-      { value: "approvals", label: isZh ? "审批" : "Approvals" },
-      { value: "actions", label: isZh ? "快捷动作" : "Actions" },
+      {
+        value: "all",
+        label: isZh ? "全部" : "All",
+        icon: <Layers className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />,
+      },
+      {
+        value: "meetings",
+        label: isZh ? "会议" : "Meetings",
+        icon: <Mic className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />,
+      },
+      {
+        value: "tables",
+        label: isZh ? "业务表" : "Tables",
+        icon: <Table2 className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />,
+      },
+      {
+        value: "projects",
+        label: isZh ? "项目" : "Projects",
+        icon: (
+          <Briefcase className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+        ),
+      },
+      {
+        value: "documents",
+        label: isZh ? "资料" : "Docs",
+        icon: (
+          <FileText className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+        ),
+      },
+      {
+        value: "skills",
+        label: isZh ? "技能/MCP" : "Skills",
+        icon: <Cpu className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />,
+      },
+      {
+        value: "approvals",
+        label: isZh ? "审批" : "Approvals",
+        icon: (
+          <CheckSquare className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+        ),
+      },
+      {
+        value: "actions",
+        label: isZh ? "快捷动作" : "Actions",
+        icon: <Zap className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />,
+      },
     ],
     [isZh],
   );
@@ -958,7 +1003,7 @@ export function CommandPalette({
                         ) : (
                           <ToneEmptyState
                             compact
-                            illustration="search"
+                            illustration={<SearchRadarIllustration size="sm" animated />}
                             title={isZh ? "未找到匹配内容" : "No matching items found"}
                             action={
                               query.trim() || bucket !== "all" ? (
@@ -978,71 +1023,95 @@ export function CommandPalette({
                           />
                         )
                       ) : (
-                        grouped.map((g) => (
-                          <div key={g.group} className="mb-2 last:mb-0">
-                            <div className="px-2.5 py-1 text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink-muted)]">
-                              {g.group}
-                            </div>
-                            <div className="space-y-0.5">
-                              {g.items.map((item) => {
-                                const idx = flatIndexMap.get(item.id) ?? -1;
-                                const active = idx === safeIndex;
-                                const Icon = item.icon;
-                                return (
-                                  <ToneButton
-                                    key={item.id}
-                                    ref={(el) => {
-                                      if (idx >= 0) itemRefs.current[idx] = el;
-                                    }}
-                                    variant="ghost"
-                                    role="option"
-                                    aria-selected={active}
-                                    onMouseEnter={() =>
-                                      idx >= 0 && setActiveCursor({ key: cursorKey, index: idx })
-                                    }
-                                    onClick={() => item.onSelect()}
-                                    className={toneCn(
-                                      "min-h-[44px] h-auto w-full items-start justify-start gap-2.5 rounded-[var(--tone-radius-md)] px-2.5 py-2 text-left font-normal",
-                                      active
-                                        ? "bg-[var(--tone-bg-selected)] text-[var(--tone-ink)] hover:bg-[var(--tone-bg-selected)]"
-                                        : "text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-hover)]",
-                                    )}
-                                  >
-                                    <Icon
-                                      aria-hidden="true"
-                                      className="mt-0.5 h-4 w-4 shrink-0 text-[var(--tone-ink-muted)]"
-                                      strokeWidth={TONE_ICON_STROKE}
-                                      absoluteStrokeWidth
-                                    />
-                                    <div className="min-w-0 flex-1 space-y-0.5">
-                                      <div className="flex items-center justify-between gap-2">
-                                        <span className="min-w-0 flex-1 truncate text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)]">
-                                          {renderMatchHighlight(item.label, trimmedQuery)}
-                                        </span>
-                                        <div className="flex shrink-0 items-center gap-1.5">
-                                          {item.spaceTag && (
-                                            <span className="max-w-[96px] truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                                              {item.spaceTag}
-                                            </span>
-                                          )}
-                                          {item.badge && (
-                                            <ToneBadge tone="neutral">{item.badge}</ToneBadge>
-                                          )}
-                                          {item.shortcut && <ToneKbd>{item.shortcut}</ToneKbd>}
-                                        </div>
-                                      </div>
-                                      {item.subtitle && (
-                                        <span className="block line-clamp-1 text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
-                                          {item.subtitle}
-                                        </span>
+                        <ToneAnimatedList
+                          disableLayout
+                          staggerMs={24}
+                          maxTotalMs={96}
+                          className="space-y-2"
+                        >
+                          {grouped.map((g, groupIdx) => (
+                            <ToneAnimatedItem key={g.group} staggerIndex={groupIdx}>
+                              <div className="px-2.5 py-1 text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink-muted)]">
+                                {g.group}
+                              </div>
+                              <div className="space-y-0.5">
+                                {g.items.map((item) => {
+                                  const idx = flatIndexMap.get(item.id) ?? -1;
+                                  const active = idx === safeIndex;
+                                  const Icon = item.icon;
+                                  return (
+                                    <ToneButton
+                                      key={item.id}
+                                      ref={(el) => {
+                                        if (idx >= 0) itemRefs.current[idx] = el;
+                                      }}
+                                      variant="ghost"
+                                      role="option"
+                                      aria-selected={active}
+                                      onMouseEnter={() =>
+                                        idx >= 0 && setActiveCursor({ key: cursorKey, index: idx })
+                                      }
+                                      onClick={() => item.onSelect()}
+                                      className={toneCn(
+                                        "tone-pressable relative min-h-[44px] h-auto w-full items-start justify-start gap-2.5 rounded-[var(--tone-radius-md)] px-2.5 py-2 text-left font-normal transition-[background-color,color,transform] duration-[var(--tone-dur-micro)]",
+                                        active
+                                          ? "bg-[var(--tone-bg-selected)] text-[var(--tone-ink)] hover:bg-[var(--tone-bg-selected)] before:pointer-events-none before:absolute before:inset-y-1.5 before:start-0.5 before:w-[2.5px] before:rounded-[var(--tone-radius-pill)] before:bg-[var(--tone-accent)]"
+                                          : "text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-hover)]",
                                       )}
-                                    </div>
-                                  </ToneButton>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        ))
+                                    >
+                                      <span
+                                        className={toneCn(
+                                          "mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[var(--tone-radius-sm)] transition-colors duration-[var(--tone-dur-micro)]",
+                                          active
+                                            ? "bg-[var(--tone-bg-surface)] text-[var(--tone-ink)]"
+                                            : "bg-[var(--tone-bg-subtle)] text-[var(--tone-ink-muted)]",
+                                        )}
+                                      >
+                                        {item.ecosystemTool ? (
+                                          <EcosystemLogo
+                                            tool={item.ecosystemTool}
+                                            size={15}
+                                            variant="duotone"
+                                          />
+                                        ) : (
+                                          <Icon
+                                            aria-hidden="true"
+                                            className="h-3.5 w-3.5"
+                                            strokeWidth={TONE_ICON_STROKE}
+                                            absoluteStrokeWidth
+                                          />
+                                        )}
+                                      </span>
+                                      <div className="min-w-0 flex-1 space-y-0.5">
+                                        <div className="flex items-center justify-between gap-2">
+                                          <span className="min-w-0 flex-1 truncate text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)]">
+                                            {renderMatchHighlight(item.label, trimmedQuery)}
+                                          </span>
+                                          <div className="flex shrink-0 items-center gap-1.5">
+                                            {item.spaceTag && (
+                                              <span className="max-w-[96px] truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                                                {item.spaceTag}
+                                              </span>
+                                            )}
+                                            {item.badge && (
+                                              <ToneBadge tone="neutral">{item.badge}</ToneBadge>
+                                            )}
+                                            {item.shortcut && <ToneKbd>{item.shortcut}</ToneKbd>}
+                                          </div>
+                                        </div>
+                                        {item.subtitle && (
+                                          <span className="block line-clamp-1 text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
+                                            {item.subtitle}
+                                          </span>
+                                        )}
+                                      </div>
+                                    </ToneButton>
+                                  );
+                                })}
+                              </div>
+                            </ToneAnimatedItem>
+                          ))}
+                        </ToneAnimatedList>
                       )}
                     </div>
                   </ToneScrollArea>

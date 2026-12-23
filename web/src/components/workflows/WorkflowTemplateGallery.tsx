@@ -1,7 +1,8 @@
-import { ArrowRight, Layers, LayoutGrid } from "lucide-react";
+import { ArrowRight, LayoutGrid } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
 import { ToneAlert } from "@/components/ui/alert";
+import { ToneAnimatedItem, ToneAnimatedList } from "@/components/ui/animated-list";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCard, ToneCardContent } from "@/components/ui/card";
@@ -10,6 +11,7 @@ import { ToneEmptyState } from "@/components/ui/empty-state";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneSegmentedControl } from "@/components/ui/segmented-control";
 import { ToneSkeleton } from "@/components/ui/skeleton";
+import { WorkflowsFlowIllustration } from "@/components/visuals/WorkspaceIllustrations";
 import { useI18n } from "@/lib/i18n";
 import { apiWorkflowsStudio, type WorkflowTemplate } from "@/lib/api-workflows-studio";
 
@@ -157,7 +159,7 @@ export function WorkflowTemplateGallery({
           </ToneAlert>
         ) : filtered.length === 0 ? (
           <ToneEmptyState
-            icon={<Layers className="h-5 w-5" strokeWidth={TONE_ICON_STROKE} />}
+            illustration={<WorkflowsFlowIllustration size="sm" animated />}
             title={isZh ? "该分类下暂无模板" : "No templates in this category"}
             description={
               isZh
@@ -166,73 +168,76 @@ export function WorkflowTemplateGallery({
             }
           />
         ) : (
-          <div className="grid max-h-[62vh] grid-cols-1 gap-3 overflow-y-auto pr-1 md:grid-cols-2">
-            {filtered.map((tpl) => (
-              <ToneCard
-                key={tpl.id}
-                className="flex min-w-0 flex-col justify-between overflow-hidden"
-              >
-                <ToneCardContent className="flex h-full min-w-0 flex-col justify-between gap-3 p-3.5 sm:p-4">
-                  <div className="min-w-0 space-y-2">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0 flex-1">
-                        <h4 className="break-words text-sm font-semibold text-[var(--tone-ink)]">
-                          {isZh ? tpl.name_zh : tpl.name_en}
-                        </h4>
-                        <p className="mt-1 line-clamp-2 text-sm text-[var(--tone-ink-muted)]">
-                          {isZh ? tpl.description_zh : tpl.description_en}
-                        </p>
-                      </div>
-                      <ToneBadge tone="info" className="shrink-0 uppercase">
-                        {tpl.trigger_type}
-                      </ToneBadge>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-1 pt-1">
-                      {(tpl.steps || []).map((st, idx) => {
-                        const meta = STEP_TYPE_META[st.type];
-                        return (
-                          <div
-                            key={`${tpl.id}-s-${idx}`}
-                            className="inline-flex items-center gap-1"
-                          >
-                            <ToneBadge tone={meta?.tone || "neutral"} className="text-xs">
-                              {meta ? (isZh ? meta.labelZh : meta.labelEn) : st.type}
-                            </ToneBadge>
-                            {idx < tpl.steps.length - 1 && (
-                              <ArrowRight
-                                className="h-3 w-3 text-[var(--tone-ink-muted)]"
-                                strokeWidth={TONE_ICON_STROKE}
-                              />
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  <div className="flex flex-col gap-2 border-t border-[var(--tone-border-subtle)] pt-3 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="flex flex-wrap gap-1">
-                      {(tpl.tags || []).slice(0, 3).map((tag) => (
-                        <ToneBadge key={tag} tone="neutral">
-                          #{tag}
+          <ToneAnimatedList
+            animateOnMount
+            disableLayout
+            className="grid max-h-[62vh] grid-cols-1 gap-3 overflow-y-auto pr-1 md:grid-cols-2"
+          >
+            {filtered.map((tpl, idx) => (
+              <ToneAnimatedItem key={tpl.id} staggerIndex={idx} className="min-w-0">
+                <ToneCard className="tone-card-interactive flex h-full min-w-0 flex-col justify-between overflow-hidden">
+                  <ToneCardContent className="flex h-full min-w-0 flex-col justify-between gap-3 p-3.5 sm:p-4">
+                    <div className="min-w-0 space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <h4 className="break-words text-sm font-semibold text-[var(--tone-ink)]">
+                            {isZh ? tpl.name_zh : tpl.name_en}
+                          </h4>
+                          <p className="mt-1 line-clamp-2 text-sm text-[var(--tone-ink-muted)]">
+                            {isZh ? tpl.description_zh : tpl.description_en}
+                          </p>
+                        </div>
+                        <ToneBadge tone="info" className="shrink-0 uppercase">
+                          {tpl.trigger_type}
                         </ToneBadge>
-                      ))}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1 pt-1">
+                        {(tpl.steps || []).map((st, idx) => {
+                          const meta = STEP_TYPE_META[st.type];
+                          return (
+                            <div
+                              key={`${tpl.id}-s-${idx}`}
+                              className="inline-flex items-center gap-1"
+                            >
+                              <ToneBadge tone={meta?.tone || "neutral"} className="text-xs">
+                                {meta ? (isZh ? meta.labelZh : meta.labelEn) : st.type}
+                              </ToneBadge>
+                              {idx < tpl.steps.length - 1 && (
+                                <ArrowRight
+                                  className="h-3 w-3 text-[var(--tone-ink-muted)]"
+                                  strokeWidth={TONE_ICON_STROKE}
+                                />
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
                     </div>
-                    <ToneButton
-                      size="sm"
-                      variant="primary"
-                      className="min-h-[44px] w-full shrink-0 sm:min-h-0 sm:w-auto"
-                      onClick={() => handleSelect(tpl)}
-                    >
-                      <LayoutGrid className="mr-1.5 h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} />
-                      {isZh ? "套用模板" : "Use Template"}
-                    </ToneButton>
-                  </div>
-                </ToneCardContent>
-              </ToneCard>
+
+                    <div className="flex flex-col gap-2 border-t border-[var(--tone-border-subtle)] pt-3 sm:flex-row sm:items-center sm:justify-between">
+                      <div className="flex flex-wrap gap-1">
+                        {(tpl.tags || []).slice(0, 3).map((tag) => (
+                          <ToneBadge key={tag} tone="neutral">
+                            #{tag}
+                          </ToneBadge>
+                        ))}
+                      </div>
+                      <ToneButton
+                        size="sm"
+                        variant="primary"
+                        className="min-h-[44px] w-full shrink-0 sm:min-h-0 sm:w-auto"
+                        onClick={() => handleSelect(tpl)}
+                      >
+                        <LayoutGrid className="mr-1.5 h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} />
+                        {isZh ? "套用模板" : "Use Template"}
+                      </ToneButton>
+                    </div>
+                  </ToneCardContent>
+                </ToneCard>
+              </ToneAnimatedItem>
             ))}
-          </div>
+          </ToneAnimatedList>
         )}
       </div>
     </ToneDialog>

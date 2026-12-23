@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 
 import { ToneSettingsSection } from "@/components/tone/settings-section";
 import { ToneAlert } from "@/components/ui/alert";
+import { ToneAnimatedItem, ToneAnimatedList } from "@/components/ui/animated-list";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCard } from "@/components/ui/card";
@@ -10,6 +11,7 @@ import { ToneEmptyState } from "@/components/ui/empty-state";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneKpiCard } from "@/components/ui/kpi-card";
 import { ToneMeter } from "@/components/ui/meter";
+import { ToneRollingNumber } from "@/components/ui/rolling-number";
 import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/segmented-control";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import {
@@ -267,41 +269,61 @@ export function SettingsUsageTab({ spaces = [], refreshTick = 0 }: SettingsUsage
       ) : (
         <>
           {/* 4-Card KPI Strip */}
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            <ToneKpiCard
-              label={isZh ? `估算成本 (${currency})` : `Est. Spend (${currency})`}
-              value={formatCurrencyFromCents(report.total_cost_cents, currency)}
-              locale={toneLocale}
-              icon={
-                <Coins className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-              }
-            />
-            <ToneKpiCard
-              label={isZh ? "总 Token 消耗" : "Total Tokens"}
-              value={formatCompactTokens(report.total_tokens)}
-              locale={toneLocale}
-              icon={<Cpu className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />}
-            />
-            <ToneKpiCard
-              label={isZh ? "提示词缓存节省" : "Cache Savings"}
-              value={formatCurrencyFromCents(report.cache_saved_cents, currency)}
-              comparison={isZh ? `命中率 ${cacheHitRate}%` : `${cacheHitRate}% hit`}
-              locale={toneLocale}
-              icon={<Zap className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />}
-            />
-            <ToneKpiCard
-              label={isZh ? "网关调用次数" : "Gateway Requests"}
-              value={report.total_requests}
-              locale={toneLocale}
-              icon={
-                <TrendingUp
-                  className="h-4 w-4"
-                  strokeWidth={TONE_ICON_STROKE}
-                  absoluteStrokeWidth
-                />
-              }
-            />
-          </div>
+          <ToneAnimatedList
+            animateOnMount
+            disableLayout
+            className="grid grid-cols-2 gap-3 lg:grid-cols-4"
+          >
+            <ToneAnimatedItem staggerIndex={0} className="min-w-0">
+              <ToneKpiCard
+                label={isZh ? `估算成本 (${currency})` : `Est. Spend (${currency})`}
+                value={formatCurrencyFromCents(report.total_cost_cents, currency)}
+                locale={toneLocale}
+                className="tone-card-interactive h-full"
+                icon={
+                  <Coins className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+                }
+              />
+            </ToneAnimatedItem>
+            <ToneAnimatedItem staggerIndex={1} className="min-w-0">
+              <ToneKpiCard
+                label={isZh ? "总 Token 消耗" : "Total Tokens"}
+                value={formatCompactTokens(report.total_tokens)}
+                locale={toneLocale}
+                className="tone-card-interactive h-full"
+                icon={
+                  <Cpu className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+                }
+              />
+            </ToneAnimatedItem>
+            <ToneAnimatedItem staggerIndex={2} className="min-w-0">
+              <ToneKpiCard
+                label={isZh ? "提示词缓存节省" : "Cache Savings"}
+                value={formatCurrencyFromCents(report.cache_saved_cents, currency)}
+                comparison={isZh ? `命中率 ${cacheHitRate}%` : `${cacheHitRate}% hit`}
+                locale={toneLocale}
+                className="tone-card-interactive h-full"
+                icon={
+                  <Zap className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+                }
+              />
+            </ToneAnimatedItem>
+            <ToneAnimatedItem staggerIndex={3} className="min-w-0">
+              <ToneKpiCard
+                label={isZh ? "网关调用次数" : "Gateway Requests"}
+                value={report.total_requests}
+                locale={toneLocale}
+                className="tone-card-interactive h-full"
+                icon={
+                  <TrendingUp
+                    className="h-4 w-4"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                }
+              />
+            </ToneAnimatedItem>
+          </ToneAnimatedList>
 
           {/* Daily Trend */}
           {report.daily_series && report.daily_series.length > 0 && (
@@ -377,13 +399,19 @@ export function SettingsUsageTab({ spaces = [], refreshTick = 0 }: SettingsUsage
                             {m.model}
                           </ToneTableCell>
                           <ToneTableCell className="tone-tabular whitespace-nowrap text-right">
-                            {m.requests.toLocaleString()}
+                            <ToneRollingNumber value={m.requests} locale={toneLocale} />
                           </ToneTableCell>
                           <ToneTableCell className="tone-tabular whitespace-nowrap text-right">
-                            {formatCompactTokens(m.total_tokens)}
+                            <ToneRollingNumber
+                              value={formatCompactTokens(m.total_tokens)}
+                              locale={toneLocale}
+                            />
                           </ToneTableCell>
                           <ToneTableCell className="tone-tabular whitespace-nowrap text-right font-medium">
-                            {formatCurrencyFromCents(m.cost_cents, currency)}
+                            <ToneRollingNumber
+                              value={formatCurrencyFromCents(m.cost_cents, currency)}
+                              locale={toneLocale}
+                            />
                           </ToneTableCell>
                         </ToneTableRow>
                       ))}

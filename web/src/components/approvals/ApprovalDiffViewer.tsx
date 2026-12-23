@@ -7,6 +7,7 @@ import { ToneCollapsible } from "@/components/ui/collapsible";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/segmented-control";
 import { ToneSkeleton } from "@/components/ui/skeleton";
+import { ToneTransitionPanel } from "@/components/ui/transition-panel";
 import type { EnrichedApprovalItem } from "@/lib/api-gov-ops";
 
 import { extractApprovalDiffEntries, formatApprovalKind } from "./approval-utils";
@@ -78,30 +79,36 @@ export function ApprovalDiffViewer({ item, isZh }: { item: EnrichedApprovalItem;
             />
           </div>
 
-          {displayMode === "inline" ? (
-            <div className="space-y-2">
-              {diffEntries.map((row) => (
-                <ToneInlineReview
-                  key={row.field}
-                  original={row.before}
-                  proposed={row.after}
-                  source={{ label: `${sourceLabel} · ${row.field}` }}
-                  compact
+          <ToneTransitionPanel
+            activeKey={displayMode}
+            direction={displayMode === "diff" ? 1 : -1}
+            spring="snappy"
+          >
+            {displayMode === "inline" ? (
+              <div className="space-y-2">
+                {diffEntries.map((row) => (
+                  <ToneInlineReview
+                    key={row.field}
+                    original={row.before}
+                    proposed={row.after}
+                    source={{ label: `${sourceLabel} · ${row.field}` }}
+                    compact
+                    locale={locale}
+                  />
+                ))}
+              </div>
+            ) : (
+              <Suspense fallback={<ToneSkeleton variant="text" lines={4} />}>
+                <LazyToneDiffViewer
+                  filename={`${item.kind || "approval"}.diff`}
+                  oldCode={beforeText}
+                  newCode={afterText}
+                  defaultViewMode="unified"
                   locale={locale}
                 />
-              ))}
-            </div>
-          ) : (
-            <Suspense fallback={<ToneSkeleton variant="text" lines={4} />}>
-              <LazyToneDiffViewer
-                filename={`${item.kind || "approval"}.diff`}
-                oldCode={beforeText}
-                newCode={afterText}
-                defaultViewMode="unified"
-                locale={locale}
-              />
-            </Suspense>
-          )}
+              </Suspense>
+            )}
+          </ToneTransitionPanel>
         </div>
       )}
 

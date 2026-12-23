@@ -20,6 +20,7 @@ import {
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { api } from "@/api";
+import { ProviderLogo } from "@/components/ProviderLogo";
 import {
   type RoutingCircuitNode,
   RoutingCircuitSvg,
@@ -40,7 +41,9 @@ import { ToneMeter } from "@/components/ui/meter";
 import { ToneNumberField } from "@/components/ui/number-field";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneSeparator } from "@/components/ui/separator";
+import { ToneStatefulButton } from "@/components/ui/stateful-button";
 import { toneToast } from "@/components/ui/toaster";
+import { ToneTransitionPanel } from "@/components/ui/transition-panel";
 import { useOpsT } from "@/lib/api-ops";
 import {
   type AliasTodayUsage,
@@ -450,11 +453,25 @@ function RoutingSlotFocusEditor({
       {/* Focused Slot Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2.5">
-          <SlotIcon
-            className="h-5 w-5 shrink-0 text-[var(--tone-ink-secondary)]"
-            strokeWidth={TONE_ICON_STROKE}
-            absoluteStrokeWidth
-          />
+          {draft.provider_id && providers.some((p) => p.id === draft.provider_id) ? (
+            (() => {
+              const matched = providers.find((p) => p.id === draft.provider_id)!;
+              return (
+                <ProviderLogo
+                  providerKey={matched.provider_preset || matched.slug}
+                  name={matched.name || matched.slug}
+                  size={20}
+                  variant="duotone"
+                />
+              );
+            })()
+          ) : (
+            <SlotIcon
+              className="h-5 w-5 shrink-0 text-[var(--tone-ink-secondary)]"
+              strokeWidth={TONE_ICON_STROKE}
+              absoluteStrokeWidth
+            />
+          )}
           <h2 className="min-w-0 truncate text-[length:var(--tone-text-base)] font-semibold text-[var(--tone-ink)]">
             {label}
           </h2>
@@ -471,16 +488,19 @@ function RoutingSlotFocusEditor({
               {isZh ? "实测链路" : "Probe Route"}
             </ToneButton>
           )}
-          <ToneButton
+          <ToneStatefulButton
             variant="primary"
             size="sm"
+            locale={toneLocale}
+            status={saving ? "loading" : "idle"}
             disabled={!canSave}
-            loading={saving}
+            idleIcon={
+              <Save className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+            }
+            idleLabel={t("fabric.routing.saveSlot")}
+            loadingLabel={t("fabric.routing.saveSlot")}
             onClick={onSave}
-          >
-            <Save className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-            {t("fabric.routing.saveSlot")}
-          </ToneButton>
+          />
           {canDelete && (
             <ToneButton
               variant="ghost"
@@ -1321,41 +1341,46 @@ export function SettingsIntelligenceRouting({
         />
 
         {/* Right Single-Focus Editor: Strictly One Active Slot */}
-        <RoutingSlotFocusEditor
-          aliasKey={effectiveSelectedSlot}
-          label={slotLabel(effectiveSelectedSlot)}
-          draft={activeDraft}
-          persisted={activePersisted}
-          dirty={activeDirty}
-          providers={providers}
-          providersById={providersById}
-          providerOptions={providerOptions}
-          strategyOptions={strategyOptions}
-          currencyOptions={currencyOptions}
-          modelsForProvider={modelsForProvider}
-          customModelActive={Boolean(customModelMode[effectiveSelectedSlot])}
-          limitsOpen={Boolean(expandedLimits[effectiveSelectedSlot])}
-          saving={savingAlias === effectiveSelectedSlot}
-          deleting={deletingAlias === effectiveSelectedSlot}
-          probingRoute={probingAlias === effectiveSelectedSlot}
-          routeProbeResult={routeProbes[effectiveSelectedSlot] ?? null}
-          todayUsage={todayUsageByAlias[effectiveSelectedSlot] ?? null}
-          onSetCustomModelActive={(active) =>
-            setCustomModelMode((prev) => ({ ...prev, [effectiveSelectedSlot]: active }))
-          }
-          onToggleLimits={() =>
-            setExpandedLimits((prev) => ({
-              ...prev,
-              [effectiveSelectedSlot]: !prev[effectiveSelectedSlot],
-            }))
-          }
-          onUpdateDraft={(updater) => updateDraft(effectiveSelectedSlot, updater)}
-          onProbeRoute={() => void handleProbeSlot(effectiveSelectedSlot)}
-          onSave={() => void handleSaveSlot(effectiveSelectedSlot)}
-          onDelete={() => handleRequestDeleteSlot(effectiveSelectedSlot)}
-          onMobileBack={() => setMobileView("list")}
-          className={mobileView === "list" ? "hidden lg:block" : "block"}
-        />
+        <ToneTransitionPanel
+          activeKey={effectiveSelectedSlot}
+          direction={0}
+          className={mobileView === "list" ? "hidden min-w-0 lg:block" : "block min-w-0"}
+        >
+          <RoutingSlotFocusEditor
+            aliasKey={effectiveSelectedSlot}
+            label={slotLabel(effectiveSelectedSlot)}
+            draft={activeDraft}
+            persisted={activePersisted}
+            dirty={activeDirty}
+            providers={providers}
+            providersById={providersById}
+            providerOptions={providerOptions}
+            strategyOptions={strategyOptions}
+            currencyOptions={currencyOptions}
+            modelsForProvider={modelsForProvider}
+            customModelActive={Boolean(customModelMode[effectiveSelectedSlot])}
+            limitsOpen={Boolean(expandedLimits[effectiveSelectedSlot])}
+            saving={savingAlias === effectiveSelectedSlot}
+            deleting={deletingAlias === effectiveSelectedSlot}
+            probingRoute={probingAlias === effectiveSelectedSlot}
+            routeProbeResult={routeProbes[effectiveSelectedSlot] ?? null}
+            todayUsage={todayUsageByAlias[effectiveSelectedSlot] ?? null}
+            onSetCustomModelActive={(active) =>
+              setCustomModelMode((prev) => ({ ...prev, [effectiveSelectedSlot]: active }))
+            }
+            onToggleLimits={() =>
+              setExpandedLimits((prev) => ({
+                ...prev,
+                [effectiveSelectedSlot]: !prev[effectiveSelectedSlot],
+              }))
+            }
+            onUpdateDraft={(updater) => updateDraft(effectiveSelectedSlot, updater)}
+            onProbeRoute={() => void handleProbeSlot(effectiveSelectedSlot)}
+            onSave={() => void handleSaveSlot(effectiveSelectedSlot)}
+            onDelete={() => handleRequestDeleteSlot(effectiveSelectedSlot)}
+            onMobileBack={() => setMobileView("list")}
+          />
+        </ToneTransitionPanel>
       </div>
 
       {/* Lightweight Custom Alias Dialog */}

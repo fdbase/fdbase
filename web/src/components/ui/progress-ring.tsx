@@ -214,8 +214,9 @@ export const ToneProgressRing = React.forwardRef<HTMLDivElement, ToneProgressRin
         </svg>
         {!isSmall && valueNode !== null && (
           <span
+            style={{ fontVariantNumeric: "tabular-nums" }}
             className={toneCn(
-              "tone-tabular pointer-events-none absolute inset-0 flex items-center justify-center leading-none font-semibold text-[var(--tone-ink)]",
+              "tone-tabular tabular-nums pointer-events-none absolute inset-0 flex items-center justify-center leading-none font-semibold text-[var(--tone-ink)]",
               metric.labelClass,
             )}
           >
@@ -251,8 +252,10 @@ export const ToneProgressRing = React.forwardRef<HTMLDivElement, ToneProgressRin
         {svgRing}
         {isSmall && valueNode !== null && (
           <span
+            style={{ fontVariantNumeric: "tabular-nums" }}
             className={toneCn(
-              "tone-tabular leading-none font-semibold text-[var(--tone-ink)]",
+              "tone-tabular tabular-nums leading-none font-semibold text-[var(--tone-ink)]",
+              children === undefined && !formatValue && "min-w-[3.5ch] text-end",
               metric.labelClass,
             )}
           >

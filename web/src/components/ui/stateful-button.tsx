@@ -3,7 +3,7 @@
 
 import { X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import type * as React from "react";
+import * as React from "react";
 import { toneCn } from "@/lib/tone-cn";
 import { isToneZhLocale, type ToneLocale } from "@/lib/tone-format";
 import { TONE_ICON_STROKE, ToneIconCheck } from "@/components/ui/icons";
@@ -14,13 +14,27 @@ import {
   TONE_ENTER_TRANSITION,
   TONE_ERROR_SHAKE,
   TONE_EXIT_TRANSITION,
-  TONE_PRESS,
-  TONE_SPRING_SNAPPY,
+  type ToneTransition,
 } from "@/lib/tone-motion";
-import { useToneGlassContext, useToneLocale, useToneMotionMode } from "@/lib/tone-runtime";
+import {
+  triggerToneHaptic,
+  useToneGlassContext,
+  useToneLocale,
+  useToneMotionMode,
+} from "@/lib/tone-runtime";
 import { getToneButtonVariantClass, type ToneButtonVariant } from "@/components/ui/button";
 import { ToneTextMorph } from "@/components/ui/presence";
 import { ToneSpinner } from "@/components/ui/spinner";
+
+/** Official Tone UI `pressRelease` single-source spring (k=720, c=36, m=0.7, settle=230ms). */
+const TONE_SPRING_PRESS_RELEASE: ToneTransition = {
+  type: "spring",
+  stiffness: 720,
+  damping: 36,
+  mass: 0.7,
+};
+
+const TONE_PRESSABLE_SCALE = 0.985;
 
 export type ToneStatefulButtonStatus = "idle" | "loading" | "success" | "error";
 export type ToneStatefulButtonVariant = Extract<
@@ -28,14 +42,35 @@ export type ToneStatefulButtonVariant = Extract<
   "primary" | "secondary" | "accent" | "destructive"
 >;
 
+export interface ToneStatefulButtonProps extends Omit<
+  React.ButtonHTMLAttributes<HTMLButtonElement>,
+  "children" | "onClick" | "onAnimationStart" | "onDrag" | "onDragStart" | "onDragEnd"
+> {
+  ref?: React.Ref<HTMLButtonElement>;
+  status?: ToneStatefulButtonStatus;
+  idleLabel: string;
+  /** Optional leading icon displayed during `"idle"` state (included in width-lock sizer). */
+  idleIcon?: React.ReactNode;
+  loadingLabel?: string;
+  successLabel?: string;
+  errorLabel?: string;
+  onClick?: (e?: React.MouseEvent<HTMLButtonElement>) => void;
+  variant?: ToneStatefulButtonVariant;
+  size?: "sm" | "md" | "lg";
+  locale?: ToneLocale;
+  className?: string;
+}
+
 /**
- * Width-locked stateful button (idle -> loading -> success stroke draw -> idle)
- * with zero horizontal layout jitter across state transitions.
+ * Width-locked stateful button (`idle -> loading -> success ✓ -> idle` / `error`)
+ * with official `pressRelease` (230ms) tactile feedback, zero horizontal layout jitter,
+ * and `aria-live="polite"` status announcements.
  */
 export function ToneStatefulButton({
   ref,
   status = "idle",
   idleLabel,
+  idleIcon,
   loadingLabel,
   successLabel,
   errorLabel,
@@ -47,27 +82,21 @@ export function ToneStatefulButton({
   disabled,
   style,
   ...rest
-}: Omit<
-  React.ButtonHTMLAttributes<HTMLButtonElement>,
-  "children" | "onClick" | "onAnimationStart" | "onDrag" | "onDragStart" | "onDragEnd"
-> & {
-  ref?: React.Ref<HTMLButtonElement>;
-  status?: ToneStatefulButtonStatus;
-  idleLabel: string;
-  loadingLabel?: string;
-  successLabel?: string;
-  errorLabel?: string;
-  onClick?: (e?: React.MouseEvent<HTMLButtonElement>) => void;
-  variant?: ToneStatefulButtonVariant;
-  size?: "sm" | "md" | "lg";
-  locale?: ToneLocale;
-  className?: string;
-}) {
+}: ToneStatefulButtonProps) {
   const locale = useToneLocale(localeProp);
   const isZh = isToneZhLocale(locale);
   const motionMode = useToneMotionMode();
   const reduced = motionMode !== "normal";
-  const springTx = resolveToneTransition(TONE_SPRING_SNAPPY, motionMode);
+  const prevStatusRef = React.useRef<ToneStatefulButtonStatus>(status);
+
+  React.useEffect(() => {
+    if (prevStatusRef.current === status) return;
+    prevStatusRef.current = status;
+    if (status === "success") triggerToneHaptic("success");
+    else if (status === "error") triggerToneHaptic("error");
+  }, [status]);
+
+  const springTx = resolveToneTransition(TONE_SPRING_PRESS_RELEASE, motionMode);
   const enterTx = resolveToneTransition(TONE_ENTER_TRANSITION, motionMode);
   const exitTx = resolveToneTransition(TONE_EXIT_TRANSITION, motionMode);
   const shakeTx = resolveToneTransition(TONE_ERROR_SHAKE.transition, motionMode);
@@ -113,9 +142,9 @@ export function ToneStatefulButton({
             transition: enterTx,
           }
         : {
-            initial: { opacity: 0, scale: 0.65 },
+            initial: { opacity: 0, scale: 0.72 },
             animate: { opacity: 1, scale: 1 },
-            exit: { opacity: 0, scale: 0.65, transition: exitTx },
+            exit: { opacity: 0, scale: 0.72, transition: exitTx },
             transition: enterTx,
           };
 
@@ -128,6 +157,7 @@ export function ToneStatefulButton({
     <motion.button
       ref={ref}
       type="button"
+      data-slot="stateful-button"
       data-status={status}
       data-variant={effectiveVariant}
       data-size={size}
@@ -137,7 +167,7 @@ export function ToneStatefulButton({
       whileTap={
         !reduced && !isLoading && !isDisabled
           ? {
-              scale: TONE_PRESS.control,
+              scale: TONE_PRESSABLE_SCALE,
               transition: { duration: TONE_DURATIONS.instant, ease: TONE_EASE_OUT },
             }
           : undefined
@@ -147,7 +177,12 @@ export function ToneStatefulButton({
         scale: springTx,
       }}
       disabled={isDisabled || isLoading}
-      onClick={(e) => onClick?.(e)}
+      onClick={(e) => {
+        if (!isDisabled && !isLoading) {
+          triggerToneHaptic("impact-light");
+        }
+        onClick?.(e);
+      }}
       style={{ fontFamily: "var(--tone-font-sans)", ...style }}
       className={toneCn(
         "tone-focus tone-touch-target relative inline-flex items-center justify-center overflow-visible rounded-[var(--tone-radius-md)] border font-medium whitespace-nowrap select-none transition-[background-color,border-color,color,box-shadow,opacity] duration-[var(--tone-dur-micro)] ease-[var(--tone-ease-out)]",
@@ -162,7 +197,7 @@ export function ToneStatefulButton({
       )}
       {...rest}
     >
-      <span className="sr-only" aria-live="polite">
+      <span className="sr-only" aria-live="polite" aria-atomic="true">
         {status === "idle" ? "" : label}
       </span>
       <span className="relative inline-grid items-center justify-items-center">
@@ -170,6 +205,7 @@ export function ToneStatefulButton({
           aria-hidden="true"
           className="pointer-events-none invisible col-start-1 row-start-1 inline-flex items-center justify-center gap-2 whitespace-nowrap select-none"
         >
+          {idleIcon && <span className="inline-block h-3.5 w-3.5 shrink-0" />}
           <span>{idleLabel}</span>
         </span>
         <span
@@ -197,6 +233,15 @@ export function ToneStatefulButton({
         )}
         <span className="col-start-1 row-start-1 inline-flex items-center justify-center gap-2 whitespace-nowrap">
           <AnimatePresence mode="popLayout" initial={false}>
+            {status === "idle" && idleIcon && (
+              <motion.span
+                key="idle-icon"
+                {...iconMotion}
+                className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center"
+              >
+                {idleIcon}
+              </motion.span>
+            )}
             {status === "loading" && (
               <motion.span
                 key="spin"
@@ -240,3 +285,5 @@ export function ToneStatefulButton({
 }
 
 ToneStatefulButton.displayName = "ToneStatefulButton";
+
+export const StatefulButton = ToneStatefulButton;

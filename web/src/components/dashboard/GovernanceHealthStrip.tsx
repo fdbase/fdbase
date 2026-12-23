@@ -1,5 +1,6 @@
 import { Activity, Clock, Database, ShieldAlert, Workflow } from "lucide-react";
 
+import { ToneAnimatedItem, ToneAnimatedList } from "@/components/ui/animated-list";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneCard } from "@/components/ui/card";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
@@ -134,45 +135,50 @@ export function GovernanceHealthStrip({
         )}
       </div>
 
-      <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
-        {cards.map((c) => {
+      <ToneAnimatedList
+        animateOnMount
+        disableLayout
+        className="grid grid-cols-2 gap-2.5 lg:grid-cols-4"
+      >
+        {cards.map((c, idx) => {
           const Icon = c.icon;
           return (
-            <ToneCard
-              key={c.key}
-              interactive={Boolean(onNavigate)}
-              onClick={onNavigate ? () => onNavigate(c.to) : undefined}
-              className={toneCn(
-                "flex min-h-[56px] min-w-0 items-center justify-between gap-2 overflow-hidden px-3 py-2.5 sm:gap-3 sm:px-3.5 sm:py-3",
-                c.warn && "border-[var(--tone-border-strong)]",
-              )}
-            >
-              <div className="min-w-0 flex-1">
-                <div className="truncate text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                  {c.label}
-                </div>
-                <div
-                  className={toneCn(
-                    "tone-tabular mt-0.5 truncate text-[length:var(--tone-text-sm)] font-semibold",
-                    c.warn ? "text-[var(--tone-danger-ink)]" : "text-[var(--tone-ink)]",
-                  )}
-                >
-                  {c.value}
-                </div>
-              </div>
-              <Icon
-                aria-hidden="true"
+            <ToneAnimatedItem key={c.key} staggerIndex={idx} className="min-w-0">
+              <ToneCard
+                interactive={Boolean(onNavigate)}
+                onClick={onNavigate ? () => onNavigate(c.to) : undefined}
                 className={toneCn(
-                  "h-4 w-4 shrink-0",
-                  c.warn ? "text-[var(--tone-warning)]" : "text-[var(--tone-ink-faint)]",
+                  "tone-card-interactive flex min-h-[56px] min-w-0 items-center justify-between gap-2 overflow-hidden px-3 py-2.5 sm:gap-3 sm:px-3.5 sm:py-3",
+                  c.warn && "border-[var(--tone-border-strong)]",
                 )}
-                strokeWidth={TONE_ICON_STROKE}
-                absoluteStrokeWidth
-              />
-            </ToneCard>
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                    {c.label}
+                  </div>
+                  <div
+                    className={toneCn(
+                      "tone-tabular mt-0.5 truncate text-[length:var(--tone-text-sm)] font-semibold",
+                      c.warn ? "text-[var(--tone-danger-ink)]" : "text-[var(--tone-ink)]",
+                    )}
+                  >
+                    {c.value}
+                  </div>
+                </div>
+                <Icon
+                  aria-hidden="true"
+                  className={toneCn(
+                    "h-4 w-4 shrink-0",
+                    c.warn ? "text-[var(--tone-warning)]" : "text-[var(--tone-ink-faint)]",
+                  )}
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+              </ToneCard>
+            </ToneAnimatedItem>
           );
         })}
-      </div>
+      </ToneAnimatedList>
     </section>
   );
 }

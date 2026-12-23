@@ -53,6 +53,10 @@ import { ToneSkeleton } from "@/components/ui/skeleton";
 import { toneToast } from "@/components/ui/toaster";
 import { ToneToolbar, ToneToolbarButton } from "@/components/ui/toolbar";
 import { ToneTooltip } from "@/components/ui/tooltip";
+import {
+  MeetingsWaveIllustration,
+  SearchRadarIllustration,
+} from "@/components/visuals/WorkspaceIllustrations";
 import { useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import type { TranslationKey } from "@/lib/locales/zh-CN";
@@ -1210,7 +1214,7 @@ export function MeetingsView({
                 {hasSearchFilter && meetings.length > 0 ? (
                   <ToneEmptyState
                     compact
-                    illustration="search"
+                    illustration={<SearchRadarIllustration size="sm" animated />}
                     title={t("meetings.searchEmptyTitle")}
                     description={t("meetings.searchEmptyDesc")}
                     action={
@@ -1226,7 +1230,7 @@ export function MeetingsView({
                 ) : (
                   <ToneEmptyState
                     compact
-                    illustration="empty"
+                    illustration={<MeetingsWaveIllustration size="sm" animated />}
                     title={t("meetings.emptyTitle")}
                     description={t("meetings.emptyDesc")}
                     action={
@@ -1327,7 +1331,7 @@ export function MeetingsView({
             <div className="flex min-h-[380px] items-start justify-center p-6 pt-16">
               <ToneEmptyState
                 compact
-                illustration="inbox"
+                illustration={<MeetingsWaveIllustration size="md" animated />}
                 title={t("meetings.noneSelected")}
                 description={t("meetings.selectHint")}
               />

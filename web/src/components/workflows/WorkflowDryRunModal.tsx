@@ -10,6 +10,7 @@ import { ToneDialog } from "@/components/ui/dialog";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneLabel } from "@/components/ui/label";
 import { ToneSeparator } from "@/components/ui/separator";
+import { ToneStatefulButton } from "@/components/ui/stateful-button";
 import { ToneTextarea } from "@/components/ui/textarea";
 import { ToneThinkingShimmer } from "@/components/ui/thinking-shimmer";
 import { toneToast } from "@/components/ui/toaster";
@@ -221,37 +222,31 @@ export function WorkflowDryRunModal({
         </div>
 
         <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-end">
-          <ToneButton
+          <ToneStatefulButton
             variant="primary"
+            size="md"
+            locale={toneLocale}
+            status={runningMode === "dry" ? "loading" : "idle"}
             className="min-h-[44px] w-full sm:min-h-0 sm:w-auto"
             onClick={handleDryRun}
-            disabled={runningMode !== null}
-          >
-            <FlaskConical className="mr-1.5 h-4 w-4 shrink-0" strokeWidth={TONE_ICON_STROKE} />
-            {runningMode === "dry"
-              ? isZh
-                ? "模拟中..."
-                : "Simulating..."
-              : isZh
-                ? "一键 Dry-Run 模拟（零副作用）"
-                : "Run Dry-Run (0 Side Effects)"}
-          </ToneButton>
+            disabled={runningMode !== null && runningMode !== "dry"}
+            idleIcon={<FlaskConical className="h-4 w-4 shrink-0" strokeWidth={TONE_ICON_STROKE} />}
+            idleLabel={isZh ? "一键 Dry-Run 模拟（零副作用）" : "Run Dry-Run (0 Side Effects)"}
+            loadingLabel={isZh ? "模拟中..." : "Simulating..."}
+          />
           {workflowId && !draft && (
-            <ToneButton
+            <ToneStatefulButton
               variant="secondary"
+              size="md"
+              locale={toneLocale}
+              status={runningMode === "real" ? "loading" : "idle"}
               className="min-h-[44px] w-full sm:min-h-0 sm:w-auto"
               onClick={handleRealRun}
-              disabled={runningMode !== null}
-            >
-              <Play className="mr-1.5 h-4 w-4 shrink-0" strokeWidth={TONE_ICON_STROKE} />
-              {runningMode === "real"
-                ? isZh
-                  ? "执行中..."
-                  : "Running..."
-                : isZh
-                  ? "执行真实试跑"
-                  : "Run Live"}
-            </ToneButton>
+              disabled={runningMode !== null && runningMode !== "real"}
+              idleIcon={<Play className="h-4 w-4 shrink-0" strokeWidth={TONE_ICON_STROKE} />}
+              idleLabel={isZh ? "执行真实试跑" : "Run Live"}
+              loadingLabel={isZh ? "执行中..." : "Running..."}
+            />
           )}
         </div>
 

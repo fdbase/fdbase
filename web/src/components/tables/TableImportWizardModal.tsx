@@ -20,6 +20,7 @@ import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneLabel } from "@/components/ui/label";
 import { ToneScrollArea } from "@/components/ui/scroll-area";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
+import { ToneStatefulButton } from "@/components/ui/stateful-button";
 import { ToneStepper, type ToneStepperStep } from "@/components/ui/stepper";
 import {
   ToneTable,
@@ -321,18 +322,18 @@ export function TableImportWizardModal({
               {t("tables.import.backToStep1")}
             </ToneButton>
             <div className="flex-1" />
-            <ToneButton
+            <ToneStatefulButton
               variant="primary"
               size="sm"
-              loading={committing}
+              locale={toneLocale}
+              status={committing ? "loading" : error ? "error" : "idle"}
               disabled={mappedHeaders.length === 0}
+              idleLabel={t("tables.import.commitAction", { count: preview?.total_rows ?? 0 })}
+              loadingLabel={t("tables.import.committing")}
+              errorLabel={t("tables.import.commitAction", { count: preview?.total_rows ?? 0 })}
               onClick={() => void handleCommitImport()}
               className="tone-tabular"
-            >
-              {committing
-                ? t("tables.import.committing")
-                : t("tables.import.commitAction", { count: preview?.total_rows ?? 0 })}
-            </ToneButton>
+            />
           </>
         ) : (
           <>

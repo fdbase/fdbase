@@ -31,9 +31,11 @@ import {
   useState,
 } from "react";
 
+import { EcosystemLogo } from "@/components/ProviderLogo";
 import { ToneButton } from "@/components/ui/button";
 import { ToneContextMenu } from "@/components/ui/context-menu";
 import { ToneDropdownMenu, type ToneDropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { ToneEmptyState } from "@/components/ui/empty-state";
 import { FileTypeIcon } from "@/components/ui/file-type-icon";
 import { ToneFloatingBar } from "@/components/ui/floating-bar";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
@@ -43,6 +45,10 @@ import { ToneCollapse } from "@/components/ui/presence";
 import { ToneScrollArea } from "@/components/ui/scroll-area";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { ToneTooltip } from "@/components/ui/tooltip";
+import {
+  SearchRadarIllustration,
+  SpacesVaultIllustration,
+} from "@/components/visuals/WorkspaceIllustrations";
 import type { GitTreeEntry, KBQuota, KBTreeEntry } from "@/lib/api-kb";
 import { useI18n } from "@/lib/i18n";
 import { toneCn } from "@/lib/tone-cn";
@@ -1063,7 +1069,7 @@ export function SpacesTree({
           >
             {/* Root drop banner when dragging externally or moving to root */}
             {dropTargetDir === "" && dragMode !== "idle" && (
-              <div className="pointer-events-none sticky top-1 z-10 mx-1 mb-1 rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-surface)]/95 px-2.5 py-1 text-center text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-accent-ink)] ring-1 ring-[var(--tone-accent)]">
+              <div className="tone-pulse-calm pointer-events-none sticky top-1 z-10 mx-1 mb-1 rounded-[var(--tone-radius-sm)] bg-[var(--tone-accent-soft)] px-2.5 py-1.5 text-center text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-accent-ink)] ring-1 ring-[var(--tone-accent)]">
                 {dragMode === "external"
                   ? isZh
                     ? "释放上传至根目录 /"
@@ -1084,34 +1090,53 @@ export function SpacesTree({
                 ))}
               </div>
             ) : flattenedRows.length === 0 ? (
-              <div className="flex flex-col items-center justify-center gap-2 px-3 py-8 text-center">
-                <span className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                  {filterQuery
-                    ? isZh
-                      ? "没有匹配的目录或文件"
-                      : "No matching files or folders"
-                    : isZh
-                      ? "目录为空，拖拽文件到此处上传"
-                      : "Empty space — drag files here to upload"}
-                </span>
-                {!filterQuery && (
-                  <div className="flex items-center gap-1.5">
-                    <ToneButton
-                      variant="secondary"
-                      size="xs"
-                      onClick={() => onOpenUploadDialog("")}
-                    >
-                      {isZh ? "上传" : "Upload"}
-                    </ToneButton>
-                    <ToneButton
-                      variant="secondary"
-                      size="xs"
-                      onClick={() => onCreateInDir("file", "")}
-                    >
-                      {isZh ? "新建文档" : "New Doc"}
-                    </ToneButton>
-                  </div>
-                )}
+              <div className="px-2 py-4">
+                <ToneEmptyState
+                  compact
+                  illustration={
+                    filterQuery ? (
+                      <SearchRadarIllustration size="sm" animated />
+                    ) : (
+                      <SpacesVaultIllustration size="sm" animated />
+                    )
+                  }
+                  title={
+                    filterQuery
+                      ? isZh
+                        ? "没有匹配的目录或文件"
+                        : "No matching files or folders"
+                      : isZh
+                        ? "空间目录为空"
+                        : "Empty space"
+                  }
+                  description={
+                    filterQuery
+                      ? undefined
+                      : isZh
+                        ? "拖拽文件到此处上传，或新建文档开始构建知识库"
+                        : "Drag files here to upload, or create a new document"
+                  }
+                  action={
+                    !filterQuery ? (
+                      <div className="flex items-center gap-1.5">
+                        <ToneButton
+                          variant="secondary"
+                          size="xs"
+                          onClick={() => onOpenUploadDialog("")}
+                        >
+                          {isZh ? "上传" : "Upload"}
+                        </ToneButton>
+                        <ToneButton
+                          variant="secondary"
+                          size="xs"
+                          onClick={() => onCreateInDir("file", "")}
+                        >
+                          {isZh ? "新建文档" : "New Doc"}
+                        </ToneButton>
+                      </div>
+                    ) : undefined
+                  }
+                />
               </div>
             ) : (
               <div style={{ height: `${virtual.totalHeight}px`, position: "relative" }}>
@@ -1462,7 +1487,7 @@ export function SpacesTree({
 
                           {/* Drop hint or compact right-side metadata */}
                           {isDropHighlight && dragMode === "external" ? (
-                            <span className="shrink-0 rounded-[var(--tone-radius-sm)] bg-[var(--tone-accent)] px-1.5 py-0.5 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-on-accent)]">
+                            <span className="tone-pulse-calm shrink-0 rounded-[var(--tone-radius-sm)] bg-[var(--tone-accent)] px-1.5 py-0.5 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-on-accent)]">
                               {isZh ? `上传至 ${row.entry.name}/` : `Upload to ${row.entry.name}/`}
                             </span>
                           ) : (
@@ -1552,7 +1577,17 @@ export function SpacesTree({
             ) : (
               cloudStores.map((store) => {
                 const isSelected = activePanel === "cloud";
-                const hasIssue = store.status === "error" || store.status === "reauth_required";
+                const logoKey =
+                  store.provider === "s3" &&
+                  `${store.name} ${store.root_ref}`.toLowerCase().includes("r2")
+                    ? "r2"
+                    : store.provider === "feishu_drive"
+                      ? "feishu"
+                      : store.provider === "gdrive"
+                        ? "google"
+                        : store.provider === "onedrive" || store.provider === "sharepoint"
+                          ? "azure"
+                          : store.provider;
                 return (
                   <ToneButton
                     key={store.id}
@@ -1566,12 +1601,7 @@ export function SpacesTree({
                         : "font-normal text-[var(--tone-ink-secondary)]",
                     )}
                   >
-                    <FileTypeIcon
-                      isDir
-                      folderVariant="cloud"
-                      status={store.status === "syncing" ? "parsing" : hasIssue ? "failed" : null}
-                      size="sm"
-                    />
+                    <EcosystemLogo tool={logoKey} name={store.name} size={14} variant="duotone" />
                     <span className="min-w-0 flex-1 truncate">{store.name}</span>
                     <span className="shrink-0 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-faint)]">
                       {store.provider}
@@ -1694,17 +1724,22 @@ export function SpacesTree({
                         onClick={() => onOpenGitPanel(repo.id)}
                         className="h-full min-w-0 flex-1 justify-start gap-1.5 px-0 text-left font-normal hover:bg-transparent"
                       >
-                        <FileTypeIcon
-                          isDir
-                          folderVariant="git"
-                          status={
-                            repo.status === "syncing"
-                              ? "parsing"
-                              : repo.status === "error" || repo.status === "failed"
-                                ? "failed"
-                                : null
+                        <EcosystemLogo
+                          tool={
+                            `${repo.provider} ${repo.remote_url}`.toLowerCase().includes("gitlab")
+                              ? "gitlab"
+                              : `${repo.provider} ${repo.remote_url}`
+                                    .toLowerCase()
+                                    .includes("gitea")
+                                ? "gitea"
+                                : repo.provider === "github" ||
+                                    repo.remote_url.toLowerCase().includes("github")
+                                  ? "github"
+                                  : "gitea"
                           }
-                          size="sm"
+                          name={repo.provider || repo.name}
+                          size={14}
+                          variant="duotone"
                         />
                         <span className="min-w-0 flex-1 truncate">{repo.name}</span>
                         {repo.default_ref && (

@@ -9,7 +9,8 @@ import {
   TONE_PAGE_ENTER_TRANSITION,
   TONE_PAGE_EXIT_TRANSITION,
   TONE_PAGE_TRAVEL,
-  TONE_REDUCED_TRANSITION,
+  TONE_SPRING_FLUID,
+  TONE_SPRING_SNAPPY,
 } from "@/lib/tone-motion";
 import { useReducedMotion, useToneInstantMotion, useToneLocale } from "@/lib/tone-runtime";
 
@@ -150,6 +151,8 @@ export interface TonePageTransitionProps {
   transitionKey: string | number;
   /** Spatial navigation relationship: `"sibling"` (default), `"forward"`, `"back"`, `"fade"`, or `"none"`. */
   kind?: TonePageTransitionKind;
+  /** Spring curve for directional travel (`"fluid"` 260ms default, `"snappy"` 240ms). */
+  spring?: "fluid" | "snappy";
   /** `"enter"` (default) animates newly mounted views without delaying unmounts; `"presence"` runs full exit + enter via AnimatePresence. */
   mode?: "enter" | "presence";
   /** Optional shared-element or page view-transition-name applied to the container. */
@@ -159,15 +162,16 @@ export interface TonePageTransitionProps {
 }
 
 /**
- * Router-agnostic page transition container following Tone UI spatial motion rules:
- * - Sibling / Fade: calm 180ms opacity cross-fade with 0px travel
- * - Forward / Back: restrained 14px directional travel + 180ms settle (exit 120ms)
- * - None: 0ms instant cut for high-frequency utility views
- * - Automatically degrades to 120ms opacity-only under `prefers-reduced-motion: reduce`
+ * Router-agnostic, top-aligned page transition container following Tone UI spatial motion rules:
+ * - Sibling / Fade: calm 180ms opacity cross-fade with 0px travel (zero vertical jump)
+ * - Forward / Back: restrained 14px directional travel powered by official `fluid` (260ms) / `snappy` (240ms) spring
+ * - None / `prefers-reduced-motion: reduce` / `data-tone-motion="instant"`: 0ms instant cut with zero flicker
+ * - Clears residual `transform` on settle so fixed descendants are never trapped, and avoids FLIP/LOAF reflows.
  */
 export function TonePageTransition({
   transitionKey,
   kind = "sibling",
+  spring = "fluid",
   mode = "enter",
   viewTransitionName,
   className = "",
@@ -177,49 +181,69 @@ export function TonePageTransition({
   const instant = useToneInstantMotion();
   const isRtl = resolveToneLocaleDirection(useToneLocale()) === "rtl";
   const dirSign = isRtl ? -1 : 1;
+  const containerRef = React.useRef<HTMLDivElement | null>(null);
   const [hasMounted, setHasMounted] = React.useState(false);
 
   React.useEffect(() => {
     setHasMounted(true);
   }, []);
 
-  if (kind === "none" || instant) {
+  const style = viewTransitionName ? { viewTransitionName } : undefined;
+
+  if (kind === "none" || instant || reduced) {
     return (
       <div
+        data-slot="page-transition"
+        data-kind={kind}
         className={toneCn("min-w-0", className)}
-        style={viewTransitionName ? { viewTransitionName } : undefined}
+        style={style}
       >
         {children}
       </div>
     );
   }
 
-  const travelX =
-    reduced || kind === "sibling" || kind === "fade"
-      ? 0
-      : kind === "forward"
-        ? TONE_PAGE_TRAVEL * dirSign
-        : -TONE_PAGE_TRAVEL * dirSign;
+  const isDirectional = kind === "forward" || kind === "back";
+  const travelX = !isDirectional
+    ? 0
+    : kind === "forward"
+      ? TONE_PAGE_TRAVEL * dirSign
+      : -TONE_PAGE_TRAVEL * dirSign;
 
-  const exitX =
-    reduced || kind === "sibling" || kind === "fade"
-      ? 0
-      : kind === "forward"
-        ? -Math.round(TONE_PAGE_TRAVEL * 0.45) * dirSign
-        : Math.round(TONE_PAGE_TRAVEL * 0.7) * dirSign;
+  const exitX = !isDirectional
+    ? 0
+    : kind === "forward"
+      ? -Math.round(TONE_PAGE_TRAVEL * 0.45) * dirSign
+      : Math.round(TONE_PAGE_TRAVEL * 0.7) * dirSign;
 
-  const enterTransition = reduced ? TONE_REDUCED_TRANSITION : TONE_PAGE_ENTER_TRANSITION;
-  const exitTransition = reduced ? TONE_REDUCED_TRANSITION : TONE_PAGE_EXIT_TRANSITION;
-  const style = viewTransitionName ? { viewTransitionName } : undefined;
+  const springCurve = spring === "snappy" ? TONE_SPRING_SNAPPY : TONE_SPRING_FLUID;
+  const enterTransition = isDirectional
+    ? { x: springCurve, opacity: TONE_PAGE_ENTER_TRANSITION }
+    : TONE_PAGE_ENTER_TRANSITION;
+  const exitTransition = TONE_PAGE_EXIT_TRANSITION;
+
+  const clearResidualTransform = () => {
+    if (containerRef.current) {
+      containerRef.current.style.transform = "";
+    }
+  };
 
   if (mode === "presence") {
     return (
       <AnimatePresence mode="wait" initial={false}>
         <motion.div
+          ref={containerRef}
           key={transitionKey}
-          initial={{ opacity: 0, x: travelX }}
+          data-slot="page-transition"
+          data-kind={kind}
+          initial={isDirectional ? { opacity: 0, x: travelX } : { opacity: 0 }}
           animate={{ opacity: 1, x: 0, transition: enterTransition }}
-          exit={{ opacity: 0, x: exitX, transition: exitTransition }}
+          exit={
+            isDirectional
+              ? { opacity: 0, x: exitX, transition: exitTransition }
+              : { opacity: 0, transition: exitTransition }
+          }
+          onAnimationComplete={clearResidualTransform}
           className={toneCn("min-w-0", className)}
           style={style}
         >
@@ -231,10 +255,14 @@ export function TonePageTransition({
 
   return (
     <motion.div
+      ref={containerRef}
       key={transitionKey}
-      initial={hasMounted ? { opacity: 0, x: travelX } : false}
+      data-slot="page-transition"
+      data-kind={kind}
+      initial={hasMounted ? (isDirectional ? { opacity: 0, x: travelX } : { opacity: 0 }) : false}
       animate={{ opacity: 1, x: 0 }}
       transition={enterTransition}
+      onAnimationComplete={clearResidualTransform}
       className={toneCn("min-w-0", className)}
       style={style}
     >

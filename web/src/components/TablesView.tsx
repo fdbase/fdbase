@@ -42,6 +42,7 @@ import { ToneTabs, type ToneTabItem } from "@/components/ui/tabs";
 import { toneToast } from "@/components/ui/toaster";
 import { ToneTooltip } from "@/components/ui/tooltip";
 import { ToneTransitionPanel } from "@/components/ui/transition-panel";
+import { TablesMatrixIllustration } from "@/components/visuals/WorkspaceIllustrations";
 import {
   apiData,
   sanitizeBatchOperationForServer,
@@ -2289,7 +2290,7 @@ export function TablesView({
       ) : tables.length === 0 ? (
         <div className="py-6">
           <ToneEmptyState
-            illustration="empty"
+            illustration={<TablesMatrixIllustration size="md" animated />}
             title={t("tables.emptyTitle")}
             description={t("tables.emptyDesc")}
             action={
@@ -2565,7 +2566,10 @@ export function TablesView({
               <ToneSkeleton variant="text" lines={6} />
             </div>
           ) : (
-            <ToneTransitionPanel activeKey={viewMode}>
+            <ToneTransitionPanel
+              activeKey={viewMode}
+              direction={viewMode === "grid" ? -1 : viewMode === "form" ? 1 : 0}
+            >
               {viewMode === "grid" ? (
                 <div
                   className={

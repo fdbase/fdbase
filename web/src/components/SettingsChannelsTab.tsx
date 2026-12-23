@@ -2,9 +2,11 @@ import { Activity, Mail, MessageSquare, Pencil, Plug, Plus, Trash2 } from "lucid
 import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api } from "@/api";
+import { ChannelLogo } from "@/components/ProviderLogo";
 import { ToneSettingsSection } from "@/components/tone/settings-section";
 import { ToneAccordion, type ToneAccordionItem } from "@/components/ui/accordion";
 import { ToneAlert } from "@/components/ui/alert";
+import { ToneAnimatedItem, ToneAnimatedList } from "@/components/ui/animated-list";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCallout } from "@/components/ui/callout";
@@ -20,8 +22,10 @@ import { ToneInput } from "@/components/ui/input";
 import { ToneListCell, ToneListGroup } from "@/components/ui/list-cell";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneSkeleton } from "@/components/ui/skeleton";
+import { ToneStatefulButton } from "@/components/ui/stateful-button";
 import { ToneSwitch } from "@/components/ui/switch";
 import { toneToast } from "@/components/ui/toaster";
+import { ChannelsBridgeIllustration } from "@/components/visuals/WorkspaceIllustrations";
 import { useOpsT } from "@/lib/api-ops";
 import type { ChannelDiagnosticSnapshot } from "@/lib/api-settings-ops";
 import { useI18n } from "@/lib/i18n";
@@ -230,6 +234,21 @@ const OFFICIAL_PLUGIN_PRESETS: ReadonlyArray<OfficialPluginPreset> = [
     ],
   },
 ];
+
+function resolveChannelLogoKey(input: { driver?: string; slug?: string; name?: string }): string {
+  const hint = `${input.driver || ""} ${input.slug || ""} ${input.name || ""}`.toLowerCase();
+  if (hint.includes("feishu") || hint.includes("lark")) return "feishu";
+  if (hint.includes("wecom")) return "wecom";
+  if (hint.includes("email") || hint.includes("imap") || hint.includes("smtp")) return "email";
+  if (hint.includes("dingtalk")) return "dingtalk";
+  if (hint.includes("discord")) return "discord";
+  if (hint.includes("slack")) return "slack";
+  if (hint.includes("teams")) return "teams";
+  if (hint.includes("telegram")) return "telegram";
+  if (hint.includes("whatsapp")) return "whatsapp";
+  if (hint.includes("wechat") || hint.includes("clawbot")) return "wechat";
+  return input.slug || input.driver || "slack";
+}
 
 function getPluginUrls(slug = "<slug>"): { wsUrl: string; webhookUrl: string } {
   if (typeof window === "undefined") {
@@ -815,7 +834,7 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
           <div className="p-5">
             <ToneEmptyState
               compact
-              illustration="empty"
+              illustration={<ChannelsBridgeIllustration size="md" animated />}
               title={t("settings.channels.empty")}
               description={
                 isZh
@@ -835,8 +854,12 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
             />
           </div>
         ) : (
-          <div className="divide-y divide-[var(--tone-border-subtle)]">
-            {channels.map((ch) => {
+          <ToneAnimatedList
+            animateOnMount
+            disableLayout
+            className="divide-y divide-[var(--tone-border-subtle)]"
+          >
+            {channels.map((ch, idx) => {
               const urls = getPluginUrls(ch.slug);
               const persistedCheck = (
                 ch as ChannelItem & { last_check?: ChannelDiagnosticSnapshot }
@@ -864,10 +887,20 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
                   : null,
               ].filter(Boolean);
               return (
-                <div key={ch.id} className="space-y-2.5 px-4 py-3.5 sm:px-5">
+                <ToneAnimatedItem
+                  key={ch.id}
+                  staggerIndex={idx}
+                  className="space-y-2.5 px-4 py-3.5 sm:px-5"
+                >
                   <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
+                        <ChannelLogo
+                          channel={resolveChannelLogoKey(ch)}
+                          name={ch.name || ch.slug}
+                          size={20}
+                          variant="duotone"
+                        />
                         <span className="break-words text-[length:var(--tone-text-caption)] font-semibold text-[var(--tone-ink)]">
                           {ch.name || ch.slug}
                         </span>
@@ -1003,10 +1036,10 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
                       </div>
                     </ToneCallout>
                   )}
-                </div>
+                </ToneAnimatedItem>
               );
             })}
-          </div>
+          </ToneAnimatedList>
         )}
       </ToneSettingsSection>
 
@@ -1038,33 +1071,31 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
               {t("settings.channels.builtinTitle")}
             </div>
             <ToneListGroup>
-              {BUILTIN_PRESETS.map((preset) => {
-                const Icon = preset.icon;
-                return (
-                  <ToneListCell
-                    key={preset.slug}
-                    wrap
-                    onClick={() => {
-                      setCatalogDialogOpen(false);
-                      openBuiltinDialog(preset);
-                    }}
-                    leadingIcon={
-                      <Icon
-                        className="h-4 w-4"
-                        strokeWidth={TONE_ICON_STROKE}
-                        absoluteStrokeWidth
-                      />
-                    }
-                    title={t(preset.titleKey)}
-                    description={t(preset.descKey)}
-                    value={
-                      <span className="font-mono text-[length:var(--tone-text-xs)]">
-                        {preset.badge}
-                      </span>
-                    }
-                  />
-                );
-              })}
+              {BUILTIN_PRESETS.map((preset) => (
+                <ToneListCell
+                  key={preset.slug}
+                  wrap
+                  onClick={() => {
+                    setCatalogDialogOpen(false);
+                    openBuiltinDialog(preset);
+                  }}
+                  leadingIcon={
+                    <ChannelLogo
+                      channel={resolveChannelLogoKey(preset)}
+                      name={t(preset.titleKey)}
+                      size={20}
+                      variant="duotone"
+                    />
+                  }
+                  title={t(preset.titleKey)}
+                  description={t(preset.descKey)}
+                  value={
+                    <span className="font-mono text-[length:var(--tone-text-xs)]">
+                      {preset.badge}
+                    </span>
+                  }
+                />
+              ))}
             </ToneListGroup>
           </div>
 
@@ -1082,7 +1113,12 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
                     openOfficialPluginDialog(preset);
                   }}
                   leadingIcon={
-                    <Plug className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+                    <ChannelLogo
+                      channel={preset.provider}
+                      name={tOps(preset.titleKey)}
+                      size={20}
+                      variant="duotone"
+                    />
                   }
                   title={
                     <span className="inline-flex flex-wrap items-center gap-2">
@@ -1125,15 +1161,17 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
             >
               {t("common.cancel")}
             </ToneButton>
-            <ToneButton
+            <ToneStatefulButton
               variant="primary"
               size="sm"
-              loading={saving}
+              locale={toneLocale}
+              status={saving ? "loading" : formError ? "error" : "idle"}
               disabled={formRiskLevel === "unofficial_bridge" && !formRiskAck}
+              idleLabel={t("settings.channels.dialog.submit")}
+              loadingLabel={t("settings.channels.dialog.submit")}
+              errorLabel={t("settings.channels.dialog.submit")}
               onClick={() => void handleSaveChannel()}
-            >
-              {t("settings.channels.dialog.submit")}
-            </ToneButton>
+            />
           </>
         }
       >

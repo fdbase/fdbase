@@ -15,6 +15,7 @@ import {
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { api, isAbortError } from "@/api";
+import { EcosystemLogo, hasBuiltinLogo } from "@/components/ProviderLogo";
 import { ToneCitationChip } from "@/components/tone/citation-chip";
 import { ToneContextTray, type ToneContextItem } from "@/components/tone/context-tray";
 import { ToneSourcesBar, type ToneCitationSource } from "@/components/tone/sources-bar";
@@ -47,6 +48,7 @@ import {
 } from "@/components/ui/table";
 import { ToneTextarea } from "@/components/ui/textarea";
 import { toneToast } from "@/components/ui/toaster";
+import { SpacesVaultIllustration } from "@/components/visuals/WorkspaceIllustrations";
 import { type GitFileBlob, useDataT } from "@/lib/api-data";
 import { type KBRefinedResponse, type KBReindexRequest, apiKb } from "@/lib/api-kb";
 import { getDesktopBridge } from "@/lib/desktop-bridge";
@@ -512,7 +514,11 @@ export function SpacesFilePreview({
   if (!preview) {
     return (
       <div className="flex min-h-[340px] flex-1 items-center justify-center">
-        <ToneEmptyState compact illustration="inbox" title={t("vault.noFileSelected")} />
+        <ToneEmptyState
+          compact
+          illustration={<SpacesVaultIllustration size="md" animated />}
+          title={t("vault.noFileSelected")}
+        />
       </div>
     );
   }
@@ -741,7 +747,15 @@ export function SpacesFilePreview({
               </ToneBadge>
             )}
             {refinedData?.refinery_engine && (
-              <span className="font-mono text-[var(--tone-ink-secondary)]">
+              <span className="inline-flex items-center gap-1.5 font-mono text-[var(--tone-ink-secondary)]">
+                {hasBuiltinLogo(refinedData.refinery_engine) && (
+                  <EcosystemLogo
+                    tool={refinedData.refinery_engine}
+                    name={refinedData.refinery_engine}
+                    size={14}
+                    variant="duotone"
+                  />
+                )}
                 {refinedData.refinery_tier
                   ? `${refinedData.refinery_tier} · ${refinedData.refinery_engine}`
                   : refinedData.refinery_engine}

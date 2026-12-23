@@ -11,7 +11,9 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api } from "@/api";
+import { EcosystemLogo } from "@/components/ProviderLogo";
 import { ToneAlert } from "@/components/ui/alert";
+import { ToneAnimatedItem, ToneAnimatedList } from "@/components/ui/animated-list";
 import { ToneBadge, type ToneBadgeTone } from "@/components/ui/badge";
 import { ToneBanner } from "@/components/ui/banner";
 import { ToneButton } from "@/components/ui/button";
@@ -31,6 +33,7 @@ import { ToneSkeleton } from "@/components/ui/skeleton";
 import { ToneSwitch } from "@/components/ui/switch";
 import { ToneTimeline, type ToneTimelineItem } from "@/components/ui/timeline";
 import { toneToast } from "@/components/ui/toaster";
+import { SpacesVaultIllustration } from "@/components/visuals/WorkspaceIllustrations";
 import { apiData, type GitFileBlob, useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import type { TranslationKey } from "@/lib/locales/zh-CN";
@@ -49,6 +52,14 @@ function gitStatusTone(status?: string): ToneBadgeTone {
   if (status === "syncing") return "info";
   if (status === "error" || status === "failed") return "destructive";
   return "neutral";
+}
+
+function resolveGitLogoKey(repo: Pick<GitRepository, "provider" | "remote_url">): string {
+  const hint = `${repo.provider} ${repo.remote_url}`.toLowerCase();
+  if (hint.includes("gitlab")) return "gitlab";
+  if (hint.includes("gitea") || hint.includes("forgejo")) return "gitea";
+  if (hint.includes("github")) return "github";
+  return repo.provider || "gitea";
 }
 
 function gitStatusLabelKey(status?: string): TranslationKey {
@@ -448,7 +459,7 @@ export function SpacesGitTab({ spaceSlug, onCountChange, onNavigateUri }: Spaces
         <div className="py-6">
           <ToneEmptyState
             compact
-            illustration="empty"
+            illustration={<SpacesVaultIllustration size="md" animated />}
             title={t("vault.git.emptyTitle")}
             description={t("vault.git.emptyDesc")}
             action={
@@ -472,20 +483,26 @@ export function SpacesGitTab({ spaceSlug, onCountChange, onNavigateUri }: Spaces
         </div>
       ) : (
         <ToneCard radius="lg" className="p-4">
-          <div className="divide-y divide-[var(--tone-border-subtle)]">
-            {repos.map((repo) => {
+          <ToneAnimatedList
+            animateOnMount
+            disableLayout
+            className="divide-y divide-[var(--tone-border-subtle)]"
+          >
+            {repos.map((repo, idx) => {
               const isSyncing = syncingRepoId === repo.id;
               return (
-                <div
+                <ToneAnimatedItem
                   key={repo.id}
+                  staggerIndex={idx}
                   className="flex flex-col gap-3 py-3.5 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between"
                 >
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <GitBranch
-                        className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
-                        strokeWidth={TONE_ICON_STROKE}
-                        absoluteStrokeWidth
+                      <EcosystemLogo
+                        tool={resolveGitLogoKey(repo)}
+                        name={repo.provider || repo.name}
+                        size={18}
+                        variant="duotone"
                       />
                       <span className="truncate text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
                         {repo.name}
@@ -570,10 +587,10 @@ export function SpacesGitTab({ spaceSlug, onCountChange, onNavigateUri }: Spaces
                       />
                     </ToneButton>
                   </div>
-                </div>
+                </ToneAnimatedItem>
               );
             })}
-          </div>
+          </ToneAnimatedList>
         </ToneCard>
       )}
 

@@ -17,23 +17,31 @@ import type * as SettingsSectionModule from "../components/tone/settings-section
 import type * as ShortcutSheetModule from "../components/tone/shortcut-sheet.tsx";
 import type * as SplitPaneModule from "../components/tone/split-pane.tsx";
 import type * as AlertModule from "../components/ui/alert.tsx";
+import type * as AnimatedListModule from "../components/ui/animated-list.tsx";
 import type * as AudioPlayerModule from "../components/ui/audio-player.tsx";
 import type * as BadgeModule from "../components/ui/badge.tsx";
 import type * as ButtonModule from "../components/ui/button.tsx";
 import type * as CalloutModule from "../components/ui/callout.tsx";
 import type * as CardModule from "../components/ui/card.tsx";
 import type * as CheckboxModule from "../components/ui/checkbox.tsx";
+import type * as EmptyStateModule from "../components/ui/empty-state.tsx";
 import type * as FileTypeIconModule from "../components/ui/file-type-icon.tsx";
+import type * as HoverHighlightModule from "../components/ui/hover-highlight.tsx";
 import type * as InputModule from "../components/ui/input.tsx";
 import type * as KbdModule from "../components/ui/kbd.tsx";
 import type * as KpiCardModule from "../components/ui/kpi-card.tsx";
 import type * as ListCellModule from "../components/ui/list-cell.tsx";
 import type * as MeterModule from "../components/ui/meter.tsx";
+import type * as PageTransitionModule from "../components/ui/page-transition.tsx";
 import type * as ProgressModule from "../components/ui/progress.tsx";
+import type * as ProgressRingModule from "../components/ui/progress-ring.tsx";
 import type * as RadioGroupModule from "../components/ui/radio-group.tsx";
+import type * as RollingNumberModule from "../components/ui/rolling-number.tsx";
 import type * as SelectModule from "../components/ui/select.tsx";
+import type * as StatefulButtonModule from "../components/ui/stateful-button.tsx";
 import type * as SwitchModule from "../components/ui/switch.tsx";
 import type * as TextareaModule from "../components/ui/textarea.tsx";
+import type * as TransitionPanelModule from "../components/ui/transition-panel.tsx";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_ROOT = path.resolve(__dirname, "../..");
@@ -206,6 +214,28 @@ describe("Tone UI v1.3 foundation tokens, styles, and WCAG AA contrast", () => {
       );
     }
   });
+
+  it("defines GPU-composited motion craft utilities in index.css with zero catch-all transition utility and prefers-reduced-motion fallback", () => {
+    const forbiddenTransition = ["transition", "all"].join("-");
+    assert.equal(new RegExp(`\\b${forbiddenTransition}\\b`).test(indexCss), false);
+
+    const requiredUtilities = [
+      /\.tone-pressable\s*\{[\s\S]*?--tone-press-scale:\s*0\.985;/,
+      /\.tone-pressable:active:not\(:disabled\):not\(\[aria-disabled="true"\]\):not\(\[data-disabled="true"\]\)/,
+      /\.tone-card-interactive\s*\{[\s\S]*?transition-property:\s*transform,\s*border-color,\s*background-color;/,
+      /\.tone-svg-draw\s*\{[\s\S]*?stroke-dasharray:/,
+      /\.tone-pulse-calm\s*\{[\s\S]*?animation:\s*tone-pulse-calm\b/,
+      /\.tone-wave-bar\s*\{[\s\S]*?transform-box:\s*fill-box;/,
+      /\.tone-view-enter\s*\{[\s\S]*?animation:\s*tone-view-enter-in\s+200ms\b/,
+      /@keyframes\s+tone-view-enter-in\s*\{[\s\S]*?translate3d\(0,\s*4px,\s*0\)/,
+      /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*?\.tone-svg-draw,[\s\S]*?\.tone-pulse-calm,[\s\S]*?\.tone-wave-bar,[\s\S]*?\.tone-view-enter[\s\S]*?animation:\s*none;/,
+      /\[data-tone-motion="instant"\][\s\S]*?\.tone-pressable[\s\S]*?\.tone-view-enter/,
+    ];
+
+    for (const pattern of requiredUtilities) {
+      assert.match(indexCss, pattern, `Expected index.css to match ${pattern}`);
+    }
+  });
 });
 
 describe("Tone UI v1.3 static audit across all non-AI ui/* and tone/* primitives", () => {
@@ -296,6 +326,14 @@ describe("Tone UI v1.3 primitives SSR rendering, Base UI polymorphism, dark mode
   let apiKeyListMod: typeof ApiKeyListModule;
   let splitPaneMod: typeof SplitPaneModule;
   let shortcutSheetMod: typeof ShortcutSheetModule;
+  let emptyStateMod: typeof EmptyStateModule;
+  let pageTransitionMod: typeof PageTransitionModule;
+  let transitionPanelMod: typeof TransitionPanelModule;
+  let animatedListMod: typeof AnimatedListModule;
+  let hoverHighlightMod: typeof HoverHighlightModule;
+  let statefulButtonMod: typeof StatefulButtonModule;
+  let rollingNumberMod: typeof RollingNumberModule;
+  let progressRingMod: typeof ProgressRingModule;
 
   before(async () => {
     server = await createServer({
@@ -333,6 +371,14 @@ describe("Tone UI v1.3 primitives SSR rendering, Base UI polymorphism, dark mode
       apiKeyListMod,
       splitPaneMod,
       shortcutSheetMod,
+      emptyStateMod,
+      pageTransitionMod,
+      transitionPanelMod,
+      animatedListMod,
+      hoverHighlightMod,
+      statefulButtonMod,
+      rollingNumberMod,
+      progressRingMod,
     ] = (await Promise.all([
       server.ssrLoadModule("/src/components/ui/button.tsx"),
       server.ssrLoadModule("/src/components/ui/card.tsx"),
@@ -360,6 +406,14 @@ describe("Tone UI v1.3 primitives SSR rendering, Base UI polymorphism, dark mode
       server.ssrLoadModule("/src/components/tone/api-key-list.tsx"),
       server.ssrLoadModule("/src/components/tone/split-pane.tsx"),
       server.ssrLoadModule("/src/components/tone/shortcut-sheet.tsx"),
+      server.ssrLoadModule("/src/components/ui/empty-state.tsx"),
+      server.ssrLoadModule("/src/components/ui/page-transition.tsx"),
+      server.ssrLoadModule("/src/components/ui/transition-panel.tsx"),
+      server.ssrLoadModule("/src/components/ui/animated-list.tsx"),
+      server.ssrLoadModule("/src/components/ui/hover-highlight.tsx"),
+      server.ssrLoadModule("/src/components/ui/stateful-button.tsx"),
+      server.ssrLoadModule("/src/components/ui/rolling-number.tsx"),
+      server.ssrLoadModule("/src/components/ui/progress-ring.tsx"),
     ])) as [
       typeof ButtonModule,
       typeof CardModule,
@@ -387,6 +441,14 @@ describe("Tone UI v1.3 primitives SSR rendering, Base UI polymorphism, dark mode
       typeof ApiKeyListModule,
       typeof SplitPaneModule,
       typeof ShortcutSheetModule,
+      typeof EmptyStateModule,
+      typeof PageTransitionModule,
+      typeof TransitionPanelModule,
+      typeof AnimatedListModule,
+      typeof HoverHighlightModule,
+      typeof StatefulButtonModule,
+      typeof RollingNumberModule,
+      typeof ProgressRingModule,
     ];
   });
 
@@ -699,5 +761,188 @@ describe("Tone UI v1.3 primitives SSR rendering, Base UI polymorphism, dark mode
     assert.deepEqual(shortcutSheetMod.formatToneShortcutTokens("mod+k", true), ["⌘", "K"]);
     assert.deepEqual(shortcutSheetMod.formatToneShortcutTokens("mod+k", false), ["Ctrl", "K"]);
     assert.deepEqual(shortcutSheetMod.formatToneShortcutTokens("g i", true), ["G", "then", "I"]);
+  });
+
+  it("renders upgraded ToneEmptyState with custom ReactNode illustration slot, built-in variants, icon fallback, and hidden visual mode", () => {
+    const customHtml = renderToStaticMarkup(
+      React.createElement(emptyStateMod.ToneEmptyState, {
+        illustration: React.createElement(
+          "svg",
+          { "data-testid": "spaces-vault-art", viewBox: "0 0 96 64" },
+          React.createElement("rect", { x: 8, y: 8, width: 80, height: 48 }),
+        ),
+        title: "No files yet",
+        description: "Upload documents to index them",
+      }),
+    );
+    assert.match(customHtml, /data-slot="empty-state"/);
+    assert.match(customHtml, /data-slot="empty-state-illustration"/);
+    assert.match(customHtml, /tone-view-enter/);
+    assert.match(customHtml, /data-testid="spaces-vault-art"/);
+
+    const builtInHtml = renderToStaticMarkup(
+      React.createElement(emptyStateMod.ToneEmptyState, {
+        illustration: "search",
+        title: "No matches",
+      }),
+    );
+    assert.match(builtInHtml, /data-slot="empty-state-illustration"/);
+    assert.match(builtInHtml, /<svg\b/);
+
+    const iconHtml = renderToStaticMarkup(
+      React.createElement(emptyStateMod.ToneEmptyState, {
+        icon: React.createElement("span", { "data-testid": "legacy-icon" }, "★"),
+        title: "Legacy icon",
+      }),
+    );
+    assert.match(iconHtml, /data-slot="empty-state-icon"/);
+    assert.match(iconHtml, /data-testid="legacy-icon"/);
+
+    const hiddenHtml = renderToStaticMarkup(
+      React.createElement(emptyStateMod.ToneEmptyState, {
+        illustration: false,
+        title: "Minimal empty",
+      }),
+    );
+    assert.equal(/data-slot="empty-state-illustration"/.test(hiddenHtml), false);
+    assert.equal(/data-slot="empty-state-icon"/.test(hiddenHtml), false);
+  });
+
+  it("validates TonePageTransition, ToneTransitionPanel, and ToneAnimatedList spring/stagger bounds", () => {
+    assert.equal(pageTransitionMod.resolveToneNavDirection("/spaces", "/spaces/doc-1"), "forward");
+    assert.equal(pageTransitionMod.resolveToneNavDirection("/spaces/doc-1", "/spaces"), "back");
+    assert.equal(pageTransitionMod.resolveToneNavDirection("/spaces", "/tables"), "sibling");
+
+    const PageTransition = pageTransitionMod.TonePageTransition as React.ComponentType<
+      Omit<PageTransitionModule.TonePageTransitionProps, "children">
+    >;
+    const pageHtml = renderToStaticMarkup(
+      React.createElement(
+        PageTransition,
+        { transitionKey: "hub", kind: "sibling", spring: "fluid" },
+        React.createElement("div", null, "Hub body"),
+      ),
+    );
+    assert.match(pageHtml, /data-slot="page-transition"/);
+    assert.match(pageHtml, /data-kind="sibling"/);
+
+    const TransitionPanel = transitionPanelMod.ToneTransitionPanel as React.ComponentType<
+      Omit<TransitionPanelModule.ToneTransitionPanelProps, "children">
+    >;
+    const panelHtml = renderToStaticMarkup(
+      React.createElement(
+        TransitionPanel,
+        { activeKey: "overview", direction: 1, spring: "snappy" },
+        React.createElement("div", null, "Tab content"),
+      ),
+    );
+    assert.match(panelHtml, /data-slot="transition-panel"/);
+    assert.match(panelHtml, /Tab content/);
+
+    assert.equal(animatedListMod.resolveToneStaggerDelay(0), 0);
+    assert.equal(animatedListMod.resolveToneStaggerDelay(1), 0.028);
+    assert.equal(animatedListMod.resolveToneStaggerDelay(1, 120), 0.036);
+    assert.ok(animatedListMod.resolveToneStaggerDelay(40) <= 0.12);
+    assert.ok(animatedListMod.resolveToneStaggerDelay(40, 36, 500) <= 0.14);
+
+    const AnimatedList = animatedListMod.ToneAnimatedList as React.ComponentType<
+      Omit<AnimatedListModule.ToneAnimatedListProps, "children">
+    >;
+    const AnimatedItem = animatedListMod.ToneAnimatedItem as unknown as React.ComponentType<
+      Omit<AnimatedListModule.ToneAnimatedItemProps, "children"> & { key?: string }
+    >;
+    const listHtml = renderToStaticMarkup(
+      React.createElement(
+        AnimatedList,
+        { staggerMs: 28, disableLayout: true },
+        React.createElement(AnimatedItem, { key: "a", staggerIndex: 0 }, "Row A"),
+        React.createElement(AnimatedItem, { key: "b", staggerIndex: 1 }, "Row B"),
+      ),
+    );
+    assert.match(listHtml, /data-slot="animated-list"/);
+    assert.match(listHtml, /data-slot="animated-item"/);
+    assert.match(listHtml, /Row A/);
+    assert.match(listHtml, /Row B/);
+  });
+
+  it("renders ToneHoverHighlight, ToneStatefulButton, ToneRollingNumber, and ToneProgressRing with a11y and tabular-nums guarantees", () => {
+    const hoverHtml = renderToStaticMarkup(
+      React.createElement(hoverHighlightMod.ToneHoverHighlight, {
+        activeId: "hub",
+        role: "tablist",
+        orientation: "vertical",
+        showActiveIndicator: true,
+        ariaLabel: "Workspace sections",
+        items: [
+          { id: "hub", label: "Hub", badge: React.createElement("span", null, "3") },
+          { id: "spaces", label: "Spaces", disabled: true },
+        ],
+      }),
+    );
+    assert.match(hoverHtml, /data-slot="hover-highlight"/);
+    assert.match(hoverHtml, /role="tablist"/);
+    assert.match(hoverHtml, /role="tab"[^>]*aria-selected="true"/);
+    assert.match(hoverHtml, /tone-pressable/);
+    assert.match(hoverHtml, /data-disabled="true"/);
+
+    const idleBtnHtml = renderToStaticMarkup(
+      React.createElement(statefulButtonMod.ToneStatefulButton, {
+        status: "idle",
+        idleLabel: "Save",
+        idleIcon: React.createElement("span", { "data-testid": "save-icon" }, "•"),
+      }),
+    );
+    assert.match(idleBtnHtml, /data-slot="stateful-button"/);
+    assert.match(idleBtnHtml, /aria-live="polite"/);
+    assert.match(idleBtnHtml, /aria-atomic="true"/);
+    assert.match(idleBtnHtml, /data-testid="save-icon"/);
+
+    const loadingBtnHtml = renderToStaticMarkup(
+      React.createElement(statefulButtonMod.ToneStatefulButton, {
+        status: "loading",
+        idleLabel: "Save",
+        loadingLabel: "Saving",
+      }),
+    );
+    assert.match(loadingBtnHtml, /aria-busy="true"/);
+    assert.match(loadingBtnHtml, /data-status="loading"/);
+
+    const errorBtnHtml = renderToStaticMarkup(
+      React.createElement(statefulButtonMod.ToneStatefulButton, {
+        status: "error",
+        variant: "primary",
+        idleLabel: "Approve",
+        errorLabel: "Retry",
+      }),
+    );
+    assert.match(errorBtnHtml, /data-status="error"/);
+    assert.match(errorBtnHtml, /data-variant="destructive"/);
+
+    const rollingHtml = renderToStaticMarkup(
+      React.createElement(rollingNumberMod.ToneRollingNumber, {
+        value: 42890,
+        prefix: "$",
+        decimals: 0,
+      }),
+    );
+    assert.match(rollingHtml, /data-slot="rolling-number"/);
+    assert.match(rollingHtml, /tone-tabular/);
+    assert.match(rollingHtml, /tabular-nums/);
+    assert.match(rollingHtml, /font-variant-numeric:tabular-nums/);
+
+    const ringHtml = renderToStaticMarkup(
+      React.createElement(progressRingMod.ToneProgressRing, {
+        value: 82,
+        size: "sm",
+        tone: "completion",
+        showValue: true,
+        label: "Completion",
+      }),
+    );
+    assert.match(ringHtml, /data-slot="progress-ring"/);
+    assert.match(ringHtml, /data-tone="success"/);
+    assert.match(ringHtml, /role="progressbar"/);
+    assert.match(ringHtml, /tabular-nums/);
+    assert.match(ringHtml, /min-w-\[3\.5ch\]/);
   });
 });

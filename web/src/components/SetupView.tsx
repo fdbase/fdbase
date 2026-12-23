@@ -27,14 +27,16 @@ import { ToneScrollHeader } from "@/components/ui/glass";
 import { TONE_ICON_STROKE, ToneStatusIcon } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { ToneLocaleSwitcher, type ToneLocaleOption } from "@/components/ui/locale-switcher";
-import { TonePageTransition, type TonePageTransitionKind } from "@/components/ui/page-transition";
 import { ToneProgress } from "@/components/ui/progress";
 import { ToneRadioGroup, type ToneRadioOption } from "@/components/ui/radio-group";
 import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/segmented-control";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
+import { ToneStatefulButton, type ToneStatefulButtonStatus } from "@/components/ui/stateful-button";
 import { ToneStepper, type ToneStepperStep } from "@/components/ui/stepper";
 import { toneToast } from "@/components/ui/toaster";
 import { ToneToggleGroup } from "@/components/ui/toggle-group";
+import { ToneTransitionPanel } from "@/components/ui/transition-panel";
+import { SetupHeroIllustration } from "@/components/visuals/WorkspaceIllustrations";
 import type { AppLocale } from "@/lib/brand";
 import { formatDesktopPathTail, getDesktopBridge } from "@/lib/desktop-bridge";
 import {
@@ -123,7 +125,7 @@ export function SetupView({
 
   const [step, setStep] = useState<SetupStep>(1);
   const [maxReachedStep, setMaxReachedStep] = useState<SetupStep>(1);
-  const [navDirection, setNavDirection] = useState<TonePageTransitionKind>("forward");
+  const [navDirection, setNavDirection] = useState<1 | -1>(1);
   const {
     inDesktop,
     macDesktop,
@@ -222,6 +224,7 @@ export function SetupView({
   >({ status: "idle" });
 
   const [submitting, setSubmitting] = useState(false);
+  const [finishStatus, setFinishStatus] = useState<ToneStatefulButtonStatus>("idle");
   const [error, setError] = useState<string | null>(null);
 
   const orgNameInputRef = useRef<HTMLInputElement>(null);
@@ -289,7 +292,8 @@ export function SetupView({
     (target: SetupStep) => {
       if (target === step) return;
       setError(null);
-      setNavDirection(target > step ? "forward" : "back");
+      setFinishStatus("idle");
+      setNavDirection(target > step ? 1 : -1);
       setStep(target);
       setMaxReachedStep((prev) => (target > prev ? target : prev));
     },
@@ -370,9 +374,11 @@ export function SetupView({
           icon: (
             <ProviderLogo
               name={label}
+              providerKey={entry.slug}
               iconPath={entry.icon_path}
               iconTone={entry.icon_tone}
               iconFrame={entry.icon_frame}
+              variant="duotone"
               size={20}
             />
           ),
@@ -692,6 +698,7 @@ export function SetupView({
       return;
     }
     setSubmitting(true);
+    setFinishStatus("loading");
     setError(null);
     try {
       const response = await api.bootstrapSetup({
@@ -727,9 +734,11 @@ export function SetupView({
           // ignore
         }
       }
+      setFinishStatus("success");
       toneToast.success(t("setup.completedToast"));
       onCompleted({ demoMode: skipKey && !useLocalHarness, response });
     } catch (err) {
+      setFinishStatus("error");
       if (err instanceof ApiError && err.status === 410) {
         setError(t("setup.error.alreadyInitialized"));
         onAlreadyInitialized();
@@ -826,11 +835,23 @@ export function SetupView({
           )}
         >
           <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-surface)] text-[var(--tone-ink)] shadow-[var(--tone-shadow-xs)]">
-            <FdbaseMark size={20} />
+            <FdbaseMark
+              size={20}
+              animated
+              state={submitting ? "thinking" : finishStatus === "success" ? "success" : "idle"}
+            />
           </div>
           <div className="truncate text-[length:var(--tone-text-base)] font-semibold tracking-[var(--tone-tracking-heading)] text-[var(--tone-ink)]">
             {brandName}
           </div>
+        </div>
+
+        <div className="relative z-10 flex flex-1 items-center justify-center px-7 py-4">
+          <SetupHeroIllustration
+            size="lg"
+            animated
+            className="tone-view-enter max-w-[260px] opacity-95"
+          />
         </div>
 
         <nav aria-label={t("setup.stepIndicator", { step })} className="relative z-10 px-7 pb-7">
@@ -864,7 +885,12 @@ export function SetupView({
         >
           <div className="flex items-center justify-between gap-3">
             <div className="flex min-w-0 items-center gap-2.5">
-              <FdbaseMark size={22} tone="ink" />
+              <FdbaseMark
+                size={22}
+                tone="ink"
+                animated
+                state={submitting ? "thinking" : finishStatus === "success" ? "success" : "idle"}
+              />
               <div className="truncate text-[length:var(--tone-text-caption)] font-semibold tracking-[var(--tone-tracking-heading)] text-[var(--tone-ink)]">
                 {brandName}
               </div>
@@ -956,10 +982,10 @@ export function SetupView({
               />
             </nav>
 
-            <TonePageTransition
-              transitionKey={step}
-              kind={navDirection}
-              mode="presence"
+            <ToneTransitionPanel
+              activeKey={step}
+              direction={navDirection}
+              spring="snappy"
               className="space-y-5"
             >
               <h1 className="text-[length:var(--tone-text-xl)] font-semibold tracking-[var(--tone-tracking-heading)] text-[var(--tone-ink)]">
@@ -1476,19 +1502,22 @@ export function SetupView({
                         />
                         {t("fabric.setup.testConnection")}
                       </ToneButton>
-                      <ToneButton
+                      <ToneStatefulButton
                         variant="primary"
                         size="md"
-                        loading={submitting}
+                        status={finishStatus}
+                        locale={toneLocale}
+                        idleLabel={t("setup.finishAndStart")}
+                        loadingLabel={isZh ? "正在初始化…" : "Setting up…"}
+                        successLabel={isZh ? "初始化完成" : "Workspace ready"}
+                        errorLabel={isZh ? "重试完成" : "Retry setup"}
                         onClick={() => void handleFinish(false)}
-                      >
-                        {t("setup.finishAndStart")}
-                      </ToneButton>
+                      />
                     </div>
                   </div>
                 </div>
               )}
-            </TonePageTransition>
+            </ToneTransitionPanel>
           </div>
         </main>
       </div>

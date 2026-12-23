@@ -28,6 +28,7 @@ import { ToneProgress } from "@/components/ui/progress";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneThinkingShimmer } from "@/components/ui/thinking-shimmer";
 import { toneToast } from "@/components/ui/toaster";
+import { MeetingsWaveIllustration } from "@/components/visuals/WorkspaceIllustrations";
 import { useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import { toneCn } from "@/lib/tone-cn";
@@ -564,24 +565,44 @@ export function MobileCaptureSheet({
           <div className="space-y-2">
             <ToneCollapse open={recording} unmountOnExit>
               <ToneCard variant="subtle" radius="md">
-                <ToneCardContent className="space-y-2 px-3 py-2.5">
+                <ToneCardContent className="space-y-2.5 px-3 py-2.5">
                   <div className="flex items-center justify-between gap-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
-                    <span>{t("capture.recordingGuard")}</span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span
+                        aria-hidden="true"
+                        className={toneCn(
+                          "h-2 w-2 shrink-0 rounded-full",
+                          paused
+                            ? "bg-[var(--tone-border-strong)]"
+                            : "tone-pulse-calm bg-[var(--tone-danger)]",
+                        )}
+                      />
+                      <span>{t("capture.recordingGuard")}</span>
+                    </span>
                     <span className="tone-tabular font-semibold text-[var(--tone-ink)]">
                       {formatMsToTimecode(recordMs)}
                     </span>
                   </div>
-                  <div className="flex h-7 items-center gap-1" aria-hidden="true">
-                    {levels.map((amp, idx) => (
-                      <span
-                        key={idx}
-                        style={{ height: `${Math.round(amp * 100)}%` }}
-                        className={toneCn(
-                          "flex-1 rounded-[var(--tone-radius-pill)] transition-[height,background-color] duration-[var(--tone-dur-micro)]",
-                          paused ? "bg-[var(--tone-border-strong)]" : "bg-[var(--tone-accent)]",
-                        )}
-                      />
-                    ))}
+                  <div className="flex items-center gap-2.5" aria-hidden="true">
+                    <MeetingsWaveIllustration
+                      size="sm"
+                      animated={!paused}
+                      className="h-9 w-14 shrink-0"
+                    />
+                    <div className="flex h-7 flex-1 items-center gap-1">
+                      {levels.map((amp, idx) => (
+                        <span
+                          key={idx}
+                          style={{
+                            transform: `scaleY(${Math.max(0.16, Math.min(1, amp)).toFixed(3)})`,
+                          }}
+                          className={toneCn(
+                            "h-full flex-1 origin-center rounded-[var(--tone-radius-pill)] transition-[transform,background-color] duration-[var(--tone-dur-micro)]",
+                            paused ? "bg-[var(--tone-border-strong)]" : "bg-[var(--tone-accent)]",
+                          )}
+                        />
+                      ))}
+                    </div>
                   </div>
                 </ToneCardContent>
               </ToneCard>
@@ -591,7 +612,7 @@ export function MobileCaptureSheet({
               <ToneButton
                 variant={recording ? "destructive" : "secondary"}
                 size="md"
-                className="tone-tabular min-h-11 flex-1 justify-center"
+                className="tone-tabular tone-pressable min-h-11 flex-1 justify-center"
                 disabled={Boolean(uploadingLabel)}
                 onClick={() => void handleToggleWebRecord()}
               >

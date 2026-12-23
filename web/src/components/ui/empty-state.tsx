@@ -561,6 +561,36 @@ export function ToneEmptyIllustration({
   );
 }
 
+const EMPTY_ILLUSTRATION_VARIANTS = new Set<string>([
+  "empty",
+  "search",
+  "error",
+  "inbox",
+  "offline",
+  "forbidden",
+  "not-found",
+  "rate-limited",
+]);
+
+function isToneEmptyIllustrationVariant(value: unknown): value is ToneEmptyIllustrationVariant {
+  return typeof value === "string" && EMPTY_ILLUSTRATION_VARIANTS.has(value);
+}
+
+export interface ToneEmptyStateProps extends Omit<React.HTMLAttributes<HTMLDivElement>, "title"> {
+  ref?: React.Ref<HTMLDivElement>;
+  icon?: React.ReactNode;
+  /** Built-in architectural variant name, custom ReactNode illustration slot (e.g. WorkspaceIllustration), or `false` to hide. */
+  illustration?: ToneEmptyIllustrationVariant | React.ReactNode | false;
+  title: React.ReactNode;
+  /** Semantic heading element for the empty-state title (default `"div"`). */
+  headingAs?: "div" | "h2" | "h3" | "h4";
+  description?: React.ReactNode;
+  action?: React.ReactNode;
+  secondaryAction?: React.ReactNode;
+  compact?: boolean;
+  className?: string;
+}
+
 export function ToneEmptyState({
   ref,
   icon,
@@ -575,20 +605,15 @@ export function ToneEmptyState({
   className = "",
   style,
   ...rest
-}: Omit<React.HTMLAttributes<HTMLDivElement>, "title"> & {
-  ref?: React.Ref<HTMLDivElement>;
-  icon?: React.ReactNode;
-  illustration?: ToneEmptyIllustrationVariant;
-  title: React.ReactNode;
-  /** Semantic heading element for the empty-state title (default `"div"`). */
-  headingAs?: "div" | "h2" | "h3" | "h4";
-  description?: React.ReactNode;
-  action?: React.ReactNode;
-  secondaryAction?: React.ReactNode;
-  compact?: boolean;
-  className?: string;
-}) {
+}: ToneEmptyStateProps) {
   const HeadingTag = headingAs;
+  const hasBuiltInVariant = isToneEmptyIllustrationVariant(illustration);
+  const hasCustomIllustration =
+    illustration !== undefined &&
+    illustration !== null &&
+    illustration !== false &&
+    !hasBuiltInVariant;
+
   return (
     <div
       ref={ref}
@@ -602,15 +627,37 @@ export function ToneEmptyState({
       )}
       {...rest}
     >
-      {icon ? (
-        <div className="mb-3 flex h-10 w-10 shrink-0 items-center justify-center rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] text-[var(--tone-ink-secondary)] shadow-[var(--tone-shadow-xs)]">
+      {hasCustomIllustration ? (
+        <div
+          data-slot="empty-state-illustration"
+          className={toneCn(
+            "tone-view-enter flex shrink-0 items-center justify-center",
+            compact ? "mb-2.5" : "mb-3.5",
+          )}
+        >
+          {illustration}
+        </div>
+      ) : icon ? (
+        <div
+          data-slot="empty-state-icon"
+          className={toneCn(
+            "tone-view-enter flex h-10 w-10 shrink-0 items-center justify-center rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] text-[var(--tone-ink-secondary)] shadow-[var(--tone-shadow-xs)]",
+            compact ? "mb-2.5" : "mb-3",
+          )}
+        >
           {icon}
         </div>
-      ) : (
-        <div className="mb-3">
-          <ToneEmptyIllustration variant={illustration} />
+      ) : illustration !== false && illustration !== null ? (
+        <div
+          data-slot="empty-state-illustration"
+          className={toneCn(
+            "tone-view-enter flex shrink-0 items-center justify-center",
+            compact ? "mb-2.5" : "mb-3",
+          )}
+        >
+          <ToneEmptyIllustration variant={hasBuiltInVariant ? illustration : "empty"} />
         </div>
-      )}
+      ) : null}
       <HeadingTag className="text-[length:var(--tone-text-base)] font-semibold tracking-[var(--tone-tracking-heading)] text-[var(--tone-ink)]">
         {title}
       </HeadingTag>
@@ -628,3 +675,5 @@ export function ToneEmptyState({
     </div>
   );
 }
+
+export const EmptyState = ToneEmptyState;

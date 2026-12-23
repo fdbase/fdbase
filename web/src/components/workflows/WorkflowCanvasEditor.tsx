@@ -35,6 +35,7 @@ import { ToneInput } from "@/components/ui/input";
 import { ToneCollapse } from "@/components/ui/presence";
 import { ToneSegmentedControl } from "@/components/ui/segmented-control";
 import { ToneSheet } from "@/components/ui/sheet";
+import { ToneStatefulButton } from "@/components/ui/stateful-button";
 import { useI18n } from "@/lib/i18n";
 import type { WorkflowEventCatalogItem } from "@/lib/api-workflows-studio";
 import { toneCn } from "@/lib/tone-cn";
@@ -343,17 +344,18 @@ export function WorkflowCanvasEditor({
             <FlaskConical className="mr-1.5 h-4 w-4 shrink-0" strokeWidth={TONE_ICON_STROKE} />
             <span className="truncate">{isZh ? "模拟 Dry-Run" : "Dry-Run Draft"}</span>
           </ToneButton>
-          <ToneButton
+          <ToneStatefulButton
             variant="primary"
+            size="md"
+            locale={toneLocale}
+            status={saving ? "loading" : "idle"}
             className="min-h-[44px] sm:min-h-0"
             onClick={onSave}
-            disabled={saving || !draft.name.trim() || draft.steps.length === 0}
-          >
-            <Save className="mr-1.5 h-4 w-4 shrink-0" strokeWidth={TONE_ICON_STROKE} />
-            <span className="truncate">
-              {saving ? (isZh ? "保存中..." : "Saving...") : isZh ? "保存流程" : "Save Workflow"}
-            </span>
-          </ToneButton>
+            disabled={!draft.name.trim() || draft.steps.length === 0}
+            idleIcon={<Save className="h-4 w-4 shrink-0" strokeWidth={TONE_ICON_STROKE} />}
+            idleLabel={isZh ? "保存流程" : "Save Workflow"}
+            loadingLabel={isZh ? "保存中..." : "Saving..."}
+          />
         </div>
       </div>
 
@@ -466,7 +468,7 @@ export function WorkflowCanvasEditor({
               </ToneCard>
 
               {/* STEPS CHAIN */}
-              <ToneAnimatedList className="w-full min-w-0">
+              <ToneAnimatedList animateOnMount className="w-full min-w-0">
                 {draft.steps.map((step, idx) => {
                   const meta = STEP_TYPE_META[step.type];
                   const selected = selectedStepIndex === idx;
@@ -479,6 +481,7 @@ export function WorkflowCanvasEditor({
                   return (
                     <ToneAnimatedItem
                       key={`${step.id || idx}-${idx}`}
+                      staggerIndex={idx}
                       className="flex w-full min-w-0 flex-col items-center"
                     >
                       {/* Connector + Insert Button */}

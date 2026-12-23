@@ -79,6 +79,10 @@ import { ToneTextarea } from "@/components/ui/textarea";
 import { ToneThinkingShimmer } from "@/components/ui/thinking-shimmer";
 import { ToneTransitionPanel } from "@/components/ui/transition-panel";
 import { toneToast } from "@/components/ui/toaster";
+import {
+  ProjectsBlueprintIllustration,
+  SearchRadarIllustration,
+} from "@/components/visuals/WorkspaceIllustrations";
 import { apiData, type OrgUserSummary, useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import type { ExtraDataKey } from "@/lib/locales/extra-data";
@@ -1572,7 +1576,7 @@ export function ProjectsView({
           {projectSearch.trim() || statusFilter !== "all" ? (
             <ToneEmptyState
               compact
-              illustration="search"
+              illustration={<SearchRadarIllustration size="sm" animated />}
               title={t("projects.searchEmptyTitle")}
               description={t("projects.searchEmptyDesc")}
               action={
@@ -1591,7 +1595,7 @@ export function ProjectsView({
           ) : (
             <ToneEmptyState
               compact
-              illustration="empty"
+              illustration={<ProjectsBlueprintIllustration size="sm" animated />}
               title={t("projects.emptyTitle")}
               description={t("projects.emptyDesc")}
               action={
@@ -1648,7 +1652,11 @@ export function ProjectsView({
 
   const projectWorkspacePane = !selectedProject ? (
     <div className="flex min-h-[360px] items-center justify-center p-6">
-      <ToneEmptyState compact illustration="inbox" title={t("projects.selectHint")} />
+      <ToneEmptyState
+        compact
+        illustration={<ProjectsBlueprintIllustration size="md" animated />}
+        title={t("projects.selectHint")}
+      />
     </div>
   ) : (
     <div className="flex h-full min-h-0 min-w-0 max-w-full flex-col">

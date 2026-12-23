@@ -13,6 +13,7 @@ import { ToneField } from "@/components/ui/field";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/segmented-control";
+import { ToneStatefulButton } from "@/components/ui/stateful-button";
 import { toneToast } from "@/components/ui/toaster";
 import { useOpsT } from "@/lib/api-ops";
 import { formatRoleLabel, type OpsHealthOverview } from "@/lib/api-settings-ops";
@@ -181,16 +182,24 @@ export function SettingsWorkspaceTab({
                       : "Workspace preferences synced"}
                 </span>
               )}
-              <ToneButton
+              <ToneStatefulButton
                 variant="primary"
                 size="sm"
-                loading={savingOrgPrefs}
+                locale={toneLocale}
+                status={savingOrgPrefs ? "loading" : orgPrefsError ? "error" : "idle"}
                 disabled={!orgPrefsDirty}
+                idleIcon={
+                  <Save
+                    className="h-3.5 w-3.5"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                }
+                idleLabel={t("settings.account.savePrefs")}
+                loadingLabel={t("settings.account.savePrefs")}
+                errorLabel={t("settings.account.savePrefs")}
                 onClick={() => void handleSaveOrgPrefs()}
-              >
-                <Save className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-                {t("settings.account.savePrefs")}
-              </ToneButton>
+              />
             </div>
           ) : undefined
         }

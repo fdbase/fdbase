@@ -1,5 +1,6 @@
-import { memo, useMemo, useState } from "react";
+import { memo, useMemo, useRef, useState } from "react";
 
+import { ProviderLogo, hasBuiltinLogo } from "@/components/ProviderLogo";
 import {
   ToneAgentGraph,
   type ToneAgentGraphEdge,
@@ -10,6 +11,8 @@ import { ToneAgentTree, type ToneAgentTreeNode } from "@/components/tone/agent-t
 import { ToneStreamMarkdown } from "@/components/tone/stream-markdown";
 import { ToneChatMessage } from "@/components/ui/chat-message";
 import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/segmented-control";
+import { ToneTransitionPanel } from "@/components/ui/transition-panel";
+import { AgentRoomIllustration } from "@/components/visuals/WorkspaceIllustrations";
 import type { AgentProfile, MessageView } from "@/types";
 
 export type RoomPrimaryMode = "mention" | "parallel_synthesis" | "debate" | "relay";
@@ -365,8 +368,19 @@ export const AgentRoomWorkbench = memo(function AgentRoomWorkbench({
 }: AgentRoomWorkbenchProps) {
   const isZh = locale === "zh";
   const [tab, setTab] = useState<WorkbenchTab>("plan");
+  const [tabDirection, setTabDirection] = useState<number>(1);
+  const prevTabRef = useRef<WorkbenchTab>("plan");
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [customSteps, setCustomSteps] = useState<ToneAgentPlanStep[]>([]);
+
+  const tabOrder: Record<WorkbenchTab, number> = { plan: 0, graph: 1, tree: 2 };
+  const handleTabChange = (next: WorkbenchTab) => {
+    const prevOrder = tabOrder[prevTabRef.current] ?? 0;
+    const nextOrder = tabOrder[next] ?? 0;
+    setTabDirection(nextOrder >= prevOrder ? 1 : -1);
+    prevTabRef.current = next;
+    setTab(next);
+  };
 
   const participants = useMemo<ResolvedRoleStatus[]>(() => {
     const bySlug = new Map(agentProfiles.map((p) => [p.slug, p]));
@@ -454,63 +468,92 @@ export const AgentRoomWorkbench = memo(function AgentRoomWorkbench({
   return (
     <div className="space-y-2.5 pt-1">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <ToneSegmentedControl
-          size="sm"
-          options={tabOptions}
-          value={tab}
-          onChange={setTab}
-          aria-label={isZh ? "多 AI 协作视图" : "Multi-AI Room view"}
-        />
-        <span className="tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-          {isZh ? `${participants.length} 位 AI 员工协同` : `${participants.length} active agents`}
-        </span>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <AgentRoomIllustration
+            size="sm"
+            animated={isRunning || !hasUserPrompt}
+            className="h-9 w-14 shrink-0"
+          />
+          <ToneSegmentedControl
+            size="sm"
+            options={tabOptions}
+            value={tab}
+            onChange={handleTabChange}
+            aria-label={isZh ? "多 AI 协作视图" : "Multi-AI Room view"}
+          />
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {participants.slice(0, 4).map((p) =>
+            hasBuiltinLogo(p.role) ? (
+              <span
+                key={p.slug}
+                title={`${p.name} (${p.role})`}
+                className="inline-flex items-center gap-1 rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-surface)] px-1.5 py-0.5 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]"
+              >
+                <ProviderLogo name={p.role} providerKey={p.role} size={13} variant="duotone" />
+                <span className="max-w-[72px] truncate">{p.name}</span>
+              </span>
+            ) : null,
+          )}
+          <span className="tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+            {isZh
+              ? `${participants.length} 位 AI 员工协同`
+              : `${participants.length} active agents`}
+          </span>
+        </div>
       </div>
 
-      {tab === "plan" && (
-        <ToneAgentPlanCard
-          title={isZh ? "多角色协作执行计划" : "Multi-Agent Orchestration Plan"}
-          steps={combinedPlanSteps}
-          editable
-          onAddStep={(stepTitle) =>
-            setCustomSteps((prev) => [
-              ...prev,
-              { id: `custom-${Date.now()}`, title: stepTitle, status: "pending" },
-            ])
-          }
-          onToggleStep={(id) =>
-            setCustomSteps((prev) =>
-              prev.map((step) =>
-                step.id === id
-                  ? { ...step, status: step.status === "done" ? "pending" : "done" }
-                  : step,
-              ),
-            )
-          }
-          onRemoveStep={(id) => setCustomSteps((prev) => prev.filter((step) => step.id !== id))}
-          locale={locale}
-        />
-      )}
+      <ToneTransitionPanel
+        activeKey={`${roomMode}:${tab}`}
+        direction={tabDirection}
+        spring="snappy"
+      >
+        {tab === "plan" && (
+          <ToneAgentPlanCard
+            title={isZh ? "多角色协作执行计划" : "Multi-Agent Orchestration Plan"}
+            steps={combinedPlanSteps}
+            editable
+            onAddStep={(stepTitle) =>
+              setCustomSteps((prev) => [
+                ...prev,
+                { id: `custom-${Date.now()}`, title: stepTitle, status: "pending" },
+              ])
+            }
+            onToggleStep={(id) =>
+              setCustomSteps((prev) =>
+                prev.map((step) =>
+                  step.id === id
+                    ? { ...step, status: step.status === "done" ? "pending" : "done" }
+                    : step,
+                ),
+              )
+            }
+            onRemoveStep={(id) => setCustomSteps((prev) => prev.filter((step) => step.id !== id))}
+            locale={locale}
+          />
+        )}
 
-      {tab === "graph" && (
-        <ToneAgentGraph
-          title={isZh ? "Agent 协作拓扑图" : "Agent Collaboration Graph"}
-          nodes={graphNodes}
-          edges={graphEdges}
-          selectedNodeId={selectedNodeId}
-          onSelectNode={(node) => setSelectedNodeId(node?.id ?? null)}
-          height={230}
-          locale={locale}
-        />
-      )}
+        {tab === "graph" && (
+          <ToneAgentGraph
+            title={isZh ? "Agent 协作拓扑图" : "Agent Collaboration Graph"}
+            nodes={graphNodes}
+            edges={graphEdges}
+            selectedNodeId={selectedNodeId}
+            onSelectNode={(node) => setSelectedNodeId(node?.id ?? null)}
+            height={230}
+            locale={locale}
+          />
+        )}
 
-      {tab === "tree" && (
-        <ToneAgentTree
-          nodes={treeNodes}
-          selectedNodeId={selectedNodeId}
-          onSelectNode={(node) => setSelectedNodeId(node?.id ?? null)}
-          locale={locale}
-        />
-      )}
+        {tab === "tree" && (
+          <ToneAgentTree
+            nodes={treeNodes}
+            selectedNodeId={selectedNodeId}
+            onSelectNode={(node) => setSelectedNodeId(node?.id ?? null)}
+            locale={locale}
+          />
+        )}
+      </ToneTransitionPanel>
 
       {selectedParticipant?.latestMessage && (
         <ToneChatMessage

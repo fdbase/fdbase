@@ -13,6 +13,7 @@ import { ToneInput } from "@/components/ui/input";
 import { ToneCollapse } from "@/components/ui/presence";
 import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/segmented-control";
 import { ToneSeparator } from "@/components/ui/separator";
+import { ToneStatefulButton, type ToneStatefulButtonStatus } from "@/components/ui/stateful-button";
 import { toneToast } from "@/components/ui/toaster";
 import { ToneTransitionPanel } from "@/components/ui/transition-panel";
 import { apiGovOps, type PairCodePreviewResponse } from "@/lib/api-gov-ops";
@@ -24,6 +25,7 @@ import type { AuthMeResponse, OIDCProviderItem } from "@/types";
 
 import { LoginBrandPanel } from "./BrandVisuals";
 import { FdbaseMark } from "./FdbaseMark";
+import { ProviderLogo, hasBuiltinLogo } from "./ProviderLogo";
 
 interface LoginViewProps {
   revokedNotice?: boolean;
@@ -57,6 +59,7 @@ export function LoginView({
   const [password, setPassword] = useState("");
   const [capsLockOn, setCapsLockOn] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [passwordStatus, setPasswordStatus] = useState<ToneStatefulButtonStatus>("idle");
   const [error, setError] = useState<string | null>(null);
   const [instanceStatus, setInstanceStatus] = useState<"online" | "offline" | null>(null);
 
@@ -64,6 +67,7 @@ export function LoginView({
   const [pairCode, setPairCode] = useState("");
   const [pairPreview, setPairPreview] = useState<PairCodePreviewResponse | null>(null);
   const [redeemingPairCode, setRedeemingPairCode] = useState(false);
+  const [pairStatus, setPairStatus] = useState<ToneStatefulButtonStatus>("idle");
 
   // OIDC state
   const [oidcProviders, setOidcProviders] = useState<OIDCProviderItem[]>([]);
@@ -215,11 +219,14 @@ export function LoginView({
     const code = pairCode.trim();
     if (!code || redeemingPairCode) return;
     setRedeemingPairCode(true);
+    setPairStatus("loading");
     setError(null);
     try {
       await apiGovOps.redeemPairCode(code, inDesktop ? "FDBase Desktop" : "Web Browser");
+      setPairStatus("success");
       await completeAuthReload();
     } catch (err) {
+      setPairStatus("error");
       setError(
         err instanceof Error ? err.message : isZh ? "配对登录失败" : "Pair code sign-in failed",
       );
@@ -233,24 +240,29 @@ export function LoginView({
     const trimmedUser = username.trim();
     if (!trimmedUser) {
       setError(t("login.requiredError"));
+      setPasswordStatus("error");
       usernameInputRef.current?.focus();
       return;
     }
     if (!password) {
       setError(t("login.requiredError"));
+      setPasswordStatus("error");
       passwordInputRef.current?.focus();
       return;
     }
 
     setSubmitting(true);
+    setPasswordStatus("loading");
     setError(null);
     try {
       const auth = await api.login({ username: trimmedUser, password });
+      setPasswordStatus("success");
       toneToast.success(
         t("login.welcomeToast", { name: auth.user.display_name || auth.user.username }),
       );
       onSuccess(auth);
     } catch (err) {
+      setPasswordStatus("error");
       if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
         setError(t("login.failed"));
       } else {
@@ -305,9 +317,20 @@ export function LoginView({
               : "pt-[max(2.5rem,calc(1.5rem+var(--tone-safe-top)))] sm:pt-14",
           )}
         >
-          <div className="w-full max-w-md">
+          <div className="tone-view-enter w-full max-w-md">
             <div className="mb-6 flex items-center gap-2.5 lg:hidden">
-              <FdbaseMark size={26} tone="ink" />
+              <FdbaseMark
+                size={26}
+                tone="ink"
+                animated
+                state={
+                  submitting || redeemingPairCode
+                    ? "thinking"
+                    : passwordStatus === "success" || pairStatus === "success"
+                      ? "success"
+                      : "idle"
+                }
+              />
               <span className="text-[length:var(--tone-text-lg)] font-semibold tracking-[var(--tone-tracking-heading)] text-[var(--tone-ink)]">
                 {brandName}
               </span>
@@ -394,6 +417,7 @@ export function LoginView({
                           onChange={(e) => {
                             setUsername(e.target.value);
                             if (error) setError(null);
+                            if (passwordStatus === "error") setPasswordStatus("idle");
                           }}
                           leadingIcon={
                             <User
@@ -423,6 +447,7 @@ export function LoginView({
                           onChange={(e) => {
                             setPassword(e.target.value);
                             if (error) setError(null);
+                            if (passwordStatus === "error") setPasswordStatus("idle");
                           }}
                           onKeyUp={(e) => {
                             setCapsLockOn(e.getModifierState("CapsLock"));
@@ -451,20 +476,25 @@ export function LoginView({
                         </ToneCollapse>
                       </ToneField>
 
-                      <ToneButton
+                      <ToneStatefulButton
                         type="submit"
                         variant="primary"
                         size="md"
-                        fullWidth
-                        loading={submitting}
-                      >
-                        <LogIn
-                          className="h-4 w-4"
-                          strokeWidth={TONE_ICON_STROKE}
-                          absoluteStrokeWidth
-                        />
-                        {t("login.submit")}
-                      </ToneButton>
+                        className="w-full"
+                        status={passwordStatus}
+                        locale={toneLocale}
+                        idleIcon={
+                          <LogIn
+                            className="h-4 w-4"
+                            strokeWidth={TONE_ICON_STROKE}
+                            absoluteStrokeWidth
+                          />
+                        }
+                        idleLabel={t("login.submit")}
+                        loadingLabel={isZh ? "正在登录…" : "Signing in…"}
+                        successLabel={isZh ? "已登录" : "Signed in"}
+                        errorLabel={isZh ? "重新登录" : "Try again"}
+                      />
 
                       <p className="text-center text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
                         {isZh
@@ -488,6 +518,7 @@ export function LoginView({
                                 setPairCode(e.target.value);
                                 setPairPreview(null);
                                 if (error) setError(null);
+                                if (pairStatus === "error") setPairStatus("idle");
                               }}
                               onKeyDown={(e) => {
                                 if (e.key === "Enter" && !isImeComposing(e) && pairCode.trim()) {
@@ -532,21 +563,26 @@ export function LoginView({
                         )}
                       </ToneCollapse>
 
-                      <ToneButton
+                      <ToneStatefulButton
                         variant="primary"
                         size="md"
-                        fullWidth
-                        loading={redeemingPairCode}
+                        className="w-full"
+                        status={pairStatus}
+                        locale={toneLocale}
                         disabled={!pairCode.trim()}
                         onClick={() => void handleRedeemPairCode()}
-                      >
-                        <LogIn
-                          className="h-4 w-4"
-                          strokeWidth={TONE_ICON_STROKE}
-                          absoluteStrokeWidth
-                        />
-                        {isZh ? "使用配对码登录" : "Sign In with Pair Code"}
-                      </ToneButton>
+                        idleIcon={
+                          <LogIn
+                            className="h-4 w-4"
+                            strokeWidth={TONE_ICON_STROKE}
+                            absoluteStrokeWidth
+                          />
+                        }
+                        idleLabel={isZh ? "使用配对码登录" : "Sign In with Pair Code"}
+                        loadingLabel={isZh ? "正在验证配对码…" : "Verifying…"}
+                        successLabel={isZh ? "已配对登录" : "Signed in"}
+                        errorLabel={isZh ? "重试配对码" : "Retry code"}
+                      />
                     </div>
                   )}
                 </ToneTransitionPanel>
@@ -562,22 +598,34 @@ export function LoginView({
                     </div>
 
                     <div className="space-y-2">
-                      {oidcProviders.map((provider) =>
-                        inDesktop ? (
-                          <ToneButton
-                            key={provider.slug}
-                            variant="secondary"
-                            size="md"
-                            fullWidth
-                            loading={oidcLoadingSlug === provider.slug}
-                            disabled={oidcLoadingSlug !== null && oidcLoadingSlug !== provider.slug}
-                            onClick={() => void handleDesktopOidcLogin(provider.slug)}
-                          >
+                      {oidcProviders.map((provider) => {
+                        const providerIcon =
+                          hasBuiltinLogo(provider.slug) || hasBuiltinLogo(provider.display_name) ? (
+                            <ProviderLogo
+                              name={provider.display_name}
+                              providerKey={provider.slug}
+                              size={16}
+                              variant="duotone"
+                            />
+                          ) : (
                             <KeyRound
                               className="h-4 w-4"
                               strokeWidth={TONE_ICON_STROKE}
                               absoluteStrokeWidth
                             />
+                          );
+                        return inDesktop ? (
+                          <ToneButton
+                            key={provider.slug}
+                            variant="secondary"
+                            size="md"
+                            fullWidth
+                            className="tone-pressable"
+                            loading={oidcLoadingSlug === provider.slug}
+                            disabled={oidcLoadingSlug !== null && oidcLoadingSlug !== provider.slug}
+                            onClick={() => void handleDesktopOidcLogin(provider.slug)}
+                          >
+                            {providerIcon}
                             {t("login.ssoButton", { provider: provider.display_name })}
                           </ToneButton>
                         ) : (
@@ -586,19 +634,16 @@ export function LoginView({
                             variant="secondary"
                             size="md"
                             fullWidth
+                            className="tone-pressable"
                             render={
                               <a href={provider.login_url || api.getOIDCLoginUrl(provider.slug)} />
                             }
                           >
-                            <KeyRound
-                              className="h-4 w-4"
-                              strokeWidth={TONE_ICON_STROKE}
-                              absoluteStrokeWidth
-                            />
+                            {providerIcon}
                             {t("login.ssoButton", { provider: provider.display_name })}
                           </ToneButton>
-                        ),
-                      )}
+                        );
+                      })}
                     </div>
 
                     {inDesktop && oidcLoadingSlug && (

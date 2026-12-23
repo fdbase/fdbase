@@ -24,6 +24,7 @@ import { ApiError, api, isAbortError } from "@/api";
 import { ToneBreakdownBar, type ToneBreakdownSegment } from "@/components/tone/breakdown-bar";
 import { TonePageHeader } from "@/components/tone/page-header";
 import { ToneAlert } from "@/components/ui/alert";
+import { ToneAnimatedItem, ToneAnimatedList } from "@/components/ui/animated-list";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCard } from "@/components/ui/card";
@@ -34,6 +35,7 @@ import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { ToneKpiCard } from "@/components/ui/kpi-card";
 import { ToneProgressRing } from "@/components/ui/progress-ring";
+import { ToneRollingNumber } from "@/components/ui/rolling-number";
 import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/segmented-control";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneSkeleton } from "@/components/ui/skeleton";
@@ -1024,108 +1026,120 @@ export function DashboardView({
               </ToneButton>
             </div>
 
-            <div className="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4">
-              <ToneKpiCard
-                label={t("dashboard.impact.docs")}
-                value={impact.documents_processed}
-                delta={docsDelta?.delta}
-                deltaTone={docsDelta?.tone}
-                comparison={docsDelta ? comparisonLabel : undefined}
-                sparkline={sparkDocs}
-                loading={isInitialLoading}
-                locale={toneLocale}
-                className="min-w-0 overflow-hidden p-3 sm:p-[var(--tone-card-p)] max-sm:[&_svg[width='96']]:hidden"
-                onClick={() => openAuditDrilldown("impact")}
-                icon={
-                  <FileCheck2
-                    aria-hidden="true"
-                    className="h-4 w-4"
-                    strokeWidth={TONE_ICON_STROKE}
-                    absoluteStrokeWidth
-                  />
-                }
-              />
-              <ToneKpiCard
-                label={t("dashboard.impact.risks")}
-                value={impact.risks_blocked}
-                delta={risksDelta?.delta}
-                deltaTone={risksDelta?.tone}
-                comparison={risksDelta ? comparisonLabel : undefined}
-                sparkline={sparkSec}
-                loading={isInitialLoading}
-                locale={toneLocale}
-                className="min-w-0 overflow-hidden p-3 sm:p-[var(--tone-card-p)] max-sm:[&_svg[width='96']]:hidden"
-                onClick={() => openAuditDrilldown("security")}
-                icon={
-                  <ShieldAlert
-                    aria-hidden="true"
-                    className={
-                      impact.risks_blocked > 0 ? "h-4 w-4 text-[var(--tone-warning)]" : "h-4 w-4"
-                    }
-                    strokeWidth={TONE_ICON_STROKE}
-                    absoluteStrokeWidth
-                  />
-                }
-              />
-              <ToneKpiCard
-                label={t("dashboard.impact.decided")}
-                value={impact.approvals_decided}
-                delta={apvDelta?.delta}
-                deltaTone={apvDelta?.tone}
-                comparison={
-                  impact.avg_approval_latency_min > 0
-                    ? isZh
-                      ? `均耗时 ${impact.avg_approval_latency_min}m`
-                      : `avg ${impact.avg_approval_latency_min}m`
-                    : apvDelta
-                      ? comparisonLabel
-                      : undefined
-                }
-                sparkline={sparkApprovals}
-                loading={isInitialLoading}
-                locale={toneLocale}
-                className="min-w-0 overflow-hidden p-3 sm:p-[var(--tone-card-p)] max-sm:[&_svg[width='96']]:hidden"
-                status={
-                  impact.pending_approvals > 0 ? (
-                    <ToneBadge tone="warning" className="tone-tabular shrink-0 whitespace-nowrap">
-                      {t("dashboard.impact.pending", { count: impact.pending_approvals })}
-                    </ToneBadge>
-                  ) : undefined
-                }
-                onClick={handleOpenApprovals}
-                icon={
-                  impact.pending_approvals > 0 ? undefined : (
-                    <CheckCircle2
+            <ToneAnimatedList
+              animateOnMount
+              disableLayout
+              className="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4"
+            >
+              <ToneAnimatedItem staggerIndex={0} className="min-w-0">
+                <ToneKpiCard
+                  label={t("dashboard.impact.docs")}
+                  value={impact.documents_processed}
+                  delta={docsDelta?.delta}
+                  deltaTone={docsDelta?.tone}
+                  comparison={docsDelta ? comparisonLabel : undefined}
+                  sparkline={sparkDocs}
+                  loading={isInitialLoading}
+                  locale={toneLocale}
+                  className="tone-card-interactive h-full min-w-0 overflow-hidden p-3 sm:p-[var(--tone-card-p)] max-sm:[&_svg[width='96']]:hidden"
+                  onClick={() => openAuditDrilldown("impact")}
+                  icon={
+                    <FileCheck2
                       aria-hidden="true"
                       className="h-4 w-4"
                       strokeWidth={TONE_ICON_STROKE}
                       absoluteStrokeWidth
                     />
-                  )
-                }
-              />
-              <ToneKpiCard
-                label={t("dashboard.impact.hours")}
-                value={impact.estimated_hours_saved}
-                decimals={1}
-                suffix={` ${t("dashboard.impact.hoursUnit")}`}
-                delta={hoursDelta?.delta}
-                deltaTone={hoursDelta?.tone}
-                comparison={hoursDelta ? comparisonLabel : undefined}
-                loading={isInitialLoading}
-                locale={toneLocale}
-                className="min-w-0 overflow-hidden p-3 sm:p-[var(--tone-card-p)]"
-                onClick={() => openAuditDrilldown("impact")}
-                icon={
-                  <Clock
-                    aria-hidden="true"
-                    className="h-4 w-4"
-                    strokeWidth={TONE_ICON_STROKE}
-                    absoluteStrokeWidth
-                  />
-                }
-              />
-            </div>
+                  }
+                />
+              </ToneAnimatedItem>
+              <ToneAnimatedItem staggerIndex={1} className="min-w-0">
+                <ToneKpiCard
+                  label={t("dashboard.impact.risks")}
+                  value={impact.risks_blocked}
+                  delta={risksDelta?.delta}
+                  deltaTone={risksDelta?.tone}
+                  comparison={risksDelta ? comparisonLabel : undefined}
+                  sparkline={sparkSec}
+                  loading={isInitialLoading}
+                  locale={toneLocale}
+                  className="tone-card-interactive h-full min-w-0 overflow-hidden p-3 sm:p-[var(--tone-card-p)] max-sm:[&_svg[width='96']]:hidden"
+                  onClick={() => openAuditDrilldown("security")}
+                  icon={
+                    <ShieldAlert
+                      aria-hidden="true"
+                      className={
+                        impact.risks_blocked > 0 ? "h-4 w-4 text-[var(--tone-warning)]" : "h-4 w-4"
+                      }
+                      strokeWidth={TONE_ICON_STROKE}
+                      absoluteStrokeWidth
+                    />
+                  }
+                />
+              </ToneAnimatedItem>
+              <ToneAnimatedItem staggerIndex={2} className="min-w-0">
+                <ToneKpiCard
+                  label={t("dashboard.impact.decided")}
+                  value={impact.approvals_decided}
+                  delta={apvDelta?.delta}
+                  deltaTone={apvDelta?.tone}
+                  comparison={
+                    impact.avg_approval_latency_min > 0
+                      ? isZh
+                        ? `均耗时 ${impact.avg_approval_latency_min}m`
+                        : `avg ${impact.avg_approval_latency_min}m`
+                      : apvDelta
+                        ? comparisonLabel
+                        : undefined
+                  }
+                  sparkline={sparkApprovals}
+                  loading={isInitialLoading}
+                  locale={toneLocale}
+                  className="tone-card-interactive h-full min-w-0 overflow-hidden p-3 sm:p-[var(--tone-card-p)] max-sm:[&_svg[width='96']]:hidden"
+                  status={
+                    impact.pending_approvals > 0 ? (
+                      <ToneBadge tone="warning" className="tone-tabular shrink-0 whitespace-nowrap">
+                        {t("dashboard.impact.pending", { count: impact.pending_approvals })}
+                      </ToneBadge>
+                    ) : undefined
+                  }
+                  onClick={handleOpenApprovals}
+                  icon={
+                    impact.pending_approvals > 0 ? undefined : (
+                      <CheckCircle2
+                        aria-hidden="true"
+                        className="h-4 w-4"
+                        strokeWidth={TONE_ICON_STROKE}
+                        absoluteStrokeWidth
+                      />
+                    )
+                  }
+                />
+              </ToneAnimatedItem>
+              <ToneAnimatedItem staggerIndex={3} className="min-w-0">
+                <ToneKpiCard
+                  label={t("dashboard.impact.hours")}
+                  value={impact.estimated_hours_saved}
+                  decimals={1}
+                  suffix={` ${t("dashboard.impact.hoursUnit")}`}
+                  delta={hoursDelta?.delta}
+                  deltaTone={hoursDelta?.tone}
+                  comparison={hoursDelta ? comparisonLabel : undefined}
+                  loading={isInitialLoading}
+                  locale={toneLocale}
+                  className="tone-card-interactive h-full min-w-0 overflow-hidden p-3 sm:p-[var(--tone-card-p)]"
+                  onClick={() => openAuditDrilldown("impact")}
+                  icon={
+                    <Clock
+                      aria-hidden="true"
+                      className="h-4 w-4"
+                      strokeWidth={TONE_ICON_STROKE}
+                      absoluteStrokeWidth
+                    />
+                  }
+                />
+              </ToneAnimatedItem>
+            </ToneAnimatedList>
           </section>
 
           {/* Band 2: Cost & Compute Sovereignty Ledger */}
@@ -1134,120 +1148,145 @@ export function DashboardView({
               <h2 className="text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink-secondary)]">
                 {t("dashboard.cost.title")}
               </h2>
-              <span className="tone-tabular text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
-                {tOps("ops.dashboard.tokensTotal", {
-                  count: formatNumber(cost.total_tokens, locale),
-                })}
-                {hasUsage && cost.total_requests > 0
-                  ? ` · ${formatNumber(cost.total_requests, locale)} ${requestsUnit}`
-                  : ""}
+              <span className="tone-tabular inline-flex flex-wrap items-center gap-1 text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
+                <ToneRollingNumber value={cost.total_tokens} locale={toneLocale} />
+                <span>tokens</span>
+                {hasUsage && cost.total_requests > 0 && (
+                  <>
+                    <span>·</span>
+                    <ToneRollingNumber value={cost.total_requests} locale={toneLocale} />
+                    <span>{requestsUnit}</span>
+                  </>
+                )}
               </span>
             </div>
 
-            <div className="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4">
-              <ToneKpiCard
-                label={t("dashboard.cost.total")}
-                value={fmtDisplayCents(cost.total_cost_cents)}
-                delta={costDelta?.delta}
-                deltaTone={costDelta?.tone}
-                comparison={costDelta ? comparisonLabel : undefined}
-                sparkline={sparkCost}
-                loading={isInitialLoading}
-                locale={toneLocale}
-                className="min-w-0 overflow-hidden p-3 sm:p-[var(--tone-card-p)] max-sm:[&_svg[width='96']]:hidden"
-                onClick={() => onNavigateUri?.("#/settings?tab=routing")}
-                icon={
-                  <Wallet
-                    aria-hidden="true"
-                    className="h-4 w-4"
-                    strokeWidth={TONE_ICON_STROKE}
-                    absoluteStrokeWidth
-                  />
-                }
-              />
-              <ToneKpiCard
-                label={t("dashboard.cost.cacheSaved")}
-                value={fmtDisplayCents(cost.cache_saved_cents)}
-                delta={savedDelta?.delta}
-                deltaTone={savedDelta?.tone}
-                comparison={
-                  hasUsage
-                    ? isZh
-                      ? `缓存命中率 ${cacheHitPct}%`
-                      : `Cache hit ${cacheHitPct}%`
-                    : isZh
-                      ? "暂无缓存命中"
-                      : "No cache hits yet"
-                }
-                sparkline={sparkSaved}
-                loading={isInitialLoading}
-                locale={toneLocale}
-                className="min-w-0 overflow-hidden p-3 sm:p-[var(--tone-card-p)] max-sm:[&_svg[width='96']]:hidden"
-                onClick={() => onNavigateUri?.("#/settings?tab=gateway")}
-                icon={
-                  <Coins
-                    aria-hidden="true"
-                    className="h-4 w-4"
-                    strokeWidth={TONE_ICON_STROKE}
-                    absoluteStrokeWidth
-                  />
-                }
-              />
-              {/* Fixed 0-Token bug: never report "云端模型 100%" when total usage == 0 */}
-              <ToneKpiCard
-                label={t("dashboard.cost.localRatio")}
-                value={hasUsage ? localPct : isZh ? "暂无用量" : "No usage"}
-                suffix={hasUsage ? "%" : undefined}
-                decimals={0}
-                animateNumber={hasUsage}
-                loading={isInitialLoading}
-                locale={toneLocale}
-                className="min-w-0 overflow-hidden p-3 sm:p-[var(--tone-card-p)]"
-                onClick={() => onNavigateUri?.("#/settings?tab=routing")}
-                footer={
-                  hasUsage ? (
-                    <div className="flex min-w-0 items-center gap-2 sm:justify-between sm:gap-3">
-                      <ToneProgressRing
-                        value={localPct}
-                        max={100}
-                        size="sm"
-                        tone="completion"
-                        label={`${t("dashboard.cost.localShare")} ${localPct}%`}
-                        locale={toneLocale}
-                      />
-                      <div className="tone-tabular flex min-w-0 flex-1 flex-col gap-0.5 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)] sm:flex-row sm:items-center sm:justify-between sm:gap-2">
-                        <span className="truncate">
-                          {t("dashboard.cost.localShare")} {localPct}%
+            <ToneAnimatedList
+              animateOnMount
+              disableLayout
+              className="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4"
+            >
+              <ToneAnimatedItem staggerIndex={0} className="min-w-0">
+                <ToneKpiCard
+                  label={t("dashboard.cost.total")}
+                  value={fmtDisplayCents(cost.total_cost_cents)}
+                  delta={costDelta?.delta}
+                  deltaTone={costDelta?.tone}
+                  comparison={costDelta ? comparisonLabel : undefined}
+                  sparkline={sparkCost}
+                  loading={isInitialLoading}
+                  locale={toneLocale}
+                  className="tone-card-interactive h-full min-w-0 overflow-hidden p-3 sm:p-[var(--tone-card-p)] max-sm:[&_svg[width='96']]:hidden"
+                  onClick={() => onNavigateUri?.("#/settings?tab=routing")}
+                  icon={
+                    <Wallet
+                      aria-hidden="true"
+                      className="h-4 w-4"
+                      strokeWidth={TONE_ICON_STROKE}
+                      absoluteStrokeWidth
+                    />
+                  }
+                />
+              </ToneAnimatedItem>
+              <ToneAnimatedItem staggerIndex={1} className="min-w-0">
+                <ToneKpiCard
+                  label={t("dashboard.cost.cacheSaved")}
+                  value={fmtDisplayCents(cost.cache_saved_cents)}
+                  delta={savedDelta?.delta}
+                  deltaTone={savedDelta?.tone}
+                  comparison={!hasUsage ? (isZh ? "暂无缓存命中" : "No cache hits yet") : undefined}
+                  sparkline={sparkSaved}
+                  loading={isInitialLoading}
+                  locale={toneLocale}
+                  className="tone-card-interactive h-full min-w-0 overflow-hidden p-3 sm:p-[var(--tone-card-p)] max-sm:[&_svg[width='96']]:hidden"
+                  onClick={() => onNavigateUri?.("#/settings?tab=gateway")}
+                  footer={
+                    hasUsage ? (
+                      <div className="flex min-w-0 items-center justify-between gap-2">
+                        <span className="truncate text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                          {isZh ? "缓存命中率" : "Cache hit"}
                         </span>
-                        <span className="truncate">
-                          {t("dashboard.cost.cloudShare")} {100 - localPct}%
-                        </span>
+                        <ToneProgressRing
+                          value={cacheHitPct}
+                          max={100}
+                          size="xs"
+                          tone="completion"
+                          showValue
+                          label={`${isZh ? "缓存命中率" : "Cache hit"} ${cacheHitPct}%`}
+                          locale={toneLocale}
+                        />
                       </div>
-                    </div>
-                  ) : undefined
-                }
-              />
-              <ToneKpiCard
-                label={t("dashboard.cost.securityEvents")}
-                value={cost.security_events}
-                delta={secDelta?.delta}
-                deltaTone={secDelta?.tone}
-                comparison={secDelta ? comparisonLabel : undefined}
-                sparkline={sparkSec}
-                loading={isInitialLoading}
-                locale={toneLocale}
-                className="min-w-0 overflow-hidden p-3 sm:p-[var(--tone-card-p)] max-sm:[&_svg[width='96']]:hidden"
-                onClick={() => openAuditDrilldown("security")}
-                icon={
-                  <ShieldCheck
-                    aria-hidden="true"
-                    className="h-4 w-4"
-                    strokeWidth={TONE_ICON_STROKE}
-                    absoluteStrokeWidth
-                  />
-                }
-              />
-            </div>
+                    ) : undefined
+                  }
+                  icon={
+                    <Coins
+                      aria-hidden="true"
+                      className="h-4 w-4"
+                      strokeWidth={TONE_ICON_STROKE}
+                      absoluteStrokeWidth
+                    />
+                  }
+                />
+              </ToneAnimatedItem>
+              {/* Fixed 0-Token bug: never report "云端模型 100%" when total usage == 0 */}
+              <ToneAnimatedItem staggerIndex={2} className="min-w-0">
+                <ToneKpiCard
+                  label={t("dashboard.cost.localRatio")}
+                  value={hasUsage ? localPct : isZh ? "暂无用量" : "No usage"}
+                  suffix={hasUsage ? "%" : undefined}
+                  decimals={0}
+                  animateNumber={hasUsage}
+                  loading={isInitialLoading}
+                  locale={toneLocale}
+                  className="tone-card-interactive h-full min-w-0 overflow-hidden p-3 sm:p-[var(--tone-card-p)]"
+                  onClick={() => onNavigateUri?.("#/settings?tab=routing")}
+                  footer={
+                    hasUsage ? (
+                      <div className="flex min-w-0 items-center gap-2 sm:justify-between sm:gap-3">
+                        <ToneProgressRing
+                          value={localPct}
+                          max={100}
+                          size="sm"
+                          tone="completion"
+                          label={`${t("dashboard.cost.localShare")} ${localPct}%`}
+                          locale={toneLocale}
+                        />
+                        <div className="tone-tabular flex min-w-0 flex-1 flex-col gap-0.5 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)] sm:flex-row sm:items-center sm:justify-between sm:gap-2">
+                          <span className="truncate">
+                            {t("dashboard.cost.localShare")} {localPct}%
+                          </span>
+                          <span className="truncate">
+                            {t("dashboard.cost.cloudShare")} {100 - localPct}%
+                          </span>
+                        </div>
+                      </div>
+                    ) : undefined
+                  }
+                />
+              </ToneAnimatedItem>
+              <ToneAnimatedItem staggerIndex={3} className="min-w-0">
+                <ToneKpiCard
+                  label={t("dashboard.cost.securityEvents")}
+                  value={cost.security_events}
+                  delta={secDelta?.delta}
+                  deltaTone={secDelta?.tone}
+                  comparison={secDelta ? comparisonLabel : undefined}
+                  sparkline={sparkSec}
+                  loading={isInitialLoading}
+                  locale={toneLocale}
+                  className="tone-card-interactive h-full min-w-0 overflow-hidden p-3 sm:p-[var(--tone-card-p)] max-sm:[&_svg[width='96']]:hidden"
+                  onClick={() => openAuditDrilldown("security")}
+                  icon={
+                    <ShieldCheck
+                      aria-hidden="true"
+                      className="h-4 w-4"
+                      strokeWidth={TONE_ICON_STROKE}
+                      absoluteStrokeWidth
+                    />
+                  }
+                />
+              </ToneAnimatedItem>
+            </ToneAnimatedList>
 
             <div className="grid min-w-0 items-start gap-4 lg:grid-cols-2">
               <ProportionList
@@ -1318,7 +1357,11 @@ export function DashboardView({
             />
             <span>{tOps("ops.dashboard.widgetsTitle")}</span>
           </div>
-          <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <ToneAnimatedList
+            animateOnMount
+            disableLayout
+            className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3"
+          >
             {widgets.map((widget, idx) => {
               const cfg = widget.config_json ?? {};
               const title =
@@ -1345,121 +1388,123 @@ export function DashboardView({
                       t("dashboard.widget.openLink"));
 
               return (
-                <ToneCard
-                  key={widget.id}
-                  className="flex min-w-0 flex-col justify-between gap-3 overflow-hidden p-3.5"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
-                        {title}
+                <ToneAnimatedItem key={widget.id} staggerIndex={idx} className="min-w-0">
+                  <ToneCard className="tone-card-interactive flex h-full min-w-0 flex-col justify-between gap-3 overflow-hidden p-3.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
+                          {title}
+                        </div>
+                        {note && (
+                          <p className="mt-0.5 line-clamp-2 text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
+                            {note}
+                          </p>
+                        )}
                       </div>
-                      {note && (
-                        <p className="mt-0.5 line-clamp-2 text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
-                          {note}
-                        </p>
-                      )}
-                    </div>
-                    <div className="flex shrink-0 items-center gap-0.5">
-                      <ToneButton
-                        variant="ghost"
-                        size="icon-sm"
-                        disabled={idx === 0}
-                        aria-label={isZh ? "前移" : "Move up"}
-                        className="h-7 w-7"
-                        onClick={() => void handleMoveWidget(idx, -1)}
-                      >
-                        <ArrowUp
-                          className="h-3 w-3"
-                          strokeWidth={TONE_ICON_STROKE}
-                          absoluteStrokeWidth
-                        />
-                      </ToneButton>
-                      <ToneButton
-                        variant="ghost"
-                        size="icon-sm"
-                        disabled={idx === widgets.length - 1}
-                        aria-label={isZh ? "后移" : "Move down"}
-                        className="h-7 w-7"
-                        onClick={() => void handleMoveWidget(idx, 1)}
-                      >
-                        <ArrowDown
-                          className="h-3 w-3"
-                          strokeWidth={TONE_ICON_STROKE}
-                          absoluteStrokeWidth
-                        />
-                      </ToneButton>
-                      <ToneButton
-                        variant="ghost"
-                        size="icon-sm"
-                        aria-label={isZh ? "编辑组件" : "Edit widget"}
-                        className="h-7 w-7"
-                        onClick={() => openPinDialogForEdit(widget)}
-                      >
-                        <Pencil
-                          className="h-3 w-3"
-                          strokeWidth={TONE_ICON_STROKE}
-                          absoluteStrokeWidth
-                        />
-                      </ToneButton>
-                      <ToneButton
-                        variant="ghost"
-                        size="icon-sm"
-                        loading={removingWidgetId === widget.id}
-                        aria-label={`${tOps("ops.dashboard.removeWidget")} ${title}`}
-                        className="h-7 w-7"
-                        onClick={() => void handleDeleteWidget(widget)}
-                      >
-                        <X
-                          className="h-3.5 w-3.5"
-                          strokeWidth={TONE_ICON_STROKE}
-                          absoluteStrokeWidth
-                        />
-                      </ToneButton>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center justify-between gap-2 border-t border-[var(--tone-border-subtle)] pt-2.5">
-                    <div>
-                      {isApprovalWatch && (
-                        <ToneBadge
-                          tone={impact.pending_approvals > 0 ? "warning" : "neutral"}
-                          className="tone-tabular"
+                      <div className="flex shrink-0 items-center gap-0.5">
+                        <ToneButton
+                          variant="ghost"
+                          size="icon-sm"
+                          disabled={idx === 0}
+                          aria-label={isZh ? "前移" : "Move up"}
+                          className="h-7 w-7"
+                          onClick={() => void handleMoveWidget(idx, -1)}
                         >
-                          {isZh
-                            ? `${impact.pending_approvals} 待拍板`
-                            : `${impact.pending_approvals} pending`}
-                        </ToneBadge>
-                      )}
-                      {metricDisplay && (
-                        <ToneBadge tone={metricDisplay.tone} className="tone-tabular font-semibold">
-                          {metricDisplay.value}
-                        </ToneBadge>
+                          <ArrowUp
+                            className="h-3 w-3"
+                            strokeWidth={TONE_ICON_STROKE}
+                            absoluteStrokeWidth
+                          />
+                        </ToneButton>
+                        <ToneButton
+                          variant="ghost"
+                          size="icon-sm"
+                          disabled={idx === widgets.length - 1}
+                          aria-label={isZh ? "后移" : "Move down"}
+                          className="h-7 w-7"
+                          onClick={() => void handleMoveWidget(idx, 1)}
+                        >
+                          <ArrowDown
+                            className="h-3 w-3"
+                            strokeWidth={TONE_ICON_STROKE}
+                            absoluteStrokeWidth
+                          />
+                        </ToneButton>
+                        <ToneButton
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label={isZh ? "编辑组件" : "Edit widget"}
+                          className="h-7 w-7"
+                          onClick={() => openPinDialogForEdit(widget)}
+                        >
+                          <Pencil
+                            className="h-3 w-3"
+                            strokeWidth={TONE_ICON_STROKE}
+                            absoluteStrokeWidth
+                          />
+                        </ToneButton>
+                        <ToneButton
+                          variant="ghost"
+                          size="icon-sm"
+                          loading={removingWidgetId === widget.id}
+                          aria-label={`${tOps("ops.dashboard.removeWidget")} ${title}`}
+                          className="h-7 w-7"
+                          onClick={() => void handleDeleteWidget(widget)}
+                        >
+                          <X
+                            className="h-3.5 w-3.5"
+                            strokeWidth={TONE_ICON_STROKE}
+                            absoluteStrokeWidth
+                          />
+                        </ToneButton>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 border-t border-[var(--tone-border-subtle)] pt-2.5">
+                      <div>
+                        {isApprovalWatch && (
+                          <ToneBadge
+                            tone={impact.pending_approvals > 0 ? "warning" : "neutral"}
+                            className="tone-tabular"
+                          >
+                            {isZh
+                              ? `${impact.pending_approvals} 待拍板`
+                              : `${impact.pending_approvals} pending`}
+                          </ToneBadge>
+                        )}
+                        {metricDisplay && (
+                          <ToneBadge
+                            tone={metricDisplay.tone}
+                            className="tone-tabular font-semibold"
+                          >
+                            <ToneRollingNumber value={metricDisplay.value} locale={toneLocale} />
+                          </ToneBadge>
+                        )}
+                      </div>
+                      {(uri || isApprovalWatch || metricDisplay?.onClick) && (
+                        <ToneButton
+                          variant="link"
+                          size="xs"
+                          onClick={() => {
+                            if (uri && onNavigateUri) onNavigateUri(uri);
+                            else if (isApprovalWatch) handleOpenApprovals();
+                            else metricDisplay?.onClick?.();
+                          }}
+                        >
+                          <span className="max-w-[140px] truncate">{linkButtonLabel}</span>
+                          <ArrowUpRight
+                            className="h-3 w-3 shrink-0"
+                            strokeWidth={TONE_ICON_STROKE}
+                            absoluteStrokeWidth
+                          />
+                        </ToneButton>
                       )}
                     </div>
-                    {(uri || isApprovalWatch || metricDisplay?.onClick) && (
-                      <ToneButton
-                        variant="link"
-                        size="xs"
-                        onClick={() => {
-                          if (uri && onNavigateUri) onNavigateUri(uri);
-                          else if (isApprovalWatch) handleOpenApprovals();
-                          else metricDisplay?.onClick?.();
-                        }}
-                      >
-                        <span className="max-w-[140px] truncate">{linkButtonLabel}</span>
-                        <ArrowUpRight
-                          className="h-3 w-3 shrink-0"
-                          strokeWidth={TONE_ICON_STROKE}
-                          absoluteStrokeWidth
-                        />
-                      </ToneButton>
-                    )}
-                  </div>
-                </ToneCard>
+                  </ToneCard>
+                </ToneAnimatedItem>
               );
             })}
-          </div>
+          </ToneAnimatedList>
         </section>
       )}
 

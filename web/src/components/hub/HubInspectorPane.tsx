@@ -2,6 +2,7 @@ import { ExternalLink, FileText, Link2, RefreshCw } from "lucide-react";
 import { Suspense, lazy, memo, useEffect, useMemo, useState } from "react";
 
 import { api } from "@/api";
+import { EcosystemLogo, resolveBuiltinLogoKey } from "@/components/ProviderLogo";
 import { downloadTextFile } from "@/components/hub/HubExport";
 import type { ToolDiffInspectPayload } from "@/components/hub/ToolCallTimeline";
 import { createToneDiffHunks } from "@/components/tone/ai";
@@ -24,6 +25,7 @@ import { ToneLightbox } from "@/components/ui/lightbox";
 import { ToneProse } from "@/components/ui/prose";
 import { ToneScrollArea } from "@/components/ui/scroll-area";
 import { ToneSkeleton } from "@/components/ui/skeleton";
+import { SearchRadarIllustration } from "@/components/visuals/WorkspaceIllustrations";
 import type { MarkdownArtifactOpenPayload } from "@/lib/markdown-code";
 import { type FdbNavigateHandler, parseFdbUri } from "@/lib/navigation";
 
@@ -356,10 +358,36 @@ export const HubInspectorPane = memo(function HubInspectorPane({
       ? fileState.lines.slice(0, 300).join("\n")
       : undefined;
 
+  const sourceBrandKey = useMemo(() => {
+    if (target.kind !== "source") return null;
+    const candidates = [
+      target.source.domain ?? "",
+      sourceInfo?.uri ?? "",
+      target.source.title ?? "",
+    ];
+    for (const raw of candidates) {
+      const resolved = resolveBuiltinLogoKey(raw);
+      if (resolved) return resolved;
+      const lower = raw.toLowerCase();
+      if (lower.includes("github")) return "github";
+      if (lower.includes("gitlab")) return "gitlab";
+      if (lower.includes("gitea")) return "gitea";
+      if (lower.includes("postgres")) return "postgres";
+      if (lower.includes("webdav")) return "webdav";
+      if (lower.includes("mcp")) return "mcp";
+    }
+    return null;
+  }, [sourceInfo?.uri, target]);
+
   const sourcePreviewBody = (
     <div className="space-y-3.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
+          {sourceBrandKey && (
+            <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)]">
+              <EcosystemLogo tool={sourceBrandKey} size={15} variant="duotone" />
+            </span>
+          )}
           <ToneCitationChip
             source={target.source}
             showDomain
@@ -506,6 +534,7 @@ export const HubInspectorPane = memo(function HubInspectorPane({
       ) : (
         <ToneEmptyState
           compact
+          illustration={<SearchRadarIllustration size="sm" animated />}
           icon={<FileText className="h-5 w-5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />}
           title={target.source.title}
           description={sourceInfo?.uri || target.source.domain}

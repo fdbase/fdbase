@@ -28,6 +28,7 @@ import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneSheet } from "@/components/ui/sheet";
 import { ToneSkeleton } from "@/components/ui/skeleton";
+import { ToneStatefulButton, type ToneStatefulButtonStatus } from "@/components/ui/stateful-button";
 import { ToneTextarea } from "@/components/ui/textarea";
 import { ToneThinkingShimmer } from "@/components/ui/thinking-shimmer";
 import { toneToast } from "@/components/ui/toaster";
@@ -281,16 +282,20 @@ export function TablesAiExtractSheet({
           <ToneButton variant="secondary" size="sm" disabled={extracting} onClick={onClose}>
             {t("common.cancel")}
           </ToneButton>
-          <ToneButton
+          <ToneStatefulButton
             variant="primary"
             size="sm"
-            loading={extracting}
+            locale={toneLocale}
+            status={(extracting ? "loading" : error ? "error" : "idle") as ToneStatefulButtonStatus}
             disabled={!canSubmit}
+            idleIcon={
+              <Cpu className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+            }
+            idleLabel={t("tables.extract.submit")}
+            loadingLabel={t("tables.extract.running")}
+            errorLabel={t("tables.extract.submit")}
             onClick={() => void handleRunExtract()}
-          >
-            <Cpu className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-            {extracting ? t("tables.extract.running") : t("tables.extract.submit")}
-          </ToneButton>
+          />
         </>
       }
     >

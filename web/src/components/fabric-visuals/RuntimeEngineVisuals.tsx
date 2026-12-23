@@ -51,7 +51,7 @@ export function EngineTurbineIcon({
     state === "active"
       ? "var(--tone-success)"
       : isOffline
-        ? "var(--tone-border-strong)"
+        ? "var(--tone-border)"
         : "var(--tone-border-strong)";
 
   const bladeFill = isOffline ? "var(--tone-ink-muted)" : "var(--tone-ink)";

@@ -46,6 +46,10 @@ import {
 } from "@/components/ui/table";
 import { toneToast } from "@/components/ui/toaster";
 import { ToneTooltip } from "@/components/ui/tooltip";
+import {
+  SearchRadarIllustration,
+  TablesMatrixIllustration,
+} from "@/components/visuals/WorkspaceIllustrations";
 import { type TableColumnSummary, useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import {
@@ -1618,7 +1622,13 @@ export function TablesGrid({
         <div className="p-8">
           <ToneEmptyState
             compact
-            illustration="empty"
+            illustration={
+              hasSearchQuery || hasActiveFilters ? (
+                <SearchRadarIllustration size="sm" animated />
+              ) : (
+                <TablesMatrixIllustration size="md" animated />
+              )
+            }
             title={
               hasSearchQuery || hasActiveFilters
                 ? td("tables.ext.noSearchMatches")
