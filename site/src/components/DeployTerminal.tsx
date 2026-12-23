@@ -1,12 +1,14 @@
-import { Check, Copy, Terminal } from "lucide-react";
-import { useState, type KeyboardEvent } from "react";
+import { Check, Copy } from "lucide-react";
+import { useMemo, useState } from "react";
 import type { DeployTab } from "../content";
+import { SegmentedControl } from "./SegmentedControl";
 
 interface DeployTerminalProps {
   tabs: DeployTab[];
   copyLabel: string;
   copiedLabel: string;
-  copiedKey: string | null;
+  copyFailedLabel: string;
+  copyStatus: { key: string; state: "copied" | "failed" } | null;
   onCopy: (key: string, text: string) => void;
 }
 
@@ -14,96 +16,53 @@ export function DeployTerminal({
   tabs,
   copyLabel,
   copiedLabel,
-  copiedKey,
+  copyFailedLabel,
+  copyStatus,
   onCopy,
 }: DeployTerminalProps) {
   const [activeId, setActiveId] = useState<DeployTab["id"]>(tabs[0]?.id ?? "docker");
   const current = tabs.find((t) => t.id === activeId) ?? tabs[0];
-  const isCopied = copiedKey === `deploy-${current.id}`;
+  const copyKey = `deploy-${current.id}`;
+  const isCopied = copyStatus?.key === copyKey && copyStatus.state === "copied";
+  const isFailed = copyStatus?.key === copyKey && copyStatus.state === "failed";
 
-  function handleKeyDown(e: KeyboardEvent<HTMLButtonElement>, index: number) {
-    let nextIndex = index;
-    if (e.key === "ArrowRight") {
-      nextIndex = (index + 1) % tabs.length;
-    } else if (e.key === "ArrowLeft") {
-      nextIndex = (index - 1 + tabs.length) % tabs.length;
-    } else if (e.key === "Home") {
-      nextIndex = 0;
-    } else if (e.key === "End") {
-      nextIndex = tabs.length - 1;
-    } else {
-      return;
-    }
-    e.preventDefault();
-    const target = tabs[nextIndex];
-    if (target) {
-      setActiveId(target.id);
-      document.getElementById(`deploy-tab-${target.id}`)?.focus();
-    }
-  }
+  const options = useMemo(
+    () => tabs.map((tab) => ({ value: tab.id, label: tab.label })),
+    [tabs],
+  );
 
   return (
-    <div>
-      {/* Top-anchored underline tabs */}
-      <div
-        role="tablist"
-        aria-label="Deployment methods"
-        className="tone-no-scrollbar flex items-center gap-1 overflow-x-auto border-b border-[var(--tone-border)]"
-      >
-        {tabs.map((tab, index) => {
-          const selected = tab.id === current.id;
-          return (
-            <button
-              key={tab.id}
-              id={`deploy-tab-${tab.id}`}
-              type="button"
-              role="tab"
-              aria-selected={selected}
-              aria-controls="deploy-panel"
-              tabIndex={selected ? 0 : -1}
-              onClick={() => setActiveId(tab.id)}
-              onKeyDown={(e) => handleKeyDown(e, index)}
-              className={`tone-focus tone-touch-target -mb-px shrink-0 border-b-2 px-4 py-3 text-[14px] font-medium whitespace-nowrap transition-colors duration-150 ${
-                selected
-                  ? "border-[var(--tone-ink)] text-[var(--tone-ink)]"
-                  : "border-transparent text-[var(--tone-ink-secondary)] hover:text-[var(--tone-ink)]"
-              }`}
-            >
-              {tab.label}
-            </button>
-          );
-        })}
-      </div>
+    <div className="mt-6">
+      <SegmentedControl
+        idPrefix="deploy-tab"
+        ariaLabel="Deployment methods"
+        panelId="deploy-panel"
+        options={options}
+        value={current.id}
+        onChange={setActiveId}
+      />
 
-      {/* Crisp terminal card */}
       <div
         id="deploy-panel"
         role="tabpanel"
         aria-labelledby={`deploy-tab-${current.id}`}
-        className="tone-card mt-5 overflow-hidden"
+        className="tone-card mt-4 overflow-hidden"
       >
-        <div className="flex flex-col justify-between gap-4 border-b border-[var(--tone-border)] px-5 py-4 sm:flex-row sm:items-center sm:px-6">
-          <div className="min-w-0 space-y-1">
-            <div className="flex items-center gap-2 text-[13px] font-medium text-[var(--tone-accent-ink)]">
-              <Terminal className="h-4 w-4 shrink-0" strokeWidth={1.6} />
-              <span>{current.target}</span>
-            </div>
-            <p className="text-[14px] leading-relaxed text-[var(--tone-ink-secondary)]">
-              {current.summary}
-            </p>
-          </div>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--tone-border-subtle)] px-4 py-3 sm:px-5">
+          <span className="text-[13px] text-[var(--tone-ink-muted)]">{current.meta}</span>
 
-          {/* Width-locked copy button (P1-09) */}
           <button
             type="button"
-            onClick={() => onCopy(`deploy-${current.id}`, current.command)}
-            className="tone-focus tone-pressable tone-touch-target inline-flex h-9 min-w-[116px] shrink-0 items-center justify-center gap-1.5 self-start rounded-[var(--tone-radius-md)] border border-[var(--tone-border-strong)] bg-[var(--tone-bg-subtle)] px-3.5 text-[13px] font-medium text-[var(--tone-ink)] hover:bg-[var(--tone-bg-hover)] sm:self-center"
+            onClick={() => onCopy(copyKey, current.command)}
+            className="tone-btn tone-btn-secondary tone-focus tone-touch-target h-8 min-w-[84px] px-3 text-[13px]"
           >
             {isCopied ? (
               <>
                 <Check className="h-3.5 w-3.5 text-[var(--tone-success)]" strokeWidth={2} />
                 <span>{copiedLabel}</span>
               </>
+            ) : isFailed ? (
+              <span className="text-[var(--tone-danger)]">{copyFailedLabel}</span>
             ) : (
               <>
                 <Copy className="h-3.5 w-3.5 text-[var(--tone-ink-muted)]" strokeWidth={1.6} />
@@ -113,7 +72,7 @@ export function DeployTerminal({
           </button>
         </div>
 
-        <pre className="overflow-x-auto bg-[var(--tone-bg-subtle)] px-5 py-5 font-mono text-[13px] leading-[1.7] text-[var(--tone-ink)] sm:px-6">
+        <pre className="overflow-x-auto bg-[var(--tone-bg-subtle)] px-4 py-4 font-mono text-[13px] leading-[1.75] text-[var(--tone-ink)] sm:px-5">
           <code>
             {current.command.split("\n").map((line, idx) => {
               const isComment = line.trim().startsWith("#");
@@ -128,18 +87,6 @@ export function DeployTerminal({
             })}
           </code>
         </pre>
-
-        <div className="flex flex-wrap gap-x-8 gap-y-2 border-t border-[var(--tone-border)] px-5 py-3.5 text-[13px] text-[var(--tone-ink-muted)] sm:px-6">
-          {current.notes.map((note) => (
-            <span key={note} className="inline-flex items-center gap-2">
-              <span
-                aria-hidden="true"
-                className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--tone-accent)]"
-              />
-              <span>{note}</span>
-            </span>
-          ))}
-        </div>
       </div>
     </div>
   );

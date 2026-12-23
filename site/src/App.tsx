@@ -1,31 +1,10 @@
-import {
-  ArrowUpRight,
-  Check,
-  Copy,
-  Globe,
-  Maximize2,
-  Menu,
-  Moon,
-  Sun,
-  Terminal,
-  X,
-} from "lucide-react";
+import { ArrowUpRight, Maximize2, Menu, Moon, Sun, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ArchitectureDiagram } from "./components/ArchitectureDiagram";
 import { DeployTerminal } from "./components/DeployTerminal";
 import { FdbaseMark } from "./components/FdbaseMark";
 import { HeroStage } from "./components/HeroStage";
 import { Lightbox } from "./components/Lightbox";
-import { PhoneFrame } from "./components/PhoneFrame";
-import { WindowFrame } from "./components/WindowFrame";
-import {
-  COPY,
-  GALLERY_ORDER,
-  LINKS,
-  QUICK_DOCKER_CMD,
-  type Locale,
-  type SpotlightFeature,
-} from "./content";
+import { COPY, GALLERY_ORDER, LINKS, type Locale } from "./content";
 
 function getInitialLocale(): Locale {
   try {
@@ -46,119 +25,33 @@ function getInitialDark(): boolean {
 
 function GithubMark({ className = "h-4 w-4" }: { className?: string }) {
   return (
-    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
-      <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z" />
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.5}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={className}
+    >
+      <path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.403 5.403 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4" />
+      <path d="M9 18c-4.51 2-5-2-7-2" />
     </svg>
   );
 }
 
-interface SpotlightRowProps {
-  item: SpotlightFeature;
-  reversed: boolean;
-  dark: boolean;
-  t: (typeof COPY)[Locale];
-  onInspect: (screenshotId: string, initialDark: boolean) => void;
-}
-
-function SpotlightRow({ item, reversed, dark, t, onInspect }: SpotlightRowProps) {
-  const isThemeToggle = item.id === "agents" || item.id === "meetings";
-  const [selectedView, setSelectedView] = useState<string>(item.views[0]?.id ?? "grid");
-  const [themeOverride, setThemeOverride] = useState<"light" | "dark" | null>(null);
-
-  // Sync visual theme with global page theme unless user explicitly clicked toggle
-  const effectiveDark = isThemeToggle ? (themeOverride ? themeOverride === "dark" : dark) : false;
-  const activeViewId = isThemeToggle ? (effectiveDark ? "dark" : "light") : selectedView;
-  const activeView = item.views.find((v) => v.id === activeViewId) ?? item.views[0];
-  const asset = t.screenshots[activeView.screenshotId];
-  const imgSrc =
-    isThemeToggle && effectiveDark && asset.darkSrc ? asset.darkSrc : asset.lightSrc;
-
-  return (
-    <div className="grid items-start gap-8 lg:grid-cols-12 lg:gap-12">
-      {/* Editorial Copy Column */}
-      <div className={`space-y-6 lg:col-span-5 ${reversed ? "lg:order-2" : ""}`}>
-        <div className="space-y-3">
-          <div className="text-[13px] font-medium text-[var(--tone-accent-ink)]">{item.tag}</div>
-          <h3 className="text-[24px] font-semibold leading-[1.24] text-[var(--tone-ink)] sm:text-[28px]">
-            {item.title}
-          </h3>
-          <p className="text-[15px] leading-[1.7] text-[var(--tone-ink-secondary)]">
-            {item.description}
-          </p>
-        </div>
-
-        {/* Space-over-chrome hairline list (P0-04: no nested bordered cards or boxed icons) */}
-        <ul className="divide-y divide-[var(--tone-border)] border-t border-b border-[var(--tone-border)]">
-          {item.highlights.map((point) => (
-            <li key={point.label} className="py-3.5">
-              <div className="text-[14px] font-medium text-[var(--tone-ink)]">{point.label}</div>
-              <p className="mt-1 text-[13px] leading-relaxed text-[var(--tone-ink-muted)]">
-                {point.detail}
-              </p>
-            </li>
-          ))}
-        </ul>
-      </div>
-
-      {/* Interactive Real Product Window Column */}
-      <div className={`lg:col-span-7 ${reversed ? "lg:order-1" : ""}`}>
-        {/* Top-aligned view toggle (P1-09: never shifts on click) */}
-        <div className="mb-3 flex items-center justify-between gap-3">
-          <div
-            role="tablist"
-            aria-label={item.title}
-            className="inline-flex items-center gap-1 rounded-[var(--tone-radius-pill)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] p-1"
-          >
-            {item.views.map((view) => {
-              const selected = view.id === activeView.id;
-              return (
-                <button
-                  key={view.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={selected}
-                  onClick={() => {
-                    if (isThemeToggle) {
-                      setThemeOverride(view.id === "dark" ? "dark" : "light");
-                    } else {
-                      setSelectedView(view.id);
-                    }
-                  }}
-                  className={`tone-focus tone-pressable rounded-[var(--tone-radius-pill)] px-3 py-1.5 text-[12px] font-medium whitespace-nowrap ${
-                    selected
-                      ? "bg-[var(--tone-bg-surface)] text-[var(--tone-ink)] shadow-[var(--tone-shadow-xs)]"
-                      : "text-[var(--tone-ink-secondary)] hover:text-[var(--tone-ink)]"
-                  }`}
-                >
-                  {view.label}
-                </button>
-              );
-            })}
-          </div>
-
-          <span className="hidden font-mono text-[12px] text-[var(--tone-ink-muted)] sm:inline">
-            {asset.urlPath}
-          </span>
-        </div>
-
-        <WindowFrame
-          src={imgSrc}
-          alt={asset.title}
-          urlPath={asset.urlPath}
-          zoomHint={t.hero.zoomHint}
-          compactChrome
-          onInspect={() => onInspect(activeView.screenshotId, effectiveDark)}
-        />
-      </div>
-    </div>
-  );
-}
+const CONTAINER = "mx-auto w-full max-w-[1040px] px-5 sm:px-8";
 
 export function App() {
   const [locale, setLocale] = useState<Locale>(getInitialLocale);
   const [dark, setDark] = useState<boolean>(getInitialDark);
+  const [scrolled, setScrolled] = useState<boolean>(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [copyStatus, setCopyStatus] = useState<{
+    key: string;
+    state: "copied" | "failed";
+  } | null>(null);
   const [lightboxState, setLightboxState] = useState<{
     open: boolean;
     index: number;
@@ -171,6 +64,22 @@ export function App() {
     () => GALLERY_ORDER.map((id) => t.screenshots[id]).filter(Boolean),
     [t.screenshots],
   );
+
+  useEffect(() => {
+    const onScroll = () => setScrolled(window.scrollY > 8);
+    onScroll();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
+
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMobileMenuOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [mobileMenuOpen]);
 
   useEffect(() => {
     document.title = t.metaTitle;
@@ -206,28 +115,42 @@ export function App() {
   }, [dark]);
 
   const handleCopy = useCallback(async (key: string, text: string) => {
+    let ok = false;
     try {
-      await navigator.clipboard.writeText(text);
-      setCopiedKey(key);
-      window.setTimeout(() => {
-        setCopiedKey((prev) => (prev === key ? null : prev));
-      }, 1800);
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        ok = true;
+      }
     } catch {
-      // Clipboard API unavailable in restricted contexts
+      ok = false;
     }
+
+    if (!ok) {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        ok = document.execCommand("copy");
+        document.body.removeChild(ta);
+      } catch {
+        ok = false;
+      }
+    }
+
+    setCopyStatus({ key, state: ok ? "copied" : "failed" });
+    window.setTimeout(() => {
+      setCopyStatus((prev) => (prev?.key === key ? null : prev));
+    }, 1800);
   }, []);
 
-  const openLightbox = useCallback(
-    (screenshotId: string, initialDark: boolean) => {
-      const idx = Math.max(0, GALLERY_ORDER.indexOf(screenshotId));
-      setLightboxState({
-        open: true,
-        index: idx,
-        useDark: initialDark,
-      });
-    },
-    [],
-  );
+  const openLightbox = useCallback((screenshotId: string, initialDark: boolean) => {
+    const idx = Math.max(0, GALLERY_ORDER.indexOf(screenshotId));
+    setLightboxState({ open: true, index: idx, useDark: initialDark });
+  }, []);
 
   const closeLightbox = useCallback(() => {
     setLightboxState((prev) => ({ ...prev, open: false }));
@@ -241,16 +164,28 @@ export function App() {
     setLightboxState((prev) => ({ ...prev, useDark }));
   }, []);
 
+  const navLinks = [
+    { href: "#modules", label: t.nav.modules },
+    { href: "#architecture", label: t.nav.architecture },
+    { href: "#deploy", label: t.nav.deploy },
+  ];
+
   return (
-    <div className="min-h-dvh bg-[var(--tone-bg)] text-[var(--tone-ink)]">
-      {/* Sticky Glass Header */}
-      <header className="tone-header-bar sticky top-0 z-40 border-b border-[var(--tone-border)]">
-        <div className="mx-auto flex h-16 max-w-[1200px] items-center justify-between gap-4 px-5 sm:px-8">
+    <div className="flex min-h-dvh flex-col bg-[var(--tone-bg)] text-[var(--tone-ink)]">
+      {/* Honest Opaque Sticky Header — borderless at top, crisp hairline on scroll (ToneNote DNA) */}
+      <header
+        className={`tone-header-transition sticky top-0 z-40 w-full bg-[var(--tone-bg)] ${
+          scrolled || mobileMenuOpen
+            ? "border-b border-[var(--tone-border-subtle)]"
+            : "border-b border-transparent"
+        }`}
+      >
+        <div className={`${CONTAINER} flex h-16 items-center justify-between gap-4`}>
           <a
             href="#"
-            className="tone-focus inline-flex items-center gap-2.5 rounded-[var(--tone-radius-sm)] text-[17px] font-semibold tracking-tight text-[var(--tone-ink)]"
+            className="tone-focus tone-touch-target inline-flex items-center gap-2.5 rounded-[var(--tone-radius-sm)] text-[16px] font-semibold tracking-tight text-[var(--tone-ink)]"
           >
-            <FdbaseMark size={26} />
+            <FdbaseMark size={24} />
             <span>FDBase</span>
           </a>
 
@@ -258,75 +193,53 @@ export function App() {
             aria-label="Primary"
             className="hidden items-center gap-7 text-[14px] font-medium text-[var(--tone-ink-secondary)] md:flex"
           >
-            <a
-              href="#capabilities"
-              className="tone-focus rounded-[var(--tone-radius-sm)] py-1 transition-colors duration-150 hover:text-[var(--tone-ink)]"
-            >
-              {t.nav.capabilities}
-            </a>
-            <a
-              href="#modules"
-              className="tone-focus rounded-[var(--tone-radius-sm)] py-1 transition-colors duration-150 hover:text-[var(--tone-ink)]"
-            >
-              {t.nav.modules}
-            </a>
-            <a
-              href="#architecture"
-              className="tone-focus rounded-[var(--tone-radius-sm)] py-1 transition-colors duration-150 hover:text-[var(--tone-ink)]"
-            >
-              {t.nav.architecture}
-            </a>
-            <a
-              href="#deploy"
-              className="tone-focus rounded-[var(--tone-radius-sm)] py-1 transition-colors duration-150 hover:text-[var(--tone-ink)]"
-            >
-              {t.nav.deploy}
-            </a>
+            {navLinks.map((link) => (
+              <a
+                key={link.href}
+                href={link.href}
+                className="tone-focus tone-link-transition rounded-[var(--tone-radius-sm)] py-1 hover:text-[var(--tone-ink)]"
+              >
+                {link.label}
+              </a>
+            ))}
           </nav>
 
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setLocale((prev) => (prev === "zh" ? "en" : "zh"))}
-              aria-label={locale === "zh" ? "Switch to English" : "切换为中文"}
-              className="tone-focus tone-pressable tone-touch-target inline-flex h-9 items-center gap-1.5 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] px-2.5 text-[13px] font-medium text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
-            >
-              <Globe className="h-3.5 w-3.5" strokeWidth={1.6} />
-              <span>{locale === "zh" ? "EN" : "中文"}</span>
-            </button>
-
+          <div className="flex items-center gap-1">
             <button
               type="button"
               onClick={() => setDark((prev) => !prev)}
               aria-label={dark ? "Switch to light mode" : "Switch to dark mode"}
-              className="tone-focus tone-pressable tone-touch-target inline-flex h-9 w-9 items-center justify-center rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
+              className="tone-btn tone-btn-ghost tone-focus tone-touch-target h-9 w-9 p-0"
             >
               {dark ? (
-                <Sun className="h-4 w-4" strokeWidth={1.6} />
+                <Sun className="h-4 w-4" strokeWidth={1.5} />
               ) : (
-                <Moon className="h-4 w-4" strokeWidth={1.6} />
+                <Moon className="h-4 w-4" strokeWidth={1.5} />
               )}
             </button>
+
+            <button
+              type="button"
+              onClick={() => setLocale((prev) => (prev === "zh" ? "en" : "zh"))}
+              aria-label={locale === "zh" ? "Switch to English" : "切换为中文"}
+              className="tone-btn tone-btn-ghost tone-focus tone-touch-target h-9 px-2.5 text-[13px]"
+            >
+              {locale === "zh" ? "EN" : "中文"}
+            </button>
+
+            <span
+              aria-hidden="true"
+              className="mx-1 hidden h-4 w-px bg-[var(--tone-border)] sm:block"
+            />
 
             <a
               href={LINKS.github}
               target="_blank"
               rel="noreferrer"
-              aria-label="FDBase GitHub"
-              className="tone-focus tone-pressable hidden h-9 items-center gap-1.5 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] px-3 text-[13px] font-medium text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)] sm:inline-flex"
+              aria-label="GitHub"
+              className="tone-btn tone-btn-ghost tone-focus tone-touch-target hidden h-9 w-9 p-0 sm:inline-flex"
             >
               <GithubMark className="h-4 w-4" />
-              <span className="hidden lg:inline">{t.nav.github}</span>
-            </a>
-
-            <a
-              href={LINKS.liveDemo}
-              target="_blank"
-              rel="noreferrer"
-              className="tone-focus tone-pressable hidden h-9 items-center gap-1.5 rounded-[var(--tone-radius-md)] bg-[var(--tone-primary)] px-3.5 text-[13px] font-medium text-[var(--tone-ink-on-primary)] hover:bg-[var(--tone-primary-hover)] sm:inline-flex"
-            >
-              <span>{t.nav.liveDemo}</span>
-              <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={1.75} />
             </a>
 
             <button
@@ -334,27 +247,21 @@ export function App() {
               onClick={() => setMobileMenuOpen((prev) => !prev)}
               aria-expanded={mobileMenuOpen}
               aria-label={mobileMenuOpen ? t.nav.menuClose : t.nav.menuOpen}
-              className="tone-focus tone-pressable tone-touch-target inline-flex h-9 w-9 items-center justify-center rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] text-[var(--tone-ink)] md:hidden"
+              className="tone-btn tone-btn-ghost tone-focus tone-touch-target h-9 w-9 p-0 md:hidden"
             >
               {mobileMenuOpen ? (
-                <X className="h-4 w-4" strokeWidth={1.75} />
+                <X className="h-4 w-4" strokeWidth={1.6} />
               ) : (
-                <Menu className="h-4 w-4" strokeWidth={1.75} />
+                <Menu className="h-4 w-4" strokeWidth={1.6} />
               )}
             </button>
           </div>
         </div>
 
-        {/* Mobile navigation drawer */}
         {mobileMenuOpen && (
-          <div className="border-t border-[var(--tone-border)] bg-[var(--tone-bg)] px-5 py-4 md:hidden">
+          <div className="border-t border-[var(--tone-border-subtle)] bg-[var(--tone-bg)] px-5 py-3 md:hidden">
             <nav aria-label="Mobile" className="flex flex-col gap-1">
-              {[
-                { href: "#capabilities", label: t.nav.capabilities },
-                { href: "#modules", label: t.nav.modules },
-                { href: "#architecture", label: t.nav.architecture },
-                { href: "#deploy", label: t.nav.deploy },
-              ].map((link) => (
+              {navLinks.map((link) => (
                 <a
                   key={link.href}
                   href={link.href}
@@ -364,254 +271,120 @@ export function App() {
                   {link.label}
                 </a>
               ))}
-              <div className="mt-3 flex items-center gap-2 border-t border-[var(--tone-border)] pt-3">
-                <a
-                  href={LINKS.liveDemo}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="tone-focus inline-flex h-11 flex-1 items-center justify-center gap-1.5 rounded-[var(--tone-radius-md)] bg-[var(--tone-primary)] px-4 text-[14px] font-medium text-[var(--tone-ink-on-primary)]"
-                >
-                  <span>{t.hero.primaryCta}</span>
-                  <ArrowUpRight className="h-4 w-4" />
-                </a>
-                <a
-                  href={LINKS.github}
-                  target="_blank"
-                  rel="noreferrer"
-                  aria-label="FDBase GitHub"
-                  className="tone-focus inline-flex h-11 w-11 items-center justify-center rounded-[var(--tone-radius-md)] border border-[var(--tone-border-strong)] bg-[var(--tone-bg-surface)] text-[var(--tone-ink)]"
-                >
-                  <GithubMark className="h-4 w-4" />
-                </a>
-              </div>
+              <a
+                href={LINKS.github}
+                target="_blank"
+                rel="noreferrer"
+                onClick={() => setMobileMenuOpen(false)}
+                className="tone-focus rounded-[var(--tone-radius-md)] px-3 py-2.5 text-[15px] font-medium text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
+              >
+                GitHub
+              </a>
             </nav>
           </div>
         )}
       </header>
 
-      <main>
-        {/* Hero Band + Interactive Product Stage */}
-        <section className="tone-hairline-x">
-          <div className="mx-auto max-w-[1200px] px-5 pt-14 pb-16 sm:px-8 sm:pt-20 sm:pb-24">
-            <div className="max-w-[820px] space-y-6">
-              <h1 className="text-[34px] font-semibold leading-[1.16] text-[var(--tone-ink)] sm:text-[52px] sm:leading-[1.12]">
-                {t.hero.title}
-              </h1>
+      <main className="flex-1">
+        {/* Hero + Above-the-Fold Interactive Product Stage */}
+        <section className={`${CONTAINER} pt-10 pb-16 sm:pt-14 sm:pb-20`}>
+          <div className="max-w-[760px]">
+            <h1
+              className={
+                locale === "zh"
+                  ? "text-[clamp(2rem,4.1vw,3.125rem)] leading-[1.2] font-semibold text-[var(--tone-ink)]"
+                  : "text-[clamp(2.15rem,4.4vw,3.4rem)] leading-[1.08] font-semibold text-[var(--tone-ink)]"
+              }
+            >
+              {t.hero.title}
+            </h1>
 
-              <p className="max-w-[700px] text-[16px] leading-[1.7] text-[var(--tone-ink-secondary)] sm:text-[18px]">
-                {t.hero.subtitle}
-              </p>
+            <p className="mt-4 max-w-[680px] text-[15.5px] leading-[1.7] text-[var(--tone-ink-secondary)] sm:text-[16.5px]">
+              {t.hero.lead}
+            </p>
 
-              {/* Single Primary CTA + Demoted Secondary Copy & GitHub */}
-              <div className="flex flex-wrap items-center gap-3 pt-1">
-                <a
-                  href={LINKS.liveDemo}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="tone-focus tone-pressable inline-flex h-11 items-center justify-center gap-1.5 rounded-[var(--tone-radius-md)] bg-[var(--tone-primary)] px-5 text-[14px] font-medium text-[var(--tone-ink-on-primary)] hover:bg-[var(--tone-primary-hover)]"
-                >
-                  <span>{t.hero.primaryCta}</span>
-                  <ArrowUpRight className="h-4 w-4" strokeWidth={1.75} />
-                </a>
+            {/* Single Primary CTA + Quiet Secondary Link (P0-05) */}
+            <div className="mt-6 flex flex-wrap items-center gap-x-5 gap-y-3 sm:mt-7">
+              <a
+                href={LINKS.liveDemo}
+                target="_blank"
+                rel="noreferrer"
+                className="tone-btn tone-btn-primary tone-focus h-10 px-4 text-[14px]"
+              >
+                <span>{t.hero.primaryCta}</span>
+                <ArrowUpRight className="h-4 w-4" strokeWidth={1.6} />
+              </a>
 
-                <button
-                  type="button"
-                  onClick={() => handleCopy("hero-docker", QUICK_DOCKER_CMD)}
-                  className="tone-focus tone-pressable inline-flex h-11 min-w-[206px] items-center justify-center gap-2 rounded-[var(--tone-radius-md)] border border-[var(--tone-border-strong)] bg-[var(--tone-bg-surface)] px-4 text-[14px] font-medium text-[var(--tone-ink)] hover:bg-[var(--tone-bg-hover)]"
-                >
-                  {copiedKey === "hero-docker" ? (
-                    <>
-                      <Check className="h-4 w-4 text-[var(--tone-success)]" strokeWidth={2} />
-                      <span>{t.hero.copiedDockerCta}</span>
-                    </>
-                  ) : (
-                    <>
-                      <Terminal
-                        className="h-4 w-4 text-[var(--tone-ink-muted)]"
-                        strokeWidth={1.6}
-                      />
-                      <span>{t.hero.copyDockerCta}</span>
-                      <Copy
-                        className="h-3.5 w-3.5 text-[var(--tone-ink-muted)]"
-                        strokeWidth={1.6}
-                      />
-                    </>
-                  )}
-                </button>
-
-                <a
-                  href={LINKS.github}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="tone-focus tone-pressable inline-flex h-11 items-center justify-center gap-1.5 rounded-[var(--tone-radius-md)] px-3.5 text-[14px] font-medium text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
-                >
-                  <GithubMark className="h-4 w-4" />
-                  <span>{t.hero.githubCta}</span>
-                </a>
-              </div>
-            </div>
-
-            {/* Crisp Hairline Core Indicators Strip (zero nested cards) */}
-            <div className="mt-10 grid grid-cols-2 gap-y-5 border-t border-b border-[var(--tone-border)] py-5 lg:grid-cols-4">
-              {t.hero.metrics.map((metric, idx) => (
-                <div
-                  key={metric.value}
-                  className={`${
-                    idx > 0 ? "lg:border-l lg:border-[var(--tone-border)] lg:pl-6" : ""
-                  } ${idx % 2 === 1 ? "pl-4 sm:pl-6 lg:pl-6" : "pr-4"}`}
-                >
-                  <div className="tone-tabular text-[18px] font-semibold leading-tight text-[var(--tone-ink)] whitespace-nowrap sm:text-[20px]">
-                    {metric.value}
-                  </div>
-                  <div className="mt-1 text-[13px] text-[var(--tone-ink-muted)]">
-                    {metric.label}
-                  </div>
-                </div>
-              ))}
-            </div>
-
-            {/* Interactive 6-Tab Real Product Stage */}
-            <HeroStage
-              tabs={t.hero.stageTabs}
-              screenshots={t.screenshots}
-              dark={dark}
-              zoomHint={t.hero.zoomHint}
-              darkAvailableLabel={t.hero.darkAvailable}
-              onInspect={openLightbox}
-            />
-          </div>
-        </section>
-
-        {/* Deep-Dive Core Workbench Spotlights */}
-        <section id="capabilities" className="tone-hairline-x scroll-mt-16">
-          <div className="mx-auto max-w-[1200px] px-5 py-16 sm:px-8 sm:py-24">
-            <div className="max-w-[700px] space-y-3">
-              <h2 className="text-[28px] font-semibold leading-[1.22] text-[var(--tone-ink)] sm:text-[36px]">
-                {t.spotlightsSection.title}
-              </h2>
-              <p className="text-[15px] leading-[1.7] text-[var(--tone-ink-secondary)] sm:text-[16px]">
-                {t.spotlightsSection.subtitle}
-              </p>
-            </div>
-
-            <div className="mt-14 space-y-20 sm:mt-16 sm:space-y-24">
-              {t.spotlightsSection.items.map((item, idx) => (
-                <div
-                  key={item.id}
-                  className={idx > 0 ? "border-t border-[var(--tone-border)] pt-16 sm:pt-20" : ""}
-                >
-                  <SpotlightRow
-                    item={item}
-                    reversed={idx % 2 === 1}
-                    dark={dark}
-                    t={t}
-                    onInspect={openLightbox}
-                  />
-                </div>
-              ))}
+              <a
+                href="#deploy"
+                className="tone-focus tone-link-transition tone-touch-target inline-flex min-h-9 items-center rounded-[var(--tone-radius-sm)] px-1 text-[14.5px] font-medium text-[var(--tone-ink-secondary)] hover:text-[var(--tone-ink)]"
+              >
+                {t.hero.secondaryCta}
+              </a>
             </div>
           </div>
+
+          <HeroStage
+            tabs={t.hero.stageTabs}
+            screenshots={t.screenshots}
+            dark={dark}
+            inspectLabel={t.hero.inspectLabel}
+            onInspect={openLightbox}
+          />
         </section>
 
-        {/* Enterprise Collaboration & Governance Bento Gallery */}
-        <section id="modules" className="tone-hairline-x scroll-mt-16 bg-[var(--tone-bg-subtle)]">
-          <div className="mx-auto max-w-[1200px] px-5 py-16 sm:px-8 sm:py-24">
-            <div className="max-w-[720px] space-y-3">
-              <h2 className="text-[28px] font-semibold leading-[1.22] text-[var(--tone-ink)] sm:text-[36px]">
-                {t.bentoSection.title}
-              </h2>
-              <p className="text-[15px] leading-[1.7] text-[var(--tone-ink-secondary)] sm:text-[16px]">
-                {t.bentoSection.subtitle}
-              </p>
-            </div>
+        {/* Remaining 6 Real Surfaces — ToneNote Showcase-style 2x3 Grid (Zero Duplicates) */}
+        <section id="modules" className={`${CONTAINER} scroll-mt-16 pb-16 sm:pb-24`}>
+          <div className="border-t border-[var(--tone-border-subtle)] pt-12 sm:pt-16">
+            <h2 className="text-[24px] leading-[1.24] font-semibold text-[var(--tone-ink)] sm:text-[28px]">
+              {t.modulesSection.title}
+            </h2>
 
-            <div className="mt-12 grid gap-5 lg:grid-cols-12">
-              {t.bentoSection.items.map((item) => {
+            <div className="mt-8 grid gap-6 md:grid-cols-2">
+              {t.modulesSection.items.map((item) => {
                 const asset = t.screenshots[item.screenshotId];
-                const spanClass =
-                  item.span === "wide"
-                    ? "lg:col-span-7"
-                    : item.span === "medium"
-                      ? "lg:col-span-5"
-                      : item.span === "half"
-                        ? "lg:col-span-6"
-                        : "lg:col-span-4";
-
-                if (item.span === "mobile") {
-                  return (
-                    <article
-                      key={item.id}
-                      className={`tone-card flex flex-col justify-between overflow-hidden ${spanClass}`}
-                    >
-                      <div className="p-6 pb-4">
-                        <h3 className="text-[18px] font-semibold leading-snug text-[var(--tone-ink)]">
-                          {item.title}
-                        </h3>
-                        <p className="mt-2 text-[14px] leading-relaxed text-[var(--tone-ink-secondary)]">
-                          {item.description}
-                        </p>
-                      </div>
-                      <div className="tone-stage-backdrop border-t border-[var(--tone-border)] px-6 pt-6 pb-5">
-                        <PhoneFrame
-                          src={asset.lightSrc}
-                          alt={asset.title}
-                          zoomHint={t.hero.zoomHint}
-                          onInspect={() => openLightbox(item.screenshotId, false)}
-                        />
-                      </div>
-                    </article>
-                  );
-                }
+                const isMobile = asset.aspect === "mobile";
 
                 return (
-                  <article
-                    key={item.id}
-                    className={`tone-card group flex flex-col overflow-hidden ${spanClass}`}
-                  >
-                    {/* Flush screenshot stage (single card border, no nested box) */}
+                  <article key={item.id} className="tone-card group flex flex-col overflow-hidden">
                     <button
                       type="button"
                       onClick={() => openLightbox(item.screenshotId, false)}
-                      aria-label={`${t.hero.zoomHint}: ${asset.title}`}
-                      className="tone-focus relative block aspect-[16/10] w-full cursor-zoom-in overflow-hidden border-b border-[var(--tone-border)] bg-[var(--tone-bg-stage)] text-left"
+                      aria-label={`${t.hero.inspectLabel}: ${item.title}`}
+                      className={`tone-btn tone-focus relative block aspect-[16/10] w-full cursor-zoom-in overflow-hidden rounded-none border-0 border-b border-[var(--tone-border-subtle)] p-0 text-left active:scale-100 ${
+                        isMobile
+                          ? "bg-[var(--tone-bg-subtle)] px-6 pt-5"
+                          : "bg-[var(--tone-bg-stage)]"
+                      }`}
                     >
                       <img
                         src={asset.lightSrc}
-                        alt={asset.title}
-                        width={1440}
-                        height={900}
+                        alt={item.title}
+                        width={isMobile ? 390 : 1440}
+                        height={isMobile ? 844 : 900}
                         loading="lazy"
                         decoding="async"
-                        className="block h-full w-full object-cover object-top transition-transform duration-200 group-hover:scale-[1.012]"
+                        className={
+                          isMobile
+                            ? "mx-auto block h-full w-auto rounded-t-[14px] object-cover object-top shadow-[var(--tone-shadow-card)]"
+                            : "tone-img-zoom block h-full w-full object-cover object-top"
+                        }
                       />
                       <span
                         aria-hidden="true"
-                        className="tone-glass-media tone-hover-reveal pointer-events-none absolute right-3 bottom-3 inline-flex items-center gap-1.5 rounded-[var(--tone-radius-pill)] px-3 py-1.5 text-[12px] font-medium"
+                        className="tone-glass-media tone-hover-reveal pointer-events-none absolute right-3 bottom-3 inline-flex h-8 w-8 items-center justify-center rounded-[var(--tone-radius-pill)]"
                       >
                         <Maximize2 className="h-3.5 w-3.5" strokeWidth={1.6} />
-                        <span>{t.hero.zoomHint}</span>
                       </span>
                     </button>
 
-                    <div className="flex flex-1 flex-col justify-between p-5 sm:p-6">
-                      <div>
-                        <h3 className="text-[18px] font-semibold leading-snug text-[var(--tone-ink)]">
-                          {item.title}
-                        </h3>
-                        <p className="mt-2 text-[14px] leading-relaxed text-[var(--tone-ink-secondary)]">
-                          {item.description}
-                        </p>
-                      </div>
-                      <div className="mt-4 flex items-center justify-between border-t border-[var(--tone-border)] pt-3 text-[12px] text-[var(--tone-ink-muted)]">
-                        <span className="font-mono">{asset.urlPath}</span>
-                        <button
-                          type="button"
-                          onClick={() => openLightbox(item.screenshotId, false)}
-                          className="tone-focus rounded-[var(--tone-radius-sm)] font-medium text-[var(--tone-accent-ink)] hover:underline"
-                        >
-                          {t.hero.zoomHint}
-                        </button>
-                      </div>
+                    <div className="px-5 py-4">
+                      <h3 className="text-[15.5px] font-semibold text-[var(--tone-ink)]">
+                        {item.title}
+                      </h3>
+                      <p className="mt-1 text-[14px] leading-relaxed text-[var(--tone-ink-muted)]">
+                        {item.summary}
+                      </p>
                     </div>
                   </article>
                 );
@@ -620,192 +393,138 @@ export function App() {
           </div>
         </section>
 
-        {/* Architecture & Security Invariants */}
-        <section id="architecture" className="tone-hairline-x scroll-mt-16">
-          <div className="mx-auto max-w-[1200px] px-5 py-16 sm:px-8 sm:py-24">
-            <div className="max-w-[740px] space-y-3">
-              <h2 className="text-[28px] font-semibold leading-[1.22] text-[var(--tone-ink)] sm:text-[36px]">
-                {t.architectureSection.title}
-              </h2>
-              <p className="text-[15px] leading-[1.7] text-[var(--tone-ink-secondary)] sm:text-[16px]">
-                {t.architectureSection.subtitle}
-              </p>
-            </div>
+        {/* Architecture — Pure Swiss Hairline Typography (Zero Nested SVG Wireframes) */}
+        <section id="architecture" className={`${CONTAINER} scroll-mt-16 pb-16 sm:pb-24`}>
+          <div className="border-t border-[var(--tone-border-subtle)] pt-12 sm:pt-16">
+            <h2 className="text-[24px] leading-[1.24] font-semibold text-[var(--tone-ink)] sm:text-[28px]">
+              {t.architectureSection.title}
+            </h2>
 
-            <div className="mt-10">
-              <ArchitectureDiagram copy={t.architectureSection.diagram} />
-            </div>
+            {/* 3-Tier Clean Stack Ledger */}
+            <dl className="mt-8 divide-y divide-[var(--tone-border-subtle)] border-t border-b border-[var(--tone-border-subtle)]">
+              {t.architectureSection.tiers.map((tier) => (
+                <div
+                  key={tier.label}
+                  className="grid gap-1.5 py-4 sm:grid-cols-[140px_1fr] sm:items-baseline sm:gap-6"
+                >
+                  <dt className="text-[14px] font-medium text-[var(--tone-ink)]">{tier.label}</dt>
+                  <dd className="text-[14.5px] leading-relaxed text-[var(--tone-ink-secondary)]">
+                    {tier.summary}
+                  </dd>
+                </div>
+              ))}
+            </dl>
 
-            {/* 4 Architectural Invariants — hairline grid, no nested borders */}
-            <div className="mt-12">
-              <h3 className="text-[15px] font-semibold text-[var(--tone-ink)]">
-                {t.architectureSection.invariantsTitle}
-              </h3>
-              <div className="mt-5 grid gap-8 border-t border-[var(--tone-border)] pt-6 sm:grid-cols-2 lg:grid-cols-4">
-                {t.architectureSection.invariants.map((inv) => (
-                  <div key={inv.title} className="space-y-2">
-                    <div className="tone-tabular font-mono text-[13px] font-medium text-[var(--tone-accent-ink)] whitespace-nowrap">
-                      {inv.metric}
-                    </div>
-                    <div className="text-[15px] font-semibold text-[var(--tone-ink)]">
-                      {inv.title}
-                    </div>
-                    <p className="text-[13px] leading-relaxed text-[var(--tone-ink-muted)]">
-                      {inv.detail}
-                    </p>
+            {/* 4 Core Guarantees */}
+            <div className="mt-10 grid gap-x-8 gap-y-7 sm:grid-cols-2 lg:grid-cols-4">
+              {t.architectureSection.facts.map((fact) => (
+                <div key={fact.title} className="space-y-1.5">
+                  <div className="tone-tabular font-mono text-[13px] font-medium text-[var(--tone-ink-muted)]">
+                    {fact.metric}
                   </div>
-                ))}
-              </div>
+                  <h3 className="text-[15px] font-semibold text-[var(--tone-ink)]">{fact.title}</h3>
+                  <p className="text-[14px] leading-relaxed text-[var(--tone-ink-secondary)]">
+                    {fact.detail}
+                  </p>
+                </div>
+              ))}
             </div>
           </div>
         </section>
 
-        {/* Interactive Quick Deploy & Ecosystem Cards */}
-        <section id="deploy" className="tone-hairline-x scroll-mt-16 bg-[var(--tone-bg-subtle)]">
-          <div className="mx-auto max-w-[1200px] px-5 py-16 sm:px-8 sm:py-24">
-            <div className="max-w-[700px] space-y-3">
-              <h2 className="text-[28px] font-semibold leading-[1.22] text-[var(--tone-ink)] sm:text-[36px]">
-                {t.deploySection.title}
-              </h2>
-              <p className="text-[15px] leading-[1.7] text-[var(--tone-ink-secondary)] sm:text-[16px]">
-                {t.deploySection.subtitle}
-              </p>
-            </div>
+        {/* Deploy — Unified Segmented Control + Concise Commands */}
+        <section id="deploy" className={`${CONTAINER} scroll-mt-16 pb-20 sm:pb-24`}>
+          <div className="border-t border-[var(--tone-border-subtle)] pt-12 sm:pt-16">
+            <h2 className="text-[24px] leading-[1.24] font-semibold text-[var(--tone-ink)] sm:text-[28px]">
+              {t.deploySection.title}
+            </h2>
 
-            <div className="mt-10">
-              <DeployTerminal
-                tabs={t.deploySection.tabs}
-                copyLabel={t.deploySection.copyLabel}
-                copiedLabel={t.deploySection.copiedLabel}
-                copiedKey={copiedKey}
-                onCopy={handleCopy}
-              />
-            </div>
-
-            {/* Ecosystem Direct-Access Cards */}
-            <div className="mt-14">
-              <h3 className="text-[16px] font-semibold text-[var(--tone-ink)]">
-                {t.deploySection.ecosystemTitle}
-              </h3>
-              <div className="mt-4 grid gap-4 md:grid-cols-3">
-                {t.deploySection.ecosystemCards.map((card) => (
-                  <a
-                    key={card.id}
-                    href={card.href}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="tone-card tone-focus tone-pressable group flex flex-col justify-between p-6 hover:border-[var(--tone-border-strong)]"
-                  >
-                    <div>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono text-[12px] text-[var(--tone-accent-ink)]">
-                          {card.host}
-                        </span>
-                        <ArrowUpRight
-                          className="h-4 w-4 text-[var(--tone-ink-muted)] transition-transform duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-[var(--tone-ink)]"
-                          strokeWidth={1.75}
-                        />
-                      </div>
-                      <h4 className="mt-2.5 text-[17px] font-semibold text-[var(--tone-ink)]">
-                        {card.title}
-                      </h4>
-                      <p className="mt-2 text-[14px] leading-relaxed text-[var(--tone-ink-secondary)]">
-                        {card.description}
-                      </p>
-                    </div>
-                    <div className="mt-5 text-[13px] font-medium text-[var(--tone-ink)]">
-                      {card.actionLabel}
-                    </div>
-                  </a>
-                ))}
-              </div>
-            </div>
+            <DeployTerminal
+              tabs={t.deploySection.tabs}
+              copyLabel={t.deploySection.copyLabel}
+              copiedLabel={t.deploySection.copiedLabel}
+              copyFailedLabel={t.deploySection.copyFailedLabel}
+              copyStatus={copyStatus}
+              onCopy={handleCopy}
+            />
           </div>
         </section>
+      </main>
 
-        {/* Bottom CTA */}
-        <section className="tone-hairline-x">
-          <div className="mx-auto flex max-w-[1200px] flex-col items-start justify-between gap-6 px-5 py-16 sm:px-8 sm:py-20 md:flex-row md:items-center">
-            <div className="max-w-[620px] space-y-2">
-              <h2 className="text-[24px] font-semibold leading-[1.24] text-[var(--tone-ink)] sm:text-[32px]">
-                {t.cta.title}
-              </h2>
-              <p className="text-[15px] text-[var(--tone-ink-secondary)]">{t.cta.subtitle}</p>
-            </div>
-            <div className="flex flex-wrap items-center gap-3">
+      {/* Swiss Minimalist Two-Tier Footer (Exact ToneNote Structure) */}
+      <footer className="mt-auto w-full border-t border-[var(--tone-border-subtle)]">
+        <div
+          className={`${CONTAINER} flex flex-col gap-5 py-8 md:flex-row md:items-center md:justify-between`}
+        >
+          <div className="flex flex-col gap-4 md:flex-row md:items-center md:gap-8">
+            <a
+              href="#"
+              className="tone-focus inline-flex w-fit items-center gap-2.5 rounded-[var(--tone-radius-sm)] text-[15px] font-semibold text-[var(--tone-ink)]"
+            >
+              <FdbaseMark size={20} />
+              <span>FDBase</span>
+            </a>
+
+            <nav
+              aria-label="Footer"
+              className="flex flex-wrap items-center gap-x-5 gap-y-2 text-[13.5px] text-[var(--tone-ink-secondary)]"
+            >
               <a
                 href={LINKS.liveDemo}
                 target="_blank"
                 rel="noreferrer"
-                className="tone-focus tone-pressable inline-flex h-11 items-center justify-center gap-1.5 rounded-[var(--tone-radius-md)] bg-[var(--tone-primary)] px-5 text-[14px] font-medium text-[var(--tone-ink-on-primary)] hover:bg-[var(--tone-primary-hover)]"
+                className="tone-focus tone-link-transition rounded-[var(--tone-radius-sm)] hover:text-[var(--tone-ink)]"
               >
-                <span>{t.cta.primary}</span>
-                <ArrowUpRight className="h-4 w-4" strokeWidth={1.75} />
+                {t.footer.links.live}
+              </a>
+              <a
+                href={LINKS.courses}
+                target="_blank"
+                rel="noreferrer"
+                className="tone-focus tone-link-transition rounded-[var(--tone-radius-sm)] hover:text-[var(--tone-ink)]"
+              >
+                {t.footer.links.courses}
               </a>
               <a
                 href={LINKS.github}
                 target="_blank"
                 rel="noreferrer"
-                className="tone-focus tone-pressable inline-flex h-11 items-center justify-center gap-1.5 rounded-[var(--tone-radius-md)] border border-[var(--tone-border-strong)] bg-[var(--tone-bg-surface)] px-5 text-[14px] font-medium text-[var(--tone-ink)] hover:bg-[var(--tone-bg-hover)]"
+                className="tone-focus tone-link-transition rounded-[var(--tone-radius-sm)] hover:text-[var(--tone-ink)]"
               >
-                <GithubMark className="h-4 w-4" />
-                <span>{t.cta.secondary}</span>
+                {t.footer.links.github}
               </a>
-            </div>
-          </div>
-        </section>
-      </main>
-
-      {/* Calm Footer */}
-      <footer className="bg-[var(--tone-bg)]">
-        <div className="mx-auto flex max-w-[1200px] flex-col justify-between gap-6 px-5 py-10 text-[13px] text-[var(--tone-ink-muted)] sm:px-8 md:flex-row md:items-center">
-          <div className="space-y-1.5">
-            <div className="flex items-center gap-2 font-semibold text-[var(--tone-ink)]">
-              <FdbaseMark size={20} />
-              <span>FDBase</span>
-            </div>
-            <p className="text-[14px] text-[var(--tone-ink-secondary)]">{t.footer.tagline}</p>
-            <p className="text-[13px] text-[var(--tone-ink-muted)]">{t.footer.license}</p>
+            </nav>
           </div>
 
-          <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-[13px] font-medium text-[var(--tone-ink-secondary)]">
-            <a
-              href={LINKS.liveDemo}
-              target="_blank"
-              rel="noreferrer"
-              className="tone-focus rounded-[var(--tone-radius-sm)] transition-colors duration-150 hover:text-[var(--tone-ink)]"
-            >
-              {t.footer.links.live}
-            </a>
-            <a
-              href={LINKS.courses}
-              target="_blank"
-              rel="noreferrer"
-              className="tone-focus rounded-[var(--tone-radius-sm)] transition-colors duration-150 hover:text-[var(--tone-ink)]"
-            >
-              {t.footer.links.courses}
-            </a>
-            <a
-              href={LINKS.github}
-              target="_blank"
-              rel="noreferrer"
-              className="tone-focus rounded-[var(--tone-radius-sm)] transition-colors duration-150 hover:text-[var(--tone-ink)]"
-            >
-              {t.footer.links.github}
-            </a>
+          <button
+            type="button"
+            onClick={() => setLocale((prev) => (prev === "zh" ? "en" : "zh"))}
+            className="tone-btn tone-btn-ghost tone-focus tone-touch-target h-9 w-fit px-2.5 text-[13px]"
+          >
+            {locale === "zh" ? "English" : "中文"}
+          </button>
+        </div>
+
+        <div className="border-t border-[var(--tone-border-subtle)]">
+          <div
+            className={`${CONTAINER} flex flex-wrap items-center justify-between gap-3 py-4 text-[13px] text-[var(--tone-ink-muted)]`}
+          >
+            <p>
+              FDBase · {t.footer.license}
+            </p>
             <a
               href={LINKS.author}
               target="_blank"
               rel="noreferrer"
-              className="tone-focus rounded-[var(--tone-radius-sm)] transition-colors duration-150 hover:text-[var(--tone-ink)]"
+              className="tone-focus tone-link-transition inline-flex items-center gap-1 rounded-[var(--tone-radius-sm)] text-[var(--tone-ink-secondary)] hover:text-[var(--tone-ink)]"
             >
-              {t.footer.links.author}
+              <span>chendahuang.com</span>
+              <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={1.5} />
             </a>
           </div>
         </div>
       </footer>
 
-      {/* Accessible Full-Screen Lightbox */}
       <Lightbox
         open={lightboxState.open}
         items={galleryItems}
@@ -819,5 +538,3 @@ export function App() {
     </div>
   );
 }
-
-export default App;
