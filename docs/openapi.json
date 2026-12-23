@@ -30993,6 +30993,15 @@
     "/api/v1/gateway/providers/discover": {
       "post": {
         "operationId": "discover-gateway-provider-draft",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-FDBase-Setup-Token",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -31034,6 +31043,15 @@
     "/api/v1/gateway/providers/parse-paste": {
       "post": {
         "operationId": "parse-gateway-paste",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-FDBase-Setup-Token",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -31075,6 +31093,15 @@
     "/api/v1/gateway/providers/probe": {
       "post": {
         "operationId": "probe-gateway-provider-draft",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-FDBase-Setup-Token",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {

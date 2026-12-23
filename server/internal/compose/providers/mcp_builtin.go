@@ -553,8 +553,10 @@ func (d MCPBuiltinDeps) resolveSpaceModelPolicy(ctx context.Context, spaceID str
 		return conversations.SpaceModelPolicyAny
 	}
 	if d.Gateway != nil {
-		if policy, err := d.Gateway.SpaceModelPolicy(ctx, spaceID); err == nil && strings.TrimSpace(policy) != "" {
-			return strings.TrimSpace(policy)
+		if p, ok := auth.PrincipalFromContext(ctx); ok && strings.TrimSpace(p.Org.ID) != "" {
+			if policy, err := d.Gateway.SpaceModelPolicy(ctx, p.Org.ID, spaceID); err == nil && strings.TrimSpace(policy) != "" {
+				return strings.TrimSpace(policy)
+			}
 		}
 	}
 	if ext, ok := d.Store.(storage.ExtendedStore); ok {

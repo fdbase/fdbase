@@ -796,7 +796,28 @@ func (p *parsedRequestBody) prepareOutbound(
 	}
 	hasCompatFlags := !isNodeTunnel && len(cand.Provider.CompatFlags) > 0
 
-	if !p.mutated && !needModelReplace && normProfile == "" && !hasCompatFlags {
+	// Inject stream_options.include_usage=true on OpenAI chat streams (respecting compat_flags.supportsUsageInStreaming)
+	// so upstream providers emit exact terminal token usage instead of falling back to rough byte estimation.
+	needIncludeUsage := false
+	if targetProtocol == ProtocolOpenAI && isChatCompletions {
+		if stream, _ := p.obj["stream"].(bool); stream {
+			allowStreamUsage := true
+			if v, ok := cand.Provider.CompatFlags["supportsUsageInStreaming"].(bool); ok && !v {
+				allowStreamUsage = false
+			}
+			if allowStreamUsage {
+				if rawOpts, ok := p.obj["stream_options"].(map[string]any); ok {
+					if _, exists := rawOpts["include_usage"]; !exists {
+						needIncludeUsage = true
+					}
+				} else if p.obj["stream_options"] == nil {
+					needIncludeUsage = true
+				}
+			}
+		}
+	}
+
+	if !p.mutated && !needModelReplace && normProfile == "" && !hasCompatFlags && !needIncludeUsage {
 		// Zero-copy fast path: forward original raw bytes without re-marshaling.
 		out.rawBytes = p.raw
 		if isNodeTunnel {
@@ -806,13 +827,24 @@ func (p *parsedRequestBody) prepareOutbound(
 	}
 
 	workObj := p.obj
-	if cloneBeforeMutate && (needModelReplace || normProfile != "" || hasCompatFlags) {
+	if cloneBeforeMutate && (needModelReplace || normProfile != "" || hasCompatFlags || needIncludeUsage) {
 		workObj = cloneJSONMap(p.obj)
 	}
 
 	mutated := p.mutated
 	if needModelReplace && replaceModelInMap(workObj, cand.UpstreamModel) {
 		mutated = true
+	}
+	if needIncludeUsage {
+		if rawOpts, ok := workObj["stream_options"].(map[string]any); ok {
+			if _, exists := rawOpts["include_usage"]; !exists {
+				rawOpts["include_usage"] = true
+				mutated = true
+			}
+		} else if workObj["stream_options"] == nil {
+			workObj["stream_options"] = map[string]any{"include_usage": true}
+			mutated = true
+		}
 	}
 	if normProfile != "" && rewriteProfileMap(normProfile, workObj, RewriteOptions{}) {
 		mutated = true

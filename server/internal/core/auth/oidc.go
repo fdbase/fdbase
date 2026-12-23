@@ -27,6 +27,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	fdcrypto "github.com/realchendahuang/fdbase/server/internal/platform/crypto"
+	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
 )
 
 const (
@@ -134,7 +135,18 @@ func WithOIDCHTTPClient(c *http.Client) OIDCOption {
 	return func(s *OIDCService) {
 		if c != nil {
 			s.httpClient = c
+			s.netsecPolicy = nil
 		}
+	}
+}
+
+// WithOIDCNetsecPolicy configures the netsec SSRF policy and rebuilds the outbound safe HTTP client.
+func WithOIDCNetsecPolicy(policy netsec.Policy) OIDCOption {
+	return func(s *OIDCService) {
+		p := policy
+		p.DisableProxy = true
+		s.netsecPolicy = &p
+		s.httpClient = netsec.NewSafeHTTPClient(p, defaultOIDCHTTPTimeout)
 	}
 }
 
@@ -234,6 +246,7 @@ type OIDCService struct {
 	authSvc      *Service
 	vault        *fdcrypto.Vault
 	httpClient   *http.Client
+	netsecPolicy *netsec.Policy
 	now          func() time.Time
 	stateTTL     time.Duration
 	discoveryTTL time.Duration
@@ -248,11 +261,13 @@ type OIDCService struct {
 
 // NewOIDCService constructs an OIDCService backed by pool, authSvc, and vault.
 func NewOIDCService(pool *pgxpool.Pool, authSvc *Service, vault *fdcrypto.Vault, opts ...OIDCOption) *OIDCService {
+	defaultPolicy := netsec.Policy{DisableProxy: true}
 	svc := &OIDCService{
 		pool:           pool,
 		authSvc:        authSvc,
 		vault:          vault,
-		httpClient:     &http.Client{Timeout: defaultOIDCHTTPTimeout},
+		httpClient:     netsec.NewSafeHTTPClient(defaultPolicy, defaultOIDCHTTPTimeout),
+		netsecPolicy:   &defaultPolicy,
 		now:            func() time.Time { return time.Now().UTC() },
 		stateTTL:       defaultOIDCStateTTL,
 		discoveryTTL:   defaultOIDCDiscoveryTTL,
@@ -579,6 +594,9 @@ func (s *OIDCService) Discover(ctx context.Context, issuerURL string) (OIDCDisco
 	if err != nil {
 		return OIDCDiscoveryDoc{}, err
 	}
+	if err := s.validateOutboundURL(normIssuer, "issuer_url"); err != nil {
+		return OIDCDiscoveryDoc{}, err
+	}
 
 	now := s.now()
 	s.mu.Lock()
@@ -622,6 +640,12 @@ func (s *OIDCService) Discover(ctx context.Context, issuerURL string) (OIDCDisco
 	}
 	if strings.TrimRight(strings.TrimSpace(doc.Issuer), "/") != strings.TrimRight(normIssuer, "/") {
 		return OIDCDiscoveryDoc{}, fmt.Errorf("%w: discovery issuer %q does not match configured %q", ErrOIDCInvalidToken, doc.Issuer, normIssuer)
+	}
+	if err := s.validateOutboundURL(doc.TokenEndpoint, "token_endpoint"); err != nil {
+		return OIDCDiscoveryDoc{}, err
+	}
+	if err := s.validateOutboundURL(doc.JWKSURI, "jwks_uri"); err != nil {
+		return OIDCDiscoveryDoc{}, err
 	}
 
 	s.mu.Lock()
@@ -960,6 +984,9 @@ func (s *OIDCService) pruneExpiredStatesLocked(now time.Time) {
 }
 
 func (s *OIDCService) exchangeCode(ctx context.Context, tokenEndpoint, clientID, clientSecret, code, redirectURI, codeVerifier string) (string, error) {
+	if err := s.validateOutboundURL(tokenEndpoint, "token_endpoint"); err != nil {
+		return "", err
+	}
 	form := url.Values{}
 	form.Set("grant_type", "authorization_code")
 	form.Set("code", code)
@@ -1148,6 +1175,9 @@ func (s *OIDCService) verifyJWSSignature(ctx context.Context, jwksURI string, hd
 }
 
 func (s *OIDCService) fetchJWKS(ctx context.Context, jwksURI string, forceRefresh bool) ([]jwkKey, error) {
+	if err := s.validateOutboundURL(jwksURI, "jwks_uri"); err != nil {
+		return nil, err
+	}
 	now := s.now()
 	if !forceRefresh {
 		s.mu.Lock()
@@ -1619,6 +1649,16 @@ func normalizeOIDCSlug(raw string) (string, error) {
 		return "", fmt.Errorf("%w: oidc slug must match ^[a-z0-9][a-z0-9_-]{0,62}$", ErrInvalidInput)
 	}
 	return s, nil
+}
+
+func (s *OIDCService) validateOutboundURL(raw, field string) error {
+	if s == nil || s.netsecPolicy == nil {
+		return nil
+	}
+	if _, err := s.netsecPolicy.ValidateURL(strings.TrimSpace(raw)); err != nil {
+		return fmt.Errorf("auth/oidc: %s rejected: %w", field, err)
+	}
+	return nil
 }
 
 func normalizeOIDCURL(raw, field string) (string, error) {

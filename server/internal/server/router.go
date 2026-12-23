@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -71,6 +72,7 @@ func ProbePiRuntime(ctx context.Context, piBin string) HarnessProbeStatus {
 type HACallbacks struct {
 	OnAuthRevoked func(sig ha.ControlSignal)
 	OnNodeRevoked func(sig ha.ControlSignal)
+	OnRunRevoked  func(sig ha.ControlSignal)
 	OnRunCancel   func(sig ha.ControlSignal)
 	OnKillSwitch  func(sig ha.ControlSignal)
 }
@@ -249,7 +251,7 @@ func NewRouter(cfg ShellConfig, registrars ...httpx.RouteRegistrar) (chi.Router,
 		apiRouter.Use(middleware.Compress(5, compressibleMIME...))
 		apiRouter.Use(httpx.CaptureServerErrorBody())
 		if cfg.Auth != nil {
-			apiRouter.Use(apiAuthGate(cfg.Auth, cfg.Config.PublicURL, cfg.Config.TrustedProxies))
+			apiRouter.Use(apiAuthGate(cfg.Auth, cfg.Config.PublicURL, cfg.Config.SetupToken, cfg.Config.TrustedProxies))
 		}
 
 		humaCfg := huma.DefaultConfig("FDBase Control Plane API", config.Version)
@@ -302,8 +304,9 @@ func chiRoutePattern(r *http.Request) string {
 	return ""
 }
 
-func apiAuthGate(authSvc *auth.Service, publicURL string, trustedProxies []string) func(http.Handler) http.Handler {
+func apiAuthGate(authSvc *auth.Service, publicURL, setupToken string, trustedProxies []string) func(http.Handler) http.Handler {
 	requireAuth := auth.RequireAuth(authSvc, publicURL, trustedProxies...)
+	expectedSetupToken := strings.TrimSpace(setupToken)
 	return func(next http.Handler) http.Handler {
 		protected := requireAuth(next)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -336,6 +339,18 @@ func apiAuthGate(authSvc *auth.Service, publicURL string, trustedProxies []strin
 			}
 			if isUninitializedAllowedRequest(r) {
 				if st, err := authSvc.SetupStatus(r.Context()); err == nil && !st.Initialized {
+					meta := httpx.MetaFromContext(r.Context())
+					if allowed, _ := authSvc.RateLimiter().AllowIP(meta.ClientIP); !allowed {
+						httpx.WriteJSONStatusError(w, http.StatusTooManyRequests, "too many pre-setup requests; please retry later")
+						return
+					}
+					if expectedSetupToken != "" {
+						provided := strings.TrimSpace(r.Header.Get("X-FDBase-Setup-Token"))
+						if subtle.ConstantTimeCompare([]byte(provided), []byte(expectedSetupToken)) != 1 {
+							httpx.WriteJSONStatusError(w, http.StatusForbidden, "valid setup token required")
+							return
+						}
+					}
 					next.ServeHTTP(w, r)
 					return
 				}
@@ -737,10 +752,15 @@ func bindHAControlHandlers(cfg ShellConfig) {
 	nodeID := cfg.HA.NodeID()
 
 	cfg.HA.Subscribe(ha.EventAuthRevoked, func(_ context.Context, sig ha.ControlSignal) {
-		if sig.UserID == "" || cfg.HACallbacks.OnAuthRevoked == nil {
+		if sig.UserID == "" {
 			return
 		}
-		cfg.HACallbacks.OnAuthRevoked(sig)
+		if cfg.Auth != nil {
+			cfg.Auth.InvalidateUser(sig.UserID)
+		}
+		if cfg.HACallbacks.OnAuthRevoked != nil {
+			cfg.HACallbacks.OnAuthRevoked(sig)
+		}
 	})
 
 	cfg.HA.Subscribe(ha.EventNodeRevoked, func(_ context.Context, sig ha.ControlSignal) {
@@ -748,6 +768,13 @@ func bindHAControlHandlers(cfg ShellConfig) {
 			return
 		}
 		cfg.HACallbacks.OnNodeRevoked(sig)
+	})
+
+	cfg.HA.Subscribe(ha.EventRunRevoked, func(_ context.Context, sig ha.ControlSignal) {
+		if sig.RunID == "" || cfg.HACallbacks.OnRunRevoked == nil {
+			return
+		}
+		cfg.HACallbacks.OnRunRevoked(sig)
 	})
 
 	cfg.HA.Subscribe(ha.EventRunCancel, func(_ context.Context, sig ha.ControlSignal) {

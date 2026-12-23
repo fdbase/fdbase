@@ -48,6 +48,86 @@ func RestoreRedactedText(s string, restoreMap map[string]string) string {
 	return out
 }
 
+// streamingPIIRestorer incrementally restores L0 PII redaction placeholders across arbitrary
+// stream chunk boundaries using a minimal overlap tail buffer (only holding bytes when the
+// chunk tail is a proper prefix of a known placeholder, preserving zero-buffer streaming latency).
+type streamingPIIRestorer struct {
+	restoreMap map[string]string
+	maxKeyLen  int
+	pending    string
+}
+
+func newStreamingPIIRestorer(restoreMap map[string]string) *streamingPIIRestorer {
+	if len(restoreMap) == 0 {
+		return nil
+	}
+	maxLen := 0
+	for k := range restoreMap {
+		if len(k) > maxLen {
+			maxLen = len(k)
+		}
+	}
+	if maxLen <= 1 {
+		return nil
+	}
+	return &streamingPIIRestorer{
+		restoreMap: restoreMap,
+		maxKeyLen:  maxLen,
+	}
+}
+
+func (r *streamingPIIRestorer) WriteString(chunk string) string {
+	if r == nil || chunk == "" {
+		return chunk
+	}
+	combined := RestoreRedactedText(r.pending+chunk, r.restoreMap)
+	r.pending = ""
+
+	// Inspect at most the last (maxKeyLen - 1) bytes for any partial placeholder prefix.
+	start := len(combined) - (r.maxKeyLen - 1)
+	if start < 0 {
+		start = 0
+	}
+	for i := start; i < len(combined); i++ {
+		tail := combined[i:]
+		for k := range r.restoreMap {
+			if len(tail) < len(k) && strings.HasPrefix(k, tail) {
+				r.pending = tail
+				return combined[:i]
+			}
+		}
+	}
+	return combined
+}
+
+func (r *streamingPIIRestorer) Write(chunk []byte) []byte {
+	if r == nil || len(chunk) == 0 {
+		return chunk
+	}
+	out := r.WriteString(string(chunk))
+	if out == "" {
+		return nil
+	}
+	return []byte(out)
+}
+
+func (r *streamingPIIRestorer) FlushString() string {
+	if r == nil || r.pending == "" {
+		return ""
+	}
+	out := RestoreRedactedText(r.pending, r.restoreMap)
+	r.pending = ""
+	return out
+}
+
+func (r *streamingPIIRestorer) Flush() []byte {
+	out := r.FlushString()
+	if out == "" {
+		return nil
+	}
+	return []byte(out)
+}
+
 // ============================================================================
 // 1. OpenAI Chat Completions -> Anthropic Messages (Request + Response + SSE)
 //    Fixes P0-3: PiRPCRunner / OpenAI clients targeting Anthropic/MiniMax aliases.

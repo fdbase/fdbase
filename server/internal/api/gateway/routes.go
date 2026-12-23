@@ -2,7 +2,9 @@ package gateway
 
 import (
 	"context"
+	"crypto/subtle"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -25,6 +27,7 @@ type Handler struct {
 	Gateway         *coregateway.Store
 	RunTokens       *coregateway.RunTokenManager
 	Audit           *coreops.AuditService
+	SetupToken      string
 	ListenPort      string
 	AllowPrivateLAN bool
 }
@@ -61,7 +64,8 @@ type SearchGatewayCatalogOutput struct {
 }
 
 type ParseGatewayPasteInput struct {
-	Body struct {
+	SetupTokenHeader string `header:"X-FDBase-Setup-Token"`
+	Body             struct {
 		Raw  string `json:"raw,omitempty"`
 		Text string `json:"text,omitempty"`
 	}
@@ -72,7 +76,8 @@ type ParseGatewayPasteOutput struct {
 }
 
 type ProbeGatewayDraftInput struct {
-	Body coregateway.ProbeDraftInput
+	SetupTokenHeader string `header:"X-FDBase-Setup-Token"`
+	Body             coregateway.ProbeDraftInput
 }
 
 type ProbeGatewayProviderInput struct {
@@ -88,7 +93,8 @@ type ProbeGatewayModelOutput struct {
 }
 
 type DiscoverGatewayDraftInput struct {
-	Body coregateway.DiscoverDraftInput
+	SetupTokenHeader string `header:"X-FDBase-Setup-Token"`
+	Body             coregateway.DiscoverDraftInput
 }
 
 type DiscoverGatewayModelsOutput struct {
@@ -236,7 +242,18 @@ func (h *Handler) isSystemUninitialized(ctx context.Context) bool {
 	return !st.Initialized
 }
 
-func (h *Handler) requireAuthOrUninitialized(ctx context.Context) error {
+func (h *Handler) checkSetupToken(provided string) error {
+	expected := strings.TrimSpace(h.SetupToken)
+	if expected == "" {
+		return nil
+	}
+	if subtle.ConstantTimeCompare([]byte(strings.TrimSpace(provided)), []byte(expected)) != 1 {
+		return httpx.NewCodedError(http.StatusForbidden, "FORBIDDEN", "valid setup token required")
+	}
+	return nil
+}
+
+func (h *Handler) requireAuthOrUninitialized(ctx context.Context, setupTokenHeader string) error {
 	if h.Auth == nil {
 		return nil
 	}
@@ -244,12 +261,12 @@ func (h *Handler) requireAuthOrUninitialized(ctx context.Context) error {
 		return nil
 	}
 	if h.isSystemUninitialized(ctx) {
-		return nil
+		return h.checkSetupToken(setupTokenHeader)
 	}
 	return httpx.NewCodedError(http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "authentication required")
 }
 
-func (h *Handler) requireAdminOrUninitialized(ctx context.Context) error {
+func (h *Handler) requireAdminOrUninitialized(ctx context.Context, setupTokenHeader string) error {
 	if h.Auth == nil {
 		return nil
 	}
@@ -260,7 +277,7 @@ func (h *Handler) requireAdminOrUninitialized(ctx context.Context) error {
 		return nil
 	}
 	if h.isSystemUninitialized(ctx) {
-		return nil
+		return h.checkSetupToken(setupTokenHeader)
 	}
 	return httpx.NewCodedError(http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "authentication required")
 }
@@ -332,7 +349,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Summary:     "Parse pasted API key(s), curl, .env, JSON, or YAML purely in memory (never persists or echoes full secrets)",
 		Tags:        []string{"Gateway"},
 	}, func(ctx context.Context, in *ParseGatewayPasteInput) (*ParseGatewayPasteOutput, error) {
-		if err := h.requireAuthOrUninitialized(ctx); err != nil {
+		if err := h.requireAuthOrUninitialized(ctx, in.SetupTokenHeader); err != nil {
 			return nil, err
 		}
 		raw := in.Body.Raw
@@ -353,7 +370,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Summary:     "Execute a minimal real inference probe against an unsaved draft provider (rejects stored provider_id)",
 		Tags:        []string{"Gateway"},
 	}, func(ctx context.Context, in *ProbeGatewayDraftInput) (*ProbeGatewayModelOutput, error) {
-		if err := h.requireAdminOrUninitialized(ctx); err != nil {
+		if err := h.requireAdminOrUninitialized(ctx, in.SetupTokenHeader); err != nil {
 			return nil, err
 		}
 		res, err := coregateway.ProbeDraft(ctx, in.Body, h.networkPolicy())
@@ -395,7 +412,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Summary:     "Discover upstream models for an unsaved draft provider (rejects stored provider_id)",
 		Tags:        []string{"Gateway"},
 	}, func(ctx context.Context, in *DiscoverGatewayDraftInput) (*DiscoverGatewayModelsOutput, error) {
-		if err := h.requireAdminOrUninitialized(ctx); err != nil {
+		if err := h.requireAdminOrUninitialized(ctx, in.SetupTokenHeader); err != nil {
 			return nil, err
 		}
 		res, err := coregateway.DiscoverDraft(ctx, in.Body, h.networkPolicy())
@@ -804,15 +821,47 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		orgID := httpx.CurrentOrgID(ctx)
 		userID := httpx.CurrentUserID(ctx)
 
+		isAdmin := false
+		if h.Auth != nil {
+			if p, ok := auth.PrincipalFromContext(ctx); ok {
+				isAdmin = p.User.Role == auth.RoleOwner || p.User.Role == auth.RoleAdmin
+			}
+		} else {
+			isAdmin = true
+		}
+
+		validatedScopes, err := validateRunTokenScopes(in.Body.Scopes, isAdmin)
+		if err != nil {
+			return nil, err
+		}
+
+		runID := strings.TrimSpace(in.Body.RunID)
+		if runID == "" {
+			runID = uuid.NewString()
+		} else if !runIDPattern.MatchString(runID) {
+			return nil, httpx.NewCodedError(http.StatusBadRequest, "INVALID_RUN_ID", "run_id must match ^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+		}
+
 		spaceID := strings.TrimSpace(in.Body.SpaceID)
-		if spaceID == "" && strings.TrimSpace(in.Body.SpaceSlug) != "" && h.Store != nil {
-			sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), strings.TrimSpace(in.Body.SpaceSlug))
+		spaceSlug := strings.TrimSpace(in.Body.SpaceSlug)
+		if spaceID == "" && spaceSlug != "" {
+			if h.Store == nil {
+				return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "space store unavailable")
+			}
+			sp, err := h.Store.GetSpaceBySlug(ctx, orgID, spaceSlug)
 			if err != nil {
 				return nil, httpx.MapErr(err)
 			}
+			if orgID != "" && sp.OrgID != "" && sp.OrgID != orgID {
+				return nil, httpx.NewCodedError(http.StatusForbidden, "FORBIDDEN", "space does not belong to organization")
+			}
 			spaceID = sp.ID
 		}
-		if spaceID != "" {
+		if spaceID == "" {
+			if !isAdmin {
+				return nil, httpx.NewCodedError(http.StatusForbidden, "FORBIDDEN", "space_id or space_slug is required for non-admin run tokens")
+			}
+		} else {
 			if err := httpx.CheckSpacePermission(ctx, h.Auth, spaceID, auth.PermRead); err != nil {
 				return nil, err
 			}
@@ -820,7 +869,11 @@ func (h *Handler) RegisterHuma(api huma.API) {
 
 		policy := strings.TrimSpace(in.Body.ModelPolicy)
 		if spaceID != "" && h.Gateway != nil {
-			if spPolicy, err := h.Gateway.SpaceModelPolicy(ctx, spaceID); err == nil && spPolicy == coregateway.ModelPolicyLocalOnly {
+			spPolicy, err := h.Gateway.SpaceModelPolicy(ctx, orgID, spaceID)
+			if err != nil {
+				return nil, httpx.MapGatewayErr(err)
+			}
+			if spPolicy == coregateway.ModelPolicyLocalOnly {
 				policy = coregateway.ModelPolicyLocalOnly
 			}
 		}
@@ -828,10 +881,6 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			policy = coregateway.ModelPolicyAny
 		}
 
-		runID := strings.TrimSpace(in.Body.RunID)
-		if runID == "" {
-			runID = uuid.NewString()
-		}
 		ttl := time.Duration(in.Body.TTLSeconds) * time.Second
 		claims := coregateway.RunTokenClaims{
 			RunID:          runID,
@@ -840,7 +889,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			SpaceID:        spaceID,
 			ConversationID: strings.TrimSpace(in.Body.ConversationID),
 			ModelPolicy:    policy,
-			Scopes:         in.Body.Scopes,
+			Scopes:         validatedScopes,
 		}
 		tok, err := h.RunTokens.Issue(claims, ttl)
 		if err != nil {
@@ -854,4 +903,43 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		out.Body.ExpiresAt = verified.ExpiresAt
 		return out, nil
 	})
+}
+
+var runIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
+
+var allowedRunTokenScopes = map[string]bool{
+	"llm:chat":       true,
+	"llm:embed":      true,
+	"llm:responses":  true,
+	"gateway:invoke": true,
+	"space:read":     true,
+}
+
+func validateRunTokenScopes(scopes []string, isAdmin bool) ([]string, error) {
+	if len(scopes) == 0 {
+		return nil, nil
+	}
+	if len(scopes) > 16 {
+		return nil, httpx.NewCodedError(http.StatusBadRequest, "INVALID_SCOPES", "too many run token scopes (max 16)")
+	}
+	out := make([]string, 0, len(scopes))
+	seen := make(map[string]struct{}, len(scopes))
+	for _, raw := range scopes {
+		sc := strings.TrimSpace(raw)
+		if sc == "" {
+			return nil, httpx.NewCodedError(http.StatusBadRequest, "INVALID_SCOPES", "empty run token scope is not allowed")
+		}
+		if sc == "system:gateway" {
+			if !isAdmin {
+				return nil, httpx.NewCodedError(http.StatusForbidden, "FORBIDDEN", "system:gateway scope requires owner or admin role")
+			}
+		} else if !allowedRunTokenScopes[sc] {
+			return nil, httpx.NewCodedError(http.StatusBadRequest, "INVALID_SCOPES", "unsupported run token scope: "+sc)
+		}
+		if _, dup := seen[sc]; !dup {
+			seen[sc] = struct{}{}
+			out = append(out, sc)
+		}
+	}
+	return out, nil
 }

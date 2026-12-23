@@ -246,8 +246,10 @@ func (h *Handler) resolveSpaceModelPolicy(ctx context.Context, spaceID string) s
 		return coreconv.SpaceModelPolicyAny
 	}
 	if h.Gateway != nil {
-		if policy, err := h.Gateway.SpaceModelPolicy(ctx, spaceID); err == nil && strings.TrimSpace(policy) != "" {
-			return strings.TrimSpace(policy)
+		if orgID := httpx.CurrentOrgID(ctx); orgID != "" {
+			if policy, err := h.Gateway.SpaceModelPolicy(ctx, orgID, spaceID); err == nil && strings.TrimSpace(policy) != "" {
+				return strings.TrimSpace(policy)
+			}
 		}
 	}
 	if ext, ok := h.Store.(storage.ExtendedStore); ok {
