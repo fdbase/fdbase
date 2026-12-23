@@ -150,19 +150,15 @@ export function computeClusterParity(
   };
 }
 
+const TERMINAL_UPGRADE_STATES = new Set(["completed", "rolled_back", "failed"]);
+
 /**
  * Checks whether an SSE upgrade event marks a terminal job phase.
  */
 export function isTerminalUpgradeEvent(ev: SystemUpgradeEvent): boolean {
-  const phase = (ev.phase ?? "").trim().toLowerCase();
-  const st = (ev.status ?? "").trim().toLowerCase();
   return (
-    phase === "completed" ||
-    phase === "rolled_back" ||
-    phase === "failed" ||
-    st === "completed" ||
-    st === "rolled_back" ||
-    st === "failed"
+    TERMINAL_UPGRADE_STATES.has((ev.phase ?? "").trim().toLowerCase()) ||
+    TERMINAL_UPGRADE_STATES.has((ev.status ?? "").trim().toLowerCase())
   );
 }
 
@@ -230,12 +226,10 @@ export function buildFallbackUpgradeCommands(status: SystemUpdateStatus): System
     ];
   }
 
+  const backupCmd = `fdbase backup create --require-full-dump --label pre-upgrade-${target}`;
   switch (mode) {
     case "docker": {
-      const imageRef =
-        variant === "slim"
-          ? `ghcr.io/realchendahuang/fdbase:${target}-slim`
-          : `ghcr.io/realchendahuang/fdbase:${target}`;
+      const imageRef = `ghcr.io/realchendahuang/fdbase:${target}${variant === "slim" ? "-slim" : ""}`;
       return [
         {
           label: "Atomic Host Upgrade (Recommended)",
@@ -248,19 +242,9 @@ export function buildFallbackUpgradeCommands(status: SystemUpdateStatus): System
       ];
     }
     case "1panel":
-      return [
-        {
-          label: "1Panel Pre-Upgrade Backup",
-          command: `fdbase backup create --require-full-dump --label pre-upgrade-${target}`,
-        },
-      ];
+      return [{ label: "1Panel Pre-Upgrade Backup", command: backupCmd }];
     case "casaos":
-      return [
-        {
-          label: "CasaOS Pre-Upgrade Backup",
-          command: `fdbase backup create --require-full-dump --label pre-upgrade-${target}`,
-        },
-      ];
+      return [{ label: "CasaOS Pre-Upgrade Backup", command: backupCmd }];
     case "kubernetes":
     case "helm":
       return [
@@ -278,12 +262,7 @@ export function buildFallbackUpgradeCommands(status: SystemUpdateStatus): System
         },
       ];
     default:
-      return [
-        {
-          label: "Pre-Upgrade Backup",
-          command: `fdbase backup create --require-full-dump --label pre-upgrade-${target}`,
-        },
-      ];
+      return [{ label: "Pre-Upgrade Backup", command: backupCmd }];
   }
 }
 

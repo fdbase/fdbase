@@ -116,6 +116,9 @@ interface IframeRpcEnvelope {
   readonly params?: unknown;
 }
 
+const RPC_ACCEPTED: IframeRpcDispatchResult = Object.freeze({ accepted: true });
+const rpcReject = (reason: string): IframeRpcDispatchResult => ({ accepted: false, reason });
+
 /**
  * Origin- and source-pinned `postMessage` RPC host for sandboxed L2/L3 plugin iframes.
  * Rejects any message from a different source window or unpinned cross-origin sender.
@@ -125,10 +128,10 @@ export function dispatchIframeRpcMessage(
   opts: IframeRpcHostOptions,
 ): IframeRpcDispatchResult {
   if (!opts.iframeWindow || event.source !== opts.iframeWindow) {
-    return { accepted: false, reason: "source_mismatch" };
+    return rpcReject("source_mismatch");
   }
   if (!event.origin || event.origin === "*") {
-    return { accepted: false, reason: "invalid_origin" };
+    return rpcReject("invalid_origin");
   }
   // Sandboxed iframes without allow-same-origin carry opaque origin "null" (bound above to exact iframeWindow).
   // Any non-opaque origin MUST strictly match the pinned expectedOrigin.
@@ -136,15 +139,15 @@ export function dispatchIframeRpcMessage(
     event.origin === "null" ||
     (Boolean(opts.expectedOrigin) && event.origin === opts.expectedOrigin);
   if (!originMatches) {
-    return { accepted: false, reason: "origin_mismatch" };
+    return rpcReject("origin_mismatch");
   }
 
   if (!event.data || typeof event.data !== "object" || Array.isArray(event.data)) {
-    return { accepted: false, reason: "invalid_payload" };
+    return rpcReject("invalid_payload");
   }
   const msg = event.data as IframeRpcEnvelope;
   if (msg.channel !== IFRAME_RPC_CHANNEL || msg.version !== 1 || typeof msg.method !== "string") {
-    return { accepted: false, reason: "invalid_envelope" };
+    return rpcReject("invalid_envelope");
   }
 
   const replyTargetOrigin = event.origin === "null" ? "*" : event.origin;
@@ -168,12 +171,12 @@ export function dispatchIframeRpcMessage(
 
   if (msg.method === "ping") {
     reply(true, { pong: true });
-    return { accepted: true };
+    return RPC_ACCEPTED;
   }
 
   if (msg.method === "get_context") {
     reply(true, { locale: opts.locale ?? "en", spaceSlug: opts.spaceSlug ?? "" });
-    return { accepted: true };
+    return RPC_ACCEPTED;
   }
 
   if (msg.method === "navigate_uri") {
@@ -184,13 +187,13 @@ export function dispatchIframeRpcMessage(
     const rawUri = typeof params?.uri === "string" ? params.uri.trim() : "";
     if (!rawUri || !rawUri.toLowerCase().startsWith("fdb://") || hasControlOrSpaceChar(rawUri)) {
       reply(false, undefined, "INVALID_URI");
-      return { accepted: false, reason: "invalid_uri" };
+      return rpcReject("invalid_uri");
     }
     opts.onNavigateUri?.(rawUri);
     reply(true, { navigated: true });
-    return { accepted: true };
+    return RPC_ACCEPTED;
   }
 
   reply(false, undefined, "UNSUPPORTED_METHOD");
-  return { accepted: false, reason: "unsupported_method" };
+  return rpcReject("unsupported_method");
 }

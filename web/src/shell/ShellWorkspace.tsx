@@ -15,7 +15,7 @@ import {
   SlidersHorizontal,
   Sun,
 } from "lucide-react";
-import { Suspense, lazy, useMemo } from "react";
+import { Suspense, lazy, useCallback, useMemo } from "react";
 
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { ToneBottomTabBar, type ToneBottomTabItem } from "@/components/tone/bottom-tab-bar";
@@ -503,9 +503,55 @@ export function ShellWorkspace({
     [onOpenDesktopPreferences, onOpenDesktopServerLauncher, t],
   );
 
-  const allNavSlots = [...workspaceSlots, ...opsSlots];
-  const activeNavSlot = allNavSlots.find((s) => s.navKey === effectiveNav);
-  const activeRouteSlot = visibleRouteSlots.find((r) => r.navKey === effectiveNav);
+  const activeNavSlot = useMemo(
+    () =>
+      workspaceSlots.find((s) => s.navKey === effectiveNav) ??
+      opsSlots.find((s) => s.navKey === effectiveNav),
+    [effectiveNav, opsSlots, workspaceSlots],
+  );
+  const activeRouteSlot = useMemo(
+    () => visibleRouteSlots.find((r) => r.navKey === effectiveNav),
+    [effectiveNav, visibleRouteSlots],
+  );
+
+  const handleCloseMobileNav = useCallback(() => onSetMobileNavOpen(false), [onSetMobileNavOpen]);
+  const handleOpenMobileNav = useCallback(() => onSetMobileNavOpen(true), [onSetMobileNavOpen]);
+  const handleOpenVersionSettings = useCallback(
+    () => onNavigateTo("settings", { target: "version" }),
+    [onNavigateTo],
+  );
+  const handleGoHome = useCallback(
+    () => onNavigateTo(shellCapabilities.defaultNav),
+    [onNavigateTo, shellCapabilities.defaultNav],
+  );
+  const handleClosePalette = useCallback(() => onSetPaletteOpen(false), [onSetPaletteOpen]);
+  const handleCloseShortcuts = useCallback(() => onSetShortcutsOpen(false), [onSetShortcutsOpen]);
+  const handleCloseMobileCapture = useCallback(
+    () => onSetMobileCaptureOpen(false),
+    [onSetMobileCaptureOpen],
+  );
+  const handleCloseCreate = useCallback(() => onSetCreateOpen(false), [onSetCreateOpen]);
+  const handleMobileTabChange = useCallback(
+    (id: string) => {
+      if (id === "capture") {
+        onOpenMobileCapture();
+      } else if (id === "vault") {
+        if (effectiveNav !== "spaces" && effectiveNav !== "tables") {
+          const targetVaultNav: NavKey = shellCapabilities.isNavEnabled(lastVaultNav)
+            ? lastVaultNav
+            : shellCapabilities.isNavEnabled("spaces")
+              ? "spaces"
+              : shellCapabilities.isNavEnabled("tables")
+                ? "tables"
+                : shellCapabilities.defaultNav;
+          onNavigateTo(targetVaultNav);
+        }
+      } else {
+        onNavigateTo(id as NavKey);
+      }
+    },
+    [effectiveNav, lastVaultNav, onNavigateTo, onOpenMobileCapture, shellCapabilities],
+  );
 
   const headerTitle =
     effectiveNav === "spaces"
@@ -526,24 +572,44 @@ export function ShellWorkspace({
       ? "mx-auto flex min-h-0 flex-1 w-full max-w-[1760px] flex-col"
       : "mx-auto w-full max-w-[1760px]";
 
-  const sidebarSharedProps = {
-    activeNav: effectiveNav,
-    routeTargetId,
-    workspaceSlots,
-    opsSlots,
-    routeSlots: visibleRouteSlots,
-    spaces,
-    selectedSpaceSlug,
-    auth,
-    sysInfo,
-    canReadSystemInfo,
-    appVersionDisplay,
-    badgeContext,
-    accountMenuItems,
-    onNavigate: onNavigateTo,
-    onCloseMobileNav: () => onSetMobileNavOpen(false),
-    onOpenCreateSpace: onOpenCreateDialog,
-  };
+  const sidebarSharedProps = useMemo(
+    () => ({
+      activeNav: effectiveNav,
+      routeTargetId,
+      workspaceSlots,
+      opsSlots,
+      routeSlots: visibleRouteSlots,
+      spaces,
+      selectedSpaceSlug,
+      auth,
+      sysInfo,
+      canReadSystemInfo,
+      appVersionDisplay,
+      badgeContext,
+      accountMenuItems,
+      onNavigate: onNavigateTo,
+      onCloseMobileNav: handleCloseMobileNav,
+      onOpenCreateSpace: onOpenCreateDialog,
+    }),
+    [
+      accountMenuItems,
+      appVersionDisplay,
+      auth,
+      badgeContext,
+      canReadSystemInfo,
+      effectiveNav,
+      handleCloseMobileNav,
+      onNavigateTo,
+      onOpenCreateDialog,
+      opsSlots,
+      routeTargetId,
+      selectedSpaceSlug,
+      spaces,
+      sysInfo,
+      visibleRouteSlots,
+      workspaceSlots,
+    ],
+  );
 
   return (
     <div
@@ -567,7 +633,7 @@ export function ShellWorkspace({
         <Suspense fallback={null}>
           <LazyToneSheet
             open={mobileNavOpen}
-            onClose={() => onSetMobileNavOpen(false)}
+            onClose={handleCloseMobileNav}
             side="left"
             size="sm"
             title={brandName}
@@ -606,12 +672,12 @@ export function ShellWorkspace({
           showL2SecurityBanner={showL2SecurityBanner}
           updateStatus={updateStatus}
           deferringSecurityBanner={deferringSecurityBanner}
-          onOpenMobileNav={() => onSetMobileNavOpen(true)}
+          onOpenMobileNav={handleOpenMobileNav}
           onOpenPalette={onOpenPalette}
           onToggleSidebarCollapsed={onToggleSidebarCollapsed}
           onDismissApiError={onDismissApiError}
           onRetryWorkspace={onRetryWorkspace}
-          onOpenVersionSettings={() => onNavigateTo("settings", { target: "version" })}
+          onOpenVersionSettings={handleOpenVersionSettings}
           onDeferSecurityBanner={onDeferSecurityBanner}
         />
 
@@ -650,7 +716,7 @@ export function ShellWorkspace({
                 retryLabel={t("errorBoundary.retry")}
                 homeLabel={t("errorBoundary.goHome")}
                 locale={toneLocale}
-                onGoHome={() => onNavigateTo(shellCapabilities.defaultNav)}
+                onGoHome={handleGoHome}
               >
                 <ShellViewHost context={viewRenderContext} />
               </ErrorBoundary>
@@ -668,24 +734,7 @@ export function ShellWorkspace({
                 ? "vault"
                 : effectiveNav
           }
-          onChange={(id) => {
-            if (id === "capture") {
-              onOpenMobileCapture();
-            } else if (id === "vault") {
-              if (effectiveNav !== "spaces" && effectiveNav !== "tables") {
-                const targetVaultNav: NavKey = shellCapabilities.isNavEnabled(lastVaultNav)
-                  ? lastVaultNav
-                  : shellCapabilities.isNavEnabled("spaces")
-                    ? "spaces"
-                    : shellCapabilities.isNavEnabled("tables")
-                      ? "tables"
-                      : shellCapabilities.defaultNav;
-                onNavigateTo(targetVaultNav);
-              }
-            } else {
-              onNavigateTo(id as NavKey);
-            }
-          }}
+          onChange={handleMobileTabChange}
           position="fixed"
           ariaLabel={t("nav.mobile.ariaLabel")}
           locale={toneLocale}
@@ -697,7 +746,7 @@ export function ShellWorkspace({
         <Suspense fallback={null}>
           <CommandPalette
             open={paletteOpen}
-            onClose={() => onSetPaletteOpen(false)}
+            onClose={handleClosePalette}
             triggerSource={paletteTriggerSource}
             spaces={spaces}
             selectedSpaceSlug={selectedSpaceSlug}
@@ -724,7 +773,7 @@ export function ShellWorkspace({
         <Suspense fallback={null}>
           <ToneShortcutSheet
             open={shortcutsOpen}
-            onClose={() => onSetShortcutsOpen(false)}
+            onClose={handleCloseShortcuts}
             extraShortcuts={globalShortcuts}
             locale={toneLocale}
           />
@@ -735,7 +784,7 @@ export function ShellWorkspace({
         <Suspense fallback={null}>
           <MobileCaptureSheet
             open={mobileCaptureOpen}
-            onClose={() => onSetMobileCaptureOpen(false)}
+            onClose={handleCloseMobileCapture}
             spaces={spaces}
             selectedSpaceSlug={selectedSpaceSlug}
             onSelectSpace={onSelectSpaceSlug}
@@ -756,7 +805,7 @@ export function ShellWorkspace({
         <Suspense fallback={null}>
           <CreateSpaceDialog
             open={createOpen}
-            onClose={() => onSetCreateOpen(false)}
+            onClose={handleCloseCreate}
             onCreated={onSpaceCreated}
           />
         </Suspense>

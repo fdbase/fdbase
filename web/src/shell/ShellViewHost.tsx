@@ -47,21 +47,28 @@ export function ShellViewHost({ context }: ShellViewHostProps) {
   const { locale, toneLocale, t } = useI18n();
   const shellCapabilities = useShellCapabilities();
   const visibleRoutes = useVisibleShellSlots("view.route");
-  const visibleNavSlots = [
-    ...useVisibleShellSlots("nav.workspace"),
-    ...useVisibleShellSlots("nav.operations"),
-  ];
+  const workspaceNavSlots = useVisibleShellSlots("nav.workspace");
+  const opsNavSlots = useVisibleShellSlots("nav.operations");
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
 
-  const exactActiveRoute: ShellSlotEntry | undefined = visibleRoutes.find(
-    (entry) => entry.navKey === context.activeNav,
+  const exactActiveRoute: ShellSlotEntry | undefined = useMemo(
+    () => visibleRoutes.find((entry) => entry.navKey === context.activeNav),
+    [context.activeNav, visibleRoutes],
   );
-  const activeRoute: ShellSlotEntry | undefined =
-    exactActiveRoute ??
-    visibleRoutes.find((entry) => entry.navKey === shellCapabilities.defaultNav) ??
-    visibleRoutes[0];
+  const activeRoute: ShellSlotEntry | undefined = useMemo(
+    () =>
+      exactActiveRoute ??
+      visibleRoutes.find((entry) => entry.navKey === shellCapabilities.defaultNav) ??
+      visibleRoutes[0],
+    [exactActiveRoute, shellCapabilities.defaultNav, visibleRoutes],
+  );
 
-  const activeNavEntry = visibleNavSlots.find((entry) => entry.navKey === context.activeNav);
+  const activeNavEntry = useMemo(
+    () =>
+      workspaceNavSlots.find((entry) => entry.navKey === context.activeNav) ??
+      opsNavSlots.find((entry) => entry.navKey === context.activeNav),
+    [context.activeNav, opsNavSlots, workspaceNavSlots],
+  );
 
   // Remote L2/L3 iframe view contributed by a third-party extension via ui-manifest
   const remoteEntryUrl = exactActiveRoute?.entryUrl ?? activeNavEntry?.entryUrl;
@@ -86,26 +93,34 @@ export function ShellViewHost({ context }: ShellViewHostProps) {
     [safeRemoteEntryUrl],
   );
 
+  const rpcContextRef = useRef({
+    locale,
+    spaceSlug: context.selectedSpaceSlug,
+    onNavigateUri: context.onNavigateUri,
+  });
+  useEffect(() => {
+    rpcContextRef.current = {
+      locale,
+      spaceSlug: context.selectedSpaceSlug,
+      onNavigateUri: context.onNavigateUri,
+    };
+  }, [context.onNavigateUri, context.selectedSpaceSlug, locale]);
+
   useEffect(() => {
     if (!safeRemoteEntryUrl || typeof window === "undefined") return;
     const onMessage = (event: MessageEvent) => {
+      const latest = rpcContextRef.current;
       dispatchIframeRpcMessage(event, {
         iframeWindow: iframeRef.current?.contentWindow ?? null,
         expectedOrigin: expectedIframeOrigin,
-        locale,
-        spaceSlug: context.selectedSpaceSlug,
-        onNavigateUri: context.onNavigateUri,
+        locale: latest.locale,
+        spaceSlug: latest.spaceSlug,
+        onNavigateUri: latest.onNavigateUri,
       });
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [
-    context.onNavigateUri,
-    context.selectedSpaceSlug,
-    expectedIframeOrigin,
-    locale,
-    safeRemoteEntryUrl,
-  ]);
+  }, [expectedIframeOrigin, safeRemoteEntryUrl]);
 
   if (isRemoteIframeView) {
     if (!safeRemoteEntryUrl) {
