@@ -15,8 +15,12 @@ import { api } from "@/api";
 import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge, type ToneBadgeTone } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
+import { ToneCard } from "@/components/ui/card";
+import { ToneCodeBlock } from "@/components/ui/code-block";
 import { ToneEmptyState } from "@/components/ui/empty-state";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
+import { ToneListCell } from "@/components/ui/list-cell";
+import { ToneSegmentedControl } from "@/components/ui/segmented-control";
 import { ToneSheet } from "@/components/ui/sheet";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { toneToast } from "@/components/ui/toaster";
@@ -216,25 +220,19 @@ export function WorkflowRunTraceSheet({
       <div className="space-y-4">
         {/* Toolbar */}
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-1">
-            {(
-              [
-                { id: "all", zh: "全部", en: "All" },
-                { id: "real", zh: "真实执行", en: "Live" },
-                { id: "dry", zh: "模拟 Dry-Run", en: "Dry-Run" },
-                { id: "failed", zh: "失败", en: "Failed" },
-              ] as const
-            ).map((f) => (
-              <ToneButton
-                key={f.id}
-                size="sm"
-                variant={filter === f.id ? "primary" : "ghost"}
-                onClick={() => setFilter(f.id)}
-              >
-                {isZh ? f.zh : f.en}
-              </ToneButton>
-            ))}
-          </div>
+          <ToneSegmentedControl
+            size="sm"
+            locale={toneLocale}
+            aria-label={isZh ? "按执行类型筛选" : "Filter runs"}
+            value={filter}
+            onChange={setFilter}
+            options={[
+              { value: "all", label: isZh ? "全部" : "All" },
+              { value: "real", label: isZh ? "真实执行" : "Live" },
+              { value: "dry", label: isZh ? "模拟 Dry-Run" : "Dry-Run" },
+              { value: "failed", label: isZh ? "失败" : "Failed" },
+            ]}
+          />
           <ToneButton size="sm" variant="secondary" onClick={loadRuns} disabled={loading}>
             <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
             {isZh ? "刷新" : "Refresh"}
@@ -243,8 +241,8 @@ export function WorkflowRunTraceSheet({
 
         {loading && runs.length === 0 ? (
           <div className="space-y-3">
-            <ToneSkeleton className="h-24 rounded-lg" />
-            <ToneSkeleton className="h-48 rounded-lg" />
+            <ToneSkeleton className="h-24 rounded-[var(--tone-radius-md)]" />
+            <ToneSkeleton className="h-48 rounded-[var(--tone-radius-md)]" />
           </div>
         ) : filteredRuns.length === 0 ? (
           <ToneEmptyState
@@ -264,43 +262,48 @@ export function WorkflowRunTraceSheet({
                 const selected = run.id === effectiveSelectedRunId;
                 const ms = durationMs(run.started_at, run.finished_at);
                 return (
-                  <button
+                  <ToneListCell
                     key={run.id}
-                    type="button"
+                    showChevron={false}
                     onClick={() => setSelectedRunId(run.id)}
-                    className={`w-full rounded-lg border p-2.5 text-left transition-colors ${
-                      selected
-                        ? "border-primary bg-primary/5"
-                        : "border-border/80 bg-background hover:bg-muted/40"
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-1.5">
-                      <div className="flex flex-wrap items-center gap-1">
-                        <ToneBadge tone={statusTone(run.status)} className="text-xs">
-                          {run.status}
-                        </ToneBadge>
-                        {run.is_dry_run && (
-                          <ToneBadge tone="info" className="text-xs">
-                            DRY-RUN
+                    title={
+                      <div className="flex items-center justify-between gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1">
+                          <ToneBadge tone={statusTone(run.status)} className="text-xs">
+                            {run.status}
                           </ToneBadge>
-                        )}
-                        {run.parent_run_id && (
-                          <ToneBadge tone="neutral" className="text-xs">
-                            RETRY
-                          </ToneBadge>
-                        )}
+                          {run.is_dry_run && (
+                            <ToneBadge tone="info" className="text-xs">
+                              DRY-RUN
+                            </ToneBadge>
+                          )}
+                          {run.parent_run_id && (
+                            <ToneBadge tone="neutral" className="text-xs">
+                              RETRY
+                            </ToneBadge>
+                          )}
+                        </div>
+                        <span className="font-mono text-xs text-muted-foreground tone-tabular">
+                          {formatDuration(ms)}
+                        </span>
                       </div>
-                      <span className="font-mono text-xs text-muted-foreground tone-tabular">
-                        {formatDuration(ms)}
+                    }
+                    description={
+                      <span className="block space-y-0.5">
+                        <span className="block truncate font-mono text-xs text-muted-foreground">
+                          {run.id}
+                        </span>
+                        <span className="block text-xs text-muted-foreground tone-tabular">
+                          {run.started_at ? new Date(run.started_at).toLocaleString() : "—"}
+                        </span>
                       </span>
-                    </div>
-                    <p className="mt-1 truncate font-mono text-sm text-muted-foreground">
-                      {run.id}
-                    </p>
-                    <p className="mt-0.5 text-sm text-muted-foreground tone-tabular">
-                      {run.started_at ? new Date(run.started_at).toLocaleString() : "—"}
-                    </p>
-                  </button>
+                    }
+                    className={`rounded-[var(--tone-radius-md)] px-3 py-2 ${
+                      selected
+                        ? "bg-[var(--tone-bg-selected)]"
+                        : "bg-[var(--tone-bg-subtle)] hover:bg-[var(--tone-bg-hover)]"
+                    }`}
+                  />
                 );
               })}
             </div>
@@ -308,11 +311,11 @@ export function WorkflowRunTraceSheet({
             {/* Right Selected Trace Detail */}
             <div className="max-h-[68vh] space-y-3 overflow-y-auto pr-1 lg:col-span-8">
               {detailLoading || !selectedDetail ? (
-                <ToneSkeleton className="h-64 rounded-lg" />
+                <ToneSkeleton className="h-64 rounded-[var(--tone-radius-md)]" />
               ) : (
                 <>
                   {/* Run Summary Banner */}
-                  <div className="rounded-lg border border-border bg-muted/20 p-3">
+                  <div className="rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <ToneBadge tone={statusTone(selectedDetail.status)}>
@@ -375,7 +378,22 @@ export function WorkflowRunTraceSheet({
 
                     {selectedDetail.error && (
                       <div className="mt-2">
-                        <ToneAlert tone="destructive" title={isZh ? "运行错误" : "Run Error"}>
+                        <ToneAlert
+                          tone="destructive"
+                          title={isZh ? "运行错误" : "Run Error"}
+                          action={
+                            !selectedDetail.is_dry_run ? (
+                              <ToneButton
+                                size="xs"
+                                variant="secondary"
+                                onClick={() => handleRetryRun(selectedDetail.id)}
+                                disabled={retrying}
+                              >
+                                {isZh ? "从失败节点续跑" : "Retry Failed Step"}
+                              </ToneButton>
+                            ) : undefined
+                          }
+                        >
                           {selectedDetail.error}
                         </ToneAlert>
                       </div>
@@ -385,14 +403,15 @@ export function WorkflowRunTraceSheet({
                   {/* Trigger Event Payload */}
                   {selectedDetail.trigger_event &&
                     Object.keys(selectedDetail.trigger_event).length > 0 && (
-                      <div className="rounded-lg border border-border/80 bg-background p-3">
-                        <p className="mb-1 text-sm font-semibold text-muted-foreground">
-                          {isZh ? "触发载荷 (trigger_event)" : "Trigger Event Payload"}
-                        </p>
-                        <pre className="max-h-28 overflow-auto rounded bg-muted/30 p-2 font-mono text-xs text-foreground">
-                          {JSON.stringify(selectedDetail.trigger_event, null, 2)}
-                        </pre>
-                      </div>
+                      <ToneCodeBlock
+                        title={isZh ? "触发载荷 (trigger_event)" : "Trigger Event Payload"}
+                        language="json"
+                        code={JSON.stringify(selectedDetail.trigger_event, null, 2)}
+                        showLineNumbers={false}
+                        showWrapToggle={false}
+                        maxHeight={132}
+                        locale={toneLocale}
+                      />
                     )}
 
                   {/* Step Waterfall & I/O Diff */}
@@ -425,10 +444,7 @@ export function WorkflowRunTraceSheet({
                             : "";
 
                         return (
-                          <div
-                            key={node.id || `${idx}`}
-                            className="rounded-lg border border-border/80 bg-background p-3"
-                          >
+                          <ToneCard key={node.id || `${idx}`} className="p-3.5">
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <div className="flex items-center gap-2">
                                 {node.status === "failed" ? (
@@ -453,27 +469,31 @@ export function WorkflowRunTraceSheet({
                             </div>
 
                             {/* Waterfall Bar */}
-                            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-[var(--tone-radius-pill)] bg-[var(--tone-bg-subtle)]">
                               <div
-                                className={`h-full rounded-full ${
+                                className={`h-full rounded-[var(--tone-radius-pill)] ${
                                   node.status === "failed"
-                                    ? "bg-destructive"
+                                    ? "bg-[var(--tone-danger)]"
                                     : node.status === "skipped"
-                                      ? "bg-muted-foreground/40"
-                                      : "bg-primary"
+                                      ? "bg-[var(--tone-ink-faint)]"
+                                      : "bg-[var(--tone-accent)]"
                                 }`}
                                 style={{ width: `${pct}%` }}
                               />
                             </div>
 
                             {node.error && (
-                              <p className="mt-2 rounded bg-destructive/10 px-2 py-1 text-sm text-destructive">
+                              <ToneAlert
+                                tone="destructive"
+                                title={isZh ? "步骤执行报错" : "Step Error"}
+                                className="mt-2"
+                              >
                                 {node.error}
-                              </p>
+                              </ToneAlert>
                             )}
 
                             {assistantText && (
-                              <div className="mt-2.5 rounded-md border border-border/70 bg-muted/20 p-2.5">
+                              <div className="mt-2.5 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3">
                                 <div className="mb-1 flex items-center justify-between">
                                   <span className="text-xs font-semibold text-muted-foreground">
                                     {isZh ? "AI 员工输出" : "AI Output"}
@@ -505,24 +525,26 @@ export function WorkflowRunTraceSheet({
                             )}
 
                             <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
-                              <div>
-                                <p className="mb-1 text-sm font-medium text-muted-foreground">
-                                  {isZh ? "输入 (Input)" : "Input"}
-                                </p>
-                                <pre className="max-h-32 overflow-auto rounded border border-border/60 bg-muted/20 p-2 font-mono text-xs text-muted-foreground">
-                                  {JSON.stringify(node.input_json ?? node.input ?? {}, null, 2)}
-                                </pre>
-                              </div>
-                              <div>
-                                <p className="mb-1 text-sm font-medium text-muted-foreground">
-                                  {isZh ? "输出 (Output)" : "Output"}
-                                </p>
-                                <pre className="max-h-32 overflow-auto rounded border border-border/60 bg-muted/20 p-2 font-mono text-xs text-foreground">
-                                  {JSON.stringify(outputObj, null, 2)}
-                                </pre>
-                              </div>
+                              <ToneCodeBlock
+                                title={isZh ? "输入 (Input)" : "Input"}
+                                language="json"
+                                code={JSON.stringify(node.input_json ?? node.input ?? {}, null, 2)}
+                                showLineNumbers={false}
+                                showWrapToggle={false}
+                                maxHeight={140}
+                                locale={toneLocale}
+                              />
+                              <ToneCodeBlock
+                                title={isZh ? "输出 (Output)" : "Output"}
+                                language="json"
+                                code={JSON.stringify(outputObj, null, 2)}
+                                showLineNumbers={false}
+                                showWrapToggle={false}
+                                maxHeight={140}
+                                locale={toneLocale}
+                              />
                             </div>
-                          </div>
+                          </ToneCard>
                         );
                       })
                     )}

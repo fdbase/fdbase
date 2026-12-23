@@ -3,6 +3,7 @@ import { Activity, Clock, Database, ShieldAlert, Workflow } from "lucide-react";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneCard } from "@/components/ui/card";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
+import { ToneRollingNumber } from "@/components/ui/rolling-number";
 import type { GovernanceHealthSummary } from "@/lib/api-gov-ops";
 import { toneCn } from "@/lib/tone-cn";
 
@@ -112,15 +113,23 @@ export function GovernanceHealthStrip({
           <ToneBadge tone={statusBadge.tone}>{statusBadge.label}</ToneBadge>
         </div>
         {health.security_events_7d > 0 && (
-          <span className="inline-flex items-center gap-1 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+          <span className="tone-tabular inline-flex items-center gap-1 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
             <ShieldAlert
               className="h-3.5 w-3.5 text-[var(--tone-warning)]"
               strokeWidth={TONE_ICON_STROKE}
               absoluteStrokeWidth
             />
-            {isZh
-              ? `近 7 天安全与风控事件 ${health.security_events_7d} 起`
-              : `${health.security_events_7d} security events (7d)`}
+            {isZh ? (
+              <>
+                近 7 天安全与风控事件{" "}
+                <ToneRollingNumber value={health.security_events_7d} locale="zh" /> 起
+              </>
+            ) : (
+              <>
+                <ToneRollingNumber value={health.security_events_7d} locale="en" /> security events
+                (7d)
+              </>
+            )}
           </span>
         )}
       </div>

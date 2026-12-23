@@ -943,6 +943,7 @@ export function DashboardView({
       {error && !showErrorEmptyState && (
         <ToneAlert
           tone="destructive"
+          title={t("dashboard.loadFailed")}
           dismissible
           onDismiss={() => setError(null)}
           action={

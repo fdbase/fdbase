@@ -40,6 +40,7 @@ import { ToneSkeleton } from "@/components/ui/skeleton";
 import { ToneTabs, type ToneTabItem } from "@/components/ui/tabs";
 import { toneToast } from "@/components/ui/toaster";
 import { ToneTooltip } from "@/components/ui/tooltip";
+import { ToneTransitionPanel } from "@/components/ui/transition-panel";
 import {
   apiData,
   sanitizeBatchOperationForServer,
@@ -2226,6 +2227,7 @@ export function TablesView({
       {lastCommittedBatch && (
         <ToneAlert
           tone="success"
+          title={toneLocale === "zh" ? "批量写入已提交" : "Batch changes applied"}
           action={
             <ToneButton
               variant="secondary"
@@ -2253,6 +2255,7 @@ export function TablesView({
       {error && (
         <ToneAlert
           tone="destructive"
+          title={toneLocale === "zh" ? "数据表操作失败" : "Table operation failed"}
           dismissible
           onDismiss={() => setError(null)}
           action={
@@ -2557,241 +2560,247 @@ export function TablesView({
               <ToneSkeleton className="h-8 w-full" />
               <ToneSkeleton variant="text" lines={6} />
             </div>
-          ) : viewMode === "grid" ? (
-            <div className={selectedRowIds.size > 0 ? "space-y-3 pb-16" : "space-y-3"}>
-              <div className="overflow-hidden rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)]">
-                <TablesGrid
-                  fields={visibleFields}
-                  records={displayRecords}
-                  hasSearchQuery={Boolean(debouncedSearch)}
-                  hasActiveFilters={serverQueryFilters.length > 0}
-                  resetScrollKey={`${selectedTableId}:${page}:${viewConfig.anomaly_filter}:${debouncedSearch}:${filterKey}`}
-                  anomalyFilter={viewConfig.anomaly_filter}
-                  sortState={primarySortState}
-                  selectedRowIds={selectedRowIds}
-                  savingCellKey={savingCellKey}
-                  rowDensity={viewConfig.row_density}
-                  freezePrimary={viewConfig.freeze_primary}
-                  columnWidths={viewConfig.column_widths}
-                  summaries={viewConfig.summaries}
-                  serverColumnSummaries={serverColumnSummaries}
-                  totalRecords={totalRecords}
-                  onChangeSort={(next) => {
-                    setViewConfig((prev) => ({
-                      ...prev,
-                      sorts: next ? [{ field: next.fieldKey, dir: next.dir }] : [],
-                    }));
-                    setPage(1);
-                  }}
-                  onChangeColumnWidth={handleChangeColumnWidth}
-                  onChangeColumnSummary={handleChangeColumnSummary}
-                  onHideField={(fieldKey) =>
-                    setViewConfig((prev) => ({
-                      ...prev,
-                      hidden_fields: Array.from(new Set([...prev.hidden_fields, fieldKey])),
-                    }))
-                  }
-                  onToggleSelectRow={(id, checked) =>
-                    setSelectedRowIds((prev) => {
-                      const next = new Set(prev);
-                      if (checked) next.add(id);
-                      else next.delete(id);
-                      return next;
-                    })
-                  }
-                  onToggleSelectAll={(checked) =>
-                    setSelectedRowIds(
-                      checked ? new Set(displayRecords.map((r) => r.id)) : new Set(),
-                    )
-                  }
-                  onCommitCell={commitInlineCell}
-                  onCommitMultiSelect={commitInlineMultiSelect}
-                  onPasteMatrix={handlePasteMatrix}
-                  onClearRange={handleClearRange}
-                  onToggleCheckbox={handleToggleCheckbox}
-                  onOpenRecordDetail={(rec) => {
-                    setDetailError(null);
-                    setDetailRecordId(rec.id);
-                  }}
-                  onDuplicateRecord={(rec) => void handleDuplicateRecord(rec)}
-                  onCopyRecordRef={(rec) => {
-                    const uri = buildFdbUri({
-                      spaceSlug: selectedSpaceSlug,
-                      kind: "record",
-                      target: selectedTableId,
-                      subTarget: rec.id,
-                    });
-                    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-                      void navigator.clipboard.writeText(uri).then(() => {
-                        toneToast.success(td("vault.ext.copiedUri"));
-                      });
-                    }
-                  }}
-                  onDeleteRecord={(rec) => setPendingDeleteRecord(rec)}
-                  onOpenSourceInspector={openSourceInspector}
-                  onOpenDiffSheetForException={() => {
-                    setExceptionOnly(true);
-                    setDiffSheetOpen(true);
-                  }}
-                  onEditField={(field) => {
-                    setEditingField(field);
-                    setFieldModalErr(null);
-                    setFieldModalOpen(true);
-                  }}
-                  onDeleteField={(field) => setPendingDeleteField(field)}
-                  onQuickCreateField={handleCreateField}
-                  onOpenAdvancedAddField={() => {
-                    setEditingField(null);
-                    setFieldModalErr(null);
-                    setFieldModalOpen(true);
-                  }}
-                  onResetAnomalyFilter={() =>
-                    setViewConfig((prev) => ({ ...prev, anomaly_filter: "all" }))
-                  }
-                  onClearSearch={() => {
-                    setRowSearch("");
-                    setDebouncedSearch("");
-                  }}
-                  onClearFilters={() => {
-                    setViewConfig((prev) => ({ ...prev, filters: [] }));
-                    setPage(1);
-                  }}
-                  onQuickAddRow={() => handleQuickAddRow()}
-                />
-              </div>
-
-              {(totalRecords > TABLE_PAGE_SIZE ||
-                Boolean(debouncedSearch) ||
-                serverQueryFilters.length > 0 ||
-                viewConfig.anomaly_filter !== "all") && (
-                <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-                  <span className="tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                    {viewConfig.anomaly_filter !== "all"
-                      ? td("tables.ext.filteredRange", {
-                          visible: displayRecords.length,
-                          pageCount: records.length,
-                          total: totalRecords,
+          ) : (
+            <ToneTransitionPanel activeKey={viewMode}>
+              {viewMode === "grid" ? (
+                <div className={selectedRowIds.size > 0 ? "space-y-3 pb-16" : "space-y-3"}>
+                  <div className="overflow-hidden rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)]">
+                    <TablesGrid
+                      fields={visibleFields}
+                      records={displayRecords}
+                      hasSearchQuery={Boolean(debouncedSearch)}
+                      hasActiveFilters={serverQueryFilters.length > 0}
+                      resetScrollKey={`${selectedTableId}:${page}:${viewConfig.anomaly_filter}:${debouncedSearch}:${filterKey}`}
+                      anomalyFilter={viewConfig.anomaly_filter}
+                      sortState={primarySortState}
+                      selectedRowIds={selectedRowIds}
+                      savingCellKey={savingCellKey}
+                      rowDensity={viewConfig.row_density}
+                      freezePrimary={viewConfig.freeze_primary}
+                      columnWidths={viewConfig.column_widths}
+                      summaries={viewConfig.summaries}
+                      serverColumnSummaries={serverColumnSummaries}
+                      totalRecords={totalRecords}
+                      onChangeSort={(next) => {
+                        setViewConfig((prev) => ({
+                          ...prev,
+                          sorts: next ? [{ field: next.fieldKey, dir: next.dir }] : [],
+                        }));
+                        setPage(1);
+                      }}
+                      onChangeColumnWidth={handleChangeColumnWidth}
+                      onChangeColumnSummary={handleChangeColumnSummary}
+                      onHideField={(fieldKey) =>
+                        setViewConfig((prev) => ({
+                          ...prev,
+                          hidden_fields: Array.from(new Set([...prev.hidden_fields, fieldKey])),
+                        }))
+                      }
+                      onToggleSelectRow={(id, checked) =>
+                        setSelectedRowIds((prev) => {
+                          const next = new Set(prev);
+                          if (checked) next.add(id);
+                          else next.delete(id);
+                          return next;
                         })
-                      : td("tables.ext.pageRange", {
-                          start:
-                            totalRecords === 0 ? 0 : Math.min(totalRecords, effectiveOffset + 1),
-                          end: Math.min(totalRecords, effectiveOffset + records.length),
-                          total: totalRecords,
-                        })}
-                  </span>
-                  {totalRecords > TABLE_PAGE_SIZE && (
-                    <TonePagination
-                      page={page}
-                      pageCount={Math.max(1, Math.ceil(totalRecords / TABLE_PAGE_SIZE))}
-                      totalItems={totalRecords}
-                      onPageChange={setPage}
-                      locale={toneLocale}
+                      }
+                      onToggleSelectAll={(checked) =>
+                        setSelectedRowIds(
+                          checked ? new Set(displayRecords.map((r) => r.id)) : new Set(),
+                        )
+                      }
+                      onCommitCell={commitInlineCell}
+                      onCommitMultiSelect={commitInlineMultiSelect}
+                      onPasteMatrix={handlePasteMatrix}
+                      onClearRange={handleClearRange}
+                      onToggleCheckbox={handleToggleCheckbox}
+                      onOpenRecordDetail={(rec) => {
+                        setDetailError(null);
+                        setDetailRecordId(rec.id);
+                      }}
+                      onDuplicateRecord={(rec) => void handleDuplicateRecord(rec)}
+                      onCopyRecordRef={(rec) => {
+                        const uri = buildFdbUri({
+                          spaceSlug: selectedSpaceSlug,
+                          kind: "record",
+                          target: selectedTableId,
+                          subTarget: rec.id,
+                        });
+                        if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+                          void navigator.clipboard.writeText(uri).then(() => {
+                            toneToast.success(td("vault.ext.copiedUri"));
+                          });
+                        }
+                      }}
+                      onDeleteRecord={(rec) => setPendingDeleteRecord(rec)}
+                      onOpenSourceInspector={openSourceInspector}
+                      onOpenDiffSheetForException={() => {
+                        setExceptionOnly(true);
+                        setDiffSheetOpen(true);
+                      }}
+                      onEditField={(field) => {
+                        setEditingField(field);
+                        setFieldModalErr(null);
+                        setFieldModalOpen(true);
+                      }}
+                      onDeleteField={(field) => setPendingDeleteField(field)}
+                      onQuickCreateField={handleCreateField}
+                      onOpenAdvancedAddField={() => {
+                        setEditingField(null);
+                        setFieldModalErr(null);
+                        setFieldModalOpen(true);
+                      }}
+                      onResetAnomalyFilter={() =>
+                        setViewConfig((prev) => ({ ...prev, anomaly_filter: "all" }))
+                      }
+                      onClearSearch={() => {
+                        setRowSearch("");
+                        setDebouncedSearch("");
+                      }}
+                      onClearFilters={() => {
+                        setViewConfig((prev) => ({ ...prev, filters: [] }));
+                        setPage(1);
+                      }}
+                      onQuickAddRow={() => handleQuickAddRow()}
                     />
+                  </div>
+
+                  {(totalRecords > TABLE_PAGE_SIZE ||
+                    Boolean(debouncedSearch) ||
+                    serverQueryFilters.length > 0 ||
+                    viewConfig.anomaly_filter !== "all") && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                      <span className="tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                        {viewConfig.anomaly_filter !== "all"
+                          ? td("tables.ext.filteredRange", {
+                              visible: displayRecords.length,
+                              pageCount: records.length,
+                              total: totalRecords,
+                            })
+                          : td("tables.ext.pageRange", {
+                              start:
+                                totalRecords === 0
+                                  ? 0
+                                  : Math.min(totalRecords, effectiveOffset + 1),
+                              end: Math.min(totalRecords, effectiveOffset + records.length),
+                              total: totalRecords,
+                            })}
+                      </span>
+                      {totalRecords > TABLE_PAGE_SIZE && (
+                        <TonePagination
+                          page={page}
+                          pageCount={Math.max(1, Math.ceil(totalRecords / TABLE_PAGE_SIZE))}
+                          totalItems={totalRecords}
+                          onPageChange={setPage}
+                          locale={toneLocale}
+                        />
+                      )}
+                    </div>
                   )}
                 </div>
+              ) : viewMode === "kanban" ? (
+                <Suspense
+                  fallback={
+                    <div className="space-y-3 py-6">
+                      <ToneSkeleton className="h-48 w-full" />
+                    </div>
+                  }
+                >
+                  <TablesKanban
+                    fields={orderedFields}
+                    records={displayRecords}
+                    totalRecords={totalRecords}
+                    maxLimit={500}
+                    hasActiveFilters={
+                      Boolean(debouncedSearch) ||
+                      serverQueryFilters.length > 0 ||
+                      viewConfig.anomaly_filter !== "all"
+                    }
+                    preferredGroupFieldKey={viewConfig.kanban.group_field}
+                    kanbanConfig={viewConfig.kanban}
+                    onChangeKanbanConfig={(patch) =>
+                      setViewConfig((prev) => ({
+                        ...prev,
+                        kanban: { ...prev.kanban, ...patch },
+                      }))
+                    }
+                    onMoveCard={async (rec, groupField, nextLaneValue, nextLaneLabel) => {
+                      const ok = await commitInlineCell(rec, groupField, nextLaneValue, {
+                        silentToast: true,
+                      });
+                      if (!ok) return false;
+                      if (nextLaneLabel) {
+                        toneToast.success(td("tables.ext.cardMovedToast", { lane: nextLaneLabel }));
+                      } else {
+                        toneToast.success(t("tables.cellSavedToast"));
+                      }
+                      return true;
+                    }}
+                    onAddCardInLane={async (groupField, laneValue, titleField, titleText) => {
+                      const preset: Record<string, unknown> = { [groupField.field_key]: laneValue };
+                      if (titleField && titleText?.trim()) {
+                        preset[titleField.field_key] = titleText.trim();
+                      }
+                      await handleQuickAddRow(preset);
+                    }}
+                    onOpenRecordDetail={(rec) => {
+                      setDetailError(null);
+                      setDetailRecordId(rec.id);
+                    }}
+                    onDuplicateRecord={(rec) => void handleDuplicateRecord(rec)}
+                    onCopyRecordRef={(rec) => {
+                      const uri = buildFdbUri({
+                        spaceSlug: selectedSpaceSlug,
+                        kind: "record",
+                        target: selectedTableId,
+                        subTarget: rec.id,
+                      });
+                      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+                        void navigator.clipboard.writeText(uri).then(() => {
+                          toneToast.success(td("vault.ext.copiedUri"));
+                        });
+                      }
+                    }}
+                    onDeleteRecord={(rec) => setPendingDeleteRecord(rec)}
+                    onResetFilters={() => {
+                      setRowSearch("");
+                      setDebouncedSearch("");
+                      setViewConfig((prev) => ({
+                        ...prev,
+                        filters: [],
+                        anomaly_filter: "all",
+                      }));
+                    }}
+                    onQuickAddRow={() => void handleQuickAddRow()}
+                  />
+                </Suspense>
+              ) : (
+                <Suspense
+                  fallback={
+                    <div className="space-y-3 py-6">
+                      <ToneSkeleton className="h-48 w-full" />
+                    </div>
+                  }
+                >
+                  <TablesFormView
+                    spaceSlug={selectedSpaceSlug}
+                    tableId={selectedTableId}
+                    tableName={tableDetail?.name || t("tables.title")}
+                    tableDescription={tableDetail?.description}
+                    fields={orderedFields}
+                    activeView={activeSavedView}
+                    onSubmitted={() => {
+                      loadSelectedTableData(selectedTableId, { recordsOnly: true });
+                    }}
+                    onOpenRecord={(rec) => {
+                      setViewMode("grid");
+                      setDetailRecordId(rec.id);
+                    }}
+                    onSaveFormConfig={handleSaveFormConfig}
+                  />
+                </Suspense>
               )}
-            </div>
-          ) : viewMode === "kanban" ? (
-            <Suspense
-              fallback={
-                <div className="space-y-3 py-6">
-                  <ToneSkeleton className="h-48 w-full" />
-                </div>
-              }
-            >
-              <TablesKanban
-                fields={orderedFields}
-                records={displayRecords}
-                totalRecords={totalRecords}
-                maxLimit={500}
-                hasActiveFilters={
-                  Boolean(debouncedSearch) ||
-                  serverQueryFilters.length > 0 ||
-                  viewConfig.anomaly_filter !== "all"
-                }
-                preferredGroupFieldKey={viewConfig.kanban.group_field}
-                kanbanConfig={viewConfig.kanban}
-                onChangeKanbanConfig={(patch) =>
-                  setViewConfig((prev) => ({
-                    ...prev,
-                    kanban: { ...prev.kanban, ...patch },
-                  }))
-                }
-                onMoveCard={async (rec, groupField, nextLaneValue, nextLaneLabel) => {
-                  const ok = await commitInlineCell(rec, groupField, nextLaneValue, {
-                    silentToast: true,
-                  });
-                  if (!ok) return false;
-                  if (nextLaneLabel) {
-                    toneToast.success(td("tables.ext.cardMovedToast", { lane: nextLaneLabel }));
-                  } else {
-                    toneToast.success(t("tables.cellSavedToast"));
-                  }
-                  return true;
-                }}
-                onAddCardInLane={async (groupField, laneValue, titleField, titleText) => {
-                  const preset: Record<string, unknown> = { [groupField.field_key]: laneValue };
-                  if (titleField && titleText?.trim()) {
-                    preset[titleField.field_key] = titleText.trim();
-                  }
-                  await handleQuickAddRow(preset);
-                }}
-                onOpenRecordDetail={(rec) => {
-                  setDetailError(null);
-                  setDetailRecordId(rec.id);
-                }}
-                onDuplicateRecord={(rec) => void handleDuplicateRecord(rec)}
-                onCopyRecordRef={(rec) => {
-                  const uri = buildFdbUri({
-                    spaceSlug: selectedSpaceSlug,
-                    kind: "record",
-                    target: selectedTableId,
-                    subTarget: rec.id,
-                  });
-                  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-                    void navigator.clipboard.writeText(uri).then(() => {
-                      toneToast.success(td("vault.ext.copiedUri"));
-                    });
-                  }
-                }}
-                onDeleteRecord={(rec) => setPendingDeleteRecord(rec)}
-                onResetFilters={() => {
-                  setRowSearch("");
-                  setDebouncedSearch("");
-                  setViewConfig((prev) => ({
-                    ...prev,
-                    filters: [],
-                    anomaly_filter: "all",
-                  }));
-                }}
-                onQuickAddRow={() => void handleQuickAddRow()}
-              />
-            </Suspense>
-          ) : (
-            <Suspense
-              fallback={
-                <div className="space-y-3 py-6">
-                  <ToneSkeleton className="h-48 w-full" />
-                </div>
-              }
-            >
-              <TablesFormView
-                spaceSlug={selectedSpaceSlug}
-                tableId={selectedTableId}
-                tableName={tableDetail?.name || t("tables.title")}
-                tableDescription={tableDetail?.description}
-                fields={orderedFields}
-                activeView={activeSavedView}
-                onSubmitted={() => {
-                  loadSelectedTableData(selectedTableId, { recordsOnly: true });
-                }}
-                onOpenRecord={(rec) => {
-                  setViewMode("grid");
-                  setDetailRecordId(rec.id);
-                }}
-                onSaveFormConfig={handleSaveFormConfig}
-              />
-            </Suspense>
+            </ToneTransitionPanel>
           )}
 
           {/* Floating Bulk Selection Bar */}

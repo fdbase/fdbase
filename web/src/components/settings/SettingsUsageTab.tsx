@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { ToneSettingsSection } from "@/components/tone/settings-section";
 import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge } from "@/components/ui/badge";
+import { ToneButton } from "@/components/ui/button";
 import { ToneEmptyState } from "@/components/ui/empty-state";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneKpiCard } from "@/components/ui/kpi-card";
@@ -154,9 +155,10 @@ export function SettingsUsageTab({ spaces = [], refreshTick = 0 }: SettingsUsage
   const [days, setDays] = useState<WindowDays>("7");
   const [report, setReport] = useState<UsageSummaryExtended | null>(null);
   const [loadedKey, setLoadedKey] = useState("");
+  const [localRefreshTick, setLocalRefreshTick] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
-  const queryKey = `${days}|${refreshTick}`;
+  const queryKey = `${days}|${refreshTick}|${localRefreshTick}`;
   const loading = loadedKey !== queryKey;
 
   const spaceNameMap = useMemo(() => {
@@ -223,7 +225,21 @@ export function SettingsUsageTab({ spaces = [], refreshTick = 0 }: SettingsUsage
       </div>
 
       {error && (
-        <ToneAlert tone="destructive" dismissible onDismiss={() => setError(null)}>
+        <ToneAlert
+          tone="destructive"
+          title={isZh ? "加载模型用量失败" : "Failed to load usage report"}
+          dismissible
+          onDismiss={() => setError(null)}
+          action={
+            <ToneButton
+              size="xs"
+              variant="secondary"
+              onClick={() => setLocalRefreshTick((n) => n + 1)}
+            >
+              {isZh ? "重试" : "Retry"}
+            </ToneButton>
+          }
+        >
           {error}
         </ToneAlert>
       )}
@@ -257,6 +273,7 @@ export function SettingsUsageTab({ spaces = [], refreshTick = 0 }: SettingsUsage
             <ToneKpiCard
               label={isZh ? `估算成本 (${currency})` : `Est. Spend (${currency})`}
               value={formatCurrencyFromCents(report.total_cost_cents, currency)}
+              locale={toneLocale}
               icon={
                 <Coins className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
               }
@@ -264,17 +281,20 @@ export function SettingsUsageTab({ spaces = [], refreshTick = 0 }: SettingsUsage
             <ToneKpiCard
               label={isZh ? "总 Token 消耗" : "Total Tokens"}
               value={formatCompactTokens(report.total_tokens)}
+              locale={toneLocale}
               icon={<Cpu className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />}
             />
             <ToneKpiCard
               label={isZh ? "提示词缓存节省" : "Cache Savings"}
               value={formatCurrencyFromCents(report.cache_saved_cents, currency)}
               comparison={isZh ? `命中率 ${cacheHitRate}%` : `${cacheHitRate}% hit`}
+              locale={toneLocale}
               icon={<Zap className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />}
             />
             <ToneKpiCard
               label={isZh ? "网关调用次数" : "Gateway Requests"}
-              value={report.total_requests.toLocaleString()}
+              value={report.total_requests}
+              locale={toneLocale}
               icon={
                 <TrendingUp
                   className="h-4 w-4"

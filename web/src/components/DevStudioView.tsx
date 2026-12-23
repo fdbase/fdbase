@@ -39,6 +39,7 @@ import { type ToneTabItem, ToneTabs } from "@/components/ui/tabs";
 import { ToneTextarea } from "@/components/ui/textarea";
 import { toneToast } from "@/components/ui/toaster";
 import { ToneTooltip } from "@/components/ui/tooltip";
+import { ToneTransitionPanel } from "@/components/ui/transition-panel";
 import { useDataT } from "@/lib/api-data";
 import { useOpsT } from "@/lib/api-ops";
 import { apiWorkflowsStudio, type AppReleaseItem } from "@/lib/api-workflows-studio";
@@ -534,10 +535,11 @@ export function DevStudioView({
       {error && (
         <ToneAlert
           tone="destructive"
+          title={isZh ? "加载开发者工作台失败" : "Failed to load Dev Studio"}
           dismissible
           onDismiss={() => setError(null)}
           action={
-            <ToneButton variant="ghost" size="xs" onClick={triggerReload}>
+            <ToneButton variant="secondary" size="xs" onClick={triggerReload}>
               {t("common.retry")}
             </ToneButton>
           }
@@ -546,329 +548,340 @@ export function DevStudioView({
         </ToneAlert>
       )}
 
-      {/* TAB: API Keys & PAT */}
-      {tab === "access" && (
-        <Suspense
-          fallback={
-            <div className="flex min-h-[160px] items-center justify-center">
-              <ToneSpinner size="sm" label={t("common.loading")} />
-            </div>
-          }
-        >
-          <LazyApiKeysTab />
-        </Suspense>
-      )}
-
-      {/* TAB: Live API & MCP Playground */}
-      {tab === "playground" && (
-        <Suspense
-          fallback={
-            <div className="flex min-h-[160px] items-center justify-center">
-              <ToneSpinner size="sm" label={t("common.loading")} />
-            </div>
-          }
-        >
-          <LazyApiMcpPlaygroundTab mcpServers={mcpServers} initialServerId={playgroundServerId} />
-        </Suspense>
-      )}
-
-      {/* TAB: Outbound Webhooks & Delivery Audit */}
-      {tab === "webhooks" && (
-        <Suspense
-          fallback={
-            <div className="flex min-h-[160px] items-center justify-center">
-              <ToneSpinner size="sm" label={t("common.loading")} />
-            </div>
-          }
-        >
-          <LazyWebhooksTab />
-        </Suspense>
-      )}
-
-      {/* TAB 0: Unified Plugin Center (fdbase.ext/v1) */}
-      {tab === "plugins" && (
-        <PluginCenterTab
-          spaces={spaces}
-          selectedSpaceSlug={selectedSpaceSlug}
-          onSelectSpace={onSelectSpace}
-          refreshTick={refreshTick}
-          onOpenSkillsMcp={() => setTab("skills_mcp")}
-          onOpenSqpkg={() => setTab("sqpkg")}
-          onWorkspaceChanged={onWorkspaceChanged}
-        />
-      )}
-
-      {/* TAB 1: Apps, Extensions & Lazy L1 Visual Block Composer */}
-      {tab === "apps" && (
-        <div className="space-y-6">
-          {/* Hosted Apps */}
-          <section className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <h2 className="flex items-center gap-2 text-[length:var(--tone-text-base)] font-semibold tracking-[var(--tone-tracking-heading)] text-[var(--tone-ink)]">
-                <Box
-                  className="h-4 w-4 text-[var(--tone-ink-secondary)]"
-                  strokeWidth={TONE_ICON_STROKE}
-                  absoluteStrokeWidth
-                />
-                {t("devStudio.apps.title")}
-              </h2>
-              <ToneButton variant="primary" size="sm" onClick={() => openNewAppDialog()}>
-                <Plus className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-                {t("devStudio.apps.newBtn")}
-              </ToneButton>
-            </div>
-
-            {apps.length === 0 ? (
-              <ToneEmptyState
-                compact
-                illustration="empty"
-                title={t("devStudio.apps.emptyTitle")}
-                description={
-                  isZh
-                    ? "点击右上角「新建应用」，或在下方 L1 积木画布自由编排后一键保存为应用。"
-                    : "Click New App above, or compose Tone Blocks in the L1 canvas below and save as an app."
-                }
-              />
-            ) : (
-              <ToneCard className="overflow-hidden">
-                <div className="divide-y divide-[var(--tone-border-subtle)]">
-                  {apps.map((app) => {
-                    const hasRelease = (app.releases?.length ?? 0) > 0;
-                    const plannedVer =
-                      typeof app.manifest_json?.initial_version === "string" &&
-                      app.manifest_json.initial_version.trim()
-                        ? app.manifest_json.initial_version.trim()
-                        : "";
-                    const currentVer = hasRelease
-                      ? app.current_version || app.version || "v1.0.0"
-                      : plannedVer || "v1.0.0";
-                    const isRollingBack = rollingBackId === app.id;
-                    const canRollback =
-                      Boolean(app.previous_version) || (app.releases?.length ?? 0) >= 2;
-                    const metaParts = [
-                      app.slug,
-                      app.previous_version
-                        ? `${t("devStudio.apps.prevVer")}: ${app.previous_version}`
-                        : null,
-                      app.upstream_url || null,
-                    ].filter(Boolean);
-                    return (
-                      <ToneListCell
-                        key={app.id}
-                        showChevron={false}
-                        title={
-                          <span className="inline-flex flex-wrap items-center gap-2">
-                            <span className="text-[length:var(--tone-text-caption)] font-semibold text-[var(--tone-ink)]">
-                              {app.name}
-                            </span>
-                            <ToneBadge tone="neutral" className="tone-tabular font-mono">
-                              {currentVer}
-                            </ToneBadge>
-                            {!hasRelease && (
-                              <ToneBadge tone="warning">
-                                {tOps("ops.devStudio.apps.draftBadge")}
-                              </ToneBadge>
-                            )}
-                            {(app as DevAppItem & { isolation_mode?: string }).isolation_mode &&
-                              (app as DevAppItem & { isolation_mode?: string }).isolation_mode !==
-                                "none" && (
-                                <ToneBadge tone="info" className="font-mono text-xs">
-                                  PG:
-                                  {(app as DevAppItem & { isolation_mode?: string }).isolation_mode}
-                                </ToneBadge>
-                              )}
-                            <span className="text-[length:var(--tone-text-xs)] font-normal text-[var(--tone-ink-muted)]">
-                              {t(appKindLabelKey(app.kind))}
-                            </span>
-                          </span>
-                        }
-                        description={
-                          <span className="font-sans tone-tabular text-[length:var(--tone-text-xs)]">
-                            {metaParts.join(" · ")}
-                          </span>
-                        }
-                        trailing={
-                          <span className="inline-flex flex-wrap items-center justify-end gap-1.5">
-                            {app.kind === "view_app" ? (
-                              <ToneButton
-                                variant="secondary"
-                                size="xs"
-                                onClick={() => {
-                                  setEditingL1App(app);
-                                  document
-                                    .getElementById("l1-block-composer")
-                                    ?.scrollIntoView({ behavior: "smooth", block: "start" });
-                                }}
-                              >
-                                <LayoutGrid
-                                  className="h-3.5 w-3.5"
-                                  strokeWidth={TONE_ICON_STROKE}
-                                  absoluteStrokeWidth
-                                />
-                                {tOps("ops.devStudio.l1.editBlocks")}
-                              </ToneButton>
-                            ) : (
-                              <ToneButton
-                                variant="secondary"
-                                size="xs"
-                                onClick={() => {
-                                  setWorkbenchMode(
-                                    app.kind === "container" || app.kind === "container_fullstack"
-                                      ? "l3"
-                                      : "l2",
-                                  );
-                                  setWorkbenchTarget(app);
-                                }}
-                              >
-                                <Terminal
-                                  className="h-3.5 w-3.5"
-                                  strokeWidth={TONE_ICON_STROKE}
-                                  absoluteStrokeWidth
-                                />
-                                {t("devStudio.apps.workbenchBtn")}
-                              </ToneButton>
-                            )}
-                            <ToneButton
-                              variant="secondary"
-                              size="xs"
-                              onClick={() => {
-                                setPublishError(null);
-                                setPublishTarget(app);
-                                setPublishManifestDraft(undefined);
-                                setPublishVersion(hasRelease ? nextSemver(currentVer) : currentVer);
-                                setPublishNotes("");
-                              }}
-                            >
-                              <Upload
-                                className="h-3.5 w-3.5"
-                                strokeWidth={TONE_ICON_STROKE}
-                                absoluteStrokeWidth
-                              />
-                              {t("devStudio.apps.publishBtn")}
-                            </ToneButton>
-                            <ToneButton
-                              variant="ghost"
-                              size="xs"
-                              onClick={() => void openReleasesModal(app)}
-                            >
-                              <History
-                                className="h-3.5 w-3.5"
-                                strokeWidth={TONE_ICON_STROKE}
-                                absoluteStrokeWidth
-                              />
-                              {isZh ? "版本历史" : "Releases"}
-                            </ToneButton>
-                            <ToneTooltip
-                              content={
-                                canRollback
-                                  ? t("devStudio.apps.rollbackBtn")
-                                  : t("devStudio.apps.rollbackNoHistory")
-                              }
-                            >
-                              <span className="inline-flex">
-                                <ToneButton
-                                  variant="ghost"
-                                  size="xs"
-                                  loading={isRollingBack}
-                                  disabled={!canRollback || Boolean(rollingBackId)}
-                                  onClick={() => setRollbackTarget(app)}
-                                >
-                                  <RotateCcw
-                                    className="h-3.5 w-3.5"
-                                    strokeWidth={TONE_ICON_STROKE}
-                                    absoluteStrokeWidth
-                                  />
-                                  {t("devStudio.apps.rollbackBtn")}
-                                </ToneButton>
-                              </span>
-                            </ToneTooltip>
-                            <ToneButton
-                              variant="ghost"
-                              size="xs"
-                              onClick={() => setDeleteAppTarget(app)}
-                              aria-label={isZh ? "删除应用" : "Delete App"}
-                            >
-                              <Trash2
-                                className="h-3.5 w-3.5 text-destructive"
-                                strokeWidth={TONE_ICON_STROKE}
-                                absoluteStrokeWidth
-                              />
-                            </ToneButton>
-                          </span>
-                        }
-                      />
-                    );
-                  })}
-                </div>
-              </ToneCard>
-            )}
-          </section>
-
-          {/* Lazy-Loaded L1 Visual Block Composer */}
+      <ToneTransitionPanel activeKey={tab}>
+        {/* TAB: API Keys & PAT */}
+        {tab === "access" && (
           <Suspense
             fallback={
-              <div className="flex min-h-[140px] items-center justify-center">
+              <div className="flex min-h-[160px] items-center justify-center">
                 <ToneSpinner size="sm" label={t("common.loading")} />
               </div>
             }
           >
-            <LazyL1BlockComposer
-              key={
-                editingL1App
-                  ? `${editingL1App.id}:${editingL1App.current_version ?? ""}:${editingL1App.releases?.length ?? 0}`
-                  : "l1-draft"
-              }
-              editingApp={editingL1App}
-              initialDoc={editingL1App ? extractL1DocFromApp(editingL1App) : null}
-              onSaveAsApp={(doc) => openNewAppDialog(doc)}
-              onPublishAppUpdate={(app, doc) => {
-                const hasRel = (app.releases?.length ?? 0) > 0;
-                const baseVer = app.current_version || app.version || "v1.0.0";
-                setPublishError(null);
-                setPublishTarget(app);
-                setPublishManifestDraft(doc as unknown as Record<string, unknown>);
-                setPublishVersion(hasRel ? nextSemver(baseVer) : baseVer);
-                setPublishNotes("");
-              }}
-              onExitEditing={() => setEditingL1App(null)}
-            />
+            <LazyApiKeysTab />
           </Suspense>
-        </div>
-      )}
+        )}
 
-      {/* TAB 2: Skills & MCP */}
-      {tab === "skills_mcp" && (
-        <SkillsMcpTab
-          skills={skills}
-          mcpServers={mcpServers}
-          onSkillsChange={setSkills}
-          onMcpServersChange={setMcpServers}
-          onTestInPlayground={(serverId) => {
-            setPlaygroundServerId(serverId);
-            setTab("playground");
-          }}
-        />
-      )}
+        {/* TAB: Live API & MCP Playground */}
+        {tab === "playground" && (
+          <Suspense
+            fallback={
+              <div className="flex min-h-[160px] items-center justify-center">
+                <ToneSpinner size="sm" label={t("common.loading")} />
+              </div>
+            }
+          >
+            <LazyApiMcpPlaygroundTab mcpServers={mcpServers} initialServerId={playgroundServerId} />
+          </Suspense>
+        )}
 
-      {/* TAB 3: Read-Only ERP & Compute Nodes */}
-      {tab === "erp_compute" && (
-        <ErpComputeTab
-          erpConnectors={erpConnectors}
-          computeNodes={computeNodes}
-          onErpConnectorsChange={setErpConnectors}
-        />
-      )}
+        {/* TAB: Outbound Webhooks & Delivery Audit */}
+        {tab === "webhooks" && (
+          <Suspense
+            fallback={
+              <div className="flex min-h-[160px] items-center justify-center">
+                <ToneSpinner size="sm" label={t("common.loading")} />
+              </div>
+            }
+          >
+            <LazyWebhooksTab />
+          </Suspense>
+        )}
 
-      {/* TAB 4: Industry Kits (.sqpkg.zip) */}
-      {tab === "sqpkg" && (
-        <SqpkgTab
-          spaces={spaces}
-          selectedSpaceSlug={selectedSpaceSlug}
-          onSelectSpace={onSelectSpace}
-          onImported={triggerReload}
-          onWorkspaceChanged={onWorkspaceChanged}
-        />
-      )}
+        {/* TAB 0: Unified Plugin Center (fdbase.ext/v1) */}
+        {tab === "plugins" && (
+          <PluginCenterTab
+            spaces={spaces}
+            selectedSpaceSlug={selectedSpaceSlug}
+            onSelectSpace={onSelectSpace}
+            refreshTick={refreshTick}
+            onOpenSkillsMcp={() => setTab("skills_mcp")}
+            onOpenSqpkg={() => setTab("sqpkg")}
+            onWorkspaceChanged={onWorkspaceChanged}
+          />
+        )}
+
+        {/* TAB 1: Apps, Extensions & Lazy L1 Visual Block Composer */}
+        {tab === "apps" && (
+          <div className="space-y-6">
+            {/* Hosted Apps */}
+            <section className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h2 className="flex items-center gap-2 text-[length:var(--tone-text-base)] font-semibold tracking-[var(--tone-tracking-heading)] text-[var(--tone-ink)]">
+                  <Box
+                    className="h-4 w-4 text-[var(--tone-ink-secondary)]"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                  {t("devStudio.apps.title")}
+                </h2>
+                <ToneButton variant="primary" size="sm" onClick={() => openNewAppDialog()}>
+                  <Plus
+                    className="h-3.5 w-3.5"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                  {t("devStudio.apps.newBtn")}
+                </ToneButton>
+              </div>
+
+              {apps.length === 0 ? (
+                <ToneEmptyState
+                  compact
+                  illustration="empty"
+                  title={t("devStudio.apps.emptyTitle")}
+                  description={
+                    isZh
+                      ? "点击右上角「新建应用」，或在下方 L1 积木画布自由编排后一键保存为应用。"
+                      : "Click New App above, or compose Tone Blocks in the L1 canvas below and save as an app."
+                  }
+                />
+              ) : (
+                <ToneCard className="overflow-hidden">
+                  <div className="divide-y divide-[var(--tone-border-subtle)]">
+                    {apps.map((app) => {
+                      const hasRelease = (app.releases?.length ?? 0) > 0;
+                      const plannedVer =
+                        typeof app.manifest_json?.initial_version === "string" &&
+                        app.manifest_json.initial_version.trim()
+                          ? app.manifest_json.initial_version.trim()
+                          : "";
+                      const currentVer = hasRelease
+                        ? app.current_version || app.version || "v1.0.0"
+                        : plannedVer || "v1.0.0";
+                      const isRollingBack = rollingBackId === app.id;
+                      const canRollback =
+                        Boolean(app.previous_version) || (app.releases?.length ?? 0) >= 2;
+                      const metaParts = [
+                        app.slug,
+                        app.previous_version
+                          ? `${t("devStudio.apps.prevVer")}: ${app.previous_version}`
+                          : null,
+                        app.upstream_url || null,
+                      ].filter(Boolean);
+                      return (
+                        <ToneListCell
+                          key={app.id}
+                          showChevron={false}
+                          title={
+                            <span className="inline-flex flex-wrap items-center gap-2">
+                              <span className="text-[length:var(--tone-text-caption)] font-semibold text-[var(--tone-ink)]">
+                                {app.name}
+                              </span>
+                              <ToneBadge tone="neutral" className="tone-tabular font-mono">
+                                {currentVer}
+                              </ToneBadge>
+                              {!hasRelease && (
+                                <ToneBadge tone="warning">
+                                  {tOps("ops.devStudio.apps.draftBadge")}
+                                </ToneBadge>
+                              )}
+                              {(app as DevAppItem & { isolation_mode?: string }).isolation_mode &&
+                                (app as DevAppItem & { isolation_mode?: string }).isolation_mode !==
+                                  "none" && (
+                                  <ToneBadge tone="info" className="font-mono text-xs">
+                                    PG:
+                                    {
+                                      (app as DevAppItem & { isolation_mode?: string })
+                                        .isolation_mode
+                                    }
+                                  </ToneBadge>
+                                )}
+                              <span className="text-[length:var(--tone-text-xs)] font-normal text-[var(--tone-ink-muted)]">
+                                {t(appKindLabelKey(app.kind))}
+                              </span>
+                            </span>
+                          }
+                          description={
+                            <span className="font-sans tone-tabular text-[length:var(--tone-text-xs)]">
+                              {metaParts.join(" · ")}
+                            </span>
+                          }
+                          trailing={
+                            <span className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                              {app.kind === "view_app" ? (
+                                <ToneButton
+                                  variant="secondary"
+                                  size="xs"
+                                  onClick={() => {
+                                    setEditingL1App(app);
+                                    document
+                                      .getElementById("l1-block-composer")
+                                      ?.scrollIntoView({ behavior: "smooth", block: "start" });
+                                  }}
+                                >
+                                  <LayoutGrid
+                                    className="h-3.5 w-3.5"
+                                    strokeWidth={TONE_ICON_STROKE}
+                                    absoluteStrokeWidth
+                                  />
+                                  {tOps("ops.devStudio.l1.editBlocks")}
+                                </ToneButton>
+                              ) : (
+                                <ToneButton
+                                  variant="secondary"
+                                  size="xs"
+                                  onClick={() => {
+                                    setWorkbenchMode(
+                                      app.kind === "container" || app.kind === "container_fullstack"
+                                        ? "l3"
+                                        : "l2",
+                                    );
+                                    setWorkbenchTarget(app);
+                                  }}
+                                >
+                                  <Terminal
+                                    className="h-3.5 w-3.5"
+                                    strokeWidth={TONE_ICON_STROKE}
+                                    absoluteStrokeWidth
+                                  />
+                                  {t("devStudio.apps.workbenchBtn")}
+                                </ToneButton>
+                              )}
+                              <ToneButton
+                                variant="secondary"
+                                size="xs"
+                                onClick={() => {
+                                  setPublishError(null);
+                                  setPublishTarget(app);
+                                  setPublishManifestDraft(undefined);
+                                  setPublishVersion(
+                                    hasRelease ? nextSemver(currentVer) : currentVer,
+                                  );
+                                  setPublishNotes("");
+                                }}
+                              >
+                                <Upload
+                                  className="h-3.5 w-3.5"
+                                  strokeWidth={TONE_ICON_STROKE}
+                                  absoluteStrokeWidth
+                                />
+                                {t("devStudio.apps.publishBtn")}
+                              </ToneButton>
+                              <ToneButton
+                                variant="ghost"
+                                size="xs"
+                                onClick={() => void openReleasesModal(app)}
+                              >
+                                <History
+                                  className="h-3.5 w-3.5"
+                                  strokeWidth={TONE_ICON_STROKE}
+                                  absoluteStrokeWidth
+                                />
+                                {isZh ? "版本历史" : "Releases"}
+                              </ToneButton>
+                              <ToneTooltip
+                                content={
+                                  canRollback
+                                    ? t("devStudio.apps.rollbackBtn")
+                                    : t("devStudio.apps.rollbackNoHistory")
+                                }
+                              >
+                                <span className="inline-flex">
+                                  <ToneButton
+                                    variant="ghost"
+                                    size="xs"
+                                    loading={isRollingBack}
+                                    disabled={!canRollback || Boolean(rollingBackId)}
+                                    onClick={() => setRollbackTarget(app)}
+                                  >
+                                    <RotateCcw
+                                      className="h-3.5 w-3.5"
+                                      strokeWidth={TONE_ICON_STROKE}
+                                      absoluteStrokeWidth
+                                    />
+                                    {t("devStudio.apps.rollbackBtn")}
+                                  </ToneButton>
+                                </span>
+                              </ToneTooltip>
+                              <ToneButton
+                                variant="ghost"
+                                size="xs"
+                                onClick={() => setDeleteAppTarget(app)}
+                                aria-label={isZh ? "删除应用" : "Delete App"}
+                              >
+                                <Trash2
+                                  className="h-3.5 w-3.5 text-destructive"
+                                  strokeWidth={TONE_ICON_STROKE}
+                                  absoluteStrokeWidth
+                                />
+                              </ToneButton>
+                            </span>
+                          }
+                        />
+                      );
+                    })}
+                  </div>
+                </ToneCard>
+              )}
+            </section>
+
+            {/* Lazy-Loaded L1 Visual Block Composer */}
+            <Suspense
+              fallback={
+                <div className="flex min-h-[140px] items-center justify-center">
+                  <ToneSpinner size="sm" label={t("common.loading")} />
+                </div>
+              }
+            >
+              <LazyL1BlockComposer
+                key={
+                  editingL1App
+                    ? `${editingL1App.id}:${editingL1App.current_version ?? ""}:${editingL1App.releases?.length ?? 0}`
+                    : "l1-draft"
+                }
+                editingApp={editingL1App}
+                initialDoc={editingL1App ? extractL1DocFromApp(editingL1App) : null}
+                onSaveAsApp={(doc) => openNewAppDialog(doc)}
+                onPublishAppUpdate={(app, doc) => {
+                  const hasRel = (app.releases?.length ?? 0) > 0;
+                  const baseVer = app.current_version || app.version || "v1.0.0";
+                  setPublishError(null);
+                  setPublishTarget(app);
+                  setPublishManifestDraft(doc as unknown as Record<string, unknown>);
+                  setPublishVersion(hasRel ? nextSemver(baseVer) : baseVer);
+                  setPublishNotes("");
+                }}
+                onExitEditing={() => setEditingL1App(null)}
+              />
+            </Suspense>
+          </div>
+        )}
+
+        {/* TAB 2: Skills & MCP */}
+        {tab === "skills_mcp" && (
+          <SkillsMcpTab
+            skills={skills}
+            mcpServers={mcpServers}
+            onSkillsChange={setSkills}
+            onMcpServersChange={setMcpServers}
+            onTestInPlayground={(serverId) => {
+              setPlaygroundServerId(serverId);
+              setTab("playground");
+            }}
+          />
+        )}
+
+        {/* TAB 3: Read-Only ERP & Compute Nodes */}
+        {tab === "erp_compute" && (
+          <ErpComputeTab
+            erpConnectors={erpConnectors}
+            computeNodes={computeNodes}
+            onErpConnectorsChange={setErpConnectors}
+          />
+        )}
+
+        {/* TAB 4: Industry Kits (.sqpkg.zip) */}
+        {tab === "sqpkg" && (
+          <SqpkgTab
+            spaces={spaces}
+            selectedSpaceSlug={selectedSpaceSlug}
+            onSelectSpace={onSelectSpace}
+            onImported={triggerReload}
+            onWorkspaceChanged={onWorkspaceChanged}
+          />
+        )}
+      </ToneTransitionPanel>
 
       {/* Lazy L2/L3 Workbench Drawer */}
       {effectiveWorkbenchTarget && (
@@ -923,7 +936,16 @@ export function DevStudioView({
         }
       >
         <div className="space-y-4">
-          {appDialogError && <ToneAlert tone="destructive">{appDialogError}</ToneAlert>}
+          {appDialogError && (
+            <ToneAlert
+              tone="destructive"
+              title={isZh ? "创建应用失败" : "Unable to Create App"}
+              dismissible
+              onDismiss={() => setAppDialogError(null)}
+            >
+              {appDialogError}
+            </ToneAlert>
+          )}
           <div className="grid gap-4 sm:grid-cols-2">
             <ToneField controlId="dev-app-slug" label={t("devStudio.apps.dialog.slug")} required>
               <ToneInput
@@ -1017,7 +1039,16 @@ export function DevStudioView({
         }
       >
         <div className="space-y-4">
-          {publishError && <ToneAlert tone="destructive">{publishError}</ToneAlert>}
+          {publishError && (
+            <ToneAlert
+              tone="destructive"
+              title={isZh ? "发布版本失败" : "Unable to Publish Release"}
+              dismissible
+              onDismiss={() => setPublishError(null)}
+            >
+              {publishError}
+            </ToneAlert>
+          )}
           <ToneField
             controlId="publish-ver"
             label={t("devStudio.apps.publishDialog.version")}
@@ -1122,7 +1153,7 @@ export function DevStudioView({
               return (
                 <div
                   key={rel.id}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/80 bg-muted/15 p-3"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3"
                 >
                   <div className="min-w-0 space-y-0.5">
                     <div className="flex items-center gap-2">

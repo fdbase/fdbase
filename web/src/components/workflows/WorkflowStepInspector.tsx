@@ -2,6 +2,7 @@ import { Plus, Trash2, Variable } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
 import { api } from "@/api";
+import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
@@ -206,7 +207,7 @@ export function WorkflowStepInspector({
       </div>
 
       {/* Variable Picker */}
-      <div className="space-y-1.5 rounded-lg border border-border/70 bg-muted/20 p-2.5">
+      <div className="space-y-1.5 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-2.5">
         <div className="flex items-center justify-between gap-2">
           <span className="inline-flex items-center gap-1 text-xs font-medium text-foreground">
             <Variable className="h-3.5 w-3.5 text-primary" strokeWidth={TONE_ICON_STROKE} />
@@ -218,22 +219,23 @@ export function WorkflowStepInspector({
         </div>
         <div className="flex max-h-24 flex-wrap gap-1 overflow-y-auto">
           {variables.map((v) => (
-            <button
+            <ToneButton
               key={v.token}
-              type="button"
+              size="xs"
+              variant="secondary"
               onClick={() => insertVariable(v.token)}
-              className="rounded border border-border bg-background px-1.5 py-0.5 font-mono text-xs text-foreground transition-colors hover:border-primary hover:bg-primary/5 hover:text-primary"
+              className="font-mono"
               title={v.token}
             >
               {v.label}
-            </button>
+            </ToneButton>
           ))}
         </div>
       </div>
 
       {/* CONDITION CONFIG */}
       {step.type === "condition" && (
-        <div className="space-y-3 rounded-lg border border-border/80 bg-background p-3">
+        <div className="space-y-3 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3">
           <div className="space-y-1">
             <ToneLabel>{isZh ? "左值表达式 (Left)" : "Left Expression"}</ToneLabel>
             <ToneInput
@@ -297,7 +299,7 @@ export function WorkflowStepInspector({
 
       {/* KB SEARCH CONFIG */}
       {step.type === "kb_search" && (
-        <div className="space-y-3 rounded-lg border border-border/80 bg-background p-3">
+        <div className="space-y-3 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3">
           <div className="space-y-1">
             <ToneLabel>{isZh ? "检索查询词" : "Search Query"}</ToneLabel>
             <ToneTextarea
@@ -327,7 +329,7 @@ export function WorkflowStepInspector({
 
       {/* AGENT PROMPT CONFIG */}
       {step.type === "agent_prompt" && (
-        <div className="space-y-3 rounded-lg border border-border/80 bg-background p-3">
+        <div className="space-y-3 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3">
           <div className="space-y-1">
             <ToneLabel>{isZh ? "指定 AI 员工（可选）" : "AI Employee (Optional)"}</ToneLabel>
             <ToneSelect
@@ -372,7 +374,7 @@ export function WorkflowStepInspector({
 
       {/* TABLE UPSERT CONFIG */}
       {step.type === "table_upsert" && (
-        <div className="space-y-3 rounded-lg border border-border/80 bg-background p-3">
+        <div className="space-y-3 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3">
           <div className="space-y-1">
             <ToneLabel>{isZh ? "目标业务表" : "Target Business Table"}</ToneLabel>
             <ToneSelect
@@ -415,7 +417,7 @@ export function WorkflowStepInspector({
             <div className="space-y-1.5">
               {Object.entries(recordFields).map(([fk, fv]) => (
                 <div key={fk} className="flex items-center gap-1.5">
-                  <span className="w-28 shrink-0 truncate rounded bg-muted px-2 py-1 font-mono text-xs">
+                  <span className="w-28 shrink-0 truncate rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-surface)] px-2 py-1 font-mono text-xs">
                     {fk}
                   </span>
                   <ToneInput
@@ -487,7 +489,7 @@ export function WorkflowStepInspector({
 
       {/* NOTIFY CONFIG */}
       {step.type === "notify" && (
-        <div className="space-y-3 rounded-lg border border-border/80 bg-background p-3">
+        <div className="space-y-3 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3">
           <div className="space-y-1">
             <ToneLabel>{isZh ? "推送渠道" : "Notification Channel"}</ToneLabel>
             <ToneSelect
@@ -531,7 +533,7 @@ export function WorkflowStepInspector({
 
       {/* APPROVAL GATE CONFIG */}
       {step.type === "approval_gate" && (
-        <div className="space-y-3 rounded-lg border border-border/80 bg-background p-3">
+        <div className="space-y-3 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3">
           <div className="space-y-1">
             <ToneLabel>{isZh ? "审批单标题" : "Approval Title"}</ToneLabel>
             <ToneInput
@@ -558,7 +560,7 @@ export function WorkflowStepInspector({
 
       {/* HTTP WEBHOOK CONFIG */}
       {step.type === "http_webhook" && (
-        <div className="space-y-3 rounded-lg border border-border/80 bg-background p-3">
+        <div className="space-y-3 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3">
           <div className="grid grid-cols-3 gap-2">
             <div className="space-y-1">
               <ToneLabel>{isZh ? "方法" : "Method"}</ToneLabel>
@@ -589,7 +591,7 @@ export function WorkflowStepInspector({
             <ToneLabel>{isZh ? "自定义请求头 (Headers)" : "Custom Headers"}</ToneLabel>
             {Object.entries(headersMap).map(([hk, hv]) => (
               <div key={hk} className="flex items-center gap-1.5">
-                <span className="w-28 shrink-0 truncate rounded bg-muted px-2 py-1 font-mono text-xs">
+                <span className="w-28 shrink-0 truncate rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-surface)] px-2 py-1 font-mono text-xs">
                   {hk}
                 </span>
                 <ToneInput
@@ -661,13 +663,22 @@ export function WorkflowStepInspector({
               }}
               className="font-mono text-xs"
             />
-            {webhookBodyErr && <p className="text-sm text-destructive">{webhookBodyErr}</p>}
+            {webhookBodyErr && (
+              <ToneAlert
+                tone="destructive"
+                title={isZh ? "请求体 JSON 格式有误" : "Invalid JSON Body"}
+                dismissible
+                onDismiss={() => setWebhookBodyErr("")}
+              >
+                {webhookBodyErr}
+              </ToneAlert>
+            )}
           </div>
         </div>
       )}
 
       {/* RETRY POLICY */}
-      <div className="grid grid-cols-2 gap-2.5 rounded-lg border border-border/70 bg-muted/15 p-2.5">
+      <div className="grid grid-cols-2 gap-2.5 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3">
         <div className="space-y-1">
           <ToneLabel>{isZh ? "失败重试次数" : "Max Retries"}</ToneLabel>
           <ToneInput

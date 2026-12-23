@@ -2,10 +2,12 @@ import { KeyRound, Plus, RefreshCw, RotateCcw, Send, Trash2, Webhook } from "luc
 import { useCallback, useEffect, useState } from "react";
 
 import { ToneAlert } from "@/components/ui/alert";
+import { ToneAnimatedItem, ToneAnimatedList } from "@/components/ui/animated-list";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCard, ToneCardContent, ToneCardHeader, ToneCardTitle } from "@/components/ui/card";
 import { ToneCheckbox } from "@/components/ui/checkbox";
+import { ToneCodeBlock } from "@/components/ui/code-block";
 import { ToneConfirmDialog } from "@/components/ui/confirm-dialog";
 import { ToneCopyButton } from "@/components/ui/copy-button";
 import { ToneDialog } from "@/components/ui/dialog";
@@ -13,6 +15,7 @@ import { ToneEmptyState } from "@/components/ui/empty-state";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { ToneLabel } from "@/components/ui/label";
+import { ToneSegmentedControl } from "@/components/ui/segmented-control";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { ToneSwitch } from "@/components/ui/switch";
 import {
@@ -48,9 +51,10 @@ export function WebhooksTab() {
   const [deliveries, setDeliveries] = useState<WebhookDeliveryItem[]>([]);
   const [reloadTick, setReloadTick] = useState(0);
   const [loadedKey, setLoadedKey] = useState("");
+  const [loadError, setLoadError] = useState<string | null>(null);
 
-  const [dirFilter, setDirFilter] = useState<string>("all");
-  const [statusFilter, setStatusFilter] = useState<string>("all");
+  const [dirFilter, setDirFilter] = useState<"all" | "outbound" | "inbound">("all");
+  const [statusFilter, setStatusFilter] = useState<"all" | "succeeded" | "failed">("all");
   const loading = loadedKey !== `${dirFilter}:${statusFilter}:${reloadTick}`;
 
   const [createOpen, setCreateOpen] = useState(false);
@@ -89,9 +93,10 @@ export function WebhooksTab() {
         if (!active) return;
         setEndpoints(epRes.items || []);
         setDeliveries(delRes.items || []);
+        setLoadError(null);
       })
       .catch((err) => {
-        if (active) toneToast.error(err instanceof Error ? err.message : String(err));
+        if (active) setLoadError(err instanceof Error ? err.message : String(err));
       })
       .finally(() => {
         if (active) setLoadedKey(key);
@@ -203,6 +208,21 @@ export function WebhooksTab() {
 
   return (
     <div className="space-y-5">
+      {loadError && (
+        <ToneAlert
+          tone="destructive"
+          title={isZh ? "加载 Webhook 数据失败" : "Failed to load webhooks"}
+          dismissible
+          onDismiss={() => setLoadError(null)}
+          action={
+            <ToneButton size="xs" variant="secondary" onClick={loadAll}>
+              {isZh ? "重试" : "Retry"}
+            </ToneButton>
+          }
+        >
+          {loadError}
+        </ToneAlert>
+      )}
       {revealedSecret && (
         <ToneAlert
           tone="warning"
@@ -213,7 +233,7 @@ export function WebhooksTab() {
           }
         >
           <div className="mt-2 flex flex-wrap items-center gap-2">
-            <code className="break-all rounded bg-background px-2.5 py-1 font-mono text-xs">
+            <code className="break-all rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-surface)] px-2.5 py-1 font-mono text-xs text-[var(--tone-ink)]">
               {revealedSecret.secret}
             </code>
             <ToneCopyButton value={revealedSecret.secret} />
@@ -251,7 +271,7 @@ export function WebhooksTab() {
 
         <ToneCardContent>
           {loading && endpoints.length === 0 ? (
-            <ToneSkeleton className="h-24 rounded-lg" />
+            <ToneSkeleton className="h-24 rounded-[var(--tone-radius-md)]" />
           ) : endpoints.length === 0 ? (
             <ToneEmptyState
               icon={<Webhook className="h-5 w-5" strokeWidth={TONE_ICON_STROKE} />}
@@ -269,64 +289,63 @@ export function WebhooksTab() {
               }
             />
           ) : (
-            <div className="space-y-2.5">
+            <ToneAnimatedList className="space-y-2.5">
               {endpoints.map((ep) => (
-                <div
-                  key={ep.id}
-                  className="flex flex-col gap-2.5 rounded-xl border border-border/80 bg-muted/15 p-3 sm:flex-row sm:items-center sm:justify-between"
-                >
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-semibold text-foreground">{ep.name}</span>
-                      <ToneBadge tone={ep.enabled ? "success" : "neutral"}>
-                        {ep.enabled ? (isZh ? "启用" : "Active") : isZh ? "停用" : "Disabled"}
-                      </ToneBadge>
-                    </div>
-                    <p className="truncate font-mono text-sm text-muted-foreground">{ep.url}</p>
-                    <div className="flex flex-wrap gap-1">
-                      {(ep.events || []).map((ev) => (
-                        <ToneBadge key={ev} tone="info" className="font-mono text-xs">
-                          {ev}
+                <ToneAnimatedItem key={ep.id}>
+                  <div className="flex flex-col gap-2.5 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3.5 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-semibold text-foreground">{ep.name}</span>
+                        <ToneBadge tone={ep.enabled ? "success" : "neutral"}>
+                          {ep.enabled ? (isZh ? "启用" : "Active") : isZh ? "停用" : "Disabled"}
                         </ToneBadge>
-                      ))}
+                      </div>
+                      <p className="truncate font-mono text-sm text-muted-foreground">{ep.url}</p>
+                      <div className="flex flex-wrap gap-1">
+                        {(ep.events || []).map((ev) => (
+                          <ToneBadge key={ev} tone="info" className="font-mono text-xs">
+                            {ev}
+                          </ToneBadge>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                      <ToneSwitch
+                        checked={ep.enabled}
+                        onCheckedChange={(v) => handleToggleEndpoint(ep, v)}
+                      />
+                      <ToneButton
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => handleTest(ep)}
+                        disabled={busyId === ep.id}
+                      >
+                        <Send className="mr-1 h-3 w-3" />
+                        {isZh ? "测试推送" : "Test Ping"}
+                      </ToneButton>
+                      <ToneButton
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => handleRotateSecret(ep)}
+                        disabled={busyId === ep.id}
+                      >
+                        <KeyRound className="mr-1 h-3 w-3" />
+                        {isZh ? "轮换密钥" : "Rotate"}
+                      </ToneButton>
+                      <ToneButton
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => setDeleteTarget(ep)}
+                        aria-label={isZh ? "删除" : "Delete"}
+                      >
+                        <Trash2 className="h-3.5 w-3.5 text-destructive" />
+                      </ToneButton>
                     </div>
                   </div>
-
-                  <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                    <ToneSwitch
-                      checked={ep.enabled}
-                      onCheckedChange={(v) => handleToggleEndpoint(ep, v)}
-                    />
-                    <ToneButton
-                      size="sm"
-                      variant="secondary"
-                      onClick={() => handleTest(ep)}
-                      disabled={busyId === ep.id}
-                    >
-                      <Send className="mr-1 h-3 w-3" />
-                      {isZh ? "测试推送" : "Test Ping"}
-                    </ToneButton>
-                    <ToneButton
-                      size="sm"
-                      variant="secondary"
-                      onClick={() => handleRotateSecret(ep)}
-                      disabled={busyId === ep.id}
-                    >
-                      <KeyRound className="mr-1 h-3 w-3" />
-                      {isZh ? "轮换密钥" : "Rotate"}
-                    </ToneButton>
-                    <ToneButton
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => setDeleteTarget(ep)}
-                      aria-label={isZh ? "删除" : "Delete"}
-                    >
-                      <Trash2 className="h-3.5 w-3.5 text-destructive" />
-                    </ToneButton>
-                  </div>
-                </div>
+                </ToneAnimatedItem>
               ))}
-            </div>
+            </ToneAnimatedList>
           )}
         </ToneCardContent>
       </ToneCard>
@@ -341,47 +360,31 @@ export function WebhooksTab() {
                 : "Delivery Audit Log & Replay"}
             </ToneCardTitle>
           </div>
-          <div className="flex flex-wrap items-center gap-1.5">
-            {(["all", "outbound", "inbound"] as const).map((d) => (
-              <ToneButton
-                key={d}
-                size="sm"
-                variant={dirFilter === d ? "primary" : "ghost"}
-                onClick={() => setDirFilter(d)}
-              >
-                {d === "all"
-                  ? isZh
-                    ? "全部方向"
-                    : "All"
-                  : d === "outbound"
-                    ? isZh
-                      ? "出站推送"
-                      : "Outbound"
-                    : isZh
-                      ? "入站触发"
-                      : "Inbound"}
-              </ToneButton>
-            ))}
-            {(["all", "succeeded", "failed"] as const).map((st) => (
-              <ToneButton
-                key={st}
-                size="sm"
-                variant={statusFilter === st ? "primary" : "ghost"}
-                onClick={() => setStatusFilter(st)}
-              >
-                {st === "all"
-                  ? isZh
-                    ? "全部状态"
-                    : "Any Status"
-                  : st === "succeeded"
-                    ? isZh
-                      ? "成功"
-                      : "Succeeded"
-                    : isZh
-                      ? "失败"
-                      : "Failed"}
-              </ToneButton>
-            ))}
+          <div className="flex flex-wrap items-center gap-2">
+            <ToneSegmentedControl
+              size="sm"
+              locale={toneLocale}
+              aria-label={isZh ? "按方向筛选" : "Filter by direction"}
+              value={dirFilter}
+              onChange={setDirFilter}
+              options={[
+                { value: "all", label: isZh ? "全部方向" : "All" },
+                { value: "outbound", label: isZh ? "出站推送" : "Outbound" },
+                { value: "inbound", label: isZh ? "入站触发" : "Inbound" },
+              ]}
+            />
+            <ToneSegmentedControl
+              size="sm"
+              locale={toneLocale}
+              aria-label={isZh ? "按状态筛选" : "Filter by status"}
+              value={statusFilter}
+              onChange={setStatusFilter}
+              options={[
+                { value: "all", label: isZh ? "全部状态" : "Any Status" },
+                { value: "succeeded", label: isZh ? "成功" : "Succeeded" },
+                { value: "failed", label: isZh ? "失败" : "Failed" },
+              ]}
+            />
           </div>
         </ToneCardHeader>
         <ToneCardContent>
@@ -503,7 +506,7 @@ export function WebhooksTab() {
                 return (
                   <label
                     key={ev.id}
-                    className="flex cursor-pointer items-center gap-2 rounded-lg border border-border/70 p-2 text-xs"
+                    className="flex cursor-pointer items-center gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-2 text-xs transition-colors hover:bg-[var(--tone-bg-hover)]"
                   >
                     <ToneCheckbox
                       checked={checked}
@@ -563,34 +566,50 @@ export function WebhooksTab() {
               <span className="font-mono text-muted-foreground">{selectedDelivery.event_type}</span>
             </div>
             {selectedDelivery.error && (
-              <ToneAlert tone="destructive" title="Error">
+              <ToneAlert
+                tone="destructive"
+                title={isZh ? "投递失败" : "Delivery Failed"}
+                action={
+                  selectedDelivery.direction === "outbound" && selectedDelivery.endpoint_id ? (
+                    <ToneButton
+                      size="xs"
+                      variant="secondary"
+                      onClick={() => handleReplay(selectedDelivery)}
+                      disabled={busyId === selectedDelivery.id}
+                    >
+                      {isZh ? "重放" : "Replay"}
+                    </ToneButton>
+                  ) : undefined
+                }
+              >
                 {selectedDelivery.error}
               </ToneAlert>
             )}
-            <div>
-              <p className="mb-1 font-medium text-muted-foreground">
-                {isZh ? "请求头 (Request Headers)" : "Request Headers"}
-              </p>
-              <pre className="max-h-28 overflow-auto rounded border border-border bg-muted/20 p-2 font-mono text-xs">
-                {JSON.stringify(selectedDelivery.request_headers || {}, null, 2)}
-              </pre>
-            </div>
-            <div>
-              <p className="mb-1 font-medium text-muted-foreground">
-                {isZh ? "请求体预览 (Request Body)" : "Request Body Preview"}
-              </p>
-              <pre className="max-h-36 overflow-auto rounded border border-border bg-muted/20 p-2 font-mono text-xs">
-                {selectedDelivery.request_body_preview || "(empty)"}
-              </pre>
-            </div>
-            <div>
-              <p className="mb-1 font-medium text-muted-foreground">
-                {isZh ? "响应体预览 (Response Body)" : "Response Body Preview"}
-              </p>
-              <pre className="max-h-36 overflow-auto rounded border border-border bg-muted/20 p-2 font-mono text-xs">
-                {selectedDelivery.response_body_preview || "(empty)"}
-              </pre>
-            </div>
+            <ToneCodeBlock
+              title={isZh ? "请求头 (Request Headers)" : "Request Headers"}
+              language="json"
+              code={JSON.stringify(selectedDelivery.request_headers || {}, null, 2)}
+              showLineNumbers={false}
+              showWrapToggle={false}
+              maxHeight={128}
+              locale={toneLocale}
+            />
+            <ToneCodeBlock
+              title={isZh ? "请求体预览 (Request Body)" : "Request Body Preview"}
+              language="json"
+              code={selectedDelivery.request_body_preview || "(empty)"}
+              showLineNumbers={false}
+              maxHeight={152}
+              locale={toneLocale}
+            />
+            <ToneCodeBlock
+              title={isZh ? "响应体预览 (Response Body)" : "Response Body Preview"}
+              language="json"
+              code={selectedDelivery.response_body_preview || "(empty)"}
+              showLineNumbers={false}
+              maxHeight={152}
+              locale={toneLocale}
+            />
           </div>
         )}
       </ToneDialog>

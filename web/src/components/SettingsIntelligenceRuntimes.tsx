@@ -591,10 +591,11 @@ export function SettingsIntelligenceRuntimes({
       {error && (
         <ToneAlert
           tone="destructive"
+          title={toneLocale === "zh" ? "加载算力与运行引擎失败" : "Failed to load runtimes"}
           dismissible
           onDismiss={() => setError(null)}
           action={
-            <ToneButton variant="ghost" size="xs" onClick={loadRuntimes}>
+            <ToneButton variant="secondary" size="xs" onClick={loadRuntimes}>
               {tOps("ops.settings.ops.retryBtn")}
             </ToneButton>
           }
@@ -1253,7 +1254,16 @@ export function SettingsIntelligenceRuntimes({
           </div>
         ) : (
           <div className="space-y-3.5">
-            {enrollError && <ToneAlert tone="destructive">{enrollError}</ToneAlert>}
+            {enrollError && (
+              <ToneAlert
+                tone="destructive"
+                title={toneLocale === "zh" ? "节点注册失败" : "Node enrollment failed"}
+                dismissible
+                onDismiss={() => setEnrollError(null)}
+              >
+                {enrollError}
+              </ToneAlert>
+            )}
 
             <ToneField controlId="enroll-slug" label={t("fabric.engines.enrollSlug")} required>
               <ToneInput

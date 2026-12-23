@@ -1381,7 +1381,16 @@ export function SkillsMcpTab({
         }
       >
         <div className="space-y-4">
-          {mcpError && <ToneAlert tone="destructive">{mcpError}</ToneAlert>}
+          {mcpError && (
+            <ToneAlert
+              tone="destructive"
+              title={toneLocale === "zh" ? "保存 MCP 服务器失败" : "Unable to save MCP server"}
+              dismissible
+              onDismiss={() => setMcpError(null)}
+            >
+              {mcpError}
+            </ToneAlert>
+          )}
           <div className="grid gap-4 sm:grid-cols-2">
             <ToneField controlId="mcp-slug" label={t("devStudio.mcp.dialog.slug")} required>
               <ToneInput

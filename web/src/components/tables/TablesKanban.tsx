@@ -492,9 +492,8 @@ export function TablesKanban({
                   handleDropOnLane(lane);
                 }}
                 className={toneCn(
-                  "flex max-h-[calc(100dvh-260px)] w-76 shrink-0 flex-col rounded-[var(--tone-radius-md)] border border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)]/75 p-2.5 transition-colors duration-[var(--tone-dur-instant)] ease-[var(--tone-ease-out)]",
-                  isDropTarget &&
-                    "border-[var(--tone-ink)] bg-[var(--tone-bg-selected)]/35 ring-1 ring-[var(--tone-ink)]",
+                  "flex max-h-[calc(100dvh-260px)] w-76 shrink-0 flex-col rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)]/75 p-2.5 transition-colors duration-[var(--tone-dur-instant)] ease-[var(--tone-ease-out)]",
+                  isDropTarget && "bg-[var(--tone-bg-selected)]/40 ring-1 ring-[var(--tone-ink)]",
                 )}
               >
                 {/* Sticky Lane Header: Semantic Pill + Count + Live Metric Sum + Collapse */}
@@ -537,13 +536,13 @@ export function TablesKanban({
                 {/* Independently Scrollable Cards Container */}
                 <div className="tone-scrollbar min-h-0 flex-1 space-y-2 overflow-y-auto pr-0.5">
                   {isDropTarget && (
-                    <div className="rounded-[var(--tone-radius-md)] border border-dashed border-[var(--tone-border-strong)] bg-[var(--tone-bg-surface)]/80 px-3 py-2 text-center text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                    <div className="rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-surface)]/80 px-3 py-2 text-center text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)] ring-1 ring-inset ring-[var(--tone-border-strong)]">
                       {lane.label}
                     </div>
                   )}
 
                   {lane.records.length === 0 && !isDropTarget ? (
-                    <div className="rounded-[var(--tone-radius-sm)] border border-dashed border-[var(--tone-border-subtle)] bg-[var(--tone-bg-surface)]/55 px-3 py-5 text-center text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                    <div className="rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-surface)]/55 px-3 py-5 text-center text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
                       {t("tables.kanbanEmpty")}
                     </div>
                   ) : (

@@ -353,17 +353,38 @@ export function ErpComputeTab({
               {erpTestResult && (
                 <ToneAlert
                   tone={erpTestResult.ok ? "success" : "destructive"}
+                  title={
+                    erpTestResult.ok
+                      ? toneLocale === "zh"
+                        ? "连接测试通过"
+                        : "Connection Verified"
+                      : toneLocale === "zh"
+                        ? "连接测试失败"
+                        : "Connection Failed"
+                  }
                   dismissible
                   onDismiss={() => setErpTestResult(null)}
+                  action={
+                    !erpTestResult.ok ? (
+                      <ToneButton
+                        size="xs"
+                        variant="secondary"
+                        loading={testingErp}
+                        onClick={() => void handleTestSelectedErp()}
+                      >
+                        {t("common.retry")}
+                      </ToneButton>
+                    ) : undefined
+                  }
                 >
                   {erpTestResult.ok
-                    ? `${toneLocale === "zh" ? "连接正常" : "Connected"} · ${erpTestResult.latency_ms}ms ${erpTestResult.server_version ? `· ${erpTestResult.server_version}` : ""}`
+                    ? `${erpTestResult.latency_ms}ms ${erpTestResult.server_version ? `· ${erpTestResult.server_version}` : ""}`
                     : erpTestResult.error || "Connection failed"}
                 </ToneAlert>
               )}
 
               {erpSchemas && (
-                <div className="space-y-2 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] p-3">
+                <div className="space-y-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3">
                   <div className="flex items-center justify-between text-xs font-semibold">
                     <span>
                       {toneLocale === "zh" ? "白名单表字段结构" : "Whitelisted Table Schema"}
@@ -376,14 +397,14 @@ export function ErpComputeTab({
                     {erpSchemas.map((tbl) => (
                       <div
                         key={tbl.table}
-                        className="rounded border border-border/70 bg-background p-2 text-xs"
+                        className="rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-surface)] p-2.5 text-xs"
                       >
                         <div className="font-mono font-semibold text-foreground">{tbl.table}</div>
                         <div className="mt-1 flex flex-wrap gap-1">
                           {(tbl.columns || []).map((col) => (
                             <span
                               key={col.name}
-                              className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground"
+                              className="rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] px-1.5 py-0.5 font-mono text-xs text-muted-foreground"
                             >
                               {col.name}: {col.data_type}
                             </span>
@@ -548,7 +569,7 @@ export function ErpComputeTab({
           {computeNodes.length === 0 ? (
             <div className="space-y-3">
               <ToneEmptyState compact illustration="empty" title={t("devStudio.compute.empty")} />
-              <div className="rounded-[var(--tone-radius-md)] border border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)] p-3 text-xs">
+              <div className="rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3 text-xs">
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-medium text-[var(--tone-ink)]">
                     {toneLocale === "zh"
@@ -681,7 +702,16 @@ export function ErpComputeTab({
         }
       >
         <div className="space-y-4">
-          {erpDialogError && <ToneAlert tone="destructive">{erpDialogError}</ToneAlert>}
+          {erpDialogError && (
+            <ToneAlert
+              tone="destructive"
+              title={toneLocale === "zh" ? "注册连接器失败" : "Unable to Register Connector"}
+              dismissible
+              onDismiss={() => setErpDialogError(null)}
+            >
+              {erpDialogError}
+            </ToneAlert>
+          )}
           <div className="grid gap-4 sm:grid-cols-2">
             <ToneField controlId="erp-slug" label={t("devStudio.erp.dialog.slug")} required>
               <ToneInput

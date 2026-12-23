@@ -32,7 +32,12 @@ export function subscribeToneVisualViewport(
   let prev: ToneVisualViewportState | null = null;
 
   const sync = () => {
-    const rawInset = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
+    // Ignore pinch-zoom viewports (iOS vv.scale > 1) so zooming never triggers false keyboard insets.
+    const isPinchZoomed =
+      typeof vv.scale === "number" && Number.isFinite(vv.scale) && Math.abs(vv.scale - 1) >= 0.05;
+    const rawInset = isPinchZoomed
+      ? 0
+      : Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
     const keyboardInset = rawInset > 40 ? rawInset : 0;
     const height = Math.round(vv.height);
     const offsetTop = Math.round(vv.offsetTop);

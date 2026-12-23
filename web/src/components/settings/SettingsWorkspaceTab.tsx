@@ -198,7 +198,12 @@ export function SettingsWorkspaceTab({
         {auth && (
           <div className="space-y-4">
             {orgPrefsError && (
-              <ToneAlert tone="destructive" dismissible onDismiss={() => setOrgPrefsError(null)}>
+              <ToneAlert
+                tone="destructive"
+                title={isZh ? "保存工作区偏好失败" : "Failed to save workspace preferences"}
+                dismissible
+                onDismiss={() => setOrgPrefsError(null)}
+              >
                 {orgPrefsError}
               </ToneAlert>
             )}

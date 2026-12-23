@@ -21,6 +21,7 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react
 
 import { api, isAbortError } from "@/api";
 import { TonePageHeader } from "@/components/tone/page-header";
+import { ToneAnimatedItem, ToneAnimatedList } from "@/components/ui/animated-list";
 import { ToneBadge, type ToneBadgeTone } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCard, ToneCardContent } from "@/components/ui/card";
@@ -29,7 +30,9 @@ import { ToneDialog } from "@/components/ui/dialog";
 import { ToneEmptyState } from "@/components/ui/empty-state";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
+import { ToneKpiCard } from "@/components/ui/kpi-card";
 import { ToneLabel } from "@/components/ui/label";
+import { ToneSegmentedControl } from "@/components/ui/segmented-control";
 import { ToneSelect } from "@/components/ui/select";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { ToneSpinner } from "@/components/ui/spinner";
@@ -393,48 +396,47 @@ export function WorkflowsView({
       {/* KPI Strip (only when workflows exist) */}
       {workflows.length > 0 && (
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          {[
-            { label: isZh ? "全部流程" : "Total", value: stats.total },
-            { label: isZh ? "运行中" : "Active", value: stats.active },
-            {
-              label: isZh ? "自动触发 (定时/事件/Hook)" : "Automated Triggers",
-              value: stats.automated,
-            },
-            { label: isZh ? "待审批 / 异常" : "Needs Attention", value: stats.alerts },
-          ].map((k) => (
-            <ToneCard key={k.label}>
-              <ToneCardContent className="p-3.5">
-                <p className="text-sm text-muted-foreground">{k.label}</p>
-                <p className="mt-1 text-2xl font-semibold text-foreground tone-tabular">
-                  {k.value}
-                </p>
-              </ToneCardContent>
-            </ToneCard>
-          ))}
+          <ToneKpiCard
+            label={isZh ? "全部流程" : "Total"}
+            value={stats.total}
+            locale={toneLocale}
+          />
+          <ToneKpiCard
+            label={isZh ? "运行中" : "Active"}
+            value={stats.active}
+            locale={toneLocale}
+          />
+          <ToneKpiCard
+            label={isZh ? "自动触发 (定时/事件/Hook)" : "Automated Triggers"}
+            value={stats.automated}
+            locale={toneLocale}
+          />
+          <ToneKpiCard
+            label={isZh ? "待审批 / 异常" : "Needs Attention"}
+            value={stats.alerts}
+            deltaTone={stats.alerts > 0 ? "danger" : "neutral"}
+            locale={toneLocale}
+          />
         </div>
       )}
 
       {/* Filter & Search Bar */}
       <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex flex-wrap items-center gap-1">
-          {(
-            [
-              { id: "all", zh: "全部", en: "All" },
-              { id: "event", zh: "领域事件", en: "Event" },
-              { id: "schedule", zh: "定时调度", en: "Schedule" },
-              { id: "webhook", zh: "Webhook", en: "Webhook" },
-              { id: "manual", zh: "手动", en: "Manual" },
-            ] as const
-          ).map((tab) => (
-            <ToneButton
-              key={tab.id}
-              size="sm"
-              variant={triggerFilter === tab.id ? "primary" : "ghost"}
-              onClick={() => setTriggerFilter(tab.id)}
-            >
-              {isZh ? tab.zh : tab.en}
-            </ToneButton>
-          ))}
+        <div className="overflow-x-auto pb-0.5">
+          <ToneSegmentedControl
+            size="sm"
+            locale={toneLocale}
+            aria-label={isZh ? "按触发类型筛选" : "Filter by trigger type"}
+            value={triggerFilter}
+            onChange={setTriggerFilter}
+            options={[
+              { value: "all", label: isZh ? "全部" : "All" },
+              { value: "event", label: isZh ? "领域事件" : "Event" },
+              { value: "schedule", label: isZh ? "定时调度" : "Schedule" },
+              { value: "webhook", label: "Webhook" },
+              { value: "manual", label: isZh ? "手动" : "Manual" },
+            ]}
+          />
         </div>
         <div className="flex items-center gap-2">
           <div className="relative w-full sm:w-64">
@@ -461,8 +463,8 @@ export function WorkflowsView({
       {/* Workflows List */}
       {loading && workflows.length === 0 ? (
         <div className="space-y-3">
-          <ToneSkeleton className="h-32 rounded-xl" />
-          <ToneSkeleton className="h-32 rounded-xl" />
+          <ToneSkeleton className="h-32 rounded-[var(--tone-radius-lg)]" />
+          <ToneSkeleton className="h-32 rounded-[var(--tone-radius-lg)]" />
         </div>
       ) : filtered.length === 0 ? (
         <ToneEmptyState
@@ -514,160 +516,173 @@ export function WorkflowsView({
           }
         />
       ) : (
-        <div className="space-y-3">
+        <ToneAnimatedList className="space-y-3">
           {filtered.map((wf) => {
             const triggerCfg = (wf.trigger_config || {}) as Record<string, unknown>;
             const lastRun = wf.last_run;
 
             return (
-              <ToneCard key={wf.id} className="overflow-hidden">
-                <ToneCardContent className="space-y-3 p-4">
-                  {/* Card Header Row */}
-                  <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="text-sm font-semibold text-foreground">{wf.name}</h3>
-                        {!wf.enabled && (
-                          <ToneBadge tone="neutral">{isZh ? "已暂停" : "Paused"}</ToneBadge>
-                        )}
+              <ToneAnimatedItem key={wf.id}>
+                <ToneCard className="overflow-hidden">
+                  <ToneCardContent className="space-y-3 p-4">
+                    {/* Card Header Row */}
+                    <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h3 className="text-sm font-semibold text-foreground">{wf.name}</h3>
+                          {!wf.enabled && (
+                            <ToneBadge tone="neutral">{isZh ? "已暂停" : "Paused"}</ToneBadge>
+                          )}
 
-                        {/* Trigger Badge — inline-flex whitespace-nowrap prevents orphan clock icon wrap on 390px */}
-                        {wf.trigger_type === "schedule" && (
-                          <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-border bg-muted/40 px-2 py-0.5 font-mono text-xs text-foreground">
-                            <Clock className="h-3 w-3 shrink-0 text-primary" />
-                            <span>{wf.schedule?.cron_expr || "schedule"}</span>
-                          </span>
-                        )}
-                        {wf.trigger_type === "event" && (
-                          <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-border bg-muted/40 px-2 py-0.5 font-mono text-xs text-foreground">
-                            <Radio className="h-3 w-3 shrink-0 text-primary" />
-                            <span>{String(triggerCfg.event_type || "event")}</span>
-                          </span>
-                        )}
-                        {wf.trigger_type === "webhook" && (
-                          <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-border bg-muted/40 px-2 py-0.5 font-mono text-xs text-foreground">
-                            <Webhook className="h-3 w-3 shrink-0 text-primary" />
-                            <span>Webhook</span>
-                          </span>
-                        )}
-                        {wf.trigger_type === "manual" && (
-                          <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-border bg-muted/40 px-2 py-0.5 text-xs text-muted-foreground">
-                            <Play className="h-3 w-3 shrink-0" />
-                            <span>{isZh ? "手动触发" : "Manual"}</span>
-                          </span>
+                          {/* Trigger Badge — inline-flex whitespace-nowrap prevents orphan clock icon wrap on 390px */}
+                          {wf.trigger_type === "schedule" && (
+                            <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] px-2 py-0.5 font-mono text-xs text-foreground">
+                              <Clock className="h-3 w-3 shrink-0 text-primary" />
+                              <span>{wf.schedule?.cron_expr || "schedule"}</span>
+                            </span>
+                          )}
+                          {wf.trigger_type === "event" && (
+                            <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] px-2 py-0.5 font-mono text-xs text-foreground">
+                              <Radio className="h-3 w-3 shrink-0 text-primary" />
+                              <span>{String(triggerCfg.event_type || "event")}</span>
+                            </span>
+                          )}
+                          {wf.trigger_type === "webhook" && (
+                            <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] px-2 py-0.5 font-mono text-xs text-foreground">
+                              <Webhook className="h-3 w-3 shrink-0 text-primary" />
+                              <span>Webhook</span>
+                            </span>
+                          )}
+                          {wf.trigger_type === "manual" && (
+                            <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] px-2 py-0.5 text-xs text-muted-foreground">
+                              <Play className="h-3 w-3 shrink-0" />
+                              <span>{isZh ? "手动触发" : "Manual"}</span>
+                            </span>
+                          )}
+                        </div>
+
+                        {wf.description && (
+                          <p className="text-sm text-muted-foreground">{wf.description}</p>
                         )}
                       </div>
 
-                      {wf.description && (
-                        <p className="text-sm text-muted-foreground">{wf.description}</p>
-                      )}
+                      <div className="flex shrink-0 items-center gap-2">
+                        <ToneSwitch
+                          checked={wf.enabled}
+                          onCheckedChange={(checked) => handleToggle(wf, checked)}
+                        />
+                      </div>
                     </div>
 
-                    <div className="flex shrink-0 items-center gap-2">
-                      <ToneSwitch
-                        checked={wf.enabled}
-                        onCheckedChange={(checked) => handleToggle(wf, checked)}
-                      />
+                    {/* Responsive Wrapped Step Pipeline (390px-safe, zero horizontal clipping) */}
+                    <div className="flex flex-wrap items-center gap-1.5 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3 py-2">
+                      {(wf.steps || []).map((st, idx) => {
+                        const meta = STEP_TYPE_META[st.type];
+                        return (
+                          <div
+                            key={`${wf.id}-step-${idx}`}
+                            className="inline-flex items-center gap-1.5"
+                          >
+                            <span className="inline-flex items-center gap-1 rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-surface)] px-2 py-0.5 text-xs font-medium text-foreground">
+                              <span className="font-mono text-xs text-muted-foreground">
+                                {idx + 1}.
+                              </span>
+                              <span>
+                                {st.name || (meta ? (isZh ? meta.labelZh : meta.labelEn) : st.type)}
+                              </span>
+                            </span>
+                            {idx < wf.steps.length - 1 && (
+                              <ArrowRight className="h-3 w-3 shrink-0 text-muted-foreground" />
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
-                  </div>
 
-                  {/* Responsive Wrapped Step Pipeline (390px-safe, zero horizontal clipping) */}
-                  <div className="flex flex-wrap items-center gap-1.5 rounded-lg bg-muted/25 px-3 py-2">
-                    {(wf.steps || []).map((st, idx) => {
-                      const meta = STEP_TYPE_META[st.type];
-                      return (
-                        <div
-                          key={`${wf.id}-step-${idx}`}
-                          className="inline-flex items-center gap-1.5"
+                    {/* Footer: Latest Run Summary + Actions */}
+                    <div className="flex flex-col gap-2.5 border-t border-[var(--tone-border-subtle)] pt-2.5 sm:flex-row sm:items-center sm:justify-between">
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                        {lastRun ? (
+                          <>
+                            <ToneBadge tone={runStatusTone(lastRun.status)} className="text-xs">
+                              {isZh ? "最近执行: " : "Last: "}
+                              {lastRun.status}
+                            </ToneBadge>
+                            <span className="tone-tabular text-xs">
+                              {new Date(lastRun.started_at).toLocaleString()}
+                            </span>
+                            {lastRun.waiting_approval_id && onNavigateUri && (
+                              <ToneButton
+                                size="sm"
+                                variant="secondary"
+                                onClick={() =>
+                                  onNavigateUri(
+                                    buildFdbUri({
+                                      spaceSlug: selectedSpaceSlug,
+                                      kind: "approval",
+                                      target: lastRun.waiting_approval_id!,
+                                    }),
+                                  )
+                                }
+                              >
+                                <ShieldAlert className="mr-1 h-3.5 w-3.5 text-[var(--tone-warning-ink)]" />
+                                {isZh ? "前往审批" : "Review Approval"}
+                                <ArrowUpRight className="ml-0.5 h-3 w-3" />
+                              </ToneButton>
+                            )}
+                          </>
+                        ) : (
+                          <span className="text-xs">{isZh ? "尚未执行" : "Never run"}</span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <ToneButton
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => setDryRunTarget(wf)}
                         >
-                          <span className="inline-flex items-center gap-1 rounded-md border border-border/80 bg-background px-2 py-0.5 text-xs font-medium text-foreground">
-                            <span className="font-mono text-xs text-muted-foreground">
-                              {idx + 1}.
-                            </span>
-                            <span>
-                              {st.name || (meta ? (isZh ? meta.labelZh : meta.labelEn) : st.type)}
-                            </span>
-                          </span>
-                          {idx < wf.steps.length - 1 && (
-                            <ArrowRight className="h-3 w-3 shrink-0 text-muted-foreground" />
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  {/* Footer: Latest Run Summary + Actions */}
-                  <div className="flex flex-col gap-2.5 border-t border-border/60 pt-2.5 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                      {lastRun ? (
-                        <>
-                          <ToneBadge tone={runStatusTone(lastRun.status)} className="text-xs">
-                            {isZh ? "最近执行: " : "Last: "}
-                            {lastRun.status}
-                          </ToneBadge>
-                          <span className="tone-tabular text-xs">
-                            {new Date(lastRun.started_at).toLocaleString()}
-                          </span>
-                          {lastRun.waiting_approval_id && onNavigateUri && (
-                            <ToneButton
-                              size="sm"
-                              variant="secondary"
-                              onClick={() =>
-                                onNavigateUri(
-                                  buildFdbUri({
-                                    spaceSlug: selectedSpaceSlug,
-                                    kind: "approval",
-                                    target: lastRun.waiting_approval_id!,
-                                  }),
-                                )
-                              }
-                            >
-                              <ShieldAlert className="mr-1 h-3.5 w-3.5 text-[var(--tone-warning-ink)]" />
-                              {isZh ? "前往审批" : "Review Approval"}
-                              <ArrowUpRight className="ml-0.5 h-3 w-3" />
-                            </ToneButton>
-                          )}
-                        </>
-                      ) : (
-                        <span className="text-xs">{isZh ? "尚未执行" : "Never run"}</span>
-                      )}
+                          <FlaskConical
+                            className="mr-1 h-3.5 w-3.5"
+                            strokeWidth={TONE_ICON_STROKE}
+                          />
+                          {isZh ? "试跑 / 触发" : "Test / Run"}
+                        </ToneButton>
+                        <ToneButton
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => setTraceTarget(wf)}
+                        >
+                          <History className="mr-1 h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} />
+                          {isZh ? "执行追踪" : "Trace"}
+                        </ToneButton>
+                        <ToneButton
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => {
+                            setDraft(workflowToDraft(wf));
+                            setEditorOpen(true);
+                          }}
+                        >
+                          <Pencil className="mr-1 h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} />
+                          {isZh ? "画布编排" : "Edit Canvas"}
+                        </ToneButton>
+                        <ToneButton
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => setDeleteTarget(wf)}
+                          aria-label={isZh ? "删除流程" : "Delete workflow"}
+                        >
+                          <Trash2 className="h-3.5 w-3.5 text-destructive" />
+                        </ToneButton>
+                      </div>
                     </div>
-
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <ToneButton size="sm" variant="secondary" onClick={() => setDryRunTarget(wf)}>
-                        <FlaskConical className="mr-1 h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} />
-                        {isZh ? "试跑 / 触发" : "Test / Run"}
-                      </ToneButton>
-                      <ToneButton size="sm" variant="secondary" onClick={() => setTraceTarget(wf)}>
-                        <History className="mr-1 h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} />
-                        {isZh ? "执行追踪" : "Trace"}
-                      </ToneButton>
-                      <ToneButton
-                        size="sm"
-                        variant="secondary"
-                        onClick={() => {
-                          setDraft(workflowToDraft(wf));
-                          setEditorOpen(true);
-                        }}
-                      >
-                        <Pencil className="mr-1 h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} />
-                        {isZh ? "画布编排" : "Edit Canvas"}
-                      </ToneButton>
-                      <ToneButton
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => setDeleteTarget(wf)}
-                        aria-label={isZh ? "删除流程" : "Delete workflow"}
-                      >
-                        <Trash2 className="h-3.5 w-3.5 text-destructive" />
-                      </ToneButton>
-                    </div>
-                  </div>
-                </ToneCardContent>
-              </ToneCard>
+                  </ToneCardContent>
+                </ToneCard>
+              </ToneAnimatedItem>
             );
           })}
-        </div>
+        </ToneAnimatedList>
       )}
 
       {/* Lazy Modals & Sheets */}
@@ -820,7 +835,7 @@ export function WorkflowsView({
           </div>
 
           {holidayResult && (
-            <div className="rounded-lg border border-border bg-muted/20 p-3 text-xs">
+            <div className="rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3 text-xs">
               <div className="flex items-center justify-between">
                 <span className="font-mono font-medium">
                   {holidayResult.date} ({holidayResult.country_code})

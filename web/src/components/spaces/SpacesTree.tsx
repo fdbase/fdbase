@@ -37,6 +37,9 @@ import { ToneDropdownMenu, type ToneDropdownMenuItem } from "@/components/ui/dro
 import { FileTypeIcon } from "@/components/ui/file-type-icon";
 import { ToneFloatingBar } from "@/components/ui/floating-bar";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
+import { ToneInput } from "@/components/ui/input";
+import { ToneInputGroup, ToneInputGroupAddon } from "@/components/ui/input-group";
+import { ToneCollapse } from "@/components/ui/presence";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { ToneTooltip } from "@/components/ui/tooltip";
 import type { GitTreeEntry, KBQuota, KBTreeEntry } from "@/lib/api-kb";
@@ -167,12 +170,14 @@ function TreeInlineInput({ initialName, isDir, isZh, onCommit, onCancel }: TreeI
       onClick={(e) => e.stopPropagation()}
       onDoubleClick={(e) => e.stopPropagation()}
     >
-      <input
+      <ToneInput
         ref={inputRef}
         type="text"
+        size="sm"
         value={value}
         disabled={submitting}
         aria-label={isZh ? "重命名" : "Rename"}
+        error={Boolean(errMsg)}
         onChange={(e) => {
           setValue(e.target.value);
           if (errMsg) setErrMsg(null);
@@ -192,10 +197,7 @@ function TreeInlineInput({ initialName, isDir, isZh, onCommit, onCancel }: TreeI
             onCancel();
           }
         }}
-        className={toneCn(
-          "tone-focus h-6 w-full min-w-0 rounded-[var(--tone-radius-sm)] border bg-[var(--tone-bg-surface)] px-1.5 text-[length:var(--tone-text-xs)] text-[var(--tone-ink)] outline-none",
-          errMsg ? "border-[var(--tone-danger)]" : "border-[var(--tone-accent)]",
-        )}
+        className="h-6 w-full min-w-0 px-1.5 text-[length:var(--tone-text-xs)]"
       />
       {errMsg && (
         <span className="pointer-events-none absolute top-full left-0 z-20 mt-0.5 rounded-[var(--tone-radius-sm)] bg-[var(--tone-danger-solid)] px-1.5 py-0.5 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-on-danger)]">
@@ -255,8 +257,9 @@ function GitSubtree({
         const isSelected = !isDir && activeGitKey === childKey;
         return (
           <div key={childKey}>
-            <button
-              type="button"
+            <ToneButton
+              variant="ghost"
+              size="xs"
               onClick={() => {
                 if (isDir) {
                   onToggleFolder(repo, entry.path);
@@ -266,10 +269,10 @@ function GitSubtree({
               }}
               style={{ paddingLeft: `${depth * 14 + 10}px` }}
               className={toneCn(
-                "tone-focus flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-[var(--tone-radius-sm)] pr-2 text-left text-[length:var(--tone-text-xs)] transition-colors duration-[var(--tone-dur-instant)]",
+                "h-7 w-full justify-start gap-1.5 pr-2 text-left text-[length:var(--tone-text-xs)]",
                 isSelected
                   ? "bg-[var(--tone-bg-selected)] font-medium text-[var(--tone-ink)]"
-                  : "text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-hover)]",
+                  : "font-normal text-[var(--tone-ink-secondary)]",
               )}
             >
               {isDir ? (
@@ -296,7 +299,7 @@ function GitSubtree({
                 size="sm"
               />
               <span className="min-w-0 flex-1 truncate">{entry.name}</span>
-            </button>
+            </ToneButton>
             {isExpanded && (
               <GitSubtree
                 repo={repo}
@@ -828,31 +831,32 @@ export function SpacesTree({
     >
       {/* Top Minimal Tree Toolbar */}
       <div className="flex shrink-0 items-center gap-1.5 border-b border-[var(--tone-border)] px-2.5 py-2">
-        <div className="relative flex min-w-0 flex-1 items-center">
-          <Search
-            className="pointer-events-none absolute left-2 h-3.5 w-3.5 text-[var(--tone-ink-muted)]"
-            strokeWidth={TONE_ICON_STROKE}
-            absoluteStrokeWidth
-          />
-          <input
-            type="text"
+        <ToneInputGroup size="sm" className="min-w-0 flex-1">
+          <ToneInputGroupAddon align="inline-start">
+            <Search className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+          </ToneInputGroupAddon>
+          <ToneInput
+            size="sm"
             value={filterQuery}
             onChange={(e) => setFilterQuery(e.target.value)}
             placeholder={isZh ? "过滤目录与文件…" : "Filter files…"}
             aria-label={isZh ? "过滤目录与文件" : "Filter files"}
-            className="tone-focus h-7 w-full min-w-0 rounded-[var(--tone-radius-sm)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)]/70 pr-6 pl-7 text-[length:var(--tone-text-xs)] text-[var(--tone-ink)] placeholder:text-[var(--tone-ink-muted)]"
+            className="h-7 text-[length:var(--tone-text-xs)]"
           />
           {filterQuery && (
-            <button
-              type="button"
-              onClick={() => setFilterQuery("")}
-              aria-label={isZh ? "清除过滤" : "Clear filter"}
-              className="absolute right-1.5 inline-flex h-4 w-4 cursor-pointer items-center justify-center rounded-[var(--tone-radius-sm)] text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
-            >
-              <X className="h-3 w-3" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-            </button>
+            <ToneInputGroupAddon align="inline-end">
+              <ToneButton
+                variant="ghost"
+                size="icon-sm"
+                onClick={() => setFilterQuery("")}
+                aria-label={isZh ? "清除过滤" : "Clear filter"}
+                className="h-5 w-5 text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
+              >
+                <X className="h-3 w-3" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+              </ToneButton>
+            </ToneInputGroupAddon>
           )}
-        </div>
+        </ToneInputGroup>
 
         <div className="flex shrink-0 items-center gap-0.5">
           <ToneTooltip content={isZh ? "新建文档" : "New Doc"}>
@@ -959,7 +963,7 @@ export function SpacesTree({
             </span>
             <span className="tone-tabular">{effectivePinned.length}</span>
           </button>
-          {sectionOpen.pinned && (
+          <ToneCollapse open={sectionOpen.pinned}>
             <div className="mt-0.5 max-h-32 space-y-0.5 overflow-y-auto">
               {effectivePinned.map((item) => {
                 const isSelected = activePanel === "preview" && activeFilePath === item.rel_path;
@@ -989,23 +993,24 @@ export function SpacesTree({
                       />
                       <span className="truncate font-medium">{item.name}</span>
                     </button>
-                    <button
-                      type="button"
+                    <ToneButton
+                      variant="ghost"
+                      size="icon-sm"
                       onClick={() => onTogglePin(item)}
                       aria-label={isZh ? "取消置顶" : "Unpin"}
-                      className="tone-hover-reveal inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-[var(--tone-radius-sm)] text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
+                      className="tone-hover-reveal h-5 w-5 text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
                     >
                       <PinOff
                         className="h-3 w-3"
                         strokeWidth={TONE_ICON_STROKE}
                         absoluteStrokeWidth
                       />
-                    </button>
+                    </ToneButton>
                   </div>
                 );
               })}
             </div>
-          )}
+          </ToneCollapse>
         </div>
       )}
 
@@ -1511,42 +1516,45 @@ export function SpacesTree({
             )}
           </button>
           <ToneTooltip content={isZh ? "管理云盘挂载" : "Manage Cloud Drives"}>
-            <button
-              type="button"
+            <ToneButton
+              variant="ghost"
+              size="icon-sm"
               onClick={() => onOpenCloudPanel()}
               aria-label={isZh ? "添加或管理云盘" : "Add or manage cloud drives"}
-              className="tone-focus inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-[var(--tone-radius-sm)] text-[var(--tone-ink-muted)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
+              className="h-5 w-5 text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
             >
               <Plus className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-            </button>
+            </ToneButton>
           </ToneTooltip>
         </div>
 
-        {sectionOpen.cloud && (
+        <ToneCollapse open={sectionOpen.cloud}>
           <div className="mt-0.5 max-h-28 space-y-0.5 overflow-y-auto">
             {cloudStores.length === 0 ? (
-              <button
-                type="button"
+              <ToneButton
+                variant="ghost"
+                size="xs"
                 onClick={() => onOpenCloudPanel()}
-                className="flex w-full cursor-pointer items-center gap-2 rounded-[var(--tone-radius-sm)] px-2 py-1 text-left text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
+                className="h-7 w-full justify-start gap-2 px-2 font-normal text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
               >
                 <FileTypeIcon isDir folderVariant="cloud" size="sm" />
                 <span className="truncate">{isZh ? "连接外部云盘…" : "Connect Cloud Drive…"}</span>
-              </button>
+              </ToneButton>
             ) : (
               cloudStores.map((store) => {
                 const isSelected = activePanel === "cloud";
                 const hasIssue = store.status === "error" || store.status === "reauth_required";
                 return (
-                  <button
+                  <ToneButton
                     key={store.id}
-                    type="button"
+                    variant="ghost"
+                    size="xs"
                     onClick={() => onOpenCloudPanel(store.id)}
                     className={toneCn(
-                      "tone-focus flex h-7 w-full cursor-pointer items-center gap-2 rounded-[var(--tone-radius-sm)] px-2 text-left text-[length:var(--tone-text-xs)] transition-colors duration-[var(--tone-dur-instant)]",
+                      "h-7 w-full justify-start gap-2 px-2 text-left text-[length:var(--tone-text-xs)]",
                       isSelected
                         ? "bg-[var(--tone-bg-selected)] font-medium text-[var(--tone-ink)]"
-                        : "text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-hover)]",
+                        : "font-normal text-[var(--tone-ink-secondary)]",
                     )}
                   >
                     <FileTypeIcon
@@ -1559,12 +1567,12 @@ export function SpacesTree({
                     <span className="shrink-0 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-faint)]">
                       {store.provider}
                     </span>
-                  </button>
+                  </ToneButton>
                 );
               })
             )}
           </div>
-        )}
+        </ToneCollapse>
       </div>
 
       {/* Section 4: Git Knowledge Bases */}
@@ -1592,30 +1600,32 @@ export function SpacesTree({
             )}
           </button>
           <ToneTooltip content={isZh ? "绑定或管理 Git 仓库" : "Bind or manage Git repos"}>
-            <button
-              type="button"
+            <ToneButton
+              variant="ghost"
+              size="icon-sm"
               onClick={() => onOpenGitPanel()}
               aria-label={isZh ? "绑定或管理 Git 仓库" : "Bind or manage Git repos"}
-              className="tone-focus inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-[var(--tone-radius-sm)] text-[var(--tone-ink-muted)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
+              className="h-5 w-5 text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
             >
               <Plus className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-            </button>
+            </ToneButton>
           </ToneTooltip>
         </div>
 
-        {sectionOpen.git && (
+        <ToneCollapse open={sectionOpen.git}>
           <div className="mt-0.5 max-h-40 space-y-0.5 overflow-y-auto">
             {gitRepos.length === 0 ? (
-              <button
-                type="button"
+              <ToneButton
+                variant="ghost"
+                size="xs"
                 onClick={() => onOpenGitPanel()}
-                className="flex w-full cursor-pointer items-center gap-2 rounded-[var(--tone-radius-sm)] px-2 py-1 text-left text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
+                className="h-7 w-full justify-start gap-2 px-2 font-normal text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
               >
                 <FileTypeIcon isDir folderVariant="git" size="sm" />
                 <span className="truncate">
                   {isZh ? "绑定 Git 代码库…" : "Bind Git Repository…"}
                 </span>
-              </button>
+              </ToneButton>
             ) : (
               gitRepos.map((repo) => {
                 const rootKey = `${repo.id}:`;
@@ -1709,7 +1719,7 @@ export function SpacesTree({
               })
             )}
           </div>
-        )}
+        </ToneCollapse>
       </div>
 
       {/* Multi-select Floating Batch Action Bar */}
@@ -1761,10 +1771,11 @@ export function SpacesTree({
 
       {/* Bottom Pinned Footer: Trash Trigger + Quota Bar */}
       <div className="flex shrink-0 items-center justify-between gap-2 px-3 py-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-        <button
-          type="button"
+        <ToneButton
+          variant="ghost"
+          size="xs"
           onClick={onOpenTrash}
-          className="tone-focus inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--tone-radius-sm)] px-1.5 py-0.5 hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
+          className="h-6 gap-1.5 px-1.5 font-normal text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
         >
           <Trash2 className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
           <span>{isZh ? "回收站" : "Trash"}</span>
@@ -1773,7 +1784,7 @@ export function SpacesTree({
               {quota.trash_count}
             </span>
           )}
-        </button>
+        </ToneButton>
 
         <div className="flex min-w-0 items-center gap-2">
           {quota.limit_bytes > 0 ? (

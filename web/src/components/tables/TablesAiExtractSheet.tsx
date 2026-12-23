@@ -18,12 +18,14 @@ import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { ToneInputGroup, ToneInputGroupAddon } from "@/components/ui/input-group";
 import { ToneLabel } from "@/components/ui/label";
+import { ToneCollapse } from "@/components/ui/presence";
 import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/segmented-control";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneSheet } from "@/components/ui/sheet";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { ToneTextarea } from "@/components/ui/textarea";
 import { toneToast } from "@/components/ui/toaster";
+import { ToneTransitionPanel } from "@/components/ui/transition-panel";
 import { apiData, type TableAiExtractResponse } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import { toneCn } from "@/lib/tone-cn";
@@ -284,112 +286,116 @@ export function TablesAiExtractSheet({
           aria-label={t("tables.extract.title")}
         />
 
-        {sourceMode === "vault" ? (
-          <div className="space-y-2.5">
-            {selectedPaths.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1.5">
-                <ToneBadge tone="neutral" className="tone-tabular">
-                  {t("tables.extract.selectedFiles", { count: selectedPaths.length })}
-                </ToneBadge>
-                {selectedPaths.map((p) => (
-                  <span
-                    key={p}
-                    className="inline-flex max-w-full items-center gap-1 rounded-[var(--tone-radius-sm)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] px-2 py-0.5 text-[length:var(--tone-text-xs)] text-[var(--tone-ink)]"
-                  >
-                    <span className="max-w-[200px] truncate">{p.split("/").pop() || p}</span>
-                    <button
-                      type="button"
-                      onClick={() => togglePath(p)}
-                      aria-label={t("common.delete")}
-                      className="tone-focus rounded-sm text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
+        <ToneTransitionPanel activeKey={sourceMode} direction={sourceMode === "vault" ? -1 : 1}>
+          {sourceMode === "vault" ? (
+            <div className="space-y-2.5">
+              {selectedPaths.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <ToneBadge tone="neutral" className="tone-tabular">
+                    {t("tables.extract.selectedFiles", { count: selectedPaths.length })}
+                  </ToneBadge>
+                  {selectedPaths.map((p) => (
+                    <span
+                      key={p}
+                      className="inline-flex max-w-full items-center gap-1 rounded-[var(--tone-radius-sm)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] px-2 py-0.5 text-[length:var(--tone-text-xs)] text-[var(--tone-ink)]"
                     >
-                      <X className="h-3 w-3" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-                    </button>
-                  </span>
-                ))}
-              </div>
-            )}
+                      <span className="max-w-[200px] truncate">{p.split("/").pop() || p}</span>
+                      <ToneButton
+                        variant="ghost"
+                        size="icon-sm"
+                        onClick={() => togglePath(p)}
+                        aria-label={t("common.delete")}
+                        className="h-4 w-4 text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
+                      >
+                        <X className="h-3 w-3" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+                      </ToneButton>
+                    </span>
+                  ))}
+                </div>
+              )}
 
-            <ToneInputGroup size="sm">
-              <ToneInputGroupAddon align="inline-start">
-                <Search
-                  className="h-3.5 w-3.5"
-                  strokeWidth={TONE_ICON_STROKE}
-                  absoluteStrokeWidth
+              <ToneInputGroup size="sm">
+                <ToneInputGroupAddon align="inline-start">
+                  <Search
+                    className="h-3.5 w-3.5"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                </ToneInputGroupAddon>
+                <ToneInput
+                  size="sm"
+                  value={fileQuery}
+                  onChange={(e) => setFileQuery(e.target.value)}
+                  placeholder={t("tables.extract.searchFiles")}
+                  aria-label={t("tables.extract.searchFiles")}
                 />
-              </ToneInputGroupAddon>
-              <ToneInput
-                size="sm"
-                value={fileQuery}
-                onChange={(e) => setFileQuery(e.target.value)}
-                placeholder={t("tables.extract.searchFiles")}
-                aria-label={t("tables.extract.searchFiles")}
-              />
-            </ToneInputGroup>
+              </ToneInputGroup>
 
-            {loadingFiles ? (
-              <div className="rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] p-3">
-                <ToneSkeleton variant="text" lines={4} />
-              </div>
-            ) : filteredFiles.length === 0 ? (
-              <p className="rounded-[var(--tone-radius-md)] border border-dashed border-[var(--tone-border)] px-3 py-5 text-center text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
-                {t("tables.extract.noFiles")}
-              </p>
-            ) : (
-              <div className="tone-scrollbar max-h-56 divide-y divide-[var(--tone-border-subtle)] overflow-y-auto rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)]">
-                {filteredFiles.map((file) => {
-                  const checked = selectedPaths.includes(file.rel_path);
-                  return (
-                    <button
-                      key={file.rel_path}
-                      type="button"
-                      onClick={() => togglePath(file.rel_path)}
-                      className={toneCn(
-                        "tone-focus flex w-full items-center gap-2.5 px-3 py-2 text-left text-[length:var(--tone-text-sm)] transition-colors duration-[var(--tone-dur-micro)] ease-[var(--tone-ease-out)]",
-                        checked
-                          ? "bg-[var(--tone-bg-selected)] text-[var(--tone-ink)]"
-                          : "hover:bg-[var(--tone-bg-hover)] text-[var(--tone-ink-secondary)]",
-                      )}
-                    >
-                      {checked ? (
-                        <CheckSquare
-                          className="h-4 w-4 shrink-0 text-[var(--tone-ink)]"
-                          strokeWidth={TONE_ICON_STROKE}
-                          absoluteStrokeWidth
-                        />
-                      ) : (
-                        <Square
-                          className="h-4 w-4 shrink-0 text-[var(--tone-ink-faint)]"
-                          strokeWidth={TONE_ICON_STROKE}
-                          absoluteStrokeWidth
-                        />
-                      )}
-                      {renderFileIcon(file.name)}
-                      <span className="min-w-0 flex-1 truncate">{file.rel_path}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        ) : (
-          <div className="space-y-1.5">
-            <ToneLabel htmlFor="ai-extract-raw-text" required>
-              {t("tables.extract.textLabel")}
-            </ToneLabel>
-            <ToneTextarea
-              id="ai-extract-raw-text"
-              rows={8}
-              value={rawText}
-              onChange={(e) => {
-                setRawText(e.target.value);
-                setError(null);
-              }}
-              placeholder={t("tables.extract.textPlaceholder")}
-              className="tn-prose-cjk"
-            />
-          </div>
-        )}
+              {loadingFiles ? (
+                <div className="rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] p-3">
+                  <ToneSkeleton variant="text" lines={4} />
+                </div>
+              ) : filteredFiles.length === 0 ? (
+                <p className="rounded-[var(--tone-radius-md)] border border-dashed border-[var(--tone-border)] px-3 py-5 text-center text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
+                  {t("tables.extract.noFiles")}
+                </p>
+              ) : (
+                <div className="tone-scrollbar max-h-56 divide-y divide-[var(--tone-border-subtle)] overflow-y-auto rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)]">
+                  {filteredFiles.map((file) => {
+                    const checked = selectedPaths.includes(file.rel_path);
+                    return (
+                      <ToneButton
+                        key={file.rel_path}
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => togglePath(file.rel_path)}
+                        className={toneCn(
+                          "h-auto w-full justify-start gap-2.5 rounded-none px-3 py-2 text-left text-[length:var(--tone-text-sm)] font-normal",
+                          checked
+                            ? "bg-[var(--tone-bg-selected)] text-[var(--tone-ink)]"
+                            : "text-[var(--tone-ink-secondary)]",
+                        )}
+                      >
+                        {checked ? (
+                          <CheckSquare
+                            className="h-4 w-4 shrink-0 text-[var(--tone-ink)]"
+                            strokeWidth={TONE_ICON_STROKE}
+                            absoluteStrokeWidth
+                          />
+                        ) : (
+                          <Square
+                            className="h-4 w-4 shrink-0 text-[var(--tone-ink-faint)]"
+                            strokeWidth={TONE_ICON_STROKE}
+                            absoluteStrokeWidth
+                          />
+                        )}
+                        {renderFileIcon(file.name)}
+                        <span className="min-w-0 flex-1 truncate">{file.rel_path}</span>
+                      </ToneButton>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-1.5">
+              <ToneLabel htmlFor="ai-extract-raw-text" required>
+                {t("tables.extract.textLabel")}
+              </ToneLabel>
+              <ToneTextarea
+                id="ai-extract-raw-text"
+                rows={8}
+                value={rawText}
+                onChange={(e) => {
+                  setRawText(e.target.value);
+                  setError(null);
+                }}
+                placeholder={t("tables.extract.textPlaceholder")}
+                className="tn-prose-cjk"
+              />
+            </div>
+          )}
+        </ToneTransitionPanel>
 
         {/* Instructions */}
         <div className="space-y-2 border-t border-[var(--tone-border-subtle)] pt-3">
@@ -405,16 +411,17 @@ export function TablesAiExtractSheet({
           />
           <div className="flex flex-wrap gap-1.5">
             {quickPrompts.map((prompt) => (
-              <button
+              <ToneButton
                 key={prompt}
-                type="button"
+                variant="secondary"
+                size="xs"
                 onClick={() =>
                   setInstructions((prev) => (prev.trim() ? `${prev.trim()}；${prompt}` : prompt))
                 }
-                className="tone-focus rounded-[var(--tone-radius-sm)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] px-2 py-0.5 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)] transition-colors duration-[var(--tone-dur-micro)] ease-[var(--tone-ease-out)] hover:border-[var(--tone-border-strong)] hover:text-[var(--tone-ink)]"
+                className="h-6 bg-[var(--tone-bg-subtle)] px-2 text-[length:var(--tone-text-xs)] font-normal text-[var(--tone-ink-secondary)] shadow-none hover:text-[var(--tone-ink)]"
               >
                 + {prompt}
-              </button>
+              </ToneButton>
             ))}
           </div>
         </div>
@@ -430,7 +437,7 @@ export function TablesAiExtractSheet({
             locale={toneLocale}
             aria-label={t("tables.extract.modeLabel")}
           />
-          {writeMode === "upsert" && (
+          <ToneCollapse open={writeMode === "upsert"} unmountOnExit>
             <div className="space-y-1.5">
               <ToneLabel htmlFor="ai-extract-match-key" required>
                 {t("tables.extract.matchKeyLabel")}
@@ -445,7 +452,7 @@ export function TablesAiExtractSheet({
                 onValueChange={setMatchFieldKey}
               />
             </div>
-          )}
+          </ToneCollapse>
         </div>
       </div>
     </ToneSheet>

@@ -1054,7 +1054,16 @@ export function AccountSecurityView({
         }
       >
         <div className="space-y-3.5">
-          {pwError && <ToneAlert tone="destructive">{pwError}</ToneAlert>}
+          {pwError && (
+            <ToneAlert
+              tone="destructive"
+              title={toneLocale === "zh" ? "修改密码失败" : "Password Update Failed"}
+              dismissible
+              onDismiss={() => setPwError(null)}
+            >
+              {pwError}
+            </ToneAlert>
+          )}
 
           <ToneField controlId="acct-cur-pw" label={t("auth.currentPassword")} required>
             <ToneInput
@@ -1227,7 +1236,16 @@ export function AccountSecurityView({
         }
       >
         <div className="space-y-3.5">
-          {tokenFormError && <ToneAlert tone="destructive">{tokenFormError}</ToneAlert>}
+          {tokenFormError && (
+            <ToneAlert
+              tone="destructive"
+              title={toneLocale === "zh" ? "创建访问令牌失败" : "Unable to create access token"}
+              dismissible
+              onDismiss={() => setTokenFormError(null)}
+            >
+              {tokenFormError}
+            </ToneAlert>
+          )}
           <ToneField controlId="pat-name" label={tOps("ops.settings.tokens.name")} required>
             <ToneInput
               id="pat-name"

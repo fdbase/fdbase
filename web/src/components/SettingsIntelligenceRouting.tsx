@@ -637,7 +637,7 @@ function RoutingSlotFocusEditor({
               return (
                 <div
                   key={`${aliasKey}-hop-${idx}`}
-                  className="flex flex-col gap-2 rounded-[var(--tone-radius-md)] border border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)] p-2 sm:grid sm:grid-cols-12 sm:items-center sm:border-0 sm:bg-transparent sm:p-0"
+                  className="flex flex-col gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-2 sm:grid sm:grid-cols-12 sm:items-center sm:bg-transparent sm:p-0"
                 >
                   <div className="sm:col-span-4">
                     <ToneSelect
@@ -1239,7 +1239,12 @@ export function SettingsIntelligenceRouting({
   return (
     <div className="space-y-4">
       {error && (
-        <ToneAlert tone="destructive" dismissible onDismiss={() => setError(null)}>
+        <ToneAlert
+          tone="destructive"
+          title={isZh ? "路由配置加载或保存失败" : "Routing Operation Failed"}
+          dismissible
+          onDismiss={() => setError(null)}
+        >
           {error}
         </ToneAlert>
       )}

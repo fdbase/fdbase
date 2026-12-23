@@ -30,6 +30,7 @@ import { useMemo, useRef, useState } from "react";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCheckbox } from "@/components/ui/checkbox";
+import { ToneHoverHighlight } from "@/components/ui/hover-highlight";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { ToneLabel } from "@/components/ui/label";
@@ -550,32 +551,34 @@ export function FieldsVisibilityPopover({
                 </label>
                 {!query.trim() && (
                   <div className="flex shrink-0 items-center gap-0.5">
-                    <button
-                      type="button"
+                    <ToneButton
+                      variant="ghost"
+                      size="icon-sm"
                       disabled={idx === 0}
                       aria-label={td("tables.ext.moveFieldUp")}
                       onClick={() => onMoveField(field.field_key, -1)}
-                      className="tone-focus inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-[var(--tone-radius-sm)] text-[var(--tone-ink-muted)] hover:bg-[var(--tone-bg-subtle)] hover:text-[var(--tone-ink)] disabled:cursor-not-allowed disabled:text-[var(--tone-ink-disabled)]"
+                      className="h-5 w-5 text-[var(--tone-ink-muted)] hover:bg-[var(--tone-bg-subtle)] hover:text-[var(--tone-ink)]"
                     >
                       <ChevronUp
                         className="h-3 w-3"
                         strokeWidth={TONE_ICON_STROKE}
                         absoluteStrokeWidth
                       />
-                    </button>
-                    <button
-                      type="button"
+                    </ToneButton>
+                    <ToneButton
+                      variant="ghost"
+                      size="icon-sm"
                       disabled={idx === orderedFields.length - 1}
                       aria-label={td("tables.ext.moveFieldDown")}
                       onClick={() => onMoveField(field.field_key, 1)}
-                      className="tone-focus inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-[var(--tone-radius-sm)] text-[var(--tone-ink-muted)] hover:bg-[var(--tone-bg-subtle)] hover:text-[var(--tone-ink)] disabled:cursor-not-allowed disabled:text-[var(--tone-ink-disabled)]"
+                      className="h-5 w-5 text-[var(--tone-ink-muted)] hover:bg-[var(--tone-bg-subtle)] hover:text-[var(--tone-ink)]"
                     >
                       <ChevronDown
                         className="h-3 w-3"
                         strokeWidth={TONE_ICON_STROKE}
                         absoluteStrokeWidth
                       />
-                    </button>
+                    </ToneButton>
                   </div>
                 )}
               </div>
@@ -651,29 +654,23 @@ export function DensityPopover({ density, onChangeDensity }: DensityPopoverProps
         </ToneButton>
       }
     >
-      <div className="space-y-0.5">
-        {options.map((opt) => (
-          <button
-            key={opt.value}
-            type="button"
-            onClick={() => {
-              onChangeDensity(opt.value);
-              setOpen(false);
-            }}
-            className={toneCn(
-              "tone-focus flex w-full cursor-pointer items-center justify-between rounded-[var(--tone-radius-sm)] px-2.5 py-1.5 text-left text-[length:var(--tone-text-xs)] hover:bg-[var(--tone-bg-hover)]",
-              density === opt.value
-                ? "bg-[var(--tone-bg-selected)] font-medium text-[var(--tone-ink)]"
-                : "text-[var(--tone-ink-secondary)]",
-            )}
-          >
-            <span>{opt.label}</span>
-            {density === opt.value && (
+      <ToneHoverHighlight
+        role="listbox"
+        ariaLabel={td("tables.ext.densityBtn")}
+        activeId={density}
+        items={options.map((opt) => ({
+          id: opt.value,
+          label: opt.label,
+          meta:
+            density === opt.value ? (
               <span className="h-1.5 w-1.5 rounded-full bg-[var(--tone-ink)]" />
-            )}
-          </button>
-        ))}
-      </div>
+            ) : undefined,
+        }))}
+        onSelect={(val) => {
+          onChangeDensity(val as TableRowDensity);
+          setOpen(false);
+        }}
+      />
     </TonePopover>
   );
 }
@@ -982,15 +979,16 @@ export function QuickAddFieldPopover({
               ? td(item.labelKey as Parameters<typeof td>[0])
               : t(item.labelKey as Parameters<typeof t>[0]);
             return (
-              <button
+              <ToneButton
                 key={item.type}
-                type="button"
+                variant={type === item.type ? "secondary" : "ghost"}
+                size="xs"
                 onClick={() => setType(item.type)}
                 className={toneCn(
-                  "tone-focus flex cursor-pointer items-center gap-1.5 rounded-[var(--tone-radius-sm)] border px-2 py-1.5 text-left text-[length:var(--tone-text-xs)] transition-colors duration-[var(--tone-dur-micro)] ease-[var(--tone-ease-out)]",
+                  "h-auto justify-start gap-1.5 px-2 py-1.5 text-left text-[length:var(--tone-text-xs)] shadow-none",
                   type === item.type
                     ? "border-[var(--tone-ink)] bg-[var(--tone-bg-selected)] font-medium text-[var(--tone-ink)]"
-                    : "border-transparent text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-hover)]",
+                    : "font-normal text-[var(--tone-ink-secondary)]",
                 )}
               >
                 <Icon
@@ -999,7 +997,7 @@ export function QuickAddFieldPopover({
                   absoluteStrokeWidth
                 />
                 <span className="truncate">{label}</span>
-              </button>
+              </ToneButton>
             );
           })}
         </div>

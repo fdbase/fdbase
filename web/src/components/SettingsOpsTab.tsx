@@ -630,10 +630,11 @@ export function SettingsOpsTab({
       {error && (
         <ToneAlert
           tone="destructive"
+          title={toneLocale === "zh" ? "加载系统运维状态失败" : "Failed to load operations status"}
           dismissible
           onDismiss={() => setError(null)}
           action={
-            <ToneButton variant="ghost" size="xs" onClick={reloadEnterpriseOps}>
+            <ToneButton variant="secondary" size="xs" onClick={reloadEnterpriseOps}>
               {tOps("ops.settings.ops.retryBtn")}
             </ToneButton>
           }

@@ -1,8 +1,9 @@
-import { Check, Copy, ExternalLink, Link2, Mail, Search, X } from "lucide-react";
+import { Check, ExternalLink, Link2, Mail, Search, X } from "lucide-react";
 import { useMemo, useState } from "react";
 
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
+import { ToneCopyButton } from "@/components/ui/copy-button";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { TonePopover } from "@/components/ui/popover";
@@ -287,21 +288,20 @@ export function TableCellDisplay({
         ) : (
           <span className="min-w-0 flex-1 truncate">{raw}</span>
         )}
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-              void navigator.clipboard.writeText(raw).then(() => {
-                toneToast.success(td("tables.ext.copiedValue"));
-              });
-            }
-          }}
-          aria-label={td("tables.ext.copyCell")}
-          className="inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-[var(--tone-radius-sm)] text-[var(--tone-ink-muted)] opacity-0 hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)] group-hover/url:opacity-100 focus-visible:opacity-100"
+        <span
+          onClick={(e) => e.stopPropagation()}
+          className="shrink-0 opacity-0 group-hover/url:opacity-100 focus-within:opacity-100"
         >
-          <Copy className="h-3 w-3" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-        </button>
+          <ToneCopyButton
+            value={raw}
+            size="icon-sm"
+            variant="ghost"
+            label={td("tables.ext.copyCell")}
+            copiedLabel={td("tables.ext.copiedValue")}
+            onCopied={() => toneToast.success(td("tables.ext.copiedValue"))}
+            className="h-5 w-5 text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
+          />
+        </span>
       </span>
     );
   }
@@ -323,21 +323,20 @@ export function TableCellDisplay({
         >
           {raw}
         </a>
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-              void navigator.clipboard.writeText(raw).then(() => {
-                toneToast.success(td("tables.ext.copiedValue"));
-              });
-            }
-          }}
-          aria-label={td("tables.ext.copyCell")}
-          className="inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-[var(--tone-radius-sm)] text-[var(--tone-ink-muted)] opacity-0 hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)] group-hover/mail:opacity-100 focus-visible:opacity-100"
+        <span
+          onClick={(e) => e.stopPropagation()}
+          className="shrink-0 opacity-0 group-hover/mail:opacity-100 focus-within:opacity-100"
         >
-          <Copy className="h-3 w-3" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-        </button>
+          <ToneCopyButton
+            value={raw}
+            size="icon-sm"
+            variant="ghost"
+            label={td("tables.ext.copyCell")}
+            copiedLabel={td("tables.ext.copiedValue")}
+            onCopied={() => toneToast.success(td("tables.ext.copiedValue"))}
+            className="h-5 w-5 text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
+          />
+        </span>
       </span>
     );
   }
@@ -634,12 +633,13 @@ export function InlineSelectCellPopover({
             const checked = selectedSet.has(choice.value);
             const display = localizeBilingualLabel(choice.label, locale);
             return (
-              <button
+              <ToneButton
                 key={choice.value}
-                type="button"
+                variant="ghost"
+                size="xs"
                 onClick={() => toggleValue(choice.value)}
                 className={toneCn(
-                  "tone-focus flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--tone-radius-sm)] px-2 py-1.5 text-left hover:bg-[var(--tone-bg-hover)]",
+                  "h-auto w-full justify-between gap-2 px-2 py-1.5 text-left font-normal",
                   checked && "bg-[var(--tone-bg-selected)]/60",
                 )}
               >
@@ -656,24 +656,25 @@ export function InlineSelectCellPopover({
                     absoluteStrokeWidth
                   />
                 )}
-              </button>
+              </ToneButton>
             );
           })}
 
           {query.trim() && !exactMatchExists && (
-            <button
-              type="button"
+            <ToneButton
+              variant="ghost"
+              size="xs"
               onClick={() => {
                 toggleValue(query.trim());
                 setQuery("");
               }}
-              className="tone-focus flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--tone-radius-sm)] px-2 py-1.5 text-left text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-hover)]"
+              className="h-auto w-full justify-between gap-2 px-2 py-1.5 text-left text-[length:var(--tone-text-xs)] font-normal text-[var(--tone-ink-secondary)]"
             >
               <span className="truncate">
                 {td("tables.ext.useCustomOption", { value: query.trim() })}
               </span>
               <ToneBadge tone="neutral">+</ToneBadge>
-            </button>
+            </ToneButton>
           )}
         </div>
 

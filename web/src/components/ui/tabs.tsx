@@ -54,9 +54,8 @@ export function ToneTabPanel({
 
 /**
  * Unified Tone UI tab switcher built on `@base-ui/react/tabs`.
- * Enforces one signature visual language across all orientations and sizes:
- * a zero-track airy liquid droplet glass capsule with pointer specular glint,
- * gliding droplet refraction, drag-to-scrub physics, and automatic solid fallback.
+ * Uses a single solid paper active capsule with drag-to-scrub physics (zero blur/glare),
+ * `sm | md | lg` sizes, and `fullWidth` distribution with horizontal overflow edge-fade cue.
  */
 export function ToneTabs<T extends string>({
   ref,
@@ -66,6 +65,7 @@ export function ToneTabs<T extends string>({
   onChange,
   orientation = "horizontal",
   size = "sm",
+  fullWidth = false,
   sound = true,
   ariaLabel,
   "aria-label": ariaLabelAttr,
@@ -80,7 +80,8 @@ export function ToneTabs<T extends string>({
   defaultValue?: T;
   onChange?: (val: T) => void;
   orientation?: "horizontal" | "vertical";
-  size?: "sm" | "md";
+  size?: "sm" | "md" | "lg";
+  fullWidth?: boolean;
   sound?: boolean;
   ariaLabel?: string;
   "aria-label"?: string;
@@ -90,7 +91,7 @@ export function ToneTabs<T extends string>({
   children?: React.ReactNode;
 }) {
   const locale = useToneLocale(localeProp);
-  const isZh = locale === "zh";
+  const isZh = locale === "zh" || locale === "zh-tw";
   const resolvedAriaLabel = ariaLabelAttr ?? ariaLabel ?? (isZh ? "标签页" : "Tabs");
   const tabId = React.useId();
   const motionMode = useToneMotionMode();
@@ -106,6 +107,7 @@ export function ToneTabs<T extends string>({
 
   const listRef = React.useRef<HTMLDivElement | null>(null);
   const tabRefs = React.useRef<Array<HTMLElement | null>>([]);
+  const [hasEndOverflow, setHasEndOverflow] = React.useState(false);
 
   const handleSelect = React.useCallback(
     (next: T) => {
@@ -128,6 +130,27 @@ export function ToneTabs<T extends string>({
     thresholdPx: 6,
   });
 
+  React.useEffect(() => {
+    if (isVertical || typeof window === "undefined") {
+      setHasEndOverflow(false);
+      return;
+    }
+    const el = listRef.current;
+    if (!el) return;
+    const check = () => {
+      const remaining = el.scrollWidth - el.clientWidth - Math.abs(el.scrollLeft);
+      setHasEndOverflow(remaining > 4);
+    };
+    check();
+    el.addEventListener("scroll", check, { passive: true });
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(check) : null;
+    ro?.observe(el);
+    return () => {
+      el.removeEventListener("scroll", check);
+      ro?.disconnect();
+    };
+  }, [isVertical, items.length]);
+
   const hasChildren = React.Children.count(children) > 0;
   const rootLayoutClass = toneCn(
     hasChildren &&
@@ -137,9 +160,11 @@ export function ToneTabs<T extends string>({
 
   const capsuleRadiusClass = "rounded-[var(--tone-radius-pill)]";
   const padClass =
-    size === "sm"
-      ? "h-[var(--tone-control-h-sm)] px-3.5 text-[length:var(--tone-text-sm)]"
-      : "h-[var(--tone-control-h-md)] px-4 text-[length:var(--tone-text-caption)]";
+    size === "lg"
+      ? "h-[var(--tone-control-h-lg)] px-4 sm:px-5 text-[length:var(--tone-text-base)]"
+      : size === "md"
+        ? "h-[var(--tone-control-h-md)] px-3 sm:px-4 text-[length:var(--tone-text-caption)]"
+        : "h-[var(--tone-control-h-sm)] px-2.5 sm:px-3.5 text-[length:var(--tone-text-sm)]";
 
   return (
     <LayoutGroup id={tabId}>
@@ -153,7 +178,7 @@ export function ToneTabs<T extends string>({
             handleSelect(next as T);
           }
         }}
-        className={rootLayoutClass || undefined}
+        className={toneCn("max-w-full min-w-0", rootLayoutClass)}
       >
         <BaseTabs.List
           ref={mergeRefs(listRef)}
@@ -162,11 +187,12 @@ export function ToneTabs<T extends string>({
           data-tone-glass-host=""
           style={{ fontFamily: "var(--tone-font-sans)" }}
           className={toneCn(
-            "relative isolate inline-flex max-w-full gap-1 bg-transparent py-0.5 select-none",
-            capsuleRadiusClass,
+            "relative isolate max-w-full bg-transparent select-none",
+            fullWidth && !isVertical ? "flex w-full" : "inline-flex",
             isVertical
-              ? "shrink-0 flex-col items-stretch overflow-visible"
-              : "tone-no-scrollbar items-center overflow-x-auto",
+              ? "shrink-0 flex-col items-stretch gap-1 overflow-visible py-0.5"
+              : "tone-no-scrollbar items-center gap-1 overflow-x-auto px-0.5 py-1.5",
+            !isVertical && hasEndOverflow && "tone-scroll-fade-r",
             className,
           )}
         >
@@ -198,9 +224,13 @@ export function ToneTabs<T extends string>({
                   liquidPill.onPointerDownItem(e, item.value);
                 }}
                 className={toneCn(
-                  "tone-focus relative inline-flex items-center gap-1.5 whitespace-nowrap transition-colors duration-[var(--tone-dur-micro)]",
+                  "tone-focus tone-touch-target relative inline-flex items-center gap-1.5 whitespace-nowrap transition-colors duration-[var(--tone-dur-micro)]",
                   capsuleRadiusClass,
-                  isVertical ? "justify-between text-left" : "justify-center",
+                  isVertical
+                    ? "justify-between text-start"
+                    : fullWidth
+                      ? "flex-1 justify-center"
+                      : "shrink-0 justify-center",
                   active
                     ? "text-[var(--tone-ink)]"
                     : item.disabled
@@ -212,9 +242,9 @@ export function ToneTabs<T extends string>({
               >
                 {active && (isVertical || !liquidPill.ready) && (
                   <motion.span
-                    layoutId={isVertical ? `${tabId}-active` : undefined}
+                    layoutId={isVertical && !reduced ? `${tabId}-active` : undefined}
                     layoutDependency={isVertical ? value : undefined}
-                    transition={isVertical ? springTx : undefined}
+                    transition={isVertical && !reduced ? springTx : undefined}
                     data-glass-highlight=""
                     data-tone-glass-highlight=""
                     aria-hidden="true"
@@ -228,7 +258,7 @@ export function ToneTabs<T extends string>({
                   data-tone-pill-label=""
                   className="relative z-10 inline-flex items-center gap-1.5"
                 >
-                  {item.icon}
+                  {item.icon && <span className="inline-flex shrink-0">{item.icon}</span>}
                   <span className="inline-grid">
                     <span
                       aria-hidden="true"
@@ -246,7 +276,7 @@ export function ToneTabs<T extends string>({
                     </span>
                   </span>
                   {item.badge !== undefined && (
-                    <span className="tone-tabular rounded-[var(--tone-radius-pill)] bg-[var(--tone-bg-muted)] px-1.5 py-0.5 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-secondary)]">
+                    <span className="tone-tabular shrink-0 rounded-[var(--tone-radius-pill)] bg-[var(--tone-bg-muted)] px-1.5 py-0.5 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-secondary)]">
                       {item.badge}
                     </span>
                   )}

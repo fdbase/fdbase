@@ -1141,17 +1141,20 @@ export function MeetingsView({
       {error && !showLoadErrorEmpty && (
         <ToneAlert
           tone="destructive"
+          title={toneLocale === "zh" ? "会议操作失败" : "Meeting action failed"}
           dismissible
           onDismiss={() => {
             setError(null);
             setRetryAction(null);
           }}
           action={
-            retryAction ? (
-              <ToneButton variant="secondary" size="xs" onClick={retryAction}>
-                {t("common.retry")}
-              </ToneButton>
-            ) : undefined
+            <ToneButton
+              variant="secondary"
+              size="xs"
+              onClick={retryAction ?? (() => setRefreshTick((n) => n + 1))}
+            >
+              {retryAction ? t("common.retry") : t("common.refresh")}
+            </ToneButton>
           }
         >
           {error}

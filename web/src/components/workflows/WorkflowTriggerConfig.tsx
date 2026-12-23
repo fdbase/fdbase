@@ -14,10 +14,12 @@ import { api } from "@/api";
 import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
+import { ToneCodeBlock } from "@/components/ui/code-block";
 import { ToneCopyButton } from "@/components/ui/copy-button";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { ToneLabel } from "@/components/ui/label";
+import { ToneSegmentedControl } from "@/components/ui/segmented-control";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneSwitch } from "@/components/ui/switch";
 import { toneToast } from "@/components/ui/toaster";
@@ -193,37 +195,32 @@ curl -X POST "${webhookUrl}" \\
     <div className="space-y-4">
       <div className="space-y-1.5">
         <ToneLabel>{isZh ? "触发方式" : "Trigger Type"}</ToneLabel>
-        <div className="grid grid-cols-2 gap-2">
-          {triggerCards.map((item) => {
+        <ToneSegmentedControl
+          size="sm"
+          fullWidth
+          locale={toneLocale}
+          aria-label={isZh ? "触发方式" : "Trigger Type"}
+          value={draft.trigger_type}
+          onChange={(next) =>
+            onChange((prev) => ({
+              ...prev,
+              trigger_type: next,
+            }))
+          }
+          options={triggerCards.map((item) => {
             const Icon = item.icon;
-            const active = draft.trigger_type === item.type;
-            return (
-              <button
-                key={item.type}
-                type="button"
-                onClick={() =>
-                  onChange((prev) => ({
-                    ...prev,
-                    trigger_type: item.type,
-                  }))
-                }
-                className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-left text-xs font-medium transition-colors ${
-                  active
-                    ? "border-primary bg-primary/10 text-primary"
-                    : "border-border bg-background text-muted-foreground hover:bg-muted/50 hover:text-foreground"
-                }`}
-              >
-                <Icon className="h-3.5 w-3.5 shrink-0" strokeWidth={TONE_ICON_STROKE} />
-                <span className="truncate">{isZh ? item.zh : item.en}</span>
-              </button>
-            );
+            return {
+              value: item.type,
+              label: isZh ? item.zh : item.en,
+              icon: <Icon className="h-3.5 w-3.5 shrink-0" strokeWidth={TONE_ICON_STROKE} />,
+            };
           })}
-        </div>
+        />
       </div>
 
       {/* SCHEDULE TRIGGER */}
       {draft.trigger_type === "schedule" && (
-        <div className="space-y-3 rounded-lg border border-border/80 bg-muted/20 p-3">
+        <div className="space-y-3 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3.5">
           <div className="space-y-1.5">
             <ToneLabel>{isZh ? "快捷频率预设" : "Frequency Presets"}</ToneLabel>
             <div className="flex flex-wrap gap-1.5">
@@ -275,7 +272,7 @@ curl -X POST "${webhookUrl}" \\
             </div>
           </div>
 
-          <div className="flex items-center justify-between gap-3 rounded-md border border-border/60 bg-background px-3 py-2">
+          <div className="flex items-center justify-between gap-3 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-surface)] px-3 py-2.5">
             <div>
               <p className="text-sm font-medium text-foreground">
                 {isZh ? "仅法定工作日执行（含调休补班）" : "Workdays Only (Holiday-Aware)"}
@@ -337,7 +334,7 @@ curl -X POST "${webhookUrl}" \\
             </div>
           </div>
 
-          <div className="space-y-1.5 rounded-md border border-border/70 bg-background p-2.5">
+          <div className="space-y-1.5 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-surface)] p-3">
             <div className="flex items-center justify-between">
               <span className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground">
                 <CalendarCheck2
@@ -356,7 +353,17 @@ curl -X POST "${webhookUrl}" \\
               </ToneButton>
             </div>
             {previewErr ? (
-              <p className="text-sm text-destructive">{previewErr}</p>
+              <ToneAlert
+                tone="destructive"
+                title={isZh ? "Cron 预览计算失败" : "Schedule Preview Failed"}
+                action={
+                  <ToneButton size="xs" variant="secondary" onClick={loadSchedulePreview}>
+                    {isZh ? "重试" : "Retry"}
+                  </ToneButton>
+                }
+              >
+                {previewErr}
+              </ToneAlert>
             ) : previewOccurrences.length === 0 ? (
               <p className="text-sm text-muted-foreground">
                 {isZh ? "输入有效 Cron 后自动计算" : "Enter a valid cron expression to preview"}
@@ -391,7 +398,7 @@ curl -X POST "${webhookUrl}" \\
 
       {/* EVENT TRIGGER */}
       {draft.trigger_type === "event" && (
-        <div className="space-y-3 rounded-lg border border-border/80 bg-muted/20 p-3">
+        <div className="space-y-3 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3.5">
           <div className="space-y-1">
             <ToneLabel>{isZh ? "订阅领域事件" : "Domain Event"}</ToneLabel>
             <ToneSelect
@@ -521,7 +528,7 @@ curl -X POST "${webhookUrl}" \\
 
       {/* WEBHOOK TRIGGER */}
       {draft.trigger_type === "webhook" && (
-        <div className="space-y-3 rounded-lg border border-border/80 bg-muted/20 p-3">
+        <div className="space-y-3 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3.5">
           <div className="flex items-center justify-between gap-2">
             <div>
               <p className="text-sm font-medium text-foreground">
@@ -574,22 +581,21 @@ curl -X POST "${webhookUrl}" \\
                   }
                 >
                   <div className="mt-1 flex items-center gap-1.5">
-                    <code className="break-all rounded bg-background px-2 py-1 font-mono text-xs">
+                    <code className="break-all rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-surface)] px-2 py-1 font-mono text-xs">
                       {rotatedResult.webhook_secret}
                     </code>
                     <ToneCopyButton value={rotatedResult.webhook_secret} />
                   </div>
                 </ToneAlert>
               )}
-              <div className="space-y-1">
-                <div className="flex items-center justify-between">
-                  <ToneLabel>{isZh ? "签名调用 cURL 示例" : "Signed cURL Example"}</ToneLabel>
-                  <ToneCopyButton value={webhookCurl} />
-                </div>
-                <pre className="max-h-36 overflow-auto rounded-md border border-border bg-background p-2 font-mono text-xs leading-relaxed text-muted-foreground">
-                  {webhookCurl}
-                </pre>
-              </div>
+              <ToneCodeBlock
+                title={isZh ? "签名调用 cURL 示例" : "Signed cURL Example"}
+                language="bash"
+                code={webhookCurl}
+                showLineNumbers={false}
+                maxHeight={160}
+                locale={toneLocale}
+              />
             </div>
           ) : (
             <ToneAlert
@@ -605,7 +611,7 @@ curl -X POST "${webhookUrl}" \\
       )}
 
       {/* COMMON GUARDRAILS */}
-      <div className="space-y-2.5 rounded-lg border border-border/70 bg-background p-3">
+      <div className="space-y-2.5 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3.5">
         <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
           <ShieldCheck className="h-3.5 w-3.5 text-primary" strokeWidth={TONE_ICON_STROKE} />
           {isZh ? "执行身份与防风暴护栏" : "Identity & Anti-Storm Guardrails"}

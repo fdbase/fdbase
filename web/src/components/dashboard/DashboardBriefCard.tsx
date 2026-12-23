@@ -87,12 +87,8 @@ export function DashboardBriefCard({
               <div
                 key={alert.id}
                 className={toneCn(
-                  "flex items-start justify-between gap-2.5 rounded-[var(--tone-radius-md)] border px-3 py-2.5",
-                  isCrit
-                    ? "border-[var(--tone-danger-border)] bg-[var(--tone-danger-soft)]/35"
-                    : isWarn
-                      ? "border-[var(--tone-border-strong)] bg-[var(--tone-bg-subtle)]"
-                      : "border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)]",
+                  "flex items-start justify-between gap-2.5 rounded-[var(--tone-radius-md)] px-3 py-2.5",
+                  isCrit ? "bg-[var(--tone-danger-soft)]/55" : "bg-[var(--tone-bg-subtle)]",
                 )}
               >
                 <div className="flex min-w-0 items-start gap-2">

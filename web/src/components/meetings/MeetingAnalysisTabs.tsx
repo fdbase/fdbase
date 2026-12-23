@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 
+import { ToneAnimatedItem, ToneAnimatedList } from "@/components/ui/animated-list";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCheckbox } from "@/components/ui/checkbox";
@@ -373,13 +374,14 @@ export function MeetingAnalysisTabs({
                 {chapters.map((ch) => {
                   const ts = formatMsToTimecode(ch.start_ms);
                   return (
-                    <button
+                    <ToneButton
                       key={ch.id}
-                      type="button"
+                      variant="ghost"
+                      size="sm"
                       onClick={() => onSeekToMs(ch.start_ms, { play: true })}
-                      className="tone-focus group block w-full cursor-pointer rounded-[var(--tone-radius-md)] px-2.5 py-2 text-left transition-colors duration-[var(--tone-dur-micro)] hover:bg-[var(--tone-bg-subtle)]"
+                      className="group h-auto w-full flex-col items-stretch justify-start gap-0.5 whitespace-normal px-2.5 py-2 text-left font-normal hover:bg-[var(--tone-bg-subtle)]"
                     >
-                      <div className="flex items-baseline justify-between gap-2">
+                      <div className="flex w-full items-baseline justify-between gap-2">
                         <span className="text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)] group-hover:text-[var(--tone-ink)]">
                           {ch.title}
                         </span>
@@ -392,7 +394,7 @@ export function MeetingAnalysisTabs({
                           {ch.summary}
                         </p>
                       ) : null}
-                    </button>
+                    </ToneButton>
                   );
                 })}
               </div>
@@ -580,7 +582,7 @@ export function MeetingAnalysisTabs({
               {td("meetings.ext.noActionItems")}
             </p>
           ) : (
-            <div className="divide-y divide-[var(--tone-border-subtle)]">
+            <ToneAnimatedList className="divide-y divide-[var(--tone-border-subtle)]">
               {actionItems.map((item, idx) => {
                 const key = item.id ?? `idx-${idx}`;
                 const isDone = item.status === "done";
@@ -596,7 +598,7 @@ export function MeetingAnalysisTabs({
 
                 if (isEditingThis) {
                   return (
-                    <div key={key} className="space-y-2 py-3">
+                    <ToneAnimatedItem key={key} className="space-y-2 py-3">
                       <ToneInput
                         size="sm"
                         value={editTitle}
@@ -650,12 +652,12 @@ export function MeetingAnalysisTabs({
                           {t("common.save")}
                         </ToneButton>
                       </div>
-                    </div>
+                    </ToneAnimatedItem>
                   );
                 }
 
                 return (
-                  <div key={key} className="space-y-1.5 py-3">
+                  <ToneAnimatedItem key={key} className="space-y-1.5 py-3">
                     <div className="flex items-start gap-2.5">
                       <div className="pt-0.5">
                         <ToneCheckbox
@@ -694,10 +696,11 @@ export function MeetingAnalysisTabs({
                             <ToneBadge tone="success">{td("meetings.ext.pushedBadge")}</ToneBadge>
                           )}
                           {tsMs !== null && tsLabel && (
-                            <button
-                              type="button"
+                            <ToneButton
+                              variant="ghost"
+                              size="xs"
                               onClick={() => onSeekToMs(tsMs, { play: true })}
-                              className="tone-focus tone-tabular inline-flex cursor-pointer items-center gap-1 rounded-[var(--tone-radius-sm)] px-1.5 py-0.5 text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
+                              className="tone-tabular h-6 gap-1 px-1.5 text-[length:var(--tone-text-xs)] font-normal text-[var(--tone-ink-secondary)] hover:text-[var(--tone-ink)]"
                             >
                               <Clock
                                 aria-hidden="true"
@@ -706,7 +709,7 @@ export function MeetingAnalysisTabs({
                                 absoluteStrokeWidth
                               />
                               {tsLabel}
-                            </button>
+                            </ToneButton>
                           )}
                         </div>
                       </div>
@@ -785,10 +788,10 @@ export function MeetingAnalysisTabs({
                         </ToneButton>
                       )}
                     </div>
-                  </div>
+                  </ToneAnimatedItem>
                 );
               })}
-            </div>
+            </ToneAnimatedList>
           )}
         </div>
       </ToneTabPanel>
@@ -817,9 +820,10 @@ export function MeetingAnalysisTabs({
               {keywords.map((kw) => {
                 const isActive = activeKeyword === kw.term;
                 return (
-                  <button
+                  <ToneButton
                     key={kw.term}
-                    type="button"
+                    variant="secondary"
+                    size="xs"
                     aria-pressed={isActive}
                     onClick={() => {
                       if (isActive) {
@@ -832,15 +836,15 @@ export function MeetingAnalysisTabs({
                       }
                     }}
                     className={toneCn(
-                      "tone-focus tone-pressable tone-touch-target inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--tone-radius-pill)] border px-3 py-1 text-[length:var(--tone-text-xs)] font-medium transition-colors duration-[var(--tone-dur-micro)]",
+                      "rounded-[var(--tone-radius-pill)] px-3 shadow-none",
                       isActive
                         ? "border-[var(--tone-primary)] bg-[var(--tone-bg-selected)] text-[var(--tone-ink)]"
-                        : "border-[var(--tone-border)] bg-[var(--tone-bg-surface)] text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-subtle)] hover:text-[var(--tone-ink)]",
+                        : "text-[var(--tone-ink-secondary)]",
                     )}
                   >
                     <span>{kw.term}</span>
                     <span className="tone-tabular text-[var(--tone-ink-muted)]">{kw.count}</span>
-                  </button>
+                  </ToneButton>
                 );
               })}
             </div>
@@ -906,89 +910,91 @@ export function MeetingAnalysisTabs({
             </p>
           ) : (
             <div className="space-y-2">
-              {attachments.map((att) => (
-                <div
-                  key={att.id}
-                  className="space-y-2 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] px-3 py-2.5"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex min-w-0 items-start gap-2">
-                      <FileText
-                        aria-hidden="true"
-                        className="mt-0.5 h-4 w-4 shrink-0 text-[var(--tone-ink-muted)]"
-                        strokeWidth={TONE_ICON_STROKE}
-                        absoluteStrokeWidth
-                      />
-                      <div className="min-w-0">
-                        <div className="truncate text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)]">
-                          {att.filename}
-                        </div>
-                        <div className="tone-tabular flex flex-wrap items-center gap-1.5 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                          <span>{formatByteSize(att.size_bytes)}</span>
-                          {att.char_count > 0 && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span>
-                                {td("meetings.ext.attachmentPreviewChars", {
-                                  count: att.char_count,
-                                })}
-                              </span>
-                            </>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      <ToneBadge tone={getAttachmentBadgeTone(att)}>
-                        {getAttachmentStatusLabel(att.parse_status)}
-                      </ToneBadge>
-                      <ToneButton
-                        variant="ghost"
-                        size="icon-sm"
-                        loading={deletingAttId === att.id}
-                        aria-label={t("common.delete")}
-                        onClick={async () => {
-                          setDeletingAttId(att.id);
-                          try {
-                            await onDeleteAttachment(att.id);
-                          } finally {
-                            setDeletingAttId(null);
-                          }
-                        }}
-                      >
-                        <Trash2
+              <ToneAnimatedList className="space-y-2">
+                {attachments.map((att) => (
+                  <ToneAnimatedItem
+                    key={att.id}
+                    className="space-y-2 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] px-3 py-2.5"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex min-w-0 items-start gap-2">
+                        <FileText
                           aria-hidden="true"
-                          className="h-3.5 w-3.5 text-[var(--tone-ink-muted)]"
+                          className="mt-0.5 h-4 w-4 shrink-0 text-[var(--tone-ink-muted)]"
                           strokeWidth={TONE_ICON_STROKE}
                           absoluteStrokeWidth
                         />
-                      </ToneButton>
+                        <div className="min-w-0">
+                          <div className="truncate text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)]">
+                            {att.filename}
+                          </div>
+                          <div className="tone-tabular flex flex-wrap items-center gap-1.5 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                            <span>{formatByteSize(att.size_bytes)}</span>
+                            {att.char_count > 0 && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span>
+                                  {td("meetings.ext.attachmentPreviewChars", {
+                                    count: att.char_count,
+                                  })}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <ToneBadge tone={getAttachmentBadgeTone(att)}>
+                          {getAttachmentStatusLabel(att.parse_status)}
+                        </ToneBadge>
+                        <ToneButton
+                          variant="ghost"
+                          size="icon-sm"
+                          loading={deletingAttId === att.id}
+                          aria-label={t("common.delete")}
+                          onClick={async () => {
+                            setDeletingAttId(att.id);
+                            try {
+                              await onDeleteAttachment(att.id);
+                            } finally {
+                              setDeletingAttId(null);
+                            }
+                          }}
+                        >
+                          <Trash2
+                            aria-hidden="true"
+                            className="h-3.5 w-3.5 text-[var(--tone-ink-muted)]"
+                            strokeWidth={TONE_ICON_STROKE}
+                            absoluteStrokeWidth
+                          />
+                        </ToneButton>
+                      </div>
                     </div>
-                  </div>
 
-                  {att.parse_error && (
-                    <p className="text-[length:var(--tone-text-sm)] text-[var(--tone-danger-ink)]">
-                      {att.parse_error}
-                    </p>
-                  )}
+                    {att.parse_error && (
+                      <p className="text-[length:var(--tone-text-sm)] text-[var(--tone-danger-ink)]">
+                        {att.parse_error}
+                      </p>
+                    )}
 
-                  {att.extracted_text && (
-                    <ToneCollapsible
-                      trigger={
-                        <span className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
-                          {att.extracted_text.slice(0, 72)}
-                          {att.extracted_text.length > 72 ? "…" : ""}
-                        </span>
-                      }
-                    >
-                      <pre className="tone-scrollbar max-h-40 overflow-auto whitespace-pre-wrap rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] p-2.5 font-sans text-[length:var(--tone-text-xs)] leading-relaxed text-[var(--tone-ink-secondary)]">
-                        {att.extracted_text}
-                      </pre>
-                    </ToneCollapsible>
-                  )}
-                </div>
-              ))}
+                    {att.extracted_text && (
+                      <ToneCollapsible
+                        trigger={
+                          <span className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
+                            {att.extracted_text.slice(0, 72)}
+                            {att.extracted_text.length > 72 ? "…" : ""}
+                          </span>
+                        }
+                      >
+                        <pre className="tone-scrollbar max-h-40 overflow-auto whitespace-pre-wrap rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] p-2.5 font-sans text-[length:var(--tone-text-xs)] leading-relaxed text-[var(--tone-ink-secondary)]">
+                          {att.extracted_text}
+                        </pre>
+                      </ToneCollapsible>
+                    )}
+                  </ToneAnimatedItem>
+                ))}
+              </ToneAnimatedList>
 
               <div className="flex justify-end pt-1">
                 <ToneButton variant="secondary" size="xs" loading={enhancing} onClick={onEnhance}>

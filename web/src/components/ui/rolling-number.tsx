@@ -5,10 +5,10 @@ import NumberFlow, { type Format as NumberFlowFormat } from "@number-flow/react"
 import * as React from "react";
 import { toneCn } from "@/lib/tone-cn";
 import { formatToneNumber, type ToneLocale } from "@/lib/tone-format";
-import { TONE_DURATIONS, TONE_EASE_OUT } from "@/lib/tone-motion";
+import { TONE_DURATIONS } from "@/lib/tone-motion";
 import { useToneLocale, useToneMotionMode } from "@/lib/tone-runtime";
 
-export interface ToneRollingNumberProps {
+export interface ToneRollingNumberProps extends React.HTMLAttributes<HTMLSpanElement> {
   value: number | string;
   prefix?: string;
   suffix?: string;
@@ -32,24 +32,37 @@ export interface ToneRollingNumberProps {
 const NUMERIC_STRING_RE =
   /^\s*([+\-\u2212])?([^\d+\-\u2212]*?)([+\-\u2212])?(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?([^\d]*)\s*$/;
 
-const TONE_EASE_OUT_CSS = `cubic-bezier(${TONE_EASE_OUT.join(", ")})`;
-
 const ROLL_TRANSFORM_TIMING = {
   duration: Math.round(TONE_DURATIONS.roll * 1000),
-  easing: TONE_EASE_OUT_CSS,
+  easing: "cubic-bezier(0.23, 1, 0.32, 1)",
 } as const;
 
 const ROLL_SPIN_TIMING = {
   duration: Math.round(TONE_DURATIONS.roll * 1000),
-  easing: TONE_EASE_OUT_CSS,
+  easing: "cubic-bezier(0.22, 1, 0.36, 1)",
 } as const;
 
 const ROLL_OPACITY_TIMING = {
   duration: Math.round(TONE_DURATIONS.panel * 1000),
-  easing: TONE_EASE_OUT_CSS,
+  easing: "ease-out",
 } as const;
 
 const INSTANT_FLOW_TIMING = { duration: 0 } as const;
+
+function resolveIntlLocale(locale: ToneLocale): string {
+  const norm = locale.trim().toLowerCase();
+  if (norm === "zh" || norm === "zh-cn" || norm === "zh-hans") return "zh-CN";
+  if (norm === "zh-tw" || norm === "zh-hant" || norm === "zh-hk") return "zh-TW";
+  if (norm === "en") return "en-US";
+  if (norm === "ja" || norm === "jp") return "ja-JP";
+  if (norm === "ko") return "ko-KR";
+  if (norm === "fr") return "fr-FR";
+  if (norm === "de") return "de-DE";
+  if (norm === "es") return "es-ES";
+  if (norm === "pt") return "pt-BR";
+  if (norm === "ar") return "ar-SA";
+  return locale.trim() || "en-US";
+}
 
 interface ParsedNumericString {
   sign: "" | "+" | "-";
@@ -85,196 +98,224 @@ function parseToneNumericString(raw: string): ParsedNumericString | null {
 
 /**
  * Animated rolling number powered by `@number-flow/react` with unified `formatToneNumber`
- * locale/compact/currency/percent support, formatted numeric string parsing (`$48,290`, `+14.2%`,
- * `82%`, `−3.4 ms`), typographic minus `−` (`\u2212`), three-state motion parity, and tabular-nums alignment.
+ * BCP-47 locale/compact/currency/percent support, formatted numeric string parsing,
+ * typographic minus `−` (`\u2212`), three-state motion parity, `forwardRef`, and tabular-nums alignment.
  */
-export function ToneRollingNumber({
-  value,
-  prefix = "",
-  suffix = "",
-  prefixClassName = "",
-  suffixClassName = "",
-  decimals,
-  asciiMinus = false,
-  locale: localeProp,
-  compact = false,
-  currency,
-  percent = false,
-  signDisplay = "auto",
-  trend = "auto",
-  fallback = "—",
-  className = "",
-}: ToneRollingNumberProps) {
-  const motionMode = useToneMotionMode();
-  const isAnimated = motionMode === "normal";
-  const locale = useToneLocale(localeProp);
+export const ToneRollingNumber = React.forwardRef<HTMLSpanElement, ToneRollingNumberProps>(
+  function ToneRollingNumber(
+    {
+      value,
+      prefix = "",
+      suffix = "",
+      prefixClassName = "",
+      suffixClassName = "",
+      decimals,
+      asciiMinus = false,
+      locale: localeProp,
+      compact = false,
+      currency,
+      percent = false,
+      signDisplay = "auto",
+      trend = "auto",
+      stagger: _stagger,
+      fallback = "—",
+      className = "",
+      style,
+      ...rest
+    },
+    ref,
+  ) {
+    const motionMode = useToneMotionMode();
+    const isAnimated = motionMode === "normal";
+    const locale = useToneLocale(localeProp);
 
-  const formatted = React.useMemo(() => {
-    const rawNumeric =
-      typeof value === "string"
-        ? value
-        : formatToneNumber(value, {
-            locale,
-            compact,
-            decimals,
-            currency,
-            percent,
-            asciiMinus,
-            signDisplay,
-            fallback,
-          });
-    if (rawNumeric.startsWith("-") || rawNumeric.startsWith("\u2212")) {
-      const sign = asciiMinus ? "-" : "\u2212";
-      return `${sign}${prefix}${rawNumeric.slice(1)}${suffix}`;
-    }
-    if (rawNumeric.startsWith("+")) {
-      return `+${prefix}${rawNumeric.slice(1)}${suffix}`;
-    }
-    return `${prefix}${rawNumeric}${suffix}`;
-  }, [
-    value,
-    prefix,
-    suffix,
-    decimals,
-    asciiMinus,
-    locale,
-    compact,
-    currency,
-    percent,
-    signDisplay,
-    fallback,
-  ]);
-
-  const flowConfig = React.useMemo(() => {
-    const locales = locale === "zh" ? "zh-CN" : "en-US";
-
-    if (typeof value === "number" && Number.isFinite(value)) {
-      const isNegative = value < 0;
-      const isPositive = value > 0;
-      const signStr =
-        signDisplay === "never"
-          ? ""
-          : isNegative
-            ? asciiMinus
-              ? "-"
-              : "\u2212"
-            : signDisplay === "always" || (signDisplay === "exceptZero" && isPositive)
-              ? "+"
-              : "";
-
-      const fmt: NumberFlowFormat = {};
-      if (currency) {
-        fmt.style = "currency";
-        fmt.currency = currency;
-      } else if (percent) {
-        fmt.style = "percent";
+    const formatted = React.useMemo(() => {
+      const rawNumeric =
+        typeof value === "string"
+          ? value
+          : formatToneNumber(value, {
+              locale,
+              compact,
+              decimals,
+              currency,
+              percent,
+              asciiMinus,
+              signDisplay,
+              fallback,
+            });
+      if (rawNumeric.startsWith("-") || rawNumeric.startsWith("\u2212")) {
+        const sign = asciiMinus ? "-" : "\u2212";
+        return `${sign}${prefix}${rawNumeric.slice(1)}${suffix}`;
       }
-      if (compact) {
-        fmt.notation = "compact";
-        fmt.compactDisplay = "short";
+      if (rawNumeric.startsWith("+")) {
+        return `+${prefix}${rawNumeric.slice(1)}${suffix}`;
       }
-      if (decimals !== undefined) {
-        fmt.minimumFractionDigits = decimals;
-        fmt.maximumFractionDigits = decimals;
+      return `${prefix}${rawNumeric}${suffix}`;
+    }, [
+      value,
+      prefix,
+      suffix,
+      decimals,
+      asciiMinus,
+      locale,
+      compact,
+      currency,
+      percent,
+      signDisplay,
+      fallback,
+    ]);
+
+    const flowConfig = React.useMemo(() => {
+      const locales = resolveIntlLocale(locale);
+
+      if (typeof value === "number" && Number.isFinite(value)) {
+        const isNegative = value < 0;
+        const isPositive = value > 0;
+        const signStr =
+          signDisplay === "never"
+            ? ""
+            : isNegative
+              ? asciiMinus
+                ? "-"
+                : "\u2212"
+              : signDisplay === "always" || (signDisplay === "exceptZero" && isPositive)
+                ? "+"
+                : "";
+
+        const fmt: NumberFlowFormat = {};
+        if (currency) {
+          fmt.style = "currency";
+          fmt.currency = currency;
+        } else if (percent) {
+          fmt.style = "percent";
+        }
+        if (compact) {
+          fmt.notation = "compact";
+          fmt.compactDisplay = "short";
+        }
+        if (decimals !== undefined) {
+          fmt.minimumFractionDigits = decimals;
+          fmt.maximumFractionDigits = decimals;
+        }
+
+        return {
+          absValue: Math.abs(value),
+          signStr,
+          resolvedPrefix: prefix,
+          resolvedSuffix: suffix,
+          format: fmt,
+          locales,
+        };
       }
 
-      return {
-        absValue: Math.abs(value),
-        signStr,
-        resolvedPrefix: prefix,
-        resolvedSuffix: suffix,
-        format: fmt,
-        locales,
-      };
+      if (typeof value === "string") {
+        const parsed = parseToneNumericString(value);
+        if (!parsed) return null;
+        const signStr =
+          signDisplay === "never"
+            ? ""
+            : parsed.sign === "-"
+              ? asciiMinus
+                ? "-"
+                : "\u2212"
+              : parsed.sign === "+" ||
+                  signDisplay === "always" ||
+                  (signDisplay === "exceptZero" && parsed.absValue > 0)
+                ? "+"
+                : "";
+
+        const fracDigits = decimals ?? parsed.decimals;
+        const fmt: NumberFlowFormat = {
+          useGrouping: parsed.useGrouping,
+          minimumFractionDigits: fracDigits,
+          maximumFractionDigits: fracDigits,
+        };
+
+        return {
+          absValue: parsed.absValue,
+          signStr,
+          resolvedPrefix: `${prefix}${parsed.prefix}`,
+          resolvedSuffix: `${parsed.suffix}${suffix}`,
+          format: fmt,
+          locales,
+        };
+      }
+
+      return null;
+    }, [
+      value,
+      prefix,
+      suffix,
+      signDisplay,
+      asciiMinus,
+      currency,
+      percent,
+      compact,
+      decimals,
+      locale,
+    ]);
+
+    if (!flowConfig) {
+      return (
+        <span
+          ref={ref}
+          data-slot="rolling-number"
+          style={style}
+          className={toneCn("tone-tabular inline-flex items-baseline", className)}
+          {...rest}
+        >
+          {formatted}
+        </span>
+      );
     }
 
-    if (typeof value === "string") {
-      const parsed = parseToneNumericString(value);
-      if (!parsed) return null;
-      const signStr =
-        signDisplay === "never"
-          ? ""
-          : parsed.sign === "-"
-            ? asciiMinus
-              ? "-"
-              : "\u2212"
-            : parsed.sign === "+" ||
-                signDisplay === "always" ||
-                (signDisplay === "exceptZero" && parsed.absValue > 0)
-              ? "+"
-              : "";
-
-      const fracDigits = decimals ?? parsed.decimals;
-      const fmt: NumberFlowFormat = {
-        useGrouping: parsed.useGrouping,
-        minimumFractionDigits: fracDigits,
-        maximumFractionDigits: fracDigits,
-      };
-
-      return {
-        absValue: parsed.absValue,
-        signStr,
-        resolvedPrefix: `${prefix}${parsed.prefix}`,
-        resolvedSuffix: `${parsed.suffix}${suffix}`,
-        format: fmt,
-        locales,
-      };
-    }
-
-    return null;
-  }, [
-    value,
-    prefix,
-    suffix,
-    signDisplay,
-    asciiMinus,
-    currency,
-    percent,
-    compact,
-    decimals,
-    locale,
-  ]);
-
-  if (!flowConfig) {
     return (
-      <span className={toneCn("tone-tabular inline-flex items-baseline", className)}>
-        {formatted}
+      <span
+        ref={ref}
+        data-slot="rolling-number"
+        style={style}
+        className={toneCn("tone-tabular inline-flex items-baseline", className)}
+        {...rest}
+      >
+        <span className="sr-only">{formatted}</span>
+        {flowConfig.signStr && (
+          <span aria-hidden="true" className="inline-block">
+            {flowConfig.signStr}
+          </span>
+        )}
+        {flowConfig.resolvedPrefix && (
+          <span
+            aria-hidden="true"
+            className={toneCn("inline-block whitespace-pre", prefixClassName)}
+          >
+            {flowConfig.resolvedPrefix}
+          </span>
+        )}
+        <NumberFlow
+          value={flowConfig.absValue}
+          locales={flowConfig.locales}
+          format={flowConfig.format}
+          trend={trend === "auto" ? undefined : trend}
+          transformTiming={isAnimated ? ROLL_TRANSFORM_TIMING : INSTANT_FLOW_TIMING}
+          spinTiming={isAnimated ? ROLL_SPIN_TIMING : INSTANT_FLOW_TIMING}
+          opacityTiming={isAnimated ? ROLL_OPACITY_TIMING : INSTANT_FLOW_TIMING}
+          animated={isAnimated}
+          respectMotionPreference
+          aria-hidden="true"
+        />
+        {flowConfig.resolvedSuffix && (
+          <span
+            aria-hidden="true"
+            className={toneCn("inline-block whitespace-pre", suffixClassName)}
+          >
+            {flowConfig.resolvedSuffix}
+          </span>
+        )}
       </span>
     );
-  }
+  },
+);
 
-  return (
-    <span className={toneCn("tone-tabular inline-flex items-baseline", className)}>
-      <span className="sr-only">{formatted}</span>
-      {flowConfig.signStr && (
-        <span aria-hidden="true" className="inline-block">
-          {flowConfig.signStr}
-        </span>
-      )}
-      {flowConfig.resolvedPrefix && (
-        <span aria-hidden="true" className={toneCn("inline-block whitespace-pre", prefixClassName)}>
-          {flowConfig.resolvedPrefix}
-        </span>
-      )}
-      <NumberFlow
-        value={flowConfig.absValue}
-        locales={flowConfig.locales}
-        format={flowConfig.format}
-        trend={trend === "auto" ? undefined : trend}
-        transformTiming={isAnimated ? ROLL_TRANSFORM_TIMING : INSTANT_FLOW_TIMING}
-        spinTiming={isAnimated ? ROLL_SPIN_TIMING : INSTANT_FLOW_TIMING}
-        opacityTiming={isAnimated ? ROLL_OPACITY_TIMING : INSTANT_FLOW_TIMING}
-        animated={isAnimated}
-        respectMotionPreference
-        aria-hidden="true"
-      />
-      {flowConfig.resolvedSuffix && (
-        <span aria-hidden="true" className={toneCn("inline-block whitespace-pre", suffixClassName)}>
-          {flowConfig.resolvedSuffix}
-        </span>
-      )}
-    </span>
-  );
-}
+ToneRollingNumber.displayName = "ToneRollingNumber";
 
 export const RollingNumber = ToneRollingNumber;

@@ -15,6 +15,7 @@ import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge, type ToneBadgeTone } from "@/components/ui/badge";
 import { ToneBanner } from "@/components/ui/banner";
 import { ToneButton } from "@/components/ui/button";
+import { ToneCodeBlock } from "@/components/ui/code-block";
 import { ToneCollapsible } from "@/components/ui/collapsible";
 import { ToneConfirmDialog } from "@/components/ui/confirm-dialog";
 import { ToneCopyButton } from "@/components/ui/copy-button";
@@ -1078,18 +1079,13 @@ export function SpacesGitTab({ spaceSlug, onCountChange, onNavigateUri }: Spaces
                 {blobData.is_binary ? (
                   <ToneAlert tone="warning">{td("vault.ext.binaryBlobNotice")}</ToneAlert>
                 ) : (
-                  <div className="tone-scrollbar max-h-[520px] overflow-auto rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)]/75 p-3 font-mono text-[length:var(--tone-text-xs)] leading-relaxed">
-                    {blobData.content.split(/\r?\n/).map((line, i) => (
-                      <div key={i} className="flex gap-3">
-                        <span className="tone-tabular w-8 shrink-0 select-none text-right text-[var(--tone-ink-faint)]">
-                          {i + 1}
-                        </span>
-                        <span className="min-w-0 flex-1 whitespace-pre text-[var(--tone-ink-secondary)]">
-                          {line || " "}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
+                  <ToneCodeBlock
+                    code={blobData.content}
+                    title={blobData.path}
+                    showLineNumbers
+                    maxHeight={520}
+                    locale={toneLocale}
+                  />
                 )}
               </div>
             ) : null}

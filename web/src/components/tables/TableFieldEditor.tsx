@@ -165,15 +165,12 @@ function MultiSelectFieldEditor({
       locale={toneLocale}
       className="w-72 p-2.5"
       trigger={
-        <button
+        <ToneButton
           id={id}
-          type="button"
+          variant="secondary"
           disabled={disabled}
           aria-expanded={open}
-          className={toneCn(
-            "tone-focus flex min-h-9 w-full flex-wrap items-center justify-between gap-1.5 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] px-2.5 py-1.5 text-left text-[length:var(--tone-text-sm)] transition-colors duration-[var(--tone-dur-control)] ease-[var(--tone-ease-out)]",
-            disabled ? "cursor-not-allowed opacity-60" : "hover:border-[var(--tone-border-strong)]",
-          )}
+          className="h-auto min-h-9 w-full flex-wrap justify-between gap-1.5 px-2.5 py-1.5 text-left text-[length:var(--tone-text-sm)] font-normal shadow-none"
         >
           <span className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
             {selected.length === 0 ? (
@@ -201,7 +198,7 @@ function MultiSelectFieldEditor({
             strokeWidth={TONE_ICON_STROKE}
             absoluteStrokeWidth
           />
-        </button>
+        </ToneButton>
       }
     >
       <div className="space-y-2">
@@ -235,15 +232,16 @@ function MultiSelectFieldEditor({
               const isSelected = selected.includes(choice.value);
               const style = getSelectToneStyle(choice.color, choice.value);
               return (
-                <button
+                <ToneButton
                   key={choice.value}
-                  type="button"
+                  variant="ghost"
+                  size="sm"
                   onClick={() => toggleValue(choice.value)}
                   className={toneCn(
-                    "tone-focus flex w-full items-center justify-between gap-2 rounded-[var(--tone-radius-sm)] px-2 py-1.5 text-left text-[length:var(--tone-text-sm)] transition-colors duration-[var(--tone-dur-micro)] ease-[var(--tone-ease-out)]",
+                    "h-auto w-full justify-between gap-2 px-2 py-1.5 text-left text-[length:var(--tone-text-sm)] font-normal",
                     isSelected
                       ? "bg-[var(--tone-bg-selected)] text-[var(--tone-ink)]"
-                      : "hover:bg-[var(--tone-bg-hover)] text-[var(--tone-ink-secondary)]",
+                      : "text-[var(--tone-ink-secondary)]",
                   )}
                 >
                   <span className="flex min-w-0 items-center gap-2">
@@ -261,22 +259,23 @@ function MultiSelectFieldEditor({
                       absoluteStrokeWidth
                     />
                   )}
-                </button>
+                </ToneButton>
               );
             })
           )}
           {canCreateCustom && (
-            <button
-              type="button"
+            <ToneButton
+              variant="ghost"
+              size="xs"
               onClick={() => {
                 onChange([...selected, trimmedQuery]);
                 setQuery("");
               }}
-              className="tone-focus flex w-full items-center gap-1.5 rounded-[var(--tone-radius-sm)] px-2 py-1.5 text-left text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink)] hover:bg-[var(--tone-bg-hover)]"
+              className="h-auto w-full justify-start gap-1.5 px-2 py-1.5 text-left text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink)]"
             >
               <Plus className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
               {t("tables.editor.multiSelectAdd", { label: trimmedQuery })}
-            </button>
+            </ToneButton>
           )}
         </div>
 
@@ -400,15 +399,12 @@ function LinkRecordFieldEditor({
       locale={toneLocale}
       className="w-80 p-2.5"
       trigger={
-        <button
+        <ToneButton
           id={id}
-          type="button"
+          variant="secondary"
           disabled={disabled}
           aria-expanded={open}
-          className={toneCn(
-            "tone-focus flex min-h-9 w-full flex-wrap items-center justify-between gap-1.5 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] px-2.5 py-1.5 text-left text-[length:var(--tone-text-sm)] transition-colors duration-[var(--tone-dur-control)] ease-[var(--tone-ease-out)]",
-            disabled ? "cursor-not-allowed opacity-60" : "hover:border-[var(--tone-border-strong)]",
-          )}
+          className="h-auto min-h-9 w-full flex-wrap justify-between gap-1.5 px-2.5 py-1.5 text-left text-[length:var(--tone-text-sm)] font-normal shadow-none"
         >
           <span className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
             {selectedIds.length === 0 ? (
@@ -485,7 +481,7 @@ function LinkRecordFieldEditor({
             strokeWidth={TONE_ICON_STROKE}
             absoluteStrokeWidth
           />
-        </button>
+        </ToneButton>
       }
     >
       <div className="space-y-2">
@@ -515,15 +511,16 @@ function LinkRecordFieldEditor({
             candidates.map((cand) => {
               const isSelected = selectedIds.includes(cand.id);
               return (
-                <button
+                <ToneButton
                   key={cand.id}
-                  type="button"
+                  variant="ghost"
+                  size="sm"
                   onClick={() => toggleRecord(cand.id)}
                   className={toneCn(
-                    "tone-focus flex w-full items-center justify-between gap-2 rounded-[var(--tone-radius-sm)] px-2 py-1.5 text-left transition-colors duration-[var(--tone-dur-micro)] ease-[var(--tone-ease-out)]",
+                    "h-auto w-full justify-between gap-2 px-2 py-1.5 text-left font-normal",
                     isSelected
                       ? "bg-[var(--tone-bg-selected)] text-[var(--tone-ink)]"
-                      : "hover:bg-[var(--tone-bg-hover)] text-[var(--tone-ink-secondary)]",
+                      : "text-[var(--tone-ink-secondary)]",
                   )}
                 >
                   <div className="min-w-0 flex-1">
@@ -548,7 +545,7 @@ function LinkRecordFieldEditor({
                       absoluteStrokeWidth
                     />
                   )}
-                </button>
+                </ToneButton>
               );
             })
           )}

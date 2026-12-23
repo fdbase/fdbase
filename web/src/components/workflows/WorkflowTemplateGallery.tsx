@@ -1,12 +1,14 @@
 import { ArrowRight, Layers, LayoutGrid } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
+import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCard, ToneCardContent } from "@/components/ui/card";
 import { ToneDialog } from "@/components/ui/dialog";
 import { ToneEmptyState } from "@/components/ui/empty-state";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
+import { ToneSegmentedControl } from "@/components/ui/segmented-control";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { useI18n } from "@/lib/i18n";
 import { apiWorkflowsStudio, type WorkflowTemplate } from "@/lib/api-workflows-studio";
@@ -113,32 +115,45 @@ export function WorkflowTemplateGallery({
       }
     >
       <div className="space-y-4">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {CATEGORIES.map((c) => {
-            const active = category === c.id;
-            return (
-              <ToneButton
-                key={c.id}
-                size="sm"
-                variant={active ? "primary" : "ghost"}
-                onClick={() => setCategory(c.id)}
-              >
-                {isZh ? c.zh : c.en}
-              </ToneButton>
-            );
-          })}
+        <div className="overflow-x-auto pb-0.5">
+          <ToneSegmentedControl
+            size="sm"
+            locale={toneLocale}
+            aria-label={isZh ? "模板分类" : "Template category"}
+            value={category}
+            onChange={setCategory}
+            options={CATEGORIES.map((c) => ({
+              value: c.id,
+              label: isZh ? c.zh : c.en,
+            }))}
+          />
         </div>
 
         {loading ? (
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             {[0, 1, 2, 3].map((i) => (
-              <ToneSkeleton key={i} className="h-44 rounded-xl" />
+              <ToneSkeleton key={i} className="h-44 rounded-[var(--tone-radius-lg)]" />
             ))}
           </div>
         ) : error ? (
-          <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive">
+          <ToneAlert
+            tone="destructive"
+            title={isZh ? "加载模板库失败" : "Failed to load templates"}
+            action={
+              <ToneButton
+                size="xs"
+                variant="secondary"
+                onClick={() => {
+                  setError("");
+                  setFetched(false);
+                }}
+              >
+                {isZh ? "重试" : "Retry"}
+              </ToneButton>
+            }
+          >
             {error}
-          </div>
+          </ToneAlert>
         ) : filtered.length === 0 ? (
           <ToneEmptyState
             icon={<Layers className="h-5 w-5" strokeWidth={TONE_ICON_STROKE} />}
@@ -194,7 +209,7 @@ export function WorkflowTemplateGallery({
                       {(tpl.tags || []).slice(0, 3).map((tag) => (
                         <span
                           key={tag}
-                          className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground"
+                          className="rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] px-1.5 py-0.5 text-xs text-muted-foreground"
                         >
                           #{tag}
                         </span>

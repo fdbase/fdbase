@@ -810,7 +810,10 @@ export function L1BlockComposer({
           </div>
 
           {jsonError ? (
-            <ToneAlert tone="destructive">
+            <ToneAlert
+              tone="destructive"
+              title={toneLocale === "zh" ? "JSON 结构无效" : "Invalid JSON Schema"}
+            >
               {t("devStudio.blocks.invalidJson", { error: jsonError })}
             </ToneAlert>
           ) : doc.blocks.length === 0 ? (

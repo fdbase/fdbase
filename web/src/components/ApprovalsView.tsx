@@ -16,6 +16,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { ApiError, api, isAbortError } from "@/api";
 import { TonePageHeader } from "@/components/tone/page-header";
 import { ToneAlert } from "@/components/ui/alert";
+import { ToneAnimatedItem, ToneAnimatedList } from "@/components/ui/animated-list";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCard } from "@/components/ui/card";
@@ -33,6 +34,7 @@ import { ToneSheet } from "@/components/ui/sheet";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { toneToast } from "@/components/ui/toaster";
 import { ToneTooltip } from "@/components/ui/tooltip";
+import { ToneTransitionPanel } from "@/components/ui/transition-panel";
 import {
   apiGovOps,
   type ApprovalCountsSummary,
@@ -727,6 +729,7 @@ export function ApprovalsView({
       {error && (
         <ToneAlert
           tone="destructive"
+          title={isZh ? "加载审批列表失败" : "Failed to load approvals"}
           dismissible
           onDismiss={() => setError(null)}
           action={
@@ -812,181 +815,184 @@ export function ApprovalsView({
         <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[360px_minmax(0,1fr)]">
           {/* Left Queue Column */}
           <div className="min-w-0 space-y-2.5">
-            {items.map((item) => {
-              const title = resolveTitle(item);
-              const risk = resolveApprovalRisk(item);
-              const isHigh = isHighRiskTier(risk);
-              const eligible = isBatchSelectable(item, canDecide);
-              const selected = activeItem?.id === item.id;
-              const sla = formatSLACountdown(item, isZh);
+            <ToneAnimatedList className="space-y-2.5">
+              {items.map((item, idx) => {
+                const title = resolveTitle(item);
+                const risk = resolveApprovalRisk(item);
+                const isHigh = isHighRiskTier(risk);
+                const eligible = isBatchSelectable(item, canDecide);
+                const selected = activeItem?.id === item.id;
+                const sla = formatSLACountdown(item, isZh);
 
-              const riskTone =
-                risk === "high" || risk === "critical"
-                  ? "destructive"
-                  : risk === "medium"
-                    ? "warning"
-                    : "neutral";
-              const riskShort = {
-                low: isZh ? "低" : "Low",
-                medium: isZh ? "中" : "Med",
-                high: isZh ? "高" : "High",
-                critical: isZh ? "极高" : "Crit",
-              }[risk];
+                const riskTone =
+                  risk === "high" || risk === "critical"
+                    ? "destructive"
+                    : risk === "medium"
+                      ? "warning"
+                      : "neutral";
+                const riskShort = {
+                  low: isZh ? "低" : "Low",
+                  medium: isZh ? "中" : "Med",
+                  high: isZh ? "高" : "High",
+                  critical: isZh ? "极高" : "Crit",
+                }[risk];
 
-              return (
-                <div
-                  key={item.id}
-                  ref={(el) => {
-                    cardRefs.current[item.id] = el;
-                  }}
-                >
-                  <ToneCard
-                    onClick={() => {
-                      setActiveId(item.id);
-                      if (window.innerWidth < 1024) {
-                        setMobileSheetOpen(true);
-                      }
+                return (
+                  <ToneAnimatedItem
+                    key={item.id}
+                    staggerIndex={idx}
+                    ref={(el) => {
+                      cardRefs.current[item.id] = el;
                     }}
-                    className={toneCn(
-                      "min-w-0 cursor-pointer space-y-2 p-3.5 transition-colors duration-[var(--tone-dur-control)]",
-                      selected
-                        ? "border-[var(--tone-border-strong)] bg-[var(--tone-bg-selected)]/60"
-                        : "hover:bg-[var(--tone-bg-hover)]/50",
-                      item.status === "pending" &&
-                        isHigh &&
-                        !selected &&
-                        "border-[var(--tone-danger-border)]",
-                    )}
                   >
-                    <div className="flex min-w-0 items-start gap-2">
-                      {eligible ? (
-                        <div
-                          onClick={(e) => e.stopPropagation()}
-                          className="mt-0.5 inline-flex shrink-0 items-center"
-                        >
-                          <ToneCheckbox
-                            checked={selectedIds.has(item.id)}
-                            onCheckedChange={(checked) => {
-                              setSelectedIds((prev) => {
-                                const next = new Set(prev);
-                                if (checked) next.add(item.id);
-                                else next.delete(item.id);
-                                return next;
-                              });
-                            }}
-                            label={title}
-                            className="[&>span:last-child]:sr-only"
-                            locale={toneLocale}
-                          />
-                        </div>
-                      ) : isHigh ? (
-                        <ShieldAlert
-                          aria-hidden="true"
-                          className="mt-0.5 h-4 w-4 shrink-0 text-[var(--tone-danger)]"
-                          strokeWidth={TONE_ICON_STROKE}
-                          absoluteStrokeWidth
-                        />
-                      ) : (
-                        <ShieldCheck
-                          aria-hidden="true"
-                          className="mt-0.5 h-4 w-4 shrink-0 text-[var(--tone-ink-muted)]"
-                          strokeWidth={TONE_ICON_STROKE}
-                          absoluteStrokeWidth
-                        />
+                    <ToneCard
+                      onClick={() => {
+                        setActiveId(item.id);
+                        if (window.innerWidth < 1024) {
+                          setMobileSheetOpen(true);
+                        }
+                      }}
+                      className={toneCn(
+                        "min-w-0 cursor-pointer space-y-2 p-3.5 transition-colors duration-[var(--tone-dur-control)]",
+                        selected
+                          ? "border-[var(--tone-border-strong)] bg-[var(--tone-bg-selected)]/60"
+                          : "hover:bg-[var(--tone-bg-hover)]/50",
+                        item.status === "pending" &&
+                          isHigh &&
+                          !selected &&
+                          "border-[var(--tone-danger-border)]",
                       )}
+                    >
+                      <div className="flex min-w-0 items-start gap-2">
+                        {eligible ? (
+                          <div
+                            onClick={(e) => e.stopPropagation()}
+                            className="mt-0.5 inline-flex shrink-0 items-center"
+                          >
+                            <ToneCheckbox
+                              checked={selectedIds.has(item.id)}
+                              onCheckedChange={(checked) => {
+                                setSelectedIds((prev) => {
+                                  const next = new Set(prev);
+                                  if (checked) next.add(item.id);
+                                  else next.delete(item.id);
+                                  return next;
+                                });
+                              }}
+                              label={title}
+                              className="[&>span:last-child]:sr-only"
+                              locale={toneLocale}
+                            />
+                          </div>
+                        ) : isHigh ? (
+                          <ShieldAlert
+                            aria-hidden="true"
+                            className="mt-0.5 h-4 w-4 shrink-0 text-[var(--tone-danger)]"
+                            strokeWidth={TONE_ICON_STROKE}
+                            absoluteStrokeWidth
+                          />
+                        ) : (
+                          <ShieldCheck
+                            aria-hidden="true"
+                            className="mt-0.5 h-4 w-4 shrink-0 text-[var(--tone-ink-muted)]"
+                            strokeWidth={TONE_ICON_STROKE}
+                            absoluteStrokeWidth
+                          />
+                        )}
 
-                      <div className="min-w-0 flex-1">
-                        <div className="flex min-w-0 items-start justify-between gap-2">
-                          <h3 className="min-w-0 flex-1 line-clamp-2 text-[length:var(--tone-text-sm)] font-semibold break-words text-[var(--tone-ink)]">
-                            {title}
-                          </h3>
-                          <ToneBadge tone={riskTone} className="shrink-0 whitespace-nowrap">
-                            {riskShort}
-                          </ToneBadge>
-                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex min-w-0 items-start justify-between gap-2">
+                            <h3 className="min-w-0 flex-1 line-clamp-2 text-[length:var(--tone-text-sm)] font-semibold break-words text-[var(--tone-ink)]">
+                              {title}
+                            </h3>
+                            <ToneBadge tone={riskTone} className="shrink-0 whitespace-nowrap">
+                              {riskShort}
+                            </ToneBadge>
+                          </div>
 
-                        <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                          <span className="truncate">{formatApprovalKind(item.kind, isZh)}</span>
-                          {item.requested_by_name && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span className="inline-flex max-w-[110px] items-center gap-0.5 truncate">
-                                <User
-                                  className="h-3 w-3 shrink-0"
-                                  strokeWidth={TONE_ICON_STROKE}
-                                  absoluteStrokeWidth
-                                />
-                                <span className="truncate">{item.requested_by_name}</span>
-                              </span>
-                            </>
-                          )}
-                          {sla && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span
-                                className={toneCn(
-                                  "tone-tabular inline-flex items-center gap-0.5",
-                                  sla.tone === "destructive"
-                                    ? "font-medium text-[var(--tone-danger-ink)]"
-                                    : sla.tone === "warning"
-                                      ? "font-medium text-[var(--tone-warning)]"
-                                      : "",
-                                )}
-                              >
-                                <Clock
-                                  className="h-3 w-3 shrink-0"
-                                  strokeWidth={TONE_ICON_STROKE}
-                                  absoluteStrokeWidth
-                                />
-                                {sla.label}
-                              </span>
-                            </>
-                          )}
+                          <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                            <span className="truncate">{formatApprovalKind(item.kind, isZh)}</span>
+                            {item.requested_by_name && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="inline-flex max-w-[110px] items-center gap-0.5 truncate">
+                                  <User
+                                    className="h-3 w-3 shrink-0"
+                                    strokeWidth={TONE_ICON_STROKE}
+                                    absoluteStrokeWidth
+                                  />
+                                  <span className="truncate">{item.requested_by_name}</span>
+                                </span>
+                              </>
+                            )}
+                            {sla && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span
+                                  className={toneCn(
+                                    "tone-tabular inline-flex items-center gap-0.5",
+                                    sla.tone === "destructive"
+                                      ? "font-medium text-[var(--tone-danger-ink)]"
+                                      : sla.tone === "warning"
+                                        ? "font-medium text-[var(--tone-warning)]"
+                                        : "",
+                                  )}
+                                >
+                                  <Clock
+                                    className="h-3 w-3 shrink-0"
+                                    strokeWidth={TONE_ICON_STROKE}
+                                    absoluteStrokeWidth
+                                  />
+                                  {sla.label}
+                                </span>
+                              </>
+                            )}
+                          </div>
                         </div>
                       </div>
-                    </div>
 
-                    {/* Quick inline action row on mobile (< lg) so 390px users can act or open detail cleanly */}
-                    {item.status === "pending" && canDecide && item.can_decide !== false && (
-                      <div
-                        className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--tone-border-subtle)] pt-2 lg:hidden"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <div className="flex items-center gap-1.5">
-                          <ToneButton
-                            variant="primary"
-                            size="xs"
-                            loading={submittingId === item.id}
-                            disabled={submittingId === item.id || batchBusy}
-                            onClick={() => requestDecide(item, "approved")}
-                          >
-                            {isZh ? "批准" : "Approve"}
-                          </ToneButton>
-                          <ToneButton
-                            variant="secondary"
-                            size="xs"
-                            disabled={submittingId === item.id || batchBusy}
-                            onClick={() => requestDecide(item, "rejected")}
-                          >
-                            {isZh ? "拒绝" : "Reject"}
-                          </ToneButton>
-                        </div>
-                        <ToneButton
-                          variant="ghost"
-                          size="xs"
-                          onClick={() => {
-                            setActiveId(item.id);
-                            setMobileSheetOpen(true);
-                          }}
+                      {/* Quick inline action row on mobile (< lg) so 390px users can act or open detail cleanly */}
+                      {item.status === "pending" && canDecide && item.can_decide !== false && (
+                        <div
+                          className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--tone-border-subtle)] pt-2 lg:hidden"
+                          onClick={(e) => e.stopPropagation()}
                         >
-                          {isZh ? "详情" : "Details"}
-                        </ToneButton>
-                      </div>
-                    )}
-                  </ToneCard>
-                </div>
-              );
-            })}
+                          <div className="flex items-center gap-1.5">
+                            <ToneButton
+                              variant="primary"
+                              size="xs"
+                              loading={submittingId === item.id}
+                              disabled={submittingId === item.id || batchBusy}
+                              onClick={() => requestDecide(item, "approved")}
+                            >
+                              {isZh ? "批准" : "Approve"}
+                            </ToneButton>
+                            <ToneButton
+                              variant="secondary"
+                              size="xs"
+                              disabled={submittingId === item.id || batchBusy}
+                              onClick={() => requestDecide(item, "rejected")}
+                            >
+                              {isZh ? "拒绝" : "Reject"}
+                            </ToneButton>
+                          </div>
+                          <ToneButton
+                            variant="ghost"
+                            size="xs"
+                            onClick={() => {
+                              setActiveId(item.id);
+                              setMobileSheetOpen(true);
+                            }}
+                          >
+                            {isZh ? "详情" : "Details"}
+                          </ToneButton>
+                        </div>
+                      )}
+                    </ToneCard>
+                  </ToneAnimatedItem>
+                );
+              })}
+            </ToneAnimatedList>
 
             {items.length < total && (
               <div className="flex justify-center pt-1">
@@ -1006,24 +1012,28 @@ export function ApprovalsView({
           {/* Right Sticky Detail Workbench (Desktop >= lg) */}
           <div className="hidden min-w-0 lg:sticky lg:top-4 lg:block">
             {activeItem && (
-              <ApprovalDetailPane
-                item={activeItem}
-                spaces={spaces}
-                locale={locale}
-                isZh={isZh}
-                canDecide={canDecide}
-                noteValue={notes[activeItem.id] ?? ""}
-                onNoteChange={(val) => setNotes((prev) => ({ ...prev, [activeItem.id]: val }))}
-                submitting={submittingId === activeItem.id}
-                batchBusy={batchBusy}
-                onDecide={requestDecide}
-                onCancel={(it) =>
-                  setConfirmAction({ kind: "cancel", item: it, cardTitle: resolveTitle(it) })
-                }
-                onNavigateUri={onNavigateUri}
-                onGoToTables={onGoToTables}
-                onOpenCollab={(spaceSlug, uri, title) => setCollabTarget({ spaceSlug, uri, title })}
-              />
+              <ToneTransitionPanel activeKey={activeItem.id}>
+                <ApprovalDetailPane
+                  item={activeItem}
+                  spaces={spaces}
+                  locale={locale}
+                  isZh={isZh}
+                  canDecide={canDecide}
+                  noteValue={notes[activeItem.id] ?? ""}
+                  onNoteChange={(val) => setNotes((prev) => ({ ...prev, [activeItem.id]: val }))}
+                  submitting={submittingId === activeItem.id}
+                  batchBusy={batchBusy}
+                  onDecide={requestDecide}
+                  onCancel={(it) =>
+                    setConfirmAction({ kind: "cancel", item: it, cardTitle: resolveTitle(it) })
+                  }
+                  onNavigateUri={onNavigateUri}
+                  onGoToTables={onGoToTables}
+                  onOpenCollab={(spaceSlug, uri, title) =>
+                    setCollabTarget({ spaceSlug, uri, title })
+                  }
+                />
+              </ToneTransitionPanel>
             )}
           </div>
         </div>

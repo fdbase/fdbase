@@ -288,9 +288,10 @@ export function TableFormulaComposer({
         </div>
         <div className="flex flex-wrap gap-1">
           {availableFunctions.map((fn) => (
-            <button
+            <ToneButton
               key={fn.name}
-              type="button"
+              variant="secondary"
+              size="xs"
               onClick={() => {
                 insertAtCursor(`${fn.name}()`);
                 setActiveHint(`${fn.signature}${fn.description ? ` — ${fn.description}` : ""}`);
@@ -298,10 +299,10 @@ export function TableFormulaComposer({
               onMouseEnter={() =>
                 setActiveHint(`${fn.signature}${fn.description ? ` — ${fn.description}` : ""}`)
               }
-              className="tone-focus rounded-[var(--tone-radius-sm)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] px-1.5 py-0.5 font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)] transition-colors duration-[var(--tone-dur-micro)] ease-[var(--tone-ease-out)] hover:border-[var(--tone-border-strong)] hover:text-[var(--tone-ink)]"
+              className="h-6 bg-[var(--tone-bg-subtle)] px-1.5 font-mono text-[length:var(--tone-text-xs)] font-normal text-[var(--tone-ink-secondary)] shadow-none hover:text-[var(--tone-ink)]"
             >
               {fn.name}()
-            </button>
+            </ToneButton>
           ))}
         </div>
         {activeHint && (

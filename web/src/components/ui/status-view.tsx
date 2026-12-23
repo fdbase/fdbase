@@ -1,5 +1,6 @@
 "use client";
 /* @tone-ui-primitive */
+
 import { AlertTriangle, Clock, FileQuestion, Inbox, ShieldAlert, WifiOff } from "lucide-react";
 import * as React from "react";
 import { toneCn } from "@/lib/tone-cn";
@@ -7,20 +8,20 @@ import {
   ToneEmptyIllustration,
   type ToneEmptyIllustrationVariant,
 } from "@/components/ui/empty-state";
-import type { ToneLocale } from "@/lib/tone-format";
+import { isToneZhLocale, type ToneLocale } from "@/lib/tone-format";
 import { TONE_ICON_STROKE, ToneIconCopy } from "@/components/ui/icons";
 import { useToneLocale } from "@/lib/tone-runtime";
 import { ToneButton } from "@/components/ui/button";
 
 export type ToneStatusKind = "empty" | "404" | "403" | "500" | "offline" | "rate-limited";
 
-export interface ToneStatusViewProps {
+export interface ToneStatusViewProps extends React.HTMLAttributes<HTMLDivElement> {
   status: ToneStatusKind;
   title?: string;
   description?: string;
   code?: string;
   traceId?: string;
-  /** Override the architectural SVG illustration, or pass `false` to show the compact icon glyph box. */
+  /** Override the architectural SVG illustration, or pass `false` to show the compact icon glyph. */
   illustration?: ToneEmptyIllustrationVariant | false;
   primaryAction?: { label: string; onClick: () => void; icon?: React.ReactNode };
   secondaryAction?: { label: string; onClick: () => void };
@@ -101,156 +102,177 @@ const STATUS_META: Record<
   },
 };
 
-export function ToneStatusView({
-  status,
-  title,
-  description,
-  code,
-  traceId,
-  illustration,
-  primaryAction,
-  secondaryAction,
-  compact = false,
-  locale: localeProp,
-  className = "",
-}: ToneStatusViewProps) {
-  const locale = useToneLocale(localeProp);
-  const isZh = locale === "zh";
-  const [copiedTrace, setCopiedTrace] = React.useState(false);
-  const copyTimerRef = React.useRef<number | null>(null);
-  const meta = STATUS_META[status];
-  const IconComp = meta.icon;
-  const resolvedIllustration: ToneEmptyIllustrationVariant | null =
-    illustration === false ? null : (illustration ?? (compact ? null : meta.illustration));
-
-  React.useEffect(
-    () => () => {
-      if (copyTimerRef.current !== null && typeof window !== "undefined") {
-        window.clearTimeout(copyTimerRef.current);
-      }
+export const ToneStatusView = React.forwardRef<HTMLDivElement, ToneStatusViewProps>(
+  function ToneStatusView(
+    {
+      status,
+      title,
+      description,
+      code,
+      traceId,
+      illustration,
+      primaryAction,
+      secondaryAction,
+      compact = false,
+      locale: localeProp,
+      role: roleProp,
+      style,
+      className = "",
+      ...rest
     },
-    [],
-  );
+    ref,
+  ) {
+    const isZh = isToneZhLocale(useToneLocale(localeProp));
+    const [copiedTrace, setCopiedTrace] = React.useState(false);
+    const copyTimerRef = React.useRef<number | null>(null);
+    const meta = STATUS_META[status];
+    const IconComp = meta.icon;
+    const resolvedIllustration: ToneEmptyIllustrationVariant | null =
+      illustration === false ? null : (illustration ?? (compact ? null : meta.illustration));
 
-  const displayTitle = title ?? (isZh ? meta.titleZh : meta.titleEn);
-  const displayDesc = description ?? (isZh ? meta.descZh : meta.descEn);
-  const displayCode = code ?? (status === "empty" ? undefined : meta.code);
+    React.useEffect(
+      () => () => {
+        if (copyTimerRef.current !== null && typeof window !== "undefined") {
+          window.clearTimeout(copyTimerRef.current);
+        }
+      },
+      [],
+    );
 
-  const copyTrace = async () => {
-    if (!traceId) return;
-    let ok = false;
-    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-      try {
-        await navigator.clipboard.writeText(traceId);
-        ok = true;
-      } catch {
-        ok = false;
+    const displayTitle = title ?? (isZh ? meta.titleZh : meta.titleEn);
+    const displayDesc = description ?? (isZh ? meta.descZh : meta.descEn);
+    const displayCode = code ?? (status === "empty" ? undefined : meta.code);
+
+    const resolvedRole =
+      roleProp ??
+      (status === "500" || status === "403" || status === "offline" || status === "rate-limited"
+        ? "alert"
+        : status === "404"
+          ? "region"
+          : "status");
+
+    const copyTrace = async () => {
+      if (!traceId) return;
+      let ok = false;
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        try {
+          await navigator.clipboard.writeText(traceId);
+          ok = true;
+        } catch {
+          ok = false;
+        }
       }
-    }
-    if (!ok && typeof document !== "undefined") {
-      try {
-        const ta = document.createElement("textarea");
-        ta.value = traceId;
-        ta.setAttribute("readonly", "");
-        ta.style.position = "fixed";
-        ta.style.top = "-9999px";
-        ta.style.opacity = "0";
-        document.body.appendChild(ta);
-        ta.select();
-        ok = document.execCommand("copy");
-        ta.remove();
-      } catch {
-        ok = false;
+      if (!ok && typeof document !== "undefined") {
+        try {
+          const ta = document.createElement("textarea");
+          ta.value = traceId;
+          ta.setAttribute("readonly", "");
+          ta.style.position = "fixed";
+          ta.style.top = "-9999px";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          ta.select();
+          ok = document.execCommand("copy");
+          ta.remove();
+        } catch {
+          ok = false;
+        }
       }
-    }
-    if (!ok) return;
-    setCopiedTrace(true);
-    if (typeof window !== "undefined") {
-      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = window.setTimeout(() => {
-        copyTimerRef.current = null;
-        setCopiedTrace(false);
-      }, 1500);
-    }
-  };
+      if (!ok) return;
+      setCopiedTrace(true);
+      if (typeof window !== "undefined") {
+        if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = window.setTimeout(() => {
+          copyTimerRef.current = null;
+          setCopiedTrace(false);
+        }, 1500);
+      }
+    };
 
-  return (
-    <div
-      role="status"
-      data-slot="status-view"
-      style={{ fontFamily: "var(--tone-font-sans)" }}
-      className={toneCn(
-        "tone-empty-well flex flex-col items-center justify-center text-center",
-        compact ? "px-4 py-6" : "px-6 py-10",
-        className,
-      )}
-    >
-      {resolvedIllustration ? (
-        <div className="mb-3">
-          <ToneEmptyIllustration variant={resolvedIllustration} />
-        </div>
-      ) : (
-        <div className="mb-3 flex h-10 w-10 shrink-0 items-center justify-center rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] text-[var(--tone-ink-secondary)] shadow-[var(--tone-shadow-xs)]">
-          <IconComp size={18} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-        </div>
-      )}
+    return (
+      <div
+        ref={ref}
+        role={resolvedRole}
+        aria-label={resolvedRole === "region" ? displayTitle : undefined}
+        data-slot="status-view"
+        data-status={status}
+        style={{ fontFamily: "var(--tone-font-sans)", ...style }}
+        className={toneCn(
+          "tone-empty-well flex flex-col items-center justify-center text-center",
+          compact ? "px-4 py-6" : "px-6 py-10",
+          className,
+        )}
+        {...rest}
+      >
+        {resolvedIllustration ? (
+          <div className="mb-3">
+            <ToneEmptyIllustration variant={resolvedIllustration} />
+          </div>
+        ) : (
+          <div className="mb-2.5 flex h-9 w-9 shrink-0 items-center justify-center text-[var(--tone-ink-secondary)]">
+            <IconComp size={22} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+          </div>
+        )}
 
-      {displayCode && (
-        <span
-          style={{ fontFamily: "var(--tone-font-mono)", fontSize: "var(--tone-text-sm)" }}
-          className="tone-tabular mb-1 font-medium text-[var(--tone-ink-muted)]"
-        >
-          {displayCode}
-        </span>
-      )}
+        {displayCode && (
+          <span
+            style={{ fontFamily: "var(--tone-font-mono)", fontSize: "var(--tone-text-sm)" }}
+            className="tone-tabular mb-1 font-medium text-[var(--tone-ink-muted)]"
+          >
+            {displayCode}
+          </span>
+        )}
 
-      <h3 className="text-[length:var(--tone-text-base)] font-semibold tracking-[var(--tone-tracking-heading)] text-[var(--tone-ink)]">
-        {displayTitle}
-      </h3>
+        <h3 className="text-[length:var(--tone-text-base)] font-semibold tracking-[var(--tone-tracking-heading)] text-[var(--tone-ink)]">
+          {displayTitle}
+        </h3>
 
-      {displayDesc && (
-        <p className="tone-wrap-phrase mt-1.5 max-w-sm text-[length:var(--tone-text-caption)] leading-relaxed text-[var(--tone-ink-muted)]">
-          {displayDesc}
-        </p>
-      )}
+        {displayDesc && (
+          <p className="tone-wrap-phrase mt-1.5 max-w-sm text-[length:var(--tone-text-caption)] leading-relaxed text-[var(--tone-ink-muted)]">
+            {displayDesc}
+          </p>
+        )}
 
-      {traceId && (
-        <ToneButton
-          variant="secondary"
-          size="xs"
-          onClick={copyTrace}
-          className="mt-3"
-          style={{ fontFamily: "var(--tone-font-mono)" }}
-          title={isZh ? "点击复制 Trace ID" : "Click to copy Trace ID"}
-        >
-          <span className="text-[var(--tone-ink-muted)]">trace:</span>
-          <span className="tone-tabular">{traceId}</span>
-          <ToneIconCopy
-            size={12}
-            active={copiedTrace}
-            className={copiedTrace ? undefined : "text-[var(--tone-ink-muted)]"}
-          />
-        </ToneButton>
-      )}
+        {traceId && (
+          <ToneButton
+            variant="secondary"
+            size="xs"
+            onClick={copyTrace}
+            className="tone-touch-target mt-3 max-w-[min(100%,320px)]"
+            style={{ fontFamily: "var(--tone-font-mono)" }}
+            title={isZh ? `点击复制 Trace ID：${traceId}` : `Click to copy Trace ID: ${traceId}`}
+          >
+            <span className="shrink-0 text-[var(--tone-ink-muted)]">trace:</span>
+            <span className="tone-tabular min-w-0 truncate">{traceId}</span>
+            <ToneIconCopy
+              size={12}
+              active={copiedTrace}
+              className={copiedTrace ? "shrink-0" : "shrink-0 text-[var(--tone-ink-muted)]"}
+            />
+          </ToneButton>
+        )}
 
-      {(primaryAction || secondaryAction) && (
-        <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-          {primaryAction && (
-            <ToneButton variant="primary" size="sm" onClick={primaryAction.onClick}>
-              {primaryAction.icon}
-              <span>{primaryAction.label}</span>
-            </ToneButton>
-          )}
-          {secondaryAction && (
-            <ToneButton variant="secondary" size="sm" onClick={secondaryAction.onClick}>
-              {secondaryAction.label}
-            </ToneButton>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
+        {(primaryAction || secondaryAction) && (
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+            {secondaryAction && (
+              <ToneButton variant="secondary" size="sm" onClick={secondaryAction.onClick}>
+                {secondaryAction.label}
+              </ToneButton>
+            )}
+            {primaryAction && (
+              <ToneButton variant="primary" size="sm" onClick={primaryAction.onClick}>
+                {primaryAction.icon}
+                <span>{primaryAction.label}</span>
+              </ToneButton>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  },
+);
+
+ToneStatusView.displayName = "ToneStatusView";
 
 export const StatusView = ToneStatusView;
 export type StatusKind = ToneStatusKind;

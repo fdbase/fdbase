@@ -29,6 +29,7 @@ import { ToneSwitch } from "@/components/ui/switch";
 import { ToneTimeline, type ToneTimelineItem } from "@/components/ui/timeline";
 import { toneToast } from "@/components/ui/toaster";
 import { ToneTooltip } from "@/components/ui/tooltip";
+import { ToneTransitionPanel } from "@/components/ui/transition-panel";
 import { apiData, type FileVersionItem, type TrashedFileItem, useDataT } from "@/lib/api-data";
 import {
   type GitTreeEntry,
@@ -1537,85 +1538,100 @@ export function SpacesView({
     />
   );
 
-  const rightCanvasPane =
-    rightPanel === "git" ? (
-      <div className="space-y-3">
-        <div className="flex items-center justify-between border-b border-[var(--tone-border)] pb-2.5">
-          <span className="text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
-            {isZh ? "Git 知识库管理" : "Git Knowledge Repositories"}
-          </span>
-          <ToneButton variant="ghost" size="xs" onClick={() => setRightPanel("preview")}>
-            <ArrowLeft className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-            {isZh ? "返回文件预览" : "Back to Preview"}
-          </ToneButton>
+  const rightCanvasPane = (
+    <ToneTransitionPanel
+      activeKey={rightPanel}
+      direction={rightPanel === "preview" ? -1 : 1}
+      className="h-full"
+    >
+      {rightPanel === "git" ? (
+        <div className="space-y-3">
+          <div className="flex items-center justify-between border-b border-[var(--tone-border)] pb-2.5">
+            <span className="text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
+              {isZh ? "Git 知识库管理" : "Git Knowledge Repositories"}
+            </span>
+            <ToneButton variant="ghost" size="xs" onClick={() => setRightPanel("preview")}>
+              <ArrowLeft
+                className="h-3.5 w-3.5"
+                strokeWidth={TONE_ICON_STROKE}
+                absoluteStrokeWidth
+              />
+              {isZh ? "返回文件预览" : "Back to Preview"}
+            </ToneButton>
+          </div>
+          <Suspense
+            fallback={
+              <div className="py-6">
+                <ToneSkeleton variant="text" lines={4} />
+              </div>
+            }
+          >
+            <SpacesGitTab
+              spaceSlug={space.slug}
+              onCountChange={() => setSourcesTick((n) => n + 1)}
+              onNavigateUri={onNavigateUri}
+            />
+          </Suspense>
         </div>
-        <Suspense
-          fallback={
-            <div className="py-6">
-              <ToneSkeleton variant="text" lines={4} />
-            </div>
-          }
-        >
-          <SpacesGitTab
-            spaceSlug={space.slug}
-            onCountChange={() => setSourcesTick((n) => n + 1)}
-            onNavigateUri={onNavigateUri}
-          />
-        </Suspense>
-      </div>
-    ) : rightPanel === "cloud" ? (
-      <div className="space-y-3">
-        <div className="flex items-center justify-between border-b border-[var(--tone-border)] pb-2.5">
-          <span className="text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
-            {isZh ? "外部云盘与同步冲突" : "Cloud Drives & Sync Conflicts"}
-          </span>
-          <ToneButton variant="ghost" size="xs" onClick={() => setRightPanel("preview")}>
-            <ArrowLeft className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-            {isZh ? "返回文件预览" : "Back to Preview"}
-          </ToneButton>
+      ) : rightPanel === "cloud" ? (
+        <div className="space-y-3">
+          <div className="flex items-center justify-between border-b border-[var(--tone-border)] pb-2.5">
+            <span className="text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
+              {isZh ? "外部云盘与同步冲突" : "Cloud Drives & Sync Conflicts"}
+            </span>
+            <ToneButton variant="ghost" size="xs" onClick={() => setRightPanel("preview")}>
+              <ArrowLeft
+                className="h-3.5 w-3.5"
+                strokeWidth={TONE_ICON_STROKE}
+                absoluteStrokeWidth
+              />
+              {isZh ? "返回文件预览" : "Back to Preview"}
+            </ToneButton>
+          </div>
+          <Suspense
+            fallback={
+              <div className="py-6">
+                <ToneSkeleton variant="text" lines={4} />
+              </div>
+            }
+          >
+            <SpacesCloudTab
+              spaceSlug={space.slug}
+              isLocalOnlySpace={space.model_policy === "local_only"}
+              onCountChange={() => setSourcesTick((n) => n + 1)}
+              onOpenConflictFile={(relPath) => {
+                setRightPanel("preview");
+                void openByRelPath(relPath);
+              }}
+            />
+          </Suspense>
         </div>
-        <Suspense
-          fallback={
-            <div className="py-6">
-              <ToneSkeleton variant="text" lines={4} />
-            </div>
-          }
-        >
-          <SpacesCloudTab
-            spaceSlug={space.slug}
-            isLocalOnlySpace={space.model_policy === "local_only"}
-            onCountChange={() => setSourcesTick((n) => n + 1)}
-            onOpenConflictFile={(relPath) => {
-              setRightPanel("preview");
-              void openByRelPath(relPath);
-            }}
-          />
-        </Suspense>
-      </div>
-    ) : (
-      <SpacesFilePreview
-        spaceSlug={space.slug}
-        preview={preview}
-        loading={loadingPreview}
-        draftContent={draftContent}
-        saving={saving}
-        autoEditPath={autoEditPath}
-        onChangeDraft={setDraftContent}
-        onSaveTextFile={handleSaveFile}
-        onLoadSheetPage={(entry, sheet, offset) => loadSheetPage(entry, sheet, offset)}
-        onOpenCollab={(uri, title) => setCollabTarget({ uri, title })}
-        onOpenRenameMove={(relPath) => {
-          setMoveSourcePaths([relPath]);
-          setMoveTargetInput(relPath);
-        }}
-        onOpenVersions={(relPath) => void openVersionsDrawer(relPath)}
-        onReindexFile={(relPath, tier) => void handleReindexFile(relPath, tier)}
-        onAskAiAboutFile={handleAskAiAboutFile}
-        onRevealPath={(dirPath) => void revealPath(dirPath)}
-        onOpenGitRepo={() => setRightPanel("git")}
-        onNavigateUri={onNavigateUri}
-      />
-    );
+      ) : (
+        <SpacesFilePreview
+          spaceSlug={space.slug}
+          preview={preview}
+          loading={loadingPreview}
+          draftContent={draftContent}
+          saving={saving}
+          autoEditPath={autoEditPath}
+          onChangeDraft={setDraftContent}
+          onSaveTextFile={handleSaveFile}
+          onLoadSheetPage={(entry, sheet, offset) => loadSheetPage(entry, sheet, offset)}
+          onOpenCollab={(uri, title) => setCollabTarget({ uri, title })}
+          onOpenRenameMove={(relPath) => {
+            setMoveSourcePaths([relPath]);
+            setMoveTargetInput(relPath);
+          }}
+          onOpenVersions={(relPath) => void openVersionsDrawer(relPath)}
+          onReindexFile={(relPath, tier) => void handleReindexFile(relPath, tier)}
+          onAskAiAboutFile={handleAskAiAboutFile}
+          onRevealPath={(dirPath) => void revealPath(dirPath)}
+          onOpenGitRepo={() => setRightPanel("git")}
+          onNavigateUri={onNavigateUri}
+        />
+      )}
+    </ToneTransitionPanel>
+  );
 
   return (
     <div className="space-y-4">
@@ -1747,6 +1763,15 @@ export function SpacesView({
       {error && (
         <ToneAlert
           tone="destructive"
+          title={
+            lastFailedUpload
+              ? toneLocale === "zh"
+                ? "文件上传失败"
+                : "Upload failed"
+              : toneLocale === "zh"
+                ? "知识库操作失败"
+                : "Space action failed"
+          }
           dismissible
           onDismiss={() => {
             setLastFailedUpload(null);

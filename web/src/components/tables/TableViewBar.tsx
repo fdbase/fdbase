@@ -240,8 +240,9 @@ export function TableViewBar({
                   : "text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]",
               )}
             >
-              <button
-                type="button"
+              <ToneButton
+                variant="ghost"
+                size="xs"
                 role="tab"
                 aria-selected={isActive}
                 onClick={() => onSelectSavedView(view)}
@@ -249,7 +250,7 @@ export function TableViewBar({
                   setRenamingId(view.id);
                   setRenameDraft(view.name);
                 }}
-                className="tone-focus flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--tone-radius-sm)] px-2.5 text-[length:var(--tone-text-xs)] font-medium whitespace-nowrap"
+                className="h-7 gap-1.5 px-2.5 text-[length:var(--tone-text-xs)] font-medium whitespace-nowrap text-current hover:bg-transparent"
               >
                 <ViewKindIcon
                   kind={view.kind as TableViewKindExtended}
@@ -264,18 +265,19 @@ export function TableViewBar({
                     />
                   </ToneTooltip>
                 )}
-              </button>
+              </ToneButton>
 
               <ToneDropdownMenu
                 items={viewMenuItems}
                 locale={toneLocale}
                 align="start"
                 trigger={
-                  <button
-                    type="button"
+                  <ToneButton
+                    variant="ghost"
+                    size="icon-sm"
                     aria-label={`${view.name} ${td("vault.ext.moreActions")}`}
                     className={toneCn(
-                      "tone-focus mr-0.5 inline-flex h-6 w-5 cursor-pointer items-center justify-center rounded-[var(--tone-radius-sm)] text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]",
+                      "mr-0.5 h-6 w-5 text-[var(--tone-ink-muted)] hover:bg-transparent hover:text-[var(--tone-ink)]",
                       !isActive && "invisible group-hover:visible focus-visible:visible",
                     )}
                   >
@@ -284,7 +286,7 @@ export function TableViewBar({
                       strokeWidth={TONE_ICON_STROKE}
                       absoluteStrokeWidth
                     />
-                  </button>
+                  </ToneButton>
                 }
               />
             </div>
@@ -301,17 +303,18 @@ export function TableViewBar({
         {builtInFallbacks.map((item) => {
           const isActive = activeSavedViewId === null && viewMode === item.mode;
           return (
-            <button
+            <ToneButton
               key={item.mode}
-              type="button"
+              variant="ghost"
+              size="xs"
               role="tab"
               aria-selected={isActive}
               onClick={() => onSelectBuiltInMode(item.mode)}
               className={toneCn(
-                "tone-focus flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--tone-radius-sm)] px-2.5 text-[length:var(--tone-text-xs)] font-medium whitespace-nowrap transition-colors duration-[var(--tone-dur-micro)] ease-[var(--tone-ease-out)]",
+                "h-7 shrink-0 gap-1.5 px-2.5 text-[length:var(--tone-text-xs)] font-medium whitespace-nowrap",
                 isActive
                   ? "bg-[var(--tone-bg-selected)] text-[var(--tone-ink)]"
-                  : "text-[var(--tone-ink-muted)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]",
+                  : "text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]",
               )}
             >
               <ViewKindIcon
@@ -319,7 +322,7 @@ export function TableViewBar({
                 className={isActive ? "text-[var(--tone-ink)]" : "text-[var(--tone-ink-muted)]"}
               />
               <span>{item.label}</span>
-            </button>
+            </ToneButton>
           );
         })}
 
@@ -349,20 +352,21 @@ export function TableViewBar({
               <ToneLabel>{td("tables.ext.viewType")}</ToneLabel>
               <div className="grid grid-cols-3 gap-1.5">
                 {kindOptions.map((opt) => (
-                  <button
+                  <ToneButton
                     key={opt.kind}
-                    type="button"
+                    variant="secondary"
+                    size="sm"
                     onClick={() => setNewKind(opt.kind)}
                     className={toneCn(
-                      "tone-focus flex cursor-pointer flex-col items-center gap-1 rounded-[var(--tone-radius-md)] border px-2 py-2 text-[length:var(--tone-text-xs)] font-medium transition-colors duration-[var(--tone-dur-micro)] ease-[var(--tone-ease-out)]",
+                      "h-auto flex-col gap-1 px-2 py-2 text-[length:var(--tone-text-xs)] font-medium shadow-none",
                       newKind === opt.kind
                         ? "border-[var(--tone-ink)] bg-[var(--tone-bg-selected)] text-[var(--tone-ink)]"
-                        : "border-[var(--tone-border)] bg-[var(--tone-bg-surface)] text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-hover)]",
+                        : "text-[var(--tone-ink-secondary)]",
                     )}
                   >
                     <ViewKindIcon kind={opt.kind} />
                     <span>{opt.label}</span>
-                  </button>
+                  </ToneButton>
                 ))}
               </div>
             </div>

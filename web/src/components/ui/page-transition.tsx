@@ -1,15 +1,17 @@
 "use client";
+/* @tone-ui-primitive */
 
 import { AnimatePresence, motion } from "motion/react";
 import * as React from "react";
 import { toneCn } from "@/lib/tone-cn";
+import { resolveToneLocaleDirection } from "@/lib/tone-format";
 import {
   TONE_PAGE_ENTER_TRANSITION,
   TONE_PAGE_EXIT_TRANSITION,
   TONE_PAGE_TRAVEL,
   TONE_REDUCED_TRANSITION,
 } from "@/lib/tone-motion";
-import { useReducedMotion, useToneInstantMotion } from "@/lib/tone-runtime";
+import { useReducedMotion, useToneInstantMotion, useToneLocale } from "@/lib/tone-runtime";
 
 export type TonePageTransitionKind = "sibling" | "forward" | "back" | "fade" | "none";
 
@@ -33,8 +35,9 @@ type ViewTransitionDocument = Document & {
  * - Same depth -> `"sibling"` (peer tab / route switch)
  */
 function splitToneNavSegments(p: string): string[] {
-  return p
-    .replace(/^\/(zh|en)(?=\/|$)/, "")
+  const pathnameOnly = p.split(/[?#]/, 1)[0] ?? "";
+  return pathnameOnly
+    .replace(/^\/(zh-tw|zh|en|ja|ko|fr|de|es|pt|ar)(?=\/|$)/i, "")
     .split("/")
     .filter(Boolean);
 }
@@ -51,6 +54,8 @@ export function resolveToneNavDirection(
   if (toSegs.length < fromSegs.length) return "back";
   return "sibling";
 }
+
+let toneViewTransitionToken = 0;
 
 /**
  * Trigger a browser View Transition with Tone spatial direction semantics.
@@ -72,7 +77,9 @@ export function startToneViewTransition(
 
   const root = document.documentElement;
   const reduced =
-    typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const instant = root.getAttribute("data-tone-motion") === "instant";
   const doc = document as ViewTransitionDocument;
 
@@ -81,9 +88,10 @@ export function startToneViewTransition(
     return null;
   }
 
+  const transitionToken = ++toneViewTransitionToken;
   root.dataset.toneNavDir = kind;
   const cleanup = () => {
-    if (root.dataset.toneNavDir === kind) {
+    if (toneViewTransitionToken === transitionToken && root.dataset.toneNavDir === kind) {
       delete root.dataset.toneNavDir;
     }
   };
@@ -167,10 +175,12 @@ export function TonePageTransition({
 }: TonePageTransitionProps) {
   const reduced = useReducedMotion();
   const instant = useToneInstantMotion();
-  const isFirstRender = React.useRef(true);
+  const isRtl = resolveToneLocaleDirection(useToneLocale()) === "rtl";
+  const dirSign = isRtl ? -1 : 1;
+  const [hasMounted, setHasMounted] = React.useState(false);
 
   React.useEffect(() => {
-    isFirstRender.current = false;
+    setHasMounted(true);
   }, []);
 
   if (kind === "none" || instant) {
@@ -188,15 +198,15 @@ export function TonePageTransition({
     reduced || kind === "sibling" || kind === "fade"
       ? 0
       : kind === "forward"
-        ? TONE_PAGE_TRAVEL
-        : -TONE_PAGE_TRAVEL;
+        ? TONE_PAGE_TRAVEL * dirSign
+        : -TONE_PAGE_TRAVEL * dirSign;
 
   const exitX =
     reduced || kind === "sibling" || kind === "fade"
       ? 0
       : kind === "forward"
-        ? -Math.round(TONE_PAGE_TRAVEL * 0.45)
-        : Math.round(TONE_PAGE_TRAVEL * 0.7);
+        ? -Math.round(TONE_PAGE_TRAVEL * 0.45) * dirSign
+        : Math.round(TONE_PAGE_TRAVEL * 0.7) * dirSign;
 
   const enterTransition = reduced ? TONE_REDUCED_TRANSITION : TONE_PAGE_ENTER_TRANSITION;
   const exitTransition = reduced ? TONE_REDUCED_TRANSITION : TONE_PAGE_EXIT_TRANSITION;
@@ -222,7 +232,7 @@ export function TonePageTransition({
   return (
     <motion.div
       key={transitionKey}
-      initial={isFirstRender.current ? false : { opacity: 0, x: travelX }}
+      initial={hasMounted ? { opacity: 0, x: travelX } : false}
       animate={{ opacity: 1, x: 0 }}
       transition={enterTransition}
       className={toneCn("min-w-0", className)}

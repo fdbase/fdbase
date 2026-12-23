@@ -3,7 +3,13 @@
 
 import { AnimatePresence, motion } from "motion/react";
 import * as React from "react";
-import { resolveToneTransition, TONE_EXIT_TRANSITION, TONE_SPRING_GENTLE } from "@/lib/tone-motion";
+import {
+  resolveToneTransition,
+  TONE_EXIT_TRANSITION,
+  TONE_SPRING_GENTLE,
+  TONE_STAGGER,
+  toneStaggerDelay,
+} from "@/lib/tone-motion";
 import { useToneMotionMode } from "@/lib/tone-runtime";
 
 /**
@@ -31,17 +37,26 @@ export const ToneAnimatedItem = React.forwardRef<
     children: React.ReactNode;
     className?: string;
     layoutId?: string;
+    /** Optional bounded stagger index for entrance choreography (capped at `TONE_STAGGER.maxTotal`). */
+    staggerIndex?: number;
   }
->(function ToneAnimatedItem({ children, className = "", layoutId }, ref) {
+>(function ToneAnimatedItem({ children, className = "", layoutId, staggerIndex }, ref) {
   const mode = useToneMotionMode();
   const reduced = mode !== "normal";
+  const delay =
+    staggerIndex !== undefined && staggerIndex > 0 && !reduced
+      ? toneStaggerDelay(staggerIndex, TONE_STAGGER.base, TONE_STAGGER.maxTotal)
+      : 0;
   const exitTransition = resolveToneTransition(TONE_EXIT_TRANSITION, mode);
-  const enterTransition = resolveToneTransition(TONE_SPRING_GENTLE, mode);
+  const enterTransition = resolveToneTransition(
+    delay > 0 ? { ...TONE_SPRING_GENTLE, delay } : TONE_SPRING_GENTLE,
+    mode,
+  );
 
   return (
     <motion.div
       ref={ref}
-      layout={!reduced}
+      layout={reduced ? false : "position"}
       layoutId={layoutId}
       initial={
         mode === "instant" ? false : reduced ? { opacity: 0 } : { opacity: 0, scale: 0.98, y: 6 }

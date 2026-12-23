@@ -53,8 +53,10 @@ export function SettingsOidcSection({ refreshTick = 0 }: SettingsOidcSectionProp
   const tOps = useOpsT();
 
   const [oidcProviders, setOidcProviders] = useState<OIDCProviderItem[]>([]);
+  const [localRefreshTick, setLocalRefreshTick] = useState(0);
+  const effectiveTick = refreshTick + localRefreshTick;
   const [loadedTick, setLoadedTick] = useState(-1);
-  const loading = loadedTick !== refreshTick;
+  const loading = loadedTick !== effectiveTick;
   const [error, setError] = useState<string | null>(null);
   const [oidcDialogOpen, setOidcDialogOpen] = useState(false);
   const [editingProvider, setEditingProvider] = useState<OIDCProviderItem | null>(null);
@@ -89,7 +91,7 @@ export function SettingsOidcSection({ refreshTick = 0 }: SettingsOidcSectionProp
 
   useEffect(() => {
     let active = true;
-    const tick = refreshTick;
+    const tick = effectiveTick;
     api
       .listPublicOIDCProviders(true)
       .then((list) => {
@@ -109,7 +111,7 @@ export function SettingsOidcSection({ refreshTick = 0 }: SettingsOidcSectionProp
     return () => {
       active = false;
     };
-  }, [refreshTick]);
+  }, [effectiveTick]);
 
   function openNewOidcDialog() {
     setEditingProvider(null);
@@ -332,7 +334,21 @@ export function SettingsOidcSection({ refreshTick = 0 }: SettingsOidcSectionProp
       >
         {error && (
           <div className="p-4 pb-0">
-            <ToneAlert tone="destructive" dismissible onDismiss={() => setError(null)}>
+            <ToneAlert
+              tone="destructive"
+              title={isZh ? "SSO / OIDC 操作失败" : "SSO / OIDC Operation Failed"}
+              dismissible
+              onDismiss={() => setError(null)}
+              action={
+                <ToneButton
+                  size="xs"
+                  variant="secondary"
+                  onClick={() => setLocalRefreshTick((n) => n + 1)}
+                >
+                  {isZh ? "重试" : "Retry"}
+                </ToneButton>
+              }
+            >
               {error}
             </ToneAlert>
           </div>
@@ -507,7 +523,16 @@ export function SettingsOidcSection({ refreshTick = 0 }: SettingsOidcSectionProp
         }
       >
         <div className="space-y-4">
-          {oidcFormError && <ToneAlert tone="destructive">{oidcFormError}</ToneAlert>}
+          {oidcFormError && (
+            <ToneAlert
+              tone="destructive"
+              title={isZh ? "保存 OIDC 配置失败" : "Unable to save OIDC provider"}
+              dismissible
+              onDismiss={() => setOidcFormError(null)}
+            >
+              {oidcFormError}
+            </ToneAlert>
+          )}
           <div className="grid gap-4 sm:grid-cols-2">
             <ToneField controlId="oidc-slug" label={t("settings.ops.oidc.slug")} required>
               <ToneInput

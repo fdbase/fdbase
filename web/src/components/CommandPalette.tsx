@@ -29,6 +29,7 @@ import { api, isAbortError } from "@/api";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { TONE_ICON_STROKE, ToneIconSearch } from "@/components/ui/icons";
+import { ToneInput } from "@/components/ui/input";
 import { ToneKbd } from "@/components/ui/kbd";
 import { ToneSpinner } from "@/components/ui/spinner";
 import { apiGovOps } from "@/lib/api-gov-ops";
@@ -789,9 +790,11 @@ export function CommandPalette({
                 active={query.length > 0}
                 className="text-[var(--tone-ink-muted)]"
               />
-              <input
+              <ToneInput
                 ref={inputRef}
                 type="text"
+                surface="ghost"
+                wrapperClassName="min-w-0 flex-1"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder={
@@ -800,7 +803,7 @@ export function CommandPalette({
                     : "Search meetings, tables, projects, docs, skills, approvals or fdb://…"
                 }
                 aria-label={isZh ? "全局命令与搜索" : "Global command & search"}
-                className="tone-focus w-full min-w-0 rounded-[var(--tone-radius-sm)] bg-transparent text-[16px] text-[var(--tone-ink)] outline-none placeholder:text-[var(--tone-ink-faint)] sm:text-[length:var(--tone-text-sm)]"
+                className="h-auto px-0 py-0 text-[16px] sm:text-[length:var(--tone-text-sm)]"
               />
               {searching && <ToneSpinner size="sm" className="shrink-0" />}
               {query.length > 0 && (
@@ -888,12 +891,12 @@ export function CommandPalette({
                         const active = idx === safeIndex;
                         const Icon = item.icon;
                         return (
-                          <button
+                          <ToneButton
                             key={item.id}
                             ref={(el) => {
                               if (idx >= 0) itemRefs.current[idx] = el;
                             }}
-                            type="button"
+                            variant="ghost"
                             role="option"
                             aria-selected={active}
                             onMouseEnter={() =>
@@ -901,9 +904,9 @@ export function CommandPalette({
                             }
                             onClick={() => item.onSelect()}
                             className={toneCn(
-                              "tone-focus flex w-full cursor-pointer items-start gap-2.5 rounded-[var(--tone-radius-md)] px-2.5 py-2 text-left transition-colors duration-[var(--tone-dur-micro)]",
+                              "h-auto w-full items-start justify-start gap-2.5 rounded-[var(--tone-radius-md)] px-2.5 py-2 text-left font-normal",
                               active
-                                ? "bg-[var(--tone-bg-selected)] text-[var(--tone-ink)]"
+                                ? "bg-[var(--tone-bg-selected)] text-[var(--tone-ink)] hover:bg-[var(--tone-bg-selected)]"
                                 : "text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-hover)]",
                             )}
                           >
@@ -934,7 +937,7 @@ export function CommandPalette({
                                 </span>
                               )}
                             </div>
-                          </button>
+                          </ToneButton>
                         );
                       })}
                     </div>

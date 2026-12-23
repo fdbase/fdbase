@@ -17,6 +17,7 @@ import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInlineEdit } from "@/components/ui/inline-edit";
 import { ToneInput } from "@/components/ui/input";
 import { TonePopover, TonePopoverFooter } from "@/components/ui/popover";
+import { ToneRadioGroup } from "@/components/ui/radio-group";
 import { ToneTooltip } from "@/components/ui/tooltip";
 import { useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
@@ -107,12 +108,13 @@ function SpeakerRenamePopover({
       className="w-72"
       trigger={
         compactIconOnly ? (
-          <button
-            type="button"
+          <ToneButton
+            variant="ghost"
+            size="icon-sm"
             onClick={(e) => e.stopPropagation()}
             aria-label={`${td("meetings.ext.renameSpeakerTitle")}: ${speakerName}`}
             title={td("meetings.ext.renameSpeakerTitle")}
-            className="tone-focus inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--tone-ink-muted)] transition-colors duration-[var(--tone-dur-micro)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
+            className="size-5 shrink-0 rounded-full text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
           >
             <Pencil
               aria-hidden="true"
@@ -120,12 +122,13 @@ function SpeakerRenamePopover({
               strokeWidth={TONE_ICON_STROKE}
               absoluteStrokeWidth
             />
-          </button>
+          </ToneButton>
         ) : (
-          <button
-            type="button"
+          <ToneButton
+            variant="ghost"
+            size="xs"
             onClick={(e) => e.stopPropagation()}
-            className="tone-focus inline-flex max-w-[160px] cursor-pointer items-center gap-1.5 rounded-[var(--tone-radius-sm)] px-1.5 py-0.5 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink)] transition-colors duration-[var(--tone-dur-micro)] hover:bg-[var(--tone-bg-hover)]"
+            className="h-6 max-w-[160px] gap-1.5 px-1.5 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink)]"
           >
             <span
               aria-hidden="true"
@@ -138,7 +141,7 @@ function SpeakerRenamePopover({
               strokeWidth={TONE_ICON_STROKE}
               absoluteStrokeWidth
             />
-          </button>
+          </ToneButton>
         )
       }
     >
@@ -158,28 +161,23 @@ function SpeakerRenamePopover({
           aria-label={td("meetings.ext.renameSpeakerTitle")}
         />
         {segmentId && turnCount > 1 && (
-          <div className="flex flex-col gap-1.5 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
-            <label className="flex cursor-pointer items-center gap-2">
-              <input
-                type="radio"
-                name={`rename-scope-${segmentId}`}
-                checked={scopeAll}
-                onChange={() => setScopeAll(true)}
-                className="accent-[var(--tone-primary)]"
-              />
-              <span>{td("meetings.ext.renameScopeAll", { count: turnCount })}</span>
-            </label>
-            <label className="flex cursor-pointer items-center gap-2">
-              <input
-                type="radio"
-                name={`rename-scope-${segmentId}`}
-                checked={!scopeAll}
-                onChange={() => setScopeAll(false)}
-                className="accent-[var(--tone-primary)]"
-              />
-              <span>{td("meetings.ext.renameScopeOne")}</span>
-            </label>
-          </div>
+          <ToneRadioGroup
+            name={`rename-scope-${segmentId}`}
+            locale={toneLocale}
+            value={scopeAll ? "all" : "one"}
+            onValueChange={(next) => setScopeAll(next === "all")}
+            aria-label={td("meetings.ext.renameSpeakerTitle")}
+            options={[
+              {
+                value: "all",
+                label: td("meetings.ext.renameScopeAll", { count: turnCount }),
+              },
+              {
+                value: "one",
+                label: td("meetings.ext.renameScopeOne"),
+              },
+            ]}
+          />
         )}
       </div>
       <TonePopoverFooter>
@@ -509,14 +507,15 @@ export function MeetingTranscriptPane({
           {activeKeyword && (
             <ToneBadge tone="info" className="gap-1">
               <span>{td("meetings.ext.keywordFilterActive", { term: activeKeyword })}</span>
-              <button
-                type="button"
+              <ToneButton
+                variant="ghost"
+                size="icon-sm"
                 onClick={onClearKeywordFilter}
                 aria-label={td("meetings.ext.clearFilter")}
-                className="tone-focus cursor-pointer rounded-full hover:opacity-75"
+                className="h-4 w-4 rounded-full hover:bg-transparent hover:opacity-75"
               >
                 <X className="h-3 w-3" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-              </button>
+              </ToneButton>
             </ToneBadge>
           )}
           <span className="hidden text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)] xl:inline">
@@ -537,7 +536,11 @@ export function MeetingTranscriptPane({
           className="tone-scrollbar h-full max-h-[calc(100vh-310px)] min-h-[320px] space-y-1 overflow-y-auto px-4 py-3"
         >
           {meeting.raw_purged_at ? (
-            <ToneAlert tone="warning" locale={toneLocale}>
+            <ToneAlert
+              tone="warning"
+              locale={toneLocale}
+              title={isZh ? "原始逐字稿已清理" : "Raw transcript purged"}
+            >
               {t("meetings.rawPurged")}
             </ToneAlert>
           ) : visibleSegments.length === 0 ? (
@@ -587,14 +590,15 @@ export function MeetingTranscriptPane({
                         />
                       ) : null}
 
-                      <button
-                        type="button"
+                      <ToneButton
+                        variant="ghost"
+                        size="xs"
                         onClick={() => onSeekToMs(seg.start_ms, { play: true, segmentId: seg.id })}
                         aria-label={td("meetings.ext.jumpToTimestamp", { ts: timecode })}
-                        className="tone-focus tone-tabular cursor-pointer rounded-[var(--tone-radius-sm)] px-1.5 py-0.5 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)] transition-colors duration-[var(--tone-dur-micro)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
+                        className="tone-tabular h-6 px-1.5 text-[length:var(--tone-text-xs)] font-normal text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
                       >
                         {timecode}
-                      </button>
+                      </ToneButton>
 
                       {seg.edited && (
                         <ToneBadge tone="neutral">{td("meetings.ext.editedBadge")}</ToneBadge>
@@ -603,11 +607,12 @@ export function MeetingTranscriptPane({
 
                     {canPersistEdit && !isEditing && (
                       <ToneTooltip content={td("meetings.ext.doubleClickEditHint")}>
-                        <button
-                          type="button"
+                        <ToneButton
+                          variant="ghost"
+                          size="icon-sm"
                           onClick={() => setEditingSegId(seg.id)}
                           aria-label={td("meetings.ext.doubleClickEditHint")}
-                          className="tone-focus tone-touch-target inline-flex size-6 cursor-pointer items-center justify-center rounded-[var(--tone-radius-sm)] text-[var(--tone-ink-muted)] opacity-0 transition-opacity duration-[var(--tone-dur-micro)] group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
+                          className="size-6 text-[var(--tone-ink-muted)] opacity-0 transition-opacity duration-[var(--tone-dur-micro)] group-hover:opacity-100 focus-visible:opacity-100 hover:text-[var(--tone-ink)]"
                         >
                           <Pencil
                             aria-hidden="true"
@@ -615,7 +620,7 @@ export function MeetingTranscriptPane({
                             strokeWidth={TONE_ICON_STROKE}
                             absoluteStrokeWidth
                           />
-                        </button>
+                        </ToneButton>
                       </ToneTooltip>
                     )}
                   </div>

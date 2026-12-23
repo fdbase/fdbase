@@ -303,6 +303,14 @@ function resolvePortalContainer(
   return document.body;
 }
 
+export const toneMenuPopupConcentricStyle = {
+  fontFamily: "var(--tone-font-sans)",
+  "--tone-parent-radius": "var(--tone-radius-lg)",
+  "--tone-parent-pad": "6px",
+  "--tone-radius-concentric":
+    "min(var(--tone-radius-lg), max(calc(var(--tone-radius-lg) - 6px), var(--tone-radius-sm)))",
+} as React.CSSProperties;
+
 export const TonePortalContext = React.createContext<HTMLElement | null>(null);
 const TonePortalInlineContext = React.createContext<boolean>(false);
 export const TonePortalOriginContext =
@@ -384,7 +392,14 @@ export function useToneBasePortal(anchorRef?: React.RefObject<HTMLElement | null
   };
 }
 
-const TONE_NATIVE_BUTTON_NAMES = new Set(["ToneButton", "ToneCopyButton", "ToneStatefulButton"]);
+const TONE_NATIVE_BUTTON_NAMES = new Set([
+  "ToneButton",
+  "ToneCopyButton",
+  "ToneStatefulButton",
+  "ToneIconButton",
+  "ToneSplitButton",
+  "ToneToggle",
+]);
 
 export function resolveBaseUiButtonTrigger(node: React.ReactNode): {
   render: React.ReactElement;
@@ -638,12 +653,12 @@ function acquireBodyScrollLock() {
   if (!toneScrollLocked) {
     toneScrollLocked = true;
     toneSavedBodyOverflow = document.body.style.overflow;
-    toneSavedBodyPaddingRight = document.body.style.paddingRight;
+    toneSavedBodyPaddingRight = document.body.style.paddingInlineEnd;
     const scrollbarW = window.innerWidth - document.documentElement.clientWidth;
     document.body.style.overflow = "hidden";
     if (scrollbarW > 0) {
-      const currentPad = Number.parseFloat(getComputedStyle(document.body).paddingRight) || 0;
-      document.body.style.paddingRight = `${currentPad + scrollbarW}px`;
+      const currentPad = Number.parseFloat(getComputedStyle(document.body).paddingInlineEnd) || 0;
+      document.body.style.paddingInlineEnd = `${currentPad + scrollbarW}px`;
     }
   }
   toneScrollLockCount += 1;
@@ -654,7 +669,7 @@ function finalizeBodyScrollUnlock() {
   if (toneScrollLockCount > 0 || !toneScrollLocked) return;
   toneScrollLocked = false;
   document.body.style.overflow = toneSavedBodyOverflow;
-  document.body.style.paddingRight = toneSavedBodyPaddingRight;
+  document.body.style.paddingInlineEnd = toneSavedBodyPaddingRight;
 }
 
 function releaseBodyScrollLock(delayMs = 0) {
@@ -1344,7 +1359,7 @@ export function useToneHotkeys(bindings: KeybindingsMap, options?: ToneHotkeyOpt
     const wrapped: KeybindingsMap = {};
     for (const key of Object.keys(bindingsRef.current)) {
       wrapped[key] = (event: KeyboardEvent) => {
-        if (event.isComposing || event.keyCode === 229) return;
+        if (isImeComposing(event)) return;
         if (ignoreEditable && isEditableEventTarget(event.target)) return;
         bindingsRef.current[key]?.(event);
       };

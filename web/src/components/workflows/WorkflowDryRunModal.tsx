@@ -5,6 +5,7 @@ import { api } from "@/api";
 import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
+import { ToneCodeBlock } from "@/components/ui/code-block";
 import { ToneDialog } from "@/components/ui/dialog";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneLabel } from "@/components/ui/label";
@@ -156,7 +157,16 @@ export function WorkflowDryRunModal({
             }}
             className="font-mono text-xs"
           />
-          {parseErr && <p className="text-sm text-destructive">{parseErr}</p>}
+          {parseErr && (
+            <ToneAlert
+              tone="destructive"
+              title={isZh ? "JSON 载荷格式有误" : "Invalid JSON Payload"}
+              dismissible
+              onDismiss={() => setParseErr("")}
+            >
+              {parseErr}
+            </ToneAlert>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center justify-end gap-2">
@@ -208,7 +218,20 @@ export function WorkflowDryRunModal({
             </div>
 
             {result.error && (
-              <ToneAlert tone="destructive" title={isZh ? "执行报错" : "Execution Error"}>
+              <ToneAlert
+                tone="destructive"
+                title={isZh ? "执行报错" : "Execution Error"}
+                action={
+                  <ToneButton
+                    size="xs"
+                    variant="secondary"
+                    onClick={handleDryRun}
+                    disabled={runningMode !== null}
+                  >
+                    {isZh ? "重新模拟" : "Retry Dry-Run"}
+                  </ToneButton>
+                }
+              >
                 {result.error}
               </ToneAlert>
             )}
@@ -221,7 +244,7 @@ export function WorkflowDryRunModal({
                 return (
                   <div
                     key={node.id || `${idx}`}
-                    className="rounded-lg border border-border/80 bg-muted/15 p-3"
+                    className="rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3.5"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
@@ -244,24 +267,34 @@ export function WorkflowDryRunModal({
                         {node.status}
                       </ToneBadge>
                     </div>
-                    {node.error && <p className="mt-1.5 text-sm text-destructive">{node.error}</p>}
+                    {node.error && (
+                      <ToneAlert
+                        tone="destructive"
+                        title={isZh ? "步骤执行失败" : "Step Failed"}
+                        className="mt-2"
+                      >
+                        {node.error}
+                      </ToneAlert>
+                    )}
                     <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
-                      <div>
-                        <p className="mb-1 text-sm font-medium text-muted-foreground">
-                          {isZh ? "解析后输入" : "Resolved Input"}
-                        </p>
-                        <pre className="max-h-28 overflow-auto rounded border border-border/60 bg-background p-2 font-mono text-xs text-muted-foreground">
-                          {JSON.stringify(node.input_json ?? node.input ?? {}, null, 2)}
-                        </pre>
-                      </div>
-                      <div>
-                        <p className="mb-1 text-sm font-medium text-muted-foreground">
-                          {isZh ? "模拟输出 / 副作用预览" : "Simulated Output / Preview"}
-                        </p>
-                        <pre className="max-h-28 overflow-auto rounded border border-border/60 bg-background p-2 font-mono text-xs text-foreground">
-                          {JSON.stringify(node.output_json ?? node.output ?? {}, null, 2)}
-                        </pre>
-                      </div>
+                      <ToneCodeBlock
+                        title={isZh ? "解析后输入" : "Resolved Input"}
+                        language="json"
+                        code={JSON.stringify(node.input_json ?? node.input ?? {}, null, 2)}
+                        showLineNumbers={false}
+                        showWrapToggle={false}
+                        maxHeight={128}
+                        locale={toneLocale}
+                      />
+                      <ToneCodeBlock
+                        title={isZh ? "模拟输出 / 副作用预览" : "Simulated Output / Preview"}
+                        language="json"
+                        code={JSON.stringify(node.output_json ?? node.output ?? {}, null, 2)}
+                        showLineNumbers={false}
+                        showWrapToggle={false}
+                        maxHeight={128}
+                        locale={toneLocale}
+                      />
                     </div>
                   </div>
                 );

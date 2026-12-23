@@ -19,11 +19,13 @@ import { ToneAudioPlayer } from "@/components/ui/audio-player";
 import { ToneBadge, type ToneBadgeTone } from "@/components/ui/badge";
 import { ToneBreadcrumb, type ToneBreadcrumbItem } from "@/components/ui/breadcrumb";
 import { ToneButton } from "@/components/ui/button";
+import { ToneCodeBlock } from "@/components/ui/code-block";
 import { ToneCopyButton } from "@/components/ui/copy-button";
 import { ToneDropdownMenu, type ToneDropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { ToneEmptyState } from "@/components/ui/empty-state";
 import { type FileIconStatus, FileTypeIcon } from "@/components/ui/file-type-icon";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
+import { ToneLightbox } from "@/components/ui/lightbox";
 import { TonePagination } from "@/components/ui/pagination";
 import { ToneSegmentedControl } from "@/components/ui/segmented-control";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
@@ -206,6 +208,7 @@ export function SpacesFilePreview({
   const setMdMode = (mode: "preview" | "edit") => setMdModeState({ path: relPath, mode });
   const [mediaErrorPath, setMediaErrorPath] = useState<string | null>(null);
   const [pdfFallbackPath, setPdfFallbackPath] = useState<string | null>(null);
+  const [lightboxOpen, setLightboxOpen] = useState(false);
 
   // Refined content & chunks state
   const [refinedState, setRefinedState] = useState<{
@@ -870,9 +873,14 @@ export function SpacesFilePreview({
               <SafeMarkdown content={preview.blob.content} onNavigateUri={onNavigateUri} />
             </div>
           ) : (
-            <pre className="tone-scrollbar max-h-[560px] flex-1 overflow-auto p-4 font-mono text-[length:var(--tone-text-xs)] leading-relaxed text-[var(--tone-ink)]">
-              <code>{preview.blob.content}</code>
-            </pre>
+            <ToneCodeBlock
+              code={preview.blob.content}
+              title={preview.blob.path}
+              showLineNumbers
+              maxHeight={560}
+              locale={toneLocale}
+              className="rounded-none border-0"
+            />
           )}
         </div>
       ) : preview.kind === "text" ? (
@@ -903,12 +911,36 @@ export function SpacesFilePreview({
               {td("vault.ext.mediaError")}
             </p>
           ) : (
-            <img
-              src={downloadUrl}
-              alt={fileName}
-              onError={() => setMediaErrorPath(relPath)}
-              className="max-h-[480px] max-w-full rounded-[var(--tone-radius-sm)] object-contain"
-            />
+            <>
+              <ToneButton
+                variant="ghost"
+                size="sm"
+                onClick={() => setLightboxOpen(true)}
+                aria-label={isZh ? `放大查看 ${fileName}` : `Zoom ${fileName}`}
+                className="h-auto max-w-full cursor-zoom-in p-0 hover:bg-transparent"
+              >
+                <img
+                  src={downloadUrl}
+                  alt={fileName}
+                  onError={() => setMediaErrorPath(relPath)}
+                  className="max-h-[480px] max-w-full rounded-[var(--tone-radius-sm)] object-contain"
+                />
+              </ToneButton>
+              <ToneLightbox
+                open={lightboxOpen}
+                onClose={() => setLightboxOpen(false)}
+                locale={toneLocale}
+                items={[
+                  {
+                    src: downloadUrl,
+                    alt: fileName,
+                    title: fileName,
+                    downloadUrl,
+                    downloadName: fileName,
+                  },
+                ]}
+              />
+            </>
           )}
         </div>
       ) : preview.kind === "pdf" ? (

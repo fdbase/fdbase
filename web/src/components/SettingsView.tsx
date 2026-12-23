@@ -26,6 +26,7 @@ import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneSidebarNav, type ToneSidebarNavGroup } from "@/components/ui/sidebar-nav";
 import { ToneSkeleton } from "@/components/ui/skeleton";
+import { ToneTransitionPanel } from "@/components/ui/transition-panel";
 import { useOpsT } from "@/lib/api-ops";
 import { apiSettingsOps, type OpsHealthOverview } from "@/lib/api-settings-ops";
 import { useI18n } from "@/lib/i18n";
@@ -650,99 +651,101 @@ export function SettingsView({
             </ToneAlert>
           )}
 
-          {activeTab === "gateway" && (
-            <Suspense fallback={<PanelFallback />}>
-              <LazySettingsIntelligenceGateway
-                providers={providers}
-                defaultCurrency={savedOrgCurrency}
-                onProvidersChanged={loadGatewayData}
-                onNavigateRouting={() => setActiveTab("aliases")}
-              />
-            </Suspense>
-          )}
+          <ToneTransitionPanel activeKey={activeTab}>
+            {activeTab === "gateway" && (
+              <Suspense fallback={<PanelFallback />}>
+                <LazySettingsIntelligenceGateway
+                  providers={providers}
+                  defaultCurrency={savedOrgCurrency}
+                  onProvidersChanged={loadGatewayData}
+                  onNavigateRouting={() => setActiveTab("aliases")}
+                />
+              </Suspense>
+            )}
 
-          {activeTab === "engines" && (
-            <Suspense fallback={<PanelFallback />}>
-              <LazySettingsIntelligenceRuntimes
-                canEnrollOrgNode={canEditOrgPrefs}
-                refreshTick={enginesRefreshTick}
-              />
-            </Suspense>
-          )}
+            {activeTab === "engines" && (
+              <Suspense fallback={<PanelFallback />}>
+                <LazySettingsIntelligenceRuntimes
+                  canEnrollOrgNode={canEditOrgPrefs}
+                  refreshTick={enginesRefreshTick}
+                />
+              </Suspense>
+            )}
 
-          {activeTab === "aliases" && (
-            <Suspense fallback={<PanelFallback />}>
-              <LazySettingsIntelligenceRouting
-                providers={providers}
-                aliases={aliases}
-                defaultCurrency={savedOrgCurrency}
-                onAliasesChanged={loadGatewayData}
-                onNavigateGateway={() => setActiveTab("gateway")}
-              />
-            </Suspense>
-          )}
+            {activeTab === "aliases" && (
+              <Suspense fallback={<PanelFallback />}>
+                <LazySettingsIntelligenceRouting
+                  providers={providers}
+                  aliases={aliases}
+                  defaultCurrency={savedOrgCurrency}
+                  onAliasesChanged={loadGatewayData}
+                  onNavigateGateway={() => setActiveTab("gateway")}
+                />
+              </Suspense>
+            )}
 
-          {activeTab === "usage" && (
-            <Suspense fallback={<PanelFallback />}>
-              <LazySettingsUsageTab spaces={sharedSpaces} refreshTick={usageRefreshTick} />
-            </Suspense>
-          )}
+            {activeTab === "usage" && (
+              <Suspense fallback={<PanelFallback />}>
+                <LazySettingsUsageTab spaces={sharedSpaces} refreshTick={usageRefreshTick} />
+              </Suspense>
+            )}
 
-          {activeTab === "channels" && (
-            <Suspense fallback={<PanelFallback />}>
-              <LazySettingsChannelsTab refreshTick={channelsRefreshTick} />
-            </Suspense>
-          )}
+            {activeTab === "channels" && (
+              <Suspense fallback={<PanelFallback />}>
+                <LazySettingsChannelsTab refreshTick={channelsRefreshTick} />
+              </Suspense>
+            )}
 
-          {activeTab === "team" && showTeamTab && (
-            <Suspense fallback={<PanelFallback />}>
-              <LazySettingsTeamTab
-                auth={auth}
-                authDisabled={authDisabled}
-                spaces={sharedSpaces}
-                refreshTick={teamRefreshTick}
-              />
-            </Suspense>
-          )}
+            {activeTab === "team" && showTeamTab && (
+              <Suspense fallback={<PanelFallback />}>
+                <LazySettingsTeamTab
+                  auth={auth}
+                  authDisabled={authDisabled}
+                  spaces={sharedSpaces}
+                  refreshTick={teamRefreshTick}
+                />
+              </Suspense>
+            )}
 
-          {activeTab === "audit" && canEditOrgPrefs && (
-            <Suspense fallback={<PanelFallback />}>
-              <LazySettingsAuditTab refreshTick={auditRefreshTick} />
-            </Suspense>
-          )}
+            {activeTab === "audit" && canEditOrgPrefs && (
+              <Suspense fallback={<PanelFallback />}>
+                <LazySettingsAuditTab refreshTick={auditRefreshTick} />
+              </Suspense>
+            )}
 
-          {activeTab === "ops" && canEditOrgPrefs && (
-            <Suspense fallback={<PanelFallback />}>
-              <LazySettingsOpsTab
-                auth={auth}
-                authDisabled={authDisabled}
-                refreshTick={opsRefreshTick}
-              />
-            </Suspense>
-          )}
+            {activeTab === "ops" && canEditOrgPrefs && (
+              <Suspense fallback={<PanelFallback />}>
+                <LazySettingsOpsTab
+                  auth={auth}
+                  authDisabled={authDisabled}
+                  refreshTick={opsRefreshTick}
+                />
+              </Suspense>
+            )}
 
-          {activeTab === "workspace" && canEditOrgPrefs && (
-            <Suspense fallback={<PanelFallback />}>
-              <LazySettingsWorkspaceTab
-                auth={auth}
-                authDisabled={authDisabled}
-                healthOverview={healthOverview}
-                onOrgUpdated={onOrgUpdated}
-              />
-            </Suspense>
-          )}
+            {activeTab === "workspace" && canEditOrgPrefs && (
+              <Suspense fallback={<PanelFallback />}>
+                <LazySettingsWorkspaceTab
+                  auth={auth}
+                  authDisabled={authDisabled}
+                  healthOverview={healthOverview}
+                  onOrgUpdated={onOrgUpdated}
+                />
+              </Suspense>
+            )}
 
-          {activeTab === "account" && (
-            <Suspense fallback={<PanelFallback />}>
-              <LazyAccountSecurityView
-                auth={auth}
-                authDisabled={authDisabled}
-                refreshTick={accountRefreshTick}
-                onSignOut={onSignOut}
-                onUserUpdated={onUserUpdated}
-              />
-            </Suspense>
-          )}
+            {activeTab === "account" && (
+              <Suspense fallback={<PanelFallback />}>
+                <LazyAccountSecurityView
+                  auth={auth}
+                  authDisabled={authDisabled}
+                  refreshTick={accountRefreshTick}
+                  onSignOut={onSignOut}
+                  onUserUpdated={onUserUpdated}
+                />
+              </Suspense>
+            )}
+          </ToneTransitionPanel>
         </div>
       </div>
     </div>

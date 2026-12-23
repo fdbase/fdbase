@@ -42,6 +42,7 @@ export function ApiKeysTab() {
   const [scopes, setScopes] = useState<ApiTokenScopeItem[]>(FALLBACK_API_TOKEN_SCOPES);
   const [reloadTick, setReloadTick] = useState(0);
   const [loadedTick, setLoadedTick] = useState(-1);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const loading = loadedTick !== reloadTick;
 
@@ -67,10 +68,11 @@ export function ApiKeysTab() {
         if (!active) return;
         setTokens(tokRes.items || []);
         setScopes(scopeList);
+        setLoadError(null);
         setNowMs(Date.now());
       })
       .catch((err) => {
-        if (active) toneToast.error(err instanceof Error ? err.message : String(err));
+        if (active) setLoadError(err instanceof Error ? err.message : String(err));
       })
       .finally(() => {
         if (active) setLoadedTick(tick);
@@ -151,6 +153,21 @@ export function ApiKeysTab() {
 
   return (
     <div className="space-y-5">
+      {loadError && (
+        <ToneAlert
+          tone="destructive"
+          title={isZh ? "加载 API Keys 失败" : "Failed to load API Keys"}
+          dismissible
+          onDismiss={() => setLoadError(null)}
+          action={
+            <ToneButton size="xs" variant="secondary" onClick={loadData}>
+              {isZh ? "重试" : "Retry"}
+            </ToneButton>
+          }
+        >
+          {loadError}
+        </ToneAlert>
+      )}
       {revealedToken && (
         <ToneAlert
           tone="warning"
@@ -161,7 +178,7 @@ export function ApiKeysTab() {
           }
         >
           <div className="mt-2 flex flex-wrap items-center gap-2">
-            <code className="break-all rounded-md border border-border bg-background px-2.5 py-1 font-mono text-xs text-foreground">
+            <code className="break-all rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-surface)] px-2.5 py-1 font-mono text-xs text-[var(--tone-ink)]">
               {revealedToken.value}
             </code>
             <ToneCopyButton value={revealedToken.value} />
@@ -199,8 +216,8 @@ export function ApiKeysTab() {
         <ToneCardContent>
           {loading && tokens.length === 0 ? (
             <div className="space-y-2">
-              <ToneSkeleton className="h-10 rounded-lg" />
-              <ToneSkeleton className="h-10 rounded-lg" />
+              <ToneSkeleton className="h-10 rounded-[var(--tone-radius-md)]" />
+              <ToneSkeleton className="h-10 rounded-[var(--tone-radius-md)]" />
             </div>
           ) : tokens.length === 0 ? (
             <ToneEmptyState
@@ -379,7 +396,7 @@ export function ApiKeysTab() {
                 {selectedScopes.length} {isZh ? "项已选" : "selected"}
               </span>
             </div>
-            <div className="max-h-64 space-y-3 overflow-y-auto rounded-lg border border-border p-3">
+            <div className="max-h-64 space-y-3 overflow-y-auto rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] p-3">
               {groupedScopes.map(([groupName, groupItems]) => (
                 <div key={groupName} className="space-y-1.5">
                   <p className="text-sm font-semibold text-muted-foreground">{groupName}</p>
@@ -389,10 +406,10 @@ export function ApiKeysTab() {
                       return (
                         <label
                           key={sc.scope}
-                          className={`flex cursor-pointer items-start gap-2 rounded-lg border p-2 text-xs transition-colors ${
+                          className={`flex cursor-pointer items-start gap-2 rounded-[var(--tone-radius-md)] p-2 text-xs transition-colors ${
                             checked
-                              ? "border-primary bg-primary/5"
-                              : "border-border/70 hover:bg-muted/30"
+                              ? "bg-[var(--tone-bg-selected)]"
+                              : "bg-[var(--tone-bg-subtle)] hover:bg-[var(--tone-bg-hover)]"
                           }`}
                         >
                           <ToneCheckbox

@@ -510,10 +510,15 @@ export function SettingsTeamTab({
       {teamLoadError && (
         <ToneAlert
           tone="destructive"
+          title={toneLocale === "zh" ? "加载团队成员失败" : "Failed to load team"}
           dismissible
           onDismiss={() => setTeamLoadError(null)}
           action={
-            <ToneButton variant="ghost" size="xs" onClick={() => setLocalRefreshTick((n) => n + 1)}>
+            <ToneButton
+              variant="secondary"
+              size="xs"
+              onClick={() => setLocalRefreshTick((n) => n + 1)}
+            >
               {tOps("ops.settings.ops.retryBtn")}
             </ToneButton>
           }
@@ -1069,7 +1074,16 @@ export function SettingsTeamTab({
         }
       >
         <div className="space-y-3.5">
-          {userFormError && <ToneAlert tone="destructive">{userFormError}</ToneAlert>}
+          {userFormError && (
+            <ToneAlert
+              tone="destructive"
+              title={toneLocale === "zh" ? "创建成员失败" : "Unable to create user"}
+              dismissible
+              onDismiss={() => setUserFormError(null)}
+            >
+              {userFormError}
+            </ToneAlert>
+          )}
           <div className="grid gap-3 sm:grid-cols-2">
             <ToneField
               controlId="new-user-username"
@@ -1168,7 +1182,16 @@ export function SettingsTeamTab({
         }
       >
         <div className="space-y-3.5">
-          {resetPwError && <ToneAlert tone="destructive">{resetPwError}</ToneAlert>}
+          {resetPwError && (
+            <ToneAlert
+              tone="destructive"
+              title={toneLocale === "zh" ? "重置密码失败" : "Unable to reset password"}
+              dismissible
+              onDismiss={() => setResetPwError(null)}
+            >
+              {resetPwError}
+            </ToneAlert>
+          )}
           <ToneField
             controlId="admin-reset-pw"
             label={t("auth.newPassword")}

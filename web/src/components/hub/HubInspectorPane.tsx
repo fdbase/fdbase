@@ -16,12 +16,13 @@ import type { ToneCitationSource } from "@/components/tone/sources-bar";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCallout } from "@/components/ui/callout";
+import { ToneCodeBlock } from "@/components/ui/code-block";
 import { ToneEmptyState } from "@/components/ui/empty-state";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
+import { ToneLightbox } from "@/components/ui/lightbox";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import type { MarkdownArtifactOpenPayload } from "@/lib/markdown-code";
 import { type FdbNavigateHandler, parseFdbUri } from "@/lib/navigation";
-import { toneCn } from "@/lib/tone-cn";
 
 const LazyHighlightedCodeBlock = lazy(() => import("@/lib/markdown-code"));
 const LazyArtifactCodeBlock = lazy(() => import("@/lib/markdown-artifact"));
@@ -83,6 +84,7 @@ export const HubInspectorPane = memo(function HubInspectorPane({
     error: string | null;
   }>({ key: "", lines: null, error: null });
   const [reloadTick, setReloadTick] = useState(0);
+  const [lightboxOpen, setLightboxOpen] = useState(false);
 
   const sourceInfo = useMemo(() => {
     if (target.kind !== "source") return null;
@@ -303,10 +305,34 @@ export const HubInspectorPane = memo(function HubInspectorPane({
               </div>
             ) : sourceInfo?.relPath && isImageFilePath(sourceInfo.relPath) && downloadUrl ? (
               <div className="overflow-hidden rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] p-2">
-                <img
-                  src={downloadUrl}
-                  alt={target.source.title}
-                  className="mx-auto max-h-[460px] w-full object-contain"
+                <ToneButton
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setLightboxOpen(true)}
+                  aria-label={
+                    isZh ? `放大查看 ${target.source.title}` : `Zoom ${target.source.title}`
+                  }
+                  className="h-auto w-full cursor-zoom-in p-0 hover:bg-transparent"
+                >
+                  <img
+                    src={downloadUrl}
+                    alt={target.source.title}
+                    className="mx-auto max-h-[460px] w-full object-contain"
+                  />
+                </ToneButton>
+                <ToneLightbox
+                  open={lightboxOpen}
+                  onClose={() => setLightboxOpen(false)}
+                  locale={locale}
+                  items={[
+                    {
+                      src: downloadUrl,
+                      alt: target.source.title,
+                      title: target.source.title,
+                      downloadUrl,
+                      downloadName: target.source.title,
+                    },
+                  ]}
                 />
               </div>
             ) : sourceInfo?.relPath && isTextFilePath(sourceInfo.relPath) ? (
@@ -340,33 +366,14 @@ export const HubInspectorPane = memo(function HubInspectorPane({
                   }
                 />
               ) : fileState.lines && fileState.key === fileFetchKey ? (
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                    <span className="truncate font-mono">{sourceInfo.relPath}</span>
-                    <span className="tone-tabular shrink-0">
-                      {isZh ? `${fileState.lines.length} 行` : `${fileState.lines.length} lines`}
-                    </span>
-                  </div>
-                  <div className="tone-scrollbar max-h-[460px] overflow-auto rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] p-2.5 font-mono text-[length:var(--tone-text-xs)] leading-relaxed">
-                    {fileState.lines.slice(0, 300).map((line, idx) => (
-                      <div
-                        key={idx}
-                        className={toneCn(
-                          "flex gap-2.5 px-1.5 py-0.5",
-                          idx === matchedLineIdx &&
-                            "rounded-[var(--tone-radius-sm)] bg-[var(--tone-warning-soft)] font-medium text-[var(--tone-ink)]",
-                        )}
-                      >
-                        <span className="tone-tabular w-8 shrink-0 select-none text-right text-[var(--tone-ink-faint)]">
-                          {idx + 1}
-                        </span>
-                        <span className="min-w-0 flex-1 whitespace-pre-wrap break-words text-[var(--tone-ink-secondary)]">
-                          {line || " "}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
+                <ToneCodeBlock
+                  code={fileState.lines.slice(0, 300).join("\n")}
+                  title={sourceInfo.relPath}
+                  highlightLines={matchedLineIdx >= 0 ? [matchedLineIdx + 1] : undefined}
+                  showLineNumbers
+                  maxHeight={460}
+                  locale={locale}
+                />
               ) : null
             ) : (
               <ToneEmptyState

@@ -130,26 +130,28 @@ function ChoiceColorPicker({
       locale={toneLocale}
       className="w-44 p-2"
       trigger={
-        <button
-          type="button"
+        <ToneButton
+          variant="secondary"
+          size="icon-sm"
           aria-label={t("tables.fieldChoiceColor")}
-          className="tone-focus tone-touch-target flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--tone-radius-sm)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] transition-colors duration-[var(--tone-dur-micro)] ease-[var(--tone-ease-out)] hover:border-[var(--tone-border-strong)]"
+          className="h-8 w-8 shrink-0 shadow-none"
         >
           <span
             aria-hidden="true"
             style={{ backgroundColor: current.dot }}
             className="h-3 w-3 rounded-full"
           />
-        </button>
+        </ToneButton>
       }
     >
       <div className="grid grid-cols-4 gap-1.5">
         {SELECT_TONE_PALETTE.map((item) => {
           const active = item.id === color;
           return (
-            <button
+            <ToneButton
               key={item.id}
-              type="button"
+              variant="secondary"
+              size="icon-sm"
               title={toneLocale === "zh" ? item.labelZh : item.labelEn}
               aria-label={toneLocale === "zh" ? item.labelZh : item.labelEn}
               onClick={() => {
@@ -161,7 +163,7 @@ function ChoiceColorPicker({
                 borderColor: active ? item.dot : item.border,
               }}
               className={toneCn(
-                "tone-focus flex h-8 items-center justify-center rounded-[var(--tone-radius-sm)] border transition-colors duration-[var(--tone-dur-micro)] ease-[var(--tone-ease-out)]",
+                "h-8 w-full shadow-none",
                 active && "ring-2 ring-[var(--tone-ink)]/20",
               )}
             >
@@ -170,7 +172,7 @@ function ChoiceColorPicker({
                 style={{ backgroundColor: item.dot }}
                 className="h-2.5 w-2.5 rounded-full"
               />
-            </button>
+            </ToneButton>
           );
         })}
       </div>

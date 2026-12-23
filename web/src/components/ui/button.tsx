@@ -17,6 +17,8 @@ import { ToneSpinner } from "@/components/ui/spinner";
 export interface ToneButtonGroupContextValue {
   attached: boolean;
   orientation: "horizontal" | "vertical";
+  size?: ToneButtonSize;
+  disabled?: boolean;
   groupId?: string;
   hoveredId?: string | null;
   setHoveredId?: (id: string | null) => void;
@@ -31,7 +33,7 @@ export type ToneButtonVariant =
   | "destructive"
   | "link"
   | "accent";
-export type ToneButtonSize = "xs" | "sm" | "md" | "lg" | "icon" | "icon-sm" | "icon-lg";
+export type ToneButtonSize = "xs" | "sm" | "md" | "lg" | "icon" | "icon-xs" | "icon-sm" | "icon-lg";
 
 export interface ToneButtonVariantClassOptions {
   inAttachedGroup?: boolean;
@@ -111,6 +113,7 @@ export type ToneButtonRenderProp =
 export interface ToneButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: ToneButtonVariant;
   size?: ToneButtonSize;
+  fullWidth?: boolean;
   loading?: boolean;
   /** Play opt-in micro-acoustic cue when `ToneSoundProvider` is enabled. */
   sound?: boolean;
@@ -127,7 +130,8 @@ export interface ToneButtonProps extends React.ButtonHTMLAttributes<HTMLButtonEl
 export const ToneButton = React.forwardRef<HTMLButtonElement, ToneButtonProps>(function ToneButton(
   {
     variant = "primary",
-    size = "md",
+    size: sizeProp,
+    fullWidth = false,
     loading = false,
     disabled = false,
     sound = true,
@@ -159,26 +163,37 @@ export const ToneButton = React.forwardRef<HTMLButtonElement, ToneButtonProps>(f
   const glassCtx = useToneGlassContext();
   const groupCtx = React.useContext(ToneButtonGroupContext);
   const inAttachedGroup = Boolean(groupCtx?.attached);
+  const size: ToneButtonSize = sizeProp ?? groupCtx?.size ?? "md";
   const ariaPressed = rest["aria-pressed"];
+  const ariaSelected = rest["aria-selected"];
   const dataActive = (rest as Record<string, unknown>)["data-active"];
+  const dataPressed = (rest as Record<string, unknown>)["data-pressed"];
   const isGroupActive =
     inAttachedGroup &&
     (ariaPressed === true ||
       ariaPressed === "true" ||
+      ariaSelected === true ||
+      ariaSelected === "true" ||
       dataActive === "" ||
       dataActive === true ||
-      dataActive === "true");
+      dataActive === "true" ||
+      dataPressed === "" ||
+      dataPressed === true ||
+      dataPressed === "true");
   const springTx = resolveToneTransition(TONE_SPRING_SNAPPY, motionMode);
-  const isDisabled = disabled || loading;
-  const isIconSize = size === "icon" || size === "icon-sm" || size === "icon-lg";
+  const isDisabled = disabled || Boolean(groupCtx?.disabled) || loading;
+  const isIconSize =
+    size === "icon" || size === "icon-xs" || size === "icon-sm" || size === "icon-lg";
 
   const sizeClass: Record<ToneButtonSize, string> = inAttachedGroup
     ? {
-        xs: "h-[calc(var(--tone-control-h-sm)-6px)] px-2.5 text-[length:var(--tone-text-sm)] gap-1 rounded-[var(--tone-radius-sm)] [&_svg]:size-3",
+        xs: "h-[calc(var(--tone-control-h-sm)-4px)] px-2.5 text-[length:var(--tone-text-sm)] gap-1 rounded-[var(--tone-radius-sm)] [&_svg]:size-3",
         sm: "h-[calc(var(--tone-control-h-sm)-4px)] px-3 text-[length:var(--tone-text-sm)] gap-1.5 rounded-[var(--tone-radius-sm)] [&_svg]:size-3.5",
         md: "h-[calc(var(--tone-control-h-md)-4px)] px-3.5 text-[length:var(--tone-text-caption)] gap-1.5 rounded-[var(--tone-radius-sm)] [&_svg]:size-[15px]",
         lg: "h-[calc(var(--tone-control-h-lg)-4px)] px-4.5 text-[length:var(--tone-text-base)] gap-2 rounded-[var(--tone-radius-md)] [&_svg]:size-[18px]",
         icon: "h-[calc(var(--tone-control-h-md)-4px)] w-[calc(var(--tone-control-h-md)-4px)] p-0 rounded-[var(--tone-radius-sm)] [&_svg]:size-4",
+        "icon-xs":
+          "h-[calc(var(--tone-control-h-sm)-4px)] w-[calc(var(--tone-control-h-sm)-4px)] p-0 rounded-[var(--tone-radius-sm)] [&_svg]:size-3",
         "icon-sm":
           "h-[calc(var(--tone-control-h-sm)-4px)] w-[calc(var(--tone-control-h-sm)-4px)] p-0 rounded-[var(--tone-radius-sm)] [&_svg]:size-3.5",
         "icon-lg":
@@ -190,6 +205,8 @@ export const ToneButton = React.forwardRef<HTMLButtonElement, ToneButtonProps>(f
         md: "h-[var(--tone-control-h-md)] px-4 text-[length:var(--tone-text-caption)] gap-1.5 rounded-[var(--tone-radius-md)] [&_svg]:size-[15px]",
         lg: "h-[var(--tone-control-h-lg)] px-5 text-[length:var(--tone-text-base)] gap-2 rounded-[var(--tone-radius-md)] [&_svg]:size-[18px]",
         icon: "h-[var(--tone-control-h-md)] w-[var(--tone-control-h-md)] p-0 rounded-[var(--tone-radius-md)] [&_svg]:size-4",
+        "icon-xs":
+          "h-[calc(var(--tone-control-h-sm)-4px)] w-[calc(var(--tone-control-h-sm)-4px)] p-0 rounded-[var(--tone-radius-sm)] [&_svg]:size-3",
         "icon-sm":
           "h-[var(--tone-control-h-sm)] w-[var(--tone-control-h-sm)] p-0 rounded-[var(--tone-radius-md)] [&_svg]:size-3.5",
         "icon-lg":
@@ -239,9 +256,15 @@ export const ToneButton = React.forwardRef<HTMLButtonElement, ToneButtonProps>(f
 
   const mergedClassName = toneCn(
     "tone-focus relative inline-flex items-center justify-center border font-medium whitespace-nowrap select-none [&_svg]:shrink-0",
+    fullWidth && "w-full",
+    variant !== "link" && "tone-touch-target",
     isIconSize && variant !== "link" && "tone-press-icon",
     !isIconSize && variant !== "link" && "tone-btn-optical",
-    isDisabled ? "cursor-not-allowed opacity-50" : "cursor-pointer",
+    isDisabled
+      ? loading
+        ? "cursor-wait opacity-[var(--tone-opacity-disabled,0.45)]"
+        : "cursor-not-allowed opacity-[var(--tone-opacity-disabled,0.45)]"
+      : "cursor-pointer",
     sizeClass[size],
     resolvedVariantClass,
     groupActiveClass,
@@ -260,7 +283,7 @@ export const ToneButton = React.forwardRef<HTMLButtonElement, ToneButtonProps>(f
     <>
       {showGroupHover && groupCtx?.groupId && (
         <motion.span
-          layoutId={`${groupCtx.groupId}-hover`}
+          layoutId={motionMode === "normal" ? `${groupCtx.groupId}-hover` : undefined}
           layoutDependency={groupCtx.hoveredId}
           transition={springTx}
           aria-hidden="true"
@@ -272,11 +295,11 @@ export const ToneButton = React.forwardRef<HTMLButtonElement, ToneButtonProps>(f
       )}
       {showGroupThumb && groupCtx?.groupId && (
         <motion.span
-          layoutId={`${groupCtx.groupId}-active`}
+          layoutId={motionMode === "normal" ? `${groupCtx.groupId}-active` : undefined}
           transition={springTx}
           aria-hidden="true"
           className={toneCn(
-            "tone-glass-pill-active pointer-events-none absolute inset-0",
+            "tone-glass-pill-active tone-corner-apple pointer-events-none absolute inset-0",
             groupRadiusClass,
           )}
         />
@@ -295,7 +318,13 @@ export const ToneButton = React.forwardRef<HTMLButtonElement, ToneButtonProps>(f
           className="pointer-events-none absolute inset-0 flex items-center justify-center"
         >
           <ToneSpinner
-            size={size === "xs" ? "xs" : size === "lg" || size === "icon-lg" ? "md" : "sm"}
+            size={
+              size === "xs" || size === "icon-xs"
+                ? "xs"
+                : size === "lg" || size === "icon-lg"
+                  ? "md"
+                  : "sm"
+            }
             role="presentation"
             aria-hidden="true"
             className="text-current"
@@ -374,7 +403,7 @@ export const ToneButton = React.forwardRef<HTMLButtonElement, ToneButtonProps>(f
       "data-disabled": isDisabled ? "true" : undefined,
       "aria-busy": loading || undefined,
       "aria-disabled": isDisabled || undefined,
-      ...(isDisabled && isLinkLike ? { href: undefined, tabIndex: -1 } : {}),
+      ...(isDisabled ? { tabIndex: -1, ...(isLinkLike ? { href: undefined } : {}) } : {}),
       style: { ...mergedStyle, ...(renderProps.style as React.CSSProperties | undefined) },
       className: toneCn(mergedClassName, renderProps.className as string | undefined),
       onClick: (e: React.MouseEvent<HTMLButtonElement>) => {

@@ -4387,6 +4387,7 @@ export function HubView({
       {demoMode && (
         <ToneAlert
           tone="info"
+          title={toneLocale === "zh" ? "演示模式" : "Demo Mode"}
           className="flex-wrap items-start gap-y-2 sm:flex-nowrap sm:items-center"
           action={
             onOpenSettings ? (
@@ -4414,6 +4415,7 @@ export function HubView({
       {error && (
         <ToneAlert
           tone="destructive"
+          title={toneLocale === "zh" ? "对话请求失败" : "Request failed"}
           dismissible
           onDismiss={() => {
             setError(null);
@@ -4862,9 +4864,10 @@ export function HubView({
                                 skill.name ||
                                 skill.slug;
                               return (
-                                <button
+                                <ToneButton
                                   key={skill.id}
-                                  type="button"
+                                  variant="secondary"
+                                  size="md"
                                   onClick={() => {
                                     setPrompt(
                                       t("hub.starter.skillPrompt", {
@@ -4878,7 +4881,7 @@ export function HubView({
                                         ?.focus();
                                     });
                                   }}
-                                  className="tone-focus flex cursor-pointer flex-col items-start gap-1 rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] px-3 py-2.5 text-left transition-colors duration-[var(--tone-dur-micro)] hover:border-[var(--tone-border-hover)] hover:bg-[var(--tone-bg-hover)]"
+                                  className="h-auto flex-col items-start gap-1 whitespace-normal rounded-[var(--tone-radius-lg)] px-3 py-2.5 text-left font-normal"
                                 >
                                   <span className="flex items-center gap-1.5 font-mono text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink)]">
                                     <Cpu
@@ -4892,7 +4895,7 @@ export function HubView({
                                   <span className="line-clamp-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
                                     {desc}
                                   </span>
-                                </button>
+                                </ToneButton>
                               );
                             })}
                           </div>

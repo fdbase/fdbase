@@ -960,7 +960,6 @@ interface PillFlightSample {
   vr: number;
   h: number;
   vh: number;
-  sheenX: number;
 }
 
 interface PillFlightState {
@@ -1005,12 +1004,11 @@ function solveLiquidFlight(
   let vr = from.vr;
   let h = from.h;
   let vh = from.vh + (takeoffLift && travelDist > 4 ? 72 : 0);
-  let sheenX = 0;
 
   const stepSec = 0.004; // 250Hz integration
   const maxMs = 420;
   const minMs = travelDist > 4 ? 260 : 180;
-  const raw: PillFlightSample[] = [{ t: 0, l, r, vl, vr, h, vh, sheenX: 0 }];
+  const raw: PillFlightSample[] = [{ t: 0, l, r, vl, vr, h, vh }];
 
   const leftSpr = dir >= 0 ? TRAIL : LEAD;
   const rightSpr = dir >= 0 ? LEAD : TRAIL;
@@ -1040,11 +1038,7 @@ function solveLiquidFlight(
     vh += ah * stepSec;
     h += vh * stepSec;
 
-    const avgVel = (vl + vr) * 0.5;
-    const targetSheen = Math.max(-26, Math.min(26, avgVel * 0.024));
-    sheenX += (targetSheen - sheenX) * Math.min(1, stepSec * 16);
-
-    raw.push({ t: elapsedMs, l, r, vl, vr, h, vh, sheenX });
+    raw.push({ t: elapsedMs, l, r, vl, vr, h, vh });
 
     if (
       elapsedMs >= minMs &&
@@ -1076,7 +1070,6 @@ function solveLiquidFlight(
     vr: 0,
     h: to.th,
     vh: 0,
-    sheenX: 0,
   });
 
   return { duration, samples };
@@ -1162,7 +1155,6 @@ export function useToneLiquidPill<T extends string>({
   const pendingTargetRef = React.useRef<T | undefined>(undefined);
 
   const pillAnimRef = React.useRef<Animation | null>(null);
-  const sheenAnimRef = React.useRef<Animation | null>(null);
   const flightRef = React.useRef<PillFlightState | null>(null);
 
   // Resting box geometry (exact target layout geometry — rasterized ONCE per switch, never mutated during flight!)
@@ -1228,10 +1220,6 @@ export function useToneLiquidPill<T extends string>({
     if (pillAnimRef.current) {
       pillAnimRef.current.cancel();
       pillAnimRef.current = null;
-    }
-    if (sheenAnimRef.current) {
-      sheenAnimRef.current.cancel();
-      sheenAnimRef.current = null;
     }
     flightRef.current = null;
   }, []);
@@ -1330,7 +1318,6 @@ export function useToneLiquidPill<T extends string>({
       );
 
       const pillFrames: Keyframe[] = [];
-      const sheenFrames: Keyframe[] = [];
 
       for (let i = 0; i < samples.length; i += 1) {
         const s = samples[i]!;
@@ -1339,13 +1326,6 @@ export function useToneLiquidPill<T extends string>({
         const sy = s.h / targetH;
         pillFrames.push({
           transform: `translate3d(${s.l.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale3d(${sx.toFixed(4)}, ${sy.toFixed(4)}, 1)`,
-        });
-
-        const speed = Math.abs((s.vl + s.vr) * 0.5);
-        const sheenOpacity = i === samples.length - 1 ? 0 : Math.min(0.82, (speed / 360) * 0.82);
-        sheenFrames.push({
-          transform: `translate3d(${s.sheenX.toFixed(1)}%, 0, 0)`,
-          opacity: sheenOpacity,
         });
       }
 
@@ -1367,23 +1347,6 @@ export function useToneLiquidPill<T extends string>({
         };
       } catch {
         flightRef.current = null;
-      }
-
-      try {
-        const sheenAnim = pill.animate(sheenFrames, {
-          duration,
-          easing: "linear",
-          fill: "none",
-          pseudoElement: "::after",
-        });
-        sheenAnimRef.current = sheenAnim;
-        sheenAnim.onfinish = () => {
-          if (sheenAnimRef.current === sheenAnim) {
-            sheenAnimRef.current = null;
-          }
-        };
-      } catch {
-        // Pseudo-element WAAPI optional fallback
       }
 
       if (target.el && Math.abs((from.l + from.r) * 0.5 - target.center) > 8) {

@@ -603,7 +603,17 @@ export function PluginCenterTab({
       </div>
 
       {error && (
-        <ToneAlert tone="destructive" dismissible onDismiss={() => setError(null)}>
+        <ToneAlert
+          tone="destructive"
+          title={toneLocale === "zh" ? "加载插件中心失败" : "Failed to load extension catalog"}
+          dismissible
+          onDismiss={() => setError(null)}
+          action={
+            <ToneButton size="xs" variant="secondary" onClick={() => setLocalTick((n) => n + 1)}>
+              {t("common.retry")}
+            </ToneButton>
+          }
+        >
           {error}
         </ToneAlert>
       )}
@@ -862,7 +872,16 @@ export function PluginCenterTab({
       >
         {configTarget && (
           <div className="space-y-4">
-            {configError && <ToneAlert tone="destructive">{configError}</ToneAlert>}
+            {configError && (
+              <ToneAlert
+                tone="destructive"
+                title={toneLocale === "zh" ? "保存扩展配置失败" : "Unable to save configuration"}
+                dismissible
+                onDismiss={() => setConfigError(null)}
+              >
+                {configError}
+              </ToneAlert>
+            )}
 
             <div className="grid gap-3 sm:grid-cols-2">
               <ToneField controlId="pc-ch-name" label={t("settings.channels.dialog.name")} required>

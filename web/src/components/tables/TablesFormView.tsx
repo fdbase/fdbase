@@ -11,6 +11,7 @@ import { ToneEmptyState } from "@/components/ui/empty-state";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { ToneLabel } from "@/components/ui/label";
+import { ToneCollapse } from "@/components/ui/presence";
 import { ToneTextarea } from "@/components/ui/textarea";
 import { toneToast } from "@/components/ui/toaster";
 import { useI18n } from "@/lib/i18n";
@@ -281,8 +282,8 @@ export function TablesFormView({
       </div>
 
       {/* Collapsible Form Builder Settings Panel */}
-      {configOpen && (
-        <div className="space-y-4 rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)]/50 p-4">
+      <ToneCollapse open={configOpen} unmountOnExit>
+        <div className="space-y-4 rounded-[var(--tone-radius-lg)] bg-[var(--tone-bg-subtle)]/75 p-4">
           <div className="space-y-1">
             <h3 className="text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
               {t("tables.form.settingsTitle")}
@@ -411,7 +412,7 @@ export function TablesFormView({
             </div>
           )}
         </div>
-      )}
+      </ToneCollapse>
 
       {/* Main Centered Tone Form Surface */}
       <div className="rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] p-5 sm:p-7">

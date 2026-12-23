@@ -5,14 +5,17 @@ import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCard, ToneCardContent, ToneCardHeader, ToneCardTitle } from "@/components/ui/card";
-import { ToneCopyButton } from "@/components/ui/copy-button";
+import { ToneCodeBlock } from "@/components/ui/code-block";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { ToneLabel } from "@/components/ui/label";
+import { ToneListCell } from "@/components/ui/list-cell";
+import { ToneSegmentedControl } from "@/components/ui/segmented-control";
 import { ToneSelect } from "@/components/ui/select";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { ToneTextarea } from "@/components/ui/textarea";
 import { toneToast } from "@/components/ui/toaster";
+import { ToneTransitionPanel } from "@/components/ui/transition-panel";
 import {
   apiWorkflowsStudio,
   type MCPCatalogResponse,
@@ -347,24 +350,25 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
     <div className="space-y-4">
       {/* Mode Switcher */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5">
-          <ToneButton
-            size="sm"
-            variant={mode === "mcp" ? "primary" : "secondary"}
-            onClick={() => setMode("mcp")}
-          >
-            <Plug className="mr-1.5 h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} />
-            {isZh ? "MCP 工具与资源调试台" : "MCP Tool & Resource Playground"}
-          </ToneButton>
-          <ToneButton
-            size="sm"
-            variant={mode === "rest" ? "primary" : "secondary"}
-            onClick={() => setMode("rest")}
-          >
-            <Globe className="mr-1.5 h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} />
-            {isZh ? "REST API 在线调试 (OpenAPI)" : "REST API Explorer (OpenAPI)"}
-          </ToneButton>
-        </div>
+        <ToneSegmentedControl
+          size="sm"
+          locale={toneLocale}
+          aria-label={isZh ? "调试模式" : "Playground mode"}
+          value={mode}
+          onChange={setMode}
+          options={[
+            {
+              value: "mcp",
+              label: isZh ? "MCP 工具与资源调试台" : "MCP Tool & Resource Playground",
+              icon: <Plug className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} />,
+            },
+            {
+              value: "rest",
+              label: isZh ? "REST API 在线调试 (OpenAPI)" : "REST API Explorer (OpenAPI)",
+              icon: <Globe className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} />,
+            },
+          ]}
+        />
         {mode === "mcp" && (
           <ToneButton size="sm" variant="ghost" onClick={loadMCPCatalog} disabled={catalogLoading}>
             <RefreshCw className={`mr-1 h-3.5 w-3.5 ${catalogLoading ? "animate-spin" : ""}`} />
@@ -373,170 +377,174 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
         )}
       </div>
 
-      {/* MODE A: MCP PLAYGROUND */}
-      {mode === "mcp" && (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-          {/* Left Server & Tool Selector */}
-          <ToneCard className="lg:col-span-5">
-            <ToneCardHeader className="pb-2">
-              <ToneCardTitle className="text-sm">
-                {isZh ? "选择 MCP 服务端与工具" : "MCP Server & Tools"}
-              </ToneCardTitle>
-            </ToneCardHeader>
-            <ToneCardContent className="space-y-3">
-              <div className="space-y-1">
-                <ToneLabel>{isZh ? "目标 MCP 服务" : "Target MCP Server"}</ToneLabel>
-                <ToneSelect
-                  value={selectedServerId}
-                  onValueChange={setSelectedServerId}
-                  options={[
-                    {
-                      value: "__builtin__",
-                      label: isZh
-                        ? `FDBase 内置 MCP (${mcpCatalog?.tools?.length ?? 0} 工具)`
-                        : `FDBase Built-in MCP (${mcpCatalog?.tools?.length ?? 0} tools)`,
-                    },
-                    ...mcpServers.map((s) => ({
-                      value: s.id,
-                      label: `${s.name} (${s.transport})`,
-                    })),
-                  ]}
-                />
-              </div>
-
-              {selectedServerId === "__builtin__" && (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/20 p-2.5 text-xs">
-                  <span className="font-mono text-xs text-muted-foreground">
-                    {mcpCatalog?.protocol_version || "2025-03-26"} · Streamable HTTP
-                  </span>
-                  <ToneButton size="sm" variant="secondary" onClick={handleRunResourceList}>
-                    {isZh ? "探测 fdb:// 资源" : "List fdb:// Resources"}
-                  </ToneButton>
-                </div>
-              )}
-
-              <div className="max-h-72 space-y-1.5 overflow-y-auto pr-1">
-                {catalogLoading && availableTools.length === 0 ? (
-                  <ToneSkeleton className="h-32 rounded-lg" />
-                ) : availableTools.length === 0 ? (
-                  <ToneAlert tone="info" title={isZh ? "未发现可用工具" : "No tools discovered"}>
-                    {isZh
-                      ? "如果是外部 MCP 服务，请先在「技能与 MCP」标签页点击「探测 (Probe)」拉取工具清单。"
-                      : "For external MCP servers, click Probe in the Skills & MCP tab first."}
-                  </ToneAlert>
-                ) : (
-                  availableTools.map((tool) => {
-                    const active = tool.name === selectedToolName;
-                    return (
-                      <button
-                        key={tool.name}
-                        type="button"
-                        onClick={() => setSelectedToolName(tool.name)}
-                        className={`w-full rounded-lg border p-2.5 text-left transition-colors ${
-                          active
-                            ? "border-primary bg-primary/5"
-                            : "border-border/70 bg-background hover:bg-muted/30"
-                        }`}
-                      >
-                        <div className="font-mono text-xs font-semibold text-foreground">
-                          {tool.name}
-                        </div>
-                        {tool.description && (
-                          <p className="mt-0.5 line-clamp-2 text-sm text-muted-foreground">
-                            {tool.description}
-                          </p>
-                        )}
-                      </button>
-                    );
-                  })
-                )}
-              </div>
-
-              {/* MCP Client Config Copy */}
-              <div className="space-y-1 border-t border-border pt-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-muted-foreground">
-                    {isZh ? "外部 AI 客户端 mcp.json 配置" : "External Client mcp.json Config"}
-                  </span>
-                  <ToneCopyButton value={clientMcpConfig} />
-                </div>
-                <pre className="max-h-28 overflow-auto rounded-md border border-border/70 bg-muted/20 p-2 font-mono text-xs text-muted-foreground">
-                  {clientMcpConfig}
-                </pre>
-              </div>
-            </ToneCardContent>
-          </ToneCard>
-
-          {/* Right Live Execution Panel */}
-          <div className="space-y-4 lg:col-span-7">
-            <ToneCard>
-              <ToneCardHeader className="flex flex-wrap items-center justify-between gap-2 pb-2">
-                <ToneCardTitle className="flex items-center gap-2 font-mono text-sm">
-                  <Terminal className="h-4 w-4 text-primary" strokeWidth={TONE_ICON_STROKE} />
-                  {activeTool ? activeTool.name : isZh ? "请选择工具" : "Select a Tool"}
+      <ToneTransitionPanel activeKey={mode} direction={mode === "rest" ? 1 : -1}>
+        {/* MODE A: MCP PLAYGROUND */}
+        {mode === "mcp" && (
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+            {/* Left Server & Tool Selector */}
+            <ToneCard className="lg:col-span-5">
+              <ToneCardHeader className="pb-2">
+                <ToneCardTitle className="text-sm">
+                  {isZh ? "选择 MCP 服务端与工具" : "MCP Server & Tools"}
                 </ToneCardTitle>
-                <div className="flex items-center gap-1.5">
-                  <ToneButton
-                    size="sm"
-                    variant={mcpInputMode === "form" ? "primary" : "ghost"}
-                    onClick={() => setMcpInputMode("form")}
-                  >
-                    {isZh ? "表单参数" : "Form"}
-                  </ToneButton>
-                  <ToneButton
-                    size="sm"
-                    variant={mcpInputMode === "json" ? "primary" : "ghost"}
-                    onClick={() => {
-                      setMcpRawArgs(JSON.stringify(parsedMcpArgs, null, 2));
-                      setMcpInputMode("json");
-                    }}
-                  >
-                    JSON
-                  </ToneButton>
-                  <ToneButton
-                    size="sm"
-                    variant="primary"
-                    onClick={handleRunMCPTool}
-                    disabled={mcpRunning || !activeTool}
-                  >
-                    <Play className="mr-1 h-3.5 w-3.5" />
-                    {mcpRunning
-                      ? isZh
-                        ? "调用中..."
-                        : "Calling..."
-                      : isZh
-                        ? "立即调用"
-                        : "Invoke Tool"}
-                  </ToneButton>
-                </div>
               </ToneCardHeader>
               <ToneCardContent className="space-y-3">
-                {activeTool?.description && (
-                  <p className="text-sm text-muted-foreground">{activeTool.description}</p>
+                <div className="space-y-1">
+                  <ToneLabel>{isZh ? "目标 MCP 服务" : "Target MCP Server"}</ToneLabel>
+                  <ToneSelect
+                    value={selectedServerId}
+                    onValueChange={setSelectedServerId}
+                    options={[
+                      {
+                        value: "__builtin__",
+                        label: isZh
+                          ? `FDBase 内置 MCP (${mcpCatalog?.tools?.length ?? 0} 工具)`
+                          : `FDBase Built-in MCP (${mcpCatalog?.tools?.length ?? 0} tools)`,
+                      },
+                      ...mcpServers.map((s) => ({
+                        value: s.id,
+                        label: `${s.name} (${s.transport})`,
+                      })),
+                    ]}
+                  />
+                </div>
+
+                {selectedServerId === "__builtin__" && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-2.5 text-xs">
+                    <span className="font-mono text-xs text-muted-foreground">
+                      {mcpCatalog?.protocol_version || "2025-03-26"} · Streamable HTTP
+                    </span>
+                    <ToneButton size="sm" variant="secondary" onClick={handleRunResourceList}>
+                      {isZh ? "探测 fdb:// 资源" : "List fdb:// Resources"}
+                    </ToneButton>
+                  </div>
                 )}
 
-                {activeTool && mcpInputMode === "form" ? (
-                  <ConfigSchemaForm
-                    schema={(activeTool.inputSchema || {}) as unknown as ExtensionConfigSchema}
-                    values={schemaFormValues}
-                    onChange={(key, value) =>
-                      setSchemaFormValues((prev) => ({ ...prev, [key]: value }))
+                <div className="max-h-72 space-y-1 overflow-y-auto pr-1">
+                  {catalogLoading && availableTools.length === 0 ? (
+                    <ToneSkeleton className="h-32 rounded-[var(--tone-radius-md)]" />
+                  ) : availableTools.length === 0 ? (
+                    <ToneAlert
+                      tone="info"
+                      title={isZh ? "未发现可用工具" : "No tools discovered"}
+                      action={
+                        <ToneButton size="xs" variant="secondary" onClick={loadMCPCatalog}>
+                          {isZh ? "重新拉取" : "Retry"}
+                        </ToneButton>
+                      }
+                    >
+                      {isZh
+                        ? "如果是外部 MCP 服务，请先在「技能与 MCP」标签页点击「探测 (Probe)」拉取工具清单。"
+                        : "For external MCP servers, click Probe in the Skills & MCP tab first."}
+                    </ToneAlert>
+                  ) : (
+                    availableTools.map((tool) => {
+                      const active = tool.name === selectedToolName;
+                      return (
+                        <ToneListCell
+                          key={tool.name}
+                          title={
+                            <span className="font-mono text-xs font-semibold">{tool.name}</span>
+                          }
+                          description={tool.description || undefined}
+                          showChevron={false}
+                          onClick={() => setSelectedToolName(tool.name)}
+                          className={`rounded-[var(--tone-radius-md)] px-3 py-2 ${
+                            active
+                              ? "bg-[var(--tone-bg-selected)]"
+                              : "bg-[var(--tone-bg-subtle)] hover:bg-[var(--tone-bg-hover)]"
+                          }`}
+                        />
+                      );
+                    })
+                  )}
+                </div>
+
+                {/* MCP Client Config Copy */}
+                <div className="border-t border-[var(--tone-border-subtle)] pt-3">
+                  <ToneCodeBlock
+                    title={
+                      isZh ? "外部 AI 客户端 mcp.json 配置" : "External Client mcp.json Config"
                     }
-                    collapseOptional={false}
-                    idPrefix="mcp-pg"
+                    language="json"
+                    code={clientMcpConfig}
+                    showLineNumbers={false}
+                    showWrapToggle={false}
+                    maxHeight={140}
+                    locale={toneLocale}
                   />
-                ) : (
-                  <ToneTextarea
-                    rows={6}
-                    value={mcpRawArgs}
-                    onChange={(e) => setMcpRawArgs(e.target.value)}
-                    className="font-mono text-xs"
-                  />
-                )}
+                </div>
+              </ToneCardContent>
+            </ToneCard>
 
-                {mcpResponse && (
-                  <div className="space-y-1.5 border-t border-border pt-3">
-                    <div className="flex items-center justify-between">
+            {/* Right Live Execution Panel */}
+            <div className="space-y-4 lg:col-span-7">
+              <ToneCard>
+                <ToneCardHeader className="flex flex-wrap items-center justify-between gap-2 pb-2">
+                  <ToneCardTitle className="flex items-center gap-2 font-mono text-sm">
+                    <Terminal className="h-4 w-4 text-primary" strokeWidth={TONE_ICON_STROKE} />
+                    {activeTool ? activeTool.name : isZh ? "请选择工具" : "Select a Tool"}
+                  </ToneCardTitle>
+                  <div className="flex items-center gap-2">
+                    <ToneSegmentedControl
+                      size="sm"
+                      locale={toneLocale}
+                      aria-label={isZh ? "参数输入方式" : "Argument input mode"}
+                      value={mcpInputMode}
+                      onChange={(next) => {
+                        if (next === "json") {
+                          setMcpRawArgs(JSON.stringify(parsedMcpArgs, null, 2));
+                        }
+                        setMcpInputMode(next);
+                      }}
+                      options={[
+                        { value: "form", label: isZh ? "表单参数" : "Form" },
+                        { value: "json", label: "JSON" },
+                      ]}
+                    />
+                    <ToneButton
+                      size="sm"
+                      variant="primary"
+                      onClick={handleRunMCPTool}
+                      disabled={mcpRunning || !activeTool}
+                    >
+                      <Play className="mr-1 h-3.5 w-3.5" />
+                      {mcpRunning
+                        ? isZh
+                          ? "调用中..."
+                          : "Calling..."
+                        : isZh
+                          ? "立即调用"
+                          : "Invoke Tool"}
+                    </ToneButton>
+                  </div>
+                </ToneCardHeader>
+                <ToneCardContent className="space-y-3">
+                  {activeTool?.description && (
+                    <p className="text-sm text-muted-foreground">{activeTool.description}</p>
+                  )}
+
+                  {activeTool && mcpInputMode === "form" ? (
+                    <ConfigSchemaForm
+                      schema={(activeTool.inputSchema || {}) as unknown as ExtensionConfigSchema}
+                      values={schemaFormValues}
+                      onChange={(key, value) =>
+                        setSchemaFormValues((prev) => ({ ...prev, [key]: value }))
+                      }
+                      collapseOptional={false}
+                      idPrefix="mcp-pg"
+                    />
+                  ) : (
+                    <ToneTextarea
+                      rows={6}
+                      value={mcpRawArgs}
+                      onChange={(e) => setMcpRawArgs(e.target.value)}
+                      className="font-mono text-xs"
+                    />
+                  )}
+
+                  {mcpResponse && (
+                    <div className="space-y-2 border-t border-[var(--tone-border-subtle)] pt-3">
                       <div className="flex items-center gap-2">
                         <ToneBadge tone={mcpResponse.isError ? "destructive" : "success"}>
                           {mcpResponse.isError ? "ERROR" : "200 OK"}
@@ -545,144 +553,145 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
                           {mcpResponse.latency_ms} ms
                         </span>
                       </div>
-                      <ToneCopyButton value={JSON.stringify(mcpResponse.body, null, 2)} />
+                      <ToneCodeBlock
+                        title="response.json"
+                        language="json"
+                        code={JSON.stringify(mcpResponse.body, null, 2)}
+                        showLineNumbers={false}
+                        maxHeight={280}
+                        locale={toneLocale}
+                      />
                     </div>
-                    <pre className="max-h-72 overflow-auto rounded-lg border border-border bg-muted/20 p-3 font-mono text-xs leading-relaxed text-foreground">
-                      {JSON.stringify(mcpResponse.body, null, 2)}
-                    </pre>
-                  </div>
-                )}
+                  )}
+                </ToneCardContent>
+              </ToneCard>
+
+              {selectedServerId === "__builtin__" && activeTool && (
+                <CodeSnippetPanel
+                  defaultLang="mcp"
+                  mcpToolName={activeTool.name}
+                  mcpToolArgs={parsedMcpArgs}
+                  title={isZh ? "复制此 MCP 工具调用片段" : "Copy MCP Tool Call Snippet"}
+                />
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* MODE B: REST API EXPLORER */}
+        {mode === "rest" && (
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+            <ToneCard className="lg:col-span-5">
+              <ToneCardHeader className="pb-2">
+                <ToneCardTitle className="text-sm">
+                  {isZh ? "OpenAPI 端点目录" : "OpenAPI Endpoints"}
+                </ToneCardTitle>
+              </ToneCardHeader>
+              <ToneCardContent className="space-y-2.5">
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
+                  <ToneInput
+                    value={endpointSearch}
+                    onChange={(e) => setEndpointSearch(e.target.value)}
+                    placeholder={isZh ? "搜索路径、标签或摘要..." : "Filter paths, tags..."}
+                    className="pl-8 text-xs"
+                  />
+                </div>
+
+                <div className="max-h-[52vh] space-y-1 overflow-y-auto pr-1">
+                  {openapiLoading ? (
+                    <ToneSkeleton className="h-40 rounded-[var(--tone-radius-md)]" />
+                  ) : (
+                    filteredEndpoints.map((ep) => (
+                      <ToneListCell
+                        key={ep.key}
+                        showChevron={false}
+                        onClick={() => {
+                          setRestMethod(ep.method);
+                          setRestPath(ep.path);
+                        }}
+                        title={
+                          <div className="flex items-center gap-1.5">
+                            <ToneBadge
+                              tone={
+                                ep.method === "GET"
+                                  ? "info"
+                                  : ep.method === "DELETE"
+                                    ? "destructive"
+                                    : "success"
+                              }
+                              className="shrink-0 font-mono text-xs"
+                            >
+                              {ep.method}
+                            </ToneBadge>
+                            <span className="truncate font-mono text-xs font-medium text-[var(--tone-ink)]">
+                              {ep.path}
+                            </span>
+                          </div>
+                        }
+                        description={`[${ep.tag}] ${ep.summary}`}
+                        className={`rounded-[var(--tone-radius-md)] px-2.5 py-2 ${
+                          restMethod === ep.method && restPath === ep.path
+                            ? "bg-[var(--tone-bg-selected)]"
+                            : "bg-[var(--tone-bg-subtle)] hover:bg-[var(--tone-bg-hover)]"
+                        }`}
+                      />
+                    ))
+                  )}
+                </div>
               </ToneCardContent>
             </ToneCard>
 
-            {selectedServerId === "__builtin__" && activeTool && (
-              <CodeSnippetPanel
-                defaultLang="mcp"
-                mcpToolName={activeTool.name}
-                mcpToolArgs={parsedMcpArgs}
-                title={isZh ? "复制此 MCP 工具调用片段" : "Copy MCP Tool Call Snippet"}
-              />
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* MODE B: REST API EXPLORER */}
-      {mode === "rest" && (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-          <ToneCard className="lg:col-span-5">
-            <ToneCardHeader className="pb-2">
-              <ToneCardTitle className="text-sm">
-                {isZh ? "OpenAPI 端点目录" : "OpenAPI Endpoints"}
-              </ToneCardTitle>
-            </ToneCardHeader>
-            <ToneCardContent className="space-y-2.5">
-              <div className="relative">
-                <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
-                <ToneInput
-                  value={endpointSearch}
-                  onChange={(e) => setEndpointSearch(e.target.value)}
-                  placeholder={isZh ? "搜索路径、标签或摘要..." : "Filter paths, tags..."}
-                  className="pl-8 text-xs"
-                />
-              </div>
-
-              <div className="max-h-[52vh] space-y-1 overflow-y-auto pr-1">
-                {openapiLoading ? (
-                  <ToneSkeleton className="h-40 rounded-lg" />
-                ) : (
-                  filteredEndpoints.map((ep) => (
-                    <button
-                      key={ep.key}
-                      type="button"
-                      onClick={() => {
-                        setRestMethod(ep.method);
-                        setRestPath(ep.path);
-                      }}
-                      className={`w-full rounded-lg border p-2 text-left transition-colors ${
-                        restMethod === ep.method && restPath === ep.path
-                          ? "border-primary bg-primary/5"
-                          : "border-border/60 bg-background hover:bg-muted/30"
-                      }`}
+            <div className="space-y-4 lg:col-span-7">
+              <ToneCard>
+                <ToneCardHeader className="pb-2">
+                  <ToneCardTitle className="text-sm">
+                    {isZh ? "在线发送请求（自动复用当前登录会话）" : "Live Request Runner"}
+                  </ToneCardTitle>
+                </ToneCardHeader>
+                <ToneCardContent className="space-y-3">
+                  <div className="flex flex-col gap-2 sm:flex-row">
+                    <div className="w-full sm:w-28">
+                      <ToneSelect
+                        value={restMethod}
+                        onValueChange={setRestMethod}
+                        options={["GET", "POST", "PUT", "PATCH", "DELETE"].map((m) => ({
+                          value: m,
+                          label: m,
+                        }))}
+                      />
+                    </div>
+                    <ToneInput
+                      value={restPath}
+                      onChange={(e) => setRestPath(e.target.value)}
+                      placeholder="/api/v1/spaces"
+                      className="flex-1 font-mono text-xs"
+                    />
+                    <ToneButton
+                      variant="primary"
+                      onClick={handleRunREST}
+                      disabled={restRunning || !restPath.trim()}
                     >
-                      <div className="flex items-center gap-1.5">
-                        <ToneBadge
-                          tone={
-                            ep.method === "GET"
-                              ? "info"
-                              : ep.method === "DELETE"
-                                ? "destructive"
-                                : "success"
-                          }
-                          className="shrink-0 font-mono text-xs"
-                        >
-                          {ep.method}
-                        </ToneBadge>
-                        <span className="truncate font-mono text-xs font-medium text-foreground">
-                          {ep.path}
-                        </span>
-                      </div>
-                      <p className="mt-0.5 truncate text-sm text-muted-foreground">
-                        [{ep.tag}] {ep.summary}
-                      </p>
-                    </button>
-                  ))
-                )}
-              </div>
-            </ToneCardContent>
-          </ToneCard>
-
-          <div className="space-y-4 lg:col-span-7">
-            <ToneCard>
-              <ToneCardHeader className="pb-2">
-                <ToneCardTitle className="text-sm">
-                  {isZh ? "在线发送请求（自动复用当前登录会话）" : "Live Request Runner"}
-                </ToneCardTitle>
-              </ToneCardHeader>
-              <ToneCardContent className="space-y-3">
-                <div className="flex flex-col gap-2 sm:flex-row">
-                  <div className="w-full sm:w-28">
-                    <ToneSelect
-                      value={restMethod}
-                      onValueChange={setRestMethod}
-                      options={["GET", "POST", "PUT", "PATCH", "DELETE"].map((m) => ({
-                        value: m,
-                        label: m,
-                      }))}
-                    />
+                      <Play className="mr-1.5 h-3.5 w-3.5" />
+                      {restRunning ? (isZh ? "请求中..." : "Sending...") : isZh ? "发送" : "Send"}
+                    </ToneButton>
                   </div>
-                  <ToneInput
-                    value={restPath}
-                    onChange={(e) => setRestPath(e.target.value)}
-                    placeholder="/api/v1/spaces"
-                    className="flex-1 font-mono text-xs"
-                  />
-                  <ToneButton
-                    variant="primary"
-                    onClick={handleRunREST}
-                    disabled={restRunning || !restPath.trim()}
-                  >
-                    <Play className="mr-1.5 h-3.5 w-3.5" />
-                    {restRunning ? (isZh ? "请求中..." : "Sending...") : isZh ? "发送" : "Send"}
-                  </ToneButton>
-                </div>
 
-                {restMethod !== "GET" && restMethod !== "DELETE" && (
-                  <div className="space-y-1">
-                    <ToneLabel>{isZh ? "请求体 JSON" : "Request JSON Body"}</ToneLabel>
-                    <ToneTextarea
-                      rows={5}
-                      value={restBody}
-                      onChange={(e) => setRestBody(e.target.value)}
-                      placeholder="{}"
-                      className="font-mono text-xs"
-                    />
-                  </div>
-                )}
+                  {restMethod !== "GET" && restMethod !== "DELETE" && (
+                    <div className="space-y-1">
+                      <ToneLabel>{isZh ? "请求体 JSON" : "Request JSON Body"}</ToneLabel>
+                      <ToneTextarea
+                        rows={5}
+                        value={restBody}
+                        onChange={(e) => setRestBody(e.target.value)}
+                        placeholder="{}"
+                        className="font-mono text-xs"
+                      />
+                    </div>
+                  )}
 
-                {restResponse && (
-                  <div className="space-y-1.5 border-t border-border pt-3">
-                    <div className="flex items-center justify-between">
+                  {restResponse && (
+                    <div className="space-y-2 border-t border-[var(--tone-border-subtle)] pt-3">
                       <div className="flex items-center gap-2">
                         <ToneBadge
                           tone={
@@ -697,31 +706,35 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
                           {restResponse.latency_ms} ms
                         </span>
                       </div>
-                      <ToneCopyButton value={restResponse.bodyText} />
+                      <ToneCodeBlock
+                        title="response.json"
+                        language="json"
+                        code={(() => {
+                          try {
+                            return JSON.stringify(JSON.parse(restResponse.bodyText), null, 2);
+                          } catch {
+                            return restResponse.bodyText || "(empty response)";
+                          }
+                        })()}
+                        showLineNumbers={false}
+                        maxHeight={280}
+                        locale={toneLocale}
+                      />
                     </div>
-                    <pre className="max-h-72 overflow-auto rounded-lg border border-border bg-muted/20 p-3 font-mono text-xs leading-relaxed text-foreground">
-                      {(() => {
-                        try {
-                          return JSON.stringify(JSON.parse(restResponse.bodyText), null, 2);
-                        } catch {
-                          return restResponse.bodyText || "(empty response)";
-                        }
-                      })()}
-                    </pre>
-                  </div>
-                )}
-              </ToneCardContent>
-            </ToneCard>
+                  )}
+                </ToneCardContent>
+              </ToneCard>
 
-            <CodeSnippetPanel
-              method={restMethod}
-              path={restPath}
-              body={restMethod !== "GET" && restBody.trim() ? restBody : undefined}
-              title={isZh ? "同步生成的 SDK / cURL 片段" : "Generated SDK / cURL Snippet"}
-            />
+              <CodeSnippetPanel
+                method={restMethod}
+                path={restPath}
+                body={restMethod !== "GET" && restBody.trim() ? restBody : undefined}
+                title={isZh ? "同步生成的 SDK / cURL 片段" : "Generated SDK / cURL Snippet"}
+              />
+            </div>
           </div>
-        </div>
-      )}
+        )}
+      </ToneTransitionPanel>
     </div>
   );
 }

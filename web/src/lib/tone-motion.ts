@@ -1,3 +1,4 @@
+/** Framework-agnostic transition spec structurally compatible with `motion/react`, `motion-v`, and WAAPI. */
 export interface ToneTransition {
   type?: "spring" | "tween" | "inertia" | "keyframes" | false;
   duration?: number;

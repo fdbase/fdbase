@@ -2,7 +2,6 @@ import { AudioLines, RefreshCw, Upload } from "lucide-react";
 import { useMemo } from "react";
 
 import { ToneAlert } from "@/components/ui/alert";
-import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneProgress } from "@/components/ui/progress";
@@ -94,6 +93,7 @@ export function MeetingStageBanner({
       <ToneAlert
         tone="info"
         locale={toneLocale}
+        title={td("meetings.ext.status.audio_only")}
         action={
           <div className="flex flex-wrap items-center gap-1.5">
             <ToneButton
@@ -123,14 +123,11 @@ export function MeetingStageBanner({
         }
       >
         <div className="space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <ToneBadge tone="info">{td("meetings.ext.status.audio_only")}</ToneBadge>
-            {meeting.stage_message ? (
-              <span className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
-                {meeting.stage_message}
-              </span>
-            ) : null}
-          </div>
+          {meeting.stage_message ? (
+            <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
+              {meeting.stage_message}
+            </p>
+          ) : null}
           <p className="text-[length:var(--tone-text-sm)] text-[var(--tone-ink-secondary)]">
             {td("meetings.ext.audioOnlyNotice")}
           </p>
@@ -144,6 +141,7 @@ export function MeetingStageBanner({
       <ToneAlert
         tone="destructive"
         locale={toneLocale}
+        title={td("meetings.ext.status.failed")}
         action={
           <div className="flex flex-wrap items-center gap-1.5">
             <ToneButton
@@ -173,12 +171,9 @@ export function MeetingStageBanner({
         }
       >
         <div className="space-y-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <ToneBadge tone="destructive">{td("meetings.ext.status.failed")}</ToneBadge>
-            <span className="text-[length:var(--tone-text-xs)]">
-              {meeting.error_message || meeting.stage_message || td("meetings.ext.status.failed")}
-            </span>
-          </div>
+          <p className="text-[length:var(--tone-text-caption)]">
+            {meeting.error_message || meeting.stage_message || td("meetings.ext.status.failed")}
+          </p>
           <ToneStepper steps={stageState.steps} currentIndex={stageState.currentIndex} />
         </div>
       </ToneAlert>

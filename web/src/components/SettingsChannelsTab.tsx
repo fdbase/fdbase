@@ -767,10 +767,11 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
       {error && (
         <ToneAlert
           tone="destructive"
+          title={toneLocale === "zh" ? "加载消息通道失败" : "Failed to load channels"}
           dismissible
           onDismiss={() => setError(null)}
           action={
-            <ToneButton variant="ghost" size="xs" onClick={() => void loadChannels()}>
+            <ToneButton variant="secondary" size="xs" onClick={() => void loadChannels()}>
               {tOps("ops.settings.ops.retryBtn")}
             </ToneButton>
           }
@@ -1134,7 +1135,16 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
         }
       >
         <div className="space-y-4">
-          {formError && <ToneAlert tone="destructive">{formError}</ToneAlert>}
+          {formError && (
+            <ToneAlert
+              tone="destructive"
+              title={toneLocale === "zh" ? "保存通道配置失败" : "Unable to save channel"}
+              dismissible
+              onDismiss={() => setFormError(null)}
+            >
+              {formError}
+            </ToneAlert>
+          )}
 
           <div className="grid gap-4 sm:grid-cols-2">
             <ToneField controlId="ch-name" label={t("settings.channels.dialog.name")} required>

@@ -36,6 +36,7 @@ import { ToneAccordion, type ToneAccordionItem } from "@/components/ui/accordion
 import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge, type ToneBadgeTone } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
+import { ToneCodeBlock } from "@/components/ui/code-block";
 import { ToneCollapsible } from "@/components/ui/collapsible";
 import { ToneConfirmDialog } from "@/components/ui/confirm-dialog";
 import { ToneDescriptions, type ToneDescriptionItem } from "@/components/ui/descriptions";
@@ -58,6 +59,7 @@ import { ToneSkeleton } from "@/components/ui/skeleton";
 import { ToneSwitch } from "@/components/ui/switch";
 import { ToneTabs, type ToneTabItem } from "@/components/ui/tabs";
 import { ToneTextarea } from "@/components/ui/textarea";
+import { ToneTransitionPanel } from "@/components/ui/transition-panel";
 import { toneToast } from "@/components/ui/toaster";
 import { apiData, type OrgUserSummary, useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
@@ -1796,6 +1798,7 @@ export function ProjectsView({
           <div className="mb-4">
             <ToneAlert
               tone="destructive"
+              title={toneLocale === "zh" ? "项目详情加载失败" : "Could not load project details"}
               dismissible
               onDismiss={() => setDetailError(null)}
               action={
@@ -1808,163 +1811,475 @@ export function ProjectsView({
             </ToneAlert>
           </div>
         )}
-        {detailTab === "overview" ? (
-          <div className="space-y-6">
-            {briefMode === "edit" ? (
-              <ToneTextarea
-                value={briefDraft}
-                onChange={(e) => setBriefDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (isImeComposing(e)) return;
-                  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
-                    e.preventDefault();
-                    if (briefDirty && !savingBrief) void handleSaveBrief();
-                  }
-                }}
-                rows={10}
-                aria-label={t("projects.briefTitle")}
-                placeholder={t("projects.briefPlaceholder")}
-                className="tn-prose-cjk"
-              />
-            ) : briefDraft.trim() ? (
-              <SafeMarkdown content={briefDraft} onNavigateUri={onNavigateUri} />
-            ) : (
-              <div className="py-6 text-center">
-                <p className="text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
-                  {t("projects.briefPlaceholder")}
-                </p>
-                <ToneButton
-                  variant="secondary"
-                  size="sm"
-                  className="mt-3"
-                  onClick={() => setBriefMode("edit")}
-                >
-                  {td("projects.ext.editBrief")}
-                </ToneButton>
-              </div>
-            )}
+        <ToneTransitionPanel activeKey={detailTab}>
+          {detailTab === "overview" ? (
+            <div className="space-y-6">
+              {briefMode === "edit" ? (
+                <ToneTextarea
+                  value={briefDraft}
+                  onChange={(e) => setBriefDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (isImeComposing(e)) return;
+                    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+                      e.preventDefault();
+                      if (briefDirty && !savingBrief) void handleSaveBrief();
+                    }
+                  }}
+                  rows={10}
+                  aria-label={t("projects.briefTitle")}
+                  placeholder={t("projects.briefPlaceholder")}
+                  className="tn-prose-cjk"
+                />
+              ) : briefDraft.trim() ? (
+                <SafeMarkdown content={briefDraft} onNavigateUri={onNavigateUri} />
+              ) : (
+                <div className="py-6 text-center">
+                  <p className="text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
+                    {t("projects.briefPlaceholder")}
+                  </p>
+                  <ToneButton
+                    variant="secondary"
+                    size="sm"
+                    className="mt-3"
+                    onClick={() => setBriefMode("edit")}
+                  >
+                    {td("projects.ext.editBrief")}
+                  </ToneButton>
+                </div>
+              )}
 
-            <ToneSeparator />
+              <ToneSeparator />
 
-            {/* Compact Project Members */}
-            <section className="space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
-                  <Users
-                    className="h-4 w-4 text-[var(--tone-ink-muted)]"
-                    strokeWidth={TONE_ICON_STROKE}
-                    absoluteStrokeWidth
-                  />
-                  {td("projects.ext.membersTitle")}
-                </span>
-                <span className="font-sans tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                  {members.length}
-                </span>
-              </div>
+              {/* Compact Project Members */}
+              <section className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
+                    <Users
+                      className="h-4 w-4 text-[var(--tone-ink-muted)]"
+                      strokeWidth={TONE_ICON_STROKE}
+                      absoluteStrokeWidth
+                    />
+                    {td("projects.ext.membersTitle")}
+                  </span>
+                  <span className="font-sans tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                    {members.length}
+                  </span>
+                </div>
 
-              {orgUsers.length > 0 ? (
-                <div className="flex flex-wrap items-center gap-2">
-                  <div className="min-w-[180px] flex-1">
+                {orgUsers.length > 0 ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="min-w-[180px] flex-1">
+                      <ToneSelect
+                        size="sm"
+                        value={newMemberUserId}
+                        onValueChange={setNewMemberUserId}
+                        placeholder={td("projects.ext.selectUserPlaceholder")}
+                        aria-label={td("projects.ext.selectUserPlaceholder")}
+                        options={orgUsers
+                          .filter((u) => !members.some((m) => m.user_id === u.id))
+                          .map((u) => ({
+                            value: u.id,
+                            label: u.display_name || u.username,
+                            description: u.username,
+                          }))}
+                      />
+                    </div>
+                    <div className="w-28">
+                      <ToneSelect
+                        size="sm"
+                        value={newMemberRole}
+                        onValueChange={setNewMemberRole}
+                        aria-label={td("projects.ext.membersTitle")}
+                        options={memberRoleOptions}
+                      />
+                    </div>
+                    <ToneButton
+                      variant="secondary"
+                      size="sm"
+                      loading={addingMember}
+                      disabled={!newMemberUserId}
+                      onClick={() => void handleAddMember()}
+                    >
+                      <Plus
+                        className="h-3.5 w-3.5"
+                        strokeWidth={TONE_ICON_STROKE}
+                        absoluteStrokeWidth
+                      />
+                      {td("projects.ext.addMember")}
+                    </ToneButton>
+                  </div>
+                ) : (
+                  orgUsersUnavailable && (
+                    <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
+                      {td("projects.ext.membersDirectoryUnavailable")}
+                    </p>
+                  )
+                )}
+
+                {members.length === 0 ? (
+                  <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
+                    {td("projects.ext.membersEmpty")}
+                  </p>
+                ) : (
+                  <div className="divide-y divide-[var(--tone-border-subtle)] border-t border-[var(--tone-border-subtle)]">
+                    {members.map((member) => {
+                      const user = orgUsers.find((u) => u.id === member.user_id);
+                      const displayName =
+                        member.display_name ||
+                        user?.display_name ||
+                        member.username ||
+                        user?.username ||
+                        member.user_id;
+                      const username = member.username || user?.username;
+                      const roleKey = getMemberRoleKey(member.role);
+                      return (
+                        <div
+                          key={member.user_id}
+                          className="flex items-center justify-between gap-2 py-2"
+                        >
+                          <div className="min-w-0 truncate">
+                            <span className="text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)]">
+                              {displayName}
+                            </span>
+                            {username && (
+                              <span className="ml-2 font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                                @{username}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex shrink-0 items-center gap-2">
+                            <div className="w-24">
+                              <ToneSelect
+                                size="sm"
+                                value={member.role}
+                                disabled={updatingMemberId === member.user_id}
+                                onValueChange={(nextRole) =>
+                                  void handleChangeMemberRole(member, nextRole)
+                                }
+                                aria-label={roleKey ? td(roleKey) : member.role}
+                                options={memberRoleOptions}
+                              />
+                            </div>
+                            <ToneButton
+                              variant="ghost"
+                              size="icon-sm"
+                              loading={removingMemberId === member.user_id}
+                              aria-label={t("projects.removeMemberAria")}
+                              onClick={() => void handleRemoveMember(member)}
+                              className="tone-touch-target text-[var(--tone-ink-muted)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
+                            >
+                              <UserMinus
+                                className="h-3.5 w-3.5"
+                                strokeWidth={TONE_ICON_STROKE}
+                                absoluteStrokeWidth
+                              />
+                            </ToneButton>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            </div>
+          ) : detailTab === "sources" ? (
+            <div className="space-y-4">
+              {/* Searchable Resource Picker (Desktop horizontal / Mobile stacked without height squash) */}
+              <div className="space-y-2.5 border-b border-[var(--tone-border-subtle)] pb-4">
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                  <ToneInputGroup size="sm" className="min-w-0 sm:flex-1">
+                    <ToneInputGroupAddon align="inline-start">
+                      <Link2
+                        className="h-3.5 w-3.5"
+                        strokeWidth={TONE_ICON_STROKE}
+                        absoluteStrokeWidth
+                      />
+                    </ToneInputGroupAddon>
+                    <ToneInput
+                      size="sm"
+                      value={newLinkUri || sourcePickerQuery}
+                      onChange={(e) => {
+                        setNewLinkUri("");
+                        setSourcePickerQuery(e.target.value);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !isImeComposing(e)) {
+                          e.preventDefault();
+                          if (hasCandidateSourceInput) void handleAddLink(effectiveSourceRaw);
+                        }
+                      }}
+                      placeholder={td("projects.ext.pickSourcePlaceholder")}
+                      aria-label={t("projects.linksTitle")}
+                    />
+                  </ToneInputGroup>
+                  <div className="w-full sm:w-28 sm:shrink-0">
                     <ToneSelect
                       size="sm"
-                      value={newMemberUserId}
-                      onValueChange={setNewMemberUserId}
-                      placeholder={td("projects.ext.selectUserPlaceholder")}
-                      aria-label={td("projects.ext.selectUserPlaceholder")}
-                      options={orgUsers
-                        .filter((u) => !members.some((m) => m.user_id === u.id))
-                        .map((u) => ({
-                          value: u.id,
-                          label: u.display_name || u.username,
-                          description: u.username,
-                        }))}
+                      value={newLinkRelation}
+                      onValueChange={(v) => setNewLinkRelation(v as LinkRelation)}
+                      options={relationOptions}
+                      aria-label={t("collab.relationLabel")}
                     />
                   </div>
-                  <div className="w-28">
-                    <ToneSelect
-                      size="sm"
-                      value={newMemberRole}
-                      onValueChange={setNewMemberRole}
-                      aria-label={td("projects.ext.membersTitle")}
-                      options={memberRoleOptions}
+                  <ToneInput
+                    size="sm"
+                    value={newLinkNote}
+                    onChange={(e) => setNewLinkNote(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !isImeComposing(e)) {
+                        e.preventDefault();
+                        if (hasCandidateSourceInput) void handleAddLink(effectiveSourceRaw);
+                      }
+                    }}
+                    placeholder={t("projects.linkNotePlaceholder")}
+                    aria-label={t("projects.linkNotePlaceholder")}
+                    wrapperClassName="sm:w-36 sm:shrink-0"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <TonePopover
+                      open={sourcePickerOpen}
+                      onOpenChange={setSourcePickerOpen}
+                      align="start"
+                      locale={toneLocale}
+                      trigger={
+                        <ToneButton
+                          variant="secondary"
+                          size="sm"
+                          aria-label={td("projects.ext.pickSourcePlaceholder")}
+                        >
+                          <Search
+                            className="h-3.5 w-3.5"
+                            strokeWidth={TONE_ICON_STROKE}
+                            absoluteStrokeWidth
+                          />
+                          {td("projects.ext.pickSourcePlaceholder").replace(/\.\.\.$/, "")}
+                        </ToneButton>
+                      }
+                    >
+                      <TonePopoverBody className="w-72 space-y-2">
+                        <ToneInput
+                          size="sm"
+                          value={sourcePickerQuery}
+                          onChange={(e) => {
+                            setNewLinkUri("");
+                            setSourcePickerQuery(e.target.value);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" && !isImeComposing(e)) {
+                              e.preventDefault();
+                              const first = filteredSourceCandidates[0];
+                              if (first) {
+                                setNewLinkUri(first.uri);
+                                setSourcePickerQuery(first.title);
+                                setSourcePickerOpen(false);
+                              }
+                            }
+                          }}
+                          placeholder={td("projects.ext.pickSourcePlaceholder")}
+                          aria-label={td("projects.ext.pickSourcePlaceholder")}
+                        />
+                        {filteredSourceCandidates.length === 0 ? (
+                          <p className="py-2 text-center text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
+                            {td("projects.ext.pickSourceEmpty")}
+                          </p>
+                        ) : (
+                          <div className="tone-scrollbar max-h-56 space-y-0.5 overflow-y-auto">
+                            {filteredSourceCandidates.map((item) => (
+                              <ToneButton
+                                key={item.uri}
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => {
+                                  setNewLinkUri(item.uri);
+                                  setSourcePickerQuery(item.title);
+                                  setSourcePickerOpen(false);
+                                }}
+                                className="w-full justify-between px-2 font-normal"
+                              >
+                                <span className="flex min-w-0 items-center gap-2">
+                                  {item.kind === "table" ? (
+                                    <Table2
+                                      className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
+                                      strokeWidth={TONE_ICON_STROKE}
+                                      absoluteStrokeWidth
+                                    />
+                                  ) : item.kind === "meeting" ? (
+                                    <Mic
+                                      className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
+                                      strokeWidth={TONE_ICON_STROKE}
+                                      absoluteStrokeWidth
+                                    />
+                                  ) : (
+                                    <FileText
+                                      className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
+                                      strokeWidth={TONE_ICON_STROKE}
+                                      absoluteStrokeWidth
+                                    />
+                                  )}
+                                  <span className="truncate font-medium text-[var(--tone-ink)]">
+                                    {item.title}
+                                  </span>
+                                </span>
+                                <span className="shrink-0 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-faint)]">
+                                  {td(getSourceKindKey(item.kind))}
+                                </span>
+                              </ToneButton>
+                            ))}
+                          </div>
+                        )}
+                      </TonePopoverBody>
+                    </TonePopover>
+                    <ToneSwitch
+                      checked={newLinkPinned}
+                      onCheckedChange={setNewLinkPinned}
+                      label={t("projects.linkPinned")}
                     />
                   </div>
                   <ToneButton
                     variant="secondary"
                     size="sm"
-                    loading={addingMember}
-                    disabled={!newMemberUserId}
-                    onClick={() => void handleAddMember()}
+                    loading={addingLink}
+                    disabled={!hasCandidateSourceInput}
+                    onClick={() => void handleAddLink(effectiveSourceRaw)}
                   >
                     <Plus
                       className="h-3.5 w-3.5"
                       strokeWidth={TONE_ICON_STROKE}
                       absoluteStrokeWidth
                     />
-                    {td("projects.ext.addMember")}
+                    {t("projects.linkAdd")}
                   </ToneButton>
                 </div>
-              ) : (
-                orgUsersUnavailable && (
-                  <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
-                    {td("projects.ext.membersDirectoryUnavailable")}
-                  </p>
-                )
+              </div>
+
+              {linkCitationSources.length > 0 && (
+                <ToneSourcesBar
+                  sources={linkCitationSources}
+                  locale={toneLocale}
+                  onSelectSource={(src) => handleOpenCitationUrl(src.url)}
+                  className="border-0 bg-[var(--tone-bg-subtle)]/55"
+                />
               )}
 
-              {members.length === 0 ? (
-                <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
-                  {td("projects.ext.membersEmpty")}
+              {loadingDetail && links.length === 0 ? (
+                <div className="py-4">
+                  <ToneSkeleton variant="text" lines={3} />
+                </div>
+              ) : links.length === 0 ? (
+                <p className="py-4 text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
+                  {t("projects.linksEmpty")}
                 </p>
               ) : (
-                <div className="divide-y divide-[var(--tone-border-subtle)] border-t border-[var(--tone-border-subtle)]">
-                  {members.map((member) => {
-                    const user = orgUsers.find((u) => u.id === member.user_id);
-                    const displayName =
-                      member.display_name ||
-                      user?.display_name ||
-                      member.username ||
-                      user?.username ||
-                      member.user_id;
-                    const username = member.username || user?.username;
-                    const roleKey = getMemberRoleKey(member.role);
+                <div className="divide-y divide-[var(--tone-border-subtle)]">
+                  {links.map((link) => {
+                    const isFdb = link.target_uri.startsWith("fdb://");
+                    const label = resolveUriDisplayLabel(link.target_uri, link.resolved_title);
                     return (
-                      <div
-                        key={member.user_id}
-                        className="flex items-center justify-between gap-2 py-2"
-                      >
-                        <div className="min-w-0 truncate">
-                          <span className="text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)]">
-                            {displayName}
-                          </span>
-                          {username && (
-                            <span className="ml-2 font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                              @{username}
-                            </span>
+                      <div key={link.id} className="flex items-center justify-between gap-3 py-2.5">
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Link2
+                              className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
+                              strokeWidth={TONE_ICON_STROKE}
+                              absoluteStrokeWidth
+                            />
+                            {isFdb && onNavigateUri ? (
+                              <ToneButton
+                                variant="link"
+                                size="xs"
+                                onClick={() => onNavigateUri(link.target_uri)}
+                                className="h-auto min-w-0 justify-start truncate px-0 py-0 text-left text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)]"
+                                title={link.target_uri}
+                              >
+                                <span className="truncate">{label}</span>
+                              </ToneButton>
+                            ) : (
+                              <a
+                                href={link.target_uri}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="truncate text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)] underline-offset-2 hover:underline"
+                                title={link.target_uri}
+                              >
+                                {label}
+                              </a>
+                            )}
+                            <ToneBadge tone="neutral">
+                              {td(getRelationKey(link.relation))}
+                            </ToneBadge>
+                            {link.pinned && (
+                              <Pin
+                                className="h-3 w-3 shrink-0 text-[var(--tone-info-ink)]"
+                                strokeWidth={TONE_ICON_STROKE}
+                                absoluteStrokeWidth
+                              />
+                            )}
+                          </div>
+                          {link.note && (
+                            <p className="pl-5 text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
+                              {link.note}
+                            </p>
                           )}
                         </div>
-                        <div className="flex shrink-0 items-center gap-2">
-                          <div className="w-24">
-                            <ToneSelect
-                              size="sm"
-                              value={member.role}
-                              disabled={updatingMemberId === member.user_id}
-                              onValueChange={(nextRole) =>
-                                void handleChangeMemberRole(member, nextRole)
-                              }
-                              aria-label={roleKey ? td(roleKey) : member.role}
-                              options={memberRoleOptions}
-                            />
-                          </div>
+                        <div className="flex shrink-0 items-center gap-0.5">
+                          {isFdb && (
+                            <ToneButton
+                              variant="ghost"
+                              size="icon-sm"
+                              aria-label={td("projects.ext.previewSource")}
+                              onClick={() => void handlePreviewSource(link)}
+                              className="tone-touch-target text-[var(--tone-ink-muted)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
+                            >
+                              <Eye
+                                className="h-3.5 w-3.5"
+                                strokeWidth={TONE_ICON_STROKE}
+                                absoluteStrokeWidth
+                              />
+                            </ToneButton>
+                          )}
                           <ToneButton
                             variant="ghost"
                             size="icon-sm"
-                            loading={removingMemberId === member.user_id}
-                            aria-label={t("projects.removeMemberAria")}
-                            onClick={() => void handleRemoveMember(member)}
+                            loading={updatingLinkId === link.id}
+                            aria-label={t("projects.linkPinned")}
+                            onClick={() => void handleToggleLinkPinned(link)}
+                            className={
+                              link.pinned
+                                ? "tone-touch-target text-[var(--tone-info-ink)] hover:bg-[var(--tone-bg-hover)]"
+                                : "tone-touch-target text-[var(--tone-ink-muted)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
+                            }
+                          >
+                            <Pin
+                              className="h-3.5 w-3.5"
+                              strokeWidth={TONE_ICON_STROKE}
+                              absoluteStrokeWidth
+                            />
+                          </ToneButton>
+                          <ToneButton
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label={td("projects.ext.editLink")}
+                            onClick={() => openEditLinkDialog(link)}
                             className="tone-touch-target text-[var(--tone-ink-muted)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
                           >
-                            <UserMinus
+                            <Edit3
+                              className="h-3.5 w-3.5"
+                              strokeWidth={TONE_ICON_STROKE}
+                              absoluteStrokeWidth
+                            />
+                          </ToneButton>
+                          <ToneButton
+                            variant="ghost"
+                            size="icon-sm"
+                            loading={removingLinkId === link.id}
+                            aria-label={t("projects.removeSourceAria")}
+                            onClick={() => void handleRemoveLink(link)}
+                            className="tone-touch-target text-[var(--tone-ink-muted)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
+                          >
+                            <Unlink
                               className="h-3.5 w-3.5"
                               strokeWidth={TONE_ICON_STROKE}
                               absoluteStrokeWidth
@@ -1976,569 +2291,263 @@ export function ProjectsView({
                   })}
                 </div>
               )}
-            </section>
-          </div>
-        ) : detailTab === "sources" ? (
-          <div className="space-y-4">
-            {/* Searchable Resource Picker (Desktop horizontal / Mobile stacked without height squash) */}
-            <div className="space-y-2.5 border-b border-[var(--tone-border-subtle)] pb-4">
-              <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-                <ToneInputGroup size="sm" className="min-w-0 sm:flex-1">
-                  <ToneInputGroupAddon align="inline-start">
-                    <Link2
-                      className="h-3.5 w-3.5"
-                      strokeWidth={TONE_ICON_STROKE}
-                      absoluteStrokeWidth
-                    />
-                  </ToneInputGroupAddon>
-                  <ToneInput
+            </div>
+          ) : (
+            <div className="space-y-4">
+              <div className="flex flex-col gap-2.5">
+                <div className="tone-no-scrollbar max-w-full overflow-x-auto pb-0.5">
+                  <ToneSegmentedControl
+                    aria-label={t("projects.memoriesTitle")}
                     size="sm"
-                    value={newLinkUri || sourcePickerQuery}
-                    onChange={(e) => {
-                      setNewLinkUri("");
-                      setSourcePickerQuery(e.target.value);
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" && !isImeComposing(e)) {
-                        e.preventDefault();
-                        if (hasCandidateSourceInput) void handleAddLink(effectiveSourceRaw);
-                      }
-                    }}
-                    placeholder={td("projects.ext.pickSourcePlaceholder")}
-                    aria-label={t("projects.linksTitle")}
-                  />
-                </ToneInputGroup>
-                <div className="w-full sm:w-28 sm:shrink-0">
-                  <ToneSelect
-                    size="sm"
-                    value={newLinkRelation}
-                    onValueChange={(v) => setNewLinkRelation(v as LinkRelation)}
-                    options={relationOptions}
-                    aria-label={t("collab.relationLabel")}
+                    options={memoryFilterOptions}
+                    value={memoryFilter}
+                    onChange={setMemoryFilter}
                   />
                 </div>
-                <ToneInput
-                  size="sm"
-                  value={newLinkNote}
-                  onChange={(e) => setNewLinkNote(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !isImeComposing(e)) {
-                      e.preventDefault();
-                      if (hasCandidateSourceInput) void handleAddLink(effectiveSourceRaw);
-                    }
-                  }}
-                  placeholder={t("projects.linkNotePlaceholder")}
-                  aria-label={t("projects.linkNotePlaceholder")}
-                  wrapperClassName="sm:w-36 sm:shrink-0"
-                />
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2.5">
-                  <TonePopover
-                    open={sourcePickerOpen}
-                    onOpenChange={setSourcePickerOpen}
-                    align="start"
-                    locale={toneLocale}
-                    trigger={
-                      <ToneButton
-                        variant="secondary"
-                        size="sm"
-                        aria-label={td("projects.ext.pickSourcePlaceholder")}
-                      >
-                        <Search
-                          className="h-3.5 w-3.5"
-                          strokeWidth={TONE_ICON_STROKE}
-                          absoluteStrokeWidth
-                        />
-                        {td("projects.ext.pickSourcePlaceholder").replace(/\.\.\.$/, "")}
-                      </ToneButton>
-                    }
-                  >
-                    <TonePopoverBody className="w-72 space-y-2">
-                      <ToneInput
-                        size="sm"
-                        value={sourcePickerQuery}
-                        onChange={(e) => {
-                          setNewLinkUri("");
-                          setSourcePickerQuery(e.target.value);
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" && !isImeComposing(e)) {
-                            e.preventDefault();
-                            const first = filteredSourceCandidates[0];
-                            if (first) {
-                              setNewLinkUri(first.uri);
-                              setSourcePickerQuery(first.title);
-                              setSourcePickerOpen(false);
-                            }
-                          }
-                        }}
-                        placeholder={td("projects.ext.pickSourcePlaceholder")}
-                        aria-label={td("projects.ext.pickSourcePlaceholder")}
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                  <ToneInputGroup size="sm" className="min-w-0 sm:flex-1">
+                    <ToneInputGroupAddon align="inline-start">
+                      <Search
+                        className="h-3.5 w-3.5"
+                        strokeWidth={TONE_ICON_STROKE}
+                        absoluteStrokeWidth
                       />
-                      {filteredSourceCandidates.length === 0 ? (
-                        <p className="py-2 text-center text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
-                          {td("projects.ext.pickSourceEmpty")}
-                        </p>
-                      ) : (
-                        <div className="tone-scrollbar max-h-56 space-y-0.5 overflow-y-auto">
-                          {filteredSourceCandidates.map((item) => (
-                            <ToneButton
-                              key={item.uri}
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => {
-                                setNewLinkUri(item.uri);
-                                setSourcePickerQuery(item.title);
-                                setSourcePickerOpen(false);
-                              }}
-                              className="w-full justify-between px-2 font-normal"
-                            >
-                              <span className="flex min-w-0 items-center gap-2">
-                                {item.kind === "table" ? (
-                                  <Table2
-                                    className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
-                                    strokeWidth={TONE_ICON_STROKE}
-                                    absoluteStrokeWidth
-                                  />
-                                ) : item.kind === "meeting" ? (
-                                  <Mic
-                                    className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
-                                    strokeWidth={TONE_ICON_STROKE}
-                                    absoluteStrokeWidth
-                                  />
-                                ) : (
-                                  <FileText
-                                    className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
-                                    strokeWidth={TONE_ICON_STROKE}
-                                    absoluteStrokeWidth
-                                  />
-                                )}
-                                <span className="truncate font-medium text-[var(--tone-ink)]">
-                                  {item.title}
-                                </span>
-                              </span>
-                              <span className="shrink-0 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-faint)]">
-                                {td(getSourceKindKey(item.kind))}
-                              </span>
-                            </ToneButton>
-                          ))}
-                        </div>
-                      )}
-                    </TonePopoverBody>
-                  </TonePopover>
-                  <ToneSwitch
-                    checked={newLinkPinned}
-                    onCheckedChange={setNewLinkPinned}
-                    label={t("projects.linkPinned")}
-                  />
-                </div>
-                <ToneButton
-                  variant="secondary"
-                  size="sm"
-                  loading={addingLink}
-                  disabled={!hasCandidateSourceInput}
-                  onClick={() => void handleAddLink(effectiveSourceRaw)}
-                >
-                  <Plus
-                    className="h-3.5 w-3.5"
-                    strokeWidth={TONE_ICON_STROKE}
-                    absoluteStrokeWidth
-                  />
-                  {t("projects.linkAdd")}
-                </ToneButton>
-              </div>
-            </div>
-
-            {linkCitationSources.length > 0 && (
-              <ToneSourcesBar
-                sources={linkCitationSources}
-                locale={toneLocale}
-                onSelectSource={(src) => handleOpenCitationUrl(src.url)}
-                className="border-0 bg-[var(--tone-bg-subtle)]/55"
-              />
-            )}
-
-            {loadingDetail && links.length === 0 ? (
-              <div className="py-4">
-                <ToneSkeleton variant="text" lines={3} />
-              </div>
-            ) : links.length === 0 ? (
-              <p className="py-4 text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
-                {t("projects.linksEmpty")}
-              </p>
-            ) : (
-              <div className="divide-y divide-[var(--tone-border-subtle)]">
-                {links.map((link) => {
-                  const isFdb = link.target_uri.startsWith("fdb://");
-                  const label = resolveUriDisplayLabel(link.target_uri, link.resolved_title);
-                  return (
-                    <div key={link.id} className="flex items-center justify-between gap-3 py-2.5">
-                      <div className="min-w-0 flex-1 space-y-0.5">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <Link2
-                            className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                          />
-                          {isFdb && onNavigateUri ? (
-                            <ToneButton
-                              variant="link"
-                              size="xs"
-                              onClick={() => onNavigateUri(link.target_uri)}
-                              className="h-auto min-w-0 justify-start truncate px-0 py-0 text-left text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)]"
-                              title={link.target_uri}
-                            >
-                              <span className="truncate">{label}</span>
-                            </ToneButton>
-                          ) : (
-                            <a
-                              href={link.target_uri}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="truncate text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)] underline-offset-2 hover:underline"
-                              title={link.target_uri}
-                            >
-                              {label}
-                            </a>
-                          )}
-                          <ToneBadge tone="neutral">{td(getRelationKey(link.relation))}</ToneBadge>
-                          {link.pinned && (
-                            <Pin
-                              className="h-3 w-3 shrink-0 text-[var(--tone-info-ink)]"
-                              strokeWidth={TONE_ICON_STROKE}
-                              absoluteStrokeWidth
-                            />
-                          )}
-                        </div>
-                        {link.note && (
-                          <p className="pl-5 text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
-                            {link.note}
-                          </p>
-                        )}
-                      </div>
-                      <div className="flex shrink-0 items-center gap-0.5">
-                        {isFdb && (
-                          <ToneButton
-                            variant="ghost"
-                            size="icon-sm"
-                            aria-label={td("projects.ext.previewSource")}
-                            onClick={() => void handlePreviewSource(link)}
-                            className="tone-touch-target text-[var(--tone-ink-muted)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
-                          >
-                            <Eye
-                              className="h-3.5 w-3.5"
-                              strokeWidth={TONE_ICON_STROKE}
-                              absoluteStrokeWidth
-                            />
-                          </ToneButton>
-                        )}
-                        <ToneButton
-                          variant="ghost"
-                          size="icon-sm"
-                          loading={updatingLinkId === link.id}
-                          aria-label={t("projects.linkPinned")}
-                          onClick={() => void handleToggleLinkPinned(link)}
-                          className={
-                            link.pinned
-                              ? "tone-touch-target text-[var(--tone-info-ink)] hover:bg-[var(--tone-bg-hover)]"
-                              : "tone-touch-target text-[var(--tone-ink-muted)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
-                          }
-                        >
-                          <Pin
-                            className="h-3.5 w-3.5"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                          />
-                        </ToneButton>
-                        <ToneButton
-                          variant="ghost"
-                          size="icon-sm"
-                          aria-label={td("projects.ext.editLink")}
-                          onClick={() => openEditLinkDialog(link)}
-                          className="tone-touch-target text-[var(--tone-ink-muted)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
-                        >
-                          <Edit3
-                            className="h-3.5 w-3.5"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                          />
-                        </ToneButton>
-                        <ToneButton
-                          variant="ghost"
-                          size="icon-sm"
-                          loading={removingLinkId === link.id}
-                          aria-label={t("projects.removeSourceAria")}
-                          onClick={() => void handleRemoveLink(link)}
-                          className="tone-touch-target text-[var(--tone-ink-muted)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
-                        >
-                          <Unlink
-                            className="h-3.5 w-3.5"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                          />
-                        </ToneButton>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        ) : (
-          <div className="space-y-4">
-            <div className="flex flex-col gap-2.5">
-              <div className="tone-no-scrollbar max-w-full overflow-x-auto pb-0.5">
-                <ToneSegmentedControl
-                  aria-label={t("projects.memoriesTitle")}
-                  size="sm"
-                  options={memoryFilterOptions}
-                  value={memoryFilter}
-                  onChange={setMemoryFilter}
-                />
-              </div>
-              <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-                <ToneInputGroup size="sm" className="min-w-0 sm:flex-1">
-                  <ToneInputGroupAddon align="inline-start">
-                    <Search
-                      className="h-3.5 w-3.5"
-                      strokeWidth={TONE_ICON_STROKE}
-                      absoluteStrokeWidth
-                    />
-                  </ToneInputGroupAddon>
-                  <ToneInput
-                    size="sm"
-                    value={memorySearch}
-                    onChange={(e) => setMemorySearch(e.target.value)}
-                    placeholder={td("projects.ext.memorySearchPlaceholder")}
-                    aria-label={td("projects.ext.memorySearchPlaceholder")}
-                  />
-                  {memorySearch && (
-                    <ToneInputGroupAddon align="inline-end" className="bg-transparent px-1">
-                      <ToneButton
-                        variant="ghost"
-                        size="icon-sm"
-                        onClick={() => setMemorySearch("")}
-                        aria-label={t("common.close")}
-                        className="h-6 w-6"
-                      >
-                        <X
-                          className="h-3.5 w-3.5"
-                          strokeWidth={TONE_ICON_STROKE}
-                          absoluteStrokeWidth
-                        />
-                      </ToneButton>
                     </ToneInputGroupAddon>
-                  )}
-                </ToneInputGroup>
-                <div className="w-full sm:w-36 sm:shrink-0">
-                  <ToneSelect
-                    size="sm"
-                    value={memoryKindFilter}
-                    onValueChange={setMemoryKindFilter}
-                    options={memoryKindFilterOptions}
-                    aria-label={t("projects.memoryDialog.kind")}
-                  />
+                    <ToneInput
+                      size="sm"
+                      value={memorySearch}
+                      onChange={(e) => setMemorySearch(e.target.value)}
+                      placeholder={td("projects.ext.memorySearchPlaceholder")}
+                      aria-label={td("projects.ext.memorySearchPlaceholder")}
+                    />
+                    {memorySearch && (
+                      <ToneInputGroupAddon align="inline-end" className="bg-transparent px-1">
+                        <ToneButton
+                          variant="ghost"
+                          size="icon-sm"
+                          onClick={() => setMemorySearch("")}
+                          aria-label={t("common.close")}
+                          className="h-6 w-6"
+                        >
+                          <X
+                            className="h-3.5 w-3.5"
+                            strokeWidth={TONE_ICON_STROKE}
+                            absoluteStrokeWidth
+                          />
+                        </ToneButton>
+                      </ToneInputGroupAddon>
+                    )}
+                  </ToneInputGroup>
+                  <div className="w-full sm:w-36 sm:shrink-0">
+                    <ToneSelect
+                      size="sm"
+                      value={memoryKindFilter}
+                      onValueChange={setMemoryKindFilter}
+                      options={memoryKindFilterOptions}
+                      aria-label={t("projects.memoryDialog.kind")}
+                    />
+                  </div>
                 </div>
               </div>
-            </div>
 
-            {filteredMemories.length === 0 ? (
-              <p className="py-6 text-center text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
-                {t("projects.memoriesEmpty")}
-              </p>
-            ) : (
-              <div className="divide-y divide-[var(--tone-border-subtle)]">
-                {filteredMemories.map((mem) => {
-                  const kindKey = getMemoryKindKey(mem.kind);
-                  const statusKey = getMemoryStatusKey(mem.status);
-                  const isBusy = actingMemoryId === mem.id;
-                  const prevMem = mem.supersedes_id ? memoryById.get(mem.supersedes_id) : undefined;
-                  const showStatusBadge =
-                    mem.status === "proposed" ||
-                    mem.status === "rejected" ||
-                    mem.status === "archived" ||
-                    mem.status === "superseded" ||
-                    mem.stale;
-                  const memSources: ToneCitationSource[] = mem.source_links.map((uri, sIdx) => {
-                    const label = resolveUriDisplayLabel(uri);
-                    return {
-                      id: `${mem.id}-src-${sIdx}`,
-                      index: sIdx + 1,
-                      title: label,
-                      domain: label,
-                      url: uri,
-                      excerpt: uri,
-                    };
-                  });
+              {filteredMemories.length === 0 ? (
+                <p className="py-6 text-center text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
+                  {t("projects.memoriesEmpty")}
+                </p>
+              ) : (
+                <div className="divide-y divide-[var(--tone-border-subtle)]">
+                  {filteredMemories.map((mem) => {
+                    const kindKey = getMemoryKindKey(mem.kind);
+                    const statusKey = getMemoryStatusKey(mem.status);
+                    const isBusy = actingMemoryId === mem.id;
+                    const prevMem = mem.supersedes_id
+                      ? memoryById.get(mem.supersedes_id)
+                      : undefined;
+                    const showStatusBadge =
+                      mem.status === "proposed" ||
+                      mem.status === "rejected" ||
+                      mem.status === "archived" ||
+                      mem.status === "superseded" ||
+                      mem.stale;
+                    const memSources: ToneCitationSource[] = mem.source_links.map((uri, sIdx) => {
+                      const label = resolveUriDisplayLabel(uri);
+                      return {
+                        id: `${mem.id}-src-${sIdx}`,
+                        index: sIdx + 1,
+                        title: label,
+                        domain: label,
+                        url: uri,
+                        excerpt: uri,
+                      };
+                    });
 
-                  return (
-                    <div key={mem.id} className="space-y-2.5 py-4 first:pt-0">
-                      <div className="flex flex-wrap items-start justify-between gap-2">
-                        <div className="min-w-0 space-y-0.5">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
-                              {mem.title}
-                            </span>
-                            {showStatusBadge && (
-                              <ToneBadge tone={memoryStatusTone(mem.status)}>
-                                {statusKey ? t(statusKey) : mem.status}
-                              </ToneBadge>
-                            )}
-                          </div>
-                          <div className="flex flex-wrap items-center gap-1.5 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                            <span>{kindKey ? t(kindKey) : mem.kind}</span>
-                            <span>·</span>
-                            <span>
-                              {t(
-                                mem.authority === "human"
-                                  ? "projects.authority.human"
-                                  : mem.authority === "agent"
-                                    ? "projects.authority.agent"
-                                    : "projects.authority.inferred",
+                    return (
+                      <div key={mem.id} className="space-y-2.5 py-4 first:pt-0">
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
+                                {mem.title}
+                              </span>
+                              {showStatusBadge && (
+                                <ToneBadge tone={memoryStatusTone(mem.status)}>
+                                  {statusKey ? t(statusKey) : mem.status}
+                                </ToneBadge>
                               )}
-                            </span>
-                            <span>·</span>
-                            <span className="font-sans tone-tabular">v{mem.version}</span>
-                            {mem.supersedes_id && (
-                              <>
-                                <span>·</span>
-                                <span>
-                                  {t("projects.memorySupersedes", {
-                                    id: mem.supersedes_id.slice(0, 8),
-                                  })}
-                                </span>
-                              </>
-                            )}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                              <span>{kindKey ? t(kindKey) : mem.kind}</span>
+                              <span>·</span>
+                              <span>
+                                {t(
+                                  mem.authority === "human"
+                                    ? "projects.authority.human"
+                                    : mem.authority === "agent"
+                                      ? "projects.authority.agent"
+                                      : "projects.authority.inferred",
+                                )}
+                              </span>
+                              <span>·</span>
+                              <span className="font-sans tone-tabular">v{mem.version}</span>
+                              {mem.supersedes_id && (
+                                <>
+                                  <span>·</span>
+                                  <span>
+                                    {t("projects.memorySupersedes", {
+                                      id: mem.supersedes_id.slice(0, 8),
+                                    })}
+                                  </span>
+                                </>
+                              )}
+                            </div>
                           </div>
-                        </div>
 
-                        {mem.status === "proposed" ? (
-                          <div className="flex shrink-0 items-center gap-1.5">
-                            <ToneButton
-                              variant="ghost"
-                              size="xs"
-                              disabled={isBusy}
-                              onClick={() => void handleRejectMemory(mem.id)}
-                            >
-                              <X
-                                className="h-3.5 w-3.5"
-                                strokeWidth={TONE_ICON_STROKE}
-                                absoluteStrokeWidth
-                              />
-                              {t("projects.memoryReject")}
-                            </ToneButton>
-                            <ToneButton
-                              variant="secondary"
-                              size="xs"
-                              loading={isBusy}
-                              onClick={() => void handleApproveMemory(mem.id)}
-                            >
-                              <Check
-                                className="h-3.5 w-3.5"
-                                strokeWidth={TONE_ICON_STROKE}
-                                absoluteStrokeWidth
-                              />
-                              {t("projects.memoryApprove")}
-                            </ToneButton>
-                          </div>
-                        ) : (
-                          mem.status === "active" && (
+                          {mem.status === "proposed" ? (
                             <div className="flex shrink-0 items-center gap-1.5">
                               <ToneButton
                                 variant="ghost"
                                 size="xs"
                                 disabled={isBusy}
-                                onClick={() => openProposeMemoryDialog(mem)}
+                                onClick={() => void handleRejectMemory(mem.id)}
                               >
-                                <GitBranch
+                                <X
                                   className="h-3.5 w-3.5"
                                   strokeWidth={TONE_ICON_STROKE}
                                   absoluteStrokeWidth
                                 />
-                                {td("projects.ext.memoryRevise")}
+                                {t("projects.memoryReject")}
                               </ToneButton>
                               <ToneButton
-                                variant="ghost"
+                                variant="secondary"
                                 size="xs"
                                 loading={isBusy}
-                                onClick={() => void handleArchiveMemory(mem.id)}
+                                onClick={() => void handleApproveMemory(mem.id)}
                               >
-                                <Archive
+                                <Check
                                   className="h-3.5 w-3.5"
                                   strokeWidth={TONE_ICON_STROKE}
                                   absoluteStrokeWidth
                                 />
-                                {td("projects.ext.memoryArchive")}
+                                {t("projects.memoryApprove")}
                               </ToneButton>
                             </div>
-                          )
+                          ) : (
+                            mem.status === "active" && (
+                              <div className="flex shrink-0 items-center gap-1.5">
+                                <ToneButton
+                                  variant="ghost"
+                                  size="xs"
+                                  disabled={isBusy}
+                                  onClick={() => openProposeMemoryDialog(mem)}
+                                >
+                                  <GitBranch
+                                    className="h-3.5 w-3.5"
+                                    strokeWidth={TONE_ICON_STROKE}
+                                    absoluteStrokeWidth
+                                  />
+                                  {td("projects.ext.memoryRevise")}
+                                </ToneButton>
+                                <ToneButton
+                                  variant="ghost"
+                                  size="xs"
+                                  loading={isBusy}
+                                  onClick={() => void handleArchiveMemory(mem.id)}
+                                >
+                                  <Archive
+                                    className="h-3.5 w-3.5"
+                                    strokeWidth={TONE_ICON_STROKE}
+                                    absoluteStrokeWidth
+                                  />
+                                  {td("projects.ext.memoryArchive")}
+                                </ToneButton>
+                              </div>
+                            )
+                          )}
+                        </div>
+
+                        {mem.stale && (
+                          <ToneAlert
+                            tone="destructive"
+                            action={
+                              <ToneButton
+                                variant="secondary"
+                                size="xs"
+                                onClick={() => openProposeMemoryDialog(mem)}
+                              >
+                                {td("projects.ext.memoryRevise")}
+                              </ToneButton>
+                            }
+                          >
+                            {t("projects.memoryStaleNotice", {
+                              reason: mem.stale_reason || "source revision updated",
+                            })}
+                          </ToneAlert>
+                        )}
+
+                        <SafeMarkdown
+                          content={mem.content_md}
+                          onNavigateUri={onNavigateUri}
+                          compact
+                        />
+
+                        {/* Progressive disclosure for memory superseding diff */}
+                        {prevMem && (
+                          <ToneCollapsible
+                            defaultOpen={mem.status === "proposed"}
+                            trigger={
+                              <span className="font-sans tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
+                                {td("projects.ext.memoryDiffTitle")} · v{prevMem.version} → v
+                                {mem.version}
+                              </span>
+                            }
+                          >
+                            <ToneDiffViewer
+                              filename={`${td("projects.ext.memoryDiffTitle")} · v${prevMem.version} → v${mem.version}`}
+                              oldCode={prevMem.content_md}
+                              newCode={mem.content_md}
+                              collapseThreshold={0}
+                              locale={toneLocale}
+                              className="mt-1.5"
+                            />
+                          </ToneCollapsible>
+                        )}
+
+                        {memSources.length > 0 && (
+                          <ToneSourcesBar
+                            sources={memSources}
+                            locale={toneLocale}
+                            onSelectSource={(src) => handleOpenCitationUrl(src.url)}
+                            className="border-0 bg-[var(--tone-bg-subtle)]/55"
+                          />
                         )}
                       </div>
-
-                      {mem.stale && (
-                        <ToneAlert
-                          tone="destructive"
-                          action={
-                            <ToneButton
-                              variant="secondary"
-                              size="xs"
-                              onClick={() => openProposeMemoryDialog(mem)}
-                            >
-                              {td("projects.ext.memoryRevise")}
-                            </ToneButton>
-                          }
-                        >
-                          {t("projects.memoryStaleNotice", {
-                            reason: mem.stale_reason || "source revision updated",
-                          })}
-                        </ToneAlert>
-                      )}
-
-                      <SafeMarkdown
-                        content={mem.content_md}
-                        onNavigateUri={onNavigateUri}
-                        compact
-                      />
-
-                      {/* Progressive disclosure for memory superseding diff */}
-                      {prevMem && (
-                        <ToneCollapsible
-                          defaultOpen={mem.status === "proposed"}
-                          trigger={
-                            <span className="font-sans tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
-                              {td("projects.ext.memoryDiffTitle")} · v{prevMem.version} → v
-                              {mem.version}
-                            </span>
-                          }
-                        >
-                          <ToneDiffViewer
-                            filename={`${td("projects.ext.memoryDiffTitle")} · v${prevMem.version} → v${mem.version}`}
-                            oldCode={prevMem.content_md}
-                            newCode={mem.content_md}
-                            collapseThreshold={0}
-                            locale={toneLocale}
-                            className="mt-1.5"
-                          />
-                        </ToneCollapsible>
-                      )}
-
-                      {memSources.length > 0 && (
-                        <ToneSourcesBar
-                          sources={memSources}
-                          locale={toneLocale}
-                          onSelectSource={(src) => handleOpenCitationUrl(src.url)}
-                          className="border-0 bg-[var(--tone-bg-subtle)]/55"
-                        />
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        )}
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+        </ToneTransitionPanel>
       </div>
     </div>
   );
@@ -2753,6 +2762,7 @@ export function ProjectsView({
       {error && (
         <ToneAlert
           tone="destructive"
+          title={toneLocale === "zh" ? "项目操作失败" : "Project action failed"}
           dismissible
           onDismiss={() => setError(null)}
           action={
@@ -2856,7 +2866,12 @@ export function ProjectsView({
             {previewState.kind === "loading" ? (
               <ToneSkeleton variant="text" lines={6} />
             ) : previewState.kind === "error" ? (
-              <ToneAlert tone="destructive">{previewState.message}</ToneAlert>
+              <ToneAlert
+                tone="destructive"
+                title={toneLocale === "zh" ? "无法预览来源" : "Source preview unavailable"}
+              >
+                {previewState.message}
+              </ToneAlert>
             ) : previewState.kind === "markdown" ? (
               <SafeMarkdown
                 content={previewState.file.content}
@@ -2864,9 +2879,13 @@ export function ProjectsView({
                 compact
               />
             ) : previewState.kind === "text" ? (
-              <pre className="tone-scrollbar max-h-[65dvh] overflow-auto rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] p-3 font-mono text-[length:var(--tone-text-xs)] whitespace-pre-wrap text-[var(--tone-ink)]">
-                {previewState.file.content}
-              </pre>
+              <ToneCodeBlock
+                code={previewState.file.content}
+                title={previewState.title}
+                showLineNumbers
+                maxHeight="65dvh"
+                locale={toneLocale}
+              />
             ) : previewState.kind === "sheet" ? (
               <div className="tone-scrollbar max-h-[65dvh] overflow-auto rounded-[var(--tone-radius-md)] border border-[var(--tone-border)]">
                 <table className="w-full border-collapse text-left text-[length:var(--tone-text-xs)]">
@@ -3040,6 +3059,7 @@ export function ProjectsView({
           {packError && (
             <ToneAlert
               tone="destructive"
+              title={toneLocale === "zh" ? "上下文打包失败" : "Context pack failed"}
               action={
                 <ToneButton
                   variant="secondary"

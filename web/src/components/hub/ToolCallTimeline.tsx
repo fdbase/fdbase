@@ -595,11 +595,12 @@ export const RunManifestChip = memo(function RunManifestChip({
 
   return (
     <div className="mt-2">
-      <button
-        type="button"
+      <ToneButton
+        variant="ghost"
+        size="xs"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        className="tone-focus inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--tone-radius-md)] border border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)] px-2 py-1 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)] transition-colors duration-[var(--tone-dur-micro)] hover:border-[var(--tone-border)] hover:text-[var(--tone-ink)]"
+        className="h-6 border border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)] px-2 text-[length:var(--tone-text-xs)] font-normal text-[var(--tone-ink-muted)] hover:border-[var(--tone-border)] hover:text-[var(--tone-ink)]"
       >
         <Cpu
           className="h-3 w-3 shrink-0"
@@ -619,7 +620,7 @@ export const RunManifestChip = memo(function RunManifestChip({
           absoluteStrokeWidth
           aria-hidden="true"
         />
-      </button>
+      </ToneButton>
 
       <ToneCollapse open={open} unmountOnExit>
         <div className="mt-1.5 flex flex-wrap items-center gap-1.5 rounded-[var(--tone-radius-md)] border border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)] px-2.5 py-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">

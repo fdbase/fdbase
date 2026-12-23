@@ -398,6 +398,15 @@ function getToneSoundState(): ToneSoundSharedState {
 const TONE_SOUND_COOLDOWN_MS = 25;
 
 /** Returns whether optional Tone UI Web Audio micro-acoustics are enabled (default `false`). */
+/**
+ * Returns true for Simplified and Traditional Chinese BCP-47 locales (`zh`, `zh-CN`, `zh-TW`, etc.).
+ */
+export function isToneZhLocale(locale?: string): boolean {
+  if (!locale) return false;
+  const lower = locale.trim().toLowerCase();
+  return lower === "zh" || lower.startsWith("zh-");
+}
+
 export function isToneSoundEnabled(): boolean {
   return getToneSoundState().enabled;
 }
@@ -480,12 +489,15 @@ export function triggerToneSound(
   if (!allowed) return false;
   if (typeof window === "undefined") return false;
   if (
+    !options?.force &&
     typeof document !== "undefined" &&
     document.documentElement.getAttribute("data-tone-motion") === "instant"
   ) {
     return false;
   }
-  if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return false;
+  if (!options?.force && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+    return false;
+  }
 
   const vol = Math.max(0, Math.min(1, options?.volume ?? 1));
   if (vol <= 0) return false;

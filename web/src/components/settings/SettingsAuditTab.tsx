@@ -5,6 +5,7 @@ import { ToneSettingsSection } from "@/components/tone/settings-section";
 import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge, type ToneBadgeTone } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
+import { ToneCodeBlock } from "@/components/ui/code-block";
 import { ToneCopyButton } from "@/components/ui/copy-button";
 import { ToneDialog } from "@/components/ui/dialog";
 import { ToneEmptyState } from "@/components/ui/empty-state";
@@ -81,12 +82,13 @@ export function SettingsAuditTab({ refreshTick = 0 }: SettingsAuditTabProps) {
   const [hasMore, setHasMore] = useState(false);
   const [totalEstimate, setTotalEstimate] = useState(0);
   const [loadedKey, setLoadedKey] = useState("");
+  const [localRefreshTick, setLocalRefreshTick] = useState(0);
   const [loadingMore, setLoadingMore] = useState(false);
   const [exporting, setExporting] = useState<"csv" | "json" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [detailItem, setDetailItem] = useState<AuditLogItem | null>(null);
 
-  const queryKey = `${range}|${actionCategory}|${debouncedQuery}|${refreshTick}`;
+  const queryKey = `${range}|${actionCategory}|${debouncedQuery}|${refreshTick}|${localRefreshTick}`;
   const loading = loadedKey !== queryKey;
 
   useEffect(() => {
@@ -210,7 +212,21 @@ export function SettingsAuditTab({ refreshTick = 0 }: SettingsAuditTabProps) {
   return (
     <div className="space-y-4">
       {error && (
-        <ToneAlert tone="destructive" dismissible onDismiss={() => setError(null)}>
+        <ToneAlert
+          tone="destructive"
+          title={isZh ? "加载审计日志失败" : "Failed to load audit logs"}
+          dismissible
+          onDismiss={() => setError(null)}
+          action={
+            <ToneButton
+              size="xs"
+              variant="secondary"
+              onClick={() => setLocalRefreshTick((n) => n + 1)}
+            >
+              {isZh ? "重试" : "Retry"}
+            </ToneButton>
+          }
+        >
           {error}
         </ToneAlert>
       )}
@@ -463,8 +479,10 @@ export function SettingsAuditTab({ refreshTick = 0 }: SettingsAuditTabProps) {
                 <span className="font-mono">{detailItem.ip_addr || "—"}</span>
               </div>
             </div>
-            <pre className="tone-scrollbar max-h-72 overflow-auto rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3 font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink)]">
-              {JSON.stringify(
+            <ToneCodeBlock
+              title="audit-event.json"
+              language="json"
+              code={JSON.stringify(
                 {
                   target_type: detailItem.target_type,
                   target_id: detailItem.target_id,
@@ -475,7 +493,10 @@ export function SettingsAuditTab({ refreshTick = 0 }: SettingsAuditTabProps) {
                 null,
                 2,
               )}
-            </pre>
+              showLineNumbers={false}
+              maxHeight={280}
+              locale={toneLocale}
+            />
           </div>
         )}
       </ToneDialog>
