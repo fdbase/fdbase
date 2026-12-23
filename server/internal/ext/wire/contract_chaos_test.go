@@ -569,6 +569,8 @@ func TestWireV2_HTTPStreamEdgeCasesAndBugFixes(t *testing.T) {
 			return "slug-a", nil
 		case "tok-b":
 			return "slug-b", nil
+		case "tok-unpinned":
+			return "", nil
 		case "forbid":
 			return "", ErrForbidden
 		default:
@@ -644,6 +646,31 @@ func TestWireV2_HTTPStreamEdgeCasesAndBugFixes(t *testing.T) {
 	resp2.Body.Close()
 	if resp2.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected 403 on cross-slug DELETE hijack, got %d", resp2.StatusCode)
+	}
+
+	// Unpinned caller (authedSlug == "") must ALSO be rejected with 403 on pinned session POST & DELETE!
+	unpinnedPost, _ := http.NewRequest(http.MethodPost, ts.URL, strings.NewReader(`{"jsonrpc":"2.0"}`))
+	unpinnedPost.Header.Set(HeaderPluginToken, "tok-unpinned")
+	unpinnedPost.Header.Set(HeaderWireSession, sessID)
+	respUnp1, err := http.DefaultClient.Do(unpinnedPost)
+	if err != nil {
+		t.Fatalf("unpinned post hijack: %v", err)
+	}
+	respUnp1.Body.Close()
+	if respUnp1.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for unpinned caller on pinned session POST, got %d", respUnp1.StatusCode)
+	}
+
+	unpinnedDel, _ := http.NewRequest(http.MethodDelete, ts.URL, nil)
+	unpinnedDel.Header.Set(HeaderPluginToken, "tok-unpinned")
+	unpinnedDel.Header.Set(HeaderWireSession, sessID)
+	respUnp2, err := http.DefaultClient.Do(unpinnedDel)
+	if err != nil {
+		t.Fatalf("unpinned delete hijack: %v", err)
+	}
+	respUnp2.Body.Close()
+	if respUnp2.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for unpinned caller on pinned session DELETE, got %d", respUnp2.StatusCode)
 	}
 
 	// 4. DialHTTPStream error cases: empty URL, missing session header, unreachable URL

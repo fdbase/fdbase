@@ -345,7 +345,7 @@ func (s *httpStreamRegistry) handlePost(w http.ResponseWriter, r *http.Request, 
 		http.Error(w, "wire session not found", http.StatusNotFound)
 		return
 	}
-	if authedSlug != "" && tr.pinnedSlug != "" && authedSlug != tr.pinnedSlug {
+	if tr.pinnedSlug != "" && authedSlug != tr.pinnedSlug {
 		http.Error(w, "session slug mismatch", http.StatusForbidden)
 		return
 	}
@@ -372,7 +372,7 @@ func (s *httpStreamRegistry) handleDelete(w http.ResponseWriter, r *http.Request
 	}
 	s.mu.Lock()
 	tr, ok := s.sessions[sessionID]
-	if ok && (authedSlug == "" || tr.pinnedSlug == "" || authedSlug == tr.pinnedSlug) {
+	if ok && (tr.pinnedSlug == "" || authedSlug == tr.pinnedSlug) {
 		delete(s.sessions, sessionID)
 	}
 	s.mu.Unlock()
@@ -380,7 +380,7 @@ func (s *httpStreamRegistry) handleDelete(w http.ResponseWriter, r *http.Request
 		http.Error(w, "wire session not found", http.StatusNotFound)
 		return
 	}
-	if authedSlug != "" && tr.pinnedSlug != "" && authedSlug != tr.pinnedSlug {
+	if tr.pinnedSlug != "" && authedSlug != tr.pinnedSlug {
 		http.Error(w, "session slug mismatch", http.StatusForbidden)
 		return
 	}
